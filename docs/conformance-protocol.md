@@ -1,0 +1,284 @@
+# KCP — the Kernel Conformance Protocol
+
+The point of this document: make "do these kernels agree?" a question that can be *executed*, by
+anyone, reproducibly, against any pair of kernels, at the granularity of individual primitive
+operations rather than whole-library verdicts.
+
+---
+
+## 1. The four-valued answer
+
+The single most important design decision in the protocol.
+
+Typechecking in Lean is undecidable and the implemented algorithms are incomplete heuristics.
+A two-valued `true`/`false` answer therefore **manufactures phantom disagreements**: a kernel that
+exhausts its budget and gives up is not asserting `false`, and recording it as `false` would report a
+divergence that does not exist.
+
+Every query answers in:
+
+| Answer | Meaning |
+|---|---|
+| `TRUE` | The kernel asserts the relation holds |
+| `FALSE` | The kernel asserts it does not hold |
+| `EXHAUSTED` | Budget (fuel / depth / wall-clock) ran out — **no assertion made** |
+| `ERROR` | Malformed query, missing constant, internal failure — carries a machine-readable reason |
+
+Agreement is then defined over this lattice:
+
+- `TRUE` vs `FALSE` → **hard divergence.** Always a finding.
+- `TRUE`/`FALSE` vs `EXHAUSTED` → **completeness gap.** Not a bug; it is a *measurement* of how much
+  more the answering kernel can decide. This is the number nobody currently has.
+- `EXHAUSTED` vs `EXHAUSTED` → agreement, and a flag that the corpus item is hard.
+- Anything vs `ERROR` → protocol or environment problem; fix the harness before drawing conclusions.
+
+Every query carries an explicit budget so `EXHAUSTED` is reproducible rather than machine-dependent.
+Budgets are counted in **fuel units (delta unfoldings + whnf steps)**, not wall-clock, because
+wall-clock makes results irreproducible across machines.
+
+**Fuel is not comparable across kernels, and pretending otherwise manufactures findings.** Each
+kernel counts its own steps its own way; identical budgets do not mean identical effort. The
+protocol handles this in three parts:
+
+1. Fuel guarantees reproducibility *within* a kernel — the same query and budget always give the
+   same answer. That is what it is for.
+2. Cross-kernel budgets are **calibrated**, not equal: each adapter's budget is tuned so that a
+   shared reference query set completes on all of them, then multiplied by a generous safety factor.
+3. Any `EXHAUSTED` that would be recorded as a completeness gap is **automatically re-run at 10×
+   budget first.** Only a gap that survives that is reported. This turns "different accounting" into
+   noise instead of into a published claim.
+
+---
+
+## 2. Wire protocol
+
+NDJSON over stdio. One request per line, one response per line. Adapters are thin binaries wrapping
+each kernel; the harness drives them.
+
+### Session
+
+```jsonc
+→ {"cmd":"hello","kcp":1}
+← {"kernel":"leanker","version":"0.4.1","kcp":1,"runtime":"dotnet-10-aot",
+   "ops":["defeq","whnf","infer","check_decl","regen_recursor"],
+   "emulates":["lean-cpp","trepplein","maximal"],
+   "lean_format":"ndjson-2026-03"}
+
+→ {"cmd":"load","path":"mathlib.ndjson","emulate":"lean-cpp"}
+← {"ok":true,"decls":312044,"exprs":91233871,"ms":48210}
+```
+
+Terms are addressed by **index into the loaded export file's expression table**. No term ever crosses
+the wire in a kernel-specific encoding — this is what makes adapters cheap to write.
+
+### Queries
+
+```jsonc
+→ {"cmd":"defeq","a":88213,"b":88219,"lctx":[1044,1045],"fuel":1000000}
+← {"ans":"TRUE","fuel_used":8123}
+
+→ {"cmd":"whnf","e":88213,"fuel":1000000}
+← {"ans":"TRUE","hash":"b3:9f2c…","fuel_used":204}
+
+→ {"cmd":"check_decl","name":4471}
+← {"ans":"FALSE","check":"positivity","detail":"occurrence left of arrow in ctor 2 arg 1"}
+
+→ {"cmd":"regen_recursor","ind":"Nat"}
+← {"ans":"TRUE","hash":"b3:41ab…"}
+```
+
+### Term identity across kernels
+
+Results that *are* terms (`whnf`, `regen_recursor`, `infer`) are compared by a **canonical hash**, not
+by shipping the term:
+
+- α-normal: binder names erased entirely.
+- No `mdata`: stripped.
+- Levels normalized by a **specified** algorithm (given in `docs/kernel-spec.md`) — deliberately
+  *not* each kernel's internal one, so that level-normalization differences show up as term
+  differences instead of hiding inside them.
+- Canonical byte encoding, hashed with BLAKE3, printed as `b3:<hex>`.
+
+On mismatch the harness re-requests the full term (`"cmd":"fetch","hash":…`) so the minimizer has
+something to work with. Adapters that cannot serialize terms may decline `fetch`; they still
+participate in hash comparison.
+
+---
+
+## 3. The conformance ladder
+
+Ascending strength. Each level subsumes the ones below.
+
+| Level | Property | Corpus | Finds |
+|---|---|---|---|
+| **L0** | Verdict agreement on declarations | Mathlib | Gross breakage only. Table stakes. |
+| **L1** | Rejection *reason* agreement | Unsoundness corpus | Missing checks masked by coincidental rejection |
+| **L2** | `is_def_eq` agreement | Instrumented traces (~10⁸ queries) | **The real bugs.** Heuristic and fast-path divergence |
+| **L3** | `whnf` result agreement (by canonical hash) | Instrumented traces | Reduction-order and literal-acceleration bugs |
+| **L4** | Generated-artifact agreement | Every exported `RecursorVal` | Recursor generation, nested inductives — the hardest code, exactly matched |
+| **L5** | Resource conformance | All of the above | Where one kernel `EXHAUSTED`s and another answers — the completeness map |
+
+**L4 is the cheapest high-value level and should be built first** (M2). The NDJSON export ships
+recursors; regeneration is deterministic; the bar is exact α-match; and it covers every nested
+inductive in Mathlib with no corpus construction at all.
+
+**L2 is the centerpiece.** Checking Mathlib exercises ~10⁵ declaration verdicts. Instrumented traces
+exercise ~10⁸ primitive queries, *including every call where a memo hit or a fast path meant the slow
+path never ran.* That is a difference in kind, not degree.
+
+---
+
+## 4. Classifying a difference
+
+Every observed difference is assigned exactly one class. **An unclassified difference is the only
+failure state of this project.**
+
+| Class | Definition | Action |
+|---|---|---|
+| **BUG** | A kernel is unsound (accepts a non-theorem), or violates its own stated semantics | Minimize, triage, disclose (§6) |
+| **KNOWN-INCOMPLETE** | Both sound; one is a strictly better approximation of the declarative judgment | Document, add to the emulation matrix, add a regression test |
+| **UNDER-SPECIFIED** | The export format or informal spec does not determine the answer | Propose a spec change upstream; do not "fix" either kernel silently |
+| **HARNESS** | Adapter, budget, or format-version artifact | Fix the harness, re-run, do not report |
+
+### Who arbitrates
+
+Three arbiters, and every classification must record which one was used — conflating them is how
+differential testing turns into folklore.
+
+1. **Normative:** the declarative type theory (Carneiro's LeanTT; Lean4Lean's formalization).
+   Undecidable, so it settles only cases we can reason about by hand — but it is the *only* authority
+   on what is actually true.
+2. **De facto:** Lean's C++ kernel. It defines what Lean users experience, so a divergence from it is
+   always *interesting* even when our kernel is the more correct one.
+3. **Approximate:** our `--emulate=maximal` mode — the most complete approximation we can implement,
+   and the slowest. Useful for triage and as the yardstick for *measuring* incompleteness; never
+   authoritative on its own. Note the name: it is not "declarative." The declarative judgment is
+   undecidable and therefore cannot be a mode, and calling it one would be the exact overclaim this
+   document exists to prevent.
+
+A worked example, from the historical record: trepplein does complete `imax` case-splitting; Lean's
+normalization is deliberately incomplete. Normative arbiter says trepplein is right. De facto arbiter
+says Lean is the standard. Class = **KNOWN-INCOMPLETE**, not BUG, and the correct output is a
+documented entry plus an `--emulate` strategy — *not* a patch to either kernel.
+
+---
+
+## 5. Minimization
+
+Raw Mathlib terms are unreadable; an unminimized reproducer is not a finding, it is a rumor.
+The minimizer is a required deliverable, not a nicety.
+
+Delta-debugging over terms, preserving the disagreement as the invariant:
+
+1. Replace a subterm with a smaller closed term of a defeq type.
+2. δ-unfold a constant, or re-fold it.
+3. Drop unused `lctx` entries; generalize an `fvar` to a fresh one.
+4. Shrink `Nat` literals toward zero; shrink universe levels toward `0`.
+5. Collapse an inductive to its smallest constructor set that still reproduces.
+
+Stop when no single step preserves the disagreement. **Acceptance bar: every reported finding ships a
+reproducer under 20 lines that a human can read**, plus the KCP transcript that produced it.
+
+---
+
+## 6. Disclosure policy — defined now, before it is needed
+
+A differential harness aimed at a proof assistant, run over 10⁸ queries, will eventually find
+something real. Deciding what to do at that moment is a decision to make in advance, calmly.
+
+- **Unsoundness in any kernel** (a proof of `False` is accepted) is handled as a **security-class
+  event**, not a GitHub issue. Report privately to that project's maintainers first — for Lean, the
+  Lean FRO's security contact.
+- **90-day coordinated disclosure**, extendable by agreement if a fix is in progress.
+- The public conformance matrix supports **embargoed entries**: the *existence* and *class* of a
+  finding may be published, the reproducer withheld until the embargo lifts.
+- **CI must never publish an embargoed reproducer.** This is a concrete engineering requirement on
+  the harness — embargo state is a field on the finding, and the publisher filters on it.
+- Non-soundness divergences (incompleteness, spec gaps, format strictness) are public immediately.
+  These are the overwhelming majority and are the normal output of the project.
+
+---
+
+## 7. Corpus provenance, and the bias nobody mentions
+
+A trace corpus captured from one kernel contains **the questions that kernel's heuristics chose to
+ask.** A kernel with different heuristics asks different questions. Replaying only C++ traces
+therefore tests "same question → same answer" while systematically under-sampling the questions every
+*other* kernel would generate — and those are exactly the regions where the kernels differ.
+
+Three consequences, all binding on the harness:
+
+- **Capture from every kernel we can instrument, and union the corpora.** Lean4Lean is written in
+  Lean and is the easiest to hook, so it is the *primary* trace source, not a fallback.
+- **Tag every query with its source kernel** and report per-source coverage. A finding drawn from a
+  single-source corpus is weaker evidence and must be labelled as such.
+- **Mathlib is the output distribution of Lean's elaborator, not the distribution of terms.** Whole
+  regions of the term space appear in no library. Type-directed generation of well-typed terms is
+  not optional garnish; it is the only source that reaches them.
+
+**Deduplication must not assume transitivity.** Definitional equality in Lean is known to be
+non-transitive, so collapsing `(a,b)` and `(b,c)` into an equivalence class and dropping `(a,c)`
+would silently discard exactly the queries that expose the most interesting behavior. Dedup on the
+hash-consed *pair*, never on a derived equivalence class.
+
+### The corpus is a deliverable
+
+The deduped, minimized, reference-answered query set is versioned, hashed and published as a
+first-class artifact — not as harness scaffolding. It is reusable by every current and future
+checker, and it is the piece most likely to outlive the project: it turns "write a Lean kernel" from
+a multi-year exercise in re-deriving folklore into something with a test suite on day one.
+
+---
+
+## 8. The published artifact
+
+A conformance matrix, regenerated by CI, reproducible from pinned inputs:
+
+```
+                  leanker-jit  leanker-aot  leanker-ref  lean4lean  trepplein  nanoda   lean-c++
+  runtime:         .NET/JIT     .NET/AOT     .NET/JIT      Lean       JVM       Rust      C++
+leanker-jit           —          ✓ 100%       ✓ 100%      2K  98%   1B/4K 71%   n/a     3K  99%
+leanker-aot        ✓ 100%          —          ✓ 100%      2K  98%   1B/4K 71%   n/a     3K  99%
+leanker-ref        ✓ 100%       ✓ 100%          —         2K  98%   1B/4K 71%   n/a     3K  99%
+lean4lean          2K  98%      2K  98%       2K  98%        —      5K    70%    n/a     2K  99%
+...
+✓ = no differences   nB = n BUG   nK = n KNOWN-INCOMPLETE   nS = n UNDER-SPECIFIED
+n/a = not assessed (adapter unavailable for this Lean version)
+%   = coverage: share of the corpus both kernels actually answered (neither ERROR nor EXHAUSTED)
+```
+
+**The runtime row is not decoration.** Assurance from independent kernels comes from implementation
+diversity, so the map is only meaningful if it records *what* is diverse. Two kernels sharing a
+runtime share its integer semantics, its codegen and its memory model, and their agreement is
+correspondingly weaker evidence.
+
+Note that `leanker-jit` and `leanker-aot` are the *same source* under two compilation strategies.
+They are listed separately on purpose: a disagreement between them is a codegen or runtime bug, it
+costs nothing to test for, and it is the kind of finding no single-implementation project can make.
+
+**Coverage is printed in every cell, always.** "No differences over 71% of the corpus" and "no
+differences" are wildly different claims, and a matrix that omits the denominator invites the reader
+to conflate them.
+
+Accompanied by, for every cell: the findings with class, arbiter, trace source, minimized reproducer
+(or embargo marker), and the pinned inputs that produced them.
+
+**`n/a` means "we could not run it," and must never be rendered as agreement.** A conformance map
+that quietly conflates "no differences found" with "not tested" is worse than no map at all.
+
+---
+
+## 9. Reproducibility contract
+
+Every published result carries, and CI enforces the presence of:
+
+- Lean toolchain version and `lean4export` commit
+- Mathlib commit
+- BLAKE3 of the export file
+- BLAKE3 of the query corpus
+- Adapter versions for every kernel in the run
+- Fuel budgets used
+- Harness commit
+
+Without all eight, a differential result is an anecdote. With them, anyone can rerun it — which is
+the entire value proposition of the map.
