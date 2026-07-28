@@ -1,0 +1,46 @@
+# Build output
+[Bb]in/
+[Oo]bj/
+[Oo]ut/
+artifacts/
+*.user
+*.suo
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.DotSettings.user
+
+# Test / tooling output
+[Tt]est[Rr]esult*/
+BenchmarkDotNet.Artifacts/
+StrykerOutput/
+coverage*.json
+coverage*.xml
+*.trx
+
+# NuGet
+*.nupkg
+packages/
+.packages/
+
+# Native / AOT publish
+publish/
+*.pdb
+*.dll
+*.exe
+*.so
+*.dylib
+
+# Kernel data — exports and corpora are large and reproducible from pinned inputs.
+# Track their hashes and the tooling, never the files themselves.
+*.ndjson
+*.karena
+*.export
+corpus/
+traces/
+
+# OS
+Thumbs.db
+.DS_Store
