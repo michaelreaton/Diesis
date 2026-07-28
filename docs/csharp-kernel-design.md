@@ -1,4 +1,4 @@
-# `LeanKer` — C# kernel design
+# `LeanSharp` — C# kernel design
 
 Design targets, in priority order: **soundness**, **auditability**, **conformance instrumentation**,
 **speed**. Speed is fourth and still matters — but it never buys a concession from the three above it.
@@ -12,14 +12,14 @@ not losing to the second pair.
 ## 1. Solution layout and trust base
 
 ```
-LeanKer.Core     TCB. AllowUnsafeBlocks=false. No third-party package references.
+LeanSharp.Core     TCB. AllowUnsafeBlocks=false. No third-party package references.
                  Expr/Level arenas, defeq, inductives, recursors, environment.
-LeanKer.Load     NDJSON reader, binary arena format, memory-mapped load.
+LeanSharp.Load     NDJSON reader, binary arena format, memory-mapped load.
                  The only project permitted `unsafe`, and only for the mmap view.
-LeanKer.Ref      Naive reference kernel. Same rules, ~10× shorter, ~10× slower.
-LeanKer.Kcp      Conformance harness, adapters, minimizer, corpus tools. Not trusted.
-LeanKer.Bench    BenchmarkDotNet.
-LeanKer.Tests    xUnit + FsCheck.
+LeanSharp.Ref      Naive reference kernel. Same rules, ~10× shorter, ~10× slower.
+LeanSharp.Kcp      Conformance harness, adapters, minimizer, corpus tools. Not trusted.
+LeanSharp.Bench    BenchmarkDotNet.
+LeanSharp.Tests    xUnit + FsCheck.
 ```
 
 ### TCB accounting, stated honestly
@@ -28,11 +28,11 @@ This is where .NET costs us, so it gets stated plainly rather than buried.
 
 | In the trusted base | Size | Note |
 |---|---|---|
-| `LeanKer.Core` | ~5k LOC target | The kernel. Auditable in a sitting. |
+| `LeanSharp.Core` | ~5k LOC target | The kernel. Auditable in a sitting. |
 | BCL surface actually used | Small, and **enumerated** | `System.Numerics.BigInteger`, arrays, `Span<T>`, `Dictionary<,>`. **Banned in Core: LINQ, reflection, `dynamic`, serialization, culture-sensitive APIs.** Enforced by analyzer, not by review. |
 | CoreCLR: GC, runtime | — | Unavoidable on a managed runtime |
 | RyuJIT **or** the NativeAOT compiler | — | See below |
-| `LeanKer.Load` mmap path | ~40 lines of `unsafe` | **Opt-out.** `--no-mmap` uses `RandomAccess.Read` into pooled buffers and the TCB contains zero `unsafe`. |
+| `LeanSharp.Load` mmap path | ~40 lines of `unsafe` | **Opt-out.** `--no-mmap` uses `RandomAccess.Read` into pooled buffers and the TCB contains zero `unsafe`. |
 
 Three mitigations, none of which is a denial that the base is larger than a native kernel's:
 

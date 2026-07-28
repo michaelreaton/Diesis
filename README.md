@@ -1,4 +1,4 @@
-# LeanKer
+# LeanSharp
 
 Planning repository for an independent Lean proof kernel in C#, and the first conformance map of the
 Lean kernel ecosystem.
@@ -45,8 +45,8 @@ trusted-base minimality — is where the assurance from an independent kernel ac
 | Lean4Lean | Lean | Lean RTS | Independent, partially verified, 20–50% slower, checks Mathlib. Primary trace source |
 | trepplein | Scala | JVM | Independent |
 | nanoda | Rust | native | Independent |
-| **LeanKer** | **C#** | **.NET** | **This project — a runtime nobody has used** |
-| LeanKer.Ref | C# | .NET | Deliberately naive cross-check for optimization bugs |
+| **LeanSharp** | **C#** | **.NET** | **This project — a runtime nobody has used** |
+| LeanSharp.Ref | C# | .NET | Deliberately naive cross-check for optimization bugs |
 
 `lean4checker` is deliberately **not** on this list: it re-runs Lean's own kernel, so it is a tamper
 check, not an independent implementation.
