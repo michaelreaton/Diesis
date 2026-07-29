@@ -72,8 +72,19 @@ public sealed class ConstantInfo
     /// <summary>Whether delta may unfold this constant at all.</summary>
     public bool IsDeltaCandidate => Value is not null && Reducibility != ReducibilityKind.Opaque;
 
+    /// <summary>
+    /// Admitted on the exporter's word rather than re-derived by this kernel.
+    /// </summary>
+    /// <remarks>
+    /// Set for the recursors of nested inductive families, whose generation requires
+    /// compiling the nesting to auxiliary mutual types. Their types are still checked; what
+    /// is taken on trust is that the exported recursor is the one the declaration generates.
+    /// Reported in axiom closures for exactly that reason.
+    /// </remarks>
+    public bool IsTrusted { get; init; }
+
     /// <summary>Whether this constant is an assumption rather than a construction.</summary>
-    public bool IsAxiomatic => Kind is ConstantKind.Axiom or ConstantKind.Quot;
+    public bool IsAxiomatic => Kind is ConstantKind.Axiom or ConstantKind.Quot || IsTrusted;
 }
 
 /// <summary>

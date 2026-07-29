@@ -152,14 +152,35 @@ public static class CheckExport
 
                         if (!supported)
                         {
-                            // Mutual and nested families are their own workstream. Assumed
-                            // rather than silently mishandled.
-                            foreach (InductiveType t in ind.Types)
-                            { tc.AddDeclaration(ConstantKind.Axiom, t.Name, t.LevelParams, t.Type, null); assumed++; }
-                            foreach (ConstructorInfo c in ind.Ctors)
-                            { tc.AddDeclaration(ConstantKind.Axiom, c.Name, c.LevelParams, c.Type, null); assumed++; }
-                            foreach (RecursorInfo rc in ind.Recs)
-                            { tc.AddDeclaration(ConstantKind.Axiom, rc.Name, rc.LevelParams, rc.Type, null); assumed++; }
+                            // Nested and mutual families: everything checkable is checked and
+                            // the recursors are taken from the export, marked trusted so they
+                            // show up in axiom closures.
+                            var tspecs = new TrustedTypeSpec[ind.Types.Length];
+                            for (int i = 0; i < ind.Types.Length; i++)
+                                tspecs[i] = new TrustedTypeSpec(ind.Types[i].Name, ind.Types[i].LevelParams,
+                                    ind.Types[i].Type, ind.Types[i].NumParams, ind.Types[i].NumIndices);
+
+                            var cspecs = new TrustedCtorSpec[ind.Ctors.Length];
+                            for (int i = 0; i < ind.Ctors.Length; i++)
+                                cspecs[i] = new TrustedCtorSpec(ind.Ctors[i].Name, ind.Ctors[i].LevelParams,
+                                    ind.Ctors[i].Type, ind.Ctors[i].Induct, ind.Ctors[i].Cidx,
+                                    ind.Ctors[i].NumParams, ind.Ctors[i].NumFields);
+
+                            var rspecs = new TrustedRecSpec[ind.Recs.Length];
+                            for (int i = 0; i < ind.Recs.Length; i++)
+                            {
+                                RecursorInfo rc = ind.Recs[i];
+                                var rules = new (NameId, uint, ExprId)[rc.Rules.Length];
+                                for (int j = 0; j < rc.Rules.Length; j++)
+                                    rules[j] = (rc.Rules[j].Ctor, rc.Rules[j].NFields, rc.Rules[j].Rhs);
+
+                                rspecs[i] = new TrustedRecSpec(rc.Name, rc.LevelParams, rc.Type,
+                                    ind.Types[0].Name, rc.NumParams, rc.NumIndices, rc.NumMotives,
+                                    rc.NumMinors, rules, rc.K);
+                            }
+
+                            tc.AddTrustedFamily(tspecs, cspecs, rspecs);
+                            assumed += tspecs.Length + cspecs.Length + rspecs.Length;
                             unsupportedInductives++;
                             break;
                         }

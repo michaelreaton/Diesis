@@ -183,6 +183,33 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
             }
         }
 
+        // Structure eta on the major premise: a value of a single-constructor type is its own
+        // reassembly, so a recursor applied to an opaque one must still compute.
+        {
+            (ExprId mh2, List<ExprId> _3) = Spine(major);
+            bool isCtorApp = _a.Kind(mh2) == ExprKind.Const
+                          && _meta.FindConstructor(_a.ConstName(mh2)) is not null;
+
+            if (!isCtorApp && _meta.TryStructureConstructor(rec.InductiveName, out NameId sole)
+                && _meta.FindConstructor(sole) is { } sm)
+            {
+                try
+                {
+                    (ExprId th3, List<ExprId> ta3) = Spine(Whnf(Infer(major)));
+                    if (_a.Kind(th3) == ExprKind.Const && _a.ConstName(th3) == rec.InductiveName
+                        && ta3.Count >= sm.NumParams)
+                    {
+                        ExprId rebuilt = _a.Const(sole, _a.ConstLevels(th3));
+                        for (int i = 0; i < sm.NumParams; i++) rebuilt = _a.App(rebuilt, ta3[i]);
+                        for (uint i = 0; i < sm.NumFields; i++)
+                            rebuilt = _a.App(rebuilt, _a.Proj(rec.InductiveName, i, major));
+                        major = Whnf(rebuilt);
+                    }
+                }
+                catch (TypeCheckException) { }
+            }
+        }
+
         (ExprId ctorHead, List<ExprId> ctorArgs) = Spine(major);
         if (_a.Kind(ctorHead) != ExprKind.Const) return false;
 
@@ -191,6 +218,25 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         if (ctorArgs.Count != ctor.NumParams + ctor.NumFields) return false;
 
         var fields = ctorArgs.GetRange((int)ctor.NumParams, (int)ctor.NumFields);
+
+        // An exported rule carries the whole right-hand side, hypotheses included. Needed for
+        // nested families, whose hypotheses range over auxiliary types this kernel does not
+        // construct.
+        if (rec.Rules is { } exported && exported.TryGetValue(ctor.Name.Value, out (uint NFields, ExprId Rhs) rule))
+        {
+            if (rule.NFields != ctor.NumFields) return false;
+
+            int prefixLen = (int)(rec.NumParams + rec.NumMotives + rec.NumMinors);
+            ExprId fromRule = InstantiateLevels(rule.Rhs,
+                _env.Get(rec.Name).LevelParams, _a.ConstLevels(head));
+
+            fromRule = Apply(fromRule, args.GetRange(0, prefixLen));
+            fromRule = Apply(fromRule, fields);
+
+            result = Apply(fromRule, args, rec.Arity);
+            return true;
+        }
+
         ExprId reduct = Apply(args[(int)(rec.NumParams + rec.NumMotives + ctor.Cidx)], fields);
 
         int prefix = (int)(rec.NumParams + rec.NumMotives + rec.NumMinors);
@@ -359,6 +405,14 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         // Structure eta — also a rule, not an optimization.
         if (TryStructEta(nx, ny, out ExprId ex)) return IsDefEq(nx, ex);
         if (TryStructEta(ny, nx, out ExprId ey)) return IsDefEq(ey, ny);
+
+        // A stuck projection is a normal form. Two of them are equal when they take the same
+        // field of equal targets, and the target is a strict subterm so this terminates.
+        if (kx == ExprKind.Proj && ky == ExprKind.Proj
+            && _a.ProjStruct(nx) == _a.ProjStruct(ny)
+            && _a.ProjIndex(nx) == _a.ProjIndex(ny)
+            && IsDefEq(_a.ProjExpr(nx), _a.ProjExpr(ny)))
+            return true;
 
         (ExprId hx, List<ExprId> ax) = Spine(nx);
         (ExprId hy, List<ExprId> ay) = Spine(ny);

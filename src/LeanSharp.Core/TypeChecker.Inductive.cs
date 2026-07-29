@@ -108,6 +108,27 @@ public sealed partial class TypeChecker
 
         var fields = ctorArgs.GetRange((int)ctor.NumParams, (int)ctor.NumFields);
 
+        // An exported rule already encodes the whole right-hand side, including whatever
+        // induction hypotheses the encoding calls for. Applied to the recursor's parameters,
+        // motives and minor premises, then to the constructor's fields.
+        if (rec.Rules is { } rules && rules.TryGetValue(ctor.Name.Value, out (uint NFields, ExprId Rhs) rule))
+        {
+            if (rule.NFields != ctor.NumFields) return false;
+
+            int prefixLen = (int)(rec.NumParams + rec.NumMotives + rec.NumMinors);
+            ExprId fromRule = InstantiateLevelsIn(rule.Rhs,
+                _env.Get(rec.Name).LevelParams, _a.ConstLevels(head));
+
+            fromRule = Apply(fromRule, args.GetRange(0, prefixLen));
+            fromRule = Apply(fromRule, fields);
+
+            for (int i = rec.Arity; i < args.Count; i++)
+                fromRule = _a.App(fromRule, args[i]);
+
+            result = fromRule;
+            return true;
+        }
+
         int minorIndex = (int)(rec.NumParams + rec.NumMotives + ctor.Cidx);
         ExprId reduct = Apply(args[minorIndex], fields);
 
@@ -517,6 +538,107 @@ public sealed partial class TypeChecker
         InvalidateEnvironmentCaches();
 
         return recMeta;
+    }
+
+    /// <summary>
+    /// Admits a family whose recursors this kernel cannot derive, using the exported ones.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// For nested and mutual families, generating the eliminator means compiling the nesting
+    /// to auxiliary mutual types, checking that block, generating its recursors and
+    /// transporting the result back. Until that exists, the alternative to refusing the
+    /// family outright is to check everything that <em>can</em> be checked and take the rest
+    /// on the exporter's word.
+    /// </para>
+    /// <para>
+    /// What is still checked: every type, constructor and recursor type is verified to be a
+    /// well-formed type, and each constructor's conclusion must be the family it claims.
+    /// What is trusted: that the exported recursor is the one this declaration generates, and
+    /// its reduction rules. Positivity is <em>not</em> verified, because nested positivity is
+    /// exactly the analysis that has not been implemented.
+    /// </para>
+    /// <para>
+    /// Every constant admitted here is marked trusted and therefore appears in the axiom
+    /// closure of anything that uses it. A proof depending on this family will say so, which
+    /// is the whole point: the alternative — admitting them silently as ordinary
+    /// inductives — would make the closures claim more than has been established.
+    /// </para>
+    /// </remarks>
+    public void AddTrustedFamily(TrustedTypeSpec[] types, TrustedCtorSpec[] ctors, TrustedRecSpec[] recs)
+    {
+        ArgumentNullException.ThrowIfNull(types);
+        ArgumentNullException.ThrowIfNull(ctors);
+        ArgumentNullException.ThrowIfNull(recs);
+        ResetFuel();
+
+        foreach (TrustedTypeSpec t in types)
+        {
+            EnsureSort(t.Type);
+            _env.Add(new ConstantInfo(ConstantKind.Inductive, t.Name, t.LevelParams, t.Type,
+                null, ReducibilityKind.Opaque, _env.HeightOf(_a, t.Type)) { IsTrusted = true });
+            InvalidateEnvironmentCaches();
+        }
+
+        foreach (TrustedCtorSpec c in ctors)
+        {
+            EnsureSort(c.Type);
+
+            (List<Binder> _, ExprId conclusion) = OpenTelescope(c.Type);
+            (ExprId head, List<ExprId> _2) = SpineOf(Whnf(conclusion));
+            if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != c.InductiveName)
+                throw new InductiveException(InductiveErrorCode.BadConclusion,
+                    "a constructor must conclude in the family it belongs to");
+
+            _env.Add(new ConstantInfo(ConstantKind.Constructor, c.Name, c.LevelParams, c.Type,
+                null, ReducibilityKind.Opaque, _env.HeightOf(_a, c.Type)) { IsTrusted = true });
+            _ctorMeta[c.Name.Value] = new ConstructorMeta(c.Name, c.InductiveName, c.Cidx,
+                c.NumParams, c.NumFields);
+            InvalidateEnvironmentCaches();
+        }
+
+        foreach (TrustedRecSpec r in recs)
+        {
+            EnsureSort(r.Type);
+
+            var rules = new Dictionary<int, (uint NFields, ExprId Rhs)>();
+            var ctorNames = new NameId[r.Rules.Length];
+            var fieldCounts = new uint[r.Rules.Length];
+            var recursive = new int[r.Rules.Length][];
+
+            for (int i = 0; i < r.Rules.Length; i++)
+            {
+                (NameId ctor, uint nfields, ExprId rhs) = r.Rules[i];
+                rules[ctor.Value] = (nfields, rhs);
+                ctorNames[i] = ctor;
+                fieldCounts[i] = nfields;
+                recursive[i] = [];   // unused: the exported rule carries the hypotheses
+            }
+
+            // A nested family carries auxiliary recursors that eliminate the *nested* type
+            // rather than the outer one — `Lean.Syntax` is exported with recursors over the
+            // list of syntax nodes it contains. Taking the family's own name for all of them
+            // makes iota reject every constructor it sees, so the eliminated type is read off
+            // the rules instead, which name their own constructors.
+            NameId eliminated = r.InductiveName;
+            if (r.Rules.Length > 0 && FindConstructor(r.Rules[0].Ctor) is { } firstCtor)
+                eliminated = firstCtor.InductiveName;
+
+            _env.Add(new ConstantInfo(ConstantKind.Recursor, r.Name, r.LevelParams, r.Type,
+                null, ReducibilityKind.Opaque, _env.HeightOf(_a, r.Type)) { IsTrusted = true });
+
+            _recMeta[r.Name.Value] = new RecursorMeta(r.Name, eliminated, r.NumParams,
+                r.NumIndices, r.NumMotives, r.NumMinors, ctorNames, fieldCounts, recursive, r.IsK)
+            {
+                Rules = rules,
+            };
+
+            InvalidateEnvironmentCaches();
+        }
+
+        // Single-constructor families without indices still support projections.
+        if (types.Length == 1 && ctors.Length == 1 && types[0].NumIndices == 0)
+            RegisterStructure(types[0].Name, ctors[0].Name);
     }
 
     /// <summary>The type of the induction hypothesis accompanying a recursive field.</summary>
