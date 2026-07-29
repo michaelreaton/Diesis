@@ -15,6 +15,9 @@ public static class Program
             return 0;
         }
 
+        if (args.Length > 1 && args[0] == "--check-export")
+            return CheckExport.Run(args[1], reportTop: 10);
+
         BenchmarkRunner.Run<ArenaBench>();
         return 0;
     }

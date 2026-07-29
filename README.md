@@ -58,5 +58,6 @@ seriously.
 
 ## Status
 
-Planning. No code yet. First actions are at the end of
-[`CSHARP-KERNEL-PLAN.md`](CSHARP-KERNEL-PLAN.md#11-first-actions).
+**M1 in progress.** The kernel checks 1,140 real declarations from Lean core end to end and reports
+their axiom closures; inductives, recursors and quotients arrive at M2. See
+[`docs/m0-plan.md`](docs/m0-plan.md) for the first revision and its measured gate.
