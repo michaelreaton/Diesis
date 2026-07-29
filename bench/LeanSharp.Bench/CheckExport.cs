@@ -745,7 +745,12 @@ public static class CheckExport
                                 tc.ResetFuel();
                                 Console.WriteLine($"  majors defeq   : {tc.IsDefEq(la[3], ra[3])}");
                                 tc.ResetFuel();
-                                Console.WriteLine($"  whnf(rhs major) == lhs major : {tc.Whnf(ra[3]) == la[3]}");
+                                ExprId rhsMajor = tc.Whnf(ra[3]);
+                                Console.WriteLine($"  whnf(rhs major) == lhs major : {rhsMajor == la[3]}");
+                                Console.WriteLine($"  first difference between the two majors:");
+                                Console.WriteLine($"    {FirstDifference(a, la[3], rhsMajor) ?? "(none)"}");
+                                Console.WriteLine($"    lhs major: {Shorten(pp.Print(la[3]))}");
+                                Console.WriteLine($"    rhs major: {Shorten(pp.Print(rhsMajor))}");
                             }
                         }
                     }

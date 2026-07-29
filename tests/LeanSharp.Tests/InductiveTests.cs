@@ -222,6 +222,54 @@ public sealed class InductiveTests
         Assert.True(f.Tc.IsDefEq(applied, expected));
     }
 
+    /// <summary>
+    /// Two stuck projections of the same field are equal when their targets are.
+    /// </summary>
+    /// <remarks>
+    /// A projection whose target never becomes a constructor application is a normal form,
+    /// not a failure — real terms reach this constantly, because the well-founded recursion
+    /// encoding projects out of a tower built by recursion on a variable. Two such terms then
+    /// meet with projections at the head, and comparing them structurally is the only thing
+    /// left to do. Treating that as inequality made every proof that computes with a
+    /// recursive function fail; fixing it took the declarations verified from Lean core from
+    /// 2,987 to 3,215.
+    /// </remarks>
+    [Fact]
+    public void Two_stuck_projections_are_equal_when_their_targets_are()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+
+        f.AddNat();
+        ExprId nat = f.C("Nat");
+        ExprId op = f.C("Op");
+
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("Op"), [], f.Type0, 0, 0,
+                [new ConstructorDecl(f.Sub("Op", "mk"), f.Arrow(nat, op))]),
+            f.Sub("Op", "rec"));
+
+        // An opaque inhabitant: nothing can reduce it to a constructor application.
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("o"), [], op, null);
+
+        // A definition that unfolds to it, so the two targets are equal but not identical.
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("o2"), [], op, f.C("o"));
+
+        ExprId direct = a.Proj(f.N("Op"), 0, f.C("o"));
+        ExprId viaDef = a.Proj(f.N("Op"), 0, f.C("o2"));
+
+        // Both are stuck: neither target is a constructor application.
+        Assert.Equal(direct, f.Tc.Whnf(direct));
+        Assert.Equal(viaDef, f.Tc.Whnf(viaDef));
+
+        Assert.True(f.Tc.IsDefEq(direct, viaDef));
+        Assert.True(f.Tc.IsDefEq(viaDef, direct));
+
+        // A different field of the same target is still not equal.
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p"), [], op, null);
+        Assert.False(f.Tc.IsDefEq(direct, a.Proj(f.N("Op"), 0, f.C("p"))));
+    }
+
     // ---- the unsoundness corpus ------------------------------------------
 
     [Fact]

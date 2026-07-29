@@ -89,6 +89,16 @@ public sealed partial class TypeChecker
                 major = canonical;
         }
 
+        // Structure eta, applied to the major premise rather than to a comparison.
+        //
+        // A value of a single-constructor type is its own reassembly, so an opaque `u : Unit`
+        // is definitionally `PUnit.unit` and a recursor applied to it must still compute.
+        // Without this, `sizeOf u` for any structure-typed variable is stuck, and the whole
+        // sizeOf family of generated theorems fails.
+        if (!IsConstructorApplication(major)
+            && TryEtaExpandStructure(rec.InductiveName, major, out ExprId reassembled))
+            major = Whnf(reassembled);
+
         (ExprId ctorHead, List<ExprId> ctorArgs) = SpineOf(major);
         if (_a.Kind(ctorHead) != ExprKind.Const) return false;
 
@@ -127,6 +137,36 @@ public sealed partial class TypeChecker
             reduct = _a.App(reduct, args[i]);
 
         result = reduct;
+        return true;
+    }
+
+    /// <summary>
+    /// Rebuilds a value of a single-constructor type as that constructor applied to the
+    /// projections of the value.
+    /// </summary>
+    private bool TryEtaExpandStructure(NameId inductiveName, ExprId value, out ExprId rebuilt)
+    {
+        rebuilt = default;
+        if (!_structCtor.TryGetValue(inductiveName.Value, out NameId ctorName)) return false;
+
+        ConstructorMeta? meta = FindConstructor(ctorName);
+        if (meta is null) return false;
+
+        // The value must actually inhabit this structure; the parameters come from its type.
+        ExprId type;
+        try { type = Whnf(Infer(value)); }
+        catch (TypeCheckException) { return false; }
+
+        (ExprId head, List<ExprId> args) = SpineOf(type);
+        if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != inductiveName) return false;
+        if (args.Count < meta.NumParams) return false;
+
+        ExprId result = _a.Const(ctorName, _a.ConstLevels(head));
+        for (int i = 0; i < meta.NumParams; i++) result = _a.App(result, args[i]);
+        for (uint i = 0; i < meta.NumFields; i++)
+            result = _a.App(result, _a.Proj(inductiveName, i, value));
+
+        rebuilt = result;
         return true;
     }
 
