@@ -913,6 +913,7 @@ public sealed partial class TypeChecker
         // type and value were built by the reader and sit below this mark, and nothing else
         // created while checking outlives the answer.
         ExprArena.ArenaMark mark = _a.Mark();
+        bool completed = false;
         try
         {
             // The declared type must itself be a type.
@@ -934,18 +935,38 @@ public sealed partial class TypeChecker
             var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
             _env.Add(info);
             InvalidateEnvironmentCaches();
+            completed = true;
             return info;
         }
         finally
         {
-            // In a finally because a rejected declaration produced just as much debris as an
-            // accepted one, and on a library the rejections are not rare.
-            if (RollbackScratchPerDeclaration)
+            // Only on success, and this is not an optimization. A TypeCheckException carries the
+            // two ExprIds that failed to match, and the caller reads them to explain the failure.
+            // Rolling back on the way out would hand the diagnosis ids that have since been
+            // reused for other terms. Debris from a rejected declaration is kept deliberately:
+            // there are twelve such on `Init`, against fifty-seven thousand that succeed.
+            if (RollbackScratchPerDeclaration && completed)
             {
                 DiscardAllTermCaches();
+                DropScratchDiagnostics(mark.Nodes);
                 _a.RollbackTo(mark);
             }
         }
+    }
+
+    /// <summary>
+    /// Forgets diagnostic terms that are about to be rolled back.
+    /// </summary>
+    /// <remarks>
+    /// The kernel records the term producing the longest unary chain so a caller can print it.
+    /// That is a reference held across declarations, which is precisely what a rollback
+    /// invalidates — and holding it crashed a full run on the arena's own bounds check. The
+    /// measurement survives; only the pointer into the discarded term is dropped.
+    /// </remarks>
+    private void DropScratchDiagnostics(int markNodes)
+    {
+        if (LongestNatChainTermValid && LongestNatChainTerm.Value >= (uint)markNodes)
+            LongestNatChainTermValid = false;
     }
 
     /// <summary>

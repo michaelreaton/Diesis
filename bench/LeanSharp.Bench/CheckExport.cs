@@ -374,10 +374,14 @@ public static class CheckExport
                               : ""));
         if (worstChainDecl.Length > 0)
             Console.WriteLine($"  while checking {worstChainDecl}");
-        if (tc.LongestNatChain > 0)
+        if (tc.LongestNatChainTermValid)
         {
             var chainPp = new Printer(file.Exprs, file.Names);
             Console.WriteLine($"  producer: {chainPp.Print(tc.LongestNatChainTerm)}");
+        }
+        else if (tc.LongestNatChain > 0)
+        {
+            Console.WriteLine("  producer: discarded with its declaration's scratch");
         }
         if (budgetNames.Count > 0)
             Console.WriteLine($"  {string.Join(", ", budgetNames.GetRange(0, Math.Min(12, budgetNames.Count)))}");
