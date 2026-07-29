@@ -12,8 +12,28 @@ namespace LeanSharp;
 public sealed class TypeCheckException(string message, ExprId? expected = null, ExprId? actual = null)
     : Exception(message)
 {
-    public ExprId? Expected { get; } = expected;
-    public ExprId? Actual { get; } = actual;
+    private ExprId? _expected = expected;
+    private ExprId? _actual = actual;
+
+    /// <summary>The two terms that failed to match, while they still exist.</summary>
+    public ExprId? Expected => _expected;
+
+    /// <inheritdoc cref="Expected"/>
+    public ExprId? Actual => _actual;
+
+    /// <summary>
+    /// Drops the term references, because the terms have been discarded.
+    /// </summary>
+    /// <remarks>
+    /// Called when the failing declaration's scratch is rolled back. Leaving the ids in place
+    /// would be worse than dropping them: they are reused, so a caller reading them to explain
+    /// the failure would be shown two unrelated terms and told they are the mismatch.
+    /// </remarks>
+    internal void ForgetTerms()
+    {
+        _expected = null;
+        _actual = null;
+    }
 }
 
 /// <summary>Raised when checking exceeds its budget.</summary>
@@ -913,7 +933,6 @@ public sealed partial class TypeChecker
         // type and value were built by the reader and sit below this mark, and nothing else
         // created while checking outlives the answer.
         ExprArena.ArenaMark mark = _a.Mark();
-        bool completed = false;
         try
         {
             // The declared type must itself be a type.
@@ -935,17 +954,24 @@ public sealed partial class TypeChecker
             var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
             _env.Add(info);
             InvalidateEnvironmentCaches();
-            completed = true;
             return info;
+        }
+        catch (TypeCheckException ex) when (RollbackScratchPerDeclaration)
+        {
+            // The exception names the two terms that failed to match, and they are about to
+            // stop existing. Dropping the references is the honest option: they would otherwise
+            // be reused, and a caller explaining the failure would show two unrelated terms.
+            ex.ForgetTerms();
+            throw;
         }
         finally
         {
-            // Only on success, and this is not an optimization. A TypeCheckException carries the
-            // two ExprIds that failed to match, and the caller reads them to explain the failure.
-            // Rolling back on the way out would hand the diagnosis ids that have since been
-            // reused for other terms. Debris from a rejected declaration is kept deliberately:
-            // there are twelve such on `Init`, against fifty-seven thousand that succeed.
-            if (RollbackScratchPerDeclaration && completed)
+            // On every exit, including failure. Debris is not spread evenly across a library —
+            // it is concentrated in the declarations that do not finish. Exempting failures to
+            // protect their diagnostics was measured on `Init` and cost almost the entire
+            // saving: four declarations that exhaust their fuel had produced 231 million of the
+            // 237 million surviving nodes between them.
+            if (RollbackScratchPerDeclaration)
             {
                 DiscardAllTermCaches();
                 DropScratchDiagnostics(mark.Nodes);

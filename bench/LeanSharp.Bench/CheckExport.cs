@@ -113,8 +113,16 @@ public static class CheckExport
 
         if (Environment.GetEnvironmentVariable("LEANSHARP_ROLLBACK") is not null)
         {
-            tc.RollbackScratchPerDeclaration = true;
-            Console.WriteLine("  discarding each declaration's reduction debris");
+            // Tracing drills into the two terms a failure reported, and rollback discards
+            // exactly those. The two modes answer different questions; refusing the combination
+            // is better than printing a drill through terms that have been reused.
+            if (traced.Length > 0)
+                Console.WriteLine("  rollback declined: LEANSHARP_TRACE needs the failing terms kept");
+            else
+            {
+                tc.RollbackScratchPerDeclaration = true;
+                Console.WriteLine("  discarding each declaration's reduction debris");
+            }
         }
 
         int loadedNodes = file.Exprs.Count;
