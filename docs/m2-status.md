@@ -86,9 +86,30 @@ directly for both sides, and it holds — so the comparison is not broken in gen
 itself computes. Whatever is wrong is specific to comparing a folded recursive call against
 its own expansion.
 
-**Next step.** Compare those two majors in isolation, the same way this pair was isolated from
-the library. The probe already builds terms from library constants; extending it to compare a
-constant application against its own unfolding is a few lines.
+**The crux, measured.** Drilling the two reducts and comparing the majors directly:
+
+```
+  Nat.sub x y  whnf changes it   : True
+  Nat.sub x y  ==  its own whnf  : True      <- the invariant holds
+  majors defeq                   : False
+  whnf(rhs major) == lhs major   : False
+```
+
+So `Nat.sub x y` is definitionally equal to its own weak head normal form, and the right-hand
+major reduces to something that is *not* the left-hand major. The left major is not an
+unfolding of `Nat.sub x y` at all — it is the induction hypothesis, which `TryIota`
+**constructs** when it fires: for a recursive field the hypothesis is built as the recursor
+re-applied to the prefix arguments and that field.
+
+That is the place to look. The two terms are both below-towers over the same variable and
+should coincide, so either the hypothesis is assembled with a different argument prefix than
+the encoding expects, or the tower it is compared against carries a different motive. Both are
+checkable by printing the two side by side, which the probe is one accessor away from doing.
+
+Everything else has been eliminated: the encoding computes (`Nat.add` reduces correctly), the
+comparison is sound in general (self-defeq holds on both sides), it is not lazy-delta ordering
+(a full-normalization fallback was worth one declaration), and it is not cache poisoning
+(caching only positives was worth none and cost a sixth of throughput).
 
 ### 3. Recursor differences — closed as F-001, not fixable here
 
