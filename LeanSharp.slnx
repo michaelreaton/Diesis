@@ -5,6 +5,7 @@
   <Folder Name="/src/">
     <Project Path="src/LeanSharp.Core/LeanSharp.Core.csproj" />
     <Project Path="src/LeanSharp.Load/LeanSharp.Load.csproj" />
+    <Project Path="src/LeanSharp.Ref/LeanSharp.Ref.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/LeanSharp.Tests/LeanSharp.Tests.csproj" />

@@ -30,6 +30,39 @@ public sealed partial class TypeChecker
     internal void RegisterStructure(NameId inductiveName, NameId ctorName)
         => _structCtor[inductiveName.Value] = ctorName;
 
+    // ---- accessors for the reference kernel ------------------------------
+    //
+    // The naive kernel reimplements reduction, definitional equality and inference, but
+    // shares the metadata that was *derived from declarations* rather than chosen as a
+    // strategy. Duplicating that would test the copy rather than the kernel.
+
+    public bool TryStructureConstructor(NameId inductiveName, out NameId ctorName)
+        => _structCtor.TryGetValue(inductiveName.Value, out ctorName);
+
+    public bool IsQuotMk(NameId name) => !_quotMk.IsAnonymous && name == _quotMk;
+
+    /// <summary>Argument positions of the major premise and the lifted function, or (-1, -1).</summary>
+    public (int Major, int Function) QuotPositions(NameId name)
+    {
+        if (_quotLift.IsAnonymous) return (-1, -1);
+        if (name == _quotLift) return (5, 3);
+        if (name == _quotInd) return (4, 3);
+        return (-1, -1);
+    }
+
+    public bool TryNatConstructors(out NameId zero, out NameId succ)
+    {
+        zero = _nat?.Zero ?? NameId.Anonymous;
+        succ = _nat?.Succ ?? NameId.Anonymous;
+        return _nat is not null && !zero.IsAnonymous && !succ.IsAnonymous;
+    }
+
+    public bool TryLiteralType(LiteralKind kind, out NameId name)
+    {
+        name = kind == LiteralKind.Nat ? NatName : StringName;
+        return !name.IsAnonymous;
+    }
+
     /// <summary>
     /// The type of a structure projection.
     /// </summary>

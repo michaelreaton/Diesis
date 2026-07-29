@@ -301,6 +301,39 @@ public static class CheckExport
             Console.WriteLine();
         }
 
+        // Cross-check every admitted declaration with the naive kernel. Its only job is to
+        // disagree; a disagreement is a bug in the fast kernel's optimizations, which a
+        // library run cannot find on its own because it exercises the fast paths by
+        // definition.
+        if (Environment.GetEnvironmentVariable("LEANSHARP_CROSSCHECK") is not null)
+        {
+            var referee = new LeanSharp.Ref.RefChecker(env, file.Exprs, tc);
+            int agreed = 0, disagreed = 0, refBudget = 0;
+            var disagreements = new List<string>();
+
+            var swRef = Stopwatch.StartNew();
+            foreach (ConstantInfo info in env.Constants)
+            {
+                try { referee.Recheck(info); agreed++; }
+                catch (BudgetExceededException) { refBudget++; }
+                catch (TypeCheckException)
+                {
+                    disagreed++;
+                    if (disagreements.Count < reportTop)
+                        disagreements.Add(file.Names.Format(info.Name));
+                }
+            }
+            swRef.Stop();
+
+            Console.WriteLine($"Cross-check agreed   {agreed,6:N0}");
+            Console.WriteLine($"Cross-check differed {disagreed,6:N0}");
+            Console.WriteLine($"Cross-check budget   {refBudget,6:N0}   exceeded the naive kernel's fuel");
+            Console.WriteLine($"  in {swRef.Elapsed.TotalSeconds:F1}s");
+            if (disagreements.Count > 0)
+                Console.WriteLine($"  e.g. {string.Join(", ", disagreements)}");
+            Console.WriteLine();
+        }
+
         // A concrete end-to-end result: one real theorem, with what it rests on.
         if (checkedTheorems.Count > 0)
         {
