@@ -302,6 +302,43 @@ what ruled out every rule expressible over the data.*
 
 ---
 
+### F-002 — Large elimination admitted a field buried inside an index
+
+**Class:** BUG (this kernel) · **Arbiter:** the theory · **Status:** fixed, 5df02e3
+
+A proposition with one constructor may still eliminate into any universe when every non-proof
+field is *pinned down by the indices* — that is what lets `Eq` and `And` eliminate largely
+while `Exists` may not. This kernel tested whether the field **occurred inside** an index.
+Lean's kernel tests whether the field **is** one.
+
+The difference is not stylistic. For
+
+```lean
+inductive Foo : Nat → Prop | mk (n : Nat) : Foo (n % 2)
+```
+
+`mk 0` and `mk 2` both prove `Foo 0`, so they are definitionally equal by proof irrelevance,
+and a recursor eliminating into `Type` would extract `0` from one and `2` from the other. The
+occurrence test admits it. A kernel cannot know whether the function wrapping the field is
+injective, so only a field that is literally an index is determined by the index.
+
+`Int.NonNeg`, whose constructor is `mk (n : Nat) : NonNeg (Int.ofNat n)`, is the case in Lean
+core — and `Int.ofNat` *is* injective, so the declaration is morally a subsingleton and nothing
+false could actually be derived from it. That is precisely why it survived: the bug shows up
+first as a *recursor universe mismatch* against Lean, not as an accepted falsehood.
+
+**The point worth recording is the corpus size.** The defect was invisible across 3,268
+declarations of `Init.Core` and appeared immediately in the 57,977 of `Init`, where it was the
+head of a cascade of 19,706 dependent failures. This is the concrete form of the argument in
+§7: checking a library exercises composite verdicts, and a rule that is wrong only on shapes
+the library happens not to contain is not tested by checking it. It also supports Carneiro's
+assessment quoted in the README — a kernel can check a substantial corpus with an unsound
+elimination rule and report nothing.
+
+*Discovered by scaling the corpus, not by reasoning about the rule.*
+
+---
+
 ## 10. Reproducibility contract
 
 Every published result carries, and CI enforces the presence of:
