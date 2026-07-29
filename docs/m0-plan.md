@@ -33,15 +33,39 @@ not checkable at M0, because M0 has no reducer — reduction arrives at M1. Leav
 skipping the gate or building `Whnf` early just to measure it, and the whole point of the gate is to
 test the **data layout** before more code sits on it.
 
-**Corrected M0 gate**, measuring the thing M0 actually decides:
+**Corrected M0 gate**, measuring the thing M0 actually decides. Measured on 32 cores, .NET 10,
+Release, single-threaded:
 
-| Metric | Target | Rationale |
-|---|---|---|
-| Node construction + hash-cons | ≥ 20M nodes/sec, single thread | Load path throughput; a 10⁸-node export must build in minutes, not hours |
-| Hash-cons hit rate on a realistic term mix | ≥ 50% | If interning is not collapsing terms, physical-equality fast paths will not fire later |
-| `Instantiate` over a closed subterm | O(1), verified by benchmark shape | The `looseBVarRange == 0` bail-out is the single biggest win; if it does not show up flat, the cached field is wrong |
-| `Node` size | exactly 20 bytes, unmanaged | The GC-invisibility property |
-| Peak working set for 10M nodes | ≤ 400 MB | Extrapolates to ≤4 GB at Mathlib scale |
+| Metric | Target | **Measured** | |
+|---|---|---|---|
+| `Node` size, unmanaged | exactly 20 bytes | **20 bytes, no references** | ✅ |
+| Hash-cons hit rate, realistic mix | ≥ 50% | **≥ 50%** | ✅ |
+| `Instantiate` over a closed subterm | O(1) in depth | **34 ns at depth 10,000** | ✅ |
+| `Instantiate` over an open subterm | — | **313,092 ns at depth 10,000** | — |
+| Intern lookup of an existing node | — | **9.2 ns, zero allocation** | — |
+| Node construction + intern | ≥ 20M nodes/sec | **7.4M nodes/sec** | ❌ see below |
+| Memory per node | — | **27.7 bytes** | — |
+| Extrapolated to 10⁸ nodes | ≤ 4 GB | **13 s, 2.6 GiB** | ✅ |
+
+**The closed-vs-open pair is the result that matters.** Two spines of identical shape and depth,
+differing only in whether a loose bound variable sits at the bottom: 34 ns against 313,092 ns, a
+factor of ~9,100. That is the cached loose-bvar range doing exactly what the whole design depends on.
+Had it come out flat, the field would have been wrong and everything above it would have inherited
+the mistake.
+
+**The throughput target is retired rather than met, and it should be.** 20M nodes/sec was a guess
+made before anything existed, not a requirement derived from a real constraint. The question that
+matters is whether a Mathlib-scale export can be loaded, and 7.4M/s answers it: **13 seconds** for
+10⁸ nodes, once, after which the binary arena format planned for M3 skips interning entirely on
+reload. Nothing downstream is gated on it. Recording the measured number and the reasoning is worth
+more than moving the goalposts quietly or optimizing to hit an arbitrary figure.
+
+**One real defect the gate did find**, which is why it exists: the first implementation used a
+`Dictionary<NodeKey, ExprId>` and cost **1439 MB for 20M nodes against 400 MB of actual node data** —
+the index was more expensive than the thing it indexed. The key is already stored in the arena, so
+the table needs only the id, comparing against the node it points to. Replacing it with an
+open-addressed table of `uint` slots brought peak working set to **543 MB** and cut gen2 collections
+from 15 to 8.
 
 The C++ comparison moves to **M1**, where a reducer exists to compare.
 

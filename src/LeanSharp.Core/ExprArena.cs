@@ -80,8 +80,6 @@ public readonly struct LiteralValue
 /// </remarks>
 public sealed class ExprArena
 {
-    private readonly record struct NodeKey(ExprKind Tag, BinderInfo Binder, uint A, uint B, uint C);
-
     private readonly int _blockShift;
     private readonly int _blockSize;
     private readonly uint _blockMask;
@@ -89,7 +87,17 @@ public sealed class ExprArena
     private Node[][] _blocks;
     private int _count;
 
-    private readonly Dictionary<NodeKey, ExprId> _intern = new();
+    // Open-addressed intern table holding ExprId+1, with 0 meaning empty.
+    //
+    // Deliberately not a Dictionary<NodeKey, ExprId>. The key is already stored in the arena,
+    // so storing it again in the table doubles the cost of every node. Measured at 20M nodes:
+    // a keyed dictionary cost ~1040 MB against 400 MB of actual node data, making the index
+    // more expensive than the thing it indexes. Storing only the id and comparing against the
+    // arena node brings the table to 4 bytes per slot and improves locality besides.
+    private uint[] _internSlots;
+    private int _internCount;
+    private uint _internMask;
+
     private readonly LevelArena _levels;
 
     // Side tables. None of this may ever move into Node.
@@ -103,17 +111,31 @@ public sealed class ExprArena
 
     private readonly record struct LiteralKey(LiteralKind Kind, bool IsBig, ulong Small, BigInteger Big, string? Str);
 
-    public ExprArena(LevelArena levels, int blockShift = 16)
+    /// <param name="expectedNodes">
+    /// Sizes the intern table up front. Growing it rehashes every entry and allocates on the
+    /// large object heap, so a caller that knows the scale — the export reader does, from the
+    /// file size — should say so rather than pay for a dozen doublings.
+    /// </param>
+    public ExprArena(LevelArena levels, int blockShift = 16, int expectedNodes = 0)
     {
         ArgumentNullException.ThrowIfNull(levels);
         if (blockShift is < 8 or > 24)
             throw new ArgumentOutOfRangeException(nameof(blockShift), blockShift, "Block shift must be in 8..24.");
+        if (expectedNodes < 0)
+            throw new ArgumentOutOfRangeException(nameof(expectedNodes));
 
         _levels = levels;
         _blockShift = blockShift;
         _blockSize = 1 << blockShift;
         _blockMask = (uint)(_blockSize - 1);
         _blocks = new Node[4][];
+
+        // Round up to a power of two with headroom for the 70% load factor.
+        int slots = 1 << 12;
+        long wanted = (long)(expectedNodes / 0.7) + 1;
+        while (slots < wanted && slots < (1 << 30)) slots <<= 1;
+        _internSlots = new uint[slots];
+        _internMask = (uint)slots - 1;
 
         // Index 0 of the level-list table is the empty list, so a monomorphic constant
         // needs no allocation at all.
@@ -306,16 +328,78 @@ public sealed class ExprArena
 
     private ExprId Mk(ExprKind tag, BinderInfo binder, uint a, uint b, uint c)
     {
-        var key = new NodeKey(tag, binder, a, b, c);
-        if (_intern.TryGetValue(key, out ExprId existing))
-            return existing;
+        uint slot = Probe(tag, binder, a, b, c, out bool found);
+        if (found)
+            return new ExprId(_internSlots[slot] - 1);
 
         (ExprFlags flags, uint loose) = Derive(tag, a, b, c);
 
         var id = new ExprId((uint)_count);
         Append(new Node(tag, binder, flags, loose, a, b, c));
-        _intern.Add(key, id);
+
+        _internSlots[slot] = id.Value + 1;
+        _internCount++;
+
+        // Grow at 70% load; linear probing degrades sharply beyond that.
+        if (_internCount * 10 >= (_internMask + 1) * 7)
+            GrowIntern();
+
         return id;
+    }
+
+    /// <summary>
+    /// Finds the slot for a node, either its existing one or the empty slot it belongs in.
+    /// </summary>
+    private uint Probe(ExprKind tag, BinderInfo binder, uint a, uint b, uint c, out bool found)
+    {
+        uint i = Hash(tag, binder, a, b, c) & _internMask;
+        while (true)
+        {
+            uint entry = _internSlots[i];
+            if (entry == 0) { found = false; return i; }
+
+            ref readonly Node n = ref At(entry - 1);
+            if (n.Tag == tag && n.Binder == binder && n.A == a && n.B == b && n.C == c)
+            {
+                found = true;
+                return i;
+            }
+
+            i = (i + 1) & _internMask;
+        }
+    }
+
+    private static uint Hash(ExprKind tag, BinderInfo binder, uint a, uint b, uint c)
+    {
+        // FNV-1a over the five key fields. Cheap, and the avalanche is good enough that
+        // linear probing stays short on the highly repetitive shapes real proof terms have.
+        const ulong Prime = 1099511628211UL;
+        ulong h = 14695981039346656037UL;
+        h = (h ^ (byte)tag) * Prime;
+        h = (h ^ (byte)binder) * Prime;
+        h = (h ^ a) * Prime;
+        h = (h ^ b) * Prime;
+        h = (h ^ c) * Prime;
+        return (uint)(h ^ (h >> 32));
+    }
+
+    private void GrowIntern()
+    {
+        uint[] old = _internSlots;
+        var grown = new uint[old.Length * 2];
+        _internSlots = grown;
+        _internMask = (uint)grown.Length - 1;
+
+        for (int i = 0; i < old.Length; i++)
+        {
+            uint entry = old[i];
+            if (entry == 0) continue;
+
+            ref readonly Node n = ref At(entry - 1);
+            uint j = Hash(n.Tag, n.Binder, n.A, n.B, n.C) & _internMask;
+            while (grown[j] != 0) j = (j + 1) & _internMask;
+            grown[j] = entry;
+        }
     }
 
     /// <summary>
