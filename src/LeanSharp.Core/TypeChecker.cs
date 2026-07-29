@@ -677,7 +677,17 @@ public sealed partial class TypeChecker
     }
 
     private int _fallbackDepth;
-    private const int MaxFallbackDepth = 4;
+    /// <summary>
+    /// How deep the normalize-both-sides fallback may nest. Settable so it can be switched
+    /// off and the difference measured.
+    /// </summary>
+    /// <remarks>
+    /// The fallback is bounded in <i>depth</i>, but one invocation is unbounded in <i>cost</i>:
+    /// normalizing `Nat.add 2^31 x` for opaque `x` cannot use the literal acceleration, so it
+    /// unfolds into structural recursion and walks 2^31 successors. Whether that is what the
+    /// four exhausted declarations are paying for is a question this setting answers.
+    /// </remarks>
+    public int MaxFallbackDepth { get; set; } = 4;
 
     private bool IsDefEqBinder(ExprId x, ExprId y)
     {

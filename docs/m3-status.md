@@ -131,12 +131,17 @@ Unary     980,005   longest Nat.succ chain folded, producer is a App
   an expensive proof.
 - It is provoked by one of the four already reported, which is the useful half: the pathology is
   **confined to them** rather than lurking under declarations that happened to stay cheap.
-- The thing producing successors is an **application with a non-constant head** — so not a
-  missing acceleration on some named function, which is what the shape of the problem suggests
-  and what would have been guessed.
+- The thing producing successors is `Nat.add`'s `Nat.rec`/`Nat.below` structural form applied to
+  the literal 2147482624 — that is 2³¹ less the 1024 successors already walked.
 
-That last point is why it was measured. The cause is still open, and the honest statement is that
-its shape is now known and its identity is not.
+The cause is [F-004](conformance-protocol.md#f-004--the-normalize-both-sides-fallback-buys-5928-declarations-and-costs-4).
+The kernel is normalizing `Nat.add 2147483648 (BitVec.toNat 32 (Int32.toBitVec f))` for a free
+`f`. Literal acceleration needs **both** arguments to be numerals, so it cannot fire, and the
+definition unfolds into structural recursion that iota walks one successor at a time.
+
+Disabling the normalize-both-sides fallback removes all four — and loses 5,928 other
+declarations. Both numbers are measured, the trade-off is real, and the repair is left open
+rather than guessed at, for the reasons recorded in F-004.
 
 `TypeChecker.FuelPerDeclaration` is settable and the driver reads `LEANSHARP_FUEL`, so the
 question stays measurable rather than arguable. Raising it is not the answer: at 2×10⁹ the run

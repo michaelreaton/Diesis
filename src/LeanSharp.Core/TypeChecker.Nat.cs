@@ -79,6 +79,7 @@ public sealed partial class TypeChecker
         long chain = 0;
         NameId under = NameId.Anonymous;
         ExprKind underKind = default;
+        ExprId underTerm = default;
 
         try
         {
@@ -116,6 +117,7 @@ public sealed partial class TypeChecker
                     {
                         under = HeadConstOf(args[0]);
                         underKind = _a.Kind(args[0]);
+                        underTerm = args[0];
                     }
 
                     e = Whnf(args[0]);
@@ -134,6 +136,7 @@ public sealed partial class TypeChecker
                 LongestNatChain = chain;
                 LongestNatChainUnder = under;
                 LongestNatChainKind = underKind;
+                LongestNatChainTerm = underTerm;
             }
         }
     }
@@ -159,6 +162,14 @@ public sealed partial class TypeChecker
     /// kernel's own one-deep numeral expansion is feeding the chain it then walks back.
     /// </remarks>
     public ExprKind LongestNatChainKind { get; private set; }
+
+    /// <summary>The term that was producing successors, for the caller to print.</summary>
+    /// <remarks>
+    /// The kernel carries no name table and cannot render this itself. Handing back the id is
+    /// what lets the driver say what the thing actually is — the alternative, twice now, was
+    /// to reason about what it probably was and be wrong.
+    /// </remarks>
+    public ExprId LongestNatChainTerm { get; private set; }
 
     /// <summary>The constant at the head of an application spine, without allocating.</summary>
     private NameId HeadConstOf(ExprId e)

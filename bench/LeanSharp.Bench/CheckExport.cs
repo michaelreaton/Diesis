@@ -104,6 +104,13 @@ public static class CheckExport
             Console.WriteLine($"  fuel per declaration set to {fuelValue:N0}");
         }
 
+        if (Environment.GetEnvironmentVariable("LEANSHARP_FALLBACK") is { } fbText
+            && int.TryParse(fbText, out int fbValue))
+        {
+            tc.MaxFallbackDepth = fbValue;
+            Console.WriteLine($"  normalize-both-sides fallback depth set to {fbValue}");
+        }
+
         int assumed = 0, checkedOk = 0, failed = 0, budget = 0;
         var budgetNames = new List<string>();
         long worstChain = 0;
@@ -350,6 +357,11 @@ public static class CheckExport
                               : ""));
         if (worstChainDecl.Length > 0)
             Console.WriteLine($"  while checking {worstChainDecl}");
+        if (tc.LongestNatChain > 0)
+        {
+            var chainPp = new Printer(file.Exprs, file.Names);
+            Console.WriteLine($"  producer: {chainPp.Print(tc.LongestNatChainTerm)}");
+        }
         if (budgetNames.Count > 0)
             Console.WriteLine($"  {string.Join(", ", budgetNames.GetRange(0, Math.Min(12, budgetNames.Count)))}");
         Console.WriteLine($"Total     {total,7:N0}   in {sw.Elapsed.TotalSeconds:F1}s " +
