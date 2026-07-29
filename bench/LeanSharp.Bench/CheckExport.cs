@@ -98,6 +98,7 @@ public static class CheckExport
         });
 
         int assumed = 0, checkedOk = 0, failed = 0, budget = 0;
+        var budgetNames = new List<string>();
         int inductivesChecked = 0, unsupportedInductives = 0, recursorsMatched = 0, recursorsMismatched = 0;
         int kFlagMismatches = 0;
         var kMismatchNames = new List<string>();
@@ -247,6 +248,12 @@ public static class CheckExport
             catch (BudgetExceededException)
             {
                 budget++;
+
+                // Named, not just counted. "Ran out of fuel" is a distinct verdict from
+                // "rejected" — it is the EXHAUSTED of the four-valued answer — and a verdict
+                // nobody can attribute to a declaration is not a result anyone can act on.
+                // These also do not enter the environment, so they head their own cascades.
+                budgetNames.Add(file.Names.Format(decl.Name));
             }
             catch (InductiveException ex)
             {
@@ -313,6 +320,8 @@ public static class CheckExport
         Console.WriteLine($"Assumed   {assumed,7:N0}   axioms, quotients, and inductive machinery (M2)");
         Console.WriteLine($"Failed    {failed,7:N0}");
         Console.WriteLine($"Budget    {budget,7:N0}   exceeded their fuel");
+        if (budgetNames.Count > 0)
+            Console.WriteLine($"  {string.Join(", ", budgetNames.GetRange(0, Math.Min(12, budgetNames.Count)))}");
         Console.WriteLine($"Total     {total,7:N0}   in {sw.Elapsed.TotalSeconds:F1}s " +
                           $"({total / Math.Max(sw.Elapsed.TotalSeconds, 1e-9):N0}/s)");
         Console.WriteLine();

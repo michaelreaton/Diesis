@@ -58,19 +58,27 @@ seriously.
 
 ## Status
 
-**M2 complete.** The kernel checks **every declaration in Lean core** — 3,249 verified, 19 genuine
-axioms and quotients, **zero failures**. It generates recursors identical to Lean's on 189 of 193
-inductives, agrees with Lean on 193 of 193 K flags, and is cross-checked by a second kernel
-written without any of its optimizations.
+**M3 in progress — scaled to all of `Init`.** The kernel checks **57,335 of 57,370 declarations**,
+with 19 genuine axioms and quotients, 4 that exhaust their reduction budget, and 12 failures all
+cascading from those 4. It generates recursors identical to Lean's on 592 of 614 inductives,
+agrees with Lean on 614 of 614 K flags, and is cross-checked by a second kernel written without
+any of its optimizations.
 
-One nested family, `Lean.Syntax`, has its recursors taken from the export rather than generated.
-Those constants are marked trusted and appear in the **axiom closure** of anything that uses them,
-so a proof depending on them says so.
+**Scaling 17× past Lean core found three defects that Lean core could not — one of them unsound.**
+Large elimination for propositions accepted a constructor field that merely *occurred inside* an
+index rather than *being* one, which would let a recursor extract data from a proof. `Int.NonNeg`
+is the case in Lean core; `Int.ofNat` is injective, so nothing false was derivable, and that is
+precisely why a full clean run of the smaller corpus reported nothing. It is recorded as
+[F-002](docs/conformance-protocol.md).
 
-See [`docs/m2-status.md`](docs/m2-status.md) for the measured state, what is checked versus
-trusted, and the remaining work. The first revision and its gate are in
-[`docs/m0-plan.md`](docs/m0-plan.md).
+That is this project's thesis arriving on schedule, pointed at itself: checking a library
+exercises composite verdicts, and a rule wrong only on shapes the library does not contain is not
+tested by checking it.
 
-Zero failures is a coverage result, not a soundness claim, and it is the least interesting figure
-in that document. A kernel that checked an entire library while accepting `Type : Type` would be
-worthless — the soundness evidence is separate and described there.
+See [`docs/m3-status.md`](docs/m3-status.md) for the measured state, what is checked versus
+trusted, and the remaining work; [`docs/m2-status.md`](docs/m2-status.md) for the Lean core
+result it replaces. The first revision and its gate are in [`docs/m0-plan.md`](docs/m0-plan.md).
+
+A declaration count is a coverage result, not a soundness claim. A kernel that checked an entire
+library while accepting `Type : Type` would be worthless — the soundness evidence is separate and
+described there.
