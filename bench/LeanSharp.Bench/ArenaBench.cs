@@ -1,0 +1,89 @@
+using System;
+using BenchmarkDotNet.Attributes;
+using LeanSharp;
+
+namespace LeanSharp.Bench;
+
+/// <summary>
+/// The M0 data-layout gate.
+/// </summary>
+/// <remarks>
+/// M0 has no reducer, so there is nothing yet to compare against the C++ kernel. What M0
+/// actually decides is whether the arena representation can carry a 10^8-node export at all,
+/// and that is what these measure: construction throughput, intern lookup, and whether the
+/// cached loose-bvar range really does make substitution over a closed subterm constant time.
+/// </remarks>
+[MemoryDiagnoser]
+[SimpleJob(warmupCount: 2, iterationCount: 5)]
+public class ArenaBench
+{
+    private const int N = 100_000;
+
+    private NameTable _names = null!;
+    private LevelArena _levels = null!;
+    private ExprArena _arena = null!;
+    private ExprId _f;
+    private ExprId _closedDeep;
+    private ExprId _openDeep;
+    private ExprId _arg;
+
+    [GlobalSetup]
+    public void Setup()
+    {
+        _names = new NameTable();
+        _levels = new LevelArena();
+        _arena = new ExprArena(_levels, blockShift: 18);
+
+        _f = _arena.Const(_names.FromParts("f"), ReadOnlySpan<LevelId>.Empty);
+        _arg = _arena.Const(_names.FromParts("c"), ReadOnlySpan<LevelId>.Empty);
+
+        // Two spines of equal size. The open one ends in a loose bound variable so that
+        // substitution must walk it; the closed one cannot be affected and should be
+        // returned untouched.
+        ExprId open = _arena.BVar(0);
+        ExprId closed = _arg;
+        for (int i = 0; i < 10_000; i++)
+        {
+            open = _arena.App(_f, open);
+            closed = _arena.App(_f, closed);
+        }
+
+        _openDeep = open;
+        _closedDeep = closed;
+    }
+
+    /// <summary>Construction of distinct nodes: the load path's throughput ceiling.</summary>
+    [Benchmark(OperationsPerInvoke = N)]
+    public int ConstructDistinctNodes()
+    {
+        var levels = new LevelArena();
+        var arena = new ExprArena(levels, blockShift: 18);
+        ExprId f = arena.Const(new NameId(0), ReadOnlySpan<LevelId>.Empty);
+
+        for (int i = 0; i < N; i++)
+            arena.App(f, arena.BVar((uint)i));
+
+        return arena.Count;
+    }
+
+    /// <summary>Re-offering nodes that already exist: the intern-lookup path.</summary>
+    [Benchmark(OperationsPerInvoke = N)]
+    public int InternExistingNodes()
+    {
+        int last = 0;
+        for (int i = 0; i < N; i++)
+            last = (int)_arena.App(_f, _arena.BVar((uint)(i % 64))).Value;
+        return last;
+    }
+
+    /// <summary>
+    /// Substitution over a 10,000-deep term with no loose variables. The cached loose-bvar
+    /// range should make this constant time regardless of depth.
+    /// </summary>
+    [Benchmark]
+    public ExprId InstantiateOverClosedSpine() => Subst.Instantiate1(_arena, _closedDeep, _arg);
+
+    /// <summary>The same shape, but with a loose variable at the bottom, so it must walk.</summary>
+    [Benchmark]
+    public ExprId InstantiateOverOpenSpine() => Subst.Instantiate1(_arena, _openDeep, _arg);
+}
