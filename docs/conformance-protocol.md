@@ -385,6 +385,61 @@ kernel exists to surface.
 
 ---
 
+### F-004 — The normalize-both-sides fallback buys 5,928 declarations and costs 4
+
+**Class:** UNDER-SPECIFIED (a strategy choice, not a rule) · **Arbiter:** measurement · **Status:** characterized, open
+
+The clearest instance so far of the thesis in §0: every kernel is a sound underapproximation, and
+this is a knob that moves *which* one, with both sides measured.
+
+Lazy delta chooses a side to unfold by definition height. It is a heuristic, and on long chains
+of class projections it can walk one side past the point where the two would have met, so this
+kernel falls back to plain weak head normalization of both sides. That fallback is bounded in
+**depth** — four — but a single invocation is unbounded in **cost**.
+
+On `Init`, with everything else held fixed:
+
+| | fallback on | fallback off |
+|---|---|---|
+| Checked | 57,335 | 51,427 |
+| Failed | 12 | 5,928 |
+| Exhausted | 4 | 0 |
+| Longest `Nat.succ` chain | 980,005 | 2,048 |
+| Wall clock | 444.9s | 266.3s |
+
+The four exhausted declarations are the size of a polymorphic range over `Int32`/`Int64`. What
+the fallback normalizes there is
+
+```
+Nat.add 2147483648 (BitVec.toNat 32 (Int32.toBitVec f))
+```
+
+with `f` a free variable. Literal acceleration requires **both** arguments to be numerals, so it
+cannot fire; the definition unfolds into its `Nat.rec`/`Nat.below` structural form, and iota then
+walks 2³¹ successors one at a time.
+
+Neither mechanism is wrong. Literal acceleration is necessary — unary arithmetic is unusable at
+scale. Structural unfolding is the correct fallback when acceleration does not apply. The cliff is
+in their *interaction*, and it is reachable by any kernel that has both, which is every kernel on
+the map.
+
+**Why it is left open rather than fixed.** The obvious repairs each trade a measured good for an
+unmeasured one. Removing the fallback loses 5,928 declarations. Giving it a sub-budget and
+returning *false* on exhaustion conflates EXHAUSTED with FALSE, which is the failure §1 exists to
+prevent and would manufacture false rejections. Capping the literal that iota may expand is sound
+— refusing to reduce always is — but silently changes which terms are comparable, and the right
+cap is not something to guess at.
+
+**For the map.** A conformance suite should record *which* strategy a kernel uses here, not only
+its verdicts, because two kernels can agree on every declaration in a library and still disagree
+about this — and the disagreement only shows up on inputs the library happens not to contain.
+That is the same shape as [F-002](#f-002--large-elimination-admitted-a-field-buried-inside-an-index).
+
+*Discovered by printing the term rather than reasoning about it: the producer was guessed to be a
+constant, then a literal, and is a recursor application.*
+
+---
+
 ## 10. Reproducibility contract
 
 Every published result carries, and CI enforces the presence of:
