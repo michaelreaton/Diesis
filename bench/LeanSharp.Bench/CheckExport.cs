@@ -350,6 +350,12 @@ public static class CheckExport
             Console.WriteLine();
         }
 
+        // Probe a specific reduction against the real environment. Building the term from
+        // library constants and an opaque variable isolates one question — does this compute,
+        // and to what — from the three thousand declarations around it.
+        if (Environment.GetEnvironmentVariable("LEANSHARP_PROBE") is { } probe && probe.Length > 0)
+            Probe(tc, file, probe);
+
         // A concrete end-to-end result: one real theorem, with what it rests on.
         if (checkedTheorems.Count > 0)
         {
@@ -556,6 +562,143 @@ public static class CheckExport
     }
 
     private static string Shorten(string s) => s.Length <= 150 ? s : s[..150] + "…";
+
+    /// <summary>
+    /// Explains why a term is in weak head normal form, following the chain of blocked
+    /// reductions inward.
+    /// </summary>
+    /// <remarks>
+    /// A stuck recursor is blocked by its major premise; a stuck projection by its target.
+    /// Each of those is usually stuck for the same reason one level down, so the useful
+    /// answer is the innermost blocker, not the outermost.
+    /// </remarks>
+    private static void WhyStuck(TypeChecker tc, ExportFile file, Printer pp, ExprId e, int depth)
+    {
+        if (depth > 8) { Console.WriteLine($"{Pad(depth)}(deeper)"); return; }
+
+        ExprArena a = file.Exprs;
+        (ExprId head, List<ExprId> args) = Spine(a, e);
+        string pad = Pad(depth);
+
+        if (a.Kind(head) == ExprKind.Proj)
+        {
+            ExprId target = tc.Whnf(a.ProjExpr(head));
+            Console.WriteLine($"{pad}projection .{a.ProjIndex(head)} of {file.Names.Format(a.ProjStruct(head))} " +
+                              $"is blocked by its target");
+            WhyStuck(tc, file, pp, target, depth + 1);
+            return;
+        }
+
+        if (a.Kind(head) != ExprKind.Const)
+        {
+            Console.WriteLine($"{pad}head is {a.Kind(head)}, which cannot reduce further");
+            return;
+        }
+
+        NameId name = a.ConstName(head);
+
+        if (tc.FindRecursor(name) is { } rec)
+        {
+            if (args.Count < rec.Arity)
+            {
+                Console.WriteLine($"{pad}{file.Names.Format(name)} is under-applied " +
+                                  $"({args.Count} of {rec.Arity}); no major premise");
+                return;
+            }
+
+            Console.WriteLine($"{pad}{file.Names.Format(name)} is blocked by its major premise");
+            WhyStuck(tc, file, pp, tc.Whnf(args[rec.MajorPosition]), depth + 1);
+            return;
+        }
+
+        if (tc.FindConstructor(name) is { } ctor)
+        {
+            Console.WriteLine($"{pad}{file.Names.Format(name)} is a constructor of " +
+                              $"{file.Names.Format(ctor.InductiveName)} with {args.Count} arguments " +
+                              $"(expects {ctor.NumParams} + {ctor.NumFields}) — this should have reduced");
+            return;
+        }
+
+        ConstantInfo? info = tc.Environment.Find(name);
+        string what = info is null ? "not in the environment"
+            : info.Value is null ? $"{info.Kind} with no value, so delta cannot unfold it"
+            : $"{info.Kind}, reducibility {info.Reducibility}";
+
+        Console.WriteLine($"{pad}{file.Names.Format(name)}: {what}");
+    }
+
+    private static string Pad(int depth) => new(' ', 4 + depth * 2);
+
+    /// <summary>
+    /// Reduces <c>f a (Nat.succ b)</c> for a named binary Nat function and two opaque
+    /// variables, and reports what it becomes.
+    /// </summary>
+    /// <remarks>
+    /// The failing comparisons all have the same shape: a recursive Nat function applied to
+    /// a successor, which should step once and expose the recursive call. Asking that
+    /// directly says whether the machinery computes at all, which is a different question
+    /// from whether two large types happen to match.
+    /// </remarks>
+    private static void Probe(TypeChecker tc, ExportFile file, string fnName)
+    {
+        var pp = new Printer(file.Exprs, file.Names);
+        ExprArena a = file.Exprs;
+
+        NameId fn = file.Names.FromParts(fnName.Split('.'));
+        if (!tc.Environment.Contains(fn))
+        {
+            Console.WriteLine($"PROBE {fnName}: not in the environment");
+            return;
+        }
+
+        NameId nat = file.Names.FromParts("Nat");
+        NameId succ = file.Names.FromParts("Nat", "succ");
+        ExprId natC = a.Const(nat, ReadOnlySpan<LevelId>.Empty);
+
+        // Two opaque inhabitants, so nothing can be decided by computing on numerals.
+        NameId x = file.Names.FromParts("probeX");
+        NameId y = file.Names.FromParts("probeY");
+        if (!tc.Environment.Contains(x)) tc.AddDeclaration(ConstantKind.Axiom, x, [], natC, null);
+        if (!tc.Environment.Contains(y)) tc.AddDeclaration(ConstantKind.Axiom, y, [], natC, null);
+
+        ExprId xc = a.Const(x, ReadOnlySpan<LevelId>.Empty);
+        ExprId yc = a.Const(y, ReadOnlySpan<LevelId>.Empty);
+        ExprId succY = a.App(a.Const(succ, ReadOnlySpan<LevelId>.Empty), yc);
+
+        ExprId term = a.App(a.App(a.Const(fn, ReadOnlySpan<LevelId>.Empty), xc), succY);
+
+        Console.WriteLine($"PROBE {fnName} probeX (Nat.succ probeY)");
+        tc.ResetFuel();
+
+        try
+        {
+            List<(TypeChecker.ReductionRule Rule, ExprId Term)> steps = tc.ExplainWhnf(term, 100000);
+            Console.WriteLine($"  {steps.Count} reduction steps");
+            if (steps.Count > 0)
+            {
+                ExprId end = steps[^1].Term;
+                Console.WriteLine($"  ends at: {Shorten(pp.Print(end))}");
+
+                // Why it is stuck matters more than what it looks like. For a recursor the
+                // answer is nearly always the arity or the shape of the major premise.
+                WhyStuck(tc, file, pp, end, 0);
+
+            }
+
+            var counts = new Dictionary<TypeChecker.ReductionRule, int>();
+            foreach ((TypeChecker.ReductionRule rule, ExprId _) in steps)
+                counts[rule] = counts.TryGetValue(rule, out int n) ? n + 1 : 1;
+
+            foreach (KeyValuePair<TypeChecker.ReductionRule, int> kv in counts)
+                Console.WriteLine($"    {kv.Value,6:N0}  {kv.Key}");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"  threw {ex.GetType().Name}: {Truncate(ex.Message)}");
+        }
+
+        Console.WriteLine();
+    }
 
     private static string Truncate(string s)
         => s.Length <= 76 ? s : s[..76] + "...";
