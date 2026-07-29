@@ -70,6 +70,21 @@ public sealed partial class TypeChecker
         if (rec is null || args.Count < rec.Arity) return false;
 
         ExprId major = Whnf(args[rec.MajorPosition]);
+
+        // A recursor applied to a numeral must still compute, so the literal is rewritten
+        // one constructor deep first.
+        if (TryExpandNatLit(major, out ExprId expandedMajor)) major = Whnf(expandedMajor);
+
+        // K-like reduction. For a subsingleton such as Eq there is exactly one constructor
+        // and no fields, so any proof of `a = a` is definitionally the reflexivity proof
+        // whether or not it is written as one. Without this, `Eq.rec` applied to an opaque
+        // hypothesis never computes, and a large fraction of real proofs stop dead.
+        if (rec.IsK && _a.Kind(major) != ExprKind.Const && !IsConstructorApplication(major))
+        {
+            if (TryCanonicalConstructor(rec, args[rec.MajorPosition], out ExprId canonical))
+                major = canonical;
+        }
+
         (ExprId ctorHead, List<ExprId> ctorArgs) = SpineOf(major);
         if (_a.Kind(ctorHead) != ExprKind.Const) return false;
 
@@ -108,6 +123,49 @@ public sealed partial class TypeChecker
             reduct = _a.App(reduct, args[i]);
 
         result = reduct;
+        return true;
+    }
+
+    private bool IsConstructorApplication(ExprId e)
+    {
+        (ExprId head, List<ExprId> _) = SpineOf(e);
+        return _a.Kind(head) == ExprKind.Const && FindConstructor(_a.ConstName(head)) is not null;
+    }
+
+    /// <summary>
+    /// For a subsingleton eliminator, rebuilds the unique constructor application inhabiting
+    /// the major premise's type.
+    /// </summary>
+    /// <remarks>
+    /// Only sound because the inductive is a proposition with a single field-free
+    /// constructor: every inhabitant of the type is definitionally that constructor, so
+    /// substituting it changes nothing. The constructed term's type is checked against the
+    /// major premise's own type rather than assumed to match, since the indices have to agree.
+    /// </remarks>
+    private bool TryCanonicalConstructor(RecursorMeta rec, ExprId major, out ExprId canonical)
+    {
+        canonical = default;
+        if (rec.CtorNames.Length != 1 || rec.CtorFieldCounts[0] != 0) return false;
+
+        ExprId majorType;
+        try { majorType = Whnf(Infer(major)); }
+        catch (TypeCheckException) { return false; }
+
+        (ExprId head, List<ExprId> args) = SpineOf(majorType);
+        if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != rec.InductiveName) return false;
+        if (args.Count < rec.NumParams) return false;
+
+        ExprId ctorApp = _a.Const(rec.CtorNames[0], _a.ConstLevels(head));
+        for (int i = 0; i < rec.NumParams; i++)
+            ctorApp = _a.App(ctorApp, args[i]);
+
+        try
+        {
+            if (!IsDefEq(Infer(ctorApp), majorType)) return false;
+        }
+        catch (TypeCheckException) { return false; }
+
+        canonical = ctorApp;
         return true;
     }
 

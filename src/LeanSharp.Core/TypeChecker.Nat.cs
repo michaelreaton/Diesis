@@ -1,0 +1,200 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+
+namespace LeanSharp;
+
+/// <summary>
+/// The constants the kernel special-cases for <c>Nat</c>.
+/// </summary>
+/// <remarks>
+/// Supplied by the caller because the kernel carries no name table. Every accelerated
+/// operation stands in for a definition the kernel would otherwise unfold, so each one is
+/// trusted code and must agree with the unary interpretation exactly.
+/// </remarks>
+public sealed class NatOps
+{
+    public NameId Zero { get; init; }
+    public NameId Succ { get; init; }
+    public NameId Add { get; init; }
+    public NameId Sub { get; init; }
+    public NameId Mul { get; init; }
+    public NameId Div { get; init; }
+    public NameId Mod { get; init; }
+    public NameId Pow { get; init; }
+    public NameId Gcd { get; init; }
+    public NameId Beq { get; init; }
+    public NameId Ble { get; init; }
+    public NameId BoolTrue { get; init; }
+    public NameId BoolFalse { get; init; }
+}
+
+public sealed partial class TypeChecker
+{
+    private NatOps? _nat;
+
+    public void SetNatOps(NatOps ops) => _nat = ops;
+
+    /// <summary>
+    /// Rewrites a <c>Nat</c> literal one constructor deep.
+    /// </summary>
+    /// <remarks>
+    /// Literals and constructor applications denote the same numbers, so a checker that
+    /// cannot move between them will fail to see that <c>2</c> and <c>Nat.succ 1</c> are the
+    /// same. Expanding one step at a time — rather than all the way down — keeps this linear
+    /// in the depth actually inspected instead of in the value.
+    /// </remarks>
+    private bool TryExpandNatLit(ExprId e, out ExprId result)
+    {
+        result = default;
+        if (_nat is null || _a.Kind(e) != ExprKind.Lit) return false;
+
+        LiteralValue lit = _a.Literal(e);
+        if (lit.Kind != LiteralKind.Nat) return false;
+
+        BigInteger v = lit.AsBigInteger();
+        result = v.IsZero
+            ? _a.Const(_nat.Zero, ReadOnlySpan<LevelId>.Empty)
+            : _a.App(_a.Const(_nat.Succ, ReadOnlySpan<LevelId>.Empty), _a.NatLit(v - 1));
+
+        return true;
+    }
+
+    /// <summary>Collapses a constructor application back into a literal, when it is one.</summary>
+    private bool TryFoldNatLit(ExprId e, out BigInteger value)
+    {
+        value = default;
+        if (_nat is null) return false;
+
+        if (_a.Kind(e) == ExprKind.Lit)
+        {
+            LiteralValue lit = _a.Literal(e);
+            if (lit.Kind != LiteralKind.Nat) return false;
+            value = lit.AsBigInteger();
+            return true;
+        }
+
+        (ExprId head, List<ExprId> args) = SpineOf(e);
+        if (_a.Kind(head) != ExprKind.Const) return false;
+
+        if (_a.ConstName(head) == _nat.Zero && args.Count == 0)
+        {
+            value = BigInteger.Zero;
+            return true;
+        }
+
+        if (_a.ConstName(head) == _nat.Succ && args.Count == 1)
+        {
+            if (!TryFoldNatLit(Whnf(args[0]), out BigInteger inner)) return false;
+            value = inner + 1;
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Computes an accelerated <c>Nat</c> operation on literal arguments.
+    /// </summary>
+    /// <remarks>
+    /// Unary arithmetic is unusable at scale, so these stand in for the real definitions.
+    /// That makes them trusted code: a disagreement with the unfolded definition is an
+    /// unsoundness, not a performance bug, which is why each is differential-tested against
+    /// the unary interpretation.
+    /// </remarks>
+    private bool TryNatOp(ExprId e, out ExprId result)
+    {
+        result = default;
+        if (_nat is null) return false;
+
+        (ExprId head, List<ExprId> args) = SpineOf(e);
+        if (_a.Kind(head) != ExprKind.Const || args.Count != 2) return false;
+
+        NameId op = _a.ConstName(head);
+        if (!IsAcceleratedNatOp(op)) return false;
+
+        if (!TryFoldNatLit(Whnf(args[0]), out BigInteger x)) return false;
+        if (!TryFoldNatLit(Whnf(args[1]), out BigInteger y)) return false;
+
+        if (op == _nat.Add) { result = _a.NatLit(x + y); return true; }
+        if (op == _nat.Mul) { result = _a.NatLit(x * y); return true; }
+
+        // Nat subtraction is truncated, not signed.
+        if (op == _nat.Sub) { result = _a.NatLit(x > y ? x - y : BigInteger.Zero); return true; }
+
+        // Division and modulus by zero are total in Lean and yield zero.
+        if (op == _nat.Div) { result = _a.NatLit(y.IsZero ? BigInteger.Zero : x / y); return true; }
+        if (op == _nat.Mod) { result = _a.NatLit(y.IsZero ? x : x % y); return true; }
+
+        if (op == _nat.Gcd) { result = _a.NatLit(BigInteger.GreatestCommonDivisor(x, y)); return true; }
+
+        if (op == _nat.Pow)
+        {
+            // Refuse absurd exponents rather than trying to allocate the answer.
+            if (y > 1_000_000) return false;
+            result = _a.NatLit(BigInteger.Pow(x, (int)y));
+            return true;
+        }
+
+        if (op == _nat.Beq) { result = Boolean(x == y); return true; }
+        if (op == _nat.Ble) { result = Boolean(x <= y); return true; }
+
+        return false;
+    }
+
+    private bool IsAcceleratedNatOp(NameId op)
+        => _nat is not null
+        && (op == _nat.Add || op == _nat.Sub || op == _nat.Mul || op == _nat.Div
+         || op == _nat.Mod || op == _nat.Pow || op == _nat.Gcd
+         || op == _nat.Beq || op == _nat.Ble);
+
+    private ExprId Boolean(bool b)
+        => _a.Const(b ? _nat!.BoolTrue : _nat!.BoolFalse, ReadOnlySpan<LevelId>.Empty);
+
+    /// <summary>
+    /// Structure eta: a value of a single-constructor type equals its own reassembly.
+    /// </summary>
+    /// <remarks>
+    /// <c>s</c> and <c>mk s.1 … s.n</c> denote the same thing, but they are not structurally
+    /// equal and neither reduces to the other, so this has to be a rule of definitional
+    /// equality rather than of reduction.
+    /// </remarks>
+    private bool TryStructEta(ExprId ctorApp, ExprId other, out ExprId expanded)
+    {
+        expanded = default;
+
+        (ExprId head, List<ExprId> args) = SpineOf(ctorApp);
+        if (_a.Kind(head) != ExprKind.Const) return false;
+
+        ConstructorMeta? meta = FindConstructor(_a.ConstName(head));
+        if (meta is null) return false;
+        if (args.Count != meta.NumParams + meta.NumFields) return false;
+        if (!_structCtor.TryGetValue(meta.InductiveName.Value, out NameId sole) || sole != meta.Name)
+            return false;
+
+        // Never eta-expand against another application of the same constructor: the two are
+        // already comparable field by field, and rebuilding one of them would just hand the
+        // spine comparison a longer version of the same question.
+        (ExprId otherHead, List<ExprId> _1) = SpineOf(other);
+        if (_a.Kind(otherHead) == ExprKind.Const && _a.ConstName(otherHead) == meta.Name)
+            return false;
+
+        // The other side must actually inhabit the same structure, or reassembling it is
+        // meaningless.
+        ExprId otherType;
+        try { otherType = Whnf(Infer(other)); }
+        catch (TypeCheckException) { return false; }
+
+        (ExprId typeHead, List<ExprId> _) = SpineOf(otherType);
+        if (_a.Kind(typeHead) != ExprKind.Const || _a.ConstName(typeHead) != meta.InductiveName)
+            return false;
+
+        ExprId rebuilt = head;
+        for (int i = 0; i < meta.NumParams; i++) rebuilt = _a.App(rebuilt, args[i]);
+        for (uint i = 0; i < meta.NumFields; i++)
+            rebuilt = _a.App(rebuilt, _a.Proj(meta.InductiveName, i, other));
+
+        expanded = rebuilt;
+        return true;
+    }
+}

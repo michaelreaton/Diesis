@@ -110,6 +110,12 @@ public sealed partial class TypeChecker
                 continue;
             }
 
+            if (TryNatOp(core, out ExprId computed))
+            {
+                e = computed;
+                continue;
+            }
+
             if (!TryUnfoldHead(core, out ExprId unfolded))
             {
                 _whnfCache[start.Value] = core;
@@ -476,6 +482,17 @@ public sealed partial class TypeChecker
 
         if (kx == ExprKind.Lit && ky == ExprKind.Lit)
             return LiteralsEqual(_a.Literal(x), _a.Literal(y));
+
+        // A literal and a constructor application denote the same number, so one side is
+        // rewritten a single constructor deep to let the comparison proceed.
+        if (kx == ExprKind.Lit && ky != ExprKind.Lit && TryExpandNatLit(x, out ExprId expandedX))
+            return IsDefEq(expandedX, y);
+        if (ky == ExprKind.Lit && kx != ExprKind.Lit && TryExpandNatLit(y, out ExprId expandedY))
+            return IsDefEq(x, expandedY);
+
+        // Structure eta, in whichever direction has the constructor application.
+        if (TryStructEta(x, y, out ExprId etaStructY)) return IsDefEq(x, etaStructY);
+        if (TryStructEta(y, x, out ExprId etaStructX)) return IsDefEq(etaStructX, y);
 
         // Any two proofs of the same proposition are equal. Checked late because it needs
         // inference, which is not free.

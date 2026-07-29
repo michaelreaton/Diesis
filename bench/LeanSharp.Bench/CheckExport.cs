@@ -24,7 +24,29 @@ namespace LeanSharp.Bench;
 /// </remarks>
 public static class CheckExport
 {
+    /// <summary>
+    /// Runs the check on a worker with a large stack.
+    /// </summary>
+    /// <remarks>
+    /// Inference still recurses over term structure, and .NET's default one-megabyte stack is
+    /// not enough for real Lean terms — a StackOverflowException is uncatchable and takes the
+    /// process down with it. The kernel's own substitution is already iterative; making
+    /// inference iterative too is its own change, and until then this is the documented
+    /// mitigation rather than an accident waiting to happen.
+    /// </remarks>
     public static int Run(string path, int reportTop)
+    {
+        int exit = 1;
+        var worker = new System.Threading.Thread(
+            () => exit = RunCore(path, reportTop),
+            maxStackSize: 512 * 1024 * 1024);
+
+        worker.Start();
+        worker.Join();
+        return exit;
+    }
+
+    private static int RunCore(string path, int reportTop)
     {
         Console.WriteLine($"Reading {path} ...");
         var swRead = Stopwatch.StartNew();
@@ -43,6 +65,26 @@ public static class CheckExport
         // Nat and String literals are typed at these constants. FromParts interns, so this
         // resolves to the ids the export already created rather than making new ones.
         tc.SetLiteralTypes(file.Names.FromParts("Nat"), file.Names.FromParts("String"));
+
+        // The kernel special-cases these rather than unfolding their definitions: unary
+        // arithmetic is unusable at scale, and a literal that cannot meet a constructor
+        // makes numerals opaque to definitional equality.
+        tc.SetNatOps(new NatOps
+        {
+            Zero = file.Names.FromParts("Nat", "zero"),
+            Succ = file.Names.FromParts("Nat", "succ"),
+            Add = file.Names.FromParts("Nat", "add"),
+            Sub = file.Names.FromParts("Nat", "sub"),
+            Mul = file.Names.FromParts("Nat", "mul"),
+            Div = file.Names.FromParts("Nat", "div"),
+            Mod = file.Names.FromParts("Nat", "mod"),
+            Pow = file.Names.FromParts("Nat", "pow"),
+            Gcd = file.Names.FromParts("Nat", "gcd"),
+            Beq = file.Names.FromParts("Nat", "beq"),
+            Ble = file.Names.FromParts("Nat", "ble"),
+            BoolTrue = file.Names.FromParts("Bool", "true"),
+            BoolFalse = file.Names.FromParts("Bool", "false"),
+        });
 
         int assumed = 0, checkedOk = 0, failed = 0, budget = 0;
         int inductivesChecked = 0, unsupportedInductives = 0, recursorsMatched = 0, recursorsMismatched = 0;
