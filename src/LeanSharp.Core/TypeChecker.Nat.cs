@@ -76,37 +76,78 @@ public sealed partial class TypeChecker
         if (_nat is null) return false;
 
         BigInteger succs = BigInteger.Zero;
+        long chain = 0;
+        NameId under = NameId.Anonymous;
 
-        while (true)
+        try
         {
-            Burn();
-
-            if (_a.Kind(e) == ExprKind.Lit)
+            while (true)
             {
-                LiteralValue lit = _a.Literal(e);
-                if (lit.Kind != LiteralKind.Nat) return false;
-                value = lit.AsBigInteger() + succs;
-                return true;
+                Burn();
+
+                if (_a.Kind(e) == ExprKind.Lit)
+                {
+                    LiteralValue lit = _a.Literal(e);
+                    if (lit.Kind != LiteralKind.Nat) return false;
+                    value = lit.AsBigInteger() + succs;
+                    return true;
+                }
+
+                (ExprId head, List<ExprId> args) = SpineOf(e);
+                if (_a.Kind(head) != ExprKind.Const) return false;
+
+                if (_a.ConstName(head) == _nat.Zero && args.Count == 0)
+                {
+                    value = succs;
+                    return true;
+                }
+
+                if (_a.ConstName(head) == _nat.Succ && args.Count == 1)
+                {
+                    succs += BigInteger.One;
+                    chain++;
+
+                    // Which constant keeps producing successors. Only sampled once the chain
+                    // is long enough to be pathological, because this runs on a hot path and
+                    // a well-behaved numeral is a handful of iterations.
+                    if (chain > 1024) under = HeadConstOf(args[0]);
+
+                    e = Whnf(args[0]);
+                    continue;
+                }
+
+                return false;
             }
-
-            (ExprId head, List<ExprId> args) = SpineOf(e);
-            if (_a.Kind(head) != ExprKind.Const) return false;
-
-            if (_a.ConstName(head) == _nat.Zero && args.Count == 0)
-            {
-                value = succs;
-                return true;
-            }
-
-            if (_a.ConstName(head) == _nat.Succ && args.Count == 1)
-            {
-                succs += BigInteger.One;
-                e = Whnf(args[0]);
-                continue;
-            }
-
-            return false;
         }
+        finally
+        {
+            // Recorded in a finally so that exhaustion — the case worth diagnosing — reports
+            // too. BudgetExceededException passes straight through here.
+            if (chain > LongestNatChain)
+            {
+                LongestNatChain = chain;
+                LongestNatChainUnder = under;
+            }
+        }
+    }
+
+    /// <summary>The longest <c>Nat.succ</c> chain folded so far, and what was producing it.</summary>
+    /// <remarks>
+    /// A unary chain of any real length means some definition is being unfolded one successor
+    /// at a time instead of computed, which is the difference between a kernel that checks a
+    /// declaration and one that reports EXHAUSTED on it. Naming the constant turns that from a
+    /// symptom into an address.
+    /// </remarks>
+    public long LongestNatChain { get; private set; }
+
+    /// <inheritdoc cref="LongestNatChain"/>
+    public NameId LongestNatChainUnder { get; private set; }
+
+    /// <summary>The constant at the head of an application spine, without allocating.</summary>
+    private NameId HeadConstOf(ExprId e)
+    {
+        while (_a.Kind(e) == ExprKind.App) e = _a.AppFn(e);
+        return _a.Kind(e) == ExprKind.Const ? _a.ConstName(e) : NameId.Anonymous;
     }
 
     /// <summary>

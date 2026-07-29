@@ -329,6 +329,10 @@ public static class CheckExport
         Console.WriteLine($"Budget    {budget,7:N0}   exceeded their fuel");
         Console.WriteLine($"Depth     {tc.MaxDefEqDepthSeen,7:N0}   deepest IsDefEq nesting " +
                           $"(limit {tc.MaxDefEqDepth:N0})");
+        Console.WriteLine($"Unary     {tc.LongestNatChain,7:N0}   longest Nat.succ chain folded" +
+                          (tc.LongestNatChainUnder.IsAnonymous
+                              ? ""
+                              : $", under {file.Names.Format(tc.LongestNatChainUnder)}"));
         if (budgetNames.Count > 0)
             Console.WriteLine($"  {string.Join(", ", budgetNames.GetRange(0, Math.Min(12, budgetNames.Count)))}");
         Console.WriteLine($"Total     {total,7:N0}   in {sw.Elapsed.TotalSeconds:F1}s " +
