@@ -4,7 +4,17 @@ using System.Collections.Generic;
 namespace LeanSharp;
 
 /// <summary>Raised when a term fails to typecheck.</summary>
-public sealed class TypeCheckException(string message) : Exception(message);
+/// <remarks>
+/// Carries the two types that failed to match when there are any. A message saying an
+/// argument had the wrong type is nearly useless on its own; what is needed is the pair,
+/// so a diagnostic can print them side by side.
+/// </remarks>
+public sealed class TypeCheckException(string message, ExprId? expected = null, ExprId? actual = null)
+    : Exception(message)
+{
+    public ExprId? Expected { get; } = expected;
+    public ExprId? Actual { get; } = actual;
+}
 
 /// <summary>Raised when checking exceeds its budget.</summary>
 /// <remarks>
@@ -54,6 +64,28 @@ public sealed partial class TypeChecker
     /// <summary>Resets the budget. Call once per declaration, not per query.</summary>
     public void ResetFuel(int fuel = DefaultFuel) => _fuel = fuel;
 
+    /// <summary>
+    /// Discards reduction and equality caches after the environment has grown.
+    /// </summary>
+    /// <remarks>
+    /// Both caches are only valid relative to a fixed environment. Admitting a definition
+    /// enables delta unfoldings that were not available before, so a <c>Whnf</c> result
+    /// computed earlier may no longer be in normal form — and, worse, an <c>IsDefEq</c> that
+    /// answered <em>false</em> because it could not unfold something may now be true. A
+    /// cached negative answer of that kind is not merely stale, it is contagious: every later
+    /// check that consults it inherits a wrong answer, and the failures surface far from the
+    /// declaration that caused them.
+    ///
+    /// Inferred types are not discarded: a term's type does not change when the environment
+    /// grows, it only becomes inferrable where it previously was not, and failures are never
+    /// cached.
+    /// </remarks>
+    private void InvalidateEnvironmentCaches()
+    {
+        _whnfCache.Clear();
+        _defEqCache.Clear();
+    }
+
     private void Burn()
     {
         if (--_fuel < 0)
@@ -89,14 +121,9 @@ public sealed partial class TypeChecker
         while (true)
         {
             Burn();
+            // WhnfCore applies every rule but delta; this loop adds delta and repeats,
+            // since unfolding a definition can expose a redex for the others.
             ExprId core = WhnfCore(e);
-
-            // Iota first: recursors are opaque to delta, so the two never compete.
-            if (TryIota(core, out ExprId reduced))
-            {
-                e = reduced;
-                continue;
-            }
 
             if (!TryUnfoldHead(core, out ExprId unfolded))
             {
@@ -108,9 +135,26 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>
-    /// Beta and zeta only — no delta. Fully iterative: the application spine is collected
-    /// with a loop rather than by recursing down the function position.
+    /// Every reduction except delta.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Beta, zeta, iota, projection, quotient and literal computation. Delta is deliberately
+    /// the only rule left out, because it is the one that has to be applied lazily — which is
+    /// what the outer <see cref="Whnf"/> loop does.
+    /// </para>
+    /// <para>
+    /// That split is load-bearing, and getting it wrong is invisible from the outside. When
+    /// iota lived in <c>Whnf</c> instead, <c>Whnf</c> itself behaved correctly while
+    /// <see cref="IsDefEq"/> — which normalizes with this function so it can control delta
+    /// itself — silently could not compute with any recursor at all. A term and its own
+    /// reduct compared as unequal, and every proof that casts along an equation failed.
+    /// </para>
+    /// <para>
+    /// Fully iterative: the application spine is collected with a loop rather than by
+    /// recursing down the function position.
+    /// </para>
+    /// </remarks>
     private ExprId WhnfCore(ExprId e)
     {
         var args = new List<ExprId>();
@@ -118,6 +162,7 @@ public sealed partial class TypeChecker
         while (true)
         {
             Burn();
+            bool progressed = false;
 
             switch (_a.Kind(e))
             {
@@ -143,23 +188,33 @@ public sealed partial class TypeChecker
                         continue;
                     }
 
-                    if (_a.Kind(head) != ExprKind.Lam || args.Count == 0)
-                        return e;
-
-                    int i = 0;
-                    while (i < args.Count && _a.Kind(head) == ExprKind.Lam)
+                    if (_a.Kind(head) == ExprKind.Lam && args.Count > 0)
                     {
-                        head = Subst.Instantiate1(_a, _a.BindingBody(head), args[i]);
-                        i++;
+                        int i = 0;
+                        while (i < args.Count && _a.Kind(head) == ExprKind.Lam)
+                        {
+                            head = Subst.Instantiate1(_a, _a.BindingBody(head), args[i]);
+                            i++;
+                        }
+
+                        e = Rebuild(head, args, i);
+                        progressed = true;
                     }
 
-                    e = Rebuild(head, args, i);
-                    continue;
+                    break;
                 }
-
-                default:
-                    return e;
             }
+
+            if (progressed) continue;
+
+            // The remaining non-delta rules. Each inspects the head of the spine, so they run
+            // after beta rather than instead of it.
+            if (TryIota(e, out ExprId reduced)) { e = reduced; continue; }
+            if (TryProj(e, out ExprId projected)) { e = projected; continue; }
+            if (TryQuot(e, out ExprId quotient)) { e = quotient; continue; }
+            if (TryNatOp(e, out ExprId computed)) { e = computed; continue; }
+
+            return e;
         }
     }
 
@@ -332,7 +387,7 @@ public sealed partial class TypeChecker
                     ExprId actual = Infer(args[i]);
                     if (!IsDefEq(actual, expected))
                         throw new TypeCheckException(
-                            $"Argument {i} has the wrong type.");
+                            $"Argument {i} has the wrong type.", expected, actual);
 
                     type = Subst.Instantiate1(_a, _a.BindingBody(fnType), args[i]);
                 }
@@ -389,8 +444,7 @@ public sealed partial class TypeChecker
             }
 
             case ExprKind.Proj:
-                throw new TypeCheckException(
-                    "Structure projections require inductive types, which arrive at M2.");
+                return InferProj(e);
 
             default:
                 throw new TypeCheckException($"Cannot infer the type of kind {_a.Kind(e)}.");
@@ -465,6 +519,17 @@ public sealed partial class TypeChecker
 
         if (kx == ExprKind.Lit && ky == ExprKind.Lit)
             return LiteralsEqual(_a.Literal(x), _a.Literal(y));
+
+        // A literal and a constructor application denote the same number, so one side is
+        // rewritten a single constructor deep to let the comparison proceed.
+        if (kx == ExprKind.Lit && ky != ExprKind.Lit && TryExpandNatLit(x, out ExprId expandedX))
+            return IsDefEq(expandedX, y);
+        if (ky == ExprKind.Lit && kx != ExprKind.Lit && TryExpandNatLit(y, out ExprId expandedY))
+            return IsDefEq(x, expandedY);
+
+        // Structure eta, in whichever direction has the constructor application.
+        if (TryStructEta(x, y, out ExprId etaStructY)) return IsDefEq(x, etaStructY);
+        if (TryStructEta(y, x, out ExprId etaStructX)) return IsDefEq(etaStructX, y);
 
         // Any two proofs of the same proposition are equal. Checked late because it needs
         // inference, which is not free.
@@ -543,6 +608,8 @@ public sealed partial class TypeChecker
     /// </remarks>
     private bool IsDefEqSpine(ExprId x, ExprId y)
     {
+        bool unfolded = false;
+
         while (true)
         {
             Burn();
@@ -568,6 +635,27 @@ public sealed partial class TypeChecker
 
             if (!canX && !canY)
             {
+                // A numeral can still meet a constructor here. Delta unfolding routinely
+                // produces one — `OfNat.ofNat Nat 0 (instOfNatNat 0)` reduces to the literal
+                // 0, which then has to meet `Nat.zero`. The expansion in IsDefEqCore does not
+                // help, because once lazy delta has entered this loop it never returns there.
+                if (_a.Kind(hx) == ExprKind.Lit && _a.Kind(hy) != ExprKind.Lit
+                    && TryExpandNatLit(hx, out ExprId litX))
+                    return IsDefEq(Rebuild(litX, ax, 0), y);
+
+                if (_a.Kind(hy) == ExprKind.Lit && _a.Kind(hx) != ExprKind.Lit
+                    && TryExpandNatLit(hy, out ExprId litY))
+                    return IsDefEq(x, Rebuild(litY, ay, 0));
+
+                // Unfolding can turn a constant into a binder — `Not p` becomes `p -> False`
+                // — and a binder is not an atom. Hand those back to the general comparison,
+                // which knows how to descend under them. Only after progress, so that a pair
+                // which never unfolded cannot bounce between the two functions forever; and
+                // the general comparison routes binders to IsDefEqBinder rather than back
+                // here, so the return trip is bounded.
+                if (unfolded && (IsCompound(hx) || IsCompound(hy)))
+                    return IsDefEqCore(x, y);
+
                 // Nothing left to unfold, so the heads decide it.
                 //
                 // The heads must be compared *directly* rather than by calling back into
@@ -578,6 +666,8 @@ public sealed partial class TypeChecker
                 if (!IsDefEqAtom(hx, hy)) return false;
                 return ArgsDefEq(ax, ay);
             }
+
+            unfolded = true;
 
             // Unfold the taller definition, so that the shorter one is not walked past.
             bool unfoldX = !canY || (canX && dx!.Height >= dy!.Height);
@@ -597,6 +687,10 @@ public sealed partial class TypeChecker
     /// Terminating by construction: every case either answers directly or reports inequality.
     /// Nothing here recurses.
     /// </remarks>
+    /// <summary>True when a head is a binder or projection rather than an atom.</summary>
+    private bool IsCompound(ExprId e)
+        => _a.Kind(e) is ExprKind.Lam or ExprKind.ForallE or ExprKind.LetE or ExprKind.Proj;
+
     private bool IsDefEqAtom(ExprId x, ExprId y)
     {
         if (x == y) return true;
@@ -675,6 +769,7 @@ public sealed partial class TypeChecker
         uint height = value is { } hv ? _env.HeightOf(_a, type, hv) : _env.HeightOf(_a, type);
         var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
         _env.Add(info);
+        InvalidateEnvironmentCaches();
         return info;
     }
 

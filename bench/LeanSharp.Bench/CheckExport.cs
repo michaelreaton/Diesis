@@ -24,8 +24,32 @@ namespace LeanSharp.Bench;
 /// </remarks>
 public static class CheckExport
 {
+    /// <summary>
+    /// Runs the check on a worker with a large stack.
+    /// </summary>
+    /// <remarks>
+    /// Inference still recurses over term structure, and .NET's default one-megabyte stack is
+    /// not enough for real Lean terms — a StackOverflowException is uncatchable and takes the
+    /// process down with it. The kernel's own substitution is already iterative; making
+    /// inference iterative too is its own change, and until then this is the documented
+    /// mitigation rather than an accident waiting to happen.
+    /// </remarks>
     public static int Run(string path, int reportTop)
     {
+        int exit = 1;
+        var worker = new System.Threading.Thread(
+            () => exit = RunCore(path, reportTop),
+            maxStackSize: 512 * 1024 * 1024);
+
+        worker.Start();
+        worker.Join();
+        return exit;
+    }
+
+    private static int RunCore(string path, int reportTop)
+    {
+        string traced = Environment.GetEnvironmentVariable("LEANSHARP_TRACE") ?? "";
+
         Console.WriteLine($"Reading {path} ...");
         var swRead = Stopwatch.StartNew();
         ExportFile file = ExportReader.ReadFile(path);
@@ -44,8 +68,31 @@ public static class CheckExport
         // resolves to the ids the export already created rather than making new ones.
         tc.SetLiteralTypes(file.Names.FromParts("Nat"), file.Names.FromParts("String"));
 
+        // The kernel special-cases these rather than unfolding their definitions: unary
+        // arithmetic is unusable at scale, and a literal that cannot meet a constructor
+        // makes numerals opaque to definitional equality.
+        tc.SetNatOps(new NatOps
+        {
+            Zero = file.Names.FromParts("Nat", "zero"),
+            Succ = file.Names.FromParts("Nat", "succ"),
+            Add = file.Names.FromParts("Nat", "add"),
+            Sub = file.Names.FromParts("Nat", "sub"),
+            Mul = file.Names.FromParts("Nat", "mul"),
+            Div = file.Names.FromParts("Nat", "div"),
+            Mod = file.Names.FromParts("Nat", "mod"),
+            Pow = file.Names.FromParts("Nat", "pow"),
+            Gcd = file.Names.FromParts("Nat", "gcd"),
+            Beq = file.Names.FromParts("Nat", "beq"),
+            Ble = file.Names.FromParts("Nat", "ble"),
+            BoolTrue = file.Names.FromParts("Bool", "true"),
+            BoolFalse = file.Names.FromParts("Bool", "false"),
+        });
+
         int assumed = 0, checkedOk = 0, failed = 0, budget = 0;
         int inductivesChecked = 0, unsupportedInductives = 0, recursorsMatched = 0, recursorsMismatched = 0;
+        int kFlagMismatches = 0;
+        var kMismatchNames = new List<string>();
+        var quotNames = new NameId[4];
         var mismatches = new List<string>();
         var failures = new List<(string Name, string Reason)>();
         var checkedTheorems = new List<NameId>();
@@ -88,6 +135,12 @@ public static class CheckExport
 
                     case ExportedQuot q:
                         tc.AddDeclaration(ConstantKind.Quot, q.Name, q.LevelParams, q.Type, null);
+                        // Quot is primitive: its computation rule is built in rather than
+                        // derived from constructors, so the kernel needs to be told which
+                        // constants carry it. Kinds are type / ctor / lift / ind.
+                        quotNames[(int)q.Kind] = q.Name;
+                        if (!quotNames[1].IsAnonymous && !quotNames[2].IsAnonymous && !quotNames[3].IsAnonymous)
+                            tc.SetQuotNames(quotNames[1], quotNames[2], quotNames[3]);
                         assumed++;
                         break;
 
@@ -132,6 +185,18 @@ public static class CheckExport
 
                         inductivesChecked++;
 
+                        // The export states each recursor's K flag, so our derivation of it
+                        // is checkable rather than merely plausible. Getting it wrong in the
+                        // permissive direction is unsound; getting it wrong the other way
+                        // silently stops most real proofs from computing.
+                        RecursorMeta? mine = tc.FindRecursor(exported.Name);
+                        if (mine is not null && mine.IsK != exported.K)
+                        {
+                            kFlagMismatches++;
+                            if (kMismatchNames.Count < reportTop)
+                                kMismatchNames.Add($"{file.Names.Format(exported.Name)} (lean={exported.K}, ours={mine.IsK})");
+                        }
+
                         // Hash-consing makes structural identity an integer compare, and
                         // binder names are excluded from node identity, so this *is* the
                         // alpha-equality test.
@@ -156,25 +221,39 @@ public static class CheckExport
             catch (InductiveException ex)
             {
                 failed++;
-                Categorize(ex.Message);
+                Categorize(file.Names.Format(decl.Name), ex.Message);
                 if (failures.Count < reportTop)
-                    failures.Add((file.Names.Format(decl.Name), Truncate(ex.Message)));
+                    failures.Add((file.Names.Format(decl.Name), Truncate(ex.Message) + "  <- " + TopFrame(ex)));
             }
             catch (TypeCheckException ex)
             {
                 failed++;
 
-                Categorize(ex.Message);
+                // When a named declaration is being traced, print the two types that failed
+                // to match. The message alone never says enough to act on.
+                if (traced.Length > 0 && file.Names.Format(decl.Name) == traced)
+                {
+                    var pp = new Printer(file.Exprs, file.Names);
+                    Console.WriteLine($"TRACE {traced}: {ex.Message}");
+                    Console.WriteLine($"  at       {TopFrame(ex)}");
+                    if (ex.Expected is { } expected)
+                        Console.WriteLine($"  expected {pp.Print(expected)}");
+                    if (ex.Actual is { } actual)
+                        Console.WriteLine($"  actual   {pp.Print(actual)}");
+                    Console.WriteLine();
+                }
+
+                Categorize(file.Names.Format(decl.Name), ex.Message);
                 if (failures.Count < reportTop)
-                    failures.Add((file.Names.Format(decl.Name), Truncate(ex.Message)));
+                    failures.Add((file.Names.Format(decl.Name), Truncate(ex.Message) + "  <- " + TopFrame(ex)));
             }
             catch (InvalidOperationException ex)
             {
                 failed++;
 
-                Categorize(ex.Message);
+                Categorize(file.Names.Format(decl.Name), ex.Message);
                 if (failures.Count < reportTop)
-                    failures.Add((file.Names.Format(decl.Name), Truncate(ex.Message)));
+                    failures.Add((file.Names.Format(decl.Name), Truncate(ex.Message) + "  <- " + TopFrame(ex)));
             }
         }
 
@@ -194,6 +273,9 @@ public static class CheckExport
         Console.WriteLine($"Recursors matched    {recursorsMatched,6:N0}   " +
                           $"generated type identical to Lean's own");
         Console.WriteLine($"Recursors differing  {recursorsMismatched,6:N0}");
+        Console.WriteLine($"K flag disagreements {kFlagMismatches,5:N0}");
+        if (kMismatchNames.Count > 0)
+            Console.WriteLine($"  {string.Join(", ", kMismatchNames)}");
         if (mismatches.Count > 0)
             Console.WriteLine($"  e.g. {string.Join(", ", mismatches)}");
         Console.WriteLine();
@@ -284,9 +366,27 @@ public static class CheckExport
 
     private static readonly Dictionary<string, int> _categories = [];
 
-    private static void Categorize(string message)
+    /// <summary>Up to a handful of named examples per cause, rather than the first few overall.</summary>
+    /// <remarks>
+    /// Collecting examples globally is close to useless once one cause dominates: the list
+    /// fills with cascade failures and the interesting minority never appears. Keeping
+    /// examples per cause is what makes the tail diagnosable.
+    /// </remarks>
+    private static readonly Dictionary<string, List<string>> _examplesByCause = [];
+
+    private static void Categorize(string name, string message)
     {
-        string cause = message switch
+        string cause = CauseOf(message);
+        _categories[cause] = _categories.TryGetValue(cause, out int n) ? n + 1 : 1;
+
+        if (!_examplesByCause.TryGetValue(cause, out List<string>? list))
+            _examplesByCause[cause] = list = [];
+        if (list.Count < 12) list.Add(name);
+    }
+
+    private static string CauseOf(string message)
+    {
+        return message switch
         {
             _ when message.Contains("projections require", StringComparison.Ordinal)
                 => "structure projection (needs inductives, M2)",
@@ -302,8 +402,37 @@ public static class CheckExport
                 => "value does not match declared type",
             _ => "other",
         };
+    }
 
-        _categories[cause] = _categories.TryGetValue(cause, out int n) ? n + 1 : 1;
+    /// <summary>The first frame of our own code in a stack trace.</summary>
+    /// <remarks>
+    /// Reasoning about which check rejected a declaration from the message alone kept
+    /// producing plausible wrong answers. The throw site is not ambiguous.
+    /// </remarks>
+    public static string TopFrame(Exception ex)
+    {
+        string? trace = ex.StackTrace;
+        if (trace is null) return "";
+
+        // Infer, IsDefEq and Whnf recur, so the innermost frames are always the same three
+        // names and say nothing. What identifies the failure is the first frame that is not
+        // one of them: which check was running when inference was called.
+        foreach (string line in trace.Split('\n'))
+        {
+            string t = line.Trim();
+            if (!t.Contains("LeanSharp.", StringComparison.Ordinal)) continue;
+            if (t.Contains(".Infer", StringComparison.Ordinal)) continue;
+            if (t.Contains(".IsDefEq", StringComparison.Ordinal)) continue;
+            if (t.Contains(".Whnf", StringComparison.Ordinal)) continue;
+            if (t.Contains(".EnsureSort", StringComparison.Ordinal)) continue;
+
+            int at = t.IndexOf(" in ", StringComparison.Ordinal);
+            string frame = at > 0 ? t[..at] : t;
+            return frame.Replace("at LeanSharp.TypeChecker.", "", StringComparison.Ordinal)
+                        .Replace("at LeanSharp.Bench.", "", StringComparison.Ordinal);
+        }
+
+        return "";
     }
 
     private static string Truncate(string s)

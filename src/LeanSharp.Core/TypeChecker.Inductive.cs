@@ -70,6 +70,25 @@ public sealed partial class TypeChecker
         if (rec is null || args.Count < rec.Arity) return false;
 
         ExprId major = Whnf(args[rec.MajorPosition]);
+
+        // A recursor applied to a numeral must still compute, so the literal is rewritten
+        // one constructor deep first.
+        if (TryExpandNatLit(major, out ExprId expandedMajor)) major = Whnf(expandedMajor);
+
+        // K-like reduction. For a subsingleton such as Eq there is exactly one constructor
+        // and no fields, so any proof of `a = a` is definitionally the reflexivity proof
+        // whether or not it is written as one. Without this, `Eq.rec` applied to an opaque
+        // hypothesis never computes, and a large fraction of real proofs stop dead.
+        // The only thing that should suppress K is the major premise *already* being a
+        // constructor application, which needs no rewriting. An earlier version also skipped
+        // when the major was a Const — but an opaque hypothesis is a Const, and that is
+        // precisely the case K exists to handle, so the rule never fired where it mattered.
+        if (rec.IsK && !IsConstructorApplication(major))
+        {
+            if (TryCanonicalConstructor(rec, args[rec.MajorPosition], out ExprId canonical))
+                major = canonical;
+        }
+
         (ExprId ctorHead, List<ExprId> ctorArgs) = SpineOf(major);
         if (_a.Kind(ctorHead) != ExprKind.Const) return false;
 
@@ -108,6 +127,49 @@ public sealed partial class TypeChecker
             reduct = _a.App(reduct, args[i]);
 
         result = reduct;
+        return true;
+    }
+
+    private bool IsConstructorApplication(ExprId e)
+    {
+        (ExprId head, List<ExprId> _) = SpineOf(e);
+        return _a.Kind(head) == ExprKind.Const && FindConstructor(_a.ConstName(head)) is not null;
+    }
+
+    /// <summary>
+    /// For a subsingleton eliminator, rebuilds the unique constructor application inhabiting
+    /// the major premise's type.
+    /// </summary>
+    /// <remarks>
+    /// Only sound because the inductive is a proposition with a single field-free
+    /// constructor: every inhabitant of the type is definitionally that constructor, so
+    /// substituting it changes nothing. The constructed term's type is checked against the
+    /// major premise's own type rather than assumed to match, since the indices have to agree.
+    /// </remarks>
+    private bool TryCanonicalConstructor(RecursorMeta rec, ExprId major, out ExprId canonical)
+    {
+        canonical = default;
+        if (rec.CtorNames.Length != 1 || rec.CtorFieldCounts[0] != 0) return false;
+
+        ExprId majorType;
+        try { majorType = Whnf(Infer(major)); }
+        catch (TypeCheckException) { return false; }
+
+        (ExprId head, List<ExprId> args) = SpineOf(majorType);
+        if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != rec.InductiveName) return false;
+        if (args.Count < rec.NumParams) return false;
+
+        ExprId ctorApp = _a.Const(rec.CtorNames[0], _a.ConstLevels(head));
+        for (int i = 0; i < rec.NumParams; i++)
+            ctorApp = _a.App(ctorApp, args[i]);
+
+        try
+        {
+            if (!IsDefEq(Infer(ctorApp), majorType)) return false;
+        }
+        catch (TypeCheckException) { return false; }
+
+        canonical = ctorApp;
         return true;
     }
 
@@ -223,6 +285,7 @@ public sealed partial class TypeChecker
         var indInfo = new ConstantInfo(ConstantKind.Inductive, decl.Name, decl.LevelParams,
             decl.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, decl.Type));
         _env.Add(indInfo);
+        InvalidateEnvironmentCaches();
 
         var indLevels = new LevelId[decl.LevelParams.Length];
         for (int i = 0; i < decl.LevelParams.Length; i++)
@@ -304,6 +367,7 @@ public sealed partial class TypeChecker
             _env.Add(new ConstantInfo(ConstantKind.Constructor, ctor.Name, decl.LevelParams,
                 ctor.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, ctor.Type)));
             _ctorMeta[ctor.Name.Value] = meta;
+            InvalidateEnvironmentCaches();
         }
 
         // ---- eliminating universe ----
@@ -325,7 +389,12 @@ public sealed partial class TypeChecker
 
         var motiveTelescope = new List<Binder>(motiveIndexBinders) { motiveMajor };
         ExprId motiveType = MkForall(motiveTelescope, _a.Sort(motiveLevel));
-        var motiveBinder = new Binder(PushLocal(motiveType), motiveType, decl.Name, BinderInfo.Implicit);
+        // An empty inductive's motive is explicit. With no constructors there are no minor
+        // premises, so nothing downstream could determine the motive by unification and
+        // leaving it implicit would make the eliminator unusable. False.rec, Empty.rec and
+        // PEmpty.rec are the cases.
+        BinderInfo motiveInfo = decl.Ctors.Length == 0 ? BinderInfo.Default : BinderInfo.Implicit;
+        var motiveBinder = new Binder(PushLocal(motiveType), motiveType, decl.Name, motiveInfo);
 
         // one minor premise per constructor
         var minorBinders = new List<Binder>();
@@ -365,7 +434,7 @@ public sealed partial class TypeChecker
         // premises and the major premise explicit -- `Eq.rec` reads
         // `{a} {motive} (refl case) {b} (t : a = b)`. Inheriting the inductive's annotations
         // instead was the single systematic difference against Lean's exported recursors.
-        var recTelescope = new List<Binder>(WithInfo(paramBinders, BinderInfo.Implicit)) { motiveBinder };
+        var recTelescope = new List<Binder>(RecursorParams(paramBinders)) { motiveBinder };
         recTelescope.AddRange(minorBinders);
         recTelescope.AddRange(WithInfo(tailIndexBinders, BinderInfo.Implicit));
         recTelescope.Add(majorBinder);
@@ -385,13 +454,27 @@ public sealed partial class TypeChecker
             ctorNames[i] = decl.Ctors[i].Name;
         }
 
+        // A single-constructor family without indices supports projections.
+        if (decl.Ctors.Length == 1 && nIndices == 0)
+            RegisterStructure(decl.Name, decl.Ctors[0].Name);
+
         var recMeta = new RecursorMeta(recursorName, decl.Name, decl.NumParams, decl.NumIndices,
             1, (uint)decl.Ctors.Length, ctorNames, fieldCounts, [.. ctorRecursive],
-            isK: largeElim && indIsProp && decl.Ctors.Length == 1);
+            // K is narrower than subsingleton elimination, and conflating them is a mistake
+            // in the permissive direction. And, Iff and Subsingleton all eliminate largely --
+            // their fields are proofs, so nothing is extracted that was not already there --
+            // but none is K-like, because K rewrites the major premise to the bare
+            // constructor applied to the parameters, which is only a well-formed term when
+            // the constructor has no fields to supply. Checked against Lean's own k flag,
+            // which disagreed on 22 recursors before this.
+            isK: indIsProp
+                 && decl.Ctors.Length == 1
+                 && ctorFieldBinders[0].Count == 0);
 
         _env.Add(new ConstantInfo(ConstantKind.Recursor, recursorName, recLevelParams,
             recType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, recType)));
         _recMeta[recursorName.Value] = recMeta;
+        InvalidateEnvironmentCaches();
 
         return recMeta;
     }
@@ -543,13 +626,90 @@ public sealed partial class TypeChecker
         return false;
     }
 
-    /// <summary>Fresh free variables with the same types, for a second copy of a telescope.</summary>
+    /// <summary>
+    /// A second copy of a telescope, with fresh free variables and dependencies re-threaded.
+    /// </summary>
+    /// <remarks>
+    /// The re-threading is the whole point and is easy to omit. A telescope's later domains
+    /// may mention its earlier variables — <c>HEq</c>'s indices are <c>{β : Sort u}</c> and
+    /// <c>b : β</c> — so copying the domains verbatim leaves the new <c>b</c> typed by the
+    /// <em>old</em> β while the new β sits unused beside it. The copy then looks well-formed
+    /// and fails only later, when something applies the inductive to the mixed variables and
+    /// reports an argument of the wrong type, far from the cause.
+    /// </remarks>
     private List<Binder> FreshCopy(List<Binder> binders)
     {
         var result = new List<Binder>(binders.Count);
-        foreach (Binder b in binders)
-            result.Add(new Binder(PushLocal(b.Domain), b.Domain, b.Name, b.Info));
+
+        for (int i = 0; i < binders.Count; i++)
+        {
+            ExprId domain = binders[i].Domain;
+            for (int j = 0; j < i; j++)
+                domain = ReplaceFVar(domain, binders[j].FVar, result[j].FVar);
+
+            result.Add(new Binder(PushLocal(domain), domain, binders[i].Name, binders[i].Info));
+        }
+
         return result;
+    }
+
+    /// <summary>Substitutes one free variable for another throughout a term.</summary>
+    private ExprId ReplaceFVar(ExprId e, ExprId from, ExprId to)
+    {
+        if (!_a.HasFVar(e)) return e;
+        return Subst.Instantiate1(_a, Subst.Abstract(_a, e, [_a.FVarId(from)]), to);
+    }
+
+    /// <summary>
+    /// The recursor's parameter binders: implicit, and with their domains in weak head
+    /// normal form.
+    /// </summary>
+    /// <remarks>
+    /// Normalizing the domain is what makes classes with <c>outParam</c> parameters match.
+    /// A class declared <c>HAdd (α : outParam (Type u)) ...</c> keeps <c>outParam (Type u)</c>
+    /// in the inductive's own telescope, but Lean's exported recursor carries plain
+    /// <c>Type u</c>. Since <c>outParam</c> is a reducible identity, the two are definitionally
+    /// equal and only the syntactic form differs — but the syntactic form is exactly what a
+    /// recursor comparison is testing.
+    /// </remarks>
+    private List<Binder> RecursorParams(List<Binder> binders)
+    {
+        var result = new List<Binder>(binders.Count);
+        foreach (Binder b in binders)
+        {
+            // Instance parameters keep their annotation; everything else becomes implicit.
+            BinderInfo info = b.Info == BinderInfo.InstImplicit ? b.Info : BinderInfo.Implicit;
+            result.Add(new Binder(b.FVar, Whnf(b.Domain), b.Name, info));
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Weak head normal form that unfolds only <c>@[reducible]</c> definitions.
+    /// </summary>
+    /// <remarks>
+    /// The distinction is load-bearing for matching Lean's recursors. <c>outParam</c> is
+    /// reducible and Lean unfolds it in a recursor's parameter domains; <c>SyntaxNodeKinds</c>
+    /// is an ordinary definition and Lean leaves it folded. Using full whnf gets the first
+    /// case right and the second wrong, which is how the difference was found — the two
+    /// classes of mismatch pointed in opposite directions.
+    /// </remarks>
+    private ExprId WhnfReducible(ExprId e)
+    {
+        while (true)
+        {
+            Burn();
+            ExprId core = WhnfCore(e);
+            (ExprId head, List<ExprId> args) = SpineOf(core);
+
+            if (_a.Kind(head) != ExprKind.Const) return core;
+
+            ConstantInfo? c = _env.Find(_a.ConstName(head));
+            if (c is null || c.Value is null || c.Reducibility != ReducibilityKind.Abbrev)
+                return core;
+
+            e = Rebuild(InstantiateConstLevels(c, _a.ConstLevels(head)), args, 0);
+        }
     }
 
     private static List<Binder> WithInfo(List<Binder> binders, BinderInfo info)
