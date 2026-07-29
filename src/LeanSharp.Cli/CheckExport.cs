@@ -4,7 +4,7 @@ using System.Diagnostics;
 using LeanSharp;
 using LeanSharp.Load;
 
-namespace LeanSharp.Bench;
+namespace LeanSharp.Cli;
 
 /// <summary>
 /// Drives the kernel over a real Lean export and reports what it was able to verify.

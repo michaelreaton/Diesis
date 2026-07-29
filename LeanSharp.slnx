@@ -3,6 +3,7 @@
     <Project Path="bench/LeanSharp.Bench/LeanSharp.Bench.csproj" />
   </Folder>
   <Folder Name="/src/">
+    <Project Path="src/LeanSharp.Cli/LeanSharp.Cli.csproj" />
     <Project Path="src/LeanSharp.Core/LeanSharp.Core.csproj" />
     <Project Path="src/LeanSharp.Load/LeanSharp.Load.csproj" />
     <Project Path="src/LeanSharp.Ref/LeanSharp.Ref.csproj" />

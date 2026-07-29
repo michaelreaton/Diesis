@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Text;
 using LeanSharp;
 
-namespace LeanSharp.Bench;
+namespace LeanSharp.Cli;
 
 /// <summary>
 /// A compact term printer, for diagnostics only.

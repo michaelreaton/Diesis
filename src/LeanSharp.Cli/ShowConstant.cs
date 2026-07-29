@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using LeanSharp;
 using LeanSharp.Load;
 
-namespace LeanSharp.Bench;
+namespace LeanSharp.Cli;
 
 /// <summary>
 /// Prints what the export actually says about named constants, without checking anything.
