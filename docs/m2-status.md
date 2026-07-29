@@ -62,13 +62,33 @@ measurable — it has to be built for this.
 `Nat.rec 0 step (Nat.sub x y)`, which is `Nat.pred` unfolded and is also correct. Both kernels
 independently reject the comparison, so it is not a lazy-delta or caching artefact.
 
-**Where it stops.** For `Nat.sub_le` the two sides agree on head `Nat.rec` and differ at
-argument 3 — the major premise. One side carries the brecOn expansion, the other the folded
-`Nat.sub n m`. They are definitionally equal, so the question is why unfolding the folded side
-does not converge on the expanded one.
+**Minimal reproduction.** Reduced out of the library entirely, with two opaque variables:
 
-**Next step.** Drill the comparison one level past argument 3 and compare the two majors
-directly. The tooling for this exists; it has not been run to the bottom.
+```
+LEANSHARP_PROBE=Nat.sub LEANSHARP_PROBE_RHS=Nat.pred
+
+  Nat.sub x (Nat.succ y)     reduces in 42 steps
+  Nat.pred (Nat.sub x y)     reduces in 12 steps
+  Nat.sub x (succ y) == Nat.pred (Nat.sub x y)  :  False
+  reducts identical: False
+```
+
+Both reduce to `Nat.rec (fun _ => Nat) (fun _ => 0) step M` — the same eliminator, the same
+motive, the same minor premises. They differ only in the major premise `M`: the left carries
+the brecOn expansion of `Nat.sub x y`, the right carries the folded `Nat.sub x y`.
+
+Those are one delta step apart, and comparing them is a plain congruence: the heads agree, so
+`IsDefEq` should compare the majors, unfold the folded one and converge. It does not.
+
+Two facts constrain the cause. A term *is* definitionally equal to its own reduct — checked
+directly for both sides, and it holds — so the comparison is not broken in general. And
+`Nat.add x (Nat.succ y)` reduces correctly to `Nat.succ (Nat.add x y)`, so the brecOn encoding
+itself computes. Whatever is wrong is specific to comparing a folded recursive call against
+its own expansion.
+
+**Next step.** Compare those two majors in isolation, the same way this pair was isolated from
+the library. The probe already builds terms from library constants; extending it to compare a
+constant application against its own unfolding is a few lines.
 
 ### 3. Recursor differences — closed as F-001, not fixable here
 
