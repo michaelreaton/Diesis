@@ -46,6 +46,7 @@ public static class CheckExport
 
         int assumed = 0, checkedOk = 0, failed = 0, budget = 0;
         int inductivesChecked = 0, unsupportedInductives = 0, recursorsMatched = 0, recursorsMismatched = 0;
+        var quotNames = new NameId[4];
         var mismatches = new List<string>();
         var failures = new List<(string Name, string Reason)>();
         var checkedTheorems = new List<NameId>();
@@ -88,6 +89,12 @@ public static class CheckExport
 
                     case ExportedQuot q:
                         tc.AddDeclaration(ConstantKind.Quot, q.Name, q.LevelParams, q.Type, null);
+                        // Quot is primitive: its computation rule is built in rather than
+                        // derived from constructors, so the kernel needs to be told which
+                        // constants carry it. Kinds are type / ctor / lift / ind.
+                        quotNames[(int)q.Kind] = q.Name;
+                        if (!quotNames[1].IsAnonymous && !quotNames[2].IsAnonymous && !quotNames[3].IsAnonymous)
+                            tc.SetQuotNames(quotNames[1], quotNames[2], quotNames[3]);
                         assumed++;
                         break;
 

@@ -98,6 +98,18 @@ public sealed partial class TypeChecker
                 continue;
             }
 
+            if (TryProj(core, out ExprId projected))
+            {
+                e = projected;
+                continue;
+            }
+
+            if (TryQuot(core, out ExprId quotient))
+            {
+                e = quotient;
+                continue;
+            }
+
             if (!TryUnfoldHead(core, out ExprId unfolded))
             {
                 _whnfCache[start.Value] = core;
@@ -389,8 +401,7 @@ public sealed partial class TypeChecker
             }
 
             case ExprKind.Proj:
-                throw new TypeCheckException(
-                    "Structure projections require inductive types, which arrive at M2.");
+                return InferProj(e);
 
             default:
                 throw new TypeCheckException($"Cannot infer the type of kind {_a.Kind(e)}.");

@@ -1,0 +1,151 @@
+using System;
+using System.Collections.Generic;
+
+namespace LeanSharp;
+
+public sealed partial class TypeChecker
+{
+    /// <summary>Inductive name to its sole constructor, for the single-constructor families.</summary>
+    private readonly Dictionary<int, NameId> _structCtor = [];
+
+    private NameId _quotMk = NameId.Anonymous;
+    private NameId _quotLift = NameId.Anonymous;
+    private NameId _quotInd = NameId.Anonymous;
+
+    /// <summary>
+    /// Names the quotient constants, so that their reduction rules can fire.
+    /// </summary>
+    /// <remarks>
+    /// The kernel carries no name table, so the names come from whoever admitted them. Quot
+    /// is primitive: it is not an inductive type and its computation rule is built in rather
+    /// than derived from constructors.
+    /// </remarks>
+    public void SetQuotNames(NameId mk, NameId lift, NameId ind)
+    {
+        _quotMk = mk;
+        _quotLift = lift;
+        _quotInd = ind;
+    }
+
+    internal void RegisterStructure(NameId inductiveName, NameId ctorName)
+        => _structCtor[inductiveName.Value] = ctorName;
+
+    /// <summary>
+    /// The type of a structure projection.
+    /// </summary>
+    /// <remarks>
+    /// Earlier fields are substituted by their own projections of the same value, which is
+    /// what makes dependent fields work: in <c>{ fst : α, snd : β fst }</c>, the type of
+    /// <c>p.snd</c> is <c>β p.fst</c>, not <c>β</c> applied to some unrelated variable.
+    /// </remarks>
+    private ExprId InferProj(ExprId e)
+    {
+        NameId structName = _a.ProjStruct(e);
+        uint index = _a.ProjIndex(e);
+        ExprId value = _a.ProjExpr(e);
+
+        ExprId valueType = Whnf(Infer(value));
+        (ExprId head, List<ExprId> typeArgs) = SpineOf(valueType);
+
+        if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != structName)
+            throw new TypeCheckException(
+                $"projection expects a value of the structure it names (#{structName.Value})");
+
+        if (!_structCtor.TryGetValue(structName.Value, out NameId ctorName))
+            throw new TypeCheckException(
+                $"#{structName.Value} is not a single-constructor type and has no projections");
+
+        ConstantInfo ctor = _env.Get(ctorName);
+        ConstructorMeta meta = _ctorMeta[ctorName.Value];
+
+        if (typeArgs.Count < meta.NumParams)
+            throw new TypeCheckException("the structure type is not fully applied to its parameters");
+
+        ExprId ctorType = InstantiateLevelsIn(ctor.Type, ctor.LevelParams, _a.ConstLevels(head));
+
+        for (int i = 0; i < meta.NumParams; i++)
+        {
+            ExprId w = Whnf(ctorType);
+            if (_a.Kind(w) != ExprKind.ForallE)
+                throw new TypeCheckException("the constructor has fewer parameters than declared");
+            ctorType = Subst.Instantiate1(_a, _a.BindingBody(w), typeArgs[i]);
+        }
+
+        for (uint j = 0; j < index; j++)
+        {
+            ExprId w = Whnf(ctorType);
+            if (_a.Kind(w) != ExprKind.ForallE)
+                throw new TypeCheckException($"the structure has no field {index}");
+            ctorType = Subst.Instantiate1(_a, _a.BindingBody(w), _a.Proj(structName, j, value));
+        }
+
+        ExprId field = Whnf(ctorType);
+        if (_a.Kind(field) != ExprKind.ForallE)
+            throw new TypeCheckException($"the structure has no field {index}");
+
+        return _a.BindingDomain(field);
+    }
+
+    /// <summary>Projection out of a literal constructor application selects the field.</summary>
+    internal bool TryProj(ExprId e, out ExprId result)
+    {
+        result = default;
+        if (_a.Kind(e) != ExprKind.Proj) return false;
+
+        ExprId inner = Whnf(_a.ProjExpr(e));
+        (ExprId head, List<ExprId> args) = SpineOf(inner);
+        if (_a.Kind(head) != ExprKind.Const) return false;
+
+        ConstructorMeta? meta = FindConstructor(_a.ConstName(head));
+        if (meta is null) return false;
+        if (args.Count != meta.NumParams + meta.NumFields) return false;
+
+        uint index = _a.ProjIndex(e);
+        if (index >= meta.NumFields) return false;
+
+        result = args[(int)(meta.NumParams + index)];
+        return true;
+    }
+
+    /// <summary>
+    /// The quotient computation rule.
+    /// </summary>
+    /// <remarks>
+    /// <c>Quot.lift f h (Quot.mk r a)</c> reduces to <c>f a</c>, and <c>Quot.ind</c> likewise.
+    /// <c>Quot.sound</c> has no computational content — it is the axiom, and the only part of
+    /// the quotient machinery that is an assumption rather than a rule.
+    /// </remarks>
+    internal bool TryQuot(ExprId e, out ExprId result)
+    {
+        result = default;
+        if (_quotMk.IsAnonymous) return false;
+
+        (ExprId head, List<ExprId> args) = SpineOf(e);
+        if (_a.Kind(head) != ExprKind.Const) return false;
+
+        NameId name = _a.ConstName(head);
+
+        // Quot.lift {α} {r} {β} (f) (h) (q)   — the major premise is argument 5, f is 3.
+        // Quot.ind  {α} {r} {β} (h) (q)       — the major premise is argument 4, h is 3.
+        int majorPos, funPos;
+        if (name == _quotLift) { majorPos = 5; funPos = 3; }
+        else if (name == _quotInd) { majorPos = 4; funPos = 3; }
+        else return false;
+
+        if (args.Count < majorPos + 1) return false;
+
+        ExprId major = Whnf(args[majorPos]);
+        (ExprId mkHead, List<ExprId> mkArgs) = SpineOf(major);
+
+        if (_a.Kind(mkHead) != ExprKind.Const || _a.ConstName(mkHead) != _quotMk) return false;
+        if (mkArgs.Count != 3) return false;   // Quot.mk {α} (r) (a)
+
+        ExprId reduct = _a.App(args[funPos], mkArgs[2]);
+
+        for (int i = majorPos + 1; i < args.Count; i++)
+            reduct = _a.App(reduct, args[i]);
+
+        result = reduct;
+        return true;
+    }
+}

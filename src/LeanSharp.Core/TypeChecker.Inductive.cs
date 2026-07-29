@@ -390,6 +390,10 @@ public sealed partial class TypeChecker
             ctorNames[i] = decl.Ctors[i].Name;
         }
 
+        // A single-constructor family without indices supports projections.
+        if (decl.Ctors.Length == 1 && nIndices == 0)
+            RegisterStructure(decl.Name, decl.Ctors[0].Name);
+
         var recMeta = new RecursorMeta(recursorName, decl.Name, decl.NumParams, decl.NumIndices,
             1, (uint)decl.Ctors.Length, ctorNames, fieldCounts, [.. ctorRecursive],
             isK: largeElim && indIsProp && decl.Ctors.Length == 1);
