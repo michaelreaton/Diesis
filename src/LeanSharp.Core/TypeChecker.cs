@@ -517,6 +517,11 @@ public sealed partial class TypeChecker
         // constantly on real terms.
         if (x == y) return true;
 
+        // Both answers are cached. A negative is as final as a positive here, because
+        // IsDefEqCore does the whole job — congruence, unfolding and the normalization
+        // fallback — before returning, and the cache is discarded whenever the environment
+        // grows. Caching only positives was measured and changed nothing while costing about
+        // a sixth of throughput.
         var key = (x.Value, y.Value);
         if (_defEqCache.TryGetValue(key, out bool cached)) return cached;
 

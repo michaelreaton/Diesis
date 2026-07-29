@@ -511,7 +511,7 @@ public static class CheckExport
         Console.WriteLine($"{pad}actual   {Shorten(pp.Print(y))}");
         Explain(tc, pp, pad + "  A", y);
 
-        if (depth >= 3) return;
+        if (depth >= 6) return;
 
         ExprId nx = Last(tc, x), ny = Last(tc, y);
         (ExprId hx, List<ExprId> ax) = Spine(a, nx);
@@ -683,6 +683,53 @@ public static class CheckExport
                 // answer is nearly always the arity or the shape of the major premise.
                 WhyStuck(tc, file, pp, end, 0);
 
+            }
+
+            // The invariant that must hold no matter what: a term is definitionally equal to
+            // its own reduct. If this fails, the defect is in the comparison rather than in
+            // any rule, and every downstream failure is a symptom.
+            if (steps.Count > 0)
+            {
+                tc.ResetFuel();
+                bool selfEq;
+                try { selfEq = tc.IsDefEq(term, steps[^1].Term); }
+                catch (Exception ex) { selfEq = false; Console.WriteLine($"  self-defeq threw {ex.GetType().Name}"); }
+                Console.WriteLine($"  term is defeq to its own reduct: {selfEq}");
+            }
+
+            // Compare against the shape the library expects: `g (f x y)` for a unary g.
+            // For subtraction that is exactly `Nat.pred (Nat.sub x y)` against
+            // `Nat.sub x (Nat.succ y)`, which is the comparison Nat.sub_le fails on.
+            if (Environment.GetEnvironmentVariable("LEANSHARP_PROBE_RHS") is { } rhsName && rhsName.Length > 0)
+            {
+                NameId g = file.Names.FromParts(rhsName.Split('.'));
+                if (!tc.Environment.Contains(g))
+                {
+                    Console.WriteLine($"  rhs {rhsName}: not in the environment");
+                }
+                else
+                {
+                    ExprId rhs = a.App(a.Const(g, ReadOnlySpan<LevelId>.Empty),
+                        a.App(a.App(a.Const(fn, ReadOnlySpan<LevelId>.Empty), xc), yc));
+
+                    tc.ResetFuel();
+                    bool eq;
+                    try { eq = tc.IsDefEq(term, rhs); }
+                    catch (Exception ex) { eq = false; Console.WriteLine($"  rhs comparison threw {ex.GetType().Name}"); }
+
+                    Console.WriteLine($"  {fnName} x (succ y)  ==  {rhsName} ({fnName} x y)  :  {eq}");
+
+                    if (!eq)
+                    {
+                        List<(TypeChecker.ReductionRule Rule, ExprId Term)> rsteps = tc.ExplainWhnf(rhs, 100000);
+                        Console.WriteLine($"  rhs reduces in {rsteps.Count} steps");
+                        if (rsteps.Count > 0)
+                        {
+                            Console.WriteLine($"  rhs ends at: {Shorten(pp.Print(rsteps[^1].Term))}");
+                            Console.WriteLine($"  reducts identical: {rsteps[^1].Term == steps[^1].Term}");
+                        }
+                    }
+                }
             }
 
             var counts = new Dictionary<TypeChecker.ReductionRule, int>();
