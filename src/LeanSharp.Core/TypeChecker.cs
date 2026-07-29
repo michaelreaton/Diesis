@@ -65,6 +65,17 @@ public sealed partial class TypeChecker
     public void ResetFuel(int fuel = DefaultFuel) => _fuel = fuel;
 
     /// <summary>
+    /// The budget each declaration starts with.
+    /// </summary>
+    /// <remarks>
+    /// Settable so that exhaustion can be diagnosed rather than guessed at. A declaration that
+    /// passes at a higher budget was merely expensive; one that does not is reducing something
+    /// it should not be reducing, and raising the limit would only convert a reported
+    /// exhaustion into a longer run with the same outcome.
+    /// </remarks>
+    public int FuelPerDeclaration { get; set; } = DefaultFuel;
+
+    /// <summary>
     /// Discards reduction and equality caches after the environment has grown.
     /// </summary>
     /// <remarks>
@@ -842,7 +853,7 @@ public sealed partial class TypeChecker
         ReducibilityKind reducibility = ReducibilityKind.Regular)
     {
         ArgumentNullException.ThrowIfNull(levelParams);
-        ResetFuel();
+        ResetFuel(FuelPerDeclaration);
 
         if (_env.Contains(name))
             throw new TypeCheckException($"Constant #{name.Value} is already declared.");

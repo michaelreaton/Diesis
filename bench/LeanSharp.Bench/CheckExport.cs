@@ -97,6 +97,13 @@ public static class CheckExport
             ListCons = file.Names.FromParts("List", "cons"),
         });
 
+        if (Environment.GetEnvironmentVariable("LEANSHARP_FUEL") is { } fuelText
+            && int.TryParse(fuelText, out int fuelValue))
+        {
+            tc.FuelPerDeclaration = fuelValue;
+            Console.WriteLine($"  fuel per declaration set to {fuelValue:N0}");
+        }
+
         int assumed = 0, checkedOk = 0, failed = 0, budget = 0;
         var budgetNames = new List<string>();
         int inductivesChecked = 0, unsupportedInductives = 0, recursorsMatched = 0, recursorsMismatched = 0;

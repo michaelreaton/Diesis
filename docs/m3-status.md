@@ -98,8 +98,24 @@ admitted this way appears in the axiom closure of anything that uses it.
 Four declarations exhaust their reduction budget and are reported **exhausted**, not rejected —
 the distinction the [four-valued answer](conformance-protocol.md#1-the-four-valued-answer)
 exists for. They do not enter the environment, so the twelve remaining failures are all
-downstream of them. Whether the budget is too small or the kernel is taking a bad path is not
-yet established, and saying which requires measuring rather than raising the limit.
+downstream of them.
+
+```
+_private.Init.Data.Range.Polymorphic.SInt.0.Int32.instRxcHasSize_eq
+_private.Init.Data.Range.Polymorphic.SInt.0.Int64.instRxcHasSize_eq
+_private.Init.Data.Range.Polymorphic.SInt.0.Int32.instRxiHasSize_eq
+_private.Init.Data.Range.Polymorphic.SInt.0.Int64.instRxiHasSize_eq
+```
+
+All four are the size of a polymorphic range over `Int32` or `Int64` — that is, over 2³² or 2⁶⁴
+elements. The budget is 50 million reduction steps, which is not a number a well-behaved proof
+approaches, so the working hypothesis is a missing acceleration that forces something to be
+reduced element by element rather than computed. Raising the budget distinguishes the two cases
+and neither answer is good news: passing means the kernel is doing an enormous amount of
+avoidable work, and failing means it is reducing something it should never reduce.
+
+`TypeChecker.FuelPerDeclaration` is settable, and the driver reads `LEANSHARP_FUEL`, so the
+question is measurable rather than arguable.
 
 ### 22 recursor differences
 
