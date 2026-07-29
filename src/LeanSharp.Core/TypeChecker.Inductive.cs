@@ -325,7 +325,12 @@ public sealed partial class TypeChecker
 
         var motiveTelescope = new List<Binder>(motiveIndexBinders) { motiveMajor };
         ExprId motiveType = MkForall(motiveTelescope, _a.Sort(motiveLevel));
-        var motiveBinder = new Binder(PushLocal(motiveType), motiveType, decl.Name, BinderInfo.Implicit);
+        // An empty inductive's motive is explicit. With no constructors there are no minor
+        // premises, so nothing downstream could determine the motive by unification and
+        // leaving it implicit would make the eliminator unusable. False.rec, Empty.rec and
+        // PEmpty.rec are the cases.
+        BinderInfo motiveInfo = decl.Ctors.Length == 0 ? BinderInfo.Default : BinderInfo.Implicit;
+        var motiveBinder = new Binder(PushLocal(motiveType), motiveType, decl.Name, motiveInfo);
 
         // one minor premise per constructor
         var minorBinders = new List<Binder>();
@@ -365,7 +370,7 @@ public sealed partial class TypeChecker
         // premises and the major premise explicit -- `Eq.rec` reads
         // `{a} {motive} (refl case) {b} (t : a = b)`. Inheriting the inductive's annotations
         // instead was the single systematic difference against Lean's exported recursors.
-        var recTelescope = new List<Binder>(WithInfo(paramBinders, BinderInfo.Implicit)) { motiveBinder };
+        var recTelescope = new List<Binder>(RecursorParams(paramBinders)) { motiveBinder };
         recTelescope.AddRange(minorBinders);
         recTelescope.AddRange(WithInfo(tailIndexBinders, BinderInfo.Implicit));
         recTelescope.Add(majorBinder);
@@ -550,6 +555,58 @@ public sealed partial class TypeChecker
         foreach (Binder b in binders)
             result.Add(new Binder(PushLocal(b.Domain), b.Domain, b.Name, b.Info));
         return result;
+    }
+
+    /// <summary>
+    /// The recursor's parameter binders: implicit, and with their domains in weak head
+    /// normal form.
+    /// </summary>
+    /// <remarks>
+    /// Normalizing the domain is what makes classes with <c>outParam</c> parameters match.
+    /// A class declared <c>HAdd (α : outParam (Type u)) ...</c> keeps <c>outParam (Type u)</c>
+    /// in the inductive's own telescope, but Lean's exported recursor carries plain
+    /// <c>Type u</c>. Since <c>outParam</c> is a reducible identity, the two are definitionally
+    /// equal and only the syntactic form differs — but the syntactic form is exactly what a
+    /// recursor comparison is testing.
+    /// </remarks>
+    private List<Binder> RecursorParams(List<Binder> binders)
+    {
+        var result = new List<Binder>(binders.Count);
+        foreach (Binder b in binders)
+        {
+            // Instance parameters keep their annotation; everything else becomes implicit.
+            BinderInfo info = b.Info == BinderInfo.InstImplicit ? b.Info : BinderInfo.Implicit;
+            result.Add(new Binder(b.FVar, Whnf(b.Domain), b.Name, info));
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Weak head normal form that unfolds only <c>@[reducible]</c> definitions.
+    /// </summary>
+    /// <remarks>
+    /// The distinction is load-bearing for matching Lean's recursors. <c>outParam</c> is
+    /// reducible and Lean unfolds it in a recursor's parameter domains; <c>SyntaxNodeKinds</c>
+    /// is an ordinary definition and Lean leaves it folded. Using full whnf gets the first
+    /// case right and the second wrong, which is how the difference was found — the two
+    /// classes of mismatch pointed in opposite directions.
+    /// </remarks>
+    private ExprId WhnfReducible(ExprId e)
+    {
+        while (true)
+        {
+            Burn();
+            ExprId core = WhnfCore(e);
+            (ExprId head, List<ExprId> args) = SpineOf(core);
+
+            if (_a.Kind(head) != ExprKind.Const) return core;
+
+            ConstantInfo? c = _env.Find(_a.ConstName(head));
+            if (c is null || c.Value is null || c.Reducibility != ReducibilityKind.Abbrev)
+                return core;
+
+            e = Rebuild(InstantiateConstLevels(c, _a.ConstLevels(head)), args, 0);
+        }
     }
 
     private static List<Binder> WithInfo(List<Binder> binders, BinderInfo info)
