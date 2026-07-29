@@ -205,25 +205,25 @@ public static class CheckExport
             catch (InductiveException ex)
             {
                 failed++;
-                Categorize(ex.Message);
+                Categorize(file.Names.Format(decl.Name), ex.Message);
                 if (failures.Count < reportTop)
-                    failures.Add((file.Names.Format(decl.Name), Truncate(ex.Message)));
+                    failures.Add((file.Names.Format(decl.Name), Truncate(ex.Message) + "  <- " + TopFrame(ex)));
             }
             catch (TypeCheckException ex)
             {
                 failed++;
 
-                Categorize(ex.Message);
+                Categorize(file.Names.Format(decl.Name), ex.Message);
                 if (failures.Count < reportTop)
-                    failures.Add((file.Names.Format(decl.Name), Truncate(ex.Message)));
+                    failures.Add((file.Names.Format(decl.Name), Truncate(ex.Message) + "  <- " + TopFrame(ex)));
             }
             catch (InvalidOperationException ex)
             {
                 failed++;
 
-                Categorize(ex.Message);
+                Categorize(file.Names.Format(decl.Name), ex.Message);
                 if (failures.Count < reportTop)
-                    failures.Add((file.Names.Format(decl.Name), Truncate(ex.Message)));
+                    failures.Add((file.Names.Format(decl.Name), Truncate(ex.Message) + "  <- " + TopFrame(ex)));
             }
         }
 
@@ -333,9 +333,27 @@ public static class CheckExport
 
     private static readonly Dictionary<string, int> _categories = [];
 
-    private static void Categorize(string message)
+    /// <summary>Up to a handful of named examples per cause, rather than the first few overall.</summary>
+    /// <remarks>
+    /// Collecting examples globally is close to useless once one cause dominates: the list
+    /// fills with cascade failures and the interesting minority never appears. Keeping
+    /// examples per cause is what makes the tail diagnosable.
+    /// </remarks>
+    private static readonly Dictionary<string, List<string>> _examplesByCause = [];
+
+    private static void Categorize(string name, string message)
     {
-        string cause = message switch
+        string cause = CauseOf(message);
+        _categories[cause] = _categories.TryGetValue(cause, out int n) ? n + 1 : 1;
+
+        if (!_examplesByCause.TryGetValue(cause, out List<string>? list))
+            _examplesByCause[cause] = list = [];
+        if (list.Count < 12) list.Add(name);
+    }
+
+    private static string CauseOf(string message)
+    {
+        return message switch
         {
             _ when message.Contains("projections require", StringComparison.Ordinal)
                 => "structure projection (needs inductives, M2)",
@@ -351,8 +369,37 @@ public static class CheckExport
                 => "value does not match declared type",
             _ => "other",
         };
+    }
 
-        _categories[cause] = _categories.TryGetValue(cause, out int n) ? n + 1 : 1;
+    /// <summary>The first frame of our own code in a stack trace.</summary>
+    /// <remarks>
+    /// Reasoning about which check rejected a declaration from the message alone kept
+    /// producing plausible wrong answers. The throw site is not ambiguous.
+    /// </remarks>
+    public static string TopFrame(Exception ex)
+    {
+        string? trace = ex.StackTrace;
+        if (trace is null) return "";
+
+        // Infer, IsDefEq and Whnf recur, so the innermost frames are always the same three
+        // names and say nothing. What identifies the failure is the first frame that is not
+        // one of them: which check was running when inference was called.
+        foreach (string line in trace.Split('\n'))
+        {
+            string t = line.Trim();
+            if (!t.Contains("LeanSharp.", StringComparison.Ordinal)) continue;
+            if (t.Contains(".Infer", StringComparison.Ordinal)) continue;
+            if (t.Contains(".IsDefEq", StringComparison.Ordinal)) continue;
+            if (t.Contains(".Whnf", StringComparison.Ordinal)) continue;
+            if (t.Contains(".EnsureSort", StringComparison.Ordinal)) continue;
+
+            int at = t.IndexOf(" in ", StringComparison.Ordinal);
+            string frame = at > 0 ? t[..at] : t;
+            return frame.Replace("at LeanSharp.TypeChecker.", "", StringComparison.Ordinal)
+                        .Replace("at LeanSharp.Bench.", "", StringComparison.Ordinal);
+        }
+
+        return "";
     }
 
     private static string Truncate(string s)

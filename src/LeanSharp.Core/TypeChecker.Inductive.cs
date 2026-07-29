@@ -281,6 +281,7 @@ public sealed partial class TypeChecker
         var indInfo = new ConstantInfo(ConstantKind.Inductive, decl.Name, decl.LevelParams,
             decl.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, decl.Type));
         _env.Add(indInfo);
+        InvalidateEnvironmentCaches();
 
         var indLevels = new LevelId[decl.LevelParams.Length];
         for (int i = 0; i < decl.LevelParams.Length; i++)
@@ -362,6 +363,7 @@ public sealed partial class TypeChecker
             _env.Add(new ConstantInfo(ConstantKind.Constructor, ctor.Name, decl.LevelParams,
                 ctor.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, ctor.Type)));
             _ctorMeta[ctor.Name.Value] = meta;
+            InvalidateEnvironmentCaches();
         }
 
         // ---- eliminating universe ----
@@ -459,6 +461,7 @@ public sealed partial class TypeChecker
         _env.Add(new ConstantInfo(ConstantKind.Recursor, recursorName, recLevelParams,
             recType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, recType)));
         _recMeta[recursorName.Value] = recMeta;
+        InvalidateEnvironmentCaches();
 
         return recMeta;
     }
@@ -610,13 +613,38 @@ public sealed partial class TypeChecker
         return false;
     }
 
-    /// <summary>Fresh free variables with the same types, for a second copy of a telescope.</summary>
+    /// <summary>
+    /// A second copy of a telescope, with fresh free variables and dependencies re-threaded.
+    /// </summary>
+    /// <remarks>
+    /// The re-threading is the whole point and is easy to omit. A telescope's later domains
+    /// may mention its earlier variables — <c>HEq</c>'s indices are <c>{β : Sort u}</c> and
+    /// <c>b : β</c> — so copying the domains verbatim leaves the new <c>b</c> typed by the
+    /// <em>old</em> β while the new β sits unused beside it. The copy then looks well-formed
+    /// and fails only later, when something applies the inductive to the mixed variables and
+    /// reports an argument of the wrong type, far from the cause.
+    /// </remarks>
     private List<Binder> FreshCopy(List<Binder> binders)
     {
         var result = new List<Binder>(binders.Count);
-        foreach (Binder b in binders)
-            result.Add(new Binder(PushLocal(b.Domain), b.Domain, b.Name, b.Info));
+
+        for (int i = 0; i < binders.Count; i++)
+        {
+            ExprId domain = binders[i].Domain;
+            for (int j = 0; j < i; j++)
+                domain = ReplaceFVar(domain, binders[j].FVar, result[j].FVar);
+
+            result.Add(new Binder(PushLocal(domain), domain, binders[i].Name, binders[i].Info));
+        }
+
         return result;
+    }
+
+    /// <summary>Substitutes one free variable for another throughout a term.</summary>
+    private ExprId ReplaceFVar(ExprId e, ExprId from, ExprId to)
+    {
+        if (!_a.HasFVar(e)) return e;
+        return Subst.Instantiate1(_a, Subst.Abstract(_a, e, [_a.FVarId(from)]), to);
     }
 
     /// <summary>

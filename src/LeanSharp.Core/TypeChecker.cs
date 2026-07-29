@@ -54,6 +54,28 @@ public sealed partial class TypeChecker
     /// <summary>Resets the budget. Call once per declaration, not per query.</summary>
     public void ResetFuel(int fuel = DefaultFuel) => _fuel = fuel;
 
+    /// <summary>
+    /// Discards reduction and equality caches after the environment has grown.
+    /// </summary>
+    /// <remarks>
+    /// Both caches are only valid relative to a fixed environment. Admitting a definition
+    /// enables delta unfoldings that were not available before, so a <c>Whnf</c> result
+    /// computed earlier may no longer be in normal form — and, worse, an <c>IsDefEq</c> that
+    /// answered <em>false</em> because it could not unfold something may now be true. A
+    /// cached negative answer of that kind is not merely stale, it is contagious: every later
+    /// check that consults it inherits a wrong answer, and the failures surface far from the
+    /// declaration that caused them.
+    ///
+    /// Inferred types are not discarded: a term's type does not change when the environment
+    /// grows, it only becomes inferrable where it previously was not, and failures are never
+    /// cached.
+    /// </remarks>
+    private void InvalidateEnvironmentCaches()
+    {
+        _whnfCache.Clear();
+        _defEqCache.Clear();
+    }
+
     private void Burn()
     {
         if (--_fuel < 0)
@@ -703,6 +725,7 @@ public sealed partial class TypeChecker
         uint height = value is { } hv ? _env.HeightOf(_a, type, hv) : _env.HeightOf(_a, type);
         var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
         _env.Add(info);
+        InvalidateEnvironmentCaches();
         return info;
     }
 
