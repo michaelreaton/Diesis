@@ -175,6 +175,53 @@ public sealed class InductiveTests
         Assert.True(f.Tc.IsDefEq(twice, a.App(a.App(f.C("ms"), one), a.App(prefix, one))));
     }
 
+    /// <summary>
+    /// A projection at the head of an application spine must reduce.
+    /// </summary>
+    /// <remarks>
+    /// This is the shape every class method has. Unfolding <c>LE.le Nat inst a b</c> yields
+    /// <c>inst.1 a b</c> — a projection applied to arguments, not a projection standing
+    /// alone. Reducing only whole-term projections leaves that stuck, and every instance
+    /// method in the library stays opaque to definitional equality.
+    /// </remarks>
+    [Fact]
+    public void A_projection_at_the_head_of_a_spine_reduces()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+
+        // structure Op where run : Nat -> Nat
+        f.AddNat();
+        ExprId nat = f.C("Nat");
+        ExprId natToNat = f.Arrow(nat, nat);
+        ExprId op = f.C("Op");
+
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("Op"), [], f.Type0, 0, 0,
+                [new ConstructorDecl(f.Sub("Op", "mk"), f.Arrow(natToNat, op))]),
+            f.Sub("Op", "rec"));
+
+        // succOp : Op := Op.mk Nat.succ
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("succOp"), [], op,
+            a.App(f.C(f.Sub("Op", "mk")), f.C(f.Sub("Nat", "succ"))));
+
+        // run : Op -> Nat -> Nat := fun o => o.0
+        ExprId runType = f.Arrow(op, natToNat);
+        ExprId runValue = a.Lam(f.N("o"), op, a.Proj(f.N("Op"), 0, a.BVar(0)));
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("run"), [], runType, runValue);
+
+        // run succOp Nat.zero  reduces through the projection to  Nat.succ Nat.zero
+        ExprId zero = f.C(f.Sub("Nat", "zero"));
+        ExprId applied = a.App(a.App(f.C("run"), f.C("succOp")), zero);
+        ExprId expected = a.App(f.C(f.Sub("Nat", "succ")), zero);
+
+        Assert.Equal(expected, f.Tc.Whnf(applied));
+
+        // And the equality is visible to IsDefEq, which normalizes without delta and so
+        // exercises a different path than Whnf does.
+        Assert.True(f.Tc.IsDefEq(applied, expected));
+    }
+
     // ---- the unsoundness corpus ------------------------------------------
 
     [Fact]

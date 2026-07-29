@@ -289,7 +289,11 @@ public static class CheckExport
             var ordered = new List<KeyValuePair<string, int>>(_categories);
             ordered.Sort((x, y) => y.Value.CompareTo(x.Value));
             foreach ((string cause, int n) in ordered)
+            {
                 Console.WriteLine($"  {n,7:N0}  {cause}");
+                if (_examplesByCause.TryGetValue(cause, out List<string>? names))
+                    Console.WriteLine($"           {string.Join(", ", names)}");
+            }
             Console.WriteLine();
 
             Console.WriteLine($"Examples:");

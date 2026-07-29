@@ -199,6 +199,17 @@ public sealed partial class TypeChecker
 
                         e = Rebuild(head, args, i);
                         progressed = true;
+                        break;
+                    }
+
+                    // A projection can sit at the head of a spine rather than standing alone.
+                    // Class methods are exactly this shape: unfolding `LE.le Nat inst a b`
+                    // gives `inst.1 a b`, and reducing only whole-term projections leaves that
+                    // stuck forever — so every instance method stayed opaque.
+                    if (_a.Kind(head) == ExprKind.Proj && TryProj(head, out ExprId field))
+                    {
+                        e = Rebuild(field, args, 0);
+                        progressed = true;
                     }
 
                     break;
@@ -759,7 +770,7 @@ public sealed partial class TypeChecker
             ExprId inferred = Infer(v);
             if (!IsDefEq(inferred, type))
                 throw new TypeCheckException(
-                    $"The value of #{name.Value} does not have its declared type.");
+                    $"The value of #{name.Value} does not have its declared type.", type, inferred);
         }
         else if (kind is ConstantKind.Definition or ConstantKind.Theorem)
         {
