@@ -156,11 +156,32 @@ uncharacterized.
 
 ### Memory
 
-Peak working set was 12.2 GB before the axiom-closure fix and roughly 2 GB after, but the arena
-is still append-only and globally hash-consed: every intermediate term produced while checking a
-declaration is retained forever, though it is garbage once that declaration is accepted. Mathlib
-is roughly another order of magnitude, so per-declaration checkpoint and rollback is a
-prerequisite rather than an optimization.
+Measured on `Init`:
+
+```
+Arena  343,663,556  nodes (6,136,571 loaded, 337,526,985 created while checking, 55.0x)
+Memory      10,697  MB working set
+```
+
+**55× growth.** 98% of the arena is reduction debris — intermediate terms produced by whnf and
+defeq that were garbage the moment their declaration was accepted, kept alive because the arena
+is append-only and globally hash-consed. `Init.Core` shows the same shape at 8.6×, small enough
+to have gone unnoticed.
+
+*An earlier revision of this document said peak memory was "roughly 2 GB" after the axiom-closure
+fix. That was a mid-run sample mistaken for a peak, and it is wrong: the fix bought most of the
+runtime back but very little of the memory. The measured figure is 10.7 GB.*
+
+Mathlib is roughly another order of magnitude, which puts it at 50–100 GB on this trajectory. Per
+declaration the debris averages only ~5,900 nodes, so rollback would hold the arena near its
+loaded size. This is the blocker for Mathlib, not an optimization.
+
+The design is constrained by two facts about the arena. Hash-consing is load-bearing — physical
+equality *is* the alpha-equality test — so scratch nodes cannot skip interning. And the intern
+table is open-addressed with linear probing, whose one weak operation is deleting a scattered
+subset. That rules out naive mark-and-truncate and leaves either backward-shift deletion of the
+scratch ids, or a separate scratch table cleared wholesale. Both need explicit promotion for the
+terms that must outlive their declaration, which is the generated recursor types.
 
 ### Throughput
 
