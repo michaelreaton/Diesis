@@ -15,11 +15,13 @@ public static class Program
             return 0;
         }
 
+        // Forwarded to LeanSharp.Cli, which now owns the driver so that it can be published with
+        // NativeAOT. Kept here because it is the command every document records.
         if (args.Length > 1 && args[0] == "--check-export")
-            return CheckExport.Run(args[1], reportTop: 10);
+            return LeanSharp.Cli.CheckExport.Run(args[1], reportTop: 10);
 
         if (args.Length > 2 && args[0] == "--show")
-            return ShowConstant.Run(args[1], args[2..]);
+            return LeanSharp.Cli.ShowConstant.Run(args[1], args[2..]);
 
         BenchmarkRunner.Run<ArenaBench>();
         return 0;

@@ -58,12 +58,17 @@ JIT and NativeAOT builds agree, wall-clock and peak working set tracked.
 | Criterion | State |
 |---|---|
 | wall-clock and peak working set tracked | done |
+| **JIT and NativeAOT builds agree** | **done** — every verdict identical over all of `Init` |
 | all of Mathlib checks clean | **not attempted** — `Init` is a waypoint, not this |
 | naive kernel agrees on all of Mathlib | not attempted; agrees on `Init.Core` |
-| JIT and NativeAOT builds agree | not started (#23) |
 | nested inductives | not started (#22); one family, `Lean.Syntax`, is still trusted |
 | binary arena + memory-mapped load | not started |
 | parallel pass 2 | not started |
+
+The AOT differential came with a result worth carrying forward: the two code generators agree on
+every verdict, but the native build is **2× slower and uses 2× the memory** on `Init` while being
+2.6× *faster* on `Init.Core`. Publish native for startup-dominated work, run the JIT for a
+library. Details and the likely cause in [`m3-status.md`](m3-status.md).
 
 `Init` being clean is not M3. It is the evidence that the kernel is ready to be pointed at Mathlib.
 
@@ -91,12 +96,19 @@ nested positivity is not verified. Every constant admitted this way is marked tr
 in the axiom closure of anything using it, so the claim is honest — but it is a claim, and moving
 it to checked removes it from every closure.
 
-### (c) The JIT/NativeAOT differential (#23)
+### (c) ~~The JIT/NativeAOT differential~~ — done
 
-Not started. Note that `dotnet publish -p:PublishAot=true` on `bench/LeanSharp.Bench` **fails**:
-BenchmarkDotNet drags in `System.Management`, which is not AOT-compatible. This needs a separate
-minimal CLI project referencing only `Core`, `Load` and `Ref`. The `Core` project itself has no
-third-party references and should publish cleanly.
+The driver now lives in `src/LeanSharp.Cli`, which references only `Core`, `Load` and `Ref` and
+publishes with NativeAOT. Run
+[`scripts/aot-differential.ps1 -Export <file>`](../scripts/aot-differential.ps1).
+
+Two environment facts, both of which cost time to discover:
+
+- `dotnet publish -p:PublishAot=true` on `bench/LeanSharp.Bench` **cannot work** — BenchmarkDotNet
+  drags in `System.Management`, which is not AOT-compatible, and ILC fails the publish on it.
+- Without `vswhere.exe` on `PATH`, ILC builds its **linker command line out of the error text**
+  from the failed `vswhere` call and dies on a syntactically invalid invocation. Add
+  `C:\Program Files (x86)\Microsoft Visual Studio\Installer`. The script does this.
 
 ### (d) The open findings
 

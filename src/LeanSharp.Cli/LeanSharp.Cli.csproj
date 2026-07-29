@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The checker driver, separated from the benchmark project so it can be published with
+    NativeAOT. BenchmarkDotNet pulls in System.Management, which is not AOT-compatible, and ILC
+    fails the publish on it — so the AOT half of M3's "JIT and NativeAOT builds agree" criterion
+    is unreachable from a project that references it. Nothing here may reference BenchmarkDotNet.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>LeanSharp.Cli</RootNamespace>
+    <AssemblyName>leansharp</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>true</TieredPGO>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LeanSharp.Core\LeanSharp.Core.csproj" />
+    <ProjectReference Include="..\LeanSharp.Load\LeanSharp.Load.csproj" />
+    <ProjectReference Include="..\LeanSharp.Ref\LeanSharp.Ref.csproj" />
+  </ItemGroup>
+
+</Project>
