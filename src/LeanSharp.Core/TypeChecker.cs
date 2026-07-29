@@ -109,6 +109,28 @@ public sealed partial class TypeChecker
         return _fvarTypes[(int)fvar];
     }
 
+    /// <summary>
+    /// The type of a free variable this checker allocated, for a second kernel comparing
+    /// terms this one produced.
+    /// </summary>
+    /// <remarks>
+    /// Free variables are only meaningful relative to the context that created them. A
+    /// cross-checking kernel handed a term containing them has no way to type them on its
+    /// own, so it needs to read them from here — otherwise every differential comparison of
+    /// an open term fails for a reason that has nothing to do with either kernel.
+    /// </remarks>
+    public bool TryLocalType(uint fvar, out ExprId type)
+    {
+        if (fvar < (uint)_fvarTypes.Count)
+        {
+            type = _fvarTypes[(int)fvar];
+            return true;
+        }
+
+        type = default;
+        return false;
+    }
+
     // ---- weak head normal form -------------------------------------------
 
     /// <summary>Reduces to weak head normal form under beta, zeta and delta.</summary>

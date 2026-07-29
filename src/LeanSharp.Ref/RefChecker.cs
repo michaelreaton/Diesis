@@ -458,9 +458,13 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
             case ExprKind.FVar:
             {
                 uint id = _a.FVarId(e);
-                if (id >= (uint)_fvarTypes.Count)
-                    throw new TypeCheckException("Free variable is not in the local context.");
-                return _fvarTypes[(int)id];
+                if (id < (uint)_fvarTypes.Count) return _fvarTypes[(int)id];
+
+                // Terms handed over for cross-checking carry free variables the fast kernel
+                // allocated, which are meaningless without its context.
+                if (_meta.TryLocalType(id, out ExprId shared)) return shared;
+
+                throw new TypeCheckException("Free variable is not in the local context.");
             }
 
             case ExprKind.Sort:

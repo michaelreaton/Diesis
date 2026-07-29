@@ -237,7 +237,23 @@ public static class CheckExport
                     Console.WriteLine($"TRACE {traced}: {ex.Message}");
                     Console.WriteLine($"  at       {TopFrame(ex)}");
                     if (ex.Expected is { } expected && ex.Actual is { } actual)
+                    {
                         Drill(tc, pp, file.Exprs, expected, actual, depth: 0);
+
+                        // Ask the naive kernel the same question. It normalizes fully and
+                        // has no lazy delta, so if it accepts a pair the fast kernel
+                        // rejected, the defect is in the fast kernel's strategy rather than
+                        // in a missing rule — and if it rejects too, the two terms really do
+                        // not converge and the cause is upstream of definitional equality.
+                        var referee = new LeanSharp.Ref.RefChecker(env, file.Exprs, tc);
+                        referee.ResetFuel();
+                        string verdict;
+                        try { verdict = referee.IsDefEq(expected, actual) ? "ACCEPTS" : "also rejects"; }
+                        catch (BudgetExceededException) { verdict = "ran out of budget"; }
+                        catch (TypeCheckException e2) { verdict = $"errored: {Truncate(e2.Message)}"; }
+
+                        Console.WriteLine($"  naive kernel {verdict}");
+                    }
 
                     Console.WriteLine();
                 }
