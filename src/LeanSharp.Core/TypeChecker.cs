@@ -1,0 +1,680 @@
+using System;
+using System.Collections.Generic;
+
+namespace LeanSharp;
+
+/// <summary>Raised when a term fails to typecheck.</summary>
+public sealed class TypeCheckException(string message) : Exception(message);
+
+/// <summary>Raised when checking exceeds its budget.</summary>
+/// <remarks>
+/// Definitional equality in Lean is not decidable and reduction is not normalizing, so a
+/// budget is part of the interface rather than a safety net. Reporting exhaustion is a
+/// distinct answer from reporting inequality, and conflating them would manufacture
+/// disagreements against other kernels.
+/// </remarks>
+public sealed class BudgetExceededException(string message) : Exception(message);
+
+/// <summary>
+/// The kernel proper: weak head normal form, definitional equality, type inference, and the
+/// admission of declarations to an environment.
+/// </summary>
+/// <remarks>
+/// Free variables are used for anything the checker has entered the binder of — the term
+/// representation is locally nameless — so inference under a binder instantiates the body
+/// with a fresh free variable, infers, and abstracts the result back.
+/// </remarks>
+public sealed class TypeChecker
+{
+    private readonly Env _env;
+    private readonly ExprArena _a;
+    private readonly LevelArena _lv;
+
+    private readonly List<ExprId> _fvarTypes = [];
+
+    private readonly Dictionary<uint, ExprId> _inferCache = [];
+    private readonly Dictionary<uint, ExprId> _whnfCache = [];
+    private readonly Dictionary<(uint, uint), bool> _defEqCache = [];
+
+    private int _fuel;
+
+    public const int DefaultFuel = 50_000_000;
+
+    public TypeChecker(Env env, ExprArena arena)
+    {
+        _env = env ?? throw new ArgumentNullException(nameof(env));
+        _a = arena ?? throw new ArgumentNullException(nameof(arena));
+        _lv = arena.Levels;
+        _fuel = DefaultFuel;
+    }
+
+    public Env Environment => _env;
+    public ExprArena Arena => _a;
+
+    /// <summary>Resets the budget. Call once per declaration, not per query.</summary>
+    public void ResetFuel(int fuel = DefaultFuel) => _fuel = fuel;
+
+    private void Burn()
+    {
+        if (--_fuel < 0)
+            throw new BudgetExceededException("The type checker exceeded its budget.");
+    }
+
+    // ---- local context ---------------------------------------------------
+
+    /// <summary>Allocates a free variable standing for a binder the checker has entered.</summary>
+    private ExprId PushLocal(ExprId type)
+    {
+        var id = (uint)_fvarTypes.Count;
+        _fvarTypes.Add(type);
+        return _a.FVar(id);
+    }
+
+    private ExprId LocalType(uint fvar)
+    {
+        if (fvar >= (uint)_fvarTypes.Count)
+            throw new TypeCheckException($"Free variable {fvar} is not in the local context.");
+        return _fvarTypes[(int)fvar];
+    }
+
+    // ---- weak head normal form -------------------------------------------
+
+    /// <summary>Reduces to weak head normal form under beta, zeta and delta.</summary>
+    public ExprId Whnf(ExprId e)
+    {
+        if (_whnfCache.TryGetValue(e.Value, out ExprId cached))
+            return cached;
+
+        ExprId start = e;
+        while (true)
+        {
+            Burn();
+            ExprId core = WhnfCore(e);
+            if (!TryUnfoldHead(core, out ExprId unfolded))
+            {
+                _whnfCache[start.Value] = core;
+                return core;
+            }
+            e = unfolded;
+        }
+    }
+
+    /// <summary>
+    /// Beta and zeta only — no delta. Fully iterative: the application spine is collected
+    /// with a loop rather than by recursing down the function position.
+    /// </summary>
+    private ExprId WhnfCore(ExprId e)
+    {
+        var args = new List<ExprId>();
+
+        while (true)
+        {
+            Burn();
+
+            switch (_a.Kind(e))
+            {
+                case ExprKind.LetE:
+                    e = Subst.Instantiate1(_a, _a.LetBody(e), _a.LetValue(e));
+                    continue;
+
+                case ExprKind.App:
+                {
+                    args.Clear();
+                    ExprId head = e;
+                    while (_a.Kind(head) == ExprKind.App)
+                    {
+                        args.Add(_a.AppArg(head));
+                        head = _a.AppFn(head);
+                    }
+                    args.Reverse();
+
+                    if (_a.Kind(head) == ExprKind.LetE)
+                    {
+                        head = Subst.Instantiate1(_a, _a.LetBody(head), _a.LetValue(head));
+                        e = Rebuild(head, args, 0);
+                        continue;
+                    }
+
+                    if (_a.Kind(head) != ExprKind.Lam || args.Count == 0)
+                        return e;
+
+                    int i = 0;
+                    while (i < args.Count && _a.Kind(head) == ExprKind.Lam)
+                    {
+                        head = Subst.Instantiate1(_a, _a.BindingBody(head), args[i]);
+                        i++;
+                    }
+
+                    e = Rebuild(head, args, i);
+                    continue;
+                }
+
+                default:
+                    return e;
+            }
+        }
+    }
+
+    private ExprId Rebuild(ExprId head, List<ExprId> args, int from)
+    {
+        for (int i = from; i < args.Count; i++)
+            head = _a.App(head, args[i]);
+        return head;
+    }
+
+    /// <summary>Unfolds the constant at the head of an application spine, if delta permits.</summary>
+    private bool TryUnfoldHead(ExprId e, out ExprId result)
+    {
+        result = default;
+
+        (ExprId head, List<ExprId> args) = SpineOf(e);
+        if (_a.Kind(head) != ExprKind.Const) return false;
+
+        ConstantInfo? c = _env.Find(_a.ConstName(head));
+        if (c is null || !c.IsDeltaCandidate) return false;
+
+        ExprId value = InstantiateConstLevels(c, _a.ConstLevels(head));
+        result = Rebuild(value, args, 0);
+        return true;
+    }
+
+    private (ExprId Head, List<ExprId> Args) SpineOf(ExprId e)
+    {
+        var args = new List<ExprId>();
+        while (_a.Kind(e) == ExprKind.App)
+        {
+            args.Add(_a.AppArg(e));
+            e = _a.AppFn(e);
+        }
+        args.Reverse();
+        return (e, args);
+    }
+
+    /// <summary>Substitutes a constant's universe parameters into its value.</summary>
+    private ExprId InstantiateConstLevels(ConstantInfo c, ReadOnlySpan<LevelId> levels)
+    {
+        ExprId value = c.Value ?? throw new InvalidOperationException("Constant has no value.");
+        return InstantiateLevelsIn(value, c.LevelParams, levels);
+    }
+
+    /// <summary>
+    /// Replaces universe parameters throughout a term.
+    /// </summary>
+    /// <remarks>
+    /// Skips subterms flagged as containing no level parameter, which is the common case for
+    /// monomorphic constants.
+    /// </remarks>
+    private ExprId InstantiateLevelsIn(ExprId e, NameId[] ps, ReadOnlySpan<LevelId> args)
+    {
+        if (ps.Length == 0) return e;
+        if ((_a.Flags(e) & ExprFlags.HasLevelParam) == 0) return e;
+        return InstantiateLevelsCore(e, ps, args);
+    }
+
+    private ExprId InstantiateLevelsCore(ExprId e, NameId[] ps, ReadOnlySpan<LevelId> args)
+    {
+        if ((_a.Flags(e) & ExprFlags.HasLevelParam) == 0) return e;
+        Burn();
+
+        switch (_a.Kind(e))
+        {
+            case ExprKind.Sort:
+                return _a.Sort(_lv.InstantiateParams(_a.SortLevel(e), ps, args));
+
+            case ExprKind.Const:
+            {
+                ReadOnlySpan<LevelId> us = _a.ConstLevels(e);
+                var mapped = new LevelId[us.Length];
+                for (int i = 0; i < us.Length; i++)
+                    mapped[i] = _lv.InstantiateParams(us[i], ps, args);
+                return _a.Const(_a.ConstName(e), mapped);
+            }
+
+            case ExprKind.App:
+                return _a.App(
+                    InstantiateLevelsCore(_a.AppFn(e), ps, args),
+                    InstantiateLevelsCore(_a.AppArg(e), ps, args));
+
+            case ExprKind.Lam:
+                return _a.Lam(_a.BinderName(e),
+                    InstantiateLevelsCore(_a.BindingDomain(e), ps, args),
+                    InstantiateLevelsCore(_a.BindingBody(e), ps, args), _a.Binder(e));
+
+            case ExprKind.ForallE:
+                return _a.Forall(_a.BinderName(e),
+                    InstantiateLevelsCore(_a.BindingDomain(e), ps, args),
+                    InstantiateLevelsCore(_a.BindingBody(e), ps, args), _a.Binder(e));
+
+            case ExprKind.LetE:
+                return _a.Let(_a.BinderName(e),
+                    InstantiateLevelsCore(_a.LetType(e), ps, args),
+                    InstantiateLevelsCore(_a.LetValue(e), ps, args),
+                    InstantiateLevelsCore(_a.LetBody(e), ps, args));
+
+            case ExprKind.Proj:
+                return _a.Proj(_a.ProjStruct(e), _a.ProjIndex(e),
+                    InstantiateLevelsCore(_a.ProjExpr(e), ps, args));
+
+            default:
+                return e;
+        }
+    }
+
+    // ---- inference -------------------------------------------------------
+
+    /// <summary>Infers the type of a term.</summary>
+    public ExprId Infer(ExprId e)
+    {
+        if (_inferCache.TryGetValue(e.Value, out ExprId cached))
+            return cached;
+
+        ExprId result = InferCore(e);
+        _inferCache[e.Value] = result;
+        return result;
+    }
+
+    private ExprId InferCore(ExprId e)
+    {
+        Burn();
+
+        switch (_a.Kind(e))
+        {
+            case ExprKind.BVar:
+                throw new TypeCheckException(
+                    $"Loose bound variable #{_a.BVarIndex(e)} reached inference; the term is not closed.");
+
+            case ExprKind.MVar:
+                throw new TypeCheckException("A metavariable reached the kernel.");
+
+            case ExprKind.FVar:
+                return LocalType(_a.FVarId(e));
+
+            case ExprKind.Sort:
+                return _a.Sort(_lv.Succ(_a.SortLevel(e)));
+
+            case ExprKind.Const:
+            {
+                NameId name = _a.ConstName(e);
+                ConstantInfo c = _env.Find(name)
+                    ?? throw new TypeCheckException($"Unknown constant #{name.Value}.");
+
+                ReadOnlySpan<LevelId> us = _a.ConstLevels(e);
+                if (us.Length != c.LevelParams.Length)
+                    throw new TypeCheckException(
+                        $"Constant #{name.Value} takes {c.LevelParams.Length} universe parameters, given {us.Length}.");
+
+                return InstantiateLevelsIn(c.Type, c.LevelParams, us);
+            }
+
+            case ExprKind.App:
+            {
+                // The spine is walked iteratively: a long application would otherwise recurse
+                // once per argument, and real proof terms apply constants to many arguments.
+                (ExprId head, List<ExprId> args) = SpineOf(e);
+                ExprId type = Infer(head);
+
+                for (int i = 0; i < args.Count; i++)
+                {
+                    ExprId fnType = Whnf(type);
+                    if (_a.Kind(fnType) != ExprKind.ForallE)
+                        throw new TypeCheckException(
+                            $"Applied a term of non-function type at argument {i}.");
+
+                    ExprId expected = _a.BindingDomain(fnType);
+                    ExprId actual = Infer(args[i]);
+                    if (!IsDefEq(actual, expected))
+                        throw new TypeCheckException(
+                            $"Argument {i} has the wrong type.");
+
+                    type = Subst.Instantiate1(_a, _a.BindingBody(fnType), args[i]);
+                }
+
+                return type;
+            }
+
+            case ExprKind.Lam:
+            {
+                ExprId domain = _a.BindingDomain(e);
+                EnsureSort(domain);
+
+                ExprId fv = PushLocal(domain);
+                ExprId bodyType = Infer(Subst.Instantiate1(_a, _a.BindingBody(e), fv));
+                ExprId abstracted = Subst.Abstract(_a, bodyType, [_a.FVarId(fv)]);
+
+                return _a.Forall(_a.BinderName(e), domain, abstracted, _a.Binder(e));
+            }
+
+            case ExprKind.ForallE:
+            {
+                ExprId domain = _a.BindingDomain(e);
+                LevelId domainLevel = EnsureSort(domain);
+
+                ExprId fv = PushLocal(domain);
+                ExprId body = Subst.Instantiate1(_a, _a.BindingBody(e), fv);
+                LevelId bodyLevel = EnsureSort(body);
+
+                // imax is what makes Prop impredicative: a forall landing in Prop stays in
+                // Prop no matter how large its domain.
+                return _a.Sort(_lv.IMax(domainLevel, bodyLevel));
+            }
+
+            case ExprKind.LetE:
+            {
+                ExprId type = _a.LetType(e);
+                EnsureSort(type);
+
+                ExprId valueType = Infer(_a.LetValue(e));
+                if (!IsDefEq(valueType, type))
+                    throw new TypeCheckException("A let binding's value does not match its declared type.");
+
+                return Infer(Subst.Instantiate1(_a, _a.LetBody(e), _a.LetValue(e)));
+            }
+
+            case ExprKind.Lit:
+            {
+                LiteralValue lit = _a.Literal(e);
+                NameId name = lit.Kind == LiteralKind.Nat ? NatName : StringName;
+                if (name.IsAnonymous || !_env.Contains(name))
+                    throw new TypeCheckException(
+                        "Literals require Nat and String in the environment; register them with SetLiteralTypes.");
+                return _a.Const(name, ReadOnlySpan<LevelId>.Empty);
+            }
+
+            case ExprKind.Proj:
+                throw new TypeCheckException(
+                    "Structure projections require inductive types, which arrive at M2.");
+
+            default:
+                throw new TypeCheckException($"Cannot infer the type of kind {_a.Kind(e)}.");
+        }
+    }
+
+    private NameId NatName { get; set; } = NameId.Anonymous;
+    private NameId StringName { get; set; } = NameId.Anonymous;
+
+    /// <summary>Names the constants literals are typed at, once they exist in the environment.</summary>
+    public void SetLiteralTypes(NameId nat, NameId str)
+    {
+        NatName = nat;
+        StringName = str;
+    }
+
+    /// <summary>Infers a term's type and requires it to be a universe, returning that universe.</summary>
+    private LevelId EnsureSort(ExprId e)
+    {
+        ExprId type = Whnf(Infer(e));
+        if (_a.Kind(type) != ExprKind.Sort)
+            throw new TypeCheckException("Expected a type.");
+        return _a.SortLevel(type);
+    }
+
+    // ---- definitional equality -------------------------------------------
+
+    /// <summary>Decides definitional equality, as far as the algorithm is able.</summary>
+    /// <remarks>
+    /// Sound but incomplete, and not transitive. This is not a shortcoming of the
+    /// implementation: typechecking in Lean is undecidable, reduction is not Church-Rosser,
+    /// and strong normalization is false. The conformance target is behavioural.
+    /// </remarks>
+    public bool IsDefEq(ExprId x, ExprId y)
+    {
+        // Hash-consing makes this a complete test for structural alpha-equality, and it fires
+        // constantly on real terms.
+        if (x == y) return true;
+
+        var key = (x.Value, y.Value);
+        if (_defEqCache.TryGetValue(key, out bool cached)) return cached;
+
+        bool result = IsDefEqCore(x, y);
+        _defEqCache[key] = result;
+        return result;
+    }
+
+    private bool IsDefEqCore(ExprId x, ExprId y)
+    {
+        Burn();
+
+        x = WhnfCore(x);
+        y = WhnfCore(y);
+        if (x == y) return true;
+
+        ExprKind kx = _a.Kind(x), ky = _a.Kind(y);
+
+        if (kx == ExprKind.Sort && ky == ExprKind.Sort)
+            return _lv.Equiv(_a.SortLevel(x), _a.SortLevel(y));
+
+        if (kx == ExprKind.ForallE && ky == ExprKind.ForallE)
+            return IsDefEqBinder(x, y);
+
+        if (kx == ExprKind.Lam && ky == ExprKind.Lam)
+            return IsDefEqBinder(x, y);
+
+        // Eta: `fun x => f x` and `f` are the same function.
+        if (kx == ExprKind.Lam && ky != ExprKind.Lam && TryEtaExpand(y, out ExprId etaY))
+            return IsDefEq(x, etaY);
+        if (ky == ExprKind.Lam && kx != ExprKind.Lam && TryEtaExpand(x, out ExprId etaX))
+            return IsDefEq(etaX, y);
+
+        if (kx == ExprKind.Lit && ky == ExprKind.Lit)
+            return LiteralsEqual(_a.Literal(x), _a.Literal(y));
+
+        // Any two proofs of the same proposition are equal. Checked late because it needs
+        // inference, which is not free.
+        if (IsProofIrrelevantlyEqual(x, y)) return true;
+
+        return IsDefEqSpine(x, y);
+    }
+
+    private bool IsDefEqBinder(ExprId x, ExprId y)
+    {
+        ExprId dx = _a.BindingDomain(x), dy = _a.BindingDomain(y);
+        if (!IsDefEq(dx, dy)) return false;
+
+        ExprId fv = PushLocal(dx);
+        return IsDefEq(
+            Subst.Instantiate1(_a, _a.BindingBody(x), fv),
+            Subst.Instantiate1(_a, _a.BindingBody(y), fv));
+    }
+
+    private bool TryEtaExpand(ExprId e, out ExprId result)
+    {
+        result = default;
+
+        ExprId type;
+        try { type = Whnf(Infer(e)); }
+        catch (TypeCheckException) { return false; }
+
+        if (_a.Kind(type) != ExprKind.ForallE) return false;
+
+        // fun x => e x
+        ExprId lifted = Subst.Lift(_a, e, 1);
+        result = _a.Lam(_a.BinderName(type), _a.BindingDomain(type),
+            _a.App(lifted, _a.BVar(0)), _a.Binder(type));
+        return true;
+    }
+
+    private static bool LiteralsEqual(LiteralValue a, LiteralValue b)
+    {
+        if (a.Kind != b.Kind) return false;
+        return a.Kind == LiteralKind.Str
+            ? string.Equals(a.Str, b.Str, StringComparison.Ordinal)
+            : a.AsBigInteger() == b.AsBigInteger();
+    }
+
+    private bool IsProofIrrelevantlyEqual(ExprId x, ExprId y)
+    {
+        ExprId tx, ty;
+        try
+        {
+            tx = Infer(x);
+            ty = Infer(y);
+        }
+        catch (TypeCheckException) { return false; }
+
+        if (!IsProp(tx)) return false;
+        return IsDefEq(tx, ty);
+    }
+
+    private bool IsProp(ExprId type)
+    {
+        try
+        {
+            ExprId sort = Whnf(Infer(type));
+            return _a.Kind(sort) == ExprKind.Sort && _lv.IsZero(_lv.Normalize(_a.SortLevel(sort)));
+        }
+        catch (TypeCheckException) { return false; }
+    }
+
+    /// <summary>
+    /// Compares two application spines, unfolding definitions only when it must.
+    /// </summary>
+    /// <remarks>
+    /// Lazy delta: when both heads are constants, unfold the taller one first. Unfolding both
+    /// eagerly is the classic performance cliff, and when the heads are the same constant it
+    /// is usually cheaper to compare arguments than to unfold at all.
+    /// </remarks>
+    private bool IsDefEqSpine(ExprId x, ExprId y)
+    {
+        while (true)
+        {
+            Burn();
+
+            (ExprId hx, List<ExprId> ax) = SpineOf(x);
+            (ExprId hy, List<ExprId> ay) = SpineOf(y);
+
+            bool cx = _a.Kind(hx) == ExprKind.Const;
+            bool cy = _a.Kind(hy) == ExprKind.Const;
+
+            if (cx && cy && _a.ConstName(hx) == _a.ConstName(hy) && ax.Count == ay.Count)
+            {
+                // Same head: try congruence before unfolding anything.
+                if (LevelsEquiv(_a.ConstLevels(hx), _a.ConstLevels(hy)) && ArgsDefEq(ax, ay))
+                    return true;
+            }
+
+            ConstantInfo? dx = cx ? _env.Find(_a.ConstName(hx)) : null;
+            ConstantInfo? dy = cy ? _env.Find(_a.ConstName(hy)) : null;
+
+            bool canX = dx is not null && dx.IsDeltaCandidate;
+            bool canY = dy is not null && dy.IsDeltaCandidate;
+
+            if (!canX && !canY)
+            {
+                // Nothing left to unfold, so the heads decide it.
+                //
+                // The heads must be compared *directly* rather than by calling back into
+                // IsDefEq. Two distinct atoms — say two different free variables — would
+                // otherwise re-enter this same function with the same arguments and recur
+                // until the stack died, which is exactly what happened the first time.
+                if (ax.Count != ay.Count) return false;
+                if (!IsDefEqAtom(hx, hy)) return false;
+                return ArgsDefEq(ax, ay);
+            }
+
+            // Unfold the taller definition, so that the shorter one is not walked past.
+            bool unfoldX = !canY || (canX && dx!.Height >= dy!.Height);
+            if (unfoldX)
+                x = WhnfCore(Rebuild(InstantiateConstLevels(dx!, _a.ConstLevels(hx)), ax, 0));
+            else
+                y = WhnfCore(Rebuild(InstantiateConstLevels(dy!, _a.ConstLevels(hy)), ay, 0));
+
+            if (x == y) return true;
+        }
+    }
+
+    /// <summary>
+    /// Compares two irreducible heads without re-entering the spine comparison.
+    /// </summary>
+    /// <remarks>
+    /// Terminating by construction: every case either answers directly or reports inequality.
+    /// Nothing here recurses.
+    /// </remarks>
+    private bool IsDefEqAtom(ExprId x, ExprId y)
+    {
+        if (x == y) return true;
+
+        ExprKind k = _a.Kind(x);
+        if (k != _a.Kind(y)) return false;
+
+        return k switch
+        {
+            ExprKind.Sort => _lv.Equiv(_a.SortLevel(x), _a.SortLevel(y)),
+            ExprKind.Const => _a.ConstName(x) == _a.ConstName(y)
+                              && LevelsEquiv(_a.ConstLevels(x), _a.ConstLevels(y)),
+            ExprKind.Lit => LiteralsEqual(_a.Literal(x), _a.Literal(y)),
+            // Free and bound variables are already interned, so distinct ids are distinct
+            // variables. Projections wait for inductive types.
+            _ => false,
+        };
+    }
+
+    private bool LevelsEquiv(ReadOnlySpan<LevelId> a, ReadOnlySpan<LevelId> b)
+    {
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++)
+            if (!_lv.Equiv(a[i], b[i])) return false;
+        return true;
+    }
+
+    private bool ArgsDefEq(List<ExprId> a, List<ExprId> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+            if (!IsDefEq(a[i], b[i])) return false;
+        return true;
+    }
+
+    // ---- admission -------------------------------------------------------
+
+    /// <summary>
+    /// Checks a declaration and admits it to the environment.
+    /// </summary>
+    /// <remarks>
+    /// The only way anything enters the environment. It re-checks from scratch and never
+    /// trusts its caller, including the export reader.
+    /// </remarks>
+    public ConstantInfo AddDeclaration(
+        ConstantKind kind,
+        NameId name,
+        NameId[] levelParams,
+        ExprId type,
+        ExprId? value,
+        ReducibilityKind reducibility = ReducibilityKind.Regular)
+    {
+        ArgumentNullException.ThrowIfNull(levelParams);
+        ResetFuel();
+
+        if (_env.Contains(name))
+            throw new TypeCheckException($"Constant #{name.Value} is already declared.");
+
+        CheckNoDuplicateLevelParams(levelParams);
+
+        // The declared type must itself be a type.
+        EnsureSort(type);
+
+        if (value is { } v)
+        {
+            ExprId inferred = Infer(v);
+            if (!IsDefEq(inferred, type))
+                throw new TypeCheckException(
+                    $"The value of #{name.Value} does not have its declared type.");
+        }
+        else if (kind is ConstantKind.Definition or ConstantKind.Theorem)
+        {
+            throw new TypeCheckException($"#{name.Value} is a {kind} but has no value.");
+        }
+
+        uint height = value is { } hv ? _env.HeightOf(_a, type, hv) : _env.HeightOf(_a, type);
+        var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
+        _env.Add(info);
+        return info;
+    }
+
+    private static void CheckNoDuplicateLevelParams(NameId[] levelParams)
+    {
+        for (int i = 0; i < levelParams.Length; i++)
+            for (int j = i + 1; j < levelParams.Length; j++)
+                if (levelParams[i] == levelParams[j])
+                    throw new TypeCheckException("Duplicate universe parameter.");
+    }
+}
