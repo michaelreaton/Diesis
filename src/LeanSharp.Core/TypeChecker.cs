@@ -633,6 +633,18 @@ public sealed partial class TypeChecker
 
             if (!canX && !canY)
             {
+                // A numeral can still meet a constructor here. Delta unfolding routinely
+                // produces one — `OfNat.ofNat Nat 0 (instOfNatNat 0)` reduces to the literal
+                // 0, which then has to meet `Nat.zero`. The expansion in IsDefEqCore does not
+                // help, because once lazy delta has entered this loop it never returns there.
+                if (_a.Kind(hx) == ExprKind.Lit && _a.Kind(hy) != ExprKind.Lit
+                    && TryExpandNatLit(hx, out ExprId litX))
+                    return IsDefEq(Rebuild(litX, ax, 0), y);
+
+                if (_a.Kind(hy) == ExprKind.Lit && _a.Kind(hx) != ExprKind.Lit
+                    && TryExpandNatLit(hy, out ExprId litY))
+                    return IsDefEq(x, Rebuild(litY, ay, 0));
+
                 // Nothing left to unfold, so the heads decide it.
                 //
                 // The heads must be compared *directly* rather than by calling back into
