@@ -608,6 +608,8 @@ public sealed partial class TypeChecker
     /// </remarks>
     private bool IsDefEqSpine(ExprId x, ExprId y)
     {
+        bool unfolded = false;
+
         while (true)
         {
             Burn();
@@ -645,6 +647,15 @@ public sealed partial class TypeChecker
                     && TryExpandNatLit(hy, out ExprId litY))
                     return IsDefEq(x, Rebuild(litY, ay, 0));
 
+                // Unfolding can turn a constant into a binder — `Not p` becomes `p -> False`
+                // — and a binder is not an atom. Hand those back to the general comparison,
+                // which knows how to descend under them. Only after progress, so that a pair
+                // which never unfolded cannot bounce between the two functions forever; and
+                // the general comparison routes binders to IsDefEqBinder rather than back
+                // here, so the return trip is bounded.
+                if (unfolded && (IsCompound(hx) || IsCompound(hy)))
+                    return IsDefEqCore(x, y);
+
                 // Nothing left to unfold, so the heads decide it.
                 //
                 // The heads must be compared *directly* rather than by calling back into
@@ -655,6 +666,8 @@ public sealed partial class TypeChecker
                 if (!IsDefEqAtom(hx, hy)) return false;
                 return ArgsDefEq(ax, ay);
             }
+
+            unfolded = true;
 
             // Unfold the taller definition, so that the shorter one is not walked past.
             bool unfoldX = !canY || (canX && dx!.Height >= dy!.Height);
@@ -674,6 +687,10 @@ public sealed partial class TypeChecker
     /// Terminating by construction: every case either answers directly or reports inequality.
     /// Nothing here recurses.
     /// </remarks>
+    /// <summary>True when a head is a binder or projection rather than an atom.</summary>
+    private bool IsCompound(ExprId e)
+        => _a.Kind(e) is ExprKind.Lam or ExprKind.ForallE or ExprKind.LetE or ExprKind.Proj;
+
     private bool IsDefEqAtom(ExprId x, ExprId y)
     {
         if (x == y) return true;
