@@ -107,10 +107,11 @@ public sealed partial class TypeChecker
                     succs += BigInteger.One;
                     chain++;
 
-                    // Which constant keeps producing successors. Only sampled once the chain
-                    // is long enough to be pathological, because this runs on a hot path and
-                    // a well-behaved numeral is a handful of iterations.
-                    if (chain > 1024) under = HeadConstOf(args[0]);
+                    // Which constant keeps producing successors. Sampled exactly once, on
+                    // crossing into pathological length: this is a hot path, and the *last*
+                    // link is useless because a chain that terminates ends at a literal.
+                    // What is wanted is whatever is still generating successors in the middle.
+                    if (chain == 1024) under = HeadConstOf(args[0]);
 
                     e = Whnf(args[0]);
                     continue;
