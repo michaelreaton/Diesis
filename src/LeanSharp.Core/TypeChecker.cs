@@ -909,26 +909,73 @@ public sealed partial class TypeChecker
 
         CheckNoDuplicateLevelParams(levelParams);
 
-        // The declared type must itself be a type.
-        EnsureSort(type);
-
-        if (value is { } v)
+        // Everything built from here to the end of the check is scratch: the declaration's own
+        // type and value were built by the reader and sit below this mark, and nothing else
+        // created while checking outlives the answer.
+        ExprArena.ArenaMark mark = _a.Mark();
+        try
         {
-            ExprId inferred = Infer(v);
-            if (!IsDefEq(inferred, type))
-                throw new TypeCheckException(
-                    $"The value of #{name.Value} does not have its declared type.", type, inferred);
-        }
-        else if (kind is ConstantKind.Definition or ConstantKind.Theorem)
-        {
-            throw new TypeCheckException($"#{name.Value} is a {kind} but has no value.");
-        }
+            // The declared type must itself be a type.
+            EnsureSort(type);
 
-        uint height = value is { } hv ? _env.HeightOf(_a, type, hv) : _env.HeightOf(_a, type);
-        var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
-        _env.Add(info);
-        InvalidateEnvironmentCaches();
-        return info;
+            if (value is { } v)
+            {
+                ExprId inferred = Infer(v);
+                if (!IsDefEq(inferred, type))
+                    throw new TypeCheckException(
+                        $"The value of #{name.Value} does not have its declared type.", type, inferred);
+            }
+            else if (kind is ConstantKind.Definition or ConstantKind.Theorem)
+            {
+                throw new TypeCheckException($"#{name.Value} is a {kind} but has no value.");
+            }
+
+            uint height = value is { } hv ? _env.HeightOf(_a, type, hv) : _env.HeightOf(_a, type);
+            var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
+            _env.Add(info);
+            InvalidateEnvironmentCaches();
+            return info;
+        }
+        finally
+        {
+            // In a finally because a rejected declaration produced just as much debris as an
+            // accepted one, and on a library the rejections are not rare.
+            if (RollbackScratchPerDeclaration)
+            {
+                DiscardAllTermCaches();
+                _a.RollbackTo(mark);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether to discard each declaration's reduction debris once its verdict is known.
+    /// </summary>
+    /// <remarks>
+    /// On `Init` the arena grows 55x past what was loaded — 337 million of 344 million nodes are
+    /// intermediate terms from reductions whose declaration has already been accepted — and peak
+    /// memory is 10.7 GB. Rolling back holds it near the loaded size.
+    ///
+    /// Only <see cref="AddDeclaration"/> participates. Inductives generate recursor types that
+    /// are stored in the environment and must outlive the declaration, so they keep their
+    /// scratch; they are a few hundred declarations against fifty-seven thousand.
+    /// </remarks>
+    public bool RollbackScratchPerDeclaration { get; set; }
+
+    /// <summary>
+    /// Drops every cache that stores or is keyed by an <see cref="ExprId"/>.
+    /// </summary>
+    /// <remarks>
+    /// Mandatory before a rollback and not merely hygienic. Rolled-back ids are handed out
+    /// again, so a surviving cache entry does not point at nothing — it points at a different
+    /// term, and the kernel would answer from it without any way to notice.
+    /// </remarks>
+    private void DiscardAllTermCaches()
+    {
+        _whnfCache.Clear();
+        _defEqCache.Clear();
+        _inferCache.Clear();
+        _fvarTypes.Clear();
     }
 
     private static void CheckNoDuplicateLevelParams(NameId[] levelParams)

@@ -487,6 +487,114 @@ public sealed class ExprArena
         return ref _blocks[raw >> _blockShift][raw & _blockMask];
     }
 
+    // ---- checkpoint and rollback -----------------------------------------
+
+    /// <summary>A position in every append-only structure the arena owns.</summary>
+    public readonly record struct ArenaMark(int Nodes, int Literals, int LevelLists, int LevelPool);
+
+    /// <summary>Records the current position, for a later <see cref="RollbackTo"/>.</summary>
+    public ArenaMark Mark() => new(_count, _literals.Count, _levelListStart.Count, _levelPool.Count);
+
+    /// <summary>
+    /// Discards everything created since a mark.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Checking a declaration creates terms that are garbage the moment it is accepted — every
+    /// intermediate step of every reduction. On `Init` that is 337 million of the arena's 344
+    /// million nodes, a 55x growth over what was loaded, and it is why peak memory is 10.7 GB.
+    /// </para>
+    /// <para>
+    /// <b>The caller is responsible for there being no surviving references.</b> An
+    /// <see cref="ExprId"/> held past a rollback does not dangle into empty space — the ids are
+    /// reused, so it silently becomes a different term. Any cache keyed by or storing ExprIds
+    /// must be cleared in the same breath, and anything created since the mark that must
+    /// survive — a generated recursor type — has to be rebuilt after it rather than kept.
+    /// </para>
+    /// </remarks>
+    public void RollbackTo(ArenaMark mark)
+    {
+        if (mark.Nodes > _count || mark.Literals > _literals.Count
+            || mark.LevelLists > _levelListStart.Count || mark.LevelPool > _levelPool.Count)
+            throw new ArgumentOutOfRangeException(nameof(mark), "Mark is ahead of the arena.");
+
+        // Intern entries first, while the nodes they describe can still be read. Hash-consing
+        // guarantees each node owns exactly one slot: a term structurally equal to an earlier
+        // one was never appended in the first place.
+        for (uint id = (uint)mark.Nodes; id < (uint)_count; id++)
+        {
+            ref readonly Node n = ref At(id);
+            uint slot = Probe(n.Tag, n.Binder, n.A, n.B, n.C, out bool found);
+            if (found && _internSlots[slot] == id + 1) DeleteSlot(slot);
+        }
+
+        for (uint id = (uint)mark.Nodes; id < (uint)_count; id++) _binderNames.Remove(id);
+
+        int oldCount = _count;
+        _count = mark.Nodes;
+
+        // Release whole blocks that are now entirely past the mark. Most declarations do not
+        // fill one, so this is usually a no-op; the ones that do are exactly the ones worth
+        // giving back.
+        int liveBlocks = (_count + _blockSize - 1) >> _blockShift;
+        int hadBlocks = (oldCount + _blockSize - 1) >> _blockShift;
+        for (int b = liveBlocks; b < hadBlocks && b < _blocks.Length; b++) _blocks[b] = null!;
+
+        for (int i = mark.Literals; i < _literals.Count; i++)
+        {
+            LiteralValue v = _literals[i];
+            _literalIntern.Remove(new LiteralKey(v.Kind, v.IsBig, v.Small, v.Big, v.Str));
+        }
+        _literals.RemoveRange(mark.Literals, _literals.Count - mark.Literals);
+
+        for (int i = mark.LevelLists; i < _levelListStart.Count; i++)
+        {
+            var items = new LevelId[_levelListCount[i]];
+            for (int k = 0; k < items.Length; k++) items[k] = _levelPool[_levelListStart[i] + k];
+            _levelListIntern.Remove(new LevelListKey(items));
+        }
+        _levelListStart.RemoveRange(mark.LevelLists, _levelListStart.Count - mark.LevelLists);
+        _levelListCount.RemoveRange(mark.LevelLists, _levelListCount.Count - mark.LevelLists);
+        _levelPool.RemoveRange(mark.LevelPool, _levelPool.Count - mark.LevelPool);
+    }
+
+    /// <summary>
+    /// Removes one entry from the open-addressed table, closing the gap behind it.
+    /// </summary>
+    /// <remarks>
+    /// Knuth 6.4 algorithm R. Linear probing cannot simply blank a slot: any entry that probed
+    /// past it would become unreachable, and the arena would then mint a second node for a term
+    /// it already holds — which breaks the invariant the whole design rests on, that physical
+    /// equality is alpha-equality. Tombstones would avoid that but accumulate forever, and this
+    /// runs once per scratch node.
+    /// </remarks>
+    private void DeleteSlot(uint slot)
+    {
+        _internSlots[slot] = 0;
+        _internCount--;
+
+        uint i = slot;
+        uint j = slot;
+        while (true)
+        {
+            j = (j + 1) & _internMask;
+            uint entry = _internSlots[j];
+            if (entry == 0) return;
+
+            ref readonly Node n = ref At(entry - 1);
+            uint k = Hash(n.Tag, n.Binder, n.A, n.B, n.C) & _internMask;
+
+            // Leave the entry alone when its home position lies cyclically in (i, j]: moving it
+            // back to i would put it before its own hash slot, where no probe would find it.
+            bool inRange = i < j ? (i < k && k <= j) : (i < k || k <= j);
+            if (inRange) continue;
+
+            _internSlots[i] = entry;
+            _internSlots[j] = 0;
+            i = j;
+        }
+    }
+
     private void Append(Node node)
     {
         int block = _count >> _blockShift;

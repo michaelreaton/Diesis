@@ -237,4 +237,126 @@ public sealed class ExprArenaTests
         double hitRate = 1.0 - ((double)a.Count / constructed);
         Assert.True(hitRate >= 0.5, $"hash-cons hit rate {hitRate:P1} is below the 50% M0 gate");
     }
+
+    // ---- checkpoint and rollback -----------------------------------------
+
+    /// <summary>Builds a spread of shapes deterministically, so a test can make a lot of them.</summary>
+    private static ExprId Shape(ExprArena a, NameTable names, LevelArena levels, int i)
+    {
+        ExprId c = a.Const(names.FromParts("C", i.ToString()), ReadOnlySpan<LevelId>.Empty);
+        ExprId s = a.Sort(levels.Literal(i % 7));
+        ExprId app = a.App(c, s);
+        ExprId lam = a.Lam(names.FromParts("x"), s, app);
+        return a.App(lam, a.NatLit((ulong)i));
+    }
+
+    [Fact]
+    public void Rollback_restores_the_node_count()
+    {
+        var (a, levels, names) = Setup();
+        for (int i = 0; i < 200; i++) Shape(a, names, levels, i);
+
+        ExprArena.ArenaMark mark = a.Mark();
+        int before = a.Count;
+
+        for (int i = 1000; i < 3000; i++) Shape(a, names, levels, i);
+        Assert.True(a.Count > before);
+
+        a.RollbackTo(mark);
+        Assert.Equal(before, a.Count);
+    }
+
+    [Fact]
+    public void Terms_built_before_a_rollback_keep_their_identity_after_it()
+    {
+        // The invariant that matters. Deleting from an open-addressed table without closing the
+        // gap behind the hole leaves entries that no probe can reach, and the arena then mints a
+        // second node for a term it already holds — at which point physical equality is no
+        // longer alpha-equality and every comparison in the kernel is quietly wrong.
+        var (a, levels, names) = Setup();
+
+        var kept = new ExprId[400];
+        for (int i = 0; i < kept.Length; i++) kept[i] = Shape(a, names, levels, i);
+
+        ExprArena.ArenaMark mark = a.Mark();
+        for (int i = 5000; i < 9000; i++) Shape(a, names, levels, i);
+        a.RollbackTo(mark);
+
+        for (int i = 0; i < kept.Length; i++)
+            Assert.Equal(kept[i], Shape(a, names, levels, i));
+    }
+
+    [Fact]
+    public void Rebuilding_a_rolled_back_term_reuses_the_slot_rather_than_growing()
+    {
+        var (a, levels, names) = Setup();
+        for (int i = 0; i < 50; i++) Shape(a, names, levels, i);
+
+        ExprArena.ArenaMark mark = a.Mark();
+        for (int i = 2000; i < 2400; i++) Shape(a, names, levels, i);
+        a.RollbackTo(mark);
+
+        int atMark = a.Count;
+        for (int i = 2000; i < 2400; i++) Shape(a, names, levels, i);
+        int afterRebuild = a.Count;
+
+        a.RollbackTo(mark);
+        for (int i = 2000; i < 2400; i++) Shape(a, names, levels, i);
+
+        // Identical work from an identical state must cost identical space, or the rollback is
+        // leaking interned entries that keep the arena growing across declarations.
+        Assert.Equal(afterRebuild - atMark, a.Count - atMark);
+    }
+
+    [Fact]
+    public void Rollback_survives_repetition()
+    {
+        var (a, levels, names) = Setup();
+        for (int i = 0; i < 100; i++) Shape(a, names, levels, i);
+
+        ExprArena.ArenaMark mark = a.Mark();
+        int steady = a.Count;
+
+        for (int round = 0; round < 40; round++)
+        {
+            for (int i = 0; i < 300; i++) Shape(a, names, levels, round * 1000 + 10_000 + i);
+            a.RollbackTo(mark);
+            Assert.Equal(steady, a.Count);
+        }
+
+        // And the terms from before the first mark are still themselves.
+        for (int i = 0; i < 100; i++) Assert.True(Shape(a, names, levels, i).Value < steady);
+    }
+
+    [Fact]
+    public void Rollback_discards_literals_and_level_lists_created_since_the_mark()
+    {
+        var (a, levels, names) = Setup();
+        ExprId keptLit = a.NatLit(11UL);
+        NameId f = names.FromParts("F");
+        ExprId keptConst = a.Const(f, [levels.Literal(1), levels.Literal(2)]);
+
+        ExprArena.ArenaMark mark = a.Mark();
+
+        a.NatLit(987654321UL);
+        a.StrLit("scratch");
+        a.Const(names.FromParts("G"), [levels.Literal(3), levels.Literal(4), levels.Literal(5)]);
+
+        a.RollbackTo(mark);
+
+        Assert.Equal(keptLit, a.NatLit(11UL));
+        Assert.Equal(keptConst, a.Const(f, [levels.Literal(1), levels.Literal(2)]));
+        Assert.Equal(mark.Nodes, a.Count);
+    }
+
+    [Fact]
+    public void Rollback_rejects_a_mark_from_the_future()
+    {
+        var (a, levels, names) = Setup();
+        for (int i = 0; i < 20; i++) Shape(a, names, levels, i);
+        ExprArena.ArenaMark ahead = a.Mark();
+
+        var (b, _, _) = Setup();
+        Assert.Throws<ArgumentOutOfRangeException>(() => b.RollbackTo(ahead));
+    }
 }

@@ -111,6 +111,12 @@ public static class CheckExport
             Console.WriteLine($"  normalize-both-sides fallback depth set to {fbValue}");
         }
 
+        if (Environment.GetEnvironmentVariable("LEANSHARP_ROLLBACK") is not null)
+        {
+            tc.RollbackScratchPerDeclaration = true;
+            Console.WriteLine("  discarding each declaration's reduction debris");
+        }
+
         int loadedNodes = file.Exprs.Count;
 
         int assumed = 0, checkedOk = 0, failed = 0, budget = 0;
