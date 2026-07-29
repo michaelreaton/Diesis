@@ -298,12 +298,27 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         return true;
     }
 
-    /// <summary>Expands a numeral into constructor form. Bounded, because unary is unusable.</summary>
+    /// <summary>
+    /// Expands a numeral into constructor form. Bounded, because unary is unusable at scale.
+    /// </summary>
+    /// <remarks>
+    /// Exceeding the bound raises exhaustion rather than returning false. The distinction is
+    /// the whole point: a kernel that cannot compute <c>2^64</c> in unary has not decided
+    /// that two terms differ, it has run out of room to decide anything. Reporting that as a
+    /// disagreement would manufacture one — the failure this project's own conformance
+    /// protocol names first, and the reason its answers are four-valued rather than two.
+    /// </remarks>
+    private const int UnaryLimit = 4096;
+
     private bool TryUnary(BigInteger n, out ExprId result)
     {
         result = default;
         if (!_meta.TryNatConstructors(out NameId zero, out NameId succ)) return false;
-        if (n > 4096) return false;
+
+        if (n > UnaryLimit)
+            throw new BudgetExceededException(
+                $"The reference kernel cannot expand the numeral {n} to unary; " +
+                $"its limit is {UnaryLimit}. This is exhaustion, not a disagreement.");
 
         result = _a.Const(zero, ReadOnlySpan<LevelId>.Empty);
         ExprId succConst = _a.Const(succ, ReadOnlySpan<LevelId>.Empty);
@@ -421,6 +436,7 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         if (hx != hy)
         {
             if (_a.Kind(hx) != _a.Kind(hy)) return false;
+
             if (_a.Kind(hx) == ExprKind.Const)
             {
                 if (_a.ConstName(hx) != _a.ConstName(hy)) return false;
@@ -428,6 +444,16 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
                 if (lx2.Length != ly2.Length) return false;
                 for (int i = 0; i < lx2.Length; i++)
                     if (!_lv.Equiv(lx2[i], ly2[i])) return false;
+            }
+            else if (_a.Kind(hx) == ExprKind.Proj)
+            {
+                // A stuck projection can head a spine as well as stand alone — `(t).0 a` is
+                // an application whose head is a projection, so the whole-term check above
+                // never sees it. This is the same asymmetry that made the fast kernel reject
+                // every proof computing with a recursive function.
+                if (_a.ProjStruct(hx) != _a.ProjStruct(hy)) return false;
+                if (_a.ProjIndex(hx) != _a.ProjIndex(hy)) return false;
+                if (!IsDefEq(_a.ProjExpr(hx), _a.ProjExpr(hy))) return false;
             }
             else return false;
         }

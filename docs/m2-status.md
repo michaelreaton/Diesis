@@ -10,7 +10,7 @@ Failed           0
 Inductives     194   checked
 Recursors      189   of 193 generated identically to Lean's own
 K flags        193   of 193 agree with Lean's
-Cross-check  3,844   agreed with the naive kernel, 41 differed
+Cross-check  3,871   agreed with the naive kernel, 0 differed, 16 exhausted
 Tests          105
 ```
 
@@ -65,12 +65,17 @@ format. No rule expressible over the exported data reproduces Lean's choice. Rec
 The fifth difference, `Std.Symm.rec`, is a binder annotation nested inside a domain and is
 uncharacterized.
 
-### The naive kernel's 41 disagreements
+### The naive kernel — no disagreements remain
 
-All `Nat` arithmetic. These are the naive kernel's own incompleteness, and that can be
-asserted rather than assumed: Lean accepted the declarations and the fast kernel agrees with
-Lean on all 3,249, so where the naive kernel rejects, it is the one that is wrong. Worth
-closing anyway — a cross-check is only as useful as its agreement rate.
+Sixteen declarations are reported as **exhausted** rather than rejected. They need arithmetic
+on numerals past the naive kernel's unary limit, and a kernel that cannot expand `2^64` has
+not decided that two terms differ — it has run out of room to decide anything.
+
+Conflating the two would manufacture disagreements, which is the failure this project's
+[conformance protocol](conformance-protocol.md#1-the-four-valued-answer) names first and the
+reason its answers are four-valued rather than two. It also matters beyond bookkeeping: a
+cross-check whose disagreement count includes cases the second kernel cannot express is
+useless as a signal, because the number never reaches zero and nobody looks at it again.
 
 ---
 
