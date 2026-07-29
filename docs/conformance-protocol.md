@@ -339,6 +339,43 @@ elimination rule and report nothing.
 
 ---
 
+### F-003 — A step budget is not a depth budget, and EXHAUSTED can be a lucky crash
+
+**Class:** BUG (this kernel) · **Arbiter:** the implementation · **Status:** guarded, cause open
+
+§1 makes EXHAUSTED a first-class answer: a kernel that ran out of room has not decided anything,
+and saying so is different from saying the terms differ. That is only true if exhaustion is
+actually *reported*.
+
+Four declarations in `Init` — the size of a polymorphic range over `Int32` or `Int64`, so over
+2³² or 2⁶⁴ elements — exhausted a 50-million-step budget. Raising the budget twentyfold to find
+out whether they were merely expensive did not produce a slower run or a different verdict. It
+produced `Stack overflow.` and a 3.3-million-frame trace, with the process gone and no verdict at
+all.
+
+`IsDefEq` recurses on the CLR stack, so its real bound was the thread's 512 MB stack, and
+StackOverflowException cannot be caught in .NET. **The step budget had been standing in for a
+stack guard by accidentally running out first.** Every EXHAUSTED this kernel had ever reported
+was, to that extent, a statement about which of two limits happened to be hit — not the answer
+§1 defines.
+
+Depth is now bounded separately and catchably. Measured against the corpus, the deepest nesting
+in `Init.Core` is **18**, against a limit of 100,000 — so the guard costs nothing on well-behaved
+input and the pathological declarations are far outside anything real.
+
+The underlying cause is still open: something is being reduced element by element rather than
+computed, and a depth limit reports that honestly rather than fixing it.
+
+**Generalizes past this kernel.** Any checker whose recursion runs on the host stack has two
+limits and usually reports only one. A conformance suite that records EXHAUSTED without
+distinguishing *which* resource ran out is recording the accident of their relative sizes, and
+those sizes differ per runtime — which is exactly the class of divergence a managed-runtime
+kernel exists to surface.
+
+*Discovered by testing whether a budget was too small, rather than raising it.*
+
+---
+
 ## 10. Reproducibility contract
 
 Every published result carries, and CI enforces the presence of:

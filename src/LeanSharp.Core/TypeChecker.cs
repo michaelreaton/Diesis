@@ -545,6 +545,45 @@ public sealed partial class TypeChecker
     {
         Burn();
 
+        if (++_defEqDepth > MaxDefEqDepth)
+        {
+            _defEqDepth--;
+            throw new BudgetExceededException(
+                $"Definitional equality exceeded its depth limit of {MaxDefEqDepth}.");
+        }
+
+        if (_defEqDepth > MaxDefEqDepthSeen) MaxDefEqDepthSeen = _defEqDepth;
+
+        try
+        {
+            return IsDefEqBody(x, y);
+        }
+        finally { _defEqDepth--; }
+    }
+
+    private int _defEqDepth;
+
+    /// <summary>The deepest <see cref="IsDefEq"/> nesting reached so far, for reporting.</summary>
+    public int MaxDefEqDepthSeen { get; private set; }
+
+    /// <summary>
+    /// How deep definitional equality may nest before reporting exhaustion.
+    /// </summary>
+    /// <remarks>
+    /// This recursion runs on the CLR stack, so without an explicit limit the real bound is the
+    /// thread's stack size — and exceeding <i>that</i> raises StackOverflowException, which .NET
+    /// cannot catch and which takes the process down with it.
+    ///
+    /// The step budget was accidentally standing in for this guard: it happened to run out
+    /// first. Raising the budget twentyfold on the `Init` corpus proved the point by crashing
+    /// with a 3.3-million-frame stack trace instead of reporting anything. A verdict of
+    /// EXHAUSTED that in truth means "the step limit was reached before the stack limit" is not
+    /// the answer it claims to be, and the two limits have to be separate for it to become one.
+    /// </remarks>
+    public int MaxDefEqDepth { get; set; } = 100_000;
+
+    private bool IsDefEqBody(ExprId x, ExprId y)
+    {
         x = WhnfCore(x);
         y = WhnfCore(y);
         if (x == y) return true;

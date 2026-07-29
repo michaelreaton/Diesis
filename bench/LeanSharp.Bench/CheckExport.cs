@@ -327,6 +327,8 @@ public static class CheckExport
         Console.WriteLine($"Assumed   {assumed,7:N0}   axioms, quotients, and inductive machinery (M2)");
         Console.WriteLine($"Failed    {failed,7:N0}");
         Console.WriteLine($"Budget    {budget,7:N0}   exceeded their fuel");
+        Console.WriteLine($"Depth     {tc.MaxDefEqDepthSeen,7:N0}   deepest IsDefEq nesting " +
+                          $"(limit {tc.MaxDefEqDepth:N0})");
         if (budgetNames.Count > 0)
             Console.WriteLine($"  {string.Join(", ", budgetNames.GetRange(0, Math.Min(12, budgetNames.Count)))}");
         Console.WriteLine($"Total     {total,7:N0}   in {sw.Elapsed.TotalSeconds:F1}s " +
