@@ -565,6 +565,21 @@ public sealed partial class TypeChecker
         if (ky == ExprKind.Lit && kx != ExprKind.Lit && TryExpandNatLit(y, out ExprId expandedY))
             return IsDefEq(x, expandedY);
 
+        // Two projections of the same field are equal when their targets are.
+        //
+        // Necessary because a stuck projection is a normal form: `(t).0 a` cannot reduce
+        // until `t` becomes a constructor application, and if `t` recurses on an opaque
+        // variable it never will. Two such terms then meet with projections at the head,
+        // where the only remaining question is whether the targets agree — and the atom
+        // comparison, which handles sorts, constants and literals, reported them unequal.
+        //
+        // Recursing on the target is safe: it is a strict subterm, so this terminates.
+        if (kx == ExprKind.Proj && ky == ExprKind.Proj
+            && _a.ProjStruct(x) == _a.ProjStruct(y)
+            && _a.ProjIndex(x) == _a.ProjIndex(y)
+            && IsDefEq(_a.ProjExpr(x), _a.ProjExpr(y)))
+            return true;
+
         // Structure eta, in whichever direction has the constructor application.
         if (TryStructEta(x, y, out ExprId etaStructY)) return IsDefEq(x, etaStructY);
         if (TryStructEta(y, x, out ExprId etaStructX)) return IsDefEq(etaStructX, y);
@@ -770,8 +785,15 @@ public sealed partial class TypeChecker
             ExprKind.Const => _a.ConstName(x) == _a.ConstName(y)
                               && LevelsEquiv(_a.ConstLevels(x), _a.ConstLevels(y)),
             ExprKind.Lit => LiteralsEqual(_a.Literal(x), _a.Literal(y)),
-            // Free and bound variables are already interned, so distinct ids are distinct
-            // variables. Projections wait for inductive types.
+
+            // A stuck projection is a normal form, and two of them are equal when they take
+            // the same field of equal targets. The target is a strict subterm, so this
+            // terminates.
+            ExprKind.Proj => _a.ProjStruct(x) == _a.ProjStruct(y)
+                             && _a.ProjIndex(x) == _a.ProjIndex(y)
+                             && IsDefEq(_a.ProjExpr(x), _a.ProjExpr(y)),
+
+            // Free and bound variables are interned, so distinct ids are distinct variables.
             _ => false,
         };
     }
