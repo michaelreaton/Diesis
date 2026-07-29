@@ -137,6 +137,7 @@ public sealed partial class TypeChecker
                 LongestNatChainUnder = under;
                 LongestNatChainKind = underKind;
                 LongestNatChainTerm = underTerm;
+                LongestNatChainTermValid = chain >= 1024;
             }
         }
     }
@@ -170,6 +171,13 @@ public sealed partial class TypeChecker
     /// to reason about what it probably was and be wrong.
     /// </remarks>
     public ExprId LongestNatChainTerm { get; private set; }
+
+    /// <summary>Whether <see cref="LongestNatChainTerm"/> still refers to a live term.</summary>
+    /// <remarks>
+    /// False once the declaration that produced it has been rolled back. The chain length and
+    /// the provoking declaration survive; only the term itself is gone.
+    /// </remarks>
+    public bool LongestNatChainTermValid { get; private set; }
 
     /// <summary>The constant at the head of an application spine, without allocating.</summary>
     private NameId HeadConstOf(ExprId e)

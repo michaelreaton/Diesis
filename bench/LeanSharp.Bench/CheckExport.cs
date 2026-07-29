@@ -111,6 +111,22 @@ public static class CheckExport
             Console.WriteLine($"  normalize-both-sides fallback depth set to {fbValue}");
         }
 
+        // Tracing drills into the two terms a failure reported, and rollback discards exactly
+        // those. The two modes answer different questions, so tracing wins and says so rather
+        // than printing a drill through terms that have since been reused.
+        if (traced.Length > 0)
+        {
+            tc.RollbackScratchPerDeclaration = false;
+            Console.WriteLine("  keeping reduction debris: LEANSHARP_TRACE needs the failing terms");
+        }
+        else if (Environment.GetEnvironmentVariable("LEANSHARP_ROLLBACK") == "0")
+        {
+            tc.RollbackScratchPerDeclaration = false;
+            Console.WriteLine("  keeping reduction debris (LEANSHARP_ROLLBACK=0)");
+        }
+
+        int loadedNodes = file.Exprs.Count;
+
         int assumed = 0, checkedOk = 0, failed = 0, budget = 0;
         var budgetNames = new List<string>();
         long worstChain = 0;
@@ -348,6 +364,15 @@ public static class CheckExport
         Console.WriteLine($"Budget    {budget,7:N0}   exceeded their fuel");
         Console.WriteLine($"Depth     {tc.MaxDefEqDepthSeen,7:N0}   deepest IsDefEq nesting " +
                           $"(limit {tc.MaxDefEqDepth:N0})");
+        // How much of the arena is the library, and how much is reduction debris that outlived
+        // the declaration that made it. The arena is append-only and globally hash-consed, so
+        // every intermediate term from every whnf survives to the end of the run; this is the
+        // number that decides whether per-declaration rollback is worth building.
+        long grown = file.Exprs.Count - loadedNodes;
+        Console.WriteLine($"Arena     {file.Exprs.Count,7:N0}   nodes ({loadedNodes:N0} loaded, " +
+                          $"{grown:N0} created while checking, {(double)grown / Math.Max(loadedNodes, 1):F1}x)");
+        Console.WriteLine($"Memory    {System.Environment.WorkingSet / (1024 * 1024),7:N0}   MB working set");
+
         Console.WriteLine($"Unary     {tc.LongestNatChain,7:N0}   longest Nat.succ chain folded" +
                           (tc.LongestNatChainUnder.IsAnonymous
                               ? ""
@@ -357,10 +382,14 @@ public static class CheckExport
                               : ""));
         if (worstChainDecl.Length > 0)
             Console.WriteLine($"  while checking {worstChainDecl}");
-        if (tc.LongestNatChain > 0)
+        if (tc.LongestNatChainTermValid)
         {
             var chainPp = new Printer(file.Exprs, file.Names);
             Console.WriteLine($"  producer: {chainPp.Print(tc.LongestNatChainTerm)}");
+        }
+        else if (tc.LongestNatChain > 0)
+        {
+            Console.WriteLine("  producer: discarded with its declaration's scratch");
         }
         if (budgetNames.Count > 0)
             Console.WriteLine($"  {string.Join(", ", budgetNames.GetRange(0, Math.Min(12, budgetNames.Count)))}");

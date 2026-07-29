@@ -12,8 +12,28 @@ namespace LeanSharp;
 public sealed class TypeCheckException(string message, ExprId? expected = null, ExprId? actual = null)
     : Exception(message)
 {
-    public ExprId? Expected { get; } = expected;
-    public ExprId? Actual { get; } = actual;
+    private ExprId? _expected = expected;
+    private ExprId? _actual = actual;
+
+    /// <summary>The two terms that failed to match, while they still exist.</summary>
+    public ExprId? Expected => _expected;
+
+    /// <inheritdoc cref="Expected"/>
+    public ExprId? Actual => _actual;
+
+    /// <summary>
+    /// Drops the term references, because the terms have been discarded.
+    /// </summary>
+    /// <remarks>
+    /// Called when the failing declaration's scratch is rolled back. Leaving the ids in place
+    /// would be worse than dropping them: they are reused, so a caller reading them to explain
+    /// the failure would be shown two unrelated terms and told they are the mismatch.
+    /// </remarks>
+    internal void ForgetTerms()
+    {
+        _expected = null;
+        _actual = null;
+    }
 }
 
 /// <summary>Raised when checking exceeds its budget.</summary>
@@ -909,26 +929,105 @@ public sealed partial class TypeChecker
 
         CheckNoDuplicateLevelParams(levelParams);
 
-        // The declared type must itself be a type.
-        EnsureSort(type);
-
-        if (value is { } v)
+        // Everything built from here to the end of the check is scratch: the declaration's own
+        // type and value were built by the reader and sit below this mark, and nothing else
+        // created while checking outlives the answer.
+        ExprArena.ArenaMark mark = _a.Mark();
+        try
         {
-            ExprId inferred = Infer(v);
-            if (!IsDefEq(inferred, type))
-                throw new TypeCheckException(
-                    $"The value of #{name.Value} does not have its declared type.", type, inferred);
-        }
-        else if (kind is ConstantKind.Definition or ConstantKind.Theorem)
-        {
-            throw new TypeCheckException($"#{name.Value} is a {kind} but has no value.");
-        }
+            // The declared type must itself be a type.
+            EnsureSort(type);
 
-        uint height = value is { } hv ? _env.HeightOf(_a, type, hv) : _env.HeightOf(_a, type);
-        var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
-        _env.Add(info);
-        InvalidateEnvironmentCaches();
-        return info;
+            if (value is { } v)
+            {
+                ExprId inferred = Infer(v);
+                if (!IsDefEq(inferred, type))
+                    throw new TypeCheckException(
+                        $"The value of #{name.Value} does not have its declared type.", type, inferred);
+            }
+            else if (kind is ConstantKind.Definition or ConstantKind.Theorem)
+            {
+                throw new TypeCheckException($"#{name.Value} is a {kind} but has no value.");
+            }
+
+            uint height = value is { } hv ? _env.HeightOf(_a, type, hv) : _env.HeightOf(_a, type);
+            var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
+            _env.Add(info);
+            InvalidateEnvironmentCaches();
+            return info;
+        }
+        catch (TypeCheckException ex) when (RollbackScratchPerDeclaration)
+        {
+            // The exception names the two terms that failed to match, and they are about to
+            // stop existing. Dropping the references is the honest option: they would otherwise
+            // be reused, and a caller explaining the failure would show two unrelated terms.
+            ex.ForgetTerms();
+            throw;
+        }
+        finally
+        {
+            // On every exit, including failure. Debris is not spread evenly across a library —
+            // it is concentrated in the declarations that do not finish. Exempting failures to
+            // protect their diagnostics was measured on `Init` and cost almost the entire
+            // saving: four declarations that exhaust their fuel had produced 231 million of the
+            // 237 million surviving nodes between them.
+            if (RollbackScratchPerDeclaration)
+            {
+                DiscardAllTermCaches();
+                DropScratchDiagnostics(mark.Nodes);
+                _a.RollbackTo(mark);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Forgets diagnostic terms that are about to be rolled back.
+    /// </summary>
+    /// <remarks>
+    /// The kernel records the term producing the longest unary chain so a caller can print it.
+    /// That is a reference held across declarations, which is precisely what a rollback
+    /// invalidates — and holding it crashed a full run on the arena's own bounds check. The
+    /// measurement survives; only the pointer into the discarded term is dropped.
+    /// </remarks>
+    private void DropScratchDiagnostics(int markNodes)
+    {
+        if (LongestNatChainTermValid && LongestNatChainTerm.Value >= (uint)markNodes)
+            LongestNatChainTermValid = false;
+    }
+
+    /// <summary>
+    /// Whether to discard each declaration's reduction debris once its verdict is known.
+    /// </summary>
+    /// <remarks>
+    /// On `Init` the arena grows 55x past what was loaded — 337 million of 344 million nodes are
+    /// intermediate terms from reductions whose declaration has already been accepted — and peak
+    /// memory is 10.7 GB. Rolling back holds it near the loaded size.
+    ///
+    /// Only <see cref="AddDeclaration"/> participates. Inductives generate recursor types that
+    /// are stored in the environment and must outlive the declaration, so they keep their
+    /// scratch; they are a few hundred declarations against fifty-seven thousand.
+    ///
+    /// On by default. Measured over all of `Init` against the same run without it, every verdict
+    /// identical: 343,663,556 nodes and 10,697 MB become 6,372,343 nodes and 1,514 MB, for 9%
+    /// more wall clock. Callers that hold an <see cref="ExprId"/> across a declaration must turn
+    /// it off — see the warning on <see cref="ExprArena.RollbackTo"/>.
+    /// </remarks>
+    public bool RollbackScratchPerDeclaration { get; set; } = true;
+
+    /// <summary>
+    /// Drops every cache that stores or is keyed by an <see cref="ExprId"/>.
+    /// </summary>
+    /// <remarks>
+    /// Mandatory before a rollback and not merely hygienic. Rolled-back ids are handed out
+    /// again, so a surviving cache entry does not point at nothing — it points at a different
+    /// term, and the kernel would answer from it without any way to notice.
+    /// </remarks>
+    private void DiscardAllTermCaches()
+    {
+        _whnfCache.Clear();
+        _defEqCache.Clear();
+        _inferCache.Clear();
+        _fvarTypes.Clear();
     }
 
     private static void CheckNoDuplicateLevelParams(NameId[] levelParams)
