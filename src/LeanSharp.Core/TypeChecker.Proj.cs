@@ -128,8 +128,14 @@ public sealed partial class TypeChecker
         ExprId inner = Whnf(_a.ProjExpr(e));
 
         // A string literal is a `String.mk` application in disguise. Without this, projecting
-        // its field — which is how `String.data` reduces — is stuck on a normal form.
-        if (TryExpandStrLit(inner, out ExprId asCtor)) inner = asCtor;
+        // its field — which is how `String.toByteArray` reduces — is stuck on a normal form.
+        //
+        // Reduced again afterwards because `String.mk` is a *definition* over the real
+        // constructor, not the constructor itself: since Lean 4.33 a String holds a ByteArray
+        // and a proof that it is valid UTF-8, and `String.mk` is the bridge from a list of
+        // characters. Handing the unreduced application to the spine below finds a definition
+        // at the head, no constructor, and the projection stays exactly as stuck as before.
+        if (TryExpandStrLit(inner, out ExprId asCtor)) inner = Whnf(asCtor);
 
         (ExprId head, List<ExprId> args) = SpineOf(inner);
         if (_a.Kind(head) != ExprKind.Const) return false;

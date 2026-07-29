@@ -18,6 +18,9 @@ public static class Program
         if (args.Length > 1 && args[0] == "--check-export")
             return CheckExport.Run(args[1], reportTop: 10);
 
+        if (args.Length > 2 && args[0] == "--show")
+            return ShowConstant.Run(args[1], args[2..]);
+
         BenchmarkRunner.Run<ArenaBench>();
         return 0;
     }

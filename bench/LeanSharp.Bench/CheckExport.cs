@@ -90,7 +90,7 @@ public static class CheckExport
 
         tc.SetStringOps(new StringOps
         {
-            StringMk = file.Names.FromParts("String", "mk"),
+            StringOfList = file.Names.FromParts("String", "ofList"),
             Char = file.Names.FromParts("Char"),
             CharOfNat = file.Names.FromParts("Char", "ofNat"),
             ListNil = file.Names.FromParts("List", "nil"),
@@ -300,6 +300,10 @@ public static class CheckExport
                 if (failures.Count < reportTop)
                     failures.Add((file.Names.Format(decl.Name), Truncate(ex.Message) + "  <- " + TopFrame(ex)));
             }
+
+            // Nothing after the traced declaration can inform it, and at library scale the
+            // rest is the difference between a ten-second loop and a thirteen-minute one.
+            if (traced.Length > 0 && file.Names.Format(decl.Name) == traced) break;
         }
 
         sw.Stop();

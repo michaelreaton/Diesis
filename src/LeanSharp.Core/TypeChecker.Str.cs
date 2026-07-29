@@ -14,7 +14,17 @@ namespace LeanSharp;
 /// </remarks>
 public sealed class StringOps
 {
-    public NameId StringMk { get; init; }
+    /// <summary>
+    /// The function taking a list of characters to the string of those characters.
+    /// </summary>
+    /// <remarks>
+    /// <c>String.ofList</c>, not <c>String.mk</c>. Both have that type and both are correct,
+    /// but a kernel rule may not depend on a constant that happens to have been declared yet:
+    /// `String.mk` is a later alias, and using it left `("").0` stuck on every theorem stated
+    /// before its declaration. `String.ofList` is in `Init.Prelude`, immediately after the
+    /// structure itself, so it precedes anything that could mention a string.
+    /// </remarks>
+    public NameId StringOfList { get; init; }
     public NameId Char { get; init; }
     public NameId CharOfNat { get; init; }
     public NameId ListNil { get; init; }
@@ -63,7 +73,7 @@ public sealed partial class TypeChecker
             list = _a.App(_a.App(_a.App(cons, charTy), ch), list);
         }
 
-        result = _a.App(_a.Const(_str.StringMk, ReadOnlySpan<LevelId>.Empty), list);
+        result = _a.App(_a.Const(_str.StringOfList, ReadOnlySpan<LevelId>.Empty), list);
         return true;
     }
 }
