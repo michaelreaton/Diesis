@@ -8,7 +8,8 @@ Checked     57,335   definitions, theorems and opaques verified
 Assumed         19   axioms, quotients, and inductive machinery
 Failed          12   all cascade, from the four below
 Budget           4   exceeded their fuel
-Total       57,370   in 712.8s (80/s)
+Depth           93   deepest IsDefEq nesting, against a limit of 100,000
+Total       57,370   in 484.3s (118/s)
 
 Inductives     614   checked (mutual or nested, still assumed: 1)
 Recursors      592   of 614 generated identically to Lean's own
@@ -109,13 +110,19 @@ _private.Init.Data.Range.Polymorphic.SInt.0.Int64.instRxiHasSize_eq
 
 All four are the size of a polymorphic range over `Int32` or `Int64` — that is, over 2³² or 2⁶⁴
 elements. The budget is 50 million reduction steps, which is not a number a well-behaved proof
-approaches, so the working hypothesis is a missing acceleration that forces something to be
-reduced element by element rather than computed. Raising the budget distinguishes the two cases
-and neither answer is good news: passing means the kernel is doing an enormous amount of
-avoidable work, and failing means it is reducing something it should never reduce.
+approaches, so something is being reduced element by element rather than computed.
 
-`TypeChecker.FuelPerDeclaration` is settable, and the driver reads `LEANSHARP_FUEL`, so the
-question is measurable rather than arguable.
+Raising the budget to find out which — expensive, or wrong — did not produce a slower run. It
+produced a stack overflow, and that turned out to be the more important finding:
+[F-003](conformance-protocol.md#f-003--a-step-budget-is-not-a-depth-budget-and-exhausted-can-be-a-lucky-crash).
+`TryFoldNatLit` collapsed a `Nat.succ` chain with one recursive call per successor, so folding a
+unary numeral cost a stack frame per unit of its value. It is a loop now; the same input reports
+EXHAUSTED instead of removing the process, and the whole corpus got 32% faster because the fold
+is on a hot path.
+
+The four still exhaust their budget, and the cause underneath — whatever builds a successor chain
+of that length in the first place — is still open. `TypeChecker.FuelPerDeclaration` is settable
+and the driver reads `LEANSHARP_FUEL`, so the question stays measurable rather than arguable.
 
 ### 22 recursor differences
 
