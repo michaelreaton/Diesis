@@ -16,6 +16,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\LeanSharp.Core\LeanSharp.Core.csproj" />
     <ProjectReference Include="..\..\src\LeanSharp.Load\LeanSharp.Load.csproj" />
+    <ProjectReference Include="..\..\src\LeanSharp.Ref\LeanSharp.Ref.csproj" />
   </ItemGroup>
 
 </Project>

@@ -236,10 +236,25 @@ public static class CheckExport
                     var pp = new Printer(file.Exprs, file.Names);
                     Console.WriteLine($"TRACE {traced}: {ex.Message}");
                     Console.WriteLine($"  at       {TopFrame(ex)}");
-                    if (ex.Expected is { } expected)
-                        Console.WriteLine($"  expected {pp.Print(expected)}");
-                    if (ex.Actual is { } actual)
-                        Console.WriteLine($"  actual   {pp.Print(actual)}");
+                    if (ex.Expected is { } expected && ex.Actual is { } actual)
+                    {
+                        Drill(tc, pp, file.Exprs, expected, actual, depth: 0);
+
+                        // Ask the naive kernel the same question. It normalizes fully and
+                        // has no lazy delta, so if it accepts a pair the fast kernel
+                        // rejected, the defect is in the fast kernel's strategy rather than
+                        // in a missing rule — and if it rejects too, the two terms really do
+                        // not converge and the cause is upstream of definitional equality.
+                        var referee = new LeanSharp.Ref.RefChecker(env, file.Exprs, tc);
+                        referee.ResetFuel();
+                        string verdict;
+                        try { verdict = referee.IsDefEq(expected, actual) ? "ACCEPTS" : "also rejects"; }
+                        catch (BudgetExceededException) { verdict = "ran out of budget"; }
+                        catch (TypeCheckException e2) { verdict = $"errored: {Truncate(e2.Message)}"; }
+
+                        Console.WriteLine($"  naive kernel {verdict}");
+                    }
+
                     Console.WriteLine();
                 }
 
@@ -289,12 +304,49 @@ public static class CheckExport
             var ordered = new List<KeyValuePair<string, int>>(_categories);
             ordered.Sort((x, y) => y.Value.CompareTo(x.Value));
             foreach ((string cause, int n) in ordered)
+            {
                 Console.WriteLine($"  {n,7:N0}  {cause}");
+                if (_examplesByCause.TryGetValue(cause, out List<string>? names))
+                    Console.WriteLine($"           {string.Join(", ", names)}");
+            }
             Console.WriteLine();
 
             Console.WriteLine($"Examples:");
             foreach ((string name, string reason) in failures)
                 Console.WriteLine($"  {name,-38} {reason}");
+            Console.WriteLine();
+        }
+
+        // Cross-check every admitted declaration with the naive kernel. Its only job is to
+        // disagree; a disagreement is a bug in the fast kernel's optimizations, which a
+        // library run cannot find on its own because it exercises the fast paths by
+        // definition.
+        if (Environment.GetEnvironmentVariable("LEANSHARP_CROSSCHECK") is not null)
+        {
+            var referee = new LeanSharp.Ref.RefChecker(env, file.Exprs, tc);
+            int agreed = 0, disagreed = 0, refBudget = 0;
+            var disagreements = new List<string>();
+
+            var swRef = Stopwatch.StartNew();
+            foreach (ConstantInfo info in env.Constants)
+            {
+                try { referee.Recheck(info); agreed++; }
+                catch (BudgetExceededException) { refBudget++; }
+                catch (TypeCheckException)
+                {
+                    disagreed++;
+                    if (disagreements.Count < reportTop)
+                        disagreements.Add(file.Names.Format(info.Name));
+                }
+            }
+            swRef.Stop();
+
+            Console.WriteLine($"Cross-check agreed   {agreed,6:N0}");
+            Console.WriteLine($"Cross-check differed {disagreed,6:N0}");
+            Console.WriteLine($"Cross-check budget   {refBudget,6:N0}   exceeded the naive kernel's fuel");
+            Console.WriteLine($"  in {swRef.Elapsed.TotalSeconds:F1}s");
+            if (disagreements.Count > 0)
+                Console.WriteLine($"  e.g. {string.Join(", ", disagreements)}");
             Console.WriteLine();
         }
 
@@ -434,6 +486,76 @@ public static class CheckExport
 
         return "";
     }
+
+    /// <summary>
+    /// Reduces both sides, and when they agree on a head, descends into the first argument
+    /// where they still differ.
+    /// </summary>
+    /// <remarks>
+    /// A mismatch reported at the top of a term is almost never where the problem is. Two
+    /// sides routinely reduce to the same head and disagree several arguments down, so
+    /// printing only the outermost pair shows the symptom and hides the cause. This walks to
+    /// the innermost disagreement, which is the term that actually failed to reduce.
+    /// </remarks>
+    private static void Drill(TypeChecker tc, Printer pp, ExprArena a, ExprId x, ExprId y, int depth)
+    {
+        string pad = new(' ', 2 + depth * 2);
+        Console.WriteLine($"{pad}expected {Shorten(pp.Print(x))}");
+        Explain(tc, pp, pad + "  E", x);
+        Console.WriteLine($"{pad}actual   {Shorten(pp.Print(y))}");
+        Explain(tc, pp, pad + "  A", y);
+
+        if (depth >= 3) return;
+
+        ExprId nx = Last(tc, x), ny = Last(tc, y);
+        (ExprId hx, List<ExprId> ax) = Spine(a, nx);
+        (ExprId hy, List<ExprId> ay) = Spine(a, ny);
+
+        if (hx != hy || ax.Count != ay.Count || ax.Count == 0) return;
+
+        for (int i = 0; i < ax.Count; i++)
+        {
+            if (ax[i] == ay[i]) continue;
+            Console.WriteLine($"{pad}-- heads agree; argument {i} differs:");
+            Drill(tc, pp, a, ax[i], ay[i], depth + 1);
+            return;
+        }
+    }
+
+    private static ExprId Last(TypeChecker tc, ExprId e)
+    {
+        List<(TypeChecker.ReductionRule Rule, ExprId Term)> steps;
+        try { steps = tc.ExplainWhnf(e); }
+        catch (Exception) { return e; }
+        return steps.Count == 0 ? e : steps[^1].Term;
+    }
+
+    private static (ExprId Head, List<ExprId> Args) Spine(ExprArena a, ExprId e)
+    {
+        var args = new List<ExprId>();
+        while (a.Kind(e) == ExprKind.App) { args.Add(a.AppArg(e)); e = a.AppFn(e); }
+        args.Reverse();
+        return (e, args);
+    }
+
+    /// <summary>Prints the reduction sequence of a term, one rule per line.</summary>
+    private static void Explain(TypeChecker tc, Printer pp, string label, ExprId term)
+    {
+        List<(TypeChecker.ReductionRule Rule, ExprId Term)> steps;
+        try { steps = tc.ExplainWhnf(term); }
+        catch (Exception ex) { Console.WriteLine($"    {label}: reduction threw {ex.GetType().Name}"); return; }
+
+        if (steps.Count == 0)
+        {
+            Console.WriteLine($"    {label}: already stuck");
+            return;
+        }
+
+        foreach ((TypeChecker.ReductionRule rule, ExprId t) in steps)
+            Console.WriteLine($"    {label} --{rule,-16}--> {Shorten(pp.Print(t))}");
+    }
+
+    private static string Shorten(string s) => s.Length <= 150 ? s : s[..150] + "…";
 
     private static string Truncate(string s)
         => s.Length <= 76 ? s : s[..76] + "...";

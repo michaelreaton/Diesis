@@ -109,6 +109,28 @@ public sealed partial class TypeChecker
         return _fvarTypes[(int)fvar];
     }
 
+    /// <summary>
+    /// The type of a free variable this checker allocated, for a second kernel comparing
+    /// terms this one produced.
+    /// </summary>
+    /// <remarks>
+    /// Free variables are only meaningful relative to the context that created them. A
+    /// cross-checking kernel handed a term containing them has no way to type them on its
+    /// own, so it needs to read them from here — otherwise every differential comparison of
+    /// an open term fails for a reason that has nothing to do with either kernel.
+    /// </remarks>
+    public bool TryLocalType(uint fvar, out ExprId type)
+    {
+        if (fvar < (uint)_fvarTypes.Count)
+        {
+            type = _fvarTypes[(int)fvar];
+            return true;
+        }
+
+        type = default;
+        return false;
+    }
+
     // ---- weak head normal form -------------------------------------------
 
     /// <summary>Reduces to weak head normal form under beta, zeta and delta.</summary>
@@ -198,6 +220,17 @@ public sealed partial class TypeChecker
                         }
 
                         e = Rebuild(head, args, i);
+                        progressed = true;
+                        break;
+                    }
+
+                    // A projection can sit at the head of a spine rather than standing alone.
+                    // Class methods are exactly this shape: unfolding `LE.le Nat inst a b`
+                    // gives `inst.1 a b`, and reducing only whole-term projections leaves that
+                    // stuck forever — so every instance method stayed opaque.
+                    if (_a.Kind(head) == ExprKind.Proj && TryProj(head, out ExprId field))
+                    {
+                        e = Rebuild(field, args, 0);
                         progressed = true;
                     }
 
@@ -535,8 +568,36 @@ public sealed partial class TypeChecker
         // inference, which is not free.
         if (IsProofIrrelevantlyEqual(x, y)) return true;
 
-        return IsDefEqSpine(x, y);
+        if (IsDefEqSpine(x, y)) return true;
+
+        // Last resort: normalize both sides fully and compare.
+        //
+        // Lazy delta chooses which side to unfold, by definition height. That heuristic is
+        // what keeps ordinary comparisons cheap, but it is a heuristic: on a long chain of
+        // class projections and instances it can walk one side past the point where the two
+        // would have met. Falling back to plain weak head normalization costs nothing when
+        // the fast path already succeeded, and it is sound because whnf preserves
+        // definitional equality.
+        //
+        // Bounded, because the fallback re-enters the comparison it is backing up.
+        if (_fallbackDepth < MaxFallbackDepth)
+        {
+            _fallbackDepth++;
+            try
+            {
+                ExprId fx = Whnf(x);
+                ExprId fy = Whnf(y);
+                if (fx != x || fy != y)
+                    return IsDefEq(fx, fy);
+            }
+            finally { _fallbackDepth--; }
+        }
+
+        return false;
     }
+
+    private int _fallbackDepth;
+    private const int MaxFallbackDepth = 4;
 
     private bool IsDefEqBinder(ExprId x, ExprId y)
     {
@@ -759,7 +820,7 @@ public sealed partial class TypeChecker
             ExprId inferred = Infer(v);
             if (!IsDefEq(inferred, type))
                 throw new TypeCheckException(
-                    $"The value of #{name.Value} does not have its declared type.");
+                    $"The value of #{name.Value} does not have its declared type.", type, inferred);
         }
         else if (kind is ConstantKind.Definition or ConstantKind.Theorem)
         {

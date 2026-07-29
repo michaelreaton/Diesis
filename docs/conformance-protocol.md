@@ -268,7 +268,41 @@ that quietly conflates "no differences found" with "not tested" is worse than no
 
 ---
 
-## 9. Reproducibility contract
+## 9. Findings
+
+The map's entries, as they are established. Each carries a class from §4 and the arbiter used.
+
+### F-001 — Recursor parameter domains are not reproducible from the export
+
+**Class:** UNDER-SPECIFIED · **Arbiter:** de facto (Lean's exported recursors) · **Status:** open upstream
+
+Lean normalizes *some* parameter domains when generating a recursor and leaves others folded.
+A class declared with `outParam (Type u)` keeps that in the inductive's own telescope but its
+recursor carries plain `Type u`; `Lean.TSyntax`'s parameter stays as `SyntaxNodeKinds` rather
+than unfolding to `List SyntaxNodeKind`.
+
+The natural explanation is that Lean unfolds only `@[reducible]` definitions here. That is
+consistent with the observed behaviour — `outParam` is reducible, `SyntaxNodeKinds` is not —
+but it **cannot be reproduced from the export**, because both carry identical reducibility
+hints (`{"regular": 1}`) and the `@[reducible]` attribute is not part of the format.
+
+Measured consequence: generating with full normalization matches 188 of 193 recursors and
+misses the four non-reducible cases; generating with no normalization misses roughly forty
+`outParam` classes instead. Neither is a correct rule, and no rule expressible over the
+exported data is.
+
+**Upstream action:** the export format should carry the reducibility attribute, or the
+exporter should emit recursor parameter domains in the form Lean generated them. Until then
+an independent checker can regenerate recursors that are definitionally correct but not
+syntactically identical, and any conformance claim at level L4 has to say so.
+
+*Discovered by regenerating recursors and comparing against the exported ones, then checking
+the two classes of mismatch against each other — they point in opposite directions, which is
+what ruled out every rule expressible over the data.*
+
+---
+
+## 10. Reproducibility contract
 
 Every published result carries, and CI enforces the presence of:
 
