@@ -65,6 +65,17 @@ public sealed partial class TypeChecker
     public void ResetFuel(int fuel = DefaultFuel) => _fuel = fuel;
 
     /// <summary>
+    /// The budget each declaration starts with.
+    /// </summary>
+    /// <remarks>
+    /// Settable so that exhaustion can be diagnosed rather than guessed at. A declaration that
+    /// passes at a higher budget was merely expensive; one that does not is reducing something
+    /// it should not be reducing, and raising the limit would only convert a reported
+    /// exhaustion into a longer run with the same outcome.
+    /// </remarks>
+    public int FuelPerDeclaration { get; set; } = DefaultFuel;
+
+    /// <summary>
     /// Discards reduction and equality caches after the environment has grown.
     /// </summary>
     /// <remarks>
@@ -534,6 +545,45 @@ public sealed partial class TypeChecker
     {
         Burn();
 
+        if (++_defEqDepth > MaxDefEqDepth)
+        {
+            _defEqDepth--;
+            throw new BudgetExceededException(
+                $"Definitional equality exceeded its depth limit of {MaxDefEqDepth}.");
+        }
+
+        if (_defEqDepth > MaxDefEqDepthSeen) MaxDefEqDepthSeen = _defEqDepth;
+
+        try
+        {
+            return IsDefEqBody(x, y);
+        }
+        finally { _defEqDepth--; }
+    }
+
+    private int _defEqDepth;
+
+    /// <summary>The deepest <see cref="IsDefEq"/> nesting reached so far, for reporting.</summary>
+    public int MaxDefEqDepthSeen { get; private set; }
+
+    /// <summary>
+    /// How deep definitional equality may nest before reporting exhaustion.
+    /// </summary>
+    /// <remarks>
+    /// This recursion runs on the CLR stack, so without an explicit limit the real bound is the
+    /// thread's stack size — and exceeding <i>that</i> raises StackOverflowException, which .NET
+    /// cannot catch and which takes the process down with it.
+    ///
+    /// The step budget was accidentally standing in for this guard: it happened to run out
+    /// first. Raising the budget twentyfold on the `Init` corpus proved the point by crashing
+    /// with a 3.3-million-frame stack trace instead of reporting anything. A verdict of
+    /// EXHAUSTED that in truth means "the step limit was reached before the stack limit" is not
+    /// the answer it claims to be, and the two limits have to be separate for it to become one.
+    /// </remarks>
+    public int MaxDefEqDepth { get; set; } = 100_000;
+
+    private bool IsDefEqBody(ExprId x, ExprId y)
+    {
         x = WhnfCore(x);
         y = WhnfCore(y);
         if (x == y) return true;
@@ -565,6 +615,12 @@ public sealed partial class TypeChecker
         if (ky == ExprKind.Lit && kx != ExprKind.Lit && TryExpandNatLit(y, out ExprId expandedY))
             return IsDefEq(x, expandedY);
 
+        // The same, for string literals, which denote `String.mk` applied to a list of chars.
+        if (kx == ExprKind.Lit && ky != ExprKind.Lit && TryExpandStrLit(x, out ExprId strX))
+            return IsDefEq(strX, y);
+        if (ky == ExprKind.Lit && kx != ExprKind.Lit && TryExpandStrLit(y, out ExprId strY))
+            return IsDefEq(x, strY);
+
         // Two projections of the same field are equal when their targets are.
         //
         // Necessary because a stuck projection is a normal form: `(t).0 a` cannot reduce
@@ -583,6 +639,10 @@ public sealed partial class TypeChecker
         // Structure eta, in whichever direction has the constructor application.
         if (TryStructEta(x, y, out ExprId etaStructY)) return IsDefEq(x, etaStructY);
         if (TryStructEta(y, x, out ExprId etaStructX)) return IsDefEq(etaStructX, y);
+
+        // Structure eta in the degenerate case, where there is no constructor application to
+        // trigger the rule above because the structure has no fields to build one from.
+        if (IsDefEqUnitLike(x, y)) return true;
 
         // Any two proofs of the same proposition are equal. Checked late because it needs
         // inference, which is not free.
@@ -832,7 +892,7 @@ public sealed partial class TypeChecker
         ReducibilityKind reducibility = ReducibilityKind.Regular)
     {
         ArgumentNullException.ThrowIfNull(levelParams);
-        ResetFuel();
+        ResetFuel(FuelPerDeclaration);
 
         if (_env.Contains(name))
             throw new TypeCheckException($"Constant #{name.Value} is already declared.");

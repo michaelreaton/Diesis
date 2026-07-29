@@ -61,36 +61,110 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>Collapses a constructor application back into a literal, when it is one.</summary>
+    /// <remarks>
+    /// Iterative, and that is not a matter of taste. Written as one recursive call per
+    /// <c>Nat.succ</c>, this walks the successor chain on the CLR stack, so folding a unary
+    /// numeral costs a stack frame per unit of its value. On the `Init` corpus it overflowed a
+    /// 512 MB stack with 3,355,227 frames of itself and killed the process — and
+    /// StackOverflowException cannot be caught, so there was no verdict to report, only a
+    /// missing one. The loop below is bounded by the same fuel as everything else, which turns
+    /// an uncatchable crash into an ordinary EXHAUSTED.
+    /// </remarks>
     private bool TryFoldNatLit(ExprId e, out BigInteger value)
     {
         value = default;
         if (_nat is null) return false;
 
-        if (_a.Kind(e) == ExprKind.Lit)
+        BigInteger succs = BigInteger.Zero;
+        long chain = 0;
+        NameId under = NameId.Anonymous;
+        ExprKind underKind = default;
+
+        try
         {
-            LiteralValue lit = _a.Literal(e);
-            if (lit.Kind != LiteralKind.Nat) return false;
-            value = lit.AsBigInteger();
-            return true;
+            while (true)
+            {
+                Burn();
+
+                if (_a.Kind(e) == ExprKind.Lit)
+                {
+                    LiteralValue lit = _a.Literal(e);
+                    if (lit.Kind != LiteralKind.Nat) return false;
+                    value = lit.AsBigInteger() + succs;
+                    return true;
+                }
+
+                (ExprId head, List<ExprId> args) = SpineOf(e);
+                if (_a.Kind(head) != ExprKind.Const) return false;
+
+                if (_a.ConstName(head) == _nat.Zero && args.Count == 0)
+                {
+                    value = succs;
+                    return true;
+                }
+
+                if (_a.ConstName(head) == _nat.Succ && args.Count == 1)
+                {
+                    succs += BigInteger.One;
+                    chain++;
+
+                    // Which constant keeps producing successors. Sampled exactly once, on
+                    // crossing into pathological length: this is a hot path, and the *last*
+                    // link is useless because a chain that terminates ends at a literal.
+                    // What is wanted is whatever is still generating successors in the middle.
+                    if (chain == 1024)
+                    {
+                        under = HeadConstOf(args[0]);
+                        underKind = _a.Kind(args[0]);
+                    }
+
+                    e = Whnf(args[0]);
+                    continue;
+                }
+
+                return false;
+            }
         }
-
-        (ExprId head, List<ExprId> args) = SpineOf(e);
-        if (_a.Kind(head) != ExprKind.Const) return false;
-
-        if (_a.ConstName(head) == _nat.Zero && args.Count == 0)
+        finally
         {
-            value = BigInteger.Zero;
-            return true;
+            // Recorded in a finally so that exhaustion — the case worth diagnosing — reports
+            // too. BudgetExceededException passes straight through here.
+            if (chain > LongestNatChain)
+            {
+                LongestNatChain = chain;
+                LongestNatChainUnder = under;
+                LongestNatChainKind = underKind;
+            }
         }
+    }
 
-        if (_a.ConstName(head) == _nat.Succ && args.Count == 1)
-        {
-            if (!TryFoldNatLit(Whnf(args[0]), out BigInteger inner)) return false;
-            value = inner + 1;
-            return true;
-        }
+    /// <summary>The longest <c>Nat.succ</c> chain folded so far, and what was producing it.</summary>
+    /// <remarks>
+    /// A unary chain of any real length means some definition is being unfolded one successor
+    /// at a time instead of computed, which is the difference between a kernel that checks a
+    /// declaration and one that reports EXHAUSTED on it. Naming the constant turns that from a
+    /// symptom into an address.
+    /// </remarks>
+    public long LongestNatChain { get; private set; }
 
-        return false;
+    /// <inheritdoc cref="LongestNatChain"/>
+    public NameId LongestNatChainUnder { get; private set; }
+
+    /// <summary>
+    /// The kind of the term producing the successors, when it is not a constant application.
+    /// </summary>
+    /// <remarks>
+    /// Recorded because the first attribution came back with no name and guessing why would
+    /// have been the fourth wrong guess of this milestone. A literal here would mean the
+    /// kernel's own one-deep numeral expansion is feeding the chain it then walks back.
+    /// </remarks>
+    public ExprKind LongestNatChainKind { get; private set; }
+
+    /// <summary>The constant at the head of an application spine, without allocating.</summary>
+    private NameId HeadConstOf(ExprId e)
+    {
+        while (_a.Kind(e) == ExprKind.App) e = _a.AppFn(e);
+        return _a.Kind(e) == ExprKind.Const ? _a.ConstName(e) : NameId.Anonymous;
     }
 
     /// <summary>
@@ -196,5 +270,44 @@ public sealed partial class TypeChecker
 
         expanded = rebuilt;
         return true;
+    }
+
+    /// <summary>
+    /// Any two inhabitants of a structure whose constructor has no fields are equal.
+    /// </summary>
+    /// <remarks>
+    /// This is structure eta in the degenerate case, and it needs its own rule because eta as
+    /// written above has to be triggered by a constructor application on one side. For a
+    /// zero-field structure there is nothing to project and nothing to trigger on: in
+    /// <c>Unit.ext (a b : Unit) : a = b</c> both sides are opaque variables, so no rule fires
+    /// and the kernel reports two obviously equal terms as different.
+    ///
+    /// Sound because eta gives <c>t = S.mk</c> for every <c>t : S</c>, with no fields to
+    /// differ in — the type has exactly one inhabitant up to definitional equality. Both
+    /// sides must be checked to inhabit it, which is what makes this narrower than proof
+    /// irrelevance: <c>Unit</c> is data, not a proposition.
+    /// </remarks>
+    private bool IsDefEqUnitLike(ExprId x, ExprId y)
+    {
+        ExprId xType;
+        try { xType = Whnf(Infer(x)); }
+        catch (TypeCheckException) { return false; }
+
+        (ExprId head, List<ExprId> _) = SpineOf(xType);
+        if (_a.Kind(head) != ExprKind.Const) return false;
+
+        // _structCtor holds only single-constructor families without indices, which is
+        // exactly the restriction this rule needs: with indices, two inhabitants can sit
+        // over different indices and be different types.
+        if (!_structCtor.TryGetValue(_a.ConstName(head).Value, out NameId sole)) return false;
+
+        ConstructorMeta? meta = FindConstructor(sole);
+        if (meta is null || meta.NumFields != 0) return false;
+
+        ExprId yType;
+        try { yType = Infer(y); }
+        catch (TypeCheckException) { return false; }
+
+        return IsDefEq(xType, yType);
     }
 }

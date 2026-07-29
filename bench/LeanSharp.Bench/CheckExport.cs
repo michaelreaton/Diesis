@@ -88,7 +88,26 @@ public static class CheckExport
             BoolFalse = file.Names.FromParts("Bool", "false"),
         });
 
+        tc.SetStringOps(new StringOps
+        {
+            StringOfList = file.Names.FromParts("String", "ofList"),
+            Char = file.Names.FromParts("Char"),
+            CharOfNat = file.Names.FromParts("Char", "ofNat"),
+            ListNil = file.Names.FromParts("List", "nil"),
+            ListCons = file.Names.FromParts("List", "cons"),
+        });
+
+        if (Environment.GetEnvironmentVariable("LEANSHARP_FUEL") is { } fuelText
+            && int.TryParse(fuelText, out int fuelValue))
+        {
+            tc.FuelPerDeclaration = fuelValue;
+            Console.WriteLine($"  fuel per declaration set to {fuelValue:N0}");
+        }
+
         int assumed = 0, checkedOk = 0, failed = 0, budget = 0;
+        var budgetNames = new List<string>();
+        long worstChain = 0;
+        string worstChainDecl = "";
         int inductivesChecked = 0, unsupportedInductives = 0, recursorsMatched = 0, recursorsMismatched = 0;
         int kFlagMismatches = 0;
         var kMismatchNames = new List<string>();
@@ -238,6 +257,12 @@ public static class CheckExport
             catch (BudgetExceededException)
             {
                 budget++;
+
+                // Named, not just counted. "Ran out of fuel" is a distinct verdict from
+                // "rejected" — it is the EXHAUSTED of the four-valued answer — and a verdict
+                // nobody can attribute to a declaration is not a result anyone can act on.
+                // These also do not enter the environment, so they head their own cascades.
+                budgetNames.Add(file.Names.Format(decl.Name));
             }
             catch (InductiveException ex)
             {
@@ -291,6 +316,20 @@ public static class CheckExport
                 if (failures.Count < reportTop)
                     failures.Add((file.Names.Format(decl.Name), Truncate(ex.Message) + "  <- " + TopFrame(ex)));
             }
+
+            // Attribute the worst unary chain to the declaration that provoked it. The kernel
+            // can name the constant producing successors but not the proof that asked, and it
+            // is the latter that says whether the pathology is confined to the four already
+            // reported or is lurking under declarations that merely happened to stay cheap.
+            if (tc.LongestNatChain > worstChain)
+            {
+                worstChain = tc.LongestNatChain;
+                worstChainDecl = file.Names.Format(decl.Name);
+            }
+
+            // Nothing after the traced declaration can inform it, and at library scale the
+            // rest is the difference between a ten-second loop and a thirteen-minute one.
+            if (traced.Length > 0 && file.Names.Format(decl.Name) == traced) break;
         }
 
         sw.Stop();
@@ -300,6 +339,19 @@ public static class CheckExport
         Console.WriteLine($"Assumed   {assumed,7:N0}   axioms, quotients, and inductive machinery (M2)");
         Console.WriteLine($"Failed    {failed,7:N0}");
         Console.WriteLine($"Budget    {budget,7:N0}   exceeded their fuel");
+        Console.WriteLine($"Depth     {tc.MaxDefEqDepthSeen,7:N0}   deepest IsDefEq nesting " +
+                          $"(limit {tc.MaxDefEqDepth:N0})");
+        Console.WriteLine($"Unary     {tc.LongestNatChain,7:N0}   longest Nat.succ chain folded" +
+                          (tc.LongestNatChainUnder.IsAnonymous
+                              ? ""
+                              : $", producer {file.Names.Format(tc.LongestNatChainUnder)}") +
+                          (tc.LongestNatChain > 0 && tc.LongestNatChainUnder.IsAnonymous
+                              ? $", producer is a {tc.LongestNatChainKind}"
+                              : ""));
+        if (worstChainDecl.Length > 0)
+            Console.WriteLine($"  while checking {worstChainDecl}");
+        if (budgetNames.Count > 0)
+            Console.WriteLine($"  {string.Join(", ", budgetNames.GetRange(0, Math.Min(12, budgetNames.Count)))}");
         Console.WriteLine($"Total     {total,7:N0}   in {sw.Elapsed.TotalSeconds:F1}s " +
                           $"({total / Math.Max(sw.Elapsed.TotalSeconds, 1e-9):N0}/s)");
         Console.WriteLine();

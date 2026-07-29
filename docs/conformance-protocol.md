@@ -302,6 +302,89 @@ what ruled out every rule expressible over the data.*
 
 ---
 
+### F-002 — Large elimination admitted a field buried inside an index
+
+**Class:** BUG (this kernel) · **Arbiter:** the theory · **Status:** fixed, 5df02e3
+
+A proposition with one constructor may still eliminate into any universe when every non-proof
+field is *pinned down by the indices* — that is what lets `Eq` and `And` eliminate largely
+while `Exists` may not. This kernel tested whether the field **occurred inside** an index.
+Lean's kernel tests whether the field **is** one.
+
+The difference is not stylistic. For
+
+```lean
+inductive Foo : Nat → Prop | mk (n : Nat) : Foo (n % 2)
+```
+
+`mk 0` and `mk 2` both prove `Foo 0`, so they are definitionally equal by proof irrelevance,
+and a recursor eliminating into `Type` would extract `0` from one and `2` from the other. The
+occurrence test admits it. A kernel cannot know whether the function wrapping the field is
+injective, so only a field that is literally an index is determined by the index.
+
+`Int.NonNeg`, whose constructor is `mk (n : Nat) : NonNeg (Int.ofNat n)`, is the case in Lean
+core — and `Int.ofNat` *is* injective, so the declaration is morally a subsingleton and nothing
+false could actually be derived from it. That is precisely why it survived: the bug shows up
+first as a *recursor universe mismatch* against Lean, not as an accepted falsehood.
+
+**The point worth recording is the corpus size.** The defect was invisible across 3,268
+declarations of `Init.Core` and appeared immediately in the 57,977 of `Init`, where it was the
+head of a cascade of 19,706 dependent failures. This is the concrete form of the argument in
+§7: checking a library exercises composite verdicts, and a rule that is wrong only on shapes
+the library happens not to contain is not tested by checking it. It also supports Carneiro's
+assessment quoted in the README — a kernel can check a substantial corpus with an unsound
+elimination rule and report nothing.
+
+*Discovered by scaling the corpus, not by reasoning about the rule.*
+
+---
+
+### F-003 — A step budget is not a depth budget, and EXHAUSTED can be a lucky crash
+
+**Class:** BUG (this kernel) · **Arbiter:** the implementation · **Status:** fixed, fed419e + follow-up
+
+§1 makes EXHAUSTED a first-class answer: a kernel that ran out of room has not decided anything,
+and saying so is different from saying the terms differ. That is only true if exhaustion is
+actually *reported*.
+
+Four declarations in `Init` — the size of a polymorphic range over `Int32` or `Int64`, so over
+2³² or 2⁶⁴ elements — exhausted a 50-million-step budget. Raising the budget twentyfold to find
+out whether they were merely expensive did not produce a slower run or a different verdict. It
+produced `Stack overflow.` and a 3.3-million-frame trace, with the process gone and no verdict at
+all.
+
+The kernel recurses on the CLR stack, so its real bound was the thread's 512 MB stack, and
+StackOverflowException cannot be caught in .NET. **The step budget had been standing in for a
+stack guard by accidentally running out first.** Every EXHAUSTED this kernel had ever reported
+was, to that extent, a statement about which of two limits happened to be hit — not the answer
+§1 defines.
+
+**The first diagnosis was wrong, and how it was wrong is the useful part.** The visible tail of
+the trace was `IsDefEq` frames, so the depth of definitional equality was bounded — a real
+improvement, and not the cause. Counting the frames rather than reading the end of them gave the
+answer immediately: **3,355,227 of the 3,355,272 frames were `TryFoldNatLit` calling itself**,
+against six frames of `IsDefEqCore`. A stack trace is a histogram, not a narrative, and reading
+its last page is reading the wrong end.
+
+`TryFoldNatLit` collapses a `Nat.succ` chain back into a numeral with one recursive call per
+successor, so folding a unary numeral cost a stack frame per unit of its *value*. The four
+declarations are the size of a range over `Int32` or `Int64`; nothing bounded by 2³² can survive
+that. It is now a loop, burning the ordinary fuel, so the same input reports EXHAUSTED instead of
+removing the process.
+
+Both guards are kept. The depth limit is defence in depth against the next such recursion, and it
+costs nothing: the deepest `IsDefEq` nesting in `Init.Core` is **18** against a limit of 100,000.
+
+**Generalizes past this kernel.** Any checker whose recursion runs on the host stack has two
+limits and usually reports only one. A conformance suite that records EXHAUSTED without
+distinguishing *which* resource ran out is recording the accident of their relative sizes, and
+those sizes differ per runtime — which is exactly the class of divergence a managed-runtime
+kernel exists to surface.
+
+*Discovered by testing whether a budget was too small, rather than raising it.*
+
+---
+
 ## 10. Reproducibility contract
 
 Every published result carries, and CI enforces the presence of:

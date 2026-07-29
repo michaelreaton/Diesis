@@ -1,0 +1,177 @@
+# M3 status — scale
+
+Measured against **all of `Init`**, 57,977 declarations exported by `lean4export` 3.1.0 from
+`leanprover/lean4:v4.33.0-rc1`. `Init.Core`, the M2 corpus, is 3,268 of them.
+
+```
+Checked     57,335   definitions, theorems and opaques verified
+Assumed         19   axioms, quotients, and inductive machinery
+Failed          12   all cascade, from the four below
+Budget           4   exceeded their fuel
+Depth           93   deepest IsDefEq nesting, against a limit of 100,000
+Total       57,370   in 484.3s (118/s)
+
+Inductives     614   checked (mutual or nested, still assumed: 1)
+Recursors      592   of 614 generated identically to Lean's own
+K flags        614   of 614 agree with Lean's
+Tests          106
+```
+
+Reproduce with:
+
+```bash
+dotnet run -c Release --project bench/LeanSharp.Bench -- --check-export <export.ndjson>
+```
+
+---
+
+## What scale was for
+
+The M2 result — every declaration in `Init.Core`, zero failures — was a coverage result for
+one module, and the document recording it said so. M3 tested whether it generalized.
+
+It did not, and that is the point. A 17× larger corpus found **three defects that 3,268
+declarations could not**, one of them unsound:
+
+| Defect | Visible at 3,268? | Cost at 57,977 |
+|---|---|---|
+| Large elimination admitted a field buried inside an index | no | 19,706 cascaded failures |
+| `Env.AxiomClosure` quadratic in library size | no | most of the runtime, ~12 GB peak |
+| String literals never expanded to constructors | no | 2,813 cascaded failures |
+
+The first is [F-002](conformance-protocol.md#f-002--large-elimination-admitted-a-field-buried-inside-an-index)
+and is the one worth reading: a proposition may eliminate into any universe when every non-proof
+field is pinned down by the indices, and this kernel tested whether the field *occurred inside*
+an index rather than *was* one. Lean core's `Int.NonNeg` is the case, `Int.ofNat` is injective,
+and so nothing false was derivable from it — which is exactly why it survived a full clean run
+of the smaller corpus.
+
+That is the argument in [§7 of the protocol](conformance-protocol.md) made concrete. Checking a
+library exercises composite verdicts; a rule that is wrong only on shapes the library does not
+contain is not tested by checking it.
+
+---
+
+## The method that worked, again
+
+Four hypotheses about which rule was missing were wrong in M2. Three more were wrong in M3.
+Every defect was found by building a diagnostic instead.
+
+M3 added two, and they paid for themselves immediately:
+
+- **`--show`** prints what the export says about named constants without checking anything.
+  Reading a declaration costs the five seconds of a parse.
+- **An early exit on `LEANSHARP_TRACE`**, since nothing after the traced declaration can inform
+  it. A thirteen-minute diagnostic loop became a ten-second one.
+
+The string-literal defect is the case study. Lean 4.33 changed `String` from a list of
+characters to a byte array with a UTF-8 validity proof, so `String.toByteArray` became a
+*projection* that a kernel must reduce on literals. The constructor application cannot be
+built directly — its second field is a proof, and its first bottoms out through `ByteArray`,
+`Array` and `UInt8` into `Fin.mk`, which needs a proof too. `String.ofList` is the bridge, and
+it is in `Init.Prelude`.
+
+The first attempt used `String.mk`, which has the same type and is equally correct, and is a
+later alias — so it was **absent from the environment** exactly when the theorems needing it
+were checked. A kernel rule may not depend on a library constant having been declared yet. That
+distinction is invisible to reasoning and obvious to a diagnostic that prints the environment.
+
+---
+
+## What is checked, and what is not
+
+**Checked.** Everything M2 checked, over 17× the corpus: inductive telescopes, constructor
+prefixes and conclusions, strict positivity, universe bounds, subsingleton elimination,
+recursor generation compared against Lean's own, and definitional equality with beta, zeta,
+delta, iota, projections, quotients, literal acceleration, structure eta, unit-like structures,
+K-like reduction and proof irrelevance. Every declaration's axiom closure.
+
+**Trusted, and reported as such.** One nested family, `Lean.Syntax`. Its recursors are taken
+from the export rather than generated, and nested positivity is not verified. Every constant
+admitted this way appears in the axiom closure of anything that uses it.
+
+---
+
+## Remaining work
+
+### The four that ran out of fuel
+
+Four declarations exhaust their reduction budget and are reported **exhausted**, not rejected —
+the distinction the [four-valued answer](conformance-protocol.md#1-the-four-valued-answer)
+exists for. They do not enter the environment, so the twelve remaining failures are all
+downstream of them.
+
+```
+_private.Init.Data.Range.Polymorphic.SInt.0.Int32.instRxcHasSize_eq
+_private.Init.Data.Range.Polymorphic.SInt.0.Int64.instRxcHasSize_eq
+_private.Init.Data.Range.Polymorphic.SInt.0.Int32.instRxiHasSize_eq
+_private.Init.Data.Range.Polymorphic.SInt.0.Int64.instRxiHasSize_eq
+```
+
+All four are the size of a polymorphic range over `Int32` or `Int64` — that is, over 2³² or 2⁶⁴
+elements. The budget is 50 million reduction steps, which is not a number a well-behaved proof
+approaches, so something is being reduced element by element rather than computed.
+
+Raising the budget to find out which — expensive, or wrong — did not produce a slower run. It
+produced a stack overflow, and that turned out to be the more important finding:
+[F-003](conformance-protocol.md#f-003--a-step-budget-is-not-a-depth-budget-and-exhausted-can-be-a-lucky-crash).
+`TryFoldNatLit` collapsed a `Nat.succ` chain with one recursive call per successor, so folding a
+unary numeral cost a stack frame per unit of its value. It is a loop now; the same input reports
+EXHAUSTED instead of removing the process, and the whole corpus got 32% faster because the fold
+is on a hot path.
+
+The four still exhaust their budget. What is now measured about the cause:
+
+```
+Unary     980,005   longest Nat.succ chain folded, producer is a App
+  while checking _private.Init.Data.Range.Polymorphic.SInt.0.Int32.instRxiHasSize_eq
+```
+
+- The chain reaches **980,005 successors**, so this is genuinely unary reduction and not merely
+  an expensive proof.
+- It is provoked by one of the four already reported, which is the useful half: the pathology is
+  **confined to them** rather than lurking under declarations that happened to stay cheap.
+- The thing producing successors is an **application with a non-constant head** — so not a
+  missing acceleration on some named function, which is what the shape of the problem suggests
+  and what would have been guessed.
+
+That last point is why it was measured. The cause is still open, and the honest statement is that
+its shape is now known and its identity is not.
+
+`TypeChecker.FuelPerDeclaration` is settable and the driver reads `LEANSHARP_FUEL`, so the
+question stays measurable rather than arguable. Raising it is not the answer: at 2×10⁹ the run
+reached a 12.5 GB working set without resolving anything, which is [task #24](#memory) arriving
+early.
+
+### 22 recursor differences
+
+Up from five at `Init.Core`. Four are [F-001](conformance-protocol.md#9-findings). The rest
+include a **universe** mismatch shape that did not occur in the smaller corpus and is
+uncharacterized.
+
+### Memory
+
+Peak working set was 12.2 GB before the axiom-closure fix and roughly 2 GB after, but the arena
+is still append-only and globally hash-consed: every intermediate term produced while checking a
+declaration is retained forever, though it is garbage once that declaration is accepted. Mathlib
+is roughly another order of magnitude, so per-declaration checkpoint and rollback is a
+prerequisite rather than an optimization.
+
+### Throughput
+
+80 declarations per second, against 3,600 on `Init.Core`. Some of that is real — `Init`'s
+declarations are larger — and some is not yet accounted for. The M3 targets are stated against
+the C++ kernel and have not been measured.
+
+---
+
+## What this status is not
+
+57,335 checked is still a coverage result, not a soundness claim, and M3's own headline finding
+is the reason to distrust it: this kernel checked 3,249 declarations with an unsound
+elimination rule and reported nothing wrong.
+
+The soundness evidence is separate and none of it is a percentage — the unsoundness corpus is
+rejected check by check with the specific check named, a second kernel written without any of
+the optimizations agrees on everything it can express, every generated recursor and every K flag
+is compared against Lean's, and `Level.Leq` is checked against a brute-force semantic model.

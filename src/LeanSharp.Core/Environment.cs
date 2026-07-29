@@ -121,7 +121,9 @@ public sealed class Env
         if (_constants.ContainsKey(info.Name.Value))
             throw new InvalidOperationException($"Constant #{info.Name.Value} is already declared.");
         _constants.Add(info.Name.Value, info);
-        _axiomClosureCache.Clear();
+        // The axiom-closure cache is deliberately NOT invalidated here. A cached entry is only
+        // ever stored when its walk reached no missing constant, and an environment that only
+        // grows cannot change a constant's type or value — so a complete closure stays complete.
     }
 
     /// <summary>
@@ -203,13 +205,29 @@ public sealed class Env
         var stack = new Stack<NameId>();
         stack.Push(root);
 
+        // A walk that reaches a constant which has not been admitted has not established the
+        // closure — it has only established a lower bound on it. Such a result is still
+        // returned, because reporting the axioms found so far is better than reporting none,
+        // but it must not be cached: a later declaration could complete it.
+        bool complete = true;
+
         while (stack.Count > 0)
         {
             NameId n = stack.Pop();
             if (!visited.Add(n.Value)) continue;
 
+            // A dependency's closure is complete reachability from that dependency, so folding
+            // it in and not descending is exactly equivalent to walking it again. Without this,
+            // every declaration re-walks its whole transitive graph and the pass is quadratic
+            // in the size of the library: 3,268 declarations hid it, 57,977 did not.
+            if (n.Value != root.Value && _axiomClosureCache.TryGetValue(n.Value, out NameId[]? sub))
+            {
+                foreach (NameId ax in sub) axioms.Add(ax.Value);
+                continue;
+            }
+
             ConstantInfo? c = Find(n);
-            if (c is null) continue;   // not yet admitted; nothing to report
+            if (c is null) { complete = false; continue; }
 
             if (c.IsAxiomatic)
                 axioms.Add(n.Value);
@@ -227,7 +245,7 @@ public sealed class Env
         int i = 0;
         foreach (int v in axioms) result[i++] = new NameId(v);
 
-        _axiomClosureCache[root.Value] = result;
+        if (complete) _axiomClosureCache[root.Value] = result;
         return result;
     }
 }

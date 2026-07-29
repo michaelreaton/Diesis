@@ -414,4 +414,30 @@ public sealed class InductiveTests
 
         Assert.Empty(f.Env.Get(f.Sub("Ex", "rec")).LevelParams);
     }
+
+    [Fact]
+    public void A_field_buried_inside_an_index_does_not_earn_large_elimination()
+    {
+        // The field must BE an index, not merely occur inside one. A kernel cannot know
+        // whether the function wrapping it is injective: for `mk (n : Nat) : Foo (n % 2)`,
+        // `mk 0` and `mk 2` both prove `Foo 0` and are definitionally equal by proof
+        // irrelevance, so extracting the field would prove `0 = 2`. The syntactic rule is
+        // the sound one, and it is also what Lean's kernel checks.
+        //
+        // `Int.NonNeg` is the case in Lean core: `mk (n : Nat) : NonNeg (Int.ofNat n)`.
+        var f = new Fixture();
+        f.AddNat();
+
+        ExprId nat = f.C("Nat");
+        ExprId concl = f.Arena.App(f.C("Foo"),
+            f.Arena.App(f.C(f.Sub("Nat", "succ")), f.Arena.BVar(0)));
+
+        var decl = new InductiveDecl(f.N("Foo"), [], f.Arrow(nat, f.Prop), 0, 1,
+        [
+            new ConstructorDecl(f.Sub("Foo", "mk"), f.Arena.Forall(f.N("n"), nat, concl)),
+        ]);
+        f.Tc.AddInductive(decl, f.Sub("Foo", "rec"));
+
+        Assert.Empty(f.Env.Get(f.Sub("Foo", "rec")).LevelParams);
+    }
 }
