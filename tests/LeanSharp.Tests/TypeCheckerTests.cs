@@ -1,0 +1,417 @@
+using System;
+using System.Collections.Generic;
+using LeanSharp;
+using Xunit;
+
+namespace LeanSharp.Tests;
+
+public sealed class TypeCheckerTests
+{
+    private sealed class Fixture
+    {
+        public NameTable Names { get; } = new();
+        public LevelArena Levels { get; } = new();
+        public ExprArena Arena { get; }
+        public Env Env { get; } = new();
+        public TypeChecker Tc { get; }
+
+        public Fixture()
+        {
+            Arena = new ExprArena(Levels);
+            Tc = new TypeChecker(Env, Arena);
+        }
+
+        public NameId N(string s) => Names.FromParts(s);
+        public ExprId Prop => Arena.Sort(LevelArena.Zero);
+        public ExprId Type0 => Arena.Sort(Levels.Literal(1));
+        public ExprId Type1 => Arena.Sort(Levels.Literal(2));
+        public ExprId C(string s) => Arena.Const(N(s), ReadOnlySpan<LevelId>.Empty);
+
+        public ConstantInfo Axiom(string name, ExprId type)
+            => Tc.AddDeclaration(ConstantKind.Axiom, N(name), [], type, null);
+
+        public ConstantInfo Def(string name, ExprId type, ExprId value)
+            => Tc.AddDeclaration(ConstantKind.Definition, N(name), [], type, value);
+
+        public ConstantInfo Thm(string name, ExprId type, ExprId value)
+            => Tc.AddDeclaration(ConstantKind.Theorem, N(name), [], type, value);
+    }
+
+    // ---- inference -------------------------------------------------------
+
+    [Fact]
+    public void A_universe_inhabits_the_next_universe()
+    {
+        var f = new Fixture();
+        Assert.True(f.Tc.IsDefEq(f.Tc.Infer(f.Prop), f.Type0));
+        Assert.True(f.Tc.IsDefEq(f.Tc.Infer(f.Type0), f.Type1));
+    }
+
+    [Fact]
+    public void Type_is_not_its_own_type()
+    {
+        // The single most important thing a kernel must refuse. Type : Type is inconsistent
+        // by Girard's paradox.
+        var f = new Fixture();
+        Assert.False(f.Tc.IsDefEq(f.Tc.Infer(f.Type0), f.Type0));
+
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N("bad"), [], f.Type0, f.Type0));
+    }
+
+    [Fact]
+    public void The_polymorphic_identity_gets_the_expected_type()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+
+        // fun (a : Type 0) (x : a) => x
+        ExprId value = a.Lam(f.N("a"), f.Type0, a.Lam(f.N("x"), a.BVar(0), a.BVar(0)));
+
+        // forall (a : Type 0) (x : a), a
+        ExprId expected = a.Forall(f.N("a"), f.Type0, a.Forall(f.N("x"), a.BVar(0), a.BVar(1)));
+
+        Assert.True(f.Tc.IsDefEq(f.Tc.Infer(value), expected));
+
+        // And that type itself lives in Type 1: imax(2, 1) = 2.
+        Assert.True(f.Tc.IsDefEq(f.Tc.Infer(expected), f.Type1));
+    }
+
+    [Fact]
+    public void Forall_into_Prop_stays_in_Prop()
+    {
+        // Impredicativity: the domain can be arbitrarily large and the result is still a
+        // proposition. This is what imax exists for.
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+
+        f.Axiom("p", f.Prop);   // p : Prop, so p is a proposition
+
+        // forall (a : Type 1), p  is itself a proposition, however large the domain.
+        ExprId quantified = a.Forall(f.N("a"), f.Type1, f.C("p"));
+        Assert.True(f.Tc.IsDefEq(f.Tc.Infer(quantified), f.Prop));
+
+        // Contrast: quantifying into Prop rather than into a proposition does *not* stay in
+        // Prop. `Prop` is a type, not a proposition, so this lands in Sort 3.
+        ExprId intoTheSortProp = a.Forall(f.N("a"), f.Type1, f.Prop);
+        Assert.False(f.Tc.IsDefEq(f.Tc.Infer(intoTheSortProp), f.Prop));
+        Assert.True(f.Tc.IsDefEq(f.Tc.Infer(intoTheSortProp), a.Sort(f.Levels.Literal(3))));
+    }
+
+    [Fact]
+    public void Application_checks_its_argument()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+
+        f.Axiom("A", f.Prop);
+        f.Axiom("B", f.Prop);
+        f.Axiom("h", a.Forall(f.N("_"), f.C("A"), f.C("B")));   // h : A -> B
+        f.Axiom("ha", f.C("A"));
+        f.Axiom("hb", f.C("B"));
+
+        // h ha : B
+        Assert.True(f.Tc.IsDefEq(f.Tc.Infer(a.App(f.C("h"), f.C("ha"))), f.C("B")));
+
+        // h hb is ill-typed.
+        Assert.Throws<TypeCheckException>(() => f.Tc.Infer(a.App(f.C("h"), f.C("hb"))));
+    }
+
+    [Fact]
+    public void Applying_a_non_function_is_rejected()
+    {
+        var f = new Fixture();
+        f.Axiom("A", f.Prop);
+        f.Axiom("ha", f.C("A"));
+        Assert.Throws<TypeCheckException>(() => f.Tc.Infer(f.Arena.App(f.C("ha"), f.C("ha"))));
+    }
+
+    [Fact]
+    public void A_loose_bound_variable_is_rejected()
+    {
+        var f = new Fixture();
+        Assert.Throws<TypeCheckException>(() => f.Tc.Infer(f.Arena.BVar(0)));
+    }
+
+    [Fact]
+    public void An_unknown_constant_is_rejected()
+    {
+        var f = new Fixture();
+        Assert.Throws<TypeCheckException>(() => f.Tc.Infer(f.C("nope")));
+    }
+
+    // ---- reduction -------------------------------------------------------
+
+    [Fact]
+    public void Whnf_performs_beta_reduction()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Axiom("A", f.Prop);
+        f.Axiom("ha", f.C("A"));
+
+        ExprId id = a.Lam(f.N("x"), f.C("A"), a.BVar(0));
+        Assert.Equal(f.C("ha"), f.Tc.Whnf(a.App(id, f.C("ha"))));
+    }
+
+    [Fact]
+    public void Whnf_performs_zeta_reduction()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Axiom("A", f.Prop);
+        f.Axiom("ha", f.C("A"));
+
+        ExprId let = a.Let(f.N("v"), f.C("A"), f.C("ha"), a.BVar(0));
+        Assert.Equal(f.C("ha"), f.Tc.Whnf(let));
+    }
+
+    [Fact]
+    public void Whnf_performs_delta_reduction_but_not_through_opaque_constants()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Axiom("A", f.Prop);
+        f.Axiom("ha", f.C("A"));
+
+        f.Def("d", f.C("A"), f.C("ha"));
+        Assert.Equal(f.C("ha"), f.Tc.Whnf(f.C("d")));
+
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("o"), [], f.C("A"), f.C("ha"),
+            ReducibilityKind.Opaque);
+        Assert.Equal(f.C("o"), f.Tc.Whnf(f.C("o")));
+    }
+
+    // ---- definitional equality -------------------------------------------
+
+    [Fact]
+    public void Beta_and_delta_equal_terms_are_definitionally_equal()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Axiom("A", f.Prop);
+        f.Axiom("ha", f.C("A"));
+        f.Def("d", f.C("A"), f.C("ha"));
+
+        ExprId id = a.Lam(f.N("x"), f.C("A"), a.BVar(0));
+        Assert.True(f.Tc.IsDefEq(a.App(id, f.C("ha")), f.C("ha")));
+        Assert.True(f.Tc.IsDefEq(f.C("d"), f.C("ha")));
+        Assert.True(f.Tc.IsDefEq(a.App(id, f.C("d")), f.C("ha")));
+    }
+
+    [Fact]
+    public void Distinct_axioms_are_not_definitionally_equal()
+    {
+        var f = new Fixture();
+        f.Axiom("A", f.Prop);
+        f.Axiom("B", f.Prop);
+        Assert.False(f.Tc.IsDefEq(f.C("A"), f.C("B")));
+    }
+
+    [Fact]
+    public void Eta_makes_a_function_equal_to_its_expansion()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Axiom("A", f.Prop);
+        f.Axiom("g", a.Forall(f.N("_"), f.C("A"), f.C("A")));
+
+        // fun x => g x  is  g
+        ExprId expanded = a.Lam(f.N("x"), f.C("A"), a.App(f.C("g"), a.BVar(0)));
+        Assert.True(f.Tc.IsDefEq(expanded, f.C("g")));
+        Assert.True(f.Tc.IsDefEq(f.C("g"), expanded));
+    }
+
+    [Fact]
+    public void Any_two_proofs_of_the_same_proposition_are_equal()
+    {
+        // Definitional proof irrelevance. Note the contrast with the Type case below: this
+        // is exactly why large elimination from Prop has to be restricted.
+        var f = new Fixture();
+        f.Axiom("P", f.Prop);
+        f.Axiom("p1", f.C("P"));
+        f.Axiom("p2", f.C("P"));
+
+        Assert.True(f.Tc.IsDefEq(f.C("p1"), f.C("p2")));
+    }
+
+    [Fact]
+    public void Distinct_inhabitants_of_a_type_are_not_equal()
+    {
+        var f = new Fixture();
+        f.Axiom("T", f.Type0);
+        f.Axiom("t1", f.C("T"));
+        f.Axiom("t2", f.C("T"));
+
+        Assert.False(f.Tc.IsDefEq(f.C("t1"), f.C("t2")));
+    }
+
+    [Fact]
+    public void Universe_polymorphic_constants_instantiate_their_levels()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        NameId u = f.N("u");
+        LevelId lu = f.Levels.Param(u);
+
+        // idType : forall (a : Sort u), a -> a
+        ExprId idType = a.Forall(f.N("a"), a.Sort(lu), a.Forall(f.N("x"), a.BVar(0), a.BVar(1)));
+        ExprId idValue = a.Lam(f.N("a"), a.Sort(lu), a.Lam(f.N("x"), a.BVar(0), a.BVar(0)));
+
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("pid"), [u], idType, idValue);
+
+        // Instantiated at level 1, its type is `forall (a : Type 0), a -> a`.
+        ExprId at1 = a.Const(f.N("pid"), [f.Levels.Literal(1)]);
+        ExprId expected = a.Forall(f.N("a"), f.Type0, a.Forall(f.N("x"), a.BVar(0), a.BVar(1)));
+        Assert.True(f.Tc.IsDefEq(f.Tc.Infer(at1), expected));
+
+        // Wrong universe arity is refused.
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.Infer(a.Const(f.N("pid"), ReadOnlySpan<LevelId>.Empty)));
+    }
+
+    // ---- admission -------------------------------------------------------
+
+    [Fact]
+    public void A_theorem_whose_value_has_the_wrong_type_is_rejected()
+    {
+        var f = new Fixture();
+        f.Axiom("A", f.Prop);
+        f.Axiom("B", f.Prop);
+        f.Axiom("hb", f.C("B"));
+
+        Assert.Throws<TypeCheckException>(() => f.Thm("bogus", f.C("A"), f.C("hb")));
+        Assert.False(f.Env.Contains(f.N("bogus")));
+    }
+
+    [Fact]
+    public void A_definition_without_a_value_is_rejected()
+    {
+        var f = new Fixture();
+        f.Axiom("A", f.Prop);
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N("d"), [], f.C("A"), null));
+    }
+
+    [Fact]
+    public void Redeclaring_a_constant_is_rejected()
+    {
+        var f = new Fixture();
+        f.Axiom("A", f.Prop);
+        Assert.Throws<TypeCheckException>(() => f.Axiom("A", f.Prop));
+    }
+
+    [Fact]
+    public void Duplicate_universe_parameters_are_rejected()
+    {
+        var f = new Fixture();
+        NameId u = f.N("u");
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("x"), [u, u], f.Prop, null));
+    }
+
+    // ---- axiom closure ---------------------------------------------------
+
+    [Fact]
+    public void The_axiom_closure_of_a_theorem_is_reported()
+    {
+        // A checker that cannot answer "what does this proof actually assume" has no business
+        // being trusted. The urgent case is not Classical.choice, it is sorryAx.
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+
+        f.Axiom("A", f.Prop);
+        f.Axiom("B", f.Prop);
+        f.Axiom("imp", a.Forall(f.N("_"), f.C("A"), f.C("B")));
+        f.Axiom("ha", f.C("A"));
+
+        f.Thm("proof", f.C("B"), a.App(f.C("imp"), f.C("ha")));
+
+        NameId[] axioms = f.Env.AxiomClosure(a, f.N("proof"));
+        var got = new HashSet<string>();
+        foreach (NameId n in axioms) got.Add(f.Names.Format(n));
+
+        Assert.Equal(new HashSet<string> { "A", "B", "imp", "ha" }, got);
+    }
+
+    [Fact]
+    public void A_theorem_proved_from_definitions_alone_has_an_empty_axiom_closure()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+
+        // id : Type 0 -> Type 0, proved without assumptions.
+        ExprId arrow = a.Forall(f.N("_"), f.Type0, f.Type0);
+        f.Def("idT", arrow, a.Lam(f.N("x"), f.Type0, a.BVar(0)));
+
+        Assert.Empty(f.Env.AxiomClosure(a, f.N("idT")));
+    }
+
+    [Fact]
+    public void The_axiom_closure_reaches_through_definitions()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+
+        f.Axiom("A", f.Prop);
+        f.Axiom("ha", f.C("A"));
+        f.Def("layer1", f.C("A"), f.C("ha"));
+        f.Def("layer2", f.C("A"), f.C("layer1"));
+        f.Thm("top", f.C("A"), f.C("layer2"));
+
+        var got = new HashSet<string>();
+        foreach (NameId n in f.Env.AxiomClosure(a, f.N("top"))) got.Add(f.Names.Format(n));
+
+        Assert.Contains("ha", got);
+        Assert.Contains("A", got);
+        Assert.DoesNotContain("layer1", got);   // definitions are not assumptions
+        Assert.DoesNotContain("layer2", got);
+    }
+
+    [Fact]
+    public void Definition_heights_increase_with_dependency_depth()
+    {
+        // Lazy delta unfolds the taller constant first, so the heights have to be right.
+        var f = new Fixture();
+        f.Axiom("A", f.Prop);
+        f.Axiom("ha", f.C("A"));
+
+        ConstantInfo l1 = f.Def("l1", f.C("A"), f.C("ha"));
+        ConstantInfo l2 = f.Def("l2", f.C("A"), f.C("l1"));
+        ConstantInfo l3 = f.Def("l3", f.C("A"), f.C("l2"));
+
+        Assert.True(l2.Height > l1.Height);
+        Assert.True(l3.Height > l2.Height);
+    }
+
+    // ---- end to end ------------------------------------------------------
+
+    [Fact]
+    public void A_small_development_checks_end_to_end()
+    {
+        // Modus ponens, built and verified from nothing but the kernel.
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+
+        f.Axiom("P", f.Prop);
+        f.Axiom("Q", f.Prop);
+        f.Axiom("R", f.Prop);
+        f.Axiom("pq", a.Forall(f.N("_"), f.C("P"), f.C("Q")));
+        f.Axiom("qr", a.Forall(f.N("_"), f.C("Q"), f.C("R")));
+
+        // compose : P -> R  :=  fun p => qr (pq p)
+        ExprId composeType = a.Forall(f.N("p"), f.C("P"), f.C("R"));
+        ExprId composeValue = a.Lam(f.N("p"), f.C("P"),
+            a.App(f.C("qr"), a.App(f.C("pq"), a.BVar(0))));
+
+        ConstantInfo compose = f.Def("compose", composeType, composeValue);
+        Assert.Equal(ConstantKind.Definition, compose.Kind);
+
+        // And it can be applied.
+        f.Axiom("hp", f.C("P"));
+        f.Thm("r", f.C("R"), a.App(f.C("compose"), f.C("hp")));
+
+        Assert.True(f.Env.Contains(f.N("r")));
+        Assert.Equal(6, f.Env.AxiomClosure(a, f.N("r")).Length);   // P Q R pq qr hp
+    }
+}
