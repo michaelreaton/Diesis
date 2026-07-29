@@ -1,0 +1,583 @@
+using System;
+using System.Collections.Generic;
+
+namespace LeanSharp;
+
+public sealed partial class TypeChecker
+{
+    private readonly Dictionary<int, ConstructorMeta> _ctorMeta = [];
+    private readonly Dictionary<int, RecursorMeta> _recMeta = [];
+
+    public ConstructorMeta? FindConstructor(NameId n)
+        => _ctorMeta.TryGetValue(n.Value, out ConstructorMeta? m) ? m : null;
+
+    public RecursorMeta? FindRecursor(NameId n)
+        => _recMeta.TryGetValue(n.Value, out RecursorMeta? m) ? m : null;
+
+    // ---- telescopes ------------------------------------------------------
+
+    private readonly record struct Binder(ExprId FVar, ExprId Domain, NameId Name, BinderInfo Info);
+
+    /// <summary>
+    /// Opens up to <paramref name="max"/> leading pi binders, replacing each bound variable
+    /// with a fresh free variable.
+    /// </summary>
+    private (List<Binder> Binders, ExprId Body) OpenTelescope(ExprId type, int max = int.MaxValue)
+    {
+        var binders = new List<Binder>();
+        ExprId cur = type;
+
+        while (binders.Count < max)
+        {
+            Burn();
+            ExprId w = Whnf(cur);
+            if (_a.Kind(w) != ExprKind.ForallE) { cur = w; break; }
+
+            ExprId dom = _a.BindingDomain(w);
+            ExprId fv = PushLocal(dom);
+            binders.Add(new Binder(fv, dom, _a.BinderName(w), _a.Binder(w)));
+            cur = Subst.Instantiate1(_a, _a.BindingBody(w), fv);
+        }
+
+        return (binders, cur);
+    }
+
+    /// <summary>Rebuilds a lambda telescope around a body.</summary>
+    private ExprId MkLambda(List<Binder> binders, ExprId body)
+    {
+        for (int i = binders.Count - 1; i >= 0; i--)
+        {
+            Binder b = binders[i];
+            body = Subst.Abstract(_a, body, [_a.FVarId(b.FVar)]);
+            body = _a.Lam(b.Name, b.Domain, body, b.Info);
+        }
+        return body;
+    }
+
+    /// <summary>
+    /// Iota reduction: a recursor applied to a constructor application reduces to the
+    /// corresponding minor premise, applied to the constructor's fields and then to an
+    /// induction hypothesis for each recursive field.
+    /// </summary>
+    internal bool TryIota(ExprId e, out ExprId result)
+    {
+        result = default;
+
+        (ExprId head, List<ExprId> args) = SpineOf(e);
+        if (_a.Kind(head) != ExprKind.Const) return false;
+
+        RecursorMeta? rec = FindRecursor(_a.ConstName(head));
+        if (rec is null || args.Count < rec.Arity) return false;
+
+        ExprId major = Whnf(args[rec.MajorPosition]);
+        (ExprId ctorHead, List<ExprId> ctorArgs) = SpineOf(major);
+        if (_a.Kind(ctorHead) != ExprKind.Const) return false;
+
+        ConstructorMeta? ctor = FindConstructor(_a.ConstName(ctorHead));
+        if (ctor is null || ctor.InductiveName != rec.InductiveName) return false;
+        if (ctorArgs.Count != ctor.NumParams + ctor.NumFields) return false;
+
+        var fields = ctorArgs.GetRange((int)ctor.NumParams, (int)ctor.NumFields);
+
+        int minorIndex = (int)(rec.NumParams + rec.NumMotives + ctor.Cidx);
+        ExprId reduct = Apply(args[minorIndex], fields);
+
+        // An induction hypothesis per recursive field: the recursor applied again, under
+        // whatever binders that field itself takes.
+        int prefix = (int)(rec.NumParams + rec.NumMotives + rec.NumMinors);
+        var prefixArgs = args.GetRange(0, prefix);
+
+        foreach (int fi in rec.RecursiveFields[ctor.Cidx])
+        {
+            ExprId field = fields[fi];
+            (List<Binder> ys, ExprId body) = OpenTelescope(Infer(field));
+            (ExprId indHead, List<ExprId> indArgs) = SpineOf(Whnf(body));
+
+            if (_a.Kind(indHead) != ExprKind.Const || _a.ConstName(indHead) != rec.InductiveName)
+                return false;
+
+            var indices = indArgs.GetRange((int)rec.NumParams, indArgs.Count - (int)rec.NumParams);
+            ExprId applied = Apply(field, FVarsOf(ys));
+            ExprId call = Apply(Apply(Apply(head, prefixArgs), indices), [applied]);
+
+            reduct = _a.App(reduct, MkLambda(ys, call));
+        }
+
+        // Anything applied beyond the recursor's arity carries over.
+        for (int i = rec.Arity; i < args.Count; i++)
+            reduct = _a.App(reduct, args[i]);
+
+        result = reduct;
+        return true;
+    }
+
+    /// <summary>Rebuilds a pi telescope around a body, abstracting the free variables back out.</summary>
+    /// <remarks>
+    /// Abstraction proceeds innermost-first, so each domain is itself abstracted over the
+    /// binders that precede it — a later domain may legitimately mention an earlier variable.
+    /// </remarks>
+    private ExprId MkForall(List<Binder> binders, ExprId body)
+    {
+        for (int i = binders.Count - 1; i >= 0; i--)
+        {
+            Binder b = binders[i];
+            body = Subst.Abstract(_a, body, [_a.FVarId(b.FVar)]);
+            body = _a.Forall(b.Name, b.Domain, body, b.Info);
+        }
+        return body;
+    }
+
+    private ExprId Apply(ExprId f, IReadOnlyList<ExprId> args)
+    {
+        foreach (ExprId arg in args) f = _a.App(f, arg);
+        return f;
+    }
+
+    private static List<ExprId> FVarsOf(IEnumerable<Binder> binders)
+    {
+        var result = new List<ExprId>();
+        foreach (Binder b in binders) result.Add(b.FVar);
+        return result;
+    }
+
+    /// <summary>True when a constant occurs anywhere in a term.</summary>
+    private bool Occurs(NameId name, ExprId root)
+    {
+        var seen = new HashSet<uint>();
+        var stack = new Stack<ExprId>();
+        stack.Push(root);
+
+        while (stack.Count > 0)
+        {
+            ExprId e = stack.Pop();
+            if (!seen.Add(e.Value)) continue;
+
+            switch (_a.Kind(e))
+            {
+                case ExprKind.Const:
+                    if (_a.ConstName(e) == name) return true;
+                    break;
+                case ExprKind.App:
+                    stack.Push(_a.AppFn(e));
+                    stack.Push(_a.AppArg(e));
+                    break;
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    stack.Push(_a.BindingDomain(e));
+                    stack.Push(_a.BindingBody(e));
+                    break;
+                case ExprKind.LetE:
+                    stack.Push(_a.LetType(e));
+                    stack.Push(_a.LetValue(e));
+                    stack.Push(_a.LetBody(e));
+                    break;
+                case ExprKind.Proj:
+                    stack.Push(_a.ProjExpr(e));
+                    break;
+            }
+        }
+
+        return false;
+    }
+
+    // ---- admission -------------------------------------------------------
+
+    /// <summary>
+    /// Checks an inductive family, admits it with its constructors, and generates and admits
+    /// its recursor.
+    /// </summary>
+    /// <param name="recursorName">
+    /// The name to give the generated recursor. Supplied by the caller so that the kernel
+    /// need not carry a name table.
+    /// </param>
+    public RecursorMeta AddInductive(InductiveDecl decl, NameId recursorName)
+    {
+        ArgumentNullException.ThrowIfNull(decl);
+        ResetFuel();
+
+        int nParams = (int)decl.NumParams;
+        int nIndices = (int)decl.NumIndices;
+
+        // The type former must be a type, and its telescope must be long enough for the
+        // parameters and indices it claims.
+        EnsureSort(decl.Type);
+        (List<Binder> formerBinders, ExprId resultSort) = OpenTelescope(decl.Type, nParams + nIndices);
+
+        if (formerBinders.Count != nParams + nIndices)
+            throw new InductiveException(InductiveErrorCode.BadTelescope,
+                $"declared {nParams} parameters and {nIndices} indices but the type has " +
+                $"{formerBinders.Count} leading binders");
+
+        resultSort = Whnf(resultSort);
+        if (_a.Kind(resultSort) != ExprKind.Sort)
+            throw new InductiveException(InductiveErrorCode.NotASort,
+                "an inductive type must end in a universe");
+
+        LevelId indLevel = _a.SortLevel(resultSort);
+        var paramBinders = formerBinders.GetRange(0, nParams);
+        var indexBinders = formerBinders.GetRange(nParams, nIndices);
+
+        // The inductive itself is admitted before its constructors are checked, because their
+        // types refer to it. Nothing is trusted by this: the constructors are checked against
+        // the type just validated, and positivity is what rules out the vicious cases.
+        var indInfo = new ConstantInfo(ConstantKind.Inductive, decl.Name, decl.LevelParams,
+            decl.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, decl.Type));
+        _env.Add(indInfo);
+
+        var indLevels = new LevelId[decl.LevelParams.Length];
+        for (int i = 0; i < decl.LevelParams.Length; i++)
+            indLevels[i] = _lv.Param(decl.LevelParams[i]);
+
+        ExprId indConst = _a.Const(decl.Name, indLevels);
+        bool indIsProp = _lv.IsZero(_lv.Normalize(indLevel));
+
+        var ctorMetas = new List<ConstructorMeta>();
+        var ctorFieldBinders = new List<List<Binder>>();
+        var ctorIndexArgs = new List<List<ExprId>>();
+        var ctorRecursive = new List<int[]>();
+
+        for (uint ci = 0; ci < decl.Ctors.Length; ci++)
+        {
+            ConstructorDecl ctor = decl.Ctors[ci];
+            EnsureSort(ctor.Type);
+
+            // Replace the constructor's own parameter binders with the inductive's, so that
+            // everything downstream speaks about the same parameters.
+            ExprId body = ctor.Type;
+            for (int i = 0; i < nParams; i++)
+            {
+                ExprId w = Whnf(body);
+                if (_a.Kind(w) != ExprKind.ForallE)
+                    throw new InductiveException(InductiveErrorCode.ParameterMismatch,
+                        $"constructor has fewer than {nParams} parameter binders");
+
+                if (!IsDefEq(_a.BindingDomain(w), paramBinders[i].Domain))
+                    throw new InductiveException(InductiveErrorCode.ParameterMismatch,
+                        $"parameter {i} of the constructor does not match the inductive's");
+
+                body = Subst.Instantiate1(_a, _a.BindingBody(w), paramBinders[i].FVar);
+            }
+
+            (List<Binder> fields, ExprId conclusion) = OpenTelescope(body);
+
+            // Every field must respect strict positivity and the universe bound.
+            var recursive = new List<int>();
+            for (int fi = 0; fi < fields.Count; fi++)
+            {
+                ExprId fieldType = fields[fi].Domain;
+                CheckPositivity(decl.Name, fieldType);
+
+                if (!indIsProp)
+                {
+                    LevelId fieldLevel = EnsureSort(fieldType);
+                    if (!_lv.Leq(fieldLevel, indLevel))
+                        throw new InductiveException(InductiveErrorCode.UniverseTooLarge,
+                            $"field {fi} of a constructor lives above the inductive's universe");
+                }
+
+                if (IsRecursiveField(decl.Name, fieldType)) recursive.Add(fi);
+            }
+
+            // The conclusion must be this inductive, applied to the parameters and some indices.
+            (ExprId head, List<ExprId> conclArgs) = SpineOf(Whnf(conclusion));
+            if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != decl.Name)
+                throw new InductiveException(InductiveErrorCode.BadConclusion,
+                    "a constructor must conclude in the inductive being declared");
+
+            if (conclArgs.Count != nParams + nIndices)
+                throw new InductiveException(InductiveErrorCode.BadConclusion,
+                    $"the conclusion applies {conclArgs.Count} arguments, expected {nParams + nIndices}");
+
+            for (int i = 0; i < nParams; i++)
+                if (!IsDefEq(conclArgs[i], paramBinders[i].FVar))
+                    throw new InductiveException(InductiveErrorCode.BadConclusion,
+                        $"the conclusion's parameter {i} is not the declared parameter");
+
+            var indices = conclArgs.GetRange(nParams, nIndices);
+
+            var meta = new ConstructorMeta(ctor.Name, decl.Name, ci, decl.NumParams, (uint)fields.Count);
+            ctorMetas.Add(meta);
+            ctorFieldBinders.Add(fields);
+            ctorIndexArgs.Add(indices);
+            ctorRecursive.Add([.. recursive]);
+
+            _env.Add(new ConstantInfo(ConstantKind.Constructor, ctor.Name, decl.LevelParams,
+                ctor.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, ctor.Type)));
+            _ctorMeta[ctor.Name.Value] = meta;
+        }
+
+        // ---- eliminating universe ----
+
+        bool largeElim = !indIsProp || IsSubsingleton(decl, ctorFieldBinders, ctorIndexArgs);
+        NameId motiveUniverse = largeElim ? MotiveUniverseName(decl) : NameId.Anonymous;
+        LevelId motiveLevel = largeElim ? _lv.Param(motiveUniverse) : LevelArena.Zero;
+
+        NameId[] recLevelParams = largeElim
+            ? Prepend(motiveUniverse, decl.LevelParams)
+            : decl.LevelParams;
+
+        // ---- recursor type ----
+
+        // motive : forall (indices) (t : I params indices), Sort v
+        var motiveIndexBinders = FreshCopy(indexBinders);
+        ExprId motiveMajorType = Apply(Apply(indConst, FVarsOf(paramBinders)), FVarsOf(motiveIndexBinders));
+        var motiveMajor = new Binder(PushLocal(motiveMajorType), motiveMajorType, decl.Name, BinderInfo.Default);
+
+        var motiveTelescope = new List<Binder>(motiveIndexBinders) { motiveMajor };
+        ExprId motiveType = MkForall(motiveTelescope, _a.Sort(motiveLevel));
+        var motiveBinder = new Binder(PushLocal(motiveType), motiveType, decl.Name, BinderInfo.Implicit);
+
+        // one minor premise per constructor
+        var minorBinders = new List<Binder>();
+        for (int ci = 0; ci < decl.Ctors.Length; ci++)
+        {
+            List<Binder> fields = ctorFieldBinders[ci];
+            List<ExprId> indices = ctorIndexArgs[ci];
+
+            ExprId ctorApp = Apply(Apply(_a.Const(decl.Ctors[ci].Name, indLevels), FVarsOf(paramBinders)),
+                FVarsOf(fields));
+            ExprId conclusion = Apply(Apply(motiveBinder.FVar, indices), [ctorApp]);
+
+            // An induction hypothesis for each recursive field, after all the fields.
+            var ihBinders = new List<Binder>();
+            foreach (int fi in ctorRecursive[ci])
+            {
+                ExprId ihType = InductionHypothesisType(decl, motiveBinder.FVar, fields[fi], nParams);
+                ihBinders.Add(new Binder(PushLocal(ihType), ihType, decl.Ctors[ci].Name, BinderInfo.Default));
+            }
+
+            var minorTelescope = new List<Binder>(fields);
+            minorTelescope.AddRange(ihBinders);
+
+            ExprId minorType = MkForall(minorTelescope, conclusion);
+            minorBinders.Add(new Binder(PushLocal(minorType), minorType, decl.Ctors[ci].Name, BinderInfo.Default));
+        }
+
+        // the trailing indices and major premise
+        var tailIndexBinders = FreshCopy(indexBinders);
+        ExprId majorType = Apply(Apply(indConst, FVarsOf(paramBinders)), FVarsOf(tailIndexBinders));
+        var majorBinder = new Binder(PushLocal(majorType), majorType, decl.Name, BinderInfo.Default);
+
+        ExprId recResult = Apply(Apply(motiveBinder.FVar, FVarsOf(tailIndexBinders)), [majorBinder.FVar]);
+
+        // A recursor's own binder annotations do not follow the inductive's. Lean makes the
+        // parameters, the motive and the trailing indices implicit, leaving the minor
+        // premises and the major premise explicit -- `Eq.rec` reads
+        // `{a} {motive} (refl case) {b} (t : a = b)`. Inheriting the inductive's annotations
+        // instead was the single systematic difference against Lean's exported recursors.
+        var recTelescope = new List<Binder>(WithInfo(paramBinders, BinderInfo.Implicit)) { motiveBinder };
+        recTelescope.AddRange(minorBinders);
+        recTelescope.AddRange(WithInfo(tailIndexBinders, BinderInfo.Implicit));
+        recTelescope.Add(majorBinder);
+
+        ExprId recType = MkForall(recTelescope, recResult);
+
+        // The generated type must itself be a type. A generation bug that produced garbage
+        // would otherwise be admitted silently and only surface much later, in whatever
+        // proof happened to use the eliminator.
+        EnsureSort(recType);
+
+        var fieldCounts = new uint[decl.Ctors.Length];
+        var ctorNames = new NameId[decl.Ctors.Length];
+        for (int i = 0; i < decl.Ctors.Length; i++)
+        {
+            fieldCounts[i] = (uint)ctorFieldBinders[i].Count;
+            ctorNames[i] = decl.Ctors[i].Name;
+        }
+
+        var recMeta = new RecursorMeta(recursorName, decl.Name, decl.NumParams, decl.NumIndices,
+            1, (uint)decl.Ctors.Length, ctorNames, fieldCounts, [.. ctorRecursive],
+            isK: largeElim && indIsProp && decl.Ctors.Length == 1);
+
+        _env.Add(new ConstantInfo(ConstantKind.Recursor, recursorName, recLevelParams,
+            recType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, recType)));
+        _recMeta[recursorName.Value] = recMeta;
+
+        return recMeta;
+    }
+
+    /// <summary>The type of the induction hypothesis accompanying a recursive field.</summary>
+    /// <remarks>
+    /// A recursive field has the shape <c>forall (y : Y), I params jdx</c>, and its hypothesis
+    /// is <c>forall (y : Y), motive jdx (field y)</c>.
+    /// </remarks>
+    private ExprId InductionHypothesisType(InductiveDecl decl, ExprId motive, Binder field, int nParams)
+    {
+        (List<Binder> ys, ExprId body) = OpenTelescope(field.Domain);
+        (ExprId head, List<ExprId> args) = SpineOf(Whnf(body));
+
+        if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != decl.Name)
+            throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
+                "a recursive field must conclude in the inductive");
+
+        var indices = args.GetRange(nParams, args.Count - nParams);
+        ExprId applied = Apply(field.FVar, FVarsOf(ys));
+        ExprId conclusion = Apply(Apply(motive, indices), [applied]);
+
+        return MkForall(ys, conclusion);
+    }
+
+    /// <summary>True when a constructor field recurses on the inductive being declared.</summary>
+    private bool IsRecursiveField(NameId ind, ExprId fieldType)
+    {
+        (List<Binder> _, ExprId body) = OpenTelescope(fieldType);
+        (ExprId head, List<ExprId> _2) = SpineOf(Whnf(body));
+        return _a.Kind(head) == ExprKind.Const && _a.ConstName(head) == ind;
+    }
+
+    /// <summary>
+    /// Strict positivity: the inductive may not occur to the left of an arrow.
+    /// </summary>
+    /// <remarks>
+    /// This is the check that keeps the system consistent. Admitting
+    /// <c>inductive Bad | c : (Bad -> Bad) -> Bad</c> yields a fixed point of the identity and
+    /// from there a proof of False, so a permissive positivity check is not a bug that
+    /// degrades quality — it ends the project.
+    /// </remarks>
+    private void CheckPositivity(NameId ind, ExprId type)
+    {
+        if (!Occurs(ind, type)) return;
+
+        ExprId cur = Whnf(type);
+        while (_a.Kind(cur) == ExprKind.ForallE)
+        {
+            Burn();
+            ExprId dom = _a.BindingDomain(cur);
+            if (Occurs(ind, dom))
+                throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
+                    "the inductive occurs to the left of an arrow in a constructor argument");
+
+            ExprId fv = PushLocal(dom);
+            cur = Whnf(Subst.Instantiate1(_a, _a.BindingBody(cur), fv));
+        }
+
+        (ExprId head, List<ExprId> args) = SpineOf(cur);
+        if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != ind)
+            throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
+                "the inductive occurs in a position that is not strictly positive");
+
+        // Nested occurrences inside the arguments are not supported yet, and admitting them
+        // silently would be admitting something unchecked.
+        foreach (ExprId arg in args)
+            if (Occurs(ind, arg))
+                throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
+                    "nested occurrences of the inductive are not supported yet");
+    }
+
+    /// <summary>
+    /// Whether a proposition may nevertheless eliminate into any universe.
+    /// </summary>
+    /// <remarks>
+    /// A Prop normally eliminates only into Prop: proof irrelevance means two proofs are
+    /// definitionally equal, so extracting data from one would let you prove that any two
+    /// values of the extracted type are equal. The exception is a subsingleton — at most one
+    /// constructor, and every field either a proof or already determined by the indices — for
+    /// which no information can be extracted that was not already there. Eq, False and And
+    /// rely on this; Or and Exists must not get it.
+    /// </remarks>
+    private bool IsSubsingleton(
+        InductiveDecl decl,
+        List<List<Binder>> ctorFields,
+        List<List<ExprId>> ctorIndices)
+    {
+        if (decl.Ctors.Length == 0) return true;    // False
+        if (decl.Ctors.Length > 1) return false;    // Or
+
+        List<Binder> fields = ctorFields[0];
+        List<ExprId> indices = ctorIndices[0];
+
+        foreach (Binder field in fields)
+        {
+            if (IsProp(field.Domain)) continue;
+
+            bool appearsInIndices = false;
+            foreach (ExprId idx in indices)
+                if (Occurs(field.FVar, idx)) { appearsInIndices = true; break; }
+
+            if (!appearsInIndices) return false;    // Exists
+        }
+
+        return true;
+    }
+
+    /// <summary>Whether a free variable occurs in a term.</summary>
+    private bool Occurs(ExprId fvar, ExprId root)
+    {
+        if (!_a.HasFVar(root)) return false;
+        uint id = _a.FVarId(fvar);
+
+        var seen = new HashSet<uint>();
+        var stack = new Stack<ExprId>();
+        stack.Push(root);
+
+        while (stack.Count > 0)
+        {
+            ExprId e = stack.Pop();
+            if (!seen.Add(e.Value) || !_a.HasFVar(e)) continue;
+
+            switch (_a.Kind(e))
+            {
+                case ExprKind.FVar:
+                    if (_a.FVarId(e) == id) return true;
+                    break;
+                case ExprKind.App:
+                    stack.Push(_a.AppFn(e));
+                    stack.Push(_a.AppArg(e));
+                    break;
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    stack.Push(_a.BindingDomain(e));
+                    stack.Push(_a.BindingBody(e));
+                    break;
+                case ExprKind.LetE:
+                    stack.Push(_a.LetType(e));
+                    stack.Push(_a.LetValue(e));
+                    stack.Push(_a.LetBody(e));
+                    break;
+                case ExprKind.Proj:
+                    stack.Push(_a.ProjExpr(e));
+                    break;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Fresh free variables with the same types, for a second copy of a telescope.</summary>
+    private List<Binder> FreshCopy(List<Binder> binders)
+    {
+        var result = new List<Binder>(binders.Count);
+        foreach (Binder b in binders)
+            result.Add(new Binder(PushLocal(b.Domain), b.Domain, b.Name, b.Info));
+        return result;
+    }
+
+    private static List<Binder> WithInfo(List<Binder> binders, BinderInfo info)
+    {
+        var result = new List<Binder>(binders.Count);
+        foreach (Binder b in binders)
+            result.Add(new Binder(b.FVar, b.Domain, b.Name, info));
+        return result;
+    }
+
+    private static NameId[] Prepend(NameId head, NameId[] rest)
+    {
+        var result = new NameId[rest.Length + 1];
+        result[0] = head;
+        Array.Copy(rest, 0, result, 1, rest.Length);
+        return result;
+    }
+
+    /// <summary>
+    /// The universe parameter the motive eliminates into. Supplied by the caller when the
+    /// exported recursor's own parameter name must be matched.
+    /// </summary>
+    public NameId MotiveUniverse { get; set; } = NameId.Anonymous;
+
+    private NameId MotiveUniverseName(InductiveDecl decl)
+    {
+        if (!MotiveUniverse.IsAnonymous) return MotiveUniverse;
+        throw new InvalidOperationException(
+            "Set MotiveUniverse to the name the generated recursor's motive universe should carry.");
+    }
+}
