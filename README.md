@@ -58,6 +58,14 @@ seriously.
 
 ## Status
 
-**M1 in progress.** The kernel checks 1,140 real declarations from Lean core end to end and reports
-their axiom closures; inductives, recursors and quotients arrive at M2. See
-[`docs/m0-plan.md`](docs/m0-plan.md) for the first revision and its measured gate.
+**M2, mostly complete.** The kernel checks **2,987 of 3,269** declarations from Lean core, generates
+recursors identical to Lean's on **188 of 193** inductives, agrees with Lean on **193 of 193** K
+flags, and agrees with a naive cross-check kernel on everything it admits.
+
+See [`docs/m2-status.md`](docs/m2-status.md) for the measured state and the two open problems —
+nested inductives, and a small set of arithmetic roots — each with its diagnosis. The first
+revision and its measured gate are in [`docs/m0-plan.md`](docs/m0-plan.md).
+
+Coverage is the least important figure there: a kernel that checked an entire library while
+accepting `Type : Type` would be worthless. The soundness evidence is separate and is described
+in that document.
