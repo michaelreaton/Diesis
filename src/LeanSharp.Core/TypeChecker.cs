@@ -4,7 +4,17 @@ using System.Collections.Generic;
 namespace LeanSharp;
 
 /// <summary>Raised when a term fails to typecheck.</summary>
-public sealed class TypeCheckException(string message) : Exception(message);
+/// <remarks>
+/// Carries the two types that failed to match when there are any. A message saying an
+/// argument had the wrong type is nearly useless on its own; what is needed is the pair,
+/// so a diagnostic can print them side by side.
+/// </remarks>
+public sealed class TypeCheckException(string message, ExprId? expected = null, ExprId? actual = null)
+    : Exception(message)
+{
+    public ExprId? Expected { get; } = expected;
+    public ExprId? Actual { get; } = actual;
+}
 
 /// <summary>Raised when checking exceeds its budget.</summary>
 /// <remarks>
@@ -372,7 +382,7 @@ public sealed partial class TypeChecker
                     ExprId actual = Infer(args[i]);
                     if (!IsDefEq(actual, expected))
                         throw new TypeCheckException(
-                            $"Argument {i} has the wrong type.");
+                            $"Argument {i} has the wrong type.", expected, actual);
 
                     type = Subst.Instantiate1(_a, _a.BindingBody(fnType), args[i]);
                 }

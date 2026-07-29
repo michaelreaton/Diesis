@@ -48,6 +48,8 @@ public static class CheckExport
 
     private static int RunCore(string path, int reportTop)
     {
+        string traced = Environment.GetEnvironmentVariable("LEANSHARP_TRACE") ?? "";
+
         Console.WriteLine($"Reading {path} ...");
         var swRead = Stopwatch.StartNew();
         ExportFile file = ExportReader.ReadFile(path);
@@ -212,6 +214,20 @@ public static class CheckExport
             catch (TypeCheckException ex)
             {
                 failed++;
+
+                // When a named declaration is being traced, print the two types that failed
+                // to match. The message alone never says enough to act on.
+                if (traced.Length > 0 && file.Names.Format(decl.Name) == traced)
+                {
+                    var pp = new Printer(file.Exprs, file.Names);
+                    Console.WriteLine($"TRACE {traced}: {ex.Message}");
+                    Console.WriteLine($"  at       {TopFrame(ex)}");
+                    if (ex.Expected is { } expected)
+                        Console.WriteLine($"  expected {pp.Print(expected)}");
+                    if (ex.Actual is { } actual)
+                        Console.WriteLine($"  actual   {pp.Print(actual)}");
+                    Console.WriteLine();
+                }
 
                 Categorize(file.Names.Format(decl.Name), ex.Message);
                 if (failures.Count < reportTop)
