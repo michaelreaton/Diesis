@@ -198,6 +198,39 @@ terms kept. The two modes answer different questions.
 Mathlib is roughly another order of magnitude. At 0.04× growth that is now a question about the
 size of the export rather than about the checker.
 
+### The JIT/NativeAOT differential — done, and not what was expected
+
+M3 asks that "JIT and NativeAOT builds agree". They do. Over all of `Init`, **every verdict line
+is identical** — declarations checked, assumed, failed, exhausted, `IsDefEq` depth, arena node
+counts, the longest unary chain, all 614 inductives, all 592 matching recursors and all 614 K
+flags. Reproduce with [`scripts/aot-differential.ps1`](../scripts/aot-differential.ps1), which
+compares only verdict lines and reports wall clock and working set side by side rather than
+diffing them.
+
+That is the result the criterion asked for. The performance result is the interesting one, because
+it reverses depending on corpus size:
+
+| | JIT | NativeAOT |
+|---|---|---|
+| `Init.Core` (3,268 declarations) | 3,584/s | **9,401/s** |
+| `Init` (57,370 declarations) | **115/s, 498.2s** | 57/s, 1012.7s |
+| `Init` peak working set | **1,514 MB** | 2,924 MB |
+
+On a sub-second workload the native build wins by 2.6× because it does not pay for startup or JIT
+warmup. On an eight-minute one it loses by 2×, and uses twice the memory for an arena that is
+node-for-node identical.
+
+The likely cause of the throughput reversal is that the JIT has tiered compilation and dynamic
+PGO and ILC does not: the kernel's hot loops are `Whnf`, `IsDefEq` and the intern probe, executed
+on the order of 10⁸ times, exactly where re-optimizing from real profile data pays. The memory
+gap is not explained — the logical footprint is identical, so it is runtime retention rather than
+anything the kernel allocated. **Both are hypotheses.** What is measured is the table.
+
+Practical reading: publish native for startup-dominated use — a single-file check in CI, a
+one-declaration query — and run on the JIT for a library. This is precisely the kind of
+runtime-level difference the project exists to surface, and it is the first one found that costs
+nothing in correctness.
+
 ### Throughput
 
 80 declarations per second, against 3,600 on `Init.Core`. Some of that is real — `Init`'s
