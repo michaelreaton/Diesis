@@ -79,7 +79,11 @@ public sealed partial class TypeChecker
         // and no fields, so any proof of `a = a` is definitionally the reflexivity proof
         // whether or not it is written as one. Without this, `Eq.rec` applied to an opaque
         // hypothesis never computes, and a large fraction of real proofs stop dead.
-        if (rec.IsK && _a.Kind(major) != ExprKind.Const && !IsConstructorApplication(major))
+        // The only thing that should suppress K is the major premise *already* being a
+        // constructor application, which needs no rewriting. An earlier version also skipped
+        // when the major was a Const — but an opaque hypothesis is a Const, and that is
+        // precisely the case K exists to handle, so the rule never fired where it mattered.
+        if (rec.IsK && !IsConstructorApplication(major))
         {
             if (TryCanonicalConstructor(rec, args[rec.MajorPosition], out ExprId canonical))
                 major = canonical;
@@ -456,7 +460,16 @@ public sealed partial class TypeChecker
 
         var recMeta = new RecursorMeta(recursorName, decl.Name, decl.NumParams, decl.NumIndices,
             1, (uint)decl.Ctors.Length, ctorNames, fieldCounts, [.. ctorRecursive],
-            isK: largeElim && indIsProp && decl.Ctors.Length == 1);
+            // K is narrower than subsingleton elimination, and conflating them is a mistake
+            // in the permissive direction. And, Iff and Subsingleton all eliminate largely --
+            // their fields are proofs, so nothing is extracted that was not already there --
+            // but none is K-like, because K rewrites the major premise to the bare
+            // constructor applied to the parameters, which is only a well-formed term when
+            // the constructor has no fields to supply. Checked against Lean's own k flag,
+            // which disagreed on 22 recursors before this.
+            isK: indIsProp
+                 && decl.Ctors.Length == 1
+                 && ctorFieldBinders[0].Count == 0);
 
         _env.Add(new ConstantInfo(ConstantKind.Recursor, recursorName, recLevelParams,
             recType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, recType)));

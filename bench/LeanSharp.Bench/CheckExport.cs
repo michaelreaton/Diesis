@@ -90,6 +90,8 @@ public static class CheckExport
 
         int assumed = 0, checkedOk = 0, failed = 0, budget = 0;
         int inductivesChecked = 0, unsupportedInductives = 0, recursorsMatched = 0, recursorsMismatched = 0;
+        int kFlagMismatches = 0;
+        var kMismatchNames = new List<string>();
         var quotNames = new NameId[4];
         var mismatches = new List<string>();
         var failures = new List<(string Name, string Reason)>();
@@ -183,6 +185,18 @@ public static class CheckExport
 
                         inductivesChecked++;
 
+                        // The export states each recursor's K flag, so our derivation of it
+                        // is checkable rather than merely plausible. Getting it wrong in the
+                        // permissive direction is unsound; getting it wrong the other way
+                        // silently stops most real proofs from computing.
+                        RecursorMeta? mine = tc.FindRecursor(exported.Name);
+                        if (mine is not null && mine.IsK != exported.K)
+                        {
+                            kFlagMismatches++;
+                            if (kMismatchNames.Count < reportTop)
+                                kMismatchNames.Add($"{file.Names.Format(exported.Name)} (lean={exported.K}, ours={mine.IsK})");
+                        }
+
                         // Hash-consing makes structural identity an integer compare, and
                         // binder names are excluded from node identity, so this *is* the
                         // alpha-equality test.
@@ -259,6 +273,9 @@ public static class CheckExport
         Console.WriteLine($"Recursors matched    {recursorsMatched,6:N0}   " +
                           $"generated type identical to Lean's own");
         Console.WriteLine($"Recursors differing  {recursorsMismatched,6:N0}");
+        Console.WriteLine($"K flag disagreements {kFlagMismatches,5:N0}");
+        if (kMismatchNames.Count > 0)
+            Console.WriteLine($"  {string.Join(", ", kMismatchNames)}");
         if (mismatches.Count > 0)
             Console.WriteLine($"  e.g. {string.Join(", ", mismatches)}");
         Console.WriteLine();
