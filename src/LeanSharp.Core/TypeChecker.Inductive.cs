@@ -735,11 +735,16 @@ public sealed partial class TypeChecker
         {
             if (IsProp(field.Domain)) continue;
 
-            bool appearsInIndices = false;
+            // The field must BE an index, not merely occur inside one. Occurring inside is
+            // unsound: `inductive Foo : Nat -> Prop | mk (n : Nat) : Foo (n % 2)` would admit
+            // large elimination, and `mk 0` and `mk 2` are both proofs of `Foo 0` — hence
+            // definitionally equal by proof irrelevance — so extracting the field would prove
+            // `0 = 2`. Only a field that is literally an index is pinned down by the index.
+            bool isAnIndex = false;
             foreach (ExprId idx in indices)
-                if (Occurs(field.FVar, idx)) { appearsInIndices = true; break; }
+                if (idx.Value == field.FVar.Value) { isAnIndex = true; break; }
 
-            if (!appearsInIndices) return false;    // Exists
+            if (!isAnIndex) return false;           // Exists, Int.NonNeg
         }
 
         return true;
