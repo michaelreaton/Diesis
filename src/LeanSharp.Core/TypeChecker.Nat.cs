@@ -197,4 +197,43 @@ public sealed partial class TypeChecker
         expanded = rebuilt;
         return true;
     }
+
+    /// <summary>
+    /// Any two inhabitants of a structure whose constructor has no fields are equal.
+    /// </summary>
+    /// <remarks>
+    /// This is structure eta in the degenerate case, and it needs its own rule because eta as
+    /// written above has to be triggered by a constructor application on one side. For a
+    /// zero-field structure there is nothing to project and nothing to trigger on: in
+    /// <c>Unit.ext (a b : Unit) : a = b</c> both sides are opaque variables, so no rule fires
+    /// and the kernel reports two obviously equal terms as different.
+    ///
+    /// Sound because eta gives <c>t = S.mk</c> for every <c>t : S</c>, with no fields to
+    /// differ in — the type has exactly one inhabitant up to definitional equality. Both
+    /// sides must be checked to inhabit it, which is what makes this narrower than proof
+    /// irrelevance: <c>Unit</c> is data, not a proposition.
+    /// </remarks>
+    private bool IsDefEqUnitLike(ExprId x, ExprId y)
+    {
+        ExprId xType;
+        try { xType = Whnf(Infer(x)); }
+        catch (TypeCheckException) { return false; }
+
+        (ExprId head, List<ExprId> _) = SpineOf(xType);
+        if (_a.Kind(head) != ExprKind.Const) return false;
+
+        // _structCtor holds only single-constructor families without indices, which is
+        // exactly the restriction this rule needs: with indices, two inhabitants can sit
+        // over different indices and be different types.
+        if (!_structCtor.TryGetValue(_a.ConstName(head).Value, out NameId sole)) return false;
+
+        ConstructorMeta? meta = FindConstructor(sole);
+        if (meta is null || meta.NumFields != 0) return false;
+
+        ExprId yType;
+        try { yType = Infer(y); }
+        catch (TypeCheckException) { return false; }
+
+        return IsDefEq(xType, yType);
+    }
 }

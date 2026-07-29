@@ -88,6 +88,15 @@ public static class CheckExport
             BoolFalse = file.Names.FromParts("Bool", "false"),
         });
 
+        tc.SetStringOps(new StringOps
+        {
+            StringMk = file.Names.FromParts("String", "mk"),
+            Char = file.Names.FromParts("Char"),
+            CharOfNat = file.Names.FromParts("Char", "ofNat"),
+            ListNil = file.Names.FromParts("List", "nil"),
+            ListCons = file.Names.FromParts("List", "cons"),
+        });
+
         int assumed = 0, checkedOk = 0, failed = 0, budget = 0;
         int inductivesChecked = 0, unsupportedInductives = 0, recursorsMatched = 0, recursorsMismatched = 0;
         int kFlagMismatches = 0;

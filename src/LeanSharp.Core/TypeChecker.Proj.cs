@@ -126,6 +126,11 @@ public sealed partial class TypeChecker
         if (_a.Kind(e) != ExprKind.Proj) return false;
 
         ExprId inner = Whnf(_a.ProjExpr(e));
+
+        // A string literal is a `String.mk` application in disguise. Without this, projecting
+        // its field — which is how `String.data` reduces — is stuck on a normal form.
+        if (TryExpandStrLit(inner, out ExprId asCtor)) inner = asCtor;
+
         (ExprId head, List<ExprId> args) = SpineOf(inner);
         if (_a.Kind(head) != ExprKind.Const) return false;
 

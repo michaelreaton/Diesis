@@ -565,6 +565,12 @@ public sealed partial class TypeChecker
         if (ky == ExprKind.Lit && kx != ExprKind.Lit && TryExpandNatLit(y, out ExprId expandedY))
             return IsDefEq(x, expandedY);
 
+        // The same, for string literals, which denote `String.mk` applied to a list of chars.
+        if (kx == ExprKind.Lit && ky != ExprKind.Lit && TryExpandStrLit(x, out ExprId strX))
+            return IsDefEq(strX, y);
+        if (ky == ExprKind.Lit && kx != ExprKind.Lit && TryExpandStrLit(y, out ExprId strY))
+            return IsDefEq(x, strY);
+
         // Two projections of the same field are equal when their targets are.
         //
         // Necessary because a stuck projection is a normal form: `(t).0 a` cannot reduce
@@ -583,6 +589,10 @@ public sealed partial class TypeChecker
         // Structure eta, in whichever direction has the constructor application.
         if (TryStructEta(x, y, out ExprId etaStructY)) return IsDefEq(x, etaStructY);
         if (TryStructEta(y, x, out ExprId etaStructX)) return IsDefEq(etaStructX, y);
+
+        // Structure eta in the degenerate case, where there is no constructor application to
+        // trigger the rule above because the structure has no fields to build one from.
+        if (IsDefEqUnitLike(x, y)) return true;
 
         // Any two proofs of the same proposition are equal. Checked late because it needs
         // inference, which is not free.

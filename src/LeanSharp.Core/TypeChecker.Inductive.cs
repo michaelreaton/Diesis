@@ -74,6 +74,7 @@ public sealed partial class TypeChecker
         // A recursor applied to a numeral must still compute, so the literal is rewritten
         // one constructor deep first.
         if (TryExpandNatLit(major, out ExprId expandedMajor)) major = Whnf(expandedMajor);
+        else if (TryExpandStrLit(major, out ExprId expandedStr)) major = Whnf(expandedStr);
 
         // K-like reduction. For a subsingleton such as Eq there is exactly one constructor
         // and no fields, so any proof of `a = a` is definitionally the reflexivity proof
