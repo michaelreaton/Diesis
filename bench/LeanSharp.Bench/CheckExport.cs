@@ -353,11 +353,11 @@ public static class CheckExport
             {
                 try { referee.Recheck(info); agreed++; }
                 catch (BudgetExceededException) { refBudget++; }
-                catch (TypeCheckException)
+                catch (TypeCheckException ex)
                 {
                     disagreed++;
                     if (disagreements.Count < reportTop)
-                        disagreements.Add(file.Names.Format(info.Name));
+                        disagreements.Add($"{file.Names.Format(info.Name)} [{Truncate(ex.Message)}]");
                 }
             }
             swRef.Stop();

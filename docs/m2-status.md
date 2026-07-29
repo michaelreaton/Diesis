@@ -10,7 +10,7 @@ Failed           0
 Inductives     194   checked
 Recursors      189   of 193 generated identically to Lean's own
 K flags        193   of 193 agree with Lean's
-Cross-check  3,844   agreed with the naive kernel, 41 differed
+Cross-check  3,871   agreed with the naive kernel, 0 differed, 16 exhausted
 Tests          105
 ```
 
