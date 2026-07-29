@@ -1,0 +1,459 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+
+namespace LeanSharp;
+
+public enum LiteralKind : byte
+{
+    Nat = 0,
+    Str = 1,
+}
+
+/// <summary>
+/// A literal, held in a side table because <see cref="BigInteger"/> and <see cref="string"/>
+/// are managed references and may never appear inside a <see cref="Node"/>.
+/// </summary>
+/// <remarks>
+/// The hybrid representation is deliberate: nearly every Nat literal in real proofs fits in
+/// a machine word, so the <see cref="BigInteger"/> path stays out of the hot loop and out of
+/// most runs entirely.
+/// </remarks>
+public readonly struct LiteralValue
+{
+    public readonly LiteralKind Kind;
+    public readonly bool IsBig;
+    public readonly ulong Small;
+    public readonly BigInteger Big;
+    public readonly string? Str;
+
+    private LiteralValue(LiteralKind kind, bool isBig, ulong small, BigInteger big, string? str)
+    {
+        Kind = kind;
+        IsBig = isBig;
+        Small = small;
+        Big = big;
+        Str = str;
+    }
+
+    public static LiteralValue Nat(ulong v) => new(LiteralKind.Nat, false, v, default, null);
+
+    public static LiteralValue Nat(BigInteger v)
+    {
+        if (v.Sign < 0) throw new ArgumentOutOfRangeException(nameof(v), "Nat literals are non-negative.");
+        return v <= ulong.MaxValue
+            ? new LiteralValue(LiteralKind.Nat, false, (ulong)v, default, null)
+            : new LiteralValue(LiteralKind.Nat, true, 0, v, null);
+    }
+
+    public static LiteralValue String(string s)
+    {
+        ArgumentNullException.ThrowIfNull(s);
+        return new LiteralValue(LiteralKind.Str, false, 0, default, s);
+    }
+
+    public BigInteger AsBigInteger() => IsBig ? Big : Small;
+}
+
+/// <summary>
+/// Hash-consed term storage: a chunked arena of 20-byte pointer-free nodes addressed by
+/// <see cref="ExprId"/>.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Chunked rather than one array because Mathlib's expression table reaches ~10^8 entries,
+/// about 2 GB of nodes. A single array that size needs gcAllowVeryLargeObjects and one
+/// enormous large-object-heap allocation; chunking costs a shift and a mask per access and
+/// removes the requirement entirely, while allowing growth without copying.
+/// </para>
+/// <para>
+/// Hash-consing makes physical equality — an integer compare — a complete test for
+/// structural alpha-equality. The intern key deliberately excludes binder names: they are
+/// pretty-printing hints, and including them would both destroy sharing between
+/// <c>fun x =&gt; x</c> and <c>fun y =&gt; y</c> and reproduce the class of leak behind the
+/// historical trepplein/leanchecker divergence over anonymous binder names.
+/// </para>
+/// <para>
+/// Nodes are built bottom-up, so flags and loose-bvar ranges are computed in O(1) at
+/// construction from children that already carry theirs. No traversal is ever required.
+/// </para>
+/// </remarks>
+public sealed class ExprArena
+{
+    private readonly record struct NodeKey(ExprKind Tag, BinderInfo Binder, uint A, uint B, uint C);
+
+    private readonly int _blockShift;
+    private readonly int _blockSize;
+    private readonly uint _blockMask;
+
+    private Node[][] _blocks;
+    private int _count;
+
+    private readonly Dictionary<NodeKey, ExprId> _intern = new();
+    private readonly LevelArena _levels;
+
+    // Side tables. None of this may ever move into Node.
+    private readonly Dictionary<uint, NameId> _binderNames = new();
+    private readonly List<LevelId> _levelPool = new();
+    private readonly List<int> _levelListStart = new();
+    private readonly List<int> _levelListCount = new();
+    private readonly Dictionary<LevelListKey, uint> _levelListIntern = new();
+    private readonly List<LiteralValue> _literals = new();
+    private readonly Dictionary<LiteralKey, uint> _literalIntern = new();
+
+    private readonly record struct LiteralKey(LiteralKind Kind, bool IsBig, ulong Small, BigInteger Big, string? Str);
+
+    public ExprArena(LevelArena levels, int blockShift = 16)
+    {
+        ArgumentNullException.ThrowIfNull(levels);
+        if (blockShift is < 8 or > 24)
+            throw new ArgumentOutOfRangeException(nameof(blockShift), blockShift, "Block shift must be in 8..24.");
+
+        _levels = levels;
+        _blockShift = blockShift;
+        _blockSize = 1 << blockShift;
+        _blockMask = (uint)(_blockSize - 1);
+        _blocks = new Node[4][];
+
+        // Index 0 of the level-list table is the empty list, so a monomorphic constant
+        // needs no allocation at all.
+        _levelListStart.Add(0);
+        _levelListCount.Add(0);
+        _levelListIntern.Add(new LevelListKey([]), 0u);
+    }
+
+    public int Count => _count;
+
+    public LevelArena Levels => _levels;
+
+    /// <summary>Number of 20-byte node slots currently allocated across all blocks.</summary>
+    public long AllocatedNodes
+    {
+        get
+        {
+            long total = 0;
+            for (int i = 0; i < _blocks.Length; i++)
+                if (_blocks[i] is not null) total += _blockSize;
+            return total;
+        }
+    }
+
+    /// <summary>
+    /// Direct access to a node, by reference. Returning by reference is not a stylistic
+    /// choice: a 20-byte struct copy in the hottest loop in the program is a real cost.
+    /// </summary>
+    public ref readonly Node this[ExprId id]
+    {
+        get
+        {
+            uint v = id.Value;
+            if (v >= (uint)_count)
+                throw new ArgumentOutOfRangeException(nameof(id), v, "ExprId is not in this arena.");
+            return ref _blocks[v >> _blockShift][v & _blockMask];
+        }
+    }
+
+    // ---- accessors -------------------------------------------------------
+
+    public ExprKind Kind(ExprId e) => this[e].Tag;
+
+    public BinderInfo Binder(ExprId e) => this[e].Binder;
+
+    public ExprFlags Flags(ExprId e) => this[e].Flags;
+
+    /// <summary>One past the largest loose de Bruijn index; 0 when the term is closed.</summary>
+    public uint LooseBVars(ExprId e) => this[e].LooseBVars;
+
+    public bool IsClosed(ExprId e) => this[e].LooseBVars == 0;
+
+    public bool HasFVar(ExprId e) => (this[e].Flags & ExprFlags.HasFVar) != 0;
+
+    public bool HasMVar(ExprId e) => (this[e].Flags & ExprFlags.HasMVar) != 0;
+
+    public uint BVarIndex(ExprId e) => Field(e, ExprKind.BVar).A;
+
+    public uint FVarId(ExprId e) => Field(e, ExprKind.FVar).A;
+
+    public uint MVarId(ExprId e) => Field(e, ExprKind.MVar).A;
+
+    public LevelId SortLevel(ExprId e) => new((int)Field(e, ExprKind.Sort).A);
+
+    public NameId ConstName(ExprId e) => new((int)Field(e, ExprKind.Const).A);
+
+    public ReadOnlySpan<LevelId> ConstLevels(ExprId e)
+    {
+        uint idx = Field(e, ExprKind.Const).B;
+        int start = _levelListStart[(int)idx];
+        int count = _levelListCount[(int)idx];
+        // CollectionsMarshal-free: the pool is append-only, so a slice is stable.
+        return System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_levelPool).Slice(start, count);
+    }
+
+    public ExprId AppFn(ExprId e) => new(Field(e, ExprKind.App).A);
+
+    public ExprId AppArg(ExprId e) => new(Field(e, ExprKind.App).B);
+
+    /// <summary>Binder type of a lambda or pi.</summary>
+    public ExprId BindingDomain(ExprId e)
+    {
+        ref readonly Node n = ref this[e];
+        if (n.Tag is not (ExprKind.Lam or ExprKind.ForallE))
+            throw new InvalidOperationException($"Expression of kind {n.Tag} is not a binder.");
+        return new ExprId(n.A);
+    }
+
+    /// <summary>Body of a lambda or pi, under the binder.</summary>
+    public ExprId BindingBody(ExprId e)
+    {
+        ref readonly Node n = ref this[e];
+        if (n.Tag is not (ExprKind.Lam or ExprKind.ForallE))
+            throw new InvalidOperationException($"Expression of kind {n.Tag} is not a binder.");
+        return new ExprId(n.B);
+    }
+
+    public ExprId LetType(ExprId e) => new(Field(e, ExprKind.LetE).A);
+
+    public ExprId LetValue(ExprId e) => new(Field(e, ExprKind.LetE).B);
+
+    public ExprId LetBody(ExprId e) => new(Field(e, ExprKind.LetE).C);
+
+    public NameId ProjStruct(ExprId e) => new((int)Field(e, ExprKind.Proj).A);
+
+    public uint ProjIndex(ExprId e) => Field(e, ExprKind.Proj).B;
+
+    public ExprId ProjExpr(ExprId e) => new(Field(e, ExprKind.Proj).C);
+
+    public LiteralValue Literal(ExprId e) => _literals[(int)Field(e, ExprKind.Lit).A];
+
+    /// <summary>
+    /// The binder name recorded for this node, or anonymous if none was supplied.
+    /// </summary>
+    /// <remarks>
+    /// Diagnostics only. Names are excluded from node identity, so when two structurally
+    /// identical binders were created with different names, the first one wins. That is
+    /// correct: an expression's meaning does not depend on what its binders were called.
+    /// </remarks>
+    public NameId BinderName(ExprId e)
+    {
+        ref readonly Node n = ref this[e];
+        if (n.Tag is not (ExprKind.Lam or ExprKind.ForallE or ExprKind.LetE))
+            throw new InvalidOperationException($"Expression of kind {n.Tag} has no binder name.");
+        return _binderNames.TryGetValue(e.Value, out NameId name) ? name : NameId.Anonymous;
+    }
+
+    private ref readonly Node Field(ExprId e, ExprKind expected)
+    {
+        ref readonly Node n = ref this[e];
+        if (n.Tag != expected)
+            throw new InvalidOperationException($"Expected {expected}, found {n.Tag}.");
+        return ref n;
+    }
+
+    // ---- constructors ----------------------------------------------------
+
+    public ExprId BVar(uint index) => Mk(ExprKind.BVar, BinderInfo.Default, index, 0, 0);
+
+    public ExprId FVar(uint id) => Mk(ExprKind.FVar, BinderInfo.Default, id, 0, 0);
+
+    public ExprId MVar(uint id) => Mk(ExprKind.MVar, BinderInfo.Default, id, 0, 0);
+
+    public ExprId Sort(LevelId level) => Mk(ExprKind.Sort, BinderInfo.Default, (uint)level.Value, 0, 0);
+
+    public ExprId Const(NameId name, ReadOnlySpan<LevelId> levels)
+        => Mk(ExprKind.Const, BinderInfo.Default, (uint)name.Value, InternLevelList(levels), 0);
+
+    public ExprId App(ExprId fn, ExprId arg)
+        => Mk(ExprKind.App, BinderInfo.Default, fn.Value, arg.Value, 0);
+
+    public ExprId Lam(NameId name, ExprId domain, ExprId body, BinderInfo binder = BinderInfo.Default)
+        => MkBinder(ExprKind.Lam, name, binder, domain.Value, body.Value, 0);
+
+    public ExprId Forall(NameId name, ExprId domain, ExprId body, BinderInfo binder = BinderInfo.Default)
+        => MkBinder(ExprKind.ForallE, name, binder, domain.Value, body.Value, 0);
+
+    public ExprId Let(NameId name, ExprId type, ExprId value, ExprId body)
+        => MkBinder(ExprKind.LetE, name, BinderInfo.Default, type.Value, value.Value, body.Value);
+
+    public ExprId Proj(NameId structName, uint fieldIndex, ExprId value)
+        => Mk(ExprKind.Proj, BinderInfo.Default, (uint)structName.Value, fieldIndex, value.Value);
+
+    public ExprId NatLit(ulong value) => LitFrom(LiteralValue.Nat(value));
+
+    public ExprId NatLit(BigInteger value) => LitFrom(LiteralValue.Nat(value));
+
+    public ExprId StrLit(string value) => LitFrom(LiteralValue.String(value));
+
+    private ExprId LitFrom(LiteralValue v)
+    {
+        var key = new LiteralKey(v.Kind, v.IsBig, v.Small, v.Big, v.Str);
+        if (!_literalIntern.TryGetValue(key, out uint idx))
+        {
+            idx = (uint)_literals.Count;
+            _literals.Add(v);
+            _literalIntern.Add(key, idx);
+        }
+        return Mk(ExprKind.Lit, BinderInfo.Default, idx, 0, 0);
+    }
+
+    private ExprId MkBinder(ExprKind kind, NameId name, BinderInfo binder, uint a, uint b, uint c)
+    {
+        ExprId id = Mk(kind, binder, a, b, c);
+        // First writer wins: names are hints and are not part of identity.
+        if (!name.IsAnonymous)
+            _binderNames.TryAdd(id.Value, name);
+        return id;
+    }
+
+    private ExprId Mk(ExprKind tag, BinderInfo binder, uint a, uint b, uint c)
+    {
+        var key = new NodeKey(tag, binder, a, b, c);
+        if (_intern.TryGetValue(key, out ExprId existing))
+            return existing;
+
+        (ExprFlags flags, uint loose) = Derive(tag, a, b, c);
+
+        var id = new ExprId((uint)_count);
+        Append(new Node(tag, binder, flags, loose, a, b, c));
+        _intern.Add(key, id);
+        return id;
+    }
+
+    /// <summary>
+    /// Computes cached flags and the loose-bvar range in O(1) from already-built children.
+    /// </summary>
+    private (ExprFlags Flags, uint Loose) Derive(ExprKind tag, uint a, uint b, uint c)
+    {
+        switch (tag)
+        {
+            case ExprKind.BVar:
+                return (ExprFlags.None, a + 1);
+
+            case ExprKind.FVar:
+                return (ExprFlags.HasFVar, 0);
+
+            case ExprKind.MVar:
+                return (ExprFlags.HasMVar, 0);
+
+            case ExprKind.Lit:
+                return (ExprFlags.None, 0);
+
+            case ExprKind.Sort:
+                return (LevelFlagsOf(new LevelId((int)a)), 0);
+
+            case ExprKind.Const:
+            {
+                ExprFlags f = ExprFlags.None;
+                int start = _levelListStart[(int)b], count = _levelListCount[(int)b];
+                for (int i = 0; i < count; i++)
+                    f |= LevelFlagsOf(_levelPool[start + i]);
+                return (f, 0);
+            }
+
+            case ExprKind.App:
+            {
+                ref readonly Node fn = ref At(a);
+                ref readonly Node arg = ref At(b);
+                return (fn.Flags | arg.Flags, Math.Max(fn.LooseBVars, arg.LooseBVars));
+            }
+
+            case ExprKind.Lam:
+            case ExprKind.ForallE:
+            {
+                ref readonly Node dom = ref At(a);
+                ref readonly Node body = ref At(b);
+                return (dom.Flags | body.Flags, Math.Max(dom.LooseBVars, Under(body.LooseBVars)));
+            }
+
+            case ExprKind.LetE:
+            {
+                ref readonly Node ty = ref At(a);
+                ref readonly Node val = ref At(b);
+                ref readonly Node body = ref At(c);
+                uint loose = Math.Max(Math.Max(ty.LooseBVars, val.LooseBVars), Under(body.LooseBVars));
+                return (ty.Flags | val.Flags | body.Flags, loose);
+            }
+
+            case ExprKind.Proj:
+            {
+                ref readonly Node v = ref At(c);
+                return (v.Flags, v.LooseBVars);
+            }
+
+            default:
+                throw new InvalidOperationException($"Unhandled expression kind {tag}.");
+        }
+    }
+
+    /// <summary>Entering a binder discharges de Bruijn index 0.</summary>
+    private static uint Under(uint loose) => loose == 0 ? 0 : loose - 1;
+
+    private ExprFlags LevelFlagsOf(LevelId l)
+    {
+        LevelFlags lf = _levels.Flags(l);
+        ExprFlags f = ExprFlags.None;
+        if ((lf & LevelFlags.HasParam) != 0) f |= ExprFlags.HasLevelParam;
+        if ((lf & LevelFlags.HasMVar) != 0) f |= ExprFlags.HasLevelMVar;
+        return f;
+    }
+
+    private ref readonly Node At(uint raw)
+    {
+        if (raw >= (uint)_count)
+            throw new ArgumentOutOfRangeException(nameof(raw), raw, "Child ExprId is not in this arena.");
+        return ref _blocks[raw >> _blockShift][raw & _blockMask];
+    }
+
+    private void Append(Node node)
+    {
+        int block = _count >> _blockShift;
+        if (block >= _blocks.Length)
+            Array.Resize(ref _blocks, _blocks.Length * 2);
+        _blocks[block] ??= new Node[_blockSize];
+
+        _blocks[block][_count & _blockMask] = node;
+        _count++;
+    }
+
+    // ---- level lists -----------------------------------------------------
+
+    private readonly struct LevelListKey(LevelId[] items) : IEquatable<LevelListKey>
+    {
+        private readonly LevelId[] _items = items;
+
+        public bool Equals(LevelListKey other)
+        {
+            if (_items.Length != other._items.Length) return false;
+            for (int i = 0; i < _items.Length; i++)
+                if (_items[i] != other._items[i]) return false;
+            return true;
+        }
+
+        public override bool Equals(object? obj) => obj is LevelListKey k && Equals(k);
+
+        public override int GetHashCode()
+        {
+            var hc = new HashCode();
+            for (int i = 0; i < _items.Length; i++)
+                hc.Add(_items[i].Value);
+            return hc.ToHashCode();
+        }
+    }
+
+    private uint InternLevelList(ReadOnlySpan<LevelId> levels)
+    {
+        if (levels.Length == 0) return 0;
+
+        var key = new LevelListKey(levels.ToArray());
+        if (_levelListIntern.TryGetValue(key, out uint existing))
+            return existing;
+
+        var idx = (uint)_levelListStart.Count;
+        _levelListStart.Add(_levelPool.Count);
+        _levelListCount.Add(levels.Length);
+        for (int i = 0; i < levels.Length; i++)
+            _levelPool.Add(levels[i]);
+
+        _levelListIntern.Add(key, idx);
+        return idx;
+    }
+}

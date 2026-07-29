@@ -1,0 +1,240 @@
+using System;
+using System.Runtime.CompilerServices;
+using LeanSharp;
+using Xunit;
+
+namespace LeanSharp.Tests;
+
+public sealed class ExprArenaTests
+{
+    private static (ExprArena Arena, LevelArena Levels, NameTable Names) Setup()
+    {
+        var names = new NameTable();
+        var levels = new LevelArena();
+        return (new ExprArena(levels), levels, names);
+    }
+
+    [Fact]
+    public void Node_is_twenty_bytes_and_contains_no_managed_references()
+    {
+        // The property the entire design rests on. An array of pointer-free structs is one
+        // object to the GC and is never traced into; a single reference field here would
+        // make every gen2 collection walk 10^8 elements.
+        Assert.Equal(20, Unsafe.SizeOf<Node>());
+        Assert.False(RuntimeHelpers.IsReferenceOrContainsReferences<Node>());
+
+        // Compile-time counterpart. This call does not typecheck if Node gains a reference.
+        Unmanaged.Guard();
+    }
+
+    [Fact]
+    public void Structurally_identical_terms_intern_to_the_same_id()
+    {
+        (ExprArena a, LevelArena levels, NameTable names) = Setup();
+        NameId f = names.FromParts("f");
+
+        ExprId c1 = a.Const(f, ReadOnlySpan<LevelId>.Empty);
+        ExprId c2 = a.Const(f, ReadOnlySpan<LevelId>.Empty);
+        Assert.Equal(c1, c2);
+
+        ExprId app1 = a.App(c1, a.BVar(0));
+        ExprId app2 = a.App(c2, a.BVar(0));
+        Assert.Equal(app1, app2);
+
+        ExprId sort1 = a.Sort(LevelArena.Zero);
+        ExprId sort2 = a.Sort(LevelArena.Zero);
+        Assert.Equal(sort1, sort2);
+
+        _ = levels;
+    }
+
+    [Fact]
+    public void Binder_names_do_not_affect_identity()
+    {
+        // `fun x => x` and `fun y => y` are the same term. Including binder names in the
+        // intern key would both destroy sharing and reproduce the class of leak behind the
+        // historical trepplein/leanchecker divergence over anonymous binder names.
+        (ExprArena a, _, NameTable names) = Setup();
+        ExprId ty = a.Sort(LevelArena.Zero);
+
+        ExprId lx = a.Lam(names.FromParts("x"), ty, a.BVar(0));
+        ExprId ly = a.Lam(names.FromParts("y"), ty, a.BVar(0));
+        ExprId anon = a.Lam(NameId.Anonymous, ty, a.BVar(0));
+
+        Assert.Equal(lx, ly);
+        Assert.Equal(lx, anon);
+
+        // First writer wins for the recorded hint.
+        Assert.Equal("x", names.Format(a.BinderName(lx)));
+    }
+
+    [Fact]
+    public void Binder_info_does_affect_identity()
+    {
+        // Unlike names, binder info is part of the expression, exactly as in Lean.
+        (ExprArena a, _, NameTable names) = Setup();
+        ExprId ty = a.Sort(LevelArena.Zero);
+        NameId x = names.FromParts("x");
+
+        ExprId explicitLam = a.Lam(x, ty, a.BVar(0), BinderInfo.Default);
+        ExprId implicitLam = a.Lam(x, ty, a.BVar(0), BinderInfo.Implicit);
+
+        Assert.NotEqual(explicitLam, implicitLam);
+    }
+
+    [Fact]
+    public void Loose_bvar_ranges_are_correct()
+    {
+        (ExprArena a, _, NameTable names) = Setup();
+        ExprId ty = a.Sort(LevelArena.Zero);
+
+        Assert.Equal(1u, a.LooseBVars(a.BVar(0)));
+        Assert.Equal(4u, a.LooseBVars(a.BVar(3)));
+        Assert.Equal(0u, a.LooseBVars(ty));
+
+        // A binder discharges index 0, so `fun _ => #0` is closed.
+        ExprId identity = a.Lam(names.FromParts("x"), ty, a.BVar(0));
+        Assert.Equal(0u, a.LooseBVars(identity));
+        Assert.True(a.IsClosed(identity));
+
+        // `fun _ => #1` still has one loose variable.
+        ExprId escaping = a.Lam(names.FromParts("x"), ty, a.BVar(1));
+        Assert.Equal(1u, a.LooseBVars(escaping));
+
+        // App takes the maximum of its parts.
+        Assert.Equal(3u, a.LooseBVars(a.App(a.BVar(2), a.BVar(0))));
+
+        // Let discharges index 0 in its body only.
+        ExprId let = a.Let(names.FromParts("v"), ty, a.BVar(1), a.BVar(2));
+        Assert.Equal(2u, a.LooseBVars(let));   // max(0, 2, 3-1)
+    }
+
+    [Fact]
+    public void Flags_propagate_from_children_and_from_levels()
+    {
+        (ExprArena a, LevelArena levels, NameTable names) = Setup();
+        ExprId prop = a.Sort(LevelArena.Zero);
+
+        Assert.False(a.HasFVar(prop));
+        Assert.False(a.HasMVar(prop));
+        Assert.Equal(ExprFlags.None, a.Flags(prop));
+
+        ExprId withFVar = a.App(prop, a.FVar(7));
+        Assert.True(a.HasFVar(withFVar));
+
+        ExprId withMVar = a.App(prop, a.MVar(3));
+        Assert.True(a.HasMVar(withMVar));
+
+        // A universe parameter inside a sort surfaces as a level-param flag on the term.
+        LevelId u = levels.Param(names.FromParts("u"));
+        ExprId polySort = a.Sort(u);
+        Assert.True((a.Flags(polySort) & ExprFlags.HasLevelParam) != 0);
+
+        // And propagates through applications.
+        Assert.True((a.Flags(a.App(polySort, prop)) & ExprFlags.HasLevelParam) != 0);
+
+        // Constants carry the flags of their level arguments.
+        ExprId poly = a.Const(names.FromParts("List"), [u]);
+        Assert.True((a.Flags(poly) & ExprFlags.HasLevelParam) != 0);
+
+        ExprId mono = a.Const(names.FromParts("Nat"), ReadOnlySpan<LevelId>.Empty);
+        Assert.Equal(ExprFlags.None, a.Flags(mono));
+    }
+
+    [Fact]
+    public void Constant_level_lists_round_trip_and_intern()
+    {
+        (ExprArena a, LevelArena levels, NameTable names) = Setup();
+        LevelId u = levels.Param(names.FromParts("u"));
+        LevelId v = levels.Param(names.FromParts("v"));
+        NameId n = names.FromParts("Foo");
+
+        ExprId c1 = a.Const(n, [u, v]);
+        ExprId c2 = a.Const(n, [u, v]);
+        ExprId c3 = a.Const(n, [v, u]);
+
+        Assert.Equal(c1, c2);                     // identical level lists intern
+        Assert.NotEqual(c1, c3);                  // order is significant
+
+        ReadOnlySpan<LevelId> got = a.ConstLevels(c1);
+        Assert.Equal(2, got.Length);
+        Assert.Equal(u, got[0]);
+        Assert.Equal(v, got[1]);
+
+        Assert.Empty(a.ConstLevels(a.Const(n, ReadOnlySpan<LevelId>.Empty)).ToArray());
+    }
+
+    [Fact]
+    public void Literals_intern_and_round_trip_across_the_small_and_big_paths()
+    {
+        (ExprArena a, _, _) = Setup();
+
+        ExprId small1 = a.NatLit(42);
+        ExprId small2 = a.NatLit(42);
+        Assert.Equal(small1, small2);
+        Assert.Equal(42ul, a.Literal(small1).Small);
+        Assert.False(a.Literal(small1).IsBig);
+
+        // Values that fit a machine word must take the small path even when handed in as a
+        // big integer, otherwise the hot path would be bypassed by accident.
+        ExprId viaBig = a.NatLit(new System.Numerics.BigInteger(42));
+        Assert.Equal(small1, viaBig);
+
+        System.Numerics.BigInteger huge = System.Numerics.BigInteger.Pow(2, 200);
+        ExprId big = a.NatLit(huge);
+        Assert.True(a.Literal(big).IsBig);
+        Assert.Equal(huge, a.Literal(big).AsBigInteger());
+
+        ExprId s1 = a.StrLit("hello");
+        ExprId s2 = a.StrLit("hello");
+        Assert.Equal(s1, s2);
+        Assert.Equal("hello", a.Literal(s1).Str);
+        Assert.NotEqual(s1, a.StrLit("world"));
+    }
+
+    [Fact]
+    public void Accessors_reject_the_wrong_kind()
+    {
+        (ExprArena a, _, _) = Setup();
+        ExprId sort = a.Sort(LevelArena.Zero);
+
+        Assert.Throws<InvalidOperationException>(() => a.AppFn(sort));
+        Assert.Throws<InvalidOperationException>(() => a.BindingDomain(sort));
+        Assert.Throws<InvalidOperationException>(() => a.BinderName(sort));
+        Assert.Throws<InvalidOperationException>(() => a.Literal(sort));
+    }
+
+    [Fact]
+    public void Out_of_range_ids_are_rejected_rather_than_read()
+    {
+        (ExprArena a, _, _) = Setup();
+        _ = a.Sort(LevelArena.Zero);
+        Assert.Throws<ArgumentOutOfRangeException>(() => a.Kind(new ExprId(9999)));
+    }
+
+    [Fact]
+    public void Hash_consing_collapses_a_realistic_term_mix()
+    {
+        // M0 gate: if interning is not collapsing terms, the physical-equality fast paths
+        // that IsDefEq will depend on cannot fire.
+        (ExprArena a, _, NameTable names) = Setup();
+        ExprId ty = a.Sort(LevelArena.Zero);
+        NameId f = names.FromParts("f");
+        ExprId fc = a.Const(f, ReadOnlySpan<LevelId>.Empty);
+
+        int constructed = 0;
+        for (int i = 0; i < 200; i++)
+        {
+            for (int j = 0; j < 200; j++)
+            {
+                // Deliberately repetitive, as real proof terms are.
+                a.App(fc, a.BVar((uint)(j % 8)));
+                a.Lam(names.FromParts("x"), ty, a.App(fc, a.BVar((uint)(j % 8))));
+                constructed += 2;
+            }
+        }
+
+        double hitRate = 1.0 - ((double)a.Count / constructed);
+        Assert.True(hitRate >= 0.5, $"hash-cons hit rate {hitRate:P1} is below the 50% M0 gate");
+    }
+}

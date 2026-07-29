@@ -1,0 +1,265 @@
+using System;
+using System.Collections.Generic;
+
+namespace LeanSharp;
+
+/// <summary>
+/// Substitution over terms: instantiation of bound variables, lifting, and abstraction of
+/// free variables.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Every traversal here uses an explicit worklist stack. This is not a preference. C# has
+/// no tail-call elimination and the default thread stack on Windows is 1 MB — eight times
+/// smaller than a typical native default — while real Mathlib terms nest deeply enough to
+/// exhaust it. A <see cref="StackOverflowException"/> in .NET is uncatchable and kills the
+/// process, so recursion here is not a risk to be monitored, it is a defect.
+/// </para>
+/// <para>
+/// The dominant optimization is the cached loose-bvar range: a subterm with no loose bound
+/// variables cannot be affected by instantiation, so the traversal returns it untouched
+/// without descending. On real terms this prunes the overwhelming majority of the walk.
+/// </para>
+/// </remarks>
+public static class Subst
+{
+    /// <summary>Decides which subtrees a traversal can skip and how it rewrites leaves.</summary>
+    private interface INodeMap
+    {
+        /// <summary>True when the subtree is provably unchanged and need not be entered.</summary>
+        bool Skip(ExprArena a, ExprId e);
+
+        /// <summary>Rewrites a leaf. Returns false to fall through to structural traversal.</summary>
+        bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result);
+    }
+
+    /// <summary>Replaces loose bvars 0..n-1 with the given arguments.</summary>
+    private readonly struct Instantiator(ExprId[] args) : INodeMap
+    {
+        public bool Skip(ExprArena a, ExprId e) => a.LooseBVars(e) == 0;
+
+        public bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result)
+        {
+            if (a.Kind(e) != ExprKind.BVar) { result = default; return false; }
+
+            uint index = a.BVarIndex(e);
+            if (index < (uint)depth)
+            {
+                // Bound by a binder the traversal has entered; untouched.
+                result = e;
+            }
+            else if (index - (uint)depth < (uint)args.Length)
+            {
+                // The argument moves under `depth` binders, so its own loose variables lift.
+                result = Lift(a, args[(int)(index - (uint)depth)], depth);
+            }
+            else
+            {
+                // Points past the substituted window; close the gap the arguments left.
+                result = a.BVar(index - (uint)args.Length);
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>Shifts loose bvars up by a fixed amount.</summary>
+    private readonly struct Lifter(int amount) : INodeMap
+    {
+        public bool Skip(ExprArena a, ExprId e) => amount == 0 || a.LooseBVars(e) == 0;
+
+        public bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result)
+        {
+            if (a.Kind(e) != ExprKind.BVar) { result = default; return false; }
+            uint index = a.BVarIndex(e);
+            result = index < (uint)depth ? e : a.BVar(index + (uint)amount);
+            return true;
+        }
+    }
+
+    /// <summary>Replaces the given free variables with bound variables.</summary>
+    private readonly struct Abstractor(uint[] fvars) : INodeMap
+    {
+        // Note the different skip condition: abstraction targets free variables, which can
+        // occur inside terms that are closed with respect to bound variables.
+        public bool Skip(ExprArena a, ExprId e) => !a.HasFVar(e);
+
+        public bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result)
+        {
+            if (a.Kind(e) != ExprKind.FVar) { result = default; return false; }
+
+            uint id = a.FVarId(e);
+            for (int i = 0; i < fvars.Length; i++)
+            {
+                if (fvars[i] == id)
+                {
+                    // Last listed variable becomes index 0, matching the order binders are
+                    // reintroduced by the caller.
+                    result = a.BVar((uint)(depth + fvars.Length - 1 - i));
+                    return true;
+                }
+            }
+
+            result = e;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Instantiates the outermost bound variables of <paramref name="body"/>, so that
+    /// <c>args[0]</c> replaces de Bruijn index 0.
+    /// </summary>
+    public static ExprId Instantiate(ExprArena a, ExprId body, ReadOnlySpan<ExprId> args)
+    {
+        ArgumentNullException.ThrowIfNull(a);
+        if (args.Length == 0) return body;
+        return Traverse(a, body, new Instantiator(args.ToArray()));
+    }
+
+    /// <summary>Instantiates a single bound variable — the beta-reduction case.</summary>
+    public static ExprId Instantiate1(ExprArena a, ExprId body, ExprId arg)
+    {
+        ArgumentNullException.ThrowIfNull(a);
+        return Traverse(a, body, new Instantiator([arg]));
+    }
+
+    /// <summary>Shifts every loose bound variable up by <paramref name="amount"/>.</summary>
+    public static ExprId Lift(ExprArena a, ExprId e, int amount)
+    {
+        ArgumentNullException.ThrowIfNull(a);
+        if (amount < 0) throw new ArgumentOutOfRangeException(nameof(amount));
+        if (amount == 0) return e;
+        return Traverse(a, e, new Lifter(amount));
+    }
+
+    /// <summary>
+    /// Replaces the listed free variables with bound variables, innermost last, ready for
+    /// binders to be wrapped around the result.
+    /// </summary>
+    public static ExprId Abstract(ExprArena a, ExprId e, ReadOnlySpan<uint> fvarIds)
+    {
+        ArgumentNullException.ThrowIfNull(a);
+        if (fvarIds.Length == 0) return e;
+        return Traverse(a, e, new Abstractor(fvarIds.ToArray()));
+    }
+
+    private enum Stage : byte
+    {
+        Visit = 0,
+        Rebuild = 1,
+    }
+
+    /// <summary>
+    /// Rebuilds a term under a node map, iteratively.
+    /// </summary>
+    /// <remarks>
+    /// Children are pushed so that they pop in source order, which puts their results on the
+    /// result stack in the same order; the rebuild step therefore pops them in reverse.
+    /// </remarks>
+    private static ExprId Traverse<TMap>(ExprArena a, ExprId root, TMap map)
+        where TMap : struct, INodeMap
+    {
+        var work = new Stack<(ExprId Node, int Depth, Stage Stage)>();
+        var results = new Stack<ExprId>();
+
+        work.Push((root, 0, Stage.Visit));
+
+        while (work.Count > 0)
+        {
+            (ExprId n, int depth, Stage stage) = work.Pop();
+
+            if (stage == Stage.Rebuild)
+            {
+                switch (a.Kind(n))
+                {
+                    case ExprKind.App:
+                    {
+                        ExprId arg = results.Pop();
+                        ExprId fn = results.Pop();
+                        results.Push(a.App(fn, arg));
+                        break;
+                    }
+                    case ExprKind.Lam:
+                    {
+                        ExprId body = results.Pop();
+                        ExprId dom = results.Pop();
+                        results.Push(a.Lam(a.BinderName(n), dom, body, a.Binder(n)));
+                        break;
+                    }
+                    case ExprKind.ForallE:
+                    {
+                        ExprId body = results.Pop();
+                        ExprId dom = results.Pop();
+                        results.Push(a.Forall(a.BinderName(n), dom, body, a.Binder(n)));
+                        break;
+                    }
+                    case ExprKind.LetE:
+                    {
+                        ExprId body = results.Pop();
+                        ExprId value = results.Pop();
+                        ExprId type = results.Pop();
+                        results.Push(a.Let(a.BinderName(n), type, value, body));
+                        break;
+                    }
+                    case ExprKind.Proj:
+                    {
+                        ExprId inner = results.Pop();
+                        results.Push(a.Proj(a.ProjStruct(n), a.ProjIndex(n), inner));
+                        break;
+                    }
+                    default:
+                        throw new InvalidOperationException($"Cannot rebuild kind {a.Kind(n)}.");
+                }
+
+                continue;
+            }
+
+            if (map.Skip(a, n))
+            {
+                results.Push(n);
+                continue;
+            }
+
+            if (map.TryMapLeaf(a, n, depth, out ExprId mapped))
+            {
+                results.Push(mapped);
+                continue;
+            }
+
+            switch (a.Kind(n))
+            {
+                case ExprKind.App:
+                    work.Push((n, depth, Stage.Rebuild));
+                    work.Push((a.AppArg(n), depth, Stage.Visit));
+                    work.Push((a.AppFn(n), depth, Stage.Visit));
+                    break;
+
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    work.Push((n, depth, Stage.Rebuild));
+                    work.Push((a.BindingBody(n), depth + 1, Stage.Visit));
+                    work.Push((a.BindingDomain(n), depth, Stage.Visit));
+                    break;
+
+                case ExprKind.LetE:
+                    work.Push((n, depth, Stage.Rebuild));
+                    work.Push((a.LetBody(n), depth + 1, Stage.Visit));
+                    work.Push((a.LetValue(n), depth, Stage.Visit));
+                    work.Push((a.LetType(n), depth, Stage.Visit));
+                    break;
+
+                case ExprKind.Proj:
+                    work.Push((n, depth, Stage.Rebuild));
+                    work.Push((a.ProjExpr(n), depth, Stage.Visit));
+                    break;
+
+                default:
+                    // Atoms the map declined to rewrite are unchanged.
+                    results.Push(n);
+                    break;
+            }
+        }
+
+        return results.Pop();
+    }
+}
