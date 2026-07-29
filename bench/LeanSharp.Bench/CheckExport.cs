@@ -45,6 +45,8 @@ public static class CheckExport
         tc.SetLiteralTypes(file.Names.FromParts("Nat"), file.Names.FromParts("String"));
 
         int assumed = 0, checkedOk = 0, failed = 0, budget = 0;
+        int inductivesChecked = 0, unsupportedInductives = 0, recursorsMatched = 0, recursorsMismatched = 0;
+        var mismatches = new List<string>();
         var failures = new List<(string Name, string Reason)>();
         var checkedTheorems = new List<NameId>();
 
@@ -90,28 +92,73 @@ public static class CheckExport
                         break;
 
                     case ExportedInductive ind:
-                        // Not checked at M1: admitted as assumptions, and reported as such.
-                        foreach (InductiveType t in ind.Types)
+                    {
+                        bool supported = ind.Types.Length == 1
+                                      && ind.Recs.Length == 1
+                                      && ind.Types[0].NumNested == 0;
+
+                        if (!supported)
                         {
-                            tc.AddDeclaration(ConstantKind.Axiom, t.Name, t.LevelParams, t.Type, null);
-                            assumed++;
+                            // Mutual and nested families are their own workstream. Assumed
+                            // rather than silently mishandled.
+                            foreach (InductiveType t in ind.Types)
+                            { tc.AddDeclaration(ConstantKind.Axiom, t.Name, t.LevelParams, t.Type, null); assumed++; }
+                            foreach (ConstructorInfo c in ind.Ctors)
+                            { tc.AddDeclaration(ConstantKind.Axiom, c.Name, c.LevelParams, c.Type, null); assumed++; }
+                            foreach (RecursorInfo rc in ind.Recs)
+                            { tc.AddDeclaration(ConstantKind.Axiom, rc.Name, rc.LevelParams, rc.Type, null); assumed++; }
+                            unsupportedInductives++;
+                            break;
                         }
-                        foreach (ConstructorInfo c in ind.Ctors)
+
+                        InductiveType type = ind.Types[0];
+                        RecursorInfo exported = ind.Recs[0];
+
+                        var ctorDecls = new ConstructorDecl[ind.Ctors.Length];
+                        for (int i = 0; i < ind.Ctors.Length; i++)
+                            ctorDecls[i] = new ConstructorDecl(ind.Ctors[i].Name, ind.Ctors[i].Type);
+
+                        // If Lean's recursor carries one more universe parameter than the
+                        // inductive, that extra one is the motive's, and matching its name is
+                        // what makes the generated type comparable to the exported one.
+                        tc.MotiveUniverse = exported.LevelParams.Length > type.LevelParams.Length
+                            ? exported.LevelParams[0]
+                            : file.Names.FromParts("u");
+
+                        tc.AddInductive(
+                            new InductiveDecl(type.Name, type.LevelParams, type.Type,
+                                type.NumParams, type.NumIndices, ctorDecls),
+                            exported.Name);
+
+                        inductivesChecked++;
+
+                        // Hash-consing makes structural identity an integer compare, and
+                        // binder names are excluded from node identity, so this *is* the
+                        // alpha-equality test.
+                        if (env.Get(exported.Name).Type == exported.Type) recursorsMatched++;
+                        else
                         {
-                            tc.AddDeclaration(ConstantKind.Axiom, c.Name, c.LevelParams, c.Type, null);
-                            assumed++;
+                            recursorsMismatched++;
+                            string? where = FirstDifference(file.Exprs, env.Get(exported.Name).Type, exported.Type);
+                            _recDiffs[where ?? "?"] = _recDiffs.TryGetValue(where ?? "?", out int rn) ? rn + 1 : 1;
+                            if (mismatches.Count < reportTop)
+                                mismatches.Add($"{file.Names.Format(exported.Name)} [{where}]");
                         }
-                        foreach (RecursorInfo rc in ind.Recs)
-                        {
-                            tc.AddDeclaration(ConstantKind.Axiom, rc.Name, rc.LevelParams, rc.Type, null);
-                            assumed++;
-                        }
+
                         break;
+                    }
                 }
             }
             catch (BudgetExceededException)
             {
                 budget++;
+            }
+            catch (InductiveException ex)
+            {
+                failed++;
+                Categorize(ex.Message);
+                if (failures.Count < reportTop)
+                    failures.Add((file.Names.Format(decl.Name), Truncate(ex.Message)));
             }
             catch (TypeCheckException ex)
             {
@@ -140,6 +187,15 @@ public static class CheckExport
         Console.WriteLine($"Budget    {budget,7:N0}   exceeded their fuel");
         Console.WriteLine($"Total     {total,7:N0}   in {sw.Elapsed.TotalSeconds:F1}s " +
                           $"({total / Math.Max(sw.Elapsed.TotalSeconds, 1e-9):N0}/s)");
+        Console.WriteLine();
+
+        Console.WriteLine($"Inductives checked   {inductivesChecked,6:N0}   " +
+                          $"(mutual or nested, still assumed: {unsupportedInductives:N0})");
+        Console.WriteLine($"Recursors matched    {recursorsMatched,6:N0}   " +
+                          $"generated type identical to Lean's own");
+        Console.WriteLine($"Recursors differing  {recursorsMismatched,6:N0}");
+        if (mismatches.Count > 0)
+            Console.WriteLine($"  e.g. {string.Join(", ", mismatches)}");
         Console.WriteLine();
 
         if (_categories.Count > 0)
@@ -177,6 +233,54 @@ public static class CheckExport
 
         return failed == 0 ? 0 : 1;
     }
+
+    /// <summary>
+    /// Reports the first structural difference between two terms, as a path.
+    /// </summary>
+    /// <remarks>
+    /// More useful than printing both terms: recursor types are large, and what is wanted is
+    /// the position and nature of the first divergence, not a wall of syntax to eyeball.
+    /// </remarks>
+    public static string? FirstDifference(ExprArena a, ExprId x, ExprId y, string path = "")
+    {
+        if (x == y) return null;
+
+        ExprKind kx = a.Kind(x), ky = a.Kind(y);
+        if (kx != ky) return $"{path}: kind {kx} vs {ky}";
+
+        switch (kx)
+        {
+            case ExprKind.ForallE:
+            case ExprKind.Lam:
+                if (a.Binder(x) != a.Binder(y))
+                    return $"{path}: binder annotation {a.Binder(x)} vs {a.Binder(y)}";
+                return FirstDifference(a, a.BindingDomain(x), a.BindingDomain(y), path + "/dom")
+                    ?? FirstDifference(a, a.BindingBody(x), a.BindingBody(y), path + "/body");
+
+            case ExprKind.App:
+                return FirstDifference(a, a.AppFn(x), a.AppFn(y), path + "/fn")
+                    ?? FirstDifference(a, a.AppArg(x), a.AppArg(y), path + "/arg");
+
+            case ExprKind.Sort:
+                return $"{path}: different universes";
+
+            case ExprKind.Const:
+                return a.ConstName(x) != a.ConstName(y)
+                    ? $"{path}: different constants"
+                    : $"{path}: same constant, different universe arguments";
+
+            case ExprKind.BVar:
+                return $"{path}: bvar {a.BVarIndex(x)} vs {a.BVarIndex(y)}";
+
+            case ExprKind.Proj:
+                return FirstDifference(a, a.ProjExpr(x), a.ProjExpr(y), path + "/proj");
+
+            default:
+                return $"{path}: differing {kx}";
+        }
+    }
+
+    private static readonly Dictionary<string, int> _recDiffs = [];
 
     private static readonly Dictionary<string, int> _categories = [];
 

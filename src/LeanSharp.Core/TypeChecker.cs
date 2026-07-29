@@ -24,7 +24,7 @@ public sealed class BudgetExceededException(string message) : Exception(message)
 /// representation is locally nameless — so inference under a binder instantiates the body
 /// with a fresh free variable, infers, and abstracts the result back.
 /// </remarks>
-public sealed class TypeChecker
+public sealed partial class TypeChecker
 {
     private readonly Env _env;
     private readonly ExprArena _a;
@@ -90,6 +90,14 @@ public sealed class TypeChecker
         {
             Burn();
             ExprId core = WhnfCore(e);
+
+            // Iota first: recursors are opaque to delta, so the two never compete.
+            if (TryIota(core, out ExprId reduced))
+            {
+                e = reduced;
+                continue;
+            }
+
             if (!TryUnfoldHead(core, out ExprId unfolded))
             {
                 _whnfCache[start.Value] = core;
