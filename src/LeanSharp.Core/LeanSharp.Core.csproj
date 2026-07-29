@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    THE TRUSTED BASE.
+
+    A bug in this assembly can make the system accept a false theorem, so it is held to
+    rules the rest of the solution is not:
+
+      * No third-party PackageReference. Ever. If this file grows one, that is a change
+        to the trusted computing base and belongs in a PR of its own.
+      * No unsafe code.
+      * Banned BCL surface: LINQ, reflection, dynamic, serialization, culture-sensitive APIs.
+  -->
+
+  <PropertyGroup>
+    <RootNamespace>LeanSharp</RootNamespace>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+</Project>

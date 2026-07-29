@@ -44,3 +44,6 @@ traces/
 # OS
 Thumbs.db
 .DS_Store
+
+# Test output
+TestResults/

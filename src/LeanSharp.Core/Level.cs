@@ -1,0 +1,566 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+
+namespace LeanSharp;
+
+public enum LevelKind : byte
+{
+    Zero = 0,
+    Succ = 1,   // A = operand
+    Max = 2,    // A, B
+    IMax = 3,   // A, B — equals Zero if B is Zero, else Max A B
+    Param = 4,  // A = NameId value
+    MVar = 5,   // A = metavariable id; must never reach AddDeclaration
+}
+
+/// <summary>Index into a <see cref="LevelArena"/>.</summary>
+public readonly record struct LevelId(int Value);
+
+/// <summary>Raised when a level comparison exceeds its budget.</summary>
+/// <remarks>
+/// Not a safety net. Complete <c>imax</c> case-splitting branches two ways per distinct
+/// parameter in an <c>imax</c> position, so the search is exponential in the worst case and
+/// a budget is part of the interface, exactly as it is for definitional equality.
+/// </remarks>
+public sealed class LevelBudgetExceededException(string message) : Exception(message);
+
+/// <summary>
+/// Hash-consed universe levels, with normalization and the decidable <c>&lt;=</c>.
+/// </summary>
+/// <remarks>
+/// This is the single most bug-prone corner of any Lean kernel, and the one place where
+/// independent checkers are known to diverge *theoretically* rather than accidentally:
+/// trepplein performs complete <c>imax</c> case-splitting while Lean's normalization is
+/// deliberately incomplete, so the two can return different verdicts on the same input.
+///
+/// LeanSharp implements the complete algorithm. Characterizing Lean's incompleteness, and
+/// reproducing it behind an emulation strategy, is deferred until we can measure it against
+/// the real kernel rather than guess at it.
+/// </remarks>
+public sealed class LevelArena
+{
+    private readonly struct LNode(LevelKind kind, int a, int b)
+    {
+        public readonly LevelKind Kind = kind;
+        public readonly int A = a;
+        public readonly int B = b;
+    }
+
+    private readonly record struct Key(LevelKind Kind, int A, int B);
+
+    private readonly List<LNode> _nodes = new();
+    private readonly Dictionary<Key, LevelId> _intern = new();
+    private readonly Dictionary<int, LevelId> _normalCache = new();
+
+    /// <summary>Default budget for a single <see cref="Leq"/> call, in case-split steps.</summary>
+    public const int DefaultBudget = 1 << 20;
+
+    public static readonly LevelId Zero = new(0);
+
+    public LevelArena()
+    {
+        _nodes.Add(new LNode(LevelKind.Zero, 0, 0));
+        _intern.Add(new Key(LevelKind.Zero, 0, 0), Zero);
+    }
+
+    public int Count => _nodes.Count;
+
+    // ---- accessors -------------------------------------------------------
+
+    public LevelKind Kind(LevelId l) => _nodes[Check(l)].Kind;
+
+    /// <summary>First child of <c>Succ</c>/<c>Max</c>/<c>IMax</c>.</summary>
+    public LevelId ChildA(LevelId l)
+    {
+        LNode n = _nodes[Check(l)];
+        if (n.Kind is not (LevelKind.Succ or LevelKind.Max or LevelKind.IMax))
+            throw new InvalidOperationException($"Level of kind {n.Kind} has no child A.");
+        return new LevelId(n.A);
+    }
+
+    /// <summary>Second child of <c>Max</c>/<c>IMax</c>.</summary>
+    public LevelId ChildB(LevelId l)
+    {
+        LNode n = _nodes[Check(l)];
+        if (n.Kind is not (LevelKind.Max or LevelKind.IMax))
+            throw new InvalidOperationException($"Level of kind {n.Kind} has no child B.");
+        return new LevelId(n.B);
+    }
+
+    public NameId ParamName(LevelId l)
+    {
+        LNode n = _nodes[Check(l)];
+        if (n.Kind != LevelKind.Param)
+            throw new InvalidOperationException($"Level of kind {n.Kind} is not a parameter.");
+        return new NameId(n.A);
+    }
+
+    public int MVarId(LevelId l)
+    {
+        LNode n = _nodes[Check(l)];
+        if (n.Kind != LevelKind.MVar)
+            throw new InvalidOperationException($"Level of kind {n.Kind} is not a metavariable.");
+        return n.A;
+    }
+
+    public bool IsZero(LevelId l) => Kind(l) == LevelKind.Zero;
+
+    /// <summary>True for <c>Param</c> and <c>MVar</c> — the levels an imax must case-split on.</summary>
+    public bool IsAtomicNonZero(LevelId l) => Kind(l) is LevelKind.Param or LevelKind.MVar;
+
+    // ---- constructors ----------------------------------------------------
+
+    public LevelId Succ(LevelId a) => Mk(LevelKind.Succ, Check(a), 0);
+
+    public LevelId Param(NameId name) => Mk(LevelKind.Param, name.Value, 0);
+
+    public LevelId MVar(int id) => Mk(LevelKind.MVar, id, 0);
+
+    /// <summary>Builds <c>max a b</c> with only the cheap syntactic simplifications.</summary>
+    public LevelId Max(LevelId a, LevelId b)
+    {
+        Check(a);
+        Check(b);
+        if (a == b) return a;
+        if (IsZero(a)) return b;
+        if (IsZero(b)) return a;
+        return Mk(LevelKind.Max, a.Value, b.Value);
+    }
+
+    /// <summary>Builds <c>imax a b</c>: zero when <paramref name="b"/> is zero, else <c>max a b</c>.</summary>
+    public LevelId IMax(LevelId a, LevelId b)
+    {
+        Check(a);
+        Check(b);
+        if (IsZero(b)) return Zero;                       // imax a 0 = 0
+        if (a == b) return a;                             // imax a a = a
+        if (IsZero(a)) return b;                          // imax 0 b = b  (b known non-zero here only if...)
+        if (Kind(b) == LevelKind.Succ) return Max(a, b);  // b definitely non-zero
+        return Mk(LevelKind.IMax, a.Value, b.Value);
+    }
+
+    /// <summary>Builds the literal level <paramref name="n"/>, i.e. <c>Succ^n Zero</c>.</summary>
+    public LevelId Literal(int n)
+    {
+        if (n < 0) throw new ArgumentOutOfRangeException(nameof(n));
+        LevelId l = Zero;
+        for (int i = 0; i < n; i++) l = Succ(l);
+        return l;
+    }
+
+    private LevelId Mk(LevelKind kind, int a, int b)
+    {
+        var key = new Key(kind, a, b);
+        if (_intern.TryGetValue(key, out LevelId existing))
+            return existing;
+
+        var id = new LevelId(_nodes.Count);
+        _nodes.Add(new LNode(kind, a, b));
+        _intern.Add(key, id);
+        return id;
+    }
+
+    private int Check(LevelId l)
+    {
+        if ((uint)l.Value >= (uint)_nodes.Count)
+            throw new ArgumentOutOfRangeException(nameof(l), l.Value, "LevelId is not in this arena.");
+        return l.Value;
+    }
+
+    // ---- normalization ---------------------------------------------------
+
+    /// <summary>
+    /// Canonical form. After normalization the second argument of every surviving
+    /// <c>IMax</c> is a <c>Param</c> or <c>MVar</c> — every other case is rewritten away,
+    /// which is what keeps <see cref="Leq"/>'s case analysis tractable.
+    /// </summary>
+    public LevelId Normalize(LevelId l)
+    {
+        Check(l);
+        if (_normalCache.TryGetValue(l.Value, out LevelId cached))
+            return cached;
+
+        LevelId result = NormalizeCore(l);
+        _normalCache[l.Value] = result;
+        return result;
+    }
+
+    private LevelId NormalizeCore(LevelId l)
+    {
+        switch (Kind(l))
+        {
+            case LevelKind.Zero:
+            case LevelKind.Param:
+            case LevelKind.MVar:
+                return l;
+
+            case LevelKind.Succ:
+                return Succ(Normalize(ChildA(l)));
+
+            case LevelKind.Max:
+                return MaxNormalized(Normalize(ChildA(l)), Normalize(ChildB(l)));
+
+            case LevelKind.IMax:
+            {
+                LevelId a = ChildA(l);
+                LevelId b = Normalize(ChildB(l));
+
+                // imax a 0 = 0
+                if (IsZero(b)) return Zero;
+
+                // b is definitely non-zero, so imax degenerates to max
+                if (Kind(b) == LevelKind.Succ) return MaxNormalized(Normalize(a), b);
+
+                // imax a (max c d) = max (imax a c) (imax a d)
+                if (Kind(b) == LevelKind.Max)
+                {
+                    LevelId c = ChildA(b), d = ChildB(b);
+                    return MaxNormalized(Normalize(IMax(a, c)), Normalize(IMax(a, d)));
+                }
+
+                // imax a (imax c d) = imax (max a c) d
+                if (Kind(b) == LevelKind.IMax)
+                {
+                    LevelId c = ChildA(b), d = ChildB(b);
+                    return Normalize(IMax(Max(a, c), d));
+                }
+
+                // b is Param or MVar: nothing more to do without a case split.
+                return IMax(Normalize(a), b);
+            }
+
+            default:
+                throw new InvalidOperationException($"Unhandled level kind {Kind(l)}.");
+        }
+    }
+
+    /// <summary>
+    /// Normalizing <c>max</c>: flatten, decompose each operand into base + offset, keep the
+    /// largest offset per base, drop numerals dominated by another operand's offset, and
+    /// rebuild in a canonical order.
+    /// </summary>
+    private LevelId MaxNormalized(LevelId a, LevelId b)
+    {
+        var parts = new List<(LevelId Base, int Off)>();
+        Flatten(a, 0, parts);
+        Flatten(b, 0, parts);
+
+        // Largest offset wins per distinct base.
+        var best = new Dictionary<int, int>();
+        foreach ((LevelId bas, int off) in parts)
+        {
+            if (!best.TryGetValue(bas.Value, out int cur) || off > cur)
+                best[bas.Value] = off;
+        }
+
+        // A numeral k is subsumed by any non-zero base with offset >= k, since every level
+        // is at least zero and so base+off >= off >= k.
+        if (best.TryGetValue(Zero.Value, out int numeral))
+        {
+            foreach (KeyValuePair<int, int> kv in best)
+            {
+                if (kv.Key != Zero.Value && kv.Value >= numeral)
+                {
+                    best.Remove(Zero.Value);
+                    break;
+                }
+            }
+        }
+
+        if (best.Count == 0)
+            return Zero;
+
+        // Canonical order so that structurally equal maxima intern to one node.
+        var keys = new List<int>(best.Keys);
+        keys.Sort();
+
+        LevelId result = default;
+        bool first = true;
+        foreach (int baseVal in keys)
+        {
+            LevelId term = AddOffset(new LevelId(baseVal), best[baseVal]);
+            result = first ? term : Mk(LevelKind.Max, result.Value, term.Value);
+            first = false;
+        }
+
+        return result;
+    }
+
+    private void Flatten(LevelId l, int extra, List<(LevelId Base, int Off)> acc)
+    {
+        LevelId cur = l;
+        int off = extra;
+
+        while (Kind(cur) == LevelKind.Succ)
+        {
+            off++;
+            cur = ChildA(cur);
+        }
+
+        if (Kind(cur) == LevelKind.Max)
+        {
+            // (max x y) + off = max (x + off) (y + off)
+            Flatten(ChildA(cur), off, acc);
+            Flatten(ChildB(cur), off, acc);
+        }
+        else
+        {
+            acc.Add((cur, off));
+        }
+    }
+
+    private LevelId AddOffset(LevelId l, int off)
+    {
+        for (int i = 0; i < off; i++) l = Succ(l);
+        return l;
+    }
+
+    // ---- substitution ----------------------------------------------------
+
+    /// <summary>Replaces every occurrence of <paramref name="target"/> with <paramref name="replacement"/>.</summary>
+    public LevelId Substitute(LevelId l, LevelId target, LevelId replacement)
+    {
+        Check(l);
+        if (l == target) return replacement;
+
+        switch (Kind(l))
+        {
+            case LevelKind.Zero:
+            case LevelKind.Param:
+            case LevelKind.MVar:
+                return l;
+            case LevelKind.Succ:
+                return Succ(Substitute(ChildA(l), target, replacement));
+            case LevelKind.Max:
+                return Max(Substitute(ChildA(l), target, replacement),
+                           Substitute(ChildB(l), target, replacement));
+            case LevelKind.IMax:
+                return IMax(Substitute(ChildA(l), target, replacement),
+                            Substitute(ChildB(l), target, replacement));
+            default:
+                throw new InvalidOperationException($"Unhandled level kind {Kind(l)}.");
+        }
+    }
+
+    /// <summary>Instantiates universe parameters by position, as for a polymorphic constant.</summary>
+    public LevelId InstantiateParams(LevelId l, ReadOnlySpan<NameId> ps, ReadOnlySpan<LevelId> args)
+    {
+        if (ps.Length != args.Length)
+            throw new ArgumentException("Parameter and argument counts differ.", nameof(args));
+
+        Check(l);
+        switch (Kind(l))
+        {
+            case LevelKind.Zero:
+            case LevelKind.MVar:
+                return l;
+            case LevelKind.Param:
+            {
+                NameId n = ParamName(l);
+                for (int i = 0; i < ps.Length; i++)
+                    if (ps[i] == n) return args[i];
+                return l;
+            }
+            case LevelKind.Succ:
+                return Succ(InstantiateParams(ChildA(l), ps, args));
+            case LevelKind.Max:
+                return Max(InstantiateParams(ChildA(l), ps, args),
+                           InstantiateParams(ChildB(l), ps, args));
+            case LevelKind.IMax:
+                return IMax(InstantiateParams(ChildA(l), ps, args),
+                            InstantiateParams(ChildB(l), ps, args));
+            default:
+                throw new InvalidOperationException($"Unhandled level kind {Kind(l)}.");
+        }
+    }
+
+    // ---- comparison ------------------------------------------------------
+
+    /// <summary>Decides <c>a &lt;= b</c> for all assignments of the universe parameters.</summary>
+    public bool Leq(LevelId a, LevelId b, int budget = DefaultBudget)
+    {
+        int fuel = budget;
+        return LeqCore(Normalize(a), Normalize(b), 0, ref fuel);
+    }
+
+    /// <summary>Decides <c>a = b</c> for all assignments, i.e. <c>a &lt;= b</c> and <c>b &lt;= a</c>.</summary>
+    public bool Equiv(LevelId a, LevelId b, int budget = DefaultBudget)
+        => Leq(a, b, budget) && Leq(b, a, budget);
+
+    /// <summary>True when <paramref name="l"/> is non-zero under every assignment.</summary>
+    public bool IsDefinitelyNotZero(LevelId l) => Leq(Literal(1), l);
+
+    /// <summary>Decides <c>l &lt;= r + diff</c>. Both arguments must already be normalized.</summary>
+    private bool LeqCore(LevelId l, LevelId r, int diff, ref int fuel)
+    {
+        if (--fuel < 0)
+            throw new LevelBudgetExceededException(
+                "Level comparison exceeded its budget; the imax case split did not converge.");
+
+        if (l == r && diff >= 0)
+            return true;
+
+        // Any surviving imax must be resolved by a case split on its second argument
+        // BEFORE any structural rule runs, and the split must be global — applied to both
+        // sides at once — because the same parameter can occur in both.
+        //
+        // Splitting only when an imax sits at the head is unsound in the incompleteness
+        // direction: for `u+1 <= max(imax(u+1, u), v+1)` the head of the right side is a
+        // max, so the max rule distributes into two independent branches, and neither
+        // branch alone holds. It only holds once you know whether u is zero, which is
+        // exactly what the split establishes. Found by the semantic-model property test.
+        if (TryFindSplitParam(l, out LevelId param) || TryFindSplitParam(r, out param))
+            return SplitOn(param, l, r, diff, ref fuel);
+
+        // From here neither side contains an imax at all.
+        LevelKind kl = Kind(l), kr = Kind(r);
+
+        // 0 <= anything + diff, when diff is not negative.
+        if (kl == LevelKind.Zero && diff >= 0)
+            return true;
+
+        // l <= 0 + diff with diff < 0 is impossible: every level is at least zero.
+        if (kr == LevelKind.Zero && diff < 0)
+            return false;
+
+        // Strip successors into the offset.
+        if (kl == LevelKind.Succ)
+            return LeqCore(ChildA(l), r, diff - 1, ref fuel);
+        if (kr == LevelKind.Succ)
+            return LeqCore(l, ChildA(r), diff + 1, ref fuel);
+
+        // max a b <= r  iff  a <= r and b <= r.
+        if (kl == LevelKind.Max)
+            return LeqCore(ChildA(l), r, diff, ref fuel)
+                && LeqCore(ChildB(l), r, diff, ref fuel);
+
+        // l <= max a b  is implied by  l <= a  or  l <= b.  Sound here because the left
+        // side is atomic at this point: max on the left and imax on either side are both
+        // already handled above.
+        if (kr == LevelKind.Max)
+            return LeqCore(l, ChildA(r), diff, ref fuel)
+                || LeqCore(l, ChildB(r), diff, ref fuel);
+
+        // Atoms.
+        if (kl is LevelKind.Param or LevelKind.MVar && kr is LevelKind.Param or LevelKind.MVar)
+            return l == r && diff >= 0;
+
+        // A parameter is unbounded, so it is never below a constant.
+        if (kl is LevelKind.Param or LevelKind.MVar && kr == LevelKind.Zero)
+            return false;
+
+        // Zero on the left with a negative offset needs the right side to be provably large,
+        // and at this point it is atomic, so it may be zero.
+        if (kl == LevelKind.Zero)
+            return false;
+
+        throw new InvalidOperationException(
+            $"Unhandled level comparison: {kl} vs {kr}. Normalization should have removed this case.");
+    }
+
+    /// <summary>
+    /// Finds the second argument of some <c>imax</c> anywhere in <paramref name="l"/>, which
+    /// is the parameter a case split must branch on.
+    /// </summary>
+    /// <remarks>
+    /// Each split eliminates at least one imax — substituting the parameter with zero
+    /// collapses the imax to zero, and substituting a successor collapses it to a max — and
+    /// creates none, so the recursion terminates.
+    /// </remarks>
+    private bool TryFindSplitParam(LevelId l, out LevelId param)
+    {
+        switch (Kind(l))
+        {
+            case LevelKind.Zero:
+            case LevelKind.Param:
+            case LevelKind.MVar:
+                param = default;
+                return false;
+
+            case LevelKind.Succ:
+                return TryFindSplitParam(ChildA(l), out param);
+
+            case LevelKind.Max:
+                return TryFindSplitParam(ChildA(l), out param)
+                    || TryFindSplitParam(ChildB(l), out param);
+
+            case LevelKind.IMax:
+            {
+                LevelId b = ChildB(l);
+                if (!IsAtomicNonZero(b))
+                    throw new InvalidOperationException(
+                        "Normalized imax must have a Param or MVar second argument; " +
+                        $"found {Kind(b)}. The level was not normalized.");
+                param = b;
+                return true;
+            }
+
+            default:
+                throw new InvalidOperationException($"Unhandled level kind {Kind(l)}.");
+        }
+    }
+
+    private bool SplitOn(LevelId param, LevelId l, LevelId r, int diff, ref int fuel)
+    {
+        // Case 1: the parameter is zero.
+        LevelId l0 = Normalize(Substitute(l, param, Zero));
+        LevelId r0 = Normalize(Substitute(r, param, Zero));
+        if (!LeqCore(l0, r0, diff, ref fuel))
+            return false;
+
+        // Case 2: the parameter is a successor, hence non-zero.
+        LevelId s = Succ(param);
+        LevelId l1 = Normalize(Substitute(l, param, s));
+        LevelId r1 = Normalize(Substitute(r, param, s));
+        return LeqCore(l1, r1, diff, ref fuel);
+    }
+
+    // ---- diagnostics -----------------------------------------------------
+
+    /// <summary>Renders a level. For diagnostics only — never for identity.</summary>
+    public string Format(LevelId l, NameTable names)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        var sb = new StringBuilder();
+        Render(l, names, sb);
+        return sb.ToString();
+    }
+
+    private void Render(LevelId l, NameTable names, StringBuilder sb)
+    {
+        switch (Kind(l))
+        {
+            case LevelKind.Zero:
+                sb.Append('0');
+                break;
+            case LevelKind.Succ:
+                Render(ChildA(l), names, sb);
+                sb.Append("+1");
+                break;
+            case LevelKind.Max:
+                sb.Append("max(");
+                Render(ChildA(l), names, sb);
+                sb.Append(", ");
+                Render(ChildB(l), names, sb);
+                sb.Append(')');
+                break;
+            case LevelKind.IMax:
+                sb.Append("imax(");
+                Render(ChildA(l), names, sb);
+                sb.Append(", ");
+                Render(ChildB(l), names, sb);
+                sb.Append(')');
+                break;
+            case LevelKind.Param:
+                sb.Append(names.Format(ParamName(l)));
+                break;
+            case LevelKind.MVar:
+                sb.Append("?u").Append(MVarId(l));
+                break;
+            default:
+                sb.Append("<bad>");
+                break;
+        }
+    }
+}
