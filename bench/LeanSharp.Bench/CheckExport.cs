@@ -236,10 +236,9 @@ public static class CheckExport
                     var pp = new Printer(file.Exprs, file.Names);
                     Console.WriteLine($"TRACE {traced}: {ex.Message}");
                     Console.WriteLine($"  at       {TopFrame(ex)}");
-                    if (ex.Expected is { } expected)
-                        Console.WriteLine($"  expected {pp.Print(expected)}");
-                    if (ex.Actual is { } actual)
-                        Console.WriteLine($"  actual   {pp.Print(actual)}");
+                    if (ex.Expected is { } expected && ex.Actual is { } actual)
+                        Drill(tc, pp, file.Exprs, expected, actual, depth: 0);
+
                     Console.WriteLine();
                 }
 
@@ -438,6 +437,76 @@ public static class CheckExport
 
         return "";
     }
+
+    /// <summary>
+    /// Reduces both sides, and when they agree on a head, descends into the first argument
+    /// where they still differ.
+    /// </summary>
+    /// <remarks>
+    /// A mismatch reported at the top of a term is almost never where the problem is. Two
+    /// sides routinely reduce to the same head and disagree several arguments down, so
+    /// printing only the outermost pair shows the symptom and hides the cause. This walks to
+    /// the innermost disagreement, which is the term that actually failed to reduce.
+    /// </remarks>
+    private static void Drill(TypeChecker tc, Printer pp, ExprArena a, ExprId x, ExprId y, int depth)
+    {
+        string pad = new(' ', 2 + depth * 2);
+        Console.WriteLine($"{pad}expected {Shorten(pp.Print(x))}");
+        Explain(tc, pp, pad + "  E", x);
+        Console.WriteLine($"{pad}actual   {Shorten(pp.Print(y))}");
+        Explain(tc, pp, pad + "  A", y);
+
+        if (depth >= 3) return;
+
+        ExprId nx = Last(tc, x), ny = Last(tc, y);
+        (ExprId hx, List<ExprId> ax) = Spine(a, nx);
+        (ExprId hy, List<ExprId> ay) = Spine(a, ny);
+
+        if (hx != hy || ax.Count != ay.Count || ax.Count == 0) return;
+
+        for (int i = 0; i < ax.Count; i++)
+        {
+            if (ax[i] == ay[i]) continue;
+            Console.WriteLine($"{pad}-- heads agree; argument {i} differs:");
+            Drill(tc, pp, a, ax[i], ay[i], depth + 1);
+            return;
+        }
+    }
+
+    private static ExprId Last(TypeChecker tc, ExprId e)
+    {
+        List<(TypeChecker.ReductionRule Rule, ExprId Term)> steps;
+        try { steps = tc.ExplainWhnf(e); }
+        catch (Exception) { return e; }
+        return steps.Count == 0 ? e : steps[^1].Term;
+    }
+
+    private static (ExprId Head, List<ExprId> Args) Spine(ExprArena a, ExprId e)
+    {
+        var args = new List<ExprId>();
+        while (a.Kind(e) == ExprKind.App) { args.Add(a.AppArg(e)); e = a.AppFn(e); }
+        args.Reverse();
+        return (e, args);
+    }
+
+    /// <summary>Prints the reduction sequence of a term, one rule per line.</summary>
+    private static void Explain(TypeChecker tc, Printer pp, string label, ExprId term)
+    {
+        List<(TypeChecker.ReductionRule Rule, ExprId Term)> steps;
+        try { steps = tc.ExplainWhnf(term); }
+        catch (Exception ex) { Console.WriteLine($"    {label}: reduction threw {ex.GetType().Name}"); return; }
+
+        if (steps.Count == 0)
+        {
+            Console.WriteLine($"    {label}: already stuck");
+            return;
+        }
+
+        foreach ((TypeChecker.ReductionRule rule, ExprId t) in steps)
+            Console.WriteLine($"    {label} --{rule,-16}--> {Shorten(pp.Print(t))}");
+    }
+
+    private static string Shorten(string s) => s.Length <= 150 ? s : s[..150] + "…";
 
     private static string Truncate(string s)
         => s.Length <= 76 ? s : s[..76] + "...";

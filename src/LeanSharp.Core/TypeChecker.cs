@@ -546,8 +546,36 @@ public sealed partial class TypeChecker
         // inference, which is not free.
         if (IsProofIrrelevantlyEqual(x, y)) return true;
 
-        return IsDefEqSpine(x, y);
+        if (IsDefEqSpine(x, y)) return true;
+
+        // Last resort: normalize both sides fully and compare.
+        //
+        // Lazy delta chooses which side to unfold, by definition height. That heuristic is
+        // what keeps ordinary comparisons cheap, but it is a heuristic: on a long chain of
+        // class projections and instances it can walk one side past the point where the two
+        // would have met. Falling back to plain weak head normalization costs nothing when
+        // the fast path already succeeded, and it is sound because whnf preserves
+        // definitional equality.
+        //
+        // Bounded, because the fallback re-enters the comparison it is backing up.
+        if (_fallbackDepth < MaxFallbackDepth)
+        {
+            _fallbackDepth++;
+            try
+            {
+                ExprId fx = Whnf(x);
+                ExprId fy = Whnf(y);
+                if (fx != x || fy != y)
+                    return IsDefEq(fx, fy);
+            }
+            finally { _fallbackDepth--; }
+        }
+
+        return false;
     }
+
+    private int _fallbackDepth;
+    private const int MaxFallbackDepth = 4;
 
     private bool IsDefEqBinder(ExprId x, ExprId y)
     {
