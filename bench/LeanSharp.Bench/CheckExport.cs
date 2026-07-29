@@ -344,7 +344,10 @@ public static class CheckExport
         Console.WriteLine($"Unary     {tc.LongestNatChain,7:N0}   longest Nat.succ chain folded" +
                           (tc.LongestNatChainUnder.IsAnonymous
                               ? ""
-                              : $", producer {file.Names.Format(tc.LongestNatChainUnder)}"));
+                              : $", producer {file.Names.Format(tc.LongestNatChainUnder)}") +
+                          (tc.LongestNatChain > 0 && tc.LongestNatChainUnder.IsAnonymous
+                              ? $", producer is a {tc.LongestNatChainKind}"
+                              : ""));
         if (worstChainDecl.Length > 0)
             Console.WriteLine($"  while checking {worstChainDecl}");
         if (budgetNames.Count > 0)

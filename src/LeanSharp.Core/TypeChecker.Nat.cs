@@ -78,6 +78,7 @@ public sealed partial class TypeChecker
         BigInteger succs = BigInteger.Zero;
         long chain = 0;
         NameId under = NameId.Anonymous;
+        ExprKind underKind = default;
 
         try
         {
@@ -111,7 +112,11 @@ public sealed partial class TypeChecker
                     // crossing into pathological length: this is a hot path, and the *last*
                     // link is useless because a chain that terminates ends at a literal.
                     // What is wanted is whatever is still generating successors in the middle.
-                    if (chain == 1024) under = HeadConstOf(args[0]);
+                    if (chain == 1024)
+                    {
+                        under = HeadConstOf(args[0]);
+                        underKind = _a.Kind(args[0]);
+                    }
 
                     e = Whnf(args[0]);
                     continue;
@@ -128,6 +133,7 @@ public sealed partial class TypeChecker
             {
                 LongestNatChain = chain;
                 LongestNatChainUnder = under;
+                LongestNatChainKind = underKind;
             }
         }
     }
@@ -143,6 +149,16 @@ public sealed partial class TypeChecker
 
     /// <inheritdoc cref="LongestNatChain"/>
     public NameId LongestNatChainUnder { get; private set; }
+
+    /// <summary>
+    /// The kind of the term producing the successors, when it is not a constant application.
+    /// </summary>
+    /// <remarks>
+    /// Recorded because the first attribution came back with no name and guessing why would
+    /// have been the fourth wrong guess of this milestone. A literal here would mean the
+    /// kernel's own one-deep numeral expansion is feeding the chain it then walks back.
+    /// </remarks>
+    public ExprKind LongestNatChainKind { get; private set; }
 
     /// <summary>The constant at the head of an application spine, without allocating.</summary>
     private NameId HeadConstOf(ExprId e)

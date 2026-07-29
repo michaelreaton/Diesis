@@ -120,9 +120,28 @@ unary numeral cost a stack frame per unit of its value. It is a loop now; the sa
 EXHAUSTED instead of removing the process, and the whole corpus got 32% faster because the fold
 is on a hot path.
 
-The four still exhaust their budget, and the cause underneath — whatever builds a successor chain
-of that length in the first place — is still open. `TypeChecker.FuelPerDeclaration` is settable
-and the driver reads `LEANSHARP_FUEL`, so the question stays measurable rather than arguable.
+The four still exhaust their budget. What is now measured about the cause:
+
+```
+Unary     980,005   longest Nat.succ chain folded, producer is a App
+  while checking _private.Init.Data.Range.Polymorphic.SInt.0.Int32.instRxiHasSize_eq
+```
+
+- The chain reaches **980,005 successors**, so this is genuinely unary reduction and not merely
+  an expensive proof.
+- It is provoked by one of the four already reported, which is the useful half: the pathology is
+  **confined to them** rather than lurking under declarations that happened to stay cheap.
+- The thing producing successors is an **application with a non-constant head** — so not a
+  missing acceleration on some named function, which is what the shape of the problem suggests
+  and what would have been guessed.
+
+That last point is why it was measured. The cause is still open, and the honest statement is that
+its shape is now known and its identity is not.
+
+`TypeChecker.FuelPerDeclaration` is settable and the driver reads `LEANSHARP_FUEL`, so the
+question stays measurable rather than arguable. Raising it is not the answer: at 2×10⁹ the run
+reached a 12.5 GB working set without resolving anything, which is [task #24](#memory) arriving
+early.
 
 ### 22 recursor differences
 
