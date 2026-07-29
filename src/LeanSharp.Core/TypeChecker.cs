@@ -121,32 +121,9 @@ public sealed partial class TypeChecker
         while (true)
         {
             Burn();
+            // WhnfCore applies every rule but delta; this loop adds delta and repeats,
+            // since unfolding a definition can expose a redex for the others.
             ExprId core = WhnfCore(e);
-
-            // Iota first: recursors are opaque to delta, so the two never compete.
-            if (TryIota(core, out ExprId reduced))
-            {
-                e = reduced;
-                continue;
-            }
-
-            if (TryProj(core, out ExprId projected))
-            {
-                e = projected;
-                continue;
-            }
-
-            if (TryQuot(core, out ExprId quotient))
-            {
-                e = quotient;
-                continue;
-            }
-
-            if (TryNatOp(core, out ExprId computed))
-            {
-                e = computed;
-                continue;
-            }
 
             if (!TryUnfoldHead(core, out ExprId unfolded))
             {
@@ -158,9 +135,26 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>
-    /// Beta and zeta only — no delta. Fully iterative: the application spine is collected
-    /// with a loop rather than by recursing down the function position.
+    /// Every reduction except delta.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Beta, zeta, iota, projection, quotient and literal computation. Delta is deliberately
+    /// the only rule left out, because it is the one that has to be applied lazily — which is
+    /// what the outer <see cref="Whnf"/> loop does.
+    /// </para>
+    /// <para>
+    /// That split is load-bearing, and getting it wrong is invisible from the outside. When
+    /// iota lived in <c>Whnf</c> instead, <c>Whnf</c> itself behaved correctly while
+    /// <see cref="IsDefEq"/> — which normalizes with this function so it can control delta
+    /// itself — silently could not compute with any recursor at all. A term and its own
+    /// reduct compared as unequal, and every proof that casts along an equation failed.
+    /// </para>
+    /// <para>
+    /// Fully iterative: the application spine is collected with a loop rather than by
+    /// recursing down the function position.
+    /// </para>
+    /// </remarks>
     private ExprId WhnfCore(ExprId e)
     {
         var args = new List<ExprId>();
@@ -168,6 +162,7 @@ public sealed partial class TypeChecker
         while (true)
         {
             Burn();
+            bool progressed = false;
 
             switch (_a.Kind(e))
             {
@@ -193,23 +188,33 @@ public sealed partial class TypeChecker
                         continue;
                     }
 
-                    if (_a.Kind(head) != ExprKind.Lam || args.Count == 0)
-                        return e;
-
-                    int i = 0;
-                    while (i < args.Count && _a.Kind(head) == ExprKind.Lam)
+                    if (_a.Kind(head) == ExprKind.Lam && args.Count > 0)
                     {
-                        head = Subst.Instantiate1(_a, _a.BindingBody(head), args[i]);
-                        i++;
+                        int i = 0;
+                        while (i < args.Count && _a.Kind(head) == ExprKind.Lam)
+                        {
+                            head = Subst.Instantiate1(_a, _a.BindingBody(head), args[i]);
+                            i++;
+                        }
+
+                        e = Rebuild(head, args, i);
+                        progressed = true;
                     }
 
-                    e = Rebuild(head, args, i);
-                    continue;
+                    break;
                 }
-
-                default:
-                    return e;
             }
+
+            if (progressed) continue;
+
+            // The remaining non-delta rules. Each inspects the head of the spine, so they run
+            // after beta rather than instead of it.
+            if (TryIota(e, out ExprId reduced)) { e = reduced; continue; }
+            if (TryProj(e, out ExprId projected)) { e = projected; continue; }
+            if (TryQuot(e, out ExprId quotient)) { e = quotient; continue; }
+            if (TryNatOp(e, out ExprId computed)) { e = computed; continue; }
+
+            return e;
         }
     }
 

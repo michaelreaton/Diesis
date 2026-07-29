@@ -149,6 +149,67 @@ public sealed class EqKReductionTests
         Assert.Equal(f.C("m"), f.Tc.Whnf(applied));
     }
 
+    /// <summary>
+    /// The full reproduction of the failure against real Lean core.
+    /// </summary>
+    /// <remarks>
+    /// Tracing <c>eq_of_heq</c> reduced to whether <c>cast h x</c> computes to <c>x</c> when
+    /// <c>h : A = A</c>. That needs delta to unfold <c>cast</c>, then K to fire on the
+    /// <c>Eq.rec</c> underneath it — two rules composing, which neither of the tests above
+    /// exercises on its own.
+    /// </remarks>
+    [Fact]
+    public void Cast_along_a_reflexive_equation_is_the_identity()
+    {
+        var f = new Fixture();
+        AddEq(f);
+        ExprArena a = f.Arena;
+
+        LevelId one = f.Levels.Literal(1);   // Sort 1 = Type 0
+        LevelId two = f.Levels.Literal(2);   // equations between Type 0s live at Sort 2
+
+        ExprId type0 = f.Type0;
+        ExprId eqOfTypes = a.Const(f.N("Eq"), [two]);
+
+        // cast : {A B : Type 0} -> Eq (Type 0) A B -> A -> B
+        //      := fun A B h x => Eq.rec (Type 0) A (fun X _ => X) x B h
+        ExprId eqAB = a.App(a.App(a.App(eqOfTypes, type0), a.BVar(1)), a.BVar(0));
+        ExprId castType =
+            a.Forall(f.N("A"), type0,
+            a.Forall(f.N("B"), type0,
+            a.Forall(f.N("h"), eqAB,
+            a.Forall(f.N("x"), a.BVar(2), a.BVar(2)))));
+
+        // motive := fun (X : Type 0) (_ : Eq (Type 0) A X) => X
+        ExprId motive =
+            a.Lam(f.N("X"), type0,
+            a.Lam(f.N("_"), a.App(a.App(a.App(eqOfTypes, type0), a.BVar(4)), a.BVar(0)),
+                a.BVar(1)));
+
+        ExprId eqRec = a.Const(f.Sub("Eq", "rec"), [one, two]);
+        ExprId body = a.App(a.App(a.App(a.App(a.App(a.App(
+            eqRec, type0), a.BVar(3)), motive), a.BVar(0)), a.BVar(2)), a.BVar(1));
+
+        ExprId castValue =
+            a.Lam(f.N("A"), type0,
+            a.Lam(f.N("B"), type0,
+            a.Lam(f.N("h"), eqAB,
+            a.Lam(f.N("x"), a.BVar(2), body))));
+
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("cast"), [], castType, castValue);
+
+        // A : Type 0, x : A, h : A = A but opaque.
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("A"), [], type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("x"), [], f.C("A"), null);
+        ExprId aEqA = a.App(a.App(a.App(eqOfTypes, type0), f.C("A")), f.C("A"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("h"), [], aEqA, null);
+
+        ExprId casted = a.App(a.App(a.App(a.App(f.C("cast"), f.C("A")), f.C("A")), f.C("h")), f.C("x"));
+
+        Assert.Equal(f.C("x"), f.Tc.Whnf(casted));
+        Assert.True(f.Tc.IsDefEq(casted, f.C("x")));
+    }
+
     [Fact]
     public void The_eliminator_does_not_reduce_when_the_endpoints_differ()
     {
