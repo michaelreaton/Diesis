@@ -727,6 +727,26 @@ public static class CheckExport
                         {
                             Console.WriteLine($"  rhs ends at: {Shorten(pp.Print(rsteps[^1].Term))}");
                             Console.WriteLine($"  reducts identical: {rsteps[^1].Term == steps[^1].Term}");
+                            Console.WriteLine("  drilling the two reducts:");
+                            Drill(tc, pp, a, steps[^1].Term, rsteps[^1].Term, depth: 0);
+
+                            // The crux: the folded recursive call against its own expansion.
+                            ExprId plain = a.App(a.App(a.Const(fn, ReadOnlySpan<LevelId>.Empty), xc), yc);
+                            tc.ResetFuel();
+                            ExprId plainWhnf = tc.Whnf(plain);
+                            Console.WriteLine($"  {fnName} x y  whnf changes it: {plainWhnf != plain}");
+                            tc.ResetFuel();
+                            Console.WriteLine($"  {fnName} x y  ==  its own whnf : {tc.IsDefEq(plain, plainWhnf)}");
+
+                            (ExprId lh, List<ExprId> la) = Spine(a, steps[^1].Term);
+                            (ExprId rh, List<ExprId> ra) = Spine(a, rsteps[^1].Term);
+                            if (lh == rh && la.Count == ra.Count && la.Count == 4)
+                            {
+                                tc.ResetFuel();
+                                Console.WriteLine($"  majors defeq   : {tc.IsDefEq(la[3], ra[3])}");
+                                tc.ResetFuel();
+                                Console.WriteLine($"  whnf(rhs major) == lhs major : {tc.Whnf(ra[3]) == la[3]}");
+                            }
                         }
                     }
                 }
