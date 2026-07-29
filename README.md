@@ -9,6 +9,7 @@ Lean kernel ecosystem.
 
 | Document | What it is | Status |
 |---|---|---|
+| [`docs/continuance.md`](docs/continuance.md) | **Where this stands and what to do next.** Start here to pick the work up cold | **Live** |
 | [`CSHARP-KERNEL-PLAN.md`](CSHARP-KERNEL-PLAN.md) | C# kernel + cross-kernel conformance programme | **Live** |
 | [`docs/conformance-protocol.md`](docs/conformance-protocol.md) | KCP wire protocol, conformance ladder, disagreement taxonomy, disclosure policy | **Live** |
 | [`docs/csharp-kernel-design.md`](docs/csharp-kernel-design.md) | Arena representation, GC strategy, parallel checking, TCB accounting, verification tooling | **Live** |
@@ -62,7 +63,11 @@ seriously.
 with 19 genuine axioms and quotients, 4 that exhaust their reduction budget, and 12 failures all
 cascading from those 4. It generates recursors identical to Lean's on 592 of 614 inductives,
 agrees with Lean on 614 of 614 K flags, and is cross-checked by a second kernel written without
-any of its optimizations.
+any of its optimizations. Peak working set is 1.5 GB, at 0.04× arena growth over what was loaded.
+
+`Init` is a waypoint inside M3, not M3 itself — that milestone asks for Mathlib, nested
+inductives, a binary arena, parallel checking and a JIT/AOT differential.
+[`docs/continuance.md`](docs/continuance.md) tracks what is done against what was asked.
 
 **Scaling 17× past Lean core found three defects that Lean core could not — one of them unsound.**
 Large elimination for propositions accepted a constructor field that merely *occurred inside* an
