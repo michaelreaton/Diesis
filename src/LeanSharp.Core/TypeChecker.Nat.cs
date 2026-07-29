@@ -61,36 +61,52 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>Collapses a constructor application back into a literal, when it is one.</summary>
+    /// <remarks>
+    /// Iterative, and that is not a matter of taste. Written as one recursive call per
+    /// <c>Nat.succ</c>, this walks the successor chain on the CLR stack, so folding a unary
+    /// numeral costs a stack frame per unit of its value. On the `Init` corpus it overflowed a
+    /// 512 MB stack with 3,355,227 frames of itself and killed the process — and
+    /// StackOverflowException cannot be caught, so there was no verdict to report, only a
+    /// missing one. The loop below is bounded by the same fuel as everything else, which turns
+    /// an uncatchable crash into an ordinary EXHAUSTED.
+    /// </remarks>
     private bool TryFoldNatLit(ExprId e, out BigInteger value)
     {
         value = default;
         if (_nat is null) return false;
 
-        if (_a.Kind(e) == ExprKind.Lit)
+        BigInteger succs = BigInteger.Zero;
+
+        while (true)
         {
-            LiteralValue lit = _a.Literal(e);
-            if (lit.Kind != LiteralKind.Nat) return false;
-            value = lit.AsBigInteger();
-            return true;
+            Burn();
+
+            if (_a.Kind(e) == ExprKind.Lit)
+            {
+                LiteralValue lit = _a.Literal(e);
+                if (lit.Kind != LiteralKind.Nat) return false;
+                value = lit.AsBigInteger() + succs;
+                return true;
+            }
+
+            (ExprId head, List<ExprId> args) = SpineOf(e);
+            if (_a.Kind(head) != ExprKind.Const) return false;
+
+            if (_a.ConstName(head) == _nat.Zero && args.Count == 0)
+            {
+                value = succs;
+                return true;
+            }
+
+            if (_a.ConstName(head) == _nat.Succ && args.Count == 1)
+            {
+                succs += BigInteger.One;
+                e = Whnf(args[0]);
+                continue;
+            }
+
+            return false;
         }
-
-        (ExprId head, List<ExprId> args) = SpineOf(e);
-        if (_a.Kind(head) != ExprKind.Const) return false;
-
-        if (_a.ConstName(head) == _nat.Zero && args.Count == 0)
-        {
-            value = BigInteger.Zero;
-            return true;
-        }
-
-        if (_a.ConstName(head) == _nat.Succ && args.Count == 1)
-        {
-            if (!TryFoldNatLit(Whnf(args[0]), out BigInteger inner)) return false;
-            value = inner + 1;
-            return true;
-        }
-
-        return false;
     }
 
     /// <summary>

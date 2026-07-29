@@ -341,7 +341,7 @@ elimination rule and report nothing.
 
 ### F-003 — A step budget is not a depth budget, and EXHAUSTED can be a lucky crash
 
-**Class:** BUG (this kernel) · **Arbiter:** the implementation · **Status:** guarded, cause open
+**Class:** BUG (this kernel) · **Arbiter:** the implementation · **Status:** fixed, fed419e + follow-up
 
 §1 makes EXHAUSTED a first-class answer: a kernel that ran out of room has not decided anything,
 and saying so is different from saying the terms differ. That is only true if exhaustion is
@@ -353,18 +353,27 @@ out whether they were merely expensive did not produce a slower run or a differe
 produced `Stack overflow.` and a 3.3-million-frame trace, with the process gone and no verdict at
 all.
 
-`IsDefEq` recurses on the CLR stack, so its real bound was the thread's 512 MB stack, and
+The kernel recurses on the CLR stack, so its real bound was the thread's 512 MB stack, and
 StackOverflowException cannot be caught in .NET. **The step budget had been standing in for a
 stack guard by accidentally running out first.** Every EXHAUSTED this kernel had ever reported
 was, to that extent, a statement about which of two limits happened to be hit — not the answer
 §1 defines.
 
-Depth is now bounded separately and catchably. Measured against the corpus, the deepest nesting
-in `Init.Core` is **18**, against a limit of 100,000 — so the guard costs nothing on well-behaved
-input and the pathological declarations are far outside anything real.
+**The first diagnosis was wrong, and how it was wrong is the useful part.** The visible tail of
+the trace was `IsDefEq` frames, so the depth of definitional equality was bounded — a real
+improvement, and not the cause. Counting the frames rather than reading the end of them gave the
+answer immediately: **3,355,227 of the 3,355,272 frames were `TryFoldNatLit` calling itself**,
+against six frames of `IsDefEqCore`. A stack trace is a histogram, not a narrative, and reading
+its last page is reading the wrong end.
 
-The underlying cause is still open: something is being reduced element by element rather than
-computed, and a depth limit reports that honestly rather than fixing it.
+`TryFoldNatLit` collapses a `Nat.succ` chain back into a numeral with one recursive call per
+successor, so folding a unary numeral cost a stack frame per unit of its *value*. The four
+declarations are the size of a range over `Int32` or `Int64`; nothing bounded by 2³² can survive
+that. It is now a loop, burning the ordinary fuel, so the same input reports EXHAUSTED instead of
+removing the process.
+
+Both guards are kept. The depth limit is defence in depth against the next such recursion, and it
+costs nothing: the deepest `IsDefEq` nesting in `Init.Core` is **18** against a limit of 100,000.
 
 **Generalizes past this kernel.** Any checker whose recursion runs on the host stack has two
 limits and usually reports only one. A conformance suite that records EXHAUSTED without
