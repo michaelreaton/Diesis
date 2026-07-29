@@ -1006,8 +1006,13 @@ public sealed partial class TypeChecker
     /// Only <see cref="AddDeclaration"/> participates. Inductives generate recursor types that
     /// are stored in the environment and must outlive the declaration, so they keep their
     /// scratch; they are a few hundred declarations against fifty-seven thousand.
+    ///
+    /// On by default. Measured over all of `Init` against the same run without it, every verdict
+    /// identical: 343,663,556 nodes and 10,697 MB become 6,372,343 nodes and 1,514 MB, for 9%
+    /// more wall clock. Callers that hold an <see cref="ExprId"/> across a declaration must turn
+    /// it off — see the warning on <see cref="ExprArena.RollbackTo"/>.
     /// </remarks>
-    public bool RollbackScratchPerDeclaration { get; set; }
+    public bool RollbackScratchPerDeclaration { get; set; } = true;
 
     /// <summary>
     /// Drops every cache that stores or is keyed by an <see cref="ExprId"/>.

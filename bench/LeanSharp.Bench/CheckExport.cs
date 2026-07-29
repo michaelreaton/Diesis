@@ -111,18 +111,18 @@ public static class CheckExport
             Console.WriteLine($"  normalize-both-sides fallback depth set to {fbValue}");
         }
 
-        if (Environment.GetEnvironmentVariable("LEANSHARP_ROLLBACK") is not null)
+        // Tracing drills into the two terms a failure reported, and rollback discards exactly
+        // those. The two modes answer different questions, so tracing wins and says so rather
+        // than printing a drill through terms that have since been reused.
+        if (traced.Length > 0)
         {
-            // Tracing drills into the two terms a failure reported, and rollback discards
-            // exactly those. The two modes answer different questions; refusing the combination
-            // is better than printing a drill through terms that have been reused.
-            if (traced.Length > 0)
-                Console.WriteLine("  rollback declined: LEANSHARP_TRACE needs the failing terms kept");
-            else
-            {
-                tc.RollbackScratchPerDeclaration = true;
-                Console.WriteLine("  discarding each declaration's reduction debris");
-            }
+            tc.RollbackScratchPerDeclaration = false;
+            Console.WriteLine("  keeping reduction debris: LEANSHARP_TRACE needs the failing terms");
+        }
+        else if (Environment.GetEnvironmentVariable("LEANSHARP_ROLLBACK") == "0")
+        {
+            tc.RollbackScratchPerDeclaration = false;
+            Console.WriteLine("  keeping reduction debris (LEANSHARP_ROLLBACK=0)");
         }
 
         int loadedNodes = file.Exprs.Count;

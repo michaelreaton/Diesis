@@ -156,32 +156,47 @@ uncharacterized.
 
 ### Memory
 
-Measured on `Init`:
+**Fixed.** Each declaration's reduction debris is discarded once its verdict is known. Measured
+over all of `Init`, every verdict identical:
 
-```
-Arena  343,663,556  nodes (6,136,571 loaded, 337,526,985 created while checking, 55.0x)
-Memory      10,697  MB working set
-```
+| | before | after |
+|---|---|---|
+| Arena nodes | 343,663,556 | **6,372,343** |
+| Growth over loaded | 55.0× | **0.04×** |
+| Peak working set | 10,697 MB | **1,514 MB** |
+| Wall clock | 456.6s | 498.2s |
 
-**55× growth.** 98% of the arena is reduction debris — intermediate terms produced by whnf and
-defeq that were garbage the moment their declaration was accepted, kept alive because the arena
-is append-only and globally hash-consed. `Init.Core` shows the same shape at 8.6×, small enough
-to have gone unnoticed.
+98% of the arena had been intermediate terms from whnf and defeq that were garbage the moment
+their declaration was accepted, kept alive because the arena is append-only and globally
+hash-consed. `Init.Core` showed the same shape at 8.6×, small enough to have gone unnoticed.
 
 *An earlier revision of this document said peak memory was "roughly 2 GB" after the axiom-closure
-fix. That was a mid-run sample mistaken for a peak, and it is wrong: the fix bought most of the
-runtime back but very little of the memory. The measured figure is 10.7 GB.*
+fix. That was a mid-run sample mistaken for a peak. The measured figure was 10.7 GB.*
 
-Mathlib is roughly another order of magnitude, which puts it at 50–100 GB on this trajectory. Per
-declaration the debris averages only ~5,900 nodes, so rollback would hold the arena near its
-loaded size. This is the blocker for Mathlib, not an optimization.
+### What made it delicate
 
-The design is constrained by two facts about the arena. Hash-consing is load-bearing — physical
-equality *is* the alpha-equality test — so scratch nodes cannot skip interning. And the intern
-table is open-addressed with linear probing, whose one weak operation is deleting a scattered
-subset. That rules out naive mark-and-truncate and leaves either backward-shift deletion of the
-scratch ids, or a separate scratch table cleared wholesale. Both need explicit promotion for the
-terms that must outlive their declaration, which is the generated recursor types.
+Hash-consing is load-bearing — physical equality *is* the alpha-equality test — so scratch nodes
+cannot skip interning, and the intern table is open-addressed with linear probing, whose one weak
+operation is deleting a scattered subset. Blanking a slot orphans every entry that probed past
+it, after which the arena mints a second node for a term it already holds and physical equality
+silently stops being alpha-equality. Deletion is Knuth 6.4 algorithm R.
+
+Two further things were learned by measurement rather than review, both of them mistakes:
+
+- **A retained `ExprId` does not dangle; it aliases.** Rolled-back ids are handed out again, so a
+  surviving reference points at a *different* term. The first run with rollback enabled died on
+  the arena's bounds check because the kernel's own unary-chain diagnostic held one — a
+  hazard documented on `RollbackTo` one commit earlier. `TypeCheckException` held two more.
+- **Debris is concentrated in the declarations that do not finish.** Exempting failures to
+  protect their diagnostics sounded free at twelve failures in 57,370, and cost almost the entire
+  saving: the four that exhaust their fuel had produced 231 million of 237 million surviving
+  nodes. A declaration that runs out of room is by definition the one that made the most garbage.
+
+Rollback is on by default and off automatically under `LEANSHARP_TRACE`, which needs the failing
+terms kept. The two modes answer different questions.
+
+Mathlib is roughly another order of magnitude. At 0.04× growth that is now a question about the
+size of the export rather than about the checker.
 
 ### Throughput
 
