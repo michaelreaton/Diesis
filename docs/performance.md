@@ -73,6 +73,22 @@ CPU                    -12%       (same-binary A/B, 153.0s -> 134s on a 20k subs
 `SpineHead` removed a further 15 million allocations by answering "is the head a recursor /
 constructor" without building the argument list that nearly every caller then discarded.
 
+**Full corpus, same machine state, verdicts identical in both:**
+
+| | allocated | CPU | wall | peak working set | gen0 |
+|---|---|---|---|---|---|
+| pooled | **37.3 GB** | 381.4s | 374.3s | 3,574 MB | 10,929 |
+| not pooled | 132.6 GB | 440.9s | 459.7s | **2,266 MB** | 26,580 |
+
+The allocation figure is deterministic and is the one to trust. The timing difference is a single
+pair on a machine later measured swinging 80% run to run, so treat −13% CPU as suggestive rather
+than established.
+
+**Peak working set got worse, by 58%, and that is not a mistake.** Allocating less means collecting
+less often — 10,929 gen0 collections against 26,580 — so more floating garbage sits uncollected at
+any instant. Allocation rate and peak footprint pull in opposite directions here, and the earlier
+"workstation GC is 4× worse" result is the same effect misread as a property of the collector.
+
 **How it was found matters more than the fix.** Exact call counts, not sampled bytes.
 `GC.GetAllocatedBytesForCurrentThread` is quantised to the thread's allocation context, so short
 spans read low and the arithmetic did not close — 47.5 GB over one long span against 26.1 GB
@@ -115,6 +131,38 @@ obligation. **A count is not a cost.**
 
 The only change that reduced allocation to 79.6 GB was the ten-million expansion cap, and it did
 so by *not doing correct work* — it broke 4,031 declarations.
+
+### GC heap count — a trend that was drift
+
+The machine has 32 cores, so server GC runs 32 heaps while the checker is single-threaded. A
+sequential sweep of `DOTNET_GCHeapCount` looked decisive:
+
+```
+default(32)  134.9s CPU
+heaps=8      138.5s
+heaps=4       83.9s
+heaps=2       69.0s
+```
+
+A clean monotonic trend, with a plausible mechanism — every one of ~11,000 gen0 collections
+coordinating 32 GC threads for a mutator that uses one. **It did not replicate.** Interleaved:
+
+| pair | default(32) | heaps=2 |
+|---|---|---|
+| 1 | 121.7s | 121.6s |
+| 2 | 105.6s | 88.6s |
+| 3 | **67.6s** | 88.1s |
+
+The sweep ran in the order 32, 8, 4, 2 and the machine got quieter as it went. **A monotonic trend
+across a sequential sweep is indistinguishable from drift**, and the only defence is to interleave.
+Default heap count is kept; working set was in fact slightly worse with two heaps.
+
+### The measurement environment is the current limit
+
+CPU time was stable to 2% earlier in the session (136.9 / 137.8 / 135.1s) and later swung
+**67.6–121.7s for identical configuration** — 80%. Nothing in the kernel changed between those; the
+machine did. Timing differences smaller than about 2× cannot be established here, which is why the
+claims below lean on allocation, a deterministic count, rather than on the clock.
 
 ### Where the time actually goes is still unknown
 
