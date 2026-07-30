@@ -116,6 +116,43 @@ public sealed partial class TypeChecker
     /// </para>
     public BigInteger? MaxUnaryExpansion { get; set; }
 
+    /// <summary>
+    /// How many successors in a row may be walked before reporting exhaustion.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This is <see cref="MaxUnaryExpansion"/> done on the right quantity, and it is why that one
+    /// is still null. Expanding a numeral one constructor deep is a single cheap step whatever
+    /// its value; the cost is in doing it again to the result. `Int64.toBitVec_maxValue` is an
+    /// accepted declaration that expands <b>27,670,116,110,564,327,423</b> — bigger than 2^64 —
+    /// and then resolves at once. A cap on the value rejects it for nothing, which is exactly how
+    /// a cap guessed at ten million once broke 4,031 declarations.
+    /// </para>
+    /// <para>
+    /// Set from the measured distribution, and the first value was dead code. The longest run any
+    /// <i>accepted</i> declaration on `Init` walks is <b>32,768</b>, in `Int16.instRxcHasSize_eq`,
+    /// and the four that exhaust are its `Int32` and `Int64` siblings needing 2^31 and 2^63 — the
+    /// same shape at three widths, one feasible and two not. But the failing runs never reach
+    /// 2^31 either: fuel stops them at <b>961,505</b>. A cap of 2^20 therefore sat above
+    /// everything that ever happens and changed nothing — fuel burned, traversal steps and the
+    /// longest chain all came back byte-identical.
+    /// </para>
+    /// <para>
+    /// So the window is (32,768, 961,505], and 2^18 is chosen inside it: 8x above anything that
+    /// works, and low enough to actually fire. The gap is wide because it is structural rather
+    /// than accidental — the declarations come in integer widths, so the next shape above Int16's
+    /// 2^15 is Int32's 2^31, and there is nothing in between to get wrong.
+    /// </para>
+    /// <para>
+    /// It does not rescue those four. Nothing does, at a chain of 2^31 — measured by giving one
+    /// of them 40x the fuel, which grew the chain 7.5x and still exhausted. What it changes is
+    /// that they stop spending an entire 50-million-step budget to discover it. The verdict is
+    /// unchanged and stays EXHAUSTED, which is the sound answer: declining to reduce is an
+    /// underapproximation, and reporting FALSE here would be a false rejection.
+    /// </para>
+    /// </remarks>
+    public long MaxNatChain { get; set; } = 1L << 18;
+
     /// <summary>Collapses a constructor application back into a literal, when it is one.</summary>
     /// <remarks>
     /// Iterative, and that is not a matter of taste. Written as one recursive call per
@@ -172,6 +209,11 @@ public sealed partial class TypeChecker
                     succs++;
                     chain++;
 
+                    if (chain > MaxNatChain)
+                        throw new BudgetExceededException(
+                            $"Refusing to walk more than {MaxNatChain:N0} successors in a row; " +
+                            "the numeral driving this cannot be folded one constructor at a time.");
+
                     // Which constant keeps producing successors. Sampled exactly once, on
                     // crossing into pathological length: this is a hot path, and the *last*
                     // link is useless because a chain that terminates ends at a literal.
@@ -194,6 +236,8 @@ public sealed partial class TypeChecker
         {
             // Recorded in a finally so that exhaustion — the case worth diagnosing — reports
             // too. BudgetExceededException passes straight through here.
+            if (chain > LongestNatChainThisDeclaration) LongestNatChainThisDeclaration = chain;
+
             if (chain > LongestNatChain)
             {
                 LongestNatChain = chain;

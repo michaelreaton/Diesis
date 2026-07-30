@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using System.Runtime.InteropServices;
 
 namespace LeanSharp;
@@ -113,7 +114,35 @@ public sealed partial class TypeChecker
     {
         _fuel = fuel;
         _traverseBase = Subst.TraverseSteps;
+        LongestNatChainThisDeclaration = 0;
     }
+
+    /// <summary>The longest run of successors this declaration has walked one at a time.</summary>
+    /// <remarks>
+    /// <para>
+    /// The quantity a guard on unary expansion has to bound, and it is <b>not</b> the size of the
+    /// numeral. Expanding a numeral one constructor deep is a single cheap step whatever its
+    /// value; what costs is doing it again and again on the result. `Int64.toBitVec_maxValue` is
+    /// an accepted declaration that expands 27,670,116,110,564,327,423 — larger than 2^64 — and
+    /// then resolves immediately, so a cap on the value would reject it for no reason.
+    /// </para>
+    /// <para>
+    /// That is why the cap guessed at ten million broke 4,031 declarations: it bounded the value,
+    /// which is uncorrelated with the work. The chain length is the work.
+    /// </para>
+    /// </remarks>
+    public long LongestNatChainThisDeclaration { get; internal set; }
+
+    /// <summary>The longest such run in any <i>accepted</i> declaration.</summary>
+    /// <remarks>
+    /// The number a cap must clear. Without it the only evidence available is the longest chain
+    /// overall, which is dominated by the declarations that never finish and therefore says
+    /// nothing about what real proofs need.
+    /// </remarks>
+    public long LongestNatChainAccepted { get; private set; }
+
+    /// <inheritdoc cref="LongestNatChainAccepted"/>
+    public NameId LongestNatChainAcceptedName { get; private set; }
 
     private long _traverseBase;
 
@@ -153,6 +182,12 @@ public sealed partial class TypeChecker
         {
             SecondTraverseStepsAccepted = used;
             SecondTraverseStepsAcceptedName = name;
+        }
+
+        if (LongestNatChainThisDeclaration > LongestNatChainAccepted)
+        {
+            LongestNatChainAccepted = LongestNatChainThisDeclaration;
+            LongestNatChainAcceptedName = name;
         }
     }
 
