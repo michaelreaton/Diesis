@@ -1,0 +1,43 @@
+root = true
+
+# ---------------------------------------------------------------------------
+# Analyzer policy.
+#
+# The repository rule is: no warnings, and no suppressed warnings. See
+# Directory.Build.props for the enforcement and CONTRIBUTING.md for the reasoning.
+#
+# What follows is NOT suppression. Suppression is silencing a finding about a
+# particular piece of code — a #pragma, a [SuppressMessage], a NoWarn — which
+# leaves the build green and the question unanswered. Those are prohibited and
+# scripts/check-no-suppressions.ps1 fails the build if any appears.
+#
+# This file instead chooses which rule SET applies to which kind of project, in
+# the open and with reasons. A rule written for shipped API surface is not
+# automatically right for a test project, and pretending otherwise produces
+# either a worse codebase or a wall of individual suppressions.
+# ---------------------------------------------------------------------------
+
+[*.cs]
+indent_style = space
+indent_size = 4
+end_of_line = crlf
+charset = utf-8
+insert_final_newline = true
+
+# ---------------------------------------------------------------------------
+# Tests
+#
+# CA1707 forbids underscores in member names. It is a rule about identifiers that
+# ship in a public API, and test methods are neither public API nor called by
+# anyone: their names are read by people diagnosing a failure. This suite states
+# a proposition per test —
+#
+#   Terms_built_before_a_rollback_keep_their_identity_after_it
+#   A_field_buried_inside_an_index_does_not_earn_large_elimination
+#
+# — and those names have caught real regressions by being readable in a failure
+# report. Rewriting 224 of them into PascalCase would make the suite worse at the
+# only job the names have.
+# ---------------------------------------------------------------------------
+[tests/**/*.cs]
+dotnet_diagnostic.CA1707.severity = none

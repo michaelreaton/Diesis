@@ -19,7 +19,7 @@ public readonly record struct LevelId(int Value);
 
 /// <summary>Cached properties of a level, computed once at construction.</summary>
 [Flags]
-public enum LevelFlags : byte
+public enum LevelTraits : byte
 {
     None = 0,
     HasParam = 1 << 0,
@@ -49,10 +49,10 @@ public sealed class LevelBudgetExceededException(string message) : Exception(mes
 /// </remarks>
 public sealed class LevelArena
 {
-    private readonly struct LNode(LevelKind kind, LevelFlags flags, int a, int b)
+    private readonly struct LNode(LevelKind kind, LevelTraits flags, int a, int b)
     {
         public readonly LevelKind Kind = kind;
-        public readonly LevelFlags Flags = flags;
+        public readonly LevelTraits Flags = flags;
         public readonly int A = a;
         public readonly int B = b;
     }
@@ -70,16 +70,16 @@ public sealed class LevelArena
 
     public LevelArena()
     {
-        _nodes.Add(new LNode(LevelKind.Zero, LevelFlags.None, 0, 0));
+        _nodes.Add(new LNode(LevelKind.Zero, LevelTraits.None, 0, 0));
         _intern.Add(new Key(LevelKind.Zero, 0, 0), Zero);
     }
 
     /// <summary>Cached properties of a level, computed once at construction.</summary>
-    public LevelFlags Flags(LevelId l) => _nodes[Check(l)].Flags;
+    public LevelTraits Flags(LevelId l) => _nodes[Check(l)].Flags;
 
-    public bool HasParam(LevelId l) => (Flags(l) & LevelFlags.HasParam) != 0;
+    public bool HasParam(LevelId l) => (Flags(l) & LevelTraits.HasParam) != 0;
 
-    public bool HasMVar(LevelId l) => (Flags(l) & LevelFlags.HasMVar) != 0;
+    public bool HasMVar(LevelId l) => (Flags(l) & LevelTraits.HasMVar) != 0;
 
     public int Count => _nodes.Count;
 
@@ -160,7 +160,7 @@ public sealed class LevelArena
     /// <summary>Builds the literal level <paramref name="n"/>, i.e. <c>Succ^n Zero</c>.</summary>
     public LevelId Literal(int n)
     {
-        if (n < 0) throw new ArgumentOutOfRangeException(nameof(n));
+        ArgumentOutOfRangeException.ThrowIfNegative(n);
         LevelId l = Zero;
         for (int i = 0; i < n; i++) l = Succ(l);
         return l;
@@ -174,11 +174,11 @@ public sealed class LevelArena
 
         // Levels are built bottom-up, so a node's flags are the union of its children's,
         // already computed. No traversal is ever needed.
-        LevelFlags flags = kind switch
+        LevelTraits flags = kind switch
         {
-            LevelKind.Zero => LevelFlags.None,
-            LevelKind.Param => LevelFlags.HasParam,
-            LevelKind.MVar => LevelFlags.HasMVar,
+            LevelKind.Zero => LevelTraits.None,
+            LevelKind.Param => LevelTraits.HasParam,
+            LevelKind.MVar => LevelTraits.HasMVar,
             LevelKind.Succ => _nodes[a].Flags,
             LevelKind.Max or LevelKind.IMax => _nodes[a].Flags | _nodes[b].Flags,
             _ => throw new InvalidOperationException($"Unhandled level kind {kind}."),

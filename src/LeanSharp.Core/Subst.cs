@@ -260,7 +260,7 @@ public static class Subst
     public static ExprId Lift(ExprArena a, ExprId e, int amount)
     {
         ArgumentNullException.ThrowIfNull(a);
-        if (amount < 0) throw new ArgumentOutOfRangeException(nameof(amount));
+        ArgumentOutOfRangeException.ThrowIfNegative(amount);
         if (amount == 0) return e;
 
         long before = TraverseSteps;

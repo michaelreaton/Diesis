@@ -25,7 +25,7 @@ public sealed class StringOps
     /// structure itself, so it precedes anything that could mention a string.
     /// </remarks>
     public NameId StringOfList { get; init; }
-    public NameId Char { get; init; }
+    public NameId CharType { get; init; }
     public NameId CharOfNat { get; init; }
     public NameId ListNil { get; init; }
     public NameId ListCons { get; init; }
@@ -55,7 +55,7 @@ public sealed partial class TypeChecker
         if (lit.Kind != LiteralKind.Str || lit.Str is null) return false;
 
         LevelId[] zero = [LevelArena.Zero];
-        ExprId charTy = _a.Const(_str.Char, ReadOnlySpan<LevelId>.Empty);
+        ExprId charTy = _a.Const(_str.CharType, ReadOnlySpan<LevelId>.Empty);
         ExprId ofNat = _a.Const(_str.CharOfNat, ReadOnlySpan<LevelId>.Empty);
         ExprId cons = _a.Const(_str.ListCons, zero);
 

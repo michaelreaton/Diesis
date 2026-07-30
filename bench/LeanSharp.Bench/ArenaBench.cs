@@ -52,12 +52,24 @@ public class ArenaBench
         _closedDeep = closed;
     }
 
+    /// <summary>
+    /// Block shift the construction benchmark builds with.
+    /// </summary>
+    /// <remarks>
+    /// A real parameter rather than a literal. The arena's chunk size trades a larger allocation
+    /// against fewer of them, and it is the sort of thing worth being able to sweep — expressing
+    /// it as a BenchmarkDotNet parameter also makes the benchmark genuinely depend on instance
+    /// state, which it should, rather than being a static method wearing an instance signature.
+    /// </remarks>
+    [Params(18)]
+    public int BlockShift { get; set; } = 18;
+
     /// <summary>Construction of distinct nodes: the load path's throughput ceiling.</summary>
     [Benchmark(OperationsPerInvoke = N)]
     public int ConstructDistinctNodes()
     {
         var levels = new LevelArena();
-        var arena = new ExprArena(levels, blockShift: 18);
+        var arena = new ExprArena(levels, blockShift: BlockShift);
         ExprId f = arena.Const(new NameId(0), ReadOnlySpan<LevelId>.Empty);
 
         for (int i = 0; i < N; i++)

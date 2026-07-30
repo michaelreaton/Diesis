@@ -5,10 +5,40 @@
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
-    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <InvariantGlobalization>true</InvariantGlobalization>
     <!-- The kernel is a trusted base. Unsafe is opted INTO per project, never globally. -->
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+
+    <!--
+      No warnings, and no suppressed warnings. Both halves are the rule.
+
+      A warning is a question the compiler is asking about the code. In an ordinary application
+      the answer is sometimes "yes, I meant that". In a proof kernel it is a question about
+      soundness, and the honest responses are to fix it or to write down why it cannot happen —
+      never to silence it. A suppression is worse than a warning because it is invisible: the
+      build is green and the question has been answered by nobody.
+
+      Enforced here rather than remembered:
+        TreatWarningsAsErrors   - a warning fails the build
+        EnableNETAnalyzers      - the analyzers actually run
+        AnalysisLevel           - latest-recommended, see below
+        EnforceCodeStyleInBuild - style rules are reported at build, not only in an IDE
+
+      NoWarn, WarningsNotAsErrors, #pragma warning disable and [SuppressMessage] are prohibited.
+      scripts/check-no-suppressions.ps1 fails the build if any appears.
+
+      On the level: `latest-all` was tried and is wrong here, for a reason worth recording.
+      It enables CA1028, which asks that every enum be backed by Int32. BinderInfo, ExprKind and
+      ExprFlags are deliberately byte and ushort so that Node is exactly twenty bytes and
+      pointer-free — the property the arena design rests on and that ExprArenaTests asserts.
+      Obeying CA1028 would break the kernel; silencing it would be the suppression this rule
+      exists to forbid. Choosing an appropriate rule SET is a policy decision and is made here in
+      the open; silencing an individual finding inside an otherwise-enabled set is not allowed.
+    -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
   </PropertyGroup>
 
 </Project>
