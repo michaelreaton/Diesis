@@ -86,6 +86,43 @@ Failed! - Failed: 1, Passed: 67
 Exactly one case, and the right one. The same bug passed **3,249 declarations of Lean core** with
 zero failures.
 
+### The validation step earns its keep on the second rule
+
+Reintroducing a bug is worth doing even when you are confident, because what it catches is not
+only a weak kernel — it is a **weak case**. The K-reduction group is the measured instance.
+
+K applies to a proposition with one constructor and no fields. This kernel once set it from the
+*subsingleton* test instead, which also permits a field that is pinned down by an index, and that
+disagreed with Lean on 22 recursors. The calibration group opened with a seven-row matrix over
+sort × constructor count × field count, including the Prop-with-a-field row that names the bug:
+
+```
+{ 0, 1, 0, true  }   // Prop, one constructor, no fields: K applies
+{ 0, 1, 1, false }   // Prop, one constructor, WITH a field: it does not
+...
+```
+
+That matrix looks like thorough coverage of the rule. Reintroducing the subsingleton form:
+
+```
+Passed!  - Failed: 0, Passed: 14
+```
+
+**All seven rows stay green against the bug they were written for.** The two rules only differ
+when a field *is* an index, and every type in the matrix has zero indices — so "no fields" and
+"subsingleton" coincide across the whole parameter space, and the matrix cannot see the difference
+at any point in it. Adding one indexed proposition, `mk (d : D) : T d`, separates them:
+
+```
+Failed  K_does_not_apply_to_a_proposition_whose_field_is_an_index
+Failed! - Failed: 1, Passed: 14
+```
+
+This is criterion 4 in the place it is hardest to notice. The lucky accident was not in a case
+that looked thin — it was distributed across a matrix whose *size* read as rigour. Breadth along
+the parameters you thought of is not coverage of the rule; it is coverage of those parameters, and
+the discriminating parameter was the one that never varied.
+
 Two of the criteria also caught their own author while this was being written. Criterion 3 —
 assert *which* check rejected — failed four cases because the assertion expected the word "sort"
 and the kernel says "Expected a type"; a weaker `Assert.Throws` would have gone green and tested
