@@ -92,6 +92,26 @@ and the kernel says "Expected a type"; a weaker `Assert.Throws` would have gone 
 nothing. That is the criterion working on the person applying it, which is the only real test of a
 methodology rule.
 
+## Writing a case that does not fool you takes more than one attempt
+
+Criterion 4 is easy to state and hard to satisfy, because the accident is usually somewhere you
+were not looking. One case — *does proof irrelevance follow the sort, or the shape?* — took three
+drafts, and each of the first two **passed for the wrong reason** and would have been recorded as
+coverage.
+
+| Draft | Construction | Why it proved nothing |
+|---|---|---|
+| 1 | two opaque inhabitants of a fieldless single-constructor type | Structure eta makes every inhabitant of such a type definitionally the constructor, in `Type` as much as in `Prop` — `Unit.ext (a b : Unit) : a = b` holds by `rfl`. The case could not tell irrelevance from eta, and reported a **correct** kernel as broken. |
+| 2 | a type with one field, field values two opaque constants of a fieldless type | The field discriminates nothing if its *type* has one inhabitant. Same eta, one level down. Still red against a correct kernel. |
+| 3 | a type with one field, field values the two constructors of a two-constructor type | The field can now distinguish, so `mk a` and `mk b` differ in `Type` and agree in `Prop`. |
+
+The lesson is that **criterion 4 applies recursively** — to the shape under test, to the types of
+its fields, and to the values put in them. A case is only as discriminating as its least
+discriminating part.
+
+Both failing drafts are kept in the test's comments rather than deleted, because the next person to
+write an irrelevance case will reach for draft 1.
+
 ## What this does not replace
 
 The library corpus stays, and stays first in the reporting, because it answers a different
