@@ -55,6 +55,25 @@ Two such policy decisions exist, and both are written down where they take effec
 If you need a third, add it there with its reasoning. If you find yourself wanting a `#pragma`,
 that is the signal that the code should change instead.
 
+## Calibrate against a synthetic set built to break the kernel
+
+**Rule: every claim is calibrated against a synthetic set designed to catch the kernel out, before
+it is calibrated against a library.** See [`docs/calibration.md`](docs/calibration.md).
+
+A library contains the shapes its authors needed, not the shapes a kernel gets wrong. Checking one
+measures coverage; on its own it will report that the kernel works when it does not. This is
+measured here, not asserted: an **unsound** elimination rule passed 3,249 declarations of Lean core
+with zero failures, because the one declaration with the dangerous shape wrapped its index in an
+*injective* function. The synthetic case with a non-injective wrapper catches it in one test.
+
+A calibration case must be adversarial rather than representative, must come in a must-accept and a
+must-reject form, must assert **which** check rejected it, must not be able to pass for a reason
+other than the one under test, and must not dominate the set's measured work. `CalibrationTests`
+asserts that last one about itself.
+
+New rules in the kernel arrive with calibration cases, and each case is validated by reintroducing
+the bug it exists for and confirming the set goes red.
+
 ## Everything else
 
 Read [`docs/continuance.md`](docs/continuance.md) first — it carries the measured state, what to do
