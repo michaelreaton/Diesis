@@ -152,6 +152,13 @@ public sealed class ExprArena
     /// <summary>How many node blocks were allocated. Each is <c>_blockSize</c> nodes wide.</summary>
     public long BlocksAllocated { get; private set; }
 
+    // A memo for Lift and single-variable instantiation was built here and removed. It cut
+    // Subst.Traverse calls by 72% at a 62% hit rate and changed CPU time by nothing at all —
+    // interleaved medians 132.7s against 131.3s. The traversals it replaced are on terms of two
+    // or three arguments, and walking one of those costs about what a tuple-keyed dictionary
+    // lookup costs. It is recorded in docs/performance.md rather than kept: it carried two
+    // dictionaries and a rollback-invalidation obligation for no measured gain.
+
     public LevelArena Levels => _levels;
 
     /// <summary>Number of 20-byte node slots currently allocated across all blocks.</summary>
