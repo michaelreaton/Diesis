@@ -83,7 +83,52 @@ public sealed partial class TypeChecker
     public ExprArena Arena => _a;
 
     /// <summary>Resets the budget. Call once per declaration, not per query.</summary>
-    public void ResetFuel(int fuel = DefaultFuel) => _fuel = fuel;
+    public void ResetFuel(int fuel = DefaultFuel)
+    {
+        _fuel = fuel;
+        _traverseBase = Subst.TraverseSteps;
+    }
+
+    private long _traverseBase;
+
+    /// <summary>Traversal node-visits attributable to the declaration being checked.</summary>
+    /// <remarks>
+    /// The fuel budget counts weak-head and definitional-equality steps, but one of those can
+    /// drive a traversal over hundreds of nodes, so it under-measures real work by roughly two
+    /// orders of magnitude. This exposes the true figure so a work-aware limit can be set from
+    /// the measured distribution rather than guessed at.
+    /// </remarks>
+    public long TraverseStepsThisDeclaration => Subst.TraverseSteps - _traverseBase;
+
+    /// <summary>The most traversal work any single <i>accepted</i> declaration needed.</summary>
+    public long MaxTraverseStepsAccepted { get; private set; }
+
+    /// <inheritdoc cref="MaxTraverseStepsAccepted"/>
+    /// <remarks>The caller formats it; the kernel has no name table.</remarks>
+    public NameId MaxTraverseStepsAcceptedName { get; private set; }
+
+    /// <summary>Second-worst accepted declaration, to show whether the load is one outlier.</summary>
+    public long SecondTraverseStepsAccepted { get; private set; }
+
+    /// <inheritdoc cref="SecondTraverseStepsAccepted"/>
+    public NameId SecondTraverseStepsAcceptedName { get; private set; }
+
+    internal void RecordAcceptedWork(NameId name)
+    {
+        long used = TraverseStepsThisDeclaration;
+        if (used > MaxTraverseStepsAccepted)
+        {
+            SecondTraverseStepsAccepted = MaxTraverseStepsAccepted;
+            SecondTraverseStepsAcceptedName = MaxTraverseStepsAcceptedName;
+            MaxTraverseStepsAccepted = used;
+            MaxTraverseStepsAcceptedName = name;
+        }
+        else if (used > SecondTraverseStepsAccepted)
+        {
+            SecondTraverseStepsAccepted = used;
+            SecondTraverseStepsAcceptedName = name;
+        }
+    }
 
     /// <summary>
     /// The budget each declaration starts with.
@@ -1057,6 +1102,7 @@ public sealed partial class TypeChecker
             var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
             _env.Add(info);
             InvalidateEnvironmentCaches();
+            RecordAcceptedWork(name);
             AllocTail += GC.GetAllocatedBytesForCurrentThread() - a4;
             return info;
         }
