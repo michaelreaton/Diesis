@@ -641,9 +641,31 @@ public sealed partial class TypeChecker
             InvalidateEnvironmentCaches();
         }
 
-        // Single-constructor families without indices still support projections.
-        if (types.Length == 1 && ctors.Length == 1 && types[0].NumIndices == 0)
-            RegisterStructure(types[0].Name, ctors[0].Name);
+        // Projections are a property of each TYPE, not of the block it was declared in. A type
+        // with one constructor and no indices is a structure whether or not it happens to be
+        // mutually recursive with something else — being in a mutual block is a statement about
+        // how the family was checked, and says nothing about whether a value of one member can be
+        // taken apart.
+        //
+        // The condition here used to be `types.Length == 1 && ctors.Length == 1`, which reads as
+        // "one constructor" and means "the whole family is a single type". On `Init` those
+        // coincide, because it has exactly one trusted family and that family is one type. On the
+        // full `Lean` environment they do not: `Lean.Meta.Grind.Arith.CommRing.EqCnstr` is 0
+        // params, 0 indices, 1 constructor, 4 fields — a textbook structure — and is mutually
+        // recursive with `EqCnstrProof`, so the block went down this path and no member of it
+        // could be projected. Every projection then failed with "is not a single-constructor type
+        // and has no projections", and everything downstream cascaded.
+        foreach (TrustedTypeSpec t in types)
+        {
+            if (t.NumIndices != 0) continue;
+
+            NameId only = NameId.Anonymous;
+            int count = 0;
+            foreach (TrustedCtorSpec c in ctors)
+                if (c.InductiveName == t.Name) { only = c.Name; count++; }
+
+            if (count == 1) RegisterStructure(t.Name, only);
+        }
     }
 
     /// <summary>The type of the induction hypothesis accompanying a recursive field.</summary>

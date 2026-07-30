@@ -60,27 +60,47 @@ The depth limit **binds** on this corpus — 65,536 reached — where on `Init` 
 2,052. So the affected declarations are reported EXHAUSTED rather than checked. That is the sound
 answer, not a satisfying one, and the number to watch is `Budget`: 34 here against 4 on `Init`.
 
-### Mutual inductives are the dominant defect, and now they are priced
+### Mutual inductives were the dominant defect — 594 of them were one condition
 
-892 failures, and they are not 892 problems. 816 are explicit cascades — a declaration whose
-dependency already failed — and the roots are a handful of families:
+The first run failed 892 declarations. 816 were explicit cascades, and the roots were a handful of
+families:
 
 ```
 816  depends on a declaration that failed earlier (cascade)
  76  other
      Lean.Meta.Grind.Arith.CommRing.EqCnstr.sugar  #46143 is not a single-constructor
                                                     type and has no projections
-     Lean.Meta.Grind.Arith.CommRing.CommRing.toRing #46292 ...same...
 ```
 
-`EqCnstr`, `Queue`, `CommRing` and `Struct` in `Lean.Meta.Grind` are **mutually recursive**. The
-projection failure is downstream of the family not being admitted as a structure, which is
-downstream of [#22](../README.md) — mutual inductives falling to the trusted path.
+`EqCnstr` is **0 params, 0 indices, 1 constructor, 4 fields** — a textbook structure — and is
+mutually recursive with `EqCnstrProof`, so the block went down the trusted path. That path then
+registered a structure only under:
 
-`Init` contained **one** family this applied to. `Lean` contains **45**, and they cost roughly
-**892 declarations**, or 0.55% of the corpus. That is the first time #22 has had a number attached
-to it, and it makes mutual inductive support the clear next piece of work rather than a matter of
-principle.
+```csharp
+if (types.Length == 1 && ctors.Length == 1 && types[0].NumIndices == 0)
+```
+
+which reads as "one constructor" and means "the whole family is a single type". **Being a
+structure is a property of a type, not of the block it was declared in.** `Init` has exactly one
+trusted family and it is one type, so the two conditions coincide there and nothing distinguished
+them. Registering per member instead:
+
+| | before | after |
+|---|---|---|
+| Checked | 159,638 | **160,232** |
+| Failed | 892 | **296** |
+
+**594 declarations, one condition.** Every remaining failure is a pure cascade — the `other`
+bucket is now empty — and they all descend from the 34 declarations that exhaust their fuel
+(`Std.Time.*.Offset.*` and `Std.Tactic.BVDecide.blastUdiv/blastUmod`). So **no remaining failure
+on this corpus is a rule defect**; what is left is the budget boundary, which is
+[F-003](conformance-protocol.md)/[F-004](conformance-protocol.md)/F-005 territory and honestly
+reported.
+
+This does not close [#22](../README.md). 45 families are still admitted on the exporter's word,
+their recursors are not generated and nested positivity is not verified — every one of them still
+appears in the axiom closure of anything that uses it. What it does is remove the part of #22 that
+was costing declarations, and leave the part that costs *trust*.
 
 ### 106 recursor differences, up from 22
 
