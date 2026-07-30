@@ -102,6 +102,24 @@ their recursors are not generated and nested positivity is not verified — ever
 appears in the axiom closure of anything that uses it. What it does is remove the part of #22 that
 was costing declarations, and leave the part that costs *trust*.
 
+### And #22 is misnamed: the blocker is nesting, not mutual recursion
+
+The 45 were one number, and the trusted path is taken for three independent reasons that are not
+the same work. Split out:
+
+| | | |
+|---|---|---|
+| **35** | **nested** | `Lean.Syntax`, `Lean.IR.IRType`, `Lean.PersistentHashMap.Node`, `Lean.Meta.DiscrTree.Trie` |
+| 7 | mutual, no nesting | `Lean.Meta.Grind.Arith.Linear.EqCnstr` (7 types), `RingIneqCnstr` (2) |
+| 3 | both | `Lean.Meta.Grind.Arith.Cutsat.EqCnstr` (12 types), `Lean.Compiler.LCNF.Alt` (4) |
+
+**Nesting is 78% of it.** "Implement real mutual inductive support" would move 7 families of 45.
+
+That does not make mutual support the wrong thing to build first — compiling a nested declaration
+to auxiliary types *produces a mutual block*, so mutual generation is the prerequisite either way.
+It makes the ordering a means rather than the goal, and it means the honest progress metric for
+that work is families-still-trusted, not whether mutual is "done".
+
 ### 106 recursor differences, and none of them is a disagreement
 
 Every one of the 106 is **definitionally equal** to Lean's, and so are all 22 on `Init`. The
