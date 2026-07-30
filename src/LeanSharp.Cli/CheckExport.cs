@@ -410,6 +410,12 @@ public static class CheckExport
         Console.WriteLine($"Budget    {budget,7:N0}   exceeded their fuel");
         Console.WriteLine($"Depth     {tc.MaxDefEqDepthSeen,7:N0}   deepest IsDefEq nesting " +
                           $"(limit {tc.MaxDefEqDepth:N0})");
+        // Reported next to it because the two are unrelated and only one of them has ever been
+        // the thing that ran out. Whnf nests through iota, projection and literal folding, none
+        // of which the fuel budget can see, and on the full `Lean` environment that reached
+        // 179,316 frames and killed the process outright.
+        Console.WriteLine($"Whnf      {tc.MaxWhnfDepthSeen,7:N0}   deepest Whnf nesting " +
+                          $"(limit {tc.MaxWhnfDepth:N0})");
         // How much of the arena is the library, and how much is reduction debris that outlived
         // the declaration that made it. The arena is append-only and globally hash-consed, so
         // every intermediate term from every whnf survives to the end of the run; this is the
