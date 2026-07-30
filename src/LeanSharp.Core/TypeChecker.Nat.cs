@@ -64,29 +64,57 @@ public sealed partial class TypeChecker
         // the comparison fail and the declaration be *rejected*, which is the EXHAUSTED-versus-
         // FALSE conflation the conformance protocol exists to prevent. The verdict is unchanged
         // from before the guard; only the time taken to reach it is.
-        if (v > MaxUnaryExpansion)
+        if (MaxUnaryExpansion is { } cap && v > cap)
             throw new BudgetExceededException(
                 $"Refusing to expand the numeral {v} one constructor at a time; " +
-                $"the limit is {MaxUnaryExpansion:N0}.");
+                $"the limit is {cap}.");
+
+        // Machine-word path first. `v - 1` on a BigInteger allocates, and this is the step a
+        // unary walk repeats millions of times — the walks are where half of the run's 156 GB
+        // of allocation comes from. Every numeral that a walk of any feasible length can reach
+        // fits in a ulong, so the BigInteger path is for literals nothing will ever unfold.
+        ExprId succ = _a.Const(_nat.Succ, ReadOnlySpan<LevelId>.Empty);
+        if (!lit.IsBig)
+        {
+            ulong small = lit.Small;
+            result = small == 0
+                ? _a.Const(_nat.Zero, ReadOnlySpan<LevelId>.Empty)
+                : _a.App(succ, _a.NatLit(small - 1));
+            return true;
+        }
 
         result = v.IsZero
             ? _a.Const(_nat.Zero, ReadOnlySpan<LevelId>.Empty)
-            : _a.App(_a.Const(_nat.Succ, ReadOnlySpan<LevelId>.Empty), _a.NatLit(v - 1));
+            : _a.App(succ, _a.NatLit(v - 1));
 
         return true;
     }
 
     /// <summary>
-    /// The largest numeral this kernel will rewrite one constructor deep.
+    /// The largest numeral this kernel will rewrite one constructor deep. Unbounded by default.
     /// </summary>
     /// <remarks>
-    /// A cost guard, not a semantic one. Anything above it would need more successor steps than
-    /// a declaration's whole budget allows, so the only question is whether exhaustion is
-    /// reported in a millisecond or in a minute. Ten million is far above every numeral real
-    /// proofs unfold — the largest chain observed on `Init` outside the pathological four is
-    /// **one** — and far below `Int32.size`, which is where the pathology starts.
+    /// <para>
+    /// Kept, and disabled, because the measurement is worth more than the code. The reasoning was
+    /// that no real proof unfolds a large numeral, so refusing above a threshold would cut the
+    /// four pathological declarations' cost without changing any verdict. **That is false.** At a
+    /// threshold of ten million, `Init` went from 57,335 checked and 4 exhausted to 53,304 checked
+    /// and 230 exhausted: 226 declarations legitimately walk more than ten million successors and
+    /// previously completed inside their fifty-million-step budget.
+    /// </para>
+    /// <para>
+    /// So the corpus does large unary walks as ordinary business, and there is no obvious
+    /// threshold separating "pathological" from "merely expensive" — the four start at
+    /// 2,147,483,648 and the legitimate cases reach at least ten million, but the distribution
+    /// between those points is unmeasured. Finding it out is the prerequisite for using this.
+    /// </para>
     /// </remarks>
-    public BigInteger MaxUnaryExpansion { get; set; } = 10_000_000;
+    /// <para>
+    /// Null means unbounded, and it must be null rather than a very large number. A first attempt
+    /// at "disabled" used 2^64, which `Init` still exceeds — it has `UInt64` and `BitVec` literals
+    /// above that — so the guard went on quietly firing and cost twelve more declarations.
+    /// </para>
+    public BigInteger? MaxUnaryExpansion { get; set; }
 
     /// <summary>Collapses a constructor application back into a literal, when it is one.</summary>
     /// <remarks>

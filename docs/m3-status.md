@@ -238,10 +238,12 @@ The plan asks for **≤1.5× the C++ kernel single-threaded**. Measured against
 9×** (median 498s against 53s; both spreads are wide, see
 [`performance.md`](performance.md)).
 
-Nearly half of that is four declarations. Removing the F-004 pathology takes the run from 498s to
-266s, so **47% of the wall clock is spent on 4 declarations out of 57,370** — which promotes
-[#26](performance.md#where-the-time-goes) from a conformance curiosity to the top performance
-item. The remaining library checks at roughly 5×.
+Where that time goes is **largely unidentified**. The run allocates 156 GB against an arena that
+retains 130 MB, and four plausible explanations for it — server-versus-workstation GC, `SpineOf`
+list growth, and two `BigInteger` hot paths — were each implemented and each measured as no
+change. Large unary `Nat` reduction is clearly part of the cost, but it is not confined to the
+four exhausted declarations: at least 226 more legitimately walk over ten million successors and
+finish inside budget. The next step is a profiler rather than another hypothesis.
 
 Scaling is the deeper problem: Lean goes ~1s → 53s between `Init.Core` and `Init`, we go 0.6s →
 498s. We are nominally *faster* on the small corpus, where `leanchecker` is startup-dominated.
