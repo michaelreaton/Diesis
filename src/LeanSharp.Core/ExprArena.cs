@@ -146,6 +146,12 @@ public sealed class ExprArena
 
     public int Count => _count;
 
+    /// <summary>How many times a non-empty universe list was interned, each costing an array.</summary>
+    public long InternLevelListCalls { get; private set; }
+
+    /// <summary>How many node blocks were allocated. Each is <c>_blockSize</c> nodes wide.</summary>
+    public long BlocksAllocated { get; private set; }
+
     public LevelArena Levels => _levels;
 
     /// <summary>Number of 20-byte node slots currently allocated across all blocks.</summary>
@@ -600,7 +606,14 @@ public sealed class ExprArena
         int block = _count >> _blockShift;
         if (block >= _blocks.Length)
             Array.Resize(ref _blocks, _blocks.Length * 2);
-        _blocks[block] ??= new Node[_blockSize];
+
+        // Counted: rollback releases blocks past the mark, so a workload that repeatedly crosses
+        // a block boundary and rolls back would reallocate a 1.3 MB array each time.
+        if (_blocks[block] is null)
+        {
+            BlocksAllocated++;
+            _blocks[block] = new Node[_blockSize];
+        }
 
         _blocks[block][_count & _blockMask] = node;
         _count++;
@@ -634,6 +647,10 @@ public sealed class ExprArena
     private uint InternLevelList(ReadOnlySpan<LevelId> levels)
     {
         if (levels.Length == 0) return 0;
+
+        // Counted because this allocates an array purely to build a dictionary key, on a path
+        // taken by every constant with universe parameters — which is most of them.
+        InternLevelListCalls++;
 
         var key = new LevelListKey(levels.ToArray());
         if (_levelListIntern.TryGetValue(key, out uint existing))

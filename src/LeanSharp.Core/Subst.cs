@@ -120,8 +120,25 @@ public static class Subst
     public static ExprId Instantiate1(ExprArena a, ExprId body, ExprId arg)
     {
         ArgumentNullException.ThrowIfNull(a);
+        Instantiate1Calls++;
         return Traverse(a, body, new Instantiator([arg]));
     }
+
+    /// <summary>
+    /// Whether the traversal stacks are reused. On by default; off makes the before-and-after
+    /// comparison possible inside one binary, which matters because wall clock on a busy machine
+    /// swings far more than the effect being measured.
+    /// </summary>
+    public static bool PoolStacks { get; set; } = true;
+
+    /// <summary>Exact call counts, for attributing allocation without sampling.</summary>
+    public static long Instantiate1Calls { get; private set; }
+
+    /// <inheritdoc cref="Instantiate1Calls"/>
+    public static long TraverseCalls { get; private set; }
+
+    /// <inheritdoc cref="Instantiate1Calls"/>
+    public static long TraverseFallbackCalls { get; private set; }
 
     /// <summary>Shifts every loose bound variable up by <paramref name="amount"/>.</summary>
     public static ExprId Lift(ExprArena a, ExprId e, int amount)
@@ -175,9 +192,13 @@ public static class Subst
         // argument it substitutes, and `Lift` is another traversal. A single shared pair of
         // stacks would be corrupted by the inner call. Beyond the pooled depth it falls back to
         // allocating, so correctness does not depend on the bound being generous enough.
-        int slot = _nesting;
+        TraverseCalls++;
+
+        int slot = PoolStacks ? _nesting : PoolDepth;
         Stack<(ExprId Node, int Depth, Stage Stage)> work;
         Stack<ExprId> results;
+
+        if (slot >= PoolDepth) TraverseFallbackCalls++;
 
         if (slot < PoolDepth)
         {

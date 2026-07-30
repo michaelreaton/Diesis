@@ -312,6 +312,27 @@ public sealed partial class TypeChecker
         return true;
     }
 
+    /// <summary>
+    /// The head of an application spine and how many arguments it has, without allocating.
+    /// </summary>
+    /// <remarks>
+    /// Most callers of <see cref="SpineOf"/> reject on the head alone — iota wants a recursor,
+    /// projection wants a constructor, eta wants a specific one — and only a small minority go on
+    /// to read the arguments. Building the list first meant 264 million allocations per library
+    /// for a question answered by walking the spine and looking at what is underneath.
+    /// </remarks>
+    private ExprId SpineHead(ExprId e, out int argCount)
+    {
+        int n = 0;
+        while (_a.Kind(e) == ExprKind.App)
+        {
+            n++;
+            e = _a.AppFn(e);
+        }
+        argCount = n;
+        return e;
+    }
+
     private (ExprId Head, List<ExprId> Args) SpineOf(ExprId e)
     {
         // Measured first, then filled backwards. Growing a list from empty reallocates its

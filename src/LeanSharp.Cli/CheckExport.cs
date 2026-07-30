@@ -127,6 +127,12 @@ public static class CheckExport
             Console.WriteLine("  keeping reduction debris (LEANSHARP_ROLLBACK=0)");
         }
 
+        if (Environment.GetEnvironmentVariable("LEANSHARP_NOPOOL") is not null)
+        {
+            Subst.PoolStacks = false;
+            Console.WriteLine("  substitution stacks not pooled");
+        }
+
         int loadedNodes = file.Exprs.Count;
 
         int assumed = 0, checkedOk = 0, failed = 0, budget = 0;
@@ -421,6 +427,10 @@ public static class CheckExport
         Console.WriteLine($"  calls: WhnfCore {tc.WhnfCoreCalls:N0}, InferCore {tc.InferCoreCalls:N0}, " +
                           $"IsDefEqCore {tc.IsDefEqCoreCalls:N0}, SpineOf {tc.SpineOfCalls:N0} " +
                           $"(avg {(tc.SpineOfCalls == 0 ? 0 : (double)tc.SpineOfArgs / tc.SpineOfCalls):F1} args)");
+        Console.WriteLine($"  calls: Traverse {Subst.TraverseCalls:N0} (pool miss {Subst.TraverseFallbackCalls:N0}), " +
+                          $"Instantiate1 {Subst.Instantiate1Calls:N0}, " +
+                          $"InternLevelList {file.Exprs.InternLevelListCalls:N0}, " +
+                          $"arena blocks {file.Exprs.BlocksAllocated:N0}");
         Console.WriteLine($"  reader {readerAlloc / gb:F1} GB, " +
                           $"unattributed {(GC.GetTotalAllocatedBytes(false) - readerAlloc - tc.AllocEnsureSort
                               - tc.AllocInfer - tc.AllocIsDefEq - tc.AllocHeight - tc.AllocRollback) / gb:F1} GB");
@@ -445,8 +455,13 @@ public static class CheckExport
         }
         if (budgetNames.Count > 0)
             Console.WriteLine($"  {string.Join(", ", budgetNames.GetRange(0, Math.Min(12, budgetNames.Count)))}");
-        Console.WriteLine($"Total     {total,7:N0}   in {sw.Elapsed.TotalSeconds:F1}s " +
-                          $"({total / Math.Max(sw.Elapsed.TotalSeconds, 1e-9):N0}/s)");
+        // CPU time alongside wall clock. Wall clock on a machine running other work has been
+        // swinging 403-957s across identical runs, which is too noisy to judge a change by; CPU
+        // time is far less sensitive to contention and is the number to compare.
+        TimeSpan cpu = Process.GetCurrentProcess().TotalProcessorTime;
+        Console.WriteLine($"Total     {total,7:N0}   in {sw.Elapsed.TotalSeconds:F1}s wall " +
+                          $"({total / Math.Max(sw.Elapsed.TotalSeconds, 1e-9):N0}/s), " +
+                          $"{cpu.TotalSeconds:F1}s CPU");
         Console.WriteLine();
 
         Console.WriteLine($"Inductives checked   {inductivesChecked,6:N0}   " +

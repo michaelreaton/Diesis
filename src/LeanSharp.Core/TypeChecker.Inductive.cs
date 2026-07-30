@@ -63,12 +63,16 @@ public sealed partial class TypeChecker
     {
         result = default;
 
-        (ExprId head, List<ExprId> args) = SpineOf(e);
+        // Head first. Iota is attempted on every term weak-head-normalized, and all but a small
+        // fraction are not a saturated recursor application at all — the argument list built for
+        // those was allocated and discarded.
+        ExprId head = SpineHead(e, out int argCount);
         if (_a.Kind(head) != ExprKind.Const) return false;
 
         RecursorMeta? rec = FindRecursor(_a.ConstName(head));
-        if (rec is null || args.Count < rec.Arity) return false;
+        if (rec is null || argCount < rec.Arity) return false;
 
+        (_, List<ExprId> args) = SpineOf(e);
         ExprId major = Whnf(args[rec.MajorPosition]);
 
         // A recursor applied to a numeral must still compute, so the literal is rewritten
