@@ -56,16 +56,19 @@ public static class Subst
             if (index < (uint)depth)
             {
                 // Bound by a binder the traversal has entered; untouched.
+                InstantiateInert++;
                 result = e;
             }
             else if (index - (uint)depth < (uint)args.Length)
             {
                 // The argument moves under `depth` binders, so its own loose variables lift.
+                InstantiateSubstituted++;
                 result = Lift(a, args[(int)(index - (uint)depth)], depth);
             }
             else
             {
                 // Points past the substituted window; close the gap the arguments left.
+                InstantiateRenumbered++;
                 result = a.BVar(index - (uint)args.Length);
             }
 
@@ -199,6 +202,24 @@ public static class Subst
 
     /// <inheritdoc cref="AbstractHits"/>
     public static long AbstractFVarsSeen { get; private set; }
+
+    /// <summary>
+    /// What instantiation did at each bound variable it reached.
+    /// </summary>
+    /// <remarks>
+    /// Substituted and renumbered are both real work — the second is why a subterm must be
+    /// rebuilt even when it contains none of the arguments. Inert means the variable was bound
+    /// inside the traversal and nothing happened. A large inert share would mean the skip test
+    /// is letting the walk into subtrees it need not enter; a small one means the remaining
+    /// traversal is necessary and only a different representation could remove it.
+    /// </remarks>
+    public static long InstantiateSubstituted { get; private set; }
+
+    /// <inheritdoc cref="InstantiateSubstituted"/>
+    public static long InstantiateRenumbered { get; private set; }
+
+    /// <inheritdoc cref="InstantiateSubstituted"/>
+    public static long InstantiateInert { get; private set; }
 
     /// <summary>
     /// Whether the traversal stacks are reused. On by default; off makes the before-and-after

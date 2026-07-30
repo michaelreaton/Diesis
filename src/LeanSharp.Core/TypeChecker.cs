@@ -591,10 +591,16 @@ public sealed partial class TypeChecker
                 var infos = new List<BinderInfo>();
                 var fvars = new List<uint>();
 
+                // Each domain is instantiated with the variables collected so far, and the body
+                // exactly once at the end. Instantiating the whole remaining body at every
+                // binder — which is what one-at-a-time does — re-traverses it once per binder
+                // and is quadratic in depth, the same defect as abstracting one at a time.
+                var locals = new List<ExprId>();
+
                 ExprId cur = e;
                 while (_a.Kind(cur) == ExprKind.Lam)
                 {
-                    ExprId dom = _a.BindingDomain(cur);
+                    ExprId dom = InstantiateRev(_a.BindingDomain(cur), locals);
                     EnsureSort(dom);
 
                     ExprId local = PushLocal(dom);
@@ -602,12 +608,13 @@ public sealed partial class TypeChecker
                     domains.Add(dom);
                     infos.Add(_a.Binder(cur));
                     fvars.Add(_a.FVarId(local));
+                    locals.Add(local);
 
-                    cur = Subst.Instantiate1(_a, _a.BindingBody(cur), local);
+                    cur = _a.BindingBody(cur);
                 }
 
                 Span<uint> ids = CollectionsMarshal.AsSpan(fvars);
-                ExprId result = Subst.Abstract(_a, Infer(cur), ids);
+                ExprId result = Subst.Abstract(_a, Infer(InstantiateRev(cur, locals)), ids);
 
                 // Each domain was instantiated with the free variables of the binders outside
                 // it, so it is abstracted against exactly that prefix — which is what the
@@ -623,16 +630,30 @@ public sealed partial class TypeChecker
 
             case ExprKind.ForallE:
             {
-                ExprId domain = _a.BindingDomain(e);
-                LevelId domainLevel = EnsureSort(domain);
+                // The whole pi telescope, for the same reason as the lambda case: instantiating
+                // the remaining body at every binder re-traverses it once per binder. Domains
+                // are instantiated individually — they are small — and the body once at the end.
+                var levels = new List<LevelId>();
+                var locals = new List<ExprId>();
 
-                ExprId fv = PushLocal(domain);
-                ExprId body = Subst.Instantiate1(_a, _a.BindingBody(e), fv);
-                LevelId bodyLevel = EnsureSort(body);
+                ExprId cur = e;
+                while (_a.Kind(cur) == ExprKind.ForallE)
+                {
+                    ExprId dom = InstantiateRev(_a.BindingDomain(cur), locals);
+                    levels.Add(EnsureSort(dom));
+                    locals.Add(PushLocal(dom));
+                    cur = _a.BindingBody(cur);
+                }
+
+                LevelId level = EnsureSort(InstantiateRev(cur, locals));
 
                 // imax is what makes Prop impredicative: a forall landing in Prop stays in
-                // Prop no matter how large its domain.
-                return _a.Sort(_lv.IMax(domainLevel, bodyLevel));
+                // Prop no matter how large its domain. Folded outwards so the nesting matches
+                // the one-at-a-time version exactly.
+                for (int i = levels.Count - 1; i >= 0; i--)
+                    level = _lv.IMax(levels[i], level);
+
+                return _a.Sort(level);
             }
 
             case ExprKind.LetE:
@@ -877,6 +898,25 @@ public sealed partial class TypeChecker
 
     /// <summary>Reusable buffer for the reversed beta-reduction argument window.</summary>
     private readonly List<ExprId> _betaArgs = [];
+
+    /// <summary>
+    /// Instantiates a term's outermost bound variables with the given locals, innermost last.
+    /// </summary>
+    /// <remarks>
+    /// Reversed on the way in: under <c>n</c> binders the innermost is bound variable 0, and it
+    /// was introduced by the last local collected. Returns the term untouched when there is
+    /// nothing to instantiate, which is the common case at the head of a telescope.
+    /// </remarks>
+    private ExprId InstantiateRev(ExprId e, List<ExprId> locals)
+    {
+        if (locals.Count == 0) return e;
+
+        _revArgs.Clear();
+        for (int i = locals.Count - 1; i >= 0; i--) _revArgs.Add(locals[i]);
+        return Subst.Instantiate(_a, e, CollectionsMarshal.AsSpan(_revArgs));
+    }
+
+    private readonly List<ExprId> _revArgs = [];
     /// <summary>
     /// How deep the normalize-both-sides fallback may nest. Settable so it can be switched
     /// off and the difference measured.

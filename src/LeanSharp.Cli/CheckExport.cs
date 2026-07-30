@@ -449,6 +449,12 @@ public static class CheckExport
                           $"{Subst.AbstractFVarsSeen:N0} free variables seen over " +
                           $"{Subst.StepsAbstract:N0} nodes walked " +
                           $"({(Subst.StepsAbstract == 0 ? 0 : 100.0 * Subst.AbstractHits / Subst.StepsAbstract):F4}% productive)");
+        long instSteps = Subst.StepsInstantiate + Subst.StepsInstantiate1;
+        long instWork = Subst.InstantiateSubstituted + Subst.InstantiateRenumbered;
+        Console.WriteLine($"  Instantiate: {Subst.InstantiateSubstituted:N0} substituted, " +
+                          $"{Subst.InstantiateRenumbered:N0} renumbered, {Subst.InstantiateInert:N0} inert, " +
+                          $"over {instSteps:N0} nodes " +
+                          $"({(instSteps == 0 ? 0 : 100.0 * instWork / instSteps):F2}% productive)");
         long wT = tc.WhnfCacheHits + tc.WhnfCacheMisses, dT = tc.DefEqCacheHits + tc.DefEqCacheMisses;
         Console.WriteLine($"  CACHE: whnf {tc.WhnfCacheHits:N0}/{wT:N0} " +
                           $"({(wT == 0 ? 0 : 100.0 * tc.WhnfCacheHits / wT):F1}% hit), " +
