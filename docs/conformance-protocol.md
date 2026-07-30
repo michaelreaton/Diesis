@@ -296,9 +296,50 @@ exporter should emit recursor parameter domains in the form Lean generated them.
 an independent checker can regenerate recursors that are definitionally correct but not
 syntactically identical, and any conformance claim at level L4 has to say so.
 
-*Discovered by regenerating recursors and comparing against the exported ones, then checking
-the two classes of mismatch against each other — they point in opposite directions, which is
-what ruled out every rule expressible over the data.*
+#### Measured: every difference is spelling, on both corpora
+
+"Definitionally correct but not syntactically identical" was the expectation. It is now the
+measurement. Comparing each regenerated recursor type against the exported one *twice* — once for
+syntactic identity, which hash-consing makes a pointer compare, and once for definitional
+equality:
+
+| corpus | recursors | syntactically identical | differing | **of those, defeq** | **not defeq** |
+|---|---|---|---|---|---|
+| `Init` | 614 | 592 | 22 | **22** | **0** |
+| `Lean` | 2,778 | 2,672 | 106 | **106** | **0** |
+
+**There is no recursor disagreement on either corpus.** The differences are all presentation, and
+they fall into a handful of shapes — ours first, Lean's second:
+
+```
+41  kind ForallE vs App          Std.Sat.AIG.rec, Std.Sat.AIG.Ref.rec
+34  kind App vs Const            Lean.SourceInfo.rec, Std.Format.rec
+11  kind Const vs App            Rat.rec, Float.Model.Format.rec
+ 5  kind Proj vs App             Std.Do.SPred.Tactic.HasFrame.rec
+ 4  kind App vs ForallE          LawfulGetElem.rec, Lean.Grind.Ring.rec
+ 4  binder annotation Default vs Implicit
+ 4  kind App vs LetE             Std.Packages.LinearOrderOfLEArgs.rec
+ 1  binder annotation Implicit vs InstImplicit
+ 1  kind App vs BVar             Lean.MonadTrace.rec
+ 1  different constants          Lean.Quote.rec
+```
+
+Every one is a fold/unfold pair or a binder annotation — exactly the signature of a domain that
+was normalized on one side and not the other. Nothing here is a different *type*.
+
+Two things this does **not** establish, both of which matter for a conformance claim:
+
+- **The judge is this kernel.** `IsDefEq` returning true is our own verdict, so a defeq
+  implementation that was too permissive would report exactly this. The check that would close
+  that gap is the naive reference kernel, which normalizes fully and shares no strategy with the
+  fast one; running it over these 106 pairs is the honest next step.
+- **The binder-annotation differences are not defeq questions at all.** Annotations do not affect
+  definitional equality, so `IsDefEq` cannot see them and reports equal regardless. Those five
+  cases are genuinely unexamined, and the number to quote for them is five, not zero.
+
+*The earlier note that these included "an uncharacterized universe mismatch" was wrong: there is
+no universe shape in either breakdown. The shape histogram was being collected and never printed,
+so 106 differences read as one number for as long as nobody looked.*
 
 ---
 
