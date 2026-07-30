@@ -3,7 +3,58 @@
 The plan's target: **≤1.5× the C++ kernel single-threaded**, with the C++ kernel at 1.0× and
 Lean4Lean at 1.2–1.5× as reference points.
 
-**We are roughly 9× slower.** That is far off, and roughly half of it is four declarations.
+**We were ~9×. We are now ~4.1×.** Everything below is measured on all of `Init` with every
+verdict identical — 57,335 checked, 12 failed, 4 exhausted, depth 93, 614 inductives, 592
+recursors, 0 K-flag disagreements.
+
+| | start | now |
+|---|---|---|
+| Traversal steps | ~32 billion | **2.04 billion** (−94%) |
+| Allocated | 156.2 GB | **37.6 GB** (−76%) |
+| Peak working set | 10,697 MB | **2,383 MB** (−78%) |
+| Wall clock | 456–957s | **215.9s** |
+| CPU | ~480s | **194.7s** |
+| vs Lean's kernel | ~9× | **~4.1×** |
+
+## The five changes that did it
+
+All five were found by attribution, and none was the thing that seemed likely beforehand.
+
+| Change | Effect |
+|---|---|
+| Pool `Subst.Traverse`'s two per-call stacks | allocation −72% |
+| Depth-aware skip in instantiation and lifting | traversal steps −33% |
+| Batched beta reduction (`instantiateRev`) | steps −37%, `Instantiate1` calls −79% |
+| Infer lambda telescopes in one pass | steps −68%, worst declaration −74% |
+| Skip abstraction by free-variable range | **abstraction steps −99.8%** |
+| Instantiate telescopes once, not per binder | steps −23%, worst declaration −51% |
+
+The through-line is that four of them are the *same defect in different places*: doing per-binder
+or per-argument what can be done once for the whole telescope. Each is quadratic in nesting depth,
+and each was invisible until the right quantity was counted.
+
+## The method, which mattered more than any single fix
+
+Six hypothesis-driven attempts failed before any of this worked (see the negative results below).
+What worked was a chain of attribution, each step narrowing the last:
+
+1. **Counts → steps.** Call counts said `Traverse` ran 123 million times; step counts said it
+   visited *2 billion nodes*. A count is not a cost.
+2. **Per declaration.** One **accepted** declaration,
+   `WellFounded.partialExtrinsicFix₃_eq_partialExtrinsicFix`, was 92% of all traversal work — a
+   477× outlier over the runner-up. This overturned the hypothesis it was built to test, and
+   capping per-declaration work as planned would have turned the corpus's most expensive
+   legitimate proof into a spurious EXHAUSTED.
+3. **Per substitution kind.** `Abstract` was 91% of it — not beta, not lifting.
+4. **Per call site.** `Infer`'s lambda case abstracted once per binder.
+5. **Per productivity.** Abstraction walked 6,909,480,938 nodes for 2,028,281 rewrites —
+   **0.03% productive**. That number turned "make the walk faster" into "do not take the walk",
+   which is the fix that mattered.
+
+Instantiation was measured the same way and came back **0 inert, 0 renumbered** — a perfectly
+tight skip, and the remaining traversal is the ancestor spines that must be rebuilt above 280
+million leaf substitutions. That is structural to eager substitution, which is also what Lean
+does.
 
 ---
 
@@ -164,7 +215,30 @@ CPU time was stable to 2% earlier in the session (136.9 / 137.8 / 135.1s) and la
 machine did. Timing differences smaller than about 2× cannot be established here, which is why the
 claims below lean on allocation, a deterministic count, rather than on the clock.
 
-### Where the time actually goes is still unknown
+### What is left
+
+The profile after the six changes:
+
+```
+Instantiate    1,735,555,219 steps   (85%)   13.8% productive, 0 inert, 0 renumbered
+Instantiate1     292,293,552
+Lift             157,820,725
+Abstract          14,776,998
+intern probe   1,743,639,033 steps           1.25 per call — the table is healthy
+```
+
+Instantiation is now 99% of traversal and its skip test is provably tight: every bound variable it
+reaches is a target. The 86% of nodes that are not leaves are the spines that must be rebuilt to
+replace those leaves, which eager substitution requires by construction. Removing that needs a
+different term representation — lazy or explicit substitutions — which Lean does not use either,
+so it is a research change rather than an optimization.
+
+The remaining ~4× against Lean is therefore not another quadratic. It is constant factors:
+hash-consing every rebuilt node, cache-miss behaviour on a chunked arena, and C# against C++.
+Establishing which would need a sampling CPU profiler on a quiet machine (#30) — timing
+differences below ~2× cannot be resolved on the machine used here.
+
+### Where the time went before this work
 
 Two large, deterministic reductions produced almost no change in CPU:
 

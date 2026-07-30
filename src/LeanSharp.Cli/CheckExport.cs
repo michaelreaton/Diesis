@@ -431,6 +431,39 @@ public static class CheckExport
                           $"Instantiate1 {Subst.Instantiate1Calls:N0}, " +
                           $"InternLevelList {file.Exprs.InternLevelListCalls:N0}, " +
                           $"arena blocks {file.Exprs.BlocksAllocated:N0}");
+        Console.WriteLine($"  WORK: Traverse steps {Subst.TraverseSteps:N0} " +
+                          $"({(Subst.TraverseCalls == 0 ? 0 : (double)Subst.TraverseSteps / Subst.TraverseCalls):F1}/call), " +
+                          $"intern probe steps {file.Exprs.ProbeSteps:N0} " +
+                          $"({(file.Exprs.ProbeCalls == 0 ? 0 : (double)file.Exprs.ProbeSteps / file.Exprs.ProbeCalls):F2}/call)");
+        Console.WriteLine($"  WORK: worst ACCEPTED declaration {tc.MaxTraverseStepsAccepted:N0} steps " +
+                          $"({file.Names.Format(tc.MaxTraverseStepsAcceptedName)})");
+        Console.WriteLine($"  WORK: second worst {tc.SecondTraverseStepsAccepted:N0} steps " +
+                          $"({file.Names.Format(tc.SecondTraverseStepsAcceptedName)})");
+        Console.WriteLine($"  WORK by kind: Instantiate {Subst.StepsInstantiate:N0}, " +
+                          $"Instantiate1 {Subst.StepsInstantiate1:N0}, " +
+                          $"Lift {Subst.StepsLift:N0}, Abstract {Subst.StepsAbstract:N0}");
+        Console.WriteLine($"  Abstract: {Subst.AbstractCalls:N0} calls, {Subst.AbstractVars:N0} vars, " +
+                          $"{(Subst.AbstractCalls == 0 ? 0 : (double)Subst.StepsAbstract / Subst.AbstractCalls):F0} steps/call, " +
+                          $"{(Subst.AbstractCalls == 0 ? 0 : (double)Subst.AbstractVars / Subst.AbstractCalls):F1} vars/call");
+        Console.WriteLine($"  Abstract: {Subst.AbstractHits:N0} rewrites from " +
+                          $"{Subst.AbstractFVarsSeen:N0} free variables seen over " +
+                          $"{Subst.StepsAbstract:N0} nodes walked " +
+                          $"({(Subst.StepsAbstract == 0 ? 0 : 100.0 * Subst.AbstractHits / Subst.StepsAbstract):F4}% productive)");
+        long instSteps = Subst.StepsInstantiate + Subst.StepsInstantiate1;
+        long instWork = Subst.InstantiateSubstituted + Subst.InstantiateRenumbered;
+        Console.WriteLine($"  Instantiate: {Subst.InstantiateSubstituted:N0} substituted, " +
+                          $"{Subst.InstantiateRenumbered:N0} renumbered, {Subst.InstantiateInert:N0} inert, " +
+                          $"over {instSteps:N0} nodes " +
+                          $"({(instSteps == 0 ? 0 : 100.0 * instWork / instSteps):F2}% productive)");
+        long wT = tc.WhnfCacheHits + tc.WhnfCacheMisses, dT = tc.DefEqCacheHits + tc.DefEqCacheMisses;
+        Console.WriteLine($"  CACHE: whnf {tc.WhnfCacheHits:N0}/{wT:N0} " +
+                          $"({(wT == 0 ? 0 : 100.0 * tc.WhnfCacheHits / wT):F1}% hit), " +
+                          $"defeq {tc.DefEqCacheHits:N0}/{dT:N0} " +
+                          $"({(dT == 0 ? 0 : 100.0 * tc.DefEqCacheHits / dT):F1}% hit)");
+        long iT = tc.InferCacheHits + tc.InferCacheMisses;
+        Console.WriteLine($"  CACHE: infer {tc.InferCacheHits:N0}/{iT:N0} " +
+                          $"({(iT == 0 ? 0 : 100.0 * tc.InferCacheHits / iT):F1}% hit), " +
+                          $"proof-irrelevance checks {tc.ProofIrrelevanceChecks:N0}");
         Console.WriteLine($"  reader {readerAlloc / gb:F1} GB, " +
                           $"unattributed {(GC.GetTotalAllocatedBytes(false) - readerAlloc - tc.AllocEnsureSort
                               - tc.AllocInfer - tc.AllocIsDefEq - tc.AllocHeight - tc.AllocRollback) / gb:F1} GB");

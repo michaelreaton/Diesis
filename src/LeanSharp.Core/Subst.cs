@@ -27,7 +27,14 @@ public static class Subst
     private interface INodeMap
     {
         /// <summary>True when the subtree is provably unchanged and need not be entered.</summary>
-        bool Skip(ExprArena a, ExprId e);
+        /// <remarks>
+        /// Takes the traversal depth, which is what makes it worth asking. A subterm whose loose
+        /// bound variables all sit below the current depth is bound by binders the traversal has
+        /// already entered — substitution and lifting both leave it exactly as it is — so the
+        /// whole subtree can be returned untouched. Without the depth the test can only recognise
+        /// closed terms, which is a far smaller set.
+        /// </remarks>
+        bool Skip(ExprArena a, ExprId e, int depth);
 
         /// <summary>Rewrites a leaf. Returns false to fall through to structural traversal.</summary>
         bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result);
@@ -36,7 +43,10 @@ public static class Subst
     /// <summary>Replaces loose bvars 0..n-1 with the given arguments.</summary>
     private readonly struct Instantiator(ExprId[] args) : INodeMap
     {
-        public bool Skip(ExprArena a, ExprId e) => a.LooseBVars(e) == 0;
+        // LooseBVars is one past the largest loose index, so `<= depth` means every loose
+        // variable in the subtree has index < depth — the `index < depth` branch below, which
+        // returns the node unchanged. Nothing in the subtree can move.
+        public bool Skip(ExprArena a, ExprId e, int depth) => a.LooseBVars(e) <= (uint)depth;
 
         public bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result)
         {
@@ -46,16 +56,19 @@ public static class Subst
             if (index < (uint)depth)
             {
                 // Bound by a binder the traversal has entered; untouched.
+                InstantiateInert++;
                 result = e;
             }
             else if (index - (uint)depth < (uint)args.Length)
             {
                 // The argument moves under `depth` binders, so its own loose variables lift.
+                InstantiateSubstituted++;
                 result = Lift(a, args[(int)(index - (uint)depth)], depth);
             }
             else
             {
                 // Points past the substituted window; close the gap the arguments left.
+                InstantiateRenumbered++;
                 result = a.BVar(index - (uint)args.Length);
             }
 
@@ -66,7 +79,9 @@ public static class Subst
     /// <summary>Shifts loose bvars up by a fixed amount.</summary>
     private readonly struct Lifter(int amount) : INodeMap
     {
-        public bool Skip(ExprArena a, ExprId e) => amount == 0 || a.LooseBVars(e) == 0;
+        // Same reasoning as Instantiator: a loose index below depth takes the `index < depth`
+        // branch and is returned as-is, so a subtree with no index at or above depth is inert.
+        public bool Skip(ExprArena a, ExprId e, int depth) => amount == 0 || a.LooseBVars(e) <= (uint)depth;
 
         public bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result)
         {
@@ -78,21 +93,31 @@ public static class Subst
     }
 
     /// <summary>Replaces the given free variables with bound variables.</summary>
-    private readonly struct Abstractor(uint[] fvars) : INodeMap
+    private readonly struct Abstractor(uint[] fvars, uint minFVar) : INodeMap
     {
         // Note the different skip condition: abstraction targets free variables, which can
         // occur inside terms that are closed with respect to bound variables.
-        public bool Skip(ExprArena a, ExprId e) => !a.HasFVar(e);
+        //
+        // The second half is what makes it cheap. `!HasFVar` cannot tell which variables a
+        // subterm holds, so a term mentioning any free variable was entered even when it
+        // mentioned none of the targets — measured at 0.03% productive over the corpus, 6.9
+        // billion nodes walked for 2 million rewrites. Free variables are numbered in the order
+        // binders are entered, so a subtree whose largest id is below the smallest target cannot
+        // contain a target and is rejected without being entered.
+        public bool Skip(ExprArena a, ExprId e, int depth)
+            => !a.HasFVar(e) || a.MaxFVarPlus1(e) <= minFVar;
 
         public bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result)
         {
             if (a.Kind(e) != ExprKind.FVar) { result = default; return false; }
 
             uint id = a.FVarId(e);
+            AbstractFVarsSeen++;
             for (int i = 0; i < fvars.Length; i++)
             {
                 if (fvars[i] == id)
                 {
+                    AbstractHits++;
                     // Last listed variable becomes index 0, matching the order binders are
                     // reintroduced by the caller.
                     result = a.BVar((uint)(depth + fvars.Length - 1 - i));
@@ -113,7 +138,11 @@ public static class Subst
     {
         ArgumentNullException.ThrowIfNull(a);
         if (args.Length == 0) return body;
-        return Traverse(a, body, new Instantiator(args.ToArray()));
+
+        long before = TraverseSteps;
+        ExprId r = Traverse(a, body, new Instantiator(args.ToArray()));
+        StepsInstantiate += TraverseSteps - before;
+        return r;
     }
 
     /// <summary>Instantiates a single bound variable — the beta-reduction case.</summary>
@@ -121,8 +150,76 @@ public static class Subst
     {
         ArgumentNullException.ThrowIfNull(a);
         Instantiate1Calls++;
-        return Traverse(a, body, new Instantiator([arg]));
+
+        long before = TraverseSteps;
+        ExprId r = Traverse(a, body, new Instantiator([arg]));
+        StepsInstantiate1 += TraverseSteps - before;
+        return r;
     }
+
+    /// <summary>
+    /// Traversal work split by entry point.
+    /// </summary>
+    /// <remarks>
+    /// One accepted declaration accounts for 92% of the corpus's traversal steps, and knowing
+    /// <i>which kind</i> of substitution burns them decides the fix: beta reduction, recursor
+    /// instantiation, lifting under binders and abstraction have nothing in common.
+    /// </remarks>
+    public static long StepsInstantiate { get; private set; }
+
+    /// <inheritdoc cref="StepsInstantiate"/>
+    public static long StepsInstantiate1 { get; private set; }
+
+    /// <inheritdoc cref="StepsInstantiate"/>
+    public static long StepsLift { get; private set; }
+
+    /// <inheritdoc cref="StepsInstantiate"/>
+    public static long StepsAbstract { get; private set; }
+
+    /// <summary>
+    /// Abstraction calls and the total variables abstracted, to read steps-per-call.
+    /// </summary>
+    /// <remarks>
+    /// Distinguishes the two shapes that a large step count can have: many small abstractions,
+    /// which points at a caller invoking it in a loop, or few enormous ones, which points at the
+    /// terms themselves. They need opposite fixes.
+    /// </remarks>
+    public static long AbstractCalls { get; private set; }
+
+    /// <inheritdoc cref="AbstractCalls"/>
+    public static long AbstractVars { get; private set; }
+
+    /// <summary>
+    /// Free variables abstraction actually rewrote, against the nodes it walked to find them.
+    /// </summary>
+    /// <remarks>
+    /// The skip test is <c>!HasFVar</c>, which is blind to <i>which</i> variables: a subterm
+    /// holding any free variable at all is entered, even when it holds none of the targets. If
+    /// the hits are negligible against the steps, almost the whole traversal is wasted and the
+    /// fix is a sharper skip test rather than a faster walk.
+    /// </remarks>
+    public static long AbstractHits { get; private set; }
+
+    /// <inheritdoc cref="AbstractHits"/>
+    public static long AbstractFVarsSeen { get; private set; }
+
+    /// <summary>
+    /// What instantiation did at each bound variable it reached.
+    /// </summary>
+    /// <remarks>
+    /// Substituted and renumbered are both real work — the second is why a subterm must be
+    /// rebuilt even when it contains none of the arguments. Inert means the variable was bound
+    /// inside the traversal and nothing happened. A large inert share would mean the skip test
+    /// is letting the walk into subtrees it need not enter; a small one means the remaining
+    /// traversal is necessary and only a different representation could remove it.
+    /// </remarks>
+    public static long InstantiateSubstituted { get; private set; }
+
+    /// <inheritdoc cref="InstantiateSubstituted"/>
+    public static long InstantiateRenumbered { get; private set; }
+
+    /// <inheritdoc cref="InstantiateSubstituted"/>
+    public static long InstantiateInert { get; private set; }
 
     /// <summary>
     /// Whether the traversal stacks are reused. On by default; off makes the before-and-after
@@ -137,6 +234,9 @@ public static class Subst
     /// <inheritdoc cref="Instantiate1Calls"/>
     public static long TraverseCalls { get; private set; }
 
+    /// <summary>Nodes popped across all traversals — the actual work, not the call count.</summary>
+    public static long TraverseSteps { get; private set; }
+
     /// <inheritdoc cref="Instantiate1Calls"/>
     public static long TraverseFallbackCalls { get; private set; }
 
@@ -146,7 +246,11 @@ public static class Subst
         ArgumentNullException.ThrowIfNull(a);
         if (amount < 0) throw new ArgumentOutOfRangeException(nameof(amount));
         if (amount == 0) return e;
-        return Traverse(a, e, new Lifter(amount));
+
+        long before = TraverseSteps;
+        ExprId r = Traverse(a, e, new Lifter(amount));
+        StepsLift += TraverseSteps - before;
+        return r;
     }
 
     /// <summary>
@@ -157,7 +261,18 @@ public static class Subst
     {
         ArgumentNullException.ThrowIfNull(a);
         if (fvarIds.Length == 0) return e;
-        return Traverse(a, e, new Abstractor(fvarIds.ToArray()));
+
+        AbstractCalls++;
+        AbstractVars += fvarIds.Length;
+
+        uint minFVar = uint.MaxValue;
+        for (int i = 0; i < fvarIds.Length; i++)
+            if (fvarIds[i] < minFVar) minFVar = fvarIds[i];
+
+        long before = TraverseSteps;
+        ExprId r = Traverse(a, e, new Abstractor(fvarIds.ToArray(), minFVar));
+        StepsAbstract += TraverseSteps - before;
+        return r;
     }
 
     private enum Stage : byte
@@ -238,6 +353,10 @@ public static class Subst
 
         while (work.Count > 0)
         {
+            // Nodes visited, not traversals started. 123 million calls says nothing about cost
+            // if the average call visits two nodes, and everything if it visits two hundred.
+            TraverseSteps++;
+
             (ExprId n, int depth, Stage stage) = work.Pop();
 
             if (stage == Stage.Rebuild)
@@ -286,7 +405,7 @@ public static class Subst
                 continue;
             }
 
-            if (map.Skip(a, n))
+            if (map.Skip(a, n, depth))
             {
                 results.Push(n);
                 continue;

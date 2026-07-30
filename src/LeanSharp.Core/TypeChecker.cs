@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 
 namespace LeanSharp;
 
@@ -82,7 +83,52 @@ public sealed partial class TypeChecker
     public ExprArena Arena => _a;
 
     /// <summary>Resets the budget. Call once per declaration, not per query.</summary>
-    public void ResetFuel(int fuel = DefaultFuel) => _fuel = fuel;
+    public void ResetFuel(int fuel = DefaultFuel)
+    {
+        _fuel = fuel;
+        _traverseBase = Subst.TraverseSteps;
+    }
+
+    private long _traverseBase;
+
+    /// <summary>Traversal node-visits attributable to the declaration being checked.</summary>
+    /// <remarks>
+    /// The fuel budget counts weak-head and definitional-equality steps, but one of those can
+    /// drive a traversal over hundreds of nodes, so it under-measures real work by roughly two
+    /// orders of magnitude. This exposes the true figure so a work-aware limit can be set from
+    /// the measured distribution rather than guessed at.
+    /// </remarks>
+    public long TraverseStepsThisDeclaration => Subst.TraverseSteps - _traverseBase;
+
+    /// <summary>The most traversal work any single <i>accepted</i> declaration needed.</summary>
+    public long MaxTraverseStepsAccepted { get; private set; }
+
+    /// <inheritdoc cref="MaxTraverseStepsAccepted"/>
+    /// <remarks>The caller formats it; the kernel has no name table.</remarks>
+    public NameId MaxTraverseStepsAcceptedName { get; private set; }
+
+    /// <summary>Second-worst accepted declaration, to show whether the load is one outlier.</summary>
+    public long SecondTraverseStepsAccepted { get; private set; }
+
+    /// <inheritdoc cref="SecondTraverseStepsAccepted"/>
+    public NameId SecondTraverseStepsAcceptedName { get; private set; }
+
+    internal void RecordAcceptedWork(NameId name)
+    {
+        long used = TraverseStepsThisDeclaration;
+        if (used > MaxTraverseStepsAccepted)
+        {
+            SecondTraverseStepsAccepted = MaxTraverseStepsAccepted;
+            SecondTraverseStepsAcceptedName = MaxTraverseStepsAcceptedName;
+            MaxTraverseStepsAccepted = used;
+            MaxTraverseStepsAcceptedName = name;
+        }
+        else if (used > SecondTraverseStepsAccepted)
+        {
+            SecondTraverseStepsAccepted = used;
+            SecondTraverseStepsAcceptedName = name;
+        }
+    }
 
     /// <summary>
     /// The budget each declaration starts with.
@@ -168,8 +214,12 @@ public sealed partial class TypeChecker
     public ExprId Whnf(ExprId e)
     {
         if (_whnfCache.TryGetValue(e.Value, out ExprId cached))
+        {
+            WhnfCacheHits++;
             return cached;
+        }
 
+        WhnfCacheMisses++;
         ExprId start = e;
         while (true)
         {
@@ -250,12 +300,27 @@ public sealed partial class TypeChecker
 
                     if (_a.Kind(head) == ExprKind.Lam && args.Count > 0)
                     {
+                        // All the arguments at once, not one at a time. Substituting singly walks
+                        // the body once per argument, and each walk rebuilds what the previous one
+                        // just produced — for a four-argument application that is four traversals
+                        // of nearly the same term. Traversal is the kernel's dominant cost at
+                        // roughly 32 billion node visits over the corpus, so this is the loop to
+                        // collapse.
                         int i = 0;
-                        while (i < args.Count && _a.Kind(head) == ExprKind.Lam)
+                        ExprId body = head;
+                        while (i < args.Count && _a.Kind(body) == ExprKind.Lam)
                         {
-                            head = Subst.Instantiate1(_a, _a.BindingBody(head), args[i]);
+                            body = _a.BindingBody(body);
                             i++;
                         }
+
+                        // Reversed: under `i` binders the innermost is bound variable 0, and it
+                        // was bound by the *last* lambda consumed, so the last argument is the
+                        // one that replaces index 0.
+                        _betaArgs.Clear();
+                        for (int j = i - 1; j >= 0; j--) _betaArgs.Add(args[j]);
+
+                        head = Subst.Instantiate(_a, body, CollectionsMarshal.AsSpan(_betaArgs));
 
                         e = Rebuild(head, args, i);
                         progressed = true;
@@ -442,8 +507,12 @@ public sealed partial class TypeChecker
     public ExprId Infer(ExprId e)
     {
         if (_inferCache.TryGetValue(e.Value, out ExprId cached))
+        {
+            InferCacheHits++;
             return cached;
+        }
 
+        InferCacheMisses++;
         ExprId result = InferCore(e);
         _inferCache[e.Value] = result;
         return result;
@@ -511,28 +580,80 @@ public sealed partial class TypeChecker
 
             case ExprKind.Lam:
             {
-                ExprId domain = _a.BindingDomain(e);
-                EnsureSort(domain);
+                // The whole lambda telescope at once. Taken one binder at a time — infer the
+                // body, abstract the free variable, wrap a forall, and recurse outwards — the
+                // accumulated body type is re-traversed once per binder, which is quadratic in
+                // the nesting depth. Measured over the corpus, abstraction was 27.4 billion of
+                // the 30 billion traversal steps, and 92% of that sat in a single deeply nested
+                // proof.
+                var names = new List<NameId>();
+                var domains = new List<ExprId>();
+                var infos = new List<BinderInfo>();
+                var fvars = new List<uint>();
 
-                ExprId fv = PushLocal(domain);
-                ExprId bodyType = Infer(Subst.Instantiate1(_a, _a.BindingBody(e), fv));
-                ExprId abstracted = Subst.Abstract(_a, bodyType, [_a.FVarId(fv)]);
+                // Each domain is instantiated with the variables collected so far, and the body
+                // exactly once at the end. Instantiating the whole remaining body at every
+                // binder — which is what one-at-a-time does — re-traverses it once per binder
+                // and is quadratic in depth, the same defect as abstracting one at a time.
+                var locals = new List<ExprId>();
 
-                return _a.Forall(_a.BinderName(e), domain, abstracted, _a.Binder(e));
+                ExprId cur = e;
+                while (_a.Kind(cur) == ExprKind.Lam)
+                {
+                    ExprId dom = InstantiateRev(_a.BindingDomain(cur), locals);
+                    EnsureSort(dom);
+
+                    ExprId local = PushLocal(dom);
+                    names.Add(_a.BinderName(cur));
+                    domains.Add(dom);
+                    infos.Add(_a.Binder(cur));
+                    fvars.Add(_a.FVarId(local));
+                    locals.Add(local);
+
+                    cur = _a.BindingBody(cur);
+                }
+
+                Span<uint> ids = CollectionsMarshal.AsSpan(fvars);
+                ExprId result = Subst.Abstract(_a, Infer(InstantiateRev(cur, locals)), ids);
+
+                // Each domain was instantiated with the free variables of the binders outside
+                // it, so it is abstracted against exactly that prefix — which is what the
+                // one-at-a-time version did implicitly by abstracting the growing term.
+                for (int i = names.Count - 1; i >= 0; i--)
+                {
+                    ExprId dom = i > 0 ? Subst.Abstract(_a, domains[i], ids[..i]) : domains[i];
+                    result = _a.Forall(names[i], dom, result, infos[i]);
+                }
+
+                return result;
             }
 
             case ExprKind.ForallE:
             {
-                ExprId domain = _a.BindingDomain(e);
-                LevelId domainLevel = EnsureSort(domain);
+                // The whole pi telescope, for the same reason as the lambda case: instantiating
+                // the remaining body at every binder re-traverses it once per binder. Domains
+                // are instantiated individually — they are small — and the body once at the end.
+                var levels = new List<LevelId>();
+                var locals = new List<ExprId>();
 
-                ExprId fv = PushLocal(domain);
-                ExprId body = Subst.Instantiate1(_a, _a.BindingBody(e), fv);
-                LevelId bodyLevel = EnsureSort(body);
+                ExprId cur = e;
+                while (_a.Kind(cur) == ExprKind.ForallE)
+                {
+                    ExprId dom = InstantiateRev(_a.BindingDomain(cur), locals);
+                    levels.Add(EnsureSort(dom));
+                    locals.Add(PushLocal(dom));
+                    cur = _a.BindingBody(cur);
+                }
+
+                LevelId level = EnsureSort(InstantiateRev(cur, locals));
 
                 // imax is what makes Prop impredicative: a forall landing in Prop stays in
-                // Prop no matter how large its domain.
-                return _a.Sort(_lv.IMax(domainLevel, bodyLevel));
+                // Prop no matter how large its domain. Folded outwards so the nesting matches
+                // the one-at-a-time version exactly.
+                for (int i = levels.Count - 1; i >= 0; i--)
+                    level = _lv.IMax(levels[i], level);
+
+                return _a.Sort(level);
             }
 
             case ExprKind.LetE:
@@ -604,7 +725,13 @@ public sealed partial class TypeChecker
         // grows. Caching only positives was measured and changed nothing while costing about
         // a sixth of throughput.
         var key = (x.Value, y.Value);
-        if (_defEqCache.TryGetValue(key, out bool cached)) return cached;
+        if (_defEqCache.TryGetValue(key, out bool cached))
+        {
+            DefEqCacheHits++;
+            return cached;
+        }
+
+        DefEqCacheMisses++;
 
         bool result = IsDefEqCore(x, y);
         _defEqCache[key] = result;
@@ -768,6 +895,28 @@ public sealed partial class TypeChecker
     }
 
     private int _fallbackDepth;
+
+    /// <summary>Reusable buffer for the reversed beta-reduction argument window.</summary>
+    private readonly List<ExprId> _betaArgs = [];
+
+    /// <summary>
+    /// Instantiates a term's outermost bound variables with the given locals, innermost last.
+    /// </summary>
+    /// <remarks>
+    /// Reversed on the way in: under <c>n</c> binders the innermost is bound variable 0, and it
+    /// was introduced by the last local collected. Returns the term untouched when there is
+    /// nothing to instantiate, which is the common case at the head of a telescope.
+    /// </remarks>
+    private ExprId InstantiateRev(ExprId e, List<ExprId> locals)
+    {
+        if (locals.Count == 0) return e;
+
+        _revArgs.Clear();
+        for (int i = locals.Count - 1; i >= 0; i--) _revArgs.Add(locals[i]);
+        return Subst.Instantiate(_a, e, CollectionsMarshal.AsSpan(_revArgs));
+    }
+
+    private readonly List<ExprId> _revArgs = [];
     /// <summary>
     /// How deep the normalize-both-sides fallback may nest. Settable so it can be switched
     /// off and the difference measured.
@@ -818,6 +967,8 @@ public sealed partial class TypeChecker
 
     private bool IsProofIrrelevantlyEqual(ExprId x, ExprId y)
     {
+        ProofIrrelevanceChecks++;
+
         ExprId tx, ty;
         try
         {
@@ -1038,6 +1189,7 @@ public sealed partial class TypeChecker
             var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
             _env.Add(info);
             InvalidateEnvironmentCaches();
+            RecordAcceptedWork(name);
             AllocTail += GC.GetAllocatedBytesForCurrentThread() - a4;
             return info;
         }
@@ -1097,6 +1249,42 @@ public sealed partial class TypeChecker
 
     /// <inheritdoc cref="SpineOfCalls"/>
     public long IsDefEqCoreCalls { get; private set; }
+
+    /// <summary>
+    /// Reduction and equality cache effectiveness.
+    /// </summary>
+    /// <remarks>
+    /// A low hit rate here would explain a term being reduced over and over. The whnf cache
+    /// records only the term a caller asked about and its normal form — the intermediate steps
+    /// of the delta loop are not recorded, and <c>IsDefEqSpine</c> calls <c>WhnfCore</c> directly
+    /// and so never consults it at all.
+    /// </remarks>
+    public long WhnfCacheHits { get; private set; }
+
+    /// <inheritdoc cref="WhnfCacheHits"/>
+    public long WhnfCacheMisses { get; private set; }
+
+    /// <inheritdoc cref="WhnfCacheHits"/>
+    public long DefEqCacheHits { get; private set; }
+
+    /// <inheritdoc cref="WhnfCacheHits"/>
+    public long DefEqCacheMisses { get; private set; }
+
+    /// <inheritdoc cref="WhnfCacheHits"/>
+    public long InferCacheHits { get; private set; }
+
+    /// <inheritdoc cref="WhnfCacheHits"/>
+    public long InferCacheMisses { get; private set; }
+
+    /// <summary>
+    /// How often definitional equality reached the proof-irrelevance test.
+    /// </summary>
+    /// <remarks>
+    /// It infers the type of both sides, which is the most expensive thing in the comparison,
+    /// and it is tried on every pair that survives the cheaper rules. If abstraction work is
+    /// concentrated in inference, this is the likeliest caller.
+    /// </remarks>
+    public long ProofIrrelevanceChecks { get; private set; }
 
     /// <summary>
     /// Total bytes allocated inside <see cref="AddDeclaration"/>, phases included.
