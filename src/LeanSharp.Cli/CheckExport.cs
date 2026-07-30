@@ -139,6 +139,12 @@ public static class CheckExport
             Console.WriteLine("  level-substitution cache disabled");
         }
 
+        if (Environment.GetEnvironmentVariable("LEANSHARP_NOCLCACHE") is not null)
+        {
+            tc.UseConstLevelCache = false;
+            Console.WriteLine("  level-substitution cache disabled");
+        }
+
         if (Environment.GetEnvironmentVariable("LEANSHARP_SHARING") is not null)
         {
             Subst.MeasureSharing = true;
@@ -469,6 +475,7 @@ public static class CheckExport
                               $"({(ts == 0 ? 0 : 100.0 * Subst.RevisitedSteps / ts):F1}%)");
         }
 
+        Console.WriteLine($"  WORK: fuel burned {tc.FuelBurned:N0}");
         Console.WriteLine($"  WORK: level instantiation {tc.LevelInstantiationSteps:N0} steps over " +
                           $"{tc.LevelInstantiationCalls:N0} calls " +
                           $"({(tc.LevelInstantiationCalls == 0 ? 0 : (double)tc.LevelInstantiationSteps / tc.LevelInstantiationCalls):F0}/call)");

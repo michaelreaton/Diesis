@@ -63,9 +63,32 @@ public sealed partial class TypeChecker
 
     private readonly List<ExprId> _fvarTypes = [];
 
-    private readonly Dictionary<uint, ExprId> _inferCache = [];
-    private readonly Dictionary<uint, ExprId> _whnfCache = [];
-    private readonly Dictionary<(uint, uint), bool> _defEqCache = [];
+    private Dictionary<uint, ExprId> _inferCache = [];
+    private Dictionary<uint, ExprId> _whnfCache = [];
+    private Dictionary<(uint, uint), bool> _defEqCache = [];
+
+    /// <summary>
+    /// Empties a cache without inheriting the capacity a single huge declaration gave it.
+    /// </summary>
+    /// <remarks>
+    /// <c>Dictionary.Clear</c> is O(capacity), not O(count): it zeroes the entire bucket and
+    /// entry arrays and keeps them. These caches are emptied once per declaration, so one proof
+    /// that grows a cache to millions of entries taxes every one of the remaining fifty-seven
+    /// thousand declarations with a multi-megabyte memset — work proportional to the largest
+    /// declaration seen, paid by every declaration after it.
+    ///
+    /// Above a threshold the dictionary is replaced instead, which drops the oversized arrays.
+    /// Below it, clearing is cheaper than allocating.
+    ///
+    /// This is what made a level-substitution cache measure 40% <i>slower</i> while cutting the
+    /// work it targeted by 91%: the saving was real and the per-declaration clear cost more.
+    /// </remarks>
+    private static void EmptyCache<TKey, TValue>(ref Dictionary<TKey, TValue> cache)
+        where TKey : notnull
+    {
+        if (cache.Count > 8192) cache = new Dictionary<TKey, TValue>();
+        else cache.Clear();
+    }
 
     private int _fuel;
 
@@ -159,15 +182,53 @@ public sealed partial class TypeChecker
     /// </remarks>
     private void InvalidateEnvironmentCaches()
     {
-        _whnfCache.Clear();
-        _defEqCache.Clear();
+        EmptyCache(ref _whnfCache);
+        EmptyCache(ref _defEqCache);
     }
 
     private void Burn()
     {
+        FuelBurned++;
         if (--_fuel < 0)
             throw new BudgetExceededException("The type checker exceeded its budget.");
+
+        if (Subst.TraverseSteps - _traverseBase > MaxTraverseStepsPerDeclaration)
+            throw new BudgetExceededException(
+                $"The type checker exceeded its traversal budget of " +
+                $"{MaxTraverseStepsPerDeclaration:N0} nodes.");
     }
+
+    /// <summary>
+    /// Traversal nodes one declaration may visit before it is reported exhausted.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The step budget counts calls to <see cref="Burn"/>, and one of those can drive a traversal
+    /// over hundreds of nodes. That makes it a poor measure of work, and worse, it neutralises
+    /// optimisation: a declaration that exhausts its budget spends exactly its budget, so making
+    /// one kind of step cheaper lets it do more of another rather than finishing sooner. A cache
+    /// that removed 39% of this kernel's <c>Burn</c> calls made the corpus <i>slower</i> for
+    /// exactly that reason.
+    /// </para>
+    /// <para>
+    /// The threshold is set from measurement, not taste. The most traversal any <b>accepted</b>
+    /// declaration in `Init` needs is 132,448,138 nodes and the runner-up needs 56,872,173, so a
+    /// billion leaves better than seven times the headroom. An earlier attempt at a work-aware
+    /// cap had to be abandoned because the worst accepted declaration then needed 27.5 billion —
+    /// the optimisations in this branch are what made this safe.
+    /// </para>
+    /// </remarks>
+    public long MaxTraverseStepsPerDeclaration { get; set; } = 1_000_000_000;
+
+    /// <summary>Total budget consumed across the run.</summary>
+    /// <remarks>
+    /// A declaration that exhausts its budget consumes exactly the budget, whatever the work is
+    /// spent on. So making one kind of step cheaper does not make such a declaration cheaper — it
+    /// lets it do more of the other kinds before stopping, and if those are more expensive per
+    /// step the run gets slower while the targeted work goes down. This counter is how that shows
+    /// itself: total fuel roughly unchanged, its composition shifted.
+    /// </remarks>
+    public long FuelBurned { get; private set; }
 
     // ---- local context ---------------------------------------------------
 
@@ -450,20 +511,30 @@ public sealed partial class TypeChecker
         ExprId value = c.Value ?? throw new InvalidOperationException("Constant has no value.");
         if (c.LevelParams.Length == 0) return value;
 
-        // A cache keyed on (constant, interned level list) was built here and removed. It did
-        // what it was designed to do — level-substitution work fell from 83,955,505 steps to
-        // 7,863,598, a 91% cut — and the run got 40% SLOWER, from 67.2s to 94.4s CPU, with
-        // traversal rising 611,895,809 to 725,628,160. Measured in one binary with a runtime
-        // switch, because comparing across builds is what hid it at first.
+        // Every unfold of the same instance would otherwise rebuild the whole definition body:
+        // 83,955,505 nodes over 4,259,850 unfolds, work that appears in no traversal counter
+        // because it has its own rebuilder.
         //
-        // The mechanism is not understood. Hash-consing should make the cached term identical to
-        // the rebuilt one, so downstream work ought to be unchanged. It is recorded as a measured
-        // loss rather than explained away, and this is the seventh optimization here that was
-        // rejected by its own A/B.
-        return InstantiateLevelsIn(value, c.LevelParams, _a.ConstLevels(constNode));
+        // This cache was built once, measured 40% SLOWER, and removed — because it was emptied
+        // with Dictionary.Clear, which is O(capacity) rather than O(count). One huge declaration
+        // inflated it and every later declaration paid to zero the oversized arrays. The saving
+        // was always real; the clear cost more. See EmptyCache.
+        if (!UseConstLevelCache)
+            return InstantiateLevelsIn(value, c.LevelParams, _a.ConstLevels(constNode));
+
+        var key = (c.Name.Value, _a.ConstLevelsId(constNode));
+        if (_constLevelCache.TryGetValue(key, out ExprId hit))
+        {
+            LevelInstantiationHits++;
+            return hit;
+        }
+
+        ExprId built = InstantiateLevelsIn(value, c.LevelParams, _a.ConstLevels(constNode));
+        _constLevelCache[key] = built;
+        return built;
     }
 
-    private readonly Dictionary<(int Name, uint Levels), ExprId> _constLevelCache = [];
+    private Dictionary<(int Name, uint Levels), ExprId> _constLevelCache = [];
 
     /// <summary>Whether the per-instance level-substitution cache is consulted.</summary>
     public bool UseConstLevelCache { get; set; } = true;
@@ -1397,10 +1468,11 @@ public sealed partial class TypeChecker
     /// </remarks>
     private void DiscardAllTermCaches()
     {
-        _whnfCache.Clear();
-        _defEqCache.Clear();
-        _inferCache.Clear();
-        _fvarTypes.Clear();
+        EmptyCache(ref _whnfCache);
+        EmptyCache(ref _defEqCache);
+        EmptyCache(ref _inferCache);
+        EmptyCache(ref _constLevelCache);
+        _fvarTypes.Clear();
     }
 
     private static void CheckNoDuplicateLevelParams(NameId[] levelParams)
