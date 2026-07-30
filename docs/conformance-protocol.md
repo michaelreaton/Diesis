@@ -440,6 +440,55 @@ constant, then a literal, and is a recursor application.*
 
 ---
 
+### F-005 — Reduction nests on the machine stack, and the fuel budget cannot see it
+
+**Class:** BUG (this kernel) · **Arbiter:** the implementation · **Status:** fixed
+
+[F-003](#f-003--a-step-budget-is-not-a-depth-budget-and-exhausted-can-be-a-lucky-crash) established
+that a step budget is not a depth budget, and fixed it for `IsDefEq`. The same statement is true of
+`Whnf`, was not fixed there, and `Init` never said so.
+
+`Whnf`'s own loop is iterative. The rules it applies are not: iota reduces the major premise by
+calling `Whnf`, projection reduces the structure, literal folding reduces the operands. So the
+nesting is bounded by the *term*, not by the loop, and no amount of fuel accounting sees it —
+fuel counts steps, and a hundred thousand shallow reductions are cheap while one deep one is
+fatal.
+
+On the full `Lean` environment the cycle reached **179,316 frames** and took the process out with
+a stack overflow. Not one declaration lost: all 163,396, with no verdict and no diagnostic.
+
+| | `Init` | `Lean` |
+|---|---|---|
+| declarations | 57,977 | 163,396 |
+| terms | 6.1 M | 12.1 M |
+| deepest `Whnf` nesting | 2,052 | ≥ 65,536 (the limit binds) |
+
+**A crash is not a verdict.** §1 admits four answers and "the process died" is not among them, so
+the repair is a depth limit that raises `BudgetExceededException` and reports EXHAUSTED. Declining
+to reduce is an underapproximation and stays sound; dying is not an answer about anything.
+
+**The limit has to be set from measurement, and the first guess was wrong in the dangerous
+direction.** It was 4,096, on the assumption that real proofs nest shallowly — then `Init`
+reported a deepest nesting of **2,052**, half the limit. A bound with 2× headroom over the largest
+thing ever observed is a spurious EXHAUSTED waiting for a slightly deeper proof, and a spurious
+EXHAUSTED is a real declaration quietly going unchecked. The limit is 65,536, and the driver runs
+the check on a 256 MB stack so that the kernel's limit is the one that binds rather than the
+operating system's.
+
+**For the map.** Every kernel with these rules has this shape, and its threshold is an artifact of
+the host — stack size, frame size, whether the compiler emitted a tail call. Two kernels can agree
+on every declaration in a library and differ on where reduction depth stops being answerable. A
+conformance suite should record the limit and the deepest nesting actually reached, because a
+kernel that reports neither is indistinguishable from one that has no limit until the day it meets
+a term that needs one.
+
+*Found by scaling the corpus, not by reasoning about it — and diagnosed by counting stack frames
+rather than reading them. The trace's top frames are `TryProj` and `TryNatOp`, one occurrence
+each; the cycle is `Whnf`/`WhnfCore`/`TryIota` at 179,316. Reading the tail would have blamed the
+wrong rule, which is [exactly how F-003 went wrong the first time](#f-003--a-step-budget-is-not-a-depth-budget-and-exhausted-can-be-a-lucky-crash).*
+
+---
+
 ## 10. Reproducibility contract
 
 Every published result carries, and CI enforces the presence of:

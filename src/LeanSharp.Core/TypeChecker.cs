@@ -283,23 +283,71 @@ public sealed partial class TypeChecker
             return cached;
         }
 
-        WhnfCacheMisses++;
-        ExprId start = e;
-        while (true)
+        // Whnf's own loop is iterative, but the rules it applies are not: TryIota reduces the
+        // major premise, TryProj reduces the structure, TryNatOp reduces the operands, and each
+        // calls back in here. So the nesting is bounded by the term, not by this method, and on
+        // the full `Lean` environment it reached 179,316 frames and took the process out with a
+        // stack overflow — 12.1 million terms found a shape that 6.1 million did not.
+        //
+        // The limit is on DEPTH and is separate from the fuel budget, which counts steps and
+        // cannot see the stack: a hundred thousand shallow reductions are cheap and one deep one
+        // is fatal. Exceeding it raises BudgetExceededException, so the declaration is reported
+        // EXHAUSTED rather than FALSE — declining to reduce is an underapproximation and stays
+        // sound, whereas a crash is not a verdict at all and takes the other 163,395 declarations
+        // down with it.
+        if (++_whnfDepth > MaxWhnfDepth)
         {
-            Burn();
-            // WhnfCore applies every rule but delta; this loop adds delta and repeats,
-            // since unfolding a definition can expose a redex for the others.
-            ExprId core = WhnfCore(e);
-
-            if (!TryUnfoldHead(core, out ExprId unfolded))
-            {
-                _whnfCache[start.Value] = core;
-                return core;
-            }
-            e = unfolded;
+            _whnfDepth--;
+            throw new BudgetExceededException(
+                $"Weak head normalization exceeded its depth limit of {MaxWhnfDepth}.");
         }
+
+        if (_whnfDepth > MaxWhnfDepthSeen) MaxWhnfDepthSeen = _whnfDepth;
+
+        try
+        {
+            WhnfCacheMisses++;
+            ExprId start = e;
+            while (true)
+            {
+                Burn();
+                // WhnfCore applies every rule but delta; this loop adds delta and repeats,
+                // since unfolding a definition can expose a redex for the others.
+                ExprId core = WhnfCore(e);
+
+                if (!TryUnfoldHead(core, out ExprId unfolded))
+                {
+                    _whnfCache[start.Value] = core;
+                    return core;
+                }
+                e = unfolded;
+            }
+        }
+        finally { _whnfDepth--; }
     }
+
+    private int _whnfDepth;
+
+    /// <summary>The deepest <see cref="Whnf"/> nesting reached so far, for reporting.</summary>
+    public int MaxWhnfDepthSeen { get; private set; }
+
+    /// <summary>
+    /// How deep <see cref="Whnf"/> may nest inside itself before reporting exhaustion.
+    /// </summary>
+    /// <remarks>
+    /// Set from measurement, and the first guess was wrong in the dangerous direction. It was
+    /// 4,096, on the assumption that real proofs nest shallowly — then `Init` reported a deepest
+    /// nesting of <b>2,052</b>, which is half the limit, not the small fraction assumed. A bound
+    /// with 2x headroom over the largest thing ever observed is a spurious EXHAUSTED waiting for
+    /// a slightly deeper proof, and a spurious EXHAUSTED is a real declaration silently going
+    /// unchecked.
+    ///
+    /// 65,536 is above `Init`'s 2,052 by 32x and below the 179,316 frames that actually
+    /// overflowed. It is only meaningful together with the large stack the driver runs the check
+    /// on: the point of the limit is that the kernel decides the verdict, and a limit the stack
+    /// cannot reach hands that decision back to the operating system.
+    /// </remarks>
+    public int MaxWhnfDepth { get; set; } = 65_536;
 
     /// <summary>
     /// Every reduction except delta.
