@@ -210,7 +210,13 @@ public sealed partial class TypeChecker
     /// </remarks>
     private ExprId WhnfCore(ExprId e)
     {
-        var args = new List<ExprId>();
+        WhnfCoreCalls++;
+
+        // Allocated on first use, not on entry. This is among the most-called functions in the
+        // kernel and most calls never reach the application case at all — a bare constant, sort,
+        // free variable or literal needs no argument buffer, and paying for one on every call is
+        // a list per call for nothing.
+        List<ExprId>? args = null;
 
         while (true)
         {
@@ -225,6 +231,7 @@ public sealed partial class TypeChecker
 
                 case ExprKind.App:
                 {
+                    args ??= new List<ExprId>();
                     args.Clear();
                     ExprId head = e;
                     while (_a.Kind(head) == ExprKind.App)
@@ -318,6 +325,12 @@ public sealed partial class TypeChecker
             n++;
             walk = _a.AppFn(walk);
         }
+
+        // Exact counts, not sampled bytes. GC.GetAllocatedBytesForCurrentThread is quantised to
+        // the thread's allocation context, so short spans read low and the arithmetic does not
+        // close; a call count is exact and the bytes per call are arithmetic.
+        SpineOfCalls++;
+        SpineOfArgs += n;
 
         var args = new List<ExprId>(n);
         for (int i = 0; i < n; i++) args.Add(default);
@@ -417,6 +430,7 @@ public sealed partial class TypeChecker
 
     private ExprId InferCore(ExprId e)
     {
+        InferCoreCalls++;
         Burn();
 
         switch (_a.Kind(e))
@@ -578,6 +592,7 @@ public sealed partial class TypeChecker
 
     private bool IsDefEqCore(ExprId x, ExprId y)
     {
+        IsDefEqCoreCalls++;
         Burn();
 
         if (++_defEqDepth > MaxDefEqDepth)
@@ -600,6 +615,26 @@ public sealed partial class TypeChecker
 
     /// <summary>The deepest <see cref="IsDefEq"/> nesting reached so far, for reporting.</summary>
     public int MaxDefEqDepthSeen { get; private set; }
+
+    /// <summary>
+    /// Bytes allocated inside each top-level step of <see cref="AddDeclaration"/>.
+    /// </summary>
+    /// <remarks>
+    /// These four are siblings, not nested, so they partition a declaration's allocation without
+    /// double counting. Measured because the run allocates 156 GB against an arena that retains
+    /// 130 MB, and four separate guesses about the cause were each implemented and each measured
+    /// as no change. Reading a thread-local counter twice per declaration is free at this scale.
+    /// </remarks>
+    public long AllocEnsureSort { get; private set; }
+
+    /// <inheritdoc cref="AllocEnsureSort"/>
+    public long AllocInfer { get; private set; }
+
+    /// <inheritdoc cref="AllocEnsureSort"/>
+    public long AllocIsDefEq { get; private set; }
+
+    /// <inheritdoc cref="AllocEnsureSort"/>
+    public long AllocHeight { get; private set; }
 
     /// <summary>
     /// How deep definitional equality may nest before reporting exhaustion.
@@ -948,15 +983,25 @@ public sealed partial class TypeChecker
         // type and value were built by the reader and sit below this mark, and nothing else
         // created while checking outlives the answer.
         ExprArena.ArenaMark mark = _a.Mark();
+        long aTotal = GC.GetAllocatedBytesForCurrentThread();
         try
         {
             // The declared type must itself be a type.
+            long a0 = GC.GetAllocatedBytesForCurrentThread();
             EnsureSort(type);
+            long a1 = GC.GetAllocatedBytesForCurrentThread();
+            AllocEnsureSort += a1 - a0;
 
             if (value is { } v)
             {
                 ExprId inferred = Infer(v);
-                if (!IsDefEq(inferred, type))
+                long a2 = GC.GetAllocatedBytesForCurrentThread();
+                AllocInfer += a2 - a1;
+
+                bool ok = IsDefEq(inferred, type);
+                AllocIsDefEq += GC.GetAllocatedBytesForCurrentThread() - a2;
+
+                if (!ok)
                     throw new TypeCheckException(
                         $"The value of #{name.Value} does not have its declared type.", type, inferred);
             }
@@ -965,10 +1010,14 @@ public sealed partial class TypeChecker
                 throw new TypeCheckException($"#{name.Value} is a {kind} but has no value.");
             }
 
+            long a3 = GC.GetAllocatedBytesForCurrentThread();
             uint height = value is { } hv ? _env.HeightOf(_a, type, hv) : _env.HeightOf(_a, type);
+            AllocHeight += GC.GetAllocatedBytesForCurrentThread() - a3;
+            long a4 = GC.GetAllocatedBytesForCurrentThread();
             var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
             _env.Add(info);
             InvalidateEnvironmentCaches();
+            AllocTail += GC.GetAllocatedBytesForCurrentThread() - a4;
             return info;
         }
         catch (TypeCheckException ex) when (RollbackScratchPerDeclaration)
@@ -986,14 +1035,56 @@ public sealed partial class TypeChecker
             // protect their diagnostics was measured on `Init` and cost almost the entire
             // saving: four declarations that exhaust their fuel had produced 231 million of the
             // 237 million surviving nodes between them.
+            long aR = GC.GetAllocatedBytesForCurrentThread();
             if (RollbackScratchPerDeclaration)
             {
                 DiscardAllTermCaches();
                 DropScratchDiagnostics(mark.Nodes);
                 _a.RollbackTo(mark);
+                AllocRollback += GC.GetAllocatedBytesForCurrentThread() - aR;
             }
+
+            AllocAddDeclaration += GC.GetAllocatedBytesForCurrentThread() - aTotal;
         }
     }
+
+    /// <inheritdoc cref="AllocEnsureSort"/>
+    public long AllocRollback { get; private set; }
+
+    /// <summary>
+    /// Bytes allocated after the last phase: building the ConstantInfo, adding it to the
+    /// environment, and invalidating the reduction caches.
+    /// </summary>
+    public long AllocTail { get; private set; }
+
+    /// <summary>Exact call counts for the operations that allocate per call.</summary>
+    /// <remarks>
+    /// Counts rather than byte deltas. Each <c>SpineOf</c> costs a List object plus its backing
+    /// array — on the order of 56 + 8n bytes — so the count times that is the allocation, without
+    /// depending on a sampled counter that reads low over short spans.
+    /// </remarks>
+    public long SpineOfCalls { get; private set; }
+
+    /// <inheritdoc cref="SpineOfCalls"/>
+    public long SpineOfArgs { get; private set; }
+
+    /// <inheritdoc cref="SpineOfCalls"/>
+    public long InferCoreCalls { get; private set; }
+
+    /// <inheritdoc cref="SpineOfCalls"/>
+    public long WhnfCoreCalls { get; private set; }
+
+    /// <inheritdoc cref="SpineOfCalls"/>
+    public long IsDefEqCoreCalls { get; private set; }
+
+    /// <summary>
+    /// Total bytes allocated inside <see cref="AddDeclaration"/>, phases included.
+    /// </summary>
+    /// <remarks>
+    /// The difference between this and the sum of the phases says whether allocation the phases
+    /// do not see is inside this method or in the caller's loop. Bisecting beats guessing.
+    /// </remarks>
+    public long AllocAddDeclaration { get; private set; }
 
     /// <summary>
     /// Forgets diagnostic terms that are about to be rolled back.
