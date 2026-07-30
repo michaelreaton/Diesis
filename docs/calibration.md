@@ -123,6 +123,34 @@ that looked thin — it was distributed across a matrix whose *size* read as rig
 the parameters you thought of is not coverage of the rule; it is coverage of those parameters, and
 the discriminating parameter was the one that never varied.
 
+### Two implementations agreeing is not evidence
+
+The iota group compares the numeral path against the unary one — `Nat` literals reduced by native
+arithmetic, versus `succ` chains reduced by ordinary iota. `NatOps` calls itself trusted code that
+must "agree with the unary interpretation exactly", and nothing checked that, because `Init`
+exercises the accelerated path constantly and the unary path almost never. The two are never run
+on the same input.
+
+Validating the group measured its blind spot exactly. Reintroducing an off-by-one in numeral
+expansion reddens the agreement cases at every value except zero, as intended. But reintroducing a
+*different* bug — dropping the induction hypothesis from the reduct — leaves **every agreement case
+green**, because both paths route through the same iota and are wrong identically:
+
+```
+drop the recursive call  ->  Failed: 1, Passed: 15    (only the case that names the reduct)
+```
+
+A differential test can only see disagreement. It is blind, by construction, to anything the two
+implementations share — which for two paths through the same kernel is most of the kernel. So the
+group also pins one answer down absolutely (`the numeral zero takes the zero branch`) rather than
+relating it to another computation. Cross-checking is worth doing and is not a substitute for
+knowing what the answer should be.
+
+The same run made the case for breadth again, cheaply: with minor-premise selection broken to
+always pick the first minor, the three-constructor theory went red at `c1` and `c2` and stayed
+**green at `c0`**. A single case written at the first constructor — the obvious one to write —
+would have tested nothing.
+
 Two of the criteria also caught their own author while this was being written. Criterion 3 —
 assert *which* check rejected — failed four cases because the assertion expected the word "sort"
 and the kernel says "Expected a type"; a weaker `Assert.Throws` would have gone green and tested
