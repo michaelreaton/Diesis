@@ -214,8 +214,12 @@ public sealed partial class TypeChecker
     public ExprId Whnf(ExprId e)
     {
         if (_whnfCache.TryGetValue(e.Value, out ExprId cached))
+        {
+            WhnfCacheHits++;
             return cached;
+        }
 
+        WhnfCacheMisses++;
         ExprId start = e;
         while (true)
         {
@@ -572,14 +576,45 @@ public sealed partial class TypeChecker
 
             case ExprKind.Lam:
             {
-                ExprId domain = _a.BindingDomain(e);
-                EnsureSort(domain);
+                // The whole lambda telescope at once. Taken one binder at a time — infer the
+                // body, abstract the free variable, wrap a forall, and recurse outwards — the
+                // accumulated body type is re-traversed once per binder, which is quadratic in
+                // the nesting depth. Measured over the corpus, abstraction was 27.4 billion of
+                // the 30 billion traversal steps, and 92% of that sat in a single deeply nested
+                // proof.
+                var names = new List<NameId>();
+                var domains = new List<ExprId>();
+                var infos = new List<BinderInfo>();
+                var fvars = new List<uint>();
 
-                ExprId fv = PushLocal(domain);
-                ExprId bodyType = Infer(Subst.Instantiate1(_a, _a.BindingBody(e), fv));
-                ExprId abstracted = Subst.Abstract(_a, bodyType, [_a.FVarId(fv)]);
+                ExprId cur = e;
+                while (_a.Kind(cur) == ExprKind.Lam)
+                {
+                    ExprId dom = _a.BindingDomain(cur);
+                    EnsureSort(dom);
 
-                return _a.Forall(_a.BinderName(e), domain, abstracted, _a.Binder(e));
+                    ExprId local = PushLocal(dom);
+                    names.Add(_a.BinderName(cur));
+                    domains.Add(dom);
+                    infos.Add(_a.Binder(cur));
+                    fvars.Add(_a.FVarId(local));
+
+                    cur = Subst.Instantiate1(_a, _a.BindingBody(cur), local);
+                }
+
+                Span<uint> ids = CollectionsMarshal.AsSpan(fvars);
+                ExprId result = Subst.Abstract(_a, Infer(cur), ids);
+
+                // Each domain was instantiated with the free variables of the binders outside
+                // it, so it is abstracted against exactly that prefix — which is what the
+                // one-at-a-time version did implicitly by abstracting the growing term.
+                for (int i = names.Count - 1; i >= 0; i--)
+                {
+                    ExprId dom = i > 0 ? Subst.Abstract(_a, domains[i], ids[..i]) : domains[i];
+                    result = _a.Forall(names[i], dom, result, infos[i]);
+                }
+
+                return result;
             }
 
             case ExprKind.ForallE:
@@ -665,7 +700,13 @@ public sealed partial class TypeChecker
         // grows. Caching only positives was measured and changed nothing while costing about
         // a sixth of throughput.
         var key = (x.Value, y.Value);
-        if (_defEqCache.TryGetValue(key, out bool cached)) return cached;
+        if (_defEqCache.TryGetValue(key, out bool cached))
+        {
+            DefEqCacheHits++;
+            return cached;
+        }
+
+        DefEqCacheMisses++;
 
         bool result = IsDefEqCore(x, y);
         _defEqCache[key] = result;
@@ -1162,6 +1203,26 @@ public sealed partial class TypeChecker
 
     /// <inheritdoc cref="SpineOfCalls"/>
     public long IsDefEqCoreCalls { get; private set; }
+
+    /// <summary>
+    /// Reduction and equality cache effectiveness.
+    /// </summary>
+    /// <remarks>
+    /// A low hit rate here would explain a term being reduced over and over. The whnf cache
+    /// records only the term a caller asked about and its normal form — the intermediate steps
+    /// of the delta loop are not recorded, and <c>IsDefEqSpine</c> calls <c>WhnfCore</c> directly
+    /// and so never consults it at all.
+    /// </remarks>
+    public long WhnfCacheHits { get; private set; }
+
+    /// <inheritdoc cref="WhnfCacheHits"/>
+    public long WhnfCacheMisses { get; private set; }
+
+    /// <inheritdoc cref="WhnfCacheHits"/>
+    public long DefEqCacheHits { get; private set; }
+
+    /// <inheritdoc cref="WhnfCacheHits"/>
+    public long DefEqCacheMisses { get; private set; }
 
     /// <summary>
     /// Total bytes allocated inside <see cref="AddDeclaration"/>, phases included.

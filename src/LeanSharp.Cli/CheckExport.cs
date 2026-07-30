@@ -439,6 +439,14 @@ public static class CheckExport
                           $"({file.Names.Format(tc.MaxTraverseStepsAcceptedName)})");
         Console.WriteLine($"  WORK: second worst {tc.SecondTraverseStepsAccepted:N0} steps " +
                           $"({file.Names.Format(tc.SecondTraverseStepsAcceptedName)})");
+        Console.WriteLine($"  WORK by kind: Instantiate {Subst.StepsInstantiate:N0}, " +
+                          $"Instantiate1 {Subst.StepsInstantiate1:N0}, " +
+                          $"Lift {Subst.StepsLift:N0}, Abstract {Subst.StepsAbstract:N0}");
+        long wT = tc.WhnfCacheHits + tc.WhnfCacheMisses, dT = tc.DefEqCacheHits + tc.DefEqCacheMisses;
+        Console.WriteLine($"  CACHE: whnf {tc.WhnfCacheHits:N0}/{wT:N0} " +
+                          $"({(wT == 0 ? 0 : 100.0 * tc.WhnfCacheHits / wT):F1}% hit), " +
+                          $"defeq {tc.DefEqCacheHits:N0}/{dT:N0} " +
+                          $"({(dT == 0 ? 0 : 100.0 * tc.DefEqCacheHits / dT):F1}% hit)");
         Console.WriteLine($"  reader {readerAlloc / gb:F1} GB, " +
                           $"unattributed {(GC.GetTotalAllocatedBytes(false) - readerAlloc - tc.AllocEnsureSort
                               - tc.AllocInfer - tc.AllocIsDefEq - tc.AllocHeight - tc.AllocRollback) / gb:F1} GB");

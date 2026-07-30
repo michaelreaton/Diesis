@@ -125,7 +125,11 @@ public static class Subst
     {
         ArgumentNullException.ThrowIfNull(a);
         if (args.Length == 0) return body;
-        return Traverse(a, body, new Instantiator(args.ToArray()));
+
+        long before = TraverseSteps;
+        ExprId r = Traverse(a, body, new Instantiator(args.ToArray()));
+        StepsInstantiate += TraverseSteps - before;
+        return r;
     }
 
     /// <summary>Instantiates a single bound variable — the beta-reduction case.</summary>
@@ -133,8 +137,31 @@ public static class Subst
     {
         ArgumentNullException.ThrowIfNull(a);
         Instantiate1Calls++;
-        return Traverse(a, body, new Instantiator([arg]));
+
+        long before = TraverseSteps;
+        ExprId r = Traverse(a, body, new Instantiator([arg]));
+        StepsInstantiate1 += TraverseSteps - before;
+        return r;
     }
+
+    /// <summary>
+    /// Traversal work split by entry point.
+    /// </summary>
+    /// <remarks>
+    /// One accepted declaration accounts for 92% of the corpus's traversal steps, and knowing
+    /// <i>which kind</i> of substitution burns them decides the fix: beta reduction, recursor
+    /// instantiation, lifting under binders and abstraction have nothing in common.
+    /// </remarks>
+    public static long StepsInstantiate { get; private set; }
+
+    /// <inheritdoc cref="StepsInstantiate"/>
+    public static long StepsInstantiate1 { get; private set; }
+
+    /// <inheritdoc cref="StepsInstantiate"/>
+    public static long StepsLift { get; private set; }
+
+    /// <inheritdoc cref="StepsInstantiate"/>
+    public static long StepsAbstract { get; private set; }
 
     /// <summary>
     /// Whether the traversal stacks are reused. On by default; off makes the before-and-after
@@ -161,7 +188,11 @@ public static class Subst
         ArgumentNullException.ThrowIfNull(a);
         if (amount < 0) throw new ArgumentOutOfRangeException(nameof(amount));
         if (amount == 0) return e;
-        return Traverse(a, e, new Lifter(amount));
+
+        long before = TraverseSteps;
+        ExprId r = Traverse(a, e, new Lifter(amount));
+        StepsLift += TraverseSteps - before;
+        return r;
     }
 
     /// <summary>
@@ -172,7 +203,11 @@ public static class Subst
     {
         ArgumentNullException.ThrowIfNull(a);
         if (fvarIds.Length == 0) return e;
-        return Traverse(a, e, new Abstractor(fvarIds.ToArray()));
+
+        long before = TraverseSteps;
+        ExprId r = Traverse(a, e, new Abstractor(fvarIds.ToArray()));
+        StepsAbstract += TraverseSteps - before;
+        return r;
     }
 
     private enum Stage : byte
