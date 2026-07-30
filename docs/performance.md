@@ -36,29 +36,45 @@ dotnet run -c Release --project src/LeanSharp.Cli -- --check-export init.ndjson
 
 ---
 
-## Where the time goes
+## Where the time goes — largely unknown
 
-Nearly half of it is the four declarations from
-[F-004](conformance-protocol.md#f-004--the-normalize-both-sides-fallback-buys-5928-declarations-and-costs-4).
-Disabling the normalize-both-sides fallback removes them and the run drops from **498s to 266s**.
+The run allocates **156 GB in total** against an arena that retains 130 MB, with ~31,500 gen0
+collections. That is the clearest signal available and it is machine-independent, unlike wall
+clock on this box. What produces it has not been identified.
 
-```
-498s   default
-266s   with LEANSHARP_FALLBACK=0 (removes the 4, and loses 5,928 other declarations)
-────
-232s   attributable to 4 declarations out of 57,370
-```
+Unary `Nat` reduction is a large part of the cost, but **not** confined to the four exhausted
+declarations. Capping the numeral that may be expanded one constructor deep at ten million turned
+`Init` from 57,335 checked / 4 exhausted into 53,304 checked / **230** exhausted: 226 further
+declarations legitimately walk more than ten million successors and complete inside their
+fifty-million-step budget. Large unary walks are ordinary business in this corpus.
 
-That reframes F-004. It was recorded as a conformance finding about four exhausted declarations;
-it is also **47% of the wall clock**. Each of the four burns its entire 50-million-step budget
-walking a unary `Nat.succ` chain, and 4 × 50M steps is a large fraction of all the work the run
-does.
+### A correction
 
-`LEANSHARP_FALLBACK=0` is not a shippable configuration — it loses 5,928 declarations — so 498s
-remains the honest headline. But it isolates the cost, and it means the single highest-value
-performance item is a correctness question already on the board (#26), not a profiling exercise.
+An earlier revision of this document said that disabling the normalize-both-sides fallback
+"isolates the cost" of the four declarations at 232s, or 47% of wall clock. **That attribution was
+wrong.** `LEANSHARP_FALLBACK=0` changes three things at once: it removes the four, it removes
+fallback normalization from every other declaration, and it causes 5,928 declarations to fail
+early and stop consuming time. The 498s → 266s difference is the sum of all three. The cost of the
+four is not isolated by that experiment, and no experiment here isolates it.
 
-Excluding those four, the bulk of the library is checked at roughly **5×** Lean's kernel.
+### Four optimizations that did nothing
+
+Recorded so they are not retried. All were measured on the full corpus with verdicts confirmed
+identical, against a 156.2 GB / ~950s baseline taken on the same machine in the same session:
+
+| Attempt | Result |
+|---|---|
+| Workstation GC instead of server | **4× worse memory** — 6,185 MB against 1,583 MB. Fewer collections at this allocation rate means more floating garbage |
+| `SpineOf` right-sized rather than grown-and-reversed | 159.2 GB — no measurable change |
+| Successor counter as `long` rather than `BigInteger` | no measurable change |
+| `NatLit(v-1)` on a machine word rather than `BigInteger` | 159.1 GB — no measurable change |
+
+The only change that reduced allocation to 79.6 GB was the ten-million expansion cap, and it did
+so by *not doing correct work* — it broke 4,031 declarations.
+
+**The lesson is the same one this project keeps relearning.** Each of these was a plausible story
+about the hot path, and each was wrong. 156 GB of allocation exists and none of the four obvious
+sources account for it. The next step is a profiler, not another hypothesis.
 
 ---
 

@@ -307,14 +307,29 @@ public sealed partial class TypeChecker
 
     private (ExprId Head, List<ExprId> Args) SpineOf(ExprId e)
     {
-        var args = new List<ExprId>();
-        while (_a.Kind(e) == ExprKind.App)
+        // Measured first, then filled backwards. Growing a list from empty reallocates its
+        // backing array on the way to the final size and then Reverse walks it again, and this
+        // is called on the order of 10^8 times per library — the run allocates 156 GB in total
+        // against an arena that retains 130 MB.
+        int n = 0;
+        ExprId walk = e;
+        while (_a.Kind(walk) == ExprKind.App)
         {
-            args.Add(_a.AppArg(e));
-            e = _a.AppFn(e);
+            n++;
+            walk = _a.AppFn(walk);
         }
-        args.Reverse();
-        return (e, args);
+
+        var args = new List<ExprId>(n);
+        for (int i = 0; i < n; i++) args.Add(default);
+
+        walk = e;
+        for (int i = n - 1; i >= 0; i--)
+        {
+            args[i] = _a.AppArg(walk);
+            walk = _a.AppFn(walk);
+        }
+
+        return (walk, args);
     }
 
     /// <summary>Substitutes a constant's universe parameters into its value.</summary>

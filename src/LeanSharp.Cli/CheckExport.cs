@@ -371,7 +371,13 @@ public static class CheckExport
         long grown = file.Exprs.Count - loadedNodes;
         Console.WriteLine($"Arena     {file.Exprs.Count,7:N0}   nodes ({loadedNodes:N0} loaded, " +
                           $"{grown:N0} created while checking, {(double)grown / Math.Max(loadedNodes, 1):F1}x)");
-        Console.WriteLine($"Memory    {System.Environment.WorkingSet / (1024 * 1024),7:N0}   MB working set");
+        Console.WriteLine($"Memory    {System.Environment.WorkingSet / (1024 * 1024),7:N0}   MB working set" +
+                          $"  (server GC: {System.Runtime.GCSettings.IsServerGC})");
+
+        // Allocation rate, because a 1.5 GB peak over an arena holding ~130 MB of nodes is not
+        // the arena — it is transient garbage, and the hot paths allocate a List per call.
+        Console.WriteLine($"Alloc     {GC.GetTotalAllocatedBytes(false) / (1024.0 * 1024 * 1024),7:F1}   GB allocated in total, " +
+                          $"gen0/1/2 collections {GC.CollectionCount(0):N0}/{GC.CollectionCount(1):N0}/{GC.CollectionCount(2):N0}");
 
         Console.WriteLine($"Unary     {tc.LongestNatChain,7:N0}   longest Nat.succ chain folded" +
                           (tc.LongestNatChainUnder.IsAnonymous
