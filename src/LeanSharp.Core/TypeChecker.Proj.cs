@@ -137,15 +137,20 @@ public sealed partial class TypeChecker
         // at the head, no constructor, and the projection stays exactly as stuck as before.
         if (TryExpandStrLit(inner, out ExprId asCtor)) inner = Whnf(asCtor);
 
-        (ExprId head, List<ExprId> args) = SpineOf(inner);
+        // Head first, arguments only once the head is known to be the right constructor. Nearly
+        // every projection attempt is rejected here, and building the argument list before asking
+        // meant an allocation per rejection.
+        ExprId head = SpineHead(inner, out int argCount);
         if (_a.Kind(head) != ExprKind.Const) return false;
 
         ConstructorMeta? meta = FindConstructor(_a.ConstName(head));
         if (meta is null) return false;
-        if (args.Count != meta.NumParams + meta.NumFields) return false;
+        if (argCount != meta.NumParams + meta.NumFields) return false;
 
         uint index = _a.ProjIndex(e);
         if (index >= meta.NumFields) return false;
+
+        (_, List<ExprId> args) = SpineOf(inner);
 
         result = args[(int)(meta.NumParams + index)];
         return true;

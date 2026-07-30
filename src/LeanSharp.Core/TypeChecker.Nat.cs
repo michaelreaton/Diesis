@@ -154,17 +154,21 @@ public sealed partial class TypeChecker
                     return true;
                 }
 
-                (ExprId head, List<ExprId> args) = SpineOf(e);
+                // No argument list. This loop runs once per successor, so on the chains that
+                // matter it ran nearly a million times for a single fold — and the only argument
+                // it ever wants is the one under a `Nat.succ`, which is the spine's own argument.
+                ExprId head = SpineHead(e, out int argCount);
                 if (_a.Kind(head) != ExprKind.Const) return false;
 
-                if (_a.ConstName(head) == _nat.Zero && args.Count == 0)
+                if (_a.ConstName(head) == _nat.Zero && argCount == 0)
                 {
                     value = succs;
                     return true;
                 }
 
-                if (_a.ConstName(head) == _nat.Succ && args.Count == 1)
+                if (_a.ConstName(head) == _nat.Succ && argCount == 1)
                 {
+                    ExprId inner = _a.AppArg(e);
                     succs++;
                     chain++;
 
@@ -174,12 +178,12 @@ public sealed partial class TypeChecker
                     // What is wanted is whatever is still generating successors in the middle.
                     if (chain == 1024)
                     {
-                        under = HeadConstOf(args[0]);
-                        underKind = _a.Kind(args[0]);
-                        underTerm = args[0];
+                        under = HeadConstOf(inner);
+                        underKind = _a.Kind(inner);
+                        underTerm = inner;
                     }
 
-                    e = Whnf(args[0]);
+                    e = Whnf(inner);
                     continue;
                 }
 

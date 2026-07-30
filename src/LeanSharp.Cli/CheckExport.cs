@@ -52,7 +52,9 @@ public static class CheckExport
 
         Console.WriteLine($"Reading {path} ...");
         var swRead = Stopwatch.StartNew();
+        long readerAlloc0 = GC.GetTotalAllocatedBytes(false);
         ExportFile file = ExportReader.ReadFile(path);
+        long readerAlloc = GC.GetTotalAllocatedBytes(false) - readerAlloc0;
         swRead.Stop();
 
         Console.WriteLine($"  exporter {file.Metadata.ExporterName} {file.Metadata.ExporterVersion}, " +
@@ -125,6 +127,12 @@ public static class CheckExport
             Console.WriteLine("  keeping reduction debris (LEANSHARP_ROLLBACK=0)");
         }
 
+        if (Environment.GetEnvironmentVariable("LEANSHARP_NOPOOL") is not null)
+        {
+            Subst.PoolStacks = false;
+            Console.WriteLine("  substitution stacks not pooled");
+        }
+
         int loadedNodes = file.Exprs.Count;
 
         int assumed = 0, checkedOk = 0, failed = 0, budget = 0;
@@ -141,8 +149,28 @@ public static class CheckExport
 
         var sw = Stopwatch.StartNew();
 
+        // A declaration limit, so that an experiment about the hot path costs a minute instead of
+        // ten. Everything that has worked on this project came from making diagnosis cheap.
+        int limit = int.MaxValue;
+        if (Environment.GetEnvironmentVariable("LEANSHARP_LIMIT") is { } limitText
+            && int.TryParse(limitText, out int limitValue) && limitValue > 0)
+        {
+            limit = limitValue;
+            Console.WriteLine($"  stopping after {limit:N0} declarations");
+        }
+
+        int seen = 0;
+
+        long allocInductives = 0, allocDriver = 0;
+
         foreach (ExportedDeclaration decl in file.Declarations)
         {
+            // Split the loop body by declaration kind. AddDeclaration reports its own phases;
+            // everything else — the inductive path, with its recursor generation and comparison —
+            // is invisible without this, and 44% of the run's allocation was unattributed.
+            long declA0 = GC.GetAllocatedBytesForCurrentThread();
+            bool isInductive = decl is ExportedInductive;
+
             try
             {
                 switch (decl)
@@ -340,6 +368,9 @@ public static class CheckExport
                     failures.Add((file.Names.Format(decl.Name), Truncate(ex.Message) + "  <- " + TopFrame(ex)));
             }
 
+            long declDelta = GC.GetAllocatedBytesForCurrentThread() - declA0;
+            if (isInductive) allocInductives += declDelta; else allocDriver += declDelta;
+
             // Attribute the worst unary chain to the declaration that provoked it. The kernel
             // can name the constant producing successors but not the proof that asked, and it
             // is the latter that says whether the pathology is confined to the four already
@@ -353,6 +384,8 @@ public static class CheckExport
             // Nothing after the traced declaration can inform it, and at library scale the
             // rest is the difference between a ten-second loop and a thirteen-minute one.
             if (traced.Length > 0 && file.Names.Format(decl.Name) == traced) break;
+
+            if (++seen >= limit) break;
         }
 
         sw.Stop();
@@ -379,6 +412,29 @@ public static class CheckExport
         Console.WriteLine($"Alloc     {GC.GetTotalAllocatedBytes(false) / (1024.0 * 1024 * 1024),7:F1}   GB allocated in total, " +
                           $"gen0/1/2 collections {GC.CollectionCount(0):N0}/{GC.CollectionCount(1):N0}/{GC.CollectionCount(2):N0}");
 
+        // Sibling steps inside AddDeclaration, so these partition rather than nest. Anything the
+        // four do not account for is the driver, the reader, or inductives.
+        double gb = 1024.0 * 1024 * 1024;
+        Console.WriteLine($"  by phase: EnsureSort {tc.AllocEnsureSort / gb:F1} GB, " +
+                          $"Infer {tc.AllocInfer / gb:F1} GB, " +
+                          $"IsDefEq {tc.AllocIsDefEq / gb:F1} GB, " +
+                          $"HeightOf {tc.AllocHeight / gb:F1} GB, " +
+                          $"rollback {tc.AllocRollback / gb:F1} GB, " +
+                          $"tail {tc.AllocTail / gb:F1} GB");
+        Console.WriteLine($"  inductives {allocInductives / gb:F1} GB, " +
+                          $"all other declarations {allocDriver / gb:F1} GB (includes the phases above)");
+        Console.WriteLine($"  AddDeclaration total {tc.AllocAddDeclaration / gb:F1} GB");
+        Console.WriteLine($"  calls: WhnfCore {tc.WhnfCoreCalls:N0}, InferCore {tc.InferCoreCalls:N0}, " +
+                          $"IsDefEqCore {tc.IsDefEqCoreCalls:N0}, SpineOf {tc.SpineOfCalls:N0} " +
+                          $"(avg {(tc.SpineOfCalls == 0 ? 0 : (double)tc.SpineOfArgs / tc.SpineOfCalls):F1} args)");
+        Console.WriteLine($"  calls: Traverse {Subst.TraverseCalls:N0} (pool miss {Subst.TraverseFallbackCalls:N0}), " +
+                          $"Instantiate1 {Subst.Instantiate1Calls:N0}, " +
+                          $"InternLevelList {file.Exprs.InternLevelListCalls:N0}, " +
+                          $"arena blocks {file.Exprs.BlocksAllocated:N0}");
+        Console.WriteLine($"  reader {readerAlloc / gb:F1} GB, " +
+                          $"unattributed {(GC.GetTotalAllocatedBytes(false) - readerAlloc - tc.AllocEnsureSort
+                              - tc.AllocInfer - tc.AllocIsDefEq - tc.AllocHeight - tc.AllocRollback) / gb:F1} GB");
+
         Console.WriteLine($"Unary     {tc.LongestNatChain,7:N0}   longest Nat.succ chain folded" +
                           (tc.LongestNatChainUnder.IsAnonymous
                               ? ""
@@ -399,8 +455,13 @@ public static class CheckExport
         }
         if (budgetNames.Count > 0)
             Console.WriteLine($"  {string.Join(", ", budgetNames.GetRange(0, Math.Min(12, budgetNames.Count)))}");
-        Console.WriteLine($"Total     {total,7:N0}   in {sw.Elapsed.TotalSeconds:F1}s " +
-                          $"({total / Math.Max(sw.Elapsed.TotalSeconds, 1e-9):N0}/s)");
+        // CPU time alongside wall clock. Wall clock on a machine running other work has been
+        // swinging 403-957s across identical runs, which is too noisy to judge a change by; CPU
+        // time is far less sensitive to contention and is the number to compare.
+        TimeSpan cpu = Process.GetCurrentProcess().TotalProcessorTime;
+        Console.WriteLine($"Total     {total,7:N0}   in {sw.Elapsed.TotalSeconds:F1}s wall " +
+                          $"({total / Math.Max(sw.Elapsed.TotalSeconds, 1e-9):N0}/s), " +
+                          $"{cpu.TotalSeconds:F1}s CPU");
         Console.WriteLine();
 
         Console.WriteLine($"Inductives checked   {inductivesChecked,6:N0}   " +

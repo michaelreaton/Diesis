@@ -57,7 +57,60 @@ fallback normalization from every other declaration, and it causes 5,928 declara
 early and stop consuming time. The 498s → 266s difference is the sum of all three. The cost of the
 four is not isolated by that experiment, and no experiment here isolates it.
 
-### Four optimizations that did nothing
+### What did work: pooling the substitution stacks
+
+`Subst.Traverse` allocated two `Stack`s on every call, and for a term of N nodes the work stack
+grows to O(N), reallocating its backing array on the way. It runs on every beta reduction and
+every instantiation — roughly **10 KB per inference step**. Pooling them per nesting depth (it
+re-enters itself: `Instantiator` lifts its argument, and `Lift` is another traversal) gave, on the
+full corpus with every verdict identical:
+
+```
+allocated   156.2 GB -> 40.8 GB   (-74%)
+CPU                    -12%       (same-binary A/B, 153.0s -> 134s on a 20k subset)
+```
+
+`SpineHead` removed a further 15 million allocations by answering "is the head a recursor /
+constructor" without building the argument list that nearly every caller then discarded.
+
+**Full corpus, same machine state, verdicts identical in both:**
+
+| | allocated | CPU | wall | peak working set | gen0 |
+|---|---|---|---|---|---|
+| pooled | **37.3 GB** | 381.4s | 374.3s | 3,574 MB | 10,929 |
+| not pooled | 132.6 GB | 440.9s | 459.7s | **2,266 MB** | 26,580 |
+
+The allocation figure is deterministic and is the one to trust. The timing difference is a single
+pair on a machine later measured swinging 80% run to run, so treat −13% CPU as suggestive rather
+than established.
+
+**Peak working set got worse, by 58%, and that is not a mistake.** Allocating less means collecting
+less often — 10,929 gen0 collections against 26,580 — so more floating garbage sits uncollected at
+any instant. Allocation rate and peak footprint pull in opposite directions here, and the earlier
+"workstation GC is 4× worse" result is the same effect misread as a property of the collector.
+
+**How it was found matters more than the fix.** Exact call counts, not sampled bytes.
+`GC.GetAllocatedBytesForCurrentThread` is quantised to the thread's allocation context, so short
+spans read low and the arithmetic did not close — 47.5 GB over one long span against 26.1 GB
+across its parts. Counting calls is exact, and it was a count that ruled `SpineOf` *out*
+(74.5M × ~74 bytes = 5.5 GB) and pointed at something costing kilobytes per call.
+
+### The measurement had to be fixed first
+
+Wall clock on this machine swings **403–957s across identical runs** — far more than any effect
+being tested. Four earlier optimizations were judged against that noise, which is why they looked
+like no-ops in one direction and wins in another. Two changes fixed it:
+
+- **CPU time** is reported alongside wall clock and is stable to ~2%.
+- **Every optimization is switchable at runtime** (`LEANSHARP_NOPOOL`, `LEANSHARP_ROLLBACK=0`,
+  `LEANSHARP_FALLBACK`, `LEANSHARP_LIMIT`), so a comparison happens inside one binary and one
+  machine state instead of across two builds.
+
+Even then, a single before/after pair is not enough: the substitution memo below measured −25% CPU
+on its first run and nothing at all across three interleaved pairs. **Interleave, take medians,
+and distrust n=1.**
+
+### Five optimizations that did nothing
 
 Recorded so they are not retried. All were measured on the full corpus with verdicts confirmed
 identical, against a 156.2 GB / ~950s baseline taken on the same machine in the same session:
@@ -68,13 +121,65 @@ identical, against a 156.2 GB / ~950s baseline taken on the same machine in the 
 | `SpineOf` right-sized rather than grown-and-reversed | 159.2 GB — no measurable change |
 | Successor counter as `long` rather than `BigInteger` | no measurable change |
 | `NatLit(v-1)` on a machine word rather than `BigInteger` | 159.1 GB — no measurable change |
+| Memoizing `Lift` and `Instantiate1` on the arena | **`Traverse` calls −72% at a 62% hit rate, and CPU unchanged**: interleaved medians 132.7s against 131.3s. Reverted |
+
+The memo is the most instructive of these. It did exactly what it was designed to do — 123.6 million
+traversals became 34.7 million — and bought nothing, because the traversals it eliminated are on
+terms of two or three arguments and walking one costs about what a tuple-keyed dictionary lookup
+costs. It also *raised* allocation slightly and added two dictionaries with a rollback-invalidation
+obligation. **A count is not a cost.**
 
 The only change that reduced allocation to 79.6 GB was the ten-million expansion cap, and it did
 so by *not doing correct work* — it broke 4,031 declarations.
 
-**The lesson is the same one this project keeps relearning.** Each of these was a plausible story
-about the hot path, and each was wrong. 156 GB of allocation exists and none of the four obvious
-sources account for it. The next step is a profiler, not another hypothesis.
+### GC heap count — a trend that was drift
+
+The machine has 32 cores, so server GC runs 32 heaps while the checker is single-threaded. A
+sequential sweep of `DOTNET_GCHeapCount` looked decisive:
+
+```
+default(32)  134.9s CPU
+heaps=8      138.5s
+heaps=4       83.9s
+heaps=2       69.0s
+```
+
+A clean monotonic trend, with a plausible mechanism — every one of ~11,000 gen0 collections
+coordinating 32 GC threads for a mutator that uses one. **It did not replicate.** Interleaved:
+
+| pair | default(32) | heaps=2 |
+|---|---|---|
+| 1 | 121.7s | 121.6s |
+| 2 | 105.6s | 88.6s |
+| 3 | **67.6s** | 88.1s |
+
+The sweep ran in the order 32, 8, 4, 2 and the machine got quieter as it went. **A monotonic trend
+across a sequential sweep is indistinguishable from drift**, and the only defence is to interleave.
+Default heap count is kept; working set was in fact slightly worse with two heaps.
+
+### The measurement environment is the current limit
+
+CPU time was stable to 2% earlier in the session (136.9 / 137.8 / 135.1s) and later swung
+**67.6–121.7s for identical configuration** — 80%. Nothing in the kernel changed between those; the
+machine did. Timing differences smaller than about 2× cannot be established here, which is why the
+claims below lean on allocation, a deterministic count, rather than on the clock.
+
+### Where the time actually goes is still unknown
+
+Two large, deterministic reductions produced almost no change in CPU:
+
+| Change | Effect on counts | Effect on CPU |
+|---|---|---|
+| Pool traversal stacks | allocation −74% | −12% |
+| Memoize substitution | traversals −72% | **0%** |
+
+So this workload is **neither allocation-bound nor traversal-count-bound**. Something else
+dominates, and counters cannot find it — they measure how often, not how long. The remaining work
+needs a **sampling CPU profiler** (`dotnet-trace` plus speedscope, or PerfView), which is the one
+tool this investigation has not used.
+
+Against Lean's kernel the gap is ~9×, and the two structural wins available here moved it by
+roughly a tenth of that. Closing it is not a matter of finding more allocations.
 
 ---
 
