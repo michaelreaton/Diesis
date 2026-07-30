@@ -1,0 +1,103 @@
+# Calibration
+
+**Rule: every claim about this kernel is calibrated against a synthetic set built to break it,
+before it is calibrated against a library.**
+
+A library is not a test suite. It is a collection of things that happened to be proved, and it
+contains the shapes its authors needed — not the shapes a kernel gets wrong. Checking one measures
+coverage. It does not measure correctness, and on its own it will tell you the kernel works when it
+does not.
+
+This project has three measured instances of exactly that.
+
+| What the corpus said | What was true |
+|---|---|
+| `Init.Core`: 3,249 checked, **zero failures** | an **unsound** large-elimination rule was live the whole time ([F-002](conformance-protocol.md)) |
+| `Init`: 57,335 checked, wall clock X | **one declaration was 92% of all work**, so every average was a measurement of one proof |
+| every EXHAUSTED verdict ever reported | was partly a statement about *which of two limits* was hit ([F-003](conformance-protocol.md)) |
+
+F-002 is the sharpest. The rule admitted a constructor field that merely *occurred inside* an index
+rather than *being* one, which is unsound. Lean core's `Int.NonNeg` is exactly that shape — and
+`Int.ofNat` is **injective**, so nothing false was derivable from it and 3,268 declarations passed.
+The corpus could not expose the bug. A synthetic case with a **non-injective** wrapper exposes it
+in one declaration.
+
+---
+
+## What "does not fool us" means, concretely
+
+A calibration set satisfies these or it is not a calibration set.
+
+### 1. Adversarial, not representative
+
+Cases are chosen because they are near a rule's boundary, not because they look like real proofs.
+Representativeness is what a library already provides; there is no point buying it twice.
+
+### 2. Both sides of every rule
+
+Every rule gets a **must-accept** case and a **must-reject** case. A kernel that accepts everything
+passes any accept-only suite, and a kernel that rejects everything passes any reject-only suite.
+Neither is worth running alone.
+
+### 3. Rejection for the *named* reason
+
+A must-reject case asserts **which** check rejected it, not merely that something did. A case that
+fails for an unrelated reason is worse than no case: it is green, it looks like coverage, and the
+rule it was written for is untested. This is the rule that catches the most self-deception.
+
+### 4. No lucky accidents
+
+A case must not pass for a reason other than the one under test. Where a rule is about a value
+being *determined* by something, the surrounding construction must be **non-injective**, so that
+"determined" is actually load-bearing.
+
+> `Foo (Int.ofNat n)` cannot distinguish a correct occurs-in-index rule from an incorrect one,
+> because `Int.ofNat` is injective and both rules accept it.
+> `Foo (n % 2)` distinguishes them, because `mk 0` and `mk 2` both prove `Foo 0`.
+
+### 5. No dominant case
+
+No single case may account for more than a set fraction of the set's total work. When one input is
+90% of the measurement, the number reported is a property of that input, not of the kernel, and a
+change that improves everything else by half will look like noise.
+
+### 6. Fair sized
+
+Large enough that a rule is exercised across its parameter space — binder depth, universe
+polymorphism, index count, literal magnitude — rather than at one arbitrary point. A handful of
+cases tests a handful of points and reports as though it tested a rule.
+
+---
+
+## The set must be shown to catch something
+
+A calibration set that has never failed is unvalidated: it may be adversarial, or it may be 68
+cases that all pass for the same trivial reason. So each case is checked against the bug it exists
+for, by **reintroducing the bug and confirming the set goes red**.
+
+Done for F-002. Reverting the elimination rule to the occurs-in-index form it had, and running the
+set:
+
+```
+Failed  Large_elimination_follows_the_index_not_the_occurrence(wrapper: "wrapped", expectLarge: False)
+Failed! - Failed: 1, Passed: 67
+```
+
+Exactly one case, and the right one. The same bug passed **3,249 declarations of Lean core** with
+zero failures.
+
+Two of the criteria also caught their own author while this was being written. Criterion 3 —
+assert *which* check rejected — failed four cases because the assertion expected the word "sort"
+and the kernel says "Expected a type"; a weaker `Assert.Throws` would have gone green and tested
+nothing. That is the criterion working on the person applying it, which is the only real test of a
+methodology rule.
+
+## What this does not replace
+
+The library corpus stays, and stays first in the reporting, because it answers a different
+question: *does this kernel handle what people actually prove?* Calibration answers *does this
+kernel do the thing it claims when the input is trying to catch it out?*
+
+A green calibration run with a red library run means the kernel is correct and incomplete. A green
+library run with a red calibration run means the kernel is wrong and the library did not notice —
+which, on the evidence above, is the failure that actually happens.
