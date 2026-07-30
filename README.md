@@ -10,6 +10,7 @@ Lean kernel ecosystem.
 | Document | What it is | Status |
 |---|---|---|
 | [`docs/continuance.md`](docs/continuance.md) | **Where this stands and what to do next.** Start here to pick the work up cold | **Live** |
+| [`docs/performance.md`](docs/performance.md) | Speed and memory against Lean's own kernel, with the methodology's gaps stated | **Live** |
 | [`CSHARP-KERNEL-PLAN.md`](CSHARP-KERNEL-PLAN.md) | C# kernel + cross-kernel conformance programme | **Live** |
 | [`docs/conformance-protocol.md`](docs/conformance-protocol.md) | KCP wire protocol, conformance ladder, disagreement taxonomy, disclosure policy | **Live** |
 | [`docs/csharp-kernel-design.md`](docs/csharp-kernel-design.md) | Arena representation, GC strategy, parallel checking, TCB accounting, verification tooling | **Live** |

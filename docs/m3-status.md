@@ -231,6 +231,22 @@ one-declaration query — and run on the JIT for a library. This is precisely th
 runtime-level difference the project exists to surface, and it is the first one found that costs
 nothing in correctness.
 
+### Speed against Lean's own kernel — measured, and the gate is missed
+
+The plan asks for **≤1.5× the C++ kernel single-threaded**. Measured against
+`leanchecker --fresh Init`, which replays every constant through Lean's kernel, we are **roughly
+9×** (median 498s against 53s; both spreads are wide, see
+[`performance.md`](performance.md)).
+
+Nearly half of that is four declarations. Removing the F-004 pathology takes the run from 498s to
+266s, so **47% of the wall clock is spent on 4 declarations out of 57,370** — which promotes
+[#26](performance.md#where-the-time-goes) from a conformance curiosity to the top performance
+item. The remaining library checks at roughly 5×.
+
+Scaling is the deeper problem: Lean goes ~1s → 53s between `Init.Core` and `Init`, we go 0.6s →
+498s. We are nominally *faster* on the small corpus, where `leanchecker` is startup-dominated.
+Whether anything besides those four is superlinear is not established.
+
 ### Throughput
 
 80 declarations per second, against 3,600 on `Init.Core`. Some of that is real — `Init`'s

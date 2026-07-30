@@ -57,7 +57,7 @@ JIT and NativeAOT builds agree, wall-clock and peak working set tracked.
 
 | Criterion | State |
 |---|---|
-| wall-clock and peak working set tracked | done |
+| wall-clock and peak working set tracked | done — and the **≤1.5× speed gate is missed at ~9×**, see [`performance.md`](performance.md) |
 | **JIT and NativeAOT builds agree** | **done** — every verdict identical over all of `Init` |
 | all of Mathlib checks clean | **not attempted** — `Init` is a waypoint, not this |
 | naive kernel agrees on all of Mathlib | not attempted; agrees on `Init.Core` |
