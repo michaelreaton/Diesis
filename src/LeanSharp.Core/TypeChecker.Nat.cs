@@ -199,8 +199,7 @@ public sealed partial class TypeChecker
                 LongestNatChain = chain;
                 LongestNatChainUnder = under;
                 LongestNatChainKind = underKind;
-                LongestNatChainTerm = underTerm;
-                LongestNatChainTermValid = chain >= 1024;
+                LongestNatChainTerm = TermRef.Capture(_a, underTerm);
             }
         }
     }
@@ -229,18 +228,18 @@ public sealed partial class TypeChecker
 
     /// <summary>The term that was producing successors, for the caller to print.</summary>
     /// <remarks>
-    /// The kernel carries no name table and cannot render this itself. Handing back the id is
+    /// The kernel carries no name table and cannot render this itself. Handing back the term is
     /// what lets the driver say what the thing actually is — the alternative, twice now, was
     /// to reason about what it probably was and be wrong.
+    ///
+    /// A <see cref="TermRef"/> rather than an <see cref="ExprId"/> because it is held across
+    /// declarations by design, and a rollback between the record and the read would otherwise
+    /// leave it naming whatever term inherited the index. It was previously an id paired with a
+    /// hand-maintained validity flag, cleared from the rollback site. That flag was also being
+    /// *set* from the chain length, which is a statement about how interesting the term is and
+    /// not about whether it exists; the two questions had been run together.
     /// </remarks>
-    public ExprId LongestNatChainTerm { get; private set; }
-
-    /// <summary>Whether <see cref="LongestNatChainTerm"/> still refers to a live term.</summary>
-    /// <remarks>
-    /// False once the declaration that produced it has been rolled back. The chain length and
-    /// the provoking declaration survive; only the term itself is gone.
-    /// </remarks>
-    public bool LongestNatChainTermValid { get; private set; }
+    public TermRef LongestNatChainTerm { get; private set; }
 
     /// <summary>The constant at the head of an application spine, without allocating.</summary>
     private NameId HeadConstOf(ExprId e)

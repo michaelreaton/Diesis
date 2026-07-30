@@ -345,7 +345,8 @@ public static class CheckExport
                     var pp = new Printer(file.Exprs, file.Names);
                     Console.WriteLine($"TRACE {traced}: {ex.Message}");
                     Console.WriteLine($"  at       {TopFrame(ex)}");
-                    if (ex.Expected is { } expected && ex.Actual is { } actual)
+                    if (ex.Expected.TryResolve(file.Exprs, out ExprId expected)
+                        && ex.Actual.TryResolve(file.Exprs, out ExprId actual))
                     {
                         Drill(tc, pp, file.Exprs, expected, actual, depth: 0);
 
@@ -502,10 +503,10 @@ public static class CheckExport
                               : ""));
         if (worstChainDecl.Length > 0)
             Console.WriteLine($"  while checking {worstChainDecl}");
-        if (tc.LongestNatChainTermValid)
+        if (tc.LongestNatChainTerm.TryResolve(file.Exprs, out ExprId chainTerm))
         {
             var chainPp = new Printer(file.Exprs, file.Names);
-            Console.WriteLine($"  producer: {chainPp.Print(tc.LongestNatChainTerm)}");
+            Console.WriteLine($"  producer: {chainPp.Print(chainTerm)}");
         }
         else if (tc.LongestNatChain > 0)
         {
