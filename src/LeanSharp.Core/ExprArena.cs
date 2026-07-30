@@ -359,9 +359,11 @@ public sealed class ExprArena
             return new ExprId(_internSlots[slot] - 1);
 
         (ExprFlags flags, uint loose) = Derive(tag, a, b, c);
+        uint maxFVar = DeriveMaxFVar(tag, a, b, c);
 
         var id = new ExprId((uint)_count);
         Append(new Node(tag, binder, flags, loose, a, b, c));
+        _maxFVar.Add(maxFVar);
 
         _internSlots[slot] = id.Value + 1;
         _internCount++;
@@ -438,6 +440,46 @@ public sealed class ExprArena
     /// <summary>
     /// Computes cached flags and the loose-bvar range in O(1) from already-built children.
     /// </summary>
+    /// <summary>
+    /// One past the largest free-variable id in a subtree, or zero when it holds none.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Kept in a parallel array rather than in <see cref="Node"/>, deliberately. Node is exactly
+    /// twenty bytes and pointer-free, which is the property the whole arena design rests on and
+    /// which a test asserts; a fourth <c>uint</c> would break it. Four bytes a node alongside is
+    /// about 25 MB at this scale.
+    /// </para>
+    /// <para>
+    /// It exists for abstraction. The skip test there was <c>!HasFVar</c>, which cannot tell
+    /// <i>which</i> variables a subterm holds, so a term mentioning any free variable was walked
+    /// in full even when it mentioned none of the targets. Measured over the corpus that walk was
+    /// 6,909,480,938 nodes for 2,028,281 rewrites — **0.03% productive**. Free variables are
+    /// numbered in the order binders are entered and abstraction always targets the most recently
+    /// pushed ones, so "the largest id in here is older than the oldest target" rejects almost
+    /// every subtree outright.
+    /// </para>
+    /// </remarks>
+    public uint MaxFVarPlus1(ExprId e)
+    {
+        uint v = e.Value;
+        if (v >= (uint)_count)
+            throw new ArgumentOutOfRangeException(nameof(e), v, "ExprId is not in this arena.");
+        return _maxFVar[(int)v];
+    }
+
+    private readonly List<uint> _maxFVar = new();
+
+    private uint DeriveMaxFVar(ExprKind tag, uint a, uint b, uint c) => tag switch
+    {
+        ExprKind.FVar => a + 1,
+        ExprKind.App => Math.Max(_maxFVar[(int)a], _maxFVar[(int)b]),
+        ExprKind.Lam or ExprKind.ForallE => Math.Max(_maxFVar[(int)a], _maxFVar[(int)b]),
+        ExprKind.LetE => Math.Max(Math.Max(_maxFVar[(int)a], _maxFVar[(int)b]), _maxFVar[(int)c]),
+        ExprKind.Proj => _maxFVar[(int)c],
+        _ => 0u,
+    };
+
     private (ExprFlags Flags, uint Loose) Derive(ExprKind tag, uint a, uint b, uint c)
     {
         switch (tag)
@@ -565,6 +607,7 @@ public sealed class ExprArena
 
         int oldCount = _count;
         _count = mark.Nodes;
+        _maxFVar.RemoveRange(mark.Nodes, _maxFVar.Count - mark.Nodes);
 
         // Release whole blocks that are now entirely past the mark. Most declarations do not
         // fill one, so this is usually a no-op; the ones that do are exactly the ones worth

@@ -442,11 +442,22 @@ public static class CheckExport
         Console.WriteLine($"  WORK by kind: Instantiate {Subst.StepsInstantiate:N0}, " +
                           $"Instantiate1 {Subst.StepsInstantiate1:N0}, " +
                           $"Lift {Subst.StepsLift:N0}, Abstract {Subst.StepsAbstract:N0}");
+        Console.WriteLine($"  Abstract: {Subst.AbstractCalls:N0} calls, {Subst.AbstractVars:N0} vars, " +
+                          $"{(Subst.AbstractCalls == 0 ? 0 : (double)Subst.StepsAbstract / Subst.AbstractCalls):F0} steps/call, " +
+                          $"{(Subst.AbstractCalls == 0 ? 0 : (double)Subst.AbstractVars / Subst.AbstractCalls):F1} vars/call");
+        Console.WriteLine($"  Abstract: {Subst.AbstractHits:N0} rewrites from " +
+                          $"{Subst.AbstractFVarsSeen:N0} free variables seen over " +
+                          $"{Subst.StepsAbstract:N0} nodes walked " +
+                          $"({(Subst.StepsAbstract == 0 ? 0 : 100.0 * Subst.AbstractHits / Subst.StepsAbstract):F4}% productive)");
         long wT = tc.WhnfCacheHits + tc.WhnfCacheMisses, dT = tc.DefEqCacheHits + tc.DefEqCacheMisses;
         Console.WriteLine($"  CACHE: whnf {tc.WhnfCacheHits:N0}/{wT:N0} " +
                           $"({(wT == 0 ? 0 : 100.0 * tc.WhnfCacheHits / wT):F1}% hit), " +
                           $"defeq {tc.DefEqCacheHits:N0}/{dT:N0} " +
                           $"({(dT == 0 ? 0 : 100.0 * tc.DefEqCacheHits / dT):F1}% hit)");
+        long iT = tc.InferCacheHits + tc.InferCacheMisses;
+        Console.WriteLine($"  CACHE: infer {tc.InferCacheHits:N0}/{iT:N0} " +
+                          $"({(iT == 0 ? 0 : 100.0 * tc.InferCacheHits / iT):F1}% hit), " +
+                          $"proof-irrelevance checks {tc.ProofIrrelevanceChecks:N0}");
         Console.WriteLine($"  reader {readerAlloc / gb:F1} GB, " +
                           $"unattributed {(GC.GetTotalAllocatedBytes(false) - readerAlloc - tc.AllocEnsureSort
                               - tc.AllocInfer - tc.AllocIsDefEq - tc.AllocHeight - tc.AllocRollback) / gb:F1} GB");

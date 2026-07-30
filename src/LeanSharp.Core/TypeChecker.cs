@@ -507,8 +507,12 @@ public sealed partial class TypeChecker
     public ExprId Infer(ExprId e)
     {
         if (_inferCache.TryGetValue(e.Value, out ExprId cached))
+        {
+            InferCacheHits++;
             return cached;
+        }
 
+        InferCacheMisses++;
         ExprId result = InferCore(e);
         _inferCache[e.Value] = result;
         return result;
@@ -923,6 +927,8 @@ public sealed partial class TypeChecker
 
     private bool IsProofIrrelevantlyEqual(ExprId x, ExprId y)
     {
+        ProofIrrelevanceChecks++;
+
         ExprId tx, ty;
         try
         {
@@ -1223,6 +1229,22 @@ public sealed partial class TypeChecker
 
     /// <inheritdoc cref="WhnfCacheHits"/>
     public long DefEqCacheMisses { get; private set; }
+
+    /// <inheritdoc cref="WhnfCacheHits"/>
+    public long InferCacheHits { get; private set; }
+
+    /// <inheritdoc cref="WhnfCacheHits"/>
+    public long InferCacheMisses { get; private set; }
+
+    /// <summary>
+    /// How often definitional equality reached the proof-irrelevance test.
+    /// </summary>
+    /// <remarks>
+    /// It infers the type of both sides, which is the most expensive thing in the comparison,
+    /// and it is tried on every pair that survives the cheaper rules. If abstraction work is
+    /// concentrated in inference, this is the likeliest caller.
+    /// </remarks>
+    public long ProofIrrelevanceChecks { get; private set; }
 
     /// <summary>
     /// Total bytes allocated inside <see cref="AddDeclaration"/>, phases included.
