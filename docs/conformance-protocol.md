@@ -471,6 +471,57 @@ prevent and would manufacture false rejections. Capping the literal that iota ma
 — refusing to reduce always is — but silently changes which terms are comparable, and the right
 cap is not something to guess at.
 
+#### Measured: not budget-tunable, and the cap belongs on a different quantity
+
+Three things were unknown here and are now measured.
+
+**1. More budget does not help.** One of the four was given **40x the fuel** (2,000,000,000). It
+still exhausted, and the successor chain grew from 961,505 to **7,246,319** — linear in the fuel,
+because the walk simply continues. Printing the term rather than reasoning about it shows why:
+
+```
+(Nat.rec motive base step 2147482624).0 (BitVec.toNat 32 (Int32.toBitVec f))
+```
+
+`Nat.add` is compiled to `brecOn`, which recurses on its **second** argument — and here that is
+the literal. Reaching the base case means building a `Nat.below` tower of depth 2^31. No budget
+reaches that, and no kernel should try. Lean does not, because Lean has no normalize-both-sides
+fallback to force it.
+
+**2. A cap on the literal's VALUE cannot work, which is why the guessed one failed.** Expanding a
+numeral one constructor deep is a single cheap step whatever its size; the cost is repeating it.
+`Int64.toBitVec_maxValue` is an **accepted** declaration that expands
+**27,670,116,110,564,327,423** — larger than 2^64 — and then resolves at once. Any value cap that
+stops the failing cases also rejects that one. The cap guessed at ten million broke 4,031
+declarations for exactly this reason: it bounded a quantity uncorrelated with the work.
+
+**3. The quantity that works is the chain length, and it separates cleanly.** The longest run of
+successors any *accepted* declaration walks is **32,768**, in `Int16.instRxcHasSize_eq` — and the
+four that exhaust are its `Int32` and `Int64` siblings, needing 2^31 and 2^63. The same declaration
+shape at three widths, one feasible and two not. Because the shapes come in integer widths there
+is nothing between 2^15 and 2^31 to get wrong.
+
+`MaxNatChain` is set to 2^18: 8x above anything that works, and below the 961,505 the failing runs
+actually reach before fuel stops them. That second bound matters — a first attempt at 2^20 sat
+above everything that ever happens and was dead code, with fuel burned, traversal steps and the
+longest chain all returning byte-identical.
+
+Verdicts are unchanged on both corpora, and the waste removed is substantial:
+
+| | `Init` before | `Init` after | `Lean` before | `Lean` after |
+|---|---|---|---|---|
+| fuel burned | 455,391,715 | **309,925,329** | 750,701,009 | **607,224,331** |
+| traversal steps | 2,042,666,673 | **1,656,621,309** | 8,282,295,324 | **7,911,394,827** |
+| peak memory | 2,436 MB | **976 MB** | 2,493 MB | **1,688 MB** |
+
+Fuel and traversal are deterministic counters, so this is work removed rather than machine noise.
+
+**What this does not do is make those declarations check.** They stay EXHAUSTED, which is the
+sound answer — declining to reduce is an underapproximation, and reporting FALSE would be a false
+rejection of a well-typed declaration. It makes them fail in the first thousandth of the budget
+instead of the last. Getting a verdict on them needs the strategy to change so that lazy delta
+finds the match without full normalization, which is the open half of this finding.
+
 **For the map.** A conformance suite should record *which* strategy a kernel uses here, not only
 its verdicts, because two kernels can agree on every declaration in a library and still disagree
 about this — and the disagreement only shows up on inputs the library happens not to contain.

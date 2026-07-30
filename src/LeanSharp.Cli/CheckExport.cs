@@ -460,6 +460,14 @@ public static class CheckExport
         // 179,316 frames and killed the process outright.
         Console.WriteLine($"Whnf      {tc.MaxWhnfDepthSeen,7:N0}   deepest Whnf nesting " +
                           $"(limit {tc.MaxWhnfDepth:N0})");
+        // The number a cap on unary expansion has to clear. Expanding a numeral used as a
+        // recursor's major premise is linear in its VALUE, and the fuel budget cannot see the
+        // difference between walking 3 and walking two billion — both are one step at a time.
+        Console.WriteLine($"Chain     {tc.LongestNatChainAccepted,7:N0}   longest successor run any " +
+                          $"ACCEPTED declaration walked" +
+                          (tc.LongestNatChainAcceptedName.IsAnonymous
+                              ? ""
+                              : $" ({file.Names.Format(tc.LongestNatChainAcceptedName)})"));
         // How much of the arena is the library, and how much is reduction debris that outlived
         // the declaration that made it. The arena is append-only and globally hash-consed, so
         // every intermediate term from every whnf survives to the end of the run; this is the
