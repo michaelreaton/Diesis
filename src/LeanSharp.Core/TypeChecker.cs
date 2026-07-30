@@ -572,7 +572,7 @@ public sealed partial class TypeChecker
     private ExprId InstantiateLevelsIn(ExprId e, NameId[] ps, ReadOnlySpan<LevelId> args)
     {
         if (ps.Length == 0) return e;
-        if ((_a.Flags(e) & ExprFlags.HasLevelParam) == 0) return e;
+        if ((_a.Flags(e) & ExprTraits.HasLevelParam) == 0) return e;
 
         LevelInstantiationCalls++;
         return InstantiateLevelsCore(e, ps, args);
@@ -592,7 +592,7 @@ public sealed partial class TypeChecker
 
     private ExprId InstantiateLevelsCore(ExprId e, NameId[] ps, ReadOnlySpan<LevelId> args)
     {
-        if ((_a.Flags(e) & ExprFlags.HasLevelParam) == 0) return e;
+        if ((_a.Flags(e) & ExprTraits.HasLevelParam) == 0) return e;
 
         // Counted separately because this is a second term rebuilder, entirely outside
         // Subst.Traverse, so none of its work appears in the traversal figures. Every delta

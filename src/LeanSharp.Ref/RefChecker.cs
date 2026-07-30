@@ -329,7 +329,7 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
     private ExprId InstantiateLevels(ExprId e, NameId[] ps, ReadOnlySpan<LevelId> args)
     {
         if (ps.Length == 0) return e;
-        if ((_a.Flags(e) & ExprFlags.HasLevelParam) == 0) return e;
+        if ((_a.Flags(e) & ExprTraits.HasLevelParam) == 0) return e;
         Burn();
 
         switch (_a.Kind(e))

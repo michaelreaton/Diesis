@@ -93,7 +93,7 @@ public static class CheckExport
         tc.SetStringOps(new StringOps
         {
             StringOfList = file.Names.FromParts("String", "ofList"),
-            Char = file.Names.FromParts("Char"),
+            CharType = file.Names.FromParts("Char"),
             CharOfNat = file.Names.FromParts("Char", "ofNat"),
             ListNil = file.Names.FromParts("List", "nil"),
             ListCons = file.Names.FromParts("List", "cons"),

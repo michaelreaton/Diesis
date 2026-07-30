@@ -117,7 +117,7 @@ public sealed class ExprArenaTests
 
         Assert.False(a.HasFVar(prop));
         Assert.False(a.HasMVar(prop));
-        Assert.Equal(ExprFlags.None, a.Flags(prop));
+        Assert.Equal(ExprTraits.None, a.Flags(prop));
 
         ExprId withFVar = a.App(prop, a.FVar(7));
         Assert.True(a.HasFVar(withFVar));
@@ -128,17 +128,17 @@ public sealed class ExprArenaTests
         // A universe parameter inside a sort surfaces as a level-param flag on the term.
         LevelId u = levels.Param(names.FromParts("u"));
         ExprId polySort = a.Sort(u);
-        Assert.True((a.Flags(polySort) & ExprFlags.HasLevelParam) != 0);
+        Assert.True((a.Flags(polySort) & ExprTraits.HasLevelParam) != 0);
 
         // And propagates through applications.
-        Assert.True((a.Flags(a.App(polySort, prop)) & ExprFlags.HasLevelParam) != 0);
+        Assert.True((a.Flags(a.App(polySort, prop)) & ExprTraits.HasLevelParam) != 0);
 
         // Constants carry the flags of their level arguments.
         ExprId poly = a.Const(names.FromParts("List"), [u]);
-        Assert.True((a.Flags(poly) & ExprFlags.HasLevelParam) != 0);
+        Assert.True((a.Flags(poly) & ExprTraits.HasLevelParam) != 0);
 
         ExprId mono = a.Const(names.FromParts("Nat"), ReadOnlySpan<LevelId>.Empty);
-        Assert.Equal(ExprFlags.None, a.Flags(mono));
+        Assert.Equal(ExprTraits.None, a.Flags(mono));
     }
 
     [Fact]

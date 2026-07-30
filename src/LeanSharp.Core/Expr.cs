@@ -48,7 +48,7 @@ public enum BinderInfo : byte
 }
 
 [Flags]
-public enum ExprFlags : ushort
+public enum ExprTraits : ushort
 {
     None = 0,
     HasFVar = 1 << 0,
@@ -80,7 +80,7 @@ public readonly struct Node
 {
     public readonly ExprKind Tag;
     public readonly BinderInfo Binder;
-    public readonly ExprFlags Flags;
+    public readonly ExprTraits Flags;
 
     /// <summary>One past the largest loose de Bruijn index, or 0 when the term is closed.</summary>
     /// <remarks>
@@ -93,7 +93,7 @@ public readonly struct Node
     public readonly uint B;
     public readonly uint C;
 
-    public Node(ExprKind tag, BinderInfo binder, ExprFlags flags, uint looseBVars, uint a, uint b, uint c)
+    public Node(ExprKind tag, BinderInfo binder, ExprTraits flags, uint looseBVars, uint a, uint b, uint c)
     {
         Tag = tag;
         Binder = binder;

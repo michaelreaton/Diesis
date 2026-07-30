@@ -21,11 +21,15 @@ public enum LiteralKind : byte
 /// </remarks>
 public readonly struct LiteralValue
 {
-    public readonly LiteralKind Kind;
-    public readonly bool IsBig;
-    public readonly ulong Small;
-    public readonly BigInteger Big;
-    public readonly string? Str;
+    public LiteralKind Kind { get; }
+
+    public bool IsBig { get; }
+
+    public ulong Small { get; }
+
+    public BigInteger Big { get; }
+
+    public string? Str { get; }
 
     private LiteralValue(LiteralKind kind, bool isBig, ulong small, BigInteger big, string? str)
     {
@@ -46,7 +50,7 @@ public readonly struct LiteralValue
             : new LiteralValue(LiteralKind.Nat, true, 0, v, null);
     }
 
-    public static LiteralValue String(string s)
+    public static LiteralValue OfString(string s)
     {
         ArgumentNullException.ThrowIfNull(s);
         return new LiteralValue(LiteralKind.Str, false, 0, default, s);
@@ -121,8 +125,7 @@ public sealed class ExprArena
         ArgumentNullException.ThrowIfNull(levels);
         if (blockShift is < 8 or > 24)
             throw new ArgumentOutOfRangeException(nameof(blockShift), blockShift, "Block shift must be in 8..24.");
-        if (expectedNodes < 0)
-            throw new ArgumentOutOfRangeException(nameof(expectedNodes));
+        ArgumentOutOfRangeException.ThrowIfNegative(expectedNodes);
 
         _levels = levels;
         _blockShift = blockShift;
@@ -211,16 +214,16 @@ public sealed class ExprArena
 
     public BinderInfo Binder(ExprId e) => this[e].Binder;
 
-    public ExprFlags Flags(ExprId e) => this[e].Flags;
+    public ExprTraits Flags(ExprId e) => this[e].Flags;
 
     /// <summary>One past the largest loose de Bruijn index; 0 when the term is closed.</summary>
     public uint LooseBVars(ExprId e) => this[e].LooseBVars;
 
     public bool IsClosed(ExprId e) => this[e].LooseBVars == 0;
 
-    public bool HasFVar(ExprId e) => (this[e].Flags & ExprFlags.HasFVar) != 0;
+    public bool HasFVar(ExprId e) => (this[e].Flags & ExprTraits.HasFVar) != 0;
 
-    public bool HasMVar(ExprId e) => (this[e].Flags & ExprFlags.HasMVar) != 0;
+    public bool HasMVar(ExprId e) => (this[e].Flags & ExprTraits.HasMVar) != 0;
 
     public uint BVarIndex(ExprId e) => Field(e, ExprKind.BVar).A;
 
@@ -343,7 +346,7 @@ public sealed class ExprArena
 
     public ExprId NatLit(BigInteger value) => LitFrom(LiteralValue.Nat(value));
 
-    public ExprId StrLit(string value) => LitFrom(LiteralValue.String(value));
+    public ExprId StrLit(string value) => LitFrom(LiteralValue.OfString(value));
 
     private ExprId LitFrom(LiteralValue v)
     {
@@ -372,7 +375,7 @@ public sealed class ExprArena
         if (found)
             return new ExprId(_internSlots[slot] - 1);
 
-        (ExprFlags flags, uint loose) = Derive(tag, a, b, c);
+        (ExprTraits flags, uint loose) = Derive(tag, a, b, c);
         uint maxFVar = DeriveMaxFVar(tag, a, b, c);
 
         var id = new ExprId((uint)_count);
@@ -517,31 +520,31 @@ public sealed class ExprArena
         _ => 0u,
     };
 
-    private (ExprFlags Flags, uint Loose) Derive(ExprKind tag, uint a, uint b, uint c)
+    private (ExprTraits Flags, uint Loose) Derive(ExprKind tag, uint a, uint b, uint c)
     {
         switch (tag)
         {
             case ExprKind.BVar:
-                return (ExprFlags.None, a + 1);
+                return (ExprTraits.None, a + 1);
 
             case ExprKind.FVar:
-                return (ExprFlags.HasFVar, 0);
+                return (ExprTraits.HasFVar, 0);
 
             case ExprKind.MVar:
-                return (ExprFlags.HasMVar, 0);
+                return (ExprTraits.HasMVar, 0);
 
             case ExprKind.Lit:
-                return (ExprFlags.None, 0);
+                return (ExprTraits.None, 0);
 
             case ExprKind.Sort:
-                return (LevelFlagsOf(new LevelId((int)a)), 0);
+                return (LevelTraitsOf(new LevelId((int)a)), 0);
 
             case ExprKind.Const:
             {
-                ExprFlags f = ExprFlags.None;
+                ExprTraits f = ExprTraits.None;
                 int start = _levelListStart[(int)b], count = _levelListCount[(int)b];
                 for (int i = 0; i < count; i++)
-                    f |= LevelFlagsOf(_levelPool[start + i]);
+                    f |= LevelTraitsOf(_levelPool[start + i]);
                 return (f, 0);
             }
 
@@ -583,12 +586,12 @@ public sealed class ExprArena
     /// <summary>Entering a binder discharges de Bruijn index 0.</summary>
     private static uint Under(uint loose) => loose == 0 ? 0 : loose - 1;
 
-    private ExprFlags LevelFlagsOf(LevelId l)
+    private ExprTraits LevelTraitsOf(LevelId l)
     {
-        LevelFlags lf = _levels.Flags(l);
-        ExprFlags f = ExprFlags.None;
-        if ((lf & LevelFlags.HasParam) != 0) f |= ExprFlags.HasLevelParam;
-        if ((lf & LevelFlags.HasMVar) != 0) f |= ExprFlags.HasLevelMVar;
+        LevelTraits lf = _levels.Flags(l);
+        ExprTraits f = ExprTraits.None;
+        if ((lf & LevelTraits.HasParam) != 0) f |= ExprTraits.HasLevelParam;
+        if ((lf & LevelTraits.HasMVar) != 0) f |= ExprTraits.HasLevelMVar;
         return f;
     }
 
