@@ -102,11 +102,15 @@ their recursors are not generated and nested positivity is not verified — ever
 appears in the axiom closure of anything that uses it. What it does is remove the part of #22 that
 was costing declarations, and leave the part that costs *trust*.
 
-### 106 recursor differences, up from 22
+### 106 recursor differences, and none of them is a disagreement
 
-Same shapes as before — `kind App vs Const`, `binder annotation Implicit vs InstImplicit` — plus
-`kind Const vs App` and `kind App vs ForallE`, which are new. Uncharacterized; conformance-map
-material.
+Every one of the 106 is **definitionally equal** to Lean's, and so are all 22 on `Init`. The
+breakdown is a handful of fold/unfold pairs and binder annotations — see
+[F-001](conformance-protocol.md#f-001--recursor-parameter-domains-are-not-reproducible-from-the-export),
+which predicted exactly this and now has the measurement.
+
+The five binder-annotation cases are the honest remainder: annotations do not affect definitional
+equality, so `IsDefEq` cannot see them and reports equal whatever they are. Those are unexamined.
 
 ## What this does not settle
 

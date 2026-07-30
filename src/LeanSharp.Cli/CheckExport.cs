@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using LeanSharp;
 using LeanSharp.Load;
 
@@ -152,6 +153,7 @@ public static class CheckExport
         long worstChain = 0;
         string worstChainDecl = "";
         int inductivesChecked = 0, unsupportedInductives = 0, recursorsMatched = 0, recursorsMismatched = 0;
+        int recursorsDefEq = 0;
         int kFlagMismatches = 0;
         var kMismatchNames = new List<string>();
         var quotNames = new NameId[4];
@@ -307,8 +309,35 @@ public static class CheckExport
                         else
                         {
                             recursorsMismatched++;
+
+                            // Syntactic identity is what the line above tests, and it is the
+                            // strong question. The useful follow-up is whether the two types are
+                            // nonetheless DEFINITIONALLY equal, because that is the difference
+                            // between "this kernel generates a different recursor" and "this
+                            // kernel generates the same recursor written differently". Only the
+                            // first is a disagreement; the second is presentation, and the export
+                            // does not preserve enough to reproduce Lean's spelling (F-001).
+                            try
+                            {
+                                if (tc.IsDefEq(env.Get(exported.Name).Type, exported.Type))
+                                    recursorsDefEq++;
+                            }
+                            catch (TypeCheckException) { }
+                            catch (BudgetExceededException) { }
+
                             string? where = FirstDifference(file.Exprs, env.Get(exported.Name).Type, exported.Type);
-                            _recDiffs[where ?? "?"] = _recDiffs.TryGetValue(where ?? "?", out int rn) ? rn + 1 : 1;
+
+                            // Keyed on the SHAPE of the difference, not on where it was found.
+                            // The path is a property of the recursor — `/body/body/dom/...` is
+                            // as good as unique — so keying on the whole string produces one
+                            // bucket per recursor and says nothing. What repeats, and therefore
+                            // what can be characterized, is the kind pair after the colon.
+                            string shape = ShapeOf(where);
+                            _recDiffs[shape] = _recDiffs.TryGetValue(shape, out int rn) ? rn + 1 : 1;
+                            if (!_recDiffExamples.TryGetValue(shape, out List<string>? ex))
+                                _recDiffExamples[shape] = ex = [];
+                            if (ex.Count < 4) ex.Add(file.Names.Format(exported.Name));
+
                             if (mismatches.Count < reportTop)
                                 mismatches.Add($"{file.Names.Format(exported.Name)} [{where}]");
                         }
@@ -533,12 +562,29 @@ public static class CheckExport
                           $"(mutual or nested, still assumed: {unsupportedInductives:N0})");
         Console.WriteLine($"Recursors matched    {recursorsMatched,6:N0}   " +
                           $"generated type identical to Lean's own");
-        Console.WriteLine($"Recursors differing  {recursorsMismatched,6:N0}");
+        Console.WriteLine($"Recursors differing  {recursorsMismatched,6:N0}   " +
+                          $"syntactically; {recursorsDefEq:N0} of them definitionally equal, " +
+                          $"{recursorsMismatched - recursorsDefEq:N0} not");
         Console.WriteLine($"K flag disagreements {kFlagMismatches,5:N0}");
         if (kMismatchNames.Count > 0)
             Console.WriteLine($"  {string.Join(", ", kMismatchNames)}");
         if (mismatches.Count > 0)
             Console.WriteLine($"  e.g. {string.Join(", ", mismatches)}");
+
+        // The shape breakdown. This histogram was being collected and never printed, so 106
+        // differences read as one undifferentiated number when they are a handful of causes —
+        // and which causes they are is the whole conformance-map question.
+        if (_recDiffs.Count > 0)
+        {
+            Console.WriteLine();
+            Console.WriteLine("Recursor differences by shape:");
+            foreach ((string shape, int n) in _recDiffs.OrderByDescending(kv => kv.Value))
+            {
+                Console.WriteLine($"  {n,7:N0}  {shape}");
+                if (_recDiffExamples.TryGetValue(shape, out List<string>? ex))
+                    Console.WriteLine($"           {string.Join(", ", ex)}");
+            }
+        }
         Console.WriteLine();
 
         if (_categories.Count > 0)
@@ -667,6 +713,21 @@ public static class CheckExport
     }
 
     private static readonly Dictionary<string, int> _recDiffs = [];
+
+    private static readonly Dictionary<string, List<string>> _recDiffExamples = [];
+
+    /// <summary>The kind of a difference, with the path it was found at stripped off.</summary>
+    /// <remarks>
+    /// <see cref="FirstDifference"/> returns "<c>&lt;path&gt;: &lt;what&gt;</c>", and the path is
+    /// effectively unique per recursor. Grouping by the whole string gives one bucket per
+    /// recursor, which is a list wearing a histogram's clothes.
+    /// </remarks>
+    private static string ShapeOf(string? where)
+    {
+        if (where is null) return "?";
+        int colon = where.IndexOf(": ", StringComparison.Ordinal);
+        return colon < 0 ? where : where[(colon + 2)..];
+    }
 
     private static readonly Dictionary<string, int> _categories = [];
 
