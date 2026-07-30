@@ -222,6 +222,22 @@ public static class Subst
     public static long InstantiateInert { get; private set; }
 
     /// <summary>
+    /// Whether to count revisits of the same (node, depth) inside one traversal.
+    /// </summary>
+    /// <remarks>
+    /// Off by default: it costs a hash-set insert per step, which is far more than the step. It
+    /// exists to answer one question — hash-consing makes terms DAGs, and this traversal walks
+    /// them as trees, so a subterm shared <i>n</i> ways is processed <i>n</i> times. If revisits
+    /// dominate, a per-traversal memo keyed on (node, depth) collapses the tree back to the DAG.
+    /// </remarks>
+    public static bool MeasureSharing { get; set; }
+
+    /// <inheritdoc cref="MeasureSharing"/>
+    public static long RevisitedSteps { get; private set; }
+
+    private static readonly HashSet<(uint Node, int Depth)> _seen = new();
+
+    /// <summary>
     /// Whether the traversal stacks are reused. On by default; off makes the before-and-after
     /// comparison possible inside one binary, which matters because wall clock on a busy machine
     /// swings far more than the effect being measured.
@@ -308,6 +324,7 @@ public static class Subst
         // stacks would be corrupted by the inner call. Beyond the pooled depth it falls back to
         // allocating, so correctness does not depend on the bound being generous enough.
         TraverseCalls++;
+        if (MeasureSharing && _nesting == 0) _seen.Clear();
 
         int slot = PoolStacks ? _nesting : PoolDepth;
         Stack<(ExprId Node, int Depth, Stage Stage)> work;
@@ -404,6 +421,12 @@ public static class Subst
 
                 continue;
             }
+
+            // Sharing probe. Hash-consing makes terms DAGs, so a subterm referenced from several
+            // places has one id; pushing children unconditionally walks it once per reference and
+            // expands the DAG back into a tree. Counting revisits of the same (node, depth) says
+            // whether a per-traversal memo would pay, and by how much.
+            if (MeasureSharing && !_seen.Add((n.Value, depth))) RevisitedSteps++;
 
             if (map.Skip(a, n, depth))
             {

@@ -133,6 +133,18 @@ public static class CheckExport
             Console.WriteLine("  substitution stacks not pooled");
         }
 
+        if (Environment.GetEnvironmentVariable("LEANSHARP_NOCLCACHE") is not null)
+        {
+            tc.UseConstLevelCache = false;
+            Console.WriteLine("  level-substitution cache disabled");
+        }
+
+        if (Environment.GetEnvironmentVariable("LEANSHARP_SHARING") is not null)
+        {
+            Subst.MeasureSharing = true;
+            Console.WriteLine("  measuring DAG sharing (slow; diagnostic only)");
+        }
+
         int loadedNodes = file.Exprs.Count;
 
         int assumed = 0, checkedOk = 0, failed = 0, budget = 0;
@@ -449,6 +461,18 @@ public static class CheckExport
                           $"{Subst.AbstractFVarsSeen:N0} free variables seen over " +
                           $"{Subst.StepsAbstract:N0} nodes walked " +
                           $"({(Subst.StepsAbstract == 0 ? 0 : 100.0 * Subst.AbstractHits / Subst.StepsAbstract):F4}% productive)");
+        if (Subst.MeasureSharing)
+        {
+            long ts = Subst.TraverseSteps;
+            Console.WriteLine($"  SHARING: {Subst.RevisitedSteps:N0} of {ts:N0} steps revisited a " +
+                              $"(node, depth) already seen in the same traversal " +
+                              $"({(ts == 0 ? 0 : 100.0 * Subst.RevisitedSteps / ts):F1}%)");
+        }
+
+        Console.WriteLine($"  WORK: level instantiation {tc.LevelInstantiationSteps:N0} steps over " +
+                          $"{tc.LevelInstantiationCalls:N0} calls " +
+                          $"({(tc.LevelInstantiationCalls == 0 ? 0 : (double)tc.LevelInstantiationSteps / tc.LevelInstantiationCalls):F0}/call)");
+
         long instSteps = Subst.StepsInstantiate + Subst.StepsInstantiate1;
         long instWork = Subst.InstantiateSubstituted + Subst.InstantiateRenumbered;
         Console.WriteLine($"  Instantiate: {Subst.InstantiateSubstituted:N0} substituted, " +

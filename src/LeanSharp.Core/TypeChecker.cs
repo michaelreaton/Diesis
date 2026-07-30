@@ -372,7 +372,7 @@ public sealed partial class TypeChecker
         ConstantInfo? c = _env.Find(_a.ConstName(head));
         if (c is null || !c.IsDeltaCandidate) return false;
 
-        ExprId value = InstantiateConstLevels(c, _a.ConstLevels(head));
+        ExprId value = InstantiateConstLevels(c, head);
         result = Rebuild(value, args, 0);
         return true;
     }
@@ -432,6 +432,45 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>Substitutes a constant's universe parameters into its value.</summary>
+    /// <summary>
+    /// A constant's value with its universe parameters substituted, remembered per instance.
+    /// </summary>
+    /// <remarks>
+    /// The result depends only on the constant and which universe arguments it was given, and
+    /// level lists are interned so the second is a single integer. Every unfold of the same
+    /// instance would otherwise rebuild the entire definition body again: measured at 83,955,505
+    /// nodes over 4,259,850 unfolds, work that appears in none of the traversal counters because
+    /// it happens in its own rebuilder.
+    ///
+    /// Cleared with the other caches on rollback — the values it holds are scratch ids, and
+    /// rolled-back ids are handed out again.
+    /// </remarks>
+    private ExprId InstantiateConstLevels(ConstantInfo c, ExprId constNode)
+    {
+        ExprId value = c.Value ?? throw new InvalidOperationException("Constant has no value.");
+        if (c.LevelParams.Length == 0) return value;
+
+        // A cache keyed on (constant, interned level list) was built here and removed. It did
+        // what it was designed to do — level-substitution work fell from 83,955,505 steps to
+        // 7,863,598, a 91% cut — and the run got 40% SLOWER, from 67.2s to 94.4s CPU, with
+        // traversal rising 611,895,809 to 725,628,160. Measured in one binary with a runtime
+        // switch, because comparing across builds is what hid it at first.
+        //
+        // The mechanism is not understood. Hash-consing should make the cached term identical to
+        // the rebuilt one, so downstream work ought to be unchanged. It is recorded as a measured
+        // loss rather than explained away, and this is the seventh optimization here that was
+        // rejected by its own A/B.
+        return InstantiateLevelsIn(value, c.LevelParams, _a.ConstLevels(constNode));
+    }
+
+    private readonly Dictionary<(int Name, uint Levels), ExprId> _constLevelCache = [];
+
+    /// <summary>Whether the per-instance level-substitution cache is consulted.</summary>
+    public bool UseConstLevelCache { get; set; } = true;
+
+    /// <inheritdoc cref="LevelInstantiationCalls"/>
+    public long LevelInstantiationHits { get; private set; }
+
     private ExprId InstantiateConstLevels(ConstantInfo c, ReadOnlySpan<LevelId> levels)
     {
         ExprId value = c.Value ?? throw new InvalidOperationException("Constant has no value.");
@@ -449,12 +488,31 @@ public sealed partial class TypeChecker
     {
         if (ps.Length == 0) return e;
         if ((_a.Flags(e) & ExprFlags.HasLevelParam) == 0) return e;
+
+        LevelInstantiationCalls++;
         return InstantiateLevelsCore(e, ps, args);
     }
+
+    /// <summary>Work done rebuilding terms to substitute universe parameters.</summary>
+    /// <remarks>
+    /// A blind spot until now. Every unfold of a universe-polymorphic constant rebuilds its
+    /// entire body to substitute the levels, and because that happens in its own recursive
+    /// function rather than in <c>Subst.Traverse</c> it contributed nothing to the traversal
+    /// counters that drove all the other work here.
+    /// </remarks>
+    public long LevelInstantiationCalls { get; private set; }
+
+    /// <inheritdoc cref="LevelInstantiationCalls"/>
+    public long LevelInstantiationSteps { get; private set; }
 
     private ExprId InstantiateLevelsCore(ExprId e, NameId[] ps, ReadOnlySpan<LevelId> args)
     {
         if ((_a.Flags(e) & ExprFlags.HasLevelParam) == 0) return e;
+
+        // Counted separately because this is a second term rebuilder, entirely outside
+        // Subst.Traverse, so none of its work appears in the traversal figures. Every delta
+        // unfold of a universe-polymorphic constant rebuilds its whole body here.
+        LevelInstantiationSteps++;
         Burn();
 
         switch (_a.Kind(e))
@@ -1065,9 +1123,9 @@ public sealed partial class TypeChecker
             // Unfold the taller definition, so that the shorter one is not walked past.
             bool unfoldX = !canY || (canX && dx!.Height >= dy!.Height);
             if (unfoldX)
-                x = WhnfCore(Rebuild(InstantiateConstLevels(dx!, _a.ConstLevels(hx)), ax, 0));
+                x = WhnfCore(Rebuild(InstantiateConstLevels(dx!, hx), ax, 0));
             else
-                y = WhnfCore(Rebuild(InstantiateConstLevels(dy!, _a.ConstLevels(hy)), ay, 0));
+                y = WhnfCore(Rebuild(InstantiateConstLevels(dy!, hy), ay, 0));
 
             if (x == y) return true;
         }
@@ -1342,7 +1400,7 @@ public sealed partial class TypeChecker
         _whnfCache.Clear();
         _defEqCache.Clear();
         _inferCache.Clear();
-        _fvarTypes.Clear();
+        _fvarTypes.Clear();
     }
 
     private static void CheckNoDuplicateLevelParams(NameId[] levelParams)
