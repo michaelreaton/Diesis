@@ -236,6 +236,21 @@ public static class CheckExport
 
                         if (!supported)
                         {
+                            // Why this family is not generated. Three independent reasons were
+                            // being reported as one count, and they are not the same work:
+                            // a purely mutual block needs the recursor generator taught about
+                            // several motives, while a nested one needs the nesting compiled to
+                            // auxiliary types first. Knowing the split is what decides which to
+                            // build.
+                            string why = ind.Types[0].NumNested > 0
+                                ? (ind.Types.Length > 1 ? "nested and mutual" : "nested")
+                                : ind.Types.Length > 1 ? "mutual" : "one type, several recursors";
+                            _trustedReasons[why] = _trustedReasons.TryGetValue(why, out int tn) ? tn + 1 : 1;
+                            if (!_trustedExamples.TryGetValue(why, out List<string>? tex))
+                                _trustedExamples[why] = tex = [];
+                            if (tex.Count < 4)
+                                tex.Add($"{file.Names.Format(ind.Types[0].Name)} ({ind.Types.Length} types)");
+
                             // Nested and mutual families: everything checkable is checked and
                             // the recursors are taken from the export, marked trusted so they
                             // show up in axiom closures.
@@ -560,6 +575,12 @@ public static class CheckExport
 
         Console.WriteLine($"Inductives checked   {inductivesChecked,6:N0}   " +
                           $"(mutual or nested, still assumed: {unsupportedInductives:N0})");
+        foreach ((string why, int n) in _trustedReasons.OrderByDescending(kv => kv.Value))
+        {
+            Console.WriteLine($"  {n,4:N0}  {why}");
+            if (_trustedExamples.TryGetValue(why, out List<string>? tex))
+                Console.WriteLine($"        {string.Join(", ", tex)}");
+        }
         Console.WriteLine($"Recursors matched    {recursorsMatched,6:N0}   " +
                           $"generated type identical to Lean's own");
         Console.WriteLine($"Recursors differing  {recursorsMismatched,6:N0}   " +
@@ -715,6 +736,10 @@ public static class CheckExport
     private static readonly Dictionary<string, int> _recDiffs = [];
 
     private static readonly Dictionary<string, List<string>> _recDiffExamples = [];
+
+    private static readonly Dictionary<string, int> _trustedReasons = [];
+
+    private static readonly Dictionary<string, List<string>> _trustedExamples = [];
 
     /// <summary>The kind of a difference, with the path it was found at stripped off.</summary>
     /// <remarks>
