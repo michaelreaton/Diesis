@@ -880,7 +880,7 @@ public sealed partial class TypeChecker
             if (c is null || c.Value is null || c.Reducibility != ReducibilityKind.Abbrev)
                 return core;
 
-            e = Rebuild(InstantiateConstLevels(c, _a.ConstLevels(head)), args, 0);
+            e = Rebuild(InstantiateConstLevels(c, head), args, 0);
         }
     }
 

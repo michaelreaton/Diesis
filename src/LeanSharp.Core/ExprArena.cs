@@ -130,9 +130,13 @@ public sealed class ExprArena
         _blockMask = (uint)(_blockSize - 1);
         _blocks = new Node[4][];
 
-        // Round up to a power of two with headroom for the 70% load factor.
+        // Round up to a power of two with headroom for the 70% load factor, and then again for
+        // the scratch a check produces on top of what was loaded. Growing rehashes every entry
+        // and allocates on the large object heap; a profiler put GrowIntern at 9.5% of real work,
+        // which is what paying for a dozen doublings during the run looks like. Two extra
+        // doublings up front cost tens of megabytes once.
         int slots = 1 << 12;
-        long wanted = (long)(expectedNodes / 0.7) + 1;
+        long wanted = (long)(expectedNodes / 0.7) * 4 + 1;
         while (slots < wanted && slots < (1 << 30)) slots <<= 1;
         _internSlots = new uint[slots];
         _internMask = (uint)slots - 1;
@@ -227,6 +231,16 @@ public sealed class ExprArena
     public LevelId SortLevel(ExprId e) => new((int)Field(e, ExprKind.Sort).A);
 
     public NameId ConstName(ExprId e) => new((int)Field(e, ExprKind.Const).A);
+
+    /// <summary>
+    /// The interned identity of a constant's universe argument list.
+    /// </summary>
+    /// <remarks>
+    /// Level lists are interned, so this is a single integer that stands for the whole list and
+    /// can key a cache. Substituting universes into a polymorphic definition depends only on the
+    /// constant and this, so the result is reusable across every unfold of the same instance.
+    /// </remarks>
+    public uint ConstLevelsId(ExprId e) => Field(e, ExprKind.Const).B;
 
     public ReadOnlySpan<LevelId> ConstLevels(ExprId e)
     {
@@ -418,6 +432,29 @@ public sealed class ExprArena
         return (uint)(h ^ (h >> 32));
     }
 
+    /// <summary>
+    /// Rebuilds the intern table containing only the nodes below <paramref name="keep"/>.
+    /// </summary>
+    /// <remarks>
+    /// One pass over the table and one reinsertion per surviving node, independent of how much
+    /// scratch is being discarded. The alternative — deleting each scratch entry with a probe and
+    /// a backward shift — is cheaper for small scratch and much worse for large.
+    /// </remarks>
+    private void RebuildInternFrom(int keep)
+    {
+        Array.Clear(_internSlots);
+        _internCount = 0;
+
+        for (uint id = 0; id < (uint)keep; id++)
+        {
+            ref readonly Node n = ref At(id);
+            uint j = Hash(n.Tag, n.Binder, n.A, n.B, n.C) & _internMask;
+            while (_internSlots[j] != 0) j = (j + 1) & _internMask;
+            _internSlots[j] = id + 1;
+            _internCount++;
+        }
+    }
+
     private void GrowIntern()
     {
         uint[] old = _internSlots;
@@ -596,11 +633,27 @@ public sealed class ExprArena
         // Intern entries first, while the nodes they describe can still be read. Hash-consing
         // guarantees each node owns exactly one slot: a term structurally equal to an earlier
         // one was never appended in the first place.
-        for (uint id = (uint)mark.Nodes; id < (uint)_count; id++)
+        //
+        // Two ways to do it, and which is cheaper depends on the declaration. Deleting entry by
+        // entry costs a probe and a backward shift per scratch node, so it wins when the scratch
+        // is small — which is the common case at a few thousand nodes. Rebuilding the table from
+        // the surviving prefix costs one pass over the whole table regardless, so it wins when a
+        // declaration produced scratch on the order of the library itself. A profiler put
+        // RollbackTo at 15% of real work, nearly all of it in the heavy declarations, which is
+        // what the second path is for.
+        int scratch = _count - mark.Nodes;
+        if (scratch > mark.Nodes / 4)
         {
-            ref readonly Node n = ref At(id);
-            uint slot = Probe(n.Tag, n.Binder, n.A, n.B, n.C, out bool found);
-            if (found && _internSlots[slot] == id + 1) DeleteSlot(slot);
+            RebuildInternFrom(mark.Nodes);
+        }
+        else
+        {
+            for (uint id = (uint)mark.Nodes; id < (uint)_count; id++)
+            {
+                ref readonly Node n = ref At(id);
+                uint slot = Probe(n.Tag, n.Binder, n.A, n.B, n.C, out bool found);
+                if (found && _internSlots[slot] == id + 1) DeleteSlot(slot);
+            }
         }
 
         for (uint id = (uint)mark.Nodes; id < (uint)_count; id++) _binderNames.Remove(id);

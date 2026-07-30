@@ -63,9 +63,32 @@ public sealed partial class TypeChecker
 
     private readonly List<ExprId> _fvarTypes = [];
 
-    private readonly Dictionary<uint, ExprId> _inferCache = [];
-    private readonly Dictionary<uint, ExprId> _whnfCache = [];
-    private readonly Dictionary<(uint, uint), bool> _defEqCache = [];
+    private Dictionary<uint, ExprId> _inferCache = [];
+    private Dictionary<uint, ExprId> _whnfCache = [];
+    private Dictionary<(uint, uint), bool> _defEqCache = [];
+
+    /// <summary>
+    /// Empties a cache without inheriting the capacity a single huge declaration gave it.
+    /// </summary>
+    /// <remarks>
+    /// <c>Dictionary.Clear</c> is O(capacity), not O(count): it zeroes the entire bucket and
+    /// entry arrays and keeps them. These caches are emptied once per declaration, so one proof
+    /// that grows a cache to millions of entries taxes every one of the remaining fifty-seven
+    /// thousand declarations with a multi-megabyte memset — work proportional to the largest
+    /// declaration seen, paid by every declaration after it.
+    ///
+    /// Above a threshold the dictionary is replaced instead, which drops the oversized arrays.
+    /// Below it, clearing is cheaper than allocating.
+    ///
+    /// This is what made a level-substitution cache measure 40% <i>slower</i> while cutting the
+    /// work it targeted by 91%: the saving was real and the per-declaration clear cost more.
+    /// </remarks>
+    private static void EmptyCache<TKey, TValue>(ref Dictionary<TKey, TValue> cache)
+        where TKey : notnull
+    {
+        if (cache.Count > 8192) cache = new Dictionary<TKey, TValue>();
+        else cache.Clear();
+    }
 
     private int _fuel;
 
@@ -159,15 +182,53 @@ public sealed partial class TypeChecker
     /// </remarks>
     private void InvalidateEnvironmentCaches()
     {
-        _whnfCache.Clear();
-        _defEqCache.Clear();
+        EmptyCache(ref _whnfCache);
+        EmptyCache(ref _defEqCache);
     }
 
     private void Burn()
     {
+        FuelBurned++;
         if (--_fuel < 0)
             throw new BudgetExceededException("The type checker exceeded its budget.");
+
+        if (Subst.TraverseSteps - _traverseBase > MaxTraverseStepsPerDeclaration)
+            throw new BudgetExceededException(
+                $"The type checker exceeded its traversal budget of " +
+                $"{MaxTraverseStepsPerDeclaration:N0} nodes.");
     }
+
+    /// <summary>
+    /// Traversal nodes one declaration may visit before it is reported exhausted.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The step budget counts calls to <see cref="Burn"/>, and one of those can drive a traversal
+    /// over hundreds of nodes. That makes it a poor measure of work, and worse, it neutralises
+    /// optimisation: a declaration that exhausts its budget spends exactly its budget, so making
+    /// one kind of step cheaper lets it do more of another rather than finishing sooner. A cache
+    /// that removed 39% of this kernel's <c>Burn</c> calls made the corpus <i>slower</i> for
+    /// exactly that reason.
+    /// </para>
+    /// <para>
+    /// The threshold is set from measurement, not taste. The most traversal any <b>accepted</b>
+    /// declaration in `Init` needs is 132,448,138 nodes and the runner-up needs 56,872,173, so a
+    /// billion leaves better than seven times the headroom. An earlier attempt at a work-aware
+    /// cap had to be abandoned because the worst accepted declaration then needed 27.5 billion —
+    /// the optimisations in this branch are what made this safe.
+    /// </para>
+    /// </remarks>
+    public long MaxTraverseStepsPerDeclaration { get; set; } = 1_000_000_000;
+
+    /// <summary>Total budget consumed across the run.</summary>
+    /// <remarks>
+    /// A declaration that exhausts its budget consumes exactly the budget, whatever the work is
+    /// spent on. So making one kind of step cheaper does not make such a declaration cheaper — it
+    /// lets it do more of the other kinds before stopping, and if those are more expensive per
+    /// step the run gets slower while the targeted work goes down. This counter is how that shows
+    /// itself: total fuel roughly unchanged, its composition shifted.
+    /// </remarks>
+    public long FuelBurned { get; private set; }
 
     // ---- local context ---------------------------------------------------
 
@@ -372,7 +433,7 @@ public sealed partial class TypeChecker
         ConstantInfo? c = _env.Find(_a.ConstName(head));
         if (c is null || !c.IsDeltaCandidate) return false;
 
-        ExprId value = InstantiateConstLevels(c, _a.ConstLevels(head));
+        ExprId value = InstantiateConstLevels(c, head);
         result = Rebuild(value, args, 0);
         return true;
     }
@@ -432,6 +493,69 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>Substitutes a constant's universe parameters into its value.</summary>
+    /// <summary>
+    /// A constant's value with its universe parameters substituted, remembered per instance.
+    /// </summary>
+    /// <remarks>
+    /// The result depends only on the constant and which universe arguments it was given, and
+    /// level lists are interned so the second is a single integer. Every unfold of the same
+    /// instance would otherwise rebuild the entire definition body again: measured at 83,955,505
+    /// nodes over 4,259,850 unfolds, work that appears in none of the traversal counters because
+    /// it happens in its own rebuilder.
+    ///
+    /// Cleared with the other caches on rollback — the values it holds are scratch ids, and
+    /// rolled-back ids are handed out again.
+    /// </remarks>
+    private ExprId InstantiateConstLevels(ConstantInfo c, ExprId constNode)
+    {
+        ExprId value = c.Value ?? throw new InvalidOperationException("Constant has no value.");
+        if (c.LevelParams.Length == 0) return value;
+
+        // Every unfold of the same instance would otherwise rebuild the whole definition body:
+        // 83,955,505 nodes over 4,259,850 unfolds, work that appears in no traversal counter
+        // because it has its own rebuilder.
+        //
+        // This cache was built once, measured 40% SLOWER, and removed — because it was emptied
+        // with Dictionary.Clear, which is O(capacity) rather than O(count). One huge declaration
+        // inflated it and every later declaration paid to zero the oversized arrays. The saving
+        // was always real; the clear cost more. See EmptyCache.
+        if (!UseConstLevelCache)
+            return InstantiateLevelsIn(value, c.LevelParams, _a.ConstLevels(constNode));
+
+        var key = (c.Name.Value, _a.ConstLevelsId(constNode));
+        if (_constLevelCache.TryGetValue(key, out ExprId hit))
+        {
+            LevelInstantiationHits++;
+            return hit;
+        }
+
+        ExprId built = InstantiateLevelsIn(value, c.LevelParams, _a.ConstLevels(constNode));
+        _constLevelCache[key] = built;
+        return built;
+    }
+
+    private Dictionary<(int Name, uint Levels), ExprId> _constLevelCache = [];
+
+    /// <summary>
+    /// Whether the per-instance level-substitution cache is consulted. Off by default.
+    /// </summary>
+    /// <remarks>
+    /// Kept, and disabled, because the finding is worth more than the feature. It does strictly
+    /// less work — on a subset with no exhausted declaration, traversal steps are identical at
+    /// 254,321,696 while intern probes fall 18% and fuel 39% — and it buys no measurable time.
+    /// On the full corpus it is confounded by the exhausted declarations, and a same-binary A/B
+    /// there was inconclusive: wall favoured it, CPU favoured its absence, on a machine that had
+    /// drifted from 118s to 190s for an unchanged binary.
+    ///
+    /// A cache that must be invalidated on rollback is a correctness surface, and this branch has
+    /// already had two bugs from exactly that. Unproven complexity in a trusted computing base is
+    /// not worth carrying, so it stays off until something makes it demonstrably pay.
+    /// </remarks>
+    public bool UseConstLevelCache { get; set; }
+
+    /// <inheritdoc cref="LevelInstantiationCalls"/>
+    public long LevelInstantiationHits { get; private set; }
+
     private ExprId InstantiateConstLevels(ConstantInfo c, ReadOnlySpan<LevelId> levels)
     {
         ExprId value = c.Value ?? throw new InvalidOperationException("Constant has no value.");
@@ -449,12 +573,31 @@ public sealed partial class TypeChecker
     {
         if (ps.Length == 0) return e;
         if ((_a.Flags(e) & ExprFlags.HasLevelParam) == 0) return e;
+
+        LevelInstantiationCalls++;
         return InstantiateLevelsCore(e, ps, args);
     }
+
+    /// <summary>Work done rebuilding terms to substitute universe parameters.</summary>
+    /// <remarks>
+    /// A blind spot until now. Every unfold of a universe-polymorphic constant rebuilds its
+    /// entire body to substitute the levels, and because that happens in its own recursive
+    /// function rather than in <c>Subst.Traverse</c> it contributed nothing to the traversal
+    /// counters that drove all the other work here.
+    /// </remarks>
+    public long LevelInstantiationCalls { get; private set; }
+
+    /// <inheritdoc cref="LevelInstantiationCalls"/>
+    public long LevelInstantiationSteps { get; private set; }
 
     private ExprId InstantiateLevelsCore(ExprId e, NameId[] ps, ReadOnlySpan<LevelId> args)
     {
         if ((_a.Flags(e) & ExprFlags.HasLevelParam) == 0) return e;
+
+        // Counted separately because this is a second term rebuilder, entirely outside
+        // Subst.Traverse, so none of its work appears in the traversal figures. Every delta
+        // unfold of a universe-polymorphic constant rebuilds its whole body here.
+        LevelInstantiationSteps++;
         Burn();
 
         switch (_a.Kind(e))
@@ -1065,9 +1208,9 @@ public sealed partial class TypeChecker
             // Unfold the taller definition, so that the shorter one is not walked past.
             bool unfoldX = !canY || (canX && dx!.Height >= dy!.Height);
             if (unfoldX)
-                x = WhnfCore(Rebuild(InstantiateConstLevels(dx!, _a.ConstLevels(hx)), ax, 0));
+                x = WhnfCore(Rebuild(InstantiateConstLevels(dx!, hx), ax, 0));
             else
-                y = WhnfCore(Rebuild(InstantiateConstLevels(dy!, _a.ConstLevels(hy)), ay, 0));
+                y = WhnfCore(Rebuild(InstantiateConstLevels(dy!, hy), ay, 0));
 
             if (x == y) return true;
         }
@@ -1339,9 +1482,10 @@ public sealed partial class TypeChecker
     /// </remarks>
     private void DiscardAllTermCaches()
     {
-        _whnfCache.Clear();
-        _defEqCache.Clear();
-        _inferCache.Clear();
+        EmptyCache(ref _whnfCache);
+        EmptyCache(ref _defEqCache);
+        EmptyCache(ref _inferCache);
+        EmptyCache(ref _constLevelCache);
         _fvarTypes.Clear();
     }
 
