@@ -116,7 +116,6 @@ Two environment facts, both of which cost time to discover:
   repaired; see §4. Settling it needs Lean's own C++ kernel behaviour, and the toolchain does
   **not** ship that source (`~/.elan/toolchains/*/src/lean/kernel` is empty). It needs the lean4
   GitHub repository.
-- **#27** — the no-retained-`ExprId` invariant has no enforcement. See §4.
 - **22 recursor differences**, up from 5 at `Init.Core`. Four are F-001. The rest include a
   **universe** mismatch shape that did not occur in the smaller corpus and is uncharacterized.
   This is conformance-map material and nobody has looked at it.
@@ -130,9 +129,19 @@ Do not re-learn these.
 **A rolled-back `ExprId` aliases, it does not dangle.** The ids are handed out again, so a
 retained reference silently becomes a different term. Two callers broke this within an hour of the
 rule being written: a diagnostic holding the unary-chain producer, and `TypeCheckException`'s two
-term references. There is still no enforcement (#27). If you add anything that remembers an
-`ExprId` across declarations, it must be invalidated on rollback or the feature must turn rollback
-off.
+term references.
+
+**Now enforced (#27).** Anything that remembers a term across declarations holds a `TermRef`,
+which records the arena's rollback epoch at capture and answers `TryResolve` accordingly. Both
+sites above are converted, and the two hand-maintained invalidations they needed — `ForgetTerms`
+and `DropScratchDiagnostics` — are deleted. The rule for new code is now a type, not a paragraph:
+**do not put a bare `ExprId` in a field that outlives a declaration.** If you do, nothing will tell
+you, which is exactly the situation `TermRef` exists to end.
+
+One thing the old code got wrong that is worth naming, because it is the failure mode of
+hand-maintained invalidation rather than a slip: the diagnostic's validity flag was *set* from the
+chain length (`chain >= 1024`) and *cleared* from the rollback site. Liveness and interestingness
+had been run together in one boolean, and only the clearing half was about liveness at all.
 
 **Debris is concentrated in the declarations that do not finish.** Exempting failures from
 rollback to protect their diagnostics sounds free and is not: four fuel-exhausted declarations

@@ -610,6 +610,48 @@ public sealed class ExprArena
     /// <summary>Records the current position, for a later <see cref="RollbackTo"/>.</summary>
     public ArenaMark Mark() => new(_count, _literals.Count, _levelListStart.Count, _levelPool.Count);
 
+    /// <summary>Where each rollback so far cut the arena back to.</summary>
+    /// <remarks>
+    /// One int per rollback — 232 KB across all of `Init` — kept so that a
+    /// <see cref="TermRef"/> can answer whether the term it names survived. Nothing else needs
+    /// it, and it is never consulted on a hot path.
+    /// </remarks>
+    private readonly List<int> _rollbackMarks = [];
+
+    /// <summary>How many rollbacks this arena has performed.</summary>
+    /// <remarks>
+    /// The unit a <see cref="TermRef"/> records at capture. It is not a version of the arena's
+    /// contents — appending nodes does not change it — because appending cannot invalidate an
+    /// existing id. Only rollback can.
+    /// </remarks>
+    public int Epoch => _rollbackMarks.Count;
+
+    /// <summary>
+    /// Whether an id captured at <paramref name="epoch"/> still names the term it named then.
+    /// </summary>
+    /// <remarks>
+    /// A rollback discards ids at or above its mark. So the id is live unless some rollback
+    /// performed since the capture cut back to at or below it. The scan is over rollbacks since
+    /// the capture, which is unbounded in principle and irrelevant in practice: a TermRef is read
+    /// by diagnostics, not by reduction, and the whole of `Init` is 58,000 int comparisons.
+    ///
+    /// Checking <see cref="Count"/> alone would not do. It catches an id past the end — the way
+    /// this bug announced itself the one time it was lucky — but says nothing about an id that
+    /// was rolled back and has since been overwritten by an unrelated term, which is the case
+    /// that matters and the case that is silent.
+    /// </remarks>
+    public bool IsLive(ExprId id, int epoch)
+    {
+        if (id.Value >= (uint)_count) return false;
+        if (epoch < 0 || epoch > _rollbackMarks.Count)
+            throw new ArgumentOutOfRangeException(nameof(epoch), "Epoch is not one this arena issued.");
+
+        for (int e = epoch; e < _rollbackMarks.Count; e++)
+            if ((uint)_rollbackMarks[e] <= id.Value) return false;
+
+        return true;
+    }
+
     /// <summary>
     /// Discards everything created since a mark.
     /// </summary>
@@ -625,6 +667,11 @@ public sealed class ExprArena
     /// reused, so it silently becomes a different term. Any cache keyed by or storing ExprIds
     /// must be cleared in the same breath, and anything created since the mark that must
     /// survive — a generated recursor type — has to be rebuilt after it rather than kept.
+    /// </para>
+    /// <para>
+    /// Anything that deliberately outlives a declaration, such as a diagnostic, should hold a
+    /// <see cref="TermRef"/> rather than an <see cref="ExprId"/>. That moves the obligation from
+    /// this method's callers, who have to remember, to the reference itself, which cannot forget.
     /// </para>
     /// </remarks>
     public void RollbackTo(ArenaMark mark)
@@ -660,6 +707,8 @@ public sealed class ExprArena
         }
 
         for (uint id = (uint)mark.Nodes; id < (uint)_count; id++) _binderNames.Remove(id);
+
+        _rollbackMarks.Add(mark.Nodes);
 
         int oldCount = _count;
         _count = mark.Nodes;

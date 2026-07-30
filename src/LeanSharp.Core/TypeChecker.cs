@@ -10,31 +10,34 @@ namespace LeanSharp;
 /// argument had the wrong type is nearly useless on its own; what is needed is the pair,
 /// so a diagnostic can print them side by side.
 /// </remarks>
-public sealed class TypeCheckException(string message, ExprId? expected = null, ExprId? actual = null)
-    : Exception(message)
+public sealed class TypeCheckException : Exception
 {
-    private ExprId? _expected = expected;
-    private ExprId? _actual = actual;
+    public TypeCheckException(string message) : base(message) { }
 
-    /// <summary>The two terms that failed to match, while they still exist.</summary>
-    public ExprId? Expected => _expected;
+    public TypeCheckException(string message, ExprArena arena, ExprId expected, ExprId actual)
+        : base(message)
+    {
+        ArgumentNullException.ThrowIfNull(arena);
+        Expected = TermRef.Capture(arena, expected);
+        Actual = TermRef.Capture(arena, actual);
+    }
+
+    /// <summary>The two terms that failed to match.</summary>
+    /// <remarks>
+    /// Held as <see cref="TermRef"/>s because an exception outlives the declaration that raised
+    /// it, and that declaration's scratch is rolled back on the way out — including on the
+    /// failure path, which is where the debris is concentrated. Ids alone would survive the
+    /// rollback and go on naming whatever terms inherited their indices, so a caller printing
+    /// "expected X, got Y" would print two unrelated terms with complete confidence.
+    ///
+    /// This was previously handled by an explicit <c>ForgetTerms</c> call from the rollback
+    /// site. Correct, and one edit away from not being: the call and the retention are in
+    /// different files, and nothing connected them but a comment.
+    /// </remarks>
+    public TermRef Expected { get; }
 
     /// <inheritdoc cref="Expected"/>
-    public ExprId? Actual => _actual;
-
-    /// <summary>
-    /// Drops the term references, because the terms have been discarded.
-    /// </summary>
-    /// <remarks>
-    /// Called when the failing declaration's scratch is rolled back. Leaving the ids in place
-    /// would be worse than dropping them: they are reused, so a caller reading them to explain
-    /// the failure would be shown two unrelated terms and told they are the mismatch.
-    /// </remarks>
-    internal void ForgetTerms()
-    {
-        _expected = null;
-        _actual = null;
-    }
+    public TermRef Actual { get; }
 }
 
 /// <summary>Raised when checking exceeds its budget.</summary>
@@ -713,7 +716,7 @@ public sealed partial class TypeChecker
                     ExprId actual = Infer(args[i]);
                     if (!IsDefEq(actual, expected))
                         throw new TypeCheckException(
-                            $"Argument {i} has the wrong type.", expected, actual);
+                            $"Argument {i} has the wrong type.", _a, expected, actual);
 
                     type = Subst.Instantiate1(_a, _a.BindingBody(fnType), args[i]);
                 }
@@ -1318,7 +1321,8 @@ public sealed partial class TypeChecker
 
                 if (!ok)
                     throw new TypeCheckException(
-                        $"The value of #{name.Value} does not have its declared type.", type, inferred);
+                        $"The value of #{name.Value} does not have its declared type.",
+                        _a, type, inferred);
             }
             else if (kind is ConstantKind.Definition or ConstantKind.Theorem)
             {
@@ -1336,14 +1340,6 @@ public sealed partial class TypeChecker
             AllocTail += GC.GetAllocatedBytesForCurrentThread() - a4;
             return info;
         }
-        catch (TypeCheckException ex) when (RollbackScratchPerDeclaration)
-        {
-            // The exception names the two terms that failed to match, and they are about to
-            // stop existing. Dropping the references is the honest option: they would otherwise
-            // be reused, and a caller explaining the failure would show two unrelated terms.
-            ex.ForgetTerms();
-            throw;
-        }
         finally
         {
             // On every exit, including failure. Debris is not spread evenly across a library —
@@ -1355,7 +1351,6 @@ public sealed partial class TypeChecker
             if (RollbackScratchPerDeclaration)
             {
                 DiscardAllTermCaches();
-                DropScratchDiagnostics(mark.Nodes);
                 _a.RollbackTo(mark);
                 AllocRollback += GC.GetAllocatedBytesForCurrentThread() - aR;
             }
@@ -1437,21 +1432,6 @@ public sealed partial class TypeChecker
     /// do not see is inside this method or in the caller's loop. Bisecting beats guessing.
     /// </remarks>
     public long AllocAddDeclaration { get; private set; }
-
-    /// <summary>
-    /// Forgets diagnostic terms that are about to be rolled back.
-    /// </summary>
-    /// <remarks>
-    /// The kernel records the term producing the longest unary chain so a caller can print it.
-    /// That is a reference held across declarations, which is precisely what a rollback
-    /// invalidates — and holding it crashed a full run on the arena's own bounds check. The
-    /// measurement survives; only the pointer into the discarded term is dropped.
-    /// </remarks>
-    private void DropScratchDiagnostics(int markNodes)
-    {
-        if (LongestNatChainTermValid && LongestNatChainTerm.Value >= (uint)markNodes)
-            LongestNatChainTermValid = false;
-    }
 
     /// <summary>
     /// Whether to discard each declaration's reduction debris once its verdict is known.
