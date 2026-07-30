@@ -431,6 +431,10 @@ public static class CheckExport
                           $"Instantiate1 {Subst.Instantiate1Calls:N0}, " +
                           $"InternLevelList {file.Exprs.InternLevelListCalls:N0}, " +
                           $"arena blocks {file.Exprs.BlocksAllocated:N0}");
+        Console.WriteLine($"  WORK: Traverse steps {Subst.TraverseSteps:N0} " +
+                          $"({(Subst.TraverseCalls == 0 ? 0 : (double)Subst.TraverseSteps / Subst.TraverseCalls):F1}/call), " +
+                          $"intern probe steps {file.Exprs.ProbeSteps:N0} " +
+                          $"({(file.Exprs.ProbeCalls == 0 ? 0 : (double)file.Exprs.ProbeSteps / file.Exprs.ProbeCalls):F2}/call)");
         Console.WriteLine($"  reader {readerAlloc / gb:F1} GB, " +
                           $"unattributed {(GC.GetTotalAllocatedBytes(false) - readerAlloc - tc.AllocEnsureSort
                               - tc.AllocInfer - tc.AllocIsDefEq - tc.AllocHeight - tc.AllocRollback) / gb:F1} GB");

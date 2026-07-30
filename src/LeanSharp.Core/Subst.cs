@@ -27,7 +27,14 @@ public static class Subst
     private interface INodeMap
     {
         /// <summary>True when the subtree is provably unchanged and need not be entered.</summary>
-        bool Skip(ExprArena a, ExprId e);
+        /// <remarks>
+        /// Takes the traversal depth, which is what makes it worth asking. A subterm whose loose
+        /// bound variables all sit below the current depth is bound by binders the traversal has
+        /// already entered — substitution and lifting both leave it exactly as it is — so the
+        /// whole subtree can be returned untouched. Without the depth the test can only recognise
+        /// closed terms, which is a far smaller set.
+        /// </remarks>
+        bool Skip(ExprArena a, ExprId e, int depth);
 
         /// <summary>Rewrites a leaf. Returns false to fall through to structural traversal.</summary>
         bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result);
@@ -36,7 +43,10 @@ public static class Subst
     /// <summary>Replaces loose bvars 0..n-1 with the given arguments.</summary>
     private readonly struct Instantiator(ExprId[] args) : INodeMap
     {
-        public bool Skip(ExprArena a, ExprId e) => a.LooseBVars(e) == 0;
+        // LooseBVars is one past the largest loose index, so `<= depth` means every loose
+        // variable in the subtree has index < depth — the `index < depth` branch below, which
+        // returns the node unchanged. Nothing in the subtree can move.
+        public bool Skip(ExprArena a, ExprId e, int depth) => a.LooseBVars(e) <= (uint)depth;
 
         public bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result)
         {
@@ -66,7 +76,9 @@ public static class Subst
     /// <summary>Shifts loose bvars up by a fixed amount.</summary>
     private readonly struct Lifter(int amount) : INodeMap
     {
-        public bool Skip(ExprArena a, ExprId e) => amount == 0 || a.LooseBVars(e) == 0;
+        // Same reasoning as Instantiator: a loose index below depth takes the `index < depth`
+        // branch and is returned as-is, so a subtree with no index at or above depth is inert.
+        public bool Skip(ExprArena a, ExprId e, int depth) => amount == 0 || a.LooseBVars(e) <= (uint)depth;
 
         public bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result)
         {
@@ -82,7 +94,7 @@ public static class Subst
     {
         // Note the different skip condition: abstraction targets free variables, which can
         // occur inside terms that are closed with respect to bound variables.
-        public bool Skip(ExprArena a, ExprId e) => !a.HasFVar(e);
+        public bool Skip(ExprArena a, ExprId e, int depth) => !a.HasFVar(e);
 
         public bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result)
         {
@@ -136,6 +148,9 @@ public static class Subst
 
     /// <inheritdoc cref="Instantiate1Calls"/>
     public static long TraverseCalls { get; private set; }
+
+    /// <summary>Nodes popped across all traversals — the actual work, not the call count.</summary>
+    public static long TraverseSteps { get; private set; }
 
     /// <inheritdoc cref="Instantiate1Calls"/>
     public static long TraverseFallbackCalls { get; private set; }
@@ -238,6 +253,10 @@ public static class Subst
 
         while (work.Count > 0)
         {
+            // Nodes visited, not traversals started. 123 million calls says nothing about cost
+            // if the average call visits two nodes, and everything if it visits two hundred.
+            TraverseSteps++;
+
             (ExprId n, int depth, Stage stage) = work.Pop();
 
             if (stage == Stage.Rebuild)
@@ -286,7 +305,7 @@ public static class Subst
                 continue;
             }
 
-            if (map.Skip(a, n))
+            if (map.Skip(a, n, depth))
             {
                 results.Push(n);
                 continue;

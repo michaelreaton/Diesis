@@ -152,6 +152,19 @@ public sealed class ExprArena
     /// <summary>How many node blocks were allocated. Each is <c>_blockSize</c> nodes wide.</summary>
     public long BlocksAllocated { get; private set; }
 
+    /// <summary>
+    /// Hash-cons table consultations, and the linear-probe steps they took.
+    /// </summary>
+    /// <remarks>
+    /// Steps per call is the number that matters. Every step past the first dereferences a node
+    /// through a chunked-array indirection at an effectively random address, so a table that has
+    /// developed long clusters costs cache misses on the hottest path in the kernel.
+    /// </remarks>
+    public long ProbeCalls { get; private set; }
+
+    /// <inheritdoc cref="ProbeCalls"/>
+    public long ProbeSteps { get; private set; }
+
     // A memo for Lift and single-variable instantiation was built here and removed. It cut
     // Subst.Traverse calls by 72% at a 62% hit rate and changed CPU time by nothing at all —
     // interleaved medians 132.7s against 131.3s. The traversals it replaced are on terms of two
@@ -366,8 +379,15 @@ public sealed class ExprArena
     private uint Probe(ExprKind tag, BinderInfo binder, uint a, uint b, uint c, out bool found)
     {
         uint i = Hash(tag, binder, a, b, c) & _internMask;
+        ProbeCalls++;
         while (true)
         {
+            // Steps, not calls. A call count says how often the table is consulted; a step count
+            // says how much work each consultation does, and every step past the first reads a
+            // node through two indirections at a random address. Deterministic, so it is immune
+            // to the machine noise that makes timing here unusable.
+            ProbeSteps++;
+
             uint entry = _internSlots[i];
             if (entry == 0) { found = false; return i; }
 
