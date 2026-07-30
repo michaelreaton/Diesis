@@ -536,8 +536,22 @@ public sealed partial class TypeChecker
 
     private Dictionary<(int Name, uint Levels), ExprId> _constLevelCache = [];
 
-    /// <summary>Whether the per-instance level-substitution cache is consulted.</summary>
-    public bool UseConstLevelCache { get; set; } = true;
+    /// <summary>
+    /// Whether the per-instance level-substitution cache is consulted. Off by default.
+    /// </summary>
+    /// <remarks>
+    /// Kept, and disabled, because the finding is worth more than the feature. It does strictly
+    /// less work — on a subset with no exhausted declaration, traversal steps are identical at
+    /// 254,321,696 while intern probes fall 18% and fuel 39% — and it buys no measurable time.
+    /// On the full corpus it is confounded by the exhausted declarations, and a same-binary A/B
+    /// there was inconclusive: wall favoured it, CPU favoured its absence, on a machine that had
+    /// drifted from 118s to 190s for an unchanged binary.
+    ///
+    /// A cache that must be invalidated on rollback is a correctness surface, and this branch has
+    /// already had two bugs from exactly that. Unproven complexity in a trusted computing base is
+    /// not worth carrying, so it stays off until something makes it demonstrably pay.
+    /// </remarks>
+    public bool UseConstLevelCache { get; set; }
 
     /// <inheritdoc cref="LevelInstantiationCalls"/>
     public long LevelInstantiationHits { get; private set; }

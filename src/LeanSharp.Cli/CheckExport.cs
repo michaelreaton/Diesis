@@ -133,16 +133,10 @@ public static class CheckExport
             Console.WriteLine("  substitution stacks not pooled");
         }
 
-        if (Environment.GetEnvironmentVariable("LEANSHARP_NOCLCACHE") is not null)
+        if (Environment.GetEnvironmentVariable("LEANSHARP_CLCACHE") is not null)
         {
-            tc.UseConstLevelCache = false;
-            Console.WriteLine("  level-substitution cache disabled");
-        }
-
-        if (Environment.GetEnvironmentVariable("LEANSHARP_NOCLCACHE") is not null)
-        {
-            tc.UseConstLevelCache = false;
-            Console.WriteLine("  level-substitution cache disabled");
+            tc.UseConstLevelCache = true;
+            Console.WriteLine("  level-substitution cache enabled (off by default)");
         }
 
         if (Environment.GetEnvironmentVariable("LEANSHARP_SHARING") is not null)
