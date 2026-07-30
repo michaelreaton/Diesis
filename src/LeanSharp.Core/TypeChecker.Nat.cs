@@ -53,12 +53,40 @@ public sealed partial class TypeChecker
         if (lit.Kind != LiteralKind.Nat) return false;
 
         BigInteger v = lit.AsBigInteger();
+
+        // Expanding `n` to `Nat.succ (n-1)` is only useful when something will consume a handful
+        // of successors. Starting that walk on a numeral the size of `Int32.size` cannot end in
+        // anything but exhaustion: the four declarations that time out on `Init` begin here, at
+        // 2147483648, and spend their entire fifty-million-step budget an increment at a time.
+        //
+        // Declining is sound — refusing to reduce is always an underapproximation — but it must
+        // be reported as exhaustion rather than as inequality. Returning false here would make
+        // the comparison fail and the declaration be *rejected*, which is the EXHAUSTED-versus-
+        // FALSE conflation the conformance protocol exists to prevent. The verdict is unchanged
+        // from before the guard; only the time taken to reach it is.
+        if (v > MaxUnaryExpansion)
+            throw new BudgetExceededException(
+                $"Refusing to expand the numeral {v} one constructor at a time; " +
+                $"the limit is {MaxUnaryExpansion:N0}.");
+
         result = v.IsZero
             ? _a.Const(_nat.Zero, ReadOnlySpan<LevelId>.Empty)
             : _a.App(_a.Const(_nat.Succ, ReadOnlySpan<LevelId>.Empty), _a.NatLit(v - 1));
 
         return true;
     }
+
+    /// <summary>
+    /// The largest numeral this kernel will rewrite one constructor deep.
+    /// </summary>
+    /// <remarks>
+    /// A cost guard, not a semantic one. Anything above it would need more successor steps than
+    /// a declaration's whole budget allows, so the only question is whether exhaustion is
+    /// reported in a millisecond or in a minute. Ten million is far above every numeral real
+    /// proofs unfold — the largest chain observed on `Init` outside the pathological four is
+    /// **one** — and far below `Int32.size`, which is where the pathology starts.
+    /// </remarks>
+    public BigInteger MaxUnaryExpansion { get; set; } = 10_000_000;
 
     /// <summary>Collapses a constructor application back into a literal, when it is one.</summary>
     /// <remarks>
@@ -75,7 +103,10 @@ public sealed partial class TypeChecker
         value = default;
         if (_nat is null) return false;
 
-        BigInteger succs = BigInteger.Zero;
+        // A machine word, not a BigInteger. The chain cannot outrun the step budget, so it
+        // cannot overflow a long — and `succs += BigInteger.One` allocates on every successor,
+        // which on a million-link walk is a million allocations for a counter.
+        long succs = 0;
         long chain = 0;
         NameId under = NameId.Anonymous;
         ExprKind underKind = default;
@@ -106,7 +137,7 @@ public sealed partial class TypeChecker
 
                 if (_a.ConstName(head) == _nat.Succ && args.Count == 1)
                 {
-                    succs += BigInteger.One;
+                    succs++;
                     chain++;
 
                     // Which constant keeps producing successors. Sampled exactly once, on
