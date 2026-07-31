@@ -428,7 +428,7 @@ kernel exists to surface.
 
 ### F-004 — The normalize-both-sides fallback buys 5,928 declarations and costs 4
 
-**Class:** UNDER-SPECIFIED (a strategy choice, not a rule) · **Arbiter:** measurement · **Status:** characterized, open
+**Class:** UNDER-SPECIFIED (a strategy choice, not a rule) · **Arbiter:** measurement · **Status:** repaired for the unary family — `Init` checks completely; `Lean` has 30 left from a different cause
 
 The clearest instance so far of the thesis in §0: every kernel is a sound underapproximation, and
 this is a knob that moves *which* one, with both sides measured.
@@ -516,11 +516,42 @@ Verdicts are unchanged on both corpora, and the waste removed is substantial:
 
 Fuel and traversal are deterministic counters, so this is work removed rather than machine noise.
 
-**What this does not do is make those declarations check.** They stay EXHAUSTED, which is the
-sound answer — declining to reduce is an underapproximation, and reporting FALSE would be a false
-rejection of a well-typed declaration. It makes them fail in the first thousandth of the budget
-instead of the last. Getting a verdict on them needs the strategy to change so that lazy delta
-finds the match without full normalization, which is the open half of this finding.
+#### The repair: decline, do not raise
+
+The reasoning above concluded that a guard could only make these fail *faster*, never check —
+because refusing to reduce and then reporting exhaustion is still exhaustion. That conclusion was
+wrong, and the error was in treating "refuse" and "raise" as the same act.
+
+**Raising abandons the comparison. Declining does not.** A term that cannot be reduced is still a
+term, and two structurally identical stuck terms are still equal. These declarations are `_eq`
+lemmas whose two sides are the *same expression*; they never needed the numeral reduced at all.
+The reduction was being attempted only because the normalize-both-sides fallback asks for it, and
+raising on the way turned a comparison that would have succeeded into a verdict of "undecided".
+
+Changing the guard from `throw` to `return false` — leaving the numeral where it is — on `Init`:
+
+| | before | after |
+|---|---|---|
+| Checked | 57,335 | **57,351** |
+| Failed | 12 | **0** |
+| Budget exceeded | 4 | **0** |
+
+Exactly the 4 that exhausted and the 12 that cascaded from them. `Init` now checks completely.
+
+On `Lean` the same change takes 296 failed / 34 exhausted to **284 / 30** — the whole `Int32` and
+`Int64` family, and nothing else, because the remainder there has a different cause (the
+`Std.Tactic.BVDecide` bitblasting declarations are large rather than unbounded).
+
+**The soundness argument, stated carefully, because declining is not free.** Refusing to reduce
+underapproximates definitional equality, so a TRUE answer stays TRUE. What it can do is turn an
+undecided pair into a *reported* FALSE, which is the EXHAUSTED-versus-FALSE conflation §1 exists to
+prevent — so the number to watch when tuning this is the **failure** count, not the budget count.
+Measured on both corpora it does not happen: failures only ever went down.
+
+The guard is `MaxNatExpansions`, set to 2^18. The window is the same as the chain guard's: above
+the **65,545** expansions the largest accepted declaration needs, and below the ~961,505 the
+failing ones reach before fuel stops them. A value outside that window is dead code — 2^20 was
+tried first and changed nothing at all.
 
 **For the map.** A conformance suite should record *which* strategy a kernel uses here, not only
 its verdicts, because two kernels can agree on every declaration in a library and still disagree

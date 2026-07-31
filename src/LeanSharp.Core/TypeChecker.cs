@@ -115,7 +115,23 @@ public sealed partial class TypeChecker
         _fuel = fuel;
         _traverseBase = Subst.TraverseSteps;
         LongestNatChainThisDeclaration = 0;
+        NatExpansionsThisDeclaration = 0;
     }
+
+    /// <summary>How many times this declaration has rewritten a numeral one constructor deep.</summary>
+    /// <remarks>
+    /// The opposite direction from <see cref="LongestNatChainThisDeclaration"/>, and the one that
+    /// drives the four declarations that never finish: iota expands a numeral major premise to
+    /// <c>succ (n-1)</c>, reduces, and meets the next numeral. Counted per declaration because
+    /// "consecutive" has no meaning across a recursion that reduces other things in between.
+    /// </remarks>
+    public long NatExpansionsThisDeclaration { get; internal set; }
+
+    /// <summary>The most such rewrites any <i>accepted</i> declaration needed.</summary>
+    public long NatExpansionsAccepted { get; private set; }
+
+    /// <inheritdoc cref="NatExpansionsAccepted"/>
+    public NameId NatExpansionsAcceptedName { get; private set; }
 
     /// <summary>The longest run of successors this declaration has walked one at a time.</summary>
     /// <remarks>
@@ -188,6 +204,12 @@ public sealed partial class TypeChecker
         {
             LongestNatChainAccepted = LongestNatChainThisDeclaration;
             LongestNatChainAcceptedName = name;
+        }
+
+        if (NatExpansionsThisDeclaration > NatExpansionsAccepted)
+        {
+            NatExpansionsAccepted = NatExpansionsThisDeclaration;
+            NatExpansionsAcceptedName = name;
         }
     }
 

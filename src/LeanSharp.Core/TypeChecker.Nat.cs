@@ -52,7 +52,21 @@ public sealed partial class TypeChecker
         LiteralValue lit = _a.Literal(e);
         if (lit.Kind != LiteralKind.Nat) return false;
 
+        // Past the budget, decline to rewrite and leave the term where it is. This is NOT the
+        // same as raising exhaustion, and the difference is the whole experiment: a stuck term is
+        // still a term, so the comparison carries on and congruence can still match two sides
+        // that are structurally identical. Raising here would abandon a comparison that may well
+        // have succeeded without ever needing the numeral reduced.
+        //
+        // Refusing to reduce is always sound — it underapproximates definitional equality — but
+        // it is not free: a pair that only *becomes* equal after this reduction is now reported
+        // unequal rather than undecided, which is the EXHAUSTED-versus-FALSE conflation §1 exists
+        // to prevent. That is why the failure count is the number to watch here, not the budget
+        // count.
+        if (NatExpansionsThisDeclaration >= MaxNatExpansions) return false;
+
         BigInteger v = lit.AsBigInteger();
+        NatExpansionsThisDeclaration++;
 
         // Expanding `n` to `Nat.succ (n-1)` is only useful when something will consume a handful
         // of successors. Starting that walk on a numeral the size of `Int32.size` cannot end in
@@ -153,6 +167,23 @@ public sealed partial class TypeChecker
     /// </remarks>
     public long MaxNatChain { get; set; } = 1L << 18;
 
+    /// <summary>
+    /// How many numerals a single declaration may rewrite one constructor deep.
+    /// </summary>
+    /// <remarks>
+    /// The expansion direction, and the one that actually drives the declarations that never
+    /// finish: iota meets a numeral major premise, rewrites it to <c>succ (n-1)</c>, reduces, and
+    /// meets the next one. Doing that to 2,147,482,624 takes 2^31 rewrites.
+    ///
+    /// Measured like the others: the most any <i>accepted</i> declaration on `Init` needs is
+    /// <b>65,545</b>, in `Int16.instRxcHasSize_eq` — about twice its successor run, since the
+    /// walk goes down and the fold comes back. 2^20 is 16x above that.
+    ///
+    /// Exceeding it leaves the term stuck rather than raising, so a comparison that never needed
+    /// the numeral reduced still succeeds. See the note at the guard itself.
+    /// </remarks>
+    public long MaxNatExpansions { get; set; } = 1L << 18;
+
     /// <summary>Collapses a constructor application back into a literal, when it is one.</summary>
     /// <remarks>
     /// Iterative, and that is not a matter of taste. Written as one recursive call per
@@ -209,10 +240,11 @@ public sealed partial class TypeChecker
                     succs++;
                     chain++;
 
-                    if (chain > MaxNatChain)
-                        throw new BudgetExceededException(
-                            $"Refusing to walk more than {MaxNatChain:N0} successors in a row; " +
-                            "the numeral driving this cannot be folded one constructor at a time.");
+                    // Decline, rather than raise. Failing to fold a run into a numeral leaves the
+                    // run where it is, and a stuck term is still a term the comparison can match
+                    // structurally. Raising here would throw away a comparison that never needed
+                    // the fold — which, measured, is most of them.
+                    if (chain > MaxNatChain) return false;
 
                     // Which constant keeps producing successors. Sampled exactly once, on
                     // crossing into pathological length: this is a hot path, and the *last*

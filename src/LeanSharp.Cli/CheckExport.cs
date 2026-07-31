@@ -463,6 +463,11 @@ public static class CheckExport
         // The number a cap on unary expansion has to clear. Expanding a numeral used as a
         // recursor's major premise is linear in its VALUE, and the fuel budget cannot see the
         // difference between walking 3 and walking two billion — both are one step at a time.
+        Console.WriteLine($"Expand    {tc.NatExpansionsAccepted,7:N0}   numeral expansions any " +
+                          $"ACCEPTED declaration needed" +
+                          (tc.NatExpansionsAcceptedName.IsAnonymous
+                              ? ""
+                              : $" ({file.Names.Format(tc.NatExpansionsAcceptedName)})"));
         Console.WriteLine($"Chain     {tc.LongestNatChainAccepted,7:N0}   longest successor run any " +
                           $"ACCEPTED declaration walked" +
                           (tc.LongestNatChainAcceptedName.IsAnonymous

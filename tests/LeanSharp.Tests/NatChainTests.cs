@@ -79,16 +79,40 @@ public sealed class NatChainTests
         }
     }
 
-    /// <summary>A run longer than the cap reports exhaustion rather than walking it.</summary>
+    /// <summary>A run longer than the cap is left alone rather than walked.</summary>
+    /// <remarks>
+    /// It leaves the term STUCK, and does not raise. That distinction is the whole value of the
+    /// guard: a stuck term is still a term, so a comparison whose two sides are structurally
+    /// identical still succeeds without the fold ever happening. Raising instead would abandon a
+    /// comparison that never needed it — measured on `Init`, that is the difference between 12
+    /// failures and none.
+    /// </remarks>
     [Fact]
-    public void A_successor_run_past_the_cap_reports_exhaustion()
+    public void A_successor_run_past_the_cap_is_left_stuck()
     {
         var f = new Fixture();
         f.Tc.MaxNatChain = 32;
 
-        var ex = Record.Exception(() => f.Tc.Whnf(f.Add(f.Unary(200), f.Unary(1))));
+        ExprId stuck = f.Tc.Whnf(f.Add(f.Unary(200), f.Unary(1)));
 
-        Assert.IsType<BudgetExceededException>(ex);
+        Assert.NotEqual(ExprKind.Lit, f.Arena.Kind(stuck));
+    }
+
+    /// <summary>Two stuck runs that are the same term still compare equal.</summary>
+    /// <remarks>
+    /// The reason declining beats raising, stated directly. Neither side can be folded under the
+    /// cap, and the comparison succeeds anyway because they are the same term — which is exactly
+    /// what rescued the four `Int32`/`Int64` declarations that had exhausted since M3.
+    /// </remarks>
+    [Fact]
+    public void Two_stuck_runs_that_are_identical_still_compare_equal()
+    {
+        var f = new Fixture();
+        f.Tc.MaxNatChain = 32;
+
+        Assert.True(f.Tc.IsDefEq(
+            f.Add(f.Unary(200), f.Unary(1)),
+            f.Add(f.Unary(200), f.Unary(1))));
     }
 
     /// <summary>A run within the cap still folds.</summary>
