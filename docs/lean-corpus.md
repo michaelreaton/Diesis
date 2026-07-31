@@ -20,6 +20,23 @@ cd <scratchpad>/lean4export && lake env ./.lake/build/bin/lean4export.exe Lean >
 
 ## Result
 
+**Both corpora now check completely, with stock defaults and no environment overrides:**
+
+| | `Init` | `Lean` |
+|---|---|---|
+| checked | **57,351** | **160,562** |
+| failed | **0** | **0** |
+| budget exceeded | **0** | **0** |
+| exit code | **0** | **0** |
+
+Getting there took four separate limits, each of which had to be attributed by measurement
+because all four report identically as *"exceeded their fuel"*. In order: the numeral guard had to
+**decline rather than raise** (F-004), the successor-run guard likewise, `MaxWhnfDepth` was
+**binding rather than guarding** at 65,536, and `MaxTraverseStepsPerDeclaration` was a billion when
+one declaration legitimately needs 3.3 billion. Twelve times the fuel changed nothing, twice.
+
+The historical numbers below are kept because the path is the useful part.
+
 ```
 Checked   159,638   definitions, theorems and opaques verified
 Assumed       607   axioms, quotients, and inductive machinery (M2)

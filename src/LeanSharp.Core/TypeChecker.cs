@@ -277,8 +277,27 @@ public sealed partial class TypeChecker
     /// cap had to be abandoned because the worst accepted declaration then needed 27.5 billion —
     /// the optimisations in this branch are what made this safe.
     /// </para>
+    /// <para>
+    /// A billion was measured against `Init`, and the full `Lean` environment does not fit in it.
+    /// <c>Std.Tactic.BVDecide.BVExpr.bitblast.blastUdiv.denote_blastDivSubtractShift_q</c> needs
+    /// <b>3,298,101,166</b> steps — it bitblasts a division circuit, so it is enormous rather
+    /// than divergent, and it was the last declaration on either corpus that did not check. Its
+    /// cascade was another twenty.
+    /// </para>
+    /// <para>
+    /// 8 billion is 2.4x that. The headroom is deliberately tighter than elsewhere because this
+    /// limit costs time rather than memory when it is wrong in the generous direction: traversal
+    /// runs at roughly 17 million steps a second, so a genuinely divergent declaration spends
+    /// about eight minutes here before being stopped. That is the trade being made, and it is
+    /// the reason not to simply raise it further.
+    /// </para>
+    /// <para>
+    /// This limit and the fuel budget are both reported as "exceeded their fuel", which cost two
+    /// wrong attributions before the last one was found — 12x the fuel changed nothing, twice.
+    /// <c>LEANSHARP_WORK</c> exists so the two can be told apart without a rebuild.
+    /// </para>
     /// </remarks>
-    public long MaxTraverseStepsPerDeclaration { get; set; } = 1_000_000_000;
+    public long MaxTraverseStepsPerDeclaration { get; set; } = 8_000_000_000;
 
     /// <summary>Total budget consumed across the run.</summary>
     /// <remarks>
