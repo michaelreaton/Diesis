@@ -7,118 +7,160 @@ measured unless it says otherwise.
 
 ## 1. State
 
-`main` at `6602421`. Everything described here is merged.
+`main` at `0ec7401`. Everything described here is merged. 257 tests, zero warnings, zero
+suppressions — warnings are errors and a script gate forbids suppressions, so a clean build is a
+real claim rather than a habit.
 
-Against **all of `Init`** — 57,977 declarations from `lean4export` 3.1.0 / `leanprover/lean4:v4.33.0-rc1`:
+**Both available corpora check completely, with stock defaults and no environment overrides.**
 
-```
-Checked     57,335   definitions, theorems and opaques verified
-Assumed         19   axioms, quotients, and inductive machinery
-Failed          12   all cascade, from the four below
-Budget           4   exceeded their fuel
-Depth           93   deepest IsDefEq nesting, against a limit of 100,000
-Arena    6,372,343   nodes (6,136,571 loaded, 0.04x growth)
-Memory       1,514   MB working set
-Total       57,370   in 498.2s (115/s)
+| | `Init` | `Lean` (includes `Std`) |
+|---|---|---|
+| declarations | 57,977 | 163,396 |
+| **checked** | **57,351** | **160,562** |
+| assumed (axioms, quotients, trusted families) | 19 | 607 |
+| **failed** | **0** | **0** |
+| **budget exceeded** | **0** | **0** |
+| **exit code** | **0** | **0** |
+| inductives | 614 | 2,778 |
+| recursors generated identically | 592 | 2,672 |
+| recursors differing | 22 — **all 22 definitionally equal** | 106 — **all 106 definitionally equal** |
+| K-flag disagreements | **0** | **0** |
+| peak working set | ~1.0 GB | ~2.2 GB |
+| CPU | 107s | 266s |
 
-Inductives     614   checked (mutual or nested, still assumed: 1)
-Recursors      592   of 614 generated identically to Lean's own
-K flags        614   of 614 agree with Lean's
-Tests          112
-```
+Arena growth is **0.0×** past what was loaded on both — the footprint is the size of the export,
+not a multiple of the work. That is what makes a corpus this size runnable at all.
 
-`Init.Core`, the M2 corpus, is 3,268 of those and still checks with **zero** failures.
+Everything from `Init` and `Lean` is exported from the same toolchain,
+`leanprover/lean4:v4.33.0-rc1`, githash `62eed1db`. **That is the newest Lean release** — there is
+no 4.33 final and no 4.34; the "latest stable" `v4.32.2` is a patch on the older 4.32 line. Mathlib
+pins the identical toolchain, so all three corpora are directly comparable and no re-export is
+pending.
 
 ### Reproduce
 
 ```bash
-dotnet run -c Release --project bench/LeanSharp.Bench -- --check-export <export.ndjson>
+dotnet build src/LeanSharp.Cli -c Release
+./src/LeanSharp.Cli/bin/Release/net10.0/leansharp.exe --check-export <export.ndjson>
 ```
-
-Exports are produced by `lean4export` — see §5. Diagnostics:
 
 | Switch | Does |
 |---|---|
 | `--show <export> <Name>...` | prints what the export says about constants, without checking |
-| `LEANSHARP_TRACE=<Name>` | explains one declaration's failure, then stops. Turns rollback off |
-| `LEANSHARP_ROLLBACK=0` | keeps reduction debris (see §4) |
+| `LEANSHARP_TRACE=<Name>` | explains one declaration's failure, then stops. Turns rollback off. **Only fires for `TypeCheckException`, not budget exhaustion** |
+| `LEANSHARP_LIMIT=<n>` | stop after n declarations |
+| `LEANSHARP_SLOW=<ms>` | name declarations slower than this. Default 1,000 |
 | `LEANSHARP_FUEL=<n>` | per-declaration step budget, default 50,000,000 |
+| `LEANSHARP_WORK=<n>` | per-declaration traversal cap, default 8,000,000,000 |
+| `LEANSHARP_EXPAND=<n>` | numeral rewrites per declaration, default 16,384 |
+| `LEANSHARP_CHAIN=<n>` | successor-run fold limit, default 262,144 |
 | `LEANSHARP_FALLBACK=<n>` | normalize-both-sides depth, default 4. `0` disables |
+| `LEANSHARP_ROLLBACK=0` | keeps reduction debris (see §4) |
 | `LEANSHARP_CROSSCHECK=1` | second pass with the naive kernel |
-| `LEANSHARP_PROBE=<Nat.fn>` | reduces `fn x (Nat.succ y)` in isolation |
+
+**Read the observability output before doing anything else.** A run prints a heartbeat every
+25,000 declarations and names every declaration over `LEANSHARP_SLOW`, with its step count, as it
+happens. A healthy corpus is nearly silent; one in trouble explains itself in the first minute.
+This exists because a Mathlib run once spent twelve hours printing three lines.
 
 ---
 
 ## 2. M3, against its stated criteria
 
-The plan's M3 row asks for: nested inductives, binary arena + memory-mapped load, parallel pass 2,
-NativeAOT publish; **all of Mathlib checks clean**, fast and naive kernels agree on all of Mathlib,
-JIT and NativeAOT builds agree, wall-clock and peak working set tracked.
-
 | Criterion | State |
 |---|---|
-| wall-clock and peak working set tracked | done — and the **≤1.5× speed gate is missed at ~9×**, see [`performance.md`](performance.md) |
-| **JIT and NativeAOT builds agree** | **done** — every verdict identical over all of `Init` |
-| all of Mathlib checks clean | **not attempted** — `Init` is a waypoint, not this |
-| naive kernel agrees on all of Mathlib | not attempted; agrees on `Init.Core` |
-| nested inductives | not started (#22); one family, `Lean.Syntax`, is still trusted |
+| wall-clock and peak working set tracked | done |
+| JIT and NativeAOT builds agree | done — every verdict identical over `Init` |
+| **`Init` checks clean** | **done — 0 failed, 0 exhausted, exit 0** |
+| **whole `Lean` environment checks clean** | **done — 0 failed, 0 exhausted, exit 0** |
+| all of Mathlib checks clean | **exported, not yet checked** — see §3(a) |
+| naive kernel agrees on all of Mathlib | not attempted |
+| nested inductives | not started (#33) — 35 families still trusted |
+| mutual inductives | not started (#22) — 7 families, plus 3 both |
 | binary arena + memory-mapped load | not started |
 | parallel pass 2 | not started |
-
-The AOT differential came with a result worth carrying forward: the two code generators agree on
-every verdict, but the native build is **2× slower and uses 2× the memory** on `Init` while being
-2.6× *faster* on `Init.Core`. Publish native for startup-dominated work, run the JIT for a
-library. Details and the likely cause in [`m3-status.md`](m3-status.md).
-
-`Init` being clean is not M3. It is the evidence that the kernel is ready to be pointed at Mathlib.
 
 ---
 
 ## 3. What to do next, in order
 
-### (a) Export Mathlib and run it — the highest-information next step
+### (a) Check Mathlib — everything is staged for it
 
-Memory was the blocker and is fixed: 0.04× arena growth means the checker's footprint is now
-roughly the size of the export, not a multiple of the work. Mathlib is the first corpus that
-exercises the loader at a scale nothing else does, and it is where M3's actual criteria live.
+**The export already exists and cost 23 minutes; do not redo it.**
 
-Expect the export itself to be the first problem. `Init` is 332 MB of NDJSON and takes ~5s to
-parse; Mathlib is roughly an order of magnitude more, which is where the binary arena and
-memory-mapped load stop being optimizations.
+```
+C:\ml4\mathlib.ndjson    5.64 GB, 690,186 declarations, 102,753,786 terms
+```
 
-Expect new declaration shapes, particularly **mutual inductives**, which `Init` did not contain and
-which currently fall to the trusted path.
+`C:\ml4` is a Mathlib checkout with its oleans fetched (`lake exe cache get`, 6.7 GB), pinned to
+v4.33.0-rc1. **It lives at a short path deliberately**: under the session scratchpad, Windows
+`MAX_PATH` broke 4,386 decompressions with `os error 3`. Moving it fixed that with no re-download.
 
-### (b) Nested and mutual inductives (#22)
+Regenerate only if the toolchain moves:
 
-One family, `Lean.Syntax`, has its recursors taken from the export rather than generated, and
-nested positivity is not verified. Every constant admitted this way is marked trusted and appears
-in the axiom closure of anything using it, so the claim is honest — but it is a claim, and moving
-it to checked removes it from every closure.
+```bash
+cd /c/ml4 && lake env <scratchpad>/lean4export/.lake/build/bin/lean4export.exe Mathlib > mathlib.ndjson
+```
 
-### (c) ~~The JIT/NativeAOT differential~~ — done
+**What happened last time, so it is not repeated.** A first check ran **twelve hours (10.2 h CPU)
+and was killed without producing a summary.** It was healthy — 0.96 cores sustained, memory fine —
+just enormous, and there was no way to tell whether it was 10% or 90% done. That is what motivated
+the heartbeat. Re-run it now and the first heartbeat lands within minutes.
 
-The driver now lives in `src/LeanSharp.Cli`, which references only `Core`, `Load` and `Ref` and
-publishes with NativeAOT. Run
-[`scripts/aot-differential.ps1 -Export <file>`](../scripts/aot-differential.ps1).
+Two things to expect, both from the arithmetic rather than a hunch:
 
-Two environment facts, both of which cost time to discover:
+- At ~19M traversal steps/second, **one declaration hitting the 8e9 traversal cap costs ~7 minutes
+  of CPU.** If ~87 declarations hit it, that alone is the 10 hours observed. Start with
+  `LEANSHARP_WORK=1000000000` for a fast first signal, then decide the right cap from the `SLOW`
+  lines rather than from taste.
+- Mathlib is the first corpus to stress **lazy delta and long instance chains**, which is where
+  [F-004](conformance-protocol.md) lives. `Lean` is the compiler's own frontend and does not
+  exercise that the same way.
 
-- `dotnet publish -p:PublishAot=true` on `bench/LeanSharp.Bench` **cannot work** — BenchmarkDotNet
-  drags in `System.Management`, which is not AOT-compatible, and ILC fails the publish on it.
-- Without `vswhere.exe` on `PATH`, ILC builds its **linker command line out of the error text**
-  from the failed `vswhere` call and dies on a syntactically invalid invocation. Add
-  `C:\Program Files (x86)\Microsoft Visual Studio\Installer`. The script does this.
+### (b) The trusted inductive families (#22, #33)
 
-### (d) The open findings
+45 families are admitted on the exporter's word: their recursors are not generated and nested
+positivity is not verified, so every one appears in the axiom closure of anything using it. The
+split was measured, and **the task title is misleading**:
 
-- **#26 / F-004** — the whnf fallback buys 5,928 declarations and costs 4. Characterized, not
-  repaired; see §4. Settling it needs Lean's own C++ kernel behaviour, and the toolchain does
-  **not** ship that source (`~/.elan/toolchains/*/src/lean/kernel` is empty). It needs the lean4
-  GitHub repository.
-- **22 recursor differences**, up from 5 at `Init.Core`. Four are F-001. The rest include a
-  **universe** mismatch shape that did not occur in the smaller corpus and is uncharacterized.
-  This is conformance-map material and nobody has looked at it.
+| | | |
+|---|---|---|
+| **35** | **nested** | `Lean.Syntax`, `Lean.IR.IRType`, `Lean.PersistentHashMap.Node` |
+| 7 | mutual, no nesting | `Grind.Arith.Linear.EqCnstr` (7 types) |
+| 3 | both | `Grind.Arith.Cutsat.EqCnstr` (12 types) |
+
+"Implement mutual inductive support" moves **7 of 45**. Nesting is 78% of it. Build mutual first
+anyway — compiling a nested declaration to auxiliary types *produces* a mutual block — but the
+progress metric is families-still-trusted, not whether mutual is "done".
+
+### (c) Performance
+
+The gate was ≤1.5× `leanchecker`; the last measured ratio was ~3.1× on `Init`, before this
+session's work. **Re-measure before planning anything** — `Init` CPU has since gone 177s → 107s and
+`Lean` 464s → 266s, and the old ratio predates all of it. Compare CPU against CPU: both were
+measured with [`scripts/measure.ps1`](../scripts/measure.ps1).
+
+Where the time actually is, from the `Lean` run:
+
+- **95 declarations are 39% of the run.** One declaration,
+  `blastUdiv.denote_blastDivSubtractShift_q`, is **3,298,101,166 of 8,962,242,581 traversal steps —
+  37% of all work in the corpus.** The second-worst is twelve times smaller. Any average over the
+  corpus is mostly a statement about the tail, and halving everything else would cut under a third.
+- `Instantiate` is 87% of traversal at 17.65% "productive". **That is not a lever** — the loose-bvar
+  skip already exists (`Skip(a, e, depth) => a.LooseBVars(e) <= depth`), and the remainder is the
+  spine you must walk to reach the leaves. This was checked; do not re-derive it.
+- #30 remains: counters have been exhausted, and the next real step is a **sampling profile** — of
+  the one 37% declaration in particular, since it is a single reproducible workload.
+
+### (d) Open findings
+
+- **[F-001](conformance-protocol.md)** — 128 recursors differ from Lean's *syntactically* and all
+  128 are definitionally equal. Two caveats recorded there: the judge is this kernel's own
+  `IsDefEq`, so #32 is to re-run the comparison through the naive kernel; and **binder annotations
+  do not affect definitional equality**, so `IsDefEq` cannot see those 5 cases at all — the number
+  to quote for them is 5 unexamined, not 0.
+- **F-005** — reduction nests on the machine stack and the fuel budget cannot see it. Fixed. The
+  driver runs the check on a 256 MB stack so the kernel's limit binds rather than the OS's.
 
 ---
 
@@ -126,57 +168,69 @@ Two environment facts, both of which cost time to discover:
 
 Do not re-learn these.
 
-**A rolled-back `ExprId` aliases, it does not dangle.** The ids are handed out again, so a
-retained reference silently becomes a different term. Two callers broke this within an hour of the
-rule being written: a diagnostic holding the unary-chain producer, and `TypeCheckException`'s two
-term references.
+**All four budgets report as "exceeded their fuel".** Fuel, the traversal cap, the Whnf depth guard
+and the numeral guards are distinct limits with one label, and attributing an exhaustion to the
+wrong one cost two wasted experiments — **12× the fuel changed nothing, twice**, once with CPU
+identical to the decimal. Use `LEANSHARP_WORK` / `_EXPAND` / `_CHAIN` to tell them apart without a
+rebuild. **A limit reporting a maximum exactly equal to itself is binding, not guarding** — that is
+how `MaxWhnfDepth` was caught at 65,536.
 
-**Now enforced (#27).** Anything that remembers a term across declarations holds a `TermRef`,
-which records the arena's rollback epoch at capture and answers `TryResolve` accordingly. Both
-sites above are converted, and the two hand-maintained invalidations they needed — `ForgetTerms`
-and `DropScratchDiagnostics` — are deleted. The rule for new code is now a type, not a paragraph:
-**do not put a bare `ExprId` in a field that outlives a declaration.** If you do, nothing will tell
-you, which is exactly the situation `TermRef` exists to end.
+**Decline, do not raise.** Refusing to reduce leaves a stuck term, and two structurally identical
+stuck terms are still equal — so the comparison can still succeed. Raising abandons it. Changing
+one guard from `throw` to `return false` took `Init` from 12 failures and 4 exhausted to **zero**.
+The earlier conclusion that a guard could only make things fail *faster* was wrong for exactly this
+reason. But declining is not free: below a threshold it converts undecided pairs into reported
+FALSE, so **the number to watch when tuning a guard is the failure count, not the budget count.**
 
-One thing the old code got wrong that is worth naming, because it is the failure mode of
-hand-maintained invalidation rather than a slip: the diagnostic's validity flag was *set* from the
-chain length (`chain >= 1024`) and *cleared* from the rollback site. Liveness and interestingness
-had been run together in one boolean, and only the clearing half was about liveness at all.
+**Set limits from the measured distribution, and check the limit actually fires.** Guessing has
+failed every time. A cap on a numeral's *value* cannot work — an accepted declaration expands
+27,670,116,110,564,327,423 and resolves at once — the quantity that correlates with cost is the
+*run length*. And a limit above anything that ever happens is dead code: `MaxNatChain` at 2^20
+returned byte-identical fuel, traversal and chain figures, twice, before the window was measured.
 
-**Debris is concentrated in the declarations that do not finish.** Exempting failures from
-rollback to protect their diagnostics sounds free and is not: four fuel-exhausted declarations
-produced 231 million of 237 million surviving nodes.
+**A rolled-back `ExprId` aliases, it does not dangle.** Ids are reused, so a retained reference
+silently becomes a different, well-formed term. **Now enforced (#27):** anything outliving a
+declaration holds a `TermRef`, which records the arena's rollback epoch. The rule for new code is a
+type, not a paragraph: **never put a bare `ExprId` in a field that outlives a declaration.**
 
-**The step budget is not a stack guard.** `IsDefEq` and friends recurse on the CLR stack;
-`StackOverflowException` is uncatchable and takes the process with it. Raising `LEANSHARP_FUEL`
-without thinking will convert an honest EXHAUSTED into a dead process. F-003.
+**Debris is concentrated in the declarations that do not finish.** Exempting failures from rollback
+to protect their diagnostics is not free: four fuel-exhausted declarations produced 231 million of
+237 million surviving nodes.
 
-**`LEANSHARP_FUEL=2000000000` reached a 12.5 GB working set without resolving anything.** Do not
-diagnose the four exhausted declarations that way.
+**A conformance verdict of EXHAUSTED is not FALSE**, and a crash is neither. §1 admits four
+answers; "the process died" is not among them.
 
-**A conformance verdict of EXHAUSTED is not FALSE.** The four-valued answer is the point of the
-protocol; anything that returns `false` because it ran out of room manufactures a false rejection.
-This is why F-004 is left open rather than patched.
+**Reasoning about which rule is missing has failed every time it was tried** — well over a dozen
+hypotheses now, including several stated with confidence, and *every* defect was found by building
+a diagnostic instead. Corollaries that each cost real time:
 
-**Reasoning about which rule is missing has failed every time it was tried** — seven hypotheses
-across M2 and M3, all wrong, including three stated with confidence. Every defect was found by
-building a diagnostic. When something is unexplained, print it: `--show` costs five seconds,
-`LEANSHARP_TRACE` costs ten, and a stack trace is a histogram rather than a narrative — count the
-frames instead of reading the last page.
+- **A stack trace is a histogram, not a narrative.** Count the frames. The top of the F-005 trace
+  was `TryProj` and `TryNatOp`, one occurrence each; the actual cycle was 179,316 frames of
+  `Whnf`/`WhnfCore`/`TryIota`. Reading the tail blames the wrong rule.
+- **Measure a rate over a known interval.** Differencing CPU snapshots across polls without
+  measuring the wall gap produced a confident "starved at 22% of a core" that was simply wrong.
+- **Check the binary is the one you built.** `dotnet test` builds `Core` into the *test* output; the
+  CLI keeps its own copy and will happily run stale. Two conclusions were drawn from stale binaries.
+- **Kill the checker before rebuilding.** A running checker holds the output DLLs and the build
+  silently retries and fails. Chain build and run with `&&`, never `;`, or a compile error will run
+  the previous binary.
 
 ---
 
 ## 5. Environment
 
-- Exports live in the session scratchpad, not the repo. Regenerate with:
+- Exports live outside the repo. `Init` and `Lean` in the session scratchpad under
+  `lean4export/`; Mathlib at `C:\ml4\mathlib.ndjson`.
   ```bash
   cd <scratchpad>/lean4export && lake env ./.lake/build/bin/lean4export.exe Init > init.ndjson
   ```
-  `Init` takes several minutes and produces ~332 MB.
-- Lean toolchains are under `~/.elan/toolchains/`. `v4.33.0-rc1` is the one these results are
-  against. Its `src/lean` has the `.lean` sources but **not** the C++ kernel.
-- A full `Init` run is ~8 minutes. Build first, then run with `--no-build`; a running checker holds
-  the output binary and blocks the next build.
+  `Init` ~332 MB / 13 min. `Lean` 713 MB / 13.5 min. `Mathlib` 5.64 GB / 23 min.
+- Toolchains under `~/.elan/toolchains/`. `v4.33.0-rc1` is what everything is measured against, and
+  is the newest release. Its `src/lean` has the `.lean` sources but **not** the C++ kernel, so
+  questions about Lean's own kernel behaviour need the lean4 GitHub repository.
+- **This machine is shared with other long-running work.** Wall clock has drifted 118s→190s for an
+  unchanged binary, and a 109-hour job once paged the checker out entirely. **Quote CPU, not wall**,
+  and prefer the deterministic step counters over either.
 
 ---
 
@@ -185,11 +239,14 @@ frames instead of reading the last page.
 > Typechecking in Lean is undecidable, so every kernel is a sound underapproximation of the
 > declarative judgment, and each one underapproximates differently.
 
-M3 supplied the sharpest evidence for it so far, pointed at this kernel: an **unsound** large
-elimination rule (F-002) survived a completely clean run of a 3,268-declaration corpus and was
-exposed immediately by a 57,977-declaration one. The reason it survived is that `Int.ofNat` happens
-to be injective, so nothing false was derivable — it appeared as a recursor universe mismatch, not
-as an accepted falsehood.
+The sharpest evidence is still F-002: an **unsound** large-elimination rule survived a completely
+clean 3,268-declaration run and was exposed immediately by a 57,977-declaration one, because
+`Int.ofNat` happens to be injective so nothing false was derivable from it.
+
+What this session added is the other half of the same point — that the *strategy*, not just the
+rules, decides which underapproximation you get. Four separate budgets each changed which
+declarations got a verdict, none of them changed what is true, and one of them (declining rather
+than raising) turned sixteen failures into zero without weakening a single rule.
 
 The kernel is the vehicle. The conformance map and the query corpus are the contribution, and
-[`conformance-protocol.md`](conformance-protocol.md) §9 now has four findings in it.
+[`conformance-protocol.md`](conformance-protocol.md) has five findings in it.
