@@ -399,12 +399,23 @@ public sealed partial class TypeChecker
     /// a slightly deeper proof, and a spurious EXHAUSTED is a real declaration silently going
     /// unchecked.
     ///
-    /// 65,536 is above `Init`'s 2,052 by 32x and below the 179,316 frames that actually
+    /// 65,536 was above `Init`'s 2,052 by 32x and below the 179,316 frames that actually
     /// overflowed. It is only meaningful together with the large stack the driver runs the check
     /// on: the point of the limit is that the kernel decides the verdict, and a limit the stack
     /// cannot reach hands that decision back to the operating system.
+    ///
+    /// It is 262,144 now, because 65,536 turned out to <b>bind</b> on the full `Lean` environment
+    /// — the reported depth sat exactly on the limit, which is the tell that a limit is choosing
+    /// the answer rather than guarding it. Raising it took `Lean` from 284 failures and 30
+    /// exhausted to <b>20 and 1</b>, and the deepest nesting then settled at 131,077, comfortably
+    /// inside. `Init` is unmoved at 2,052: nothing there needs the room, so this costs nothing
+    /// where it is not needed.
+    ///
+    /// The general lesson is worth more than the number. A limit reporting a maximum exactly
+    /// equal to itself has told you nothing about the workload — only about itself — and every
+    /// declaration it stopped is a verdict the kernel did not actually reach.
     /// </remarks>
-    public int MaxWhnfDepth { get; set; } = 65_536;
+    public int MaxWhnfDepth { get; set; } = 262_144;
 
     /// <summary>
     /// Every reduction except delta.
