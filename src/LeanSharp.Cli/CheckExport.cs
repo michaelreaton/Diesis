@@ -107,6 +107,16 @@ public static class CheckExport
             Console.WriteLine($"  fuel per declaration set to {fuelValue:N0}");
         }
 
+        // The traversal cap is a separate budget from fuel, and the two are easy to confuse: a
+        // declaration stopped by either is reported as "exceeded their fuel". Exposing it makes
+        // the difference testable without a rebuild, which is how the last one got attributed.
+        if (Environment.GetEnvironmentVariable("LEANSHARP_WORK") is { } workText
+            && long.TryParse(workText, out long workValue))
+        {
+            tc.MaxTraverseStepsPerDeclaration = workValue;
+            Console.WriteLine($"  traversal steps per declaration set to {workValue:N0}");
+        }
+
         if (Environment.GetEnvironmentVariable("LEANSHARP_FALLBACK") is { } fbText
             && int.TryParse(fbText, out int fbValue))
         {
