@@ -117,6 +117,23 @@ public static class CheckExport
             Console.WriteLine($"  traversal steps per declaration set to {workValue:N0}");
         }
 
+        // The two numeral guards, tunable for the same reason the traversal cap is: their right
+        // values are a property of the corpus, and finding them by rebuilding is how a ten-minute
+        // question becomes an hour.
+        if (Environment.GetEnvironmentVariable("LEANSHARP_EXPAND") is { } expText
+            && long.TryParse(expText, out long expValue) && expValue > 0)
+        {
+            tc.MaxNatExpansions = expValue;
+            Console.WriteLine($"  numeral expansions per declaration set to {expValue:N0}");
+        }
+
+        if (Environment.GetEnvironmentVariable("LEANSHARP_CHAIN") is { } chText
+            && long.TryParse(chText, out long chValue) && chValue > 0)
+        {
+            tc.MaxNatChain = chValue;
+            Console.WriteLine($"  successor run limit set to {chValue:N0}");
+        }
+
         if (Environment.GetEnvironmentVariable("LEANSHARP_FALLBACK") is { } fbText
             && int.TryParse(fbText, out int fbValue))
         {
@@ -187,8 +204,48 @@ public static class CheckExport
 
         long allocInductives = 0, allocDriver = 0;
 
+        // A heartbeat, because until now this printed nothing between the header and the summary.
+        // That was tolerable while a corpus took eight minutes. On Mathlib the run passed twelve
+        // HOURS with three lines of output and no way to tell whether it was nearly done or had
+        // barely started — which also means no way to decide whether killing it would waste ten
+        // minutes or ten hours. Progress that is only visible at the end is not progress you can
+        // act on.
+        //
+        // Every 25,000 declarations rather than on a timer: the interval is then reproducible
+        // across runs and machines, and two runs can be compared line for line.
+        const int HeartbeatEvery = 25_000;
+        long heartbeatBase = sw.ElapsedMilliseconds;
+
+        // Anything slower than this gets named. One second is chosen so that a healthy corpus
+        // says nothing at all — `Init` checks 57,351 declarations in about ninety seconds, so a
+        // one-second declaration is already four orders of magnitude off the median — while a
+        // corpus in trouble explains itself immediately.
+        long slowMs = 1000;
+        if (Environment.GetEnvironmentVariable("LEANSHARP_SLOW") is { } slowText
+            && long.TryParse(slowText, out long slowValue) && slowValue >= 0)
+        {
+            slowMs = slowValue;
+            Console.WriteLine($"  naming declarations slower than {slowMs:N0} ms");
+        }
+
+        const int slowReportLimit = 40;
+        int slowCount = 0;
+        long slowMsTotal = 0;
+
         foreach (ExportedDeclaration decl in file.Declarations)
         {
+            long declStartMs = sw.ElapsedMilliseconds;
+
+            if (seen > 0 && seen % HeartbeatEvery == 0)
+            {
+                long ms = sw.ElapsedMilliseconds;
+                Console.WriteLine(
+                    $"  ..{seen,9:N0}/{file.Declarations.Count:N0}  {checkedOk:N0} ok, {failed:N0} failed, " +
+                    $"{budget:N0} budget  [{(ms - heartbeatBase) / 1000.0,6:F1}s for the last {HeartbeatEvery:N0}]");
+                Console.Out.Flush();
+                heartbeatBase = ms;
+            }
+
             // Split the loop body by declaration kind. AddDeclaration reports its own phases;
             // everything else — the inductive path, with its recursor generation and comparison —
             // is invisible without this, and 44% of the run's allocation was unattributed.
@@ -448,6 +505,32 @@ public static class CheckExport
                 worstChainDecl = file.Names.Format(decl.Name);
             }
 
+            // Name the declarations that are actually costing the time, as they happen.
+            //
+            // This is the other half of the heartbeat and the more useful half. The heartbeat
+            // says the run is moving; this says WHAT is slow, while there is still a chance to
+            // act on it. The Mathlib run that motivated both spent twelve hours in silence, and
+            // the whole diagnosis afterwards — that a handful of declarations were each burning
+            // the full traversal budget — is something these two lines would have said in the
+            // first ten minutes.
+            //
+            // It costs one clock read and one subtraction per DECLARATION. The kernel's per-node
+            // path is untouched: everything printed here comes from counters the kernel already
+            // maintains for its own budgeting, so observability rides along on work that was
+            // being done anyway rather than adding any.
+            long declMs = sw.ElapsedMilliseconds - declStartMs;
+            if (declMs >= slowMs)
+            {
+                slowCount++;
+                slowMsTotal += declMs;
+                if (slowCount <= slowReportLimit)
+                    Console.WriteLine(
+                        $"  SLOW {declMs / 1000.0,7:F1}s  {tc.TraverseStepsThisDeclaration,14:N0} steps  " +
+                        $"{file.Names.Format(decl.Name)}");
+                else if (slowCount == slowReportLimit + 1)
+                    Console.WriteLine($"  SLOW ... further slow declarations counted but not listed");
+            }
+
             // Nothing after the traced declaration can inform it, and at library scale the
             // rest is the difference between a ten-second loop and a thirteen-minute one.
             if (traced.Length > 0 && file.Names.Format(decl.Name) == traced) break;
@@ -478,6 +561,13 @@ public static class CheckExport
                           (tc.NatExpansionsAcceptedName.IsAnonymous
                               ? ""
                               : $" ({file.Names.Format(tc.NatExpansionsAcceptedName)})"));
+        // How much of the run was the tail. On `Lean` one declaration is 37% of all traversal
+        // work, so an average over the corpus is mostly a statement about that declaration —
+        // this line is what makes that visible without reading a profile.
+        if (slowCount > 0)
+            Console.WriteLine($"Slow      {slowCount,7:N0}   declarations over {slowMs:N0} ms, " +
+                              $"{slowMsTotal / 1000.0:N1}s of {sw.Elapsed.TotalSeconds:N1}s total " +
+                              $"({100.0 * slowMsTotal / Math.Max(sw.ElapsedMilliseconds, 1):F1}%)");
         Console.WriteLine($"Chain     {tc.LongestNatChainAccepted,7:N0}   longest successor run any " +
                           $"ACCEPTED declaration walked" +
                           (tc.LongestNatChainAcceptedName.IsAnonymous

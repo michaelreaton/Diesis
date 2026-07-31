@@ -175,14 +175,25 @@ public sealed partial class TypeChecker
     /// finish: iota meets a numeral major premise, rewrites it to <c>succ (n-1)</c>, reduces, and
     /// meets the next one. Doing that to 2,147,482,624 takes 2^31 rewrites.
     ///
-    /// Measured like the others: the most any <i>accepted</i> declaration on `Init` needs is
-    /// <b>65,545</b>, in `Int16.instRxcHasSize_eq` — about twice its successor run, since the
-    /// walk goes down and the fold comes back. 2^20 is 16x above that.
+    /// Two populations use this budget, and they want opposite things. A declaration doing real
+    /// arithmetic needs a genuine, bounded number of rewrites, and cutting below it turns an
+    /// undecided pair into a reported FALSE. The `Int32`/`Int64` `HasSize_eq` family never
+    /// finishes its walk at all — it succeeds because both sides are the same term once the walk
+    /// stops — so for those every rewrite before the stop is pure waste.
+    ///
+    /// So the right value is just above the first group, and the sweep on `Init` locates it
+    /// exactly. Failures against the budget:
+    ///
+    ///     16 -> 18,197    64 -> 14,575    256 -> 4,637    1,024 -> 61    4,096 -> 0
+    ///
+    /// 2^14 is four times the 4,096 where failures reach zero. It was 2^18, which cost 150.2s of
+    /// CPU on `Init` against <b>107.0s</b> here for identical verdicts — the second population
+    /// was spending 30% of the run walking numerals it was never going to finish.
     ///
     /// Exceeding it leaves the term stuck rather than raising, so a comparison that never needed
     /// the numeral reduced still succeeds. See the note at the guard itself.
     /// </remarks>
-    public long MaxNatExpansions { get; set; } = 1L << 18;
+    public long MaxNatExpansions { get; set; } = 1L << 14;
 
     /// <summary>Collapses a constructor application back into a literal, when it is one.</summary>
     /// <remarks>
