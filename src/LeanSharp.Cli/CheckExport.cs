@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
+using System.IO;
 using System.Linq;
 using LeanSharp;
 using LeanSharp.Load;
@@ -25,6 +27,201 @@ namespace LeanSharp.Cli;
 /// </remarks>
 public static class CheckExport
 {
+    public enum DeclarationVerdict
+    {
+        Accepted,
+        Failed,
+        Budgeted,
+    }
+
+    /// <summary>Returns success only when every checked declaration received a verdict.</summary>
+    public static int ExitCodeFor(int failed, int budget)
+        => failed == 0 && budget == 0 ? 0 : 1;
+
+    /// <summary>Stops a run immediately after one exact declaration name has been processed.</summary>
+    public sealed class DeclarationStopper(
+        string target,
+        TextWriter output,
+        string? targetWorkText = null,
+        string? targetFuelText = null)
+    {
+        private readonly long? _targetWork = ParseTargetWork(targetWorkText);
+        private readonly int? _targetFuel = ParseTargetFuel(targetFuelText);
+
+        public IDisposable ApplyTargetWork(
+            string declaration,
+            Func<long> getWorkLimit,
+            Action<long> setWorkLimit)
+        {
+            if (_targetWork is not long targetWork
+                || !Matches(declaration))
+            {
+                return NoopScope.Instance;
+            }
+
+            long previous = getWorkLimit();
+            setWorkLimit(targetWork);
+            return new RestoreScope<long>(previous, setWorkLimit);
+        }
+
+        public IDisposable ApplyTargetFuel(
+            string declaration,
+            Func<int> getFuelLimit,
+            Action<int> setFuelLimit)
+        {
+            if (_targetFuel is not int targetFuel
+                || !Matches(declaration))
+            {
+                return NoopScope.Instance;
+            }
+
+            int previous = getFuelLimit();
+            setFuelLimit(targetFuel);
+            return new RestoreScope<int>(previous, setFuelLimit);
+        }
+
+        public bool TryStop(
+            string declaration,
+            DeclarationVerdict verdict,
+            int oneBasedIndex,
+            int declarationCount)
+        {
+            if (!Matches(declaration))
+                return false;
+
+            string verdictText = verdict.ToString().ToLowerInvariant();
+            output.WriteLine(FormattableString.Invariant(
+                $"  STOP target={target} verdict={verdictText} index={oneBasedIndex}/{declarationCount}"));
+            output.Flush();
+            return true;
+        }
+
+        public bool TryStop(
+            string declaration,
+            DeclarationVerdict verdict,
+            int oneBasedIndex,
+            int declarationCount,
+            long fuelBurned,
+            long traverseSteps,
+            long elapsedMs)
+        {
+            if (!Matches(declaration))
+                return false;
+
+            string verdictText = verdict.ToString().ToLowerInvariant();
+            output.WriteLine(FormattableString.Invariant(
+                $"  STOP target={target} verdict={verdictText} index={oneBasedIndex}/{declarationCount} fuel={fuelBurned} traverse={traverseSteps} elapsedMs={elapsedMs}"));
+            output.Flush();
+            return true;
+        }
+
+        private static long? ParseTargetWork(string? text)
+            => long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long value)
+                && value > 0
+                ? value
+                : null;
+
+        private static int? ParseTargetFuel(string? text)
+            => int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int value)
+                && value > 0
+                ? value
+                : null;
+
+        private bool Matches(string declaration)
+            => MatchesTarget(target, declaration);
+
+        private sealed class RestoreScope<T>(T previous, Action<T> restore) : IDisposable
+        {
+            private bool _disposed;
+
+            public void Dispose()
+            {
+                if (_disposed)
+                    return;
+
+                restore(previous);
+                _disposed = true;
+            }
+        }
+
+        private sealed class NoopScope : IDisposable
+        {
+            public static NoopScope Instance { get; } = new();
+
+            public void Dispose()
+            {
+            }
+        }
+    }
+
+    /// <summary>Measures substitution sharing globally or for one exact declaration.</summary>
+    public sealed class DeclarationSharingProbe(string setting, TextWriter output)
+    {
+        public bool MeasureGlobally => setting == "1";
+
+        public string Target => MeasureGlobally ? "" : setting;
+
+        public bool BeginTarget(string declaration)
+        {
+            bool matches = Target.Length > 0
+                && string.Equals(Target, declaration, StringComparison.Ordinal);
+            if (matches)
+                Subst.MeasureSharing = true;
+            return matches;
+        }
+
+        public void CompleteTarget(
+            string declaration,
+            bool measured,
+            long traverseSteps,
+            long revisitedSteps)
+        {
+            if (!measured)
+                return;
+
+            Subst.MeasureSharing = false;
+            double percent = traverseSteps == 0 ? 0 : 100.0 * revisitedSteps / traverseSteps;
+            output.WriteLine(FormattableString.Invariant(
+                $"  SHARING target={declaration} revisited={revisitedSteps} traverse={traverseSteps} percent={percent:F1}%"));
+            output.Flush();
+        }
+    }
+
+    /// <summary>Writes the first actionable failure and first budget exhaustion as they happen.</summary>
+    /// <remarks>
+    /// A missing declaration causes dependent declarations to fail too. Those cascades are useful
+    /// in the final histogram but are not candidates for the first actionable failure.
+    /// </remarks>
+    public sealed class FirstProblemReporter(TextWriter output)
+    {
+        private bool _reportedFailure;
+        private bool _reportedBudget;
+
+        public void ReportFailure(string declaration, string reason)
+        {
+            if (_reportedFailure)
+                return;
+
+            string cause = CauseOf(reason);
+            if (cause == CascadeCause)
+                return;
+
+            output.WriteLine($"  !! FIRST FAILURE: {declaration} [{cause}] {Truncate(reason)}");
+            output.Flush();
+            _reportedFailure = true;
+        }
+
+        public void ReportBudget(string declaration, string reason)
+        {
+            if (_reportedBudget)
+                return;
+
+            output.WriteLine($"  !! FIRST BUDGET EXHAUSTION: {declaration} {Truncate(reason)}");
+            output.Flush();
+            _reportedBudget = true;
+        }
+    }
+
     /// <summary>
     /// Runs the check on a worker with a large stack.
     /// </summary>
@@ -142,12 +339,11 @@ public static class CheckExport
         }
 
         // Tracing drills into the two terms a failure reported, and rollback discards exactly
-        // those. The two modes answer different questions, so tracing wins and says so rather
-        // than printing a drill through terms that have since been reused.
+        // those. Retain scratch only for the named declaration: disabling rollback for the
+        // whole prefix turns a targeted diagnostic into tens of gigabytes of unrelated debris.
         if (traced.Length > 0)
         {
-            tc.RollbackScratchPerDeclaration = false;
-            Console.WriteLine("  keeping reduction debris: LEANSHARP_TRACE needs the failing terms");
+            Console.WriteLine($"  keeping reduction debris only for trace target {traced}");
         }
         else if (Environment.GetEnvironmentVariable("LEANSHARP_ROLLBACK") == "0")
         {
@@ -167,10 +363,17 @@ public static class CheckExport
             Console.WriteLine("  level-substitution cache enabled (off by default)");
         }
 
-        if (Environment.GetEnvironmentVariable("LEANSHARP_SHARING") is not null)
+        var sharingProbe = new DeclarationSharingProbe(
+            Environment.GetEnvironmentVariable("LEANSHARP_SHARING") ?? "",
+            Console.Out);
+        Subst.MeasureSharing = sharingProbe.MeasureGlobally;
+        if (sharingProbe.MeasureGlobally)
         {
-            Subst.MeasureSharing = true;
             Console.WriteLine("  measuring DAG sharing (slow; diagnostic only)");
+        }
+        else if (sharingProbe.Target.Length > 0)
+        {
+            Console.WriteLine($"  measuring DAG sharing only for {sharingProbe.Target}");
         }
 
         int loadedNodes = file.Exprs.Count;
@@ -179,7 +382,8 @@ public static class CheckExport
         var budgetNames = new List<string>();
         long worstChain = 0;
         string worstChainDecl = "";
-        int inductivesChecked = 0, unsupportedInductives = 0, recursorsMatched = 0, recursorsMismatched = 0;
+        int inductivesChecked = 0, unsupportedInductives = 0, certifiedNestedIota = 0;
+        int recursorsMatched = 0, recursorsMismatched = 0;
         int recursorsDefEq = 0;
         int kFlagMismatches = 0;
         var kMismatchNames = new List<string>();
@@ -187,6 +391,12 @@ public static class CheckExport
         var mismatches = new List<string>();
         var failures = new List<(string Name, string Reason)>();
         var checkedTheorems = new List<NameId>();
+        var firstProblems = new FirstProblemReporter(Console.Out);
+        var stopper = new DeclarationStopper(
+            Environment.GetEnvironmentVariable("LEANSHARP_STOP") ?? "",
+            Console.Out,
+            Environment.GetEnvironmentVariable("LEANSHARP_TARGET_WORK"),
+            Environment.GetEnvironmentVariable("LEANSHARP_TARGET_FUEL"));
 
         var sw = Stopwatch.StartNew();
 
@@ -235,6 +445,23 @@ public static class CheckExport
         foreach (ExportedDeclaration decl in file.Declarations)
         {
             long declStartMs = sw.ElapsedMilliseconds;
+            string declarationName = file.Names.Format(decl.Name);
+            DeclarationVerdict declarationVerdict = DeclarationVerdict.Accepted;
+            long sharingTraverseStart = Subst.TraverseSteps;
+            long sharingRevisitedStart = Subst.RevisitedSteps;
+            long fuelStart = tc.FuelBurned;
+            bool measuringTargetSharing = sharingProbe.BeginTarget(declarationName);
+            bool previousRollback = tc.RollbackScratchPerDeclaration;
+            if (MatchesTarget(traced, declarationName))
+                tc.RollbackScratchPerDeclaration = false;
+            using IDisposable targetWork = stopper.ApplyTargetWork(
+                declarationName,
+                () => tc.MaxTraverseStepsPerDeclaration,
+                value => tc.MaxTraverseStepsPerDeclaration = value);
+            using IDisposable targetFuel = stopper.ApplyTargetFuel(
+                declarationName,
+                () => tc.FuelPerDeclaration,
+                value => tc.FuelPerDeclaration = value);
 
             if (seen > 0 && seen % HeartbeatEvery == 0)
             {
@@ -297,9 +524,16 @@ public static class CheckExport
 
                     case ExportedInductive ind:
                     {
-                        bool supported = ind.Types.Length == 1
+                        bool nested = ind.Types.Any(t => t.NumNested > 0);
+                        NestedRecursorPlan? certifiedNested =
+                            nested ? TryBuildCertifiedNestedPlan(ind, file) : null;
+                        bool singleton = ind.Types.Length == 1
                                       && ind.Recs.Length == 1
-                                      && ind.Types[0].NumNested == 0;
+                                      && !nested;
+                        GeneratedFamilyPlan? mutual = !nested && ind.Types.Length > 1
+                            ? TryBuildMutualPlan(ind, file.Names)
+                            : null;
+                        bool supported = singleton || mutual is not null;
 
                         if (!supported)
                         {
@@ -309,9 +543,12 @@ public static class CheckExport
                             // several motives, while a nested one needs the nesting compiled to
                             // auxiliary types first. Knowing the split is what decides which to
                             // build.
-                            string why = ind.Types[0].NumNested > 0
+                            string why = certifiedNested is not null
+                                ? "nested with certified iota"
+                                : nested
                                 ? (ind.Types.Length > 1 ? "nested and mutual" : "nested")
-                                : ind.Types.Length > 1 ? "mutual" : "one type, several recursors";
+                                : ind.Types.Length > 1 ? "mutual recursor mapping"
+                                : "one type, several recursors";
                             _trustedReasons[why] = _trustedReasons.TryGetValue(why, out int tn) ? tn + 1 : 1;
                             if (!_trustedExamples.TryGetValue(why, out List<string>? tex))
                                 _trustedExamples[why] = tex = [];
@@ -333,6 +570,26 @@ public static class CheckExport
                                     ind.Ctors[i].NumParams, ind.Ctors[i].NumFields);
 
                             var rspecs = new TrustedRecSpec[ind.Recs.Length];
+                            CertifiedRecursorCaseSpec[]? certifiedCases = null;
+                            if (certifiedNested is not null)
+                            {
+                                certifiedCases = new CertifiedRecursorCaseSpec[
+                                    certifiedNested.GlobalCases.Length];
+                                foreach (NestedCasePlan c in certifiedNested.GlobalCases)
+                                {
+                                    var fields = new int[c.RecursiveEdges.Length];
+                                    var targets = new NameId[c.RecursiveEdges.Length];
+                                    for (int edge = 0; edge < c.RecursiveEdges.Length; edge++)
+                                    {
+                                        fields[edge] = c.RecursiveEdges[edge].FieldIndex;
+                                        targets[edge] = certifiedNested.Members[
+                                            c.RecursiveEdges[edge].TargetMotiveOrdinal].Recursor;
+                                    }
+                                    certifiedCases[c.MinorOrdinal] = new CertifiedRecursorCaseSpec(
+                                        c.Constructor, (uint)c.MinorOrdinal, fields, targets);
+                                }
+                            }
+
                             for (int i = 0; i < ind.Recs.Length; i++)
                             {
                                 RecursorInfo rc = ind.Recs[i];
@@ -340,118 +597,160 @@ public static class CheckExport
                                 for (int j = 0; j < rc.Rules.Length; j++)
                                     rules[j] = (rc.Rules[j].Ctor, rc.Rules[j].NFields, rc.Rules[j].Rhs);
 
-                                rspecs[i] = new TrustedRecSpec(rc.Name, rc.LevelParams, rc.Type,
+                                var rspec = new TrustedRecSpec(rc.Name, rc.LevelParams, rc.Type,
                                     ind.Types[0].Name, rc.NumParams, rc.NumIndices, rc.NumMotives,
                                     rc.NumMinors, rules, rc.K);
+                                if (certifiedNested is not null)
+                                {
+                                    NestedVirtualMemberPlan? target = null;
+                                    foreach (NestedVirtualMemberPlan member in certifiedNested.Members)
+                                        if (member.Recursor == rc.Name) { target = member; break; }
+                                    if (target is null)
+                                        throw new InvalidOperationException(
+                                            "certified nested plan omitted an exported recursor");
+                                    rspec = new TrustedRecSpec(rc.Name, rc.LevelParams, rc.Type,
+                                        ind.Types[0].Name, rc.NumParams, rc.NumIndices, rc.NumMotives,
+                                        rc.NumMinors, rules, rc.K)
+                                    {
+                                        CertifiedCases = certifiedCases,
+                                        MajorTypeParameterCount = target.MajorTypeParameterCount,
+                                    };
+                                }
+                                rspecs[i] = rspec;
                             }
 
                             tc.AddTrustedFamily(tspecs, cspecs, rspecs);
+                            if (certifiedNested is not null) certifiedNestedIota++;
                             assumed += tspecs.Length + cspecs.Length + rspecs.Length;
                             unsupportedInductives++;
                             break;
                         }
 
-                        InductiveType type = ind.Types[0];
-                        RecursorInfo exported = ind.Recs[0];
-
-                        var ctorDecls = new ConstructorDecl[ind.Ctors.Length];
-                        for (int i = 0; i < ind.Ctors.Length; i++)
-                            ctorDecls[i] = new ConstructorDecl(ind.Ctors[i].Name, ind.Ctors[i].Type);
+                        InductiveDecl[] declarations;
+                        RecursorInfo[] exportedRecursors;
+                        if (mutual is not null)
+                        {
+                            declarations = mutual.Declarations;
+                            exportedRecursors = mutual.Recursors;
+                        }
+                        else
+                        {
+                            InductiveType type = ind.Types[0];
+                            var ctorDecls = new ConstructorDecl[ind.Ctors.Length];
+                            for (int i = 0; i < ind.Ctors.Length; i++)
+                                ctorDecls[i] = new ConstructorDecl(ind.Ctors[i].Name, ind.Ctors[i].Type);
+                            declarations =
+                            [
+                                new InductiveDecl(type.Name, type.LevelParams, type.Type,
+                                    type.NumParams, type.NumIndices, ctorDecls),
+                            ];
+                            exportedRecursors = [ind.Recs[0]];
+                        }
 
                         // If Lean's recursor carries one more universe parameter than the
                         // inductive, that extra one is the motive's, and matching its name is
                         // what makes the generated type comparable to the exported one.
-                        tc.MotiveUniverse = exported.LevelParams.Length > type.LevelParams.Length
-                            ? exported.LevelParams[0]
+                        tc.MotiveUniverse =
+                            exportedRecursors[0].LevelParams.Length > declarations[0].LevelParams.Length
+                            ? exportedRecursors[0].LevelParams[0]
                             : file.Names.FromParts("u");
 
-                        tc.AddInductive(
-                            new InductiveDecl(type.Name, type.LevelParams, type.Type,
-                                type.NumParams, type.NumIndices, ctorDecls),
-                            exported.Name);
+                        var recursorNames = new NameId[exportedRecursors.Length];
+                        for (int i = 0; i < recursorNames.Length; i++)
+                            recursorNames[i] = exportedRecursors[i].Name;
+                        tc.AddInductiveFamily(declarations, recursorNames);
 
-                        inductivesChecked++;
+                        inductivesChecked += declarations.Length;
 
                         // The export states each recursor's K flag, so our derivation of it
                         // is checkable rather than merely plausible. Getting it wrong in the
                         // permissive direction is unsound; getting it wrong the other way
                         // silently stops most real proofs from computing.
-                        RecursorMeta? mine = tc.FindRecursor(exported.Name);
-                        if (mine is not null && mine.IsK != exported.K)
+                        foreach (RecursorInfo exported in exportedRecursors)
                         {
-                            kFlagMismatches++;
-                            if (kMismatchNames.Count < reportTop)
-                                kMismatchNames.Add($"{file.Names.Format(exported.Name)} (lean={exported.K}, ours={mine.IsK})");
-                        }
-
-                        // Hash-consing makes structural identity an integer compare, and
-                        // binder names are excluded from node identity, so this *is* the
-                        // alpha-equality test.
-                        if (env.Get(exported.Name).Type == exported.Type) recursorsMatched++;
-                        else
-                        {
-                            recursorsMismatched++;
-
-                            // Syntactic identity is what the line above tests, and it is the
-                            // strong question. The useful follow-up is whether the two types are
-                            // nonetheless DEFINITIONALLY equal, because that is the difference
-                            // between "this kernel generates a different recursor" and "this
-                            // kernel generates the same recursor written differently". Only the
-                            // first is a disagreement; the second is presentation, and the export
-                            // does not preserve enough to reproduce Lean's spelling (F-001).
-                            try
+                            RecursorMeta? mine = tc.FindRecursor(exported.Name);
+                            if (mine is not null && mine.IsK != exported.K)
                             {
-                                if (tc.IsDefEq(env.Get(exported.Name).Type, exported.Type))
-                                    recursorsDefEq++;
+                                kFlagMismatches++;
+                                if (kMismatchNames.Count < reportTop)
+                                    kMismatchNames.Add($"{file.Names.Format(exported.Name)} (lean={exported.K}, ours={mine.IsK})");
                             }
-                            catch (TypeCheckException) { }
-                            catch (BudgetExceededException) { }
 
-                            string? where = FirstDifference(file.Exprs, env.Get(exported.Name).Type, exported.Type);
+                            // Hash-consing makes structural identity an integer compare, and
+                            // binder names are excluded from node identity, so this *is* the
+                            // alpha-equality test.
+                            if (env.Get(exported.Name).Type == exported.Type) recursorsMatched++;
+                            else
+                            {
+                                recursorsMismatched++;
 
-                            // Keyed on the SHAPE of the difference, not on where it was found.
-                            // The path is a property of the recursor — `/body/body/dom/...` is
-                            // as good as unique — so keying on the whole string produces one
-                            // bucket per recursor and says nothing. What repeats, and therefore
-                            // what can be characterized, is the kind pair after the colon.
-                            string shape = ShapeOf(where);
-                            _recDiffs[shape] = _recDiffs.TryGetValue(shape, out int rn) ? rn + 1 : 1;
-                            if (!_recDiffExamples.TryGetValue(shape, out List<string>? ex))
-                                _recDiffExamples[shape] = ex = [];
-                            if (ex.Count < 4) ex.Add(file.Names.Format(exported.Name));
+                                // Syntactic identity is what the line above tests, and it is the
+                                // strong question. The useful follow-up is whether the two types are
+                                // nonetheless DEFINITIONALLY equal, because that is the difference
+                                // between "this kernel generates a different recursor" and "this
+                                // kernel generates the same recursor written differently". Only the
+                                // first is a disagreement; the second is presentation, and the export
+                                // does not preserve enough to reproduce Lean's spelling (F-001).
+                                try
+                                {
+                                    if (tc.IsDefEq(env.Get(exported.Name).Type, exported.Type))
+                                        recursorsDefEq++;
+                                }
+                                catch (TypeCheckException) { }
+                                catch (BudgetExceededException) { }
 
-                            if (mismatches.Count < reportTop)
-                                mismatches.Add($"{file.Names.Format(exported.Name)} [{where}]");
+                                string? where = FirstDifference(file.Exprs, env.Get(exported.Name).Type, exported.Type);
+
+                                // Keyed on the SHAPE of the difference, not on where it was found.
+                                // The path is a property of the recursor — `/body/body/dom/...` is
+                                // as good as unique — so keying on the whole string produces one
+                                // bucket per recursor and says nothing. What repeats, and therefore
+                                // what can be characterized, is the kind pair after the colon.
+                                string shape = ShapeOf(where);
+                                _recDiffs[shape] = _recDiffs.TryGetValue(shape, out int rn) ? rn + 1 : 1;
+                                if (!_recDiffExamples.TryGetValue(shape, out List<string>? ex))
+                                    _recDiffExamples[shape] = ex = [];
+                                if (ex.Count < 4) ex.Add(file.Names.Format(exported.Name));
+
+                                if (mismatches.Count < reportTop)
+                                    mismatches.Add($"{file.Names.Format(exported.Name)} [{where}]");
+                            }
                         }
 
                         break;
                     }
                 }
             }
-            catch (BudgetExceededException)
+            catch (BudgetExceededException ex)
             {
                 budget++;
+                declarationVerdict = DeclarationVerdict.Budgeted;
 
                 // Named, not just counted. "Ran out of fuel" is a distinct verdict from
                 // "rejected" — it is the EXHAUSTED of the four-valued answer — and a verdict
                 // nobody can attribute to a declaration is not a result anyone can act on.
                 // These also do not enter the environment, so they head their own cascades.
-                budgetNames.Add(file.Names.Format(decl.Name));
+                firstProblems.ReportBudget(declarationName, ex.Message);
+                budgetNames.Add(declarationName);
             }
             catch (InductiveException ex)
             {
                 failed++;
-                Categorize(file.Names.Format(decl.Name), ex.Message);
+                declarationVerdict = DeclarationVerdict.Failed;
+                firstProblems.ReportFailure(declarationName, ex.Message);
+                Categorize(declarationName, ex.Message);
                 if (failures.Count < reportTop)
-                    failures.Add((file.Names.Format(decl.Name), Truncate(ex.Message) + "  <- " + TopFrame(ex)));
+                    failures.Add((declarationName, Truncate(ex.Message) + "  <- " + TopFrame(ex)));
             }
             catch (TypeCheckException ex)
             {
                 failed++;
+                declarationVerdict = DeclarationVerdict.Failed;
+                firstProblems.ReportFailure(declarationName, ex.Message);
 
                 // When a named declaration is being traced, print the two types that failed
                 // to match. The message alone never says enough to act on.
-                if (traced.Length > 0 && file.Names.Format(decl.Name) == traced)
+                if (MatchesTarget(traced, declarationName))
                 {
                     var pp = new Printer(file.Exprs, file.Names);
                     Console.WriteLine($"TRACE {traced}: {ex.Message}");
@@ -479,18 +778,22 @@ public static class CheckExport
                     Console.WriteLine();
                 }
 
-                Categorize(file.Names.Format(decl.Name), ex.Message);
+                Categorize(declarationName, ex.Message);
                 if (failures.Count < reportTop)
-                    failures.Add((file.Names.Format(decl.Name), Truncate(ex.Message) + "  <- " + TopFrame(ex)));
+                    failures.Add((declarationName, Truncate(ex.Message) + "  <- " + TopFrame(ex)));
             }
             catch (InvalidOperationException ex)
             {
                 failed++;
 
-                Categorize(file.Names.Format(decl.Name), ex.Message);
+                declarationVerdict = DeclarationVerdict.Failed;
+                firstProblems.ReportFailure(declarationName, ex.Message);
+                Categorize(declarationName, ex.Message);
                 if (failures.Count < reportTop)
-                    failures.Add((file.Names.Format(decl.Name), Truncate(ex.Message) + "  <- " + TopFrame(ex)));
+                    failures.Add((declarationName, Truncate(ex.Message) + "  <- " + TopFrame(ex)));
             }
+
+            tc.RollbackScratchPerDeclaration = previousRollback;
 
             long declDelta = GC.GetAllocatedBytesForCurrentThread() - declA0;
             if (isInductive) allocInductives += declDelta; else allocDriver += declDelta;
@@ -502,7 +805,7 @@ public static class CheckExport
             if (tc.LongestNatChain > worstChain)
             {
                 worstChain = tc.LongestNatChain;
-                worstChainDecl = file.Names.Format(decl.Name);
+                worstChainDecl = declarationName;
             }
 
             // Name the declarations that are actually costing the time, as they happen.
@@ -526,14 +829,30 @@ public static class CheckExport
                 if (slowCount <= slowReportLimit)
                     Console.WriteLine(
                         $"  SLOW {declMs / 1000.0,7:F1}s  {tc.TraverseStepsThisDeclaration,14:N0} steps  " +
-                        $"{file.Names.Format(decl.Name)}");
+                        $"{declarationName}");
                 else if (slowCount == slowReportLimit + 1)
                     Console.WriteLine($"  SLOW ... further slow declarations counted but not listed");
             }
 
+            sharingProbe.CompleteTarget(
+                declarationName,
+                measuringTargetSharing,
+                Subst.TraverseSteps - sharingTraverseStart,
+                Subst.RevisitedSteps - sharingRevisitedStart);
+
+            if (stopper.TryStop(
+                declarationName,
+                declarationVerdict,
+                seen + 1,
+                file.Declarations.Count,
+                tc.FuelBurned - fuelStart,
+                Subst.TraverseSteps - sharingTraverseStart,
+                declMs))
+                break;
+
             // Nothing after the traced declaration can inform it, and at library scale the
             // rest is the difference between a ten-second loop and a thirteen-minute one.
-            if (traced.Length > 0 && file.Names.Format(decl.Name) == traced) break;
+            if (MatchesTarget(traced, declarationName)) break;
 
             if (++seen >= limit) break;
         }
@@ -607,6 +926,11 @@ public static class CheckExport
                           $"Instantiate1 {Subst.Instantiate1Calls:N0}, " +
                           $"InternLevelList {file.Exprs.InternLevelListCalls:N0}, " +
                           $"arena blocks {file.Exprs.BlocksAllocated:N0}");
+        Console.WriteLine($"  memo: Traverse hits {Subst.TraverseMemoHits:N0}, " +
+                          $"instantiate hits {Subst.InstantiateMemoHits:N0}, " +
+                          $"Instantiate1 hits {Subst.Instantiate1MemoHits:N0}, " +
+                          $"Lift hits {Subst.LiftMemoHits:N0}, " +
+                          $"Abstract hits {Subst.AbstractMemoHits:N0}");
         Console.WriteLine($"  WORK: Traverse steps {Subst.TraverseSteps:N0} " +
                           $"({(Subst.TraverseCalls == 0 ? 0 : (double)Subst.TraverseSteps / Subst.TraverseCalls):F1}/call), " +
                           $"intern probe steps {file.Exprs.ProbeSteps:N0} " +
@@ -687,7 +1011,9 @@ public static class CheckExport
         Console.WriteLine();
 
         Console.WriteLine($"Inductives checked   {inductivesChecked,6:N0}   " +
-                          $"(mutual or nested, still assumed: {unsupportedInductives:N0})");
+                           $"(mutual or nested, still assumed: {unsupportedInductives:N0})");
+        Console.WriteLine($"Certified nested iota {certifiedNestedIota,5:N0}   " +
+                          "algorithmic virtual-mutual reduction; derivation still trusted");
         foreach ((string why, int n) in _trustedReasons.OrderByDescending(kv => kv.Value))
         {
             Console.WriteLine($"  {n,4:N0}  {why}");
@@ -797,7 +1123,47 @@ public static class CheckExport
             }
         }
 
-        return failed == 0 ? 0 : 1;
+        return ExitCodeFor(failed, budget);
+    }
+
+    private static bool MatchesTarget(string target, string declaration)
+    {
+        if (target.Length == 0)
+            return false;
+
+        return target.EndsWith('*')
+            ? StartsWithVisiblePrefix(
+                declaration.AsSpan(),
+                target.AsSpan(0, target.Length - 1))
+            : string.Equals(target, declaration, StringComparison.Ordinal);
+    }
+
+    private static bool StartsWithVisiblePrefix(
+        ReadOnlySpan<char> declaration,
+        ReadOnlySpan<char> prefix)
+    {
+        int di = 0;
+        for (int pi = 0; pi < prefix.Length; pi++)
+        {
+            while (di < declaration.Length && IsUnpairedSurrogate(declaration, di))
+                di++;
+
+            if (di >= declaration.Length || declaration[di] != prefix[pi])
+                return false;
+            di++;
+        }
+
+        return true;
+    }
+
+    private static bool IsUnpairedSurrogate(ReadOnlySpan<char> text, int index)
+    {
+        char c = text[index];
+        if (char.IsHighSurrogate(c))
+            return index + 1 >= text.Length || !char.IsLowSurrogate(text[index + 1]);
+        if (char.IsLowSurrogate(c))
+            return index == 0 || !char.IsHighSurrogate(text[index - 1]);
+        return false;
     }
 
     /// <summary>
@@ -807,6 +1173,144 @@ public static class CheckExport
     /// More useful than printing both terms: recursor types are large, and what is wanted is
     /// the position and nature of the first divergence, not a wall of syntax to eyeball.
     /// </remarks>
+    private sealed class GeneratedFamilyPlan(
+        InductiveDecl[] declarations,
+        RecursorInfo[] recursors)
+    {
+        public InductiveDecl[] Declarations { get; } = declarations;
+        public RecursorInfo[] Recursors { get; } = recursors;
+    }
+
+    /// <summary>
+    /// Resolves a pure mutual export into member order without trusting recursor array order.
+    /// </summary>
+    /// <remarks>
+    /// Lean exports mutual recursors in a permutation of the member list. A non-empty
+    /// recursor identifies its target through the owner shared by all of its rules; an empty
+    /// member has no rules, so its conventional <c>Member.rec</c> prefix is the remaining
+    /// identity witness. Any ambiguity keeps the family on the explicit trusted path.
+    /// </remarks>
+    private static GeneratedFamilyPlan? TryBuildMutualPlan(
+        ExportedInductive family,
+        NameTable names)
+    {
+        if (family.Types.Length < 2 || family.Recs.Length != family.Types.Length)
+            return null;
+
+        var memberIndex = new Dictionary<int, int>();
+        for (int i = 0; i < family.Types.Length; i++)
+            if (!memberIndex.TryAdd(family.Types[i].Name.Value, i))
+                return null;
+
+        var ctorOwner = new Dictionary<int, NameId>();
+        var ctorGroups = new List<ConstructorInfo>[family.Types.Length];
+        for (int i = 0; i < ctorGroups.Length; i++) ctorGroups[i] = [];
+
+        foreach (ConstructorInfo ctor in family.Ctors)
+        {
+            if (!memberIndex.TryGetValue(ctor.Induct.Value, out int owner)
+                || !ctorOwner.TryAdd(ctor.Name.Value, ctor.Induct))
+                return null;
+            ctorGroups[owner].Add(ctor);
+        }
+
+        var recursors = new RecursorInfo?[family.Types.Length];
+        foreach (RecursorInfo recursor in family.Recs)
+        {
+            if (recursor.All.Length != family.Types.Length) return null;
+            for (int i = 0; i < family.Types.Length; i++)
+                if (recursor.All[i] != family.Types[i].Name)
+                    return null;
+
+            NameId owner = NameId.Anonymous;
+            foreach (RecursorRule rule in recursor.Rules)
+            {
+                if (!ctorOwner.TryGetValue(rule.Ctor.Value, out NameId ruleOwner))
+                    return null;
+                if (owner.IsAnonymous) owner = ruleOwner;
+                else if (owner != ruleOwner) return null;
+            }
+
+            if (owner.IsAnonymous) owner = names.PrefixOf(recursor.Name);
+            if (!memberIndex.TryGetValue(owner.Value, out int target)
+                || recursors[target] is not null)
+                return null;
+            recursors[target] = recursor;
+        }
+
+        var declarations = new InductiveDecl[family.Types.Length];
+        var orderedRecursors = new RecursorInfo[family.Types.Length];
+        for (int i = 0; i < family.Types.Length; i++)
+        {
+            if (recursors[i] is not RecursorInfo recursor) return null;
+            orderedRecursors[i] = recursor;
+
+            List<ConstructorInfo> group = ctorGroups[i];
+            group.Sort(static (left, right) => left.Cidx.CompareTo(right.Cidx));
+            var constructors = new ConstructorDecl[group.Count];
+            for (int cidx = 0; cidx < group.Count; cidx++)
+            {
+                if (group[cidx].Cidx != (uint)cidx) return null;
+                constructors[cidx] = new ConstructorDecl(group[cidx].Name, group[cidx].Type);
+            }
+
+            InductiveType type = family.Types[i];
+            declarations[i] = new InductiveDecl(type.Name, type.LevelParams, type.Type,
+                type.NumParams, type.NumIndices, constructors);
+        }
+
+        return new GeneratedFamilyPlan(declarations, orderedRecursors);
+    }
+
+    /// <summary>
+    /// Builds the first fail-closed nested lane: direct zero-index List/Array occurrences with a
+    /// structurally decoded virtual-mutual graph.
+    /// </summary>
+    private static NestedRecursorPlan? TryBuildCertifiedNestedPlan(
+        ExportedInductive family,
+        ExportFile file)
+    {
+        MotiveShapeExtraction layout =
+            NestedTypeFormerExtractor.ExtractFamily(family, file.Exprs);
+        if (!layout.IsValid || layout.NestedTypeFormers.Length == 0) return null;
+
+        var certificates = new Dictionary<int, NestedContainerCertificate>();
+        foreach (NestedTypeFormerSpec nested in layout.NestedTypeFormers)
+        {
+            NameId container = HeadConstant(file.Exprs, nested.MajorType);
+            if (container.IsAnonymous) return null;
+
+            ExportedInductive? containerFamily = null;
+            foreach (ExportedDeclaration declaration in file.Declarations)
+            {
+                if (declaration is not ExportedInductive candidate) continue;
+                foreach (InductiveType type in candidate.Types)
+                    if (type.Name == container) { containerFamily = candidate; break; }
+                if (containerFamily is not null) break;
+            }
+            if (containerFamily is null) return null;
+
+            NestedContainerCertification certification =
+                NestedContainerCertificateExtractor.Certify(
+                    nested, containerFamily, file.Exprs, file.Names);
+            if (!certification.IsCertified) return null;
+            certificates[nested.Ordinal] = certification.Certificate!;
+        }
+
+        NestedRecursorPlanning planning =
+            NestedRecursorPlanner.Build(family, layout, certificates, file.Exprs, file.Names);
+        return planning.IsValid ? planning.Plan : null;
+    }
+
+    private static NameId HeadConstant(ExprArena arena, ExprId expression)
+    {
+        while (arena.Kind(expression) == ExprKind.App)
+            expression = arena.AppFn(expression);
+        return arena.Kind(expression) == ExprKind.Const
+            ? arena.ConstName(expression)
+            : NameId.Anonymous;
+    }
+
     public static string? FirstDifference(ExprArena a, ExprId x, ExprId y, string path = "")
     {
         if (x == y) return null;
@@ -877,6 +1381,8 @@ public static class CheckExport
     /// </remarks>
     private static readonly Dictionary<string, List<string>> _examplesByCause = [];
 
+    private const string CascadeCause = "depends on a declaration that failed earlier (cascade)";
+
     private static void Categorize(string name, string message)
     {
         string cause = CauseOf(message);
@@ -894,7 +1400,7 @@ public static class CheckExport
             _ when message.Contains("projections require", StringComparison.Ordinal)
                 => "structure projection (needs inductives, M2)",
             _ when message.Contains("Unknown constant", StringComparison.Ordinal)
-                => "depends on a declaration that failed earlier (cascade)",
+                => CascadeCause,
             _ when message.Contains("wrong type", StringComparison.Ordinal)
                 => "argument type mismatch (usually a missing iota reduction, M2)",
             _ when message.Contains("non-function type", StringComparison.Ordinal)

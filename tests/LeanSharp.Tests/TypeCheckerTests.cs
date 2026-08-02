@@ -40,6 +40,20 @@ public sealed class TypeCheckerTests
     // ---- inference -------------------------------------------------------
 
     [Fact]
+    public void Default_traversal_budget_covers_the_measured_mathlib_prefix()
+    {
+        var f = new Fixture();
+        Assert.Equal(32_000_000_000, f.Tc.MaxTraverseStepsPerDeclaration);
+    }
+
+    [Fact]
+    public void Default_fuel_covers_the_measured_mathlib_declaration()
+    {
+        var f = new Fixture();
+        Assert.Equal(300_000_000, f.Tc.FuelPerDeclaration);
+    }
+
+    [Fact]
     public void A_universe_inhabits_the_next_universe()
     {
         var f = new Fixture();
@@ -115,6 +129,55 @@ public sealed class TypeCheckerTests
 
         // h hb is ill-typed.
         Assert.Throws<TypeCheckException>(() => f.Tc.Infer(a.App(f.C("h"), f.C("hb"))));
+    }
+
+    [Fact]
+    public void Application_checks_a_visible_dependent_telescope_as_a_batch()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+
+        // choose : (A : Type) -> A -> A
+        ExprId chooseType = a.Forall(
+            f.N("A"),
+            f.Type0,
+            a.Forall(f.N("x"), a.BVar(0), a.BVar(1)));
+        f.Axiom("choose", chooseType);
+        f.Axiom("T", f.Type0);
+        f.Axiom("U", f.Type0);
+        f.Axiom("t", f.C("T"));
+        f.Axiom("u", f.C("U"));
+
+        ExprId valid = a.App(a.App(f.C("choose"), f.C("T")), f.C("t"));
+        long instantiate1Before = Subst.Instantiate1Calls;
+        Assert.True(f.Tc.IsDefEq(f.Tc.Infer(valid), f.C("T")));
+        Assert.Equal(instantiate1Before, Subst.Instantiate1Calls);
+
+        ExprId invalid = a.App(a.App(f.C("choose"), f.C("T")), f.C("u"));
+        Assert.Throws<TypeCheckException>(() => f.Tc.Infer(invalid));
+    }
+
+    [Fact]
+    public void Application_resumes_after_reducing_between_telescope_segments()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+
+        // staged : (A : Type) -> (let B := A; B -> B)
+        ExprId stagedType = a.Forall(
+            f.N("A"),
+            f.Type0,
+            a.Let(
+                f.N("B"),
+                f.Type0,
+                a.BVar(0),
+                a.Forall(f.N("x"), a.BVar(0), a.BVar(1))));
+        f.Axiom("staged", stagedType);
+        f.Axiom("T", f.Type0);
+        f.Axiom("t", f.C("T"));
+
+        ExprId application = a.App(a.App(f.C("staged"), f.C("T")), f.C("t"));
+        Assert.True(f.Tc.IsDefEq(f.Tc.Infer(application), f.C("T")));
     }
 
     [Fact]

@@ -96,7 +96,16 @@ public sealed partial class TypeChecker
 
     private int _fuel;
 
-    public const int DefaultFuel = 50_000_000;
+    /// <summary>
+    /// Default logical-step budget per declaration.
+    /// </summary>
+    /// <remarks>
+    /// Mathlib's measured maximum through declaration 229,395 is 275,332,844 steps at
+    /// <c>CategoryTheory.BraidedCategory.ofBifunctor.Forward.secondMap3_app_app_app</c> after
+    /// batched application-telescope inference; 300M retains 1.09x headroom while preserving a
+    /// finite kernel verdict.
+    /// </remarks>
+    public const int DefaultFuel = 300_000_000;
 
     public TypeChecker(Env env, ExprArena arena)
     {
@@ -221,6 +230,9 @@ public sealed partial class TypeChecker
     /// passes at a higher budget was merely expensive; one that does not is reducing something
     /// it should not be reducing, and raising the limit would only convert a reported
     /// exhaustion into a longer run with the same outcome.
+    ///
+    /// The default is calibrated by <see cref="DefaultFuel"/> from the largest accepted
+    /// declaration in the authoritative Mathlib prefix rather than from an exhausted run.
     /// </remarks>
     public int FuelPerDeclaration { get; set; } = DefaultFuel;
 
@@ -297,7 +309,7 @@ public sealed partial class TypeChecker
     /// <c>LEANSHARP_WORK</c> exists so the two can be told apart without a rebuild.
     /// </para>
     /// </remarks>
-    public long MaxTraverseStepsPerDeclaration { get; set; } = 8_000_000_000;
+    public long MaxTraverseStepsPerDeclaration { get; set; } = 32_000_000_000;
 
     /// <summary>Total budget consumed across the run.</summary>
     /// <remarks>
@@ -839,21 +851,35 @@ public sealed partial class TypeChecker
                 // once per argument, and real proof terms apply constants to many arguments.
                 (ExprId head, List<ExprId> args) = SpineOf(e);
                 ExprId type = Infer(head);
-
-                for (int i = 0; i < args.Count; i++)
+                int i = 0;
+                while (i < args.Count)
                 {
                     ExprId fnType = Whnf(type);
                     if (_a.Kind(fnType) != ExprKind.ForallE)
                         throw new TypeCheckException(
                             $"Applied a term of non-function type at argument {i}.");
 
-                    ExprId expected = _a.BindingDomain(fnType);
-                    ExprId actual = Infer(args[i]);
-                    if (!IsDefEq(actual, expected))
-                        throw new TypeCheckException(
-                            $"Argument {i} has the wrong type.", _a, expected, actual);
+                    // Consume the visible forall telescope without substituting every argument
+                    // through the whole remaining type. The old one-binder loop made a wide
+                    // dependent application quadratic: each argument re-traversed every later
+                    // domain and the result. Instantiate each domain from the accumulated
+                    // arguments, then instantiate the residual type once.
+                    var applied = new List<ExprId>();
+                    ExprId cur = fnType;
+                    while (i < args.Count && _a.Kind(cur) == ExprKind.ForallE)
+                    {
+                        ExprId expected = InstantiateRev(_a.BindingDomain(cur), applied);
+                        ExprId actual = Infer(args[i]);
+                        if (!IsDefEq(actual, expected))
+                            throw new TypeCheckException(
+                                $"Argument {i} has the wrong type.", _a, expected, actual);
 
-                    type = Subst.Instantiate1(_a, _a.BindingBody(fnType), args[i]);
+                        applied.Add(args[i]);
+                        cur = _a.BindingBody(cur);
+                        i++;
+                    }
+
+                    type = InstantiateRev(cur, applied);
                 }
 
                 return type;
@@ -1086,6 +1112,9 @@ public sealed partial class TypeChecker
         x = WhnfCore(x);
         y = WhnfCore(y);
         if (x == y) return true;
+
+        if (TryDefEqNatAddLiteralTails(x, y))
+            return true;
 
         ExprKind kx = _a.Kind(x), ky = _a.Kind(y);
 

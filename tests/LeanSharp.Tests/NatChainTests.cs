@@ -51,18 +51,34 @@ public sealed class NatChainTests
             // frame per successor, which never reaches the guard.
             ExprId natToNat = Arena.Forall(N("_"), C("Nat"), Arena.Forall(N("_"), C("Nat"), C("Nat")));
             Tc.AddDeclaration(ConstantKind.Axiom, N("Nat.add"), [], natToNat, null);
+            ExprId wrappedAdd = Arena.Lam(
+                N("a"),
+                C("Nat"),
+                Arena.Lam(
+                    N("b"),
+                    C("Nat"),
+                    Arena.App(Arena.App(C("Nat.add"), Arena.BVar(1)), Arena.BVar(0))));
+            Tc.AddDeclaration(ConstantKind.Definition, N("wrappedAdd"), [], natToNat, wrappedAdd);
+            ExprId natIdentityType = Arena.Forall(N("_"), C("Nat"), C("Nat"));
+            ExprId wrappedNat = Arena.Lam(N("n"), C("Nat"), Arena.BVar(0));
+            Tc.AddDeclaration(ConstantKind.Definition, N("wrappedNat"), [], natIdentityType, wrappedNat);
+            Tc.AddDeclaration(ConstantKind.Axiom, N("x"), [], C("Nat"), null);
 
             Tc.SetNatOps(new NatOps
             {
                 Zero = Sub("Nat", "zero"),
                 Succ = Sub("Nat", "succ"),
                 Add = N("Nat.add"),
+                BoolTrue = N("Bool.true"),
+                BoolFalse = N("Bool.false"),
             });
             Tc.SetLiteralTypes(N("Nat"), N("String"));
         }
 
         /// <summary><c>Nat.add a b</c>, which forces both operands to fold into numerals.</summary>
         public ExprId Add(ExprId a, ExprId b) => Arena.App(Arena.App(C("Nat.add"), a), b);
+        public ExprId WrappedAdd(ExprId a, ExprId b) => Arena.App(Arena.App(C("wrappedAdd"), a), b);
+        public ExprId WrappedNat(BigInteger value) => Arena.App(C("wrappedNat"), Arena.NatLit(value));
 
         public NameId N(string s) => Names.FromParts(s);
         public NameId Sub(string p, string c) => Names.Str(N(p), c);
@@ -154,5 +170,78 @@ public sealed class NatChainTests
         ExprId asSucc = f.Arena.App(f.C(f.Sub("Nat", "succ")), f.Arena.NatLit(v - 1));
 
         Assert.True(f.Tc.IsDefEq(big, asSucc));
+    }
+
+    /// <summary>Right-literal additions reassociate definitionally without unary expansion.</summary>
+    [Fact]
+    public void Symbolic_add_literal_tails_are_combined()
+    {
+        var f = new Fixture();
+        ExprId x = f.C("x");
+
+        Assert.True(f.Tc.IsDefEq(
+            f.Add(f.Add(x, f.Arena.NatLit(57_344UL)), f.Arena.NatLit(1UL)),
+            f.Add(x, f.Arena.NatLit(57_345UL))));
+    }
+
+    /// <summary>The same rule preserves a zero tail inside a large-tail comparison.</summary>
+    [Fact]
+    public void Symbolic_add_zero_is_absorbed_when_the_large_tail_gate_is_open()
+    {
+        var f = new Fixture();
+        ExprId x = f.C("x");
+
+        Assert.True(f.Tc.IsDefEq(
+            f.Add(f.Add(x, f.Arena.NatLit(57_345UL)), f.Arena.NatLit(0UL)),
+            f.Add(x, f.Arena.NatLit(57_345UL))));
+    }
+
+    /// <summary>Literal-tail normalization is not cancellation or approximate arithmetic.</summary>
+    [Fact]
+    public void Different_symbolic_add_literal_tails_remain_unequal()
+    {
+        var f = new Fixture();
+        ExprId x = f.C("x");
+
+        Assert.False(f.Tc.IsDefEq(
+            f.Add(f.Add(x, f.Arena.NatLit(57_344UL)), f.Arena.NatLit(2UL)),
+            f.Add(x, f.Arena.NatLit(57_345UL))));
+    }
+
+    /// <summary>The tail accumulator remains exact above the machine-word range.</summary>
+    [Fact]
+    public void Symbolic_add_literal_tails_use_unbounded_arithmetic()
+    {
+        var f = new Fixture();
+        ExprId x = f.C("x");
+        BigInteger huge = BigInteger.Parse(
+            "27670116110564327423000000000000000000",
+            CultureInfo.InvariantCulture);
+
+        Assert.True(f.Tc.IsDefEq(
+            f.Add(f.Add(x, f.Arena.NatLit(huge)), f.Arena.NatLit(9UL)),
+            f.Add(x, f.Arena.NatLit(huge + 9))));
+    }
+
+    /// <summary>Transparent notation-style wrappers are exposed before normalization.</summary>
+    [Fact]
+    public void Symbolic_add_literal_tails_are_found_through_a_transparent_wrapper()
+    {
+        var f = new Fixture();
+        ExprId x = f.C("x");
+
+        Assert.True(f.Tc.IsDefEq(
+            f.WrappedAdd(f.WrappedAdd(x, f.WrappedNat(57_344)), f.WrappedNat(1)),
+            f.WrappedAdd(x, f.WrappedNat(57_345))));
+    }
+
+    /// <summary>The default expansion allowance covers the measured Mathlib Char obligation.</summary>
+    [Fact]
+    public void Default_expansion_allowance_covers_the_measured_mathlib_char_obligation()
+    {
+        var f = new Fixture();
+
+        Assert.Equal(TypeChecker.DefaultMaxNatExpansions, f.Tc.MaxNatExpansions);
+        Assert.True(f.Tc.MaxNatExpansions >= 57_371);
     }
 }

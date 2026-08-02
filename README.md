@@ -1,5 +1,8 @@
 # LeanSharp
 
+Current measured status and the repeating improvement plan live in the
+[project-memory wiki](docs/wiki/index.html).
+
 Planning repository for an independent Lean proof kernel in C#, and the first conformance map of the
 Lean kernel ecosystem.
 

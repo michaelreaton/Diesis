@@ -38,8 +38,12 @@ public static class Program
         if (args.Length > 2 && args[0] == "--show")
             return OnDeepStack(() => ShowConstant.Run(args[1], args[2..]));
 
+        if (args.Length == 3 && args[0] == "--show-inductive-block")
+            return OnDeepStack(() => ShowInductiveBlock.Run(args[1], args[2]));
+
         Console.Error.WriteLine("usage: leansharp --check-export <export.ndjson>");
         Console.Error.WriteLine("       leansharp --show <export.ndjson> <Name>...");
+        Console.Error.WriteLine("       leansharp --show-inductive-block <export.ndjson> <InductiveMember>");
         return 2;
     }
 

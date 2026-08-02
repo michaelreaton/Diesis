@@ -237,13 +237,20 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
             return true;
         }
 
-        ExprId reduct = Apply(args[(int)(rec.NumParams + rec.NumMotives + ctor.Cidx)], fields);
+        MutualRecursorCase? mutualCase = null;
+        if (rec.MutualCases is { } mutualCases && !mutualCases.TryGetValue(ctor.Name.Value, out mutualCase))
+            return false;
+
+        int minorOffset = mutualCase is null ? (int)ctor.Cidx : (int)mutualCase.MinorIndex;
+        ExprId reduct = Apply(args[(int)(rec.NumParams + rec.NumMotives) + minorOffset], fields);
 
         int prefix = (int)(rec.NumParams + rec.NumMotives + rec.NumMinors);
         var prefixArgs = args.GetRange(0, prefix);
 
-        foreach (int fi in rec.RecursiveFields[ctor.Cidx])
+        int[] recursiveFields = mutualCase is null ? rec.RecursiveFields[ctor.Cidx] : mutualCase.FieldIndices;
+        for (int recursiveIndex = 0; recursiveIndex < recursiveFields.Length; recursiveIndex++)
         {
+            int fi = recursiveFields[recursiveIndex];
             ExprId field = fields[fi];
             ExprId fieldType = Infer(field);
 
@@ -258,15 +265,25 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
             }
 
             (ExprId indHead, List<ExprId> indArgs) = Spine(cur);
-            if (_a.Kind(indHead) != ExprKind.Const || _a.ConstName(indHead) != rec.InductiveName)
+            NameId targetRecursor = mutualCase is null ? rec.Name : mutualCase.TargetRecursors[recursiveIndex];
+            RecursorMeta? target = _meta.FindRecursor(targetRecursor);
+            if (target is null
+                || _a.Kind(indHead) != ExprKind.Const
+                || _a.ConstName(indHead) != target.InductiveName)
                 return false;
 
-            var indices = indArgs.GetRange((int)rec.NumParams, indArgs.Count - (int)rec.NumParams);
+            int targetTypeParameters = (int)target.MajorTypeParameterCount;
+            if (indArgs.Count < targetTypeParameters) return false;
+            var indices = indArgs.GetRange(
+                targetTypeParameters, indArgs.Count - targetTypeParameters);
 
             ExprId applied = field;
             foreach ((ExprId fv, _, _, _) in ys) applied = _a.App(applied, fv);
 
-            ExprId call = Apply(Apply(Apply(head, prefixArgs), indices), [applied]);
+            ExprId recursiveHead = targetRecursor == rec.Name
+                ? head
+                : _a.Const(targetRecursor, _a.ConstLevels(head));
+            ExprId call = Apply(Apply(Apply(recursiveHead, prefixArgs), indices), [applied]);
 
             for (int i = ys.Count - 1; i >= 0; i--)
             {
