@@ -31,6 +31,8 @@ public sealed class NatOps
 
 public sealed partial class TypeChecker
 {
+    private const int MinNatAddLiteralTailShortcut = 4_096;
+
     private NatOps? _nat;
 
     public void SetNatOps(NatOps ops) => _nat = ops;
@@ -181,19 +183,23 @@ public sealed partial class TypeChecker
     /// finishes its walk at all — it succeeds because both sides are the same term once the walk
     /// stops — so for those every rewrite before the stop is pure waste.
     ///
-    /// So the right value is just above the first group, and the sweep on `Init` locates it
-    /// exactly. Failures against the budget:
+    /// The original sweep on <c>Init</c> located that corpus's boundary:
     ///
     ///     16 -> 18,197    64 -> 14,575    256 -> 4,637    1,024 -> 61    4,096 -> 0
     ///
-    /// 2^14 is four times the 4,096 where failures reach zero. It was 2^18, which cost 150.2s of
-    /// CPU on `Init` against <b>107.0s</b> here for identical verdicts — the second population
-    /// was spending 30% of the run walking numerals it was never going to finish.
+    /// Mathlib adds a real third population. <c>Char.all._proof_1</c> needs exactly 57,371
+    /// expansions, with a 57,344-link <c>Nat.add</c> chain: 57,370 rejects and 57,371 accepts.
+    /// Therefore 2^14 is incomplete outside Init. 2^16 is the smallest power of two above the
+    /// measured Mathlib requirement and remains four times below the old 2^18 setting that cost
+    /// 150.2s of CPU on Init versus 107.0s at 2^14.
     ///
     /// Exceeding it leaves the term stuck rather than raising, so a comparison that never needed
     /// the numeral reduced still succeeds. See the note at the guard itself.
     /// </remarks>
-    public long MaxNatExpansions { get; set; } = 1L << 14;
+    /// <summary>The corpus-calibrated default for <see cref="MaxNatExpansions"/>.</summary>
+    public const long DefaultMaxNatExpansions = 1L << 16;
+
+    public long MaxNatExpansions { get; set; } = DefaultMaxNatExpansions;
 
     /// <summary>Collapses a constructor application back into a literal, when it is one.</summary>
     /// <remarks>
@@ -350,9 +356,10 @@ public sealed partial class TypeChecker
         if (_nat is null) return false;
 
         (ExprId head, List<ExprId> args) = SpineOf(e);
-        if (_a.Kind(head) != ExprKind.Const || args.Count != 2) return false;
+        if (_a.Kind(head) != ExprKind.Const) return false;
 
         NameId op = _a.ConstName(head);
+        if (args.Count != 2) return false;
         if (!IsAcceleratedNatOp(op)) return false;
 
         if (!TryFoldNatLit(Whnf(args[0]), out BigInteger x)) return false;
@@ -389,6 +396,178 @@ public sealed partial class TypeChecker
         && (op == _nat.Add || op == _nat.Sub || op == _nat.Mul || op == _nat.Div
          || op == _nat.Mod || op == _nat.Pow || op == _nat.Gcd
          || op == _nat.Beq || op == _nat.Ble);
+
+    /// <summary>
+    /// Proves equality between symbolic <c>Nat.add</c> expressions whose right-hand tails are
+    /// numerals, without expanding those numerals into successor chains.
+    /// </summary>
+    /// <remarks>
+    /// Lean's <c>Nat.add</c> recurses on its second argument, so
+    /// <c>(x + a) + b</c> is definitionally equal to <c>x + (a + b)</c> when <c>a</c> and
+    /// <c>b</c> are numerals. This is intentionally a positive-only shortcut: unequal tails or
+    /// any unsupported shape fall through to the ordinary equality procedure.
+    /// </remarks>
+    private bool TryDefEqNatAddLiteralTails(ExprId x, ExprId y)
+    {
+        if (_nat is null) return false;
+        if (!MayHaveComparableNatAddLiteralTails(x, y)) return false;
+
+        CanonicalNatAddLiteralTail(x, out ExprId baseX, out BigInteger tailX, out bool addX);
+        CanonicalNatAddLiteralTail(y, out ExprId baseY, out BigInteger tailY, out bool addY);
+
+        if (!addX && !addY) return false;
+        if (tailX != tailY) return false;
+        return IsDefEq(baseX, baseY);
+    }
+
+    /// <summary>
+    /// Cheaply rejects the overwhelmingly common non-arithmetic equality before any delta work.
+    /// </summary>
+    private bool MayHaveComparableNatAddLiteralTails(ExprId x, ExprId y)
+    {
+        bool largeX = LastArgumentContainsNatLiteral(x, MinNatAddLiteralTailShortcut);
+        bool largeY = LastArgumentContainsNatLiteral(y, MinNatAddLiteralTailShortcut);
+        if (!largeX && !largeY)
+            return false;
+
+        ExprId hx = SpineHead(x, out _);
+        ExprId hy = SpineHead(y, out _);
+        bool directX = _a.Kind(hx) == ExprKind.Const && _a.ConstName(hx) == _nat!.Add;
+        bool directY = _a.Kind(hy) == ExprKind.Const && _a.ConstName(hy) == _nat!.Add;
+
+        if (directX || directY)
+            return true;
+
+        // Notation-expanded additions initially have the same transparent HAdd/Add method at
+        // their heads. Requiring that agreement and a numeral somewhere in each final argument
+        // keeps this hook away from unrelated delta reduction.
+        if (_a.Kind(hx) != ExprKind.Const
+            || _a.Kind(hy) != ExprKind.Const
+            || _a.ConstName(hx) != _a.ConstName(hy))
+            return false;
+
+        return LastArgumentContainsNatLiteral(x) && LastArgumentContainsNatLiteral(y);
+    }
+
+    private bool LastArgumentContainsNatLiteral(
+        ExprId term,
+        BigInteger minimum = default)
+    {
+        if (_a.Kind(term) != ExprKind.App) return false;
+
+        // `OfNat.ofNat Nat 57345 inst` is itself the last argument of `HAdd.hAdd`.
+        // Search only that application spine, not the expression tree.
+        ExprId candidate = _a.AppArg(term);
+        for (int steps = 0; steps < 16; steps++)
+        {
+            if (_a.Kind(candidate) == ExprKind.Lit)
+            {
+                LiteralValue literal = _a.Literal(candidate);
+                return literal.Kind == LiteralKind.Nat
+                    && literal.AsBigInteger() >= minimum;
+            }
+            if (_a.Kind(candidate) != ExprKind.App)
+                return false;
+
+            ExprId arg = _a.AppArg(candidate);
+            if (_a.Kind(arg) == ExprKind.Lit)
+            {
+                LiteralValue literal = _a.Literal(arg);
+                if (literal.Kind == LiteralKind.Nat
+                    && literal.AsBigInteger() >= minimum)
+                    return true;
+            }
+            candidate = _a.AppFn(candidate);
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Flattens only the right-literal tail of a symbolic <c>Nat.add</c> chain.
+    /// </summary>
+    private void CanonicalNatAddLiteralTail(
+        ExprId term,
+        out ExprId baseTerm,
+        out BigInteger tail,
+        out bool hadAdd)
+    {
+        baseTerm = term;
+        tail = BigInteger.Zero;
+        hadAdd = false;
+
+        // Transparent notation/typeclass wrappers are shallow. Keep the bound defensive: a
+        // wrapper that needs more delta steps simply declines this optimization.
+        for (int steps = 0; steps < 64; steps++)
+        {
+            if (!TryExposeNatAdd(baseTerm, out ExprId left, out ExprId right, out baseTerm))
+                return;
+            if (!TryFoldWrappedNatLiteral(right, out BigInteger literalTail))
+                return;
+
+            tail += literalTail;
+            baseTerm = left;
+            hadAdd = true;
+        }
+    }
+
+    private bool TryExposeNatAdd(
+        ExprId term,
+        out ExprId left,
+        out ExprId right,
+        out ExprId exposed)
+    {
+        left = default;
+        right = default;
+        exposed = term;
+
+        for (int steps = 0; steps < 64; steps++)
+        {
+            exposed = WhnfCore(exposed);
+            (ExprId head, List<ExprId> args) = SpineOf(exposed);
+            if (_a.Kind(head) == ExprKind.Const
+                && _a.ConstName(head) == _nat!.Add
+                && args.Count == 2)
+            {
+                left = args[0];
+                right = args[1];
+                return true;
+            }
+
+            // Expose HAdd/typeclass notation and other transparent wrappers, but never unfold
+            // Nat.add itself: its unary recursion is precisely the work this shortcut avoids.
+            if (_a.Kind(head) != ExprKind.Const
+                || _a.ConstName(head) == _nat!.Add
+                || !TryUnfoldHead(exposed, out ExprId unfolded))
+                return false;
+
+            exposed = unfolded;
+        }
+
+        return false;
+    }
+
+    private bool TryFoldWrappedNatLiteral(ExprId term, out BigInteger value)
+    {
+        value = default;
+
+        for (int steps = 0; steps < 64; steps++)
+        {
+            term = WhnfCore(term);
+            if (TryFoldNatLit(term, out value))
+                return true;
+
+            (ExprId head, List<ExprId> _) = SpineOf(term);
+            if (_a.Kind(head) != ExprKind.Const
+                || _a.ConstName(head) == _nat!.Add
+                || !TryUnfoldHead(term, out ExprId unfolded))
+                return false;
+
+            term = unfolded;
+        }
+
+        return false;
+    }
 
     private ExprId Boolean(bool b)
         => _a.Const(b ? _nat!.BoolTrue : _nat!.BoolFalse, ReadOnlySpan<LevelId>.Empty);

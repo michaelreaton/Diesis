@@ -60,7 +60,8 @@ public sealed class RecursorMeta(
     NameId[] ctorNames,
     uint[] ctorFieldCounts,
     int[][] recursiveFields,
-    bool isK)
+    bool isK,
+    uint? majorTypeParameterCount = null)
 {
     public NameId Name { get; } = name;
     public NameId InductiveName { get; } = inductiveName;
@@ -78,6 +79,14 @@ public sealed class RecursorMeta(
     public bool IsK { get; } = isK;
 
     /// <summary>
+    /// Number of leading arguments on the eliminated type former that are parameters rather than
+    /// indices. For ordinary and mutual recursors this equals <see cref="NumParams"/>. A compiled
+    /// nested auxiliary such as <c>List Tree</c> has one type-former parameter baked into its
+    /// major premise even when the specialized recursor itself has no parameters.
+    /// </summary>
+    public uint MajorTypeParameterCount { get; } = majorTypeParameterCount ?? numParams;
+
+    /// <summary>
     /// Reduction rules as supplied by the exporter, keyed by constructor name.
     /// </summary>
     /// <remarks>
@@ -93,11 +102,29 @@ public sealed class RecursorMeta(
     /// </remarks>
     public Dictionary<int, (uint NFields, ExprId Rhs)>? Rules { get; init; }
 
+    /// <summary>
+    /// Generated mutual-family case layout, keyed by constructor name.
+    /// </summary>
+    /// <remarks>
+    /// A constructor's exported <see cref="ConstructorMeta.Cidx"/> is local to its owning
+    /// inductive. Mutual recursors instead share one minor-premise telescope, so reduction needs
+    /// this global minor position and the recursor to use for each cross-member hypothesis.
+    /// </remarks>
+    public Dictionary<int, MutualRecursorCase>? MutualCases { get; init; }
+
     /// <summary>Index of the major premise within the recursor's argument list.</summary>
     public int MajorPosition => (int)(NumParams + NumMotives + NumMinors + NumIndices);
 
     /// <summary>Total arguments the recursor needs before it can reduce.</summary>
     public int Arity => MajorPosition + 1;
+}
+
+/// <summary>One constructor's position and recursive calls in a generated mutual recursor.</summary>
+public sealed class MutualRecursorCase(uint minorIndex, int[] fieldIndices, NameId[] targetRecursors)
+{
+    public uint MinorIndex { get; } = minorIndex;
+    public int[] FieldIndices { get; } = fieldIndices;
+    public NameId[] TargetRecursors { get; } = targetRecursors;
 }
 
 /// <summary>A constructor of a family admitted on the exporter's word.</summary>
@@ -128,6 +155,28 @@ public sealed class TrustedRecSpec(NameId name, NameId[] levelParams, ExprId typ
     public uint NumMinors { get; } = numMinors;
     public (NameId Ctor, uint NFields, ExprId Rhs)[] Rules { get; } = rules;
     public bool IsK { get; } = isK;
+
+    /// <summary>
+    /// Algorithmically derived virtual-mutual cases. When present, exported rule right-hand sides
+    /// are retained only as conformance metadata and are never used for reduction.
+    /// </summary>
+    public CertifiedRecursorCaseSpec[]? CertifiedCases { get; init; }
+
+    /// <summary>Leading arguments on the eliminated type former, including baked-in containers.</summary>
+    public uint? MajorTypeParameterCount { get; init; }
+}
+
+/// <summary>One certified virtual-mutual iota case for a nested recursor.</summary>
+public sealed class CertifiedRecursorCaseSpec(
+    NameId constructor,
+    uint minorIndex,
+    int[] fieldIndices,
+    NameId[] targetRecursors)
+{
+    public NameId Constructor { get; } = constructor;
+    public uint MinorIndex { get; } = minorIndex;
+    public int[] FieldIndices { get; } = fieldIndices;
+    public NameId[] TargetRecursors { get; } = targetRecursors;
 }
 
 /// <summary>A type of a family admitted on the exporter's word.</summary>

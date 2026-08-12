@@ -1,5 +1,9 @@
 # Continuance plan
 
+> **Archived snapshot.** This file preserves the 2026-07-31 baseline and is not the current
+> execution plan. The canonical, actively updated plan and project-memory page is
+> [`docs/wiki/continuance.html`](wiki/continuance.html) (`LS-CONTINUANCE-001`).
+
 Where this stands and what to do next, written to be picked up cold. Everything below is
 measured unless it says otherwise.
 
@@ -50,9 +54,10 @@ dotnet build src/LeanSharp.Cli -c Release
 | `LEANSHARP_TRACE=<Name>` | explains one declaration's failure, then stops. Turns rollback off. **Only fires for `TypeCheckException`, not budget exhaustion** |
 | `LEANSHARP_LIMIT=<n>` | stop after n declarations |
 | `LEANSHARP_SLOW=<ms>` | name declarations slower than this. Default 1,000 |
-| `LEANSHARP_FUEL=<n>` | per-declaration step budget, default 50,000,000 |
-| `LEANSHARP_WORK=<n>` | per-declaration traversal cap, default 8,000,000,000 |
-| `LEANSHARP_EXPAND=<n>` | numeral rewrites per declaration, default 16,384 |
+| `LEANSHARP_FUEL=<n>` | per-declaration logical-step budget, default 350,000,000 |
+| `LEANSHARP_WORK=<n>` | per-declaration traversal cap, default 32,000,000,000 |
+| `LEANSHARP_TARGET_FUEL=<n>` | override logical-step budget only for `LEANSHARP_STOP` target |
+| `LEANSHARP_EXPAND=<n>` | numeral rewrites per declaration, default 65,536 |
 | `LEANSHARP_CHAIN=<n>` | successor-run fold limit, default 262,144 |
 | `LEANSHARP_FALLBACK=<n>` | normalize-both-sides depth, default 4. `0` disables |
 | `LEANSHARP_ROLLBACK=0` | keeps reduction debris (see §4) |
@@ -113,15 +118,34 @@ Two things to expect, both from the arithmetic rather than a hunch:
   of CPU.** If ~87 declarations hit it, that alone is the 10 hours observed. Start with
   `LEANSHARP_WORK=1000000000` for a fast first signal, then decide the right cap from the `SLOW`
   lines rather than from taste.
+- The first 75,000 Mathlib declarations measured that decision: 1e9 exhausted two declarations,
+  16e9 left only `Rep.instMonoidalCategory._proof_14`, and 32e9 completed the prefix with
+  **0 failed, 0 exhausted, exit 0**. But the full run later reached
+  `IsEvenlyCovered.toTrivialization_apply`, which exhausted 32e9 after 1,386.5 seconds and
+  175,964,168,561 reported traversal steps. Treat 32e9 as a provisional prefix default, not a
+  Mathlib-complete value; the next task is to optimize its measured substitution traversal. A
+  target-only lower cap cannot shorten this case: the budget is checked at `Burn` boundaries, but
+  the pathological work is one `Subst.Traverse` call that must return before the next check.
+- Per-traversal memoization for multi-argument instantiation closed that case without changing the
+  32e9 gate: `IsEvenlyCovered.toTrivialization_apply` is now **accepted**, and the 125,000 prefix
+  completed with **122,046 checked, 436 explicitly assumed, 0 failed, 0 exhausted, exit 0**.
+  The run recorded 151,084,858 memo hits and 22,039,954,690 total traversal steps. The active gate
+  is the complete 690,186-declaration Mathlib export.
+- Adaptive memoization now covers `Instantiate1`, one-argument `Instantiate`, `Lift`, and
+  `Abstract` after 4,096 visits, preserving the allocation-free small-term path. The next two
+  logical-fuel roots accepted at 102,388,719 and 209,489,519 steps. The measured production
+  default was therefore raised to 300,000,000, with 1.43x headroom over that measured maximum.
+  Mathlib declaration 229,405 later accepted at 305,949,336 steps, so the current calibrated
+  default is 350,000,000 with 1.14x headroom.
 - Mathlib is the first corpus to stress **lazy delta and long instance chains**, which is where
   [F-004](conformance-protocol.md) lives. `Lean` is the compiler's own frontend and does not
   exercise that the same way.
 
 ### (b) The trusted inductive families (#22, #33)
 
-45 families are admitted on the exporter's word: their recursors are not generated and nested
-positivity is not verified, so every one appears in the axiom closure of anything using it. The
-split was measured, and **the task title is misleading**:
+The original full-corpus inventory contained 45 families admitted on the exporter's word. Pure
+mutual support now generates the seven non-nested families; 38 nesting-involved families remain
+the explicit trust boundary:
 
 | | | |
 |---|---|---|
@@ -129,9 +153,21 @@ split was measured, and **the task title is misleading**:
 | 7 | mutual, no nesting | `Grind.Arith.Linear.EqCnstr` (7 types) |
 | 3 | both | `Grind.Arith.Cutsat.EqCnstr` (12 types) |
 
-"Implement mutual inductive support" moves **7 of 45**. Nesting is 78% of it. Build mutual first
-anyway — compiling a nested declaration to auxiliary types *produces* a mutual block — but the
-progress metric is families-still-trusted, not whether mutual is "done".
+Pure mutual is implemented and proven on the two-member `RingIneqCnstr` and seven-member
+`EqCnstr` real-export blocks. At the latter stop, 2,667 inductive members were generated, all
+2,667 recursor types were either byte-identical (2,185) or definitionally equal (482), and no
+pure-mutual family remained in the trusted-reason report. Compiling nested declarations to
+auxiliary mutual types is now the next trust-boundary reduction after the active full gate.
+
+The widened dependent-index case is also closed: `Lists.Equiv` initially exposed member-local
+index binders whose parameter free variables had not been rebased onto the shared telescope.
+After explicit re-threading it accepted at declaration 144,647 with 0 failures/exhaustions;
+2,689 recursor types were byte-identical and 666 definitionally equal, with 0 disagreements.
+
+The real-export diagnostic adds one non-negotiable ordering rule: the seven `EqCnstr` recursors and
+the two `RingIneqCnstr` recursors are both emitted in permutations of member order. Pair members
+with recursors by identity and recursor rules, never by positional zip. Motives follow the shared
+`all` family order; minors follow the globally grouped constructor order.
 
 ### (c) Performance
 

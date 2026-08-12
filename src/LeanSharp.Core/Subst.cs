@@ -23,6 +23,11 @@ namespace LeanSharp;
 /// </remarks>
 public static class Subst
 {
+    // Small beta reductions dominate call count and do not justify a dictionary. A traversal
+    // that reaches this many visits is already expensive enough to pay for lazy DAG collapse.
+    private const long AdaptiveMemoVisitThreshold = 4_096;
+    private const long NeverMemoize = long.MaxValue;
+
     /// <summary>Decides which subtrees a traversal can skip and how it rewrites leaves.</summary>
     private interface INodeMap
     {
@@ -140,8 +145,14 @@ public static class Subst
         if (args.Length == 0) return body;
 
         long before = TraverseSteps;
-        ExprId r = Traverse(a, body, new Instantiator(args.ToArray()));
+        long memoBefore = TraverseMemoHits;
+        ExprId r = Traverse(
+            a,
+            body,
+            new Instantiator(args.ToArray()),
+            memoizeAfterVisits: args.Length > 1 ? 0 : AdaptiveMemoVisitThreshold);
         StepsInstantiate += TraverseSteps - before;
+        InstantiateMemoHits += TraverseMemoHits - memoBefore;
         return r;
     }
 
@@ -152,8 +163,14 @@ public static class Subst
         Instantiate1Calls++;
 
         long before = TraverseSteps;
-        ExprId r = Traverse(a, body, new Instantiator([arg]));
+        long memoBefore = TraverseMemoHits;
+        ExprId r = Traverse(
+            a,
+            body,
+            new Instantiator([arg]),
+            memoizeAfterVisits: AdaptiveMemoVisitThreshold);
         StepsInstantiate1 += TraverseSteps - before;
+        Instantiate1MemoHits += TraverseMemoHits - memoBefore;
         return r;
     }
 
@@ -222,6 +239,30 @@ public static class Subst
     public static long InstantiateInert { get; private set; }
 
     /// <summary>
+    /// Results reused by per-traversal memoization, counted at the generic traversal and
+    /// instantiation entry points.
+    /// </summary>
+    /// <remarks>
+    /// Multi-argument instantiation memoizes immediately. Single-argument instantiation activates
+    /// its memo only after <see cref="AdaptiveMemoVisitThreshold"/> visits, so ordinary beta
+    /// reductions retain the lower-overhead path while pathological shared DAGs stop expanding
+    /// as trees. Lifting and abstraction use the same adaptive threshold.
+    /// </remarks>
+    public static long TraverseMemoHits { get; private set; }
+
+    /// <inheritdoc cref="TraverseMemoHits"/>
+    public static long InstantiateMemoHits { get; private set; }
+
+    /// <inheritdoc cref="TraverseMemoHits"/>
+    public static long Instantiate1MemoHits { get; private set; }
+
+    /// <inheritdoc cref="TraverseMemoHits"/>
+    public static long LiftMemoHits { get; private set; }
+
+    /// <inheritdoc cref="TraverseMemoHits"/>
+    public static long AbstractMemoHits { get; private set; }
+
+    /// <summary>
     /// Whether to count revisits of the same (node, depth) inside one traversal.
     /// </summary>
     /// <remarks>
@@ -264,8 +305,14 @@ public static class Subst
         if (amount == 0) return e;
 
         long before = TraverseSteps;
-        ExprId r = Traverse(a, e, new Lifter(amount));
+        long memoBefore = TraverseMemoHits;
+        ExprId r = Traverse(
+            a,
+            e,
+            new Lifter(amount),
+            memoizeAfterVisits: AdaptiveMemoVisitThreshold);
         StepsLift += TraverseSteps - before;
+        LiftMemoHits += TraverseMemoHits - memoBefore;
         return r;
     }
 
@@ -286,8 +333,14 @@ public static class Subst
             if (fvarIds[i] < minFVar) minFVar = fvarIds[i];
 
         long before = TraverseSteps;
-        ExprId r = Traverse(a, e, new Abstractor(fvarIds.ToArray(), minFVar));
+        long memoBefore = TraverseMemoHits;
+        ExprId r = Traverse(
+            a,
+            e,
+            new Abstractor(fvarIds.ToArray(), minFVar),
+            memoizeAfterVisits: AdaptiveMemoVisitThreshold);
         StepsAbstract += TraverseSteps - before;
+        AbstractMemoHits += TraverseMemoHits - memoBefore;
         return r;
     }
 
@@ -308,9 +361,14 @@ public static class Subst
 
     [ThreadStatic] private static Stack<(ExprId Node, int Depth, Stage Stage)>[]? _workPool;
     [ThreadStatic] private static Stack<ExprId>[]? _resultPool;
+    [ThreadStatic] private static Dictionary<(ExprId Node, int Depth), ExprId>[]? _memoPool;
     [ThreadStatic] private static int _nesting;
 
-    private static ExprId Traverse<TMap>(ExprArena a, ExprId root, TMap map)
+    private static ExprId Traverse<TMap>(
+        ExprArena a,
+        ExprId root,
+        TMap map,
+        long memoizeAfterVisits = NeverMemoize)
         where TMap : struct, INodeMap
     {
         // The two stacks are reused rather than allocated per call. This runs on every beta
@@ -329,6 +387,7 @@ public static class Subst
         int slot = PoolStacks ? _nesting : PoolDepth;
         Stack<(ExprId Node, int Depth, Stage Stage)> work;
         Stack<ExprId> results;
+        Dictionary<(ExprId Node, int Depth), ExprId>? memo = null;
 
         if (slot >= PoolDepth) TraverseFallbackCalls++;
 
@@ -347,10 +406,21 @@ public static class Subst
             results = new Stack<ExprId>();
         }
 
+        if (memoizeAfterVisits == 0)
+            memo = AcquireMemo(slot);
+
         _nesting++;
         try
         {
-            return TraverseCore(a, root, map, work, results);
+            return TraverseCore(
+                a,
+                root,
+                map,
+                work,
+                results,
+                memo,
+                memoizeAfterVisits,
+                slot);
         }
         finally
         {
@@ -363,10 +433,14 @@ public static class Subst
         ExprId root,
         TMap map,
         Stack<(ExprId Node, int Depth, Stage Stage)> work,
-        Stack<ExprId> results)
+        Stack<ExprId> results,
+        Dictionary<(ExprId Node, int Depth), ExprId>? memo,
+        long memoizeAfterVisits,
+        int poolSlot)
         where TMap : struct, INodeMap
     {
         work.Push((root, 0, Stage.Visit));
+        long visits = 0;
 
         while (work.Count > 0)
         {
@@ -378,27 +452,28 @@ public static class Subst
 
             if (stage == Stage.Rebuild)
             {
+                ExprId rebuilt;
                 switch (a.Kind(n))
                 {
                     case ExprKind.App:
                     {
                         ExprId arg = results.Pop();
                         ExprId fn = results.Pop();
-                        results.Push(a.App(fn, arg));
+                        rebuilt = a.App(fn, arg);
                         break;
                     }
                     case ExprKind.Lam:
                     {
                         ExprId body = results.Pop();
                         ExprId dom = results.Pop();
-                        results.Push(a.Lam(a.BinderName(n), dom, body, a.Binder(n)));
+                        rebuilt = a.Lam(a.BinderName(n), dom, body, a.Binder(n));
                         break;
                     }
                     case ExprKind.ForallE:
                     {
                         ExprId body = results.Pop();
                         ExprId dom = results.Pop();
-                        results.Push(a.Forall(a.BinderName(n), dom, body, a.Binder(n)));
+                        rebuilt = a.Forall(a.BinderName(n), dom, body, a.Binder(n));
                         break;
                     }
                     case ExprKind.LetE:
@@ -406,19 +481,33 @@ public static class Subst
                         ExprId body = results.Pop();
                         ExprId value = results.Pop();
                         ExprId type = results.Pop();
-                        results.Push(a.Let(a.BinderName(n), type, value, body));
+                        rebuilt = a.Let(a.BinderName(n), type, value, body);
                         break;
                     }
                     case ExprKind.Proj:
                     {
                         ExprId inner = results.Pop();
-                        results.Push(a.Proj(a.ProjStruct(n), a.ProjIndex(n), inner));
+                        rebuilt = a.Proj(a.ProjStruct(n), a.ProjIndex(n), inner);
                         break;
                     }
                     default:
                         throw new InvalidOperationException($"Cannot rebuild kind {a.Kind(n)}.");
                 }
 
+                results.Push(rebuilt);
+                if (memo is not null)
+                    memo[(n, depth)] = rebuilt;
+                continue;
+            }
+
+            visits++;
+            if (memo is null && visits >= memoizeAfterVisits)
+                memo = AcquireMemo(poolSlot);
+
+            if (memo is not null && memo.TryGetValue((n, depth), out ExprId cached))
+            {
+                TraverseMemoHits++;
+                results.Push(cached);
                 continue;
             }
 
@@ -431,12 +520,16 @@ public static class Subst
             if (map.Skip(a, n, depth))
             {
                 results.Push(n);
+                if (memo is not null)
+                    memo[(n, depth)] = n;
                 continue;
             }
 
             if (map.TryMapLeaf(a, n, depth, out ExprId mapped))
             {
                 results.Push(mapped);
+                if (memo is not null)
+                    memo[(n, depth)] = mapped;
                 continue;
             }
 
@@ -470,10 +563,24 @@ public static class Subst
                 default:
                     // Atoms the map declined to rewrite are unchanged.
                     results.Push(n);
+                    if (memo is not null)
+                        memo[(n, depth)] = n;
                     break;
             }
         }
 
         return results.Pop();
+    }
+
+    private static Dictionary<(ExprId Node, int Depth), ExprId> AcquireMemo(int slot)
+    {
+        if (slot >= PoolDepth)
+            return new Dictionary<(ExprId Node, int Depth), ExprId>();
+
+        _memoPool ??= new Dictionary<(ExprId Node, int Depth), ExprId>[PoolDepth];
+        Dictionary<(ExprId Node, int Depth), ExprId> memo =
+            _memoPool[slot] ??= new Dictionary<(ExprId Node, int Depth), ExprId>();
+        memo.Clear();
+        return memo;
     }
 }
