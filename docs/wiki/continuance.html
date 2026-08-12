@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="lean-sharp-memory-id" content="LS-CONTINUANCE-001">
   <meta name="status" content="active">
-  <meta name="updated" content="2026-08-02">
+  <meta name="updated" content="2026-08-12">
   <title>LeanSharp continuance and next-improvement loop</title>
 </head>
 <body>
   <header>
     <p><a href="index.html">Project memory</a></p>
     <h1>Continuance and next-improvement loop</h1>
-    <p><strong>Status:</strong> active. <strong>Updated:</strong> 2026-08-02.</p>
+    <p><strong>Status:</strong> active. <strong>Updated:</strong> 2026-08-12.</p>
   </header>
 
   <main>
@@ -24,7 +24,7 @@
         <dt>Inherited baseline</dt>
         <dd><code>main</code> at <code>5fa1b49</code>; 257 tests; zero warnings; Init and Lean corpora complete with zero failures and zero exhausted declarations.</dd>
         <dt>Current working proof</dt>
-        <dd>331 Release tests pass; pure mutual families and certified nested iota for <code>Lean.Syntax</code> are checked. Cycle 7’s authoritative Mathlib replay is clean through declaration 206,352, including <code>_private.Batteries.Data.Char.Basic.0.Char.all._proof_1</code>. The cycle 8 binary replay reached declaration 200,000 with zero failures or exhaustion before the user-requested shutdown; the isolated target at 229,395 accepts under the unchanged default.</dd>
+        <dd>332 Release tests pass; pure mutual families and certified nested iota for <code>Lean.Syntax</code> are checked. The authoritative Mathlib replay is clean through declaration 229,405, including cycle 8’s application-telescope target and cycle 9’s monoidal-localization target. The production default remains finite and exact stop targeting works for printable export names.</dd>
         <dt>Staged evidence</dt>
         <dd><code>C:\ml4\mathlib.ndjson</code>, 6,056,909,117 bytes, 690,186 declarations, Lean 4.33.0-rc1 export format 3.1.0. Do not regenerate.</dd>
         <dt>Trust debt</dt>
@@ -211,20 +211,37 @@
 
     <section id="cycle-8">
       <h2>Cycle 8 — next Mathlib budget root</h2>
-      <p><strong>Status:</strong> implemented; authoritative replay checkpointed at declaration 200,000.</p>
+      <p><strong>Status:</strong> complete; authoritative replay advanced through the target.</p>
       <p><strong>Current observation:</strong> the target is declaration 229,395, <code>CategoryTheory.BraidedCategory.ofBifunctor.Forward.secondMap3_app_app_app</code>. A current trusted-prefix diagnostic reproduces intrinsic budget exhaustion at the 300,000,000 fuel default after 5,417,148,284 substitution-traversal steps and 192.1 seconds. At 450,000,000 fuel the target accepts, using exactly 322,874,076 fuel, 5,845,373,490 traversal steps, and 208.4 seconds. Of that traversal, 5,543,653,111 steps are single-binder instantiation across 166,544,669 calls; there are no Nat expansions. This diagnostic isolates the target but remains non-authoritative because it trusts the prefix.</p>
       <p><strong>Plan refinement:</strong> the measured root is repeated one-binder substitution, not an undersized global budget. Application inference currently substitutes each argument through the entire remaining dependent function type. Consume each syntactically visible dependent-function telescope as a batch instead: instantiate each domain from the accumulated arguments, then instantiate the residual type once. Preserve argument order and error indices, lock dependent and multi-stage application behavior in focused tests, and reject the change if the isolated target does not materially reduce both single-binder traversal and wall time.</p>
       <p><strong>Implementation result:</strong> visible application telescopes are now consumed in batches. At the unchanged 300,000,000 default, the isolated target accepts with 275,332,844 fuel, 1,953,516,798 traversal steps, and 128.6 seconds. Against the accepting baseline, traversal falls 66.6%, wall time 38.3%, single-binder traversal 91.3%, and single-binder calls 96.0%. Focused Release tests cover a valid dependent telescope, a mismatched dependent argument, and resuming after reduction between telescope segments.</p>
-      <p><strong>Authoritative checkpoint:</strong> the current JIT Release binary replayed from declaration 1 through the 200,000 heartbeat with 195,562 checked declarations, zero failures, and zero budget exhaustion. The run was stopped on explicit user request before reaching 229,395. Resume this exact final gate rather than treating the trusted-prefix target result as authoritative acceptance.</p>
+      <p><strong>Authoritative proof:</strong> the current JIT Release binary replayed from declaration 1 with zero failures and zero budget exhaustion through the 225,000 heartbeat, accepted declaration 229,395, and continued until the first budget exhaustion at declaration 229,405. Because the next reported root is ten declarations later, the optimized target is accepted under the real accumulated environment rather than only the trusted-prefix diagnostic.</p>
       <h3>Implementation plan</h3>
       <ol>
         <li><strong>Complete:</strong> reproduce the target intrinsically under the current kernel with a diagnostic trusted-prefix replay.</li>
         <li><strong>Complete:</strong> sweep only target fuel/work to locate the binding budget and record exact counters; the target accepts above the default, but its 5.85-billion-node workload rejects a blind global increase.</li>
         <li><strong>Complete:</strong> batch visible dependent-function telescopes during application inference; the target now accepts at the unchanged default with materially lower work.</li>
         <li><strong>Complete:</strong> lock the measured optimization with focused dependent-application and must-reject tests.</li>
-        <li><strong>Checkpointed:</strong> the authoritative prefix is clean through declaration 200,000; resume through the target to close this gate.</li>
+        <li><strong>Complete:</strong> the authoritative prefix passes the target and exposes the next independent root at declaration 229,405.</li>
       </ol>
       <p><strong>Acceptance:</strong> the target has a current four-valued verdict, its root cause is measured rather than inferred from the older cascade-bearing run, and the clean prefix advances beyond it.</p>
+    </section>
+
+    <section id="cycle-9">
+      <h2>Cycle 9 — calibrated fuel and reliable exact targeting</h2>
+      <p><strong>Status:</strong> complete; authoritative replay accepted the exact target.</p>
+      <p><strong>Current observation:</strong> declaration 229,405, <code>CategoryTheory.Localization.Monoidal.instBraidedCategoryLocalizedMonoidal._proof_1</code>, is the first new root. The trusted-prefix diagnostic exhausts exactly 300,000,001 fuel after 1,639,652,049 traversal steps. With a target-only 450,000,000 allowance it accepts at exactly 305,949,336 fuel, 1,670,092,985 traversal steps, and 122.0 seconds, with no Nat expansion. This is a 2.0% calibration miss rather than the multi-billion-traversal algorithmic defect from cycle 8.</p>
+      <p><strong>Plan refinement:</strong> retain a finite per-declaration verdict and set the default to 350,000,000, providing 1.14× headroom over the measured accepted maximum. Do not add another substitution optimization without a distinct hotspot: this target’s traversal is lower than cycle 8’s already accepted 1.95 billion. The replay also proved that exact <code>LEANSHARP_STOP</code> targets did not match printable names when the raw export name contained an unpaired surrogate. Compare exact targets by visible code units, as wildcard-prefix targeting already does, and lock both exactness and the must-not-match suffix case.</p>
+      <p><strong>Implementation result:</strong> the production fuel default is 350,000,000. Exact stop targets now ignore unpaired surrogate code units on either side while retaining exact visible-name semantics; an extra visible suffix does not match. The full Release suite passes 332/332 with zero build warnings.</p>
+      <p><strong>Authoritative proof:</strong> the current JIT Release binary replayed from declaration 1 and accepted the exact target at index 229,405 with 305,949,424 fuel, 1,670,092,985 traversal steps, and 571,877 ms target time. The prefix produced zero failures and zero budget exhaustion; the checker stopped exactly at the printable target and exited 0. The run checked 224,925 declarations in 3,855.5 seconds wall time. Its worst accepted traversal remained cycle 8’s 1,953,516,798 steps, with cycle 9 second at 1,670,092,985.</p>
+      <h3>Implementation plan</h3>
+      <ol>
+        <li><strong>Complete:</strong> isolate the first root after cycle 8 and record its exact declaration index.</li>
+        <li><strong>Complete:</strong> sweep target-only fuel and record the exact accepted requirement and traversal work.</li>
+        <li><strong>Complete:</strong> recalibrate the finite default with measured headroom and repair exact printable-name targeting.</li>
+        <li><strong>Complete:</strong> 332 Release tests pass, and the authoritative prefix accepts declaration 229,405 with no earlier failure or exhaustion.</li>
+      </ol>
+      <p><strong>Acceptance:</strong> all Release tests pass with zero warnings, and an exact-stop authoritative replay accepts declaration 229,405 with no earlier failure or exhaustion.</p>
     </section>
 
     <section id="provenance">

@@ -50,7 +50,7 @@ public sealed class TypeCheckerTests
     public void Default_fuel_covers_the_measured_mathlib_declaration()
     {
         var f = new Fixture();
-        Assert.Equal(300_000_000, f.Tc.FuelPerDeclaration);
+        Assert.Equal(350_000_000, f.Tc.FuelPerDeclaration);
     }
 
     [Fact]

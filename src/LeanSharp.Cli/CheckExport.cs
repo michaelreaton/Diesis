@@ -1135,7 +1135,27 @@ public static class CheckExport
             ? StartsWithVisiblePrefix(
                 declaration.AsSpan(),
                 target.AsSpan(0, target.Length - 1))
-            : string.Equals(target, declaration, StringComparison.Ordinal);
+            : EqualsVisible(declaration.AsSpan(), target.AsSpan());
+    }
+
+    private static bool EqualsVisible(
+        ReadOnlySpan<char> declaration,
+        ReadOnlySpan<char> target)
+    {
+        int di = 0;
+        int ti = 0;
+        while (true)
+        {
+            while (di < declaration.Length && IsUnpairedSurrogate(declaration, di))
+                di++;
+            while (ti < target.Length && IsUnpairedSurrogate(target, ti))
+                ti++;
+
+            if (di >= declaration.Length || ti >= target.Length)
+                return di >= declaration.Length && ti >= target.Length;
+            if (declaration[di++] != target[ti++])
+                return false;
+        }
     }
 
     private static bool StartsWithVisiblePrefix(

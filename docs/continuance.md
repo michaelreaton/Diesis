@@ -54,10 +54,10 @@ dotnet build src/LeanSharp.Cli -c Release
 | `LEANSHARP_TRACE=<Name>` | explains one declaration's failure, then stops. Turns rollback off. **Only fires for `TypeCheckException`, not budget exhaustion** |
 | `LEANSHARP_LIMIT=<n>` | stop after n declarations |
 | `LEANSHARP_SLOW=<ms>` | name declarations slower than this. Default 1,000 |
-| `LEANSHARP_FUEL=<n>` | per-declaration logical-step budget, default 300,000,000 |
+| `LEANSHARP_FUEL=<n>` | per-declaration logical-step budget, default 350,000,000 |
 | `LEANSHARP_WORK=<n>` | per-declaration traversal cap, default 32,000,000,000 |
 | `LEANSHARP_TARGET_FUEL=<n>` | override logical-step budget only for `LEANSHARP_STOP` target |
-| `LEANSHARP_EXPAND=<n>` | numeral rewrites per declaration, default 16,384 |
+| `LEANSHARP_EXPAND=<n>` | numeral rewrites per declaration, default 65,536 |
 | `LEANSHARP_CHAIN=<n>` | successor-run fold limit, default 262,144 |
 | `LEANSHARP_FALLBACK=<n>` | normalize-both-sides depth, default 4. `0` disables |
 | `LEANSHARP_ROLLBACK=0` | keeps reduction debris (see §4) |
@@ -134,7 +134,9 @@ Two things to expect, both from the arithmetic rather than a hunch:
 - Adaptive memoization now covers `Instantiate1`, one-argument `Instantiate`, `Lift`, and
   `Abstract` after 4,096 visits, preserving the allocation-free small-term path. The next two
   logical-fuel roots accepted at 102,388,719 and 209,489,519 steps. The measured production
-  default is therefore 300,000,000, with 1.43x headroom over the current maximum.
+  default was therefore raised to 300,000,000, with 1.43x headroom over that measured maximum.
+  Mathlib declaration 229,405 later accepted at 305,949,336 steps, so the current calibrated
+  default is 350,000,000 with 1.14x headroom.
 - Mathlib is the first corpus to stress **lazy delta and long instance chains**, which is where
   [F-004](conformance-protocol.md) lives. `Lean` is the compiler's own frontend and does not
   exercise that the same way.

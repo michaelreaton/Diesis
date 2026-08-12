@@ -100,12 +100,11 @@ public sealed partial class TypeChecker
     /// Default logical-step budget per declaration.
     /// </summary>
     /// <remarks>
-    /// Mathlib's measured maximum through declaration 229,395 is 275,332,844 steps at
-    /// <c>CategoryTheory.BraidedCategory.ofBifunctor.Forward.secondMap3_app_app_app</c> after
-    /// batched application-telescope inference; 300M retains 1.09x headroom while preserving a
-    /// finite kernel verdict.
+    /// Mathlib's measured maximum through declaration 229,405 is 305,949,336 steps at
+    /// <c>CategoryTheory.Localization.Monoidal.instBraidedCategoryLocalizedMonoidal._proof_1</c>;
+    /// 350M retains 1.14x headroom while preserving a finite kernel verdict.
     /// </remarks>
-    public const int DefaultFuel = 300_000_000;
+    public const int DefaultFuel = 350_000_000;
 
     public TypeChecker(Env env, ExprArena arena)
     {

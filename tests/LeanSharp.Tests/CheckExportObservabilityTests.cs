@@ -117,6 +117,25 @@ public sealed class CheckExportObservabilityTests
     }
 
     [Fact]
+    public void Stopper_exact_target_uses_the_printable_declaration_name()
+    {
+        var stopper = new CheckExport.DeclarationStopper(
+            "CategoryTheory.BraidedCategory.ofBifunctor.Forward.secondMap3_app_app_app",
+            new StringWriter());
+
+        Assert.True(stopper.TryStop(
+            "CategoryTheory.BraidedCategory.ofBifunctor.Forward.secondMap3\uD800_app_app_app",
+            CheckExport.DeclarationVerdict.Accepted,
+            229_395,
+            690_186));
+        Assert.False(stopper.TryStop(
+            "CategoryTheory.BraidedCategory.ofBifunctor.Forward.secondMap3\uD800_app_app_app_extra",
+            CheckExport.DeclarationVerdict.Accepted,
+            229_396,
+            690_186));
+    }
+
+    [Fact]
     public void Target_work_override_applies_only_to_stop_target_and_restores()
     {
         var stopper = new CheckExport.DeclarationStopper(
