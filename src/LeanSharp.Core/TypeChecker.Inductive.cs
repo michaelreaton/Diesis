@@ -190,7 +190,7 @@ public sealed partial class TypeChecker
     private bool TryEtaExpandStructure(NameId inductiveName, ExprId value, out ExprId rebuilt)
     {
         rebuilt = default;
-        if (!_structCtor.TryGetValue(inductiveName.Value, out NameId ctorName)) return false;
+        if (!TryEtaStructureConstructor(inductiveName, out NameId ctorName)) return false;
 
         ConstructorMeta? meta = FindConstructor(ctorName);
         if (meta is null) return false;
@@ -526,6 +526,10 @@ public sealed partial class TypeChecker
             cases[constructor.Decl.Name.Value] = new MutualRecursorCase((uint)i, constructor.RecursiveFields, targets);
         }
 
+        bool familyIsRecursive = false;
+        foreach (MutualConstructorState constructor in constructors)
+            familyIsRecursive |= constructor.RecursiveFields.Length != 0;
+
         var result = new RecursorMeta[states.Count];
         for (int i = 0; i < states.Count; i++)
         {
@@ -544,7 +548,8 @@ public sealed partial class TypeChecker
             EnsureSort(recType);
 
             if (state.Decl.Ctors.Length == 1 && state.Decl.NumIndices == 0)
-                RegisterStructure(state.Decl.Name, state.Decl.Ctors[0].Name);
+                RegisterStructure(state.Decl.Name, state.Decl.Ctors[0].Name,
+                    supportsEta: !familyIsRecursive);
 
             var rec = new RecursorMeta(recursorNames[i], state.Decl.Name, (uint)nParams,
                 state.Decl.NumIndices, (uint)states.Count, (uint)constructors.Count,
@@ -763,7 +768,8 @@ public sealed partial class TypeChecker
 
         // A single-constructor family without indices supports projections.
         if (decl.Ctors.Length == 1 && nIndices == 0)
-            RegisterStructure(decl.Name, decl.Ctors[0].Name);
+            RegisterStructure(decl.Name, decl.Ctors[0].Name,
+                supportsEta: ctorRecursive[0].Length == 0);
 
         var recMeta = new RecursorMeta(recursorName, decl.Name, decl.NumParams, decl.NumIndices,
             1, (uint)decl.Ctors.Length, ctorNames, fieldCounts, [.. ctorRecursive],
@@ -960,8 +966,10 @@ public sealed partial class TypeChecker
             foreach (TrustedCtorSpec c in ctors)
                 if (c.InductiveName == t.Name) { only = c.Name; count++; }
 
-            if (count == 1) RegisterStructure(t.Name, only);
+            if (count == 1) RegisterStructure(t.Name, only, supportsEta: !t.IsRec);
         }
+
+        InvalidateEnvironmentCaches();
     }
 
     /// <summary>The type of the induction hypothesis accompanying a recursive field.</summary>

@@ -455,6 +455,8 @@ public static class CheckExport
         int recursorsDefEq = 0;
         int kFlagMismatches = 0;
         var kMismatchNames = new List<string>();
+        int etaFlagMismatches = 0;
+        var etaMismatchNames = new List<string>();
         var quotNames = new NameId[4];
         var mismatches = new List<string>();
         var failures = new List<(string Name, string Reason)>();
@@ -627,7 +629,8 @@ public static class CheckExport
                             var tspecs = new TrustedTypeSpec[ind.Types.Length];
                             for (int i = 0; i < ind.Types.Length; i++)
                                 tspecs[i] = new TrustedTypeSpec(ind.Types[i].Name, ind.Types[i].LevelParams,
-                                    ind.Types[i].Type, ind.Types[i].NumParams, ind.Types[i].NumIndices);
+                                    ind.Types[i].Type, ind.Types[i].NumParams, ind.Types[i].NumIndices,
+                                    ind.Types[i].IsRec);
 
                             var cspecs = new TrustedCtorSpec[ind.Ctors.Length];
                             for (int i = 0; i < ind.Ctors.Length; i++)
@@ -727,6 +730,23 @@ public static class CheckExport
                         tc.AddInductiveFamily(declarations, recursorNames);
 
                         inductivesChecked += declarations.Length;
+
+                        // Lean exports the family-level recursion bit used by its structure-eta
+                        // gate. The checked paths derive the same fact while validating recursive
+                        // fields, so compare the independent results rather than assuming they
+                        // agree. Trusted paths consume the exported bit directly.
+                        foreach (InductiveType type in ind.Types)
+                        {
+                            bool projectionCapable = type.Ctors.Length == 1 && type.NumIndices == 0;
+                            bool etaCapable = tc.TryEtaStructureConstructor(type.Name, out _);
+                            if (etaCapable != (projectionCapable && !type.IsRec))
+                            {
+                                etaFlagMismatches++;
+                                if (etaMismatchNames.Count < reportTop)
+                                    etaMismatchNames.Add(
+                                        $"{file.Names.Format(type.Name)} (lean isRec={type.IsRec}, ours eta={etaCapable})");
+                            }
+                        }
 
                         // The export states each recursor's K flag, so our derivation of it
                         // is checkable rather than merely plausible. Getting it wrong in the
@@ -1107,8 +1127,15 @@ public static class CheckExport
                           $"syntactically; {recursorsDefEq:N0} of them definitionally equal, " +
                           $"{recursorsMismatched - recursorsDefEq:N0} not");
         Console.WriteLine($"K flag disagreements {kFlagMismatches,5:N0}");
+        Console.WriteLine($"Eta flag disagreements {etaFlagMismatches,3:N0}   checked paths only; " +
+                          $"{unsupportedInductives:N0} trusted family blocks consumed Lean's isRec");
+        Console.WriteLine($"Structures {tc.StructureCount,7:N0}   projection-capable; " +
+                          $"{tc.EtaStructureCount:N0} eta-capable, " +
+                          $"{tc.StructureCount - tc.EtaStructureCount:N0} recursive eta-disabled");
         if (kMismatchNames.Count > 0)
             Console.WriteLine($"  {string.Join(", ", kMismatchNames)}");
+        if (etaMismatchNames.Count > 0)
+            Console.WriteLine($"  {string.Join(", ", etaMismatchNames)}");
         if (mismatches.Count > 0)
             Console.WriteLine($"  e.g. {string.Join(", ", mismatches)}");
 

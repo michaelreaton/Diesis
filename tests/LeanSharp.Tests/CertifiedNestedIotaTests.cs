@@ -88,7 +88,7 @@ public sealed class CertifiedNestedIotaTests
                 Arena.Forall(N("x"), Arena.BVar(0),
                     Arena.App(C(Box), Arena.BVar(1))));
             Tc.AddTrustedFamily(
-                [new TrustedTypeSpec(Box, [], boxType, 1, 0)],
+                [new TrustedTypeSpec(Box, [], boxType, 1, 0, false)],
                 [new TrustedCtorSpec(BoxMk, [], boxCtorType, Box, 0, 1, 1)],
                 []);
 
@@ -130,7 +130,7 @@ public sealed class CertifiedNestedIotaTests
             };
 
             Tc.AddTrustedFamily(
-                [new TrustedTypeSpec(Outer, [], Type0, 0, 0)],
+                [new TrustedTypeSpec(Outer, [], Type0, 0, 0, true)],
                 [
                     new TrustedCtorSpec(Leaf, [], C(Outer), Outer, 0, 0, 0),
                     new TrustedCtorSpec(Wrap, [], Arena.Forall(N("box"), boxOuter, C(Outer)),

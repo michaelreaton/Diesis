@@ -590,7 +590,7 @@ public sealed partial class TypeChecker
         ConstructorMeta? meta = FindConstructor(_a.ConstName(head));
         if (meta is null) return false;
         if (args.Count != meta.NumParams + meta.NumFields) return false;
-        if (!_structCtor.TryGetValue(meta.InductiveName.Value, out NameId sole) || sole != meta.Name)
+        if (!TryEtaStructureConstructor(meta.InductiveName, out NameId sole) || sole != meta.Name)
             return false;
 
         // Never eta-expand against another application of the same constructor: the two are
@@ -643,10 +643,10 @@ public sealed partial class TypeChecker
         (ExprId head, List<ExprId> _) = SpineOf(xType);
         if (_a.Kind(head) != ExprKind.Const) return false;
 
-        // _structCtor holds only single-constructor families without indices, which is
-        // exactly the restriction this rule needs: with indices, two inhabitants can sit
-        // over different indices and be different types.
-        if (!_structCtor.TryGetValue(_a.ConstName(head).Value, out NameId sole)) return false;
+        // The eta subset holds only nonrecursive single-constructor families without indices,
+        // which is exactly the restriction this rule needs: indexed families can have different
+        // inhabitant types, while recursive singleton inductives do not have definitional eta.
+        if (!TryEtaStructureConstructor(_a.ConstName(head), out NameId sole)) return false;
 
         ConstructorMeta? meta = FindConstructor(sole);
         if (meta is null || meta.NumFields != 0) return false;
