@@ -48,8 +48,8 @@ public sealed class TrustedFamilyTests
                     [new ConstructorDecl(Sub(name, "mk"), C(name))]),
                 Sub(name, "rec"));
 
-        public TrustedTypeSpec Type(string name, uint numIndices = 0)
-            => new(N(name), [], numIndices == 0 ? Small : Arrow(C("D"), Small), 0, numIndices);
+        public TrustedTypeSpec Type(string name, uint numIndices = 0, bool isRec = false)
+            => new(N(name), [], numIndices == 0 ? Small : Arrow(C("D"), Small), 0, numIndices, isRec);
 
         public TrustedCtorSpec Ctor(string ind, string ctor, uint cidx, ExprId type, uint fields)
             => new(Sub(ind, ctor), [], type, N(ind), cidx, 0, fields);
@@ -82,9 +82,11 @@ public sealed class TrustedFamilyTests
 
         Assert.True(f.Tc.TryStructureConstructor(f.N("A"), out NameId a));
         Assert.Equal(f.Sub("A", "mk"), a);
+        Assert.True(f.Tc.TryEtaStructureConstructor(f.N("A"), out _));
 
         Assert.True(f.Tc.TryStructureConstructor(f.N("B"), out NameId b));
         Assert.Equal(f.Sub("B", "mk"), b);
+        Assert.True(f.Tc.TryEtaStructureConstructor(f.N("B"), out _));
     }
 
     /// <summary>And a projection on such a member can be typed.</summary>

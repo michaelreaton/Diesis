@@ -181,13 +181,14 @@ public sealed class CertifiedRecursorCaseSpec(
 
 /// <summary>A type of a family admitted on the exporter's word.</summary>
 public sealed class TrustedTypeSpec(NameId name, NameId[] levelParams, ExprId type,
-    uint numParams, uint numIndices)
+    uint numParams, uint numIndices, bool isRec)
 {
     public NameId Name { get; } = name;
     public NameId[] LevelParams { get; } = levelParams;
     public ExprId Type { get; } = type;
     public uint NumParams { get; } = numParams;
     public uint NumIndices { get; } = numIndices;
+    public bool IsRec { get; } = isRec;
 }
 
 /// <summary>

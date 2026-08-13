@@ -612,6 +612,56 @@ wrong rule, which is [exactly how F-003 went wrong the first time](#f-003--a-ste
 
 ---
 
+### F-006 — Recursive structure eta is a termination policy, not projection support
+
+**Class:** KNOWN-INCOMPLETE · **Arbiter:** de facto (Lean 4.33.0-rc1) · **Status:** aligned
+
+Lean has two separate facts about a single-constructor type without indices: its fields may be
+projected, and it may be eligible for definitional structure eta. LeanSharp represented both facts
+with one constructor registry. That was correct for nonrecursive structures, but it also authorized
+eta for recursive singleton inductives such as `PSet`:
+
+```lean
+inductive PSet : Type (u + 1)
+  | mk (α : Type u) (A : α → PSet) : PSet
+```
+
+Pinned Lean accepts `mk x.Type x.Func = x` only after cases on `x`; `rfl` rejects it. The same
+experiment accepts `rfl` for a nonrecursive singleton inductive and rejects it for a recursive
+structure. A fieldless member of a recursive mutual block is rejected too. The export already
+records the exact gate as `isRec` on each inductive type.
+
+The distinction is about implemented definitional equality, not projection validity. Recursive
+values still have projections, and removing them would break both inference and reduction. The
+repair therefore keeps one structure record with two fields: the sole constructor and whether eta
+is allowed. Projection consumers use the constructor unconditionally; all six eta consumers use
+the gate: optimized equality, its unit-like case, optimized recursor-major expansion, reference
+equality, its unit-like case, and reference recursor-major expansion. Checked ordinary and mutual
+families derive the gate from their validated recursion metadata and compare it with Lean's
+exported `isRec`; trusted and nested families consume the exported bit directly.
+
+This is **not** classified as an unsoundness bug. Reassembling a recursive value from its
+projections is extensionally valid, but Lean deliberately does not use that equality as a
+definitional reduction rule because it can expand forever. LeanSharp's broader approximation was
+sound yet operationally worse, so the observed `TRUE`/`EXHAUSTED` boundary is a de facto
+completeness-policy difference.
+
+`ZFSet.mem_range` exposed the consequence. Raising the definitional-equality depth limit from
+100,000 to 150,000 and 200,000 grew work linearly rather than approaching a verdict:
+
+| depth limit | fuel | traversal steps | target time |
+|---:|---:|---:|---:|
+| 100,000 | 21,835,371 | 42,470,198 | 22.9 s |
+| 150,000 | 32,752,239 | 63,703,888 | 57.2 s |
+| 200,000 | 43,668,558 | 84,936,572 | 79.4 s |
+
+The stack histogram stayed in a stable `IsDefEqCore` / spine / argument / binder cycle, and the
+deepest compared pair grew another projection layer on every pass. With recursive eta disabled,
+the same trusted-prefix target answers at depth 40 using 4,384 fuel, 6,941 traversal steps, and
+4 ms. A higher global depth limit would only have postponed the same exhaustion.
+
+---
+
 ## 10. Reproducibility contract
 
 Every published result carries, and CI enforces the presence of:

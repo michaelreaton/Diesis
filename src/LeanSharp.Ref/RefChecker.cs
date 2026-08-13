@@ -190,7 +190,7 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
             bool isCtorApp = _a.Kind(mh2) == ExprKind.Const
                           && _meta.FindConstructor(_a.ConstName(mh2)) is not null;
 
-            if (!isCtorApp && _meta.TryStructureConstructor(rec.InductiveName, out NameId sole)
+            if (!isCtorApp && _meta.TryEtaStructureConstructor(rec.InductiveName, out NameId sole)
                 && _meta.FindConstructor(sole) is { } sm)
             {
                 try
@@ -438,6 +438,9 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         if (TryStructEta(nx, ny, out ExprId ex)) return IsDefEq(nx, ex);
         if (TryStructEta(ny, nx, out ExprId ey)) return IsDefEq(ey, ny);
 
+        // Degenerate structure eta has no constructor application to trigger the rule above.
+        if (IsDefEqUnitLike(nx, ny)) return true;
+
         // A stuck projection is a normal form. Two of them are equal when they take the same
         // field of equal targets, and the target is a strict subterm so this terminates.
         if (kx == ExprKind.Proj && ky == ExprKind.Proj
@@ -504,7 +507,7 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
 
         ConstructorMeta? meta = _meta.FindConstructor(_a.ConstName(head));
         if (meta is null || args.Count != meta.NumParams + meta.NumFields) return false;
-        if (!_meta.TryStructureConstructor(meta.InductiveName, out NameId sole) || sole != meta.Name)
+        if (!_meta.TryEtaStructureConstructor(meta.InductiveName, out NameId sole) || sole != meta.Name)
             return false;
 
         (ExprId otherHead, List<ExprId> _) = Spine(other);
@@ -524,6 +527,27 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
 
         expanded = rebuilt;
         return true;
+    }
+
+    private bool IsDefEqUnitLike(ExprId x, ExprId y)
+    {
+        ExprId xType;
+        try { xType = Whnf(Infer(x)); }
+        catch (TypeCheckException) { return false; }
+
+        (ExprId head, List<ExprId> _) = Spine(xType);
+        if (_a.Kind(head) != ExprKind.Const
+            || !_meta.TryEtaStructureConstructor(_a.ConstName(head), out NameId sole))
+            return false;
+
+        ConstructorMeta? meta = _meta.FindConstructor(sole);
+        if (meta is null || meta.NumFields != 0) return false;
+
+        ExprId yType;
+        try { yType = Infer(y); }
+        catch (TypeCheckException) { return false; }
+
+        return IsDefEq(xType, yType);
     }
 
     private bool IsProofOf(ExprId e, out ExprId type)

@@ -5,8 +5,15 @@ namespace LeanSharp;
 
 public sealed partial class TypeChecker
 {
-    /// <summary>Inductive name to its sole constructor, for the single-constructor families.</summary>
-    private readonly Dictionary<int, NameId> _structCtor = [];
+    private readonly record struct StructureInfo(NameId Constructor, bool SupportsEta);
+
+    /// <summary>Projection and eta metadata for single-constructor families without indices.</summary>
+    /// <remarks>
+    /// Recursive single-constructor inductives support projections, but Lean does not apply
+    /// definitional structure eta to them. Keeping both facts in one record preserves projection
+    /// typing and reduction without allowing the two registries to drift apart.
+    /// </remarks>
+    private readonly Dictionary<int, StructureInfo> _structures = [];
 
     private NameId _quotMk = NameId.Anonymous;
     private NameId _quotLift = NameId.Anonymous;
@@ -27,8 +34,8 @@ public sealed partial class TypeChecker
         _quotInd = ind;
     }
 
-    internal void RegisterStructure(NameId inductiveName, NameId ctorName)
-        => _structCtor[inductiveName.Value] = ctorName;
+    internal void RegisterStructure(NameId inductiveName, NameId ctorName, bool supportsEta)
+        => _structures[inductiveName.Value] = new StructureInfo(ctorName, supportsEta);
 
     // ---- accessors for the reference kernel ------------------------------
     //
@@ -37,7 +44,41 @@ public sealed partial class TypeChecker
     // strategy. Duplicating that would test the copy rather than the kernel.
 
     public bool TryStructureConstructor(NameId inductiveName, out NameId ctorName)
-        => _structCtor.TryGetValue(inductiveName.Value, out ctorName);
+    {
+        if (_structures.TryGetValue(inductiveName.Value, out StructureInfo info))
+        {
+            ctorName = info.Constructor;
+            return true;
+        }
+
+        ctorName = default;
+        return false;
+    }
+
+    public bool TryEtaStructureConstructor(NameId inductiveName, out NameId ctorName)
+    {
+        if (_structures.TryGetValue(inductiveName.Value, out StructureInfo info) && info.SupportsEta)
+        {
+            ctorName = info.Constructor;
+            return true;
+        }
+
+        ctorName = default;
+        return false;
+    }
+
+    public int StructureCount => _structures.Count;
+
+    public int EtaStructureCount
+    {
+        get
+        {
+            int count = 0;
+            foreach (StructureInfo info in _structures.Values)
+                if (info.SupportsEta) count++;
+            return count;
+        }
+    }
 
     public bool IsQuotMk(NameId name) => !_quotMk.IsAnonymous && name == _quotMk;
 
@@ -84,9 +125,11 @@ public sealed partial class TypeChecker
             throw new TypeCheckException(
                 $"projection expects a value of the structure it names (#{structName.Value})");
 
-        if (!_structCtor.TryGetValue(structName.Value, out NameId ctorName))
+        if (!_structures.TryGetValue(structName.Value, out StructureInfo structure))
             throw new TypeCheckException(
                 $"#{structName.Value} is not a single-constructor type and has no projections");
+
+        NameId ctorName = structure.Constructor;
 
         ConstantInfo ctor = _env.Get(ctorName);
         ConstructorMeta meta = _ctorMeta[ctorName.Value];

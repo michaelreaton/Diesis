@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="lean-sharp-memory-id" content="LS-CONTINUANCE-001">
   <meta name="status" content="active">
-  <meta name="updated" content="2026-08-12">
+  <meta name="updated" content="2026-08-13">
   <title>LeanSharp continuance and next-improvement loop</title>
 </head>
 <body>
   <header>
     <p><a href="index.html">Project memory</a></p>
     <h1>Continuance and next-improvement loop</h1>
-    <p><strong>Status:</strong> active. <strong>Updated:</strong> 2026-08-12.</p>
+    <p><strong>Status:</strong> active. <strong>Updated:</strong> 2026-08-13.</p>
   </header>
 
   <main>
@@ -274,6 +274,53 @@
       </ul>
       <p><strong>Acceptance:</strong> focused Release tests and all 333 Release tests pass; the no-suppression gate and focused formatting check pass; a 25,000-declaration smoke run remains clean; and the non-stopping full run proves that all six independent roots are emitted with exact indexes while 83 cascades remain suppressed from live root output.</p>
       <p><strong>Next bounded target:</strong> replay and measure <code>ZFSet.mem_range</code> at index 322,481. The four later depth roots suggest a shared depth-policy or reduction-shape question, but cycle 10 does not infer one fix from five names.</p>
+    </section>
+
+    <section id="cycle-11">
+      <h2>Cycle 11 — align recursive structure eta with Lean</h2>
+      <p><strong>Status:</strong> complete; the stock-budget authoritative prefix accepted the target.</p>
+      <p><strong>Decision:</strong> an exact Claude Opus 5 consultation selected <code>ZFSet.mem_range</code>, the first of cycle 10's five depth roots, for measurement. Raising the definitional-equality depth limit from 100,000 to 150,000 and 200,000 increased fuel, traversal, elapsed time, and the eta/projection stack cycle linearly. No calibrated limit could turn that shape into a verdict.</p>
+      <h3>Diagnosis</h3>
+      <p>The depth-limit pair was a growing reassembly of <code>PSet</code>. LeanSharp used one registry for two different capabilities: a single-constructor type could be projected, and it could be eta-expanded into its constructor applied to those projections. Pinned Lean 4.33.0-rc1 accepts definitional eta for nonrecursive singleton inductives and structures but rejects it for recursive ones, including a fieldless member of a recursive mutual block. The export already carries Lean's exact family-level decision as <code>isRec</code>.</p>
+      <p>This is <strong>KNOWN-INCOMPLETE</strong> under the de facto arbiter, not a soundness bug. Reassembling a recursive value is extensionally valid; the problem is using it as a definitional rule when it grows the comparison forever. Recursive types must remain projection-capable.</p>
+      <h3>Implementation</h3>
+      <ul>
+        <li>Store the sole constructor and eta eligibility together, so projection and eta metadata cannot desynchronize.</li>
+        <li>Keep projections for every singleton family without indices; enable eta only for nonrecursive families.</li>
+        <li>Apply the gate to all six consumers in the optimized and reference kernels: equality, fieldless/unit-like equality, and recursor-major expansion in each.</li>
+        <li>Derive recursion on checked ordinary and mutual paths, compare it with Lean's exported <code>isRec</code>, and consume the exported bit directly for trusted/nested families.</li>
+        <li>Invalidate caches after trusted structure metadata becomes available.</li>
+        <li>Report projection-capable, eta-capable, and recursive eta-disabled counts; label the derived/export comparison as checked-path-only and report trusted blocks separately.</li>
+      </ul>
+      <h3>Measured result</h3>
+      <table>
+        <thead><tr><th>target configuration</th><th>verdict</th><th>depth</th><th>fuel</th><th>traversal</th><th>target time</th></tr></thead>
+        <tbody>
+          <tr><td>old kernel, limit 100,000</td><td>EXHAUSTED</td><td>100,000</td><td>21,835,371</td><td>42,470,198</td><td>22.9 s</td></tr>
+          <tr><td>old kernel, limit 150,000</td><td>EXHAUSTED</td><td>150,000</td><td>32,752,239</td><td>63,703,888</td><td>57.2 s</td></tr>
+          <tr><td>old kernel, limit 200,000</td><td>EXHAUSTED</td><td>200,000</td><td>43,668,558</td><td>84,936,572</td><td>79.4 s</td></tr>
+          <tr><td>recursive eta disabled</td><td>TRUE</td><td>40</td><td>4,384</td><td>6,941</td><td>3 ms</td></tr>
+        </tbody>
+      </table>
+      <p>The final 25,000-declaration Release smoke verifies 24,125 definitions/theorems/opaques with zero failures and zero budget exhaustion. Checked inductive paths have zero eta-flag disagreements; 767 types are projection-capable, 765 eta-capable, and 2 recursive eta-disabled. Nine trusted family blocks consume Lean's exported <code>isRec</code> without pretending that path is an independent comparison.</p>
+      <p><strong>Authoritative proof:</strong> the reviewed Release candidate replayed the export from declaration 1 and stopped exactly after accepting <code>ZFSet.mem_range</code> at index 322,481. The target used 4,382 fuel, 6,844 traversal steps, 4 ms, and no recursive eta reassembly. The prefix verified 316,391 declarations, explicitly assumed 466, and recorded 0 failures and 0 budget exhaustion in 6,837.3 seconds wall time and 5,825.9 CPU seconds. Maximum definitional-equality depth was 111 under the unchanged 100,000 limit. Checked inductive paths had 0 eta-flag disagreements; 5,261 structures were projection-capable, 5,231 eta-capable, and 30 recursive eta-disabled.</p>
+      <h3>Verification and surface coverage</h3>
+      <ul>
+        <li><strong>Affected and verified:</strong> optimized definitional equality and iota, reference definitional equality and iota, ordinary/mutual/trusted inductive admission, projection inference/reduction, export-to-trusted metadata, CLI conformance reporting, regression tests, and conformance/project-memory documentation.</li>
+        <li><strong>Not affected:</strong> the NDJSON format and reader, term/level storage, arithmetic acceleration, authentication, billing, deployment, and persisted application state.</li>
+        <li><strong>Lifecycle:</strong> phone cold start, background/resume, lock, stale use, offline/cellular limits, short network drops, and recovery are inapplicable to a local proof-kernel CLI. Interrupted-process recovery remains the relevant analogue; streamed indexed roots and ignored raw logs retain the evidence.</li>
+        <li><strong>Tests:</strong> 341/341 Release tests pass with zero compiler, analyzer, or nullable warnings; the no-suppression gate passes. New calibration covers both eta directions, positive and negative unit-like eta, depth 64, projection preservation, recursive/nonrecursive recursor majors, ordinary and mutual derivation, trusted flags, mixed recursive blocks, and optimized/reference parity.</li>
+      </ul>
+      <h3>Implementation plan</h3>
+      <ol>
+        <li><strong>Complete:</strong> select the first complete-run depth root with an independent exact Opus 5 review.</li>
+        <li><strong>Complete:</strong> measure depth 100,000/150,000/200,000 and capture the deepest comparison shape.</li>
+        <li><strong>Complete:</strong> reproduce the recursive-eta boundary in pinned Lean and separate projection support from eta eligibility.</li>
+        <li><strong>Complete:</strong> cover every admission and eta consumer in both kernels, then iterate on an exact Opus 5 diff review.</li>
+        <li><strong>Complete:</strong> pass focused tests, all 341 Release tests, the no-suppression gate, the exact trusted-prefix target, and the 25,000-declaration smoke.</li>
+        <li><strong>Complete:</strong> replay authoritatively from declaration 1 through <code>ZFSet.mem_range</code> at index 322,481 with zero failures and zero budget exhaustion.</li>
+      </ol>
+      <p><strong>Acceptance:</strong> all 341 Release tests and the no-suppression gate pass, and the authoritative prefix reaches and accepts index 322,481 with zero earlier failures or budget exhaustion. The previous depth-100,000 root now completes at depth 111.</p>
     </section>
 
     <section id="provenance">
