@@ -64,9 +64,12 @@ dotnet build src/LeanSharp.Cli -c Release
 | `LEANSHARP_CROSSCHECK=1` | second pass with the naive kernel |
 
 **Read the observability output before doing anything else.** A run prints a heartbeat every
-25,000 declarations and names every declaration over `LEANSHARP_SLOW`, with its step count, as it
-happens. A healthy corpus is nearly silent; one in trouble explains itself in the first minute.
-This exists because a Mathlib run once spent twelve hours printing three lines.
+25,000 declarations. Every budget root and every non-cascade failure is streamed with its
+one-based declaration index, so an interrupted run still leaves directly targetable evidence.
+Slow declarations stream while they belong to a rolling top 40 by duration; a later, slower
+declaration therefore remains visible after the first 40. A healthy corpus is nearly silent; one
+in trouble explains itself while it is still running. This exists because a Mathlib run once spent
+twelve hours printing three lines and another was killed before its summary.
 
 ---
 
