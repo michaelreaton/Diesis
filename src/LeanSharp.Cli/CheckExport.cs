@@ -187,7 +187,7 @@ public static class CheckExport
         }
     }
 
-    /// <summary>Writes the first actionable failure and first budget exhaustion as they happen.</summary>
+    /// <summary>Writes every actionable failure and budget exhaustion as they happen.</summary>
     /// <remarks>
     /// A missing declaration causes dependent declarations to fail too. Those cascades are useful
     /// in the final histogram but are not candidates for the first actionable failure.
@@ -197,28 +197,96 @@ public static class CheckExport
         private bool _reportedFailure;
         private bool _reportedBudget;
 
-        public void ReportFailure(string declaration, string reason)
+        public void ReportFailure(
+            string declaration,
+            string reason,
+            int declarationIndex,
+            int declarationCount)
         {
-            if (_reportedFailure)
-                return;
-
             string cause = CauseOf(reason);
             if (cause == CascadeCause)
                 return;
 
-            output.WriteLine($"  !! FIRST FAILURE: {declaration} [{cause}] {Truncate(reason)}");
+            string label = _reportedFailure ? "FAILURE ROOT" : "FIRST FAILURE";
+            output.WriteLine(
+                $"  !! {label}: {declaration} index={declarationIndex}/{declarationCount} " +
+                $"[{cause}] {Truncate(reason)}");
             output.Flush();
             _reportedFailure = true;
         }
 
-        public void ReportBudget(string declaration, string reason)
+        public void ReportBudget(
+            string declaration,
+            string reason,
+            int declarationIndex,
+            int declarationCount)
         {
-            if (_reportedBudget)
-                return;
-
-            output.WriteLine($"  !! FIRST BUDGET EXHAUSTION: {declaration} {Truncate(reason)}");
+            string label = _reportedBudget ? "BUDGET ROOT" : "FIRST BUDGET EXHAUSTION";
+            output.WriteLine(
+                $"  !! {label}: {declaration} index={declarationIndex}/{declarationCount} " +
+                Truncate(reason));
             output.Flush();
             _reportedBudget = true;
+        }
+    }
+
+    /// <summary>
+    /// Streams the first slow declarations and any later declaration that enters the rolling top set.
+    /// </summary>
+    public sealed class SlowDeclarationReporter(TextWriter output, int capacity)
+    {
+        private readonly List<long> _topMilliseconds = capacity > 0
+            ? new List<long>(capacity)
+            : throw new ArgumentOutOfRangeException(nameof(capacity));
+
+        public int Count { get; private set; }
+        public long TotalMilliseconds { get; private set; }
+
+        public void Report(
+            long milliseconds,
+            long traverseSteps,
+            string declaration,
+            int declarationIndex,
+            int declarationCount)
+        {
+            Count++;
+            TotalMilliseconds += milliseconds;
+
+            bool enteredTopSet;
+            if (_topMilliseconds.Count < capacity)
+            {
+                _topMilliseconds.Add(milliseconds);
+                enteredTopSet = true;
+            }
+            else
+            {
+                int shortestIndex = 0;
+                for (int i = 1; i < _topMilliseconds.Count; i++)
+                {
+                    if (_topMilliseconds[i] < _topMilliseconds[shortestIndex])
+                        shortestIndex = i;
+                }
+
+                enteredTopSet = milliseconds > _topMilliseconds[shortestIndex];
+                if (enteredTopSet)
+                    _topMilliseconds[shortestIndex] = milliseconds;
+            }
+
+            if (enteredTopSet)
+            {
+                output.WriteLine(
+                    $"  SLOW {milliseconds / 1000.0,7:F1}s  {traverseSteps,14:N0} steps  " +
+                    $"{declaration} index={declarationIndex}/{declarationCount}");
+                output.Flush();
+            }
+
+            if (Count == capacity)
+            {
+                output.WriteLine(
+                    $"  SLOW ... rolling top {capacity} is full; " +
+                    "later declarations print only when they enter it");
+                output.Flush();
+            }
         }
     }
 
@@ -438,9 +506,7 @@ public static class CheckExport
             Console.WriteLine($"  naming declarations slower than {slowMs:N0} ms");
         }
 
-        const int slowReportLimit = 40;
-        int slowCount = 0;
-        long slowMsTotal = 0;
+        var slowDeclarations = new SlowDeclarationReporter(Console.Out, capacity: 40);
 
         foreach (ExportedDeclaration decl in file.Declarations)
         {
@@ -730,14 +796,22 @@ public static class CheckExport
                 // "rejected" — it is the EXHAUSTED of the four-valued answer — and a verdict
                 // nobody can attribute to a declaration is not a result anyone can act on.
                 // These also do not enter the environment, so they head their own cascades.
-                firstProblems.ReportBudget(declarationName, ex.Message);
+                firstProblems.ReportBudget(
+                    declarationName,
+                    ex.Message,
+                    seen + 1,
+                    file.Declarations.Count);
                 budgetNames.Add(declarationName);
             }
             catch (InductiveException ex)
             {
                 failed++;
                 declarationVerdict = DeclarationVerdict.Failed;
-                firstProblems.ReportFailure(declarationName, ex.Message);
+                firstProblems.ReportFailure(
+                    declarationName,
+                    ex.Message,
+                    seen + 1,
+                    file.Declarations.Count);
                 Categorize(declarationName, ex.Message);
                 if (failures.Count < reportTop)
                     failures.Add((declarationName, Truncate(ex.Message) + "  <- " + TopFrame(ex)));
@@ -746,7 +820,11 @@ public static class CheckExport
             {
                 failed++;
                 declarationVerdict = DeclarationVerdict.Failed;
-                firstProblems.ReportFailure(declarationName, ex.Message);
+                firstProblems.ReportFailure(
+                    declarationName,
+                    ex.Message,
+                    seen + 1,
+                    file.Declarations.Count);
 
                 // When a named declaration is being traced, print the two types that failed
                 // to match. The message alone never says enough to act on.
@@ -787,7 +865,11 @@ public static class CheckExport
                 failed++;
 
                 declarationVerdict = DeclarationVerdict.Failed;
-                firstProblems.ReportFailure(declarationName, ex.Message);
+                firstProblems.ReportFailure(
+                    declarationName,
+                    ex.Message,
+                    seen + 1,
+                    file.Declarations.Count);
                 Categorize(declarationName, ex.Message);
                 if (failures.Count < reportTop)
                     failures.Add((declarationName, Truncate(ex.Message) + "  <- " + TopFrame(ex)));
@@ -824,14 +906,12 @@ public static class CheckExport
             long declMs = sw.ElapsedMilliseconds - declStartMs;
             if (declMs >= slowMs)
             {
-                slowCount++;
-                slowMsTotal += declMs;
-                if (slowCount <= slowReportLimit)
-                    Console.WriteLine(
-                        $"  SLOW {declMs / 1000.0,7:F1}s  {tc.TraverseStepsThisDeclaration,14:N0} steps  " +
-                        $"{declarationName}");
-                else if (slowCount == slowReportLimit + 1)
-                    Console.WriteLine($"  SLOW ... further slow declarations counted but not listed");
+                slowDeclarations.Report(
+                    declMs,
+                    tc.TraverseStepsThisDeclaration,
+                    declarationName,
+                    seen + 1,
+                    file.Declarations.Count);
             }
 
             sharingProbe.CompleteTarget(
@@ -883,10 +963,11 @@ public static class CheckExport
         // How much of the run was the tail. On `Lean` one declaration is 37% of all traversal
         // work, so an average over the corpus is mostly a statement about that declaration —
         // this line is what makes that visible without reading a profile.
-        if (slowCount > 0)
-            Console.WriteLine($"Slow      {slowCount,7:N0}   declarations over {slowMs:N0} ms, " +
-                              $"{slowMsTotal / 1000.0:N1}s of {sw.Elapsed.TotalSeconds:N1}s total " +
-                              $"({100.0 * slowMsTotal / Math.Max(sw.ElapsedMilliseconds, 1):F1}%)");
+        if (slowDeclarations.Count > 0)
+            Console.WriteLine($"Slow      {slowDeclarations.Count,7:N0}   declarations over {slowMs:N0} ms, " +
+                              $"{slowDeclarations.TotalMilliseconds / 1000.0:N1}s of " +
+                              $"{sw.Elapsed.TotalSeconds:N1}s total " +
+                              $"({100.0 * slowDeclarations.TotalMilliseconds / Math.Max(sw.ElapsedMilliseconds, 1):F1}%)");
         Console.WriteLine($"Chain     {tc.LongestNatChainAccepted,7:N0}   longest successor run any " +
                           $"ACCEPTED declaration walked" +
                           (tc.LongestNatChainAcceptedName.IsAnonymous
@@ -1000,7 +1081,7 @@ public static class CheckExport
             Console.WriteLine("  producer: discarded with its declaration's scratch");
         }
         if (budgetNames.Count > 0)
-            Console.WriteLine($"  {string.Join(", ", budgetNames.GetRange(0, Math.Min(12, budgetNames.Count)))}");
+            Console.WriteLine($"  {string.Join(", ", budgetNames)}");
         // CPU time alongside wall clock. Wall clock on a machine running other work has been
         // swinging 403-957s across identical runs, which is too noisy to judge a change by; CPU
         // time is far less sensitive to contention and is the number to compare.

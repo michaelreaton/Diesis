@@ -24,11 +24,11 @@
         <dt>Inherited baseline</dt>
         <dd><code>main</code> at <code>5fa1b49</code>; 257 tests; zero warnings; Init and Lean corpora complete with zero failures and zero exhausted declarations.</dd>
         <dt>Current working proof</dt>
-        <dd>332 Release tests pass; pure mutual families and certified nested iota for <code>Lean.Syntax</code> are checked. The authoritative Mathlib replay is clean through declaration 229,405, including cycle 8’s application-telescope target and cycle 9’s monoidal-localization target. The production default remains finite and exact stop targeting works for printable export names.</dd>
+        <dd>333 Release tests pass; pure mutual families and certified nested iota for supported direct containers are checked. A stock-default, non-stopping replay has classified all 690,186 Mathlib declarations and recorded every independent failure or budget root with its exact index. The production defaults remain finite and exact stop targeting works for printable export names.</dd>
         <dt>Staged evidence</dt>
         <dd><code>C:\ml4\mathlib.ndjson</code>, 6,056,909,117 bytes, 690,186 declarations, Lean 4.33.0-rc1 export format 3.1.0. Do not regenerate.</dd>
         <dt>Trust debt</dt>
-        <dd>32 nesting-involved inductive families remain admitted: 19 nested, 11 nested with certified iota whose derivation remains trusted, and 2 nested-and-mutual. The 7 pure mutual families have moved off the trusted path, pending the active full-corpus gate.</dd>
+        <dd>38 nesting-involved inductive families remain admitted: 20 nested, 16 nested with certified iota whose derivation remains trusted, and 2 nested-and-mutual. The full replay reported 6,697 checked inductives, 5,331 byte-identical generated recursors, 1,366 definitionally equal recursors, 0 recursor disagreements, and 0 K-flag disagreements.</dd>
       </dl>
     </section>
 
@@ -242,6 +242,38 @@
         <li><strong>Complete:</strong> 332 Release tests pass, and the authoritative prefix accepts declaration 229,405 with no earlier failure or exhaustion.</li>
       </ol>
       <p><strong>Acceptance:</strong> all Release tests pass with zero warnings, and an exact-stop authoritative replay accepts declaration 229,405 with no earlier failure or exhaustion.</p>
+    </section>
+
+    <section id="cycle-10">
+      <h2>Cycle 10 — complete full-run observability</h2>
+      <p><strong>Status:</strong> complete; the stock-default full-corpus replay finished naturally.</p>
+      <p><strong>Decision:</strong> an exact Claude Opus 5 review selected full-run observability as the next bounded improvement. The previous checker printed only the first failure, the first budget exhaustion, and the first 40 slow declarations. A killed or late-failing run therefore discarded independent roots and the most useful tail evidence. Resume infrastructure and speculative kernel optimization were deferred until one authoritative run could classify the entire corpus.</p>
+      <h3>Implementation</h3>
+      <ul>
+        <li>Stream and flush every non-cascade failure and every budget root, labeling the first of each class and including the one-based <code>index/current-total</code>.</li>
+        <li>Retain unknown-constant cascade suppression for live root output while preserving every failure in the final histogram.</li>
+        <li>Replace the fixed first-40 slow list with a bounded rolling top 40: the first 40 print immediately, then a later declaration prints only when it displaces the current shortest member.</li>
+        <li>Print the complete budget-root name list in the final summary.</li>
+      </ul>
+      <p><strong>Authoritative run:</strong> the Release checker processed the 6,056,909,117-byte <code>C:\ml4\mathlib.ndjson</code> export from declaration 1 through all 690,186 declarations with no <code>LEANSHARP_*</code> overrides, stop target, or declaration limit. It completed with expected exit 1 after 14,691.8 seconds elapsed and 13,915.6 CPU seconds. Peak working set was 14,145,200,128 bytes (13.17 GiB). The checker verified 683,369 declarations, explicitly assumed 476, recorded 84 failures and 5 budget exhaustions, and classified 83 of the failures as downstream unknown-constant cascades.</p>
+      <h3>Complete independent-root inventory</h3>
+      <ol>
+        <li><code>ZFSet.mem_range</code>, index 322,481 — definitional equality depth limit 100,000.</li>
+        <li><code>MvQPF.recF_eq</code>, index 338,170 — definitional equality depth limit 100,000.</li>
+        <li><code>_private.Batteries.Data.Char.Basic.0.Char.of_any_eq_false_aux._proof_1_15</code>, index 418,069 — argument type mismatch, classified as a likely missing iota reduction.</li>
+        <li><code>PSet.rank.eq_def</code>, index 425,639 — definitional equality depth limit 100,000.</li>
+        <li><code>WType.toNat.eq_def</code>, index 644,650 — definitional equality depth limit 100,000.</li>
+        <li><code>WType.toList.eq_def</code>, index 673,945 — definitional equality depth limit 100,000.</li>
+      </ol>
+      <p><strong>Tail evidence retained:</strong> 875 declarations exceeded one second and consumed 8,137.5 of 14,576.3 checker seconds. Late entrants that the old first-40 list would have hidden include <code>CategoryTheory.BraidedCategory.ofBifunctor.Reverse.firstMap2_app_app_app</code> at index 519,267 (460.9 seconds, 1,347,886,273 traversal steps), the three-declaration <code>SheafOfModules.overFunctorMap</code> cluster at indexes 630,792–630,794 (93.9, 98.5, and 50.3 seconds), and <code>AlgebraicGeometry.Scheme.Modules.pushforwardId_hom_app_app</code> at index 681,438 (81.6 seconds). The two worst accepted declarations overall remained cycle 8’s 1,953,516,798-step target and cycle 9’s 1,670,092,985-step target.</p>
+      <h3>Verification and surface coverage</h3>
+      <ul>
+        <li><strong>Affected and verified:</strong> CLI progress/output contract, focused observability tests, Release solution suite, and operator documentation.</li>
+        <li><strong>Not affected:</strong> kernel checking semantics, export loader and data format, reference checker, packaging, deployment, authentication, billing, and persisted application state.</li>
+        <li><strong>Lifecycle:</strong> mobile cold start, resume, stale, offline, drop, and recovery are inapplicable because this is a local CLI process with streamed text output. Interrupted-process recovery is the affected analogue; flushed indexed roots and rolling slow entries preserve actionable evidence without requiring a final summary.</li>
+      </ul>
+      <p><strong>Acceptance:</strong> focused Release tests and all 333 Release tests pass; the no-suppression gate and focused formatting check pass; a 25,000-declaration smoke run remains clean; and the non-stopping full run proves that all six independent roots are emitted with exact indexes while 83 cascades remain suppressed from live root output.</p>
+      <p><strong>Next bounded target:</strong> replay and measure <code>ZFSet.mem_range</code> at index 322,481. The four later depth roots suggest a shared depth-policy or reduction-shape question, but cycle 10 does not infer one fix from five names.</p>
     </section>
 
     <section id="provenance">

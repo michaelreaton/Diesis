@@ -246,33 +246,58 @@ public sealed class CheckExportObservabilityTests
     }
 
     [Fact]
-    public void First_failure_is_immediate_actionable_and_one_shot()
+    public void Failures_stream_each_independent_root_with_its_index()
     {
         var output = new StringWriter { NewLine = "\n" };
         var reporter = new CheckExport.FirstProblemReporter(output);
 
-        reporter.ReportFailure("Dependent.cascade", "Unknown constant Root.failure");
-        reporter.ReportFailure("Root.failure", "Value does not have its declared type");
-        reporter.ReportFailure("Later.failure", "Expected a type");
+        reporter.ReportFailure("Dependent.cascade", "Unknown constant Root.failure", 1, 4);
+        reporter.ReportFailure("Root.failure", "Value does not have its declared type", 2, 4);
+        reporter.ReportFailure("Another.cascade", "Unknown constant Root.failure", 3, 4);
+        reporter.ReportFailure("Later.failure", "Expected a type", 4, 4);
 
         Assert.Equal(
-            "  !! FIRST FAILURE: Root.failure [value does not match declared type] " +
-            "Value does not have its declared type\n",
+            "  !! FIRST FAILURE: Root.failure index=2/4 [value does not match declared type] " +
+            "Value does not have its declared type\n" +
+            "  !! FAILURE ROOT: Later.failure index=4/4 [expected a type] Expected a type\n",
             output.ToString());
     }
 
     [Fact]
-    public void First_budget_exhaustion_names_the_declaration_and_is_one_shot()
+    public void Budget_exhaustions_stream_each_root_with_its_index()
     {
         var output = new StringWriter { NewLine = "\n" };
         var reporter = new CheckExport.FirstProblemReporter(output);
 
-        reporter.ReportBudget("Slow.first", "The type checker exceeded its traversal budget.");
-        reporter.ReportBudget("Slow.second", "The type checker exceeded its budget.");
+        reporter.ReportBudget("Slow.first", "The type checker exceeded its traversal budget.", 5, 10);
+        reporter.ReportBudget("Slow.second", "The type checker exceeded its budget.", 9, 10);
 
         Assert.Equal(
             "  !! FIRST BUDGET EXHAUSTION: Slow.first " +
-            "The type checker exceeded its traversal budget.\n",
+            "index=5/10 The type checker exceeded its traversal budget.\n" +
+            "  !! BUDGET ROOT: Slow.second index=9/10 " +
+            "The type checker exceeded its budget.\n",
+            output.ToString());
+    }
+
+    [Fact]
+    public void Late_slow_declaration_prints_when_it_enters_the_rolling_top_set()
+    {
+        var output = new StringWriter { NewLine = "\n" };
+        var reporter = new CheckExport.SlowDeclarationReporter(output, capacity: 2);
+
+        reporter.Report(1_000, 10, "Early.one", 1, 4);
+        reporter.Report(2_000, 20, "Early.two", 2, 4);
+        reporter.Report(900, 9, "Late.fast", 3, 4);
+        reporter.Report(3_000, 30, "Late.slowest", 4, 4);
+
+        Assert.Equal(4, reporter.Count);
+        Assert.Equal(6_900, reporter.TotalMilliseconds);
+        Assert.Equal(
+            "  SLOW     1.0s              10 steps  Early.one index=1/4\n" +
+            "  SLOW     2.0s              20 steps  Early.two index=2/4\n" +
+            "  SLOW ... rolling top 2 is full; later declarations print only when they enter it\n" +
+            "  SLOW     3.0s              30 steps  Late.slowest index=4/4\n",
             output.ToString());
     }
 }
