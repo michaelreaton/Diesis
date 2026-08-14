@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="plan-id" content="2026-08-13-enforce-process-memory-ceiling">
   <meta name="plan-date" content="2026-08-13">
-  <meta name="plan-status" content="proposed">
+  <meta name="plan-status" content="approved">
   <meta name="plan-version" content="1">
   <meta name="plan-source" content="agent">
   <title>Enforce cross-platform process memory ceilings</title>
@@ -24,10 +24,10 @@
   </style>
 </head>
 <body>
-  <main id="plan" data-plan-id="2026-08-13-enforce-process-memory-ceiling" data-plan-date="2026-08-13" data-status="proposed">
+  <main id="plan" data-plan-id="2026-08-13-enforce-process-memory-ceiling" data-plan-date="2026-08-13" data-status="approved">
     <header>
       <h1>Enforce cross-platform process memory ceilings</h1>
-      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="proposed">Proposed</data></span><span><strong>Source:</strong> agent</span></p>
+      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="approved">Approved</data></span><span><strong>Source:</strong> agent</span></p>
       <p class="edit-note">The plan must be approved and merged before implementation starts. Keep metadata, evidence, and status synchronized.</p>
     </header>
 
@@ -77,7 +77,7 @@
       <li>Linux <code>RLIMIT_AS</code> makes <code>brk</code>/<code>mmap</code> fail at the virtual-memory ceiling; finite cgroup memory limits are kernel-enforced. macOS documentation exposes advisory RSS rather than a universal hard address-space cap, so native macOS must fail closed unless an external boundary is detected.</li>
       <li>The existing CLI already centralizes all export-reading modes in <code>RunGuarded</code>, so the smallest complete change is one boundary installer plus tests and documentation.</li>
     </ul></section>
-    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-13">2026-08-13</time> — proposed after auditing the merged Windows-only hard boundary and the cooperative-only non-Windows behavior against the host-crash objective.</li></ul></section>
+    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-13">2026-08-13</time> — proposed after auditing the merged Windows-only hard boundary and the cooperative-only non-Windows behavior against the host-crash objective.</li><li><time datetime="2026-08-13">2026-08-13</time> — approved for implementation after plan validation and review.</li></ul></section>
   </main>
 </body>
 </html>
