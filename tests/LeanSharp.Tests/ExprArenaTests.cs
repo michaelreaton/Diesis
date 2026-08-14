@@ -69,6 +69,18 @@ public sealed class ExprArenaTests
     }
 
     [Fact]
+    public void Anonymous_first_binder_creation_keeps_the_anonymous_hint()
+    {
+        (ExprArena a, _, NameTable names) = Setup();
+        ExprId type = a.Sort(LevelArena.Zero);
+        ExprId anonymous = a.Lam(NameId.Anonymous, type, a.BVar(0));
+        ExprId named = a.Lam(names.FromParts("later"), type, a.BVar(0));
+
+        Assert.Equal(anonymous, named);
+        Assert.Equal(NameId.Anonymous, a.BinderName(named));
+    }
+
+    [Fact]
     public void Binder_info_does_affect_identity()
     {
         // Unlike names, binder info is part of the expression, exactly as in Lean.

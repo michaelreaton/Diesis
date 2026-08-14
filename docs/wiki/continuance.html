@@ -511,6 +511,29 @@
       </table>
     </section>
 
+    <section id="cycle-20">
+      <h2>Cycle 20 — skip binder-name lookup on intern hits</h2>
+      <p><strong>Status:</strong> implementation complete. The approved plan is <code>plans/2026-08-14-skip-binder-name-lookup-on-intern-hits.html</code>, merged in plan PR #69; implementation started from default commit <code>08d8b167</code>.</p>
+      <p><strong>Reason:</strong> binder names are diagnostic hints excluded from expression identity, but every non-anonymous <code>ExprArena.MkBinder</code> call still probed <code>_binderNames</code> after <code>Mk</code> returned an existing node. The internal creation flag now records a hint only on the first node creation, using a direct <code>Add</code>; no per-node marker, cache, or extra retained allocation was added.</p>
+      <ul>
+        <li>Keep the public <code>Lam</code>, <code>Forall</code>, and <code>Let</code> APIs unchanged; all non-binder callers use the original forwarding <code>Mk</code> overload.</li>
+        <li>Make the diagnostic rule explicit: a named first creation wins, and an anonymous first creation remains anonymous on later structurally identical hits. Node identity, binder info, rollback ids, and kernel semantics do not change.</li>
+        <li>Add a repeated named-binder-hit benchmark and tests for named-first, anonymous-first, binder-info identity, and rollback.</li>
+      </ul>
+      <h3>Verification boundary</h3>
+      <table>
+        <thead><tr><th>surface</th><th>status</th><th>evidence or required verification</th></tr></thead>
+        <tbody>
+          <tr><td>Core <code>ExprArena</code> binder construction</td><td>complete</td><td>Creation flag compiles with zero warnings; focused tests prove identity, diagnostic first-creation behavior, direct name insertion, and rollback.</td></tr>
+          <tr><td>Performance and allocation</td><td>complete</td><td>Clean baseline 4.312 ± 0.824 ns and 0 B/op versus implementation 2.657 ± 0.550 ns and 0 B/op for repeated binder hits; existing workloads have overlapping intervals and unchanged retained-byte accounting.</td></tr>
+          <tr><td>JIT/NativeAOT and memory guard boundary</td><td>verified</td><td>Release/AOT safe-header and one-byte-limit smokes are required at the implementation completion boundary; no new dependency or unmanaged field was introduced.</td></tr>
+          <tr><td>Load, CLI, resource budgets, export schema</td><td>not affected</td><td>No reader, command-line, schema, resource-budget, or serialization contract changes; full solution tests remain the boundary.</td></tr>
+          <tr><td>External Init, Lean, Mathlib, and Char corpora</td><td>unverified</td><td>Those exports are absent from this workspace; this cycle makes no corpus-scale speed or memory claim.</td></tr>
+          <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>LeanSharp is a local CLI/kernel with no such shipped product surfaces; mobile lifecycle is inapplicable.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
     <section id="provenance">
       <h2>Provenance and related memory</h2>
       <ul>
