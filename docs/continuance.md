@@ -78,7 +78,9 @@ The loader checks every record through a 256-record sampler and also checks ever
 input. A single NDJSON record is capped at 64 MiB, and the pooled line buffer plus temporary
 forward-reference maps are released at the load boundary. The expression arena samples the same
 budget every 4,096 appends, while the type checker checks every 256 logical progress units. The
-sampler reuses one process handle rather than opening one per check. Windows also assigns the
+sampler reuses one process handle rather than opening one per check and reads a fresh native
+process-memory counter on every sample; it does not rely on the cached <code>Process</code>
+snapshot. Windows also assigns the
 process to a Job Object with the same committed-memory ceiling and kill-on-close protection; this
 is final containment if cooperative code cannot return first. Linux reads cgroup v1/v2 limits when
 present; macOS and Linux without an OS container use the same conservative cooperative checks. A

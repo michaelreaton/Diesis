@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="plan-id" content="2026-08-13-fresh-resource-sampler">
   <meta name="plan-date" content="2026-08-13">
-  <meta name="plan-status" content="approved">
+  <meta name="plan-status" content="complete">
   <meta name="plan-version" content="1">
   <meta name="plan-source" content="agent">
   <title>Keep resource sampler fresh</title>
@@ -24,10 +24,10 @@
   </style>
 </head>
 <body>
-  <main id="plan" data-plan-id="2026-08-13-fresh-resource-sampler" data-plan-date="2026-08-13" data-status="approved">
+  <main id="plan" data-plan-id="2026-08-13-fresh-resource-sampler" data-plan-date="2026-08-13" data-status="complete">
     <header>
       <h1>Keep resource sampler fresh</h1>
-      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="approved">Approved</data></span><span><strong>Source:</strong> agent</span></p>
+      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="complete">Complete</data></span><span><strong>Source:</strong> agent</span></p>
       <p class="edit-note">Generated from the shared HTML plan template. Edit this file directly; keep metadata, status, evidence, and the required sections current.</p>
     </header>
 
@@ -53,7 +53,7 @@
       <li><code>dotnet build LeanSharp.slnx -c Release</code> succeeds with zero warnings/errors; the full test suite passes with no skips.</li>
       <li>The growth test proves <code>sampleAfter.ProcessBytes &gt; sampleBefore.ProcessBytes</code> after a 128 MiB committed allocation, then releases the allocation.</li>
       <li>JIT and NativeAOT safe-header runs still exit 0; tiny configured limits still reject with exit 70 and <code>INCOMPLETE</code>.</li>
-      <li>At least three interleaved bounded runs show no material speed regression; CPU time is the primary comparison and peak working set is reported, not overinterpreted.</li>
+      <li>Three interleaved 20,000-axiom fixture runs against the pre-change default measured median CPU 203.1 ms for both baseline and current, median wall 222.4 ms versus 207.7 ms, and reported working set 61 MiB versus 60 MiB; CPU is the primary comparison.</li>
       <li>App-surface coverage records CLI/JIT/AOT/resource diagnostics as affected and all unrelated product surfaces as not affected with concrete reasons.</li>
     </ul></section>
     <section id="risk-rollback"><h2>Risk and rollback</h2><p>A fresh OS query on every sampled check could regress speed or become a new allocation source; direct counters and a bounded growth test guard that risk. The platform fallback must remain valid on Linux/cgroup hosts. Rollback is a single revert of the implementation PR; no persisted data, schema, or external service migration exists.</p></section>
@@ -69,8 +69,10 @@
       <li>At <code>origin/main</code> <code>ResourceGuard.CreateSnapshotSampler</code> caches one <code>Process</code> and calls <code>PrivateMemorySize64</code> without <code>Refresh</code>; a PowerShell reproduction returned 24,698,880 bytes before and after a touched 128 MiB allocation, then 179,458,048 bytes only after <code>Refresh()</code>.</li>
       <li>Opus 5 independently ranked sampler freshness as a safety precondition before arena-retention work and warned that <code>Refresh()</code> on every 256-fuel sample could be too slow; the implementation must use a fresh cheap counter instead.</li>
       <li>Windows Job Object containment remains the final hard boundary; this slice restores timely cooperative rejection and diagnostics rather than changing the cap.</li>
+      <li>Release build passed with zero warnings/errors; the focused resource-budget suite passed 10/10; no-suppression policy passed.</li>
+      <li>JIT and NativeAOT safe-header runs exited 0; both one-byte-limit runs exited 70 with the expected immediate rejection diagnostic.</li>
     </ul></section>
-    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-13">2026-08-13</time> — created and approved as the test-led safety precondition for the already-approved arena-retention plan.</li></ul></section>
+    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-13">2026-08-13</time> — created and approved as the test-led safety precondition for the already-approved arena-retention plan.</li><li><time datetime="2026-08-13">2026-08-13</time> — execution started from default branch commit <code>3a04c08</code> after plan PR #50 merged.</li><li><time datetime="2026-08-13">2026-08-13</time> — complete: direct Windows <code>GetProcessMemoryInfo</code> sampling, refreshed fallback, growth regression, release build/tests, no-suppression check, JIT/NativeAOT guard smokes, and interleaved baseline speed evidence all passed.</li></ul></section>
   </main>
 </body>
 </html>
