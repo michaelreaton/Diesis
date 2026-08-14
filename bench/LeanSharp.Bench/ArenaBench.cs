@@ -29,6 +29,8 @@ public class ArenaBench
     private ExprId _arg;
     private ExprId _sharedDag;
     private ExprId[] _instantiateArgs = null!;
+    private TypeChecker _checker = null!;
+    private int _cacheGeneration;
 
     [GlobalSetup]
     public void Setup()
@@ -36,6 +38,7 @@ public class ArenaBench
         _names = new NameTable();
         _levels = new LevelArena();
         _arena = new ExprArena(_levels, blockShift: 18);
+        _checker = new TypeChecker(new Env(), _arena);
 
         _f = _arena.Const(_names.FromParts("f"), ReadOnlySpan<LevelId>.Empty);
         _arg = _arena.Const(_names.FromParts("c"), ReadOnlySpan<LevelId>.Empty);
@@ -123,4 +126,26 @@ public class ArenaBench
     /// <summary>The cached free-variable range used to skip closed subtrees.</summary>
     [Benchmark]
     public uint MaxFVarPlus1OverDeepSpine() => _arena.MaxFVarPlus1(_fvarDeep);
+
+    /// <summary>Miss-path cache bookkeeping over distinct inert terms.</summary>
+    /// <remarks>
+    /// Each invocation creates fresh applications so the dictionary insertion path is measured,
+    /// not the much cheaper hit path. The default four-million ceiling is not reached by this
+    /// characterization; eviction and resource-stop behavior are deterministic tests.
+    /// </remarks>
+    [Benchmark(OperationsPerInvoke = 1_000)]
+    public int TypeCheckerCacheMissPath()
+    {
+        const int count = 1_000;
+        int start = _cacheGeneration * count;
+        int last = 0;
+        for (int i = 0; i < count; i++)
+        {
+            ExprId term = _arena.App(_f, _arena.BVar((uint)(start + i)));
+            last = (int)_checker.Whnf(term).Value;
+        }
+
+        _cacheGeneration++;
+        return last;
+    }
 }

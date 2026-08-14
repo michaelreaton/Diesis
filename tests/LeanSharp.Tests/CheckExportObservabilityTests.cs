@@ -25,6 +25,31 @@ public sealed class CheckExportObservabilityTests
             line);
     }
 
+    [Fact]
+    public void Cache_memory_report_includes_breakdown_high_water_and_evictions()
+    {
+        string line = CheckExport.FormatCacheMemory(
+            new CacheRetention(
+                WhnfEntries: 3,
+                WhnfCapacity: 4,
+                InferEntries: 5,
+                InferCapacity: 8,
+                DefEqEntries: 7,
+                DefEqCapacity: 8,
+                ConstLevelEntries: 0,
+                ConstLevelCapacity: 0,
+                MaxWhnfEntries: 11,
+                MaxInferEntries: 13,
+                MaxDefEqEntries: 17,
+                MaxConstLevelEntries: 0,
+                Evictions: 2));
+
+        Assert.Equal(
+            "CacheMem     0.0   MB tracked retained (whnf 0.0, infer 0.0, " +
+            "defeq 0.0, const-level 0.0, entries 15, high-water 17, evictions 2)",
+            line);
+    }
+
     [Theory]
     [InlineData(0, 0, 0)]
     [InlineData(1, 0, 1)]

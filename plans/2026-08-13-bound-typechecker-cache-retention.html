@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="plan-id" content="2026-08-13-bound-typechecker-cache-retention">
   <meta name="plan-date" content="2026-08-13">
-  <meta name="plan-status" content="approved">
+  <meta name="plan-status" content="complete">
   <meta name="plan-version" content="1">
   <meta name="plan-source" content="agent">
   <title>Bound TypeChecker memo cache retention</title>
@@ -24,10 +24,10 @@
   </style>
 </head>
 <body>
-  <main id="plan" data-plan-id="2026-08-13-bound-typechecker-cache-retention" data-plan-date="2026-08-13" data-status="approved">
+  <main id="plan" data-plan-id="2026-08-13-bound-typechecker-cache-retention" data-plan-date="2026-08-13" data-status="complete">
     <header>
       <h1>Bound TypeChecker memo cache retention</h1>
-      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="approved">Approved</data></span><span><strong>Source:</strong> agent</span></p>
+      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="complete">Complete</data></span><span><strong>Source:</strong> agent</span></p>
       <p class="edit-note">Generated from the shared HTML plan template. Edit this file directly; keep metadata, status, evidence, and the required sections current.</p>
     </header>
 
@@ -54,13 +54,13 @@
       <li>Run the full Release/AOT safety gates, update performance and continuance evidence with measured results and unproven claims, move this plan to <code>complete</code>, then merge the implementation PR and post-merge verify.</li>
     </ol></section>
     <section id="verification"><h2>Verification</h2><ul>
-      <li><code>dotnet restore LeanSharp.slnx</code> and <code>dotnet build LeanSharp.slnx -c Release --no-restore</code> pass with zero warnings and zero errors.</li>
-      <li><code>dotnet test LeanSharp.slnx -c Release --no-restore</code> passes every existing and new test with no skips; focused cache/resource/observability filters pass independently.</li>
+      <li><code>dotnet restore LeanSharp.slnx</code> and <code>dotnet build LeanSharp.slnx -c Release --no-restore</code> pass after rebasing onto <code>origin/main</code> <code>484d8e4</code>, with zero warnings and zero errors.</li>
+      <li>The focused cache/resource/observability filter passes 31 tests with no skips, and <code>dotnet test LeanSharp.slnx -c Release --no-restore</code> passes all 375 solution tests with no skips.</li>
       <li><code>powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/check-no-suppressions.ps1</code>, the plan validator, the plan gate, and <code>git diff --check</code> pass.</li>
       <li>The synthetic cache microcase reaches the old uncapped high water, evicts before crossing a cap of 1,000, reports bounded current retention and nonzero evictions, and returns to the same retained estimate on a repeated pass.</li>
       <li>A fixture library checked at the default ceiling and at a small deterministic ceiling produces identical per-declaration verdicts; any budget change is reported as a budget verdict, never a logical acceptance.</li>
       <li>A throwing test budget escapes from the cache phase as <code>ResourceLimitException</code>; existing JIT and NativeAOT safe-header smokes still exit 0, and the one-byte <code>LEANSHARP_MEMORY_LIMIT_BYTES</code> smoke still rejects before loading.</li>
-      <li>Interleaved Release benchmark runs against clean <code>origin/main</code> show overlapping confidence intervals for existing hot paths; report inconclusive results honestly and do not claim a speedup.</li>
+      <li>Interleaved BenchmarkDotNet Release runs (two warmups, five iterations) on clean <code>origin/main</code> <code>484d8e4</code> and the implementation show overlapping 99.9% intervals for every existing hot path; the new miss-path characterization is 424 ns per term. The result is reported as no material regression, not as a speedup.</li>
     </ul></section>
     <section id="risk-rollback"><h2>Risk and rollback</h2><p>Evicting a pure value memo only causes recomputation from the same arena/environment state, so its logical answer is unchanged; a declaration close to a logical budget may instead become <em>Budgeted</em>, which must be covered by verdict tests and visible eviction counters. The four-million default is a safety ceiling, not corpus calibration, and may be tightened only after measured high-water evidence. The miss-path helper adds branches after an insertion; the benchmark gates any material regression. Rollback is one revert of the implementation PR: no persisted state, migration, format change, or external service is involved.</p></section>
     <section id="affected-surfaces"><h2>Affected surfaces</h2><table><thead><tr><th>Surface or service</th><th>Status</th><th>Required change and verification</th></tr></thead><tbody>
@@ -75,14 +75,17 @@
       <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>This repository is a local CLI/kernel and declares no such product surfaces.</td></tr>
     </tbody></table></section>
     <section id="evidence"><h2>Evidence</h2><ul>
-      <li>Current base is <code>origin/main</code> at <code>6e6ca80</code>; its recent guard-platform commits changed only host-boundary policy/tests/docs relative to the Opus-reviewed <code>fad04e5</code>, not the four TypeChecker cache insertion/clear sites.</li>
+      <li>Implementation verification used clean <code>origin/main</code> at <code>484d8e4</code>, which contains the approved plan and the merged process-ceiling work. The intervening guard-platform commits changed only workflow/docs/plans relative to the cache implementation base, not the four TypeChecker cache insertion sites.</li>
       <li>Independent Opus 5 review of the clean default worktree found dictionaries at <code>TypeChecker.cs:71–73, 690</code>, inserts at <code>:411, :686, :813, :1047</code>, and clearing only at declaration boundaries (<code>:257</code>, <code>:1630</code>). No entry ceiling, cache-size report, or cache-phase poll exists on <code>origin/main</code>.</li>
       <li>The existing <code>EmptyCache</code> documentation already records that one declaration can grow a cache to millions of entries; its 8,192 rule drops oversized capacity only after the declaration and cannot stop a resize during it.</li>
       <li><code>docs/m3-status.md</code> records 231 million of 237 million surviving arena nodes produced by four exhausted Init declarations and a 12.5 GB run at a higher fuel limit. The cache-size estimate is an inference from those measurements, not a new corpus measurement.</li>
       <li>The review rejected reader chunking, LevelArena rollback, NameTable freezing, streaming, and GC tuning as either load-only, unmeasured/high-risk, contract-changing, or already empirically inconclusive. The full Mathlib/Char exports are absent, so this plan requires no external-corpus claim.</li>
+      <li>Final gates passed: no warning suppressions, plan validation, Release build, 31 focused tests, 375 full tests, JIT and NativeAOT safe-header exits 0 with identical verdict lines, and one-byte JIT/NativeAOT memory-limit exits 70 before loading. The NativeAOT publish completed from this source.</li>
+      <li>Benchmark means (99.9% error margins) were: ConstructDistinctNodes 128.7±16.5 ns baseline versus 135.4±20.8 ns implementation; InternExistingNodes 14.4±1.6 versus 15.8±0.5 ns; InstantiateOverClosedSpine 25.7±3.8 versus 23.8±7.6 ns; InstantiateOverOpenSpine 514.7±60.6 versus 408.7±251.9 μs; InstantiateOverSharedDag 8.03±0.66 versus 7.49±1.21 ms; and MaxFVarPlus1OverDeepSpine 1.74±0.54 versus 1.15±2.05 ns. Every pair overlaps. The same temporary cache-miss characterization measured 353.1±290.8 ns per term on the baseline versus 424.3±329.9 ns on the implementation; that pair overlaps too. Separate runs are noisy and no speedup is claimed.</li>
     </ul></section>
     <section id="change-log"><h2>Change log</h2><ul>
-      <li><time datetime="2026-08-13">2026-08-13</time> — created from the independent Opus 5 Cycle 18 review and promoted to approved for plan-only merge; implementation remains gated on this merged plan.</li>
+      <li><time datetime="2026-08-13">2026-08-13</time> — created from the independent Opus 5 Cycle 18 review and promoted to approved for plan-only merge; implementation started from merged plan commit <code>4191288</code>.</li>
+      <li><time datetime="2026-08-13">2026-08-13</time> — completed after the bounded-cache tests, release/AOT safety gates, and clean-baseline benchmark comparison passed on <code>origin/main</code> <code>484d8e4</code>.</li>
     </ul></section>
   </main>
 </body>

@@ -387,6 +387,55 @@ claim about the absent external Init, Lean, or Mathlib corpora; those remain out
 workspace's verification boundary. The approved process-ceiling plan is also separate and is not
 implemented by this cycle.
 
+## TypeChecker term memo retention (Cycle 18)
+
+The four TypeChecker term memos — inference, weak-head normalization, definitional equality, and
+the opt-in universe-level substitution cache — were cleared only between declarations. A single
+declaration could therefore grow a dictionary through repeated reductions, and a resize could
+commit a large backing array between the resource guard's ordinary fuel samples. The existing
+8,192-entry `EmptyCache` rule dropped inherited capacity after a declaration but did not bound the
+declaration that created it.
+
+The implementation adds a deterministic per-cache entry ceiling (four million by default, with
+`LEANSHARP_CACHE` for a same-binary diagnostic replay), evicts before the next insertion once the
+ceiling is reached, and polls the existing budget only on an eviction as phase `cache`. Eviction
+is whole-cache rather than LRU: these are pure value memos, so recomputation from the same arena
+and environment preserves the answer. The ceiling is deliberately not driven by host pressure;
+otherwise a cache miss could change a declaration from accepted to budgeted on one machine.
+
+`TypeChecker.RetainedBytes` reports current entries/capacities, high-water entries, and a clearly
+labelled entry-and-bucket byte estimate. The CLI prints this as `CacheMem` beside `ArenaMem` and
+`SubstMem`, separating deterministic cache state from GC heap and working-set timing.
+
+The in-workspace microcase drives thousands of distinct sort terms through `Whnf` and
+`IsDefEq`: the uncapped run reaches the full population, the 1,000-entry run evicts and stays at
+the ceiling, a repeated pass returns to the same tracked capacity, and verdict arrays are
+identical. A throwing injected budget surfaces `ResourceLimitException` with phase `cache`.
+
+The final Release gates passed with zero warnings: 31 focused cache/observability tests and all
+375 solution tests. The JIT and NativeAOT safe-header runs both exited 0 with identical verdict
+lines; the one-byte `LEANSHARP_MEMORY_LIMIT_BYTES` smoke exited 70 before loading in both modes.
+The NativeAOT publish completed from this source.
+
+The interleaved BenchmarkDotNet runs used two warmups and five iterations on the same machine. The
+clean `origin/main` baseline was `484d8e4`; implementation means and 99.9% error margins were:
+
+| Existing method | Clean baseline | Cache-bound implementation |
+| --- | ---: | ---: |
+| `ConstructDistinctNodes` | 128.7 ± 16.5 ns | 135.4 ± 20.8 ns |
+| `InternExistingNodes` | 14.4 ± 1.6 ns | 15.8 ± 0.5 ns |
+| `InstantiateOverClosedSpine` | 25.7 ± 3.8 ns | 23.8 ± 7.6 ns |
+| `InstantiateOverOpenSpine` | 514.7 ± 60.6 μs | 408.7 ± 251.9 μs |
+| `InstantiateOverSharedDag` | 8.03 ± 0.66 ms | 7.49 ± 1.21 ms |
+| `MaxFVarPlus1OverDeepSpine` | 1.74 ± 0.54 ns | 1.15 ± 2.05 ns |
+
+Every existing pair overlaps at the reported confidence level. The same temporary miss-path
+characterization on the clean baseline measured 353.1 ± 290.8 ns per term versus 424.3 ± 329.9 ns
+on the implementation (the benchmark invokes 1,000 distinct terms per operation); those intervals
+also overlap. These are separate-run measurements, so the honest conclusion is no measured
+material regression, not a speedup. No Init, Lean, Mathlib, or Char corpus is present here, so no
+corpus-scale reduction is claimed.
+
 ## Not yet attempted
 
 The plan's other half of the performance story is **≤0.25× wall clock on 16 cores**, from parallel
