@@ -182,6 +182,12 @@ public sealed class ResourceBudgetTests
     [Fact]
     public void Snapshot_sampler_observes_memory_committed_after_its_first_sample()
     {
+        // Native macOS does not populate Process.PrivateMemorySize64 in the .NET runtime used by
+        // the CLI. Guarded macOS operations fail closed before loading, so this sampler-only
+        // assertion is inapplicable there; the platform smoke still verifies that rejection.
+        if (OperatingSystem.IsMacOS())
+            return;
+
         Func<ResourceSnapshot> sampler = ResourceGuard.CreateSnapshotSamplerForTest();
         ResourceSnapshot before = sampler();
 
