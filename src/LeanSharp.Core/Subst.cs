@@ -3,6 +3,21 @@ using System.Collections.Generic;
 
 namespace LeanSharp;
 
+/// <summary>Deterministic accounting for substitution traversal state retained by one thread.</summary>
+/// <remarks>
+/// Stack bytes are exact for the value-type backing arrays. Dictionary bytes are an estimate:
+/// the runtime keeps its private entry layout, so the reported value uses the dictionary's
+/// public capacity and the current key/value layout rather than reflection or runtime-specific
+/// implementation details.
+/// </remarks>
+public readonly record struct SubstRetention(
+    long TrackedBytes,
+    long WorkStackBytes,
+    long ResultStackBytes,
+    long MemoBytes,
+    int PooledSlots,
+    long PoolReleases);
+
 /// <summary>
 /// Substitution over terms: instantiation of bound variables, lifting, and abstraction of
 /// free variables.
@@ -27,6 +42,22 @@ public static class Subst
     // that reaches this many visits is already expensive enough to pay for lazy DAG collapse.
     private const long AdaptiveMemoVisitThreshold = 4_096;
     private const long NeverMemoize = long.MaxValue;
+
+    /// <summary>
+    /// Traversal work at which a pooled slot is considered a one-off high-water allocation.
+    /// </summary>
+    /// <remarks>
+    /// The normal path remains allocation-free after its first use. A traversal this large is
+    /// exceptional relative to beta reduction, and releasing its backing arrays prevents one
+    /// declaration from setting the process's permanent substitution footprint.
+    /// </remarks>
+    public const long LargeTraversalSteps = 1_000_000;
+
+    private const int WorkItemBytes = 12;
+    private const int ResultItemBytes = 4;
+    private const int MemoEntryBytes = 28;
+    private const int MemoBucketBytes = 4;
+    private const long ResourceCheckInterval = 256;
 
     /// <summary>Decides which subtrees a traversal can skip and how it rewrites leaves.</summary>
     private interface INodeMap
@@ -285,6 +316,26 @@ public static class Subst
     /// </summary>
     public static bool PoolStacks { get; set; } = true;
 
+    /// <summary>Budget polled by substitution traversals on the current thread.</summary>
+    /// <remarks>
+    /// The checker sets this ambient seam when it is constructed. It is thread-local because the
+    /// traversal pools are thread-local; parallel checking will need an explicit per-checker
+    /// context before it can safely share this state.
+    /// </remarks>
+    [ThreadStatic] private static IResourceBudget? _resourceBudget;
+
+    public static IResourceBudget? ResourceBudget
+    {
+        get => _resourceBudget;
+        set => _resourceBudget = value;
+    }
+
+    /// <summary>Number of high-water pool slots released after large traversals.</summary>
+    public static long PoolReleases { get; private set; }
+
+    /// <summary>Current deterministic estimate of retained substitution pool storage.</summary>
+    public static SubstRetention RetainedBytes => MeasureRetention();
+
     /// <summary>Exact call counts, for attributing allocation without sampling.</summary>
     public static long Instantiate1Calls { get; private set; }
 
@@ -359,9 +410,9 @@ public static class Subst
     /// </remarks>
     private const int PoolDepth = 8;
 
-    [ThreadStatic] private static Stack<(ExprId Node, int Depth, Stage Stage)>[]? _workPool;
-    [ThreadStatic] private static Stack<ExprId>[]? _resultPool;
-    [ThreadStatic] private static Dictionary<(ExprId Node, int Depth), ExprId>[]? _memoPool;
+    [ThreadStatic] private static Stack<(ExprId Node, int Depth, Stage Stage)>?[]? _workPool;
+    [ThreadStatic] private static Stack<ExprId>?[]? _resultPool;
+    [ThreadStatic] private static Dictionary<(ExprId Node, int Depth), ExprId>?[]? _memoPool;
     [ThreadStatic] private static int _nesting;
 
     private static ExprId Traverse<TMap>(
@@ -382,6 +433,7 @@ public static class Subst
         // stacks would be corrupted by the inner call. Beyond the pooled depth it falls back to
         // allocating, so correctness does not depend on the bound being generous enough.
         TraverseCalls++;
+        long before = TraverseSteps;
         if (MeasureSharing && _nesting == 0) _seen.Clear();
 
         int slot = PoolStacks ? _nesting : PoolDepth;
@@ -425,6 +477,8 @@ public static class Subst
         finally
         {
             _nesting--;
+            if (TraverseSteps - before > LargeTraversalSteps)
+                ReleasePoolSlot(slot);
         }
     }
 
@@ -441,6 +495,8 @@ public static class Subst
     {
         work.Push((root, 0, Stage.Visit));
         long visits = 0;
+        IResourceBudget? resourceBudget = ResourceBudget;
+        long resourceCountdown = ResourceCheckInterval;
 
         while (work.Count > 0)
         {
@@ -501,8 +557,18 @@ public static class Subst
             }
 
             visits++;
-            if (memo is null && visits >= memoizeAfterVisits)
-                memo = AcquireMemo(poolSlot);
+            if ((memo is null && visits >= memoizeAfterVisits)
+                || (resourceBudget is not null && --resourceCountdown <= 0))
+            {
+                if (memo is null && visits >= memoizeAfterVisits)
+                    memo = AcquireMemo(poolSlot);
+
+                if (resourceBudget is not null && resourceCountdown <= 0)
+                {
+                    resourceCountdown = ResourceCheckInterval;
+                    resourceBudget.Check("subst", TraverseSteps);
+                }
+            }
 
             if (memo is not null && memo.TryGetValue((n, depth), out ExprId cached))
             {
@@ -582,5 +648,59 @@ public static class Subst
             _memoPool[slot] ??= new Dictionary<(ExprId Node, int Depth), ExprId>();
         memo.Clear();
         return memo;
+    }
+
+    private static void ReleasePoolSlot(int slot)
+    {
+        if (slot >= PoolDepth)
+            return;
+
+        bool hadState = (_workPool is not null && _workPool[slot] is not null)
+            || (_resultPool is not null && _resultPool[slot] is not null)
+            || (_memoPool is not null && _memoPool[slot] is not null);
+        if (!hadState)
+            return;
+
+        if (_workPool is not null)
+            _workPool[slot] = null;
+        if (_resultPool is not null)
+            _resultPool[slot] = null;
+        if (_memoPool is not null)
+            _memoPool[slot] = null;
+        PoolReleases++;
+    }
+
+    private static SubstRetention MeasureRetention()
+    {
+        long workBytes = 0;
+        long resultBytes = 0;
+        long memoBytes = 0;
+        int pooledSlots = 0;
+
+        for (int slot = 0; slot < PoolDepth; slot++)
+        {
+            Stack<(ExprId Node, int Depth, Stage Stage)>? work =
+                _workPool is null ? null : _workPool[slot];
+            Stack<ExprId>? results = _resultPool is null ? null : _resultPool[slot];
+            Dictionary<(ExprId Node, int Depth), ExprId>? memo =
+                _memoPool is null ? null : _memoPool[slot];
+
+            if (work is not null || results is not null || memo is not null)
+                pooledSlots++;
+            if (work is not null)
+                workBytes += (long)work.Capacity * WorkItemBytes;
+            if (results is not null)
+                resultBytes += (long)results.Capacity * ResultItemBytes;
+            if (memo is not null)
+                memoBytes += (long)memo.EnsureCapacity(0) * (MemoEntryBytes + MemoBucketBytes);
+        }
+
+        return new SubstRetention(
+            workBytes + resultBytes + memoBytes,
+            workBytes,
+            resultBytes,
+            memoBytes,
+            pooledSlots,
+            PoolReleases);
     }
 }

@@ -7,6 +7,24 @@ namespace LeanSharp.Tests;
 
 public sealed class CheckExportObservabilityTests
 {
+    [Fact]
+    public void Substitution_memory_report_includes_exact_stacks_and_memo_estimate()
+    {
+        string line = CheckExport.FormatSubstMemory(
+            new SubstRetention(
+                TrackedBytes: 12 * 1024 * 1024,
+                WorkStackBytes: 8 * 1024 * 1024,
+                ResultStackBytes: 2 * 1024 * 1024,
+                MemoBytes: 2 * 1024 * 1024,
+                PooledSlots: 2,
+                PoolReleases: 7));
+
+        Assert.Equal(
+            "SubstMem    12.0   MB tracked retained (work 8.0, results 2.0, " +
+            "memo estimate 2.0, slots 2, releases 7)",
+            line);
+    }
+
     [Theory]
     [InlineData(0, 0, 0)]
     [InlineData(1, 0, 1)]

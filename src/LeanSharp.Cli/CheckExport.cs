@@ -326,6 +326,16 @@ public static class CheckExport
         return exit;
     }
 
+    internal static string FormatSubstMemory(SubstRetention retained)
+    {
+        const double MiB = 1024.0 * 1024.0;
+        return $"SubstMem {retained.TrackedBytes / MiB,7:N1}   MB tracked retained " +
+               $"(work {retained.WorkStackBytes / MiB:N1}, " +
+               $"results {retained.ResultStackBytes / MiB:N1}, " +
+               $"memo estimate {retained.MemoBytes / MiB:N1}, " +
+               $"slots {retained.PooledSlots}, releases {retained.PoolReleases:N0})";
+    }
+
     private static int RunCore(string path, int reportTop, IResourceBudget? resourceBudget)
     {
         string traced = Environment.GetEnvironmentVariable("LEANSHARP_TRACE") ?? "";
@@ -1025,6 +1035,7 @@ public static class CheckExport
                           $"literals {retained.LiteralSideTableBytes / (1024.0 * 1024):N1} MB, " +
                           $"binder estimate {retained.BinderNameDictionaryBytes / (1024.0 * 1024):N1} MB, " +
                           $"spare {retained.SpareBlockBytes / (1024.0 * 1024):N1} MB");
+        Console.WriteLine(FormatSubstMemory(Subst.RetainedBytes));
         GCMemoryInfo gc = GC.GetGCMemoryInfo();
         Console.WriteLine($"GC        {gc.HeapSizeBytes / (1024.0 * 1024):N1}   MB heap, " +
                           $"{gc.FragmentedBytes / (1024.0 * 1024):N1} MB fragmented");
