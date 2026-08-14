@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en" data-plan-version="1">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="plan-id" content="2026-08-13-resource-guard-hardening">
+  <meta name="plan-date" content="2026-08-13">
+  <meta name="plan-status" content="approved">
+  <meta name="plan-version" content="1">
+  <meta name="plan-source" content="agent">
+  <title>Harden the bounded resource guard</title>
+  <style>
+    :root { color-scheme: light dark; --bg: #f8fafc; --text: #111827; --muted: #4b5563; --line: #d1d5db; --surface: #fff; --accent: #0f766e; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #0b1120; --text: #e5e7eb; --muted: #9ca3af; --line: #374151; --surface: #111827; --accent: #5eead4; } }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 system-ui, sans-serif; }
+    main { max-width: 60rem; min-height: 100vh; box-sizing: border-box; margin: auto; padding: 2rem 1.25rem 4rem; background: var(--surface); }
+    h1, h2 { line-height: 1.25; } h1 { margin-top: 0; border-bottom: 1px solid var(--line); padding-bottom: .5rem; }
+    h2 { margin-top: 2rem; } a { color: var(--accent); } code, pre { font-family: ui-monospace, monospace; }
+    pre { overflow-x: auto; padding: 1rem; background: color-mix(in srgb, CanvasText 8%, Canvas); }
+    .meta { display: flex; flex-wrap: wrap; gap: .5rem 1rem; color: var(--muted); }
+    .status { display: inline-block; border: 1px solid var(--accent); border-radius: 999px; padding: .1rem .6rem; color: var(--accent); font-weight: 700; }
+    table { border-collapse: collapse; width: 100%; } th, td { border: 1px solid var(--line); padding: .55rem .65rem; text-align: left; vertical-align: top; }
+    .edit-note { color: var(--muted); font-size: .95rem; }
+  </style>
+</head>
+<body>
+  <main id="plan" data-plan-id="2026-08-13-resource-guard-hardening" data-plan-date="2026-08-13" data-status="approved">
+    <header>
+      <h1>Harden the bounded resource guard</h1>
+      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="approved">Approved</data></span><span><strong>Source:</strong> agent</span></p>
+      <p class="edit-note">Generated from the shared HTML plan template. Edit this file directly; keep metadata, status, evidence, and the required sections current.</p>
+    </header>
+
+    <section id="objective"><h2>Objective</h2><p>Make the merged resource guard fail closed before malformed or high-density exports can create an unbounded allocation burst, while preserving the checker’s logical verdicts and avoiding measurable speed loss on the existing release paths.</p></section>
+    <section id="scope"><h2>Scope</h2><ul>
+      <li>Keep one resource-budget contract across the CLI, NDJSON reader, expression arena, and type checker; sample memory at byte, append, and logical-step boundaries without querying memory for every node.</li>
+      <li>Bound one-line storage, poll the loader by bytes as well as records, release temporary reader capacity after ownership transfers, and cache the process sampler.</li>
+      <li>Use one deep-stack worker for the checker, preserve a flushed incomplete resource diagnostic, and keep the JIT and NativeAOT entrypoints on the same policy.</li>
+    </ul></section>
+    <section id="non-goals"><h2>Non-goals</h2><ul>
+      <li>Do not rerun the full 6 GB Mathlib proof target or claim the Char target complete; the guard must make that workload safe to stage, not silently certify it.</li>
+      <li>Do not change logical budgets, kernel reduction rules, export schema, OS-wide memory policy, or unrelated processes.</li>
+      <li>Do not add mmap, a cache, a service, or a new runtime dependency; those are separate measured slices.</li>
+    </ul></section>
+    <section id="steps"><h2>Steps</h2><ol>
+      <li>Review the merged <code>ResourceGuard</code> contract and preserve its host-safe preflight and distinct exit classification.</li>
+      <li>Add a bounded pooled line splitter and byte-triggered loader checks; release only forward-reference list slack after parsing.</li>
+      <li>Add sampled append checks to <code>ExprArena</code>, retain the existing logical-step budget hook, and make the sampler process handle reusable.</li>
+      <li>Remove the nested checker stack reservation, add an explicit incomplete/remedy diagnostic, and keep resource exceptions outside logical verdict catches.</li>
+      <li>Add deterministic clamp, reader, append, diagnostic, and CLI smoke tests; update the canonical docs and this plan with measurements.</li>
+    </ol></section>
+    <section id="verification"><h2>Verification</h2><ul>
+      <li><code>dotnet build LeanSharp.slnx -c Release --no-restore</code> succeeds with zero warnings/errors; <code>dotnet test LeanSharp.slnx -c Release --no-build</code> passes all tests.</li>
+      <li><code>scripts/check-no-suppressions.ps1</code>, <code>git diff --check</code>, and the shared plan validator pass.</li>
+      <li>JIT and NativeAOT safe-header smoke exit 0; deliberately tiny ceilings for <code>--check-export</code>, <code>--show</code>, and <code>--show-inductive-block</code> exit with the resource code and a flushed <code>INCOMPLETE</code> diagnostic.</li>
+      <li>A generated, bounded export slice is run repeatedly with the guard enabled; median wall time and peak working set are recorded. The guard path must stay within measurement noise of the baseline and must not increase the slice’s memory footprint.</li>
+      <li>App-surface coverage records affected CLI/Load/Core/AOT/docs rows and explicitly leaves external producers unverified rather than claiming ecosystem-wide completion.</li>
+    </ul></section>
+    <section id="risk-rollback"><h2>Risk and rollback</h2><p>The main risk is rejecting a large export earlier than before or changing the timing of a resource stop. Logical verdicts remain unchanged because the budget is sampled cooperatively and resource exceptions remain distinct. Rollback is a single revert of the implementation commit after the approved plan remains in history; no persisted data or external service migration exists. The full Mathlib target remains an explicit incomplete boundary.</p></section>
+    <section id="affected-surfaces"><h2>Affected surfaces</h2><table><thead><tr><th>Surface or service</th><th>Status</th><th>Required change and verification</th></tr></thead><tbody>
+      <tr><td>CLI <code>--check-export</code> JIT</td><td>affected</td><td>Bounded admission/load/check and incomplete diagnostics; run safe and tiny-limit smokes.</td></tr>
+      <tr><td>CLI <code>--show</code> and <code>--show-inductive-block</code></td><td>affected</td><td>Share the bounded reader and resource classification; run both entrypoints under JIT/AOT.</td></tr>
+      <tr><td>LeanSharp.Load reader</td><td>affected</td><td>Line/byte caps, pooled buffer release, forward-map trim, and deterministic reader tests.</td></tr>
+      <tr><td>LeanSharp.Core arena/type checker</td><td>affected</td><td>Sampled append and logical-step hooks; full logical regression suite.</td></tr>
+      <tr><td>NativeAOT packaging</td><td>affected</td><td>Republish from the implementation branch and run the same smoke matrix.</td></tr>
+      <tr><td>Docs, plan, and conformance protocol</td><td>affected</td><td>Record guard semantics, incident evidence, speed/memory measurements, and incomplete Mathlib status.</td></tr>
+      <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>This repository is a local CLI/kernel; no such product surfaces are shipped.</td></tr>
+      <tr><td>External export producers and downstream consumers</td><td>unverified</td><td>No external registry is present; do not claim compatibility beyond the checked repository surfaces.</td></tr>
+    </tbody></table></section>
+    <section id="evidence"><h2>Evidence</h2><ul>
+      <li>The merged guard commit <code>d411483</code> introduced host admission and cooperative polling, but its reader still had no line cap or byte trigger, its process sampler opened a process handle on each sample, and the CLI nested a 512 MiB checker worker inside a 256 MiB wrapper.</li>
+      <li>The 2026-08-13 task-owned Mathlib replay reached roughly 8 GB working set while unrelated work consumed the host; the task process exited and host free memory recovered. The authoritative target at index 418,069 was not reached.</li>
+      <li>Opus 5’s independent review identified byte/append sampling, pooled-buffer release, sampler reuse, explicit incomplete diagnostics, and duplicate stack reservation as the highest-leverage follow-up changes. No full-file replay is required to validate these bounds.</li>
+    </ul></section>
+    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-13">2026-08-13</time> — created and approved as the follow-up to the merged bounded-guard plan; implementation may now start from the default branch.</li></ul></section>
+  </main>
+</body>
+</html>
