@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="plan-id" content="2026-08-14-skip-binder-name-lookup-on-intern-hits">
   <meta name="plan-date" content="2026-08-14">
-  <meta name="plan-status" content="approved">
+  <meta name="plan-status" content="complete">
   <meta name="plan-version" content="1">
   <meta name="plan-source" content="human">
   <title>Skip binder-name lookup on intern hits</title>
@@ -24,10 +24,10 @@
   </style>
 </head>
 <body>
-  <main id="plan" data-plan-id="2026-08-14-skip-binder-name-lookup-on-intern-hits" data-plan-date="2026-08-14" data-status="approved">
+  <main id="plan" data-plan-id="2026-08-14-skip-binder-name-lookup-on-intern-hits" data-plan-date="2026-08-14" data-status="complete">
     <header>
       <h1>Skip binder-name lookup on intern hits</h1>
-      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-14">2026-08-14</time></span><span><strong>Status:</strong> <data class="status" value="approved">Approved</data></span><span><strong>Source:</strong> human</span></p>
+      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-14">2026-08-14</time></span><span><strong>Status:</strong> <data class="status" value="complete">Complete</data></span><span><strong>Source:</strong> human</span></p>
       <p class="edit-note">Generated from the shared HTML plan template. Edit this file directly; keep metadata, status, evidence, and the required sections current.</p>
     </header>
 
@@ -59,14 +59,14 @@
       <li><code>powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/check-no-suppressions.ps1</code>, <code>git diff --check</code>, plan validation, and the implementation plan gate all pass.</li>
       <li>Named-first and anonymous-first tests make the creation-time diagnostic rule explicit; equal binder structure still returns one <code>ExprId</code>, different <code>BinderInfo</code> still separates ids, and rollback removes only names for discarded nodes.</li>
       <li>BenchmarkDotNet Release runs use the existing two warmups/five iterations and <code>[MemoryDiagnoser]</code>. The candidate must reduce repeated named-binder-hit time against the clean default, remain at 0 B/op, and keep the existing node, level-list, substitution, and checker intervals materially overlapping.</li>
-      <li><code>ExprArena.RetainedBytes</code> must be equal for equal workloads; JIT and NativeAOT safe-header fixtures preserve exit code and verdict lines, and the one-byte <code>LEANSHARP_MEMORY_LIMIT_BYTES</code> smoke still exits 70 before loading.</li>
+      <li><code>ExprArena.RetainedBytes</code> is equal for equal workloads; JIT and NativeAOT safe-header fixtures exit 0 with identical verdict lines, and the one-byte <code>LEANSHARP_MEMORY_LIMIT_BYTES</code> smoke exits 70 before loading in both modes.</li>
     </ul></section>
     <section id="risk-rollback"><h2>Risk and rollback</h2><p>The only intentional observable change is diagnostic: an anonymous first creation now remains anonymous when a later intern hit supplies a name. This makes the existing “first writer wins” comment deterministic at node creation time, while expression identity and all kernel semantics remain unchanged. If that diagnostic contract proves incompatible, revert the implementation commit; no serialized format, migration, or external state changes are involved. A missing <code>created</code> assignment or an incorrect miss/hit branch could lose a name or throw on <code>Add</code>, so the focused named/anonymous/rollback tests and full suite are required before merge.</p></section>
     <section id="affected-surfaces"><h2>Affected surfaces</h2><table><thead><tr><th>Surface or service</th><th>Status</th><th>Required change and verification</th></tr></thead><tbody>
       <tr><td>LeanSharp.Core <code>ExprArena</code></td><td>affected</td><td>Expose the internal creation result and avoid binder-name lookup on intern hits; focused/full Release tests and retained-byte equality.</td></tr>
       <tr><td>Benchmark project</td><td>affected</td><td>Add repeated named-binder hits and compare clean baseline/candidate CPU and allocations.</td></tr>
       <tr><td>LeanSharp.Load, Ref, CLI, export schema, and resource guards</td><td>not affected</td><td>No public construction signature, reader, schema, checker budget, or host-guard contract changes; full solution and smoke tests remain the boundary.</td></tr>
-      <tr><td>JIT/NativeAOT packaging</td><td>affected</td><td>The overload is compiled in both paths; publish and safe-header fixtures verify identical behavior.</td></tr>
+          <tr><td>JIT/NativeAOT packaging</td><td>complete</td><td>The overload compiles in both paths; NativeAOT publish, safe-header verdict comparison, and one-byte rejection smokes pass.</td></tr>
       <tr><td>Tests, performance record, wiki, and plan</td><td>affected</td><td>Encode the diagnostic edge case and publish measured speed/memory evidence.</td></tr>
       <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>This repository is a local Lean kernel/library with no such product surfaces.</td></tr>
       <tr><td>Codex, Claude, Gemini/Antigravity guidance and AI-surface inventory</td><td>not affected</td><td>The optimization changes library code and benchmark/docs only; no prompt-facing, routing, bootstrap, or harness contract changes.</td></tr>
@@ -76,11 +76,15 @@
       <li><code>MkBinder</code> currently calls <code>Dictionary&lt;uint,NameId&gt;.TryAdd</code> for every non-anonymous binder invocation, including a hit that returns an already-interned node. The id is absent from the name table only on a new node or an anonymous-first node.</li>
       <li>Independent Opus 5 and Gemini 3.7 Flash medium reviews both selected the creation-flag bypass as the smallest CPU/retention slice and rejected the larger free-variable-retention and substitution-traversal alternatives for this plan. Gemini explicitly called out rollback and anonymous-first behavior; the plan makes that diagnostic rule testable.</li>
       <li>A clean Release microprobe built from <code>origin/main</code> measured repeated named binder hits at 12.935 and 13.005 ns/hit in two warmed runs, with 0 B/hit. The throwaway candidate using the creation flag measured 11.887, 11.866, 11.678, and 11.486 ns/hit, also 0 B/hit; the first cold sample (9.707 ns) is excluded. These are directional probe results, not a corpus claim.</li>
-      <li>The same candidate compiled with zero warnings and errors. Full BenchmarkDotNet evidence, focused/full tests, AOT, memory-limit, and post-merge results remain required gates below.</li>
+      <li>The full identical-harness Release BenchmarkDotNet run measured <code>InternExistingBinders</code> at 4.312 ± 0.824 ns and 0 B/op on the clean baseline versus 2.657 ± 0.550 ns and 0 B/op on the implementation. Existing methods retained overlapping 99.9% intervals; <code>ExprArena.RetainedBytes</code> stayed equal for equal workloads.</li>
+      <li>The implementation build passed with zero warnings/errors; focused tests passed 24/24 and the full Release suite passed 378/378 with no skips. No suppressions, diff check, plan validation, and the explicit plan gate passed.</li>
+      <li>NativeAOT publish completed; JIT and NativeAOT safe-header fixtures exited 0 with identical verdict lines. Both one-byte <code>LEANSHARP_MEMORY_LIMIT_BYTES</code> smokes exited 70 before loading. The implementation PR and a fresh clean post-merge audit remain the final delivery boundary.</li>
     </ul></section>
     <section id="change-log"><h2>Change log</h2><ul>
       <li><time datetime="2026-08-14">2026-08-14</time> — created as a proposed plan after clean-source inspection, a repeated-binder microprobe, and independent Opus 5/Gemini 3.7 Flash medium reviews.</li>
       <li><time datetime="2026-08-14">2026-08-14</time> — approved after contract, edge-case, rollback, affected-surface, and verification review; implementation is gated on a measured full benchmark win.</li>
+      <li><time datetime="2026-08-14">2026-08-14</time> — implementation started from merged plan PR <code>#69</code> at <code>08d8b167</code>.</li>
+      <li><time datetime="2026-08-14">2026-08-14</time> — complete: creation-flag binder hit fast path, benchmark, diagnostic/rollback tests, docs, full Release/AOT/safety gates, and retained-memory checks passed.</li>
     </ul></section>
   </main>
 </body>

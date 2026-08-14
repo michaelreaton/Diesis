@@ -388,8 +388,9 @@ public sealed class ExprArena
     /// </summary>
     /// <remarks>
     /// Diagnostics only. Names are excluded from node identity, so when two structurally
-    /// identical binders were created with different names, the first one wins. That is
-    /// correct: an expression's meaning does not depend on what its binders were called.
+    /// identical binders were created with different names, the hint recorded when the node
+    /// was first created wins. An anonymous first creation therefore remains anonymous. That
+    /// is correct: an expression's meaning does not depend on what its binders were called.
     /// </remarks>
     public NameId BinderName(ExprId e)
     {
@@ -455,18 +456,34 @@ public sealed class ExprArena
 
     private ExprId MkBinder(ExprKind kind, NameId name, BinderInfo binder, uint a, uint b, uint c)
     {
-        ExprId id = Mk(kind, binder, a, b, c);
-        // First writer wins: names are hints and are not part of identity.
-        if (!name.IsAnonymous)
-            _binderNames.TryAdd(id.Value, name);
+        ExprId id = Mk(kind, binder, a, b, c, out bool created);
+        // Names are hints and are not part of identity. Record only the first creation: an
+        // intern hit has no new side-table state to add, and a direct Add is cheaper than a
+        // TryAdd that can never succeed for a newly-created id.
+        if (created && !name.IsAnonymous)
+            _binderNames.Add(id.Value, name);
         return id;
     }
 
     private ExprId Mk(ExprKind tag, BinderInfo binder, uint a, uint b, uint c)
+        => Mk(tag, binder, a, b, c, out _);
+
+    private ExprId Mk(
+        ExprKind tag,
+        BinderInfo binder,
+        uint a,
+        uint b,
+        uint c,
+        out bool created)
     {
         uint slot = Probe(tag, binder, a, b, c, out bool found);
         if (found)
+        {
+            created = false;
             return new ExprId(_internSlots[slot] - 1);
+        }
+
+        created = true;
 
         (ExprTraits flags, uint loose) = Derive(tag, a, b, c);
         uint maxFVar = DeriveMaxFVar(tag, a, b, c);

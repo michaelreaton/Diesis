@@ -464,6 +464,37 @@ new lists still allocate the one immutable dictionary key required for retained 
 change does not pretend to reduce retained arena storage. The full Init, Lean, Mathlib, and Char
 exports are absent from this workspace; no corpus-scale speed or memory result is claimed.
 
+## Binder-name lookup on intern hits (Cycle 20)
+
+`ExprArena.MkBinder` used to call `Dictionary<uint,NameId>.TryAdd` for every non-anonymous
+binder, even when the structural node was already interned. Binder names are diagnostic hints,
+not identity, so the implementation now lets the internal `Mk` operation report whether it
+created a node. Only a newly-created node records a non-anonymous hint, with a direct `Add` that
+cannot collide. An anonymous first creation remains anonymous on later hits; this makes the
+documented first-creation rule deterministic without adding a name marker or bitset to every
+node.
+
+The clean default and implementation used the same Release BenchmarkDotNet harness (two
+warmups, five iterations, `MemoryDiagnoser`) on .NET 10.0.8:
+
+| method | clean baseline | creation-flag implementation | result |
+|---|---:|---:|---|
+| `InternExistingBinders` | 4.312 ± 0.824 ns, **0 B/op** | 2.657 ± 0.550 ns, **0 B/op** | 38.4% lower mean; 99.9% intervals are separated in this run |
+| `ConstructDistinctNodes` | 110.677 ± 3.913 ns, 105 B/op | 103.630 ± 23.015 ns, 105 B/op | overlapping intervals; no material regression |
+| `InternExistingNodes` | 10.532 ± 1.102 ns | 13.824 ± 8.604 ns | overlapping intervals; no material regression claim |
+| `InternExistingLevelLists` | 12.119 ± 2.644 ns | 12.162 ± 0.108 ns | overlapping intervals; no material regression |
+| `InstantiateOverClosedSpine` | 17.198 ± 1.267 ns, 32 B/op | 20.353 ± 12.098 ns, 32 B/op | overlapping intervals; no material regression |
+| `InstantiateOverOpenSpine` | 340.324 ± 121.005 μs, 32 B/op | 342.384 ± 22.172 μs, 32 B/op | overlapping intervals; no material regression |
+| `InstantiateOverSharedDag` | 5.477 ± 0.783 ms, 32 B/op | 5.948 ± 1.921 ms, 32 B/op | overlapping intervals; no material regression |
+| `MaxFVarPlus1OverDeepSpine` | 1.900 ± 0.329 ns | 1.003 ± 0.414 ns | no regression; implementation is lower in this run |
+| `TypeCheckerCacheMissPath` | 373.779 ± 268.054 ns, 253 B/op | 413.828 ± 122.913 ns, 242 B/op | overlapping intervals; no material regression claim |
+
+The binder result is a targeted repeated-hit measurement, not a corpus claim. The focused
+tests cover named-first and anonymous-first diagnostics, structural identity, binder-info
+identity, and rollback side-table removal; `ExprArena.RetainedBytes` remains equal for equal
+workloads. The full Init, Lean, Mathlib, and Char exports are absent from this workspace, so no
+corpus-scale speed or memory result is claimed.
+
 ## Not yet attempted
 
 The plan's other half of the performance story is **≤0.25× wall clock on 16 cores**, from parallel

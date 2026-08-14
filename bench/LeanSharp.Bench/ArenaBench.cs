@@ -28,7 +28,10 @@ public class ArenaBench
     private ExprId _fvarDeep;
     private ExprId _arg;
     private ExprId _sharedDag;
+    private ExprId _binderType;
+    private ExprId _binderBody;
     private NameId _levelListName;
+    private NameId _binderName;
     private LevelId[] _levelListLevels = null!;
     private ExprId[] _instantiateArgs = null!;
     private TypeChecker _checker = null!;
@@ -44,6 +47,10 @@ public class ArenaBench
 
         _f = _arena.Const(_names.FromParts("f"), ReadOnlySpan<LevelId>.Empty);
         _arg = _arena.Const(_names.FromParts("c"), ReadOnlySpan<LevelId>.Empty);
+        _binderType = _arena.Sort(LevelArena.Zero);
+        _binderBody = _arena.BVar(0);
+        _binderName = _names.FromParts("x");
+        _arena.Lam(_binderName, _binderType, _binderBody);
 
         _levelListName = _names.FromParts("List");
         LevelId u = _levels.Param(_names.FromParts("u"));
@@ -112,6 +119,16 @@ public class ArenaBench
         int last = 0;
         for (int i = 0; i < N; i++)
             last = (int)_arena.App(_f, _arena.BVar((uint)(i % 64))).Value;
+        return last;
+    }
+
+    /// <summary>Re-offering one named binder that already exists: the binder-name hit path.</summary>
+    [Benchmark(OperationsPerInvoke = N)]
+    public int InternExistingBinders()
+    {
+        int last = 0;
+        for (int i = 0; i < N; i++)
+            last = (int)_arena.Lam(_binderName, _binderType, _binderBody).Value;
         return last;
     }
 
