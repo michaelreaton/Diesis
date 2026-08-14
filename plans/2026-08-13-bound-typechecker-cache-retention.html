@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en" data-plan-version="1">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="plan-id" content="2026-08-13-bound-typechecker-cache-retention">
+  <meta name="plan-date" content="2026-08-13">
+  <meta name="plan-status" content="approved">
+  <meta name="plan-version" content="1">
+  <meta name="plan-source" content="agent">
+  <title>Bound TypeChecker memo cache retention</title>
+  <style>
+    :root { color-scheme: light dark; --bg: #f8fafc; --text: #111827; --muted: #4b5563; --line: #d1d5db; --surface: #fff; --accent: #0f766e; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #0b1120; --text: #e5e7eb; --muted: #9ca3af; --line: #374151; --surface: #111827; --accent: #5eead4; } }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 system-ui, sans-serif; }
+    main { max-width: 60rem; min-height: 100vh; box-sizing: border-box; margin: auto; padding: 2rem 1.25rem 4rem; background: var(--surface); }
+    h1, h2 { line-height: 1.25; } h1 { margin-top: 0; border-bottom: 1px solid var(--line); padding-bottom: .5rem; }
+    h2 { margin-top: 2rem; } a { color: var(--accent); } code, pre { font-family: ui-monospace, monospace; }
+    pre { overflow-x: auto; padding: 1rem; background: color-mix(in srgb, CanvasText 8%, Canvas); }
+    .meta { display: flex; flex-wrap: wrap; gap: .5rem 1rem; color: var(--muted); }
+    .status { display: inline-block; border: 1px solid var(--accent); border-radius: 999px; padding: .1rem .6rem; color: var(--accent); font-weight: 700; }
+    table { border-collapse: collapse; width: 100%; } th, td { border: 1px solid var(--line); padding: .55rem .65rem; text-align: left; vertical-align: top; }
+    .edit-note { color: var(--muted); font-size: .95rem; }
+  </style>
+</head>
+<body>
+  <main id="plan" data-plan-id="2026-08-13-bound-typechecker-cache-retention" data-plan-date="2026-08-13" data-status="approved">
+    <header>
+      <h1>Bound TypeChecker memo cache retention</h1>
+      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="approved">Approved</data></span><span><strong>Source:</strong> agent</span></p>
+      <p class="edit-note">Generated from the shared HTML plan template. Edit this file directly; keep metadata, status, evidence, and the required sections current.</p>
+    </header>
+
+    <section id="objective"><h2>Objective</h2><p>Bound the four TypeChecker term memo caches within one declaration so a pathological reduction cannot grow a dictionary without limit or fail during an unobserved resize. Preserve logical verdicts and normal hot-path speed, and expose deterministic cache retention/high-water evidence alongside the existing arena and substitution reports.</p></section>
+    <section id="scope"><h2>Scope</h2><ul>
+      <li>Guard <code>_inferCache</code>, <code>_whnfCache</code>, <code>_defEqCache</code>, and the opt-in <code>_constLevelCache</code> in <code>src/LeanSharp.Core/TypeChecker.cs</code> with one deterministic, validated entry ceiling.</li>
+      <li>Evict a whole cache before it can cross the ceiling, reusing the existing oversized-dictionary replacement policy rather than adding per-entry LRU metadata.</li>
+      <li>Add cache high-water/eviction counters and a clearly labelled entry-and-bucket retained-byte estimate; print a <code>CacheMem</code> line beside <code>ArenaMem</code> and <code>SubstMem</code>.</li>
+      <li>Poll the injected resource budget when an eviction occurs so the safety boundary names the <code>cache</code> phase without adding a sample to every hit.</li>
+      <li>Add deterministic microcases, eviction/steady-state tests, verdict-identity coverage, observability tests, documentation, and a focused Release benchmark against clean <code>origin/main</code>.</li>
+    </ul></section>
+    <section id="non-goals"><h2>Non-goals</h2><ul>
+      <li>Do not use host pressure to decide eviction: that would make fuel consumption and verdicts machine-dependent.</li>
+      <li>Do not change memo semantics, reduction order, logical fuel/traversal limits, export schema, exit codes, or the arena and <code>Subst</code> implementations already merged.</li>
+      <li>Do not introduce LRU entries, concurrency, GC/runtime tuning, mmap, streaming parsing, or a LevelArena rollback without separate evidence.</li>
+      <li>Do not claim Init, Lean, Mathlib, or Char corpus results; those exports are absent from this workspace.</li>
+    </ul></section>
+    <section id="steps"><h2>Steps</h2><ol>
+      <li>After this proposed plan is merged as <code>approved</code>, branch implementation from that resulting default commit and capture the clean baseline build, focused tests, and existing benchmark commands.</li>
+      <li>Add a positive <code>CacheEntryLimit</code> property (default four million, deliberately generous until corpus evidence exists), per-cache high-water/eviction counters, and a <code>CacheRetention</code> record whose dictionary figures are explicitly estimates.</li>
+      <li>Route all four cache insertions through one miss-path helper that records high water and clears/replaces the cache before the next insertion would cross the limit; invoke the resource budget only on eviction.</li>
+      <li>Wire <code>LEANSHARP_CACHE</code> using the existing parse-and-announce style, print <code>CacheMem</code>, and keep diagnostics independent of policy decisions.</li>
+      <li>Add focused tests for unbounded-growth reproduction, cap enforcement, repeat-pass steady state, verdict identity under a deliberately small cap, cache-phase resource propagation, and exact CLI formatting. Add one benchmark that exercises the cache-miss path and existing checker methods.</li>
+      <li>Run the full Release/AOT safety gates, update performance and continuance evidence with measured results and unproven claims, move this plan to <code>complete</code>, then merge the implementation PR and post-merge verify.</li>
+    </ol></section>
+    <section id="verification"><h2>Verification</h2><ul>
+      <li><code>dotnet restore LeanSharp.slnx</code> and <code>dotnet build LeanSharp.slnx -c Release --no-restore</code> pass with zero warnings and zero errors.</li>
+      <li><code>dotnet test LeanSharp.slnx -c Release --no-restore</code> passes every existing and new test with no skips; focused cache/resource/observability filters pass independently.</li>
+      <li><code>powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/check-no-suppressions.ps1</code>, the plan validator, the plan gate, and <code>git diff --check</code> pass.</li>
+      <li>The synthetic cache microcase reaches the old uncapped high water, evicts before crossing a cap of 1,000, reports bounded current retention and nonzero evictions, and returns to the same retained estimate on a repeated pass.</li>
+      <li>A fixture library checked at the default ceiling and at a small deterministic ceiling produces identical per-declaration verdicts; any budget change is reported as a budget verdict, never a logical acceptance.</li>
+      <li>A throwing test budget escapes from the cache phase as <code>ResourceLimitException</code>; existing JIT and NativeAOT safe-header smokes still exit 0, and the one-byte <code>LEANSHARP_MEMORY_LIMIT_BYTES</code> smoke still rejects before loading.</li>
+      <li>Interleaved Release benchmark runs against clean <code>origin/main</code> show overlapping confidence intervals for existing hot paths; report inconclusive results honestly and do not claim a speedup.</li>
+    </ul></section>
+    <section id="risk-rollback"><h2>Risk and rollback</h2><p>Evicting a pure value memo only causes recomputation from the same arena/environment state, so its logical answer is unchanged; a declaration close to a logical budget may instead become <em>Budgeted</em>, which must be covered by verdict tests and visible eviction counters. The four-million default is a safety ceiling, not corpus calibration, and may be tightened only after measured high-water evidence. The miss-path helper adds branches after an insertion; the benchmark gates any material regression. Rollback is one revert of the implementation PR: no persisted state, migration, format change, or external service is involved.</p></section>
+    <section id="affected-surfaces"><h2>Affected surfaces</h2><table><thead><tr><th>Surface or service</th><th>Status</th><th>Required change and verification</th></tr></thead><tbody>
+      <tr><td>LeanSharp.Core <code>TypeChecker</code></td><td>affected</td><td>Bound four memo dictionaries, expose deterministic retention counters/estimates, and preserve cache semantics; focused and full Release tests.</td></tr>
+      <tr><td>CLI <code>--check-export</code></td><td>affected</td><td>Parse the optional deterministic cache ceiling and print <code>CacheMem</code>; safe-header, tiny-limit, and observability smokes.</td></tr>
+      <tr><td>Resource budget and host guard</td><td>affected</td><td>Receive a <code>cache</code>-phase check only on eviction; existing Windows Job Object/Linux cgroup admission and exit behavior remain unchanged.</td></tr>
+      <tr><td>LeanSharp.Load and export schema</td><td>not affected</td><td>No reader or model contract changes; existing reader tests remain the boundary.</td></tr>
+      <tr><td>ExprArena and Subst</td><td>not affected</td><td>Their prior retention/polling fixes are dependencies, not modified surfaces; existing identity, rollback, and pool tests remain required.</td></tr>
+      <tr><td>LeanSharp.Ref</td><td>not affected</td><td>It consumes unchanged checker semantics; full solution tests cover compatibility.</td></tr>
+      <tr><td>JIT/NativeAOT packaging</td><td>affected</td><td>No new runtime dependency or unsafe code, but both published/smoke boundaries must retain the same output/exit behavior.</td></tr>
+      <tr><td>Docs, performance record, and plan</td><td>affected</td><td>Record deterministic cache evidence, benchmark limits, negative corpus results, and final plan status.</td></tr>
+      <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>This repository is a local CLI/kernel and declares no such product surfaces.</td></tr>
+    </tbody></table></section>
+    <section id="evidence"><h2>Evidence</h2><ul>
+      <li>Current base is <code>origin/main</code> at <code>6e6ca80</code>; its recent guard-platform commits changed only host-boundary policy/tests/docs relative to the Opus-reviewed <code>fad04e5</code>, not the four TypeChecker cache insertion/clear sites.</li>
+      <li>Independent Opus 5 review of the clean default worktree found dictionaries at <code>TypeChecker.cs:71–73, 690</code>, inserts at <code>:411, :686, :813, :1047</code>, and clearing only at declaration boundaries (<code>:257</code>, <code>:1630</code>). No entry ceiling, cache-size report, or cache-phase poll exists on <code>origin/main</code>.</li>
+      <li>The existing <code>EmptyCache</code> documentation already records that one declaration can grow a cache to millions of entries; its 8,192 rule drops oversized capacity only after the declaration and cannot stop a resize during it.</li>
+      <li><code>docs/m3-status.md</code> records 231 million of 237 million surviving arena nodes produced by four exhausted Init declarations and a 12.5 GB run at a higher fuel limit. The cache-size estimate is an inference from those measurements, not a new corpus measurement.</li>
+      <li>The review rejected reader chunking, LevelArena rollback, NameTable freezing, streaming, and GC tuning as either load-only, unmeasured/high-risk, contract-changing, or already empirically inconclusive. The full Mathlib/Char exports are absent, so this plan requires no external-corpus claim.</li>
+    </ul></section>
+    <section id="change-log"><h2>Change log</h2><ul>
+      <li><time datetime="2026-08-13">2026-08-13</time> — created from the independent Opus 5 Cycle 18 review and promoted to approved for plan-only merge; implementation remains gated on this merged plan.</li>
+    </ul></section>
+  </main>
+</body>
+</html>
