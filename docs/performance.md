@@ -310,6 +310,43 @@ that matters; the order of magnitude is safe, the second digit is not.
 
 ---
 
+## Arena high-water retention (Cycle 15)
+
+Rollback now releases complete node and max-free-variable chunks, trims oversized literal/level
+side tables and dictionaries, shrinks an oversized intern table only when it is at least four
+times the right-sized table, and keeps one released chunk pair for reuse. The `Node` remains a
+20-byte pointer-free value; the extra free-variable range is still four bytes per node while a
+chunk is live, but its capacity no longer follows the arena's largest temporary declaration
+forever.
+
+The acceptance metric is deterministic `ExprArena.RetainedBytes`, not peak working set. Array
+bytes are exact; generic dictionary backing storage is reported as a fixed entry-and-bucket
+estimate because the runtime does not expose its private entry layout. On a `blockShift=8`
+rollback microcase with 50,000 distinct `BVar` nodes, the active node/max-free-variable storage
+was about 1.15 MiB and the intern table reached 512 KiB. After rollback, active node storage was
+zero, one 6 KiB pair was retained for reuse, and the intern table was 16 KiB; the deterministic
+tracked total fell from about 1.65 MiB to about 26 KiB. A second identical rollback returned to the
+same tracked total, proving steady state rather than a one-time trim.
+
+The Release arena benchmark was run against the clean pre-change default on the same machine. The
+shared methods stayed within measurement noise and the new direct accessor allocated nothing:
+
+| method | baseline mean | retained-storage mean | result |
+|---|---:|---:|---|
+| `ConstructDistinctNodes` | 126.1 ns/op | 142.6 ns/op | overlapping 99.9% intervals; no material regression established |
+| `InternExistingNodes` | 9.92 ns/op | 9.29 ns/op | faster |
+| `InstantiateOverClosedSpine` | 23.7 ns/op | 22.0 ns/op | faster |
+| `InstantiateOverOpenSpine` | 429 µs/op | 406 µs/op | faster; high run-to-run spread |
+| `MaxFVarPlus1OverDeepSpine` | — | 0.984 ns/op, 0 B | new chunked accessor path |
+
+The construction point is the only higher mean, and its confidence intervals overlap substantially;
+the result is recorded as inconclusive rather than sold as a speed gain. Full Release tests pass
+with zero warnings, and the CLI reports retained arena bytes, GC heap/fragmentation, and working
+set separately so future measurements can distinguish deterministic retention from collector
+timing.
+
+---
+
 ## Not yet attempted
 
 The plan's other half of the performance story is **≤0.25× wall clock on 16 cores**, from parallel

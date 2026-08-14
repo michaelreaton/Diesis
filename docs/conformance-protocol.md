@@ -681,6 +681,13 @@ containment; Linux cgroup limits are included in the snapshot, while macOS and u
 use the same cooperative stop. A lower `LEANSHARP_MEMORY_LIMIT_BYTES` is allowed for diagnostics;
 no setting can raise the host-safe cap.
 
+The arena also exposes deterministic retained-byte accounting for node chunks, parallel
+free-variable chunks, intern slots, side tables, rollback metadata, and the one spare chunk pair.
+Large declaration rollbacks release whole chunks and shrink an intern table only with hysteresis;
+the report keeps these exact/estimated retained bytes separate from server-GC heap and working-set
+measurements. This is an accounting and containment result, not a claim that any particular corpus
+has completed.
+
 This is a runner-safety result, not a conformance verdict. A `RESOURCE-LIMIT` line means the
 corpus was not fully checked and must be resumed with a smaller scope or a host with more memory.
 
