@@ -42,11 +42,13 @@ public sealed class CheckExportObservabilityTests
                 MaxInferEntries: 13,
                 MaxDefEqEntries: 17,
                 MaxConstLevelEntries: 0,
-                Evictions: 2));
+                Evictions: 2,
+                LocalContextCapacity: 1_024));
 
         Assert.Equal(
             "CacheMem     0.0   MB tracked retained (whnf 0.0, infer 0.0, " +
-            "defeq 0.0, const-level 0.0, entries 15, high-water 17, evictions 2)",
+            "defeq 0.0, const-level 0.0, local-context 0.0, entries 15, " +
+            "high-water 17, evictions 2)",
             line);
     }
 

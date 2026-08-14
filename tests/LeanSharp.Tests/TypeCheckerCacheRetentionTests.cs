@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using LeanSharp;
 using Xunit;
 
@@ -102,6 +103,57 @@ public sealed class TypeCheckerCacheRetentionTests
         }
     }
 
+    [Fact]
+    public void Large_local_context_releases_spare_capacity_after_cleanup()
+    {
+        var fixture = new Fixture();
+        ExprId sort = fixture.Arena.Sort(LevelArena.Zero);
+
+        PushLocals(fixture.Checker, sort, 20_000);
+        CacheRetention before = fixture.Checker.RetainedBytes;
+        Assert.True(before.LocalContextCapacity >= 20_000);
+
+        DiscardScratch(fixture.Checker);
+
+        CacheRetention after = fixture.Checker.RetainedBytes;
+        Assert.Equal(4_096, after.LocalContextCapacity);
+        Assert.Equal(16_384, after.LocalContextBytes);
+        Assert.Equal(
+            after.WhnfBytes + after.InferBytes + after.DefEqBytes + after.ConstLevelBytes
+                + after.LocalContextBytes,
+            after.TrackedBytes);
+    }
+
+    [Fact]
+    public void Local_context_capacity_stays_warm_below_trim_threshold()
+    {
+        var fixture = new Fixture();
+        ExprId sort = fixture.Arena.Sort(LevelArena.Zero);
+
+        PushLocals(fixture.Checker, sort, 8_000);
+        DiscardScratch(fixture.Checker);
+        Assert.Equal(8_192, fixture.Checker.RetainedBytes.LocalContextCapacity);
+
+        PushLocals(fixture.Checker, sort, 2_000);
+        DiscardScratch(fixture.Checker);
+        Assert.Equal(8_192, fixture.Checker.RetainedBytes.LocalContextCapacity);
+    }
+
+    [Fact]
+    public void Local_context_lookup_is_valid_before_cleanup_and_absent_after_it()
+    {
+        var fixture = new Fixture();
+        ExprId sort = fixture.Arena.Sort(LevelArena.Zero);
+        ExprId local = PushLocal(fixture.Checker, sort);
+
+        Assert.True(fixture.Checker.TryLocalType(fixture.Arena.FVarId(local), out ExprId type));
+        Assert.Equal(sort, type);
+
+        DiscardScratch(fixture.Checker);
+
+        Assert.False(fixture.Checker.TryLocalType(fixture.Arena.FVarId(local), out _));
+    }
+
     private static List<ExprId> MakeSorts(Fixture fixture, int count)
     {
         var terms = new List<ExprId>(count);
@@ -113,6 +165,32 @@ public sealed class TypeCheckerCacheRetentionTests
         }
 
         return terms;
+    }
+
+    private static ExprId PushLocal(TypeChecker checker, ExprId type)
+    {
+        MethodInfo method = typeof(TypeChecker).GetMethod(
+            "PushLocal", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("PushLocal method is missing.");
+        return (ExprId)(method.Invoke(checker, [type])
+            ?? throw new InvalidOperationException("PushLocal returned no id."));
+    }
+
+    private static void PushLocals(TypeChecker checker, ExprId type, int count)
+    {
+        MethodInfo method = typeof(TypeChecker).GetMethod(
+            "PushLocal", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("PushLocal method is missing.");
+        for (int i = 0; i < count; i++)
+            _ = method.Invoke(checker, [type]);
+    }
+
+    private static void DiscardScratch(TypeChecker checker)
+    {
+        MethodInfo method = typeof(TypeChecker).GetMethod(
+            "DiscardAllTermCaches", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("DiscardAllTermCaches method is missing.");
+        method.Invoke(checker, null);
     }
 
     private static bool[] RunVerdicts(int cacheEntryLimit)

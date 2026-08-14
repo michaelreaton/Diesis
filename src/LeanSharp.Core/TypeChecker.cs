@@ -50,7 +50,7 @@ public sealed class TypeCheckException : Exception
 /// </remarks>
 public sealed class BudgetExceededException(string message) : Exception(message);
 
-/// <summary>Deterministic accounting for the type checker's term memo dictionaries.</summary>
+/// <summary>Deterministic accounting for the type checker's memo and local-context storage.</summary>
 /// <remarks>
 /// <para>
 /// Dictionary entry layouts are private runtime details, so the byte fields are documented
@@ -76,18 +76,22 @@ public readonly record struct CacheRetention(
     long MaxInferEntries,
     long MaxDefEqEntries,
     long MaxConstLevelEntries,
-    long Evictions)
+    long Evictions,
+    long LocalContextCapacity = 0)
 {
     private const int SimpleEntryBytes = 20;
     private const int PairEntryBytes = 24;
     private const int BucketBytes = 4;
+    private const int ExprIdBytes = 4;
 
     public long WhnfBytes => Estimate(WhnfCapacity, SimpleEntryBytes);
     public long InferBytes => Estimate(InferCapacity, SimpleEntryBytes);
     public long DefEqBytes => Estimate(DefEqCapacity, PairEntryBytes);
     public long ConstLevelBytes => Estimate(ConstLevelCapacity, PairEntryBytes);
+    public long LocalContextBytes => checked(LocalContextCapacity * ExprIdBytes);
 
-    public long TrackedBytes => checked(WhnfBytes + InferBytes + DefEqBytes + ConstLevelBytes);
+    public long TrackedBytes => checked(
+        WhnfBytes + InferBytes + DefEqBytes + ConstLevelBytes + LocalContextBytes);
 
     public long TotalEntries => checked(
         WhnfEntries + InferEntries + DefEqEntries + ConstLevelEntries);
@@ -113,6 +117,11 @@ public sealed partial class TypeChecker
 {
     /// <summary>Default maximum population of any one term memo dictionary.</summary>
     public const int DefaultCacheEntryLimit = 4_000_000;
+
+    // A declaration-local context normally stays well below this. Retain a small warm buffer,
+    // but do not let one pathological telescope keep a large managed array for the process life.
+    private const int LocalContextRetentionLimit = 4_096;
+    private const int LocalContextTrimThreshold = LocalContextRetentionLimit * 4;
 
     private readonly Env _env;
     private readonly ExprArena _a;
@@ -193,7 +202,8 @@ public sealed partial class TypeChecker
         _maxInferCacheEntries,
         _maxDefEqCacheEntries,
         _maxConstLevelCacheEntries,
-        CacheEvictions);
+        CacheEvictions,
+        _fvarTypes.Capacity);
 
     /// <summary>
     /// Prepares one memo insertion without allowing a dictionary to grow beyond its deterministic
@@ -1761,6 +1771,8 @@ public sealed partial class TypeChecker
         EmptyCache(ref _inferCache);
         EmptyCache(ref _constLevelCache);
         _fvarTypes.Clear();
+        if (_fvarTypes.Capacity > LocalContextTrimThreshold)
+            _fvarTypes.Capacity = LocalContextRetentionLimit;
     }
 
     private static void CheckNoDuplicateLevelParams(NameId[] levelParams)
