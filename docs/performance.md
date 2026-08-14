@@ -347,6 +347,46 @@ timing.
 
 ---
 
+## Substitution traversal pool retention (Cycle 17)
+
+`Subst.Traverse` reuses one work stack, result stack, and memo dictionary per traversal nesting
+slot. `Clear()` makes the next call cheap, but it does not release the backing arrays: one unusual
+shared DAG could therefore make tens of megabytes permanent and make every later multi-argument
+instantiation clear that high-water dictionary. The same traversal also used to be invisible to
+the cooperative resource budget while it was growing those pools.
+
+The implementation keeps the normal path allocation-free and releases only a pooled slot whose
+traversal crosses **1,000,000 node visits**. The release is in the existing `finally`, so an
+exception or resource stop cannot leave a checked-out slot alive. `Subst.RetainedBytes` reports
+exact stack payload bytes, an explicitly estimated dictionary entry/bucket total, pooled-slot
+count, and release count. The checker prints the same line as `SubstMem`; the dictionary value is
+an estimate because .NET does not expose its private entry layout.
+
+The deterministic test first warms a 300,000-level shared DAG (at least 8 MiB of tracked pool
+storage), then runs a one-million-level DAG. The latter visits exactly 3,000,004 traversal stages,
+returns the same interned result on a second run, releases the high-water slot on both runs, and
+returns to the same retained-byte total. Small `Instantiate1` calls record no releases and keep
+the same retained total across calls. A long traversal polls the existing budget as phase
+`subst`; a throwing budget reaches `ResourceLimitException` rather than being swallowed.
+
+The Release BenchmarkDotNet run uses the existing arena methods plus the new shared-DAG case. A
+clean `origin/main` baseline (commit `455ee6e`) and the implementation were run with the same
+five-iteration/two-warmup job. The existing hot-path confidence intervals overlap, so no material
+speed regression is established:
+
+| method | clean baseline mean | pool-bound mean | result |
+|---|---:|---:|---|
+| `ConstructDistinctNodes` | 217.60 ns | 123.10 ns | overlapping 99.9% intervals; inconclusive |
+| `InternExistingNodes` | 10.26 ns | 10.92 ns | overlapping intervals; inconclusive |
+| `InstantiateOverClosedSpine` | 20.35 ns | 18.63 ns | overlapping intervals; inconclusive |
+| `InstantiateOverOpenSpine` | 367.6 µs | 370.8 µs | overlapping intervals; inconclusive |
+| `InstantiateOverSharedDag` | — | 5.92 ms | new 100,000-level memoized-DAG characterization |
+
+Managed allocation remained 32 B per substitution benchmark operation. The benchmark is not a
+claim about the absent external Init, Lean, or Mathlib corpora; those remain outside this
+workspace's verification boundary. The approved process-ceiling plan is also separate and is not
+implemented by this cycle.
+
 ## Not yet attempted
 
 The plan's other half of the performance story is **≤0.25× wall clock on 16 cores**, from parallel

@@ -433,6 +433,32 @@
       <p><strong>Safety boundary:</strong> a resource rejection is not a conformance verdict. Native macOS and other hosts without an enforceable limit must provide an external boundary before a run is allowed.</p>
     </section>
 
+    <section id="cycle-17">
+      <h2>Cycle 17 — bound substitution traversal pools</h2>
+      <p><strong>Status:</strong> complete. The approved plan is <code>plans/2026-08-13-bound-traversal-pools.html</code>, merged in plan PR #55; implementation merged after the separate process-ceiling merge.</p>
+      <p><strong>Reason:</strong> the arena and process guard now have bounded retention and hard-boundary work, but <code>Subst.Traverse</code> still kept the high-water capacity of its thread-static work/result stacks and memo dictionaries. A shared DAG could also grow those pools without crossing an arena append or type-check poll, leaving a cooperative sampling blind spot.</p>
+      <ul>
+        <li>Release a pooled nesting slot only after more than 1,000,000 traversal stages, from the existing <code>finally</code> so exception and resource-stop paths are covered without changing traversal order or memo semantics.</li>
+        <li>Report exact stack payload bytes and an explicitly estimated dictionary entry/bucket total through <code>Subst.RetainedBytes</code>; print the result as <code>SubstMem</code> beside <code>ArenaMem</code>.</li>
+        <li>Poll the existing <code>IResourceBudget</code> every 256 substitution visits as phase <code>subst</code>, wired from <code>TypeChecker</code> without introducing a new CLI policy or per-call allocation.</li>
+        <li>Cover a one-million-level shared-DAG release/repeat case, small-call no-churn behavior, exact traversal-step identity, budget propagation, CLI formatting, and a large-DAG benchmark.</li>
+      </ul>
+      <h3>Verification boundary</h3>
+      <table>
+        <thead><tr><th>surface</th><th>status</th><th>evidence or required verification</th></tr></thead>
+        <tbody>
+          <tr><td>Core <code>Subst</code> traversal</td><td>verified narrowly</td><td>Release and repeat retention tests pass; existing exact memo/step semantics remain covered.</td></tr>
+          <tr><td>Core <code>TypeChecker</code> budget wiring</td><td>verified narrowly</td><td>Long traversals report <code>subst</code>; throwing budgets surface <code>ResourceLimitException</code>.</td></tr>
+          <tr><td>CLI diagnostics and JIT/NativeAOT contract</td><td>verified narrowly</td><td><code>SubstMem</code> formatting is tested; no new runtime dependency or entrypoint policy is introduced.</td></tr>
+          <tr><td>Performance</td><td>verified narrowly</td><td>Existing benchmark confidence intervals overlap the clean baseline; the new shared-DAG case records 5.92 ms/op and 32 B/op.</td></tr>
+          <tr><td>ExprArena, Load, export schema, and process ceiling</td><td>not affected</td><td>No code or contract change in this cycle; the approved process-ceiling implementation remains a separate change.</td></tr>
+          <tr><td>External Init, Lean, Mathlib, and Char corpora</td><td>unverified</td><td>They are not present in this workspace; this cycle makes no corpus-scale claim.</td></tr>
+          <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>LeanSharp is a local CLI/kernel with no such shipped product surfaces; mobile lifecycle is inapplicable.</td></tr>
+        </tbody>
+      </table>
+      <p><strong>Acceptance:</strong> the Release solution build has zero warnings, all 365 tests pass, the no-suppression and plan gates pass, JIT and NativeAOT safe-header runs exit 0, one-byte limit smokes exit 70 before loading, and the existing benchmark confidence intervals overlap the clean baseline. The separate process-ceiling plan is not claimed by this cycle, and no external corpus result is implied.</p>
+    </section>
+
     <section id="provenance">
       <h2>Provenance and related memory</h2>
       <ul>

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="plan-id" content="2026-08-13-bound-traversal-pools">
   <meta name="plan-date" content="2026-08-13">
-<meta name="plan-status" content="executing">
+<meta name="plan-status" content="complete">
   <meta name="plan-version" content="1">
   <meta name="plan-source" content="agent">
   <title>Bound substitution traversal pools</title>
@@ -24,10 +24,10 @@
   </style>
 </head>
 <body>
-  <main id="plan" data-plan-id="2026-08-13-bound-traversal-pools" data-plan-date="2026-08-13" data-status="executing">
+  <main id="plan" data-plan-id="2026-08-13-bound-traversal-pools" data-plan-date="2026-08-13" data-status="complete">
     <header>
       <h1>Bound substitution traversal pools</h1>
-      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="executing">Executing</data></span><span><strong>Source:</strong> agent</span></p>
+      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="complete">Complete</data></span><span><strong>Source:</strong> agent</span></p>
       <p class="edit-note">Generated from the shared HTML plan template. Edit this file directly; keep metadata, status, evidence, and the required sections current.</p>
     </header>
 
@@ -54,7 +54,7 @@
     </ol></section>
     <section id="verification"><h2>Verification</h2><ul>
       <li><code>dotnet build LeanSharp.slnx -c Release</code> passes with zero compiler/analyzer/nullable warnings; full Release tests pass with no skips; no-suppression, diff, and plan gates pass.</li>
-      <li>A one-million-level shared-DAG instantiation microcase shows traversal pool retained bytes dropping from tens of MiB to the configured bound; a second identical traversal returns to the same total.</li>
+      <li>A 300,000-level warm shared DAG retains at least 8 MiB of tracked pool storage; a one-million-level shared-DAG instantiation visits exactly 3,000,004 stages, releases the high-water slot, and a second identical traversal returns to the same retained total.</li>
       <li>Small repeated <code>Instantiate1</code> calls record <code>PoolReleases == 0</code>; existing exact traversal-step assertions remain unchanged.</li>
       <li>A long traversal invokes <code>Check("subst", ...)</code>; a throwing budget reaches <code>ResourceLimitException</code> rather than being swallowed.</li>
       <li>Release BenchmarkDotNet A/B against clean <code>origin/main</code> covers the existing arena methods plus the new shared-DAG case; report CPU/allocation honestly and accept only overlapping intervals or a measured improvement.</li>
@@ -78,9 +78,9 @@
       <li>The multi-argument <code>Instantiate</code> path passes <code>memoizeAfterVisits: 0</code>, so every call clears a memo at its previous high-water bucket capacity; existing performance records attribute 85% of traversal steps to <code>Instantiate</code>.</li>
       <li>The existing guard polls arena appends and type-check progress, but a substitution traversal can grow pools without appending new nodes or crossing a type-check poll, leaving a cooperative safety blind spot.</li>
       <li>Opus's bounded microcase estimate for a one-million-key shared DAG is approximately 60–70 MiB retained across memo/work/result pools, plus recurring dictionary-clear cost; this is testable without the missing external corpora.</li>
-      <li><code>origin/main</code> is <code>69d5d7a</code>, which also contains the separately approved cross-platform process-ceiling plan merged as PR #54; this plan intentionally does not modify that boundary work.</li>
+      <li><code>origin/main</code> advanced to <code>455ee6e</code> while this slice was executing, after the separately approved cross-platform process-ceiling implementation merged as PR #56; this plan intentionally does not modify that boundary work.</li>
     </ul></section>
-    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-13">2026-08-13</time> — created and approved after the independent Opus 5 review selected substitution traversal pools as the next unbounded core retention and polling gap.</li></ul></section>
+    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-13">2026-08-13</time> — created and approved after the independent Opus 5 review selected substitution traversal pools as the next unbounded core retention and polling gap.</li><li><time datetime="2026-08-13">2026-08-13</time> — complete: high-water slot release, deterministic retention/CLI reporting, substitution budget polling, 365 Release tests, zero-warning solution build, no-suppression and plan gates, JIT/NativeAOT safe/tiny smokes, and bounded benchmark evidence passed; no external corpus claim was made.</li></ul></section>
   </main>
 </body>
 </html>

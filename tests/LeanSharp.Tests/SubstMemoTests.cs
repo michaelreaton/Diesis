@@ -142,20 +142,30 @@ public sealed class SubstMemoTests
     [Fact]
     public void Large_shared_dag_releases_high_water_pool_and_repeats_steadily()
     {
-        int depth = (int)(Subst.LargeTraversalSteps / 3) + 128;
+        const int WarmDepth = 300_000;
+        const int Depth = 1_000_000;
         (ExprArena a, NameTable names) = Setup();
         ExprId x = a.Const(names.FromParts("x"), ReadOnlySpan<LevelId>.Empty);
         ExprId y = a.Const(names.FromParts("y"), ReadOnlySpan<LevelId>.Empty);
 
+        ExprId warmDag = a.App(a.BVar(0), a.BVar(2));
+        for (int i = 0; i < WarmDepth; i++)
+            warmDag = a.App(warmDag, warmDag);
+        Subst.Instantiate(a, warmDag, [x, y]);
+
+        SubstRetention before = Subst.RetainedBytes;
+        Assert.True(
+            before.TrackedBytes >= 8 * 1024 * 1024,
+            $"warm traversal retained only {before.TrackedBytes} bytes");
+
         ExprId dag = a.App(a.BVar(0), a.BVar(2));
         ExprId expected = a.App(x, a.BVar(0));
-        for (int i = 0; i < depth; i++)
+        for (int i = 0; i < Depth; i++)
         {
             dag = a.App(dag, dag);
             expected = a.App(expected, expected);
         }
 
-        SubstRetention before = Subst.RetainedBytes;
         long releasesBefore = Subst.PoolReleases;
         long stepsBefore = Subst.TraverseSteps;
         ExprId first = Subst.Instantiate(a, dag, [x, y]);
@@ -163,7 +173,7 @@ public sealed class SubstMemoTests
         SubstRetention after = Subst.RetainedBytes;
 
         Assert.Equal(expected, first);
-        Assert.Equal(3L * depth + 4, firstSteps);
+        Assert.Equal(3L * Depth + 4, firstSteps);
         Assert.True(Subst.PoolReleases > releasesBefore);
         Assert.True(
             after.TrackedBytes <= before.TrackedBytes,
