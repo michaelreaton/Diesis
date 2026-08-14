@@ -129,6 +129,24 @@ public sealed class ResourceBudgetTests
         Assert.Contains("INCOMPLETE", error.ToString());
     }
 
+    [Fact]
+    public void Snapshot_sampler_observes_memory_committed_after_its_first_sample()
+    {
+        Func<ResourceSnapshot> sampler = ResourceGuard.CreateSnapshotSamplerForTest();
+        ResourceSnapshot before = sampler();
+
+        byte[] allocation = new byte[128 * (int)MiB];
+        for (int offset = 0; offset < allocation.Length; offset += 4096)
+            allocation[offset] = 1;
+
+        ResourceSnapshot after = sampler();
+        GC.KeepAlive(allocation);
+
+        Assert.True(
+            after.ProcessBytes > before.ProcessBytes,
+            $"fresh sampler did not observe growth: before={before.ProcessBytes}, after={after.ProcessBytes}");
+    }
+
     private sealed class RecordingBudget : IResourceBudget
     {
         public List<(string Phase, long Progress)> Checks { get; } = [];

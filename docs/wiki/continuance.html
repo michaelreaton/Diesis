@@ -347,7 +347,7 @@
 
     <section id="cycle-13">
       <h2>Cycle 13 — harden the bounded resource guard</h2>
-      <p><strong>Status:</strong> executing. The approved plan is <code>plans/2026-08-13-resource-guard-hardening.html</code>, merged in plan PR #47 before implementation.</p>
+      <p><strong>Status:</strong> complete. The approved plan is <code>plans/2026-08-13-resource-guard-hardening.html</code>, merged in plan PR #47 before implementation; implementation merged in PR #48.</p>
       <p><strong>Reason:</strong> the merged guard prevents a known oversized file from starting and provides a cooperative process ceiling, but its reader could still grow one record without a cap, could place a large byte burst behind the record sampler, and the CLI reserved a second stack-sized wrapper around the checker worker.</p>
       <h3>Implementation in progress</h3>
       <ul>
@@ -363,7 +363,7 @@
         <li>Focused tests cover 3x admission, giant-line rejection, byte polling, arena append polling, resource propagation, and explicit incomplete reporting.</li>
         <li>JIT and NativeAOT safe-header runs exit 0; 1-byte ceilings for check/show/inductive entrypoints exit 70 before loading and emit the bounded rejection. NativeAOT was republished from this source.</li>
         <li>On the generated 100,000-axiom slice, the merged baseline took 6.78–7.38 s (median 7.17 s) versus 0.52–0.71 s hardened (median 0.52 s). Loader-only peak working set fell from about 90 MB to 84–86 MB; checker-path peak varied upward on this small synthetic slice, so the memory claim is the reader release plus the hard 8 GiB ceiling/admission bound, not a claim that every checker heap is smaller.</li>
-        <li>Post-merge checks and the final plan status remain before this cycle is complete.</li>
+        <li>Post-merge checks, the full 350-test suite, JIT/NativeAOT smokes, and the final plan status are complete.</li>
       </ul>
       <h3>App-surface coverage</h3>
       <table>
@@ -379,6 +379,17 @@
         </tbody>
       </table>
       <p><strong>Authoritative target:</strong> the 6 GB Mathlib export and Char declaration at index 418,069 remain incomplete and are not part of this safety slice's proof.</p>
+    </section>
+
+    <section id="cycle-14">
+      <h2>Cycle 14 — keep cooperative resource sampling fresh</h2>
+      <p><strong>Status:</strong> executing. The approved plan is <code>plans/2026-08-13-fresh-resource-sampler.html</code>, merged in plan PR #50.</p>
+      <p><strong>Reason:</strong> caching a <code>Process</code> object without refreshing it left <code>PrivateMemorySize64</code> at its first observed value. A direct reproduction stayed at 24,698,880 bytes after touching 128 MiB and changed only after an explicit refresh.</p>
+      <ul>
+        <li>Use a fresh Windows native process-memory counter without per-sample <code>Process</code> allocation; retain the refreshed managed fallback for other hosts.</li>
+        <li>Prove the sampler observes post-startup committed growth, then rerun the existing JIT/NativeAOT resource-stop matrix.</li>
+      </ul>
+      <p><strong>Coverage:</strong> CLI resource guard and JIT/NativeAOT packaging are affected; Core/Load/Ref, export schema, external producers, and web/native/mobile/API product surfaces are not affected.</p>
     </section>
 
     <section id="provenance">

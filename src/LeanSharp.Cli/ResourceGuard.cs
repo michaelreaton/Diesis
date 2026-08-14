@@ -324,7 +324,7 @@ public static class ResourceGuard
 
     private static ResourceSnapshot ReadSnapshot(Process process)
     {
-        long processBytes = process.PrivateMemorySize64;
+        long processBytes = ReadCurrentProcessBytes(process);
         if (OperatingSystem.IsWindows() && TryReadWindowsMemory(out long total, out long available))
             return new ResourceSnapshot(total, available, processBytes);
 
@@ -339,6 +339,30 @@ public static class ResourceGuard
         ApplyCgroupLimit(ref total, ref available);
         return new ResourceSnapshot(total, available, processBytes);
     }
+
+    /// <summary>
+    /// Reads fresh process memory without allocating a <see cref="Process"/> or relying on a
+    /// cached <see cref="Process"/> snapshot. <see cref="Process.PrivateMemorySize64"/> is
+    /// populated lazily and remains stale until <see cref="Process.Refresh"/>; refreshing on
+    /// every 256-step budget sample made the safety check itself a hot path. Windows' native
+    /// counter is both current and allocation-free. Other hosts retain the refreshed managed
+    /// fallback because their cgroup snapshot is still the authoritative host bound.
+    /// </summary>
+    private static long ReadCurrentProcessBytes(Process process)
+    {
+        if (OperatingSystem.IsWindows()
+            && TryReadWindowsProcessMemory(GetCurrentProcess(), out long privateBytes))
+        {
+            return privateBytes;
+        }
+
+        process.Refresh();
+        return process.PrivateMemorySize64;
+    }
+
+    /// <summary>Test-only access to the same sampler used by the running guard.</summary>
+    internal static Func<ResourceSnapshot> CreateSnapshotSamplerForTest()
+        => CreateSnapshotSampler();
 
     private static void ApplyCgroupLimit(ref long total, ref long available)
     {
@@ -387,6 +411,24 @@ public static class ResourceGuard
         total = (long)status.TotalPhysicalMemory;
         available = (long)status.AvailablePhysicalMemory;
         return total > 0;
+    }
+
+    private static bool TryReadWindowsProcessMemory(IntPtr process, out long privateBytes)
+    {
+        var counters = new ProcessMemoryCountersEx
+        {
+            Size = (uint)Marshal.SizeOf<ProcessMemoryCountersEx>(),
+        };
+
+        if (!GetProcessMemoryInfo(process, out counters, counters.Size)
+            || counters.PrivateUsage.ToUInt64() > long.MaxValue)
+        {
+            privateBytes = 0;
+            return false;
+        }
+
+        privateBytes = (long)counters.PrivateUsage.ToUInt64();
+        return true;
     }
 
     private static bool TryApplyWindowsLimit(long limitBytes, out string failure)
@@ -459,6 +501,22 @@ public static class ResourceGuard
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessMemoryCountersEx
+    {
+        public uint Size;
+        public uint PageFaultCount;
+        public UIntPtr PeakWorkingSetSize;
+        public UIntPtr WorkingSetSize;
+        public UIntPtr QuotaPeakPagedPoolUsage;
+        public UIntPtr QuotaPagedPoolUsage;
+        public UIntPtr QuotaPeakNonPagedPoolUsage;
+        public UIntPtr QuotaNonPagedPoolUsage;
+        public UIntPtr PagefileUsage;
+        public UIntPtr PeakPagefileUsage;
+        public UIntPtr PrivateUsage;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct JobObjectBasicLimitInformation
     {
         public long PerProcessUserTimeLimit;
@@ -515,4 +573,10 @@ public static class ResourceGuard
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx status);
+
+    [DllImport("psapi.dll", SetLastError = true)]
+    private static extern bool GetProcessMemoryInfo(
+        IntPtr process,
+        out ProcessMemoryCountersEx counters,
+        uint size);
 }
