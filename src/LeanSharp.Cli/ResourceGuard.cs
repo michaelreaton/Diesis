@@ -417,29 +417,36 @@ public static class ResourceGuard
 
         if (OperatingSystem.IsLinux())
         {
-            // A finite cgroup ceiling is enforced by the kernel for this process and its
-            // descendants. Add a per-process RLIMIT_AS when possible; the cgroup remains the
-            // fallback because it also accounts for native allocations and sibling processes.
+            // A finite cgroup ceiling is the Linux physical-memory boundary. RLIMIT_AS is only
+            // defense in depth because it limits virtual address space, not resident memory.
             bool hasCgroupLimit = TryReadFiniteCgroupLimit(out _, out _);
-            if (TryApplyPosixAddressSpaceLimit(initial, plan, out mode, out failure))
-            {
-                if (hasCgroupLimit) mode = "linux-cgroup+rlimit-as";
-                return true;
-            }
-
-            if (hasCgroupLimit)
-            {
-                mode = "linux-cgroup";
-                failure = "";
-                return true;
-            }
-
-            return false;
+            bool hasAddressSpaceLimit = hasCgroupLimit
+                && TryApplyPosixAddressSpaceLimit(initial, plan, out _, out _);
+            return ResolveLinuxBoundary(hasCgroupLimit, hasAddressSpaceLimit, out mode, out failure);
         }
 
         mode = OperatingSystem.IsMacOS() ? "macos" : "unsupported";
         failure = "no enforceable process-memory boundary is available on this host; refusing to start";
         return false;
+    }
+
+    /// <summary>Resolves the Linux admission policy without reading host state.</summary>
+    internal static bool ResolveLinuxBoundary(
+        bool hasCgroupLimit,
+        bool hasAddressSpaceLimit,
+        out string mode,
+        out string failure)
+    {
+        if (!hasCgroupLimit)
+        {
+            mode = "linux-cgroup";
+            failure = "no finite Linux cgroup memory boundary is available; refusing to start";
+            return false;
+        }
+
+        mode = hasAddressSpaceLimit ? "linux-cgroup+rlimit-as" : "linux-cgroup";
+        failure = "";
+        return true;
     }
 
     private static bool TryApplyPosixAddressSpaceLimit(

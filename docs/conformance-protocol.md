@@ -677,8 +677,8 @@ maps and pooled line storage are released at the load boundary, and the process 
 handle while reading a fresh native process-memory counter rather than a stale cached
 `Process` snapshot. It returns resource exhaustion as exit `70` with machine-readable phase, progress, byte,
 reserve, and `INCOMPLETE` evidence. Admission also requires an enforceable boundary: Windows installs
-an OS Job Object committed-memory limit; Linux requires a finite cgroup limit or installs a POSIX
-`RLIMIT_AS` ceiling before loading (and uses both when available). Native macOS and any other host without a recognized hard
+an OS Job Object committed-memory limit; Linux requires a finite cgroup memory limit before loading
+and adds a POSIX `RLIMIT_AS` ceiling when available. Native macOS and any other host without a recognized hard
 boundary refuse to start instead of calling cooperative polling a guarantee. A lower
 `LEANSHARP_MEMORY_LIMIT_BYTES` is allowed for diagnostics; no setting can raise the host-safe cap.
 
