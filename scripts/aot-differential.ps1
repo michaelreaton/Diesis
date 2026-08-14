@@ -43,9 +43,18 @@ $verdict = '^(Checked|Assumed|Failed|Budget|Depth|Arena|Unary|Inductives|Recurso
 
 Write-Host 'Running JIT...'
 $jit = & dotnet run -c Release --project (Join-Path $repo 'src/LeanSharp.Cli') -- --check-export $Export 2>&1
+$jitExit = $LASTEXITCODE
 
 Write-Host 'Running NativeAOT...'
 $native = & $aot --check-export $Export 2>&1
+$nativeExit = $LASTEXITCODE
+
+if ($jitExit -ne 0 -or $nativeExit -ne 0) {
+    Write-Host ("STOP — bounded checker run did not produce a conformance verdict (JIT exit {0}, NativeAOT exit {1})." -f $jitExit, $nativeExit) -ForegroundColor Yellow
+    $jit | Select-String -Pattern '^(RESOURCE-GUARD|RESOURCE-LIMIT)' | ForEach-Object { $_.Line }
+    $native | Select-String -Pattern '^(RESOURCE-GUARD|RESOURCE-LIMIT)' | ForEach-Object { $_.Line }
+    exit 1
+}
 
 $jitVerdict = $jit | Select-String -Pattern $verdict | ForEach-Object { $_.Line }
 $aotVerdict = $native | Select-String -Pattern $verdict | ForEach-Object { $_.Line }

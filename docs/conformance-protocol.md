@@ -660,6 +660,25 @@ deepest compared pair grew another projection layer on every pass. With recursiv
 the same trusted-prefix target answers at depth 40 using 4,384 fuel, 6,941 traversal steps, and
 4 ms. A higher global depth limit would only have postponed the same exhaustion.
 
+### F-007 — The runner must bound host memory before checking a corpus
+
+**Class:** OPERATIONAL-SAFETY · **Status:** implemented in the CLI
+
+The task-owned Mathlib replay on 2026-08-13 was stopped after host memory pressure and lost its
+final verdict. The existing checker only printed working-set memory after the run; the NDJSON
+loader and type-checking loop had no admission or mid-run limit. A large export can therefore grow
+the arenas faster than an operator can react.
+
+The CLI now admits every export-reading mode only after computing a conservative reserve and
+process ceiling. It rejects an input larger than current headroom, polls the loader and checker at
+deterministic intervals, and returns resource exhaustion as exit `70` with machine-readable phase
+and byte counters. Windows adds an OS Job Object committed-memory limit; Linux cgroup limits are
+included in the snapshot, while macOS and uncgrouped Linux use the same cooperative stop. A lower
+`LEANSHARP_MEMORY_LIMIT_BYTES` is allowed for diagnostics; no setting can raise the host-safe cap.
+
+This is a runner-safety result, not a conformance verdict. A `RESOURCE-LIMIT` line means the
+corpus was not fully checked and must be resumed with a smaller scope or a host with more memory.
+
 ---
 
 ## 10. Reproducibility contract

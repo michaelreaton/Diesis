@@ -63,6 +63,23 @@ dotnet build src/LeanSharp.Cli -c Release
 | `LEANSHARP_ROLLBACK=0` | keeps reduction debris (see §4) |
 | `LEANSHARP_CROSSCHECK=1` | second pass with the naive kernel |
 
+### Resource safety (current)
+
+Every CLI mode that reads an export (`--check-export`, `--show`, and
+`--show-inductive-block`) performs a memory admission check before loading it. The default policy
+keeps the larger of 2 GiB or one quarter of the host's memory available as reserve and caps the
+process at the smaller of one quarter of total memory or the current available headroom. A file
+larger than that headroom is rejected before arena growth. `LEANSHARP_MEMORY_LIMIT_BYTES` may lower
+the computed process limit for a smoke or diagnostic run; it cannot raise it or sit below current
+process memory.
+
+The loader checks every record and the type checker checks every 256 progress units. Windows also
+assigns the process to a Job Object with the same committed-memory ceiling and kill-on-close
+protection. Linux reads cgroup v1/v2 limits when present; macOS and Linux without an OS container
+use the same conservative cooperative checks. A resource stop returns exit code `70` and emits a
+`RESOURCE-LIMIT` line with the phase, progress, current bytes, limit, and reserve. Do not retry by
+raising the limit; reduce the export scope or use a host with more headroom.
+
 **Read the observability output before doing anything else.** A run prints a heartbeat every
 25,000 declarations. Every budget root and every non-cascade failure is streamed with its
 one-based declaration index, so an interrupted run still leaves directly targetable evidence.

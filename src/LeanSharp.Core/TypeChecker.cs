@@ -64,6 +64,7 @@ public sealed partial class TypeChecker
     private readonly Env _env;
     private readonly ExprArena _a;
     private readonly LevelArena _lv;
+    private readonly IResourceBudget? _resourceBudget;
 
     private readonly List<ExprId> _fvarTypes = [];
 
@@ -106,11 +107,12 @@ public sealed partial class TypeChecker
     /// </remarks>
     public const int DefaultFuel = 350_000_000;
 
-    public TypeChecker(Env env, ExprArena arena)
+    public TypeChecker(Env env, ExprArena arena, IResourceBudget? resourceBudget = null)
     {
         _env = env ?? throw new ArgumentNullException(nameof(env));
         _a = arena ?? throw new ArgumentNullException(nameof(arena));
         _lv = arena.Levels;
+        _resourceBudget = resourceBudget;
         _fuel = DefaultFuel;
     }
 
@@ -260,6 +262,7 @@ public sealed partial class TypeChecker
     private void Burn()
     {
         FuelBurned++;
+        _resourceBudget?.Check("type-check", FuelBurned);
         if (--_fuel < 0)
             throw new BudgetExceededException("The type checker exceeded its budget.");
 

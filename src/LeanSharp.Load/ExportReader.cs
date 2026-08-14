@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
 using System.Text.Json;
+using LeanSharp;
 
 namespace LeanSharp.Load;
 
@@ -20,6 +21,9 @@ public sealed class ExportReaderOptions
 
     /// <summary>Rejects declarations the exporter marked unsafe.</summary>
     public bool RejectUnsafe { get; init; } = true;
+
+    /// <summary>Optional resource budget checked while records are read.</summary>
+    public IResourceBudget? ResourceBudget { get; init; }
 
     /// <summary>Format versions this reader has been validated against real output for.</summary>
     public static readonly string[] SupportedFormatVersions = ["3.1.0"];
@@ -84,6 +88,7 @@ public sealed class ExportReader
         while (splitter.TryReadLine(out ReadOnlySpan<byte> line))
         {
             _line++;
+            _options.ResourceBudget?.Check("load", _line);
             if (line.Length == 0) continue;
             ParseLine(line);
         }

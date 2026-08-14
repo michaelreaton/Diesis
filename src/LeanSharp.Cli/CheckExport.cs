@@ -300,26 +300,42 @@ public static class CheckExport
     /// inference iterative too is its own change, and until then this is the documented
     /// mitigation rather than an accident waiting to happen.
     /// </remarks>
-    public static int Run(string path, int reportTop)
+    public static int Run(string path, int reportTop, IResourceBudget? resourceBudget = null)
     {
         int exit = 1;
+        ResourceLimitException? resourceFailure = null;
         var worker = new System.Threading.Thread(
-            () => exit = RunCore(path, reportTop),
+            () =>
+            {
+                try
+                {
+                    exit = RunCore(path, reportTop, resourceBudget);
+                }
+                catch (ResourceLimitException ex)
+                {
+                    resourceFailure = ex;
+                }
+            },
             maxStackSize: 512 * 1024 * 1024);
 
         worker.Start();
         worker.Join();
+        if (resourceFailure is not null)
+            throw resourceFailure;
+
         return exit;
     }
 
-    private static int RunCore(string path, int reportTop)
+    private static int RunCore(string path, int reportTop, IResourceBudget? resourceBudget)
     {
         string traced = Environment.GetEnvironmentVariable("LEANSHARP_TRACE") ?? "";
 
         Console.WriteLine($"Reading {path} ...");
         var swRead = Stopwatch.StartNew();
         long readerAlloc0 = GC.GetTotalAllocatedBytes(false);
-        ExportFile file = ExportReader.ReadFile(path);
+        ExportFile file = ExportReader.ReadFile(
+            path,
+            new ExportReaderOptions { ResourceBudget = resourceBudget });
         long readerAlloc = GC.GetTotalAllocatedBytes(false) - readerAlloc0;
         swRead.Stop();
 
@@ -330,7 +346,7 @@ public static class CheckExport
         Console.WriteLine();
 
         var env = new Env();
-        var tc = new TypeChecker(env, file.Exprs);
+        var tc = new TypeChecker(env, file.Exprs, resourceBudget);
 
         // Nat and String literals are typed at these constants. FromParts interns, so this
         // resolves to the ids the export already created rather than making new ones.
@@ -1611,6 +1627,7 @@ public static class CheckExport
     {
         List<(TypeChecker.ReductionRule Rule, ExprId Term)> steps;
         try { steps = tc.ExplainWhnf(e); }
+        catch (ResourceLimitException) { throw; }
         catch (Exception) { return e; }
         return steps.Count == 0 ? e : steps[^1].Term;
     }
@@ -1628,6 +1645,7 @@ public static class CheckExport
     {
         List<(TypeChecker.ReductionRule Rule, ExprId Term)> steps;
         try { steps = tc.ExplainWhnf(term); }
+        catch (ResourceLimitException) { throw; }
         catch (Exception ex) { Console.WriteLine($"    {label}: reduction threw {ex.GetType().Name}"); return; }
 
         if (steps.Count == 0)
@@ -1772,6 +1790,7 @@ public static class CheckExport
                 tc.ResetFuel();
                 bool selfEq;
                 try { selfEq = tc.IsDefEq(term, steps[^1].Term); }
+                catch (ResourceLimitException) { throw; }
                 catch (Exception ex) { selfEq = false; Console.WriteLine($"  self-defeq threw {ex.GetType().Name}"); }
                 Console.WriteLine($"  term is defeq to its own reduct: {selfEq}");
             }
@@ -1794,6 +1813,7 @@ public static class CheckExport
                     tc.ResetFuel();
                     bool eq;
                     try { eq = tc.IsDefEq(term, rhs); }
+                    catch (ResourceLimitException) { throw; }
                     catch (Exception ex) { eq = false; Console.WriteLine($"  rhs comparison threw {ex.GetType().Name}"); }
 
                     Console.WriteLine($"  {fnName} x (succ y)  ==  {rhsName} ({fnName} x y)  :  {eq}");
@@ -1842,6 +1862,10 @@ public static class CheckExport
 
             foreach (KeyValuePair<TypeChecker.ReductionRule, int> kv in counts)
                 Console.WriteLine($"    {kv.Value,6:N0}  {kv.Key}");
+        }
+        catch (ResourceLimitException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
