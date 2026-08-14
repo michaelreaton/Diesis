@@ -355,15 +355,16 @@ public sealed partial class TypeChecker
         result = default;
         if (_nat is null) return false;
 
-        (ExprId head, List<ExprId> args) = SpineOf(e);
+        using Spine spine = SpineOf(e);
+        ExprId head = spine.Head;
         if (_a.Kind(head) != ExprKind.Const) return false;
 
         NameId op = _a.ConstName(head);
-        if (args.Count != 2) return false;
+        if (spine.Count != 2) return false;
         if (!IsAcceleratedNatOp(op)) return false;
 
-        if (!TryFoldNatLit(Whnf(args[0]), out BigInteger x)) return false;
-        if (!TryFoldNatLit(Whnf(args[1]), out BigInteger y)) return false;
+        if (!TryFoldNatLit(Whnf(spine[0]), out BigInteger x)) return false;
+        if (!TryFoldNatLit(Whnf(spine[1]), out BigInteger y)) return false;
 
         if (op == _nat.Add) { result = _a.NatLit(x + y); return true; }
         if (op == _nat.Mul) { result = _a.NatLit(x * y); return true; }
@@ -524,13 +525,14 @@ public sealed partial class TypeChecker
         for (int steps = 0; steps < 64; steps++)
         {
             exposed = WhnfCore(exposed);
-            (ExprId head, List<ExprId> args) = SpineOf(exposed);
+            using Spine spine = SpineOf(exposed);
+            ExprId head = spine.Head;
             if (_a.Kind(head) == ExprKind.Const
                 && _a.ConstName(head) == _nat!.Add
-                && args.Count == 2)
+                && spine.Count == 2)
             {
-                left = args[0];
-                right = args[1];
+                left = spine[0];
+                right = spine[1];
                 return true;
             }
 
@@ -557,7 +559,8 @@ public sealed partial class TypeChecker
             if (TryFoldNatLit(term, out value))
                 return true;
 
-            (ExprId head, List<ExprId> _) = SpineOf(term);
+            using Spine spine = SpineOf(term);
+            ExprId head = spine.Head;
             if (_a.Kind(head) != ExprKind.Const
                 || _a.ConstName(head) == _nat!.Add
                 || !TryUnfoldHead(term, out ExprId unfolded))
@@ -584,19 +587,21 @@ public sealed partial class TypeChecker
     {
         expanded = default;
 
-        (ExprId head, List<ExprId> args) = SpineOf(ctorApp);
+        using Spine ctorSpine = SpineOf(ctorApp);
+        ExprId head = ctorSpine.Head;
         if (_a.Kind(head) != ExprKind.Const) return false;
 
         ConstructorMeta? meta = FindConstructor(_a.ConstName(head));
         if (meta is null) return false;
-        if (args.Count != meta.NumParams + meta.NumFields) return false;
+        if (ctorSpine.Count != meta.NumParams + meta.NumFields) return false;
         if (!TryEtaStructureConstructor(meta.InductiveName, out NameId sole) || sole != meta.Name)
             return false;
 
         // Never eta-expand against another application of the same constructor: the two are
         // already comparable field by field, and rebuilding one of them would just hand the
         // spine comparison a longer version of the same question.
-        (ExprId otherHead, List<ExprId> _1) = SpineOf(other);
+        using Spine otherSpine = SpineOf(other);
+        ExprId otherHead = otherSpine.Head;
         if (_a.Kind(otherHead) == ExprKind.Const && _a.ConstName(otherHead) == meta.Name)
             return false;
 
@@ -606,12 +611,13 @@ public sealed partial class TypeChecker
         try { otherType = Whnf(Infer(other)); }
         catch (TypeCheckException) { return false; }
 
-        (ExprId typeHead, List<ExprId> _) = SpineOf(otherType);
+        using Spine typeSpine = SpineOf(otherType);
+        ExprId typeHead = typeSpine.Head;
         if (_a.Kind(typeHead) != ExprKind.Const || _a.ConstName(typeHead) != meta.InductiveName)
             return false;
 
         ExprId rebuilt = head;
-        for (int i = 0; i < meta.NumParams; i++) rebuilt = _a.App(rebuilt, args[i]);
+        for (int i = 0; i < meta.NumParams; i++) rebuilt = _a.App(rebuilt, ctorSpine[i]);
         for (uint i = 0; i < meta.NumFields; i++)
             rebuilt = _a.App(rebuilt, _a.Proj(meta.InductiveName, i, other));
 
@@ -640,7 +646,8 @@ public sealed partial class TypeChecker
         try { xType = Whnf(Infer(x)); }
         catch (TypeCheckException) { return false; }
 
-        (ExprId head, List<ExprId> _) = SpineOf(xType);
+        using Spine spine = SpineOf(xType);
+        ExprId head = spine.Head;
         if (_a.Kind(head) != ExprKind.Const) return false;
 
         // The eta subset holds only nonrecursive single-constructor families without indices,

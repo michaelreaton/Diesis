@@ -583,6 +583,29 @@
       </table>
     </section>
 
+    <section id="cycle-23">
+      <h2>Cycle 23 — remove temporary application-spine allocations</h2>
+      <p><strong>Status:</strong> implementation complete. The approved plan is <code>plans/2026-08-14-zero-allocation-application-spines.html</code>, merged in plan PR #75; implementation started from default commit <code>e66c5dd</code>.</p>
+      <p><strong>Reason:</strong> <code>TypeChecker.SpineOf</code> used to allocate a <code>List&lt;ExprId&gt;</code> and backing array on every application-spine walk. The source records roughly 10^8 calls over a full library and about 156 GB of ephemeral allocation against an arena retaining about 130 MB. The existing <code>SpineHead</code> fast path already avoided materialization for head-only rejection, leaving the callers that need arguments.</p>
+      <ul>
+        <li>Use a private disposable <code>ref struct</code> with a fixed-retention <code>ArrayPool&lt;ExprId&gt;</code>; return normal buffers at lexical scope exit, including nested inference and exception paths.</li>
+        <li>Accept deep spines without retaining their exact arrays in a process-global pool; update all TypeChecker partial callers and range/application helpers without changing argument order or reduction semantics.</li>
+        <li>Add focused ordering, deep-fallback, nested-reentry, and exception-unwind tests, plus isolated fresh-spine and steady-state Release benchmarks.</li>
+      </ul>
+      <h3>Verification boundary</h3>
+      <table>
+        <thead><tr><th>surface</th><th>status</th><th>evidence or required verification</th></tr></thead>
+        <tbody>
+          <tr><td>Core <code>TypeChecker</code> spine walks</td><td>complete</td><td>Scoped pool ownership is implemented; four focused tests prove ordering, 5,000-argument fallback, nested re-entry, and exception unwind, and the full Release suite passes 386 tests.</td></tr>
+          <tr><td>Performance and allocation</td><td>complete</td><td>The complete 14-method run measures the isolated steady-state benchmark at 20.201 ± 0.363 μs and 27 KB/op baseline versus 19.275 ± 0.134 μs with no managed allocation reported; the fresh-term method is 2.480 ± 2.328 μs/600 B versus 2.564 ± 2.522 μs/384 B with wide overlapping intervals. The existing cache-miss path also drops from 242 B/op to 106 B/op with overlapping timing.</td></tr>
+          <tr><td>JIT/NativeAOT, resource guard, and exception boundary</td><td>complete</td><td>Release/AOT safe-header verdicts agree with exit 0; both one-byte-limit smokes exit 70 before loading with immediate <code>RESOURCE-GUARD</code> rejection; focused unwind coverage passes.</td></tr>
+          <tr><td>Load, CLI, export schema, reference kernel, and external producers</td><td>not affected</td><td>No reader, schema, serialization, or producer contract changes; full solution tests remain the boundary.</td></tr>
+          <tr><td>External Init, Lean, Mathlib, and Char corpora</td><td>unverified</td><td>Those exports are absent from this workspace; no corpus-scale claim is made.</td></tr>
+          <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>LeanSharp is a local CLI/kernel with no such shipped product surfaces; mobile lifecycle is inapplicable.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
     <section id="provenance">
       <h2>Provenance and related memory</h2>
       <ul>

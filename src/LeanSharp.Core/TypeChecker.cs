@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -115,6 +116,67 @@ public readonly record struct CacheRetention(
 /// </remarks>
 public sealed partial class TypeChecker
 {
+    private const int MaxPooledSpineArguments = 4_096;
+    private const int MaxPooledSpineArraysPerBucket = 8;
+    private static readonly ArrayPool<ExprId> SpinePool =
+        ArrayPool<ExprId>.Create(MaxPooledSpineArguments, MaxPooledSpineArraysPerBucket);
+
+    /// <summary>
+    /// Owns the argument storage for one application-spine walk.
+    /// </summary>
+    /// <remarks>
+    /// The old representation allocated a <see cref="List{T}"/> and backing array on every
+    /// walk. This scoped value keeps the hot path to a bounded pool rent, and returns the array
+    /// even when a nested inference or a type error unwinds the caller. Arrays larger than the
+    /// pool's retention bound are deliberately dropped on disposal rather than retained in a
+    /// process-global pool; a deep application is still accepted, but cannot turn one unusual
+    /// term into permanent scratch memory.
+    /// </remarks>
+    private ref struct Spine
+    {
+        private ExprId[]? _buffer;
+        private readonly bool _pooled;
+
+        public Spine(ExprId head, int count)
+        {
+            Head = head;
+            Count = count;
+            if (count == 0)
+            {
+                _buffer = null;
+                _pooled = false;
+            }
+            else if (count <= MaxPooledSpineArguments)
+            {
+                _buffer = SpinePool.Rent(count);
+                _pooled = true;
+            }
+            else
+            {
+                _buffer = new ExprId[count];
+                _pooled = false;
+            }
+        }
+
+        public ExprId Head { get; }
+
+        public int Count { get; }
+
+        public ExprId this[int index]
+        {
+            get => _buffer![index];
+            set => _buffer![index] = value;
+        }
+
+        public void Dispose()
+        {
+            ExprId[]? buffer = _buffer;
+            _buffer = null;
+            if (_pooled && buffer is not null)
+                SpinePool.Return(buffer, clearArray: false);
+        }
+    }
+
     /// <summary>Default maximum population of any one term memo dictionary.</summary>
     public const int DefaultCacheEntryLimit = 4_000_000;
 
@@ -610,12 +672,6 @@ public sealed partial class TypeChecker
     {
         WhnfCoreCalls++;
 
-        // Allocated on first use, not on entry. This is among the most-called functions in the
-        // kernel and most calls never reach the application case at all — a bare constant, sort,
-        // free variable or literal needs no argument buffer, and paying for one on every call is
-        // a list per call for nothing.
-        List<ExprId>? args = null;
-
         while (true)
         {
             Burn();
@@ -629,24 +685,17 @@ public sealed partial class TypeChecker
 
                 case ExprKind.App:
                 {
-                    args ??= new List<ExprId>();
-                    args.Clear();
-                    ExprId head = e;
-                    while (_a.Kind(head) == ExprKind.App)
-                    {
-                        args.Add(_a.AppArg(head));
-                        head = _a.AppFn(head);
-                    }
-                    args.Reverse();
+                    using Spine spine = SpineOf(e);
+                    ExprId head = spine.Head;
 
                     if (_a.Kind(head) == ExprKind.LetE)
                     {
                         head = Subst.Instantiate1(_a, _a.LetBody(head), _a.LetValue(head));
-                        e = Rebuild(head, args, 0);
+                        e = Rebuild(head, in spine, 0);
                         continue;
                     }
 
-                    if (_a.Kind(head) == ExprKind.Lam && args.Count > 0)
+                    if (_a.Kind(head) == ExprKind.Lam && spine.Count > 0)
                     {
                         // All the arguments at once, not one at a time. Substituting singly walks
                         // the body once per argument, and each walk rebuilds what the previous one
@@ -656,7 +705,7 @@ public sealed partial class TypeChecker
                         // collapse.
                         int i = 0;
                         ExprId body = head;
-                        while (i < args.Count && _a.Kind(body) == ExprKind.Lam)
+                        while (i < spine.Count && _a.Kind(body) == ExprKind.Lam)
                         {
                             body = _a.BindingBody(body);
                             i++;
@@ -666,11 +715,11 @@ public sealed partial class TypeChecker
                         // was bound by the *last* lambda consumed, so the last argument is the
                         // one that replaces index 0.
                         _betaArgs.Clear();
-                        for (int j = i - 1; j >= 0; j--) _betaArgs.Add(args[j]);
+                        for (int j = i - 1; j >= 0; j--) _betaArgs.Add(spine[j]);
 
                         head = Subst.Instantiate(_a, body, CollectionsMarshal.AsSpan(_betaArgs));
 
-                        e = Rebuild(head, args, i);
+                        e = Rebuild(head, in spine, i);
                         progressed = true;
                         break;
                     }
@@ -681,7 +730,7 @@ public sealed partial class TypeChecker
                     // stuck forever — so every instance method stayed opaque.
                     if (_a.Kind(head) == ExprKind.Proj && TryProj(head, out ExprId field))
                     {
-                        e = Rebuild(field, args, 0);
+                        e = Rebuild(field, in spine, 0);
                         progressed = true;
                     }
 
@@ -702,7 +751,7 @@ public sealed partial class TypeChecker
         }
     }
 
-    private ExprId Rebuild(ExprId head, List<ExprId> args, int from)
+    private ExprId Rebuild(ExprId head, in Spine args, int from)
     {
         for (int i = from; i < args.Count; i++)
             head = _a.App(head, args[i]);
@@ -714,14 +763,15 @@ public sealed partial class TypeChecker
     {
         result = default;
 
-        (ExprId head, List<ExprId> args) = SpineOf(e);
+        using Spine spine = SpineOf(e);
+        ExprId head = spine.Head;
         if (_a.Kind(head) != ExprKind.Const) return false;
 
         ConstantInfo? c = _env.Find(_a.ConstName(head));
         if (c is null || !c.IsDeltaCandidate) return false;
 
         ExprId value = InstantiateConstLevels(c, head);
-        result = Rebuild(value, args, 0);
+        result = Rebuild(value, in spine, 0);
         return true;
     }
 
@@ -746,12 +796,11 @@ public sealed partial class TypeChecker
         return e;
     }
 
-    private (ExprId Head, List<ExprId> Args) SpineOf(ExprId e)
+    private Spine SpineOf(ExprId e)
     {
-        // Measured first, then filled backwards. Growing a list from empty reallocates its
-        // backing array on the way to the final size and then Reverse walks it again, and this
-        // is called on the order of 10^8 times per library — the run allocates 156 GB in total
-        // against an arena that retains 130 MB.
+        // Measured first, then filled backwards. The old list representation grew a backing
+        // array and then Reverse walked it again, and this is called on the order of 10^8 times
+        // per library — the run allocated 156 GB in total against an arena retaining 130 MB.
         int n = 0;
         ExprId walk = e;
         while (_a.Kind(walk) == ExprKind.App)
@@ -766,17 +815,24 @@ public sealed partial class TypeChecker
         SpineOfCalls++;
         SpineOfArgs += n;
 
-        var args = new List<ExprId>(n);
-        for (int i = 0; i < n; i++) args.Add(default);
-
-        walk = e;
-        for (int i = n - 1; i >= 0; i--)
+        ExprId head = walk;
+        Spine spine = new(head, n);
+        try
         {
-            args[i] = _a.AppArg(walk);
-            walk = _a.AppFn(walk);
-        }
+            walk = e;
+            for (int i = n - 1; i >= 0; i--)
+            {
+                spine[i] = _a.AppArg(walk);
+                walk = _a.AppFn(walk);
+            }
 
-        return (walk, args);
+            return spine;
+        }
+        catch
+        {
+            spine.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Substitutes a constant's universe parameters into its value.</summary>
@@ -988,10 +1044,10 @@ public sealed partial class TypeChecker
             {
                 // The spine is walked iteratively: a long application would otherwise recurse
                 // once per argument, and real proof terms apply constants to many arguments.
-                (ExprId head, List<ExprId> args) = SpineOf(e);
-                ExprId type = Infer(head);
+                using Spine spine = SpineOf(e);
+                ExprId type = Infer(spine.Head);
                 int i = 0;
-                while (i < args.Count)
+                while (i < spine.Count)
                 {
                     ExprId fnType = Whnf(type);
                     if (_a.Kind(fnType) != ExprKind.ForallE)
@@ -1005,15 +1061,15 @@ public sealed partial class TypeChecker
                     // arguments, then instantiate the residual type once.
                     var applied = new List<ExprId>();
                     ExprId cur = fnType;
-                    while (i < args.Count && _a.Kind(cur) == ExprKind.ForallE)
+                    while (i < spine.Count && _a.Kind(cur) == ExprKind.ForallE)
                     {
                         ExprId expected = InstantiateRev(_a.BindingDomain(cur), applied);
-                        ExprId actual = Infer(args[i]);
+                        ExprId actual = Infer(spine[i]);
                         if (!IsDefEq(actual, expected))
                             throw new TypeCheckException(
                                 $"Argument {i} has the wrong type.", _a, expected, actual);
 
-                        applied.Add(args[i]);
+                        applied.Add(spine[i]);
                         cur = _a.BindingBody(cur);
                         i++;
                     }
@@ -1457,8 +1513,10 @@ public sealed partial class TypeChecker
         {
             Burn();
 
-            (ExprId hx, List<ExprId> ax) = SpineOf(x);
-            (ExprId hy, List<ExprId> ay) = SpineOf(y);
+            using Spine ax = SpineOf(x);
+            using Spine ay = SpineOf(y);
+            ExprId hx = ax.Head;
+            ExprId hy = ay.Head;
 
             bool cx = _a.Kind(hx) == ExprKind.Const;
             bool cy = _a.Kind(hy) == ExprKind.Const;
@@ -1484,11 +1542,11 @@ public sealed partial class TypeChecker
                 // help, because once lazy delta has entered this loop it never returns there.
                 if (_a.Kind(hx) == ExprKind.Lit && _a.Kind(hy) != ExprKind.Lit
                     && TryExpandNatLit(hx, out ExprId litX))
-                    return IsDefEq(Rebuild(litX, ax, 0), y);
+                    return IsDefEq(Rebuild(litX, in ax, 0), y);
 
                 if (_a.Kind(hy) == ExprKind.Lit && _a.Kind(hx) != ExprKind.Lit
                     && TryExpandNatLit(hy, out ExprId litY))
-                    return IsDefEq(x, Rebuild(litY, ay, 0));
+                    return IsDefEq(x, Rebuild(litY, in ay, 0));
 
                 // Unfolding can turn a constant into a binder — `Not p` becomes `p -> False`
                 // — and a binder is not an atom. Hand those back to the general comparison,
@@ -1515,9 +1573,9 @@ public sealed partial class TypeChecker
             // Unfold the taller definition, so that the shorter one is not walked past.
             bool unfoldX = !canY || (canX && dx!.Height >= dy!.Height);
             if (unfoldX)
-                x = WhnfCore(Rebuild(InstantiateConstLevels(dx!, hx), ax, 0));
+                x = WhnfCore(Rebuild(InstantiateConstLevels(dx!, hx), in ax, 0));
             else
-                y = WhnfCore(Rebuild(InstantiateConstLevels(dy!, hy), ay, 0));
+                y = WhnfCore(Rebuild(InstantiateConstLevels(dy!, hy), in ay, 0));
 
             if (x == y) return true;
         }
@@ -1568,7 +1626,7 @@ public sealed partial class TypeChecker
         return true;
     }
 
-    private bool ArgsDefEq(List<ExprId> a, List<ExprId> b)
+    private bool ArgsDefEq(in Spine a, in Spine b)
     {
         if (a.Count != b.Count) return false;
         for (int i = 0; i < a.Count; i++)
@@ -1672,11 +1730,11 @@ public sealed partial class TypeChecker
     /// </summary>
     public long AllocTail { get; private set; }
 
-    /// <summary>Exact call counts for the operations that allocate per call.</summary>
+    /// <summary>Exact call counts and argument counts for application-spine walks.</summary>
     /// <remarks>
-    /// Counts rather than byte deltas. Each <c>SpineOf</c> costs a List object plus its backing
-    /// array — on the order of 56 + 8n bytes — so the count times that is the allocation, without
-    /// depending on a sampled counter that reads low over short spans.
+    /// Counts rather than byte deltas. The counters preserve the workload evidence that led to
+    /// the scoped buffer: the old implementation cost a List object plus its backing array on
+    /// each walk, while the current bounded pool path returns normal-sized storage at scope exit.
     /// </remarks>
     public long SpineOfCalls { get; private set; }
 

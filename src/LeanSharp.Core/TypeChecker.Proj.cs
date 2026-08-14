@@ -119,7 +119,8 @@ public sealed partial class TypeChecker
         ExprId value = _a.ProjExpr(e);
 
         ExprId valueType = Whnf(Infer(value));
-        (ExprId head, List<ExprId> typeArgs) = SpineOf(valueType);
+        using Spine typeSpine = SpineOf(valueType);
+        ExprId head = typeSpine.Head;
 
         if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != structName)
             throw new TypeCheckException(
@@ -134,7 +135,7 @@ public sealed partial class TypeChecker
         ConstantInfo ctor = _env.Get(ctorName);
         ConstructorMeta meta = _ctorMeta[ctorName.Value];
 
-        if (typeArgs.Count < meta.NumParams)
+        if (typeSpine.Count < meta.NumParams)
             throw new TypeCheckException("the structure type is not fully applied to its parameters");
 
         ExprId ctorType = InstantiateLevelsIn(ctor.Type, ctor.LevelParams, _a.ConstLevels(head));
@@ -144,7 +145,7 @@ public sealed partial class TypeChecker
             ExprId w = Whnf(ctorType);
             if (_a.Kind(w) != ExprKind.ForallE)
                 throw new TypeCheckException("the constructor has fewer parameters than declared");
-            ctorType = Subst.Instantiate1(_a, _a.BindingBody(w), typeArgs[i]);
+            ctorType = Subst.Instantiate1(_a, _a.BindingBody(w), typeSpine[i]);
         }
 
         for (uint j = 0; j < index; j++)
@@ -193,9 +194,9 @@ public sealed partial class TypeChecker
         uint index = _a.ProjIndex(e);
         if (index >= meta.NumFields) return false;
 
-        (_, List<ExprId> args) = SpineOf(inner);
+        using Spine spine = SpineOf(inner);
 
-        result = args[(int)(meta.NumParams + index)];
+        result = spine[(int)(meta.NumParams + index)];
         return true;
     }
 
@@ -212,7 +213,8 @@ public sealed partial class TypeChecker
         result = default;
         if (_quotMk.IsAnonymous) return false;
 
-        (ExprId head, List<ExprId> args) = SpineOf(e);
+        using Spine spine = SpineOf(e);
+        ExprId head = spine.Head;
         if (_a.Kind(head) != ExprKind.Const) return false;
 
         NameId name = _a.ConstName(head);
@@ -224,18 +226,19 @@ public sealed partial class TypeChecker
         else if (name == _quotInd) { majorPos = 4; funPos = 3; }
         else return false;
 
-        if (args.Count < majorPos + 1) return false;
+        if (spine.Count < majorPos + 1) return false;
 
-        ExprId major = Whnf(args[majorPos]);
-        (ExprId mkHead, List<ExprId> mkArgs) = SpineOf(major);
+        ExprId major = Whnf(spine[majorPos]);
+        using Spine mkSpine = SpineOf(major);
+        ExprId mkHead = mkSpine.Head;
 
         if (_a.Kind(mkHead) != ExprKind.Const || _a.ConstName(mkHead) != _quotMk) return false;
-        if (mkArgs.Count != 3) return false;   // Quot.mk {α} (r) (a)
+        if (mkSpine.Count != 3) return false;   // Quot.mk {α} (r) (a)
 
-        ExprId reduct = _a.App(args[funPos], mkArgs[2]);
+        ExprId reduct = _a.App(spine[funPos], mkSpine[2]);
 
-        for (int i = majorPos + 1; i < args.Count; i++)
-            reduct = _a.App(reduct, args[i]);
+        for (int i = majorPos + 1; i < spine.Count; i++)
+            reduct = _a.App(reduct, spine[i]);
 
         result = reduct;
         return true;

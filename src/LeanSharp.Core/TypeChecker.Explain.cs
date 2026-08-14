@@ -41,19 +41,20 @@ public sealed partial class TypeChecker
 
         if (_a.Kind(e) == ExprKind.App)
         {
-            (ExprId head, List<ExprId> args) = SpineOf(e);
+            using Spine spine = SpineOf(e);
+            ExprId head = spine.Head;
 
-            if (_a.Kind(head) == ExprKind.Lam && args.Count > 0)
+            if (_a.Kind(head) == ExprKind.Lam && spine.Count > 0)
             {
-                ExprId reduced = Subst.Instantiate1(_a, _a.BindingBody(head), args[0]);
-                result = Rebuild(reduced, args, 1);
+                ExprId reduced = Subst.Instantiate1(_a, _a.BindingBody(head), spine[0]);
+                result = Rebuild(reduced, in spine, 1);
                 rule = ReductionRule.Beta;
                 return true;
             }
 
             if (_a.Kind(head) == ExprKind.Proj && TryProj(head, out ExprId field))
             {
-                result = Rebuild(field, args, 0);
+                result = Rebuild(field, in spine, 0);
                 rule = ReductionRule.ProjectionAtHead;
                 return true;
             }
