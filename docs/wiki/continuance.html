@@ -323,6 +323,28 @@
       <p><strong>Acceptance:</strong> all 341 Release tests and the no-suppression gate pass, and the authoritative prefix reaches and accepts index 322,481 with zero earlier failures or budget exhaustion. The previous depth-100,000 root now completes at depth 111.</p>
     </section>
 
+    <section id="cycle-12">
+      <h2>Cycle 12 — bound the checker memory footprint</h2>
+      <p><strong>Status:</strong> complete. The approved plan is <code>plans/2026-08-13-bound-checker-memory-footprint.html</code>.</p>
+      <p><strong>Incident:</strong> a task-owned Mathlib replay on 2026-08-13 was stopped after host memory pressure and lost its final verdict. The existing CLI only printed memory after the run; export loading and type checking had no admission or mid-run resource limit.</p>
+      <h3>Implementation</h3>
+      <ul>
+        <li>Compute a conservative reserve and process ceiling before every export-reading CLI mode.</li>
+        <li>Reject an input larger than current headroom and poll the loader and checker at deterministic intervals.</li>
+        <li>On Windows, assign the process to a Job Object with a committed-memory ceiling and kill-on-close protection.</li>
+        <li>Read Linux cgroup v1/v2 limits when present; use the same cooperative guard on macOS and uncgrouped Linux.</li>
+        <li>Return exit <code>70</code> with a <code>RESOURCE-LIMIT</code> line instead of classifying resource exhaustion as a logical failure.</li>
+      </ul>
+      <h3>Verification boundary</h3>
+      <ul>
+        <li><strong>Affected and verified:</strong> CLI JIT/AOT entrypoints, loader admission, type-check polling, resource arithmetic, focused tests, full Release tests, and operator documentation.</li>
+        <li><strong>Not affected:</strong> theorem semantics, export format, authentication, billing, deployment, and persisted application state.</li>
+        <li><strong>Lifecycle:</strong> mobile cold start, background/resume, lock, stale use, offline/cellular limits, and short network drops are inapplicable to a local CLI. Interrupted-process recovery is the relevant analogue.</li>
+        <li><strong>Incomplete:</strong> the authoritative Char target at index 418,069 remains incomplete; this safety change does not claim a Mathlib conformance result.</li>
+        <li><strong>Tests:</strong> the Release build and 346-test suite pass with zero warnings; focused resource tests pass 5/5; Windows JIT and NativeAOT bounded smokes pass; an intentionally unusable cap rejects before loading with exit 70; the no-suppression gate passes.</li>
+      </ul>
+    </section>
+
     <section id="provenance">
       <h2>Provenance and related memory</h2>
       <ul>

@@ -1,0 +1,93 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using LeanSharp;
+using LeanSharp.Cli;
+using LeanSharp.Load;
+using Xunit;
+
+namespace LeanSharp.Tests;
+
+public sealed class ResourceBudgetTests
+{
+    private const long MiB = 1024L * 1024L;
+    private const long GiB = 1024L * MiB;
+
+    [Fact]
+    public void Plan_keeps_a_quarter_of_physical_memory_for_the_process_and_reserve()
+    {
+        ResourcePlan plan = ResourceGuard.CalculatePlan(
+            totalBytes: 64 * GiB,
+            availableBytes: 32 * GiB,
+            currentBytes: 128 * MiB);
+
+        Assert.True(plan.Allowed);
+        Assert.Equal(16 * GiB, plan.ReserveBytes);
+        Assert.Equal(16 * GiB, plan.LimitBytes);
+        Assert.Equal(16 * GiB, plan.InputLimitBytes);
+        Assert.True(plan.CurrentBytes < plan.LimitBytes);
+    }
+
+    [Theory]
+    [InlineData(8L * 1024 * 1024, 4L * 1024 * 1024, 1L * 1024 * 1024)]
+    [InlineData(64L * 1024 * 1024, 1L * 1024 * 1024, 1L * 1024 * 1024)]
+    public void Plan_rejects_invalid_or_insufficient_headroom(long total, long available, long current)
+    {
+        ResourcePlan plan = ResourceGuard.CalculatePlan(total, available, current);
+
+        Assert.False(plan.Allowed);
+        Assert.NotEqual("memory reserve and process ceiling are available", plan.Reason);
+    }
+
+    [Fact]
+    public void Reader_checks_the_budget_before_parsing_each_record()
+    {
+        var budget = new RecordingBudget();
+        const string header =
+            "{\"meta\":{\"exporter\":{\"name\":\"lean4export\",\"version\":\"3.1.0\"}," +
+            "\"format\":{\"version\":\"3.1.0\"},\"lean\":{\"githash\":\"abc\",\"version\":\"4.33.0\"}}}";
+        const string name = "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"Nat\"}}";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(header + "\n" + name));
+
+        new ExportReader(new ExportReaderOptions { ResourceBudget = budget }).Read(stream);
+
+        Assert.Equal(new[] { ("load", 1L), ("load", 2L) }, budget.Checks);
+    }
+
+    [Fact]
+    public void Type_checker_propagates_resource_exhaustion_as_a_distinct_result()
+    {
+        var budget = new ThrowingBudget();
+        var levels = new LevelArena();
+        var arena = new ExprArena(levels);
+        var checker = new TypeChecker(new Env(), arena, budget);
+
+        ResourceLimitException ex = Assert.Throws<ResourceLimitException>(
+            () => checker.Infer(arena.Sort(LevelArena.Zero)));
+
+        Assert.Equal("type-check", ex.Phase);
+        Assert.Equal(1, ex.Progress);
+        Assert.Equal("test budget", ex.Reason);
+    }
+
+    private sealed class RecordingBudget : IResourceBudget
+    {
+        public List<(string Phase, long Progress)> Checks { get; } = [];
+
+        public void Check(string phase, long progress) => Checks.Add((phase, progress));
+    }
+
+    private sealed class ThrowingBudget : IResourceBudget
+    {
+        public void Check(string phase, long progress)
+            => throw new ResourceLimitException(
+                phase,
+                progress,
+                currentBytes: 10,
+                limitBytes: 9,
+                availableBytes: 8,
+                reserveBytes: 7,
+                reason: "test budget");
+    }
+}

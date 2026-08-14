@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using LeanSharp;
 
 namespace LeanSharp.Cli;
 
@@ -33,13 +34,13 @@ public static class Program
     public static int Main(string[] args)
     {
         if (args.Length > 1 && args[0] == "--check-export")
-            return OnDeepStack(() => CheckExport.Run(args[1], reportTop: 10));
+            return RunGuarded(args[1], budget => CheckExport.Run(args[1], reportTop: 10, resourceBudget: budget));
 
         if (args.Length > 2 && args[0] == "--show")
-            return OnDeepStack(() => ShowConstant.Run(args[1], args[2..]));
+            return RunGuarded(args[1], budget => ShowConstant.Run(args[1], args[2..], budget));
 
         if (args.Length == 3 && args[0] == "--show-inductive-block")
-            return OnDeepStack(() => ShowInductiveBlock.Run(args[1], args[2]));
+            return RunGuarded(args[1], budget => ShowInductiveBlock.Run(args[1], args[2], budget));
 
         Console.Error.WriteLine("usage: leansharp --check-export <export.ndjson>");
         Console.Error.WriteLine("       leansharp --show <export.ndjson> <Name>...");
@@ -47,13 +48,40 @@ public static class Program
         return 2;
     }
 
+    private static int RunGuarded(string path, Func<IResourceBudget, int> body)
+    {
+        if (!ResourceGuard.TryEnter(path, Console.Error, out ResourceGuardBudget? budget, out _))
+            return ResourceGuard.ResourceLimitExitCode;
+
+        return OnDeepStack(() => body(budget!));
+    }
+
     /// <summary>Runs <paramref name="body"/> on a thread with a stack sized for reduction.</summary>
     private static int OnDeepStack(Func<int> body)
     {
         int result = 2;
-        var t = new Thread(() => result = body(), CheckStackBytes);
+        ResourceLimitException? resourceFailure = null;
+        var t = new Thread(
+            () =>
+            {
+                try
+                {
+                    result = body();
+                }
+                catch (ResourceLimitException ex)
+                {
+                    resourceFailure = ex;
+                }
+            },
+            CheckStackBytes);
         t.Start();
         t.Join();
+        if (resourceFailure is not null)
+        {
+            ResourceGuard.Report(resourceFailure, Console.Error);
+            return ResourceGuard.ResourceLimitExitCode;
+        }
+
         return result;
     }
 }

@@ -18,9 +18,11 @@ namespace LeanSharp.Cli;
 /// </remarks>
 public static class ShowConstant
 {
-    public static int Run(string path, string[] names)
+    public static int Run(string path, string[] names, IResourceBudget? resourceBudget = null)
     {
-        ExportFile file = ExportReader.ReadFile(path);
+        ExportFile file = ExportReader.ReadFile(
+            path,
+            new ExportReaderOptions { ResourceBudget = resourceBudget });
         var pp = new Printer(file.Exprs, file.Names);
 
         var wanted = new HashSet<int>();

@@ -11,9 +11,11 @@ namespace LeanSharp.Cli;
 /// </summary>
 public static class ShowInductiveBlock
 {
-    public static int Run(string path, string member)
+    public static int Run(string path, string member, IResourceBudget? resourceBudget = null)
     {
-        ExportFile file = ExportReader.ReadFile(path);
+        ExportFile file = ExportReader.ReadFile(
+            path,
+            new ExportReaderOptions { ResourceBudget = resourceBudget });
         return Write(file, member, Console.Out, Console.Error);
     }
 

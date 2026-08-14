@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="plan-id" content="2026-08-13-bound-checker-memory-footprint">
   <meta name="plan-date" content="2026-08-13">
-  <meta name="plan-status" content="approved">
+  <meta name="plan-status" content="complete">
   <meta name="plan-version" content="1">
   <meta name="plan-source" content="agent">
   <title>Bound the checker memory footprint</title>
@@ -24,10 +24,10 @@
   </style>
 </head>
 <body>
-  <main id="plan" data-plan-id="2026-08-13-bound-checker-memory-footprint" data-plan-date="2026-08-13" data-status="approved">
+  <main id="plan" data-plan-id="2026-08-13-bound-checker-memory-footprint" data-plan-date="2026-08-13" data-status="complete">
     <header>
       <h1>Bound the checker memory footprint</h1>
-      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="approved">Approved</data></span><span><strong>Source:</strong> agent</span></p>
+      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="complete">Complete</data></span><span><strong>Source:</strong> agent</span></p>
       <p class="edit-note">Generated from the shared HTML plan template. Edit this file directly; keep metadata, status, evidence, and the required sections current.</p>
     </header>
 
@@ -69,9 +69,10 @@
     <section id="evidence"><h2>Evidence</h2><ul>
       <li>On 2026-08-13, the task-owned Mathlib-prefix replay loaded a 690,186-declaration export and was stopped after host memory pressure; its recorded process reached roughly 8 GB working set while an unrelated user-owned workload consumed a much larger share. The task PIDs then exited and host free memory recovered to about 34 GB of 63 GB.</li>
       <li>The existing checker reports working-set memory only at the final summary and has no loader admission or mid-run resource guard, so an interrupted run can lose its verdict and diagnostics.</li>
-      <li>This plan is approved before implementation. The authoritative Char target at index 418,069 remains incomplete and must not be claimed complete by this change.</li>
+      <li>This plan was approved before implementation. The authoritative Char target at index 418,069 remains incomplete and must not be claimed complete by this change.</li>
+      <li>Verification: Release build and 346-test suite pass with zero warnings; focused resource tests pass 5/5; Windows JIT and NativeAOT bounded smokes pass; an intentionally unusable memory cap rejects before loading and returns exit 70; no-suppression and diff checks pass.</li>
     </ul></section>
-    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-13">2026-08-13</time> — created and approved after the task-owned replay exhausted host memory; implementation pending merge of this plan.</li></ul></section>
+    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-13">2026-08-13</time> — created and approved after the task-owned replay exhausted host memory; implementation pending merge of this plan.</li><li><time datetime="2026-08-13">2026-08-13</time> — moved to executing after branching from the merged approved plan.</li><li><time datetime="2026-08-13">2026-08-13</time> — marked complete after focused, full-suite, JIT/AOT, bounded-rejection, and hygiene evidence.</li></ul></section>
   </main>
 </body>
 </html>
