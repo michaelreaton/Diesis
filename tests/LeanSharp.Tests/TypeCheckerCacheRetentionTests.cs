@@ -154,6 +154,31 @@ public sealed class TypeCheckerCacheRetentionTests
         Assert.False(fixture.Checker.TryLocalType(fixture.Arena.FVarId(local), out _));
     }
 
+    [Fact]
+    public void Declaration_cleanup_trims_substitution_pool_high_water()
+    {
+        const int Depth = 100_000;
+        var fixture = new Fixture();
+        NameTable names = new();
+        ExprId x = fixture.Arena.Const(names.FromParts("x"), ReadOnlySpan<LevelId>.Empty);
+        ExprId y = fixture.Arena.Const(names.FromParts("y"), ReadOnlySpan<LevelId>.Empty);
+        ExprId dag = fixture.Arena.App(fixture.Arena.BVar(0), fixture.Arena.BVar(2));
+        for (int i = 0; i < Depth; i++)
+            dag = fixture.Arena.App(dag, dag);
+
+        Subst.Instantiate(fixture.Arena, dag, [x, y]);
+        SubstRetention before = Subst.RetainedBytes;
+        Assert.True(before.TrackedBytes >= 4 * 1024 * 1024);
+
+        long trimsBefore = Subst.PoolTrims;
+        DiscardScratch(fixture.Checker);
+
+        SubstRetention after = Subst.RetainedBytes;
+        Assert.True(Subst.PoolTrims > trimsBefore);
+        Assert.True(after.TrackedBytes < before.TrackedBytes);
+        Assert.True(after.MemoBytes <= 8L * 4_096 * 32);
+    }
+
     private static List<ExprId> MakeSorts(Fixture fixture, int count)
     {
         var terms = new List<ExprId>(count);

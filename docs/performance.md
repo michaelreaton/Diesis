@@ -535,6 +535,47 @@ and checker workloads in the same full run retained overlapping intervals:
 This is a bounded-retention and observability result, not a corpus-scale speed claim. The full
 Init, Lean, Mathlib, and Char exports are absent from this workspace.
 
+## Substitution pool cleanup at declaration boundaries (Cycle 22)
+
+The existing substitution pool release threshold is intentionally reserved for traversals over
+1,000,000 stages. A 300,000-level shared DAG performs about 900,000 stages, so the clean baseline
+could leave at least 8 MiB of work/result/memo capacity retained after the traversal even though
+the declaration that needed it had finished.
+
+The first candidate trimmed automatically after every traversal above 500,000 stages. That was
+rejected on measurement: the repeated 300,000-level benchmark rose from **56.254 ms and 35 B/op**
+on the clean baseline to **75.014 ms and 51.7 MB/op**, because the next traversal had to rebuild
+the memo dictionary. The final implementation keeps the traversal hot path unchanged and adds
+`Subst.TrimRetainedPools`, called by the existing `TypeChecker.DiscardAllTermCaches` boundary.
+It replaces only capacities above four-times hysteresis thresholds: work/result stacks above
+65,536 items return to 16,384-item warm buffers, and memo dictionaries above 16,384 entries return
+to 4,096-entry warm dictionaries. The full release above 1,000,000 stages remains unchanged.
+
+The clean-baseline and candidate Release BenchmarkDotNet runs used the identical two-warmup/five-
+iteration harness on .NET 10.0.8:
+
+| method | clean baseline | boundary-cleanup implementation | result |
+|---|---:|---:|---|
+| `ConstructDistinctNodes` | 114.763 ± 22.544 ns, 105 B/op | 135.733 ± 30.262 ns, 105 B/op | overlapping 99.9% intervals |
+| `InternExistingNodes` | 19.695 ± 6.246 ns, 0 B/op | 18.495 ± 3.767 ns, 0 B/op | overlapping intervals |
+| `InternExistingBinders` | 2.583 ± 0.032 ns, 0 B/op | 2.864 ± 0.425 ns, 0 B/op | overlapping intervals |
+| `InternExistingLevelLists` | 11.704 ± 2.203 ns, 0 B/op | 11.355 ± 0.697 ns, 0 B/op | overlapping intervals |
+| `InstantiateOverClosedSpine` | 18.134 ± 2.303 ns, 32 B/op | 17.452 ± 1.745 ns, 32 B/op | overlapping intervals |
+| `InstantiateOverOpenSpine` | 307.604 ± 23.320 μs, 32 B/op | 350.385 ± 123.635 μs, 32 B/op | wide overlapping intervals |
+| `InstantiateOverSharedDag` | 15.535 ± 3.990 ms, 32 B/op | 15.091 ± 6.369 ms, 32 B/op | wide overlapping intervals |
+| `InstantiateOverMediumSharedDag` | 61.889 ± 19.820 ms, 32 B/op | 68.745 ± 24.703 ms, 32 B/op | wide overlapping intervals; no new per-operation allocation |
+| `MaxFVarPlus1OverDeepSpine` | 0.995 ± 0.030 ns, 0 B/op | 0.794 ± 0.029 ns, 0 B/op | overlapping intervals |
+| `TypeCheckerCacheMissPath` | 415.337 ± 225.184 ns, 242 B/op | 431.853 ± 330.235 ns, 242 B/op | wide overlapping intervals |
+| `TypeCheckerLocalContextSteadyState` | 2.772 ± 0.101 μs, 3,072 B/op | 2.816 ± 0.205 μs, 3,072 B/op | overlapping intervals; no steady-state allocation increase |
+| `TypeCheckerLocalContextLargeHighWater` | 8.276 ± 4.125 ms, 3,466,816 B/op | 9.198 ± 3.059 ms, 3,466,821 B/op | wide overlapping intervals; existing boundary case |
+
+The deterministic lifecycle test still observes at least 8 MiB after the 300,000-level warm
+traversal, calls the owning cleanup boundary, then verifies retained storage is below that high
+water and each component is within its warm limit. Exact interned results, the 3,000,004-stage
+one-million-level traversal, full-release counts, resource-budget propagation, and small-call
+no-churn tests remain covered. This is a bounded local result, not a claim about the absent Init,
+Lean, Mathlib, or Char corpora.
+
 ## Not yet attempted
 
 The plan's other half of the performance story is **≤0.25× wall clock on 16 cores**, from parallel

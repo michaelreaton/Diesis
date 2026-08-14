@@ -129,6 +129,7 @@ public sealed class SubstMemoTests
         ExprId body = a.App(a.BVar(0), a.BVar(1));
 
         long releasesBefore = Subst.PoolReleases;
+        long trimsBefore = Subst.PoolTrims;
         Subst.Instantiate1(a, body, x);
         SubstRetention first = Subst.RetainedBytes;
 
@@ -136,6 +137,7 @@ public sealed class SubstMemoTests
         SubstRetention second = Subst.RetainedBytes;
 
         Assert.Equal(releasesBefore, Subst.PoolReleases);
+        Assert.Equal(trimsBefore, Subst.PoolTrims);
         Assert.Equal(first, second);
     }
 
@@ -156,7 +158,18 @@ public sealed class SubstMemoTests
         SubstRetention before = Subst.RetainedBytes;
         Assert.True(
             before.TrackedBytes >= 8 * 1024 * 1024,
-            $"warm traversal retained only {before.TrackedBytes} bytes");
+            $"warm traversal retained only {before.TrackedBytes} bytes before cleanup");
+
+        long trimsBefore = Subst.PoolTrims;
+        Subst.TrimRetainedPools();
+        SubstRetention trimmed = Subst.RetainedBytes;
+        Assert.True(Subst.PoolTrims > trimsBefore);
+        Assert.True(
+            trimmed.TrackedBytes < 8 * 1024 * 1024,
+            $"medium traversal retained {trimmed.TrackedBytes} bytes after cleanup");
+        Assert.True(trimmed.WorkStackBytes <= 8L * 16_384 * 12);
+        Assert.True(trimmed.ResultStackBytes <= 8L * 16_384 * 4);
+        Assert.True(trimmed.MemoBytes <= 8L * 4_096 * 32);
 
         ExprId dag = a.App(a.BVar(0), a.BVar(2));
         ExprId expected = a.App(x, a.BVar(0));
@@ -189,6 +202,7 @@ public sealed class SubstMemoTests
         Assert.Equal(after.TrackedBytes, repeated.TrackedBytes);
         Assert.Equal(after.PooledSlots, repeated.PooledSlots);
         Assert.Equal(releasesBefore + 2, repeated.PoolReleases);
+        Assert.Equal(after.PoolTrims, repeated.PoolTrims);
     }
 
     [Fact]
