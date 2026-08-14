@@ -10,6 +10,9 @@ namespace LeanSharp.Load;
 
 public sealed class ExportReaderOptions
 {
+    /// <summary>Maximum UTF-8 bytes in one record, excluding its newline.</summary>
+    public const int DefaultMaxLineBytes = 64 * 1024 * 1024;
+
     /// <summary>
     /// Requires each declared table index to be exactly the next one, rather than merely
     /// unused.
@@ -24,6 +27,12 @@ public sealed class ExportReaderOptions
 
     /// <summary>Optional resource budget checked while records are read.</summary>
     public IResourceBudget? ResourceBudget { get; init; }
+
+    /// <summary>Rejects a single record before its buffer can grow without a bound.</summary>
+    public int MaxLineBytes { get; init; } = DefaultMaxLineBytes;
+
+    /// <summary>How many UTF-8 bytes may be read between loader budget checks.</summary>
+    public int ProgressIntervalBytes { get; init; } = DefaultMaxLineBytes;
 
     /// <summary>Format versions this reader has been validated against real output for.</summary>
     public static readonly string[] SupportedFormatVersions = ["3.1.0"];
@@ -60,9 +69,9 @@ public sealed class ExportReader
 
     // Export table index -> our arena id. Index 0 of names and levels is implicit
     // (anonymous, and zero, respectively) and is never declared by a record.
-    private readonly List<NameId> _nameTable = [NameId.Anonymous];
-    private readonly List<LevelId> _levelTable = [LevelArena.Zero];
-    private readonly List<ExprId> _exprTable = [];
+    private List<NameId> _nameTable = [NameId.Anonymous];
+    private List<LevelId> _levelTable = [LevelArena.Zero];
+    private List<ExprId> _exprTable = [];
 
     private readonly List<ExportedDeclaration> _decls = [];
     private ExportMetadata? _metadata;
@@ -71,7 +80,11 @@ public sealed class ExportReader
     public ExportReader(ExportReaderOptions? options = null)
     {
         _options = options ?? new ExportReaderOptions();
-        _exprs = new ExprArena(_levels, blockShift: 18);
+        if (_options.MaxLineBytes <= 0 || _options.MaxLineBytes >= int.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(options), "MaxLineBytes must be between 1 and Int32.MaxValue - 1.");
+        if (_options.ProgressIntervalBytes <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "ProgressIntervalBytes must be positive.");
+        _exprs = new ExprArena(_levels, blockShift: 18, resourceBudget: _options.ResourceBudget);
     }
 
     public static ExportFile ReadFile(string path, ExportReaderOptions? options = null)
@@ -84,17 +97,33 @@ public sealed class ExportReader
     {
         ArgumentNullException.ThrowIfNull(stream);
 
-        var splitter = new LineSplitter(stream);
+        using var splitter = new LineSplitter(stream, _options.MaxLineBytes, () => _line);
+        long bytesSinceProgress = 0;
+        long bytesRead = 0;
         while (splitter.TryReadLine(out ReadOnlySpan<byte> line))
         {
             _line++;
-            _options.ResourceBudget?.Check("load", _line);
             if (line.Length == 0) continue;
+            bytesSinceProgress += line.Length;
+            bytesRead += line.Length;
+            _options.ResourceBudget?.Check("load", _line);
+            if (bytesSinceProgress >= _options.ProgressIntervalBytes)
+            {
+                bytesSinceProgress = 0;
+                _options.ResourceBudget?.Check("load-bytes", bytesRead);
+            }
             ParseLine(line);
         }
 
         if (_metadata is null)
             throw Error(ExportErrorCode.BadHeader, "The file did not begin with a meta record.");
+
+        // Replace the forward-reference maps instead of TrimExcess: TrimExcess allocates a
+        // second array before the first becomes collectible, briefly increasing the very peak
+        // this boundary is meant to reduce. The old lists are not part of ExportFile ownership.
+        _nameTable = [NameId.Anonymous];
+        _levelTable = [LevelArena.Zero];
+        _exprTable = [];
 
         return new ExportFile(_metadata, _names, _levels, _exprs, _decls);
     }
@@ -1050,12 +1079,20 @@ public sealed class ExportReader
     /// A Mathlib export runs to tens of gigabytes, so reading it into memory is not an
     /// option. The buffer slides and grows only when a single line exceeds it.
     /// </remarks>
-    private sealed class LineSplitter(Stream stream, int initialSize = 1 << 20)
+    private sealed class LineSplitter(
+        Stream stream,
+        int maxLineBytes,
+        Func<long> getLine,
+        int initialSize = 1 << 20) : IDisposable
     {
-        private byte[] _buffer = ArrayPool<byte>.Shared.Rent(initialSize);
+        private readonly int _maxLineBytes = maxLineBytes;
+        private readonly Func<long> _getLine = getLine;
+        private byte[] _buffer = ArrayPool<byte>.Shared.Rent(
+            Math.Min(initialSize, checked(maxLineBytes + 1)));
         private int _start;
         private int _end;
         private bool _eof;
+        private bool _disposed;
 
         public bool TryReadLine(out ReadOnlySpan<byte> line)
         {
@@ -1066,6 +1103,7 @@ public sealed class ExportReader
                 {
                     int stop = nl;
                     if (stop > _start && _buffer[stop - 1] == (byte)'\r') stop--;
+                    EnsureLineFits(stop - _start);
                     line = _buffer.AsSpan(_start, stop - _start);
                     _start = nl + 1;
                     return true;
@@ -1076,6 +1114,7 @@ public sealed class ExportReader
                     if (_start >= _end) { line = default; return false; }
                     int stop = _end;
                     if (stop > _start && _buffer[stop - 1] == (byte)'\r') stop--;
+                    EnsureLineFits(stop - _start);
                     line = _buffer.AsSpan(_start, stop - _start);
                     _start = _end;
                     return true;
@@ -1096,7 +1135,20 @@ public sealed class ExportReader
 
             if (_end == _buffer.Length)
             {
-                byte[] bigger = ArrayPool<byte>.Shared.Rent(_buffer.Length * 2);
+                if (_buffer.Length > _maxLineBytes)
+                    throw new ResourceLimitException(
+                        "line-bytes",
+                        _getLine() + 1,
+                        _end,
+                        _maxLineBytes,
+                        -1,
+                        -1,
+                        "a single NDJSON record is larger than the configured line limit");
+
+                int next = Math.Min(
+                    checked(_buffer.Length * 2),
+                    checked(_maxLineBytes + 1));
+                byte[] bigger = ArrayPool<byte>.Shared.Rent(next);
                 Buffer.BlockCopy(_buffer, 0, bigger, 0, _end);
                 ArrayPool<byte>.Shared.Return(_buffer);
                 _buffer = bigger;
@@ -1105,6 +1157,27 @@ public sealed class ExportReader
             int read = stream.Read(_buffer, _end, _buffer.Length - _end);
             if (read == 0) _eof = true;
             else _end += read;
+        }
+
+        private void EnsureLineFits(int length)
+        {
+            if (length <= _maxLineBytes) return;
+            throw new ResourceLimitException(
+                "line-bytes",
+                _getLine() + 1,
+                length,
+                _maxLineBytes,
+                -1,
+                -1,
+                "a single NDJSON record is larger than the configured line limit");
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            ArrayPool<byte>.Shared.Return(_buffer);
+            _buffer = Array.Empty<byte>();
+            _disposed = true;
         }
     }
 }

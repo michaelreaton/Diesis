@@ -90,6 +90,9 @@ public sealed class ExprArena
 
     private Node[][] _blocks;
     private int _count;
+    private readonly IResourceBudget? _resourceBudget;
+    private int _resourceCheckCountdown;
+    private const int ResourceCheckInterval = 4096;
 
     // Open-addressed intern table holding ExprId+1, with 0 meaning empty.
     //
@@ -120,7 +123,11 @@ public sealed class ExprArena
     /// large object heap, so a caller that knows the scale — the export reader does, from the
     /// file size — should say so rather than pay for a dozen doublings.
     /// </param>
-    public ExprArena(LevelArena levels, int blockShift = 16, int expectedNodes = 0)
+    public ExprArena(
+        LevelArena levels,
+        int blockShift = 16,
+        int expectedNodes = 0,
+        IResourceBudget? resourceBudget = null)
     {
         ArgumentNullException.ThrowIfNull(levels);
         if (blockShift is < 8 or > 24)
@@ -128,6 +135,7 @@ public sealed class ExprArena
         ArgumentOutOfRangeException.ThrowIfNegative(expectedNodes);
 
         _levels = levels;
+        _resourceBudget = resourceBudget;
         _blockShift = blockShift;
         _blockSize = 1 << blockShift;
         _blockMask = (uint)(_blockSize - 1);
@@ -792,6 +800,12 @@ public sealed class ExprArena
 
         _blocks[block][_count & _blockMask] = node;
         _count++;
+
+        if (_resourceBudget is IResourceBudget budget && --_resourceCheckCountdown <= 0)
+        {
+            _resourceCheckCountdown = ResourceCheckInterval;
+            budget.Check("arena", _count);
+        }
     }
 
     // ---- level lists -----------------------------------------------------

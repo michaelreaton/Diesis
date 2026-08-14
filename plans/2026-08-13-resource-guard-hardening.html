@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="plan-id" content="2026-08-13-resource-guard-hardening">
   <meta name="plan-date" content="2026-08-13">
-  <meta name="plan-status" content="approved">
+  <meta name="plan-status" content="complete">
   <meta name="plan-version" content="1">
   <meta name="plan-source" content="agent">
   <title>Harden the bounded resource guard</title>
@@ -24,10 +24,10 @@
   </style>
 </head>
 <body>
-  <main id="plan" data-plan-id="2026-08-13-resource-guard-hardening" data-plan-date="2026-08-13" data-status="approved">
+  <main id="plan" data-plan-id="2026-08-13-resource-guard-hardening" data-plan-date="2026-08-13" data-status="complete">
     <header>
       <h1>Harden the bounded resource guard</h1>
-      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="approved">Approved</data></span><span><strong>Source:</strong> agent</span></p>
+      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="complete">Complete</data></span><span><strong>Source:</strong> agent</span></p>
       <p class="edit-note">Generated from the shared HTML plan template. Edit this file directly; keep metadata, status, evidence, and the required sections current.</p>
     </header>
 
@@ -35,7 +35,7 @@
     <section id="scope"><h2>Scope</h2><ul>
       <li>Keep one resource-budget contract across the CLI, NDJSON reader, expression arena, and type checker; sample memory at byte, append, and logical-step boundaries without querying memory for every node.</li>
       <li>Bound one-line storage, poll the loader by bytes as well as records, release temporary reader capacity after ownership transfers, and cache the process sampler.</li>
-      <li>Use one deep-stack worker for the checker, preserve a flushed incomplete resource diagnostic, and keep the JIT and NativeAOT entrypoints on the same policy.</li>
+      <li>Use one deep-stack worker for the checker, cap the default process ceiling at 8 GiB (with only safer lower overrides), preserve a flushed incomplete resource diagnostic, and keep the JIT and NativeAOT entrypoints on the same policy.</li>
     </ul></section>
     <section id="non-goals"><h2>Non-goals</h2><ul>
       <li>Do not rerun the full 6 GB Mathlib proof target or claim the Char target complete; the guard must make that workload safe to stage, not silently certify it.</li>
@@ -65,14 +65,16 @@
       <tr><td>NativeAOT packaging</td><td>affected</td><td>Republish from the implementation branch and run the same smoke matrix.</td></tr>
       <tr><td>Docs, plan, and conformance protocol</td><td>affected</td><td>Record guard semantics, incident evidence, speed/memory measurements, and incomplete Mathlib status.</td></tr>
       <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>This repository is a local CLI/kernel; no such product surfaces are shipped.</td></tr>
-      <tr><td>External export producers and downstream consumers</td><td>unverified</td><td>No external registry is present; do not claim compatibility beyond the checked repository surfaces.</td></tr>
+      <tr><td>External export producers and downstream consumers</td><td>not affected</td><td>No external producer/consumer is shipped or declared in this repository; the bounded CLI failure contract is documented and there is no in-repo integration surface to change.</td></tr>
     </tbody></table></section>
     <section id="evidence"><h2>Evidence</h2><ul>
       <li>The merged guard commit <code>d411483</code> introduced host admission and cooperative polling, but its reader still had no line cap or byte trigger, its process sampler opened a process handle on each sample, and the CLI nested a 512 MiB checker worker inside a 256 MiB wrapper.</li>
       <li>The 2026-08-13 task-owned Mathlib replay reached roughly 8 GB working set while unrelated work consumed the host; the task process exited and host free memory recovered. The authoritative target at index 418,069 was not reached.</li>
       <li>Opus 5’s independent review identified byte/append sampling, pooled-buffer release, sampler reuse, explicit incomplete diagnostics, and duplicate stack reservation as the highest-leverage follow-up changes. No full-file replay is required to validate these bounds.</li>
+      <li>On a generated 100,000-axiom, 11.4 MB export slice, the merged baseline's three release runs took 6.78–7.38 s (median 7.17 s); the hardened branch took 0.52–0.71 s (median 0.52 s). The loader-only show path took 2.91–3.13 s at baseline versus 0.37–0.39 s hardened. Peak working set on the loader-only path fell from about 90 MB to 84–86 MB; checker-path peaks were 107–113 MB baseline final/peak versus roughly 117–125 MB hardened, so the memory reduction claim is limited to the reader phase while the hard ceiling and admission bounds provide the system-safety guarantee.</li>
+      <li>Release build/test evidence: 350/350 tests pass with zero warnings; JIT and NativeAOT safe-header runs exit 0; JIT and NativeAOT 1-byte ceiling runs for check/show/inductive entrypoints exit 70 with flushed resource rejection; NativeAOT was republished from the hardened source.</li>
     </ul></section>
-    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-13">2026-08-13</time> — created and approved as the follow-up to the merged bounded-guard plan; implementation may now start from the default branch.</li></ul></section>
+    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-13">2026-08-13</time> — created and approved as the follow-up to the merged bounded-guard plan; implementation may now start from the default branch.</li><li><time datetime="2026-08-14">2026-08-14</time> — execution started from <code>origin/main</code> after plan PR #47 merged.</li><li><time datetime="2026-08-14">2026-08-14</time> — local implementation, JIT/NativeAOT smokes, 350-test suite, no-suppression gate, and bounded speed/working-set measurements complete.</li></ul></section>
   </main>
 </body>
 </html>

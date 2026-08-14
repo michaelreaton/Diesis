@@ -670,11 +670,15 @@ loader and type-checking loop had no admission or mid-run limit. A large export 
 the arenas faster than an operator can react.
 
 The CLI now admits every export-reading mode only after computing a conservative reserve and
-process ceiling. It rejects an input larger than current headroom, polls the loader and checker at
-deterministic intervals, and returns resource exhaustion as exit `70` with machine-readable phase
-and byte counters. Windows adds an OS Job Object committed-memory limit; Linux cgroup limits are
-included in the snapshot, while macOS and uncgrouped Linux use the same cooperative stop. A lower
-`LEANSHARP_MEMORY_LIMIT_BYTES` is allowed for diagnostics; no setting can raise the host-safe cap.
+process ceiling (8 GiB default cap). It rejects an input whose 3x expansion estimate exceeds current headroom, caps a
+single NDJSON record at 64 MiB, polls the loader by records and bytes, and samples the arena at
+4,096 appends as well as the checker at deterministic logical-step intervals. Temporary reader
+maps and pooled line storage are released at the load boundary, and the process sampler reuses one
+handle. It returns resource exhaustion as exit `70` with machine-readable phase, progress, byte,
+reserve, and `INCOMPLETE` evidence. Windows adds an OS Job Object committed-memory limit as final
+containment; Linux cgroup limits are included in the snapshot, while macOS and uncgrouped Linux
+use the same cooperative stop. A lower `LEANSHARP_MEMORY_LIMIT_BYTES` is allowed for diagnostics;
+no setting can raise the host-safe cap.
 
 This is a runner-safety result, not a conformance verdict. A `RESOURCE-LIMIT` line means the
 corpus was not fully checked and must be resumed with a smaller scope or a host with more memory.

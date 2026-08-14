@@ -142,9 +142,11 @@ times smaller than Rust's default. Mathlib terms nest deep enough that this is a
 - All checking runs on a worker started as `new Thread(work, maxStackSize: 512 * 1024 * 1024)`, as
   belt and braces for everything else.
 - The CLI installs a resource budget before that worker starts. It reserves host memory, rejects an
-  export larger than current headroom, polls the loader and checker, and on Windows applies the
-  process ceiling through a Job Object. A resource stop is a distinct non-success result, not a
-  logical type-check failure.
+  export whose conservative expansion exceeds current headroom, caps and byte-polls the loader,
+  samples arena appends and checker work, and on Windows applies the process ceiling through a Job
+  Object. The checker owns one 512 MB worker stack; the command dispatcher does not reserve a
+  second wrapper stack. A resource stop is a distinct non-success result, not a logical type-check
+  failure.
 - CI includes a deep-term test at 10⁶ nesting depth that must not `StackOverflowException` — which is
   uncatchable in .NET and kills the process, so this test is a hard gate.
 

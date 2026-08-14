@@ -345,6 +345,42 @@
       </ul>
     </section>
 
+    <section id="cycle-13">
+      <h2>Cycle 13 — harden the bounded resource guard</h2>
+      <p><strong>Status:</strong> executing. The approved plan is <code>plans/2026-08-13-resource-guard-hardening.html</code>, merged in plan PR #47 before implementation.</p>
+      <p><strong>Reason:</strong> the merged guard prevents a known oversized file from starting and provides a cooperative process ceiling, but its reader could still grow one record without a cap, could place a large byte burst behind the record sampler, and the CLI reserved a second stack-sized wrapper around the checker worker.</p>
+      <h3>Implementation in progress</h3>
+      <ul>
+        <li>Cap one NDJSON record at 64 MiB and return the pooled line buffer; trim the reader's temporary forward-reference maps before transferring arena ownership.</li>
+        <li>Keep the existing per-record resource-budget contract, add a 64 MiB byte trigger, and sample the arena every 4,096 appended nodes so a dense record cannot hide all allocation behind one loader callback.</li>
+        <li>Cap the default process ceiling at 8 GiB even on larger hosts; <code>LEANSHARP_MEMORY_LIMIT_BYTES</code> can only lower that value.</li>
+        <li>Use a conservative 3x input expansion estimate for admission, reuse one process sampler, and mark a resource stop <code>INCOMPLETE</code> in the flushed diagnostic.</li>
+        <li>Remove the outer 256 MiB wrapper; <code>CheckExport.Run</code> remains the single owner of the 512 MiB reduction worker.</li>
+      </ul>
+      <h3>Verification so far</h3>
+      <ul>
+        <li>Release build passes with zero warnings; the full suite passes 350/350.</li>
+        <li>Focused tests cover 3x admission, giant-line rejection, byte polling, arena append polling, resource propagation, and explicit incomplete reporting.</li>
+        <li>JIT and NativeAOT safe-header runs exit 0; 1-byte ceilings for check/show/inductive entrypoints exit 70 before loading and emit the bounded rejection. NativeAOT was republished from this source.</li>
+        <li>On the generated 100,000-axiom slice, the merged baseline took 6.78–7.38 s (median 7.17 s) versus 0.52–0.71 s hardened (median 0.52 s). Loader-only peak working set fell from about 90 MB to 84–86 MB; checker-path peak varied upward on this small synthetic slice, so the memory claim is the reader release plus the hard 8 GiB ceiling/admission bound, not a claim that every checker heap is smaller.</li>
+        <li>Post-merge checks and the final plan status remain before this cycle is complete.</li>
+      </ul>
+      <h3>App-surface coverage</h3>
+      <table>
+        <thead><tr><th>surface</th><th>status</th><th>evidence or required verification</th></tr></thead>
+        <tbody>
+          <tr><td>CLI check/show JIT</td><td>affected and partially verified</td><td>Shared admission and resource contract compile and test; bounded safe/tiny smokes remain.</td></tr>
+          <tr><td>CLI NativeAOT</td><td>affected</td><td>Republish after source changes and run the same safe/tiny matrix.</td></tr>
+          <tr><td>NDJSON reader</td><td>affected and verified narrowly</td><td>Line cap, byte trigger, pooled buffer release, and reader tests pass.</td></tr>
+          <tr><td>Core arena/type checker</td><td>affected and verified narrowly</td><td>Append sampling and resource propagation tests pass; full logical suite passes.</td></tr>
+          <tr><td>Docs and conformance protocol</td><td>affected</td><td>This cycle and F-007 record the new bounds and incomplete semantics.</td></tr>
+          <tr><td>External producers/downstream consumers</td><td>not affected</td><td>No external producer/consumer is shipped or declared in this repository; the documented CLI contract is the only integration surface in scope.</td></tr>
+          <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>LeanSharp is a local CLI/kernel with no such shipped surfaces.</td></tr>
+        </tbody>
+      </table>
+      <p><strong>Authoritative target:</strong> the 6 GB Mathlib export and Char declaration at index 418,069 remain incomplete and are not part of this safety slice's proof.</p>
+    </section>
+
     <section id="provenance">
       <h2>Provenance and related memory</h2>
       <ul>

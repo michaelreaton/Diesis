@@ -1,5 +1,4 @@
 using System;
-using System.Threading;
 using LeanSharp;
 
 namespace LeanSharp.Cli;
@@ -15,22 +14,6 @@ namespace LeanSharp.Cli;
 /// </remarks>
 public static class Program
 {
-    /// <summary>
-    /// Stack for the thread the check runs on.
-    /// </summary>
-    /// <remarks>
-    /// Reduction nests on the CLR stack — <c>Whnf</c> calls iota, which reduces the major premise
-    /// by calling <c>Whnf</c> — and the depth is a property of the term, not of the loop. On the
-    /// default stack the full `Lean` environment reached 179,316 frames and killed the process:
-    /// no verdict, no diagnostic, and the other 163,395 declarations lost with it.
-    ///
-    /// The kernel now refuses at <see cref="TypeChecker.MaxWhnfDepth"/> and reports EXHAUSTED,
-    /// which is the sound answer. This stack exists so that limit is the one that binds. Setting
-    /// it here rather than in the PE header keeps it visible and keeps it applying to the AOT
-    /// build as well.
-    /// </remarks>
-    private const int CheckStackBytes = 256 * 1024 * 1024;
-
     public static int Main(string[] args)
     {
         if (args.Length > 1 && args[0] == "--check-export")
@@ -53,35 +36,17 @@ public static class Program
         if (!ResourceGuard.TryEnter(path, Console.Error, out ResourceGuardBudget? budget, out _))
             return ResourceGuard.ResourceLimitExitCode;
 
-        return OnDeepStack(() => body(budget!));
-    }
-
-    /// <summary>Runs <paramref name="body"/> on a thread with a stack sized for reduction.</summary>
-    private static int OnDeepStack(Func<int> body)
-    {
-        int result = 2;
-        ResourceLimitException? resourceFailure = null;
-        var t = new Thread(
-            () =>
-            {
-                try
-                {
-                    result = body();
-                }
-                catch (ResourceLimitException ex)
-                {
-                    resourceFailure = ex;
-                }
-            },
-            CheckStackBytes);
-        t.Start();
-        t.Join();
-        if (resourceFailure is not null)
+        try
         {
-            ResourceGuard.Report(resourceFailure, Console.Error);
+            // CheckExport.Run owns the single large reduction stack. The show commands do not
+            // recurse through terms, so wrapping either path in another stack-sized thread only
+            // reserves virtual address space and adds a context switch.
+            return body(budget!);
+        }
+        catch (ResourceLimitException ex)
+        {
+            ResourceGuard.Report(ex, Console.Error);
             return ResourceGuard.ResourceLimitExitCode;
         }
-
-        return result;
     }
 }
