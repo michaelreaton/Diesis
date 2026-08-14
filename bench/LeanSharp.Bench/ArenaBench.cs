@@ -27,6 +27,8 @@ public class ArenaBench
     private ExprId _openDeep;
     private ExprId _fvarDeep;
     private ExprId _arg;
+    private ExprId _sharedDag;
+    private ExprId[] _instantiateArgs = null!;
 
     [GlobalSetup]
     public void Setup()
@@ -56,6 +58,15 @@ public class ArenaBench
         for (int i = 0; i < 10_000; i++)
             fvarOpen = _arena.App(_f, fvarOpen);
         _fvarDeep = fvarOpen;
+
+        // A shared application DAG exercises the memoized traversal without making the
+        // benchmark itself cross the high-water release threshold. The larger retention case
+        // is covered by the deterministic test, so this method measures the normal hot path.
+        ExprId shared = _arena.App(_arena.BVar(0), _arena.BVar(2));
+        for (int i = 0; i < 100_000; i++)
+            shared = _arena.App(shared, shared);
+        _sharedDag = shared;
+        _instantiateArgs = [_arg, _arg];
     }
 
     /// <summary>
@@ -104,6 +115,10 @@ public class ArenaBench
     /// <summary>The same shape, but with a loose variable at the bottom, so it must walk.</summary>
     [Benchmark]
     public ExprId InstantiateOverOpenSpine() => Subst.Instantiate1(_arena, _openDeep, _arg);
+
+    /// <summary>Memoized substitution over a large shared DAG.</summary>
+    [Benchmark]
+    public ExprId InstantiateOverSharedDag() => Subst.Instantiate(_arena, _sharedDag, _instantiateArgs);
 
     /// <summary>The cached free-variable range used to skip closed subtrees.</summary>
     [Benchmark]

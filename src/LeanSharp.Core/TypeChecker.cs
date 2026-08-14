@@ -113,6 +113,7 @@ public sealed partial class TypeChecker
         _a = arena ?? throw new ArgumentNullException(nameof(arena));
         _lv = arena.Levels;
         _resourceBudget = resourceBudget;
+        Subst.ResourceBudget = resourceBudget;
         _fuel = DefaultFuel;
     }
 

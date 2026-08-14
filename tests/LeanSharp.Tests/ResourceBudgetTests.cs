@@ -119,6 +119,56 @@ public sealed class ResourceBudgetTests
     }
 
     [Fact]
+    public void Substitution_traversal_samples_the_shared_resource_budget()
+    {
+        var budget = new RecordingBudget();
+        Subst.ResourceBudget = budget;
+        try
+        {
+            var levels = new LevelArena();
+            var arena = new ExprArena(levels);
+            ExprId f = arena.Const(new NameTable().FromParts("f"), ReadOnlySpan<LevelId>.Empty);
+            ExprId term = arena.BVar(0);
+            for (int i = 0; i < 1_024; i++)
+                term = arena.App(f, term);
+
+            Subst.Instantiate1(arena, term, arena.Sort(LevelArena.Zero));
+
+            Assert.Contains(budget.Checks, check => check.Phase == "subst");
+        }
+        finally
+        {
+            Subst.ResourceBudget = null;
+        }
+    }
+
+    [Fact]
+    public void Substitution_traversal_propagates_a_resource_stop()
+    {
+        var budget = new ThrowingBudget();
+        Subst.ResourceBudget = budget;
+        try
+        {
+            var levels = new LevelArena();
+            var arena = new ExprArena(levels);
+            ExprId f = arena.Const(new NameTable().FromParts("f"), ReadOnlySpan<LevelId>.Empty);
+            ExprId term = arena.BVar(0);
+            for (int i = 0; i < 1_024; i++)
+                term = arena.App(f, term);
+
+            ResourceLimitException ex = Assert.Throws<ResourceLimitException>(
+                () => Subst.Instantiate1(arena, term, arena.Sort(LevelArena.Zero)));
+
+            Assert.Equal("subst", ex.Phase);
+            Assert.True(ex.Progress >= 256);
+        }
+        finally
+        {
+            Subst.ResourceBudget = null;
+        }
+    }
+
+    [Fact]
     public void Resource_stop_report_is_explicitly_incomplete()
     {
         var error = new StringWriter();

@@ -8,6 +8,7 @@ public sealed class SubstMemoTests
 {
     private static (ExprArena Arena, NameTable Names) Setup()
     {
+        Subst.ResourceBudget = null;
         var names = new NameTable();
         return (new ExprArena(new LevelArena()), names);
     }
@@ -118,6 +119,76 @@ public sealed class SubstMemoTests
 
         Assert.Equal(a.App(x, a.BVar(0)), Subst.Instantiate1(a, body, x));
         Assert.Equal(hitsBefore, Subst.Instantiate1MemoHits);
+    }
+
+    [Fact]
+    public void Small_repeated_instantiation_does_not_release_or_grow_retained_pool()
+    {
+        (ExprArena a, NameTable names) = Setup();
+        ExprId x = a.Const(names.FromParts("x"), ReadOnlySpan<LevelId>.Empty);
+        ExprId body = a.App(a.BVar(0), a.BVar(1));
+
+        long releasesBefore = Subst.PoolReleases;
+        Subst.Instantiate1(a, body, x);
+        SubstRetention first = Subst.RetainedBytes;
+
+        Subst.Instantiate1(a, body, x);
+        SubstRetention second = Subst.RetainedBytes;
+
+        Assert.Equal(releasesBefore, Subst.PoolReleases);
+        Assert.Equal(first, second);
+    }
+
+    [Fact]
+    public void Large_shared_dag_releases_high_water_pool_and_repeats_steadily()
+    {
+        const int WarmDepth = 300_000;
+        const int Depth = 1_000_000;
+        (ExprArena a, NameTable names) = Setup();
+        ExprId x = a.Const(names.FromParts("x"), ReadOnlySpan<LevelId>.Empty);
+        ExprId y = a.Const(names.FromParts("y"), ReadOnlySpan<LevelId>.Empty);
+
+        ExprId warmDag = a.App(a.BVar(0), a.BVar(2));
+        for (int i = 0; i < WarmDepth; i++)
+            warmDag = a.App(warmDag, warmDag);
+        Subst.Instantiate(a, warmDag, [x, y]);
+
+        SubstRetention before = Subst.RetainedBytes;
+        Assert.True(
+            before.TrackedBytes >= 8 * 1024 * 1024,
+            $"warm traversal retained only {before.TrackedBytes} bytes");
+
+        ExprId dag = a.App(a.BVar(0), a.BVar(2));
+        ExprId expected = a.App(x, a.BVar(0));
+        for (int i = 0; i < Depth; i++)
+        {
+            dag = a.App(dag, dag);
+            expected = a.App(expected, expected);
+        }
+
+        long releasesBefore = Subst.PoolReleases;
+        long stepsBefore = Subst.TraverseSteps;
+        ExprId first = Subst.Instantiate(a, dag, [x, y]);
+        long firstSteps = Subst.TraverseSteps - stepsBefore;
+        SubstRetention after = Subst.RetainedBytes;
+
+        Assert.Equal(expected, first);
+        Assert.Equal(3L * Depth + 4, firstSteps);
+        Assert.True(Subst.PoolReleases > releasesBefore);
+        Assert.True(
+            after.TrackedBytes <= before.TrackedBytes,
+            $"large traversal retained {after.TrackedBytes} bytes after starting at {before.TrackedBytes}");
+
+        stepsBefore = Subst.TraverseSteps;
+        ExprId second = Subst.Instantiate(a, dag, [x, y]);
+        long secondSteps = Subst.TraverseSteps - stepsBefore;
+        SubstRetention repeated = Subst.RetainedBytes;
+
+        Assert.Equal(first, second);
+        Assert.Equal(firstSteps, secondSteps);
+        Assert.Equal(after.TrackedBytes, repeated.TrackedBytes);
+        Assert.Equal(after.PooledSlots, repeated.PooledSlots);
+        Assert.Equal(releasesBefore + 2, repeated.PoolReleases);
     }
 
     [Fact]
