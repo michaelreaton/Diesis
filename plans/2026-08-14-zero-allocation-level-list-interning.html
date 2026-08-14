@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en" data-plan-version="1">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="plan-id" content="2026-08-14-zero-allocation-level-list-interning">
+  <meta name="plan-date" content="2026-08-14">
+  <meta name="plan-status" content="proposed">
+  <meta name="plan-version" content="1">
+  <meta name="plan-source" content="human">
+  <title>Remove per-hit level-list allocations</title>
+  <style>
+    :root { color-scheme: light dark; --bg: #f8fafc; --text: #111827; --muted: #4b5563; --line: #d1d5db; --surface: #fff; --accent: #0f766e; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #0b1120; --text: #e5e7eb; --muted: #9ca3af; --line: #374151; --surface: #111827; --accent: #5eead4; } }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 system-ui, sans-serif; }
+    main { max-width: 60rem; min-height: 100vh; box-sizing: border-box; margin: auto; padding: 2rem 1.25rem 4rem; background: var(--surface); }
+    h1, h2 { line-height: 1.25; } h1 { margin-top: 0; border-bottom: 1px solid var(--line); padding-bottom: .5rem; }
+    h2 { margin-top: 2rem; } a { color: var(--accent); } code, pre { font-family: ui-monospace, monospace; }
+    pre { overflow-x: auto; padding: 1rem; background: color-mix(in srgb, CanvasText 8%, Canvas); }
+    .meta { display: flex; flex-wrap: wrap; gap: .5rem 1rem; color: var(--muted); }
+    .status { display: inline-block; border: 1px solid var(--accent); border-radius: 999px; padding: .1rem .6rem; color: var(--accent); font-weight: 700; }
+    table { border-collapse: collapse; width: 100%; } th, td { border: 1px solid var(--line); padding: .55rem .65rem; text-align: left; vertical-align: top; }
+    .edit-note { color: var(--muted); font-size: .95rem; }
+  </style>
+</head>
+<body>
+  <main id="plan" data-plan-id="2026-08-14-zero-allocation-level-list-interning" data-plan-date="2026-08-14" data-status="proposed">
+    <header>
+      <h1>Remove per-hit level-list allocations</h1>
+      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-14">2026-08-14</time></span><span><strong>Status:</strong> <data class="status" value="proposed">Proposed</data></span><span><strong>Source:</strong> human</span></p>
+      <p class="edit-note">Generated from the shared HTML plan template. Edit this file directly; keep metadata, status, evidence, and the required sections current.</p>
+    </header>
+
+    <section id="objective"><h2>Objective</h2><p>Preserve the current universe-level interning behavior while eliminating the temporary <code>LevelId[]</code> allocation on every repeated lookup. The finished slice must reduce allocation pressure and retain the existing hot-path speed, with no increase in retained arena memory and no change to logical identifiers.</p></section>
+    <section id="scope"><h2>Scope</h2><ul>
+      <li>Change <code>ExprArena.InternLevelList</code> and its <code>LevelListKey</code> comparer in <code>src/LeanSharp.Core/ExprArena.cs</code> to use the .NET alternate dictionary lookup for <code>ReadOnlySpan&lt;LevelId&gt;</code>.</li>
+      <li>Keep the current array-backed dictionary key on a miss, but compare the caller's span directly on a hit; preserve the empty-list sentinel, equality, hash behavior, rollback, and existing counters.</li>
+      <li>Add a focused Release benchmark that repeatedly interns a non-empty existing level list and reports time and allocations for the clean baseline and implementation.</li>
+      <li>Add deterministic tests for equal-span identity, distinct-list separation, empty-list behavior, and rollback/reuse.</li>
+      <li>Update the performance/continuance record with measured allocation and latency results and clearly label absent-corpus limitations.</li>
+    </ul></section>
+    <section id="non-goals"><h2>Non-goals</h2><ul>
+      <li>Do not change hash-consing probe order, node layout, dictionary capacity, export parsing, level numbering, or TypeChecker semantics.</li>
+      <li>Do not add a cache, pool, LRU policy, GC tuning, unsafe code, concurrency, or a new runtime dependency.</li>
+      <li>Do not claim a corpus-wide speedup from a microbenchmark; the workspace does not contain the full Init/Lean/Mathlib/Char exports.</li>
+      <li>Do not modify routing guidance, skills, or the AI-surface inventory: this is a kernel implementation change, not a prompt-facing surface change.</li>
+    </ul></section>
+    <section id="steps"><h2>Steps</h2><ol>
+      <li>Promote this plan to <code>approved</code>, merge the plan-only PR, and branch implementation from the resulting default commit without touching the user's dirty worktree.</li>
+      <li>Capture a clean-baseline Release build, focused tests, and a benchmark run containing the new repeated level-list workload. Record process ids for every benchmark/build process.</li>
+      <li>Implement a span-aware <code>IAlternateEqualityComparer&lt;ReadOnlySpan&lt;LevelId&gt;, LevelListKey&gt;</code>. Use the alternate lookup for hits and materialize one immutable key array only after a miss before inserting the new list.</li>
+      <li>Add the identity/rollback tests and the benchmark, then run the baseline and candidate in interleaved order with identical BenchmarkDotNet settings. Reject the change if the existing hot paths regress materially or if allocations/retained bytes increase.</li>
+      <li>Run focused and full Release tests, analyzer/no-suppression checks, JIT and NativeAOT safe-header smokes, and the existing memory-limit guard. Update evidence, promote the plan to <code>complete</code>, merge the implementation PR, and run post-merge checks.</li>
+    </ol></section>
+    <section id="verification"><h2>Verification</h2><ul>
+      <li><code>dotnet restore LeanSharp.slnx</code> and <code>dotnet build LeanSharp.slnx -c Release --no-restore</code> pass with zero warnings and zero errors.</li>
+      <li>The focused ExprArena/level-list filter passes with no skips; the full solution Release test suite passes with no skips.</li>
+      <li><code>powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/check-no-suppressions.ps1</code>, <code>git diff --check</code>, plan validation, and the plan gate pass.</li>
+      <li>The identity tests show equal non-empty spans share one <code>LevelId</code>, different contents remain distinct, the empty span stays sentinel <code>0</code>, and rollback removes only the newly created list state.</li>
+      <li>Interleaved BenchmarkDotNet Release runs use two warmups and five iterations on clean <code>origin/main</code> and the candidate. The candidate must show materially lower repeated-hit allocations and overlapping latency intervals for existing workloads; a speed regression or retained-memory increase blocks merge.</li>
+      <li>JIT and NativeAOT safe-header smokes preserve exit code and verdict lines, and the one-byte memory-limit smoke still rejects before loading.</li>
+    </ul></section>
+    <section id="risk-rollback"><h2>Risk and rollback</h2><p>The alternate lookup is a .NET 10 dictionary API and the comparer is part of the identity boundary, so an incorrect span hash/equality implementation could return the wrong interned list. Tests must cover equal, unequal, empty, and rollback cases, and Release/AOT builds must exercise the compiled path. On a miss the dictionary still retains one backing array exactly as before; only hit-time temporary arrays disappear. Rollback is a single revert of the implementation PR: no persisted format, migration, or external state changes.</p></section>
+    <section id="affected-surfaces"><h2>Affected surfaces</h2><table><thead><tr><th>Surface or service</th><th>Status</th><th>Required change and verification</th></tr></thead><tbody>
+      <tr><td>LeanSharp.Core <code>ExprArena</code></td><td>affected</td><td>Use allocation-free span lookup while preserving intern identity, level-pool state, and rollback; focused and full Release tests.</td></tr>
+      <tr><td>Benchmark project</td><td>affected</td><td>Add the repeated existing-level-list workload and compare clean baseline/candidate allocations and latency.</td></tr>
+      <tr><td>LeanSharp.Load, CLI, export schema, and resource guards</td><td>not affected</td><td>No reader, command-line, schema, budget, or host-guard contracts change; existing solution tests and smoke checks remain the boundary.</td></tr>
+      <tr><td>JIT/NativeAOT packaging</td><td>affected</td><td>No new dependency or unsafe code, but both published/smoke boundaries must compile and preserve verdict output.</td></tr>
+      <tr><td>Docs, performance record, and plan</td><td>affected</td><td>Record allocation/latency evidence, retained-memory interpretation, and absent-corpus limitations.</td></tr>
+      <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>This is a local Lean kernel/library repository with no such product surfaces.</td></tr>
+      <tr><td>Codex, Claude, Gemini/Antigravity guidance and AI-surface inventory</td><td>not affected</td><td>The optimization changes library code only; no prompt-facing contract, routing, bootstrap, or documentation surface changes.</td></tr>
+    </tbody></table></section>
+    <section id="evidence"><h2>Evidence</h2><ul>
+      <li>Clean <code>origin/main</code> is <code>cc0d3df</code> after the TypeChecker cache-retention merge. The user's dirty memory-safety work remains isolated in the root worktree and is not part of this slice.</li>
+      <li>Current <code>InternLevelList(ReadOnlySpan&lt;LevelId&gt;)</code> calls <code>levels.ToArray()</code> before every dictionary lookup, so repeated hits allocate a short-lived array even when the list already exists. The dictionary's retained key array is still needed on a miss.</li>
+      <li>Independent Opus 5 review identified allocation-free level-list lookup as a low-risk adjacent candidate and separately warned that large hash-consing probe changes need corpus-scale evidence. Independent Gemini 3.7 Flash medium review ranked the span-aware level-list lookup as the highest-confidence speed/footprint slice.</li>
+      <li>Existing ArenaBench coverage is cache-resident and does not characterize repeated level-list lookup; this plan adds that workload and requires a clean-baseline comparison before interpreting any result.</li>
+      <li>The default .NET 10 reference surface contains <code>Dictionary&lt;TKey,TValue&gt;.GetAlternateLookup&lt;TAlternateKey&gt;</code> and <code>IAlternateEqualityComparer</code>; exact signatures will be compiled and exercised by the implementation gates rather than assumed from documentation alone.</li>
+    </ul></section>
+    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-14">2026-08-14</time> — created as a proposed plan after independent Opus 5 and Gemini 3.7 Flash medium reviews.</li></ul></section>
+  </main>
+</body>
+</html>
