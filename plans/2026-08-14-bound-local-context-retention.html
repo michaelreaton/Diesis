@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en" data-plan-version="1">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="plan-id" content="2026-08-14-bound-local-context-retention">
+  <meta name="plan-date" content="2026-08-14">
+  <meta name="plan-status" content="approved">
+  <meta name="plan-version" content="1">
+  <meta name="plan-source" content="agent">
+  <title>Bound type-checker local-context retention</title>
+  <style>
+    :root { color-scheme: light dark; --bg: #f8fafc; --text: #111827; --muted: #4b5563; --line: #d1d5db; --surface: #fff; --accent: #0f766e; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #0b1120; --text: #e5e7eb; --muted: #9ca3af; --line: #374151; --surface: #111827; --accent: #5eead4; } }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 system-ui, sans-serif; }
+    main { max-width: 60rem; min-height: 100vh; box-sizing: border-box; margin: auto; padding: 2rem 1.25rem 4rem; background: var(--surface); }
+    h1, h2 { line-height: 1.25; } h1 { margin-top: 0; border-bottom: 1px solid var(--line); padding-bottom: .5rem; }
+    h2 { margin-top: 2rem; } a { color: var(--accent); } code, pre { font-family: ui-monospace, monospace; }
+    pre { overflow-x: auto; padding: 1rem; background: color-mix(in srgb, CanvasText 8%, Canvas); }
+    .meta { display: flex; flex-wrap: wrap; gap: .5rem 1rem; color: var(--muted); }
+    .status { display: inline-block; border: 1px solid var(--accent); border-radius: 999px; padding: .1rem .6rem; color: var(--accent); font-weight: 700; }
+    table { border-collapse: collapse; width: 100%; } th, td { border: 1px solid var(--line); padding: .55rem .65rem; text-align: left; vertical-align: top; }
+    .edit-note { color: var(--muted); font-size: .95rem; }
+  </style>
+</head>
+<body>
+  <main id="plan" data-plan-id="2026-08-14-bound-local-context-retention" data-plan-date="2026-08-14" data-status="approved">
+    <header>
+      <h1>Bound type-checker local-context retention</h1>
+      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-14">2026-08-14</time></span><span><strong>Status:</strong> <data class="status" value="approved">Approved</data></span><span><strong>Source:</strong> agent</span></p>
+      <p class="edit-note">Generated from the shared HTML plan template. Edit this file directly; keep metadata, status, evidence, and the required sections current.</p>
+    </header>
+
+    <section id="objective"><h2>Objective</h2><p>Bound the type-checker&rsquo;s declaration-local free-variable type storage so a pathological binder context cannot leave an unbounded <code>List&lt;ExprId&gt;</code> backing array retained for the rest of the process, while preserving free-variable ids, verdicts, and the ordinary declaration hot path. Report the retained local-context bytes with the existing deterministic cache-retention diagnostics.</p></section>
+    <section id="scope"><h2>Scope</h2><ul>
+      <li>Update <code>src/LeanSharp.Core/TypeChecker.cs</code>: use a hysteresis trim after declaration scratch is cleared, and include local-context capacity in <code>CacheRetention</code>/<code>RetainedBytes</code>.</li>
+      <li>Update <code>src/LeanSharp.Cli/CheckExport.cs</code> and its observability test so <code>CacheMem</code> exposes the local-context estimate without changing verdict or exit-code contracts.</li>
+      <li>Add focused lifecycle/identity/retention tests and a bounded-context BenchmarkDotNet workload alongside the existing cache benchmarks.</li>
+      <li>Update <code>docs/performance.md</code>, <code>docs/wiki/continuance.html</code>, and this plan with measured CPU, allocation, retained-capacity, and absent-corpus evidence.</li>
+      <li>Run the existing Release, analyzer, no-suppression, plan-gate, JIT/NativeAOT, and one-byte memory-limit verification boundary.</li>
+    </ul></section>
+    <section id="non-goals"><h2>Non-goals</h2><ul>
+      <li>Do not change expression identity, free-variable numbering, rollback semantics, cache eviction policy, arena layout, substitution traversal, or process memory containment.</li>
+      <li>Do not replace the list with an array pool, add a new dependency, add concurrency, change GC settings, or make trimming host-pressure-driven.</li>
+      <li>Do not cap the number of binders accepted by the kernel; only release spare backing capacity after the local context has been cleared.</li>
+      <li>Do not claim a corpus-wide memory or speed result: the full Init, Lean, Mathlib, and Char exports are absent from this workspace.</li>
+      <li>Do not alter the user&rsquo;s dirty root worktree or unrelated worktrees.</li>
+    </ul></section>
+    <section id="steps"><h2>Steps</h2><ol>
+      <li>From the merged default branch, preserve this approved plan and establish a clean implementation worktree. Record the current <code>origin/main</code> commit and the existing dirty-root boundary.</li>
+      <li>Keep the local-context steady-state path allocation-free: clear the list as today, and only when its capacity exceeds a four-times hysteresis threshold (16,384 slots) reduce it to a 4,096-slot retention limit. Add a deterministic four-byte-per-<code>ExprId</code> estimate to <code>CacheRetention</code>; retain backwards-compatible construction for existing callers.</li>
+      <li>Exercise the private lifecycle through focused test support without adding a shipped public hook: push many locals, clear declaration scratch, assert capacity/byte bounds, and verify <code>TryLocalType</code> and subsequent declaration verdicts still behave identically.</li>
+      <li>Add a benchmark that repeats shallow local contexts and a one-time large context. Compare clean baseline and candidate with the existing two-warmup/five-iteration Release BenchmarkDotNet settings and <code>MemoryDiagnoser</code>.</li>
+      <li>Run focused tests, the full Release suite, documentation/performance updates, and all repository gates. Reject the change if ordinary workloads regress materially, allocations increase on the shallow path, or any semantic/AOT/safety result changes.</li>
+      <li>Promote this plan to <code>complete</code> only after evidence is recorded; commit, push, create and merge a non-draft implementation PR referencing <code>Plan: plans/2026-08-14-bound-local-context-retention.html</code>, then run a fresh post-merge audit and clean only task-owned artifacts.</li>
+    </ol></section>
+    <section id="verification"><h2>Verification</h2><ul>
+      <li>Canonical plan validation and gate: <code>validate-plans.ps1</code> passes; explicit changed-path <code>check-plan-gate.ps1</code> passes (avoid the repository&rsquo;s known autocrlf stderr false positive).</li>
+      <li>Release build: <code>dotnet build LeanSharp.slnx -c Release --nologo</code> exits 0 with zero warnings and zero errors.</li>
+      <li>Focused tests cover local-context capacity trimming, the retained-byte estimate, free-variable lookup/identity, repeated shallow contexts, rollback, and exact CLI formatting. Full <code>dotnet test LeanSharp.slnx -c Release --no-build --nologo</code> passes with zero skips.</li>
+      <li>Benchmark acceptance: the large-context candidate retains no more than 4,096 local slots after cleanup and shows a material retained-byte reduction; shallow repeated contexts remain at 0 B/op and their CPU interval overlaps the clean baseline. Existing arena, substitution, and checker intervals must not materially regress.</li>
+      <li><code>scripts/check-no-suppressions.ps1</code> and <code>git diff --check</code> pass. JIT and NativeAOT safe-header fixtures exit 0 with identical verdict lines; one-byte <code>LEANSHARP_MEMORY_LIMIT_BYTES</code> smokes exit 70 before loading in both modes.</li>
+      <li>Post-merge, repeat the Release build/test/no-suppression/plan/AOT differential checks from a fresh <code>origin/main</code> worktree and verify the root worktree status is unchanged except for the user&rsquo;s pre-existing dirty files.</li>
+    </ul></section>
+    <section id="risk-rollback"><h2>Risk and rollback</h2><p>The only behavior change is releasing spare managed array capacity after <code>DiscardAllTermCaches</code>, which runs on the default rollback path after a declaration verdict and never while a local is live. A declaration that repeatedly exceeds 16,384 binders may reallocate up to the retained 4,096-slot limit on each pass; the four-times hysteresis keeps ordinary and moderately deep contexts untouched, and the benchmark is a release gate for this tradeoff. Callers that disable <code>RollbackScratchPerDeclaration</code> retain the existing lifecycle and do not invoke this trim. If semantic, speed, or AOT evidence fails, revert the single implementation commit (the plan and evidence remain) and rerun the affected checks; no data migration or external service rollback is required.</p></section>
+    <section id="affected-surfaces"><h2>Affected surfaces</h2><table><thead><tr><th>Surface or service</th><th>Status</th><th>Required change and verification</th></tr></thead><tbody>
+      <tr><td>LeanSharp.Core type checker</td><td>affected</td><td>Bound local-context capacity, expose deterministic retained bytes, and run semantic/identity/focused tests plus the full Release suite.</td></tr>
+      <tr><td>CLI memory diagnostics</td><td>affected</td><td>Add the local-context component to <code>CacheMem</code>; exact formatting test and safe-header CLI runs.</td></tr>
+      <tr><td>Benchmark, performance record, and project wiki</td><td>affected</td><td>Record clean baseline/candidate CPU, allocation, and retained-capacity evidence with the absent-corpus limitation.</td></tr>
+      <tr><td>Export schema, loader, reference kernel, and external producers</td><td>not affected</td><td>No serialized format, loader ownership, reference semantics, or producer contract changes.</td></tr>
+      <tr><td>Process guard, JIT/NativeAOT packaging, and platform containment</td><td>verified boundary</td><td>No policy change; rerun existing safe-header and one-byte-limit smokes to prove unchanged behavior.</td></tr>
+      <tr><td>Codex, Claude, Gemini/Antigravity guidance, bootstrap/install, CI, and web/mobile/API surfaces</td><td>not affected</td><td>This is an internal library-retention change with no prompt, routing, install, workflow, or product-surface contract.</td></tr>
+    </tbody></table></section>
+    <section id="evidence"><h2>Evidence</h2><ul>
+      <li>Clean review baseline is <code>origin/main</code> at <code>70db30c</code>, immediately after the merged binder-hit optimization. The root worktree remains on the user&rsquo;s dirty memory-safety branch and is out of scope.</li>
+      <li>Source audit found <code>_fvarTypes.Clear()</code> without a capacity policy, while arena, substitution pools, and term memo dictionaries already release or bound high-water storage. This is the remaining declaration-local unbounded backing array.</li>
+      <li>Independent Gemini 3.7 Flash medium review recommended conditional trimming with a high-water threshold and retention reporting, and warned against a low threshold that would cause reallocation churn.</li>
+      <li>Throwaway Release probe using the real private push/cleanup lifecycle: 100,000 locals left capacity 131,072 on the clean baseline versus 1,024 with an early 1,024 cap; a 128-depth/1,000-iteration shallow probe measured 26.130 ms baseline versus 23.456 ms candidate for the large one-time case and 21.543 ms versus 21.130 ms for the shallow case, with identical 0-byte post-cleanup local capacity behavior on the shallow workload. These are directional probes, not corpus claims; the implementation benchmark is the merge gate.</li>
+      <li>The production plan uses a conservative 4,096-slot limit with a 16,384-slot trim threshold to preserve speed for contexts up to the hysteresis boundary while reducing pathological retention to 16 KiB of <code>ExprId</code> storage.</li>
+      <li>Raw probe/build artifacts are throwaway and are not part of the plan or implementation branch.</li>
+    </ul></section>
+    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-14">2026-08-14</time> — created from the clean <code>origin/main</code> audit; proposed after source review, independent Gemini review, and directional retention/speed probes.</li><li><time datetime="2026-08-14">2026-08-14</time> — approved after reviewing the lifecycle invariant, hysteresis tradeoff, affected surfaces, rollback path, and explicit release/AOT/safety gates.</li></ul></section>
+  </main>
+</body>
+</html>
