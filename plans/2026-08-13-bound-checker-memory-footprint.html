@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en" data-plan-version="1">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="plan-id" content="2026-08-13-bound-checker-memory-footprint">
+  <meta name="plan-date" content="2026-08-13">
+  <meta name="plan-status" content="approved">
+  <meta name="plan-version" content="1">
+  <meta name="plan-source" content="agent">
+  <title>Bound the checker memory footprint</title>
+  <style>
+    :root { color-scheme: light dark; --bg: #f8fafc; --text: #111827; --muted: #4b5563; --line: #d1d5db; --surface: #fff; --accent: #0f766e; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #0b1120; --text: #e5e7eb; --muted: #9ca3af; --line: #374151; --surface: #111827; --accent: #5eead4; } }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 system-ui, sans-serif; }
+    main { max-width: 60rem; min-height: 100vh; box-sizing: border-box; margin: auto; padding: 2rem 1.25rem 4rem; background: var(--surface); }
+    h1, h2 { line-height: 1.25; } h1 { margin-top: 0; border-bottom: 1px solid var(--line); padding-bottom: .5rem; }
+    h2 { margin-top: 2rem; } a { color: var(--accent); } code, pre { font-family: ui-monospace, monospace; }
+    pre { overflow-x: auto; padding: 1rem; background: color-mix(in srgb, CanvasText 8%, Canvas); }
+    .meta { display: flex; flex-wrap: wrap; gap: .5rem 1rem; color: var(--muted); }
+    .status { display: inline-block; border: 1px solid var(--accent); border-radius: 999px; padding: .1rem .6rem; color: var(--accent); font-weight: 700; }
+    table { border-collapse: collapse; width: 100%; } th, td { border: 1px solid var(--line); padding: .55rem .65rem; text-align: left; vertical-align: top; }
+    .edit-note { color: var(--muted); font-size: .95rem; }
+  </style>
+</head>
+<body>
+  <main id="plan" data-plan-id="2026-08-13-bound-checker-memory-footprint" data-plan-date="2026-08-13" data-status="approved">
+    <header>
+      <h1>Bound the checker memory footprint</h1>
+      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="approved">Approved</data></span><span><strong>Source:</strong> agent</span></p>
+      <p class="edit-note">Generated from the shared HTML plan template. Edit this file directly; keep metadata, status, evidence, and the required sections current.</p>
+    </header>
+
+    <section id="objective"><h2>Objective</h2><p>Make an export-checking run refuse or stop at a bounded, observable memory limit before it can exhaust host memory, while preserving a distinct non-success exit status and enough diagnostics to resume with a smaller scope.</p></section>
+    <section id="scope"><h2>Scope</h2><ul>
+      <li>Add one resource-budget contract shared by the NDJSON loader and type-checking loop: process working-set ceiling, available-memory reserve, and deterministic polling.</li>
+      <li>Preflight large file loads, poll while parsing and checking, and report a controlled resource-limit result rather than letting allocation failure or an unhandled exception terminate the process.</li>
+      <li>Expose safe environment configuration with validated bounds, update CLI/reader tests, and document the default, override semantics, incident evidence, and recovery workflow.</li>
+    </ul></section>
+    <section id="non-goals"><h2>Non-goals</h2><ul>
+      <li>Do not make the full Mathlib replay authoritative in this cycle; the interrupted run is evidence for the guard, not completion evidence for the proof target.</li>
+      <li>Do not kill or reconfigure unrelated user-owned processes, change OS-wide policy, or add a service, cache, or persistence layer.</li>
+      <li>Do not hide resource exhaustion as a logical failure, budget exhaustion, or successful partial verification.</li>
+    </ul></section>
+    <section id="steps"><h2>Steps</h2><ol>
+      <li>Define a testable resource snapshot/limit type and a distinct exception/result. Use current process working set plus the runtime's available-memory estimate, with a conservative default ceiling and reserve that cannot be raised past the host-safe bound.</li>
+      <li>Thread the guard into <code>ExportReader</code> record polling and <code>TypeChecker.Burn</code> polling. Add a file-size admission check so a known oversized export is rejected before arena growth.</li>
+      <li>Catch the resource result at the CLI boundary, flush a machine-readable human diagnostic (phase, line/declaration, current/limit/reserve), and return a dedicated nonzero exit code. Ensure the deep-stack worker and NativeAOT path use the same code.</li>
+      <li>Write focused tests for limit arithmetic, invalid configuration, loader rejection, kernel polling, CLI exit classification, and preservation of ordinary logical budget/failure semantics.</li>
+      <li>Update <code>docs/conformance-protocol.md</code>, <code>docs/continuance.md</code>, and the canonical wiki cycle with the crash evidence, safe defaults, app-surface matrix, and explicit incomplete Mathlib target.</li>
+    </ol></section>
+    <section id="verification"><h2>Verification</h2><ul>
+      <li><code>dotnet test LeanSharp.slnx -c Release --no-restore</code> and a focused resource/reader test filter pass with zero warnings.</li>
+      <li><code>powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/check-no-suppressions.ps1</code> reports no warning suppressions; <code>git diff --check</code> is clean.</li>
+      <li>Build and run both JIT and NativeAOT CLI smoke cases with a deliberately tiny limit; each exits with the resource-limit code, emits the bounded diagnostic, and leaves the host memory stable.</li>
+      <li>Run a normal small export under defaults and prove ordinary accepted, failed, and logical-budgeted verdicts remain unchanged.</li>
+      <li>Run the repository app-surface inventory and record every shipped surface as affected or not affected; no unverified/blocked row may be presented as complete.</li>
+    </ul></section>
+    <section id="risk-rollback"><h2>Risk and rollback</h2><p>The main compatibility risk is that a conservative default refuses exports that previously ran to completion. The environment override is intentionally bounded by the host-safe limit; diagnostics explain the exact constraint so an operator can choose a smaller input or a machine with more headroom. Rollback is a single revert of the implementation commit after the plan remains in history. No schema, network, auth, billing, or persisted-state migration is introduced.</p></section>
+    <section id="affected-surfaces"><h2>Affected surfaces</h2><table><thead><tr><th>Surface or service</th><th>Status</th><th>Required change and verification</th></tr></thead><tbody>
+      <tr><td>LeanSharp CLI JIT (<code>--check-export</code>)</td><td>affected</td><td>Guard load/check phases, dedicated exit code, focused smoke.</td></tr>
+      <tr><td>LeanSharp CLI NativeAOT</td><td>affected</td><td>Compile/publish and run the same bounded smoke.</td></tr>
+      <tr><td>LeanSharp.Load NDJSON reader</td><td>affected</td><td>Preflight and polling tests with injected snapshots.</td></tr>
+      <tr><td>LeanSharp.Core type checker</td><td>affected</td><td>Burn polling test; ordinary verdict regression suite.</td></tr>
+      <tr><td>Tests, conformance protocol, continuance wiki</td><td>affected</td><td>Update contracts, incident evidence, and verification results.</td></tr>
+      <tr><td>Public web/native/mobile/API, auth, billing, storage, workers, deploy services</td><td>not affected</td><td>Repository ships no such product surfaces; this is a local CLI/kernel resource contract.</td></tr>
+      <tr><td>External export producers and downstream consumers</td><td>unverified</td><td>No external integration contract is present in this repository; document the bounded failure as the CLI compatibility behavior.</td></tr>
+    </tbody></table></section>
+    <section id="evidence"><h2>Evidence</h2><ul>
+      <li>On 2026-08-13, the task-owned Mathlib-prefix replay loaded a 690,186-declaration export and was stopped after host memory pressure; its recorded process reached roughly 8 GB working set while an unrelated user-owned workload consumed a much larger share. The task PIDs then exited and host free memory recovered to about 34 GB of 63 GB.</li>
+      <li>The existing checker reports working-set memory only at the final summary and has no loader admission or mid-run resource guard, so an interrupted run can lose its verdict and diagnostics.</li>
+      <li>This plan is approved before implementation. The authoritative Char target at index 418,069 remains incomplete and must not be claimed complete by this change.</li>
+    </ul></section>
+    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-13">2026-08-13</time> — created and approved after the task-owned replay exhausted host memory; implementation pending merge of this plan.</li></ul></section>
+  </main>
+</body>
+</html>
