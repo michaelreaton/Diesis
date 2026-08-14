@@ -147,6 +147,55 @@ public sealed class ResourceBudgetTests
             $"fresh sampler did not observe growth: before={before.ProcessBytes}, after={after.ProcessBytes}");
     }
 
+    [Fact]
+    public void Posix_address_space_limit_allows_the_current_virtual_footprint()
+    {
+        bool calculated = ResourceGuard.TryCalculateAddressSpaceLimit(
+            virtualBytes: 2L * GiB,
+            currentBytes: 128L * MiB,
+            limitBytes: 512L * MiB,
+            out long addressSpaceLimit);
+
+        Assert.True(calculated);
+        Assert.Equal(2L * GiB + 384L * MiB, addressSpaceLimit);
+    }
+
+    [Theory]
+    [InlineData(0L, 128L * 1024 * 1024, 512L * 1024 * 1024)]
+    [InlineData(2L * 1024 * 1024 * 1024, 512L * 1024 * 1024, 512L * 1024 * 1024)]
+    public void Posix_address_space_limit_rejects_invalid_or_exhausted_inputs(
+        long virtualBytes,
+        long currentBytes,
+        long limitBytes)
+    {
+        Assert.False(ResourceGuard.TryCalculateAddressSpaceLimit(
+            virtualBytes,
+            currentBytes,
+            limitBytes,
+            out _));
+    }
+
+    [Fact]
+    public void Posix_address_space_limit_rejects_overflow_instead_of_wrapping()
+    {
+        Assert.False(ResourceGuard.TryCalculateAddressSpaceLimit(
+            long.MaxValue - 10,
+            currentBytes: 1,
+            limitBytes: 100,
+            out _));
+    }
+
+    [Fact]
+    public void Posix_address_space_limit_never_raises_an_existing_hard_limit()
+    {
+        Assert.Equal(
+            1L * GiB,
+            ResourceGuard.ClampAddressSpaceLimit(4L * GiB, 1L * GiB));
+        Assert.Equal(
+            4L * GiB,
+            ResourceGuard.ClampAddressSpaceLimit(4L * GiB, ulong.MaxValue));
+    }
+
     private sealed class RecordingBudget : IResourceBudget
     {
         public List<(string Phase, long Progress)> Checks { get; } = [];

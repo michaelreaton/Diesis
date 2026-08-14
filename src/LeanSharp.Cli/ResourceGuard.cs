@@ -23,7 +23,8 @@ public readonly record struct ResourcePlan(
 internal readonly record struct ResourceSnapshot(
     long TotalBytes,
     long AvailableBytes,
-    long ProcessBytes);
+    long ProcessBytes,
+    long VirtualBytes);
 
 /// <summary>Cooperative checks shared by the loader and the type checker.</summary>
 internal sealed class ResourceGuardBudget(
@@ -114,6 +115,8 @@ public static class ResourceGuard
     private const uint JobObjectExtendedLimitInformationClass = 9;
     private const uint JobObjectLimitProcessMemory = 0x100;
     private const uint JobObjectLimitKillOnJobClose = 0x2000;
+    private const int PosixAddressSpaceResource = 9; // RLIMIT_AS on Linux
+    private const ulong PosixResourceLimitInfinity = ulong.MaxValue;
 
     private static readonly object JobLock = new();
     private static IntPtr _jobHandle;
@@ -163,8 +166,8 @@ public static class ResourceGuard
     }
 
     /// <summary>
-    /// Creates a budget for one export operation. On Windows it also installs an OS-enforced
-    /// process-memory limit; other hosts retain the same preflight and cooperative polling rules.
+    /// Creates a budget for one export operation and installs an enforceable host boundary before
+    /// the input is read. Hosts without a recognized boundary fail closed.
     /// </summary>
     internal static bool TryEnter(
         string path,
@@ -220,17 +223,11 @@ public static class ResourceGuard
             return false;
         }
 
-        string mode = "cooperative";
-        if (OperatingSystem.IsWindows())
+        if (!TryApplyHostLimit(initial, plan, out string mode, out string failure))
         {
-            if (!TryApplyWindowsLimit(plan.LimitBytes, out string failure))
-            {
-                budget = null;
-                WriteFailure(error, failure, plan);
-                return false;
-            }
-
-            mode = "windows-job";
+            budget = null;
+            WriteFailure(error, failure, plan);
+            return false;
         }
 
         error.WriteLine(
@@ -324,9 +321,9 @@ public static class ResourceGuard
 
     private static ResourceSnapshot ReadSnapshot(Process process)
     {
-        long processBytes = ReadCurrentProcessBytes(process);
+        (long processBytes, long virtualBytes) = ReadCurrentProcessMemory(process);
         if (OperatingSystem.IsWindows() && TryReadWindowsMemory(out long total, out long available))
-            return new ResourceSnapshot(total, available, processBytes);
+            return new ResourceSnapshot(total, available, processBytes, virtualBytes);
 
         GCMemoryInfo info = GC.GetGCMemoryInfo();
         total = info.TotalAvailableMemoryBytes > 0
@@ -337,7 +334,7 @@ public static class ResourceGuard
             ? total - loaded
             : Math.Max(total - processBytes, 0);
         ApplyCgroupLimit(ref total, ref available);
-        return new ResourceSnapshot(total, available, processBytes);
+        return new ResourceSnapshot(total, available, processBytes, virtualBytes);
     }
 
     /// <summary>
@@ -346,38 +343,167 @@ public static class ResourceGuard
     /// populated lazily and remains stale until <see cref="Process.Refresh"/>; refreshing on
     /// every 256-step budget sample made the safety check itself a hot path. Windows' native
     /// counter is both current and allocation-free. Other hosts retain the refreshed managed
-    /// fallback because their cgroup snapshot is still the authoritative host bound.
+    /// fallback for admission and cooperative diagnostics; the host boundary is installed before
+    /// the operation proceeds.
     /// </summary>
-    private static long ReadCurrentProcessBytes(Process process)
+    private static (long ProcessBytes, long VirtualBytes) ReadCurrentProcessMemory(Process process)
     {
+        process.Refresh();
+        long virtualBytes = process.VirtualMemorySize64;
         if (OperatingSystem.IsWindows()
             && TryReadWindowsProcessMemory(GetCurrentProcess(), out long privateBytes))
         {
-            return privateBytes;
+            return (privateBytes, virtualBytes);
         }
 
-        process.Refresh();
-        return process.PrivateMemorySize64;
+        return (process.PrivateMemorySize64, virtualBytes);
     }
 
     /// <summary>Test-only access to the same sampler used by the running guard.</summary>
     internal static Func<ResourceSnapshot> CreateSnapshotSamplerForTest()
         => CreateSnapshotSampler();
 
+    /// <summary>
+    /// Computes the POSIX address-space ceiling from the current virtual footprint and the
+    /// remaining private-memory budget. The result is deliberately pure so overflow and
+    /// under-limit cases can be tested without changing the test runner's process limits.
+    /// </summary>
+    internal static bool TryCalculateAddressSpaceLimit(
+        long virtualBytes,
+        long currentBytes,
+        long limitBytes,
+        out long addressSpaceLimit)
+    {
+        addressSpaceLimit = 0;
+        if (virtualBytes <= 0 || currentBytes < 0 || limitBytes <= currentBytes)
+            return false;
+
+        long additionalBytes = limitBytes - currentBytes;
+        if (virtualBytes > long.MaxValue - additionalBytes)
+            return false;
+
+        addressSpaceLimit = virtualBytes + additionalBytes;
+        return true;
+    }
+
+    /// <summary>Never raises an existing hard limit when selecting the effective ceiling.</summary>
+    internal static long ClampAddressSpaceLimit(long requested, ulong existingHardLimit)
+    {
+        return requested > 0
+            && existingHardLimit != PosixResourceLimitInfinity
+            && existingHardLimit <= (ulong)requested
+            ? (long)existingHardLimit
+            : requested;
+    }
+
+    private static bool TryApplyHostLimit(
+        ResourceSnapshot initial,
+        ResourcePlan plan,
+        out string mode,
+        out string failure)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            if (TryApplyWindowsLimit(plan.LimitBytes, out failure))
+            {
+                mode = "windows-job";
+                return true;
+            }
+
+            mode = "windows-job";
+            return false;
+        }
+
+        if (OperatingSystem.IsLinux())
+        {
+            // A finite cgroup ceiling is enforced by the kernel for this process and its
+            // descendants. It is preferable to lowering RLIMIT_AS because it also accounts for
+            // native allocations and sibling processes in the same container.
+            if (TryReadFiniteCgroupLimit(out _, out _))
+            {
+                mode = "linux-cgroup";
+                failure = "";
+                return true;
+            }
+
+            if (TryApplyPosixAddressSpaceLimit(initial, plan, out mode, out failure))
+                return true;
+
+            return false;
+        }
+
+        mode = OperatingSystem.IsMacOS() ? "macos" : "unsupported";
+        failure = "no enforceable process-memory boundary is available on this host; refusing to start";
+        return false;
+    }
+
+    private static bool TryApplyPosixAddressSpaceLimit(
+        ResourceSnapshot initial,
+        ResourcePlan plan,
+        out string mode,
+        out string failure)
+    {
+        mode = "linux-rlimit-as";
+        failure = "";
+
+        if (!TryCalculateAddressSpaceLimit(
+                initial.VirtualBytes,
+                initial.ProcessBytes,
+                plan.LimitBytes,
+                out long addressSpaceLimit))
+        {
+            failure = "the process virtual-memory footprint cannot be bounded safely";
+            return false;
+        }
+
+        if (!TryGetPosixAddressSpaceLimit(out PosixResourceLimit current))
+        {
+            failure = $"the host does not expose POSIX RLIMIT_AS ({Marshal.GetLastWin32Error()})";
+            return false;
+        }
+
+        ulong target = (ulong)addressSpaceLimit;
+        long effectiveLimit = ClampAddressSpaceLimit(addressSpaceLimit, current.Maximum);
+        if ((ulong)effectiveLimit != target)
+        {
+            mode = "linux-rlimit-as-existing";
+            return true;
+        }
+
+        var requested = new PosixResourceLimit
+        {
+            Current = (ulong)effectiveLimit,
+            Maximum = (ulong)effectiveLimit,
+        };
+        if (!TrySetPosixAddressSpaceLimit(ref requested))
+        {
+            failure = $"setrlimit(RLIMIT_AS) failed ({Marshal.GetLastWin32Error()})";
+            return false;
+        }
+
+        return true;
+    }
+
     private static void ApplyCgroupLimit(ref long total, ref long available)
     {
-        long maximum = ReadNumericFile("/sys/fs/cgroup/memory.max");
-        long usage = ReadNumericFile("/sys/fs/cgroup/memory.current");
+        if (!TryReadFiniteCgroupLimit(out long maximum, out long usage)) return;
+        if (maximum <= 0 || maximum >= total) return;
+        total = maximum;
+        if (usage > 0)
+            available = Math.Min(available, Math.Max(maximum - usage, 0));
+    }
+
+    private static bool TryReadFiniteCgroupLimit(out long maximum, out long usage)
+    {
+        maximum = ReadNumericFile("/sys/fs/cgroup/memory.max");
+        usage = ReadNumericFile("/sys/fs/cgroup/memory.current");
         if (maximum <= 0)
         {
             maximum = ReadNumericFile("/sys/fs/cgroup/memory/memory.limit_in_bytes");
             usage = ReadNumericFile("/sys/fs/cgroup/memory/memory.usage_in_bytes");
         }
 
-        if (maximum <= 0 || maximum >= total) return;
-        total = maximum;
-        if (usage > 0)
-            available = Math.Min(available, Math.Max(maximum - usage, 0));
+        return maximum > 0;
     }
 
     private static long ReadNumericFile(string path)
@@ -517,6 +643,13 @@ public static class ResourceGuard
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct PosixResourceLimit
+    {
+        public ulong Current;
+        public ulong Maximum;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct JobObjectBasicLimitInformation
     {
         public long PerProcessUserTimeLimit;
@@ -579,4 +712,39 @@ public static class ResourceGuard
         IntPtr process,
         out ProcessMemoryCountersEx counters,
         uint size);
+
+    [DllImport("libc", EntryPoint = "getrlimit", SetLastError = true)]
+    private static extern int GetPosixResourceLimit(
+        int resource,
+        out PosixResourceLimit limit);
+
+    [DllImport("libc", EntryPoint = "setrlimit", SetLastError = true)]
+    private static extern int SetPosixResourceLimit(
+        int resource,
+        ref PosixResourceLimit limit);
+
+    private static bool TryGetPosixAddressSpaceLimit(out PosixResourceLimit limit)
+    {
+        limit = default;
+        try
+        {
+            return GetPosixResourceLimit(PosixAddressSpaceResource, out limit) == 0;
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TrySetPosixAddressSpaceLimit(ref PosixResourceLimit limit)
+    {
+        try
+        {
+            return SetPosixResourceLimit(PosixAddressSpaceResource, ref limit) == 0;
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            return false;
+        }
+    }
 }
