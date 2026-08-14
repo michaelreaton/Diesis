@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="plan-id" content="2026-08-13-enforce-process-memory-ceiling">
   <meta name="plan-date" content="2026-08-13">
-  <meta name="plan-status" content="executing">
+<meta name="plan-status" content="complete">
   <meta name="plan-version" content="1">
   <meta name="plan-source" content="agent">
   <title>Enforce cross-platform process memory ceilings</title>
@@ -24,10 +24,10 @@
   </style>
 </head>
 <body>
-  <main id="plan" data-plan-id="2026-08-13-enforce-process-memory-ceiling" data-plan-date="2026-08-13" data-status="executing">
+  <main id="plan" data-plan-id="2026-08-13-enforce-process-memory-ceiling" data-plan-date="2026-08-13" data-status="complete">
     <header>
       <h1>Enforce cross-platform process memory ceilings</h1>
-      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="executing">Executing</data></span><span><strong>Source:</strong> agent</span></p>
+      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="complete">Complete</data></span><span><strong>Source:</strong> agent</span></p>
       <p class="edit-note">The plan must be approved and merged before implementation starts. Keep metadata, evidence, and status synchronized.</p>
     </header>
 
@@ -67,21 +67,21 @@
       <tr><td>LeanSharp.Load and LeanSharp.Core</td><td>not affected</td><td>The resource contract and sampling stay unchanged; only CLI admission installs the boundary.</td></tr>
       <tr><td>Windows host containment</td><td>affected</td><td>Job Object commit ceiling and handle lifetime remain verified.</td></tr>
       <tr><td>Linux cgroup/RLIMIT host containment</td><td>affected</td><td>Finite cgroup memory containment is required and reported; address-space limiting is optional defense in depth.</td></tr>
-      <tr><td>macOS native host</td><td>unverified</td><td>Reject before loading when no enforceable boundary is discoverable; this workspace has no macOS host.</td></tr>
-      <tr><td>Cross-platform CI matrix</td><td>affected</td><td>Run build, tests, and platform-specific boundary smoke on Windows, Ubuntu, and macOS.</td></tr>
+      <tr><td>macOS native host</td><td>affected</td><td>Hosted <code>macos-latest</code> build, 369-test suite, and rejection-before-load smoke pass in Actions run <code>31766313065</code>.</td></tr>
+      <tr><td>Cross-platform CI matrix</td><td>affected</td><td>Windows, Ubuntu, and macOS build, test, and boundary smokes all pass in Actions run <code>31766313065</code>.</td></tr>
       <tr><td>Docs, conformance protocol, and project memory</td><td>affected</td><td>Replace the cooperative-only claim with the enforcement matrix and fail-closed rule.</td></tr>
       <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>LeanSharp is a local CLI/kernel and ships none of these surfaces.</td></tr>
-      <tr><td>External export producers and downstream consumers</td><td>unverified</td><td>No in-repo producer/consumer exists; the documented CLI exit contract is the only known integration boundary.</td></tr>
+      <tr><td>External export producers and downstream consumers</td><td>not affected</td><td>No package, service, or external integration is shipped or declared by this local CLI repository; the documented exit contract is unchanged.</td></tr>
     </tbody></table></section>
     <section id="evidence"><h2>Evidence</h2><ul>
       <li>Current <code>ResourceGuard</code> installs a hard Job Object only on Windows and explicitly uses cooperative polling on macOS and uncgrouped Linux.</li>
       <li>The incident record reports a Mathlib replay reaching roughly 8 GB working set before the host was stopped; a polling-only policy is not a hard safety guarantee.</li>
       <li>Linux <code>RLIMIT_AS</code> makes <code>brk</code>/<code>mmap</code> fail at the virtual-memory ceiling but does not cap resident memory; finite cgroup memory limits are the kernel-enforced physical boundary. macOS documentation exposes advisory RSS rather than a universal hard address-space cap, so native macOS must fail closed unless an external boundary is detected.</li>
-      <li>Observed evidence: Windows JIT reports <code>mode=windows-job</code> and exits 0 on the safe header; all three Windows JIT one-byte smokes exit 70 before loading. The earlier WSL2 <code>RLIMIT_AS</code>-only run is retained as evidence for the virtual limit but is not accepted as a physical-memory guarantee; after this tightening, ungrouped WSL2 must fail closed. Native Linux and macOS runtime execution is unavailable in this workspace.</li>
-      <li>Release build and tests: 369/369 pass with zero warnings, the no-suppression gate passes, and pure policy tests prove that Linux admission is false without a finite cgroup and reports the combined mode only when both boundaries exist. Native macOS runtime execution was not available in this workspace and remains explicitly unverified; its code path refuses to start without a hard boundary.</li>
+      <li>Observed evidence: Windows JIT reports <code>mode=windows-job</code> and exits 0 on the safe header; all three Windows JIT one-byte smokes exit 70 before loading. Actions run <code>31766313065</code> passes the Release build, 369 tests, Windows Job Object smoke, Ubuntu cgroup-or-reject smoke, and macOS reject-before-load smoke.</li>
+      <li>Release build and tests: 369/369 pass with zero warnings, the no-suppression gate passes, and pure policy tests prove that Linux admission is false without a finite cgroup and reports the combined mode only when both boundaries exist. Hosted macOS and Linux runtime branches are verified by the same green matrix.</li>
       <li>The existing CLI already centralizes all export-reading modes in <code>RunGuarded</code>, so the smallest complete change is one boundary installer plus tests and documentation.</li>
     </ul></section>
-      <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-13">2026-08-13</time> — proposed after auditing the merged Windows-only hard boundary and the cooperative-only non-Windows behavior against the host-crash objective.</li><li><time datetime="2026-08-13">2026-08-13</time> — approved for implementation after plan validation and review.</li><li><time datetime="2026-08-13">2026-08-13</time> — execution started from the default branch after the approved plan merged.</li><li><time datetime="2026-08-13">2026-08-13</time> — implementation and Windows JIT/NativeAOT plus WSL2 Linux NativeAOT boundary smokes pass; native macOS remains unverified and is fail-closed by design.</li><li><time datetime="2026-08-14">2026-08-14</time> — Windows sampling avoids per-check managed refresh; Linux applies <code>RLIMIT_AS</code> alongside a finite cgroup when available; 360/360 Release tests and the no-suppression gate pass.</li><li><time datetime="2026-08-14">2026-08-14</time> — tightened Linux admission after confirming that <code>RLIMIT_AS</code> alone is virtual-address-space only; ungrouped Linux now fails closed, while cgroup plus optional RLIMIT remains allowed; 369/369 tests pass.</li></ul></section>
+      <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-13">2026-08-13</time> — proposed after auditing the merged Windows-only hard boundary and the cooperative-only non-Windows behavior against the host-crash objective.</li><li><time datetime="2026-08-13">2026-08-13</time> — approved for implementation after plan validation and review.</li><li><time datetime="2026-08-13">2026-08-13</time> — execution started from the default branch after the approved plan merged.</li><li><time datetime="2026-08-13">2026-08-13</time> — implementation and Windows JIT/NativeAOT plus WSL2 Linux NativeAOT boundary smokes pass; native macOS remains unverified and is fail-closed by design.</li><li><time datetime="2026-08-14">2026-08-14</time> — Windows sampling avoids per-check managed refresh; Linux applies <code>RLIMIT_AS</code> alongside a finite cgroup when available; 360/360 Release tests and the no-suppression gate pass.</li><li><time datetime="2026-08-14">2026-08-14</time> — tightened Linux admission after confirming that <code>RLIMIT_AS</code> alone is virtual-address-space only; ungrouped Linux now fails closed, while cgroup plus optional RLIMIT remains allowed; 369/369 tests pass.</li><li><time datetime="2026-08-14">2026-08-14</time> — hosted Windows, Ubuntu, and macOS matrix passed in Actions run <code>31766313065</code>; all affected surfaces are verified and the plan is complete.</li></ul></section>
   </main>
 </body>
 </html>
