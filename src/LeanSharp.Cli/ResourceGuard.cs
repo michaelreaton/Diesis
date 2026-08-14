@@ -348,15 +348,16 @@ public static class ResourceGuard
     /// </summary>
     private static (long ProcessBytes, long VirtualBytes) ReadCurrentProcessMemory(Process process)
     {
-        process.Refresh();
-        long virtualBytes = process.VirtualMemorySize64;
         if (OperatingSystem.IsWindows()
             && TryReadWindowsProcessMemory(GetCurrentProcess(), out long privateBytes))
         {
-            return (privateBytes, virtualBytes);
+            // The native counter is current and allocation-free. Virtual size is only needed
+            // for the initial POSIX boundary calculation, never for Windows polling.
+            return (privateBytes, 0);
         }
 
-        return (process.PrivateMemorySize64, virtualBytes);
+        process.Refresh();
+        return (process.PrivateMemorySize64, process.VirtualMemorySize64);
     }
 
     /// <summary>Test-only access to the same sampler used by the running guard.</summary>
@@ -417,17 +418,21 @@ public static class ResourceGuard
         if (OperatingSystem.IsLinux())
         {
             // A finite cgroup ceiling is enforced by the kernel for this process and its
-            // descendants. It is preferable to lowering RLIMIT_AS because it also accounts for
-            // native allocations and sibling processes in the same container.
-            if (TryReadFiniteCgroupLimit(out _, out _))
+            // descendants. Add a per-process RLIMIT_AS when possible; the cgroup remains the
+            // fallback because it also accounts for native allocations and sibling processes.
+            bool hasCgroupLimit = TryReadFiniteCgroupLimit(out _, out _);
+            if (TryApplyPosixAddressSpaceLimit(initial, plan, out mode, out failure))
+            {
+                if (hasCgroupLimit) mode = "linux-cgroup+rlimit-as";
+                return true;
+            }
+
+            if (hasCgroupLimit)
             {
                 mode = "linux-cgroup";
                 failure = "";
                 return true;
             }
-
-            if (TryApplyPosixAddressSpaceLimit(initial, plan, out mode, out failure))
-                return true;
 
             return false;
         }
