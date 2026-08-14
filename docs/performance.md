@@ -576,6 +576,35 @@ one-million-level traversal, full-release counts, resource-budget propagation, a
 no-churn tests remain covered. This is a bounded local result, not a claim about the absent Init,
 Lean, Mathlib, or Char corpora.
 
+## Application-spine buffer retention and allocation (Cycle 23)
+
+The type checker used to allocate a `List<ExprId>` and backing array every time it materialized an
+application spine. The source records roughly 10^8 such calls over a full library run and about
+156 GB of ephemeral allocation, even though the arena itself retained only about 130 MB. The
+previous `SpineHead` fast path already avoided materializing arguments for head-only rejection;
+the remaining callers now use a private disposable `ref struct` that owns a bounded
+`ArrayPool<ExprId>` rent. Normal buffers are returned at lexical scope exit, including nested
+inference and exception paths. A spine larger than 4,096 arguments is still accepted, but its
+exact array is dropped rather than returned to a process-global pool, so one unusual term cannot
+become permanent scratch memory.
+
+The complete Release BenchmarkDotNet A/B runs used the same two-warmup/five-iteration harness on
+.NET 10.0.8 and all 14 methods. The first method constructs a fresh eight-argument spine on every
+operation and therefore includes arena construction; the second clears the checker caches and
+repeatedly walks one prebuilt spine so the storage policy is isolated:
+
+| method | clean baseline | scoped-buffer implementation | result |
+|---|---:|---:|---|
+| `TypeCheckerApplicationSpinePath` | 2.480 ± 2.328 μs, 600 B/op | 2.564 ± 2.522 μs, 384 B/op | wide overlapping intervals; 36% lower total allocation |
+| `TypeCheckerApplicationSpineSteadyState` | 20.201 ± 0.363 μs, 27 KB/op | 19.275 ± 0.134 μs, no managed allocation reported | 4.6% faster and the former 27 KB/op transient disappears |
+| `TypeCheckerCacheMissPath` | 409.132 ± 322.895 ns, 242 B/op | 412.845 ± 192.524 ns, 106 B/op | overlapping timing; 56% lower allocation |
+
+The candidate's four focused tests prove left-to-right beta argument order, a 5,000-argument
+deep-spine fallback, nested spine walks during definitional equality, and correct behavior after a
+type error unwinds a checked-out buffer. The full Release suite, AOT, and one-byte memory-limit
+checks remain the release boundary. This is a bounded source-level result: Init, Lean, Mathlib,
+and Char exports are absent from this workspace.
+
 ## Not yet attempted
 
 The plan's other half of the performance story is **≤0.25× wall clock on 16 cores**, from parallel

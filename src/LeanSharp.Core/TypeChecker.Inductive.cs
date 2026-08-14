@@ -72,7 +72,7 @@ public sealed partial class TypeChecker
         RecursorMeta? rec = FindRecursor(_a.ConstName(head));
         if (rec is null || argCount < rec.Arity) return false;
 
-        (_, List<ExprId> args) = SpineOf(e);
+        using Spine args = SpineOf(e);
         ExprId major = Whnf(args[rec.MajorPosition]);
 
         // A recursor applied to a numeral must still compute, so the literal is rewritten
@@ -104,14 +104,13 @@ public sealed partial class TypeChecker
             && TryEtaExpandStructure(rec.InductiveName, major, out ExprId reassembled))
             major = Whnf(reassembled);
 
-        (ExprId ctorHead, List<ExprId> ctorArgs) = SpineOf(major);
+        using Spine ctorArgs = SpineOf(major);
+        ExprId ctorHead = ctorArgs.Head;
         if (_a.Kind(ctorHead) != ExprKind.Const) return false;
 
         ConstructorMeta? ctor = FindConstructor(_a.ConstName(ctorHead));
         if (ctor is null || ctor.InductiveName != rec.InductiveName) return false;
         if (ctorArgs.Count != ctor.NumParams + ctor.NumFields) return false;
-
-        var fields = ctorArgs.GetRange((int)ctor.NumParams, (int)ctor.NumFields);
 
         // An exported rule already encodes the whole right-hand side, including whatever
         // induction hypotheses the encoding calls for. Applied to the recursor's parameters,
@@ -124,8 +123,8 @@ public sealed partial class TypeChecker
             ExprId fromRule = InstantiateLevelsIn(rule.Rhs,
                 _env.Get(rec.Name).LevelParams, _a.ConstLevels(head));
 
-            fromRule = Apply(fromRule, args.GetRange(0, prefixLen));
-            fromRule = Apply(fromRule, fields);
+            fromRule = Apply(fromRule, in args, 0, prefixLen);
+            fromRule = Apply(fromRule, in ctorArgs, (int)ctor.NumParams, (int)ctor.NumFields);
 
             for (int i = rec.Arity; i < args.Count; i++)
                 fromRule = _a.App(fromRule, args[i]);
@@ -140,20 +139,19 @@ public sealed partial class TypeChecker
 
         int minorOffset = mutualCase is null ? (int)ctor.Cidx : (int)mutualCase.MinorIndex;
         int minorIndex = (int)(rec.NumParams + rec.NumMotives) + minorOffset;
-        ExprId reduct = Apply(args[minorIndex], fields);
+        ExprId reduct = Apply(args[minorIndex], in ctorArgs, (int)ctor.NumParams, (int)ctor.NumFields);
 
         // An induction hypothesis per recursive field: the recursor applied again, under
         // whatever binders that field itself takes.
         int prefix = (int)(rec.NumParams + rec.NumMotives + rec.NumMinors);
-        var prefixArgs = args.GetRange(0, prefix);
-
         int[] recursiveFields = mutualCase is null ? rec.RecursiveFields[ctor.Cidx] : mutualCase.FieldIndices;
         for (int recursiveIndex = 0; recursiveIndex < recursiveFields.Length; recursiveIndex++)
         {
             int fi = recursiveFields[recursiveIndex];
-            ExprId field = fields[fi];
+            ExprId field = ctorArgs[(int)ctor.NumParams + fi];
             (List<Binder> ys, ExprId body) = OpenTelescope(Infer(field));
-            (ExprId indHead, List<ExprId> indArgs) = SpineOf(Whnf(body));
+            using Spine indArgs = SpineOf(Whnf(body));
+            ExprId indHead = indArgs.Head;
 
             NameId targetRecursor = mutualCase is null ? rec.Name : mutualCase.TargetRecursors[recursiveIndex];
             RecursorMeta? target = FindRecursor(targetRecursor);
@@ -164,13 +162,14 @@ public sealed partial class TypeChecker
 
             int targetTypeParameters = (int)target.MajorTypeParameterCount;
             if (indArgs.Count < targetTypeParameters) return false;
-            var indices = indArgs.GetRange(
-                targetTypeParameters, indArgs.Count - targetTypeParameters);
             ExprId applied = Apply(field, FVarsOf(ys));
             ExprId recursiveHead = targetRecursor == rec.Name
                 ? head
                 : _a.Const(targetRecursor, _a.ConstLevels(head));
-            ExprId call = Apply(Apply(Apply(recursiveHead, prefixArgs), indices), [applied]);
+            ExprId call = Apply(
+                Apply(Apply(recursiveHead, in args, 0, prefix), in indArgs,
+                    targetTypeParameters, indArgs.Count - targetTypeParameters),
+                [applied]);
 
             reduct = _a.App(reduct, MkLambda(ys, call));
         }
@@ -200,12 +199,13 @@ public sealed partial class TypeChecker
         try { type = Whnf(Infer(value)); }
         catch (TypeCheckException) { return false; }
 
-        (ExprId head, List<ExprId> args) = SpineOf(type);
+        using Spine spine = SpineOf(type);
+        ExprId head = spine.Head;
         if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != inductiveName) return false;
-        if (args.Count < meta.NumParams) return false;
+        if (spine.Count < meta.NumParams) return false;
 
         ExprId result = _a.Const(ctorName, _a.ConstLevels(head));
-        for (int i = 0; i < meta.NumParams; i++) result = _a.App(result, args[i]);
+        for (int i = 0; i < meta.NumParams; i++) result = _a.App(result, spine[i]);
         for (uint i = 0; i < meta.NumFields; i++)
             result = _a.App(result, _a.Proj(inductiveName, i, value));
 
@@ -215,8 +215,9 @@ public sealed partial class TypeChecker
 
     private bool IsConstructorApplication(ExprId e)
     {
-        (ExprId head, List<ExprId> _) = SpineOf(e);
-        return _a.Kind(head) == ExprKind.Const && FindConstructor(_a.ConstName(head)) is not null;
+        using Spine spine = SpineOf(e);
+        return _a.Kind(spine.Head) == ExprKind.Const
+            && FindConstructor(_a.ConstName(spine.Head)) is not null;
     }
 
     /// <summary>
@@ -238,13 +239,14 @@ public sealed partial class TypeChecker
         try { majorType = Whnf(Infer(major)); }
         catch (TypeCheckException) { return false; }
 
-        (ExprId head, List<ExprId> args) = SpineOf(majorType);
+        using Spine spine = SpineOf(majorType);
+        ExprId head = spine.Head;
         if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != rec.InductiveName) return false;
-        if (args.Count < rec.NumParams) return false;
+        if (spine.Count < rec.NumParams) return false;
 
         ExprId ctorApp = _a.Const(rec.CtorNames[0], _a.ConstLevels(head));
         for (int i = 0; i < rec.NumParams; i++)
-            ctorApp = _a.App(ctorApp, args[i]);
+            ctorApp = _a.App(ctorApp, spine[i]);
 
         try
         {
@@ -276,6 +278,19 @@ public sealed partial class TypeChecker
     {
         foreach (ExprId arg in args) f = _a.App(f, arg);
         return f;
+    }
+
+    private ExprId Apply(ExprId f, in Spine args, int start, int count)
+    {
+        for (int i = start; i < start + count; i++) f = _a.App(f, args[i]);
+        return f;
+    }
+
+    private static List<ExprId> Slice(in Spine args, int start, int count)
+    {
+        var result = new List<ExprId>(count);
+        for (int i = 0; i < count; i++) result.Add(args[start + i]);
+        return result;
     }
 
     private static List<ExprId> FVarsOf(IEnumerable<Binder> binders)
@@ -453,7 +468,8 @@ public sealed partial class TypeChecker
                     }
                 }
 
-                (ExprId head, List<ExprId> args) = SpineOf(Whnf(conclusion));
+                using Spine args = SpineOf(Whnf(conclusion));
+                ExprId head = args.Head;
                 if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != state.Decl.Name
                     || args.Count != nParams + state.Decl.NumIndices)
                     throw new InductiveException(InductiveErrorCode.BadConclusion,
@@ -469,7 +485,7 @@ public sealed partial class TypeChecker
                     state.Decl.NumParams, (uint)fields.Count);
                 InvalidateEnvironmentCaches();
                 constructors.Add(new MutualConstructorState(owner, ctor, fields,
-                    args.GetRange(nParams, checked((int)state.Decl.NumIndices)), [.. recursiveFields], [.. recursiveTargets]));
+                    Slice(in args, nParams, checked((int)state.Decl.NumIndices)), [.. recursiveFields], [.. recursiveTargets]));
             }
         }
 
@@ -654,7 +670,8 @@ public sealed partial class TypeChecker
             }
 
             // The conclusion must be this inductive, applied to the parameters and some indices.
-            (ExprId head, List<ExprId> conclArgs) = SpineOf(Whnf(conclusion));
+            using Spine conclArgs = SpineOf(Whnf(conclusion));
+            ExprId head = conclArgs.Head;
             if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != decl.Name)
                 throw new InductiveException(InductiveErrorCode.BadConclusion,
                     "a constructor must conclude in the inductive being declared");
@@ -668,7 +685,7 @@ public sealed partial class TypeChecker
                     throw new InductiveException(InductiveErrorCode.BadConclusion,
                         $"the conclusion's parameter {i} is not the declared parameter");
 
-            var indices = conclArgs.GetRange(nParams, nIndices);
+            var indices = Slice(in conclArgs, nParams, nIndices);
 
             var meta = new ConstructorMeta(ctor.Name, decl.Name, ci, decl.NumParams, (uint)fields.Count);
             ctorMetas.Add(meta);
@@ -838,7 +855,8 @@ public sealed partial class TypeChecker
             EnsureSort(c.Type);
 
             (List<Binder> _, ExprId conclusion) = OpenTelescope(c.Type);
-            (ExprId head, List<ExprId> _2) = SpineOf(Whnf(conclusion));
+            using Spine spine = SpineOf(Whnf(conclusion));
+            ExprId head = spine.Head;
             if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != c.InductiveName)
                 throw new InductiveException(InductiveErrorCode.BadConclusion,
                     "a constructor must conclude in the family it belongs to");
@@ -980,13 +998,14 @@ public sealed partial class TypeChecker
     private ExprId InductionHypothesisType(InductiveDecl decl, ExprId motive, Binder field, int nParams)
     {
         (List<Binder> ys, ExprId body) = OpenTelescope(field.Domain);
-        (ExprId head, List<ExprId> args) = SpineOf(Whnf(body));
+        using Spine args = SpineOf(Whnf(body));
+        ExprId head = args.Head;
 
         if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != decl.Name)
             throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
                 "a recursive field must conclude in the inductive");
 
-        var indices = args.GetRange(nParams, args.Count - nParams);
+        var indices = Slice(in args, nParams, args.Count - nParams);
         ExprId applied = Apply(field.FVar, FVarsOf(ys));
         ExprId conclusion = Apply(Apply(motive, indices), [applied]);
 
@@ -997,8 +1016,8 @@ public sealed partial class TypeChecker
     private bool IsRecursiveField(NameId ind, ExprId fieldType)
     {
         (List<Binder> _, ExprId body) = OpenTelescope(fieldType);
-        (ExprId head, List<ExprId> _2) = SpineOf(Whnf(body));
-        return _a.Kind(head) == ExprKind.Const && _a.ConstName(head) == ind;
+        using Spine spine = SpineOf(Whnf(body));
+        return _a.Kind(spine.Head) == ExprKind.Const && _a.ConstName(spine.Head) == ind;
     }
 
     private sealed class MutualMemberState(InductiveDecl decl, List<Binder> parameters,
@@ -1035,8 +1054,8 @@ public sealed partial class TypeChecker
     private int RecursiveFamilyTarget(Dictionary<int, int> members, ExprId fieldType)
     {
         (List<Binder> _, ExprId body) = OpenTelescope(fieldType);
-        (ExprId head, List<ExprId> _) = SpineOf(Whnf(body));
-        return _a.Kind(head) == ExprKind.Const && members.TryGetValue(_a.ConstName(head).Value, out int target)
+        using Spine spine = SpineOf(Whnf(body));
+        return _a.Kind(spine.Head) == ExprKind.Const && members.TryGetValue(_a.ConstName(spine.Head).Value, out int target)
             ? target
             : -1;
     }
@@ -1044,12 +1063,13 @@ public sealed partial class TypeChecker
     private ExprId InductionHypothesisTypeFor(NameId target, ExprId motive, Binder field, int nParams)
     {
         (List<Binder> ys, ExprId body) = OpenTelescope(field.Domain);
-        (ExprId head, List<ExprId> args) = SpineOf(Whnf(body));
+        using Spine args = SpineOf(Whnf(body));
+        ExprId head = args.Head;
         if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != target)
             throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
                 "a recursive field must conclude in a member of the mutual family");
 
-        var indices = args.GetRange(nParams, args.Count - nParams);
+        var indices = Slice(in args, nParams, args.Count - nParams);
         ExprId applied = Apply(field.FVar, FVarsOf(ys));
         return MkForall(ys, Apply(Apply(motive, indices), [applied]));
     }
@@ -1069,12 +1089,13 @@ public sealed partial class TypeChecker
             cur = Whnf(Subst.Instantiate1(_a, _a.BindingBody(cur), fv));
         }
 
-        (ExprId head, List<ExprId> args) = SpineOf(cur);
+        using Spine args = SpineOf(cur);
+        ExprId head = args.Head;
         if (_a.Kind(head) != ExprKind.Const || !members.ContainsKey(_a.ConstName(head).Value))
             throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
                 "a mutual member occurs in a position that is not strictly positive");
-        foreach (ExprId arg in args)
-            if (OccursAny(members, arg))
+        for (int i = 0; i < args.Count; i++)
+            if (OccursAny(members, args[i]))
                 throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
                     "nested occurrences of mutual members are not supported yet");
     }
@@ -1141,15 +1162,16 @@ public sealed partial class TypeChecker
             cur = Whnf(Subst.Instantiate1(_a, _a.BindingBody(cur), fv));
         }
 
-        (ExprId head, List<ExprId> args) = SpineOf(cur);
+        using Spine args = SpineOf(cur);
+        ExprId head = args.Head;
         if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != ind)
             throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
                 "the inductive occurs in a position that is not strictly positive");
 
         // Nested occurrences inside the arguments are not supported yet, and admitting them
         // silently would be admitting something unchecked.
-        foreach (ExprId arg in args)
-            if (Occurs(ind, arg))
+        for (int i = 0; i < args.Count; i++)
+            if (Occurs(ind, args[i]))
                 throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
                     "nested occurrences of the inductive are not supported yet");
     }
@@ -1344,7 +1366,8 @@ public sealed partial class TypeChecker
         {
             Burn();
             ExprId core = WhnfCore(e);
-            (ExprId head, List<ExprId> args) = SpineOf(core);
+            using Spine spine = SpineOf(core);
+            ExprId head = spine.Head;
 
             if (_a.Kind(head) != ExprKind.Const) return core;
 
@@ -1352,7 +1375,7 @@ public sealed partial class TypeChecker
             if (c is null || c.Value is null || c.Reducibility != ReducibilityKind.Abbrev)
                 return core;
 
-            e = Rebuild(InstantiateConstLevels(c, head), args, 0);
+            e = Rebuild(InstantiateConstLevels(c, head), in spine, 0);
         }
     }
 

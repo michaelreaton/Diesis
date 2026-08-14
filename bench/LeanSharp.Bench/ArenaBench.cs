@@ -31,6 +31,8 @@ public class ArenaBench
     private ExprId _arg;
     private ExprId _sharedDag;
     private ExprId _mediumSharedDag;
+    private ExprId _spineHead;
+    private ExprId _spineTerm;
     private ExprId _binderType;
     private ExprId _binderBody;
     private NameId _levelListName;
@@ -46,6 +48,7 @@ public class ArenaBench
     private FieldInfo _fvarTypesField = null!;
     private PropertyInfo _localCapacity = null!;
     private object[] _localPushArgs = null!;
+    private int _spineGeneration;
 
     [GlobalSetup]
     public void Setup()
@@ -71,6 +74,10 @@ public class ArenaBench
 
         _f = _arena.Const(_names.FromParts("f"), ReadOnlySpan<LevelId>.Empty);
         _arg = _arena.Const(_names.FromParts("c"), ReadOnlySpan<LevelId>.Empty);
+        _spineHead = _arena.Const(_names.FromParts("spine"), ReadOnlySpan<LevelId>.Empty);
+        _spineTerm = _spineHead;
+        for (int i = 0; i < 8; i++)
+            _spineTerm = _arena.App(_spineTerm, _arena.BVar((uint)(100_000 + i)));
         _binderType = _arena.Sort(LevelArena.Zero);
         _binderBody = _arena.BVar(0);
         _binderName = _names.FromParts("x");
@@ -218,6 +225,40 @@ public class ArenaBench
 
         _cacheGeneration++;
         return last;
+    }
+
+    /// <summary>Fresh short application spines exercise the former per-walk list allocation.</summary>
+    [Benchmark(OperationsPerInvoke = 128)]
+    public int TypeCheckerApplicationSpinePath()
+    {
+        int last = 0;
+        for (int i = 0; i < 128; i++)
+        {
+            ExprId term = _spineHead;
+            for (int arg = 0; arg < 8; arg++)
+            {
+                int id = checked(_spineGeneration++);
+                term = _arena.App(term, _arena.BVar((uint)id));
+            }
+
+            last = (int)_checker.Whnf(term).Value;
+        }
+
+        return last;
+    }
+
+    /// <summary>Repeated cache-miss walks isolate spine storage from term construction.</summary>
+    [Benchmark]
+    public long TypeCheckerApplicationSpineSteadyState()
+    {
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 128; i++)
+        {
+            _discardTermCaches.Invoke(_checker, null);
+            _ = _checker.Whnf(_spineTerm);
+        }
+
+        return GC.GetAllocatedBytesForCurrentThread() - before;
     }
 
     /// <summary>Repeated ordinary local contexts should stay warm and allocation-free.</summary>
