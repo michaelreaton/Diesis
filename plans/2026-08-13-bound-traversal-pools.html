@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en" data-plan-version="1">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="plan-id" content="2026-08-13-bound-traversal-pools">
+  <meta name="plan-date" content="2026-08-13">
+  <meta name="plan-status" content="approved">
+  <meta name="plan-version" content="1">
+  <meta name="plan-source" content="agent">
+  <title>Bound substitution traversal pools</title>
+  <style>
+    :root { color-scheme: light dark; --bg: #f8fafc; --text: #111827; --muted: #4b5563; --line: #d1d5db; --surface: #fff; --accent: #0f766e; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #0b1120; --text: #e5e7eb; --muted: #9ca3af; --line: #374151; --surface: #111827; --accent: #5eead4; } }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 system-ui, sans-serif; }
+    main { max-width: 60rem; min-height: 100vh; box-sizing: border-box; margin: auto; padding: 2rem 1.25rem 4rem; background: var(--surface); }
+    h1, h2 { line-height: 1.25; } h1 { margin-top: 0; border-bottom: 1px solid var(--line); padding-bottom: .5rem; }
+    h2 { margin-top: 2rem; } a { color: var(--accent); } code, pre { font-family: ui-monospace, monospace; }
+    pre { overflow-x: auto; padding: 1rem; background: color-mix(in srgb, CanvasText 8%, Canvas); }
+    .meta { display: flex; flex-wrap: wrap; gap: .5rem 1rem; color: var(--muted); }
+    .status { display: inline-block; border: 1px solid var(--accent); border-radius: 999px; padding: .1rem .6rem; color: var(--accent); font-weight: 700; }
+    table { border-collapse: collapse; width: 100%; } th, td { border: 1px solid var(--line); padding: .55rem .65rem; text-align: left; vertical-align: top; }
+    .edit-note { color: var(--muted); font-size: .95rem; }
+  </style>
+</head>
+<body>
+  <main id="plan" data-plan-id="2026-08-13-bound-traversal-pools" data-plan-date="2026-08-13" data-status="approved">
+    <header>
+      <h1>Bound substitution traversal pools</h1>
+      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="approved">Approved</data></span><span><strong>Source:</strong> agent</span></p>
+      <p class="edit-note">Generated from the shared HTML plan template. Edit this file directly; keep metadata, status, evidence, and the required sections current.</p>
+    </header>
+
+    <section id="objective"><h2>Objective</h2><p>Bound the thread-static substitution traversal pools so a single large traversal cannot leave permanently retained stack/dictionary capacity or grow outside the cooperative resource guard, without changing substitution semantics, logical verdicts, or the hot-path speed profile.</p></section>
+    <section id="scope"><h2>Scope</h2><ul>
+      <li>Release a pool slot's work stack, result stack, and memo dictionary after a traversal whose measured work crosses a large-traversal hysteresis threshold.</li>
+      <li>Add deterministic <code>SubstRetention</code> accounting for stack capacities, memo capacity estimate, pooled slots, and release count; print it beside the existing arena/GC report.</li>
+      <li>Wire the existing <code>IResourceBudget</code> into substitution traversal polling at the existing per-visit memo-activation branch, using phase <code>subst</code> and no new CLI policy.</li>
+      <li>Add focused retention, steady-state, exact-step, resource-propagation, observability, and benchmark coverage; preserve the approved process-ceiling plan as a separate implementation.</li>
+    </ul></section>
+    <section id="non-goals"><h2>Non-goals</h2><ul>
+      <li>Do not change memo semantics, memo activation thresholds, traversal order, logical budgets, rollback identity, or expression-node layout.</li>
+      <li>Do not change <code>ExprArena</code>, <code>ExportReader</code>, process-ceiling policy, GC/runtime configuration, NativeAOT policy, parallelism, mmap, streaming, or export schema.</li>
+      <li>Do not run or claim completion of the external Init, Lean, Mathlib, or Char corpora; they are not present in this workspace.</li>
+      <li>Do not make the thread-static global state parallel-safe in this slice; document that future parallel checking must revisit it.</li>
+    </ul></section>
+    <section id="steps"><h2>Steps</h2><ol>
+      <li>Start from the default branch after this approved plan is merged; capture baseline pool capacities, exact traversal counters, and the clean Release benchmark.</li>
+      <li>In <code>Subst.Traverse</code>, measure traversal work before/after the existing <code>finally</code>; release all three pool slots only after a large traversal, including exceptional/resource-aborted exits.</li>
+      <li>Add <code>SubstRetention</code>, <code>RetainedBytes</code>, and <code>PoolReleases</code> with exact stack bytes and explicitly estimated dictionary bytes; report them on the checker worker thread that owns the pools.</li>
+      <li>Set a static substitution budget from <code>TypeChecker</code> and fold <code>ResourceBudget?.Check("subst", ...)</code> into the existing per-visit branch without changing the visit/step counters.</li>
+      <li>Add deterministic microcases and tests for release, no normal-path churn, exact step/verdict identity, budget propagation, and CLI reporting; add a large shared-DAG benchmark.</li>
+      <li>Run narrow and Release verification, update performance/conformance/project-memory documentation, then commit, push, merge, and rerun post-merge checks.</li>
+    </ol></section>
+    <section id="verification"><h2>Verification</h2><ul>
+      <li><code>dotnet build LeanSharp.slnx -c Release</code> passes with zero compiler/analyzer/nullable warnings; full Release tests pass with no skips; no-suppression, diff, and plan gates pass.</li>
+      <li>A one-million-level shared-DAG instantiation microcase shows traversal pool retained bytes dropping from tens of MiB to the configured bound; a second identical traversal returns to the same total.</li>
+      <li>Small repeated <code>Instantiate1</code> calls record <code>PoolReleases == 0</code>; existing exact traversal-step assertions remain unchanged.</li>
+      <li>A long traversal invokes <code>Check("subst", ...)</code>; a throwing budget reaches <code>ResourceLimitException</code> rather than being swallowed.</li>
+      <li>Release BenchmarkDotNet A/B against clean <code>origin/main</code> covers the existing arena methods plus the new shared-DAG case; report CPU/allocation honestly and accept only overlapping intervals or a measured improvement.</li>
+      <li>JIT/NativeAOT safe and tiny-limit smoke contracts remain unchanged; the separate approved process-ceiling plan is not implemented or claimed by this slice.</li>
+      <li>App-surface coverage marks Core substitution, TypeChecker wiring, CLI diagnostics, tests/benchmarks, and docs affected; Load, arena, export schema, external producers, and unrelated product surfaces not affected with reasons.</li>
+    </ul></section>
+    <section id="risk-rollback"><h2>Risk and rollback</h2><p>Releasing a pool after an exceptional traversal must not leave a checked-out stack or memo referenced by a later frame; the existing <code>finally</code> and per-thread ownership make the release local. A too-low threshold could cause allocation churn, so release is hysteretic and observable. The polling branch could add CPU cost; the benchmark and exact counters gate it. Rollback is a single revert of the implementation PR with no persisted data, schema, or external service migration.</p></section>
+    <section id="affected-surfaces"><h2>Affected surfaces</h2><table><thead><tr><th>Surface or service</th><th>Status</th><th>Required change and verification</th></tr></thead><tbody>
+      <tr><td>Core <code>Subst</code> traversal pools</td><td>affected</td><td>Release/account pools, retention accounting, and exact-step/identity tests.</td></tr>
+      <tr><td>Core <code>TypeChecker</code> resource wiring</td><td>affected</td><td>Set the existing budget seam and prove resource exception propagation.</td></tr>
+      <tr><td>CLI <code>--check-export</code> diagnostics</td><td>affected</td><td>Print substitution retained bytes on the checker worker; run observability tests.</td></tr>
+      <tr><td>JIT/NativeAOT CLI contract</td><td>affected</td><td>No new runtime dependency; rerun safe/tiny smoke behavior.</td></tr>
+      <tr><td>ExprArena, Load reader, export schema</td><td>not affected</td><td>No code or contract change; existing full suite remains the boundary.</td></tr>
+      <tr><td>Approved process-ceiling plan</td><td>not affected</td><td>Plan <code>plans/2026-08-13-enforce-process-memory-ceiling.html</code> is deliberately separate and remains approved-only.</td></tr>
+      <tr><td>Docs, performance record, and project memory</td><td>affected</td><td>Record deterministic pool retention, CPU, guard coverage, and negative corpus results.</td></tr>
+      <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>This repository ships a local CLI/kernel and declares no such product surfaces.</td></tr>
+      <tr><td>External export producers and downstream consumers</td><td>not affected</td><td>Export schema and public CLI contracts remain unchanged.</td></tr>
+    </tbody></table></section>
+    <section id="evidence"><h2>Evidence</h2><ul>
+      <li>Opus 5 independent review of default commit <code>1f0a2b8</code> identified <code>Subst.cs</code> thread-static <code>_workPool</code>, <code>_resultPool</code>, and <code>_memoPool</code> as eight-slot high-water pools; <code>Stack.Clear()</code> and <code>Dictionary.Clear()</code> retain backing capacity.</li>
+      <li>The multi-argument <code>Instantiate</code> path passes <code>memoizeAfterVisits: 0</code>, so every call clears a memo at its previous high-water bucket capacity; existing performance records attribute 85% of traversal steps to <code>Instantiate</code>.</li>
+      <li>The existing guard polls arena appends and type-check progress, but a substitution traversal can grow pools without appending new nodes or crossing a type-check poll, leaving a cooperative safety blind spot.</li>
+      <li>Opus's bounded microcase estimate for a one-million-key shared DAG is approximately 60–70 MiB retained across memo/work/result pools, plus recurring dictionary-clear cost; this is testable without the missing external corpora.</li>
+      <li><code>origin/main</code> is <code>69d5d7a</code>, which also contains the separately approved cross-platform process-ceiling plan merged as PR #54; this plan intentionally does not modify that boundary work.</li>
+    </ul></section>
+    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-13">2026-08-13</time> — created and approved after the independent Opus 5 review selected substitution traversal pools as the next unbounded core retention and polling gap.</li></ul></section>
+  </main>
+</body>
+</html>
