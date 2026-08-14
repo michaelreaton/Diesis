@@ -24,8 +24,8 @@ public sealed class ResourceBudgetTests
 
         Assert.True(plan.Allowed);
         Assert.Equal(16 * GiB, plan.ReserveBytes);
-        Assert.Equal(16 * GiB, plan.LimitBytes);
-        Assert.Equal(16 * GiB, plan.InputLimitBytes);
+        Assert.Equal(ResourceGuard.DefaultProcessLimitBytes, plan.LimitBytes);
+        Assert.Equal(16 * GiB / ResourceGuard.InputExpansionMultiplier, plan.InputLimitBytes);
         Assert.True(plan.CurrentBytes < plan.LimitBytes);
     }
 
@@ -50,7 +50,11 @@ public sealed class ResourceBudgetTests
         const string name = "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"Nat\"}}";
         using var stream = new MemoryStream(Encoding.UTF8.GetBytes(header + "\n" + name));
 
-        new ExportReader(new ExportReaderOptions { ResourceBudget = budget }).Read(stream);
+        new ExportReader(new ExportReaderOptions
+        {
+            ResourceBudget = budget,
+            ProgressIntervalBytes = int.MaxValue,
+        }).Read(stream);
 
         Assert.Equal(new[] { ("load", 1L), ("load", 2L) }, budget.Checks);
     }
@@ -69,6 +73,60 @@ public sealed class ResourceBudgetTests
         Assert.Equal("type-check", ex.Phase);
         Assert.Equal(1, ex.Progress);
         Assert.Equal("test budget", ex.Reason);
+    }
+
+    [Fact]
+    public void Reader_rejects_a_single_record_above_the_configured_cap()
+    {
+        string giant = "{\"unknown\":\"" + new string('x', 600) + "\"}";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(ReaderTests.Header + "\n" + giant));
+
+        ResourceLimitException ex = Assert.Throws<ResourceLimitException>(
+            () => new ExportReader(new ExportReaderOptions { MaxLineBytes = 512 }).Read(stream));
+
+        Assert.Equal("line-bytes", ex.Phase);
+        Assert.Contains("configured line limit", ex.Reason);
+    }
+
+    [Fact]
+    public void Reader_emits_a_separate_byte_check_for_large_record_batches()
+    {
+        var budget = new RecordingBudget();
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(
+            ReaderTests.Header + "\n" + "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"Nat\"}}"));
+
+        new ExportReader(new ExportReaderOptions
+        {
+            ResourceBudget = budget,
+            ProgressIntervalBytes = 32,
+        }).Read(stream);
+
+        Assert.Contains(budget.Checks, check => check.Phase == "load-bytes");
+    }
+
+    [Fact]
+    public void Arena_samples_the_shared_append_point()
+    {
+        var budget = new ThrowingBudget();
+        var levels = new LevelArena();
+        var arena = new ExprArena(levels, resourceBudget: budget);
+
+        ResourceLimitException ex = Assert.Throws<ResourceLimitException>(
+            () => arena.Sort(LevelArena.Zero));
+
+        Assert.Equal("arena", ex.Phase);
+        Assert.Equal(1, ex.Progress);
+    }
+
+    [Fact]
+    public void Resource_stop_report_is_explicitly_incomplete()
+    {
+        var error = new StringWriter();
+        ResourceGuard.Report(
+            new ResourceLimitException("check", 7, 100, 99, 200, 10, "test"),
+            error);
+
+        Assert.Contains("INCOMPLETE", error.ToString());
     }
 
     private sealed class RecordingBudget : IResourceBudget

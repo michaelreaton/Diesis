@@ -31,18 +31,26 @@ internal sealed class ResourceGuardBudget(
     ResourcePlan plan) : IResourceBudget
 {
     private const long PollInterval = 256;
-    private long _lastProgress = long.MinValue;
+    private long _lastLoadProgress = long.MinValue;
+    private long _lastLoadBytesProgress = long.MinValue;
+    private long _lastArenaProgress = long.MinValue;
+    private long _lastTypeCheckProgress = long.MinValue;
+    private string? _lastOtherPhase;
+    private long _lastOtherProgress = long.MinValue;
 
     public void Check(string phase, long progress)
     {
-        if (_lastProgress != long.MinValue
-            && progress >= _lastProgress
-            && progress - _lastProgress < PollInterval)
+        bool shouldSample = phase switch
         {
+            "load" => ShouldSample(ref _lastLoadProgress, progress),
+            "load-bytes" => ShouldSample(ref _lastLoadBytesProgress, progress),
+            "arena" => ShouldSample(ref _lastArenaProgress, progress),
+            "type-check" => ShouldSample(ref _lastTypeCheckProgress, progress),
+            _ => ShouldSampleOther(phase, progress),
+        };
+        if (!shouldSample)
             return;
-        }
 
-        _lastProgress = progress;
         ResourceSnapshot current = snapshot();
         if (current.ProcessBytes >= plan.LimitBytes)
         {
@@ -68,6 +76,27 @@ internal sealed class ResourceGuardBudget(
                 "the host available-memory reserve was reached");
         }
     }
+
+    private static bool ShouldSample(ref long last, long progress)
+    {
+        if (last != long.MinValue
+            && progress >= last
+            && progress - last < PollInterval)
+            return false;
+
+        last = progress;
+        return true;
+    }
+
+    private bool ShouldSampleOther(string phase, long progress)
+    {
+        if (string.Equals(_lastOtherPhase, phase, StringComparison.Ordinal))
+            return ShouldSample(ref _lastOtherProgress, progress);
+
+        _lastOtherPhase = phase;
+        _lastOtherProgress = long.MinValue;
+        return ShouldSample(ref _lastOtherProgress, progress);
+    }
 }
 
 /// <summary>Admits CLI workloads only when memory remains bounded and observable.</summary>
@@ -80,6 +109,8 @@ public static class ResourceGuard
     private const long BytesPerGiB = 1024L * BytesPerMiB;
     private const long MinimumReserveBytes = 2L * BytesPerGiB;
     private const long MinimumProcessLimitBytes = 512L * BytesPerMiB;
+    public const long DefaultProcessLimitBytes = 8L * BytesPerGiB;
+    public const int InputExpansionMultiplier = 3;
     private const uint JobObjectExtendedLimitInformationClass = 9;
     private const uint JobObjectLimitProcessMemory = 0x100;
     private const uint JobObjectLimitKillOnJobClose = 0x2000;
@@ -104,11 +135,12 @@ public static class ResourceGuard
         }
 
         long reserveBytes = Math.Max(MinimumReserveBytes, totalBytes / 4);
-        long processCeiling = totalBytes / 4;
+        long processCeiling = Math.Min(totalBytes / 4, DefaultProcessLimitBytes);
         long inputHeadroom = availableBytes > reserveBytes
             ? availableBytes - reserveBytes
             : 0;
         long limitBytes = Math.Min(processCeiling, inputHeadroom);
+        long inputLimitBytes = inputHeadroom / InputExpansionMultiplier;
 
         bool allowed = limitBytes >= MinimumProcessLimitBytes
             && currentBytes < limitBytes
@@ -124,7 +156,7 @@ public static class ResourceGuard
             availableBytes,
             reserveBytes,
             limitBytes,
-            inputHeadroom,
+            inputLimitBytes,
             currentBytes,
             allowed,
             reason);
@@ -143,10 +175,11 @@ public static class ResourceGuard
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(error);
 
+        Func<ResourceSnapshot> snapshot = CreateSnapshotSampler();
         ResourceSnapshot initial;
         try
         {
-            initial = ReadSnapshot();
+            initial = snapshot();
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException)
         {
@@ -180,7 +213,7 @@ public static class ResourceGuard
                 return false;
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
             budget = null;
             WriteFailure(error, ex.Message, plan);
@@ -204,7 +237,7 @@ public static class ResourceGuard
             $"RESOURCE-GUARD mode={mode} totalBytes={plan.TotalBytes} availableBytes={plan.AvailableBytes} " +
             $"reserveBytes={plan.ReserveBytes} limitBytes={plan.LimitBytes} inputLimitBytes={plan.InputLimitBytes}");
         error.Flush();
-        budget = new ResourceGuardBudget(ReadSnapshot, plan);
+        budget = new ResourceGuardBudget(snapshot, plan);
         return true;
     }
 
@@ -218,6 +251,7 @@ public static class ResourceGuard
             $"currentBytes={exception.CurrentBytes} limitBytes={exception.LimitBytes} " +
             $"availableBytes={exception.AvailableBytes} reserveBytes={exception.ReserveBytes} " +
             $"reason={exception.Reason}");
+        error.WriteLine("INCOMPLETE: no logical verdict was produced for the resource-limited run");
         error.Flush();
     }
 
@@ -248,7 +282,9 @@ public static class ResourceGuard
         plan = plan with
         {
             LimitBytes = requested,
-            InputLimitBytes = Math.Min(plan.InputLimitBytes, requested)
+            InputLimitBytes = Math.Min(
+                plan.InputLimitBytes,
+                requested / InputExpansionMultiplier)
         };
         return true;
     }
@@ -276,7 +312,19 @@ public static class ResourceGuard
 
     private static ResourceSnapshot ReadSnapshot()
     {
-        long processBytes = Process.GetCurrentProcess().PrivateMemorySize64;
+        using Process process = Process.GetCurrentProcess();
+        return ReadSnapshot(process);
+    }
+
+    private static Func<ResourceSnapshot> CreateSnapshotSampler()
+    {
+        Process process = Process.GetCurrentProcess();
+        return () => ReadSnapshot(process);
+    }
+
+    private static ResourceSnapshot ReadSnapshot(Process process)
+    {
+        long processBytes = process.PrivateMemorySize64;
         if (OperatingSystem.IsWindows() && TryReadWindowsMemory(out long total, out long available))
             return new ResourceSnapshot(total, available, processBytes);
 

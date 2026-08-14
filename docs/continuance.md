@@ -68,17 +68,23 @@ dotnet build src/LeanSharp.Cli -c Release
 Every CLI mode that reads an export (`--check-export`, `--show`, and
 `--show-inductive-block`) performs a memory admission check before loading it. The default policy
 keeps the larger of 2 GiB or one quarter of the host's memory available as reserve and caps the
-process at the smaller of one quarter of total memory or the current available headroom. A file
-larger than that headroom is rejected before arena growth. `LEANSHARP_MEMORY_LIMIT_BYTES` may lower
+process at the smaller of 8 GiB, one quarter of total memory, or the current available headroom. A file is
+admitted only when a conservative 3x expansion estimate fits that headroom, and a larger file is
+rejected before arena growth. `LEANSHARP_MEMORY_LIMIT_BYTES` may lower
 the computed process limit for a smoke or diagnostic run; it cannot raise it or sit below current
 process memory.
 
-The loader checks every record and the type checker checks every 256 progress units. Windows also
-assigns the process to a Job Object with the same committed-memory ceiling and kill-on-close
-protection. Linux reads cgroup v1/v2 limits when present; macOS and Linux without an OS container
-use the same conservative cooperative checks. A resource stop returns exit code `70` and emits a
-`RESOURCE-LIMIT` line with the phase, progress, current bytes, limit, and reserve. Do not retry by
-raising the limit; reduce the export scope or use a host with more headroom.
+The loader checks every record through a 256-record sampler and also checks every 64 MiB of UTF-8
+input. A single NDJSON record is capped at 64 MiB, and the pooled line buffer plus temporary
+forward-reference maps are released at the load boundary. The expression arena samples the same
+budget every 4,096 appends, while the type checker checks every 256 logical progress units. The
+sampler reuses one process handle rather than opening one per check. Windows also assigns the
+process to a Job Object with the same committed-memory ceiling and kill-on-close protection; this
+is final containment if cooperative code cannot return first. Linux reads cgroup v1/v2 limits when
+present; macOS and Linux without an OS container use the same conservative cooperative checks. A
+resource stop returns exit code `70`, emits a `RESOURCE-LIMIT` line and an `INCOMPLETE` marker with
+the phase, progress, current bytes, limit, and reserve. Do not retry by raising the limit; reduce
+the export scope or use a host with more headroom.
 
 **Read the observability output before doing anything else.** A run prints a heartbeat every
 25,000 declarations. Every budget root and every non-cascade failure is streamed with its
