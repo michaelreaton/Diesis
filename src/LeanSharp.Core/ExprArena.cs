@@ -151,7 +151,7 @@ public sealed class ExprArena
     private readonly List<LevelId> _levelPool = new();
     private readonly List<int> _levelListStart = new();
     private readonly List<int> _levelListCount = new();
-    private readonly Dictionary<LevelListKey, uint> _levelListIntern = new();
+    private readonly Dictionary<LevelListKey, uint> _levelListIntern = new(LevelListComparer.Instance);
     private readonly List<LiteralValue> _literals = new();
     private readonly Dictionary<LiteralKey, uint> _literalIntern = new();
 
@@ -209,7 +209,7 @@ public sealed class ExprArena
 
     public int Count => _count;
 
-    /// <summary>How many times a non-empty universe list was interned, each costing an array.</summary>
+    /// <summary>How many times a non-empty universe list was offered to the interner.</summary>
     public long InternLevelListCalls { get; private set; }
 
     /// <summary>How many node blocks were allocated. Each is <c>_blockSize</c> nodes wide.</summary>
@@ -995,27 +995,66 @@ public sealed class ExprArena
 
         public override bool Equals(object? obj) => obj is LevelListKey k && Equals(k);
 
-        public override int GetHashCode()
+        public bool Equals(ReadOnlySpan<LevelId> other)
+        {
+            if (_items.Length != other.Length) return false;
+            for (int i = 0; i < _items.Length; i++)
+                if (_items[i] != other[i]) return false;
+            return true;
+        }
+
+        public override int GetHashCode() => GetHashCode(_items);
+
+        public static int GetHashCode(ReadOnlySpan<LevelId> items)
         {
             var hc = new HashCode();
-            for (int i = 0; i < _items.Length; i++)
-                hc.Add(_items[i].Value);
+            for (int i = 0; i < items.Length; i++)
+                hc.Add(items[i].Value);
             return hc.ToHashCode();
         }
+    }
+
+    /// <summary>
+    /// Compares the retained array-backed key with a caller-owned span without materializing a
+    /// temporary array for a lookup hit. The array is still created once when a new list is
+    /// inserted, because the dictionary must retain an immutable key for rollback and future
+    /// lookups.
+    /// </summary>
+    private sealed class LevelListComparer :
+        IEqualityComparer<LevelListKey>,
+        IAlternateEqualityComparer<ReadOnlySpan<LevelId>, LevelListKey>
+    {
+        public static readonly LevelListComparer Instance = new();
+
+        public bool Equals(LevelListKey x, LevelListKey y) => x.Equals(y);
+
+        public int GetHashCode(LevelListKey obj) => obj.GetHashCode();
+
+        public LevelListKey Create(ReadOnlySpan<LevelId> alternate) => new(alternate.ToArray());
+
+        public bool Equals(ReadOnlySpan<LevelId> alternate, LevelListKey other)
+            => other.Equals(alternate);
+
+        public int GetHashCode(ReadOnlySpan<LevelId> alternate)
+            => LevelListKey.GetHashCode(alternate);
     }
 
     private uint InternLevelList(ReadOnlySpan<LevelId> levels)
     {
         if (levels.Length == 0) return 0;
 
-        // Counted because this allocates an array purely to build a dictionary key, on a path
-        // taken by every constant with universe parameters — which is most of them.
+        // Counted so diagnostics can distinguish the universe-level path from monomorphic
+        // constants. Hits compare the caller's span directly and allocate nothing.
         InternLevelListCalls++;
 
-        var key = new LevelListKey(levels.ToArray());
-        if (_levelListIntern.TryGetValue(key, out uint existing))
+        Dictionary<LevelListKey, uint>.AlternateLookup<ReadOnlySpan<LevelId>> lookup =
+            _levelListIntern.GetAlternateLookup<ReadOnlySpan<LevelId>>();
+        if (lookup.TryGetValue(levels, out uint existing))
             return existing;
 
+        // A miss must retain one stable key array. Materialize it only after the allocation-free
+        // alternate lookup has proved that the list is new.
+        var key = new LevelListKey(levels.ToArray());
         var idx = (uint)_levelListStart.Count;
         _levelListStart.Add(_levelPool.Count);
         _levelListCount.Add(levels.Length);

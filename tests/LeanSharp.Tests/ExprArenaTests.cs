@@ -183,6 +183,45 @@ public sealed class ExprArenaTests
     }
 
     [Fact]
+    public void Constant_level_list_keys_copy_miss_input_and_keep_empty_sentinel()
+    {
+        (ExprArena a, LevelArena levels, NameTable names) = Setup();
+        NameId n = names.FromParts("Box");
+        LevelId u = levels.Param(names.FromParts("u"));
+        LevelId v = levels.Succ(u);
+        LevelId[] input = [u, v];
+
+        ExprId original = a.Const(n, input);
+        input[0] = v;
+
+        // A caller may reuse or mutate its input span after a miss. The retained dictionary key
+        // must remain the original immutable sequence, while a changed sequence gets a new id.
+        Assert.Equal(original, a.Const(n, [u, v]));
+        Assert.NotEqual(original, a.Const(n, input));
+
+        ExprId monomorphic = a.Const(n, ReadOnlySpan<LevelId>.Empty);
+        Assert.Equal(0u, a.ConstLevelsId(monomorphic));
+        Assert.Empty(a.ConstLevels(monomorphic).ToArray());
+    }
+
+    [Fact]
+    public void Rolled_back_level_list_can_be_reinterned_without_leaking_identity()
+    {
+        (ExprArena a, LevelArena levels, NameTable names) = Setup();
+        NameId n = names.FromParts("Scratch");
+        LevelId u = levels.Param(names.FromParts("u"));
+        ExprArena.ArenaMark mark = a.Mark();
+
+        ExprId scratch = a.Const(n, [u]);
+        a.RollbackTo(mark);
+        ExprId rebuilt = a.Const(n, [u]);
+
+        Assert.Equal(scratch, rebuilt);
+        Assert.Equal(mark.Nodes + 1, a.Count);
+        Assert.Equal(u, a.ConstLevels(rebuilt)[0]);
+    }
+
+    [Fact]
     public void Literals_intern_and_round_trip_across_the_small_and_big_paths()
     {
         (ExprArena a, _, _) = Setup();

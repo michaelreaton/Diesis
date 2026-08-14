@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="plan-id" content="2026-08-14-zero-allocation-level-list-interning">
   <meta name="plan-date" content="2026-08-14">
-  <meta name="plan-status" content="approved">
+  <meta name="plan-status" content="complete">
   <meta name="plan-version" content="1">
   <meta name="plan-source" content="human">
   <title>Remove per-hit level-list allocations</title>
@@ -24,10 +24,10 @@
   </style>
 </head>
 <body>
-  <main id="plan" data-plan-id="2026-08-14-zero-allocation-level-list-interning" data-plan-date="2026-08-14" data-status="approved">
+  <main id="plan" data-plan-id="2026-08-14-zero-allocation-level-list-interning" data-plan-date="2026-08-14" data-status="complete">
     <header>
       <h1>Remove per-hit level-list allocations</h1>
-      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-14">2026-08-14</time></span><span><strong>Status:</strong> <data class="status" value="approved">Approved</data></span><span><strong>Source:</strong> human</span></p>
+      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-14">2026-08-14</time></span><span><strong>Status:</strong> <data class="status" value="complete">Complete</data></span><span><strong>Source:</strong> human</span></p>
       <p class="edit-note">Generated from the shared HTML plan template. Edit this file directly; keep metadata, status, evidence, and the required sections current.</p>
     </header>
 
@@ -71,15 +71,20 @@
       <tr><td>Codex, Claude, Gemini/Antigravity guidance and AI-surface inventory</td><td>not affected</td><td>The optimization changes library code only; no prompt-facing contract, routing, bootstrap, or documentation surface changes.</td></tr>
     </tbody></table></section>
     <section id="evidence"><h2>Evidence</h2><ul>
-      <li>Clean <code>origin/main</code> is <code>cc0d3df</code> after the TypeChecker cache-retention merge. The user's dirty memory-safety work remains isolated in the root worktree and is not part of this slice.</li>
+      <li>The clean pre-plan default commit used for the baseline is <code>cc0d3df</code>, immediately before the approved plan merge. The user's dirty memory-safety work remains isolated in the root worktree and is not part of this slice.</li>
       <li>Current <code>InternLevelList(ReadOnlySpan&lt;LevelId&gt;)</code> calls <code>levels.ToArray()</code> before every dictionary lookup, so repeated hits allocate a short-lived array even when the list already exists. The dictionary's retained key array is still needed on a miss.</li>
       <li>Independent Opus 5 review identified allocation-free level-list lookup as a low-risk adjacent candidate and separately warned that large hash-consing probe changes need corpus-scale evidence. Independent Gemini 3.7 Flash medium review ranked the span-aware level-list lookup as the highest-confidence speed/footprint slice.</li>
       <li>Existing ArenaBench coverage is cache-resident and does not characterize repeated level-list lookup; this plan adds that workload and requires a clean-baseline comparison before interpreting any result.</li>
-      <li>The default .NET 10 reference surface contains <code>Dictionary&lt;TKey,TValue&gt;.GetAlternateLookup&lt;TAlternateKey&gt;</code> and <code>IAlternateEqualityComparer</code>; exact signatures will be compiled and exercised by the implementation gates rather than assumed from documentation alone.</li>
+      <li>The default .NET 10 reference surface contains <code>Dictionary&lt;TKey,TValue&gt;.GetAlternateLookup&lt;TAlternateKey&gt;</code> and <code>IAlternateEqualityComparer</code>; the exact signatures compiled and exercised successfully in the trusted core and NativeAOT publish.</li>
+      <li>Focused tests passed 23/23; the full Release solution passed 377/377 with no skips. The Release solution build produced zero warnings and zero errors, the no-suppression and diff gates passed, and the plan gate confirmed the approved base plan.</li>
+      <li>Repeated three-level level-list hits measured 15.662 ± 1.553 ns and 40 B/op on the clean pre-plan commit <code>cc0d3df</code> versus 11.481 ± 2.452 ns and 0 B/op on the implementation. Existing arena, substitution, and checker workloads had overlapping 99.9% intervals; no material regression is claimed for them.</li>
+      <li>JIT and NativeAOT safe-header fixtures exited 0 with identical verdict lines; one-byte <code>LEANSHARP_MEMORY_LIMIT_BYTES</code> smokes exited 70 before loading. NativeAOT publish completed from this source.</li>
     </ul></section>
     <section id="change-log"><h2>Change log</h2><ul>
       <li><time datetime="2026-08-14">2026-08-14</time> — created as a proposed plan after independent Opus 5 and Gemini 3.7 Flash medium reviews.</li>
       <li><time datetime="2026-08-14">2026-08-14</time> — approved after plan-contract, scope, rollback, and verification review; ready for plan-only merge.</li>
+      <li><time datetime="2026-08-14">2026-08-14</time> — implementation started from merged plan PR <code>#66</code> at <code>e6898f9</code>.</li>
+      <li><time datetime="2026-08-14">2026-08-14</time> — complete: span-aware alternate lookup, identity/rollback tests, benchmark evidence, Release/AOT/safety gates, and documentation passed; no external corpus claim was made.</li>
     </ul></section>
   </main>
 </body>

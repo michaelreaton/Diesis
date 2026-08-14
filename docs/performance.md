@@ -436,6 +436,34 @@ also overlap. These are separate-run measurements, so the honest conclusion is n
 material regression, not a speedup. No Init, Lean, Mathlib, or Char corpus is present here, so no
 corpus-scale reduction is claimed.
 
+## Allocation-free universe-level interning (Cycle 19)
+
+`ExprArena.InternLevelList` previously copied the caller's non-empty level span into a temporary
+`LevelId[]` before every dictionary lookup. The copy was discarded on a hit, while the dictionary
+still retained its own key array on a miss. The implementation uses the .NET 10 alternate
+dictionary lookup with a span-aware comparer: hits compare the caller's span directly and misses
+materialize exactly one retained key array. Empty lists still use the existing id-0 sentinel, and
+rollback still removes only lists created after the mark.
+
+The focused Release BenchmarkDotNet workload offers one existing three-level universe list
+100,000 times per operation. Both runs used two warmups and five iterations on the same machine;
+the clean pre-plan default commit is `cc0d3df` with the identical benchmark harness:
+
+| method | clean baseline | span-lookup implementation | result |
+|---|---:|---:|---|
+| `InternExistingLevelLists` | 15.662 ± 1.553 ns, **40 B/op** | 11.481 ± 2.452 ns, **0 B/op** | allocation eliminated; 99.9% intervals are separated in this run |
+| `ConstructDistinctNodes` | 101.876 ± 31.256 ns | 98.651 ± 21.917 ns | overlapping intervals; no material regression |
+| `InternExistingNodes` | 10.109 ± 0.225 ns | 10.064 ± 0.133 ns | overlapping intervals; no material regression |
+| `InstantiateOverClosedSpine` | 16.008 ± 0.209 ns | 16.130 ± 0.890 ns | overlapping intervals; no material regression |
+| `InstantiateOverOpenSpine` | 297.895 ± 6.008 μs | 300.295 ± 9.500 μs | overlapping intervals; no material regression |
+| `InstantiateOverSharedDag` | 6.039 ± 1.886 ms | 6.078 ± 0.944 ms | overlapping intervals; no material regression |
+| `MaxFVarPlus1OverDeepSpine` | 0.820 ± 0.128 ns | 0.794 ± 0.036 ns | overlapping intervals; no material regression |
+
+The level-list result is a targeted microbenchmark, not a corpus claim. It measures repeated hits;
+new lists still allocate the one immutable dictionary key required for retained identity, so the
+change does not pretend to reduce retained arena storage. The full Init, Lean, Mathlib, and Char
+exports are absent from this workspace; no corpus-scale speed or memory result is claimed.
+
 ## Not yet attempted
 
 The plan's other half of the performance story is **≤0.25× wall clock on 16 cores**, from parallel
