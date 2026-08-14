@@ -336,6 +336,19 @@ public static class CheckExport
                $"slots {retained.PooledSlots}, releases {retained.PoolReleases:N0})";
     }
 
+    internal static string FormatCacheMemory(CacheRetention retained)
+    {
+        const double MiB = 1024.0 * 1024.0;
+        return $"CacheMem {retained.TrackedBytes / MiB,7:N1}   MB tracked retained " +
+               $"(whnf {retained.WhnfBytes / MiB:N1}, " +
+               $"infer {retained.InferBytes / MiB:N1}, " +
+               $"defeq {retained.DefEqBytes / MiB:N1}, " +
+               $"const-level {retained.ConstLevelBytes / MiB:N1}, " +
+               $"entries {retained.TotalEntries:N0}, " +
+               $"high-water {retained.MaxEntries:N0}, " +
+               $"evictions {retained.Evictions:N0})";
+    }
+
     private static int RunCore(string path, int reportTop, IResourceBudget? resourceBudget)
     {
         string traced = Environment.GetEnvironmentVariable("LEANSHARP_TRACE") ?? "";
@@ -396,6 +409,16 @@ public static class CheckExport
         {
             tc.FuelPerDeclaration = fuelValue;
             Console.WriteLine($"  fuel per declaration set to {fuelValue:N0}");
+        }
+
+        // A deterministic memo ceiling keeps one pathological declaration from committing an
+        // unobserved dictionary resize. It is deliberately independent of host pressure so a
+        // cache miss cannot change a logical verdict merely because the machine is different.
+        if (Environment.GetEnvironmentVariable("LEANSHARP_CACHE") is { } cacheText
+            && int.TryParse(cacheText, out int cacheValue) && cacheValue > 0)
+        {
+            tc.CacheEntryLimit = cacheValue;
+            Console.WriteLine($"  term memo cache entry limit set to {cacheValue:N0}");
         }
 
         // The traversal cap is a separate budget from fuel, and the two are easy to confuse: a
@@ -1036,6 +1059,7 @@ public static class CheckExport
                           $"binder estimate {retained.BinderNameDictionaryBytes / (1024.0 * 1024):N1} MB, " +
                           $"spare {retained.SpareBlockBytes / (1024.0 * 1024):N1} MB");
         Console.WriteLine(FormatSubstMemory(Subst.RetainedBytes));
+        Console.WriteLine(FormatCacheMemory(tc.RetainedBytes));
         GCMemoryInfo gc = GC.GetGCMemoryInfo();
         Console.WriteLine($"GC        {gc.HeapSizeBytes / (1024.0 * 1024):N1}   MB heap, " +
                           $"{gc.FragmentedBytes / (1024.0 * 1024):N1} MB fragmented");

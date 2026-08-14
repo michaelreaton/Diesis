@@ -50,6 +50,56 @@ public sealed class TypeCheckException : Exception
 /// </remarks>
 public sealed class BudgetExceededException(string message) : Exception(message);
 
+/// <summary>Deterministic accounting for the type checker's term memo dictionaries.</summary>
+/// <remarks>
+/// <para>
+/// Dictionary entry layouts are private runtime details, so the byte fields are documented
+/// estimates based on the key/value sizes plus one four-byte bucket per capacity slot. Counts
+/// and capacities remain available separately; neither is presented as a process working-set
+/// measurement.
+/// </para>
+/// <para>
+/// High-water counts record the largest dictionary population before an eviction or boundary
+/// clear. They are useful for choosing a tighter ceiling from a real corpus without guessing.
+/// </para>
+/// </remarks>
+public readonly record struct CacheRetention(
+    long WhnfEntries,
+    long WhnfCapacity,
+    long InferEntries,
+    long InferCapacity,
+    long DefEqEntries,
+    long DefEqCapacity,
+    long ConstLevelEntries,
+    long ConstLevelCapacity,
+    long MaxWhnfEntries,
+    long MaxInferEntries,
+    long MaxDefEqEntries,
+    long MaxConstLevelEntries,
+    long Evictions)
+{
+    private const int SimpleEntryBytes = 20;
+    private const int PairEntryBytes = 24;
+    private const int BucketBytes = 4;
+
+    public long WhnfBytes => Estimate(WhnfCapacity, SimpleEntryBytes);
+    public long InferBytes => Estimate(InferCapacity, SimpleEntryBytes);
+    public long DefEqBytes => Estimate(DefEqCapacity, PairEntryBytes);
+    public long ConstLevelBytes => Estimate(ConstLevelCapacity, PairEntryBytes);
+
+    public long TrackedBytes => checked(WhnfBytes + InferBytes + DefEqBytes + ConstLevelBytes);
+
+    public long TotalEntries => checked(
+        WhnfEntries + InferEntries + DefEqEntries + ConstLevelEntries);
+
+    public long MaxEntries => Math.Max(
+        Math.Max(MaxWhnfEntries, MaxInferEntries),
+        Math.Max(MaxDefEqEntries, MaxConstLevelEntries));
+
+    private static long Estimate(long capacity, int entryBytes)
+        => checked(capacity * (entryBytes + BucketBytes));
+}
+
 /// <summary>
 /// The kernel proper: weak head normal form, definitional equality, type inference, and the
 /// admission of declarations to an environment.
@@ -61,6 +111,9 @@ public sealed class BudgetExceededException(string message) : Exception(message)
 /// </remarks>
 public sealed partial class TypeChecker
 {
+    /// <summary>Default maximum population of any one term memo dictionary.</summary>
+    public const int DefaultCacheEntryLimit = 4_000_000;
+
     private readonly Env _env;
     private readonly ExprArena _a;
     private readonly LevelArena _lv;
@@ -71,6 +124,24 @@ public sealed partial class TypeChecker
     private Dictionary<uint, ExprId> _inferCache = [];
     private Dictionary<uint, ExprId> _whnfCache = [];
     private Dictionary<(uint, uint), bool> _defEqCache = [];
+
+    private int _cacheEntryLimit = DefaultCacheEntryLimit;
+
+    /// <summary>
+    /// Maximum entries retained by one term memo before it is replaced on the next miss.
+    /// </summary>
+    /// <remarks>
+    /// The default is intentionally generous until an external corpus reports its high-water.
+    /// The limit is deterministic rather than host-pressure-driven so recomputation cannot make
+    /// a logical verdict depend on the machine running the checker.
+    /// </remarks>
+    public int CacheEntryLimit
+    {
+        get => _cacheEntryLimit;
+        set => _cacheEntryLimit = value > 0
+            ? value
+            : throw new ArgumentOutOfRangeException(nameof(value), "CacheEntryLimit must be positive.");
+    }
 
     /// <summary>
     /// Empties a cache without inheriting the capacity a single huge declaration gave it.
@@ -93,6 +164,58 @@ public sealed partial class TypeChecker
     {
         if (cache.Count > 8192) cache = new Dictionary<TKey, TValue>();
         else cache.Clear();
+    }
+
+    private long _maxWhnfCacheEntries;
+    private long _maxInferCacheEntries;
+    private long _maxDefEqCacheEntries;
+    private long _maxConstLevelCacheEntries;
+
+    /// <summary>Total whole-cache evictions caused by <see cref="CacheEntryLimit"/>.</summary>
+    public long CacheEvictions { get; private set; }
+
+    public long MaxWhnfCacheEntries => _maxWhnfCacheEntries;
+    public long MaxInferCacheEntries => _maxInferCacheEntries;
+    public long MaxDefEqCacheEntries => _maxDefEqCacheEntries;
+    public long MaxConstLevelCacheEntries => _maxConstLevelCacheEntries;
+
+    /// <summary>Returns the current cache capacities and deterministic retained-byte estimates.</summary>
+    public CacheRetention RetainedBytes => new(
+        _whnfCache.Count,
+        _whnfCache.EnsureCapacity(0),
+        _inferCache.Count,
+        _inferCache.EnsureCapacity(0),
+        _defEqCache.Count,
+        _defEqCache.EnsureCapacity(0),
+        _constLevelCache.Count,
+        _constLevelCache.EnsureCapacity(0),
+        _maxWhnfCacheEntries,
+        _maxInferCacheEntries,
+        _maxDefEqCacheEntries,
+        _maxConstLevelCacheEntries,
+        CacheEvictions);
+
+    /// <summary>
+    /// Prepares one memo insertion without allowing a dictionary to grow beyond its deterministic
+    /// entry ceiling. The check is on the miss path only; cache hits remain unchanged.
+    /// </summary>
+    private void PrepareCacheInsert<TKey, TValue>(
+        ref Dictionary<TKey, TValue> cache,
+        ref long highWater)
+        where TKey : notnull
+    {
+        int count = cache.Count;
+        if (count >= CacheEntryLimit)
+        {
+            if (count > highWater) highWater = count;
+            EmptyCache(ref cache);
+            CacheEvictions++;
+            _resourceBudget?.Check("cache", CacheEvictions);
+            return;
+        }
+
+        long next = (long)count + 1;
+        if (next > highWater) highWater = next;
     }
 
     private int _fuel;
@@ -408,6 +531,7 @@ public sealed partial class TypeChecker
 
                 if (!TryUnfoldHead(core, out ExprId unfolded))
                 {
+                    PrepareCacheInsert(ref _whnfCache, ref _maxWhnfCacheEntries);
                     _whnfCache[start.Value] = core;
                     return core;
                 }
@@ -683,6 +807,7 @@ public sealed partial class TypeChecker
         }
 
         ExprId built = InstantiateLevelsIn(value, c.LevelParams, _a.ConstLevels(constNode));
+        PrepareCacheInsert(ref _constLevelCache, ref _maxConstLevelCacheEntries);
         _constLevelCache[key] = built;
         return built;
     }
@@ -810,6 +935,7 @@ public sealed partial class TypeChecker
 
         InferCacheMisses++;
         ExprId result = InferCore(e);
+        PrepareCacheInsert(ref _inferCache, ref _maxInferCacheEntries);
         _inferCache[e.Value] = result;
         return result;
     }
@@ -1044,6 +1170,7 @@ public sealed partial class TypeChecker
         DefEqCacheMisses++;
 
         bool result = IsDefEqCore(x, y);
+        PrepareCacheInsert(ref _defEqCache, ref _maxDefEqCacheEntries);
         _defEqCache[key] = result;
         return result;
     }

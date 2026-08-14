@@ -460,6 +460,34 @@
       <p><strong>Acceptance:</strong> the Release solution build has zero warnings, all 365 tests pass, the no-suppression and plan gates pass, JIT and NativeAOT safe-header runs exit 0, one-byte limit smokes exit 70 before loading, and the existing benchmark confidence intervals overlap the clean baseline. The separate process-ceiling plan is not claimed by this cycle, and no external corpus result is implied.</p>
     </section>
 
+    <section id="cycle-18">
+      <h2>Cycle 18 — bound TypeChecker term memo retention</h2>
+      <p><strong>Status:</strong> complete. The approved plan is <code>plans/2026-08-13-bound-typechecker-cache-retention.html</code>, merged in plan PR #62; implementation was rebased onto default commit <code>484d8e4</code>.</p>
+      <p><strong>Reason:</strong> the arena, process boundary, and substitution pools now have bounded retention, but the TypeChecker's four term memo dictionaries were still cleared only between declarations. A single reduction-heavy declaration could grow them through millions of entries and resize between ordinary resource samples, with no deterministic size line in the report.</p>
+      <ul>
+        <li>Apply one deterministic per-cache entry ceiling, evicting the whole pure memo before the next insertion would exceed it; keep the default generous and expose <code>LEANSHARP_CACHE</code> for a same-binary replay.</li>
+        <li>Report current entries/capacities, high-water entries, evictions, and an explicitly estimated entry-and-bucket byte total as <code>CacheMem</code> beside <code>ArenaMem</code> and <code>SubstMem</code>.</li>
+        <li>Poll the existing resource budget only on eviction as phase <code>cache</code>, without host-pressure-driven policy or a per-hit allocation.</li>
+        <li>Prove an uncapped/evicting synthetic microcase, steady retained capacity, verdict identity, budget propagation, CLI formatting, Release performance overlap, and JIT/NativeAOT safety compatibility.</li>
+      </ul>
+      <h3>Verification boundary</h3>
+      <table>
+        <thead><tr><th>surface</th><th>status</th><th>evidence or required verification</th></tr></thead>
+        <tbody>
+          <tr><td>Core <code>TypeChecker</code> term memos</td><td>complete</td><td>31 focused tests prove cap enforcement, eviction, high-water reporting, steady retained capacity, and resource-phase propagation.</td></tr>
+          <tr><td>Core verdict semantics</td><td>complete</td><td>Verdict arrays are identical under the deliberately small deterministic cap; any resource stop remains an explicit <code>cache</code>-phase budget exception.</td></tr>
+          <tr><td>Resource budget and CLI diagnostics</td><td>complete</td><td>Exact <code>CacheMem</code> formatting is tested, and <code>LEANSHARP_CACHE</code> follows the existing parse-and-announce pattern.</td></tr>
+          <tr><td>JIT/NativeAOT and existing guard boundary</td><td>complete</td><td>Both safe-header modes exit 0 with identical verdict lines; both one-byte-limit smokes exit 70 before loading, and the NativeAOT publish completed.</td></tr>
+          <tr><td>Performance</td><td>complete</td><td>Six existing hot paths have overlapping 99.9% intervals against clean <code>origin/main</code>; the result is no measured material regression, not a speedup.</td></tr>
+          <tr><td>Load, ExprArena, Subst, export schema</td><td>not affected</td><td>No code change is planned in those surfaces; their existing tests remain required.</td></tr>
+          <tr><td>External Init, Lean, Mathlib, and Char corpora</td><td>unverified</td><td>Those exports are absent from this workspace; this cycle makes no corpus-scale claim.</td></tr>
+          <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>LeanSharp is a local CLI/kernel with no such shipped product surfaces; mobile lifecycle is inapplicable.</td></tr>
+        </tbody>
+      </table>
+      <p><strong>Measured benchmark:</strong> baseline versus implementation means were 128.7±16.5 versus 135.4±20.8 ns for distinct construction, 14.4±1.6 versus 15.8±0.5 ns for interning, 25.7±3.8 versus 23.8±7.6 ns for closed substitution, 514.7±60.6 versus 408.7±251.9 μs for open substitution, 8.03±0.66 versus 7.49±1.21 ms for the shared DAG, and 1.74±0.54 versus 1.15±2.05 ns for max free-variable lookup. The same temporary cache-miss characterization measured 353.1±290.8 ns per term on the baseline versus 424.3±329.9 ns on the implementation; those intervals overlap. Separate-run noise is material; no speedup claim is made.</p>
+      <p><strong>Completion boundary:</strong> the focused cache/observability filter passed 31 tests, the full Release solution passed all 375 tests with no skips, no warning suppressions were found, and plan validation passed. The external Init, Lean, Mathlib, and Char corpora remain absent, so this cycle makes no corpus-scale claim.</p>
+    </section>
+
     <section id="provenance">
       <h2>Provenance and related memory</h2>
       <ul>
