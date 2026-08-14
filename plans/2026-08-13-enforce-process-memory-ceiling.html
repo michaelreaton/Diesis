@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="plan-id" content="2026-08-13-enforce-process-memory-ceiling">
   <meta name="plan-date" content="2026-08-13">
-  <meta name="plan-status" content="approved">
+  <meta name="plan-status" content="executing">
   <meta name="plan-version" content="1">
   <meta name="plan-source" content="agent">
   <title>Enforce cross-platform process memory ceilings</title>
@@ -24,10 +24,10 @@
   </style>
 </head>
 <body>
-  <main id="plan" data-plan-id="2026-08-13-enforce-process-memory-ceiling" data-plan-date="2026-08-13" data-status="approved">
+  <main id="plan" data-plan-id="2026-08-13-enforce-process-memory-ceiling" data-plan-date="2026-08-13" data-status="executing">
     <header>
       <h1>Enforce cross-platform process memory ceilings</h1>
-      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="approved">Approved</data></span><span><strong>Source:</strong> agent</span></p>
+      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="executing">Executing</data></span><span><strong>Source:</strong> agent</span></p>
       <p class="edit-note">The plan must be approved and merged before implementation starts. Keep metadata, evidence, and status synchronized.</p>
     </header>
 
@@ -53,7 +53,7 @@
     </ol></section>
     <section id="verification"><h2>Verification</h2><ul>
       <li>Release build and tests pass with zero compiler/analyzer/nullable warnings; the no-suppression gate and <code>git diff --check</code> pass.</li>
-      <li>JIT and NativeAOT safe-header runs pass on Windows; all three guarded modes with a deliberately unusable lower cap exit <code>70</code> before loading and flush <code>RESOURCE-GUARD</code>/<code>INCOMPLETE</code> evidence.</li>
+      <li>JIT and NativeAOT safe-header runs pass on Windows; all three guarded modes with a deliberately unusable lower cap exit <code>70</code> before loading and flush a bounded <code>RESOURCE-GUARD</code> rejection.</li>
       <li>Windows smoke proves a Job Object is installed. Linux smoke proves either finite cgroup mode or a lowered <code>RLIMIT_AS</code>; if the CI host cannot provide either, the test must prove fail-closed rejection rather than skip it.</li>
       <li>Pure tests prove the computed address-space limit is at least current virtual usage, never raises an existing hard limit, and cannot be raised by <code>LEANSHARP_MEMORY_LIMIT_BYTES</code>.</li>
       <li>App-surface coverage classifies CLI JIT/AOT, Load/Core, documentation, and unsupported/native platform rows explicitly; mobile/web/auth/billing/deployment are not shipped by this repository.</li>
@@ -66,7 +66,7 @@
       <tr><td>LeanSharp.Load and LeanSharp.Core</td><td>not affected</td><td>The resource contract and sampling stay unchanged; only CLI admission installs the boundary.</td></tr>
       <tr><td>Windows host containment</td><td>affected</td><td>Job Object commit ceiling and handle lifetime remain verified.</td></tr>
       <tr><td>Linux cgroup/RLIMIT host containment</td><td>affected</td><td>Finite cgroup or address-space limit is required and reported.</td></tr>
-      <tr><td>macOS native host</td><td>affected</td><td>Reject before loading when no enforceable boundary is discoverable; document the reason.</td></tr>
+      <tr><td>macOS native host</td><td>unverified</td><td>Reject before loading when no enforceable boundary is discoverable; this workspace has no macOS host.</td></tr>
       <tr><td>Docs, conformance protocol, and project memory</td><td>affected</td><td>Replace the cooperative-only claim with the enforcement matrix and fail-closed rule.</td></tr>
       <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>LeanSharp is a local CLI/kernel and ships none of these surfaces.</td></tr>
       <tr><td>External export producers and downstream consumers</td><td>unverified</td><td>No in-repo producer/consumer exists; the documented CLI exit contract is the only known integration boundary.</td></tr>
@@ -75,9 +75,11 @@
       <li>Current <code>ResourceGuard</code> installs a hard Job Object only on Windows and explicitly uses cooperative polling on macOS and uncgrouped Linux.</li>
       <li>The incident record reports a Mathlib replay reaching roughly 8 GB working set before the host was stopped; a polling-only policy is not a hard safety guarantee.</li>
       <li>Linux <code>RLIMIT_AS</code> makes <code>brk</code>/<code>mmap</code> fail at the virtual-memory ceiling; finite cgroup memory limits are kernel-enforced. macOS documentation exposes advisory RSS rather than a universal hard address-space cap, so native macOS must fail closed unless an external boundary is detected.</li>
+      <li>Observed evidence: Windows JIT reports <code>mode=windows-job</code> and exits 0 on the safe header; Windows NativeAOT reports the same and exits 0; WSL2 Linux NativeAOT reports <code>mode=linux-rlimit-as</code> and exits 0. Check/show/inductive one-byte smokes exit 70 before loading on both Windows NativeAOT and WSL2 Linux NativeAOT.</li>
+      <li>Release build and tests: 359/359 pass with zero warnings. Native macOS runtime execution was not available in this workspace and remains explicitly unverified; its code path refuses to start without a hard boundary.</li>
       <li>The existing CLI already centralizes all export-reading modes in <code>RunGuarded</code>, so the smallest complete change is one boundary installer plus tests and documentation.</li>
     </ul></section>
-    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-13">2026-08-13</time> — proposed after auditing the merged Windows-only hard boundary and the cooperative-only non-Windows behavior against the host-crash objective.</li><li><time datetime="2026-08-13">2026-08-13</time> — approved for implementation after plan validation and review.</li></ul></section>
+    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-13">2026-08-13</time> — proposed after auditing the merged Windows-only hard boundary and the cooperative-only non-Windows behavior against the host-crash objective.</li><li><time datetime="2026-08-13">2026-08-13</time> — approved for implementation after plan validation and review.</li><li><time datetime="2026-08-13">2026-08-13</time> — execution started from the default branch after the approved plan merged.</li><li><time datetime="2026-08-13">2026-08-13</time> — implementation and Windows JIT/NativeAOT plus WSL2 Linux NativeAOT boundary smokes pass; native macOS remains unverified and is fail-closed by design.</li></ul></section>
   </main>
 </body>
 </html>

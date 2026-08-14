@@ -676,10 +676,11 @@ single NDJSON record at 64 MiB, polls the loader by records and bytes, and sampl
 maps and pooled line storage are released at the load boundary, and the process sampler reuses one
 handle while reading a fresh native process-memory counter rather than a stale cached
 `Process` snapshot. It returns resource exhaustion as exit `70` with machine-readable phase, progress, byte,
-reserve, and `INCOMPLETE` evidence. Windows adds an OS Job Object committed-memory limit as final
-containment; Linux cgroup limits are included in the snapshot, while macOS and uncgrouped Linux
-use the same cooperative stop. A lower `LEANSHARP_MEMORY_LIMIT_BYTES` is allowed for diagnostics;
-no setting can raise the host-safe cap.
+reserve, and `INCOMPLETE` evidence. Admission also requires an enforceable boundary: Windows installs
+an OS Job Object committed-memory limit; Linux accepts a finite cgroup limit or installs a POSIX
+`RLIMIT_AS` ceiling before loading. Native macOS and any other host without a recognized hard
+boundary refuse to start instead of calling cooperative polling a guarantee. A lower
+`LEANSHARP_MEMORY_LIMIT_BYTES` is allowed for diagnostics; no setting can raise the host-safe cap.
 
 The arena also exposes deterministic retained-byte accounting for node chunks, parallel
 free-variable chunks, intern slots, side tables, rollback metadata, and the one spare chunk pair.
