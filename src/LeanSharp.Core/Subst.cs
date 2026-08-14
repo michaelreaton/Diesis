@@ -16,7 +16,8 @@ public readonly record struct SubstRetention(
     long ResultStackBytes,
     long MemoBytes,
     int PooledSlots,
-    long PoolReleases);
+    long PoolReleases,
+    long PoolTrims = 0);
 
 /// <summary>
 /// Substitution over terms: instantiation of bound variables, lifting, and abstraction of
@@ -52,6 +53,14 @@ public static class Subst
     /// declaration from setting the process's permanent substitution footprint.
     /// </remarks>
     public const long LargeTraversalSteps = 1_000_000;
+
+    // Keep the ordinary path warm, but do not let a declaration-local high-water traversal leave
+    // tens of megabytes in the thread-static pools after the declaration cleanup boundary.
+    // The four-times capacity hysteresis avoids reallocating when a workload hovers near a limit.
+    private const int StackRetentionLimit = 16_384;
+    private const int StackTrimThreshold = StackRetentionLimit * 4;
+    private const int MemoRetentionLimit = 4_096;
+    private const int MemoTrimThreshold = MemoRetentionLimit * 4;
 
     private const int WorkItemBytes = 12;
     private const int ResultItemBytes = 4;
@@ -333,6 +342,9 @@ public static class Subst
     /// <summary>Number of high-water pool slots released after large traversals.</summary>
     public static long PoolReleases { get; private set; }
 
+    /// <summary>Number of medium high-water pool slots trimmed to warm capacities.</summary>
+    public static long PoolTrims { get; private set; }
+
     /// <summary>Current deterministic estimate of retained substitution pool storage.</summary>
     public static SubstRetention RetainedBytes => MeasureRetention();
 
@@ -477,7 +489,8 @@ public static class Subst
         finally
         {
             _nesting--;
-            if (TraverseSteps - before > LargeTraversalSteps)
+            long steps = TraverseSteps - before;
+            if (steps > LargeTraversalSteps)
                 ReleasePoolSlot(slot);
         }
     }
@@ -670,6 +683,62 @@ public static class Subst
         PoolReleases++;
     }
 
+    /// <summary>
+    /// Replaces only oversized medium-work arrays with bounded warm buffers.
+    /// </summary>
+    /// <remarks>
+    /// A full release remains reserved for traversals above <see cref="LargeTraversalSteps"/>.
+    /// This middle tier handles the otherwise-retained high-water between the benchmark-sized
+    /// path and that boundary without making ordinary calls pay for a trim or a reallocation.
+    /// </remarks>
+    private static void TrimPoolSlot(int slot)
+    {
+        if (slot >= PoolDepth)
+            return;
+
+        bool trimmed = false;
+
+        if (_workPool?[slot] is { Capacity: > StackTrimThreshold })
+        {
+            _workPool[slot] = new Stack<(ExprId Node, int Depth, Stage Stage)>(StackRetentionLimit);
+            trimmed = true;
+        }
+
+        if (_resultPool?[slot] is { Capacity: > StackTrimThreshold })
+        {
+            _resultPool[slot] = new Stack<ExprId>(StackRetentionLimit);
+            trimmed = true;
+        }
+
+        if (_memoPool?[slot] is { } memo && memo.EnsureCapacity(0) > MemoTrimThreshold)
+        {
+            _memoPool[slot] = new Dictionary<(ExprId Node, int Depth), ExprId>(MemoRetentionLimit);
+            trimmed = true;
+        }
+
+        if (trimmed)
+            PoolTrims++;
+    }
+
+    /// <summary>
+    /// Trims medium high-water pool capacity at an owning lifecycle boundary.
+    /// </summary>
+    /// <remarks>
+    /// This is intentionally not called after every traversal. A declaration may perform many
+    /// medium-sized traversals, and trimming each one would force the next traversal to rebuild
+    /// its memo dictionary, trading a one-off retention fix for repeated CPU and allocation cost.
+    /// The type checker calls this after declaration scratch is discarded; direct users that own
+    /// a similar batch boundary may call it explicitly.
+    /// </remarks>
+    public static void TrimRetainedPools()
+    {
+        if (_nesting != 0)
+            return;
+
+        for (int slot = 0; slot < PoolDepth; slot++)
+            TrimPoolSlot(slot);
+    }
+
     private static SubstRetention MeasureRetention()
     {
         long workBytes = 0;
@@ -701,6 +770,7 @@ public static class Subst
             resultBytes,
             memoBytes,
             pooledSlots,
-            PoolReleases);
+            PoolReleases,
+            PoolTrims);
     }
 }

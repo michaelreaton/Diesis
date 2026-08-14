@@ -333,7 +333,8 @@ public static class CheckExport
                $"(work {retained.WorkStackBytes / MiB:N1}, " +
                $"results {retained.ResultStackBytes / MiB:N1}, " +
                $"memo estimate {retained.MemoBytes / MiB:N1}, " +
-               $"slots {retained.PooledSlots}, releases {retained.PoolReleases:N0})";
+               $"slots {retained.PooledSlots}, releases {retained.PoolReleases:N0}, " +
+               $"trims {retained.PoolTrims:N0})";
     }
 
     internal static string FormatCacheMemory(CacheRetention retained)

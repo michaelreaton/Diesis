@@ -17,11 +17,12 @@ public sealed class CheckExportObservabilityTests
                 ResultStackBytes: 2 * 1024 * 1024,
                 MemoBytes: 2 * 1024 * 1024,
                 PooledSlots: 2,
-                PoolReleases: 7));
+                PoolReleases: 7,
+                PoolTrims: 3));
 
         Assert.Equal(
             "SubstMem    12.0   MB tracked retained (work 8.0, results 2.0, " +
-            "memo estimate 2.0, slots 2, releases 7)",
+            "memo estimate 2.0, slots 2, releases 7, trims 3)",
             line);
     }
 

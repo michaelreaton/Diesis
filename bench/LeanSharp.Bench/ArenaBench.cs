@@ -30,6 +30,7 @@ public class ArenaBench
     private ExprId _fvarDeep;
     private ExprId _arg;
     private ExprId _sharedDag;
+    private ExprId _mediumSharedDag;
     private ExprId _binderType;
     private ExprId _binderBody;
     private NameId _levelListName;
@@ -106,6 +107,11 @@ public class ArenaBench
         for (int i = 0; i < 100_000; i++)
             shared = _arena.App(shared, shared);
         _sharedDag = shared;
+
+        ExprId medium = _arena.App(_arena.BVar(0), _arena.BVar(2));
+        for (int i = 0; i < 300_000; i++)
+            medium = _arena.App(medium, medium);
+        _mediumSharedDag = medium;
         _instantiateArgs = [_arg, _arg];
     }
 
@@ -179,6 +185,14 @@ public class ArenaBench
     /// <summary>Memoized substitution over a large shared DAG.</summary>
     [Benchmark]
     public ExprId InstantiateOverSharedDag() => Subst.Instantiate(_arena, _sharedDag, _instantiateArgs);
+
+    /// <summary>Medium high-water substitution should trim without affecting the ordinary path.</summary>
+    [Benchmark]
+    public long InstantiateOverMediumSharedDag()
+    {
+        _ = Subst.Instantiate(_arena, _mediumSharedDag, _instantiateArgs);
+        return Subst.RetainedBytes.TrackedBytes;
+    }
 
     /// <summary>The cached free-variable range used to skip closed subtrees.</summary>
     [Benchmark]

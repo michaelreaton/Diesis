@@ -1773,6 +1773,7 @@ public sealed partial class TypeChecker
         _fvarTypes.Clear();
         if (_fvarTypes.Capacity > LocalContextTrimThreshold)
             _fvarTypes.Capacity = LocalContextRetentionLimit;
+        Subst.TrimRetainedPools();
     }
 
     private static void CheckNoDuplicateLevelParams(NameId[] levelParams)

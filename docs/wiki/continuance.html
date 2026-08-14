@@ -558,6 +558,31 @@
       </table>
     </section>
 
+    <section id="cycle-22">
+      <h2>Cycle 22 — trim substitution pools at declaration cleanup</h2>
+      <p><strong>Status:</strong> complete. The approved plan is <code>plans/2026-08-14-bound-substitution-pool-retention.html</code>, merged in plan PR #73; implementation starts from default commit <code>39c8b16</code>.</p>
+      <p><strong>Reason:</strong> the existing substitution pools fully release only after more than 1,000,000 traversal stages. The focused 300,000-level shared-DAG case performs about 900,000 stages and retains at least 8 MiB after the traversal, leaving a declaration-local high-water gap.</p>
+      <ul>
+        <li>Add an explicit no-active-traversal <code>Subst.TrimRetainedPools</code> lifecycle hook and invoke it from the existing <code>TypeChecker.DiscardAllTermCaches</code> declaration cleanup.</li>
+        <li>Trim only oversized capacities with four-times hysteresis: work/result stacks above 65,536 items return to 16,384-item warm buffers; memo dictionaries above 16,384 entries return to 4,096-entry warm dictionaries. Keep the existing full release above 1,000,000 stages.</li>
+        <li>Report bounded trim counts through <code>SubstRetention</code>/<code>SubstMem</code>, and cover exact results, traversal counts, exception/budget cleanup, small-call no-churn behavior, and the declaration boundary.</li>
+      </ul>
+      <h3>Verification boundary</h3>
+      <table>
+        <thead><tr><th>surface</th><th>status</th><th>evidence or required verification</th></tr></thead>
+        <tbody>
+          <tr><td>Core <code>Subst</code> pools and TypeChecker cleanup</td><td>complete</td><td>Focused lifecycle tests prove the 8 MiB medium high-water is trimmed at cleanup while exact results, 3,000,004-stage large release, and small-call retention remain unchanged.</td></tr>
+          <tr><td>CLI substitution diagnostics</td><td>complete</td><td><code>SubstMem</code> now reports releases and trims; exact formatting test passes.</td></tr>
+          <tr><td>Performance and allocation</td><td>complete</td><td>The first per-traversal trim candidate was rejected at 75.014 ms/51.7 MB-op versus 56.254 ms/35 B-op baseline. The final identical full run measures 68.745 ± 24.703 ms and 32 B/op versus 61.889 ± 19.820 ms and 32 B/op for the medium shared DAG; intervals overlap, and existing hot paths show no new per-operation allocation.</td></tr>
+          <tr><td>JIT/NativeAOT, process guard, resource budget</td><td>complete</td><td>Release build/test, safe-header JIT/NativeAOT agreement, one-byte JIT/AOT exit-70 smokes, and existing resource-budget tests pass.</td></tr>
+          <tr><td>GitHub Actions resource-guard matrix</td><td>verified boundary</td><td>The existing workflow already rebuilds/tests Core and test changes on Windows, Ubuntu, and macOS; no workflow or deployment change is needed.</td></tr>
+          <tr><td>Load, arena, export schema, external producers</td><td>not affected</td><td>No loader, arena, serialization, or producer contract changes.</td></tr>
+          <tr><td>External Init, Lean, Mathlib, and Char corpora</td><td>unverified</td><td>Those exports are absent from this workspace; this cycle makes no corpus-scale claim.</td></tr>
+          <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>LeanSharp is a local CLI/kernel with no such shipped product surfaces; mobile lifecycle is inapplicable.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
     <section id="provenance">
       <h2>Provenance and related memory</h2>
       <ul>
