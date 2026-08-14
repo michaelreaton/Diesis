@@ -246,6 +246,31 @@ public sealed class ResourceBudgetTests
             ResourceGuard.ClampAddressSpaceLimit(4L * GiB, ulong.MaxValue));
     }
 
+    [Theory]
+    [InlineData(false, false, false, "linux-cgroup")]
+    [InlineData(false, true, false, "linux-cgroup")]
+    [InlineData(true, false, true, "linux-cgroup")]
+    [InlineData(true, true, true, "linux-cgroup+rlimit-as")]
+    public void Linux_boundary_requires_a_finite_cgroup_memory_ceiling(
+        bool hasCgroupLimit,
+        bool hasAddressSpaceLimit,
+        bool expectedAllowed,
+        string expectedMode)
+    {
+        bool allowed = ResourceGuard.ResolveLinuxBoundary(
+            hasCgroupLimit,
+            hasAddressSpaceLimit,
+            out string mode,
+            out string failure);
+
+        Assert.Equal(expectedAllowed, allowed);
+        Assert.Equal(expectedMode, mode);
+        if (expectedAllowed)
+            Assert.Empty(failure);
+        else
+            Assert.Contains("cgroup", failure, StringComparison.OrdinalIgnoreCase);
+    }
+
     private sealed class RecordingBudget : IResourceBudget
     {
         public List<(string Phase, long Progress)> Checks { get; } = [];

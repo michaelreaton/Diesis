@@ -411,8 +411,8 @@
       <p><strong>Status:</strong> executing. The approved plan is <code>plans/2026-08-13-enforce-process-memory-ceiling.html</code>, merged in plan PR #54 before implementation.</p>
       <p><strong>Reason:</strong> the existing guard samples memory and installs a Windows Job Object, but macOS and uncgrouped Linux still rely on cooperative polling. A single large allocation can cross a polling boundary and recreate the host-pressure failure.</p>
       <ul>
-        <li>Keep Windows Job Object containment and recognize finite Linux cgroup limits as kernel-enforced boundaries; add <code>RLIMIT_AS</code> when the kernel exposes it.</li>
-        <li>On uncgrouped Linux, lower <code>RLIMIT_AS</code> to the current virtual footprint plus the remaining private-memory budget before opening the export.</li>
+        <li>Keep Windows Job Object containment and require finite Linux cgroup memory containment; add <code>RLIMIT_AS</code> when the kernel exposes it as defense in depth.</li>
+        <li>On ungrouped Linux, reject before loading rather than treating a virtual-address-space cap as a resident-memory guarantee.</li>
         <li>On native macOS or any unsupported host, reject the guarded operation before loading rather than treating advisory RSS or polling as a hard cap.</li>
         <li>Apply one boundary path to check/show/inductive JIT and NativeAOT entrypoints; preserve exit <code>70</code>, diagnostics, logical verdicts, and all existing sampling.</li>
       </ul>
@@ -422,9 +422,9 @@
         <tbody>
           <tr><td>CLI JIT on Windows</td><td>verified</td><td>Safe header exits 0 and reports <code>mode=windows-job</code>; all three one-byte admission smokes exit 70 before loading.</td></tr>
           <tr><td>CLI NativeAOT on Windows</td><td>verified</td><td>NativeAOT safe header exits 0; check/show/inductive one-byte smokes exit 70; P/Invoke compiles and publishes.</td></tr>
-          <tr><td>Linux cgroup/RLIMIT path</td><td>verified</td><td>WSL2 NativeAOT safe-header run reports <code>mode=linux-rlimit-as</code>; a blocked FIFO inspection shows a finite <code>Max address space</code> in <code>/proc/&lt;pid&gt;/limits</code>. A finite cgroup is retained and reported alongside RLIMIT when both are available.</td></tr>
+          <tr><td>Linux cgroup/RLIMIT path</td><td>affected</td><td>Finite cgroup memory is now required; WSL2 is ungrouped and must reject before loading. When a finite cgroup is available, RLIMIT is optional defense in depth and the combined mode is reported.</td></tr>
           <tr><td>Native macOS</td><td>unverified</td><td>Fail-closed branch is explicit; native execution remains unverified because this workspace has no macOS host.</td></tr>
-          <tr><td>Load/Core and logical verdicts</td><td>verified</td><td>360/360 Release tests pass; no loader, arena, checker, or export contract changes.</td></tr>
+          <tr><td>Load/Core and logical verdicts</td><td>verified</td><td>Release tests and the no-suppression gate cover the boundary policy; no loader, arena, checker, or export contract changes.</td></tr>
           <tr><td>Docs and conformance protocol</td><td>affected</td><td>F-007 and this cycle state the hard-boundary matrix and unsupported-host rule.</td></tr>
           <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>LeanSharp is a local CLI/kernel with no such shipped surfaces; mobile lifecycle is inapplicable.</td></tr>
           <tr><td>External producers and downstream consumers</td><td>unverified</td><td>No in-repo integration exists; only the documented CLI admission/exit contract was inspected.</td></tr>
