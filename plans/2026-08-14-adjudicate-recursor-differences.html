@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en" data-plan-version="1">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="plan-id" content="2026-08-14-adjudicate-recursor-differences">
+  <meta name="plan-date" content="2026-08-14">
+  <meta name="plan-status" content="approved">
+  <meta name="plan-version" content="1">
+  <meta name="plan-source" content="agent">
+  <title>Adjudicate exported recursor differences</title>
+  <style>
+    :root { color-scheme: light dark; --bg: #f8fafc; --text: #111827; --muted: #4b5563; --line: #d1d5db; --surface: #fff; --accent: #0f766e; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #0b1120; --text: #e5e7eb; --muted: #9ca3af; --line: #374151; --surface: #111827; --accent: #5eead4; } }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 system-ui, sans-serif; }
+    main { max-width: 60rem; min-height: 100vh; box-sizing: border-box; margin: auto; padding: 2rem 1.25rem 4rem; background: var(--surface); }
+    h1, h2 { line-height: 1.25; } h1 { margin-top: 0; border-bottom: 1px solid var(--line); padding-bottom: .5rem; }
+    h2 { margin-top: 2rem; } code, pre { font-family: ui-monospace, monospace; }
+    .meta { display: flex; flex-wrap: wrap; gap: .5rem 1rem; color: var(--muted); }
+    .status { display: inline-block; border: 1px solid var(--accent); border-radius: 999px; padding: .1rem .6rem; color: var(--accent); font-weight: 700; }
+    table { border-collapse: collapse; width: 100%; } th, td { border: 1px solid var(--line); padding: .55rem .65rem; text-align: left; vertical-align: top; }
+    .edit-note { color: var(--muted); font-size: .95rem; }
+  </style>
+</head>
+<body>
+  <main id="plan" data-plan-id="2026-08-14-adjudicate-recursor-differences" data-plan-date="2026-08-14" data-status="approved">
+    <header>
+      <h1>Adjudicate exported recursor differences</h1>
+      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-14">2026-08-14</time></span><span><strong>Status:</strong> <data class="status" value="approved">Approved</data></span><span><strong>Source:</strong> agent</span></p>
+      <p class="edit-note">The plan must be approved and merged before implementation starts. Keep metadata, evidence, status, and the required sections synchronized.</p>
+    </header>
+
+    <section id="objective"><h2>Objective</h2><p>Replace the self-judged recursor equality claim with a bounded, independently adjudicated report. A syntactically differing exported recursor must be classified as annotation-only, corroborated by both kernels, unadjudicated because the reference checker exhausted, or a reference disagreement. The change must not alter recursor admission, generated terms, logical verdicts, or the memory-safety boundary.</p></section>
+    <section id="scope"><h2>Scope</h2><ul>
+      <li>Update <code>src/LeanSharp.Cli/CheckExport.cs</code> to reuse one <code>LeanSharp.Ref.RefChecker</code> for recursor comparison, apply a named per-pair fuel cap, and print four explicit counters instead of treating all non-optimized outcomes as “not defeq.”</li>
+      <li>Add an annotation-blind structural comparison for report classification only. Keep byte identity and optimized-kernel checks unchanged for admission and generated-recursors semantics.</li>
+      <li>Add synthetic export/referee tests for annotation-only, corroborated fold/unfold, reference exhaustion, and exact CLI formatting. Preserve existing optimized/reference tests.</li>
+      <li>Update F-001 and the canonical continuance record so judge provenance and absent-corpus limits are explicit. Reconcile Cycle 13’s stale heading and Cycle 15’s stale executing status, and advance the wiki metadata date.</li>
+    </ul></section>
+    <section id="non-goals"><h2>Non-goals</h2><ul>
+      <li>Do not change recursor generation, inductive-family admission, binder annotations, theorem semantics, export format, or the resource guard.</li>
+      <li>Do not claim a new Init, Lean, Mathlib, or Char corpus result; those exports are absent from this workspace and existing published figures must be labelled as pre-change.</li>
+      <li>Do not turn a reference-kernel false or exhausted result into an automatic conformance bug. Report it with provenance for later triage.</li>
+      <li>Do not change prompt-facing guidance, routing, skills, bootstrap, CI harness integration, or the AI-surface inventory; this is a kernel-reporting change.</li>
+    </ul></section>
+    <section id="steps"><h2>Steps</h2><ol>
+      <li>Validate this proposed plan, promote it to <code>approved</code>, merge the plan-only PR, and branch implementation from the resulting default commit without touching the user’s dirty worktree.</li>
+      <li>Capture the clean baseline build, tests, no-suppression result, and current recursor-report behavior. Record process ids for every build or test process.</li>
+      <li>Implement one reused reference checker with <code>ResetFuel</code> before each pair. Add a report-only annotation-blind comparison that can distinguish annotation-only differences without weakening identity or admission.</li>
+      <li>Add focused synthetic fixtures and exact output assertions. Ensure reference exhaustion is a distinct outcome and never increments either agreement or disagreement.</li>
+      <li>Run the focused and full Release suite, no-suppression and diff checks, plan validation, JIT/NativeAOT safe-header and one-byte-limit smokes, then update evidence and promote the plan to <code>complete</code>.</li>
+      <li>Commit, push, open a non-draft PR with this plan reference, merge it, run post-merge checks from a clean worktree, and remove only task-owned artifacts.</li>
+    </ol></section>
+    <section id="verification"><h2>Verification</h2><ul>
+      <li>Release restore/build pass with zero compiler, analyzer, and nullable warnings and zero errors.</li>
+      <li>Focused recursor/report tests and the full Release solution pass with no skips; the no-suppression gate passes.</li>
+      <li>Every syntactically differing pair has exactly one report outcome: <code>ANNOTATION-ONLY</code>, <code>CORROBORATED</code>, <code>UNADJUDICATED</code>, or <code>DISAGREEMENT</code>.</li>
+      <li>Reference fuel exhaustion is bounded, observable, and never counted as agreement or disagreement. A fold/unfold synthetic pair is corroborated by the reference checker.</li>
+      <li>JIT and NativeAOT safe-header verdict lines remain identical; one-byte memory-limit smokes still reject before loading.</li>
+      <li>Plan validation, plan gate, <code>git diff --check</code>, and the final app-surface review pass. No corpus-scale claim is added because the external corpora are absent.</li>
+    </ul></section>
+    <section id="risk-rollback"><h2>Risk and rollback</h2><p>The reference checker shares the arena and metadata with the optimized checker, so it is an independent reduction strategy, not a second implementation of the whole kernel. A per-pair fuel cap and one reused referee limit cost and retained state. Annotation-blind comparison is report-only and must never affect identity, admission, or generated terms. If the report or performance regresses, revert the implementation PR; there is no persisted data, schema migration, or external state to roll back.</p></section>
+    <section id="affected-surfaces"><h2>Affected surfaces</h2><table><thead><tr><th>Surface or service</th><th>Status</th><th>Required change and verification</th></tr></thead><tbody>
+      <tr><td>CLI recursor report and conformance diagnostics</td><td>affected</td><td>Add four-valued adjudication and exact counters; focused formatting and Release tests.</td></tr>
+      <tr><td>LeanSharp.Ref reference checker</td><td>affected</td><td>Reuse bounded <code>IsDefEq</code>/<code>ResetFuel</code> for every differing pair; exhaustion remains observable.</td></tr>
+      <tr><td>Core recursor generation and logical verdicts</td><td>not affected</td><td>No generated term, admission, or logical-equality path changes; existing inductive and full-suite tests remain the boundary.</td></tr>
+      <tr><td>JIT/NativeAOT packaging and process guard</td><td>affected</td><td>Report code compiles and preserves existing safe-header and one-byte-limit behavior.</td></tr>
+      <tr><td>Conformance protocol, F-001, continuance wiki, and plan</td><td>affected</td><td>State judge provenance, stale-status corrections, synthetic evidence, and absent-corpus limits.</td></tr>
+      <tr><td>External Init, Lean, Mathlib, and Char corpora</td><td>not affected</td><td>No corpus files are shipped or present here; this slice makes no corpus-scale claim or replacement verdict.</td></tr>
+      <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>LeanSharp is a local CLI/kernel with no such shipped product surfaces; mobile lifecycle is inapplicable.</td></tr>
+      <tr><td>Codex, Claude, Gemini/Antigravity guidance and AI-surface inventory</td><td>not affected</td><td>No prompt-facing contract, routing, bootstrap, skill, or harness surface changes.</td></tr>
+    </tbody></table></section>
+    <section id="evidence"><h2>Evidence</h2><ul>
+      <li>At default commit <code>0c0f6ab</code>, <code>CheckExport</code> compares differing recursors with the optimized <code>TypeChecker.IsDefEq</code> only and prints one “defeq/not” split.</li>
+      <li>F-001 records that the judge is the kernel under test, five binder-annotation cases are not defeq questions, and the independent reference check is the honest next measurement.</li>
+      <li><code>LeanSharp.Ref.RefChecker</code> already exposes <code>IsDefEq</code> and <code>ResetFuel</code>; no new runtime dependency is needed.</li>
+      <li>The clean default branch contains synthetic export fixtures and report tests, while the external corpora are absent. Evidence will therefore be synthetic and explicitly bounded.</li>
+      <li>An independent Claude Opus 5 review selected this slice as the cheapest next trust-boundary reduction after the recent runner/allocation cycles.</li>
+    </ul></section>
+    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-14">2026-08-14</time> — proposed after an independent Opus 5 review identified self-judged recursor counts and stale trust-debt documentation as the next measurable gap.</li><li><time datetime="2026-08-14">2026-08-14</time> — approved after plan-contract, scope, risk, and app-surface review; ready for plan-only merge.</li></ul></section>
+  </main>
+</body>
+</html>
