@@ -72,6 +72,7 @@ jobs:
           if ($limitedExit -ne 70 -or -not ($limited -match 'RESOURCE-GUARD rejected')) {
             throw "Windows low-cap run returned $limitedExit instead of the bounded rejection"
           }
+          exit 0
 
       - name: Assert Unix boundary
         if: runner.os != 'Windows'
