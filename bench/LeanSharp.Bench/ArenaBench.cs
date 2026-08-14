@@ -28,6 +28,8 @@ public class ArenaBench
     private ExprId _fvarDeep;
     private ExprId _arg;
     private ExprId _sharedDag;
+    private NameId _levelListName;
+    private LevelId[] _levelListLevels = null!;
     private ExprId[] _instantiateArgs = null!;
     private TypeChecker _checker = null!;
     private int _cacheGeneration;
@@ -42,6 +44,11 @@ public class ArenaBench
 
         _f = _arena.Const(_names.FromParts("f"), ReadOnlySpan<LevelId>.Empty);
         _arg = _arena.Const(_names.FromParts("c"), ReadOnlySpan<LevelId>.Empty);
+
+        _levelListName = _names.FromParts("List");
+        LevelId u = _levels.Param(_names.FromParts("u"));
+        _levelListLevels = [u, _levels.Succ(u), _levels.Succ(_levels.Succ(u))];
+        _arena.Const(_levelListName, _levelListLevels);
 
         // Two spines of equal size. The open one ends in a loose bound variable so that
         // substitution must walk it; the closed one cannot be affected and should be
@@ -105,6 +112,16 @@ public class ArenaBench
         int last = 0;
         for (int i = 0; i < N; i++)
             last = (int)_arena.App(_f, _arena.BVar((uint)(i % 64))).Value;
+        return last;
+    }
+
+    /// <summary>Re-offering an existing universe-level list: the allocation-sensitive hit path.</summary>
+    [Benchmark(OperationsPerInvoke = N)]
+    public int InternExistingLevelLists()
+    {
+        int last = 0;
+        for (int i = 0; i < N; i++)
+            last = (int)_arena.Const(_levelListName, _levelListLevels).Value;
         return last;
     }
 

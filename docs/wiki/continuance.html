@@ -488,6 +488,29 @@
       <p><strong>Completion boundary:</strong> the focused cache/observability filter passed 31 tests, the full Release solution passed all 375 tests with no skips, no warning suppressions were found, and plan validation passed. The external Init, Lean, Mathlib, and Char corpora remain absent, so this cycle makes no corpus-scale claim.</p>
     </section>
 
+    <section id="cycle-19">
+      <h2>Cycle 19 — allocation-free universe-level interning</h2>
+      <p><strong>Status:</strong> complete. The approved plan is <code>plans/2026-08-14-zero-allocation-level-list-interning.html</code>, merged in plan PR #66; implementation started from default commit <code>e6898f9</code>.</p>
+      <p><strong>Reason:</strong> every non-empty <code>ExprArena.InternLevelList</code> lookup copied the caller's span into a short-lived <code>LevelId[]</code> before checking the dictionary. Repeated hits therefore paid allocation and collection cost even though the retained key already existed.</p>
+      <ul>
+        <li>Use the .NET 10 alternate dictionary lookup with a span-aware comparer. Hits compare the caller's span directly; a miss materializes one immutable key array for dictionary retention, exactly as before.</li>
+        <li>Keep the empty-list id-0 sentinel, structural equality, caller-input isolation, and rollback removal behavior unchanged.</li>
+        <li>Add focused identity/rollback tests and a 100,000-operation Release BenchmarkDotNet workload for repeated existing three-level universe lists.</li>
+      </ul>
+      <h3>Verification boundary</h3>
+      <table>
+        <thead><tr><th>surface</th><th>status</th><th>evidence or required verification</th></tr></thead>
+        <tbody>
+          <tr><td>Core <code>ExprArena</code> level-list interning</td><td>complete</td><td>Alternate lookup compiles with zero warnings; focused identity, input-copy, empty-sentinel, and rollback tests pass.</td></tr>
+          <tr><td>Performance and allocation</td><td>complete</td><td>Clean baseline 15.662 ± 1.553 ns and 40 B/op versus implementation 11.481 ± 2.452 ns and 0 B/op for repeated hits; existing hot paths have overlapping intervals.</td></tr>
+          <tr><td>JIT/NativeAOT and memory guard boundary</td><td>complete</td><td>Release build and full tests pass; safe-header verdict lines match; one-byte JIT/AOT rejection smokes exit 70 before loading; NativeAOT publish completes.</td></tr>
+          <tr><td>Load, CLI, resource budgets, export schema</td><td>not affected</td><td>No reader, command-line, schema, or budget contract changes; full solution tests remain the boundary.</td></tr>
+          <tr><td>External Init, Lean, Mathlib, and Char corpora</td><td>unverified</td><td>Those exports are absent from this workspace; this cycle makes no corpus-scale speed or memory claim.</td></tr>
+          <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>LeanSharp is a local CLI/kernel with no such shipped product surfaces; mobile lifecycle is inapplicable.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
     <section id="provenance">
       <h2>Provenance and related memory</h2>
       <ul>
