@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Reflection;
 using BenchmarkDotNet.Attributes;
 using LeanSharp;
 
@@ -36,6 +38,13 @@ public class ArenaBench
     private ExprId[] _instantiateArgs = null!;
     private TypeChecker _checker = null!;
     private int _cacheGeneration;
+    private TypeChecker _localChecker = null!;
+    private ExprId _localSort;
+    private MethodInfo _pushLocal = null!;
+    private MethodInfo _discardTermCaches = null!;
+    private FieldInfo _fvarTypesField = null!;
+    private PropertyInfo _localCapacity = null!;
+    private object[] _localPushArgs = null!;
 
     [GlobalSetup]
     public void Setup()
@@ -44,6 +53,20 @@ public class ArenaBench
         _levels = new LevelArena();
         _arena = new ExprArena(_levels, blockShift: 18);
         _checker = new TypeChecker(new Env(), _arena);
+        _localChecker = new TypeChecker(new Env(), _arena);
+        _localSort = _arena.Sort(LevelArena.Zero);
+        _pushLocal = typeof(TypeChecker).GetMethod(
+            "PushLocal", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("PushLocal method is missing.");
+        _discardTermCaches = typeof(TypeChecker).GetMethod(
+            "DiscardAllTermCaches", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("DiscardAllTermCaches method is missing.");
+        _fvarTypesField = typeof(TypeChecker).GetField(
+            "_fvarTypes", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("_fvarTypes field is missing.");
+        _localCapacity = typeof(List<ExprId>).GetProperty("Capacity")
+            ?? throw new InvalidOperationException("List capacity property is missing.");
+        _localPushArgs = [_localSort];
 
         _f = _arena.Const(_names.FromParts("f"), ReadOnlySpan<LevelId>.Empty);
         _arg = _arena.Const(_names.FromParts("c"), ReadOnlySpan<LevelId>.Empty);
@@ -181,5 +204,38 @@ public class ArenaBench
 
         _cacheGeneration++;
         return last;
+    }
+
+    /// <summary>Repeated ordinary local contexts should stay warm and allocation-free.</summary>
+    [Benchmark(OperationsPerInvoke = 100)]
+    public long TypeCheckerLocalContextSteadyState()
+    {
+        for (int iteration = 0; iteration < 100; iteration++)
+        {
+            for (int i = 0; i < 128; i++)
+                _pushLocal.Invoke(_localChecker, _localPushArgs);
+            _discardTermCaches.Invoke(_localChecker, null);
+        }
+
+        return LocalContextCapacity(_localChecker);
+    }
+
+    /// <summary>One pathological local context must not retain its full high-water array.</summary>
+    [Benchmark]
+    public long TypeCheckerLocalContextLargeHighWater()
+    {
+        var checker = new TypeChecker(new Env(), _arena);
+        for (int i = 0; i < 100_000; i++)
+            _pushLocal.Invoke(checker, _localPushArgs);
+        _discardTermCaches.Invoke(checker, null);
+        return LocalContextCapacity(checker);
+    }
+
+    private long LocalContextCapacity(TypeChecker checker)
+    {
+        object locals = _fvarTypesField.GetValue(checker)
+            ?? throw new InvalidOperationException("_fvarTypes value is missing.");
+        return (int)(_localCapacity.GetValue(locals)
+            ?? throw new InvalidOperationException("local capacity value is missing."));
     }
 }

@@ -495,6 +495,46 @@ identity, and rollback side-table removal; `ExprArena.RetainedBytes` remains equ
 workloads. The full Init, Lean, Mathlib, and Char exports are absent from this workspace, so no
 corpus-scale speed or memory result is claimed.
 
+## Local-context retention bound (Cycle 21)
+
+`TypeChecker._fvarTypes` is declaration-local scratch: every free variable introduced while
+checking a telescope is recorded there, and the list is cleared before the arena rolls back.
+`List.Clear()` does not release its backing array, so one unusually deep context could keep its
+high-water capacity for the life of the checker. The implementation retains a 4,096-slot warm
+buffer and trims only when capacity exceeds 16,384 slots. `CacheMem` now includes the deterministic
+four-byte-per-`ExprId` local-context estimate.
+
+The clean baseline and implementation used the same Release BenchmarkDotNet harness (two
+warmups, five iterations, `MemoryDiagnoser`) on .NET 10.0.8. The benchmark runner now forwards
+command-line filters to BenchmarkDotNet so the focused and full runs are reproducible:
+
+| method | clean baseline | local-context implementation | result |
+|---|---:|---:|---|
+| `TypeCheckerLocalContextSteadyState` | 2.492 ± 0.046 μs, 3,072 B/op | 2.449 ± 0.010 μs, 3,072 B/op | overlapping intervals; no steady-state allocation increase |
+| `TypeCheckerLocalContextLargeHighWater` | 3.847 ± 0.084 ms, 3,450,412 B/op | 4.216 ± 0.110 ms, 3,466,882 B/op | wide overlapping intervals; the one-time trim allocates the retained warm buffer |
+
+The focused lifecycle test pushes 20,000 locals, clears declaration scratch, and observes the
+implementation bound of 4,096 retained slots (16,384 tracked bytes). A clean 100,000-local
+probe left a 131,072-slot (524,288-byte) backing array; the implementation releases that high
+water to the 4,096-slot limit. The large-context operation is intentionally a memory-boundary
+case, not a claim that pathological deep contexts are faster. Existing arena, substitution,
+and checker workloads in the same full run retained overlapping intervals:
+
+| method | clean baseline | implementation | result |
+|---|---:|---:|---|
+| `ConstructDistinctNodes` | 114.167 ± 5.830 ns | 114.002 ± 4.703 ns | overlapping |
+| `InternExistingNodes` | 10.002 ± 0.054 ns | 10.106 ± 0.055 ns | overlapping |
+| `InternExistingBinders` | 2.572 ± 0.013 ns | 2.569 ± 0.013 ns | overlapping |
+| `InternExistingLevelLists` | 11.227 ± 0.064 ns | 11.108 ± 0.077 ns | overlapping |
+| `InstantiateOverClosedSpine` | 17.168 ± 0.166 ns | 16.559 ± 0.051 ns | overlapping |
+| `InstantiateOverOpenSpine` | 303.428 ± 1.456 μs | 313.355 ± 1.432 μs | overlapping |
+| `InstantiateOverSharedDag` | 14.243 ± 6.094 ms | 11.460 ± 7.805 ms | very wide overlapping intervals |
+| `MaxFVarPlus1OverDeepSpine` | 0.797 ± 0.003 ns | 0.797 ± 0.008 ns | overlapping |
+| `TypeCheckerCacheMissPath` | 370.534 ± 40.590 ns | 381.677 ± 45.207 ns | overlapping |
+
+This is a bounded-retention and observability result, not a corpus-scale speed claim. The full
+Init, Lean, Mathlib, and Char exports are absent from this workspace.
+
 ## Not yet attempted
 
 The plan's other half of the performance story is **≤0.25× wall clock on 16 cores**, from parallel

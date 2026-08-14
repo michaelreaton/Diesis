@@ -534,6 +534,30 @@
       </table>
     </section>
 
+    <section id="cycle-21">
+      <h2>Cycle 21 — bound type-checker local-context retention</h2>
+      <p><strong>Status:</strong> complete. The approved plan is <code>plans/2026-08-14-bound-local-context-retention.html</code>, merged in plan PR #71; implementation started from default commit <code>7192527</code>.</p>
+      <p><strong>Reason:</strong> the checker&rsquo;s <code>_fvarTypes</code> list is declaration-local scratch and is cleared before arena rollback, but <code>List.Clear()</code> retains the largest backing array forever. The arena, substitution pools, and four term memo dictionaries already have deterministic high-water policies; this was the remaining unbounded declaration-local buffer.</p>
+      <ul>
+        <li>Keep a 4,096-slot warm local-context buffer and trim only after capacity exceeds 16,384 slots, so ordinary and moderately deep declarations do not reallocate.</li>
+        <li>Report a four-byte-per-<code>ExprId</code> local-context estimate as part of <code>CacheMem</code>, without changing cache entry counts, verdicts, exit codes, or serialized contracts.</li>
+        <li>Cover the lifecycle with focused capacity, retained-byte, free-variable lookup, rollback, and exact-format tests; benchmark steady-state and large high-water contexts with the existing two-warmup/five-iteration harness.</li>
+      </ul>
+      <h3>Verification boundary</h3>
+      <table>
+        <thead><tr><th>surface</th><th>status</th><th>evidence or required verification</th></tr></thead>
+        <tbody>
+          <tr><td>Core <code>TypeChecker</code> local context</td><td>complete</td><td>Focused lifecycle tests pass; 20,000 pushed locals retain at most 4,096 slots and 16,384 tracked bytes after cleanup; lookup is valid before cleanup and absent after it.</td></tr>
+          <tr><td>CacheMem diagnostics and tests</td><td>complete</td><td><code>CacheRetention</code> includes local capacity/bytes and the exact CLI formatting test passes.</td></tr>
+          <tr><td>Performance and allocation</td><td>complete</td><td>Steady-state benchmark is 2.492 ± 0.046 μs baseline versus 2.449 ± 0.010 μs implementation with the same 3,072 B/op; the large one-time trim has wide overlapping timing intervals and is explicitly a retention case. Existing workloads retain overlapping intervals.</td></tr>
+          <tr><td>JIT/NativeAOT and memory guard boundary</td><td>complete</td><td>381 Release tests, zero-warning build, no-suppression and plan gates pass; JIT/NativeAOT safe-header verdict lines agree; one-byte JIT/AOT smokes exit 70 before loading.</td></tr>
+          <tr><td>Load, export schema, reference kernel, and external producers</td><td>not affected</td><td>No reader, schema, serialization, or reference-kernel contract changes; full solution tests remain the boundary.</td></tr>
+          <tr><td>External Init, Lean, Mathlib, and Char corpora</td><td>unverified</td><td>Those exports are absent from this workspace; no corpus-scale memory or speed claim is made.</td></tr>
+          <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>LeanSharp is a local CLI/kernel with no such shipped product surfaces; mobile lifecycle is inapplicable.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
     <section id="provenance">
       <h2>Provenance and related memory</h2>
       <ul>

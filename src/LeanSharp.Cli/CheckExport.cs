@@ -344,6 +344,7 @@ public static class CheckExport
                $"infer {retained.InferBytes / MiB:N1}, " +
                $"defeq {retained.DefEqBytes / MiB:N1}, " +
                $"const-level {retained.ConstLevelBytes / MiB:N1}, " +
+               $"local-context {retained.LocalContextBytes / MiB:N1}, " +
                $"entries {retained.TotalEntries:N0}, " +
                $"high-water {retained.MaxEntries:N0}, " +
                $"evictions {retained.Evictions:N0})";

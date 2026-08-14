@@ -23,7 +23,10 @@ public static class Program
         if (args.Length > 2 && args[0] == "--show")
             return LeanSharp.Cli.ShowConstant.Run(args[1], args[2..]);
 
-        BenchmarkRunner.Run<ArenaBench>();
+        if (args.Length == 0)
+            BenchmarkRunner.Run<ArenaBench>();
+        else
+            BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args);
         return 0;
     }
 

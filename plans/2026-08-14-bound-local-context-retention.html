@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="plan-id" content="2026-08-14-bound-local-context-retention">
   <meta name="plan-date" content="2026-08-14">
-  <meta name="plan-status" content="approved">
+  <meta name="plan-status" content="complete">
   <meta name="plan-version" content="1">
   <meta name="plan-source" content="agent">
   <title>Bound type-checker local-context retention</title>
@@ -24,10 +24,10 @@
   </style>
 </head>
 <body>
-  <main id="plan" data-plan-id="2026-08-14-bound-local-context-retention" data-plan-date="2026-08-14" data-status="approved">
+  <main id="plan" data-plan-id="2026-08-14-bound-local-context-retention" data-plan-date="2026-08-14" data-status="complete">
     <header>
       <h1>Bound type-checker local-context retention</h1>
-      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-14">2026-08-14</time></span><span><strong>Status:</strong> <data class="status" value="approved">Approved</data></span><span><strong>Source:</strong> agent</span></p>
+      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-14">2026-08-14</time></span><span><strong>Status:</strong> <data class="status" value="complete">Complete</data></span><span><strong>Source:</strong> agent</span></p>
       <p class="edit-note">Generated from the shared HTML plan template. Edit this file directly; keep metadata, status, evidence, and the required sections current.</p>
     </header>
 
@@ -79,7 +79,7 @@
       <li>The production plan uses a conservative 4,096-slot limit with a 16,384-slot trim threshold to preserve speed for contexts up to the hysteresis boundary while reducing pathological retention to 16 KiB of <code>ExprId</code> storage.</li>
       <li>Raw probe/build artifacts are throwaway and are not part of the plan or implementation branch.</li>
     </ul></section>
-    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-14">2026-08-14</time> — created from the clean <code>origin/main</code> audit; proposed after source review, independent Gemini review, and directional retention/speed probes.</li><li><time datetime="2026-08-14">2026-08-14</time> — approved after reviewing the lifecycle invariant, hysteresis tradeoff, affected surfaces, rollback path, and explicit release/AOT/safety gates.</li></ul></section>
+    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-14">2026-08-14</time> — created from the clean <code>origin/main</code> audit; proposed after source review, independent Gemini review, and directional retention/speed probes.</li><li><time datetime="2026-08-14">2026-08-14</time> — approved after reviewing the lifecycle invariant, hysteresis tradeoff, affected surfaces, rollback path, and explicit release/AOT/safety gates.</li><li><time datetime="2026-08-14">2026-08-14</time> — executing from merged plan commit <code>7192527</code>; implementation and release-boundary verification in progress.</li><li><time datetime="2026-08-14">2026-08-14</time> — complete: 4,096-slot local-context retention cap with 16,384-slot hysteresis, CacheMem reporting, lifecycle tests/benchmarks, 381 Release tests, zero-warning build, no-suppression/plan gates, full benchmark comparison, JIT/NativeAOT agreement, and one-byte JIT/AOT rejection smokes passed.</li></ul></section>
   </main>
 </body>
 </html>
