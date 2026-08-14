@@ -1016,6 +1016,18 @@ public static class CheckExport
         long grown = file.Exprs.Count - loadedNodes;
         Console.WriteLine($"Arena     {file.Exprs.Count,7:N0}   nodes ({loadedNodes:N0} loaded, " +
                           $"{grown:N0} created while checking, {(double)grown / Math.Max(loadedNodes, 1):F1}x)");
+        ArenaRetention retained = file.Exprs.RetainedBytes;
+        Console.WriteLine($"ArenaMem  {retained.TrackedBytes / (1024.0 * 1024),7:N1}   MB tracked retained " +
+                          $"(nodes {retained.NodeBlockBytes / (1024.0 * 1024):N1}, " +
+                          $"maxFVar {retained.MaxFVarBlockBytes / (1024.0 * 1024):N1}, " +
+                          $"intern {retained.InternSlotBytes / (1024.0 * 1024):N1})");
+        Console.WriteLine($"  retained side tables {retained.LevelSideTableBytes / (1024.0 * 1024):N1} MB, " +
+                          $"literals {retained.LiteralSideTableBytes / (1024.0 * 1024):N1} MB, " +
+                          $"binder estimate {retained.BinderNameDictionaryBytes / (1024.0 * 1024):N1} MB, " +
+                          $"spare {retained.SpareBlockBytes / (1024.0 * 1024):N1} MB");
+        GCMemoryInfo gc = GC.GetGCMemoryInfo();
+        Console.WriteLine($"GC        {gc.HeapSizeBytes / (1024.0 * 1024):N1}   MB heap, " +
+                          $"{gc.FragmentedBytes / (1024.0 * 1024):N1} MB fragmented");
         Console.WriteLine($"Memory    {System.Environment.WorkingSet / (1024 * 1024),7:N0}   MB working set" +
                           $"  (server GC: {System.Runtime.GCSettings.IsServerGC})");
 
@@ -1042,7 +1054,8 @@ public static class CheckExport
         Console.WriteLine($"  calls: Traverse {Subst.TraverseCalls:N0} (pool miss {Subst.TraverseFallbackCalls:N0}), " +
                           $"Instantiate1 {Subst.Instantiate1Calls:N0}, " +
                           $"InternLevelList {file.Exprs.InternLevelListCalls:N0}, " +
-                          $"arena blocks {file.Exprs.BlocksAllocated:N0}");
+                          $"arena blocks {file.Exprs.BlocksAllocated:N0} " +
+                          $"(reused {file.Exprs.BlocksReused:N0}, intern resizes {file.Exprs.InternResizes:N0})");
         Console.WriteLine($"  memo: Traverse hits {Subst.TraverseMemoHits:N0}, " +
                           $"instantiate hits {Subst.InstantiateMemoHits:N0}, " +
                           $"Instantiate1 hits {Subst.Instantiate1MemoHits:N0}, " +

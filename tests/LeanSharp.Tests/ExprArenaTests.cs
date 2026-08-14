@@ -7,11 +7,11 @@ namespace LeanSharp.Tests;
 
 public sealed class ExprArenaTests
 {
-    private static (ExprArena Arena, LevelArena Levels, NameTable Names) Setup()
+    private static (ExprArena Arena, LevelArena Levels, NameTable Names) Setup(int blockShift = 16)
     {
         var names = new NameTable();
         var levels = new LevelArena();
-        return (new ExprArena(levels), levels, names);
+        return (new ExprArena(levels, blockShift: blockShift), levels, names);
     }
 
     [Fact]
@@ -139,6 +139,24 @@ public sealed class ExprArenaTests
 
         ExprId mono = a.Const(names.FromParts("Nat"), ReadOnlySpan<LevelId>.Empty);
         Assert.Equal(ExprTraits.None, a.Flags(mono));
+    }
+
+    [Fact]
+    public void Max_free_variable_cache_follows_chunked_nodes()
+    {
+        (ExprArena a, _, _) = Setup(blockShift: 8);
+
+        ExprId fvar = a.FVar(9);
+        ExprId app = a.App(fvar, a.BVar(0));
+        Assert.Equal(10u, a.MaxFVarPlus1(fvar));
+        Assert.Equal(10u, a.MaxFVarPlus1(app));
+
+        ExprArena.ArenaMark mark = a.Mark();
+        ExprId later = a.App(a.FVar(42), app);
+        Assert.Equal(43u, a.MaxFVarPlus1(later));
+        a.RollbackTo(mark);
+        Assert.Throws<ArgumentOutOfRangeException>(() => a.MaxFVarPlus1(later));
+        Assert.Equal(10u, a.MaxFVarPlus1(app));
     }
 
     [Fact]
@@ -326,6 +344,75 @@ public sealed class ExprArenaTests
 
         // And the terms from before the first mark are still themselves.
         for (int i = 0; i < 100; i++) Assert.True(Shape(a, names, levels, i).Value < steady);
+    }
+
+    [Fact]
+    public void Large_rollback_releases_side_blocks_and_shrinks_intern_capacity()
+    {
+        (ExprArena a, _, _) = Setup(blockShift: 8);
+        ExprArena.ArenaMark mark = a.Mark();
+
+        for (uint i = 0; i < 50_000; i++) _ = a.BVar(i);
+        ArenaRetention high = a.RetainedBytes;
+        a.RollbackTo(mark);
+        ArenaRetention first = a.RetainedBytes;
+
+        for (uint i = 50_000; i < 100_000; i++) _ = a.BVar(i);
+        a.RollbackTo(mark);
+        ArenaRetention second = a.RetainedBytes;
+
+        Assert.Equal(0, a.Count);
+        Assert.True(high.NodeBlockBytes > 0);
+        Assert.Equal(0, first.NodeBlockBytes);
+        Assert.Equal(0, first.MaxFVarBlockBytes);
+        Assert.True(first.SpareBlockBytes > 0);
+        Assert.True(first.InternSlotBytes < high.InternSlotBytes / 4);
+        Assert.Equal(first.TrackedBytes, second.TrackedBytes);
+        Assert.True(a.InternResizes > 0);
+    }
+
+    [Fact]
+    public void One_released_block_pair_is_reused_without_small_rollback_resizes()
+    {
+        (ExprArena a, _, _) = Setup(blockShift: 8);
+        ExprArena.ArenaMark mark = a.Mark();
+        for (uint i = 0; i < 128; i++) _ = a.BVar(i);
+        a.RollbackTo(mark);
+
+        long allocated = a.BlocksAllocated;
+        long resizes = a.InternResizes;
+        for (uint i = 128; i < 256; i++) _ = a.BVar(i);
+
+        Assert.Equal(allocated, a.BlocksAllocated);
+        Assert.Equal(1, a.BlocksReused);
+        Assert.Equal(resizes, a.InternResizes);
+
+        for (uint i = 256; i < 656; i++) _ = a.BVar(i);
+        ExprArena.ArenaMark kept = a.Mark();
+        for (uint i = 656; i < 756; i++) _ = a.BVar(i);
+        a.RollbackTo(kept);
+        Assert.Equal(4096L * 4, a.RetainedBytes.InternSlotBytes);
+    }
+
+    [Fact]
+    public void Large_rollback_trims_literal_and_binder_side_tables()
+    {
+        (ExprArena a, _, NameTable names) = Setup(blockShift: 8);
+        ExprId type = a.Sort(LevelArena.Zero);
+        ExprArena.ArenaMark mark = a.Mark();
+
+        for (int i = 0; i < 5_000; i++)
+        {
+            _ = a.StrLit($"literal-{i}");
+            _ = a.Lam(names.FromParts("x", i.ToString()), type, a.BVar((uint)i));
+        }
+
+        ArenaRetention high = a.RetainedBytes;
+        a.RollbackTo(mark);
+        ArenaRetention low = a.RetainedBytes;
+
+        Assert.True(high.LiteralSideTableBytes > low.LiteralSideTableBytes);
+        Assert.True(high.BinderNameDictionaryBytes > low.BinderNameDictionaryBytes);
     }
 
     [Fact]

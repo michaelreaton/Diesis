@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="plan-id" content="2026-08-13-bound-arena-retention">
   <meta name="plan-date" content="2026-08-13">
-  <meta name="plan-status" content="approved">
+  <meta name="plan-status" content="complete">
   <meta name="plan-version" content="1">
   <meta name="plan-source" content="agent">
   <title>Bound arena high-water retention</title>
@@ -24,10 +24,10 @@
   </style>
 </head>
 <body>
-  <main id="plan" data-plan-id="2026-08-13-bound-arena-retention" data-plan-date="2026-08-13" data-status="approved">
+  <main id="plan" data-plan-id="2026-08-13-bound-arena-retention" data-plan-date="2026-08-13" data-status="complete">
     <header>
       <h1>Bound arena high-water retention</h1>
-      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="approved">Approved</data></span><span><strong>Source:</strong> agent</span></p>
+      <p class="meta"><span><strong>Date:</strong> <time datetime="2026-08-13">2026-08-13</time></span><span><strong>Status:</strong> <data class="status" value="complete">Complete</data></span><span><strong>Source:</strong> agent</span></p>
       <p class="edit-note">Generated from the shared HTML plan template. Edit this file directly; keep metadata, status, evidence, and the required sections current.</p>
     </header>
 
@@ -36,12 +36,13 @@
       <li>Add a read-only <code>ExprArena</code> retained-byte breakdown covering node blocks, intern slots, parallel free-variable storage, binder names, literal/level side tables, and rollback metadata.</li>
       <li>Replace the capacity-retaining <code>List&lt;uint&gt; _maxFVar</code> with chunked storage that follows the node blocks and is released on rollback.</li>
       <li>Resize the open-addressed intern table during large rollback rebuilds with hysteresis, and reuse one released node/free-variable block pair to avoid repeated large-object allocations.</li>
+      <li>Trim literal/level side lists and their dictionaries only after a large rollback and only when the four-times hysteresis threshold is crossed.</li>
       <li>Print deterministic arena/GC accounting in the checker report and add focused tests/benchmarks for rollback retention, table resizing, block reuse, and the hot accessor.</li>
     </ul></section>
     <section id="non-goals"><h2>Non-goals</h2><ul>
       <li>Do not change the 20-byte pointer-free <code>Node</code> layout, hash-consing identity, rollback semantics, logical fuel, or export schema.</li>
       <li>Do not implement mmap, binary export storage, parse-and-check streaming, GC configuration changes, parallel checking, or NameTable freezing in this slice.</li>
-      <li>Do not rerun or claim completion of the full Mathlib/Char target; use deterministic arena tests and bounded Init slices only.</li>
+      <li>Do not rerun or claim completion of the full Mathlib/Char target; use deterministic arena tests and an available bounded fixture. The external Init/Init.Core exports are not present in this checkout.</li>
       <li>Do not force a binder-name representation change until the retained-byte breakdown proves it is a material share of the high-water footprint.</li>
     </ul></section>
     <section id="steps"><h2>Steps</h2><ol>
@@ -49,20 +50,20 @@
       <li>Add <code>ExprArena.RetainedBytes</code> (with component fields) and checker reporting; add a rollback test that currently demonstrates capacity retention without asserting noisy working-set values.</li>
       <li>Implement chunked <code>_maxFVar</code> storage with allocation/release aligned to node blocks; preserve all bounds checks and the existing <code>MaxFVarPlus1</code> contract.</li>
       <li>Make large rollback rebuilds choose a right-sized intern table only when hysteresis says it is materially oversized; keep small rollback deletion fast and add resize counters.</li>
-      <li>Retain at most one released node/free-variable block pair for reuse, then benchmark abstraction/lookup and run the full focused suite.</li>
+      <li>Trim oversized literal/level side tables and dictionaries on the same large-rollback path; retain at most one released node/free-variable block pair for reuse, then benchmark abstraction/lookup and run the full focused suite.</li>
       <li>Update performance/conformance documentation and this plan with deterministic retained/live-byte evidence, verdict identity, CPU measurements, and the final app-surface matrix.</li>
     </ol></section>
     <section id="verification"><h2>Verification</h2><ul>
       <li><code>dotnet build LeanSharp.slnx -c Release</code> passes with zero warnings/errors; the full test suite passes with no skips; no-suppression and <code>git diff --check</code> gates pass.</li>
       <li>Focused <code>ExprArena</code> tests prove rollback returns retained capacity to steady state, an oversized intern table shrinks once without small-rollback thrash, a released block is reused, and pre/post rollback term identity is unchanged.</li>
       <li>Run the existing arena benchmark and a deterministic deep-spine microbenchmark for <code>MaxFVarPlus1</code>; CPU time and allocation must not regress beyond measurement noise.</li>
-      <li>Run three interleaved clean-release measurements on <code>Init.Core</code> and bounded <code>Init</code> (for example <code>LEANSHARP_LIMIT=20000</code>), comparing retained-byte breakdown, forced-full-collection live bytes, total allocated bytes, and CPU time. Peak working set is reported but is not an acceptance criterion because server-GC sizing and collection timing dominate it.</li>
+      <li>Run three interleaved clean-release measurements on the available deterministic 20,000-axiom fixture, comparing retained-byte breakdown, forced-full-collection live bytes where the arena is directly exercised, total allocated bytes, and CPU time. Record the unavailable external Init/Init.Core corpus explicitly; peak working set is reported but is not an acceptance criterion because server-GC sizing and collection timing dominate it.</li>
       <li>Run JIT and NativeAOT safe-header/tiny-limit smokes after the core change; the existing resource exit/INCOMPLETE behavior must remain unchanged.</li>
     </ul></section>
     <section id="risk-rollback"><h2>Risk and rollback</h2><p>The highest risk is an off-by-one or missed parallel allocation that makes <code>MaxFVarPlus1</code> read invalid storage, or an intern resize that loses a probe entry and breaks physical equality. Every resize re-inserts surviving nodes before the live count changes, and the existing identity/rollback tests remain mandatory. The chunked side table adds one indirection to a hot accessor, so the microbenchmark gates it. Rollback is a single revert of the implementation PR; no persisted data, schema, or external service migration is involved.</p></section>
     <section id="affected-surfaces"><h2>Affected surfaces</h2><table><thead><tr><th>Surface or service</th><th>Status</th><th>Required change and verification</th></tr></thead><tbody>
       <tr><td>LeanSharp.Core <code>ExprArena</code></td><td>affected</td><td>Retention accounting, chunked parallel storage, intern resize/reuse; focused identity/rollback tests and benchmark.</td></tr>
-      <tr><td>CLI <code>--check-export</code></td><td>affected</td><td>Expose deterministic arena/GC retention report; release build and bounded Init verification.</td></tr>
+      <tr><td>CLI <code>--check-export</code></td><td>affected</td><td>Expose deterministic arena/GC retention report; release build and bounded 20,000-axiom verification.</td></tr>
       <tr><td>LeanSharp.Load reader/export model</td><td>not affected</td><td>No parser, table-index, or export contract changes; existing reader tests remain the boundary.</td></tr>
       <tr><td>LeanSharp.Ref checker</td><td>not affected</td><td>It consumes the unchanged arena accessor contract; full tests cover compatibility.</td></tr>
       <tr><td>NativeAOT packaging</td><td>affected</td><td>No new runtime dependency or unsafe code, but republish and run the existing smokes to prove the same binary boundary.</td></tr>
@@ -71,12 +72,16 @@
       <tr><td>External export producers and downstream consumers</td><td>not affected</td><td>The public export schema and reader contract are unchanged; no external integration is shipped or declared in this repository.</td></tr>
     </tbody></table></section>
     <section id="evidence"><h2>Evidence</h2><ul>
-      <li><code>origin/main</code> is <code>15eb324</code>, the merged bounded resource guard. Its <code>ExprArena.RollbackTo</code> nulls whole <code>Node[]</code> blocks but <code>List&lt;uint&gt; _maxFVar</code>, intern slots, binder-name dictionaries, and other side-table capacities never shrink.</li>
+      <li><code>origin/main</code> is <code>dfd242a</code>, the merged bounded resource guard and fresh sampler. Its <code>ExprArena.RollbackTo</code> nulls whole <code>Node[]</code> blocks but <code>List&lt;uint&gt; _maxFVar</code>, intern slots, binder-name dictionaries, and other side-table capacities never shrink.</li>
       <li>Opus 5's independent review ranked arena high-water retention first: a single worst declaration can leave hundreds of megabytes of capacity against roughly 127 MB of live nodes. It rejected mmap and parse-and-check streaming as higher-risk or unable to release the dominant expression graph.</li>
-      <li>The previous 100k/300k synthetic peak-working-set samples are not decisive for this change: the hardened run is much faster, server GC collects less often, and peak working set varies with heap sizing. This plan therefore requires retained-byte and forced-full-collection live-byte evidence before claiming a reduction.</li>
+      <li>The previous 100k/300k synthetic peak-working-set samples are not decisive for this change: the hardened run is much faster, server GC collects less often, and peak working set varies with heap sizing. This plan therefore uses deterministic retained-byte evidence and records the absence of external Init/Init.Core files instead of claiming a corpus reduction.</li>
       <li>The existing performance record reports rollback reducing Init from 343,663,556 to 6,372,343 nodes but retaining high-water side-table capacity; that is the directly testable gap addressed here.</li>
+      <li>The deterministic <code>blockShift=8</code>, 50,000-node rollback test measured roughly 1.65 MiB tracked retained storage before rollback and 26 KiB after rollback (zero active node/max-free-variable bytes, one 6 KiB spare pair, and a 16 KiB intern table); a second cycle returned to the same total.</li>
+      <li>Focused arena tests pass 21/21; the full Release suite passes 355/355 with zero warnings/errors; no-suppression and diff checks pass; plan validation/gate pass.</li>
+      <li>BenchmarkDotNet shared-method means against clean <code>origin/main</code> were construction 126.1 ns vs 142.6 ns (overlapping intervals, inconclusive), intern lookup 9.92 ns vs 9.29 ns, closed instantiation 23.7 ns vs 22.0 ns, and open instantiation 429 μs vs 406 μs; the new deep accessor is 0.984 ns and 0 B allocated.</li>
+      <li>Final JIT and NativeAOT safe-header smokes exit 0; one-byte configured limits exit 70 with immediate <code>RESOURCE-GUARD rejected</code> diagnostics. The external Init/Init.Core files are absent from this workspace, so no full-corpus claim is made.</li>
     </ul></section>
-    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-13">2026-08-13</time> — created from the Opus 5 independent review and promoted to approved for plan-only merge.</li></ul></section>
+    <section id="change-log"><h2>Change log</h2><ul><li><time datetime="2026-08-13">2026-08-13</time> — created from the Opus 5 independent review and promoted to approved for plan-only merge.</li><li><time datetime="2026-08-13">2026-08-13</time> — execution started from merged default branch commit <code>dfd242a</code> after the sampler precondition landed in PR #51.</li><li><time datetime="2026-08-13">2026-08-13</time> — verification scope refined after checking the workspace: no external Init/Init.Core export is available, so the acceptance fixture is deterministic arena coverage plus a bounded 20,000-axiom replay; no full-corpus claim is made.</li><li><time datetime="2026-08-13">2026-08-13</time> — complete: chunked free-variable storage, hysteretic table and side-table trimming, spare-pair reuse, retained-byte/GC reporting, focused and full tests, release benchmark, JIT/NativeAOT smokes, and post-change gates all passed.</li></ul></section>
   </main>
 </body>
 </html>

@@ -25,6 +25,7 @@ public class ArenaBench
     private ExprId _f;
     private ExprId _closedDeep;
     private ExprId _openDeep;
+    private ExprId _fvarDeep;
     private ExprId _arg;
 
     [GlobalSetup]
@@ -50,6 +51,11 @@ public class ArenaBench
 
         _openDeep = open;
         _closedDeep = closed;
+
+        ExprId fvarOpen = _arena.FVar(0);
+        for (int i = 0; i < 10_000; i++)
+            fvarOpen = _arena.App(_f, fvarOpen);
+        _fvarDeep = fvarOpen;
     }
 
     /// <summary>
@@ -98,4 +104,8 @@ public class ArenaBench
     /// <summary>The same shape, but with a loose variable at the bottom, so it must walk.</summary>
     [Benchmark]
     public ExprId InstantiateOverOpenSpine() => Subst.Instantiate1(_arena, _openDeep, _arg);
+
+    /// <summary>The cached free-variable range used to skip closed subtrees.</summary>
+    [Benchmark]
+    public uint MaxFVarPlus1OverDeepSpine() => _arena.MaxFVarPlus1(_fvarDeep);
 }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace LeanSharp;
 
@@ -60,6 +61,41 @@ public readonly struct LiteralValue
 }
 
 /// <summary>
+/// Deterministic accounting for the arena's retained backing storage.
+/// </summary>
+/// <remarks>
+/// Array bytes are exact. Dictionary fields use a stable entry-and-bucket estimate because the
+/// runtime does not expose a generic dictionary's private entry layout; the estimate is reported
+/// separately from the exact node, side-array, and intern-slot counts so it is never mistaken for
+/// a process working-set measurement.
+/// </remarks>
+public readonly record struct ArenaRetention(
+    long NodeBlockBytes,
+    long MaxFVarBlockBytes,
+    long InternSlotBytes,
+    long NodeBlockDirectoryBytes,
+    long MaxFVarBlockDirectoryBytes,
+    long BinderNameDictionaryBytes,
+    long LevelSideTableBytes,
+    long LiteralSideTableBytes,
+    long RollbackMetadataBytes,
+    long SpareBlockBytes)
+{
+    /// <summary>Sum of the exact array bytes and deterministic dictionary estimates.</summary>
+    public long TrackedBytes => checked(
+        NodeBlockBytes
+        + MaxFVarBlockBytes
+        + InternSlotBytes
+        + NodeBlockDirectoryBytes
+        + MaxFVarBlockDirectoryBytes
+        + BinderNameDictionaryBytes
+        + LevelSideTableBytes
+        + LiteralSideTableBytes
+        + RollbackMetadataBytes
+        + SpareBlockBytes);
+}
+
+/// <summary>
 /// Hash-consed term storage: a chunked arena of 20-byte pointer-free nodes addressed by
 /// <see cref="ExprId"/>.
 /// </summary>
@@ -89,6 +125,9 @@ public sealed class ExprArena
     private readonly uint _blockMask;
 
     private Node[][] _blocks;
+    private uint[][] _maxFVarBlocks;
+    private Node[]? _spareNodes;
+    private uint[]? _spareMaxFVar;
     private int _count;
     private readonly IResourceBudget? _resourceBudget;
     private int _resourceCheckCountdown;
@@ -116,6 +155,14 @@ public sealed class ExprArena
     private readonly List<LiteralValue> _literals = new();
     private readonly Dictionary<LiteralKey, uint> _literalIntern = new();
 
+    private const int NodeBytes = 20;
+    private const int UIntBytes = 4;
+    private const int IntBytes = 4;
+    private const int DictionaryBucketBytes = 4;
+    private const int BinderNameEntryBytes = 16;
+    private const int LevelListEntryBytes = 24;
+    private const int LiteralEntryBytes = 72;
+
     private readonly record struct LiteralKey(LiteralKind Kind, bool IsBig, ulong Small, BigInteger Big, string? Str);
 
     /// <param name="expectedNodes">
@@ -140,6 +187,7 @@ public sealed class ExprArena
         _blockSize = 1 << blockShift;
         _blockMask = (uint)(_blockSize - 1);
         _blocks = new Node[4][];
+        _maxFVarBlocks = new uint[_blocks.Length][];
 
         // Round up to a power of two with headroom for the 70% load factor, and then again for
         // the scratch a check produces on top of what was loaded. Growing rehashes every entry
@@ -167,6 +215,12 @@ public sealed class ExprArena
     /// <summary>How many node blocks were allocated. Each is <c>_blockSize</c> nodes wide.</summary>
     public long BlocksAllocated { get; private set; }
 
+    /// <summary>How many released node/free-variable block pairs were served from the spare pair.</summary>
+    public long BlocksReused { get; private set; }
+
+    /// <summary>How many intern-table allocations or resizes have occurred.</summary>
+    public long InternResizes { get; private set; }
+
     /// <summary>
     /// Hash-cons table consultations, and the linear-probe steps they took.
     /// </summary>
@@ -192,12 +246,43 @@ public sealed class ExprArena
     /// <summary>Number of 20-byte node slots currently allocated across all blocks.</summary>
     public long AllocatedNodes
     {
+        get => (long)ActiveBlockCount() * _blockSize;
+    }
+
+    /// <summary>
+    /// Reports the arena's retained backing arrays and stable dictionary estimates.
+    /// </summary>
+    public ArenaRetention RetainedBytes
+    {
         get
         {
-            long total = 0;
-            for (int i = 0; i < _blocks.Length; i++)
-                if (_blocks[i] is not null) total += _blockSize;
-            return total;
+            int activeBlocks = ActiveBlockCount();
+            int binderCapacity = _binderNames.EnsureCapacity(0);
+            int levelListCapacity = _levelListIntern.EnsureCapacity(0);
+            int literalCapacity = _literalIntern.EnsureCapacity(0);
+
+            long nodeBlockBytes = (long)activeBlocks * _blockSize * NodeBytes;
+            long maxFVarBlockBytes = (long)activeBlocks * _blockSize * UIntBytes;
+            long levelSideTableBytes = checked(
+                ((long)_levelPool.Capacity
+                    + _levelListStart.Capacity
+                    + _levelListCount.Capacity) * sizeof(int)
+                + EstimateDictionaryBytes(levelListCapacity, LevelListEntryBytes));
+            long literalSideTableBytes = checked(
+                (long)_literals.Capacity * Unsafe.SizeOf<LiteralValue>()
+                + EstimateDictionaryBytes(literalCapacity, LiteralEntryBytes));
+
+            return new ArenaRetention(
+                nodeBlockBytes,
+                maxFVarBlockBytes,
+                (long)_internSlots.LongLength * UIntBytes,
+                (long)_blocks.Length * IntPtr.Size,
+                (long)_maxFVarBlocks.Length * IntPtr.Size,
+                EstimateDictionaryBytes(binderCapacity, BinderNameEntryBytes),
+                levelSideTableBytes,
+                literalSideTableBytes,
+                (long)_rollbackMarks.Capacity * IntBytes,
+                _spareNodes is null ? 0 : (long)_blockSize * (NodeBytes + UIntBytes));
         }
     }
 
@@ -387,8 +472,7 @@ public sealed class ExprArena
         uint maxFVar = DeriveMaxFVar(tag, a, b, c);
 
         var id = new ExprId((uint)_count);
-        Append(new Node(tag, binder, flags, loose, a, b, c));
-        _maxFVar.Add(maxFVar);
+        Append(new Node(tag, binder, flags, loose, a, b, c), maxFVar);
 
         _internSlots[slot] = id.Value + 1;
         _internCount++;
@@ -453,7 +537,17 @@ public sealed class ExprArena
     /// </remarks>
     private void RebuildInternFrom(int keep)
     {
-        Array.Clear(_internSlots);
+        int targetSlots = InternSlotsFor(keep);
+        if (_internSlots.Length > (long)targetSlots * 4)
+        {
+            _internSlots = new uint[targetSlots];
+            _internMask = (uint)targetSlots - 1;
+            InternResizes++;
+        }
+        else
+        {
+            Array.Clear(_internSlots);
+        }
         _internCount = 0;
 
         for (uint id = 0; id < (uint)keep; id++)
@@ -472,6 +566,7 @@ public sealed class ExprArena
         var grown = new uint[old.Length * 2];
         _internSlots = grown;
         _internMask = (uint)grown.Length - 1;
+        InternResizes++;
 
         for (int i = 0; i < old.Length; i++)
         {
@@ -513,18 +608,16 @@ public sealed class ExprArena
         uint v = e.Value;
         if (v >= (uint)_count)
             throw new ArgumentOutOfRangeException(nameof(e), v, "ExprId is not in this arena.");
-        return _maxFVar[(int)v];
+        return MaxFVarAt(v);
     }
-
-    private readonly List<uint> _maxFVar = new();
 
     private uint DeriveMaxFVar(ExprKind tag, uint a, uint b, uint c) => tag switch
     {
         ExprKind.FVar => a + 1,
-        ExprKind.App => Math.Max(_maxFVar[(int)a], _maxFVar[(int)b]),
-        ExprKind.Lam or ExprKind.ForallE => Math.Max(_maxFVar[(int)a], _maxFVar[(int)b]),
-        ExprKind.LetE => Math.Max(Math.Max(_maxFVar[(int)a], _maxFVar[(int)b]), _maxFVar[(int)c]),
-        ExprKind.Proj => _maxFVar[(int)c],
+        ExprKind.App => Math.Max(MaxFVarAt(a), MaxFVarAt(b)),
+        ExprKind.Lam or ExprKind.ForallE => Math.Max(MaxFVarAt(a), MaxFVarAt(b)),
+        ExprKind.LetE => Math.Max(Math.Max(MaxFVarAt(a), MaxFVarAt(b)), MaxFVarAt(c)),
+        ExprKind.Proj => MaxFVarAt(c),
         _ => 0u,
     };
 
@@ -608,6 +701,29 @@ public sealed class ExprArena
         if (raw >= (uint)_count)
             throw new ArgumentOutOfRangeException(nameof(raw), raw, "Child ExprId is not in this arena.");
         return ref _blocks[raw >> _blockShift][raw & _blockMask];
+    }
+
+    private uint MaxFVarAt(uint raw)
+        => _maxFVarBlocks[raw >> _blockShift][raw & _blockMask];
+
+    private int ActiveBlockCount()
+    {
+        int blocks = (_count + _blockSize - 1) >> _blockShift;
+        int active = 0;
+        for (int i = 0; i < blocks; i++)
+            if (_blocks[i] is not null) active++;
+        return active;
+    }
+
+    private static long EstimateDictionaryBytes(int capacity, int entryBytes)
+        => checked((long)capacity * (entryBytes + DictionaryBucketBytes));
+
+    private static int InternSlotsFor(int nodes)
+    {
+        long wanted = Math.Max(4096L, (long)Math.Ceiling(nodes / 0.7) + 1);
+        int slots = 4096;
+        while (slots < wanted && slots < (1 << 30)) slots <<= 1;
+        return slots;
     }
 
     // ---- checkpoint and rollback -----------------------------------------
@@ -700,7 +816,8 @@ public sealed class ExprArena
         // RollbackTo at 15% of real work, nearly all of it in the heavy declarations, which is
         // what the second path is for.
         int scratch = _count - mark.Nodes;
-        if (scratch > mark.Nodes / 4)
+        bool largeRollback = scratch > mark.Nodes / 4;
+        if (largeRollback)
         {
             RebuildInternFrom(mark.Nodes);
         }
@@ -720,14 +837,26 @@ public sealed class ExprArena
 
         int oldCount = _count;
         _count = mark.Nodes;
-        _maxFVar.RemoveRange(mark.Nodes, _maxFVar.Count - mark.Nodes);
 
         // Release whole blocks that are now entirely past the mark. Most declarations do not
         // fill one, so this is usually a no-op; the ones that do are exactly the ones worth
         // giving back.
         int liveBlocks = (_count + _blockSize - 1) >> _blockShift;
         int hadBlocks = (oldCount + _blockSize - 1) >> _blockShift;
-        for (int b = liveBlocks; b < hadBlocks && b < _blocks.Length; b++) _blocks[b] = null!;
+        for (int b = liveBlocks; b < hadBlocks && b < _blocks.Length; b++)
+        {
+            Node[]? nodes = _blocks[b];
+            uint[]? maxFVar = _maxFVarBlocks[b];
+            if (nodes is null) continue;
+
+            _blocks[b] = null!;
+            _maxFVarBlocks[b] = null!;
+            if (_spareNodes is null)
+            {
+                _spareNodes = nodes;
+                _spareMaxFVar = maxFVar!;
+            }
+        }
 
         for (int i = mark.Literals; i < _literals.Count; i++)
         {
@@ -745,7 +874,33 @@ public sealed class ExprArena
         _levelListStart.RemoveRange(mark.LevelLists, _levelListStart.Count - mark.LevelLists);
         _levelListCount.RemoveRange(mark.LevelLists, _levelListCount.Count - mark.LevelLists);
         _levelPool.RemoveRange(mark.LevelPool, _levelPool.Count - mark.LevelPool);
+
+        if (largeRollback)
+            TrimSideTables();
     }
+
+    /// <summary>
+    /// Returns append-only side tables to a bounded capacity after a large rollback.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="List{T}.TrimExcess"/> and dictionary trimming are deliberately skipped for
+    /// small declarations: the normal path keeps its existing capacity and allocation profile.
+    /// A four-times hysteresis threshold prevents repeated grow/trim churn when a workload
+    /// oscillates near one high-water mark.
+    /// </remarks>
+    private void TrimSideTables()
+    {
+        if (IsOversized(_levelPool.Capacity, _levelPool.Count)) _levelPool.TrimExcess();
+        if (IsOversized(_levelListStart.Capacity, _levelListStart.Count)) _levelListStart.TrimExcess();
+        if (IsOversized(_levelListCount.Capacity, _levelListCount.Count)) _levelListCount.TrimExcess();
+        if (IsOversized(_literals.Capacity, _literals.Count)) _literals.TrimExcess();
+        if (IsOversized(_binderNames.EnsureCapacity(0), _binderNames.Count)) _binderNames.TrimExcess();
+        if (IsOversized(_levelListIntern.EnsureCapacity(0), _levelListIntern.Count)) _levelListIntern.TrimExcess();
+        if (IsOversized(_literalIntern.EnsureCapacity(0), _literalIntern.Count)) _literalIntern.TrimExcess();
+    }
+
+    private static bool IsOversized(int capacity, int count)
+        => capacity > Math.Max(16, count > int.MaxValue / 4 ? int.MaxValue : count * 4);
 
     /// <summary>
     /// Removes one entry from the open-addressed table, closing the gap behind it.
@@ -784,21 +939,37 @@ public sealed class ExprArena
         }
     }
 
-    private void Append(Node node)
+    private void Append(Node node, uint maxFVar)
     {
         int block = _count >> _blockShift;
         if (block >= _blocks.Length)
+        {
             Array.Resize(ref _blocks, _blocks.Length * 2);
+            Array.Resize(ref _maxFVarBlocks, _maxFVarBlocks.Length * 2);
+        }
 
         // Counted: rollback releases blocks past the mark, so a workload that repeatedly crosses
         // a block boundary and rolls back would reallocate a 1.3 MB array each time.
         if (_blocks[block] is null)
         {
-            BlocksAllocated++;
-            _blocks[block] = new Node[_blockSize];
+            if (_spareNodes is not null)
+            {
+                _blocks[block] = _spareNodes;
+                _maxFVarBlocks[block] = _spareMaxFVar!;
+                _spareNodes = null;
+                _spareMaxFVar = null;
+                BlocksReused++;
+            }
+            else
+            {
+                BlocksAllocated++;
+                _blocks[block] = new Node[_blockSize];
+                _maxFVarBlocks[block] = new uint[_blockSize];
+            }
         }
 
         _blocks[block][_count & _blockMask] = node;
+        _maxFVarBlocks[block][_count & _blockMask] = maxFVar;
         _count++;
 
         if (_resourceBudget is IResourceBudget budget && --_resourceCheckCountdown <= 0)

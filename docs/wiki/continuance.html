@@ -383,13 +383,27 @@
 
     <section id="cycle-14">
       <h2>Cycle 14 — keep cooperative resource sampling fresh</h2>
-      <p><strong>Status:</strong> executing. The approved plan is <code>plans/2026-08-13-fresh-resource-sampler.html</code>, merged in plan PR #50.</p>
+      <p><strong>Status:</strong> complete. The approved plan is <code>plans/2026-08-13-fresh-resource-sampler.html</code>, merged in plan PR #50; implementation merged in PR #51.</p>
       <p><strong>Reason:</strong> caching a <code>Process</code> object without refreshing it left <code>PrivateMemorySize64</code> at its first observed value. A direct reproduction stayed at 24,698,880 bytes after touching 128 MiB and changed only after an explicit refresh.</p>
       <ul>
         <li>Use a fresh Windows native process-memory counter without per-sample <code>Process</code> allocation; retain the refreshed managed fallback for other hosts.</li>
         <li>Prove the sampler observes post-startup committed growth, then rerun the existing JIT/NativeAOT resource-stop matrix.</li>
+        <li>Release build and focused resource tests pass with zero warnings; three interleaved 20,000-axiom runs have identical median CPU (203.1 ms) before and after, with reported working set 61 MiB versus 60 MiB.</li>
       </ul>
       <p><strong>Coverage:</strong> CLI resource guard and JIT/NativeAOT packaging are affected; Core/Load/Ref, export schema, external producers, and web/native/mobile/API product surfaces are not affected.</p>
+    </section>
+
+    <section id="cycle-15">
+      <h2>Cycle 15 — bound arena high-water retention</h2>
+      <p><strong>Status:</strong> executing. The approved plan is <code>plans/2026-08-13-bound-arena-retention.html</code>, merged in plan PR #49; implementation is based on default branch commit <code>dfd242a</code> after sampler PR #51.</p>
+      <p><strong>Reason:</strong> rollback returned whole node blocks but retained the <code>List&lt;uint&gt;</code> free-variable side table, oversized intern slots, block-directory capacity, and other side-table high-water allocations. Peak working set is too noisy to act as the acceptance metric, so the cycle uses deterministic retained-byte accounting and forced-collection live-heap evidence.</p>
+      <ul>
+        <li>Store max-free-variable ranges in parallel chunks aligned with node blocks, releasing them with rolled-back nodes while keeping the 20-byte pointer-free <code>Node</code> unchanged.</li>
+        <li>Rebuild the intern table with a 4× hysteresis shrink threshold on large rollbacks, trim oversized literal/level side tables and dictionaries, and retain at most one released node/max-free-variable pair for reuse.</li>
+        <li>Report exact array bytes, deterministic dictionary estimates, GC heap/fragmentation, block reuse, and intern resizes beside the existing working-set line.</li>
+        <li>Add focused rollback, identity, table-shrink, spare-reuse, and deep <code>MaxFVarPlus1</code> tests/benchmarks; preserve export, verdict, resource, and AOT contracts.</li>
+      </ul>
+      <p><strong>Coverage:</strong> Core <code>ExprArena</code>, CLI retention reporting, benchmark output, JIT/NativeAOT packaging, and performance/conformance records are affected. Load/Ref, export schema, external producers, and web/native/mobile/API product surfaces are not affected.</p>
     </section>
 
     <section id="provenance">
