@@ -424,6 +424,7 @@
           <tr><td>CLI NativeAOT on Windows</td><td>verified</td><td>NativeAOT safe header exits 0; check/show/inductive one-byte smokes exit 70; P/Invoke compiles and publishes.</td></tr>
           <tr><td>Linux cgroup/RLIMIT path</td><td>affected</td><td>Finite cgroup memory is now required; WSL2 is ungrouped and must reject before loading. When a finite cgroup is available, RLIMIT is optional defense in depth and the combined mode is reported.</td></tr>
           <tr><td>Native macOS</td><td>unverified</td><td>Fail-closed branch is explicit; native execution remains unverified because this workspace has no macOS host.</td></tr>
+          <tr><td>Cross-platform CI matrix</td><td>affected</td><td>Build, test, and boundary smoke are defined for Windows, Ubuntu, and macOS; the first run is evidence for this cycle.</td></tr>
           <tr><td>Load/Core and logical verdicts</td><td>verified</td><td>Release tests and the no-suppression gate cover the boundary policy; no loader, arena, checker, or export contract changes.</td></tr>
           <tr><td>Docs and conformance protocol</td><td>affected</td><td>F-007 and this cycle state the hard-boundary matrix and unsupported-host rule.</td></tr>
           <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>LeanSharp is a local CLI/kernel with no such shipped surfaces; mobile lifecycle is inapplicable.</td></tr>
