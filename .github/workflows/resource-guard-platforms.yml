@@ -1,0 +1,105 @@
+name: Resource guard platforms
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/resource-guard-platforms.yml'
+      - 'src/LeanSharp.Cli/**'
+      - 'src/LeanSharp.Core/**'
+      - 'src/LeanSharp.Load/**'
+      - 'src/LeanSharp.Ref/**'
+      - 'tests/LeanSharp.Tests/**'
+      - 'Directory.Build.props'
+      - 'LeanSharp.slnx'
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    name: Guard (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore LeanSharp.slnx
+
+      - name: Build Release
+        run: dotnet build LeanSharp.slnx -c Release --no-restore
+
+      - name: Test Release
+        run: dotnet test tests/LeanSharp.Tests/LeanSharp.Tests.csproj -c Release --no-build --no-restore --logger "console;verbosity=minimal"
+
+      - name: Assert Windows boundary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cli = Join-Path $PWD 'src/LeanSharp.Cli/bin/Release/net10.0/leansharp.dll'
+          $fixture = Join-Path $PWD 'tests/fixtures/resource-safe-header.ndjson'
+
+          $safe = & dotnet $cli --check-export $fixture 2>&1
+          if ($LASTEXITCODE -ne 0 -or -not ($safe -match 'RESOURCE-GUARD mode=windows-job')) {
+            $safe | Write-Output
+            throw 'Windows safe run did not install the Job Object boundary'
+          }
+
+          $env:LEANSHARP_MEMORY_LIMIT_BYTES = '1'
+          $limited = & dotnet $cli --check-export $fixture 2>&1
+          $limitedExit = $LASTEXITCODE
+          Remove-Item Env:LEANSHARP_MEMORY_LIMIT_BYTES -ErrorAction SilentlyContinue
+          $limited | Write-Output
+          if ($limitedExit -ne 70 -or -not ($limited -match 'RESOURCE-GUARD rejected')) {
+            throw "Windows low-cap run returned $limitedExit instead of the bounded rejection"
+          }
+
+      - name: Assert Unix boundary
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cli="src/LeanSharp.Cli/bin/Release/net10.0/leansharp.dll"
+          fixture="tests/fixtures/resource-safe-header.ndjson"
+
+          set +e
+          output="$(dotnet "$cli" --check-export "$fixture" 2>&1)"
+          status=$?
+          set -e
+          printf '%s\n' "$output"
+
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            [[ "$status" -eq 70 ]] || { echo "macOS returned $status" >&2; exit 1; }
+            grep -F 'no enforceable process-memory boundary is available' <<< "$output"
+            exit 0
+          fi
+
+          finite_cgroup=false
+          if [[ -r /sys/fs/cgroup/memory.max ]]; then
+            cgroup_max=$(tr -d '[:space:]' < /sys/fs/cgroup/memory.max)
+            [[ "$cgroup_max" =~ ^[0-9]+$ ]] && [[ "$cgroup_max" -gt 0 ]] && finite_cgroup=true
+          elif [[ -r /sys/fs/cgroup/memory/memory.limit_in_bytes ]]; then
+            cgroup_max=$(tr -d '[:space:]' < /sys/fs/cgroup/memory/memory.limit_in_bytes)
+            [[ "$cgroup_max" =~ ^[0-9]+$ ]] && [[ "$cgroup_max" -gt 0 ]] && finite_cgroup=true
+          fi
+
+          if [[ "$finite_cgroup" == true ]]; then
+            [[ "$status" -eq 0 ]] || { echo "Linux cgroup run returned $status" >&2; exit 1; }
+            grep -E 'RESOURCE-GUARD mode=linux-cgroup' <<< "$output"
+          else
+            [[ "$status" -eq 70 ]] || { echo "ungrouped Linux returned $status" >&2; exit 1; }
+            grep -F 'no finite Linux cgroup memory boundary is available' <<< "$output"
+          fi
