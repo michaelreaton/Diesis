@@ -31,6 +31,7 @@ public class ArenaBench
     private ExprId _arg;
     private ExprId _sharedDag;
     private ExprId _mediumSharedDag;
+    private ExprId _instantiateBody;
     private ExprId _spineHead;
     private ExprId _spineTerm;
     private ExprId _binderType;
@@ -120,6 +121,7 @@ public class ArenaBench
             medium = _arena.App(medium, medium);
         _mediumSharedDag = medium;
         _instantiateArgs = [_arg, _arg];
+        _instantiateBody = _arena.App(_arena.BVar(0), _arena.BVar(1));
     }
 
     /// <summary>
@@ -192,6 +194,26 @@ public class ArenaBench
     /// <summary>Memoized substitution over a large shared DAG.</summary>
     [Benchmark]
     public ExprId InstantiateOverSharedDag() => Subst.Instantiate(_arena, _sharedDag, _instantiateArgs);
+
+    /// <summary>Single-argument substitution without the former one-element array allocation.</summary>
+    [Benchmark(OperationsPerInvoke = 128)]
+    public ExprId Instantiate1SteadyState()
+    {
+        ExprId result = default;
+        for (int i = 0; i < 128; i++)
+            result = Subst.Instantiate1(_arena, _instantiateBody, _arg);
+        return result;
+    }
+
+    /// <summary>Two-argument substitution without temporary argument storage.</summary>
+    [Benchmark(OperationsPerInvoke = 128)]
+    public ExprId InstantiateTwoArgumentsSteadyState()
+    {
+        ExprId result = default;
+        for (int i = 0; i < 128; i++)
+            result = Subst.Instantiate(_arena, _instantiateBody, _instantiateArgs);
+        return result;
+    }
 
     /// <summary>Medium high-water substitution should trim without affecting the ordinary path.</summary>
     [Benchmark]

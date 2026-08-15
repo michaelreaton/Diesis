@@ -169,6 +169,44 @@ public sealed class ResourceBudgetTests
     }
 
     [Fact]
+    public void Multi_argument_resource_stop_returns_argument_storage()
+    {
+        var budget = new ThrowingBudget();
+        Subst.ResourceBudget = budget;
+        try
+        {
+            var levels = new LevelArena();
+            var names = new NameTable();
+            var arena = new ExprArena(levels);
+            ExprId head = arena.Const(names.FromParts("f"), ReadOnlySpan<LevelId>.Empty);
+            ExprId term = arena.BVar(0);
+            for (int i = 0; i < 1_024; i++)
+                term = arena.App(head, term);
+
+            Assert.Throws<ResourceLimitException>(() =>
+                Subst.Instantiate(
+                    arena,
+                    term,
+                    [
+                        arena.Sort(LevelArena.Zero),
+                        arena.Sort(LevelArena.Zero),
+                        arena.Sort(LevelArena.Zero)
+                    ]));
+        }
+        finally
+        {
+            Subst.ResourceBudget = null;
+        }
+
+        var checkLevels = new LevelArena();
+        var checkNames = new NameTable();
+        var checkArena = new ExprArena(checkLevels);
+        ExprId first = checkArena.Const(checkNames.FromParts("first"), ReadOnlySpan<LevelId>.Empty);
+        ExprId second = checkArena.Const(checkNames.FromParts("second"), ReadOnlySpan<LevelId>.Empty);
+        Assert.Equal(first, Subst.Instantiate(checkArena, checkArena.BVar(0), [first, second]));
+    }
+
+    [Fact]
     public void Resource_stop_report_is_explicitly_incomplete()
     {
         var error = new StringWriter();

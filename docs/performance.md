@@ -605,6 +605,39 @@ type error unwinds a checked-out buffer. The full Release suite, AOT, and one-by
 checks remain the release boundary. This is a bounded source-level result: Init, Lean, Mathlib,
 and Char exports are absent from this workspace.
 
+## Substitution argument storage (Cycle 24)
+
+`Subst.Instantiate` used to copy every argument span into a fresh array, and the one-argument
+`Instantiate1` path used a one-element array literal. The implementation now keeps one- and
+two-argument maps as value-held structs and rents a bounded `ArrayPool<ExprId>` buffer only for
+larger arities. Rents are returned in `finally`, use an explicit logical count rather than the
+pool bucket capacity, and arrays above 64 arguments are dropped after the call. `ExprId` is a
+pointer-free value, so the bounded pool can return storage without clearing it; no argument data
+is retained by the process after an oversized call.
+
+The clean baseline is merged plan commit `2bc79f4`; both runs used the same Release
+BenchmarkDotNet harness (two warmups, five iterations, `MemoryDiagnoser`) on .NET 10.0.8. The
+full six-method runs are separate processes, so the open/shared-DAG intervals are intentionally
+reported as noisy rather than as speed claims:
+
+| method | clean baseline | direct/bounded implementation | result |
+|---|---:|---:|---|
+| `InstantiateOverClosedSpine` | 17.43 ± 1.43 ns, **32 B/op** | 16.56 ± 2.48 ns, **0 B/op** | overlapping intervals; allocation eliminated |
+| `InstantiateOverOpenSpine` | 327.70 ± 41.51 μs, **32 B/op** | 419.72 ± 373.99 μs, **0 B/op** | very wide interval; no speed claim |
+| `InstantiateOverSharedDag` | 16.82 ± 8.91 ms, **32 B/op** | 17.68 ± 2.92 ms, **0 B/op** | wide overlapping intervals; allocation eliminated |
+| `Instantiate1SteadyState` | 35.51 ± 1.95 ns, **32 B/op** | 32.44 ± 2.68 ns, **0 B/op** | overlapping intervals; allocation eliminated |
+| `InstantiateTwoArgumentsSteadyState` | 65.39 ± 3.14 ns, **32 B/op** | 61.86 ± 0.84 ns, **0 B/op** | lower mean with overlapping intervals; allocation eliminated |
+| `InstantiateOverMediumSharedDag` | 86.84 ± 60.84 ms, **32 B/op** | 63.88 ± 16.69 ms, **3 B/op** | wide overlapping intervals; 3 B is one 24-byte trim allocation amortized over eight deep operations |
+
+The direct two-argument path was measured separately to catch the first pooled candidate's
+rent/return cost: baseline `64.81 ± 2.10 ns` and **32 B/op** versus the direct map at
+`61.68 ± 3.57 ns` and **0 B/op**. That focused result is the speed gate for the common
+multi-argument call. The medium high-water row is a retention-boundary characterization, not a
+steady-state call; its one-time allocation is from the existing stack trim, not argument storage.
+Focused tests cover exact de Bruijn mapping, pooled/fallback arities, exception cleanup, and
+reuse after a resource stop. The local 100,000-line prefix remains the only corpus evidence;
+external Init, Lean, Mathlib, and Char exports are absent from this workspace.
+
 ## Not yet attempted
 
 The plan's other half of the performance story is **≤0.25× wall clock on 16 cores**, from parallel
