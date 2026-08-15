@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 
 namespace LeanSharp;
@@ -61,6 +62,12 @@ public static class Subst
     private const int StackTrimThreshold = StackRetentionLimit * 4;
     private const int MemoRetentionLimit = 4_096;
     private const int MemoTrimThreshold = MemoRetentionLimit * 4;
+    private const int MaxPooledInstantiationArguments = 64;
+    private const int MaxPooledInstantiationArraysPerBucket = 8;
+    private static readonly ArrayPool<ExprId> InstantiationArgumentPool =
+        ArrayPool<ExprId>.Create(
+            MaxPooledInstantiationArguments,
+            MaxPooledInstantiationArraysPerBucket);
 
     private const int WorkItemBytes = 12;
     private const int ResultItemBytes = 4;
@@ -86,7 +93,7 @@ public static class Subst
     }
 
     /// <summary>Replaces loose bvars 0..n-1 with the given arguments.</summary>
-    private readonly struct Instantiator(ExprId[] args) : INodeMap
+    private readonly struct Instantiator(ExprId[] args, int count) : INodeMap
     {
         // LooseBVars is one past the largest loose index, so `<= depth` means every loose
         // variable in the subtree has index < depth — the `index < depth` branch below, which
@@ -104,7 +111,7 @@ public static class Subst
                 InstantiateInert++;
                 result = e;
             }
-            else if (index - (uint)depth < (uint)args.Length)
+            else if (index - (uint)depth < (uint)count)
             {
                 // The argument moves under `depth` binders, so its own loose variables lift.
                 InstantiateSubstituted++;
@@ -114,7 +121,72 @@ public static class Subst
             {
                 // Points past the substituted window; close the gap the arguments left.
                 InstantiateRenumbered++;
-                result = a.BVar(index - (uint)args.Length);
+                result = a.BVar(index - (uint)count);
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>Replaces one loose bound variable without allocating an argument array.</summary>
+    private readonly struct SingleInstantiator(ExprId arg) : INodeMap
+    {
+        public bool Skip(ExprArena a, ExprId e, int depth)
+            => a.LooseBVars(e) <= (uint)depth;
+
+        public bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result)
+        {
+            if (a.Kind(e) != ExprKind.BVar) { result = default; return false; }
+
+            uint index = a.BVarIndex(e);
+            if (index < (uint)depth)
+            {
+                InstantiateInert++;
+                result = e;
+            }
+            else if (index == (uint)depth)
+            {
+                InstantiateSubstituted++;
+                result = Lift(a, arg, depth);
+            }
+            else
+            {
+                InstantiateRenumbered++;
+                result = a.BVar(index - 1);
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>Replaces the two outermost bound variables without scratch storage.</summary>
+    private readonly struct PairInstantiator(ExprId first, ExprId second) : INodeMap
+    {
+        public bool Skip(ExprArena a, ExprId e, int depth)
+            => a.LooseBVars(e) <= (uint)depth;
+
+        public bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result)
+        {
+            if (a.Kind(e) != ExprKind.BVar) { result = default; return false; }
+
+            uint index = a.BVarIndex(e);
+            if (index < (uint)depth)
+            {
+                InstantiateInert++;
+                result = e;
+                return true;
+            }
+
+            uint relative = index - (uint)depth;
+            if (relative < 2)
+            {
+                InstantiateSubstituted++;
+                result = Lift(a, relative == 0 ? first : second, depth);
+            }
+            else
+            {
+                InstantiateRenumbered++;
+                result = a.BVar(index - 2);
             }
 
             return true;
@@ -186,11 +258,55 @@ public static class Subst
 
         long before = TraverseSteps;
         long memoBefore = TraverseMemoHits;
-        ExprId r = Traverse(
-            a,
-            body,
-            new Instantiator(args.ToArray()),
-            memoizeAfterVisits: args.Length > 1 ? 0 : AdaptiveMemoVisitThreshold);
+        ExprId r;
+        if (args.Length == 1)
+        {
+            r = Traverse(
+                a,
+                body,
+                new SingleInstantiator(args[0]),
+                memoizeAfterVisits: AdaptiveMemoVisitThreshold);
+        }
+        else if (args.Length == 2)
+        {
+            r = Traverse(
+                a,
+                body,
+                new PairInstantiator(args[0], args[1]),
+                memoizeAfterVisits: 0);
+        }
+        else
+        {
+            ExprId[]? rented = null;
+            try
+            {
+                ExprId[] storage;
+                if (args.Length <= MaxPooledInstantiationArguments)
+                {
+                    rented = InstantiationArgumentPool.Rent(args.Length);
+                    args.CopyTo(rented);
+                    storage = rented;
+                }
+                else
+                {
+                    // A pathological arity is still valid, but its exact array must not become
+                    // permanent process-wide scratch storage.
+                    storage = args.ToArray();
+                }
+
+                r = Traverse(
+                    a,
+                    body,
+                    new Instantiator(storage, args.Length),
+                    memoizeAfterVisits: 0);
+            }
+            finally
+            {
+                if (rented is not null)
+                    InstantiationArgumentPool.Return(rented, clearArray: false);
+            }
+        }
+
         StepsInstantiate += TraverseSteps - before;
         InstantiateMemoHits += TraverseMemoHits - memoBefore;
         return r;
@@ -207,7 +323,7 @@ public static class Subst
         ExprId r = Traverse(
             a,
             body,
-            new Instantiator([arg]),
+            new SingleInstantiator(arg),
             memoizeAfterVisits: AdaptiveMemoVisitThreshold);
         StepsInstantiate1 += TraverseSteps - before;
         Instantiate1MemoHits += TraverseMemoHits - memoBefore;

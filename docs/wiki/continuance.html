@@ -606,6 +606,30 @@
       </table>
     </section>
 
+    <section id="cycle-24">
+      <h2>Cycle 24 — remove substitution argument allocations</h2>
+      <p><strong>Status:</strong> complete. The approved plan is <code>plans/2026-08-14-zero-allocation-substitution-arguments.html</code>, merged in plan PR #77 from default commit <code>2bc79f4</code>.</p>
+      <p><strong>Reason:</strong> <code>Subst.Instantiate</code> copied every argument span into a temporary array, while <code>Instantiate1</code> created a one-element array literal. The existing substitution benchmark rows therefore paid 32 B/op even when the traversal itself was allocation-free.</p>
+      <ul>
+        <li>Keep one- and two-argument maps as value-held structs, which removes the common beta and two-argument temporary arrays without adding a rent/return cost.</li>
+        <li>Use a bounded <code>ArrayPool&lt;ExprId&gt;</code> only for arities 3–64, pass the requested logical count separately from the bucket capacity, return rents in <code>finally</code>, and drop arrays above 64 arguments rather than retaining pathological scratch.</li>
+        <li>Cover direct, pooled, fallback, exception/resource-stop, and repeated-reuse paths with focused tests and measure the isolated one- and two-argument hot paths beside the existing deep substitution rows.</li>
+      </ul>
+      <h3>Verification boundary</h3>
+      <table>
+        <thead><tr><th>surface</th><th>status</th><th>evidence or required verification</th></tr></thead>
+        <tbody>
+          <tr><td>Core <code>Subst.Instantiate</code>/<code>Instantiate1</code></td><td>verified narrowly</td><td>Direct one- and two-argument maps preserve de Bruijn positions and counters; pooled arities use an explicit count; fallback and budget-stop tests pass.</td></tr>
+          <tr><td>Performance and allocation</td><td>verified narrowly</td><td>Focused two-argument baseline 64.81 ± 2.10 ns and 32 B/op versus implementation 61.68 ± 3.57 ns and 0 B/op; the full substitution rows remove the former 32 B/op argument copy with overlapping or wide timing intervals.</td></tr>
+          <tr><td>JIT/NativeAOT, resource guard, and exception boundary</td><td>complete</td><td>Release build has zero warnings; JIT/NativeAOT safe-header verdicts agree; both one-byte-limit smokes exit 70 with <code>RESOURCE-GUARD</code>; full Release suite passes 391 tests.</td></tr>
+          <tr><td>Load, export schema, reference kernel, and serialized data</td><td>not affected</td><td>No reader, schema, serialization, or reference-kernel contract changes.</td></tr>
+          <tr><td>Off-repository public API consumers</td><td>unverified</td><td>Signatures are unchanged; no external consumer inventory is available in this workspace.</td></tr>
+          <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>LeanSharp is a local CLI/kernel with no such shipped product surfaces or services; mobile lifecycle is inapplicable.</td></tr>
+        </tbody>
+      </table>
+      <p><strong>Boundary:</strong> the local 100,000-line prefix, focused tests, Release build, and A/B microbenchmarks are the available evidence. Init, Lean, Mathlib, and Char exports are absent, so this cycle makes no corpus-scale claim.</p>
+    </section>
+
     <section id="provenance">
       <h2>Provenance and related memory</h2>
       <ul>

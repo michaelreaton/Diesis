@@ -87,6 +87,67 @@ public sealed class SubstTests
     }
 
     [Fact]
+    public void Warm_single_argument_instantiation_does_not_allocate_an_argument_array()
+    {
+        (ExprArena a, _, NameTable names) = Setup();
+        ExprId value = a.Const(names.FromParts("value"), ReadOnlySpan<LevelId>.Empty);
+        ExprId body = a.App(a.BVar(0), a.BVar(1));
+
+        // Warm the traversal stacks before measuring the argument ownership itself.
+        Subst.Instantiate1(a, body, value);
+        Subst.Instantiate1(a, body, value);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 32; i++)
+            Subst.Instantiate1(a, body, value);
+
+        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
+    [Fact]
+    public void Warm_two_argument_instantiation_has_no_argument_allocation()
+    {
+        (ExprArena a, _, NameTable names) = Setup();
+        ExprId first = a.Const(names.FromParts("first"), ReadOnlySpan<LevelId>.Empty);
+        ExprId second = a.Const(names.FromParts("second"), ReadOnlySpan<LevelId>.Empty);
+        ExprId body = a.App(a.BVar(0), a.BVar(1));
+        ExprId[] args = [first, second];
+
+        // The first call populates the traversal pool; the two-argument map owns no array.
+        Subst.Instantiate(a, body, args);
+        Subst.Instantiate(a, body, args);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 32; i++)
+            Subst.Instantiate(a, body, args);
+
+        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
+    [Fact]
+    public void Larger_multi_argument_windows_use_the_logical_count()
+    {
+        (ExprArena a, _, NameTable names) = Setup();
+        ExprId[] args = new ExprId[8];
+        for (int i = 0; i < args.Length; i++)
+            args[i] = a.Const(names.FromParts("pooled", i.ToString()), ReadOnlySpan<LevelId>.Empty);
+
+        Assert.Equal(args[3], Subst.Instantiate(a, a.BVar(3), args.AsSpan(0, 4)));
+        Assert.Equal(args[7], Subst.Instantiate(a, a.BVar(7), args));
+        Assert.Equal(a.BVar(0), Subst.Instantiate(a, a.BVar(8), args));
+    }
+
+    [Fact]
+    public void Multi_argument_fallback_preserves_position_past_the_pool_bound()
+    {
+        (ExprArena a, _, NameTable names) = Setup();
+        const int Arity = 65;
+        ExprId[] args = new ExprId[Arity];
+        for (int i = 0; i < args.Length; i++)
+            args[i] = a.Const(names.FromParts("arg", i.ToString()), ReadOnlySpan<LevelId>.Empty);
+
+        Assert.Equal(args[^1], Subst.Instantiate(a, a.BVar((uint)(Arity - 1)), args));
+    }
+
+    [Fact]
     public void Lift_shifts_only_loose_variables()
     {
         (ExprArena a, _, NameTable names) = Setup();
