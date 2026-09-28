@@ -17,6 +17,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   guard:
     name: Guard (${{ matrix.os }})
@@ -29,6 +33,10 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+
+      - name: Verify workflow concurrency
+        if: runner.os == 'Linux'
+        run: python3 .github/scripts/check-workflow-concurrency.py
 
       - name: Set up .NET
         uses: actions/setup-dotnet@v4
