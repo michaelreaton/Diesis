@@ -1658,6 +1658,9 @@ public sealed partial class TypeChecker
             throw new TypeCheckException($"Constant #{name.Value} is already declared.");
 
         CheckNoDuplicateLevelParams(levelParams);
+        CheckLevelParamsDeclared(levelParams, type);
+        if (value is { } declaredValue)
+            CheckLevelParamsDeclared(levelParams, declaredValue);
 
         // Everything built from here to the end of the check is scratch: the declaration's own
         // type and value were built by the reader and sit below this mark, and nothing else
@@ -1668,7 +1671,11 @@ public sealed partial class TypeChecker
         {
             // The declared type must itself be a type.
             long a0 = GC.GetAllocatedBytesForCurrentThread();
-            EnsureSort(type);
+            LevelId typeLevel = EnsureSort(type);
+            // A theorem states a proposition. Without this a "theorem" could be data, and
+            // everything that treats theorems as irrelevant would be treating data that way.
+            if (kind == ConstantKind.Theorem && !_lv.IsZero(_lv.Normalize(typeLevel)))
+                throw new TypeCheckException($"The type of theorem #{name.Value} is not a proposition.");
             long a1 = GC.GetAllocatedBytesForCurrentThread();
             AllocEnsureSort += a1 - a0;
 
@@ -1832,6 +1839,89 @@ public sealed partial class TypeChecker
         if (_fvarTypes.Capacity > LocalContextTrimThreshold)
             _fvarTypes.Capacity = LocalContextRetentionLimit;
         Subst.TrimRetainedPools();
+    }
+
+    /// <summary>
+    /// Requires every universe parameter occurring in a term to be one the declaration lists.
+    /// </summary>
+    /// <remarks>
+    /// A level parameter that is not declared is not a parameter of anything: a later
+    /// declaration that happens to declare the same name would silently capture it, and the
+    /// constant would have no fixed universe. Walks the term once as a DAG.
+    /// </remarks>
+    internal void CheckLevelParamsDeclared(NameId[] declared, ExprId root)
+    {
+        var seen = new HashSet<uint>();
+        var seenLevels = new HashSet<int>();
+        var stack = new Stack<ExprId>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            ExprId e = stack.Pop();
+            if (!seen.Add(e.Value)) continue;
+
+            switch (_a.Kind(e))
+            {
+                case ExprKind.Sort:
+                    CheckLevelDeclared(declared, _a.SortLevel(e), seenLevels);
+                    break;
+                case ExprKind.Const:
+                    foreach (LevelId level in _a.ConstLevels(e))
+                        CheckLevelDeclared(declared, level, seenLevels);
+                    break;
+                case ExprKind.App:
+                    stack.Push(_a.AppFn(e));
+                    stack.Push(_a.AppArg(e));
+                    break;
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    stack.Push(_a.BindingDomain(e));
+                    stack.Push(_a.BindingBody(e));
+                    break;
+                case ExprKind.LetE:
+                    stack.Push(_a.LetType(e));
+                    stack.Push(_a.LetValue(e));
+                    stack.Push(_a.LetBody(e));
+                    break;
+                case ExprKind.Proj:
+                    stack.Push(_a.ProjExpr(e));
+                    break;
+                case ExprKind.MVar:
+                    throw new TypeCheckException("A metavariable reached the kernel.");
+            }
+        }
+    }
+
+    private void CheckLevelDeclared(NameId[] declared, LevelId root, HashSet<int> seen)
+    {
+        if (!_lv.HasParam(root) && !_lv.HasMVar(root)) return;
+
+        var stack = new Stack<LevelId>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            LevelId level = stack.Pop();
+            if (!seen.Add(level.Value)) continue;
+
+            switch (_lv.Kind(level))
+            {
+                case LevelKind.Succ:
+                    stack.Push(_lv.ChildA(level));
+                    break;
+                case LevelKind.Max:
+                case LevelKind.IMax:
+                    stack.Push(_lv.ChildA(level));
+                    stack.Push(_lv.ChildB(level));
+                    break;
+                case LevelKind.Param:
+                    if (Array.IndexOf(declared, _lv.ParamName(level)) < 0)
+                        throw new TypeCheckException(
+                            $"Reference to undeclared universe parameter #{_lv.ParamName(level).Value}.");
+                    break;
+                case LevelKind.MVar:
+                    throw new TypeCheckException("A universe metavariable reached the kernel.");
+            }
+        }
     }
 
     private static void CheckNoDuplicateLevelParams(NameId[] levelParams)

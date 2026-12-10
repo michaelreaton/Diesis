@@ -70,7 +70,13 @@ public sealed class ConstantInfo
     public uint Height { get; }
 
     /// <summary>Whether delta may unfold this constant at all.</summary>
-    public bool IsDeltaCandidate => Value is not null && Reducibility != ReducibilityKind.Opaque;
+    /// <remarks>
+    /// Definitions and theorems unfold; opaque constants never do. A definition's reducibility
+    /// hint, including the hint <c>opaque</c>, only orders unfolding and never forbids it: a
+    /// definition exported with that hint is still definitionally equal to its value.
+    /// </remarks>
+    public bool IsDeltaCandidate
+        => Value is not null && Kind is ConstantKind.Definition or ConstantKind.Theorem;
 
     /// <summary>
     /// Admitted on the exporter's word rather than re-derived by this kernel.

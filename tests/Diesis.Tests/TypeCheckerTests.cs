@@ -240,9 +240,44 @@ public sealed class TypeCheckerTests
         f.Def("d", f.C("A"), f.C("ha"));
         Assert.Equal(f.C("ha"), f.Tc.Whnf(f.C("d")));
 
-        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("o"), [], f.C("A"), f.C("ha"),
+        f.Tc.AddDeclaration(ConstantKind.Opaque, f.N("o"), [], f.C("A"), f.C("ha"),
             ReducibilityKind.Opaque);
         Assert.Equal(f.C("o"), f.Tc.Whnf(f.C("o")));
+    }
+
+    [Fact]
+    public void A_definition_with_an_opaque_hint_still_unfolds()
+    {
+        // The hint only orders unfolding between two definitions. What makes a constant
+        // impossible to unfold is being declared opaque, not carrying the hint.
+        var f = new Fixture();
+        f.Axiom("A", f.Prop);
+        f.Axiom("ha", f.C("A"));
+
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("h"), [], f.C("A"), f.C("ha"),
+            ReducibilityKind.Opaque);
+        Assert.Equal(f.C("ha"), f.Tc.Whnf(f.C("h")));
+        Assert.True(f.Tc.IsDefEq(f.C("h"), f.C("ha")));
+    }
+
+    [Fact]
+    public void A_theorem_must_state_a_proposition()
+    {
+        var f = new Fixture();
+        f.Axiom("T", f.Type0);
+        f.Axiom("t", f.C("T"));
+
+        Assert.Throws<TypeCheckException>(() => f.Thm("thm", f.C("T"), f.C("t")));
+    }
+
+    [Fact]
+    public void A_declaration_may_only_mention_universe_parameters_it_declares()
+    {
+        var f = new Fixture();
+        ExprId sortU = f.Arena.Sort(f.Levels.Param(f.N("u")));
+
+        Assert.Throws<TypeCheckException>(() => f.Axiom("A", sortU));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("B"), [f.N("u")], sortU, null);
     }
 
     // ---- definitional equality -------------------------------------------
