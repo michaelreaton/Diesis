@@ -34,9 +34,37 @@ public static class CheckExport
         Budgeted,
     }
 
-    /// <summary>Returns success only when every checked declaration received a verdict.</summary>
-    public static int ExitCodeFor(int failed, int budget)
-        => failed == 0 && budget == 0 ? 0 : 1;
+    /// <summary>Every declaration was checked and accepted.</summary>
+    public const int ExitAccepted = 0;
+
+    /// <summary>A declaration is not valid, or the file is not a well-formed export.</summary>
+    public const int ExitRejected = 1;
+
+    /// <summary>
+    /// No verdict: something could not be checked, so the file is neither vouched for nor
+    /// condemned.
+    /// </summary>
+    public const int ExitDeclined = 2;
+
+    /// <summary>The verdict on a whole file, as a process exit code.</summary>
+    /// <param name="rejected">
+    /// Declarations found invalid while every earlier declaration had been checked. A failure
+    /// after an unchecked declaration may only be its consequence and is counted in
+    /// <paramref name="undecided"/> instead.
+    /// </param>
+    /// <param name="undecided">
+    /// Declarations that ran out of budget, were taken on trust, or failed downstream of one
+    /// that was.
+    /// </param>
+    /// <remarks>
+    /// Accepting means every declaration was checked by this kernel. A file with anything
+    /// taken on trust is declined however much of it passed, because "accepted" from a proof
+    /// checker is a statement about the whole file.
+    /// </remarks>
+    public static int ExitCodeFor(int rejected, int undecided)
+        => rejected > 0 ? ExitRejected
+         : undecided > 0 ? ExitDeclined
+         : ExitAccepted;
 
     /// <summary>Stops a run immediately after one exact declaration name has been processed.</summary>
     public sealed class DeclarationStopper(
@@ -326,6 +354,21 @@ public static class CheckExport
         return exit;
     }
 
+    /// <summary>The verdict on a file the reader would not load.</summary>
+    /// <remarks>
+    /// A format this reader was not written against is declined: it may be a perfectly good
+    /// proof. Everything else is a file that states something no valid export states, including
+    /// a declaration marked unsafe or partial, and that is a rejection.
+    /// </remarks>
+    internal static int ReportUnreadable(ExportFormatException ex)
+    {
+        bool unsupported = ex.Code == ExportErrorCode.BadHeader;
+        Console.WriteLine(unsupported
+            ? $"DECLINED  the export is in a format this checker does not read: {ex.Message}"
+            : $"REJECTED  the export is not well formed: {ex.Message}");
+        return unsupported ? ExitDeclined : ExitRejected;
+    }
+
     internal static string FormatSubstMemory(SubstRetention retained)
     {
         const double MiB = 1024.0 * 1024.0;
@@ -358,9 +401,23 @@ public static class CheckExport
         Console.WriteLine($"Reading {path} ...");
         var swRead = Stopwatch.StartNew();
         long readerAlloc0 = GC.GetTotalAllocatedBytes(false);
-        ExportFile file = ExportReader.ReadFile(
-            path,
-            new ExportReaderOptions { ResourceBudget = resourceBudget });
+        ExportFile file;
+        try
+        {
+            // The format asks only that an index be unused when defined and defined before use;
+            // consecutive numbering is what exporters happen to do, not what the format requires.
+            file = ExportReader.ReadFile(
+                path,
+                new ExportReaderOptions
+                {
+                    ResourceBudget = resourceBudget,
+                    RequireSequentialIndices = false,
+                });
+        }
+        catch (ExportFormatException ex)
+        {
+            return ReportUnreadable(ex);
+        }
         long readerAlloc = GC.GetTotalAllocatedBytes(false) - readerAlloc0;
         swRead.Stop();
 
@@ -498,6 +555,12 @@ public static class CheckExport
         int loadedNodes = file.Exprs.Count;
 
         int assumed = 0, checkedOk = 0, failed = 0, budget = 0;
+
+        // What the exit code is made of. A failure counts as a rejection only while everything
+        // before it was checked; after a declaration that was skipped or taken on trust, a
+        // failure may be nothing more than its consequence.
+        int rejected = 0, processed = 0;
+        int nestedFamilies = 0;
         var budgetNames = new List<string>();
         long worstChain = 0;
         string worstChainDecl = "";
@@ -508,7 +571,13 @@ public static class CheckExport
         var kMismatchNames = new List<string>();
         int etaFlagMismatches = 0;
         var etaMismatchNames = new List<string>();
-        var quotNames = new NameId[4];
+        var quotNames = new QuotNames(
+            Quot: file.Names.FromParts("Quot"),
+            Mk: file.Names.FromParts("Quot", "mk"),
+            Lift: file.Names.FromParts("Quot", "lift"),
+            Ind: file.Names.FromParts("Quot", "ind"),
+            Eq: file.Names.FromParts("Eq"),
+            EqRefl: file.Names.FromParts("Eq", "refl"));
         var mismatches = new List<string>();
         var failures = new List<(string Name, string Reason)>();
         var checkedTheorems = new List<NameId>();
@@ -565,6 +634,8 @@ public static class CheckExport
         {
             long declStartMs = sw.ElapsedMilliseconds;
             string declarationName = file.Names.Format(decl.Name);
+            processed++;
+            bool everythingBeforeWasChecked = budget == 0 && unsupportedInductives == 0;
             DeclarationVerdict declarationVerdict = DeclarationVerdict.Accepted;
             long sharingTraverseStart = Subst.TraverseSteps;
             long sharingRevisitedStart = Subst.RevisitedSteps;
@@ -631,154 +702,61 @@ public static class CheckExport
                         break;
 
                     case ExportedQuot q:
-                        tc.AddDeclaration(ConstantKind.Quot, q.Name, q.LevelParams, q.Type, null);
                         // Quot is primitive: its computation rule is built in rather than
-                        // derived from constructors, so the kernel needs to be told which
-                        // constants carry it. Kinds are type / ctor / lift / ind.
-                        quotNames[(int)q.Kind] = q.Name;
-                        if (!quotNames[1].IsAnonymous && !quotNames[2].IsAnonymous && !quotNames[3].IsAnonymous)
-                            tc.SetQuotNames(quotNames[1], quotNames[2], quotNames[3]);
-                        assumed++;
+                        // derived from constructors. The kernel admits each of the four
+                        // constants only at the one type that rule is sound for, so these are
+                        // checked declarations and not assumptions.
+                        tc.AddQuot(quotNames, (QuotConstant)(int)q.Kind, q.Name, q.LevelParams, q.Type);
+                        checkedOk++;
                         break;
 
                     case ExportedInductive ind:
                     {
-                        bool nested = ind.Types.Any(t => t.NumNested > 0);
-                        NestedRecursorPlan? certifiedNested =
-                            nested ? TryBuildCertifiedNestedPlan(ind, file) : null;
-                        bool singleton = ind.Types.Length == 1
-                                      && ind.Recs.Length == 1
-                                      && !nested;
-                        GeneratedFamilyPlan? mutual = !nested && ind.Types.Length > 1
-                            ? TryBuildMutualPlan(ind, file.Names)
-                            : null;
-                        bool supported = singleton || mutual is not null;
-
-                        if (!supported)
-                        {
-                            // Why this family is not generated. Three independent reasons were
-                            // being reported as one count, and they are not the same work:
-                            // a purely mutual block needs the recursor generator taught about
-                            // several motives, while a nested one needs the nesting compiled to
-                            // auxiliary types first. Knowing the split is what decides which to
-                            // build.
-                            string why = certifiedNested is not null
-                                ? "nested with certified iota"
-                                : nested
-                                ? (ind.Types.Length > 1 ? "nested and mutual" : "nested")
-                                : ind.Types.Length > 1 ? "mutual recursor mapping"
-                                : "one type, several recursors";
-                            _trustedReasons[why] = _trustedReasons.TryGetValue(why, out int tn) ? tn + 1 : 1;
-                            if (!_trustedExamples.TryGetValue(why, out List<string>? tex))
-                                _trustedExamples[why] = tex = [];
-                            if (tex.Count < 4)
-                                tex.Add($"{file.Names.Format(ind.Types[0].Name)} ({ind.Types.Length} types)");
-
-                            // Nested and mutual families: everything checkable is checked and
-                            // the recursors are taken from the export, marked trusted so they
-                            // show up in axiom closures.
-                            var tspecs = new TrustedTypeSpec[ind.Types.Length];
-                            for (int i = 0; i < ind.Types.Length; i++)
-                                tspecs[i] = new TrustedTypeSpec(ind.Types[i].Name, ind.Types[i].LevelParams,
-                                    ind.Types[i].Type, ind.Types[i].NumParams, ind.Types[i].NumIndices,
-                                    ind.Types[i].IsRec);
-
-                            var cspecs = new TrustedCtorSpec[ind.Ctors.Length];
-                            for (int i = 0; i < ind.Ctors.Length; i++)
-                                cspecs[i] = new TrustedCtorSpec(ind.Ctors[i].Name, ind.Ctors[i].LevelParams,
-                                    ind.Ctors[i].Type, ind.Ctors[i].Induct, ind.Ctors[i].Cidx,
-                                    ind.Ctors[i].NumParams, ind.Ctors[i].NumFields);
-
-                            var rspecs = new TrustedRecSpec[ind.Recs.Length];
-                            CertifiedRecursorCaseSpec[]? certifiedCases = null;
-                            if (certifiedNested is not null)
-                            {
-                                certifiedCases = new CertifiedRecursorCaseSpec[
-                                    certifiedNested.GlobalCases.Length];
-                                foreach (NestedCasePlan c in certifiedNested.GlobalCases)
-                                {
-                                    var fields = new int[c.RecursiveEdges.Length];
-                                    var targets = new NameId[c.RecursiveEdges.Length];
-                                    for (int edge = 0; edge < c.RecursiveEdges.Length; edge++)
-                                    {
-                                        fields[edge] = c.RecursiveEdges[edge].FieldIndex;
-                                        targets[edge] = certifiedNested.Members[
-                                            c.RecursiveEdges[edge].TargetMotiveOrdinal].Recursor;
-                                    }
-                                    certifiedCases[c.MinorOrdinal] = new CertifiedRecursorCaseSpec(
-                                        c.Constructor, (uint)c.MinorOrdinal, fields, targets);
-                                }
-                            }
-
-                            for (int i = 0; i < ind.Recs.Length; i++)
-                            {
-                                RecursorInfo rc = ind.Recs[i];
-                                var rules = new (NameId, uint, ExprId)[rc.Rules.Length];
-                                for (int j = 0; j < rc.Rules.Length; j++)
-                                    rules[j] = (rc.Rules[j].Ctor, rc.Rules[j].NFields, rc.Rules[j].Rhs);
-
-                                var rspec = new TrustedRecSpec(rc.Name, rc.LevelParams, rc.Type,
-                                    ind.Types[0].Name, rc.NumParams, rc.NumIndices, rc.NumMotives,
-                                    rc.NumMinors, rules, rc.K);
-                                if (certifiedNested is not null)
-                                {
-                                    NestedVirtualMemberPlan? target = null;
-                                    foreach (NestedVirtualMemberPlan member in certifiedNested.Members)
-                                        if (member.Recursor == rc.Name) { target = member; break; }
-                                    if (target is null)
-                                        throw new InvalidOperationException(
-                                            "certified nested plan omitted an exported recursor");
-                                    rspec = new TrustedRecSpec(rc.Name, rc.LevelParams, rc.Type,
-                                        ind.Types[0].Name, rc.NumParams, rc.NumIndices, rc.NumMotives,
-                                        rc.NumMinors, rules, rc.K)
-                                    {
-                                        CertifiedCases = certifiedCases,
-                                        MajorTypeParameterCount = target.MajorTypeParameterCount,
-                                    };
-                                }
-                                rspecs[i] = rspec;
-                            }
-
-                            tc.AddTrustedFamily(tspecs, cspecs, rspecs);
-                            if (certifiedNested is not null) certifiedNestedIota++;
-                            assumed += tspecs.Length + cspecs.Length + rspecs.Length;
-                            unsupportedInductives++;
-                            break;
-                        }
-
-                        InductiveDecl[] declarations;
-                        RecursorInfo[] exportedRecursors;
-                        if (mutual is not null)
-                        {
-                            declarations = mutual.Declarations;
-                            exportedRecursors = mutual.Recursors;
-                        }
-                        else
-                        {
-                            InductiveType type = ind.Types[0];
-                            var ctorDecls = new ConstructorDecl[ind.Ctors.Length];
-                            for (int i = 0; i < ind.Ctors.Length; i++)
-                                ctorDecls[i] = new ConstructorDecl(ind.Ctors[i].Name, ind.Ctors[i].Type);
-                            declarations =
-                            [
-                                new InductiveDecl(type.Name, type.LevelParams, type.Type,
-                                    type.NumParams, type.NumIndices, ctorDecls),
-                            ];
-                            exportedRecursors = [ind.Recs[0]];
-                        }
+                        // What the record says about itself is checked before anything in it is
+                        // used: who owns which constructor, that every member lists the same
+                        // family, and that the recursors are the family's own and no others.
+                        ValidateFamilyRecord(ind);
+                        GeneratedFamilyPlan plan = BuildFamilyPlan(ind, file.Names);
+                        InductiveDecl[] declarations = plan.Declarations;
 
                         // If Lean's recursor carries one more universe parameter than the
                         // inductive, that extra one is the motive's, and matching its name is
                         // what makes the generated type comparable to the exported one.
                         tc.MotiveUniverse =
-                            exportedRecursors[0].LevelParams.Length > declarations[0].LevelParams.Length
-                            ? exportedRecursors[0].LevelParams[0]
+                            plan.Recursors[0] is { } firstStated
+                            && firstStated.LevelParams.Length > declarations[0].LevelParams.Length
+                            ? firstStated.LevelParams[0]
                             : file.Names.FromParts("u");
 
-                        var recursorNames = new NameId[exportedRecursors.Length];
-                        for (int i = 0; i < recursorNames.Length; i++)
-                            recursorNames[i] = exportedRecursors[i].Name;
-                        tc.AddInductiveFamily(declarations, recursorNames);
+                        // A family that occurs inside another inductive, as `Tree` does in
+                        // `List Tree`, has further recursors, one for each such occurrence. The
+                        // kernel finds the occurrences; only the names are supplied here.
+                        NameId firstMember = declarations[0].Name;
+                        RecursorMeta[] derivedRecursors = tc.AddInductiveFamily(
+                            declarations,
+                            plan.RecursorNames,
+                            k => file.Names.Str(firstMember, "rec_" + k.ToString(CultureInfo.InvariantCulture)));
+
+                        // The family is valid. Now the record must state its recursors, all of
+                        // them and nothing else, and the right number of nested occurrences.
+                        int nestedCount = derivedRecursors.Length - declarations.Length;
+                        foreach (InductiveType type in ind.Types)
+                            if (type.NumNested != (uint)nestedCount)
+                                throw new InductiveException(InductiveErrorCode.MalformedRecord,
+                                    $"the record states {type.NumNested} nested occurrence(s) and the family has {nestedCount}");
+
+                        var statedByName = new Dictionary<int, RecursorInfo>();
+                        foreach (RecursorInfo stated in ind.Recs) statedByName[stated.Name.Value] = stated;
+                        var exportedRecursors = new RecursorInfo[derivedRecursors.Length];
+                        for (int i = 0; i < exportedRecursors.Length; i++)
+                            exportedRecursors[i] = statedByName.TryGetValue(derivedRecursors[i].Name.Value, out RecursorInfo? found)
+                                ? found
+                                : throw new InductiveException(InductiveErrorCode.RecursorMismatch,
+                                    $"the record states no recursor named {file.Names.Format(derivedRecursors[i].Name)}");
+                        if (ind.Recs.Length != exportedRecursors.Length)
+                            throw new InductiveException(InductiveErrorCode.RecursorMismatch,
+                                $"this family has {exportedRecursors.Length} recursor(s) and the record states {ind.Recs.Length}");
+                        if (nestedCount > 0) nestedFamilies++;
 
                         inductivesChecked += declarations.Length;
 
@@ -799,44 +777,52 @@ public static class CheckExport
                             }
                         }
 
-                        // The export states each recursor's K flag, so our derivation of it
-                        // is checkable rather than merely plausible. Getting it wrong in the
-                        // permissive direction is unsound; getting it wrong the other way
-                        // silently stops most real proofs from computing.
+                        // The kernel has derived its own recursors and uses only those. What the
+                        // export states about them is now compared, and a recursor that differs
+                        // is a rejection: the file claims an eliminator this family does not
+                        // have, and everything after it was elaborated against that claim.
+                        string? firstRecursorMismatch = null;
                         foreach (RecursorInfo exported in exportedRecursors)
                         {
-                            RecursorMeta? mine = tc.FindRecursor(exported.Name);
-                            if (mine is not null && mine.IsK != exported.K)
+                            RecursorMeta mine = tc.FindRecursor(exported.Name)
+                                ?? throw new InvalidOperationException("the kernel did not register a recursor it generated");
+                            ConstantInfo generated = env.Get(exported.Name);
+
+                            if (mine.IsK != exported.K)
                             {
                                 kFlagMismatches++;
                                 if (kMismatchNames.Count < reportTop)
                                     kMismatchNames.Add($"{file.Names.Format(exported.Name)} (lean={exported.K}, ours={mine.IsK})");
                             }
 
+                            string? difference = DescribeRecursorDifference(exported, mine, generated);
+
                             // Hash-consing makes structural identity an integer compare, and
                             // binder names are excluded from node identity, so this *is* the
                             // alpha-equality test.
-                            if (env.Get(exported.Name).Type == exported.Type) recursorsMatched++;
+                            if (generated.Type == exported.Type) recursorsMatched++;
                             else
                             {
                                 recursorsMismatched++;
 
-                                // Syntactic identity is what the line above tests, and it is the
-                                // strong question. The useful follow-up is whether the two types are
-                                // nonetheless DEFINITIONALLY equal, because that is the difference
-                                // between "this kernel generates a different recursor" and "this
-                                // kernel generates the same recursor written differently". Only the
-                                // first is a disagreement; the second is presentation, and the export
-                                // does not preserve enough to reproduce Lean's spelling (F-001).
-                                try
+                                // Syntactic identity is the strong question. Whether the two types
+                                // are nonetheless DEFINITIONALLY equal is the one that matters: it
+                                // separates "this kernel generates a different recursor" from "the
+                                // same recursor written differently". Only the first is a
+                                // disagreement; the second is presentation, and the export does not
+                                // preserve enough to reproduce Lean's spelling (F-001). Running out
+                                // of budget here leaves the question open and is reported as such.
+                                bool sameUpToDefEq = false;
+                                if (difference is null)
                                 {
-                                    if (tc.IsDefEq(env.Get(exported.Name).Type, exported.Type))
-                                        recursorsDefEq++;
+                                    try { sameUpToDefEq = tc.IsDefEq(generated.Type, exported.Type); }
+                                    catch (TypeCheckException) { }
                                 }
-                                catch (TypeCheckException) { }
-                                catch (BudgetExceededException) { }
 
-                                string? where = FirstDifference(file.Exprs, env.Get(exported.Name).Type, exported.Type);
+                                if (sameUpToDefEq) recursorsDefEq++;
+                                else difference ??= "its type is not the one the kernel derives";
+
+                                string? where = FirstDifference(file.Exprs, generated.Type, exported.Type);
 
                                 // Keyed on the SHAPE of the difference, not on where it was found.
                                 // The path is a property of the recursor — `/body/body/dom/...` is
@@ -852,7 +838,15 @@ public static class CheckExport
                                 if (mismatches.Count < reportTop)
                                     mismatches.Add($"{file.Names.Format(exported.Name)} [{where}]");
                             }
+
+                            if (difference is not null)
+                                firstRecursorMismatch ??= $"{file.Names.Format(exported.Name)}: {difference}";
                         }
+
+                        if (firstRecursorMismatch is not null)
+                            throw new InductiveException(InductiveErrorCode.RecursorMismatch,
+                                "the export states a recursor that is not the one this family has (" +
+                                firstRecursorMismatch + ")");
 
                         break;
                     }
@@ -877,6 +871,7 @@ public static class CheckExport
             catch (InductiveException ex)
             {
                 failed++;
+                if (everythingBeforeWasChecked) rejected++;
                 declarationVerdict = DeclarationVerdict.Failed;
                 firstProblems.ReportFailure(
                     declarationName,
@@ -890,6 +885,7 @@ public static class CheckExport
             catch (TypeCheckException ex)
             {
                 failed++;
+                if (everythingBeforeWasChecked) rejected++;
                 declarationVerdict = DeclarationVerdict.Failed;
                 firstProblems.ReportFailure(
                     declarationName,
@@ -934,6 +930,7 @@ public static class CheckExport
             catch (InvalidOperationException ex)
             {
                 failed++;
+                if (everythingBeforeWasChecked) rejected++;
 
                 declarationVerdict = DeclarationVerdict.Failed;
                 firstProblems.ReportFailure(
@@ -1012,7 +1009,7 @@ public static class CheckExport
 
         int total = assumed + checkedOk + failed + budget;
         Console.WriteLine($"Checked   {checkedOk,7:N0}   definitions, theorems and opaques verified");
-        Console.WriteLine($"Assumed   {assumed,7:N0}   axioms, quotients, and inductive machinery (M2)");
+        Console.WriteLine($"Assumed   {assumed,7:N0}   axioms, and the constants of nested inductive families");
         Console.WriteLine($"Failed    {failed,7:N0}");
         Console.WriteLine($"Budget    {budget,7:N0}   exceeded their fuel");
         Console.WriteLine($"Depth     {tc.MaxDefEqDepthSeen,7:N0}   deepest IsDefEq nesting " +
@@ -1297,7 +1294,25 @@ public static class CheckExport
             }
         }
 
-        return ExitCodeFor(failed, budget);
+        int unprocessed = file.Declarations.Count - processed;
+        int undecided = budget + unsupportedInductives + (failed - rejected) + unprocessed;
+        int exitCode = ExitCodeFor(rejected, undecided);
+        Console.WriteLine();
+        Console.WriteLine(exitCode switch
+        {
+            ExitAccepted => "VERDICT   accepted: every declaration was checked",
+            ExitRejected => $"VERDICT   rejected: {rejected:N0} declaration(s) are not valid",
+            _ => "VERDICT   declined: " + string.Join(", ", new[]
+                {
+                    budget > 0 ? $"{budget:N0} ran out of budget" : null,
+                    unsupportedInductives > 0
+                        ? $"{unsupportedInductives:N0} nested inductive families were not checked" : null,
+                    failed - rejected > 0
+                        ? $"{failed - rejected:N0} failed after an unchecked declaration" : null,
+                    unprocessed > 0 ? $"{unprocessed:N0} were not reached" : null,
+                }.Where(static part => part is not null)),
+        });
+        return exitCode;
     }
 
     private static bool MatchesTarget(string target, string declaration)
@@ -1369,91 +1384,159 @@ public static class CheckExport
     /// </remarks>
     private sealed class GeneratedFamilyPlan(
         InductiveDecl[] declarations,
-        RecursorInfo[] recursors)
+        NameId[] recursorNames,
+        RecursorInfo?[] recursors)
     {
         public InductiveDecl[] Declarations { get; } = declarations;
-        public RecursorInfo[] Recursors { get; } = recursors;
+
+        /// <summary>The name the kernel gives each member's recursor: <c>Member.rec</c>.</summary>
+        public NameId[] RecursorNames { get; } = recursorNames;
+        /// <summary>The recursor the record states for each member, where it states one.</summary>
+        public RecursorInfo?[] Recursors { get; } = recursors;
     }
 
     /// <summary>
-    /// Resolves a pure mutual export into member order without trusting recursor array order.
+    /// Checks that an inductive record is consistent with itself before any of it is used.
     /// </summary>
     /// <remarks>
-    /// Lean exports mutual recursors in a permutation of the member list. A non-empty
-    /// recursor identifies its target through the owner shared by all of its rules; an empty
-    /// member has no rules, so its conventional <c>Member.rec</c> prefix is the remaining
-    /// identity witness. Any ambiguity keeps the family on the explicit trusted path.
+    /// A record lists types, constructors and recursors separately and cross-refers between
+    /// them, so it can describe things no declaration produces: a constructor of a type that
+    /// is not in the family, two types that each claim to be a family of one, a constructor
+    /// numbered out of order. Each is a way to get a constant admitted that the family's own
+    /// check never looks at.
     /// </remarks>
-    private static GeneratedFamilyPlan? TryBuildMutualPlan(
-        ExportedInductive family,
-        NameTable names)
+    private static void ValidateFamilyRecord(ExportedInductive family)
     {
-        if (family.Types.Length < 2 || family.Recs.Length != family.Types.Length)
-            return null;
+        static InductiveException Malformed(string message)
+            => new(InductiveErrorCode.MalformedRecord, message);
 
-        var memberIndex = new Dictionary<int, int>();
-        for (int i = 0; i < family.Types.Length; i++)
-            if (!memberIndex.TryAdd(family.Types[i].Name.Value, i))
-                return null;
+        if (family.Types.Length == 0)
+            throw Malformed("an inductive record declares no type");
 
-        var ctorOwner = new Dictionary<int, NameId>();
-        var ctorGroups = new List<ConstructorInfo>[family.Types.Length];
-        for (int i = 0; i < ctorGroups.Length; i++) ctorGroups[i] = [];
-
-        foreach (ConstructorInfo ctor in family.Ctors)
+        InductiveType first = family.Types[0];
+        var memberNames = new HashSet<int>();
+        foreach (InductiveType type in family.Types)
         {
-            if (!memberIndex.TryGetValue(ctor.Induct.Value, out int owner)
-                || !ctorOwner.TryAdd(ctor.Name.Value, ctor.Induct))
-                return null;
-            ctorGroups[owner].Add(ctor);
+            if (!memberNames.Add(type.Name.Value))
+                throw Malformed("a type is declared twice in one family");
+            if (type.All.Length != family.Types.Length)
+                throw Malformed("a type's member list is not the family it is declared in");
+            for (int i = 0; i < family.Types.Length; i++)
+                if (type.All[i] != family.Types[i].Name)
+                    throw Malformed("a type's member list is not the family it is declared in");
+            if (type.NumParams != first.NumParams)
+                throw Malformed("the members of a family disagree about the number of parameters");
+            if (!type.LevelParams.AsSpan().SequenceEqual(first.LevelParams))
+                throw Malformed("the members of a family disagree about their universe parameters");
         }
 
-        var recursors = new RecursorInfo?[family.Types.Length];
+        var constructors = new Dictionary<int, ConstructorInfo>();
+        foreach (ConstructorInfo ctor in family.Ctors)
+            if (!constructors.TryAdd(ctor.Name.Value, ctor))
+                throw Malformed("a constructor is declared twice in one family");
+
+        int owned = 0;
+        foreach (InductiveType type in family.Types)
+        {
+            for (int position = 0; position < type.Ctors.Length; position++)
+            {
+                if (!constructors.TryGetValue(type.Ctors[position].Value, out ConstructorInfo? ctor))
+                    throw Malformed("a type lists a constructor the record does not declare");
+                if (ctor.Induct != type.Name)
+                    throw Malformed("a constructor is listed by a type other than the one it names");
+                if (ctor.Cidx != (uint)position)
+                    throw Malformed("a constructor's index is not its position in its type's list");
+                if (ctor.NumParams != type.NumParams)
+                    throw Malformed("a constructor disagrees with its type about the number of parameters");
+                if (!ctor.LevelParams.AsSpan().SequenceEqual(first.LevelParams))
+                    throw Malformed("a constructor disagrees with its type about universe parameters");
+                owned++;
+            }
+        }
+
+        // Positions are distinct within a type and a constructor names one type, so equal
+        // counts mean every constructor is listed exactly once.
+        if (owned != family.Ctors.Length)
+            throw Malformed("the record declares a constructor that no type in it lists");
+
+        var recursorNames = new HashSet<int>();
         foreach (RecursorInfo recursor in family.Recs)
         {
-            if (recursor.All.Length != family.Types.Length) return null;
+            if (!recursorNames.Add(recursor.Name.Value))
+                throw Malformed("a recursor is declared twice in one family");
+            if (recursor.All.Length != family.Types.Length)
+                throw Malformed("a recursor's member list is not the family it is declared in");
             for (int i = 0; i < family.Types.Length; i++)
                 if (recursor.All[i] != family.Types[i].Name)
-                    return null;
-
-            NameId owner = NameId.Anonymous;
-            foreach (RecursorRule rule in recursor.Rules)
-            {
-                if (!ctorOwner.TryGetValue(rule.Ctor.Value, out NameId ruleOwner))
-                    return null;
-                if (owner.IsAnonymous) owner = ruleOwner;
-                else if (owner != ruleOwner) return null;
-            }
-
-            if (owner.IsAnonymous) owner = names.PrefixOf(recursor.Name);
-            if (!memberIndex.TryGetValue(owner.Value, out int target)
-                || recursors[target] is not null)
-                return null;
-            recursors[target] = recursor;
+                    throw Malformed("a recursor's member list is not the family it is declared in");
         }
+    }
+
+    /// <summary>
+    /// Turns a validated record of a family without nested occurrences into what the kernel
+    /// checks, and pairs every member with the recursor the record states for it.
+    /// </summary>
+    /// <remarks>
+    /// The recursors of such a family are exactly one per member, named <c>Member.rec</c>.
+    /// The names are the kernel's to choose, not the record's: a record that offers any other
+    /// recursor, or one more, or one fewer, is describing eliminators the family does not have.
+    /// That is judged after the family itself has been checked, so a family that is invalid is
+    /// reported as that and not as a record with the wrong recursors.
+    /// </remarks>
+    private static GeneratedFamilyPlan BuildFamilyPlan(ExportedInductive family, NameTable names)
+    {
+        var constructors = new Dictionary<int, ConstructorInfo>();
+        foreach (ConstructorInfo ctor in family.Ctors) constructors[ctor.Name.Value] = ctor;
+
+        var stated = new Dictionary<int, RecursorInfo>();
+        foreach (RecursorInfo recursor in family.Recs) stated[recursor.Name.Value] = recursor;
 
         var declarations = new InductiveDecl[family.Types.Length];
-        var orderedRecursors = new RecursorInfo[family.Types.Length];
+        var recursorNames = new NameId[family.Types.Length];
+        var recursors = new RecursorInfo?[family.Types.Length];
         for (int i = 0; i < family.Types.Length; i++)
         {
-            if (recursors[i] is not RecursorInfo recursor) return null;
-            orderedRecursors[i] = recursor;
-
-            List<ConstructorInfo> group = ctorGroups[i];
-            group.Sort(static (left, right) => left.Cidx.CompareTo(right.Cidx));
-            var constructors = new ConstructorDecl[group.Count];
-            for (int cidx = 0; cidx < group.Count; cidx++)
-            {
-                if (group[cidx].Cidx != (uint)cidx) return null;
-                constructors[cidx] = new ConstructorDecl(group[cidx].Name, group[cidx].Type);
-            }
-
             InductiveType type = family.Types[i];
+            recursorNames[i] = names.Str(type.Name, "rec");
+            stated.TryGetValue(recursorNames[i].Value, out recursors[i]);
+
+            var ctorDecls = new ConstructorDecl[type.Ctors.Length];
+            for (int c = 0; c < ctorDecls.Length; c++)
+                ctorDecls[c] = new ConstructorDecl(type.Ctors[c], constructors[type.Ctors[c].Value].Type);
+
             declarations[i] = new InductiveDecl(type.Name, type.LevelParams, type.Type,
-                type.NumParams, type.NumIndices, constructors);
+                type.NumParams, type.NumIndices, ctorDecls);
         }
 
-        return new GeneratedFamilyPlan(declarations, orderedRecursors);
+        return new GeneratedFamilyPlan(declarations, recursorNames, recursors);
+    }
+
+    /// <summary>
+    /// What, if anything, a stated recursor gets wrong about the one the kernel derived, apart
+    /// from its type.
+    /// </summary>
+    private static string? DescribeRecursorDifference(
+        RecursorInfo stated,
+        RecursorMeta derived,
+        ConstantInfo generated)
+    {
+        if (!generated.LevelParams.AsSpan().SequenceEqual(stated.LevelParams))
+            return stated.LevelParams.Length > generated.LevelParams.Length
+                ? "it eliminates into every universe and the family only into Prop"
+                : "its universe parameters are not the derived ones";
+        if (stated.NumParams != derived.NumParams) return "its parameter count differs";
+        if (stated.NumIndices != derived.NumIndices) return "its index count differs";
+        if (stated.NumMotives != derived.NumMotives) return "its motive count differs";
+        if (stated.NumMinors != derived.NumMinors) return "its minor premise count differs";
+        if (stated.K != derived.IsK) return "its K flag differs";
+        if (stated.Rules.Length != derived.CtorNames.Length) return "its rule count differs";
+        for (int i = 0; i < stated.Rules.Length; i++)
+        {
+            if (stated.Rules[i].Ctor != derived.CtorNames[i]) return "its rules name other constructors";
+            if (stated.Rules[i].NFields != derived.CtorFieldCounts[i]) return "a rule's field count differs";
+        }
+
+        return null;
     }
 
     /// <summary>

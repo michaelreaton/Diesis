@@ -54,16 +54,16 @@ public sealed class CheckExportObservabilityTests
     }
 
     [Theory]
-    [InlineData(0, 0, 0)]
-    [InlineData(1, 0, 1)]
-    [InlineData(0, 1, 1)]
-    [InlineData(1, 1, 1)]
-    public void Exit_code_rejects_failures_and_exhausted_verdicts(
-        int failed,
-        int budget,
+    [InlineData(0, 0, CheckExport.ExitAccepted)]
+    [InlineData(1, 0, CheckExport.ExitRejected)]
+    [InlineData(0, 1, CheckExport.ExitDeclined)]
+    [InlineData(1, 1, CheckExport.ExitRejected)]
+    public void Exit_code_accepts_only_a_fully_checked_file_and_declines_what_it_could_not_decide(
+        int rejected,
+        int undecided,
         int expected)
     {
-        Assert.Equal(expected, CheckExport.ExitCodeFor(failed, budget));
+        Assert.Equal(expected, CheckExport.ExitCodeFor(rejected, undecided));
     }
 
     [Theory]
