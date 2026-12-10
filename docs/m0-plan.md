@@ -1,6 +1,6 @@
 # M0 — first revision
 
-The first revision of LeanSharp. Everything here is inside the trusted core or directly tests it.
+The first revision of Diesis. Everything here is inside the trusted core or directly tests it.
 
 **Goal of M0:** prove the data layout before anything is built on top of it, and get the one known
 theoretically-divergent algorithm (`Level.Leq`) correct and property-tested from day one.
@@ -72,26 +72,26 @@ The C++ comparison moves to **M1**, where a reducer exists to compare.
 ## 3. File map
 
 ```
-LeanSharp.sln
-src/LeanSharp.Core/
+Diesis.sln
+src/Diesis.Core/
   Name.cs            NameId, hierarchical interned names (str + num), thread-safe intern table
   Level.cs           LevelKind, LevelId, LevelArena: mk*, Normalize, Leq, Equiv, Instantiate
   Expr.cs            ExprKind, BinderInfo, ExprId, Node (20B unmanaged), ExprFlags
   ExprArena.cs       chunked storage, hash-consing, flag/looseBVar computation, ref readonly indexer
   Subst.cs           Instantiate, Abstract, Lift — all iterative
   Unmanaged.cs       compile-time `where T : unmanaged` guard on Node
-src/LeanSharp.Load/
+src/Diesis.Load/
   ExportReader.cs    strict NDJSON reader over Utf8JsonReader
   ExportModel.cs     declaration records as read (axiom/def/theorem/opaque/inductive/quot)
   ExportError.cs     structured errors naming which validation fired
-tests/LeanSharp.Tests/
+tests/Diesis.Tests/
   LevelSemanticTests.cs    brute-force model vs Leq, exhaustive + FsCheck
   LevelNormalTests.cs      normalization idempotence, hash-cons identity
   ExprArenaTests.cs        interning invariants, flags, looseBVarRange correctness
   SubstTests.cs            Instantiate/Abstract round-trips; 10^6-deep term must not overflow
   ReaderTests.cs           valid fixtures round-trip
   ReaderMalformedTests.cs  each malformed input rejected by the *intended* validation
-bench/LeanSharp.Bench/
+bench/Diesis.Bench/
   ArenaBench.cs      construction, hash-cons hit rate, Instantiate shape
 ```
 

@@ -1,4 +1,4 @@
-# LeanSharp
+# Diesis
 
 Current measured status and the repeating improvement plan live in the
 [project-memory wiki](docs/wiki/index.html).
@@ -50,8 +50,8 @@ trusted-base minimality — is where the assurance from an independent kernel ac
 | Lean4Lean | Lean | Lean RTS | Independent, partially verified, 20–50% slower, checks Mathlib. Primary trace source |
 | trepplein | Scala | JVM | Independent |
 | nanoda | Rust | native | Independent |
-| **LeanSharp** | **C#** | **.NET** | **This project — a runtime nobody has used** |
-| LeanSharp.Ref | C# | .NET | Deliberately naive cross-check for optimization bugs |
+| **Diesis** | **C#** | **.NET** | **This project — a runtime nobody has used** |
+| Diesis.Ref | C# | .NET | Deliberately naive cross-check for optimization bugs |
 
 `lean4checker` is deliberately **not** on this list: it re-runs Lean's own kernel, so it is a tamper
 check, not an independent implementation.

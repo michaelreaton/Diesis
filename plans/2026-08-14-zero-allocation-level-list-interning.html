@@ -33,7 +33,7 @@
 
     <section id="objective"><h2>Objective</h2><p>Preserve the current universe-level interning behavior while eliminating the temporary <code>LevelId[]</code> allocation on every repeated lookup. The finished slice must reduce allocation pressure and retain the existing hot-path speed, with no increase in retained arena memory and no change to logical identifiers.</p></section>
     <section id="scope"><h2>Scope</h2><ul>
-      <li>Change <code>ExprArena.InternLevelList</code> and its <code>LevelListKey</code> comparer in <code>src/LeanSharp.Core/ExprArena.cs</code> to use the .NET alternate dictionary lookup for <code>ReadOnlySpan&lt;LevelId&gt;</code>.</li>
+      <li>Change <code>ExprArena.InternLevelList</code> and its <code>LevelListKey</code> comparer in <code>src/Diesis.Core/ExprArena.cs</code> to use the .NET alternate dictionary lookup for <code>ReadOnlySpan&lt;LevelId&gt;</code>.</li>
       <li>Keep the current array-backed dictionary key on a miss, but compare the caller's span directly on a hit; preserve the empty-list sentinel, equality, hash behavior, rollback, and existing counters.</li>
       <li>Add a focused Release benchmark that repeatedly interns a non-empty existing level list and reports time and allocations for the clean baseline and implementation.</li>
       <li>Add deterministic tests for equal-span identity, distinct-list separation, empty-list behavior, and rollback/reuse.</li>
@@ -53,7 +53,7 @@
       <li>Run focused and full Release tests, analyzer/no-suppression checks, JIT and NativeAOT safe-header smokes, and the existing memory-limit guard. Update evidence, promote the plan to <code>complete</code>, merge the implementation PR, and run post-merge checks.</li>
     </ol></section>
     <section id="verification"><h2>Verification</h2><ul>
-      <li><code>dotnet restore LeanSharp.slnx</code> and <code>dotnet build LeanSharp.slnx -c Release --no-restore</code> pass with zero warnings and zero errors.</li>
+      <li><code>dotnet restore Diesis.slnx</code> and <code>dotnet build Diesis.slnx -c Release --no-restore</code> pass with zero warnings and zero errors.</li>
       <li>The focused ExprArena/level-list filter passes with no skips; the full solution Release test suite passes with no skips.</li>
       <li><code>powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/check-no-suppressions.ps1</code>, <code>git diff --check</code>, plan validation, and the plan gate pass.</li>
       <li>The identity tests show equal non-empty spans share one <code>LevelId</code>, different contents remain distinct, the empty span stays sentinel <code>0</code>, and rollback removes only the newly created list state.</li>
@@ -62,9 +62,9 @@
     </ul></section>
     <section id="risk-rollback"><h2>Risk and rollback</h2><p>The alternate lookup is a .NET 10 dictionary API and the comparer is part of the identity boundary, so an incorrect span hash/equality implementation could return the wrong interned list. Tests must cover equal, unequal, empty, and rollback cases, and Release/AOT builds must exercise the compiled path. On a miss the dictionary still retains one backing array exactly as before; only hit-time temporary arrays disappear. Rollback is a single revert of the implementation PR: no persisted format, migration, or external state changes.</p></section>
     <section id="affected-surfaces"><h2>Affected surfaces</h2><table><thead><tr><th>Surface or service</th><th>Status</th><th>Required change and verification</th></tr></thead><tbody>
-      <tr><td>LeanSharp.Core <code>ExprArena</code></td><td>affected</td><td>Use allocation-free span lookup while preserving intern identity, level-pool state, and rollback; focused and full Release tests.</td></tr>
+      <tr><td>Diesis.Core <code>ExprArena</code></td><td>affected</td><td>Use allocation-free span lookup while preserving intern identity, level-pool state, and rollback; focused and full Release tests.</td></tr>
       <tr><td>Benchmark project</td><td>affected</td><td>Add the repeated existing-level-list workload and compare clean baseline/candidate allocations and latency.</td></tr>
-      <tr><td>LeanSharp.Load, CLI, export schema, and resource guards</td><td>not affected</td><td>No reader, command-line, schema, budget, or host-guard contracts change; existing solution tests and smoke checks remain the boundary.</td></tr>
+      <tr><td>Diesis.Load, CLI, export schema, and resource guards</td><td>not affected</td><td>No reader, command-line, schema, budget, or host-guard contracts change; existing solution tests and smoke checks remain the boundary.</td></tr>
       <tr><td>JIT/NativeAOT packaging</td><td>affected</td><td>No new dependency or unsafe code, but both published/smoke boundaries must compile and preserve verdict output.</td></tr>
       <tr><td>Docs, performance record, and plan</td><td>affected</td><td>Record allocation/latency evidence, retained-memory interpretation, and absent-corpus limitations.</td></tr>
       <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>This is a local Lean kernel/library repository with no such product surfaces.</td></tr>
@@ -78,7 +78,7 @@
       <li>The default .NET 10 reference surface contains <code>Dictionary&lt;TKey,TValue&gt;.GetAlternateLookup&lt;TAlternateKey&gt;</code> and <code>IAlternateEqualityComparer</code>; the exact signatures compiled and exercised successfully in the trusted core and NativeAOT publish.</li>
       <li>Focused tests passed 23/23; the full Release solution passed 377/377 with no skips. The Release solution build produced zero warnings and zero errors, the no-suppression and diff gates passed, and the plan gate confirmed the approved base plan.</li>
       <li>Repeated three-level level-list hits measured 15.662 ± 1.553 ns and 40 B/op on the clean pre-plan commit <code>cc0d3df</code> versus 11.481 ± 2.452 ns and 0 B/op on the implementation. Existing arena, substitution, and checker workloads had overlapping 99.9% intervals; no material regression is claimed for them.</li>
-      <li>JIT and NativeAOT safe-header fixtures exited 0 with identical verdict lines; one-byte <code>LEANSHARP_MEMORY_LIMIT_BYTES</code> smokes exited 70 before loading. NativeAOT publish completed from this source.</li>
+      <li>JIT and NativeAOT safe-header fixtures exited 0 with identical verdict lines; one-byte <code>DIESIS_MEMORY_LIMIT_BYTES</code> smokes exited 70 before loading. NativeAOT publish completed from this source.</li>
     </ul></section>
     <section id="change-log"><h2>Change log</h2><ul>
       <li><time datetime="2026-08-14">2026-08-14</time> — created as a proposed plan after independent Opus 5 and Gemini 3.7 Flash medium reviews.</li>

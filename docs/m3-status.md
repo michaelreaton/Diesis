@@ -20,7 +20,7 @@ Tests          106
 Reproduce with:
 
 ```bash
-dotnet run -c Release --project bench/LeanSharp.Bench -- --check-export <export.ndjson>
+dotnet run -c Release --project bench/Diesis.Bench -- --check-export <export.ndjson>
 ```
 
 ---
@@ -61,7 +61,7 @@ M3 added two, and they paid for themselves immediately:
 
 - **`--show`** prints what the export says about named constants without checking anything.
   Reading a declaration costs the five seconds of a parse.
-- **An early exit on `LEANSHARP_TRACE`**, since nothing after the traced declaration can inform
+- **An early exit on `DIESIS_TRACE`**, since nothing after the traced declaration can inform
   it. A thirteen-minute diagnostic loop became a ten-second one.
 
 The string-literal defect is the case study. Lean 4.33 changed `String` from a list of
@@ -143,7 +143,7 @@ Disabling the normalize-both-sides fallback removes all four — and loses 5,928
 declarations. Both numbers are measured, the trade-off is real, and the repair is left open
 rather than guessed at, for the reasons recorded in F-004.
 
-`TypeChecker.FuelPerDeclaration` is settable and the driver reads `LEANSHARP_FUEL`, so the
+`TypeChecker.FuelPerDeclaration` is settable and the driver reads `DIESIS_FUEL`, so the
 question stays measurable rather than arguable. Raising it is not the answer: at 2×10⁹ the run
 reached a 12.5 GB working set without resolving anything, which is [task #24](#memory) arriving
 early.
@@ -192,7 +192,7 @@ Two further things were learned by measurement rather than review, both of them 
   saving: the four that exhaust their fuel had produced 231 million of 237 million surviving
   nodes. A declaration that runs out of room is by definition the one that made the most garbage.
 
-Rollback is on by default and off automatically under `LEANSHARP_TRACE`, which needs the failing
+Rollback is on by default and off automatically under `DIESIS_TRACE`, which needs the failing
 terms kept. The two modes answer different questions.
 
 Mathlib is roughly another order of magnitude. At 0.04× growth that is now a question about the

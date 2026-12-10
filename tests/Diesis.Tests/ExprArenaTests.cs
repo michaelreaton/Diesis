@@ -1,0 +1,500 @@
+using System;
+using System.Runtime.CompilerServices;
+using Diesis;
+using Xunit;
+
+namespace Diesis.Tests;
+
+public sealed class ExprArenaTests
+{
+    private static (ExprArena Arena, LevelArena Levels, NameTable Names) Setup(int blockShift = 16)
+    {
+        var names = new NameTable();
+        var levels = new LevelArena();
+        return (new ExprArena(levels, blockShift: blockShift), levels, names);
+    }
+
+    [Fact]
+    public void Node_is_twenty_bytes_and_contains_no_managed_references()
+    {
+        // The property the entire design rests on. An array of pointer-free structs is one
+        // object to the GC and is never traced into; a single reference field here would
+        // make every gen2 collection walk 10^8 elements.
+        Assert.Equal(20, Unsafe.SizeOf<Node>());
+        Assert.False(RuntimeHelpers.IsReferenceOrContainsReferences<Node>());
+
+        // Compile-time counterpart. This call does not typecheck if Node gains a reference.
+        Unmanaged.Guard();
+    }
+
+    [Fact]
+    public void Structurally_identical_terms_intern_to_the_same_id()
+    {
+        (ExprArena a, LevelArena levels, NameTable names) = Setup();
+        NameId f = names.FromParts("f");
+
+        ExprId c1 = a.Const(f, ReadOnlySpan<LevelId>.Empty);
+        ExprId c2 = a.Const(f, ReadOnlySpan<LevelId>.Empty);
+        Assert.Equal(c1, c2);
+
+        ExprId app1 = a.App(c1, a.BVar(0));
+        ExprId app2 = a.App(c2, a.BVar(0));
+        Assert.Equal(app1, app2);
+
+        ExprId sort1 = a.Sort(LevelArena.Zero);
+        ExprId sort2 = a.Sort(LevelArena.Zero);
+        Assert.Equal(sort1, sort2);
+
+        _ = levels;
+    }
+
+    [Fact]
+    public void Binder_names_do_not_affect_identity()
+    {
+        // `fun x => x` and `fun y => y` are the same term. Including binder names in the
+        // intern key would both destroy sharing and reproduce the class of leak behind the
+        // historical trepplein/leanchecker divergence over anonymous binder names.
+        (ExprArena a, _, NameTable names) = Setup();
+        ExprId ty = a.Sort(LevelArena.Zero);
+
+        ExprId lx = a.Lam(names.FromParts("x"), ty, a.BVar(0));
+        ExprId ly = a.Lam(names.FromParts("y"), ty, a.BVar(0));
+        ExprId anon = a.Lam(NameId.Anonymous, ty, a.BVar(0));
+
+        Assert.Equal(lx, ly);
+        Assert.Equal(lx, anon);
+
+        // First writer wins for the recorded hint.
+        Assert.Equal("x", names.Format(a.BinderName(lx)));
+    }
+
+    [Fact]
+    public void Anonymous_first_binder_creation_keeps_the_anonymous_hint()
+    {
+        (ExprArena a, _, NameTable names) = Setup();
+        ExprId type = a.Sort(LevelArena.Zero);
+        ExprId anonymous = a.Lam(NameId.Anonymous, type, a.BVar(0));
+        ExprId named = a.Lam(names.FromParts("later"), type, a.BVar(0));
+
+        Assert.Equal(anonymous, named);
+        Assert.Equal(NameId.Anonymous, a.BinderName(named));
+    }
+
+    [Fact]
+    public void Binder_info_does_affect_identity()
+    {
+        // Unlike names, binder info is part of the expression, exactly as in Lean.
+        (ExprArena a, _, NameTable names) = Setup();
+        ExprId ty = a.Sort(LevelArena.Zero);
+        NameId x = names.FromParts("x");
+
+        ExprId explicitLam = a.Lam(x, ty, a.BVar(0), BinderInfo.Default);
+        ExprId implicitLam = a.Lam(x, ty, a.BVar(0), BinderInfo.Implicit);
+
+        Assert.NotEqual(explicitLam, implicitLam);
+    }
+
+    [Fact]
+    public void Loose_bvar_ranges_are_correct()
+    {
+        (ExprArena a, _, NameTable names) = Setup();
+        ExprId ty = a.Sort(LevelArena.Zero);
+
+        Assert.Equal(1u, a.LooseBVars(a.BVar(0)));
+        Assert.Equal(4u, a.LooseBVars(a.BVar(3)));
+        Assert.Equal(0u, a.LooseBVars(ty));
+
+        // A binder discharges index 0, so `fun _ => #0` is closed.
+        ExprId identity = a.Lam(names.FromParts("x"), ty, a.BVar(0));
+        Assert.Equal(0u, a.LooseBVars(identity));
+        Assert.True(a.IsClosed(identity));
+
+        // `fun _ => #1` still has one loose variable.
+        ExprId escaping = a.Lam(names.FromParts("x"), ty, a.BVar(1));
+        Assert.Equal(1u, a.LooseBVars(escaping));
+
+        // App takes the maximum of its parts.
+        Assert.Equal(3u, a.LooseBVars(a.App(a.BVar(2), a.BVar(0))));
+
+        // Let discharges index 0 in its body only.
+        ExprId let = a.Let(names.FromParts("v"), ty, a.BVar(1), a.BVar(2));
+        Assert.Equal(2u, a.LooseBVars(let));   // max(0, 2, 3-1)
+    }
+
+    [Fact]
+    public void Flags_propagate_from_children_and_from_levels()
+    {
+        (ExprArena a, LevelArena levels, NameTable names) = Setup();
+        ExprId prop = a.Sort(LevelArena.Zero);
+
+        Assert.False(a.HasFVar(prop));
+        Assert.False(a.HasMVar(prop));
+        Assert.Equal(ExprTraits.None, a.Flags(prop));
+
+        ExprId withFVar = a.App(prop, a.FVar(7));
+        Assert.True(a.HasFVar(withFVar));
+
+        ExprId withMVar = a.App(prop, a.MVar(3));
+        Assert.True(a.HasMVar(withMVar));
+
+        // A universe parameter inside a sort surfaces as a level-param flag on the term.
+        LevelId u = levels.Param(names.FromParts("u"));
+        ExprId polySort = a.Sort(u);
+        Assert.True((a.Flags(polySort) & ExprTraits.HasLevelParam) != 0);
+
+        // And propagates through applications.
+        Assert.True((a.Flags(a.App(polySort, prop)) & ExprTraits.HasLevelParam) != 0);
+
+        // Constants carry the flags of their level arguments.
+        ExprId poly = a.Const(names.FromParts("List"), [u]);
+        Assert.True((a.Flags(poly) & ExprTraits.HasLevelParam) != 0);
+
+        ExprId mono = a.Const(names.FromParts("Nat"), ReadOnlySpan<LevelId>.Empty);
+        Assert.Equal(ExprTraits.None, a.Flags(mono));
+    }
+
+    [Fact]
+    public void Max_free_variable_cache_follows_chunked_nodes()
+    {
+        (ExprArena a, _, _) = Setup(blockShift: 8);
+
+        ExprId fvar = a.FVar(9);
+        ExprId app = a.App(fvar, a.BVar(0));
+        Assert.Equal(10u, a.MaxFVarPlus1(fvar));
+        Assert.Equal(10u, a.MaxFVarPlus1(app));
+
+        ExprArena.ArenaMark mark = a.Mark();
+        ExprId later = a.App(a.FVar(42), app);
+        Assert.Equal(43u, a.MaxFVarPlus1(later));
+        a.RollbackTo(mark);
+        Assert.Throws<ArgumentOutOfRangeException>(() => a.MaxFVarPlus1(later));
+        Assert.Equal(10u, a.MaxFVarPlus1(app));
+    }
+
+    [Fact]
+    public void Constant_level_lists_round_trip_and_intern()
+    {
+        (ExprArena a, LevelArena levels, NameTable names) = Setup();
+        LevelId u = levels.Param(names.FromParts("u"));
+        LevelId v = levels.Param(names.FromParts("v"));
+        NameId n = names.FromParts("Foo");
+
+        ExprId c1 = a.Const(n, [u, v]);
+        ExprId c2 = a.Const(n, [u, v]);
+        ExprId c3 = a.Const(n, [v, u]);
+
+        Assert.Equal(c1, c2);                     // identical level lists intern
+        Assert.NotEqual(c1, c3);                  // order is significant
+
+        ReadOnlySpan<LevelId> got = a.ConstLevels(c1);
+        Assert.Equal(2, got.Length);
+        Assert.Equal(u, got[0]);
+        Assert.Equal(v, got[1]);
+
+        Assert.Empty(a.ConstLevels(a.Const(n, ReadOnlySpan<LevelId>.Empty)).ToArray());
+    }
+
+    [Fact]
+    public void Constant_level_list_keys_copy_miss_input_and_keep_empty_sentinel()
+    {
+        (ExprArena a, LevelArena levels, NameTable names) = Setup();
+        NameId n = names.FromParts("Box");
+        LevelId u = levels.Param(names.FromParts("u"));
+        LevelId v = levels.Succ(u);
+        LevelId[] input = [u, v];
+
+        ExprId original = a.Const(n, input);
+        input[0] = v;
+
+        // A caller may reuse or mutate its input span after a miss. The retained dictionary key
+        // must remain the original immutable sequence, while a changed sequence gets a new id.
+        Assert.Equal(original, a.Const(n, [u, v]));
+        Assert.NotEqual(original, a.Const(n, input));
+
+        ExprId monomorphic = a.Const(n, ReadOnlySpan<LevelId>.Empty);
+        Assert.Equal(0u, a.ConstLevelsId(monomorphic));
+        Assert.Empty(a.ConstLevels(monomorphic).ToArray());
+    }
+
+    [Fact]
+    public void Rolled_back_level_list_can_be_reinterned_without_leaking_identity()
+    {
+        (ExprArena a, LevelArena levels, NameTable names) = Setup();
+        NameId n = names.FromParts("Scratch");
+        LevelId u = levels.Param(names.FromParts("u"));
+        ExprArena.ArenaMark mark = a.Mark();
+
+        ExprId scratch = a.Const(n, [u]);
+        a.RollbackTo(mark);
+        ExprId rebuilt = a.Const(n, [u]);
+
+        Assert.Equal(scratch, rebuilt);
+        Assert.Equal(mark.Nodes + 1, a.Count);
+        Assert.Equal(u, a.ConstLevels(rebuilt)[0]);
+    }
+
+    [Fact]
+    public void Literals_intern_and_round_trip_across_the_small_and_big_paths()
+    {
+        (ExprArena a, _, _) = Setup();
+
+        ExprId small1 = a.NatLit(42);
+        ExprId small2 = a.NatLit(42);
+        Assert.Equal(small1, small2);
+        Assert.Equal(42ul, a.Literal(small1).Small);
+        Assert.False(a.Literal(small1).IsBig);
+
+        // Values that fit a machine word must take the small path even when handed in as a
+        // big integer, otherwise the hot path would be bypassed by accident.
+        ExprId viaBig = a.NatLit(new System.Numerics.BigInteger(42));
+        Assert.Equal(small1, viaBig);
+
+        System.Numerics.BigInteger huge = System.Numerics.BigInteger.Pow(2, 200);
+        ExprId big = a.NatLit(huge);
+        Assert.True(a.Literal(big).IsBig);
+        Assert.Equal(huge, a.Literal(big).AsBigInteger());
+
+        ExprId s1 = a.StrLit("hello");
+        ExprId s2 = a.StrLit("hello");
+        Assert.Equal(s1, s2);
+        Assert.Equal("hello", a.Literal(s1).Str);
+        Assert.NotEqual(s1, a.StrLit("world"));
+    }
+
+    [Fact]
+    public void Accessors_reject_the_wrong_kind()
+    {
+        (ExprArena a, _, _) = Setup();
+        ExprId sort = a.Sort(LevelArena.Zero);
+
+        Assert.Throws<InvalidOperationException>(() => a.AppFn(sort));
+        Assert.Throws<InvalidOperationException>(() => a.BindingDomain(sort));
+        Assert.Throws<InvalidOperationException>(() => a.BinderName(sort));
+        Assert.Throws<InvalidOperationException>(() => a.Literal(sort));
+    }
+
+    [Fact]
+    public void Out_of_range_ids_are_rejected_rather_than_read()
+    {
+        (ExprArena a, _, _) = Setup();
+        _ = a.Sort(LevelArena.Zero);
+        Assert.Throws<ArgumentOutOfRangeException>(() => a.Kind(new ExprId(9999)));
+    }
+
+    [Fact]
+    public void Hash_consing_collapses_a_realistic_term_mix()
+    {
+        // M0 gate: if interning is not collapsing terms, the physical-equality fast paths
+        // that IsDefEq will depend on cannot fire.
+        (ExprArena a, _, NameTable names) = Setup();
+        ExprId ty = a.Sort(LevelArena.Zero);
+        NameId f = names.FromParts("f");
+        ExprId fc = a.Const(f, ReadOnlySpan<LevelId>.Empty);
+
+        int constructed = 0;
+        for (int i = 0; i < 200; i++)
+        {
+            for (int j = 0; j < 200; j++)
+            {
+                // Deliberately repetitive, as real proof terms are.
+                a.App(fc, a.BVar((uint)(j % 8)));
+                a.Lam(names.FromParts("x"), ty, a.App(fc, a.BVar((uint)(j % 8))));
+                constructed += 2;
+            }
+        }
+
+        double hitRate = 1.0 - ((double)a.Count / constructed);
+        Assert.True(hitRate >= 0.5, $"hash-cons hit rate {hitRate:P1} is below the 50% M0 gate");
+    }
+
+    // ---- checkpoint and rollback -----------------------------------------
+
+    /// <summary>Builds a spread of shapes deterministically, so a test can make a lot of them.</summary>
+    private static ExprId Shape(ExprArena a, NameTable names, LevelArena levels, int i)
+    {
+        ExprId c = a.Const(names.FromParts("C", i.ToString()), ReadOnlySpan<LevelId>.Empty);
+        ExprId s = a.Sort(levels.Literal(i % 7));
+        ExprId app = a.App(c, s);
+        ExprId lam = a.Lam(names.FromParts("x"), s, app);
+        return a.App(lam, a.NatLit((ulong)i));
+    }
+
+    [Fact]
+    public void Rollback_restores_the_node_count()
+    {
+        var (a, levels, names) = Setup();
+        for (int i = 0; i < 200; i++) Shape(a, names, levels, i);
+
+        ExprArena.ArenaMark mark = a.Mark();
+        int before = a.Count;
+
+        for (int i = 1000; i < 3000; i++) Shape(a, names, levels, i);
+        Assert.True(a.Count > before);
+
+        a.RollbackTo(mark);
+        Assert.Equal(before, a.Count);
+    }
+
+    [Fact]
+    public void Terms_built_before_a_rollback_keep_their_identity_after_it()
+    {
+        // The invariant that matters. Deleting from an open-addressed table without closing the
+        // gap behind the hole leaves entries that no probe can reach, and the arena then mints a
+        // second node for a term it already holds — at which point physical equality is no
+        // longer alpha-equality and every comparison in the kernel is quietly wrong.
+        var (a, levels, names) = Setup();
+
+        var kept = new ExprId[400];
+        for (int i = 0; i < kept.Length; i++) kept[i] = Shape(a, names, levels, i);
+
+        ExprArena.ArenaMark mark = a.Mark();
+        for (int i = 5000; i < 9000; i++) Shape(a, names, levels, i);
+        a.RollbackTo(mark);
+
+        for (int i = 0; i < kept.Length; i++)
+            Assert.Equal(kept[i], Shape(a, names, levels, i));
+    }
+
+    [Fact]
+    public void Rebuilding_a_rolled_back_term_reuses_the_slot_rather_than_growing()
+    {
+        var (a, levels, names) = Setup();
+        for (int i = 0; i < 50; i++) Shape(a, names, levels, i);
+
+        ExprArena.ArenaMark mark = a.Mark();
+        for (int i = 2000; i < 2400; i++) Shape(a, names, levels, i);
+        a.RollbackTo(mark);
+
+        int atMark = a.Count;
+        for (int i = 2000; i < 2400; i++) Shape(a, names, levels, i);
+        int afterRebuild = a.Count;
+
+        a.RollbackTo(mark);
+        for (int i = 2000; i < 2400; i++) Shape(a, names, levels, i);
+
+        // Identical work from an identical state must cost identical space, or the rollback is
+        // leaking interned entries that keep the arena growing across declarations.
+        Assert.Equal(afterRebuild - atMark, a.Count - atMark);
+    }
+
+    [Fact]
+    public void Rollback_survives_repetition()
+    {
+        var (a, levels, names) = Setup();
+        for (int i = 0; i < 100; i++) Shape(a, names, levels, i);
+
+        ExprArena.ArenaMark mark = a.Mark();
+        int steady = a.Count;
+
+        for (int round = 0; round < 40; round++)
+        {
+            for (int i = 0; i < 300; i++) Shape(a, names, levels, round * 1000 + 10_000 + i);
+            a.RollbackTo(mark);
+            Assert.Equal(steady, a.Count);
+        }
+
+        // And the terms from before the first mark are still themselves.
+        for (int i = 0; i < 100; i++) Assert.True(Shape(a, names, levels, i).Value < steady);
+    }
+
+    [Fact]
+    public void Large_rollback_releases_side_blocks_and_shrinks_intern_capacity()
+    {
+        (ExprArena a, _, _) = Setup(blockShift: 8);
+        ExprArena.ArenaMark mark = a.Mark();
+
+        for (uint i = 0; i < 50_000; i++) _ = a.BVar(i);
+        ArenaRetention high = a.RetainedBytes;
+        a.RollbackTo(mark);
+        ArenaRetention first = a.RetainedBytes;
+
+        for (uint i = 50_000; i < 100_000; i++) _ = a.BVar(i);
+        a.RollbackTo(mark);
+        ArenaRetention second = a.RetainedBytes;
+
+        Assert.Equal(0, a.Count);
+        Assert.True(high.NodeBlockBytes > 0);
+        Assert.Equal(0, first.NodeBlockBytes);
+        Assert.Equal(0, first.MaxFVarBlockBytes);
+        Assert.True(first.SpareBlockBytes > 0);
+        Assert.True(first.InternSlotBytes < high.InternSlotBytes / 4);
+        Assert.Equal(first.TrackedBytes, second.TrackedBytes);
+        Assert.True(a.InternResizes > 0);
+    }
+
+    [Fact]
+    public void One_released_block_pair_is_reused_without_small_rollback_resizes()
+    {
+        (ExprArena a, _, _) = Setup(blockShift: 8);
+        ExprArena.ArenaMark mark = a.Mark();
+        for (uint i = 0; i < 128; i++) _ = a.BVar(i);
+        a.RollbackTo(mark);
+
+        long allocated = a.BlocksAllocated;
+        long resizes = a.InternResizes;
+        for (uint i = 128; i < 256; i++) _ = a.BVar(i);
+
+        Assert.Equal(allocated, a.BlocksAllocated);
+        Assert.Equal(1, a.BlocksReused);
+        Assert.Equal(resizes, a.InternResizes);
+
+        for (uint i = 256; i < 656; i++) _ = a.BVar(i);
+        ExprArena.ArenaMark kept = a.Mark();
+        for (uint i = 656; i < 756; i++) _ = a.BVar(i);
+        a.RollbackTo(kept);
+        Assert.Equal(4096L * 4, a.RetainedBytes.InternSlotBytes);
+    }
+
+    [Fact]
+    public void Large_rollback_trims_literal_and_binder_side_tables()
+    {
+        (ExprArena a, _, NameTable names) = Setup(blockShift: 8);
+        ExprId type = a.Sort(LevelArena.Zero);
+        ExprArena.ArenaMark mark = a.Mark();
+
+        for (int i = 0; i < 5_000; i++)
+        {
+            _ = a.StrLit($"literal-{i}");
+            _ = a.Lam(names.FromParts("x", i.ToString()), type, a.BVar((uint)i));
+        }
+
+        ArenaRetention high = a.RetainedBytes;
+        a.RollbackTo(mark);
+        ArenaRetention low = a.RetainedBytes;
+
+        Assert.True(high.LiteralSideTableBytes > low.LiteralSideTableBytes);
+        Assert.True(high.BinderNameDictionaryBytes > low.BinderNameDictionaryBytes);
+    }
+
+    [Fact]
+    public void Rollback_discards_literals_and_level_lists_created_since_the_mark()
+    {
+        var (a, levels, names) = Setup();
+        ExprId keptLit = a.NatLit(11UL);
+        NameId f = names.FromParts("F");
+        ExprId keptConst = a.Const(f, [levels.Literal(1), levels.Literal(2)]);
+
+        ExprArena.ArenaMark mark = a.Mark();
+
+        a.NatLit(987654321UL);
+        a.StrLit("scratch");
+        a.Const(names.FromParts("G"), [levels.Literal(3), levels.Literal(4), levels.Literal(5)]);
+
+        a.RollbackTo(mark);
+
+        Assert.Equal(keptLit, a.NatLit(11UL));
+        Assert.Equal(keptConst, a.Const(f, [levels.Literal(1), levels.Literal(2)]));
+        Assert.Equal(mark.Nodes, a.Count);
+    }
+
+    [Fact]
+    public void Rollback_rejects_a_mark_from_the_future()
+    {
+        var (a, levels, names) = Setup();
+        for (int i = 0; i < 20; i++) Shape(a, names, levels, i);
+        ExprArena.ArenaMark ahead = a.Mark();
+
+        var (b, _, _) = Setup();
+        Assert.Throws<ArgumentOutOfRangeException>(() => b.RollbackTo(ahead));
+    }
+}

@@ -24,7 +24,7 @@ goes green forever. Nothing in a trusted computing base should be able to go qui
 | No `#pragma warning disable`, `[SuppressMessage]`, `<NoWarn>`, `<WarningsNotAsErrors>` | `scripts/check-no-suppressions.ps1` |
 
 ```bash
-dotnet build -c Release LeanSharp.slnx
+dotnet build -c Release Diesis.slnx
 ```
 
 ```bash

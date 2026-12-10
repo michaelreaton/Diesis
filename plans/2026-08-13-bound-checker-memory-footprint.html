@@ -50,7 +50,7 @@
       <li>Update <code>docs/conformance-protocol.md</code>, <code>docs/continuance.md</code>, and the canonical wiki cycle with the crash evidence, safe defaults, app-surface matrix, and explicit incomplete Mathlib target.</li>
     </ol></section>
     <section id="verification"><h2>Verification</h2><ul>
-      <li><code>dotnet test LeanSharp.slnx -c Release --no-restore</code> and a focused resource/reader test filter pass with zero warnings.</li>
+      <li><code>dotnet test Diesis.slnx -c Release --no-restore</code> and a focused resource/reader test filter pass with zero warnings.</li>
       <li><code>powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/check-no-suppressions.ps1</code> reports no warning suppressions; <code>git diff --check</code> is clean.</li>
       <li>Build and run both JIT and NativeAOT CLI smoke cases with a deliberately tiny limit; each exits with the resource-limit code, emits the bounded diagnostic, and leaves the host memory stable.</li>
       <li>Run a normal small export under defaults and prove ordinary accepted, failed, and logical-budgeted verdicts remain unchanged.</li>
@@ -58,10 +58,10 @@
     </ul></section>
     <section id="risk-rollback"><h2>Risk and rollback</h2><p>The main compatibility risk is that a conservative default refuses exports that previously ran to completion. The environment override is intentionally bounded by the host-safe limit; diagnostics explain the exact constraint so an operator can choose a smaller input or a machine with more headroom. Rollback is a single revert of the implementation commit after the plan remains in history. No schema, network, auth, billing, or persisted-state migration is introduced.</p></section>
     <section id="affected-surfaces"><h2>Affected surfaces</h2><table><thead><tr><th>Surface or service</th><th>Status</th><th>Required change and verification</th></tr></thead><tbody>
-      <tr><td>LeanSharp CLI JIT (<code>--check-export</code>)</td><td>affected</td><td>Guard load/check phases, dedicated exit code, focused smoke.</td></tr>
-      <tr><td>LeanSharp CLI NativeAOT</td><td>affected</td><td>Compile/publish and run the same bounded smoke.</td></tr>
-      <tr><td>LeanSharp.Load NDJSON reader</td><td>affected</td><td>Preflight and polling tests with injected snapshots.</td></tr>
-      <tr><td>LeanSharp.Core type checker</td><td>affected</td><td>Burn polling test; ordinary verdict regression suite.</td></tr>
+      <tr><td>Diesis CLI JIT (<code>--check-export</code>)</td><td>affected</td><td>Guard load/check phases, dedicated exit code, focused smoke.</td></tr>
+      <tr><td>Diesis CLI NativeAOT</td><td>affected</td><td>Compile/publish and run the same bounded smoke.</td></tr>
+      <tr><td>Diesis.Load NDJSON reader</td><td>affected</td><td>Preflight and polling tests with injected snapshots.</td></tr>
+      <tr><td>Diesis.Core type checker</td><td>affected</td><td>Burn polling test; ordinary verdict regression suite.</td></tr>
       <tr><td>Tests, conformance protocol, continuance wiki</td><td>affected</td><td>Update contracts, incident evidence, and verification results.</td></tr>
       <tr><td>Public web/native/mobile/API, auth, billing, storage, workers, deploy services</td><td>not affected</td><td>Repository ships no such product surfaces; this is a local CLI/kernel resource contract.</td></tr>
       <tr><td>External export producers and downstream consumers</td><td>unverified</td><td>No external integration contract is present in this repository; document the bounded failure as the CLI compatibility behavior.</td></tr>

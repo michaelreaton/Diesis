@@ -45,12 +45,12 @@
     <section id="steps"><h2>Steps</h2><ol>
       <li>Confirm the stale-read mechanism with a minimal process-memory sample before and after a committed allocation.</li>
       <li>Add a platform-aware fresh sampler: direct Windows process-memory counters where available, with the existing non-Windows fallback and no per-sample <code>Process</code> allocation.</li>
-      <li>Expose only the smallest internal test seam needed by <code>LeanSharp.Tests</code>; keep the public policy contract unchanged.</li>
+      <li>Expose only the smallest internal test seam needed by <code>Diesis.Tests</code>; keep the public policy contract unchanged.</li>
       <li>Add the growth regression test and retain the existing plan/admission/report tests.</li>
       <li>Run release build/tests, no-suppression and plan gates, JIT/NativeAOT tiny-limit smokes, and a bounded speed comparison on the existing synthetic fixture.</li>
     </ol></section>
     <section id="verification"><h2>Verification</h2><ul>
-      <li><code>dotnet build LeanSharp.slnx -c Release</code> succeeds with zero warnings/errors; the full test suite passes with no skips.</li>
+      <li><code>dotnet build Diesis.slnx -c Release</code> succeeds with zero warnings/errors; the full test suite passes with no skips.</li>
       <li>The growth test proves <code>sampleAfter.ProcessBytes &gt; sampleBefore.ProcessBytes</code> after a 128 MiB committed allocation, then releases the allocation.</li>
       <li>JIT and NativeAOT safe-header runs still exit 0; tiny configured limits still reject with exit 70 and <code>INCOMPLETE</code>.</li>
       <li>Three interleaved 20,000-axiom fixture runs against the pre-change default measured median CPU 203.1 ms for both baseline and current, median wall 222.4 ms versus 207.7 ms, and reported working set 61 MiB versus 60 MiB; CPU is the primary comparison.</li>
@@ -60,7 +60,7 @@
     <section id="affected-surfaces"><h2>Affected surfaces</h2><table><thead><tr><th>Surface or service</th><th>Status</th><th>Required change and verification</th></tr></thead><tbody>
       <tr><td>CLI resource guard and cooperative checks</td><td>affected</td><td>Fresh process-memory sampling; build, growth regression, and tiny-limit smoke tests.</td></tr>
       <tr><td>JIT and NativeAOT CLI packaging</td><td>affected</td><td>Same policy and P/Invoke-compatible implementation; publish and run the smoke matrix.</td></tr>
-      <tr><td>LeanSharp.Core, Load, Ref, export schema</td><td>not affected</td><td>No code or contract changes in these assemblies; full solution tests remain the boundary.</td></tr>
+      <tr><td>Diesis.Core, Load, Ref, export schema</td><td>not affected</td><td>No code or contract changes in these assemblies; full solution tests remain the boundary.</td></tr>
       <tr><td>Docs, plan, and conformance protocol</td><td>affected</td><td>Record the freshness invariant and the negative stale-read evidence.</td></tr>
       <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>This repository ships a local CLI/kernel and declares no such product surfaces.</td></tr>
       <tr><td>External export producers and downstream consumers</td><td>not affected</td><td>Export schema and CLI output contract are unchanged.</td></tr>

@@ -54,7 +54,7 @@
       <li>Update performance/conformance documentation and this plan with deterministic retained/live-byte evidence, verdict identity, CPU measurements, and the final app-surface matrix.</li>
     </ol></section>
     <section id="verification"><h2>Verification</h2><ul>
-      <li><code>dotnet build LeanSharp.slnx -c Release</code> passes with zero warnings/errors; the full test suite passes with no skips; no-suppression and <code>git diff --check</code> gates pass.</li>
+      <li><code>dotnet build Diesis.slnx -c Release</code> passes with zero warnings/errors; the full test suite passes with no skips; no-suppression and <code>git diff --check</code> gates pass.</li>
       <li>Focused <code>ExprArena</code> tests prove rollback returns retained capacity to steady state, an oversized intern table shrinks once without small-rollback thrash, a released block is reused, and pre/post rollback term identity is unchanged.</li>
       <li>Run the existing arena benchmark and a deterministic deep-spine microbenchmark for <code>MaxFVarPlus1</code>; CPU time and allocation must not regress beyond measurement noise.</li>
       <li>Run three interleaved clean-release measurements on the available deterministic 20,000-axiom fixture, comparing retained-byte breakdown, forced-full-collection live bytes where the arena is directly exercised, total allocated bytes, and CPU time. Record the unavailable external Init/Init.Core corpus explicitly; peak working set is reported but is not an acceptance criterion because server-GC sizing and collection timing dominate it.</li>
@@ -62,10 +62,10 @@
     </ul></section>
     <section id="risk-rollback"><h2>Risk and rollback</h2><p>The highest risk is an off-by-one or missed parallel allocation that makes <code>MaxFVarPlus1</code> read invalid storage, or an intern resize that loses a probe entry and breaks physical equality. Every resize re-inserts surviving nodes before the live count changes, and the existing identity/rollback tests remain mandatory. The chunked side table adds one indirection to a hot accessor, so the microbenchmark gates it. Rollback is a single revert of the implementation PR; no persisted data, schema, or external service migration is involved.</p></section>
     <section id="affected-surfaces"><h2>Affected surfaces</h2><table><thead><tr><th>Surface or service</th><th>Status</th><th>Required change and verification</th></tr></thead><tbody>
-      <tr><td>LeanSharp.Core <code>ExprArena</code></td><td>affected</td><td>Retention accounting, chunked parallel storage, intern resize/reuse; focused identity/rollback tests and benchmark.</td></tr>
+      <tr><td>Diesis.Core <code>ExprArena</code></td><td>affected</td><td>Retention accounting, chunked parallel storage, intern resize/reuse; focused identity/rollback tests and benchmark.</td></tr>
       <tr><td>CLI <code>--check-export</code></td><td>affected</td><td>Expose deterministic arena/GC retention report; release build and bounded 20,000-axiom verification.</td></tr>
-      <tr><td>LeanSharp.Load reader/export model</td><td>not affected</td><td>No parser, table-index, or export contract changes; existing reader tests remain the boundary.</td></tr>
-      <tr><td>LeanSharp.Ref checker</td><td>not affected</td><td>It consumes the unchanged arena accessor contract; full tests cover compatibility.</td></tr>
+      <tr><td>Diesis.Load reader/export model</td><td>not affected</td><td>No parser, table-index, or export contract changes; existing reader tests remain the boundary.</td></tr>
+      <tr><td>Diesis.Ref checker</td><td>not affected</td><td>It consumes the unchanged arena accessor contract; full tests cover compatibility.</td></tr>
       <tr><td>NativeAOT packaging</td><td>affected</td><td>No new runtime dependency or unsafe code, but republish and run the existing smokes to prove the same binary boundary.</td></tr>
       <tr><td>Docs, performance record, and plan</td><td>affected</td><td>Record deterministic retention evidence, negative results, and rollback instructions.</td></tr>
       <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>This repository ships a local CLI/kernel and declares no such product surfaces.</td></tr>

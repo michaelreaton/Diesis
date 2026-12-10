@@ -17,12 +17,12 @@ Tests          105
 Reproduce with:
 
 ```bash
-dotnet run -c Release --project bench/LeanSharp.Bench -- --check-export <export.ndjson>
+dotnet run -c Release --project bench/Diesis.Bench -- --check-export <export.ndjson>
 ```
 
-`LEANSHARP_CROSSCHECK=1` adds the naive-kernel pass, `LEANSHARP_TRACE=<name>` explains one
-declaration's failure, `LEANSHARP_PROBE=<Nat.fn>` reduces `fn x (Nat.succ y)` in isolation and
-`LEANSHARP_PROBE_RHS=<Nat.g>` compares it against `g (fn x y)`.
+`DIESIS_CROSSCHECK=1` adds the naive-kernel pass, `DIESIS_TRACE=<name>` explains one
+declaration's failure, `DIESIS_PROBE=<Nat.fn>` reduces `fn x (Nat.succ y)` in isolation and
+`DIESIS_PROBE_RHS=<Nat.g>` compares it against `g (fn x y)`.
 
 ---
 

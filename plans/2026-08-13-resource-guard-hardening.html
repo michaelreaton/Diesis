@@ -50,7 +50,7 @@
       <li>Add deterministic clamp, reader, append, diagnostic, and CLI smoke tests; update the canonical docs and this plan with measurements.</li>
     </ol></section>
     <section id="verification"><h2>Verification</h2><ul>
-      <li><code>dotnet build LeanSharp.slnx -c Release --no-restore</code> succeeds with zero warnings/errors; <code>dotnet test LeanSharp.slnx -c Release --no-build</code> passes all tests.</li>
+      <li><code>dotnet build Diesis.slnx -c Release --no-restore</code> succeeds with zero warnings/errors; <code>dotnet test Diesis.slnx -c Release --no-build</code> passes all tests.</li>
       <li><code>scripts/check-no-suppressions.ps1</code>, <code>git diff --check</code>, and the shared plan validator pass.</li>
       <li>JIT and NativeAOT safe-header smoke exit 0; deliberately tiny ceilings for <code>--check-export</code>, <code>--show</code>, and <code>--show-inductive-block</code> exit with the resource code and a flushed <code>INCOMPLETE</code> diagnostic.</li>
       <li>A generated, bounded export slice is run repeatedly with the guard enabled; median wall time and peak working set are recorded. The guard path must stay within measurement noise of the baseline and must not increase the slice’s memory footprint.</li>
@@ -60,8 +60,8 @@
     <section id="affected-surfaces"><h2>Affected surfaces</h2><table><thead><tr><th>Surface or service</th><th>Status</th><th>Required change and verification</th></tr></thead><tbody>
       <tr><td>CLI <code>--check-export</code> JIT</td><td>affected</td><td>Bounded admission/load/check and incomplete diagnostics; run safe and tiny-limit smokes.</td></tr>
       <tr><td>CLI <code>--show</code> and <code>--show-inductive-block</code></td><td>affected</td><td>Share the bounded reader and resource classification; run both entrypoints under JIT/AOT.</td></tr>
-      <tr><td>LeanSharp.Load reader</td><td>affected</td><td>Line/byte caps, pooled buffer release, forward-map trim, and deterministic reader tests.</td></tr>
-      <tr><td>LeanSharp.Core arena/type checker</td><td>affected</td><td>Sampled append and logical-step hooks; full logical regression suite.</td></tr>
+      <tr><td>Diesis.Load reader</td><td>affected</td><td>Line/byte caps, pooled buffer release, forward-map trim, and deterministic reader tests.</td></tr>
+      <tr><td>Diesis.Core arena/type checker</td><td>affected</td><td>Sampled append and logical-step hooks; full logical regression suite.</td></tr>
       <tr><td>NativeAOT packaging</td><td>affected</td><td>Republish from the implementation branch and run the same smoke matrix.</td></tr>
       <tr><td>Docs, plan, and conformance protocol</td><td>affected</td><td>Record guard semantics, incident evidence, speed/memory measurements, and incomplete Mathlib status.</td></tr>
       <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>This repository is a local CLI/kernel; no such product surfaces are shipped.</td></tr>

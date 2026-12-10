@@ -44,24 +44,24 @@ pending.
 ### Reproduce
 
 ```bash
-dotnet build src/LeanSharp.Cli -c Release
-./src/LeanSharp.Cli/bin/Release/net10.0/leansharp.exe --check-export <export.ndjson>
+dotnet build src/Diesis.Cli -c Release
+./src/Diesis.Cli/bin/Release/net10.0/diesis.exe --check-export <export.ndjson>
 ```
 
 | Switch | Does |
 |---|---|
 | `--show <export> <Name>...` | prints what the export says about constants, without checking |
-| `LEANSHARP_TRACE=<Name>` | explains one declaration's failure, then stops. Turns rollback off. **Only fires for `TypeCheckException`, not budget exhaustion** |
-| `LEANSHARP_LIMIT=<n>` | stop after n declarations |
-| `LEANSHARP_SLOW=<ms>` | name declarations slower than this. Default 1,000 |
-| `LEANSHARP_FUEL=<n>` | per-declaration logical-step budget, default 350,000,000 |
-| `LEANSHARP_WORK=<n>` | per-declaration traversal cap, default 32,000,000,000 |
-| `LEANSHARP_TARGET_FUEL=<n>` | override logical-step budget only for `LEANSHARP_STOP` target |
-| `LEANSHARP_EXPAND=<n>` | numeral rewrites per declaration, default 65,536 |
-| `LEANSHARP_CHAIN=<n>` | successor-run fold limit, default 262,144 |
-| `LEANSHARP_FALLBACK=<n>` | normalize-both-sides depth, default 4. `0` disables |
-| `LEANSHARP_ROLLBACK=0` | keeps reduction debris (see §4) |
-| `LEANSHARP_CROSSCHECK=1` | second pass with the naive kernel |
+| `DIESIS_TRACE=<Name>` | explains one declaration's failure, then stops. Turns rollback off. **Only fires for `TypeCheckException`, not budget exhaustion** |
+| `DIESIS_LIMIT=<n>` | stop after n declarations |
+| `DIESIS_SLOW=<ms>` | name declarations slower than this. Default 1,000 |
+| `DIESIS_FUEL=<n>` | per-declaration logical-step budget, default 350,000,000 |
+| `DIESIS_WORK=<n>` | per-declaration traversal cap, default 32,000,000,000 |
+| `DIESIS_TARGET_FUEL=<n>` | override logical-step budget only for `DIESIS_STOP` target |
+| `DIESIS_EXPAND=<n>` | numeral rewrites per declaration, default 65,536 |
+| `DIESIS_CHAIN=<n>` | successor-run fold limit, default 262,144 |
+| `DIESIS_FALLBACK=<n>` | normalize-both-sides depth, default 4. `0` disables |
+| `DIESIS_ROLLBACK=0` | keeps reduction debris (see §4) |
+| `DIESIS_CROSSCHECK=1` | second pass with the naive kernel |
 
 ### Resource safety (current)
 
@@ -70,7 +70,7 @@ Every CLI mode that reads an export (`--check-export`, `--show`, and
 keeps the larger of 2 GiB or one quarter of the host's memory available as reserve and caps the
 process at the smaller of 8 GiB, one quarter of total memory, or the current available headroom. A file is
 admitted only when a conservative 3x expansion estimate fits that headroom, and a larger file is
-rejected before arena growth. `LEANSHARP_MEMORY_LIMIT_BYTES` may lower
+rejected before arena growth. `DIESIS_MEMORY_LIMIT_BYTES` may lower
 the computed process limit for a smoke or diagnostic run; it cannot raise it or sit below current
 process memory.
 
@@ -144,7 +144,7 @@ Two things to expect, both from the arithmetic rather than a hunch:
 
 - At ~19M traversal steps/second, **one declaration hitting the 8e9 traversal cap costs ~7 minutes
   of CPU.** If ~87 declarations hit it, that alone is the 10 hours observed. Start with
-  `LEANSHARP_WORK=1000000000` for a fast first signal, then decide the right cap from the `SLOW`
+  `DIESIS_WORK=1000000000` for a fast first signal, then decide the right cap from the `SLOW`
   lines rather than from taste.
 - The first 75,000 Mathlib declarations measured that decision: 1e9 exhausted two declarations,
   16e9 left only `Rep.instMonoidalCategory._proof_14`, and 32e9 completed the prefix with
@@ -235,7 +235,7 @@ Do not re-learn these.
 **All four budgets report as "exceeded their fuel".** Fuel, the traversal cap, the Whnf depth guard
 and the numeral guards are distinct limits with one label, and attributing an exhaustion to the
 wrong one cost two wasted experiments — **12× the fuel changed nothing, twice**, once with CPU
-identical to the decimal. Use `LEANSHARP_WORK` / `_EXPAND` / `_CHAIN` to tell them apart without a
+identical to the decimal. Use `DIESIS_WORK` / `_EXPAND` / `_CHAIN` to tell them apart without a
 rebuild. **A limit reporting a maximum exactly equal to itself is binding, not guarding** — that is
 how `MaxWhnfDepth` was caught at 65,536.
 

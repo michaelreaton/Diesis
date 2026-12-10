@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Diesis.Bench</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>true</TieredPGO>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" Version="0.15.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Diesis.Cli\Diesis.Cli.csproj" />
+    <ProjectReference Include="..\..\src\Diesis.Core\Diesis.Core.csproj" />
+    <ProjectReference Include="..\..\src\Diesis.Load\Diesis.Load.csproj" />
+    <ProjectReference Include="..\..\src\Diesis.Ref\Diesis.Ref.csproj" />
+  </ItemGroup>
+
+</Project>

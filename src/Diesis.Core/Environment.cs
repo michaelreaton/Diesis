@@ -1,0 +1,251 @@
+using System;
+using System.Collections.Generic;
+
+namespace Diesis;
+
+public enum ConstantKind : byte
+{
+    Axiom = 0,
+    Definition = 1,
+    Theorem = 2,
+    Opaque = 3,
+    Quot = 4,
+    Inductive = 5,
+    Constructor = 6,
+    Recursor = 7,
+}
+
+/// <summary>Reduction hint, controlling how eagerly delta unfolds a definition.</summary>
+public enum ReducibilityKind : byte
+{
+    /// <summary>Never unfolded by delta.</summary>
+    Opaque = 0,
+
+    /// <summary>Unfolded eagerly; height is treated as maximal.</summary>
+    Abbrev = 1,
+
+    /// <summary>Unfolded by height order.</summary>
+    Regular = 2,
+}
+
+/// <summary>A constant admitted to the environment.</summary>
+public sealed class ConstantInfo
+{
+    public ConstantInfo(
+        ConstantKind kind,
+        NameId name,
+        NameId[] levelParams,
+        ExprId type,
+        ExprId? value,
+        ReducibilityKind reducibility,
+        uint height)
+    {
+        Kind = kind;
+        Name = name;
+        LevelParams = levelParams;
+        Type = type;
+        Value = value;
+        Reducibility = reducibility;
+        Height = height;
+    }
+
+    public ConstantKind Kind { get; }
+    public NameId Name { get; }
+    public NameId[] LevelParams { get; }
+    public ExprId Type { get; }
+
+    /// <summary>The definiens, when the constant has one.</summary>
+    public ExprId? Value { get; }
+
+    public ReducibilityKind Reducibility { get; }
+
+    /// <summary>
+    /// One more than the greatest height among the constants this one references.
+    /// </summary>
+    /// <remarks>
+    /// Lazy delta unfolds the taller of two constants first. Unfolding both eagerly is the
+    /// classic performance cliff, and unfolding the shorter one first tends to walk past the
+    /// definition that would have exposed a mismatch.
+    /// </remarks>
+    public uint Height { get; }
+
+    /// <summary>Whether delta may unfold this constant at all.</summary>
+    public bool IsDeltaCandidate => Value is not null && Reducibility != ReducibilityKind.Opaque;
+
+    /// <summary>
+    /// Admitted on the exporter's word rather than re-derived by this kernel.
+    /// </summary>
+    /// <remarks>
+    /// Set for the recursors of nested inductive families, whose generation requires
+    /// compiling the nesting to auxiliary mutual types. Their types are still checked; what
+    /// is taken on trust is that the exported recursor is the one the declaration generates.
+    /// Reported in axiom closures for exactly that reason.
+    /// </remarks>
+    public bool IsTrusted { get; init; }
+
+    /// <summary>Whether this constant is an assumption rather than a construction.</summary>
+    public bool IsAxiomatic => Kind is ConstantKind.Axiom or ConstantKind.Quot || IsTrusted;
+}
+
+/// <summary>
+/// The set of admitted constants.
+/// </summary>
+/// <remarks>
+/// Append-only. Nothing is ever removed or replaced, which is what makes it safe for the
+/// parallel value-checking pass to read while holding no lock.
+/// </remarks>
+public sealed class Env
+{
+    private readonly Dictionary<int, ConstantInfo> _constants = new();
+    private readonly Dictionary<int, NameId[]> _axiomClosureCache = new();
+
+    public int Count => _constants.Count;
+
+    public bool Contains(NameId name) => _constants.ContainsKey(name.Value);
+
+    public ConstantInfo? Find(NameId name)
+        => _constants.TryGetValue(name.Value, out ConstantInfo? c) ? c : null;
+
+    public ConstantInfo Get(NameId name)
+        => Find(name) ?? throw new InvalidOperationException($"Unknown constant #{name.Value}.");
+
+    public IEnumerable<ConstantInfo> Constants => _constants.Values;
+
+    /// <summary>
+    /// Admits a constant. The type checker calls this only after checking; nothing else
+    /// should call it at all.
+    /// </summary>
+    public void Add(ConstantInfo info)
+    {
+        ArgumentNullException.ThrowIfNull(info);
+        if (_constants.ContainsKey(info.Name.Value))
+            throw new InvalidOperationException($"Constant #{info.Name.Value} is already declared.");
+        _constants.Add(info.Name.Value, info);
+        // The axiom-closure cache is deliberately NOT invalidated here. A cached entry is only
+        // ever stored when its walk reached no missing constant, and an environment that only
+        // grows cannot change a constant's type or value — so a complete closure stays complete.
+    }
+
+    /// <summary>
+    /// Computes the height a new constant should carry, given the constants its type and
+    /// value reference.
+    /// </summary>
+    public uint HeightOf(ExprArena a, params ExprId[] roots)
+    {
+        uint max = 0;
+        foreach (ExprId root in roots)
+        {
+            foreach (NameId n in ReferencedConstants(a, root))
+            {
+                ConstantInfo? c = Find(n);
+                if (c is not null && c.Height > max) max = c.Height;
+            }
+        }
+        return max + 1;
+    }
+
+    /// <summary>Every constant named directly inside a term.</summary>
+    public static IEnumerable<NameId> ReferencedConstants(ExprArena a, ExprId root)
+    {
+        ArgumentNullException.ThrowIfNull(a);
+        var seen = new HashSet<uint>();
+        var stack = new Stack<ExprId>();
+        var found = new List<NameId>();
+
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            ExprId e = stack.Pop();
+            if (!seen.Add(e.Value)) continue;
+
+            switch (a.Kind(e))
+            {
+                case ExprKind.Const:
+                    found.Add(a.ConstName(e));
+                    break;
+                case ExprKind.App:
+                    stack.Push(a.AppFn(e));
+                    stack.Push(a.AppArg(e));
+                    break;
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    stack.Push(a.BindingDomain(e));
+                    stack.Push(a.BindingBody(e));
+                    break;
+                case ExprKind.LetE:
+                    stack.Push(a.LetType(e));
+                    stack.Push(a.LetValue(e));
+                    stack.Push(a.LetBody(e));
+                    break;
+                case ExprKind.Proj:
+                    stack.Push(a.ProjExpr(e));
+                    break;
+            }
+        }
+
+        return found;
+    }
+
+    /// <summary>
+    /// The axioms a constant transitively depends on.
+    /// </summary>
+    /// <remarks>
+    /// A first-class kernel feature, not a reporting tool. "Does this proof use
+    /// Classical.choice?" and, far more urgently, "does this proof use sorryAx?" are questions
+    /// a checker that cannot answer them has no business being trusted with.
+    /// </remarks>
+    public NameId[] AxiomClosure(ExprArena a, NameId root)
+    {
+        ArgumentNullException.ThrowIfNull(a);
+        if (_axiomClosureCache.TryGetValue(root.Value, out NameId[]? cached))
+            return cached;
+
+        var visited = new HashSet<int>();
+        var axioms = new SortedSet<int>();
+        var stack = new Stack<NameId>();
+        stack.Push(root);
+
+        // A walk that reaches a constant which has not been admitted has not established the
+        // closure — it has only established a lower bound on it. Such a result is still
+        // returned, because reporting the axioms found so far is better than reporting none,
+        // but it must not be cached: a later declaration could complete it.
+        bool complete = true;
+
+        while (stack.Count > 0)
+        {
+            NameId n = stack.Pop();
+            if (!visited.Add(n.Value)) continue;
+
+            // A dependency's closure is complete reachability from that dependency, so folding
+            // it in and not descending is exactly equivalent to walking it again. Without this,
+            // every declaration re-walks its whole transitive graph and the pass is quadratic
+            // in the size of the library: 3,268 declarations hid it, 57,977 did not.
+            if (n.Value != root.Value && _axiomClosureCache.TryGetValue(n.Value, out NameId[]? sub))
+            {
+                foreach (NameId ax in sub) axioms.Add(ax.Value);
+                continue;
+            }
+
+            ConstantInfo? c = Find(n);
+            if (c is null) { complete = false; continue; }
+
+            if (c.IsAxiomatic)
+                axioms.Add(n.Value);
+
+            // An axiom's *type* is traversed too, and stopping at the axiom is wrong.
+            // Assuming `imp : A -> B` assumes A and B as well, so a closure that reported
+            // only `imp` would understate what the proof rests on — which is the one thing
+            // this feature exists to get right.
+            foreach (NameId dep in ReferencedConstants(a, c.Type)) stack.Push(dep);
+            if (c.Value is { } v)
+                foreach (NameId dep in ReferencedConstants(a, v)) stack.Push(dep);
+        }
+
+        var result = new NameId[axioms.Count];
+        int i = 0;
+        foreach (int v in axioms) result[i++] = new NameId(v);
+
+        if (complete) _axiomClosureCache[root.Value] = result;
+        return result;
+    }
+}

@@ -23,7 +23,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$aot = Join-Path $repo 'artifacts/aot/leansharp.exe'
+$aot = Join-Path $repo 'artifacts/aot/diesis.exe'
 
 if (-not (Test-Path $Export)) { throw "Export not found: $Export" }
 
@@ -33,7 +33,7 @@ if (-not (Test-Path $aot)) {
     # text and fails with a syntactically invalid link.rsp invocation.
     $installer = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer'
     if (Test-Path $installer) { $env:PATH = "$installer;$env:PATH" }
-    dotnet publish (Join-Path $repo 'src/LeanSharp.Cli') -c Release -r win-x64 `
+    dotnet publish (Join-Path $repo 'src/Diesis.Cli') -c Release -r win-x64 `
         -p:PublishAot=true -o (Join-Path $repo 'artifacts/aot')
     if ($LASTEXITCODE -ne 0) { throw 'AOT publish failed.' }
 }
@@ -42,7 +42,7 @@ if (-not (Test-Path $aot)) {
 $verdict = '^(Checked|Assumed|Failed|Budget|Depth|Arena|Unary|Inductives|Recursors|K flag)'
 
 Write-Host 'Running JIT...'
-$jit = & dotnet run -c Release --project (Join-Path $repo 'src/LeanSharp.Cli') -- --check-export $Export 2>&1
+$jit = & dotnet run -c Release --project (Join-Path $repo 'src/Diesis.Cli') -- --check-export $Export 2>&1
 $jitExit = $LASTEXITCODE
 
 Write-Host 'Running NativeAOT...'

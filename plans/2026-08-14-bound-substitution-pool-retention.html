@@ -33,7 +33,7 @@
     <section id="objective"><h2>Objective</h2><p>Reduce retained memory after a large-but-not-yet-release-sized substitution traversal. The current thread-static work, result, and memo pools release only after more than 1,000,000 traversal stages; the existing 300,000-level shared-DAG test performs about 900,000 stages and documents at least 8 MiB retained afterward. Add hysteretic trimming at the existing declaration-scratch cleanup boundary without changing traversal order, results, ordinary allocation behavior, or the existing full-release safety boundary.</p></section>
 
     <section id="scope"><h2>Scope</h2><ul>
-      <li>Update <code>src/LeanSharp.Core/Subst.cs</code> so medium high-water pooled stacks and memo dictionaries can be replaced with bounded warm capacities at an owning lifecycle boundary; wire the existing type-checker declaration cleanup to that boundary.</li>
+      <li>Update <code>src/Diesis.Core/Subst.cs</code> so medium high-water pooled stacks and memo dictionaries can be replaced with bounded warm capacities at an owning lifecycle boundary; wire the existing type-checker declaration cleanup to that boundary.</li>
       <li>Extend <code>SubstRetention</code> and <code>SubstMem</code> with deterministic trim accounting while preserving backwards-compatible record construction.</li>
       <li>Update focused substitution tests to prove retained-byte bounds, exact traversal results/steps, exception cleanup, and no trim churn on ordinary calls.</li>
       <li>Use the existing BenchmarkDotNet harness to compare the ordinary shared-DAG path and the medium high-water cleanup path against a clean baseline.</li>
@@ -63,7 +63,7 @@
       <li>Focused tests prove a 300,000-level shared DAG no longer leaves the prior 8 MiB high-water pool, all retained components stay within the selected warm limits, the exact interned result and traversal-step count remain unchanged, and small repeated calls do not increment trim/release counters.</li>
       <li>Exceptional and resource-budget-aborted traversals leave no checked-out pool state; existing large traversals still perform a full release and repeat with identical results.</li>
       <li>Benchmark acceptance: the identical full baseline/candidate runs retain overlapping CPU/allocation intervals for all existing methods and the 100,000-level shared-DAG method, with no new per-operation allocation; the focused 300,000-level cleanup test shows a material retained-byte reduction at the declaration boundary.</li>
-      <li><code>scripts/check-no-suppressions.ps1</code> and <code>git diff --check</code> pass. JIT/NativeAOT safe-header verdict lines remain identical, and one-byte <code>LEANSHARP_MEMORY_LIMIT_BYTES</code> smokes still exit 70 before loading.</li>
+      <li><code>scripts/check-no-suppressions.ps1</code> and <code>git diff --check</code> pass. JIT/NativeAOT safe-header verdict lines remain identical, and one-byte <code>DIESIS_MEMORY_LIMIT_BYTES</code> smokes still exit 70 before loading.</li>
       <li>Post-merge checks repeat the Release build/test/no-suppression/plan/AOT/tiny-limit boundary from a fresh mainline worktree, while the root dirty status remains unchanged.</li>
     </ul></section>
 
@@ -77,7 +77,7 @@
       <tr><td>TypeChecker resource polling and exception contract</td><td>verified boundary</td><td>No policy change; focused tests prove existing budget propagation and exception cleanup remain intact.</td></tr>
       <tr><td>ExprArena, Load reader, export schema, reference kernel, and external producers</td><td>not affected</td><td>No serialized, loader, identity, or producer contract changes.</td></tr>
       <tr><td>JIT/NativeAOT packaging, process guard, and platform containment</td><td>verified boundary</td><td>Run existing safe-header and one-byte-limit smokes; no new policy or runtime dependency.</td></tr>
-      <tr><td>GitHub Actions resource-guard matrix</td><td>verified boundary</td><td>The existing workflow already rebuilds/tests every <code>src/LeanSharp.Core/**</code> and <code>tests/LeanSharp.Tests/**</code> change on Windows, Ubuntu, and macOS; no workflow or secret/deploy change is required.</td></tr>
+      <tr><td>GitHub Actions resource-guard matrix</td><td>verified boundary</td><td>The existing workflow already rebuilds/tests every <code>src/Diesis.Core/**</code> and <code>tests/Diesis.Tests/**</code> change on Windows, Ubuntu, and macOS; no workflow or secret/deploy change is required.</td></tr>
       <tr><td>Codex/Claude/Gemini guidance, bootstrap/install, web/mobile/API, auth, billing, and deployment</td><td>not affected</td><td>This is an internal managed-library retention change with no prompt, install, product, or service contract.</td></tr>
     </tbody></table></section>
 

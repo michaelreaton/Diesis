@@ -31,7 +31,7 @@
       <p class="edit-note">The plan must be approved and merged before implementation starts. Keep metadata, evidence, and status synchronized.</p>
     </header>
 
-    <section id="objective"><h2>Objective</h2><p>Prevent an export-reading LeanSharp process from consuming host memory until the machine becomes unstable. Admission and cooperative polling remain useful early stops, but every admitted run must also have an enforceable OS or container boundary; unsupported hosts fail closed before loading.</p></section>
+    <section id="objective"><h2>Objective</h2><p>Prevent an export-reading Diesis process from consuming host memory until the machine becomes unstable. Admission and cooperative polling remain useful early stops, but every admitted run must also have an enforceable OS or container boundary; unsupported hosts fail closed before loading.</p></section>
     <section id="scope"><h2>Scope</h2><ul>
       <li>Keep the existing conservative reserve, input-size admission, sampled loader/arena/checker budget, exit code <code>70</code>, and flushed <code>INCOMPLETE</code> diagnostic.</li>
       <li>Retain the Windows Job Object committed-memory ceiling and report it as the final containment boundary.</li>
@@ -56,7 +56,7 @@
       <li>JIT and NativeAOT safe-header runs pass on Windows; all three guarded modes with a deliberately unusable lower cap exit <code>70</code> before loading and flush a bounded <code>RESOURCE-GUARD</code> rejection.</li>
       <li>Windows smoke proves a Job Object is installed. Linux smoke proves a finite cgroup mode, reports the combined mode when <code>RLIMIT_AS</code> is also available, and proves fail-closed rejection on an ungrouped host.</li>
       <li>The cross-platform CI matrix runs the boundary smoke on Windows, Ubuntu, and macOS so platform-specific branches cannot silently drift.</li>
-      <li>Pure tests prove the computed address-space limit is at least current virtual usage, never raises an existing hard limit, and cannot be raised by <code>LEANSHARP_MEMORY_LIMIT_BYTES</code>.</li>
+      <li>Pure tests prove the computed address-space limit is at least current virtual usage, never raises an existing hard limit, and cannot be raised by <code>DIESIS_MEMORY_LIMIT_BYTES</code>.</li>
       <li>App-surface coverage classifies CLI JIT/AOT, Load/Core, documentation, and unsupported/native platform rows explicitly; mobile/web/auth/billing/deployment are not shipped by this repository.</li>
     </ul></section>
     <section id="risk-rollback"><h2>Risk and rollback</h2><p>Runs on native macOS and ungrouped Linux may now refuse to start until an external hard memory boundary is provided. This is an intentional safety trade-off; it prevents a false sense of protection. Rollback is a single revert of the implementation commit after the approved plan remains in history. No persisted data or external service migration exists.</p></section>
@@ -64,13 +64,13 @@
       <tr><td>CLI <code>--check-export</code> JIT</td><td>affected</td><td>Install the platform boundary before loading; run safe and tiny-limit smokes.</td></tr>
       <tr><td>CLI <code>--show</code> and <code>--show-inductive-block</code> JIT</td><td>affected</td><td>Share the same admission/enforcement path; run pre-load rejection smokes.</td></tr>
       <tr><td>CLI NativeAOT packaging</td><td>affected</td><td>Republish and run the same platform matrix; verify P/Invoke remains AOT-compatible.</td></tr>
-      <tr><td>LeanSharp.Load and LeanSharp.Core</td><td>not affected</td><td>The resource contract and sampling stay unchanged; only CLI admission installs the boundary.</td></tr>
+      <tr><td>Diesis.Load and Diesis.Core</td><td>not affected</td><td>The resource contract and sampling stay unchanged; only CLI admission installs the boundary.</td></tr>
       <tr><td>Windows host containment</td><td>affected</td><td>Job Object commit ceiling and handle lifetime remain verified.</td></tr>
       <tr><td>Linux cgroup/RLIMIT host containment</td><td>affected</td><td>Finite cgroup memory containment is required and reported; address-space limiting is optional defense in depth.</td></tr>
       <tr><td>macOS native host</td><td>affected</td><td>Hosted <code>macos-latest</code> build, 369-test suite, and rejection-before-load smoke pass in Actions run <code>31766313065</code>.</td></tr>
       <tr><td>Cross-platform CI matrix</td><td>affected</td><td>Windows, Ubuntu, and macOS build, test, and boundary smokes all pass in Actions run <code>31766313065</code>.</td></tr>
       <tr><td>Docs, conformance protocol, and project memory</td><td>affected</td><td>Replace the cooperative-only claim with the enforcement matrix and fail-closed rule.</td></tr>
-      <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>LeanSharp is a local CLI/kernel and ships none of these surfaces.</td></tr>
+      <tr><td>Web/native/mobile/API, auth, billing, storage, workers, deployment</td><td>not affected</td><td>Diesis is a local CLI/kernel and ships none of these surfaces.</td></tr>
       <tr><td>External export producers and downstream consumers</td><td>not affected</td><td>No package, service, or external integration is shipped or declared by this local CLI repository; the documented exit contract is unchanged.</td></tr>
     </tbody></table></section>
     <section id="evidence"><h2>Evidence</h2><ul>

@@ -53,7 +53,7 @@
       <li>Run narrow and Release verification, update performance/conformance/project-memory documentation, then commit, push, merge, and rerun post-merge checks.</li>
     </ol></section>
     <section id="verification"><h2>Verification</h2><ul>
-      <li><code>dotnet build LeanSharp.slnx -c Release</code> passes with zero compiler/analyzer/nullable warnings; full Release tests pass with no skips; no-suppression, diff, and plan gates pass.</li>
+      <li><code>dotnet build Diesis.slnx -c Release</code> passes with zero compiler/analyzer/nullable warnings; full Release tests pass with no skips; no-suppression, diff, and plan gates pass.</li>
       <li>A 300,000-level warm shared DAG retains at least 8 MiB of tracked pool storage; a one-million-level shared-DAG instantiation visits exactly 3,000,004 stages, releases the high-water slot, and a second identical traversal returns to the same retained total.</li>
       <li>Small repeated <code>Instantiate1</code> calls record <code>PoolReleases == 0</code>; existing exact traversal-step assertions remain unchanged.</li>
       <li>A long traversal invokes <code>Check("subst", ...)</code>; a throwing budget reaches <code>ResourceLimitException</code> rather than being swallowed.</li>

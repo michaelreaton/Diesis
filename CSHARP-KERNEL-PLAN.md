@@ -1,4 +1,4 @@
-# LeanSharp — a C# kernel for Lean, and the first conformance map of the Lean kernel ecosystem
+# Diesis — a C# kernel for Lean, and the first conformance map of the Lean kernel ecosystem
 
 > **Thesis.** Typechecking in Lean is undecidable. Every real kernel is therefore a *sound
 > underapproximation* of the declarative judgment — and each one underapproximates differently.
@@ -84,7 +84,7 @@ relation*:
           ▲
           │  each kernel accepts a subset
     ┌─────┴─────┬──────────────┬───────────┬──────────┐
-  C++ ref    Lean4Lean     trepplein    nanoda    LeanSharp
+  C++ ref    Lean4Lean     trepplein    nanoda    Diesis
 ```
 
 Every observed difference lands in exactly one of **BUG**, **KNOWN-INCOMPLETE**,
@@ -106,7 +106,7 @@ soundness argument. Soundness comes from four other places, and the plan funds a
 - conformance to a *formalized* spec, which is Lean4Lean's contribution and which we consume rather
   than duplicate.
 
-**And our two kernels are correlated.** `LeanSharp` and `LeanSharp.Ref` are written by the same people
+**And our two kernels are correlated.** `Diesis` and `Diesis.Ref` are written by the same people
 from the same reading of the same documents. `Ref` catches *optimization* bugs — caching, lazy delta,
 literal acceleration — which is exactly what it is for, and it catches them extremely well. It cannot
 catch a shared misunderstanding of the type theory. Only genuinely independent implementations can,
@@ -116,7 +116,7 @@ which is the whole justification for the adapter work.
 
 ## 3. What we build
 
-### 3.1 The kernel (`LeanSharp.Core`)
+### 3.1 The kernel (`Diesis.Core`)
 
 A CIC kernel in C#: no `unsafe` in the trusted core, no third-party dependencies, NativeAOT-publishable.
 Detail in [`docs/csharp-kernel-design.md`](docs/csharp-kernel-design.md). Four decisions carry it:
@@ -134,7 +134,7 @@ Detail in [`docs/csharp-kernel-design.md`](docs/csharp-kernel-design.md). Four d
 - **Two-pass parallel checking.** Sequential type pass, then an embarrassingly parallel value pass.
   Wall-clock gains over the single-threaded C++ kernel come from here.
 
-### 3.2 `LeanSharp.Ref` — the naive reference kernel
+### 3.2 `Diesis.Ref` — the naive reference kernel
 
 Deliberately slow and obviously correct: no caching, no lazy delta, no literal acceleration, no
 parallelism. Roughly a tenth the length and a tenth the speed. Built **at M2, not late**, because it
@@ -161,11 +161,11 @@ divergence) and **grows one member per finding**. It is the machine-readable for
 map: the day a divergence gets a strategy member is the day it stops being folklore.
 
 **Emulation fidelity is measured, not asserted.** Each mode carries a number — the agreement rate of
-`LeanSharp --emulate=X` against kernel X over the corpus, published in the matrix. The mode is only
+`Diesis --emulate=X` against kernel X over the corpus, published in the matrix. The mode is only
 useful if that rate is strictly higher than default mode's, and the delta is the honest measure of how
 much of X's behavior we have actually captured.
 
-### 3.4 The conformance harness (`LeanSharp.Kcp`) and the corpus
+### 3.4 The conformance harness (`Diesis.Kcp`) and the corpus
 
 Protocol, adapters, corpora, minimizer, published matrix — see
 [`docs/conformance-protocol.md`](docs/conformance-protocol.md). This is the half of the project where
@@ -258,7 +258,7 @@ Estimates assume 1–2 experienced engineers; ranges are calendar, not effort-ho
 |---|---|---|---|
 | **M0** | Chunked arena `Expr`/`Level`, hash-consing, strict NDJSON reader, `SharpFuzz` on the reader | `Level.Leq` matches a brute-force semantic model over all assignments ≤4 params × 0–4; reader round-trips a Lean core export; **perf gate: ≤2.5× C++ on a reduction microbenchmark** | 4 wk |
 | **M1** | `AddDeclaration` for axiom/def/theorem, `Infer`, `IsDefEq`; C++ and Lean4Lean instrumentation *prototyped* on one small module | One real exported theorem verified end to end with its axiom closure reported; trace hook shown to work | 4 wk |
-| **M2** | Inductives, recursor generation, ι, `Quot`, literals, **`LeanSharp.Ref`** | Regenerated recursors α-match **every exported `RecursorVal` in Lean core**; unsoundness corpus rejected, each by the intended check; fast and naive kernels agree on Lean core | 8 wk |
+| **M2** | Inductives, recursor generation, ι, `Quot`, literals, **`Diesis.Ref`** | Regenerated recursors α-match **every exported `RecursorVal` in Lean core**; unsoundness corpus rejected, each by the intended check; fast and naive kernels agree on Lean core | 8 wk |
 | **M3** | Nested inductives, binary arena + memory-mapped load, parallel pass 2, NativeAOT publish | **All of Mathlib checks clean**; fast and naive kernels agree on all of Mathlib; **JIT and NativeAOT builds agree**; wall-clock and peak working set tracked | 8 wk |
 | **M4** | KCP protocol + adapters (Lean4Lean, trepplein, nanoda, C++) | Every available adapter answers a shared smoke set identically; **support matrix published, `n/a` where an adapter cannot run** | 6 wk |
 | **M5** | Multi-source trace capture + replay + minimizer | ≥10⁸ queries replayed across every adapter; every difference classified; every reported finding has a <20-line reproducer | 8 wk |
@@ -376,8 +376,8 @@ foundation anyone should trust wants both.
 
 ## 11. First actions
 
-1. `dotnet new sln`; projects `LeanSharp.Core` (no unsafe, no third-party refs), `LeanSharp.Load`,
-   `LeanSharp.Ref`, `LeanSharp.Kcp`, `LeanSharp.Bench`, `LeanSharp.Tests`. Server GC configured from the first
+1. `dotnet new sln`; projects `Diesis.Core` (no unsafe, no third-party refs), `Diesis.Load`,
+   `Diesis.Ref`, `Diesis.Kcp`, `Diesis.Bench`, `Diesis.Tests`. Server GC configured from the first
    commit, and the `where T : unmanaged` compile-time guard on `Node` in place before there is anything
    to guard — it is the discipline the whole design rests on.
 2. `Level` arena, normalization, `Leq`, with an **FsCheck** property test against a brute-force

@@ -65,10 +65,10 @@ Corpus: all of `Init` — 57,370 declarations, checked from scratch by both.
 | | wall clock (median) | runs | peak working set |
 |---|---|---|---|
 | **Lean's kernel** (`leanchecker --fresh Init`) | **53s** | 40, 42, 64, 66 | ~412 MB (sampled, not a true peak) |
-| **LeanSharp** (JIT, default config) | **498s** | 403, 498, 650 | 1,514 / 1,540 / 2,323 MB |
+| **Diesis** (JIT, default config) | **498s** | 403, 498, 650 | 1,514 / 1,540 / 2,323 MB |
 | ratio of medians | **≈9.4×** | — | ≈3–5× |
 
-The spread is wide on both sides — Lean 40–66s, LeanSharp 403–650s — so individual-run ratios
+The spread is wide on both sides — Lean 40–66s, Diesis 403–650s — so individual-run ratios
 range from 6.1× to 16.3×. The machine was not quiesced. **The conclusion survives the noise
 because the gap is an order of magnitude, not a few percent**, but the figure should be read as
 "roughly 9×, somewhere between 6× and 16×" rather than as 9.4.
@@ -79,8 +79,8 @@ Reproduce:
 # Lean's kernel, replaying every constant into a fresh environment
 ~/.elan/toolchains/leanprover--lean4---v4.33.0-rc1/bin/leanchecker.exe --fresh Init < /dev/null
 
-# LeanSharp
-dotnet run -c Release --project src/LeanSharp.Cli -- --check-export init.ndjson
+# Diesis
+dotnet run -c Release --project src/Diesis.Cli -- --check-export init.ndjson
 ```
 
 `leanchecker` needs `< /dev/null`; with an open stdin it hangs indefinitely.
@@ -103,7 +103,7 @@ fifty-million-step budget. Large unary walks are ordinary business in this corpu
 
 An earlier revision of this document said that disabling the normalize-both-sides fallback
 "isolates the cost" of the four declarations at 232s, or 47% of wall clock. **That attribution was
-wrong.** `LEANSHARP_FALLBACK=0` changes three things at once: it removes the four, it removes
+wrong.** `DIESIS_FALLBACK=0` changes three things at once: it removes the four, it removes
 fallback normalization from every other declaration, and it causes 5,928 declarations to fail
 early and stop consuming time. The 498s → 266s difference is the sum of all three. The cost of the
 four is not isolated by that experiment, and no experiment here isolates it.
@@ -153,8 +153,8 @@ being tested. Four earlier optimizations were judged against that noise, which i
 like no-ops in one direction and wins in another. Two changes fixed it:
 
 - **CPU time** is reported alongside wall clock and is stable to ~2%.
-- **Every optimization is switchable at runtime** (`LEANSHARP_NOPOOL`, `LEANSHARP_ROLLBACK=0`,
-  `LEANSHARP_FALLBACK`, `LEANSHARP_LIMIT`), so a comparison happens inside one binary and one
+- **Every optimization is switchable at runtime** (`DIESIS_NOPOOL`, `DIESIS_ROLLBACK=0`,
+  `DIESIS_FALLBACK`, `DIESIS_LIMIT`), so a comparison happens inside one binary and one
   machine state instead of across two builds.
 
 Even then, a single before/after pair is not enough: the substitution memo below measured −25% CPU
@@ -262,13 +262,13 @@ roughly a tenth of that. Closing it is not a matter of finding more allocations.
 | | `Init.Core` (3,268) | `Init` (57,370) | factor |
 |---|---|---|---|
 | Lean's kernel | ~1s | 53s | ~50× |
-| LeanSharp | 0.6s | 498s | ~830× |
+| Diesis | 0.6s | 498s | ~830× |
 
 The declaration count grows 17.6×, so neither side is linear in count — `Init`'s declarations are
 larger. But Lean absorbs that at ~50× and we take ~830×.
 
 `Init.Core` is not a useful comparison on its own — at one second, `leanchecker` is dominated by
-process startup and `.olean` loading, and LeanSharp is nominally *faster* there. The number that
+process startup and `.olean` loading, and Diesis is nominally *faster* there. The number that
 matters is how each grows, and ours grows much worse. Part of that is the four pathological
 declarations, which do not exist in the smaller corpus. Whether anything else is superlinear is
 **not established**, and finding out means profiling rather than reasoning — this project's
@@ -280,31 +280,31 @@ record on reasoning about its own hot paths is poor.
 
 Stated because it is easy to oversell in either direction.
 
-**Favours LeanSharp:**
+**Favours Diesis:**
 - Its 498s excludes the 4.8s spent parsing 332 MB of NDJSON, which is reported separately.
   `leanchecker` loads memory-mapped binary `.olean`, so its figure includes its own load.
 
 **Favours Lean:**
-- LeanSharp computes an **axiom closure for every declaration**. `Environment.replay` does not.
-- LeanSharp **regenerates every recursor and α-compares it** against the exported one. Lean's
+- Diesis computes an **axiom closure for every declaration**. `Environment.replay` does not.
+- Diesis **regenerates every recursor and α-compares it** against the exported one. Lean's
   kernel generates recursors when adding an inductive but has nothing to compare against.
-- LeanSharp **rolls the arena back** after each declaration — 9% measured.
-- LeanSharp tracks diagnostics Lean has no equivalent of.
+- Diesis **rolls the arena back** after each declaration — 9% measured.
+- Diesis tracks diagnostics Lean has no equivalent of.
 
 **Neither:**
 - `leanchecker` is Lean code driving the C++ kernel through `Environment.replay`, so its number
   carries Lean-side overhead and is **not a pure C++ kernel figure**. It is, however, the standard
   tamper-check tool and the same reference Lean4Lean benchmarks against, which makes it the right
   comparison to publish.
-- Both are single-threaded. LeanSharp has no parallelism yet, so this is an honest
+- Both are single-threaded. Diesis has no parallelism yet, so this is an honest
   like-for-like — and per the plan, a parallel figure must never be quoted against another
   kernel's single-threaded one.
 
 **Methodology gaps, stated rather than hidden:** the plan asks for three runs, median and spread,
 on a quiesced machine, cold cache. There are three and four runs, and the medians are reported —
 but the machine was running other work throughout and the spreads show it: 40–66s for Lean
-(±25% of median) and 403–650s for LeanSharp (±25%). Peak working set varied 1.5–2.3 GB across
-identical LeanSharp runs, which is server-GC heap sizing rather than anything the kernel did.
+(±25% of median) and 403–650s for Diesis (±25%). Peak working set varied 1.5–2.3 GB across
+identical Diesis runs, which is server-GC heap sizing rather than anything the kernel did.
 Cold-cache control was not attempted. Redo this on a quiet machine before quoting it anywhere
 that matters; the order of magnitude is safe, the second digit is not.
 
@@ -397,7 +397,7 @@ commit a large backing array between the resource guard's ordinary fuel samples.
 declaration that created it.
 
 The implementation adds a deterministic per-cache entry ceiling (four million by default, with
-`LEANSHARP_CACHE` for a same-binary diagnostic replay), evicts before the next insertion once the
+`DIESIS_CACHE` for a same-binary diagnostic replay), evicts before the next insertion once the
 ceiling is reached, and polls the existing budget only on an eviction as phase `cache`. Eviction
 is whole-cache rather than LRU: these are pure value memos, so recomputation from the same arena
 and environment preserves the answer. The ceiling is deliberately not driven by host pressure;
@@ -414,7 +414,7 @@ identical. A throwing injected budget surfaces `ResourceLimitException` with pha
 
 The final Release gates passed with zero warnings: 31 focused cache/observability tests and all
 375 solution tests. The JIT and NativeAOT safe-header runs both exited 0 with identical verdict
-lines; the one-byte `LEANSHARP_MEMORY_LIMIT_BYTES` smoke exited 70 before loading in both modes.
+lines; the one-byte `DIESIS_MEMORY_LIMIT_BYTES` smoke exited 70 before loading in both modes.
 The NativeAOT publish completed from this source.
 
 The interleaved BenchmarkDotNet runs used two warmups and five iterations on the same machine. The

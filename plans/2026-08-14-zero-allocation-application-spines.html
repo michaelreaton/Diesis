@@ -62,7 +62,7 @@
       <li>Release build exits 0 with zero compiler, analyzer, and nullable warnings; the full Release test suite passes 386/386 with zero skips; <code>scripts/check-no-suppressions.ps1</code> and <code>git diff --check</code> pass.</li>
       <li>Focused tests prove exact head/argument ordering, semantic equivalence, nested/reentrant safety, deep-spine fallback, and pool return on type-check exceptions. A follow-up call after an exception must remain correct and must not retain a checked-out buffer.</li>
       <li>The complete 14-method Release A/B run shows materially lower managed allocation for repeated spine walks: 27 KB/op becomes no managed allocation in the isolated steady-state benchmark, fresh-spine allocation drops 600→384 B/op, and the existing cache-miss path drops 242→106 B/op. Timing intervals overlap for the changed and existing workloads; the isolated steady-state path is faster.</li>
-      <li>JIT and NativeAOT safe-header verdict lines are identical and exit 0; one-byte <code>LEANSHARP_MEMORY_LIMIT_BYTES</code> smokes exit 70 before loading in both modes; no new unmanaged dependency is introduced.</li>
+      <li>JIT and NativeAOT safe-header verdict lines are identical and exit 0; one-byte <code>DIESIS_MEMORY_LIMIT_BYTES</code> smokes exit 70 before loading in both modes; no new unmanaged dependency is introduced.</li>
       <li>Post-merge checks repeat Release build/test/no-suppression/plan/AOT/tiny-limit checks from fresh <code>origin/main</code>, while the root dirty status remains byte-for-byte unchanged.</li>
     </ul></section>
 
