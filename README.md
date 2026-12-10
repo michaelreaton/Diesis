@@ -1,93 +1,184 @@
 # Diesis
 
-Current measured status and the repeating improvement plan live in the
-[project-memory wiki](docs/wiki/index.html).
+Diesis is an independent implementation of the Lean 4 kernel in C# on .NET 11. It reads an
+environment exported by [`lean4export`](https://github.com/leanprover/lean4export) and checks
+every declaration in it: it infers and compares types, derives the recursors of every inductive
+type itself, and reports whether it accepts the file, rejects it, or could not decide.
 
-Planning repository for an independent Lean proof kernel in C#, and the first conformance map of the
-Lean kernel ecosystem.
+It is one of many external checkers for Lean, and neither the first on .NET nor the most complete.
+[docs/positioning.md](docs/positioning.md) says where it stands and what it is for. This page says
+what it does, what was measured, and what is known to be missing.
 
-## Read this first
+## What it checks
 
-**[`CSHARP-KERNEL-PLAN.md`](CSHARP-KERNEL-PLAN.md) is the live plan.**
+For each declaration in the export, in file order:
 
-| Document | What it is | Status |
-|---|---|---|
-| [`docs/continuance.md`](docs/continuance.md) | **Where this stands and what to do next.** Includes resource admission and recovery rules | **Live** |
-| [`docs/performance.md`](docs/performance.md) | Speed and memory against Lean's own kernel, with the methodology's gaps stated | **Live** |
-| [`CSHARP-KERNEL-PLAN.md`](CSHARP-KERNEL-PLAN.md) | C# kernel + cross-kernel conformance programme | **Live** |
-| [`docs/conformance-protocol.md`](docs/conformance-protocol.md) | KCP wire protocol, conformance ladder, disagreement taxonomy, disclosure policy | **Live** |
-| [`docs/csharp-kernel-design.md`](docs/csharp-kernel-design.md) | Arena representation, GC strategy, parallel checking, TCB accounting, verification tooling | **Live** |
-| [`docs/kernel-spec.md`](docs/kernel-spec.md) | Language-independent theory: universes, defeq, inductives, quotients, export format | **Live** |
-| [`PLAN.md`](PLAN.md) | Original plan for a *full proof assistant* — kernel through tactics — in TypeScript | **Superseded for the kernel.** Layers 2–7 (parser, elaborator, tactics, library, tooling) remain the reference and are language-independent |
-| [`docs/roadmap.md`](docs/roadmap.md) | Milestones for the full proof-assistant build | Paired with `PLAN.md` |
+- **Definitions, theorems and opaque constants.** The type is a type, the value has that type,
+  universe parameters are declared and distinct, and a theorem states a proposition.
+- **Inductive types**, including mutual and nested ones. The kernel checks the declared types and
+  constructors (parameter telescopes, universe levels, strict positivity), derives every recursor,
+  and the driver requires each exported recursor to be identical or definitionally equal to the
+  derived one. Reduction always uses the derived recursors.
+- **Quotients.** `Quot`, `Quot.mk`, `Quot.lift` and `Quot.ind` are admitted only at their
+  canonical types, and only once `Eq` has its canonical definition.
+- **Axioms** are admitted after their type is checked, and counted.
 
-## The thesis
+Declarations marked `unsafe` or `partial` make the file ill-formed. The rules, the order in which
+they are applied and the places where they differ from Lean's own kernel are described in
+[docs/design.md](docs/design.md).
 
-> Typechecking in Lean is undecidable, so every kernel is a *sound underapproximation* of the
-> declarative judgment, and each one underapproximates differently. Several independent kernels now
-> exist. Nobody has mapped how they differ, or measured by how much.
+## Build and run
 
-The kernel is the vehicle. The conformance map and the query corpus are the contribution.
+Requires the .NET 11 SDK (pinned in `global.json`). No other dependencies.
 
-## Why that question is live
+```
+dotnet build src/Diesis.Cli -c Release
+dotnet test tests/Diesis.Tests -c Release
+dotnet src/Diesis.Cli/bin/Release/net11.0/diesis.dll --check-export <file.ndjson>
+```
 
-- Independent Lean kernels have **documented disagreements** — including one *theoretical* divergence
-  where trepplein does complete `imax` case-splitting and Lean's normalization is deliberately
-  incomplete.
-- Carneiro's own assessment of the checkers: they *"are not actually that well tested against things
-  other than `mathlib.txt`."*
-- Checking Mathlib tests ~10⁵ composite verdicts. It does not test `IsDefEq`, `Whnf` or recursor
-  generation at the ~10⁸ call sites where a fast path meant the slow path never ran.
+The input must be `lean4export` format 3.1.0. The last line of output is
+`VERDICT accepted`, `rejected` or `declined`, and the exit code follows the Lean Kernel Arena's
+convention:
 
-## Why C#
+| Exit code | Meaning |
+|---|---|
+| 0 | Accepted: every declaration was checked. |
+| 1 | Rejected: a declaration is invalid, or the file is not a well-formed export. |
+| 2 | Declined: no verdict. A declaration ran into one of the limits below, or the format version is unknown. |
 
-The existing kernels occupy four runtimes. **.NET is absent**, and implementation diversity — not
-trusted-base minimality — is where the assurance from an independent kernel actually comes from.
+## Measured results
 
-| Kernel | Language | Runtime | Role |
-|---|---|---|---|
-| Lean C++ kernel | C++ | native | Reference / de facto arbiter |
-| Lean4Lean | Lean | Lean RTS | Independent, partially verified, 20–50% slower, checks Mathlib. Primary trace source |
-| trepplein | Scala | JVM | Independent |
-| nanoda | Rust | native | Independent |
-| **Diesis** | **C#** | **.NET** | **This project — a runtime nobody has used** |
-| Diesis.Ref | C# | .NET | Deliberately naive cross-check for optimization bugs |
+All measurements below were made on 10 December 2026 on Linux x86-64 with .NET SDK 11.0.100, on
+a shared and heavily loaded machine, so the times are upper bounds and not benchmarks. Inputs were
+exports of Lean 4.36.0 libraries made with `lean4export` 3.1.0. The kernel measured is commit
+`b34260c`.
 
-`lean4checker` is deliberately **not** on this list: it re-runs Lean's own kernel, so it is a tamper
-check, not an independent implementation.
+**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 455 passed, 0 failed.
 
-A new runtime brings different GC behavior, different codegen, different integer semantics, and a
-different author community reading the same under-specified format — a new *class* of latent bug for
-the map to find. Trepplein on the JVM is the precedent for a managed-runtime kernel being taken
-seriously.
+**Lean Kernel Arena tests.** The [Arena](https://arena.lean-lang.org/) publishes 278 tests and
+each checker's result on them. 268 were run here with a time limit of 180 seconds each: the
+downloadable test archive plus the corner cases built from the Arena's repository. The other
+columns are the Arena's own published results of 10 December 2026 for the same 268 tests.
 
-## Status
+| Checker | Correct | Wrong | Declined | Error | Tests where either answer is right |
+|---|---|---|---|---|---|
+| **Diesis** | 231 | 0 | 9 | 0 | 28 |
+| Lean's kernel (`official`) | 238 | 0 | 0 | 2 | 28 |
+| `tenet` | 238 | 0 | 0 | 0 | 30 |
+| `nanoda` | 234 | 0 | 4 | 2 | 28 |
+| `lean4lean` | 233 | 5 | 0 | 0 | 30 |
+| `con-ron` | 230 | 0 | 8 | 0 | 30 |
+| `con-leche` | 230 | 0 | 8 | 0 | 30 |
 
-**M3 in progress — scaled to all of `Init`.** The kernel checks **57,335 of 57,370 declarations**,
-with 19 genuine axioms and quotients, 4 that exhaust their reduction budget, and 12 failures all
-cascading from those 4. It generates recursors identical to Lean's on 592 of 614 inductives,
-agrees with Lean on 614 of 614 K flags, and is cross-checked by a second kernel written without
-any of its optimizations. Peak working set is 1.5 GB, at 0.04× arena growth over what was loaded.
+"Wrong" means accepting a file that must be rejected or rejecting one that must be accepted.
+Diesis does neither on these tests. On 9 it gives no verdict:
 
-`Init` is a waypoint inside M3, not M3 itself — that milestone asks for Mathlib, nested
-inductives, a binary arena, parallel checking and a JIT/AOT differential.
-[`docs/continuance.md`](docs/continuance.md) tracks what is done against what was asked.
+- valid files it does not finish: `perf/magma-list-deep-n21`, `perf/magma-list-deep-n36`,
+  `perf/unfold-before-literal-fallback`;
+- invalid files it does not finish refuting: `perf/ite-taken-branch-bad`,
+  `perf/proj-applied-struct-arg-bad`, `perf/proj-applied-struct-bad`,
+  `perf/unfold-before-literal-bad`;
+- two corner cases where either answer is right, `corner-cases/eta-struct-major-no-whnf` and
+  `corner-cases/eta-struct-major-and-no-whnf`.
 
-**Scaling 17× past Lean core found three defects that Lean core could not — one of them unsound.**
-Large elimination for propositions accepted a constructor field that merely *occurred inside* an
-index rather than *being* one, which would let a recursor extract data from a proof. `Int.NonNeg`
-is the case in Lean core; `Int.ofNat` is injective, so nothing false was derivable, and that is
-precisely why a full clean run of the smaller corpus reported nothing. It is recorded as
-[F-002](docs/conformance-protocol.md).
+The 10 tests not run are the large libraries and the two largest performance tests: `init`,
+`std`, `mathlib`, `cslib`, `cedar`, `con-leche`, `navier-stokes-euler`, `reachability`,
+`perf/magma-string-n4` and `perf/magma-string-pair-n9`. This table is a local run, not an entry on
+the Arena. Diesis has not been submitted there.
 
-That is this project's thesis arriving on schedule, pointed at itself: checking a library
-exercises composite verdicts, and a rule wrong only on shapes the library does not contain is not
-tested by checking it.
+**`Init`, Lean 4.36.0** (58,547 export records). Accepted: 57,938 definitions, theorems and
+opaque constants checked, 4 axioms, 0 failures, 0 undecided. 605 inductive families checked. Of
+their recursors, 585 are identical to the exported ones and 22 differ in form and are
+definitionally equal. About 5 minutes and 1 GB of memory.
 
-See [`docs/m3-status.md`](docs/m3-status.md) for the measured state, what is checked versus
-trusted, and the remaining work; [`docs/m2-status.md`](docs/m2-status.md) for the Lean core
-result it replaces. The first revision and its gate are in [`docs/m0-plan.md`](docs/m0-plan.md).
+**Mathlib, Lean 4.36.0** (721,845 declarations, Mathlib revision `fc4f59e5`, the Arena's). Not
+yet completed. A run was in progress when this was written; the result will be added here,
+whatever it is. Until then Diesis makes no claim about Mathlib.
 
-A declaration count is a coverage result, not a soundness claim. A kernel that checked an entire
-library while accepting `Type : Type` would be worthless — the soundness evidence is separate and
-described there.
+Earlier results on Lean 4.33 (July and August 2026) are in
+[docs/performance.md](docs/performance.md) and [docs/findings.md](docs/findings.md). They describe
+an earlier kernel and are kept as history.
+
+## Known gaps
+
+**Limits that can change a verdict.** The kernel stops a declaration that exceeds a step budget
+(350,000,000 reduction steps, 32,000,000,000 substitution node visits), and it stops individual
+numeral reductions early (65,536 numeral rewrites per declaration, 262,144 successors folded in
+one run, fallback normalisation nested 4 deep). These values were chosen from the largest need
+observed, not derived from anything. They never produce an acceptance of an invalid file or a
+rejection of a valid one: a declaration that fails after one of them has intervened is reported as
+undecided. But they do decide what Diesis can finish. The complete table, with what each limit is
+based on, is in [docs/design.md](docs/design.md#8-limits). Recursion depth is bounded by the
+actual stack of the checking thread (512 MiB), and numerals by Lean's own rule of 128 MB.
+
+**One accepted `Init` declaration depends on such a limit.** `Int32.instRxcHasSize_eq` and its
+relatives are accepted only because the numeral rewrite limit stops a walk of 2^31 steps, after
+which the two sides are found to be the same term. Lean's kernel never starts that walk. With the
+limit lifted Diesis does not finish the declaration.
+
+**The unfolding strategy is not Lean's.** That is the cause of the item above and of most of the
+9 undecided Arena tests. Diesis orders unfolding by a height it computes itself and ignores the
+reducibility hints in the export; on equal heights it unfolds one side where Lean unfolds both; it
+tries proof irrelevance late; and it reduces numeral arithmetic inside its core normaliser where
+Lean does so only in full normalisation. Bringing these into line with Lean's kernel is the next
+piece of work, and it should remove the numeral limits.
+
+**Built-in constants are recognised by name.** `Nat.add` and the other accelerated operations,
+`Nat`, `String`, `Char.ofNat` and `String.ofList` are identified by name, and nothing checks that
+the file defines them as Lean's core library does. Lean's own kernel has the same property. Some
+other checkers validate these definitions first, and Diesis should.
+
+**Universe levels.** Level inequality is decided completely, where Lean's comparison is
+incomplete. Diesis can therefore accept a universe constraint that Lean's kernel rejects.
+
+**Not done or not measured.**
+
+- Mathlib and the Arena's other large tests have not been completed with this kernel.
+- The reference checker `Diesis.Ref` has not been run over a full library since the December
+  2026 changes.
+- Speed has not been measured on a quiet machine since July 2026. It was about four times slower
+  than Lean's kernel on `Init` then, and Tenet reports all of Mathlib in about six minutes.
+- Checking is single-threaded and the whole export is held in memory.
+- Windows and macOS: the code is portable and CI is configured for all three systems, but the
+  results above are from Linux only.
+- `.olean` files are not read. There is no NuGet package and no library API promise.
+- About 750 lines of an older approach to nested inductives remain in `Diesis.Load` and are used
+  only by a diagnostic command.
+
+## Relation to other checkers
+
+- **Lean's kernel** is the reference. Diesis follows its rules, and where the two differ the
+  difference is listed in [docs/design.md](docs/design.md) as a difference, not as a correction.
+- **`lean4checker`** re-runs Lean's own kernel on compiled files. It guards against tampering
+  with those files and is not a second implementation.
+- **`nanoda`, `lean4lean`, `con-ron`, `con-leche`** are independent checkers shipped with the Lean
+  toolchain. All of them are ahead of Diesis on the Arena's tests except in the count of wrong
+  answers, where `lean4lean` has five on this test set and the others none.
+- **Tenet** is an independent Lean kernel on .NET, also in C#. It checks Mathlib, reads `.olean`
+  files, and gives a right answer on every Arena test compared above. Diesis shares no code
+  with it. Anyone who needs a .NET checker for Lean today should use Tenet.
+
+## How this was written
+
+Most of the code, tests and documentation in this repository were written by AI coding assistants
+(Anthropic's Claude models throughout, and OpenAI's Codex for part of the August 2026 work),
+directed and reviewed by the author. The commit history records part of this in its trailers. The
+kernel has not been audited by anyone who has written a proof kernel before. Treat its verdicts
+accordingly: the measurements above are the evidence there is.
+
+## Documents
+
+| Document | Contents |
+|---|---|
+| [docs/positioning.md](docs/positioning.md) | What exists already, what a second .NET kernel is worth, what this project proposes to do next |
+| [docs/design.md](docs/design.md) | The code as built: representation, rules and their order, known differences from Lean's kernel, every limit |
+| [docs/kernel-spec.md](docs/kernel-spec.md) | The type theory and the export format, independent of implementation language |
+| [docs/findings.md](docs/findings.md) | Seven defects and differences found while scaling over Lean 4.33 libraries, July and August 2026 |
+| [docs/calibration.md](docs/calibration.md) | How the adversarial unit tests are written and checked |
+| [docs/performance.md](docs/performance.md) | Speed and memory against Lean's kernel as measured in July 2026 |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Build rules and conventions |
+
+## Licence
+
+Apache-2.0. See [LICENSE](LICENSE).

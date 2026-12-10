@@ -25,11 +25,12 @@
         EnforceCodeStyleInBuild - style rules are reported at build, not only in an IDE
 
       NoWarn, WarningsNotAsErrors, #pragma warning disable and [SuppressMessage] are prohibited.
-      scripts/check-no-suppressions.ps1 fails the build if any appears.
+      scripts/check-no-suppressions.ps1 reports any that appears. The build does not run that
+      script; it is run by hand (see CONTRIBUTING.md).
 
       On the level: `latest-all` was tried and is wrong here, for a reason worth recording.
       It enables CA1028, which asks that every enum be backed by Int32. BinderInfo, ExprKind and
-      ExprFlags are deliberately byte and ushort so that Node is exactly twenty bytes and
+      ExprTraits are deliberately byte and ushort so that Node is exactly twenty bytes and
       pointer-free — the property the arena design rests on and that ExprArenaTests asserts.
       Obeying CA1028 would break the kernel; silencing it would be the suppression this rule
       exists to forbid. Choosing an appropriate rule SET is a policy decision and is made here in

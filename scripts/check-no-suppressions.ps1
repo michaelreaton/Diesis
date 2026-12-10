@@ -39,7 +39,7 @@ $found = @()
 
 foreach ($p in $patterns) {
     $files = Get-ChildItem -Path $repo -Recurse -File -Filter $p.Glob -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -notmatch '\\(bin|obj|artifacts|\.git)\\' }
+        Where-Object { $_.FullName -notmatch '[\\/](bin|obj|artifacts|\.git)[\\/]' }
 
     foreach ($f in $files) {
         $hits = Select-String -Path $f.FullName -Pattern $p.Regex -ErrorAction SilentlyContinue

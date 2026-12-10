@@ -8,17 +8,20 @@ contains the shapes its authors needed — not the shapes a kernel gets wrong. C
 coverage. It does not measure correctness, and on its own it will tell you the kernel works when it
 does not.
 
-This project has three measured instances of exactly that.
+This project has three measured instances of exactly that. All three were measured on 29–30 July
+2026 against exports from Lean 4.33.0-rc1; the counts are the counts of those runs, not of the
+kernel as it is today.
 
 | What the corpus said | What was true |
 |---|---|
-| `Init.Core`: 3,249 checked, **zero failures** | an **unsound** large-elimination rule was live the whole time ([F-002](conformance-protocol.md)) |
-| `Init`: 57,335 checked, wall clock X | **one declaration was 92% of all work**, so every average was a measurement of one proof |
-| every EXHAUSTED verdict ever reported | was partly a statement about *which of two limits* was hit ([F-003](conformance-protocol.md)) |
+| `Init.Core`: 3,249 of 3,268 declarations checked, **zero failures** | an **unsound** large-elimination rule was live the whole time ([F-002](findings.md)) |
+| `Init`: 57,335 checked, with a wall-clock time and a per-declaration average quoted beside it | **one declaration was 92% of all traversal work**, so every average was a measurement of one proof |
+| every EXHAUSTED verdict reported up to then | was partly a statement about *which of two limits* was hit ([F-003](findings.md)) |
 
 F-002 is the sharpest. The rule admitted a constructor field that merely *occurred inside* an index
 rather than *being* one, which is unsound. Lean core's `Int.NonNeg` is exactly that shape — and
-`Int.ofNat` is **injective**, so nothing false was derivable from it and 3,268 declarations passed.
+`Int.ofNat` is **injective**, so nothing false was derivable from it and the run above reported no
+failure.
 The corpus could not expose the bug. A synthetic case with a **non-injective** wrapper exposes it
 in one declaration.
 
@@ -71,20 +74,21 @@ cases tests a handful of points and reports as though it tested a rule.
 
 ## The set must be shown to catch something
 
-A calibration set that has never failed is unvalidated: it may be adversarial, or it may be 68
-cases that all pass for the same trivial reason. So each case is checked against the bug it exists
+A calibration set that has never failed is unvalidated: it may be adversarial, or it may be a
+set of cases that all pass for the same trivial reason. So each case is checked against the bug it exists
 for, by **reintroducing the bug and confirming the set goes red**.
 
 Done for F-002. Reverting the elimination rule to the occurs-in-index form it had, and running the
-set:
+set as it stood on 30 July 2026 (68 cases; the transcripts in this document are from that day, and
+the set has grown since):
 
 ```
 Failed  Large_elimination_follows_the_index_not_the_occurrence(wrapper: "wrapped", expectLarge: False)
 Failed! - Failed: 1, Passed: 67
 ```
 
-Exactly one case, and the right one. The same bug passed **3,249 declarations of Lean core** with
-zero failures.
+Exactly one case, and the right one. The same bug had passed the **3,249 checked declarations of
+`Init.Core`** (Lean 4.33.0-rc1) with zero failures.
 
 ### The validation step earns its keep on the second rule
 
@@ -93,7 +97,8 @@ only a weak kernel — it is a **weak case**. The K-reduction group is the measu
 
 K applies to a proposition with one constructor and no fields. This kernel once set it from the
 *subsingleton* test instead, which also permits a field that is pinned down by an index, and that
-disagreed with Lean on 22 recursors. The calibration group opened with a seven-row matrix over
+disagreed with Lean's exported K flag on 22 recursors (July 2026, Lean 4.33.0-rc1 exports; the
+commit that records the count does not name the corpus). The calibration group opened with a seven-row matrix over
 sort × constructor count × field count, including the Prop-with-a-field row that names the bug:
 
 ```
