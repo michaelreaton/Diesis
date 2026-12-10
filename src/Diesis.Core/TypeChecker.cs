@@ -322,7 +322,20 @@ public sealed partial class TypeChecker
         _traverseBase = Subst.TraverseSteps;
         LongestNatChainThisDeclaration = 0;
         NatExpansionsThisDeclaration = 0;
+        ReductionsDeclinedThisDeclaration = 0;
     }
+
+    /// <summary>
+    /// How many times, in this declaration, a guard left a numeral unreduced or a comparison
+    /// unfinished.
+    /// </summary>
+    /// <remarks>
+    /// Declining to reduce is sound for an acceptance: it can only make two terms look
+    /// different, never the same. It is not sound for a rejection. A declaration that fails
+    /// after one of these guards has fired has not been shown to be wrong, only not shown to
+    /// be right, and whoever reports the verdict has to say so. This count is how they know.
+    /// </remarks>
+    public long ReductionsDeclinedThisDeclaration { get; internal set; }
 
     /// <summary>How many times this declaration has rewritten a numeral one constructor deep.</summary>
     /// <remarks>
@@ -1384,7 +1397,11 @@ public sealed partial class TypeChecker
         // definitional equality.
         //
         // Bounded, because the fallback re-enters the comparison it is backing up.
-        if (_fallbackDepth < MaxFallbackDepth)
+        if (_fallbackDepth >= MaxFallbackDepth)
+        {
+            ReductionsDeclinedThisDeclaration++;
+        }
+        else
         {
             _fallbackDepth++;
             try

@@ -65,7 +65,11 @@ public sealed partial class TypeChecker
         // unequal rather than undecided, which is the EXHAUSTED-versus-FALSE conflation §1 exists
         // to prevent. That is why the failure count is the number to watch here, not the budget
         // count.
-        if (NatExpansionsThisDeclaration >= MaxNatExpansions) return false;
+        if (NatExpansionsThisDeclaration >= MaxNatExpansions)
+        {
+            ReductionsDeclinedThisDeclaration++;
+            return false;
+        }
 
         BigInteger v = lit.AsBigInteger();
         NatExpansionsThisDeclaration++;
@@ -261,7 +265,11 @@ public sealed partial class TypeChecker
                     // run where it is, and a stuck term is still a term the comparison can match
                     // structurally. Raising here would throw away a comparison that never needed
                     // the fold — which, measured, is most of them.
-                    if (chain > MaxNatChain) return false;
+                    if (chain > MaxNatChain)
+                    {
+                        ReductionsDeclinedThisDeclaration++;
+                        return false;
+                    }
 
                     // Which constant keeps producing successors. Sampled exactly once, on
                     // crossing into pathological length: this is a hot path, and the *last*

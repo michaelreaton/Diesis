@@ -114,6 +114,30 @@ public sealed class NatChainTests
         Assert.NotEqual(ExprKind.Lit, f.Arena.Kind(stuck));
     }
 
+    /// <summary>A guard that stops short says so, and a run that never meets one does not.</summary>
+    /// <remarks>
+    /// Declining to reduce can only make two terms look different. An acceptance reached
+    /// that way is still an acceptance, but a failure is not a refutation: the comparison
+    /// that failed may be one the unfinished reduction would have settled. The count is what
+    /// lets whoever reports the verdict tell "rejected" from "not decided".
+    /// </remarks>
+    [Fact]
+    public void A_guard_that_stops_short_is_counted_for_the_declaration()
+    {
+        var f = new Fixture();
+        f.Tc.MaxNatChain = 32;
+
+        f.Tc.ResetFuel();
+        f.Tc.Whnf(f.Add(f.Unary(8), f.Unary(1)));
+        Assert.Equal(0, f.Tc.ReductionsDeclinedThisDeclaration);
+
+        f.Tc.Whnf(f.Add(f.Unary(200), f.Unary(1)));
+        Assert.True(f.Tc.ReductionsDeclinedThisDeclaration > 0);
+
+        f.Tc.ResetFuel();
+        Assert.Equal(0, f.Tc.ReductionsDeclinedThisDeclaration);
+    }
+
     /// <summary>Two stuck runs that are the same term still compare equal.</summary>
     /// <remarks>
     /// The reason declining beats raising, stated directly. Neither side can be folded under the

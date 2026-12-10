@@ -354,6 +354,10 @@ public static class CheckExport
         return exit;
     }
 
+    private static string Undecided(string failure)
+        => "No verdict: a reduction guard stopped short in this declaration, and the check then " +
+           "failed with: " + failure;
+
     /// <summary>The verdict on a file the reader would not load.</summary>
     /// <remarks>
     /// A format this reader was not written against is declined: it may be a perfectly good
@@ -866,6 +870,23 @@ public static class CheckExport
                     ex.Message,
                     seen + 1,
                     file.Declarations.Count);
+                budgetNames.Add(declarationName);
+            }
+            catch (InductiveException ex) when (tc.ReductionsDeclinedThisDeclaration > 0)
+            {
+                budget++;
+                declarationVerdict = DeclarationVerdict.Budgeted;
+                firstProblems.ReportBudget(declarationName, Undecided(ex.Message), seen + 1, file.Declarations.Count);
+                budgetNames.Add(declarationName);
+            }
+            catch (TypeCheckException ex) when (tc.ReductionsDeclinedThisDeclaration > 0)
+            {
+                // The kernel stopped reducing somewhere in this declaration and the check then
+                // failed. That is not a proof that the declaration is wrong: the comparison
+                // that failed may be one the unfinished reduction would have settled.
+                budget++;
+                declarationVerdict = DeclarationVerdict.Budgeted;
+                firstProblems.ReportBudget(declarationName, Undecided(ex.Message), seen + 1, file.Declarations.Count);
                 budgetNames.Add(declarationName);
             }
             catch (InductiveException ex)
@@ -1627,6 +1648,34 @@ public static class CheckExport
         }
     }
 
+    /// <summary>The two subterms at the place <see cref="FirstDifference"/> reports.</summary>
+    private static (ExprId X, ExprId Y)? FirstDifferingPair(ExprArena a, ExprId x, ExprId y)
+    {
+        if (x == y) return null;
+
+        ExprKind kind = a.Kind(x);
+        if (kind != a.Kind(y)) return (x, y);
+
+        switch (kind)
+        {
+            case ExprKind.ForallE:
+            case ExprKind.Lam:
+                if (a.Binder(x) != a.Binder(y)) return (x, y);
+                return FirstDifferingPair(a, a.BindingDomain(x), a.BindingDomain(y))
+                    ?? FirstDifferingPair(a, a.BindingBody(x), a.BindingBody(y));
+
+            case ExprKind.App:
+                return FirstDifferingPair(a, a.AppFn(x), a.AppFn(y))
+                    ?? FirstDifferingPair(a, a.AppArg(x), a.AppArg(y));
+
+            case ExprKind.Proj:
+                return FirstDifferingPair(a, a.ProjExpr(x), a.ProjExpr(y)) ?? (x, y);
+
+            default:
+                return (x, y);
+        }
+    }
+
     private static readonly Dictionary<string, int> _recDiffs = [];
 
     private static readonly Dictionary<string, List<string>> _recDiffExamples = [];
@@ -1745,7 +1794,20 @@ public static class CheckExport
         (ExprId hx, List<ExprId> ax) = Spine(a, nx);
         (ExprId hy, List<ExprId> ay) = Spine(a, ny);
 
-        if (hx != hy || ax.Count != ay.Count || ax.Count == 0) return;
+        if (hx != hy || ax.Count != ay.Count || ax.Count == 0)
+        {
+            // The spine comparison cannot go further: the heads differ, or the two are
+            // binders. Say where the first structural difference is and show the two
+            // subterms there in full, since the shortened lines above usually agree.
+            if (FirstDifferingPair(a, nx, ny) is { } pair)
+            {
+                Console.WriteLine($"{pad}-- first structural difference at {FirstDifference(a, nx, ny)}");
+                Console.WriteLine($"{pad}   expected there: {pp.Print(pair.X)}");
+                Console.WriteLine($"{pad}   actual there:   {pp.Print(pair.Y)}");
+            }
+
+            return;
+        }
 
         for (int i = 0; i < ax.Count; i++)
         {
