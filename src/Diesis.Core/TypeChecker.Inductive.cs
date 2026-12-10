@@ -623,9 +623,12 @@ public sealed partial class TypeChecker
                     $"constant #{allRecursorNames[i].Value} is already declared");
         }
 
+        // The same universe, not the same expression: `Sort ((max u v) + 1)` and
+        // `Sort (max (u + 1) (v + 1))` are one universe written two ways, and a container
+        // instantiated at the family's level routinely arrives in the other form.
         LevelId familyLevel = _lv.Normalize(family[0].Level);
         for (int i = 1; i < family.Count; i++)
-            if (_lv.Normalize(family[i].Level) != familyLevel)
+            if (!_lv.Equiv(family[i].Level, familyLevel))
                 throw new InductiveException(InductiveErrorCode.BadElimination,
                     "the members of a family, including the inductives it is nested in, must live in one universe");
         bool familyIsProp = _lv.IsZero(familyLevel);

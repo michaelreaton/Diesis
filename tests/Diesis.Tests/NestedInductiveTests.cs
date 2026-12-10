@@ -239,4 +239,90 @@ public sealed class NestedInductiveTests
         Assert.Equal(f.N("List"), recursors[1].InductiveName);
         Assert.Equal(f.N("List"), recursors[2].InductiveName);
     }
+
+    /// <summary>
+    /// A container's universe may be written differently from the family's and still be the
+    /// same universe.
+    /// </summary>
+    /// <remarks>
+    /// <c>Pair α β : Sort (max (u+1) (v+1))</c> nested in <c>Box.{max u v}</c>, which lives in
+    /// <c>Sort ((max u v)+1)</c>. The two levels are equal under every assignment and are not
+    /// the same expression. Lean's <c>Lean.PersistentHashMap.Node</c>, nested in
+    /// <c>Array</c>, has this shape, and a comparison by form rejected it.
+    /// </remarks>
+    [Fact]
+    public void A_container_in_an_equal_universe_written_differently_is_accepted()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        LevelArena lv = f.Levels;
+
+        // inductive Box.{w} (α : Sort (w+1)) : Sort (w+1) | mk : α → Box α
+        LevelId w = lv.Param(f.N("w"));
+        ExprId sortW = a.Sort(lv.Succ(w));
+        ExprId box(uint alpha) => a.App(a.Const(f.N("Box"), [w]), a.BVar(alpha));
+        f.Tc.AddInductive(new InductiveDecl(f.N("Box"), [f.N("w")], a.Forall(f.N("α"), sortW, sortW), 1, 0,
+        [
+            new ConstructorDecl(f.Sub("Box", "mk"),
+                a.Forall(f.N("α"), sortW, a.Forall(f.N("value"), a.BVar(0), box(1)))),
+        ]), f.Sub("Box", "rec"));
+
+        // inductive Pair.{u, v} (α : Sort (u+1)) (β : Sort (v+1)) : Sort (max (u+1) (v+1))
+        //   | mk : Box.{max u v} (Pair α β) → Pair α β
+        LevelId u = lv.Param(f.N("u1"));
+        LevelId v = lv.Param(f.N("v1"));
+        ExprId sortU = a.Sort(lv.Succ(u));
+        ExprId sortV = a.Sort(lv.Succ(v));
+        ExprId pairSort = a.Sort(lv.Max(lv.Succ(u), lv.Succ(v)));
+        ExprId pairConst = a.Const(f.N("Pair"), [u, v]);
+        ExprId pair(uint alpha, uint beta) => a.App(a.App(pairConst, a.BVar(alpha)), a.BVar(beta));
+        ExprId boxOfPair = a.App(a.Const(f.N("Box"), [lv.Max(u, v)]), pair(1, 0));
+
+        RecursorMeta[] recursors = f.Tc.AddInductiveFamily(
+            [
+                new InductiveDecl(f.N("Pair"), [f.N("u1"), f.N("v1")],
+                    a.Forall(f.N("α"), sortU, a.Forall(f.N("β"), sortV, pairSort)), 2, 0,
+                [
+                    new ConstructorDecl(f.Sub("Pair", "mk"),
+                        a.Forall(f.N("α"), sortU, a.Forall(f.N("β"), sortV,
+                            a.Forall(f.N("inner"), boxOfPair, pair(2, 1))))),
+                ]),
+            ],
+            [f.Sub("Pair", "rec")],
+            k => f.AuxiliaryRecursor("Pair", k));
+
+        Assert.Equal(2, recursors.Length);
+        Assert.Equal(f.N("Box"), recursors[1].InductiveName);
+    }
+
+    /// <summary>A container in a genuinely different universe is still refused.</summary>
+    [Fact]
+    public void A_container_in_a_different_universe_is_rejected()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        LevelArena lv = f.Levels;
+
+        // inductive Phantom (α : Type 1) : Type | mk : Phantom α      (ignores its parameter)
+        ExprId type1 = a.Sort(lv.Literal(2));
+        f.Tc.AddInductive(new InductiveDecl(f.N("Phantom"), [], a.Forall(f.N("α"), type1, f.Type0), 1, 0,
+        [
+            new ConstructorDecl(f.Sub("Phantom", "mk"),
+                a.Forall(f.N("α"), type1, a.App(f.C("Phantom"), a.BVar(0)))),
+        ]), f.Sub("Phantom", "rec"));
+
+        // inductive Big : Type 1 | mk : Phantom Big → Big
+        var ex = Assert.Throws<InductiveException>(() => f.Tc.AddInductiveFamily(
+            [
+                new InductiveDecl(f.N("Big"), [], type1, 0, 0,
+                [
+                    new ConstructorDecl(f.Sub("Big", "mk"),
+                        f.Arrow(a.App(f.C("Phantom"), f.C("Big")), f.C("Big"))),
+                ]),
+            ],
+            [f.Sub("Big", "rec")],
+            k => f.AuxiliaryRecursor("Big", k)));
+
+        Assert.Equal(InductiveErrorCode.BadElimination, ex.Code);
+    }
 }
