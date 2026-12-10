@@ -454,6 +454,11 @@ public static class CheckExport
             Gcd = file.Names.FromParts("Nat", "gcd"),
             Beq = file.Names.FromParts("Nat", "beq"),
             Ble = file.Names.FromParts("Nat", "ble"),
+            Land = file.Names.FromParts("Nat", "land"),
+            Lor = file.Names.FromParts("Nat", "lor"),
+            Xor = file.Names.FromParts("Nat", "xor"),
+            ShiftLeft = file.Names.FromParts("Nat", "shiftLeft"),
+            ShiftRight = file.Names.FromParts("Nat", "shiftRight"),
             BoolTrue = file.Names.FromParts("Bool", "true"),
             BoolFalse = file.Names.FromParts("Bool", "false"),
         });
@@ -1033,14 +1038,12 @@ public static class CheckExport
         Console.WriteLine($"Assumed   {assumed,7:N0}   axioms, and the constants of nested inductive families");
         Console.WriteLine($"Failed    {failed,7:N0}");
         Console.WriteLine($"Budget    {budget,7:N0}   exceeded their fuel");
-        Console.WriteLine($"Depth     {tc.MaxDefEqDepthSeen,7:N0}   deepest IsDefEq nesting " +
-                          $"(limit {tc.MaxDefEqDepth:N0})");
+        Console.WriteLine($"Depth     {tc.MaxDefEqDepthSeen,7:N0}   deepest IsDefEq nesting");
         // Reported next to it because the two are unrelated and only one of them has ever been
         // the thing that ran out. Whnf nests through iota, projection and literal folding, none
         // of which the fuel budget can see, and on the full `Lean` environment that reached
         // 179,316 frames and killed the process outright.
-        Console.WriteLine($"Whnf      {tc.MaxWhnfDepthSeen,7:N0}   deepest Whnf nesting " +
-                          $"(limit {tc.MaxWhnfDepth:N0})");
+        Console.WriteLine($"Whnf      {tc.MaxWhnfDepthSeen,7:N0}   deepest Whnf nesting");
         // The number a cap on unary expansion has to clear. Expanding a numeral used as a
         // recursor's major premise is linear in its VALUE, and the fuel budget cannot see the
         // difference between walking 3 and walking two billion — both are one step at a time.

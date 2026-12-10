@@ -25,6 +25,11 @@ public sealed class NatOps
     public NameId Gcd { get; init; }
     public NameId Beq { get; init; }
     public NameId Ble { get; init; }
+    public NameId Land { get; init; }
+    public NameId Lor { get; init; }
+    public NameId Xor { get; init; }
+    public NameId ShiftLeft { get; init; }
+    public NameId ShiftRight { get; init; }
     public NameId BoolTrue { get; init; }
     public NameId BoolFalse { get; init; }
 }
@@ -374,8 +379,11 @@ public sealed partial class TypeChecker
         if (!TryFoldNatLit(Whnf(spine[0]), out BigInteger x)) return false;
         if (!TryFoldNatLit(Whnf(spine[1]), out BigInteger y)) return false;
 
-        if (op == _nat.Add) { result = _a.NatLit(x + y); return true; }
-        if (op == _nat.Mul) { result = _a.NatLit(x * y); return true; }
+        // Addition, subtraction and multiplication can build up large numerals inside a
+        // recursor loop, so their results are held to the size rule. The other operations
+        // never return more than their operands hold.
+        if (op == _nat.Add) { result = _a.NatLit(SizedNat(x + y)); return true; }
+        if (op == _nat.Mul) { result = _a.NatLit(SizedNat(MultiplyNat(x, y))); return true; }
 
         // Nat subtraction is truncated, not signed.
         if (op == _nat.Sub) { result = _a.NatLit(x > y ? x - y : BigInteger.Zero); return true; }
@@ -386,25 +394,114 @@ public sealed partial class TypeChecker
 
         if (op == _nat.Gcd) { result = _a.NatLit(BigInteger.GreatestCommonDivisor(x, y)); return true; }
 
-        if (op == _nat.Pow)
-        {
-            // Refuse absurd exponents rather than trying to allocate the answer.
-            if (y > 1_000_000) return false;
-            result = _a.NatLit(BigInteger.Pow(x, (int)y));
-            return true;
-        }
+        if (op == _nat.Pow) { result = _a.NatLit(PowNat(x, y)); return true; }
 
         if (op == _nat.Beq) { result = Boolean(x == y); return true; }
         if (op == _nat.Ble) { result = Boolean(x <= y); return true; }
 
+        // Both operands are non-negative, so the two's-complement operators of BigInteger
+        // agree with the bitwise operations on natural numbers.
+        if (op == _nat.Land) { result = _a.NatLit(x & y); return true; }
+        if (op == _nat.Lor) { result = _a.NatLit(x | y); return true; }
+        if (op == _nat.Xor) { result = _a.NatLit(x ^ y); return true; }
+
+        if (op == _nat.ShiftLeft) { result = _a.NatLit(ShiftLeftNat(x, y)); return true; }
+        if (op == _nat.ShiftRight) { result = _a.NatLit(ShiftRightNat(x, y)); return true; }
+
         return false;
+    }
+
+    /// <summary>
+    /// The largest numeral, in bytes, that arithmetic may produce.
+    /// </summary>
+    /// <remarks>
+    /// The same rule and the same default as Lean's kernel, which refuses a numeral larger than
+    /// 128 MB (its <c>LEAN_NAT_MAX_SIZE</c>). A declaration that needs a larger one gets no
+    /// verdict here: the refusal says nothing about whether the declaration is valid.
+    /// </remarks>
+    public long MaxNatBytes { get; set; } = DefaultMaxNatBytes;
+
+    /// <summary>The default for <see cref="MaxNatBytes"/>, taken from Lean's kernel.</summary>
+    public const long DefaultMaxNatBytes = 128L * 1024 * 1024;
+
+    private BigInteger SizedNat(BigInteger value)
+    {
+        RequireNatSize(value.GetByteCount(isUnsigned: true));
+        return value;
+    }
+
+    private void RequireNatSize(long bytes)
+    {
+        if (bytes > MaxNatBytes)
+            throw new BudgetExceededException(
+                $"A numeral of {bytes:N0} bytes exceeds the largest the kernel computes ({MaxNatBytes:N0} bytes).");
+    }
+
+    private BigInteger MultiplyNat(BigInteger x, BigInteger y)
+    {
+        // Checked before multiplying: the product has at most as many bytes as the operands
+        // together, and BigInteger has a ceiling of its own that must not be reached first.
+        if (!x.IsZero && !y.IsZero)
+        {
+            long bytes = (long)x.GetByteCount(isUnsigned: true) + y.GetByteCount(isUnsigned: true);
+            RequireNatSize(bytes - 1);
+        }
+
+        return x * y;
+    }
+
+    /// <summary>
+    /// The count argument of <c>Nat.pow</c> or <c>Nat.shiftLeft</c>, which Lean's kernel
+    /// requires to fit an unsigned 32-bit integer.
+    /// </summary>
+    private static long CountArgument(BigInteger count, string operation)
+    {
+        if (count > uint.MaxValue)
+            throw new BudgetExceededException(
+                $"The second argument of {operation} does not fit an unsigned 32-bit integer.");
+        return (long)count;
+    }
+
+    private BigInteger PowNat(BigInteger x, BigInteger y)
+    {
+        long k = CountArgument(y, "Nat.pow");
+        if (k == 0) return BigInteger.One;
+        if (x.IsZero || x.IsOne) return x;
+
+        // `x ^ k` has at most `size(x) * k` bytes.
+        long size = x.GetByteCount(isUnsigned: true);
+        if (size > MaxNatBytes / k)
+            throw new BudgetExceededException(
+                $"Nat.pow with a base of {size:N0} bytes and exponent {k:N0} would exceed the " +
+                $"largest numeral the kernel computes ({MaxNatBytes:N0} bytes).");
+
+        return BigInteger.Pow(x, checked((int)k));
+    }
+
+    private BigInteger ShiftLeftNat(BigInteger x, BigInteger shift)
+    {
+        if (x.IsZero) return x;
+
+        // `x <<< k` has about `size(x) + k / 8` bytes.
+        long k = CountArgument(shift, "Nat.shiftLeft");
+        RequireNatSize(x.GetByteCount(isUnsigned: true) + k / 8 + 1);
+        return x << checked((int)k);
+    }
+
+    private static BigInteger ShiftRightNat(BigInteger x, BigInteger shift)
+    {
+        // Shifting out every bit leaves zero, however large the count.
+        if (shift >= x.GetBitLength()) return BigInteger.Zero;
+        return x >> (int)shift;
     }
 
     private bool IsAcceleratedNatOp(NameId op)
         => _nat is not null
         && (op == _nat.Add || op == _nat.Sub || op == _nat.Mul || op == _nat.Div
          || op == _nat.Mod || op == _nat.Pow || op == _nat.Gcd
-         || op == _nat.Beq || op == _nat.Ble);
+         || op == _nat.Beq || op == _nat.Ble
+         || op == _nat.Land || op == _nat.Lor || op == _nat.Xor
+         || op == _nat.ShiftLeft || op == _nat.ShiftRight);
 
     /// <summary>
     /// Proves equality between symbolic <c>Nat.add</c> expressions whose right-hand tails are
