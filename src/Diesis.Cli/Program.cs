@@ -17,13 +17,13 @@ public static class Program
     public static int Main(string[] args)
     {
         if (args.Length > 1 && args[0] == "--check-export")
-            return RunGuarded(args[1], budget => CheckExport.Run(args[1], reportTop: 10, resourceBudget: budget));
+            return RunGuarded(budget => CheckExport.Run(args[1], reportTop: 10, resourceBudget: budget));
 
         if (args.Length > 2 && args[0] == "--show")
-            return RunGuarded(args[1], budget => ShowConstant.Run(args[1], args[2..], budget));
+            return RunGuarded(budget => ShowConstant.Run(args[1], args[2..], budget));
 
         if (args.Length == 3 && args[0] == "--show-inductive-block")
-            return RunGuarded(args[1], budget => ShowInductiveBlock.Run(args[1], args[2], budget));
+            return RunGuarded(budget => ShowInductiveBlock.Run(args[1], args[2], budget));
 
         Console.Error.WriteLine("usage: diesis --check-export <export.ndjson>");
         Console.Error.WriteLine("       diesis --show <export.ndjson> <Name>...");
@@ -31,9 +31,9 @@ public static class Program
         return 2;
     }
 
-    private static int RunGuarded(string path, Func<IResourceBudget, int> body)
+    private static int RunGuarded(Func<IResourceBudget?, int> body)
     {
-        if (!ResourceGuard.TryEnter(path, Console.Error, out ResourceGuardBudget? budget, out _))
+        if (!ResourceGuard.TryEnter(Console.Error, out IResourceBudget? budget))
             return ResourceGuard.ResourceLimitExitCode;
 
         try
@@ -41,7 +41,7 @@ public static class Program
             // CheckExport.Run owns the single large reduction stack. The show commands do not
             // recurse through terms, so wrapping either path in another stack-sized thread only
             // reserves virtual address space and adds a context switch.
-            return body(budget!);
+            return body(budget);
         }
         catch (ResourceLimitException ex)
         {

@@ -3,33 +3,25 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Text;
 using Diesis;
 
 namespace Diesis.Cli;
 
-/// <summary>The bounded memory policy chosen for one CLI operation.</summary>
+/// <summary>The memory ceiling requested for one CLI operation, if any.</summary>
+/// <param name="LimitBytes">The requested ceiling, or zero when none was requested.</param>
 public readonly record struct ResourcePlan(
-    long TotalBytes,
-    long AvailableBytes,
-    long ReserveBytes,
     long LimitBytes,
-    long InputLimitBytes,
     long CurrentBytes,
     bool Allowed,
-    string Reason);
-
-/// <summary>Samples the process and host while a load or check advances.</summary>
-internal readonly record struct ResourceSnapshot(
-    long TotalBytes,
-    long AvailableBytes,
-    long ProcessBytes,
-    long VirtualBytes);
+    string Reason)
+{
+    public bool HasLimit => LimitBytes > 0;
+}
 
 /// <summary>Cooperative checks shared by the loader and the type checker.</summary>
 internal sealed class ResourceGuardBudget(
-    Func<ResourceSnapshot> snapshot,
-    ResourcePlan plan) : IResourceBudget
+    Func<long> readProcessBytes,
+    long limitBytes) : IResourceBudget
 {
     private const long PollInterval = 256;
     private long _lastLoadProgress = long.MinValue;
@@ -52,29 +44,15 @@ internal sealed class ResourceGuardBudget(
         if (!shouldSample)
             return;
 
-        ResourceSnapshot current = snapshot();
-        if (current.ProcessBytes >= plan.LimitBytes)
+        long current = readProcessBytes();
+        if (current >= limitBytes)
         {
             throw new ResourceLimitException(
                 phase,
                 progress,
-                current.ProcessBytes,
-                plan.LimitBytes,
-                current.AvailableBytes,
-                plan.ReserveBytes,
-                "the process memory ceiling was reached");
-        }
-
-        if (current.AvailableBytes <= plan.ReserveBytes)
-        {
-            throw new ResourceLimitException(
-                phase,
-                progress,
-                current.ProcessBytes,
-                plan.LimitBytes,
-                current.AvailableBytes,
-                plan.ReserveBytes,
-                "the host available-memory reserve was reached");
+                current,
+                limitBytes,
+                "the requested process memory ceiling was reached");
         }
     }
 
@@ -100,18 +78,20 @@ internal sealed class ResourceGuardBudget(
     }
 }
 
-/// <summary>Admits CLI workloads only when memory remains bounded and observable.</summary>
+/// <summary>Applies an optional, explicitly requested memory ceiling to a CLI operation.</summary>
+/// <remarks>
+/// The checker imposes no ceiling of its own: how much memory a corpus needs is a property of
+/// the corpus, and the operating system, a container or a <c>ulimit</c> already bound the
+/// process. Setting <see cref="MemoryLimitEnvironmentVariable"/> asks for a ceiling in bytes.
+/// The run then stops with <see cref="ResourceLimitExitCode"/> and an explicit INCOMPLETE line
+/// instead of a verdict when the process reaches it. The ceiling is enforced by a Job Object on
+/// Windows, by RLIMIT_AS where the host allows it, and by sampling on every host.
+/// </remarks>
 public static class ResourceGuard
 {
     public const int ResourceLimitExitCode = 70;
     public const string MemoryLimitEnvironmentVariable = "DIESIS_MEMORY_LIMIT_BYTES";
 
-    private const long BytesPerMiB = 1024L * 1024L;
-    private const long BytesPerGiB = 1024L * BytesPerMiB;
-    private const long MinimumReserveBytes = 2L * BytesPerGiB;
-    private const long MinimumProcessLimitBytes = 512L * BytesPerMiB;
-    public const long DefaultProcessLimitBytes = 8L * BytesPerGiB;
-    public const int InputExpansionMultiplier = 3;
     private const uint JobObjectExtendedLimitInformationClass = 9;
     private const uint JobObjectLimitProcessMemory = 0x100;
     private const uint JobObjectLimitKillOnJobClose = 0x2000;
@@ -121,120 +101,58 @@ public static class ResourceGuard
     private static readonly object JobLock = new();
     private static IntPtr _jobHandle;
 
-    /// <summary>Calculates the conservative policy without reading or changing machine state.</summary>
-    public static ResourcePlan CalculatePlan(long totalBytes, long availableBytes, long currentBytes)
+    /// <summary>Interprets the requested ceiling without reading or changing machine state.</summary>
+    /// <param name="requestedText">The raw value of the environment variable, or null.</param>
+    /// <param name="currentBytes">Memory the process already uses.</param>
+    public static ResourcePlan CalculatePlan(string? requestedText, long currentBytes)
     {
-        if (totalBytes <= 0 || availableBytes < 0 || currentBytes < 0)
+        if (string.IsNullOrWhiteSpace(requestedText))
+            return new ResourcePlan(0, currentBytes, true, "no memory ceiling was requested");
+
+        if (!long.TryParse(requestedText, NumberStyles.None, CultureInfo.InvariantCulture, out long requested)
+            || requested <= 0)
         {
-            return new ResourcePlan(
-                totalBytes,
-                availableBytes,
-                0,
-                0,
-                0,
-                currentBytes,
-                false,
-                "the host memory snapshot is invalid");
+            return new ResourcePlan(0, currentBytes, false,
+                $"{MemoryLimitEnvironmentVariable} must be a positive byte count");
         }
 
-        long reserveBytes = Math.Max(MinimumReserveBytes, totalBytes / 4);
-        long processCeiling = Math.Min(totalBytes / 4, DefaultProcessLimitBytes);
-        long inputHeadroom = availableBytes > reserveBytes
-            ? availableBytes - reserveBytes
-            : 0;
-        long limitBytes = Math.Min(processCeiling, inputHeadroom);
-        long inputLimitBytes = inputHeadroom / InputExpansionMultiplier;
+        if (requested <= currentBytes)
+        {
+            return new ResourcePlan(requested, currentBytes, false,
+                $"{MemoryLimitEnvironmentVariable} is below current process memory");
+        }
 
-        bool allowed = limitBytes >= MinimumProcessLimitBytes
-            && currentBytes < limitBytes
-            && inputHeadroom >= MinimumProcessLimitBytes;
-        string reason = allowed
-            ? "memory reserve and process ceiling are available"
-            : limitBytes < MinimumProcessLimitBytes
-                ? "available memory cannot provide the minimum bounded process limit"
-                : "the current process is already at the bounded process limit";
-
-        return new ResourcePlan(
-            totalBytes,
-            availableBytes,
-            reserveBytes,
-            limitBytes,
-            inputLimitBytes,
-            currentBytes,
-            allowed,
-            reason);
+        return new ResourcePlan(requested, currentBytes, true, "the requested memory ceiling is in force");
     }
 
     /// <summary>
-    /// Creates a budget for one export operation and installs an enforceable host boundary before
-    /// the input is read. Hosts without a recognized boundary fail closed.
+    /// Returns the budget for one export operation: null when no ceiling was requested, and a
+    /// sampling budget, after installing whatever hard boundary the host offers, when one was.
     /// </summary>
-    internal static bool TryEnter(
-        string path,
-        TextWriter error,
-        out ResourceGuardBudget? budget,
-        out ResourcePlan plan)
+    internal static bool TryEnter(TextWriter error, out IResourceBudget? budget)
     {
-        ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(error);
+        budget = null;
 
-        Func<ResourceSnapshot> snapshot = CreateSnapshotSampler();
-        ResourceSnapshot initial;
-        try
-        {
-            initial = snapshot();
-        }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException)
-        {
-            budget = null;
-            plan = new ResourcePlan(0, 0, 0, 0, 0, 0, false, ex.Message);
-            WriteFailure(error, plan.Reason);
-            return false;
-        }
+        string? requested = Environment.GetEnvironmentVariable(MemoryLimitEnvironmentVariable);
+        if (string.IsNullOrWhiteSpace(requested))
+            return true;
 
-        plan = CalculatePlan(initial.TotalBytes, initial.AvailableBytes, initial.ProcessBytes);
+        Func<long> readProcessBytes = CreateProcessMemorySampler();
+        ResourcePlan plan = CalculatePlan(requested, readProcessBytes());
         if (!plan.Allowed)
         {
-            budget = null;
-            WriteFailure(error, plan.Reason, plan);
+            error.WriteLine(
+                $"RESOURCE-GUARD rejected reason={plan.Reason} limitBytes={plan.LimitBytes} " +
+                $"observedBytes={plan.CurrentBytes}");
+            error.Flush();
             return false;
         }
 
-        if (!TryApplyRequestedLimit(error, ref plan))
-        {
-            budget = null;
-            return false;
-        }
-
-        try
-        {
-            long inputBytes = new FileInfo(path).Length;
-            if (inputBytes > plan.InputLimitBytes)
-            {
-                budget = null;
-                WriteFailure(error, "the input file is larger than the available headroom", plan, inputBytes);
-                return false;
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            budget = null;
-            WriteFailure(error, ex.Message, plan);
-            return false;
-        }
-
-        if (!TryApplyHostLimit(initial, plan, out string mode, out string failure))
-        {
-            budget = null;
-            WriteFailure(error, failure, plan);
-            return false;
-        }
-
-        error.WriteLine(
-            $"RESOURCE-GUARD mode={mode} totalBytes={plan.TotalBytes} availableBytes={plan.AvailableBytes} " +
-            $"reserveBytes={plan.ReserveBytes} limitBytes={plan.LimitBytes} inputLimitBytes={plan.InputLimitBytes}");
+        string mode = ApplyHostLimit(plan);
+        error.WriteLine($"RESOURCE-GUARD mode={mode} limitBytes={plan.LimitBytes}");
         error.Flush();
-        budget = new ResourceGuardBudget(snapshot, plan);
+        budget = new ResourceGuardBudget(readProcessBytes, plan.LimitBytes);
         return true;
     }
 
@@ -246,123 +164,64 @@ public static class ResourceGuard
         error.WriteLine(
             $"RESOURCE-LIMIT phase={exception.Phase} progress={exception.Progress} " +
             $"currentBytes={exception.CurrentBytes} limitBytes={exception.LimitBytes} " +
-            $"availableBytes={exception.AvailableBytes} reserveBytes={exception.ReserveBytes} " +
             $"reason={exception.Reason}");
         error.WriteLine("INCOMPLETE: no logical verdict was produced for the resource-limited run");
         error.Flush();
     }
 
-    private static bool TryApplyRequestedLimit(TextWriter error, ref ResourcePlan plan)
-    {
-        string? text = Environment.GetEnvironmentVariable(MemoryLimitEnvironmentVariable);
-        if (string.IsNullOrWhiteSpace(text)) return true;
-
-        if (!long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long requested)
-            || requested <= 0)
-        {
-            WriteFailure(error, $"{MemoryLimitEnvironmentVariable} must be a positive byte count", plan);
-            return false;
-        }
-
-        if (requested > plan.LimitBytes)
-        {
-            WriteFailure(error, $"{MemoryLimitEnvironmentVariable} cannot raise the computed safe limit", plan, requested);
-            return false;
-        }
-
-        if (requested <= plan.CurrentBytes)
-        {
-            WriteFailure(error, $"{MemoryLimitEnvironmentVariable} is below current process memory", plan, requested);
-            return false;
-        }
-
-        plan = plan with
-        {
-            LimitBytes = requested,
-            InputLimitBytes = Math.Min(
-                plan.InputLimitBytes,
-                requested / InputExpansionMultiplier)
-        };
-        return true;
-    }
-
-    private static void WriteFailure(
-        TextWriter error,
-        string reason,
-        ResourcePlan? plan = null,
-        long? observedBytes = null)
-    {
-        if (plan is ResourcePlan p)
-        {
-            error.WriteLine(
-                $"RESOURCE-GUARD rejected reason={reason} totalBytes={p.TotalBytes} " +
-                $"availableBytes={p.AvailableBytes} reserveBytes={p.ReserveBytes} " +
-                $"limitBytes={p.LimitBytes} observedBytes={observedBytes ?? p.CurrentBytes}");
-        }
-        else
-        {
-            error.WriteLine($"RESOURCE-GUARD rejected reason={reason}");
-        }
-
-        error.Flush();
-    }
-
-    private static ResourceSnapshot ReadSnapshot()
-    {
-        using Process process = Process.GetCurrentProcess();
-        return ReadSnapshot(process);
-    }
-
-    private static Func<ResourceSnapshot> CreateSnapshotSampler()
-    {
-        Process process = Process.GetCurrentProcess();
-        return () => ReadSnapshot(process);
-    }
-
-    private static ResourceSnapshot ReadSnapshot(Process process)
-    {
-        (long processBytes, long virtualBytes) = ReadCurrentProcessMemory(process);
-        if (OperatingSystem.IsWindows() && TryReadWindowsMemory(out long total, out long available))
-            return new ResourceSnapshot(total, available, processBytes, virtualBytes);
-
-        GCMemoryInfo info = GC.GetGCMemoryInfo();
-        total = info.TotalAvailableMemoryBytes > 0
-            ? info.TotalAvailableMemoryBytes
-            : Math.Max(processBytes * 2, MinimumReserveBytes * 2);
-        long loaded = info.MemoryLoadBytes;
-        available = loaded > 0 && loaded < total
-            ? total - loaded
-            : Math.Max(total - processBytes, 0);
-        ApplyCgroupLimit(ref total, ref available);
-        return new ResourceSnapshot(total, available, processBytes, virtualBytes);
-    }
-
     /// <summary>
-    /// Reads fresh process memory without allocating a <see cref="Process"/> or relying on a
-    /// cached <see cref="Process"/> snapshot. <see cref="Process.PrivateMemorySize64"/> is
-    /// populated lazily and remains stale until <see cref="Process.Refresh"/>; refreshing on
-    /// every 256-step budget sample made the safety check itself a hot path. Windows' native
-    /// counter is both current and allocation-free. Other hosts retain the refreshed managed
-    /// fallback for admission and cooperative diagnostics; the host boundary is installed before
-    /// the operation proceeds.
+    /// A sampler of the memory this process holds now. Each call reads a fresh value: a cached
+    /// <see cref="Process"/> keeps the figures of its first read until it is refreshed.
     /// </summary>
-    private static (long ProcessBytes, long VirtualBytes) ReadCurrentProcessMemory(Process process)
+    /// <remarks>
+    /// Windows reports private commit through a native counter, Linux reports resident pages
+    /// from <c>/proc/self/statm</c>, and other hosts report the refreshed working set. All three
+    /// are cheap enough to read at every sampling point.
+    /// </remarks>
+    internal static Func<long> CreateProcessMemorySampler()
     {
-        if (OperatingSystem.IsWindows()
-            && TryReadWindowsProcessMemory(GetCurrentProcess(), out long privateBytes))
+        if (OperatingSystem.IsWindows())
         {
-            // The native counter is current and allocation-free. Virtual size is only needed
-            // for the initial POSIX boundary calculation, never for Windows polling.
-            return (privateBytes, 0);
+            return () => TryReadWindowsProcessMemory(GetCurrentProcess(), out long privateBytes)
+                ? privateBytes
+                : Environment.WorkingSet;
         }
 
-        process.Refresh();
-        return (process.PrivateMemorySize64, process.VirtualMemorySize64);
+        if (OperatingSystem.IsLinux())
+        {
+            long pageSize = Environment.SystemPageSize;
+            return () => TryReadLinuxResidentPages(out long pages)
+                ? pages * pageSize
+                : Environment.WorkingSet;
+        }
+
+        return () => Environment.WorkingSet;
     }
 
-    /// <summary>Test-only access to the same sampler used by the running guard.</summary>
-    internal static Func<ResourceSnapshot> CreateSnapshotSamplerForTest()
-        => CreateSnapshotSampler();
+    /// <summary>Parses the resident-page field of a <c>/proc/[pid]/statm</c> line.</summary>
+    internal static bool TryParseStatmResidentPages(ReadOnlySpan<char> statm, out long pages)
+    {
+        pages = 0;
+        int firstSpace = statm.IndexOf(' ');
+        if (firstSpace < 0) return false;
+        ReadOnlySpan<char> rest = statm[(firstSpace + 1)..];
+        int secondSpace = rest.IndexOf(' ');
+        ReadOnlySpan<char> field = secondSpace < 0 ? rest.Trim() : rest[..secondSpace];
+        return long.TryParse(field, NumberStyles.None, CultureInfo.InvariantCulture, out pages);
+    }
+
+    private static bool TryReadLinuxResidentPages(out long pages)
+    {
+        try
+        {
+            return TryParseStatmResidentPages(File.ReadAllText("/proc/self/statm"), out pages);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            pages = 0;
+            return false;
+        }
+    }
 
     /// <summary>
     /// Computes the POSIX address-space ceiling from the current virtual footprint and the
@@ -397,158 +256,48 @@ public static class ResourceGuard
             : requested;
     }
 
-    private static bool TryApplyHostLimit(
-        ResourceSnapshot initial,
-        ResourcePlan plan,
-        out string mode,
-        out string failure)
+    /// <summary>
+    /// Installs the hard boundary the host offers and names the resulting enforcement mode.
+    /// Sampling is always in force, so a host without a hard boundary is still bounded
+    /// cooperatively.
+    /// </summary>
+    private static string ApplyHostLimit(ResourcePlan plan)
     {
         if (OperatingSystem.IsWindows())
-        {
-            if (TryApplyWindowsLimit(plan.LimitBytes, out failure))
-            {
-                mode = "windows-job";
-                return true;
-            }
-
-            mode = "windows-job";
-            return false;
-        }
+            return TryApplyWindowsLimit(plan.LimitBytes, out _) ? "windows-job" : "sampling";
 
         if (OperatingSystem.IsLinux())
-        {
-            // A finite cgroup ceiling is the Linux physical-memory boundary. RLIMIT_AS is only
-            // defense in depth because it limits virtual address space, not resident memory.
-            bool hasCgroupLimit = TryReadFiniteCgroupLimit(out _, out _);
-            bool hasAddressSpaceLimit = hasCgroupLimit
-                && TryApplyPosixAddressSpaceLimit(initial, plan, out _, out _);
-            return ResolveLinuxBoundary(hasCgroupLimit, hasAddressSpaceLimit, out mode, out failure);
-        }
+            return TryApplyPosixAddressSpaceLimit(plan) ? "sampling+rlimit-as" : "sampling";
 
-        mode = OperatingSystem.IsMacOS() ? "macos" : "unsupported";
-        failure = "no enforceable process-memory boundary is available on this host; refusing to start";
-        return false;
+        return "sampling";
     }
 
-    /// <summary>Resolves the Linux admission policy without reading host state.</summary>
-    internal static bool ResolveLinuxBoundary(
-        bool hasCgroupLimit,
-        bool hasAddressSpaceLimit,
-        out string mode,
-        out string failure)
+    private static bool TryApplyPosixAddressSpaceLimit(ResourcePlan plan)
     {
-        if (!hasCgroupLimit)
-        {
-            mode = "linux-cgroup";
-            failure = "no finite Linux cgroup memory boundary is available; refusing to start";
-            return false;
-        }
-
-        mode = hasAddressSpaceLimit ? "linux-cgroup+rlimit-as" : "linux-cgroup";
-        failure = "";
-        return true;
-    }
-
-    private static bool TryApplyPosixAddressSpaceLimit(
-        ResourceSnapshot initial,
-        ResourcePlan plan,
-        out string mode,
-        out string failure)
-    {
-        mode = "linux-rlimit-as";
-        failure = "";
+        long virtualBytes;
+        using (Process process = Process.GetCurrentProcess())
+            virtualBytes = process.VirtualMemorySize64;
 
         if (!TryCalculateAddressSpaceLimit(
-                initial.VirtualBytes,
-                initial.ProcessBytes,
+                virtualBytes,
+                plan.CurrentBytes,
                 plan.LimitBytes,
                 out long addressSpaceLimit))
-        {
-            failure = "the process virtual-memory footprint cannot be bounded safely";
             return false;
-        }
 
         if (!TryGetPosixAddressSpaceLimit(out PosixResourceLimit current))
-        {
-            failure = $"the host does not expose POSIX RLIMIT_AS ({Marshal.GetLastWin32Error()})";
             return false;
-        }
 
-        ulong target = (ulong)addressSpaceLimit;
         long effectiveLimit = ClampAddressSpaceLimit(addressSpaceLimit, current.Maximum);
-        if ((ulong)effectiveLimit != target)
-        {
-            mode = "linux-rlimit-as-existing";
-            return true;
-        }
+        if (effectiveLimit != addressSpaceLimit)
+            return true; // An existing, tighter hard limit already bounds the process.
 
         var requested = new PosixResourceLimit
         {
             Current = (ulong)effectiveLimit,
             Maximum = (ulong)effectiveLimit,
         };
-        if (!TrySetPosixAddressSpaceLimit(ref requested))
-        {
-            failure = $"setrlimit(RLIMIT_AS) failed ({Marshal.GetLastWin32Error()})";
-            return false;
-        }
-
-        return true;
-    }
-
-    private static void ApplyCgroupLimit(ref long total, ref long available)
-    {
-        if (!TryReadFiniteCgroupLimit(out long maximum, out long usage)) return;
-        if (maximum <= 0 || maximum >= total) return;
-        total = maximum;
-        if (usage > 0)
-            available = Math.Min(available, Math.Max(maximum - usage, 0));
-    }
-
-    private static bool TryReadFiniteCgroupLimit(out long maximum, out long usage)
-    {
-        maximum = ReadNumericFile("/sys/fs/cgroup/memory.max");
-        usage = ReadNumericFile("/sys/fs/cgroup/memory.current");
-        if (maximum <= 0)
-        {
-            maximum = ReadNumericFile("/sys/fs/cgroup/memory/memory.limit_in_bytes");
-            usage = ReadNumericFile("/sys/fs/cgroup/memory/memory.usage_in_bytes");
-        }
-
-        return maximum > 0;
-    }
-
-    private static long ReadNumericFile(string path)
-    {
-        try
-        {
-            string text = File.ReadAllText(path, Encoding.UTF8).Trim();
-            return long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long value)
-                && value > 0
-                ? value
-                : 0;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return 0;
-        }
-    }
-
-    private static bool TryReadWindowsMemory(out long total, out long available)
-    {
-        var status = new MemoryStatusEx { Length = (uint)Marshal.SizeOf<MemoryStatusEx>() };
-        if (!GlobalMemoryStatusEx(ref status)
-            || status.TotalPhysicalMemory > long.MaxValue
-            || status.AvailablePhysicalMemory > long.MaxValue)
-        {
-            total = 0;
-            available = 0;
-            return false;
-        }
-
-        total = (long)status.TotalPhysicalMemory;
-        available = (long)status.AvailablePhysicalMemory;
-        return total > 0;
+        return TrySetPosixAddressSpaceLimit(ref requested);
     }
 
     private static bool TryReadWindowsProcessMemory(IntPtr process, out long privateBytes)
@@ -622,20 +371,6 @@ public static class ResourceGuard
             failure = "";
             return true;
         }
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MemoryStatusEx
-    {
-        public uint Length;
-        public uint MemoryLoad;
-        public ulong TotalPhysicalMemory;
-        public ulong AvailablePhysicalMemory;
-        public ulong TotalPageFile;
-        public ulong AvailablePageFile;
-        public ulong TotalVirtual;
-        public ulong AvailableVirtual;
-        public UIntPtr AvailableExtendedVirtual;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -715,9 +450,6 @@ public static class ResourceGuard
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr GetCurrentProcess();
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx status);
 
     [DllImport("psapi.dll", SetLastError = true)]
     private static extern bool GetProcessMemoryInfo(

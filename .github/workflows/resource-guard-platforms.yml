@@ -52,69 +52,32 @@ jobs:
       - name: Test Release
         run: dotnet test tests/Diesis.Tests/Diesis.Tests.csproj -c Release --no-build --no-restore --logger "console;verbosity=minimal"
 
-      - name: Assert Windows boundary
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $cli = Join-Path $PWD 'src/Diesis.Cli/bin/Release/net11.0/diesis.dll'
-          $fixture = Join-Path $PWD 'tests/fixtures/resource-safe-header.ndjson'
-
-          $safe = & dotnet $cli --check-export $fixture 2>&1
-          $safeExit = [int]$LASTEXITCODE
-          $safe | Write-Output
-          if ($safeExit -eq 0) {
-            if (-not ($safe -match 'RESOURCE-GUARD mode=windows-job')) {
-              throw 'Windows successful run did not report the Job Object boundary'
-            }
-          } elseif ($safeExit -ne 70 -or -not ($safe -match 'RESOURCE-GUARD rejected')) {
-            throw "Windows safe fixture returned unexpected exit $safeExit"
-          }
-
-          $env:DIESIS_MEMORY_LIMIT_BYTES = '1'
-          $limited = & dotnet $cli --check-export $fixture 2>&1
-          $limitedExit = [int]$LASTEXITCODE
-          Remove-Item Env:DIESIS_MEMORY_LIMIT_BYTES -ErrorAction SilentlyContinue
-          $limited | Write-Output
-          Write-Output "Windows low-cap exit=$limitedExit"
-          if ($limitedExit -ne 70 -or -not ($limited -match 'RESOURCE-GUARD rejected')) {
-            throw "Windows low-cap run returned $limitedExit instead of the bounded rejection"
-          }
-          exit 0
-
-      - name: Assert Unix boundary
-        if: runner.os != 'Windows'
+      - name: Smoke the CLI and its optional memory ceiling
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
           cli="src/Diesis.Cli/bin/Release/net11.0/diesis.dll"
           fixture="tests/fixtures/resource-safe-header.ndjson"
 
-          set +e
+          # With no ceiling requested the checker runs on every host and imposes none.
           output="$(dotnet "$cli" --check-export "$fixture" 2>&1)"
           status=$?
-          set -e
           printf '%s\n' "$output"
-
-          if [[ "$RUNNER_OS" == "macOS" ]]; then
-            [[ "$status" -eq 70 ]] || { echo "macOS returned $status" >&2; exit 1; }
-            grep -F 'no enforceable process-memory boundary is available' <<< "$output"
-            exit 0
+          [[ "$status" -eq 0 ]] || { echo "unlimited run returned $status" >&2; exit 1; }
+          if grep -q 'RESOURCE-GUARD' <<< "$output"; then
+            echo "an unlimited run reported a resource guard" >&2; exit 1
           fi
 
-          finite_cgroup=false
-          if [[ -r /sys/fs/cgroup/memory.max ]]; then
-            cgroup_max=$(tr -d '[:space:]' < /sys/fs/cgroup/memory.max)
-            [[ "$cgroup_max" =~ ^[0-9]+$ ]] && [[ "$cgroup_max" -gt 0 ]] && finite_cgroup=true
-          elif [[ -r /sys/fs/cgroup/memory/memory.limit_in_bytes ]]; then
-            cgroup_max=$(tr -d '[:space:]' < /sys/fs/cgroup/memory/memory.limit_in_bytes)
-            [[ "$cgroup_max" =~ ^[0-9]+$ ]] && [[ "$cgroup_max" -gt 0 ]] && finite_cgroup=true
-          fi
+          # A ceiling below what the process already uses is refused before anything is read.
+          output="$(DIESIS_MEMORY_LIMIT_BYTES=1 dotnet "$cli" --check-export "$fixture" 2>&1)"
+          status=$?
+          printf '%s\n' "$output"
+          [[ "$status" -eq 70 ]] || { echo "one-byte ceiling returned $status" >&2; exit 1; }
+          grep -F 'RESOURCE-GUARD rejected' <<< "$output"
 
-          if [[ "$finite_cgroup" == true ]]; then
-            [[ "$status" -eq 0 ]] || { echo "Linux cgroup run returned $status" >&2; exit 1; }
-            grep -E 'RESOURCE-GUARD mode=linux-cgroup' <<< "$output"
-          else
-            [[ "$status" -eq 70 ]] || { echo "ungrouped Linux returned $status" >&2; exit 1; }
-            grep -F 'no finite Linux cgroup memory boundary is available' <<< "$output"
-          fi
+          # A generous ceiling is accepted, reported, and does not change the verdict.
+          output="$(DIESIS_MEMORY_LIMIT_BYTES=4000000000 dotnet "$cli" --check-export "$fixture" 2>&1)"
+          status=$?
+          printf '%s\n' "$output"
+          [[ "$status" -eq 0 ]] || { echo "generous ceiling returned $status" >&2; exit 1; }
+          grep -E 'RESOURCE-GUARD mode=' <<< "$output"

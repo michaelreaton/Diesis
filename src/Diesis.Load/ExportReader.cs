@@ -10,8 +10,15 @@ namespace Diesis.Load;
 
 public sealed class ExportReaderOptions
 {
-    /// <summary>Maximum UTF-8 bytes in one record, excluding its newline.</summary>
-    public const int DefaultMaxLineBytes = 64 * 1024 * 1024;
+    /// <summary>
+    /// Maximum UTF-8 bytes in one record, excluding its newline. The default is the largest
+    /// record a single .NET byte array can hold (<see cref="Array.MaxLength"/> less the byte the
+    /// splitter needs to see past the end), which is the real bound rather than a chosen one.
+    /// </summary>
+    public const int DefaultMaxLineBytes = 0x7FFFFFC7 - 1;
+
+    /// <summary>Default number of UTF-8 bytes read between loader budget checks.</summary>
+    public const int DefaultProgressIntervalBytes = 64 * 1024 * 1024;
 
     /// <summary>
     /// Requires each declared table index to be exactly the next one, rather than merely
@@ -28,11 +35,11 @@ public sealed class ExportReaderOptions
     /// <summary>Optional resource budget checked while records are read.</summary>
     public IResourceBudget? ResourceBudget { get; init; }
 
-    /// <summary>Rejects a single record before its buffer can grow without a bound.</summary>
+    /// <summary>Rejects a single record larger than this many UTF-8 bytes.</summary>
     public int MaxLineBytes { get; init; } = DefaultMaxLineBytes;
 
     /// <summary>How many UTF-8 bytes may be read between loader budget checks.</summary>
-    public int ProgressIntervalBytes { get; init; } = DefaultMaxLineBytes;
+    public int ProgressIntervalBytes { get; init; } = DefaultProgressIntervalBytes;
 
     /// <summary>Format versions this reader has been validated against real output for.</summary>
     public static readonly string[] SupportedFormatVersions = ["3.1.0"];
@@ -1141,13 +1148,11 @@ public sealed class ExportReader
                         _getLine() + 1,
                         _end,
                         _maxLineBytes,
-                        -1,
-                        -1,
                         "a single NDJSON record is larger than the configured line limit");
 
-                int next = Math.Min(
-                    checked(_buffer.Length * 2),
-                    checked(_maxLineBytes + 1));
+                int next = (int)Math.Min(
+                    (long)_buffer.Length * 2,
+                    (long)_maxLineBytes + 1);
                 byte[] bigger = ArrayPool<byte>.Shared.Rent(next);
                 Buffer.BlockCopy(_buffer, 0, bigger, 0, _end);
                 ArrayPool<byte>.Shared.Return(_buffer);
@@ -1167,8 +1172,6 @@ public sealed class ExportReader
                 _getLine() + 1,
                 length,
                 _maxLineBytes,
-                -1,
-                -1,
                 "a single NDJSON record is larger than the configured line limit");
         }
 

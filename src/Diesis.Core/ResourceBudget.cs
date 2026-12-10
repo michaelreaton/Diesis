@@ -9,7 +9,7 @@ public interface IResourceBudget
     void Check(string phase, long progress);
 }
 
-/// <summary>Raised when an operation must stop before it consumes the host's memory reserve.</summary>
+/// <summary>Raised when an operation must stop because it reached a configured resource limit.</summary>
 public sealed class ResourceLimitException : Exception
 {
     public ResourceLimitException(
@@ -17,8 +17,6 @@ public sealed class ResourceLimitException : Exception
         long progress,
         long currentBytes,
         long limitBytes,
-        long availableBytes,
-        long reserveBytes,
         string reason)
         : base($"Resource limit reached during {phase} at {progress}: {reason}")
     {
@@ -26,8 +24,6 @@ public sealed class ResourceLimitException : Exception
         Progress = progress;
         CurrentBytes = currentBytes;
         LimitBytes = limitBytes;
-        AvailableBytes = availableBytes;
-        ReserveBytes = reserveBytes;
         Reason = reason;
     }
 
@@ -35,7 +31,5 @@ public sealed class ResourceLimitException : Exception
     public long Progress { get; }
     public long CurrentBytes { get; }
     public long LimitBytes { get; }
-    public long AvailableBytes { get; }
-    public long ReserveBytes { get; }
     public string Reason { get; }
 }

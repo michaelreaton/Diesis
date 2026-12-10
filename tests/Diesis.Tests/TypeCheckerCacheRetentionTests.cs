@@ -242,8 +242,6 @@ public sealed class TypeCheckerCacheRetentionTests
                 progress,
                 currentBytes: 10,
                 limitBytes: 9,
-                availableBytes: 8,
-                reserveBytes: 7,
                 reason: "cache test budget");
         }
     }

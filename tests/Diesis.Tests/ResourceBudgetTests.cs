@@ -14,30 +14,91 @@ public sealed class ResourceBudgetTests
     private const long MiB = 1024L * 1024L;
     private const long GiB = 1024L * MiB;
 
-    [Fact]
-    public void Plan_keeps_a_quarter_of_physical_memory_for_the_process_and_reserve()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void No_ceiling_is_imposed_unless_one_is_requested(string? requested)
     {
+        ResourcePlan plan = ResourceGuard.CalculatePlan(requested, currentBytes: 128 * MiB);
+
+        Assert.True(plan.Allowed);
+        Assert.False(plan.HasLimit);
+    }
+
+    [Fact]
+    public void A_requested_ceiling_is_taken_as_given_however_large()
+    {
+        // The largest corpus measured so far needed more than 13 GiB. The ceiling is the
+        // operator's number, never clamped to a share of the host or to a built-in cap.
         ResourcePlan plan = ResourceGuard.CalculatePlan(
-            totalBytes: 64 * GiB,
-            availableBytes: 32 * GiB,
+            (512 * GiB).ToString(System.Globalization.CultureInfo.InvariantCulture),
             currentBytes: 128 * MiB);
 
         Assert.True(plan.Allowed);
-        Assert.Equal(16 * GiB, plan.ReserveBytes);
-        Assert.Equal(ResourceGuard.DefaultProcessLimitBytes, plan.LimitBytes);
-        Assert.Equal(16 * GiB / ResourceGuard.InputExpansionMultiplier, plan.InputLimitBytes);
-        Assert.True(plan.CurrentBytes < plan.LimitBytes);
+        Assert.True(plan.HasLimit);
+        Assert.Equal(512 * GiB, plan.LimitBytes);
     }
 
     [Theory]
-    [InlineData(8L * 1024 * 1024, 4L * 1024 * 1024, 1L * 1024 * 1024)]
-    [InlineData(64L * 1024 * 1024, 1L * 1024 * 1024, 1L * 1024 * 1024)]
-    public void Plan_rejects_invalid_or_insufficient_headroom(long total, long available, long current)
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("8GiB")]
+    [InlineData("1e9")]
+    public void A_malformed_ceiling_is_rejected_rather_than_ignored(string requested)
     {
-        ResourcePlan plan = ResourceGuard.CalculatePlan(total, available, current);
+        ResourcePlan plan = ResourceGuard.CalculatePlan(requested, currentBytes: 128 * MiB);
 
         Assert.False(plan.Allowed);
-        Assert.NotEqual("memory reserve and process ceiling are available", plan.Reason);
+        Assert.Contains(ResourceGuard.MemoryLimitEnvironmentVariable, plan.Reason, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(1L)]
+    [InlineData(128L * 1024 * 1024)]
+    public void A_ceiling_at_or_below_current_memory_is_rejected_before_loading(long requested)
+    {
+        ResourcePlan plan = ResourceGuard.CalculatePlan(
+            requested.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            currentBytes: 128 * MiB);
+
+        Assert.False(plan.Allowed);
+        Assert.Contains("below current process memory", plan.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Budget_stops_the_run_when_the_process_reaches_the_ceiling()
+    {
+        long processBytes = 100;
+        var budget = new ResourceGuardBudget(() => processBytes, limitBytes: 1_000);
+
+        budget.Check("type-check", 0);
+        processBytes = 1_000;
+        // Sampling is spaced by progress, so the next sample is taken once enough has passed.
+        ResourceLimitException ex = Assert.Throws<ResourceLimitException>(
+            () => budget.Check("type-check", 256));
+
+        Assert.Equal("type-check", ex.Phase);
+        Assert.Equal(1_000, ex.CurrentBytes);
+        Assert.Equal(1_000, ex.LimitBytes);
+    }
+
+    [Theory]
+    [InlineData("25714 1803 1112 220 0 3004 0", 1803L)]
+    [InlineData("1 2", 2L)]
+    public void Linux_resident_pages_are_read_from_the_second_statm_field(string statm, long expected)
+    {
+        Assert.True(ResourceGuard.TryParseStatmResidentPages(statm, out long pages));
+        Assert.Equal(expected, pages);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("25714")]
+    [InlineData("25714 x 3")]
+    public void Malformed_statm_text_is_reported_not_guessed(string statm)
+    {
+        Assert.False(ResourceGuard.TryParseStatmResidentPages(statm, out _));
     }
 
     [Fact]
@@ -211,34 +272,10 @@ public sealed class ResourceBudgetTests
     {
         var error = new StringWriter();
         ResourceGuard.Report(
-            new ResourceLimitException("check", 7, 100, 99, 200, 10, "test"),
+            new ResourceLimitException("check", 7, 100, 99, "test"),
             error);
 
         Assert.Contains("INCOMPLETE", error.ToString());
-    }
-
-    [Fact]
-    public void Snapshot_sampler_observes_memory_committed_after_its_first_sample()
-    {
-        // Native macOS does not populate Process.PrivateMemorySize64 in the .NET runtime used by
-        // the CLI. Guarded macOS operations fail closed before loading, so this sampler-only
-        // assertion is inapplicable there; the platform smoke still verifies that rejection.
-        if (OperatingSystem.IsMacOS())
-            return;
-
-        Func<ResourceSnapshot> sampler = ResourceGuard.CreateSnapshotSamplerForTest();
-        ResourceSnapshot before = sampler();
-
-        byte[] allocation = new byte[128 * (int)MiB];
-        for (int offset = 0; offset < allocation.Length; offset += 4096)
-            allocation[offset] = 1;
-
-        ResourceSnapshot after = sampler();
-        GC.KeepAlive(allocation);
-
-        Assert.True(
-            after.ProcessBytes > before.ProcessBytes,
-            $"fresh sampler did not observe growth: before={before.ProcessBytes}, after={after.ProcessBytes}");
     }
 
     [Fact]
@@ -290,31 +327,6 @@ public sealed class ResourceBudgetTests
             ResourceGuard.ClampAddressSpaceLimit(4L * GiB, ulong.MaxValue));
     }
 
-    [Theory]
-    [InlineData(false, false, false, "linux-cgroup")]
-    [InlineData(false, true, false, "linux-cgroup")]
-    [InlineData(true, false, true, "linux-cgroup")]
-    [InlineData(true, true, true, "linux-cgroup+rlimit-as")]
-    public void Linux_boundary_requires_a_finite_cgroup_memory_ceiling(
-        bool hasCgroupLimit,
-        bool hasAddressSpaceLimit,
-        bool expectedAllowed,
-        string expectedMode)
-    {
-        bool allowed = ResourceGuard.ResolveLinuxBoundary(
-            hasCgroupLimit,
-            hasAddressSpaceLimit,
-            out string mode,
-            out string failure);
-
-        Assert.Equal(expectedAllowed, allowed);
-        Assert.Equal(expectedMode, mode);
-        if (expectedAllowed)
-            Assert.Empty(failure);
-        else
-            Assert.Contains("cgroup", failure, StringComparison.OrdinalIgnoreCase);
-    }
-
     private sealed class RecordingBudget : IResourceBudget
     {
         public List<(string Phase, long Progress)> Checks { get; } = [];
@@ -330,8 +342,41 @@ public sealed class ResourceBudgetTests
                 progress,
                 currentBytes: 10,
                 limitBytes: 9,
-                availableBytes: 8,
-                reserveBytes: 7,
                 reason: "test budget");
+    }
+}
+
+/// <summary>
+/// Runs alone. The assertion compares two readings of whole-process memory, so tests that
+/// allocate or release memory on other threads at the same moment would decide its outcome.
+/// </summary>
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class ProcessMemoryGroup
+{
+    public const string Name = "process memory (not parallel)";
+}
+
+[Collection(ProcessMemoryGroup.Name)]
+public sealed class ProcessMemorySamplerTests
+{
+    private const int Bytes = 256 * 1024 * 1024;
+
+    [Fact]
+    public void Sampler_observes_memory_committed_after_its_first_sample()
+    {
+        Func<long> sampler = ResourceGuard.CreateProcessMemorySampler();
+        long before = sampler();
+
+        byte[] allocation = new byte[Bytes];
+        for (int offset = 0; offset < allocation.Length; offset += 4096)
+            allocation[offset] = 1;
+
+        long after = sampler();
+        GC.KeepAlive(allocation);
+
+        // A stale sampler reports no growth at all; a fresh one sees most of the touched pages.
+        Assert.True(
+            after - before >= Bytes / 2,
+            $"sampler did not observe the committed pages: before={before}, after={after}");
     }
 }
