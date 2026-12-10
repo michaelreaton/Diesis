@@ -320,6 +320,12 @@ public sealed partial class TypeChecker
         if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != inductiveName) return false;
         if (spine.Count < meta.NumParams) return false;
 
+        // A proof is never taken apart. `Exists` has one constructor and no indices, so it is
+        // shaped like a structure, but reassembling `h : ∃ x, p x` as `⟨h.1, h.2⟩` would put a
+        // witness on the table that no rule allows anyone to extract. Any two proofs of one
+        // proposition are equal already, so nothing is lost by leaving a proof whole.
+        if (IsProp(type)) return false;
+
         ExprId result = _a.Const(ctorName, _a.ConstLevels(head));
         for (int i = 0; i < meta.NumParams; i++) result = _a.App(result, spine[i]);
         for (uint i = 0; i < meta.NumFields; i++)

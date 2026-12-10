@@ -195,9 +195,11 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
             {
                 try
                 {
-                    (ExprId th3, List<ExprId> ta3) = Spine(Whnf(Infer(major)));
+                    ExprId majorType = Whnf(Infer(major));
+                    (ExprId th3, List<ExprId> ta3) = Spine(majorType);
                     if (_a.Kind(th3) == ExprKind.Const && _a.ConstName(th3) == rec.InductiveName
-                        && ta3.Count >= sm.NumParams)
+                        && ta3.Count >= sm.NumParams
+                        && !IsProposition(majorType))
                     {
                         ExprId rebuilt = _a.Const(sole, _a.ConstLevels(th3));
                         for (int i = 0; i < sm.NumParams; i++) rebuilt = _a.App(rebuilt, ta3[i]);
@@ -519,6 +521,7 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
 
         (ExprId th, List<ExprId> _2) = Spine(otherType);
         if (_a.Kind(th) != ExprKind.Const || _a.ConstName(th) != meta.InductiveName) return false;
+        if (IsProposition(otherType)) return false;
 
         ExprId rebuilt = head;
         for (int i = 0; i < meta.NumParams; i++) rebuilt = _a.App(rebuilt, args[i]);
@@ -548,6 +551,17 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         catch (TypeCheckException) { return false; }
 
         return IsDefEq(xType, yType);
+    }
+
+    /// <summary>Whether a type is a proposition. A proof is never taken apart by eta.</summary>
+    private bool IsProposition(ExprId type)
+    {
+        try
+        {
+            ExprId sort = Whnf(Infer(type));
+            return _a.Kind(sort) == ExprKind.Sort && _lv.IsZero(_lv.Normalize(_a.SortLevel(sort)));
+        }
+        catch (TypeCheckException) { return false; }
     }
 
     private bool IsProofOf(ExprId e, out ExprId type)
@@ -659,9 +673,13 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         uint index = _a.ProjIndex(e);
         ExprId value = _a.ProjExpr(e);
 
-        (ExprId head, List<ExprId> typeArgs) = Spine(Whnf(Infer(value)));
+        ExprId valueType = Whnf(Infer(value));
+        (ExprId head, List<ExprId> typeArgs) = Spine(valueType);
         if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != structName)
             throw new TypeCheckException("Projection of a value that is not of the named structure.");
+
+        // Data cannot be projected out of a proof; see the fast kernel's InferProj.
+        bool structIsProp = IsProposition(valueType);
 
         if (!_meta.TryStructureConstructor(structName, out NameId ctorName))
             throw new TypeCheckException("Not a single-constructor type.");
@@ -682,12 +700,17 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         {
             ExprId w = Whnf(t);
             if (_a.Kind(w) != ExprKind.ForallE) throw new TypeCheckException("No such field.");
+            if (structIsProp && _a.LooseBVars(_a.BindingBody(w)) > 0 && !IsProposition(_a.BindingDomain(w)))
+                throw new TypeCheckException("A field of a proposition depends on an earlier field that is not a proof.");
             t = Subst.Instantiate1(_a, _a.BindingBody(w), _a.Proj(structName, j, value));
         }
 
         ExprId field = Whnf(t);
         if (_a.Kind(field) != ExprKind.ForallE) throw new TypeCheckException("No such field.");
-        return _a.BindingDomain(field);
+        ExprId fieldType = _a.BindingDomain(field);
+        if (structIsProp && !IsProposition(fieldType))
+            throw new TypeCheckException("A field of a proposition that is not a proof cannot be projected.");
+        return fieldType;
     }
 
     private LevelId EnsureSort(ExprId e)

@@ -603,6 +603,39 @@ public sealed class InductiveTests
     }
 
     [Fact]
+    public void A_recursor_does_not_take_an_opaque_proof_apart()
+    {
+        // inductive Ex : Prop | mk : Nat -> Ex,  h : Ex,  f : Nat -> q
+        //
+        // `Ex` has one constructor and no indices, so it is shaped like a structure, and a
+        // recursor applied to a value of a structure may rebuild the value from its
+        // projections in order to compute. Doing that to `h` would produce `f h.1`, with a
+        // witness projected out of a proof. The term stays as it is.
+        var f = new Fixture();
+        f.AddNat();
+        ExprArena a = f.Arena;
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("q"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("f"), [], f.Arrow(f.C("Nat"), f.C("q")), null);
+
+        f.Tc.AddInductive(new InductiveDecl(f.N("Ex"), [], f.Prop, 0, 0,
+        [
+            new ConstructorDecl(f.Sub("Ex", "mk"), f.Arrow(f.C("Nat"), f.C("Ex"))),
+        ]), f.Sub("Ex", "rec"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("h"), [], f.C("Ex"), null);
+
+        ExprId motive = a.Lam(f.N("_"), f.C("Ex"), f.C("q"));
+        ExprId term = a.App(a.App(a.App(f.C(f.Sub("Ex", "rec")), motive), f.C("f")), f.C("h"));
+
+        Assert.Equal(f.C("q"), f.Tc.Whnf(f.Tc.Infer(term)));
+        Assert.Equal(term, f.Tc.Whnf(term));
+
+        // On a constructor it computes as always.
+        ExprId onCtor = a.App(a.App(a.App(f.C(f.Sub("Ex", "rec")), motive), f.C("f")),
+            a.App(f.C(f.Sub("Ex", "mk")), f.C(f.Sub("Nat", "zero"))));
+        Assert.Equal(a.App(f.C("f"), f.C(f.Sub("Nat", "zero"))), f.Tc.Whnf(onCtor));
+    }
+
+    [Fact]
     public void A_proof_can_be_projected_out_of_a_proof()
     {
         // inductive Both : Prop | mk : p -> q -> Both

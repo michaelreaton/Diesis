@@ -624,6 +624,10 @@ public sealed partial class TypeChecker
         if (_a.Kind(typeHead) != ExprKind.Const || _a.ConstName(typeHead) != meta.InductiveName)
             return false;
 
+        // Proofs are compared by proof irrelevance and never by their parts: projecting a
+        // field out of a proof is only allowed when the field is itself a proof.
+        if (IsProp(otherType)) return false;
+
         ExprId rebuilt = head;
         for (int i = 0; i < meta.NumParams; i++) rebuilt = _a.App(rebuilt, ctorSpine[i]);
         for (uint i = 0; i < meta.NumFields; i++)
