@@ -50,6 +50,22 @@ public sealed class ConstructorMeta(NameId name, NameId inductiveName, uint cidx
 /// rule. The two are equivalent, and computing it keeps a single description of the
 /// eliminator instead of one for generation and another for reduction that could drift.
 /// </remarks>
+/// <summary>What the kernel records about an inductive type once it has checked it.</summary>
+/// <param name="All">The types declared together with it, itself included, in order.</param>
+/// <param name="Constructors">Its constructors, in order.</param>
+/// <param name="NumNested">
+/// How many auxiliary members its family had: one for each distinct way the family occurs
+/// inside another inductive.
+/// </param>
+public sealed record InductiveMeta(
+    NameId Name,
+    NameId[] LevelParams,
+    uint NumParams,
+    uint NumIndices,
+    NameId[] All,
+    NameId[] Constructors,
+    uint NumNested);
+
 public sealed class RecursorMeta(
     NameId name,
     NameId inductiveName,
@@ -228,4 +244,28 @@ public enum InductiveErrorCode
 
     /// <summary>Elimination into a larger universe than the inductive permits.</summary>
     BadElimination,
+
+    /// <summary>
+    /// The record describing a family contradicts itself: a constructor nobody owns, a member
+    /// list that is not the family, a recursor that is not one the family has.
+    /// </summary>
+    MalformedRecord,
+
+    /// <summary>A recursor the record states is not the one the kernel derives.</summary>
+    RecursorMismatch,
 }
+
+/// <summary>Which of the four quotient constants a declaration is.</summary>
+public enum QuotConstant : byte
+{
+    Type = 0,
+    Mk = 1,
+    Lift = 2,
+    Ind = 3,
+}
+
+/// <summary>
+/// The fixed names of the quotient constants and of the equality they are stated with,
+/// supplied by the caller because the kernel carries no name table.
+/// </summary>
+public sealed record QuotNames(NameId Quot, NameId Mk, NameId Lift, NameId Ind, NameId Eq, NameId EqRefl);

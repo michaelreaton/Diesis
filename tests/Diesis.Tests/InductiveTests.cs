@@ -440,4 +440,282 @@ public sealed class InductiveTests
 
         Assert.Empty(f.Env.Get(f.Sub("Foo", "rec")).LevelParams);
     }
+
+    [Fact]
+    public void A_family_that_is_a_proposition_at_some_universe_eliminates_only_into_Prop()
+    {
+        // inductive Two.{v} : Sort v | a | b
+        //
+        // At `v := 0` this is a proposition with two proofs, which proof irrelevance makes
+        // equal. A recursor into every universe would tell them apart, so the family gets one
+        // only when it can never be a proposition.
+        var f = new Fixture();
+        NameId v = f.N("v");
+        ExprId two = f.Arena.Const(f.N("Two"), [f.Levels.Param(v)]);
+
+        var decl = new InductiveDecl(f.N("Two"), [v], f.Arena.Sort(f.Levels.Param(v)), 0, 0,
+        [
+            new ConstructorDecl(f.Sub("Two", "a"), two),
+            new ConstructorDecl(f.Sub("Two", "b"), two),
+        ]);
+        f.Tc.AddInductive(decl, f.Sub("Two", "rec"));
+
+        Assert.Equal([v], f.Env.Get(f.Sub("Two", "rec")).LevelParams);
+    }
+
+    [Fact]
+    public void A_family_that_is_never_a_proposition_eliminates_into_every_universe()
+    {
+        // inductive Two.{v} : Sort (v + 1) | a | b
+        var f = new Fixture();
+        NameId v = f.N("v");
+        ExprId two = f.Arena.Const(f.N("Two"), [f.Levels.Param(v)]);
+
+        var decl = new InductiveDecl(f.N("Two"), [v],
+            f.Arena.Sort(f.Levels.Succ(f.Levels.Param(v))), 0, 0,
+        [
+            new ConstructorDecl(f.Sub("Two", "a"), two),
+            new ConstructorDecl(f.Sub("Two", "b"), two),
+        ]);
+        f.Tc.AddInductive(decl, f.Sub("Two", "rec"));
+
+        Assert.Equal(2, f.Env.Get(f.Sub("Two", "rec")).LevelParams.Length);
+    }
+
+    // ---- the shape of a declaration --------------------------------------
+
+    [Fact]
+    public void A_universe_hidden_behind_a_definition_is_not_a_universe()
+    {
+        // def T := Type;  inductive I : T
+        //
+        // The type reduces to a universe but is not one as written, and every later rule
+        // reads the declaration as written.
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("T"), [],
+            f.Arena.Sort(f.Levels.Literal(2)), f.Type0);
+
+        var decl = new InductiveDecl(f.N("I"), [], f.C("T"), 0, 0, []);
+        var ex = Assert.Throws<InductiveException>(() => f.Tc.AddInductive(decl, f.Sub("I", "rec")));
+        Assert.Equal(InductiveErrorCode.NotASort, ex.Code);
+    }
+
+    [Fact]
+    public void A_constructor_type_that_only_reduces_to_the_inductive_is_rejected()
+    {
+        // inductive I : Type | mk : (fun x => x) I
+        var f = new Fixture();
+        ExprId identity = f.Arena.Lam(f.N("x"), f.Type0, f.Arena.BVar(0));
+
+        var decl = new InductiveDecl(f.N("I"), [], f.Type0, 0, 0,
+        [
+            new ConstructorDecl(f.Sub("I", "mk"), f.Arena.App(identity, f.C("I"))),
+        ]);
+
+        var ex = Assert.Throws<InductiveException>(() => f.Tc.AddInductive(decl, f.Sub("I", "rec")));
+        Assert.Equal(InductiveErrorCode.BadConclusion, ex.Code);
+    }
+
+    [Fact]
+    public void A_constructor_whose_index_mentions_the_inductive_is_rejected()
+    {
+        // inductive I : Type -> Type | mk : I (I Nat)
+        var f = new Fixture();
+        f.AddNat();
+        ExprId inner = f.Arena.App(f.C("I"), f.C("Nat"));
+
+        var decl = new InductiveDecl(f.N("I"), [], f.Arrow(f.Type0, f.Type0), 0, 1,
+        [
+            new ConstructorDecl(f.Sub("I", "mk"), f.Arena.App(f.C("I"), inner)),
+        ]);
+
+        var ex = Assert.Throws<InductiveException>(() => f.Tc.AddInductive(decl, f.Sub("I", "rec")));
+        Assert.Equal(InductiveErrorCode.BadConclusion, ex.Code);
+    }
+
+    [Fact]
+    public void A_constructor_that_changes_a_parameter_is_rejected()
+    {
+        // inductive I (α : Type) : Type | mk : I Nat      -- for every α
+        var f = new Fixture();
+        f.AddNat();
+
+        var decl = new InductiveDecl(f.N("I"), [], f.Arrow(f.Type0, f.Type0), 1, 0,
+        [
+            new ConstructorDecl(f.Sub("I", "mk"),
+                f.Arena.Forall(f.N("α"), f.Type0, f.Arena.App(f.C("I"), f.C("Nat")))),
+        ]);
+
+        var ex = Assert.Throws<InductiveException>(() => f.Tc.AddInductive(decl, f.Sub("I", "rec")));
+        Assert.Equal(InductiveErrorCode.BadConclusion, ex.Code);
+    }
+
+    [Fact]
+    public void An_inductive_may_only_mention_universe_parameters_it_declares()
+    {
+        var f = new Fixture();
+        ExprId sortV = f.Arena.Sort(f.Levels.Succ(f.Levels.Param(f.N("v"))));
+
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddInductive(new InductiveDecl(f.N("I"), [], sortV, 0, 0, []), f.Sub("I", "rec")));
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddInductive(
+                new InductiveDecl(f.N("J"), [f.N("v"), f.N("v")], sortV, 0, 0, []), f.Sub("J", "rec")));
+    }
+
+    [Fact]
+    public void A_family_cannot_take_a_name_that_is_already_declared()
+    {
+        // The recursor is the kernel's to generate. If something already holds its name, the
+        // family is rejected whole: admitting the type next to a foreign `I.rec` would leave
+        // an eliminator in the environment that this family's check never saw.
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.Sub("I", "rec"), [], f.Type0, null);
+
+        var decl = new InductiveDecl(f.N("I"), [], f.Type0, 0, 0, []);
+        Assert.Throws<InductiveException>(() => f.Tc.AddInductive(decl, f.Sub("I", "rec")));
+        Assert.False(f.Env.Contains(f.N("I")));
+    }
+
+    // ---- projections out of propositions ---------------------------------
+
+    [Fact]
+    public void Data_cannot_be_projected_out_of_a_proof()
+    {
+        // inductive PBox (α : Type) : Prop | mk : α -> PBox α
+        //
+        // Any two proofs of `PBox Nat` are definitionally equal. If `p.1 : Nat` were allowed,
+        // `(mk 0).1` and `(mk 1).1` would be equal too, and they reduce to 0 and 1.
+        var f = new Fixture();
+        f.AddNat();
+        ExprArena a = f.Arena;
+
+        var decl = new InductiveDecl(f.N("PBox"), [], f.Arrow(f.Type0, f.Prop), 1, 0,
+        [
+            new ConstructorDecl(f.Sub("PBox", "mk"),
+                a.Forall(f.N("α"), f.Type0,
+                    a.Forall(f.N("x"), a.BVar(0), a.App(f.C("PBox"), a.BVar(1))))),
+        ]);
+        f.Tc.AddInductive(decl, f.Sub("PBox", "rec"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p"), [], a.App(f.C("PBox"), f.C("Nat")), null);
+
+        Assert.Throws<TypeCheckException>(() => f.Tc.Infer(a.Proj(f.N("PBox"), 0, f.C("p"))));
+    }
+
+    [Fact]
+    public void A_proof_can_be_projected_out_of_a_proof()
+    {
+        // inductive Both : Prop | mk : p -> q -> Both
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("q"), [], f.Prop, null);
+
+        var decl = new InductiveDecl(f.N("Both"), [], f.Prop, 0, 0,
+        [
+            new ConstructorDecl(f.Sub("Both", "mk"),
+                f.Arrow(f.C("p"), f.Arrow(f.C("q"), f.C("Both")))),
+        ]);
+        f.Tc.AddInductive(decl, f.Sub("Both", "rec"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("h"), [], f.C("Both"), null);
+
+        Assert.Equal(f.C("q"), f.Tc.Infer(a.Proj(f.N("Both"), 1, f.C("h"))));
+    }
+
+    [Fact]
+    public void Whether_a_structure_is_a_proposition_is_asked_at_its_universe_arguments()
+    {
+        // A structure whose universe is a parameter is a proposition at zero and only there.
+        // The question has to be put to the type the projected value actually has, `S.{0} ..`
+        // or `S.{1} ..`, and not to the declaration, where the answer is not yet settled.
+        var f = new Fixture();
+        f.AddNat();
+        ExprArena a = f.Arena;
+        NameId v = f.N("v");
+        LevelId lv = f.Levels.Param(v);
+
+        // inductive Hold.{v} (α : Sort v) : Sort v | mk : α -> Hold α
+        ExprId holdV = a.Const(f.N("Hold"), [lv]);
+        var decl = new InductiveDecl(f.N("Hold"), [v],
+            a.Forall(f.N("α"), a.Sort(lv), a.Sort(lv)), 1, 0,
+        [
+            new ConstructorDecl(f.Sub("Hold", "mk"),
+                a.Forall(f.N("α"), a.Sort(lv),
+                    a.Forall(f.N("x"), a.BVar(0), a.App(holdV, a.BVar(1))))),
+        ]);
+        f.Tc.AddInductive(decl, f.Sub("Hold", "rec"));
+
+        // At v := 1 it holds data and the data can be projected.
+        ExprId holdNat = a.App(a.Const(f.N("Hold"), [f.Levels.Literal(1)]), f.C("Nat"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("d"), [], holdNat, null);
+        Assert.Equal(f.C("Nat"), f.Tc.Infer(a.Proj(f.N("Hold"), 0, f.C("d"))));
+
+        // At v := 0 it is a proposition holding a proof, and the proof can be projected.
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p"), [], f.Prop, null);
+        ExprId holdP = a.App(a.Const(f.N("Hold"), [LevelArena.Zero]), f.C("p"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("h"), [], holdP, null);
+        Assert.Equal(f.C("p"), f.Tc.Infer(a.Proj(f.N("Hold"), 0, f.C("h"))));
+    }
+
+    // ---- quotients -------------------------------------------------------
+
+    private static QuotNames QuotNamesOf(Fixture f) => new(
+        f.N("Quot"), f.Sub("Quot", "mk"), f.Sub("Quot", "lift"), f.Sub("Quot", "ind"),
+        f.N("Eq"), f.Sub("Eq", "refl"));
+
+    /// <summary>{α : Sort u} → (α → α → Prop) → Sort u</summary>
+    private static ExprId QuotType(Fixture f, NameId u)
+    {
+        ExprArena a = f.Arena;
+        ExprId sortU = a.Sort(f.Levels.Param(u));
+        ExprId relation = f.Arrow(a.BVar(0), f.Arrow(a.BVar(1), f.Prop));
+        return a.Forall(f.N("α"), sortU, f.Arrow(relation, sortU));
+    }
+
+    [Fact]
+    public void Quot_is_admitted_at_its_own_type()
+    {
+        var f = new Fixture();
+        NameId u = f.N("u");
+        f.Tc.AddQuot(QuotNamesOf(f), QuotConstant.Type, f.N("Quot"), [u], QuotType(f, u));
+        Assert.Equal(ConstantKind.Quot, f.Env.Get(f.N("Quot")).Kind);
+    }
+
+    [Fact]
+    public void Quot_is_not_admitted_at_any_other_type()
+    {
+        // The quotient rule is written for one `Quot`. A file may state whatever type it
+        // likes for a constant of that name, and stating it must not be enough.
+        var f = new Fixture();
+        NameId u = f.N("u");
+        ExprId sortU = f.Arena.Sort(f.Levels.Param(u));
+
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddQuot(QuotNamesOf(f), QuotConstant.Type, f.N("Quot"), [u],
+                f.Arena.Forall(f.N("α"), sortU, sortU)));
+        Assert.False(f.Env.Contains(f.N("Quot")));
+    }
+
+    [Fact]
+    public void A_quotient_constant_must_carry_its_fixed_name_and_come_in_order()
+    {
+        var f = new Fixture();
+        NameId u = f.N("u");
+
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddQuot(QuotNamesOf(f), QuotConstant.Type, f.N("NotQuot"), [u], QuotType(f, u)));
+
+        // `Quot.mk` is stated in terms of `Quot`, which must be the quotient type itself and
+        // not an axiom that was given its name.
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Quot"), [u], QuotType(f, u), null);
+        ExprArena a = f.Arena;
+        ExprId quot = a.Const(f.N("Quot"), [f.Levels.Param(u)]);
+        ExprId relation = f.Arrow(a.BVar(0), f.Arrow(a.BVar(1), f.Prop));
+        ExprId mkType = a.Forall(f.N("α"), a.Sort(f.Levels.Param(u)),
+            a.Forall(f.N("r"), relation,
+                f.Arrow(a.BVar(1), a.App(a.App(quot, a.BVar(2)), a.BVar(1)))));
+
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddQuot(QuotNamesOf(f), QuotConstant.Mk, f.Sub("Quot", "mk"), [u], mkType));
+    }
 }

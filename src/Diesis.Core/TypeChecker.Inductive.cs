@@ -42,6 +42,122 @@ public sealed partial class TypeChecker
         return (binders, cur);
     }
 
+    /// <summary>
+    /// Opens the leading foralls of a type exactly as written, without reducing anything.
+    /// </summary>
+    /// <remarks>
+    /// The type of an inductive and the types of its constructors must be manifest
+    /// telescopes. Reducing to expose a binder would let a declaration hide its shape behind
+    /// a definition, and the shape is what every later rule is stated about.
+    /// </remarks>
+    private (List<Binder> Binders, ExprId Body) OpenManifestTelescope(ExprId type, int max = int.MaxValue)
+    {
+        var binders = new List<Binder>();
+        ExprId cur = type;
+
+        while (binders.Count < max && _a.Kind(cur) == ExprKind.ForallE)
+        {
+            Burn();
+            ExprId dom = _a.BindingDomain(cur);
+            ExprId fv = PushLocal(dom);
+            binders.Add(new Binder(fv, dom, _a.BinderName(cur), _a.Binder(cur)));
+            cur = Subst.Instantiate1(_a, _a.BindingBody(cur), fv);
+        }
+
+        return (binders, cur);
+    }
+
+    /// <summary>Whether a universe level is at least one under every assignment.</summary>
+    /// <remarks>
+    /// This decides whether an inductive is certainly not a proposition. A bare parameter is
+    /// not: <c>Sort u</c> is <c>Prop</c> at <c>u := 0</c>. Answering true for it would hand a
+    /// two-constructor family in <c>Sort u</c> an eliminator into every universe, and at
+    /// <c>u := 0</c> proof irrelevance would then equate what that eliminator tells apart.
+    /// </remarks>
+    internal bool IsNeverZero(LevelId level)
+    {
+        switch (_lv.Kind(level))
+        {
+            case LevelKind.Succ:
+                return true;
+            case LevelKind.Max:
+                return IsNeverZero(_lv.ChildA(level)) || IsNeverZero(_lv.ChildB(level));
+            case LevelKind.IMax:
+                return IsNeverZero(_lv.ChildB(level));
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether a term is a family member applied to exactly the family's parameters, with no
+    /// member of the family occurring inside its indices.
+    /// </summary>
+    /// <returns>The member's position in the family, or -1.</returns>
+    private int ValidFamilyApplication(
+        ExprId term,
+        Dictionary<int, int> members,
+        ExprId[] memberConstants,
+        uint[] memberIndexCounts,
+        List<Binder> parameters)
+    {
+        using Spine args = SpineOf(term);
+        ExprId head = args.Head;
+        if (_a.Kind(head) != ExprKind.Const
+            || !members.TryGetValue(_a.ConstName(head).Value, out int target)
+            || head != memberConstants[target]
+            || args.Count != parameters.Count + memberIndexCounts[target])
+            return -1;
+
+        for (int i = 0; i < parameters.Count; i++)
+            if (args[i] != parameters[i].FVar) return -1;
+
+        for (int i = parameters.Count; i < args.Count; i++)
+            if (OccursAny(members, args[i])) return -1;
+
+        return target;
+    }
+
+    /// <summary>
+    /// Strict positivity of one constructor field: no member of the family to the left of an
+    /// arrow, and any occurrence a valid application of a member.
+    /// </summary>
+    /// <returns>The member the field recurses on, or -1 for a non-recursive field.</returns>
+    /// <remarks>
+    /// This is the check that keeps the system consistent. Admitting
+    /// <c>inductive Bad | c : (Bad -> Bad) -> Bad</c> yields a fixed point of the identity and
+    /// from there a proof of False.
+    /// </remarks>
+    private int CheckFieldPositivity(
+        ExprId fieldType,
+        Dictionary<int, int> members,
+        ExprId[] memberConstants,
+        uint[] memberIndexCounts,
+        List<Binder> parameters)
+    {
+        ExprId cur = Whnf(fieldType);
+        if (!OccursAny(members, cur)) return -1;
+
+        while (_a.Kind(cur) == ExprKind.ForallE)
+        {
+            Burn();
+            ExprId dom = _a.BindingDomain(cur);
+            if (OccursAny(members, dom))
+                throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
+                    "the inductive occurs to the left of an arrow in a constructor argument");
+
+            ExprId fv = PushLocal(dom);
+            cur = Whnf(Subst.Instantiate1(_a, _a.BindingBody(cur), fv));
+            if (!OccursAny(members, cur)) return -1;
+        }
+
+        int target = ValidFamilyApplication(cur, members, memberConstants, memberIndexCounts, parameters);
+        if (target < 0)
+            throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
+                "the inductive occurs in a position that is not strictly positive");
+        return target;
+    }
+
     /// <summary>Rebuilds a lambda telescope around a body.</summary>
     private ExprId MkLambda(List<Binder> binders, ExprId body)
     {
@@ -354,113 +470,183 @@ public sealed partial class TypeChecker
         => AddInductiveFamily([decl], [recursorName])[0];
 
     /// <summary>
-    /// Checks a non-nested mutual inductive family and generates one recursor for every member.
+    /// Checks an inductive family, mutual or nested or both, and generates its recursors.
     /// </summary>
-    public RecursorMeta[] AddInductiveFamily(InductiveDecl[] members, NameId[] recursorNames)
+    /// <param name="members">The types the family declares, in order.</param>
+    /// <param name="recursorNames">The name of each declared type's recursor.</param>
+    /// <param name="auxiliaryRecursorName">
+    /// Names the recursor of the n-th auxiliary member, counting from one. A family has
+    /// auxiliary members when a constructor mentions it inside another inductive, as
+    /// <c>Tree</c> does in <c>node : List Tree → Tree</c>. Without this the kernel has no name
+    /// to give those recursors and rejects such a family.
+    /// </param>
+    /// <returns>The recursors of the declared types, then those of the auxiliary members.</returns>
+    /// <remarks>
+    /// <para>
+    /// A nested occurrence <c>J As</c>, with <c>J</c> an inductive that already exists and the
+    /// family mentioned in its parameters <c>As</c>, is treated as one more member of the
+    /// family: a type whose constructors are <c>J</c>'s constructors at those parameters. This
+    /// is the same construction the reference kernel performs by declaring auxiliary types and
+    /// translating back. Here the auxiliary member is never given a name of its own. It is
+    /// <c>J As</c> throughout, so nothing has to be translated back and nothing extra enters
+    /// the environment.
+    /// </para>
+    /// <para>
+    /// Every rule then applies to the enlarged family as it would to a mutual one: strict
+    /// positivity through the container's own constructors, one universe for all members,
+    /// and elimination into every universe only when the family is never a proposition.
+    /// </para>
+    /// </remarks>
+    public RecursorMeta[] AddInductiveFamily(
+        InductiveDecl[] members,
+        NameId[] recursorNames,
+        Func<int, NameId>? auxiliaryRecursorName = null)
     {
         ArgumentNullException.ThrowIfNull(members);
         ArgumentNullException.ThrowIfNull(recursorNames);
         if (members.Length == 0 || members.Length != recursorNames.Length)
-            throw new ArgumentException("a mutual family needs one recursor name per member");
-        if (members.Length == 1) return [AddInductiveSingle(members[0], recursorNames[0])];
+            throw new ArgumentException("a family needs one recursor name per member");
+        if (members.Length == 1 && !HasNestedOccurrence(members[0]))
+            return [AddInductiveSingle(members[0], recursorNames[0])];
 
         ResetFuel();
         int nParams = checked((int)members[0].NumParams);
-        var states = new List<MutualMemberState>(members.Length);
-        var familyNames = new Dictionary<int, int>();
+        NameId[] levelParams = members[0].LevelParams;
 
-        for (int memberIndex = 0; memberIndex < members.Length; memberIndex++)
+        CheckNoDuplicateLevelParams(levelParams);
+        foreach (InductiveDecl member in members)
         {
-            InductiveDecl member = members[memberIndex];
-            if (!familyNames.TryAdd(member.Name.Value, memberIndex))
-                throw new InductiveException(InductiveErrorCode.BadTelescope, "a mutual family contains a duplicate member");
-            if (member.NumParams != nParams)
-                throw new InductiveException(InductiveErrorCode.ParameterMismatch,
-                    "all members of a mutual family must have the same number of parameters");
-            if (!SameNames(member.LevelParams, members[0].LevelParams))
-                throw new InductiveException(InductiveErrorCode.ParameterMismatch,
-                    "all members of a mutual family must share level-parameter ordering");
+            CheckLevelParamsDeclared(levelParams, member.Type);
+            foreach (ConstructorDecl ctorDecl in member.Ctors)
+                CheckLevelParamsDeclared(levelParams, ctorDecl.Type);
+        }
+        CheckFamilyNamesAreNew(members, recursorNames);
 
-            EnsureSort(member.Type);
-            (List<Binder> binders, ExprId resultSort) = OpenTelescope(member.Type,
-                checked((int)(member.NumParams + member.NumIndices)));
-            if (binders.Count != member.NumParams + member.NumIndices)
+        var declared = new Dictionary<int, int>();
+        for (int i = 0; i < members.Length; i++)
+        {
+            declared.Add(members[i].Name.Value, i);
+            if (members[i].NumParams != nParams)
+                throw new InductiveException(InductiveErrorCode.ParameterMismatch,
+                    "all members of a family must have the same number of parameters");
+            if (!SameNames(members[i].LevelParams, levelParams))
+                throw new InductiveException(InductiveErrorCode.ParameterMismatch,
+                    "all members of a family must share their universe parameters");
+        }
+
+        var indLevels = new LevelId[levelParams.Length];
+        for (int i = 0; i < indLevels.Length; i++) indLevels[i] = _lv.Param(levelParams[i]);
+
+        // One parameter telescope for the whole family, taken from the first member. Every
+        // other type and every constructor must begin with the same parameters.
+        EnsureSort(members[0].Type);
+        (List<Binder> sharedParams, ExprId afterParams) = OpenManifestTelescope(members[0].Type, nParams);
+        if (sharedParams.Count != nParams)
+            throw new InductiveException(InductiveErrorCode.BadTelescope,
+                $"declared {nParams} parameters but the type has {sharedParams.Count} leading binders");
+
+        var context = new FamilyContext(declared, sharedParams);
+        List<FamilyMember> family = context.Members;
+        for (int i = 0; i < members.Length; i++)
+        {
+            InductiveDecl member = members[i];
+            if (i > 0)
+            {
+                EnsureSort(member.Type);
+                afterParams = InstantiateSharedParameters(member.Type, sharedParams,
+                    "the members of a family do not share one parameter telescope");
+            }
+
+            (List<Binder> indices, ExprId resultSort) = OpenManifestTelescope(afterParams);
+            if (indices.Count != member.NumIndices)
                 throw new InductiveException(InductiveErrorCode.BadTelescope,
-                    "a mutual member's type telescope does not match its declared parameters and indices");
-            resultSort = Whnf(resultSort);
+                    $"declared {member.NumIndices} indices but the type has {indices.Count} binders after its parameters");
             if (_a.Kind(resultSort) != ExprKind.Sort)
                 throw new InductiveException(InductiveErrorCode.NotASort,
                     "an inductive type must end in a universe");
 
-            states.Add(new MutualMemberState(member, binders.GetRange(0, nParams),
-                binders.GetRange(nParams, checked((int)member.NumIndices)), _a.SortLevel(resultSort)));
+            ExprId head = _a.Const(member.Name, indLevels);
+            family.Add(new FamilyMember(member.Name, isAuxiliary: false, head,
+                Apply(head, FVarsOf(sharedParams)), indices, _a.SortLevel(resultSort), (uint)nParams));
         }
-
-        LevelId familyLevel = _lv.Normalize(states[0].Level);
-        for (int i = 1; i < states.Count; i++)
-            if (_lv.Normalize(states[i].Level) != familyLevel)
-                throw new InductiveException(InductiveErrorCode.BadElimination,
-                    "mutual members with different result universes are not supported");
-
-        List<Binder> sharedParams = states[0].Parameters;
-        for (int i = 1; i < states.Count; i++)
-        {
-            for (int p = 0; p < nParams; p++)
-            {
-                ExprId domain = states[i].Parameters[p].Domain;
-                for (int earlier = 0; earlier < p; earlier++)
-                    domain = ReplaceFVar(domain, states[i].Parameters[earlier].FVar, sharedParams[earlier].FVar);
-                if (!IsDefEq(domain, sharedParams[p].Domain))
-                    throw new InductiveException(InductiveErrorCode.ParameterMismatch,
-                        "mutual members do not share the same parameter telescope");
-            }
-        }
-
-        var indLevels = new LevelId[states[0].Decl.LevelParams.Length];
-        for (int i = 0; i < indLevels.Length; i++) indLevels[i] = _lv.Param(states[0].Decl.LevelParams[i]);
 
         // All type formers must exist before any constructor is inspected: a constructor may
-        // mention any other member, but positivity below is what keeps that admission sound.
-        foreach (MutualMemberState state in states)
+        // mention any member, and positivity below is what keeps that admission sound.
+        foreach (InductiveDecl member in members)
         {
-            _env.Add(new ConstantInfo(ConstantKind.Inductive, state.Decl.Name, state.Decl.LevelParams,
-                state.Decl.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, state.Decl.Type)));
+            _env.Add(new ConstantInfo(ConstantKind.Inductive, member.Name, levelParams,
+                member.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, member.Type)));
             InvalidateEnvironmentCaches();
         }
 
-        var constructors = new List<MutualConstructorState>();
-        for (int owner = 0; owner < states.Count; owner++)
+        for (int i = 0; i < members.Length; i++)
         {
-            MutualMemberState state = states[owner];
-            for (uint cidx = 0; cidx < state.Decl.Ctors.Length; cidx++)
+            foreach (ConstructorDecl ctor in members[i].Ctors)
             {
-                ConstructorDecl ctor = state.Decl.Ctors[cidx];
                 EnsureSort(ctor.Type);
-                ExprId body = ctor.Type;
-                for (int p = 0; p < nParams; p++)
-                {
-                    ExprId w = Whnf(body);
-                    if (_a.Kind(w) != ExprKind.ForallE || !IsDefEq(_a.BindingDomain(w), sharedParams[p].Domain))
-                        throw new InductiveException(InductiveErrorCode.ParameterMismatch,
-                            "a constructor parameter does not match the mutual family");
-                    body = Subst.Instantiate1(_a, _a.BindingBody(w), sharedParams[p].FVar);
-                }
+                ExprId body = InstantiateSharedParameters(ctor.Type, sharedParams,
+                    "a constructor does not begin with the family's parameters");
+                family[i].Constructors.Add(new FamilyConstructor(ctor.Name, ctor.Type,
+                    Apply(_a.Const(ctor.Name, indLevels), FVarsOf(sharedParams)), body));
+            }
+        }
 
-                (List<Binder> fields, ExprId conclusion) = OpenTelescope(body);
+        // Find the nested occurrences. The list grows while it is walked: an auxiliary
+        // member's constructors are searched in their turn, which is how `List (List Tree)`
+        // brings in `List Tree` as well.
+        for (int i = 0; i < family.Count; i++)
+            for (int c = 0; c < family[i].Constructors.Count; c++)
+                RegisterNestedOccurrences(context, family[i].Constructors[c].Body);
+
+        int auxiliaryCount = family.Count - members.Length;
+        if (auxiliaryCount > 0 && auxiliaryRecursorName is null)
+            throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
+                "the family occurs nested inside another inductive and no names were supplied for " +
+                "the recursors of its auxiliary members");
+
+        var allRecursorNames = new NameId[family.Count];
+        var claimed = new HashSet<int>();
+        for (int i = 0; i < family.Count; i++)
+        {
+            allRecursorNames[i] = i < members.Length
+                ? recursorNames[i]
+                : auxiliaryRecursorName!(i - members.Length + 1);
+            if (!claimed.Add(allRecursorNames[i].Value)
+                || (i >= members.Length && _env.Contains(allRecursorNames[i])))
+                throw new InductiveException(InductiveErrorCode.BadTelescope,
+                    $"constant #{allRecursorNames[i].Value} is already declared");
+        }
+
+        LevelId familyLevel = _lv.Normalize(family[0].Level);
+        for (int i = 1; i < family.Count; i++)
+            if (_lv.Normalize(family[i].Level) != familyLevel)
+                throw new InductiveException(InductiveErrorCode.BadElimination,
+                    "the members of a family, including the inductives it is nested in, must live in one universe");
+        bool familyIsProp = _lv.IsZero(familyLevel);
+
+        // Check every constructor, the auxiliary members' included. A container that is not
+        // positive in its parameter is caught here, on the constructor that makes it so.
+        var constructors = new List<FamilyConstructorState>();
+        for (int owner = 0; owner < family.Count; owner++)
+        {
+            FamilyMember member = family[owner];
+            for (int cidx = 0; cidx < member.Constructors.Count; cidx++)
+            {
+                FamilyConstructor ctor = member.Constructors[cidx];
+                (List<Binder> fields, ExprId conclusion) = OpenManifestTelescope(ctor.Body);
                 var recursiveFields = new List<int>();
                 var recursiveTargets = new List<int>();
                 for (int fi = 0; fi < fields.Count; fi++)
                 {
-                    CheckFamilyPositivity(familyNames, fields[fi].Domain);
-                    if (!IsPropMember(state))
+                    if (!familyIsProp)
                     {
                         LevelId fieldLevel = EnsureSort(fields[fi].Domain);
-                        if (!_lv.Leq(fieldLevel, state.Level))
+                        if (!_lv.Leq(fieldLevel, member.Level))
                             throw new InductiveException(InductiveErrorCode.UniverseTooLarge,
                                 $"field {fi} of a constructor lives above the inductive's universe");
                     }
 
-                    int target = RecursiveFamilyTarget(familyNames, fields[fi].Domain);
+                    int target = CheckFamilyFieldPositivity(context, fields[fi].Domain);
                     if (target >= 0)
                     {
                         recursiveFields.Add(fi);
@@ -468,92 +654,100 @@ public sealed partial class TypeChecker
                     }
                 }
 
-                using Spine args = SpineOf(Whnf(conclusion));
-                ExprId head = args.Head;
-                if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != state.Decl.Name
-                    || args.Count != nParams + state.Decl.NumIndices)
+                if (FamilyApplication(context, conclusion) != owner)
                     throw new InductiveException(InductiveErrorCode.BadConclusion,
-                        "a constructor must conclude in its declared mutual member");
-                for (int p = 0; p < nParams; p++)
-                    if (!IsDefEq(args[p], sharedParams[p].FVar))
-                        throw new InductiveException(InductiveErrorCode.BadConclusion,
-                            "a constructor conclusion does not preserve the mutual parameters");
+                        "a constructor must conclude in the member it belongs to, applied to the " +
+                        "family's parameters and to indices that do not mention the family");
 
-                _env.Add(new ConstantInfo(ConstantKind.Constructor, ctor.Name, state.Decl.LevelParams,
-                    ctor.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, ctor.Type)));
-                _ctorMeta[ctor.Name.Value] = new ConstructorMeta(ctor.Name, state.Decl.Name, cidx,
-                    state.Decl.NumParams, (uint)fields.Count);
-                InvalidateEnvironmentCaches();
-                constructors.Add(new MutualConstructorState(owner, ctor, fields,
-                    Slice(in args, nParams, checked((int)state.Decl.NumIndices)), [.. recursiveFields], [.. recursiveTargets]));
+                using Spine args = SpineOf(conclusion);
+                var state = new FamilyConstructorState(owner, ctor, fields,
+                    Slice(in args, (int)member.TypeParameterCount, member.Indices.Count),
+                    [.. recursiveFields], [.. recursiveTargets]);
+                constructors.Add(state);
+
+                if (!member.IsAuxiliary)
+                {
+                    _env.Add(new ConstantInfo(ConstantKind.Constructor, ctor.Name, levelParams,
+                        ctor.DeclaredType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, ctor.DeclaredType)));
+                    _ctorMeta[ctor.Name.Value] = new ConstructorMeta(ctor.Name, member.InductiveName,
+                        (uint)cidx, (uint)nParams, (uint)fields.Count);
+                    InvalidateEnvironmentCaches();
+                }
             }
         }
 
-        bool largeElim = false;
-        foreach (MutualMemberState state in states)
-            largeElim |= !IsPropMember(state);
-        NameId motiveUniverse = largeElim ? MotiveUniverseName(states[0].Decl) : NameId.Anonymous;
+        // A family of more than one type eliminates into every universe only when it is
+        // certainly not a proposition: subsingleton elimination is never granted to several
+        // types at once, and an auxiliary member counts as one.
+        bool largeElim = IsNeverZero(family[0].Level);
+        NameId motiveUniverse = largeElim ? MotiveUniverseName(members[0]) : NameId.Anonymous;
         LevelId motiveLevel = largeElim ? _lv.Param(motiveUniverse) : LevelArena.Zero;
-        NameId[] recLevels = largeElim ? Prepend(motiveUniverse, states[0].Decl.LevelParams) : states[0].Decl.LevelParams;
+        NameId[] recLevels = largeElim ? Prepend(motiveUniverse, levelParams) : levelParams;
 
-        var motives = new List<Binder>(states.Count);
-        for (int i = 0; i < states.Count; i++)
+        var motives = new List<Binder>(family.Count);
+        foreach (FamilyMember member in family)
         {
-            MutualMemberState state = states[i];
-            List<Binder> indices = FreshCopyRebased(
-                state.Indices, state.Parameters, sharedParams);
-            ExprId member = Apply(Apply(_a.Const(state.Decl.Name, indLevels), FVarsOf(sharedParams)), FVarsOf(indices));
-            var major = new Binder(PushLocal(member), member, state.Decl.Name, BinderInfo.Default);
+            List<Binder> indices = FreshCopy(member.Indices);
+            ExprId majorType = Apply(member.Applied, FVarsOf(indices));
+            var major = new Binder(PushLocal(majorType), majorType, member.InductiveName, BinderInfo.Default);
             ExprId motiveType = MkForall([.. indices, major], _a.Sort(motiveLevel));
-            motives.Add(new Binder(PushLocal(motiveType), motiveType, state.Decl.Name, BinderInfo.Implicit));
+            motives.Add(new Binder(PushLocal(motiveType), motiveType, member.InductiveName, BinderInfo.Implicit));
         }
 
         var minors = new List<Binder>(constructors.Count);
-        foreach (MutualConstructorState constructor in constructors)
+        foreach (FamilyConstructorState constructor in constructors)
         {
-            MutualMemberState owner = states[constructor.Owner];
-            ExprId ctorApp = Apply(Apply(_a.Const(constructor.Decl.Name, indLevels), FVarsOf(sharedParams)),
-                FVarsOf(constructor.Fields));
+            ExprId ctorApp = Apply(constructor.Constructor.Applied, FVarsOf(constructor.Fields));
             ExprId conclusion = Apply(Apply(motives[constructor.Owner].FVar, constructor.Indices), [ctorApp]);
             var telescope = new List<Binder>(constructor.Fields);
             for (int r = 0; r < constructor.RecursiveFields.Length; r++)
             {
                 int target = constructor.RecursiveTargets[r];
-                ExprId ih = InductionHypothesisTypeFor(states[target].Decl.Name, motives[target].FVar,
-                    constructor.Fields[constructor.RecursiveFields[r]], nParams);
-                telescope.Add(new Binder(PushLocal(ih), ih, constructor.Decl.Name, BinderInfo.Default));
+                ExprId ih = FamilyInductionHypothesis(context, target, motives[target].FVar,
+                    constructor.Fields[constructor.RecursiveFields[r]]);
+                telescope.Add(new Binder(PushLocal(ih), ih, constructor.Constructor.Name, BinderInfo.Default));
             }
             ExprId minor = MkForall(telescope, conclusion);
-            minors.Add(new Binder(PushLocal(minor), minor, constructor.Decl.Name, BinderInfo.Default));
+            minors.Add(new Binder(PushLocal(minor), minor, constructor.Constructor.Name, BinderInfo.Default));
         }
 
-        var ctorNames = new NameId[constructors.Count];
-        var fieldCounts = new uint[constructors.Count];
-        var recursive = new int[constructors.Count][];
-        var cases = new Dictionary<int, MutualRecursorCase>();
-        for (int i = 0; i < constructors.Count; i++)
+        // What each recursor does on each of its own member's constructors. Two auxiliary
+        // members can share a constructor name (`List A` and `List B` both have `List.cons`),
+        // so the table is per recursor and not one for the family.
+        var cases = new Dictionary<int, MutualRecursorCase>[family.Count];
+        var ownNames = new List<NameId>[family.Count];
+        var ownFieldCounts = new List<uint>[family.Count];
+        var ownRecursive = new List<int[]>[family.Count];
+        for (int i = 0; i < family.Count; i++)
         {
-            MutualConstructorState constructor = constructors[i];
-            ctorNames[i] = constructor.Decl.Name;
-            fieldCounts[i] = (uint)constructor.Fields.Count;
-            recursive[i] = constructor.RecursiveFields;
-            var targets = new NameId[constructor.RecursiveTargets.Length];
-            for (int r = 0; r < targets.Length; r++) targets[r] = recursorNames[constructor.RecursiveTargets[r]];
-            cases[constructor.Decl.Name.Value] = new MutualRecursorCase((uint)i, constructor.RecursiveFields, targets);
+            cases[i] = [];
+            ownNames[i] = [];
+            ownFieldCounts[i] = [];
+            ownRecursive[i] = [];
         }
 
         bool familyIsRecursive = false;
-        foreach (MutualConstructorState constructor in constructors)
-            familyIsRecursive |= constructor.RecursiveFields.Length != 0;
-
-        var result = new RecursorMeta[states.Count];
-        for (int i = 0; i < states.Count; i++)
+        for (int i = 0; i < constructors.Count; i++)
         {
-            MutualMemberState state = states[i];
-            List<Binder> indices = FreshCopyRebased(
-                state.Indices, state.Parameters, sharedParams);
-            ExprId majorType = Apply(Apply(_a.Const(state.Decl.Name, indLevels), FVarsOf(sharedParams)), FVarsOf(indices));
-            var major = new Binder(PushLocal(majorType), majorType, state.Decl.Name, BinderInfo.Default);
+            FamilyConstructorState constructor = constructors[i];
+            familyIsRecursive |= constructor.RecursiveFields.Length != 0;
+            var targets = new NameId[constructor.RecursiveTargets.Length];
+            for (int r = 0; r < targets.Length; r++)
+                targets[r] = allRecursorNames[constructor.RecursiveTargets[r]];
+            cases[constructor.Owner][constructor.Constructor.Name.Value] =
+                new MutualRecursorCase((uint)i, constructor.RecursiveFields, targets);
+            ownNames[constructor.Owner].Add(constructor.Constructor.Name);
+            ownFieldCounts[constructor.Owner].Add((uint)constructor.Fields.Count);
+            ownRecursive[constructor.Owner].Add(constructor.RecursiveFields);
+        }
+
+        var result = new RecursorMeta[family.Count];
+        for (int i = 0; i < family.Count; i++)
+        {
+            FamilyMember member = family[i];
+            List<Binder> indices = FreshCopy(member.Indices);
+            ExprId majorType = Apply(member.Applied, FVarsOf(indices));
+            var major = new Binder(PushLocal(majorType), majorType, member.InductiveName, BinderInfo.Default);
             ExprId recResult = Apply(Apply(motives[i].FVar, FVarsOf(indices)), [major.FVar]);
             var telescope = new List<Binder>(RecursorParams(sharedParams));
             telescope.AddRange(motives);
@@ -563,21 +757,365 @@ public sealed partial class TypeChecker
             ExprId recType = MkForall(telescope, recResult);
             EnsureSort(recType);
 
-            if (state.Decl.Ctors.Length == 1 && state.Decl.NumIndices == 0)
-                RegisterStructure(state.Decl.Name, state.Decl.Ctors[0].Name,
-                    supportsEta: !familyIsRecursive);
+            if (!member.IsAuxiliary)
+            {
+                InductiveDecl decl = members[i];
+                if (decl.Ctors.Length == 1 && decl.NumIndices == 0)
+                    RegisterStructure(decl.Name, decl.Ctors[0].Name, supportsEta: !familyIsRecursive);
 
-            var rec = new RecursorMeta(recursorNames[i], state.Decl.Name, (uint)nParams,
-                state.Decl.NumIndices, (uint)states.Count, (uint)constructors.Count,
-                ctorNames, fieldCounts, recursive, isK: false) { MutualCases = cases };
-            _env.Add(new ConstantInfo(ConstantKind.Recursor, recursorNames[i], recLevels,
+                var memberNames = new NameId[members.Length];
+                for (int m = 0; m < members.Length; m++) memberNames[m] = members[m].Name;
+                _inductives[decl.Name.Value] = new InductiveMeta(decl.Name, levelParams, decl.NumParams,
+                    decl.NumIndices, memberNames, [.. ownNames[i]], (uint)auxiliaryCount);
+            }
+
+            var rec = new RecursorMeta(allRecursorNames[i], member.InductiveName, (uint)nParams,
+                (uint)member.Indices.Count, (uint)family.Count, (uint)constructors.Count,
+                [.. ownNames[i]], [.. ownFieldCounts[i]], [.. ownRecursive[i]], isK: false,
+                majorTypeParameterCount: member.TypeParameterCount) { MutualCases = cases[i] };
+            _env.Add(new ConstantInfo(ConstantKind.Recursor, allRecursorNames[i], recLevels,
                 recType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, recType)));
-            _recMeta[recursorNames[i].Value] = rec;
+            _recMeta[allRecursorNames[i].Value] = rec;
             InvalidateEnvironmentCaches();
             result[i] = rec;
         }
 
         return result;
+    }
+
+    // ---- families: members, nested occurrences ---------------------------
+
+    /// <summary>
+    /// One type of a family being checked: a declared type, or an existing inductive applied
+    /// to parameters that mention the family.
+    /// </summary>
+    private sealed class FamilyMember(
+        NameId inductiveName,
+        bool isAuxiliary,
+        ExprId head,
+        ExprId applied,
+        List<Binder> indices,
+        LevelId level,
+        uint typeParameterCount)
+    {
+        /// <summary>The declared type's name, or the name of the inductive it is nested in.</summary>
+        public NameId InductiveName { get; } = inductiveName;
+        public bool IsAuxiliary { get; } = isAuxiliary;
+
+        /// <summary>The type former with its universe arguments.</summary>
+        public ExprId Head { get; } = head;
+
+        /// <summary>The member applied to its parameters: <c>T params</c>, or <c>J As</c>.</summary>
+        public ExprId Applied { get; } = applied;
+        public List<Binder> Indices { get; } = indices;
+        public LevelId Level { get; } = level;
+
+        /// <summary>How many arguments of the type are parameters: the family's, or <c>J</c>'s.</summary>
+        public uint TypeParameterCount { get; } = typeParameterCount;
+        public List<FamilyConstructor> Constructors { get; } = [];
+    }
+
+    /// <param name="Name">The constructor's name. An auxiliary member has the container's.</param>
+    /// <param name="DeclaredType">The type as declared, parameters and all.</param>
+    /// <param name="Applied">The constructor applied to its type's parameters.</param>
+    /// <param name="Body">Its type with those parameters in place: fields, then conclusion.</param>
+    private sealed record FamilyConstructor(NameId Name, ExprId DeclaredType, ExprId Applied, ExprId Body);
+
+    private sealed record FamilyConstructorState(
+        int Owner,
+        FamilyConstructor Constructor,
+        List<Binder> Fields,
+        List<ExprId> Indices,
+        int[] RecursiveFields,
+        int[] RecursiveTargets);
+
+    private sealed class FamilyContext(Dictionary<int, int> declared, List<Binder> parameters)
+    {
+        /// <summary>The declared types' names, mapped to their position in the family.</summary>
+        public Dictionary<int, int> Declared { get; } = declared;
+        public List<Binder> Parameters { get; } = parameters;
+        public List<FamilyMember> Members { get; } = [];
+
+        /// <summary>Auxiliary members by the term they stand for, <c>J As</c>.</summary>
+        public Dictionary<uint, int> Auxiliary { get; } = [];
+    }
+
+    /// <summary>What the kernel keeps about an inductive type it has admitted.</summary>
+    private readonly Dictionary<int, InductiveMeta> _inductives = [];
+
+    public InductiveMeta? FindInductive(NameId n)
+        => _inductives.TryGetValue(n.Value, out InductiveMeta? m) ? m : null;
+
+    /// <summary>
+    /// Requires a type to begin with the family's parameters and returns what follows them.
+    /// </summary>
+    private ExprId InstantiateSharedParameters(ExprId type, List<Binder> parameters, string complaint)
+    {
+        ExprId cur = type;
+        foreach (Binder parameter in parameters)
+        {
+            if (_a.Kind(cur) != ExprKind.ForallE || !IsDefEq(_a.BindingDomain(cur), parameter.Domain))
+                throw new InductiveException(InductiveErrorCode.ParameterMismatch, complaint);
+            cur = Subst.Instantiate1(_a, _a.BindingBody(cur), parameter.FVar);
+        }
+
+        return cur;
+    }
+
+    /// <summary>Instantiates the leading binders of a type that is known to have them.</summary>
+    private ExprId InstantiateLeadingBinders(ExprId type, in Spine args, int count)
+    {
+        ExprId cur = type;
+        for (int i = 0; i < count; i++)
+        {
+            if (_a.Kind(cur) != ExprKind.ForallE)
+                throw new InvalidOperationException("an admitted inductive has fewer binders than parameters");
+            cur = Subst.Instantiate1(_a, _a.BindingBody(cur), args[i]);
+        }
+
+        return cur;
+    }
+
+    /// <summary>
+    /// Whether a term is an existing inductive applied to parameters that mention the family.
+    /// </summary>
+    private bool IsNestedOccurrence(Dictionary<int, int> declared, ExprId e, out InductiveMeta? container)
+    {
+        container = null;
+        ExprId head = SpineHead(e, out int argCount);
+        if (_a.Kind(head) != ExprKind.Const) return false;
+
+        NameId name = _a.ConstName(head);
+        if (declared.ContainsKey(name.Value)
+            || !_inductives.TryGetValue(name.Value, out InductiveMeta? meta)
+            || argCount < meta.NumParams
+            || _a.ConstLevels(head).Length != meta.LevelParams.Length)
+            return false;
+
+        using Spine args = SpineOf(e);
+        for (int i = 0; i < meta.NumParams; i++)
+        {
+            if (OccursAny(declared, args[i]))
+            {
+                container = meta;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Whether any constructor of a declared type mentions it inside another inductive.</summary>
+    private bool HasNestedOccurrence(InductiveDecl decl)
+    {
+        var declared = new Dictionary<int, int> { [decl.Name.Value] = 0 };
+        var seen = new HashSet<uint>();
+        var stack = new Stack<ExprId>();
+        foreach (ConstructorDecl ctor in decl.Ctors) stack.Push(ctor.Type);
+
+        while (stack.Count > 0)
+        {
+            ExprId e = stack.Pop();
+            if (!seen.Add(e.Value)) continue;
+            if (_a.Kind(e) == ExprKind.App && IsNestedOccurrence(declared, e, out _)) return true;
+            PushChildren(stack, e);
+        }
+
+        return false;
+    }
+
+    /// <summary>Pushes a term's children so that they are visited left to right.</summary>
+    private void PushChildren(Stack<ExprId> stack, ExprId e)
+    {
+        switch (_a.Kind(e))
+        {
+            case ExprKind.App:
+                stack.Push(_a.AppArg(e));
+                stack.Push(_a.AppFn(e));
+                break;
+            case ExprKind.Lam:
+            case ExprKind.ForallE:
+                stack.Push(_a.BindingBody(e));
+                stack.Push(_a.BindingDomain(e));
+                break;
+            case ExprKind.LetE:
+                stack.Push(_a.LetBody(e));
+                stack.Push(_a.LetValue(e));
+                stack.Push(_a.LetType(e));
+                break;
+            case ExprKind.Proj:
+                stack.Push(_a.ProjExpr(e));
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Finds the nested occurrences in one constructor and makes each a member of the family.
+    /// </summary>
+    /// <remarks>
+    /// The order in which members are created is the order of their motives and minor premises
+    /// in every recursor of the family, so it is part of what a recursor is. It follows the
+    /// reference kernel: the term is walked outside in and left to right, an occurrence is
+    /// taken whole without looking inside it, and when the inductive it names is itself one of
+    /// several declared together, all of them become members, in their declared order.
+    /// </remarks>
+    private void RegisterNestedOccurrences(FamilyContext context, ExprId root)
+    {
+        var seen = new HashSet<uint>();
+        var stack = new Stack<ExprId>();
+        stack.Push(root);
+
+        while (stack.Count > 0)
+        {
+            Burn();
+            ExprId e = stack.Pop();
+            if (!seen.Add(e.Value)) continue;
+
+            if (_a.Kind(e) == ExprKind.App
+                && IsNestedOccurrence(context.Declared, e, out InductiveMeta? container))
+            {
+                using Spine args = SpineOf(e);
+                int np = (int)container!.NumParams;
+
+                // The parameters become part of a type former shared by the whole family, so
+                // they cannot refer to the arguments of the one constructor they appear in.
+                for (int i = 0; i < np; i++)
+                    if (_a.LooseBVars(args[i]) > 0)
+                        throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
+                            "the parameters of a nested occurrence may not mention a constructor's own arguments");
+
+                ExprId key = Apply(args.Head, in args, 0, np);
+                if (!context.Auxiliary.ContainsKey(key.Value))
+                    AddAuxiliaryMembers(context, container, in args);
+                continue;
+            }
+
+            PushChildren(stack, e);
+        }
+    }
+
+    /// <summary>
+    /// Adds <c>J As</c> to the family, together with every type <c>J</c> was declared with.
+    /// </summary>
+    private void AddAuxiliaryMembers(FamilyContext context, InductiveMeta container, in Spine occurrence)
+    {
+        int np = (int)container.NumParams;
+        LevelId[] levels = _a.ConstLevels(occurrence.Head).ToArray();
+
+        foreach (NameId name in container.All)
+        {
+            InductiveMeta meta = _inductives[name.Value];
+            ConstantInfo info = _env.Get(name);
+            ExprId head = _a.Const(name, levels);
+            ExprId applied = Apply(head, in occurrence, 0, np);
+
+            ExprId type = InstantiateLeadingBinders(
+                InstantiateLevelsIn(info.Type, info.LevelParams, levels), in occurrence, np);
+            (List<Binder> indices, ExprId resultSort) = OpenManifestTelescope(type);
+            if (_a.Kind(resultSort) != ExprKind.Sort)
+                throw new InvalidOperationException("an admitted inductive does not end in a universe");
+
+            var member = new FamilyMember(name, isAuxiliary: true, head, applied, indices,
+                _a.SortLevel(resultSort), (uint)np);
+            foreach (NameId ctorName in meta.Constructors)
+            {
+                ConstantInfo ctor = _env.Get(ctorName);
+                ExprId body = InstantiateLeadingBinders(
+                    InstantiateLevelsIn(ctor.Type, ctor.LevelParams, levels), in occurrence, np);
+                member.Constructors.Add(new FamilyConstructor(ctorName, ctor.Type,
+                    Apply(_a.Const(ctorName, levels), in occurrence, 0, np), body));
+            }
+
+            context.Auxiliary[applied.Value] = context.Members.Count;
+            context.Members.Add(member);
+        }
+    }
+
+    /// <summary>
+    /// Whether a term is a member of the family applied to its parameters, with no declared
+    /// type occurring inside its indices.
+    /// </summary>
+    /// <returns>The member's position in the family, or -1.</returns>
+    private int FamilyApplication(FamilyContext context, ExprId term)
+    {
+        using Spine args = SpineOf(term);
+        ExprId head = args.Head;
+        if (_a.Kind(head) != ExprKind.Const) return -1;
+
+        int target;
+        int typeParameters;
+        NameId name = _a.ConstName(head);
+        if (context.Declared.TryGetValue(name.Value, out target))
+        {
+            FamilyMember member = context.Members[target];
+            typeParameters = context.Parameters.Count;
+            if (head != member.Head || args.Count != typeParameters + member.Indices.Count) return -1;
+            for (int i = 0; i < typeParameters; i++)
+                if (args[i] != context.Parameters[i].FVar) return -1;
+        }
+        else
+        {
+            if (!_inductives.TryGetValue(name.Value, out InductiveMeta? container)
+                || args.Count != container.NumParams + container.NumIndices)
+                return -1;
+            typeParameters = (int)container.NumParams;
+            if (!context.Auxiliary.TryGetValue(Apply(head, in args, 0, typeParameters).Value, out target))
+                return -1;
+        }
+
+        for (int i = typeParameters; i < args.Count; i++)
+            if (OccursAny(context.Declared, args[i])) return -1;
+
+        return target;
+    }
+
+    /// <summary>
+    /// Strict positivity of one constructor field of a family: no declared type to the left of
+    /// an arrow, and any occurrence a member of the family properly applied.
+    /// </summary>
+    /// <returns>The member the field recurses on, or -1 for a non-recursive field.</returns>
+    private int CheckFamilyFieldPositivity(FamilyContext context, ExprId fieldType)
+    {
+        ExprId cur = Whnf(fieldType);
+        if (!OccursAny(context.Declared, cur)) return -1;
+
+        while (_a.Kind(cur) == ExprKind.ForallE)
+        {
+            Burn();
+            ExprId dom = _a.BindingDomain(cur);
+            if (OccursAny(context.Declared, dom))
+                throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
+                    "the inductive occurs to the left of an arrow in a constructor argument");
+
+            ExprId fv = PushLocal(dom);
+            cur = Whnf(Subst.Instantiate1(_a, _a.BindingBody(cur), fv));
+            if (!OccursAny(context.Declared, cur)) return -1;
+        }
+
+        int target = FamilyApplication(context, cur);
+        if (target < 0)
+            throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
+                "the inductive occurs in a position that is not strictly positive");
+        return target;
+    }
+
+    /// <summary>
+    /// The induction hypothesis for a recursive field <c>∀ ys, M idx</c> of a family:
+    /// <c>∀ ys, motive idx (field ys)</c>, with <c>motive</c> that of the member <c>M</c>.
+    /// </summary>
+    private ExprId FamilyInductionHypothesis(FamilyContext context, int target, ExprId motive, Binder field)
+    {
+        (List<Binder> ys, ExprId body) = OpenTelescope(field.Domain);
+        ExprId conclusion = Whnf(body);
+        if (FamilyApplication(context, conclusion) != target)
+            throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
+                "a recursive field must conclude in a member of the family");
+
+        using Spine args = SpineOf(conclusion);
+        int typeParameters = (int)context.Members[target].TypeParameterCount;
+        var indices = Slice(in args, typeParameters, args.Count - typeParameters);
+        ExprId applied = Apply(field.FVar, FVarsOf(ys));
+        return MkForall(ys, Apply(Apply(motive, indices), [applied]));
     }
 
     private RecursorMeta AddInductiveSingle(InductiveDecl decl, NameId recursorName)
@@ -588,17 +1126,22 @@ public sealed partial class TypeChecker
         int nParams = (int)decl.NumParams;
         int nIndices = (int)decl.NumIndices;
 
-        // The type former must be a type, and its telescope must be long enough for the
-        // parameters and indices it claims.
+        CheckNoDuplicateLevelParams(decl.LevelParams);
+        CheckLevelParamsDeclared(decl.LevelParams, decl.Type);
+        foreach (ConstructorDecl ctorDecl in decl.Ctors)
+            CheckLevelParamsDeclared(decl.LevelParams, ctorDecl.Type);
+        CheckFamilyNamesAreNew([decl], [recursorName]);
+
+        // The type former must be a type, and a manifest telescope of exactly the parameters
+        // and indices it claims, ending in a literal universe.
         EnsureSort(decl.Type);
-        (List<Binder> formerBinders, ExprId resultSort) = OpenTelescope(decl.Type, nParams + nIndices);
+        (List<Binder> formerBinders, ExprId resultSort) = OpenManifestTelescope(decl.Type);
 
         if (formerBinders.Count != nParams + nIndices)
             throw new InductiveException(InductiveErrorCode.BadTelescope,
                 $"declared {nParams} parameters and {nIndices} indices but the type has " +
                 $"{formerBinders.Count} leading binders");
 
-        resultSort = Whnf(resultSort);
         if (_a.Kind(resultSort) != ExprKind.Sort)
             throw new InductiveException(InductiveErrorCode.NotASort,
                 "an inductive type must end in a universe");
@@ -621,6 +1164,9 @@ public sealed partial class TypeChecker
 
         ExprId indConst = _a.Const(decl.Name, indLevels);
         bool indIsProp = _lv.IsZero(_lv.Normalize(indLevel));
+        var members = new Dictionary<int, int> { [decl.Name.Value] = 0 };
+        ExprId[] memberConstants = [indConst];
+        uint[] memberIndexCounts = [decl.NumIndices];
 
         var ctorMetas = new List<ConstructorMeta>();
         var ctorFieldBinders = new List<List<Binder>>();
@@ -637,7 +1183,7 @@ public sealed partial class TypeChecker
             ExprId body = ctor.Type;
             for (int i = 0; i < nParams; i++)
             {
-                ExprId w = Whnf(body);
+                ExprId w = body;
                 if (_a.Kind(w) != ExprKind.ForallE)
                     throw new InductiveException(InductiveErrorCode.ParameterMismatch,
                         $"constructor has fewer than {nParams} parameter binders");
@@ -649,14 +1195,13 @@ public sealed partial class TypeChecker
                 body = Subst.Instantiate1(_a, _a.BindingBody(w), paramBinders[i].FVar);
             }
 
-            (List<Binder> fields, ExprId conclusion) = OpenTelescope(body);
+            (List<Binder> fields, ExprId conclusion) = OpenManifestTelescope(body);
 
             // Every field must respect strict positivity and the universe bound.
             var recursive = new List<int>();
             for (int fi = 0; fi < fields.Count; fi++)
             {
                 ExprId fieldType = fields[fi].Domain;
-                CheckPositivity(decl.Name, fieldType);
 
                 if (!indIsProp)
                 {
@@ -666,25 +1211,18 @@ public sealed partial class TypeChecker
                             $"field {fi} of a constructor lives above the inductive's universe");
                 }
 
-                if (IsRecursiveField(decl.Name, fieldType)) recursive.Add(fi);
+                if (CheckFieldPositivity(fieldType, members, memberConstants, memberIndexCounts, paramBinders) >= 0)
+                    recursive.Add(fi);
             }
 
-            // The conclusion must be this inductive, applied to the parameters and some indices.
-            using Spine conclArgs = SpineOf(Whnf(conclusion));
-            ExprId head = conclArgs.Head;
-            if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != decl.Name)
+            // The conclusion must be, as written, this inductive applied to exactly the
+            // declared parameters and to indices that do not mention the inductive itself.
+            if (ValidFamilyApplication(conclusion, members, memberConstants, memberIndexCounts, paramBinders) != 0)
                 throw new InductiveException(InductiveErrorCode.BadConclusion,
-                    "a constructor must conclude in the inductive being declared");
+                    "a constructor must conclude in the inductive being declared, applied to its " +
+                    "parameters and to indices that do not mention the inductive");
 
-            if (conclArgs.Count != nParams + nIndices)
-                throw new InductiveException(InductiveErrorCode.BadConclusion,
-                    $"the conclusion applies {conclArgs.Count} arguments, expected {nParams + nIndices}");
-
-            for (int i = 0; i < nParams; i++)
-                if (!IsDefEq(conclArgs[i], paramBinders[i].FVar))
-                    throw new InductiveException(InductiveErrorCode.BadConclusion,
-                        $"the conclusion's parameter {i} is not the declared parameter");
-
+            using Spine conclArgs = SpineOf(conclusion);
             var indices = Slice(in conclArgs, nParams, nIndices);
 
             var meta = new ConstructorMeta(ctor.Name, decl.Name, ci, decl.NumParams, (uint)fields.Count);
@@ -701,7 +1239,9 @@ public sealed partial class TypeChecker
 
         // ---- eliminating universe ----
 
-        bool largeElim = !indIsProp || IsSubsingleton(decl, ctorFieldBinders, ctorIndexArgs);
+        // A family that is certainly not a proposition eliminates into every universe. One that
+        // is, or may be for some universe assignment, does so only when it is a subsingleton.
+        bool largeElim = IsNeverZero(indLevel) || IsSubsingleton(decl, ctorFieldBinders, ctorIndexArgs);
         NameId motiveUniverse = largeElim ? MotiveUniverseName(decl) : NameId.Anonymous;
         LevelId motiveLevel = largeElim ? _lv.Param(motiveUniverse) : LevelArena.Zero;
 
@@ -782,6 +1322,11 @@ public sealed partial class TypeChecker
             fieldCounts[i] = (uint)ctorFieldBinders[i].Count;
             ctorNames[i] = decl.Ctors[i].Name;
         }
+
+        var ownCtorNames = new NameId[decl.Ctors.Length];
+        for (int i = 0; i < ownCtorNames.Length; i++) ownCtorNames[i] = decl.Ctors[i].Name;
+        _inductives[decl.Name.Value] = new InductiveMeta(decl.Name, decl.LevelParams, decl.NumParams,
+            decl.NumIndices, [decl.Name], ownCtorNames, NumNested: 0);
 
         // A single-constructor family without indices supports projections.
         if (decl.Ctors.Length == 1 && nIndices == 0)
@@ -1012,36 +1557,28 @@ public sealed partial class TypeChecker
         return MkForall(ys, conclusion);
     }
 
-    /// <summary>True when a constructor field recurses on the inductive being declared.</summary>
-    private bool IsRecursiveField(NameId ind, ExprId fieldType)
+    /// <summary>
+    /// Requires every name a family introduces (types, constructors, recursors) to be new
+    /// and distinct, before anything is admitted.
+    /// </summary>
+    private void CheckFamilyNamesAreNew(InductiveDecl[] members, NameId[] recursorNames)
     {
-        (List<Binder> _, ExprId body) = OpenTelescope(fieldType);
-        using Spine spine = SpineOf(Whnf(body));
-        return _a.Kind(spine.Head) == ExprKind.Const && _a.ConstName(spine.Head) == ind;
-    }
+        var introduced = new HashSet<int>();
+        void Claim(NameId name)
+        {
+            if (_env.Contains(name) || !introduced.Add(name.Value))
+                throw new InductiveException(InductiveErrorCode.BadTelescope,
+                    $"constant #{name.Value} is already declared");
+        }
 
-    private sealed class MutualMemberState(InductiveDecl decl, List<Binder> parameters,
-        List<Binder> indices, LevelId level)
-    {
-        public InductiveDecl Decl { get; } = decl;
-        public List<Binder> Parameters { get; } = parameters;
-        public List<Binder> Indices { get; } = indices;
-        public LevelId Level { get; } = level;
-    }
+        foreach (InductiveDecl member in members)
+        {
+            Claim(member.Name);
+            foreach (ConstructorDecl ctor in member.Ctors) Claim(ctor.Name);
+        }
 
-    private sealed class MutualConstructorState(int owner, ConstructorDecl decl, List<Binder> fields,
-        List<ExprId> indices, int[] recursiveFields, int[] recursiveTargets)
-    {
-        public int Owner { get; } = owner;
-        public ConstructorDecl Decl { get; } = decl;
-        public List<Binder> Fields { get; } = fields;
-        public List<ExprId> Indices { get; } = indices;
-        public int[] RecursiveFields { get; } = recursiveFields;
-        public int[] RecursiveTargets { get; } = recursiveTargets;
+        foreach (NameId recursor in recursorNames) Claim(recursor);
     }
-
-    private bool IsPropMember(MutualMemberState state)
-        => _lv.IsZero(_lv.Normalize(state.Level));
 
     private static bool SameNames(NameId[] left, NameId[] right)
     {
@@ -1049,55 +1586,6 @@ public sealed partial class TypeChecker
         for (int i = 0; i < left.Length; i++)
             if (left[i] != right[i]) return false;
         return true;
-    }
-
-    private int RecursiveFamilyTarget(Dictionary<int, int> members, ExprId fieldType)
-    {
-        (List<Binder> _, ExprId body) = OpenTelescope(fieldType);
-        using Spine spine = SpineOf(Whnf(body));
-        return _a.Kind(spine.Head) == ExprKind.Const && members.TryGetValue(_a.ConstName(spine.Head).Value, out int target)
-            ? target
-            : -1;
-    }
-
-    private ExprId InductionHypothesisTypeFor(NameId target, ExprId motive, Binder field, int nParams)
-    {
-        (List<Binder> ys, ExprId body) = OpenTelescope(field.Domain);
-        using Spine args = SpineOf(Whnf(body));
-        ExprId head = args.Head;
-        if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != target)
-            throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
-                "a recursive field must conclude in a member of the mutual family");
-
-        var indices = Slice(in args, nParams, args.Count - nParams);
-        ExprId applied = Apply(field.FVar, FVarsOf(ys));
-        return MkForall(ys, Apply(Apply(motive, indices), [applied]));
-    }
-
-    private void CheckFamilyPositivity(Dictionary<int, int> members, ExprId type)
-    {
-        if (!OccursAny(members, type)) return;
-
-        ExprId cur = Whnf(type);
-        while (_a.Kind(cur) == ExprKind.ForallE)
-        {
-            Burn();
-            if (OccursAny(members, _a.BindingDomain(cur)))
-                throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
-                    "a mutual member occurs to the left of an arrow in a constructor argument");
-            ExprId fv = PushLocal(_a.BindingDomain(cur));
-            cur = Whnf(Subst.Instantiate1(_a, _a.BindingBody(cur), fv));
-        }
-
-        using Spine args = SpineOf(cur);
-        ExprId head = args.Head;
-        if (_a.Kind(head) != ExprKind.Const || !members.ContainsKey(_a.ConstName(head).Value))
-            throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
-                "a mutual member occurs in a position that is not strictly positive");
-        for (int i = 0; i < args.Count; i++)
-            if (OccursAny(members, args[i]))
-                throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
-                    "nested occurrences of mutual members are not supported yet");
     }
 
     private bool OccursAny(Dictionary<int, int> members, ExprId root)
@@ -1134,46 +1622,6 @@ public sealed partial class TypeChecker
             }
         }
         return false;
-    }
-
-    /// <summary>
-    /// Strict positivity: the inductive may not occur to the left of an arrow.
-    /// </summary>
-    /// <remarks>
-    /// This is the check that keeps the system consistent. Admitting
-    /// <c>inductive Bad | c : (Bad -> Bad) -> Bad</c> yields a fixed point of the identity and
-    /// from there a proof of False, so a permissive positivity check is not a bug that
-    /// degrades quality — it ends the project.
-    /// </remarks>
-    private void CheckPositivity(NameId ind, ExprId type)
-    {
-        if (!Occurs(ind, type)) return;
-
-        ExprId cur = Whnf(type);
-        while (_a.Kind(cur) == ExprKind.ForallE)
-        {
-            Burn();
-            ExprId dom = _a.BindingDomain(cur);
-            if (Occurs(ind, dom))
-                throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
-                    "the inductive occurs to the left of an arrow in a constructor argument");
-
-            ExprId fv = PushLocal(dom);
-            cur = Whnf(Subst.Instantiate1(_a, _a.BindingBody(cur), fv));
-        }
-
-        using Spine args = SpineOf(cur);
-        ExprId head = args.Head;
-        if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != ind)
-            throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
-                "the inductive occurs in a position that is not strictly positive");
-
-        // Nested occurrences inside the arguments are not supported yet, and admitting them
-        // silently would be admitting something unchecked.
-        for (int i = 0; i < args.Count; i++)
-            if (Occurs(ind, args[i]))
-                throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
-                    "nested occurrences of the inductive are not supported yet");
     }
 
     /// <summary>
@@ -1280,38 +1728,6 @@ public sealed partial class TypeChecker
             ExprId domain = binders[i].Domain;
             for (int j = 0; j < i; j++)
                 domain = ReplaceFVar(domain, binders[j].FVar, result[j].FVar);
-
-            result.Add(new Binder(PushLocal(domain), domain, binders[i].Name, binders[i].Info));
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Copies a member-local telescope onto the mutual family's shared parameter telescope.
-    /// </summary>
-    /// <remarks>
-    /// Each member was opened independently, so an index domain such as <c>F true</c> refers
-    /// to that member's private free variable for <c>F</c>. The generated recursors use one
-    /// shared parameter binder. Re-thread both those parameter references and dependencies
-    /// among the copied indices; replacing only the latter leaves well-shaped terms whose
-    /// free variables carry incompatible types.
-    /// </remarks>
-    private List<Binder> FreshCopyRebased(
-        List<Binder> binders,
-        List<Binder> fromParameters,
-        List<Binder> toParameters)
-    {
-        var result = new List<Binder>(binders.Count);
-
-        for (int i = 0; i < binders.Count; i++)
-        {
-            ExprId domain = binders[i].Domain;
-            for (int p = 0; p < fromParameters.Count; p++)
-                if (fromParameters[p].FVar != toParameters[p].FVar)
-                    domain = ReplaceFVar(domain, fromParameters[p].FVar, toParameters[p].FVar);
-            for (int earlier = 0; earlier < i; earlier++)
-                domain = ReplaceFVar(domain, binders[earlier].FVar, result[earlier].FVar);
 
             result.Add(new Binder(PushLocal(domain), domain, binders[i].Name, binders[i].Info));
         }

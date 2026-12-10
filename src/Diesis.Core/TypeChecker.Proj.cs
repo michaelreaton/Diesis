@@ -34,6 +34,187 @@ public sealed partial class TypeChecker
         _quotInd = ind;
     }
 
+    /// <summary>
+    /// Admits one of the four quotient constants, which must be exactly the constant the
+    /// kernel's quotient rule is written for.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The rule <c>Quot.lift f h (Quot.mk r a) = f a</c> is built in. It is only sound for the
+    /// real <c>Quot</c>: it finds the function and the major premise by position, and it rests
+    /// on <c>h</c> saying that <c>f</c> respects <c>r</c> up to the real <c>Eq</c>. A file is
+    /// free to state any type for a constant it calls <c>Quot.lift</c>, so the stated type is
+    /// compared with the one type each constant has, and nothing else is admitted.
+    /// </para>
+    /// <para>
+    /// The names are the caller's because the kernel carries no name table; binder names play
+    /// no part in the comparison.
+    /// </para>
+    /// </remarks>
+    public ConstantInfo AddQuot(
+        QuotNames names,
+        QuotConstant which,
+        NameId name,
+        NameId[] levelParams,
+        ExprId type)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        ArgumentNullException.ThrowIfNull(levelParams);
+        ResetFuel();
+
+        NameId fixedName = which switch
+        {
+            QuotConstant.Type => names.Quot,
+            QuotConstant.Mk => names.Mk,
+            QuotConstant.Lift => names.Lift,
+            _ => names.Ind,
+        };
+        if (name != fixedName)
+            throw new TypeCheckException("a quotient constant does not carry its fixed name");
+
+        int levelCount = which == QuotConstant.Lift ? 2 : 1;
+        if (levelParams.Length != levelCount)
+            throw new TypeCheckException(
+                $"this quotient constant has {levelCount} universe parameter(s), not {levelParams.Length}");
+
+        // Each constant is stated in terms of the ones before it, and those must be the
+        // quotient constants themselves, not something else that was given their name.
+        if (which != QuotConstant.Type) RequireQuotConstant(names.Quot);
+        if (which == QuotConstant.Ind) RequireQuotConstant(names.Mk);
+        if (which == QuotConstant.Lift) RequireEquality(names);
+
+        NameId none = NameId.Anonymous;
+        LevelId u = _lv.Param(levelParams[0]);
+        ExprId prop = _a.Sort(LevelArena.Zero);
+        ExprId sortU = _a.Sort(u);
+        ExprId quot = _a.Const(names.Quot, [u]);
+
+        // `α → α → Prop`, written where α is the innermost variable.
+        ExprId relation = _a.Forall(none, _a.BVar(0), _a.Forall(none, _a.BVar(1), prop));
+
+        ExprId expected;
+        switch (which)
+        {
+            case QuotConstant.Type:
+                // {α : Sort u} → (α → α → Prop) → Sort u
+                expected = _a.Forall(none, sortU, _a.Forall(none, relation, sortU));
+                break;
+
+            case QuotConstant.Mk:
+                // {α : Sort u} → (r : α → α → Prop) → α → Quot r
+                expected = _a.Forall(none, sortU,
+                    _a.Forall(none, relation,
+                        _a.Forall(none, _a.BVar(1),
+                            _a.App(_a.App(quot, _a.BVar(2)), _a.BVar(1)))));
+                break;
+
+            case QuotConstant.Lift:
+            {
+                // {α : Sort u} → {r : α → α → Prop} → {β : Sort v} → (f : α → β) →
+                //   (∀ a b, r a b → f a = f b) → Quot r → β
+                LevelId v = _lv.Param(levelParams[1]);
+                ExprId eq = _a.Const(names.Eq, [v]);
+                ExprId fa = _a.App(_a.BVar(3), _a.BVar(2));
+                ExprId fb = _a.App(_a.BVar(3), _a.BVar(1));
+                ExprId respects =
+                    _a.Forall(none, _a.BVar(3),                                   // a : α
+                        _a.Forall(none, _a.BVar(4),                               // b : α
+                            _a.Forall(none, _a.App(_a.App(_a.BVar(4), _a.BVar(1)), _a.BVar(0)),   // r a b
+                                _a.App(_a.App(_a.App(eq, _a.BVar(4)), fa), fb))));
+                expected = _a.Forall(none, sortU,
+                    _a.Forall(none, relation,
+                        _a.Forall(none, _a.Sort(v),
+                            _a.Forall(none, _a.Forall(none, _a.BVar(2), _a.BVar(1)),   // f : α → β
+                                _a.Forall(none, respects,
+                                    _a.Forall(none, _a.App(_a.App(quot, _a.BVar(4)), _a.BVar(3)),
+                                        _a.BVar(3)))))));
+                break;
+            }
+
+            default:
+            {
+                // {α : Sort u} → {r : α → α → Prop} → {β : Quot r → Prop} →
+                //   (∀ a, β (Quot.mk r a)) → ∀ q, β q
+                ExprId mk = _a.Const(names.Mk, [u]);
+                ExprId motive = _a.Forall(none, _a.App(_a.App(quot, _a.BVar(1)), _a.BVar(0)), prop);
+                ExprId onMk = _a.Forall(none, _a.BVar(2),
+                    _a.App(_a.BVar(1), _a.App(_a.App(_a.App(mk, _a.BVar(3)), _a.BVar(2)), _a.BVar(0))));
+                expected = _a.Forall(none, sortU,
+                    _a.Forall(none, relation,
+                        _a.Forall(none, motive,
+                            _a.Forall(none, onMk,
+                                _a.Forall(none, _a.App(_a.App(quot, _a.BVar(3)), _a.BVar(2)),
+                                    _a.App(_a.BVar(2), _a.BVar(0)))))));
+                break;
+            }
+        }
+
+        CheckLevelParamsDeclared(levelParams, type);
+        EnsureSort(type);
+        if (type != expected && !IsDefEq(type, expected))
+            throw new TypeCheckException("a quotient constant is declared at a type other than its own");
+
+        ConstantInfo info = AddDeclaration(ConstantKind.Quot, name, levelParams, type, null);
+        switch (which)
+        {
+            case QuotConstant.Mk: _quotMk = name; break;
+            case QuotConstant.Lift: _quotLift = name; break;
+            case QuotConstant.Ind: _quotInd = name; break;
+        }
+
+        return info;
+    }
+
+    private void RequireQuotConstant(NameId name)
+    {
+        if (!_env.Contains(name) || _env.Get(name).Kind != ConstantKind.Quot)
+            throw new TypeCheckException("a quotient constant is declared before the one it is stated in terms of");
+    }
+
+    /// <summary>
+    /// Requires <c>Eq</c> to be the equality the quotient rule assumes: an inductive family
+    /// <c>{α : Sort u} → α → α → Prop</c> whose only constructor is
+    /// <c>refl : {α : Sort u} → (a : α) → Eq a a</c>.
+    /// </summary>
+    private void RequireEquality(QuotNames names)
+    {
+        const string NotEquality = "the quotient constants need Eq to be the equality type, and it is not";
+
+        if (!_env.Contains(names.Eq) || !_env.Contains(names.EqRefl))
+            throw new TypeCheckException(NotEquality);
+
+        ConstantInfo eq = _env.Get(names.Eq);
+        ConstantInfo refl = _env.Get(names.EqRefl);
+        if (eq.Kind != ConstantKind.Inductive || eq.LevelParams.Length != 1
+            || refl.Kind != ConstantKind.Constructor
+            || !_ctorMeta.TryGetValue(names.EqRefl.Value, out ConstructorMeta? meta)
+            || meta.InductiveName != names.Eq)
+            throw new TypeCheckException(NotEquality);
+
+        int constructors = 0;
+        foreach (ConstructorMeta ctor in _ctorMeta.Values)
+            if (ctor.InductiveName == names.Eq) constructors++;
+        if (constructors != 1)
+            throw new TypeCheckException(NotEquality);
+
+        NameId none = NameId.Anonymous;
+        LevelId u = _lv.Param(eq.LevelParams[0]);
+        ExprId sortU = _a.Sort(u);
+        ExprId eqConst = _a.Const(names.Eq, [u]);
+
+        ExprId eqType = _a.Forall(none, sortU,
+            _a.Forall(none, _a.BVar(0),
+                _a.Forall(none, _a.BVar(1), _a.Sort(LevelArena.Zero))));
+        ExprId reflType = _a.Forall(none, sortU,
+            _a.Forall(none, _a.BVar(0),
+                _a.App(_a.App(_a.App(eqConst, _a.BVar(1)), _a.BVar(0)), _a.BVar(0))));
+
+        if ((eq.Type != eqType && !IsDefEq(eq.Type, eqType))
+            || !refl.LevelParams.AsSpan().SequenceEqual(eq.LevelParams)
+            || (refl.Type != reflType && !IsDefEq(refl.Type, reflType)))
+            throw new TypeCheckException(NotEquality);
+    }
+
     internal void RegisterStructure(NameId inductiveName, NameId ctorName, bool supportsEta)
         => _structures[inductiveName.Value] = new StructureInfo(ctorName, supportsEta);
 
@@ -148,19 +329,44 @@ public sealed partial class TypeChecker
             ctorType = Subst.Instantiate1(_a, _a.BindingBody(w), typeSpine[i]);
         }
 
+        // A proof may not be taken apart to obtain data. Two proofs of one proposition are
+        // definitionally equal, so a projection that returned data from one would make any two
+        // values of the field's type equal. Whether the structure is a proposition is asked of
+        // the type this value actually has, with its universe arguments in place: a structure
+        // in `Sort u` is a proposition at `u := 0` and only there.
+        bool structIsProp = IsProp(valueType);
+
         for (uint j = 0; j < index; j++)
         {
             ExprId w = Whnf(ctorType);
             if (_a.Kind(w) != ExprKind.ForallE)
                 throw new TypeCheckException($"the structure has no field {index}");
-            ctorType = Subst.Instantiate1(_a, _a.BindingBody(w), _a.Proj(structName, j, value));
+
+            ExprId body = _a.BindingBody(w);
+            if (_a.LooseBVars(body) > 0)
+            {
+                // A later field that depends on this one would mention the projection of it.
+                if (structIsProp && !IsProp(_a.BindingDomain(w)))
+                    throw new TypeCheckException(
+                        $"field {index} of a proposition depends on field {j}, which is not a proof");
+                ctorType = Subst.Instantiate1(_a, body, _a.Proj(structName, j, value));
+            }
+            else
+            {
+                ctorType = body;
+            }
         }
 
         ExprId field = Whnf(ctorType);
         if (_a.Kind(field) != ExprKind.ForallE)
             throw new TypeCheckException($"the structure has no field {index}");
 
-        return _a.BindingDomain(field);
+        ExprId fieldType = _a.BindingDomain(field);
+        if (structIsProp && !IsProp(fieldType))
+            throw new TypeCheckException(
+                $"field {index} of a proposition is not a proof and cannot be projected");
+
+        return fieldType;
     }
 
     /// <summary>Projection out of a literal constructor application selects the field.</summary>
