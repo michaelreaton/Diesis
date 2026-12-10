@@ -91,7 +91,6 @@ public sealed class StructureEtaTests
         Assert.Equal(node, f.Tc.Infer(projected));
         Assert.Equal(value, f.Tc.Whnf(f.Arena.Proj(f.N("Node"), 0,
             f.Arena.App(f.C(mkName), value))));
-        f.Tc.MaxDefEqDepth = 64;
         Assert.False(f.Tc.IsDefEq(rebuilt, value));
         Assert.False(f.Tc.IsDefEq(value, rebuilt));
 

@@ -46,6 +46,10 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
 
     private void Burn()
     {
+        // Everything here recurses on the thread's stack; see the same check in the fast kernel.
+        if (!System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            throw new BudgetExceededException("The reference kernel ran out of stack space.");
+
         if (--_fuel < 0) throw new BudgetExceededException("The reference kernel exceeded its budget.");
     }
 

@@ -12,7 +12,7 @@ namespace Diesis.Tests;
 /// <remarks>
 /// Folding <c>succ (succ (... zero))</c> is linear in the number of successors, and the fuel
 /// budget cannot see the difference between a short run and one that cannot end — it counts
-/// steps, and each is one step. See F-004 in <c>docs/conformance-protocol.md</c>.
+/// steps, and each is one step. See F-004 in <c>docs/findings.md</c>.
 ///
 /// The pair of cases here is the whole point: the guard has to stop a run that cannot finish
 /// without stopping the ones real declarations need. On `Init` the longest run an accepted

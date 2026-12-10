@@ -5,7 +5,7 @@ using Xunit;
 namespace Diesis.Tests;
 
 /// <summary>
-/// Reduction depth is bounded by the kernel, not by the machine stack.
+/// A reduction too deep for the stack is declined by the kernel, not ended by the machine.
 /// </summary>
 /// <remarks>
 /// <see cref="TypeChecker.Whnf"/> loops iteratively but the rules it applies do not: iota reduces
@@ -14,7 +14,7 @@ namespace Diesis.Tests;
 /// the process — no verdict for any of the 163,396 declarations, which is the one outcome the
 /// four-answer protocol has no room for.
 ///
-/// See F-005 in <c>docs/conformance-protocol.md</c>.
+/// See F-005 in <c>docs/findings.md</c>.
 /// </remarks>
 public sealed class WhnfDepthTests
 {
@@ -41,19 +41,34 @@ public sealed class WhnfDepthTests
         public ExprId Arrow(ExprId a, ExprId b) => Arena.Forall(N("_"), a, b);
     }
 
-    /// <summary>A reduction deeper than the limit reports exhaustion instead of dying.</summary>
+    /// <summary>Runs a check on a thread with a stack of the given size.</summary>
+    private static Exception? OnStackOf(int bytes, Action check)
+    {
+        Exception? thrown = null;
+        var thread = new System.Threading.Thread(
+            () =>
+            {
+                try { check(); }
+                catch (Exception ex) { thrown = ex; }
+            },
+            bytes);
+        thread.Start();
+        thread.Join();
+        return thrown;
+    }
+
+    /// <summary>A reduction deeper than the stack reports exhaustion instead of dying.</summary>
     /// <remarks>
-    /// The limit is lowered rather than building a term deep enough to hit the real one: 65,536
-    /// nested reductions would be a slow test of the same proposition. What matters is that the
-    /// kernel raises <see cref="BudgetExceededException"/> — which the driver reports as
-    /// EXHAUSTED — rather than letting the stack decide.
+    /// Run on a thread with a small stack, so that the real bound is met by a term of modest
+    /// size. What matters is that the kernel raises <see cref="BudgetExceededException"/>,
+    /// which the driver reports as no verdict, where a stack overflow would end the process:
+    /// it cannot be caught, and this test would then take the whole test run down with it.
     ///
-    /// Exhaustion is a distinct answer from inequality. Returning false here instead would be the
-    /// EXHAUSTED-versus-FALSE conflation the conformance protocol exists to prevent, and would
+    /// Exhaustion is a distinct answer from inequality. Returning false here instead would
     /// manufacture a rejection of a declaration that is perfectly well typed.
     /// </remarks>
     [Fact]
-    public void Reduction_past_the_depth_limit_reports_exhaustion()
+    public void Reduction_deeper_than_the_stack_reports_exhaustion()
     {
         var f = new Fixture();
 
@@ -66,8 +81,6 @@ public sealed class WhnfDepthTests
                 new ConstructorDecl(f.Sub("M", "succ"), f.Arrow(f.C("M"), f.C("M"))),
             ]),
             f.Sub("M", "rec"));
-
-        f.Tc.MaxWhnfDepth = 8;
 
         // Nesting comes from the MAJOR PREMISE, not from the chain the recursor walks. Whnf's
         // own loop is iterative, so `rec ... (succ (succ ... zero))` does not nest at all — the
@@ -84,28 +97,24 @@ public sealed class WhnfDepthTests
         ExprId ms = f.Arena.Lam(f.N("k"), f.C("M"), f.Arena.Lam(f.N("ih"), f.C("M"), zero));
 
         ExprId application = zero;
-        for (int i = 0; i < 200; i++)
+        for (int i = 0; i < 200_000; i++)
             application = f.Arena.App(
                 f.Arena.App(f.Arena.App(f.Arena.App(rec, motive), zero), ms), application);
 
-        var ex = Record.Exception(() => f.Tc.Whnf(application));
+        Exception? ex = OnStackOf(1024 * 1024, () => f.Tc.Whnf(application));
 
         Assert.IsType<BudgetExceededException>(ex);
-        Assert.Contains("depth", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("stack", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>An ordinary reduction is not disturbed by the limit existing.</summary>
+    /// <summary>A reduction that fits the stack is not disturbed by the guard.</summary>
     /// <remarks>
-    /// The must-not side, and the one that matters for whether the guard is usable. A limit set
-    /// too low turns working declarations into EXHAUSTED verdicts, which is worse than the crash
-    /// it replaces: a crash is loud, and a spurious EXHAUSTED is a declaration quietly going
-    /// unchecked while the run reports success.
-    ///
-    /// This is not hypothetical. The limit was first set to 4,096 on the assumption that real
-    /// proofs nest shallowly, and `Init` then measured a deepest nesting of 2,052 — half of it.
+    /// The must-not side. The same small stack as above, and a nesting it holds comfortably:
+    /// a guard that fired here would turn a working declaration into one that quietly goes
+    /// unchecked.
     /// </remarks>
     [Fact]
-    public void A_shallow_reduction_is_unaffected_by_the_limit()
+    public void A_reduction_that_fits_the_stack_is_unaffected()
     {
         var f = new Fixture();
 
@@ -117,27 +126,25 @@ public sealed class WhnfDepthTests
             ]),
             f.Sub("M", "rec"));
 
-        f.Tc.MaxWhnfDepth = 64;
-
         ExprId zero = f.C(f.Sub("M", "zero"));
         ExprId succ = f.C(f.Sub("M", "succ"));
         ExprId rec = f.Arena.Const(f.Sub("M", "rec"), [f.Levels.Literal(1)]);
         ExprId motive = f.Arena.Lam(f.N("x"), f.C("M"), f.C("M"));
         ExprId ms = f.Arena.Lam(f.N("k"), f.C("M"), f.Arena.Lam(f.N("ih"), f.C("M"), zero));
 
-        ExprId application = f.Arena.App(
-            f.Arena.App(f.Arena.App(f.Arena.App(rec, motive), zero), ms),
-            f.Arena.App(succ, zero));
+        ExprId application = f.Arena.App(succ, zero);
+        for (int i = 0; i < 100; i++)
+            application = f.Arena.App(
+                f.Arena.App(f.Arena.App(f.Arena.App(rec, motive), zero), ms), application);
 
-        Assert.Equal(zero, f.Tc.Whnf(application));
+        ExprId result = default;
+        Exception? ex = OnStackOf(1024 * 1024, () => result = f.Tc.Whnf(application));
+
+        Assert.Null(ex);
+        Assert.Equal(zero, result);
     }
 
-    /// <summary>The deepest nesting reached is reported, so the limit can be set from data.</summary>
-    /// <remarks>
-    /// Without this the only way to learn the headroom is to exceed it. The number is what caught
-    /// the 4,096 guess: `Init` reports 2,052, and a limit at twice the largest observed value is
-    /// not a limit, it is a countdown.
-    /// </remarks>
+    /// <summary>The deepest nesting reached is reported.</summary>
     [Fact]
     public void The_deepest_nesting_reached_is_reported()
     {
@@ -148,6 +155,5 @@ public sealed class WhnfDepthTests
         f.Tc.Whnf(f.Arena.App(f.Arena.Lam(f.N("x"), f.Small, f.Arena.BVar(0)), f.Small));
 
         Assert.True(f.Tc.MaxWhnfDepthSeen >= 1);
-        Assert.True(f.Tc.MaxWhnfDepthSeen < f.Tc.MaxWhnfDepth);
     }
 }

@@ -30,9 +30,10 @@ public enum LevelTraits : byte
 /// <remarks>
 /// Not a safety net. Complete <c>imax</c> case-splitting branches two ways per distinct
 /// parameter in an <c>imax</c> position, so the search is exponential in the worst case and
-/// a budget is part of the interface, exactly as it is for definitional equality.
+/// a budget is part of the interface, exactly as it is for definitional equality. It is a
+/// <see cref="BudgetExceededException"/>, so a declaration that meets it gets no verdict.
 /// </remarks>
-public sealed class LevelBudgetExceededException(string message) : Exception(message);
+public sealed class LevelBudgetExceededException(string message) : BudgetExceededException(message);
 
 /// <summary>
 /// Hash-consed universe levels, with normalization and the decidable <c>&lt;=</c>.

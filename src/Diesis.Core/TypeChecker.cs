@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
@@ -49,7 +50,7 @@ public sealed class TypeCheckException : Exception
 /// distinct answer from reporting inequality, and conflating them would manufacture
 /// disagreements against other kernels.
 /// </remarks>
-public sealed class BudgetExceededException(string message) : Exception(message);
+public class BudgetExceededException(string message) : Exception(message);
 
 /// <summary>Deterministic accounting for the type checker's memo and local-context storage.</summary>
 /// <remarks>
@@ -470,6 +471,14 @@ public sealed partial class TypeChecker
 
     private void Burn()
     {
+        // Whnf, IsDefEq and Infer recurse on the thread's stack, and a stack overflow cannot be
+        // caught: it ends the process, and with it every verdict not yet reached. So the
+        // recursion is bounded by the stack there actually is. Each of the three comes through
+        // here once per call, and the runtime answers from the thread's own bounds.
+        if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            throw new BudgetExceededException(
+                "The type checker ran out of stack space: the recursion is too deep for this thread.");
+
         FuelBurned++;
         _resourceBudget?.Check("type-check", FuelBurned);
         if (--_fuel < 0)
@@ -584,23 +593,9 @@ public sealed partial class TypeChecker
 
         // Whnf's own loop is iterative, but the rules it applies are not: TryIota reduces the
         // major premise, TryProj reduces the structure, TryNatOp reduces the operands, and each
-        // calls back in here. So the nesting is bounded by the term, not by this method, and on
-        // the full `Lean` environment it reached 179,316 frames and took the process out with a
-        // stack overflow — 12.1 million terms found a shape that 6.1 million did not.
-        //
-        // The limit is on DEPTH and is separate from the fuel budget, which counts steps and
-        // cannot see the stack: a hundred thousand shallow reductions are cheap and one deep one
-        // is fatal. Exceeding it raises BudgetExceededException, so the declaration is reported
-        // EXHAUSTED rather than FALSE — declining to reduce is an underapproximation and stays
-        // sound, whereas a crash is not a verdict at all and takes the other 163,395 declarations
-        // down with it.
-        if (++_whnfDepth > MaxWhnfDepth)
-        {
-            _whnfDepth--;
-            throw new BudgetExceededException(
-                $"Weak head normalization exceeded its depth limit of {MaxWhnfDepth}.");
-        }
-
+        // calls back in here. The nesting is bounded by the stack (see Burn), and counted only
+        // to be reported.
+        _whnfDepth++;
         if (_whnfDepth > MaxWhnfDepthSeen) MaxWhnfDepthSeen = _whnfDepth;
 
         try
@@ -630,35 +625,6 @@ public sealed partial class TypeChecker
 
     /// <summary>The deepest <see cref="Whnf"/> nesting reached so far, for reporting.</summary>
     public int MaxWhnfDepthSeen { get; private set; }
-
-    /// <summary>
-    /// How deep <see cref="Whnf"/> may nest inside itself before reporting exhaustion.
-    /// </summary>
-    /// <remarks>
-    /// Set from measurement, and the first guess was wrong in the dangerous direction. It was
-    /// 4,096, on the assumption that real proofs nest shallowly — then `Init` reported a deepest
-    /// nesting of <b>2,052</b>, which is half the limit, not the small fraction assumed. A bound
-    /// with 2x headroom over the largest thing ever observed is a spurious EXHAUSTED waiting for
-    /// a slightly deeper proof, and a spurious EXHAUSTED is a real declaration silently going
-    /// unchecked.
-    ///
-    /// 65,536 was above `Init`'s 2,052 by 32x and below the 179,316 frames that actually
-    /// overflowed. It is only meaningful together with the large stack the driver runs the check
-    /// on: the point of the limit is that the kernel decides the verdict, and a limit the stack
-    /// cannot reach hands that decision back to the operating system.
-    ///
-    /// It is 262,144 now, because 65,536 turned out to <b>bind</b> on the full `Lean` environment
-    /// — the reported depth sat exactly on the limit, which is the tell that a limit is choosing
-    /// the answer rather than guarding it. Raising it took `Lean` from 284 failures and 30
-    /// exhausted to <b>20 and 1</b>, and the deepest nesting then settled at 131,077, comfortably
-    /// inside. `Init` is unmoved at 2,052: nothing there needs the room, so this costs nothing
-    /// where it is not needed.
-    ///
-    /// The general lesson is worth more than the number. A limit reporting a maximum exactly
-    /// equal to itself has told you nothing about the workload — only about itself — and every
-    /// declaration it stopped is a verdict the kernel did not actually reach.
-    /// </remarks>
-    public int MaxWhnfDepth { get; set; } = 262_144;
 
     /// <summary>
     /// Every reduction except delta.
@@ -1259,13 +1225,7 @@ public sealed partial class TypeChecker
         IsDefEqCoreCalls++;
         Burn();
 
-        if (++_defEqDepth > MaxDefEqDepth)
-        {
-            _defEqDepth--;
-            throw new BudgetExceededException(
-                $"Definitional equality exceeded its depth limit of {MaxDefEqDepth}.");
-        }
-
+        _defEqDepth++;
         if (_defEqDepth > MaxDefEqDepthSeen) MaxDefEqDepthSeen = _defEqDepth;
 
         try
@@ -1299,22 +1259,6 @@ public sealed partial class TypeChecker
 
     /// <inheritdoc cref="AllocEnsureSort"/>
     public long AllocHeight { get; private set; }
-
-    /// <summary>
-    /// How deep definitional equality may nest before reporting exhaustion.
-    /// </summary>
-    /// <remarks>
-    /// This recursion runs on the CLR stack, so without an explicit limit the real bound is the
-    /// thread's stack size — and exceeding <i>that</i> raises StackOverflowException, which .NET
-    /// cannot catch and which takes the process down with it.
-    ///
-    /// The step budget was accidentally standing in for this guard: it happened to run out
-    /// first. Raising the budget twentyfold on the `Init` corpus proved the point by crashing
-    /// with a 3.3-million-frame stack trace instead of reporting anything. A verdict of
-    /// EXHAUSTED that in truth means "the step limit was reached before the stack limit" is not
-    /// the answer it claims to be, and the two limits have to be separate for it to become one.
-    /// </remarks>
-    public int MaxDefEqDepth { get; set; } = 100_000;
 
     private bool IsDefEqBody(ExprId x, ExprId y)
     {
