@@ -126,6 +126,44 @@ public sealed class ReaderMalformedTests
     }
 
     [Fact]
+    public void Indices_may_skip_and_arrive_out_of_order_when_sequence_is_not_enforced()
+    {
+        // The format asks that an index be unused when it is defined and defined before it
+        // is used. Level 2 is defined before level 1 here, and the expression is number 4
+        // with nothing before it.
+        var relaxed = new ExportReaderOptions { RequireSequentialIndices = false };
+        string text = string.Join('\n',
+            Header,
+            """{"in":3,"str":{"pre":0,"str":"foo"}}""",
+            """{"il":2,"succ":0}""",
+            """{"il":1,"succ":2}""",
+            """{"ie":4,"sort":1}""",
+            """{"axiom":{"isUnsafe":false,"levelParams":[],"name":3,"type":4}}""");
+        using var ms = new MemoryStream(Encoding.UTF8.GetBytes(text));
+
+        ExportFile f = new ExportReader(relaxed).Read(ms);
+
+        ExportedAxiom axiom = Assert.IsType<ExportedAxiom>(Assert.Single(f.Declarations));
+        Assert.Equal("foo", f.Names.Format(axiom.Name));
+        Assert.Equal(ExprKind.Sort, f.Exprs.Kind(axiom.Type));
+    }
+
+    [Fact]
+    public void A_skipped_index_is_never_a_defined_one()
+    {
+        // Index 2 was passed over, not defined. Referring to it is a forward reference like
+        // any other, and must not quietly resolve to whatever a gap happens to hold.
+        var relaxed = new ExportReaderOptions { RequireSequentialIndices = false };
+        ExportFormatException ex = Reject(relaxed,
+            Header,
+            """{"in":1,"str":{"pre":0,"str":"Nat"}}""",
+            """{"in":3,"str":{"pre":0,"str":"Int"}}""",
+            """{"in":4,"str":{"pre":2,"str":"x"}}""");
+
+        Assert.Equal(ExportErrorCode.ForwardReference, ex.Code);
+    }
+
+    [Fact]
     public void A_reused_index_is_rejected_even_when_sequence_is_not_enforced()
     {
         var relaxed = new ExportReaderOptions { RequireSequentialIndices = false };

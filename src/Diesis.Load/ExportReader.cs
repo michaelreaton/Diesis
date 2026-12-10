@@ -76,9 +76,9 @@ public sealed class ExportReader
 
     // Export table index -> our arena id. Index 0 of names and levels is implicit
     // (anonymous, and zero, respectively) and is never declared by a record.
-    private List<NameId> _nameTable = [NameId.Anonymous];
-    private List<LevelId> _levelTable = [LevelArena.Zero];
-    private List<ExprId> _exprTable = [];
+    private IndexTable<NameId> _nameTable = new(NameId.Anonymous);
+    private IndexTable<LevelId> _levelTable = new(LevelArena.Zero);
+    private IndexTable<ExprId> _exprTable = new();
 
     private readonly List<ExportedDeclaration> _decls = [];
     private ExportMetadata? _metadata;
@@ -128,9 +128,9 @@ public sealed class ExportReader
         // Replace the forward-reference maps instead of TrimExcess: TrimExcess allocates a
         // second array before the first becomes collectible, briefly increasing the very peak
         // this boundary is meant to reduce. The old lists are not part of ExportFile ownership.
-        _nameTable = [NameId.Anonymous];
-        _levelTable = [LevelArena.Zero];
-        _exprTable = [];
+        _nameTable = new(NameId.Anonymous);
+        _levelTable = new(LevelArena.Zero);
+        _exprTable = new();
 
         return new ExportFile(_metadata, _names, _levels, _exprs, _decls);
     }
@@ -351,14 +351,14 @@ public sealed class ExportReader
         if (!sawPayload) throw Error(ExportErrorCode.MissingProperty, "A name record is missing its payload.");
         if (pre < 0) throw Error(ExportErrorCode.MissingProperty, "A name payload is missing 'pre'.");
 
-        CheckIndex(index, _nameTable.Count, "name");
+        CheckIndex(index, _nameTable, "name");
         NameId prefix = ResolveName(pre);
 
         NameId id = isNum
             ? _names.Num(prefix, num)
             : _names.Str(prefix, str ?? throw Error(ExportErrorCode.MissingProperty, "A string name is missing 'str'."));
 
-        Define(_nameTable, index, id);
+        _nameTable.Define(index, id);
     }
 
     // ---- levels ----------------------------------------------------------
@@ -395,8 +395,8 @@ public sealed class ExportReader
         if (index < 0) throw Error(ExportErrorCode.MissingProperty, "A level record is missing 'il'.");
         if (result is null) throw Error(ExportErrorCode.MissingProperty, "A level record is missing its payload.");
 
-        CheckIndex(index, _levelTable.Count, "level");
-        Define(_levelTable, index, result.Value);
+        CheckIndex(index, _levelTable, "level");
+        _levelTable.Define(index, result.Value);
     }
 
     // ---- expressions -----------------------------------------------------
@@ -547,8 +547,8 @@ public sealed class ExportReader
         if (index < 0) throw Error(ExportErrorCode.MissingProperty, "An expression record is missing 'ie'.");
         if (result is null) throw Error(ExportErrorCode.MissingProperty, "An expression record is missing its payload.");
 
-        CheckIndex(index, _exprTable.Count, "expression");
-        Define(_exprTable, index, result.Value);
+        CheckIndex(index, _exprTable, "expression");
+        _exprTable.Define(index, result.Value);
     }
 
     // ---- declarations ----------------------------------------------------
@@ -1022,45 +1022,95 @@ public sealed class ExportReader
 
     // ---- table discipline ------------------------------------------------
 
-    private void CheckIndex(int declared, int expected, string table)
+    private void CheckIndex<T>(int declared, IndexTable<T> table, string tableName)
     {
         if (declared < 0)
-            throw Error(ExportErrorCode.IndexOutOfRange, $"Negative {table} index {declared}.");
+            throw Error(ExportErrorCode.IndexOutOfRange, $"Negative {tableName} index {declared}.");
 
-        if (_options.RequireSequentialIndices && declared != expected)
+        if (table.IsDefined(declared))
+            throw Error(ExportErrorCode.DuplicateIndex, $"The {tableName} index {declared} is already defined.");
+
+        if (_options.RequireSequentialIndices && declared != table.DenseCount)
             throw Error(ExportErrorCode.NonSequentialIndex,
-                $"Expected {table} index {expected}, found {declared}.");
-
-        if (declared < expected)
-            throw Error(ExportErrorCode.DuplicateIndex, $"The {table} index {declared} is already defined.");
-    }
-
-    private static void Define<T>(List<T> table, int index, T value)
-    {
-        while (table.Count < index) table.Add(default!);
-        if (table.Count == index) table.Add(value);
-        else table[index] = value;
+                $"Expected {tableName} index {table.DenseCount}, found {declared}.");
     }
 
     private NameId ResolveName(int index)
     {
-        if ((uint)index >= (uint)_nameTable.Count)
+        if (!_nameTable.TryGet(index, out NameId value))
             throw Error(ExportErrorCode.ForwardReference, $"Name index {index} is not yet defined.");
-        return _nameTable[index];
+        return value;
     }
 
     private LevelId ResolveLevel(int index)
     {
-        if ((uint)index >= (uint)_levelTable.Count)
+        if (!_levelTable.TryGet(index, out LevelId value))
             throw Error(ExportErrorCode.ForwardReference, $"Level index {index} is not yet defined.");
-        return _levelTable[index];
+        return value;
     }
 
     private ExprId ResolveExpr(int index)
     {
-        if ((uint)index >= (uint)_exprTable.Count)
+        if (!_exprTable.TryGet(index, out ExprId value))
             throw Error(ExportErrorCode.ForwardReference, $"Expression index {index} is not yet defined.");
-        return _exprTable[index];
+        return value;
+    }
+
+    /// <summary>
+    /// The indices a file has defined so far in one of its three tables.
+    /// </summary>
+    /// <remarks>
+    /// The format asks only that an index be unused when it is defined and defined before it is
+    /// referred to. Real exporters number consecutively, so the consecutive run lives in a list;
+    /// an index beyond it is kept aside rather than padded up to, because a single record naming
+    /// index two billion would otherwise ask for eight gigabytes of nothing. A gap is never a
+    /// defined entry: referring to one is a forward reference like any other.
+    /// </remarks>
+    private sealed class IndexTable<T>
+    {
+        private readonly List<T> _dense = [];
+        private Dictionary<int, T>? _sparse;
+
+        public IndexTable() { }
+
+        public IndexTable(T first) => _dense.Add(first);
+
+        /// <summary>The length of the consecutive run starting at zero.</summary>
+        public int DenseCount => _dense.Count;
+
+        public bool IsDefined(int index)
+            => (uint)index < (uint)_dense.Count || (_sparse is not null && _sparse.ContainsKey(index));
+
+        public bool TryGet(int index, out T value)
+        {
+            if ((uint)index < (uint)_dense.Count)
+            {
+                value = _dense[index];
+                return true;
+            }
+
+            if (_sparse is not null && _sparse.TryGetValue(index, out T? found))
+            {
+                value = found;
+                return true;
+            }
+
+            value = default!;
+            return false;
+        }
+
+        public void Define(int index, T value)
+        {
+            if (index != _dense.Count)
+            {
+                (_sparse ??= []).Add(index, value);
+                return;
+            }
+
+            _dense.Add(value);
+            while (_sparse is not null && _sparse.Remove(_dense.Count, out T? next))
+                _dense.Add(next);
+        }
     }
 
     private void CheckSafety(bool isUnsafe)
