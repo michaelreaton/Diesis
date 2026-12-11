@@ -468,3 +468,127 @@ different machine loads, before and after `45886a5`; that change was measured si
 `Init` and the closure only. On the closure, rollback deletes 49.5 million intern entries and
 reads 41 million nodes for the backward shift that moves only 0.88 million of them; keeping the
 table in insertion order through growth would let a newest-first rollback skip those reads.
+
+## 11 December 2026: all of Mathlib inside the Arena's time and memory
+
+Measured on 10 and 11 December 2026 on the same machine (Intel Xeon Gold 6130, two sockets, two
+NUMA nodes of 32 logical CPUs, shared; load average between 12 and 290 during these runs). Base is `2e000c7` (`release-candidate`); after is `54b6de0`. Same inputs as above,
+plus the first 100,000 declarations of the Mathlib export ("the prefix": 15,152,707 terms, 97,877
+declarations checked).
+
+Two things made timings on this machine comparable at all. Every comparison is **side by side**:
+the binaries start together on the same input. And both are bound to **one NUMA node** with
+`numactl --cpunodebind=N --membind=N`: unbound, the same pair of binaries differed by up to 25% in
+either direction depending on where the scheduler put them. The deterministic counters
+(substitution node visits, intern probe steps, call counts) back every claim where timings are
+close. The full Mathlib runs imitate the Arena's runner: 8 CPUs (`AllowedCPUs=16-23`), memory
+from one node, and a 16 GB cgroup limit (`MemoryMax=16G`), which .NET also reads as a 12 GB heap
+limit; the server collector then runs 8 heaps.
+
+### Result
+
+| | Base `2e000c7` | After `54b6de0` | |
+|---|---|---|---|
+| Mathlib, wall clock (8 CPUs, 16 GB) | 4,602 s | **3,303 s** | −28% |
+| Mathlib, loading / checking | 195 s / 4,405 s | 224 s / 3,078 s | |
+| Mathlib, peak resident memory | 7,920,860 KB | **6,463,212 KB** | −18% |
+| Mathlib, verdict | accepted, 714,712 checked, 0 failed | accepted, 714,712 checked, 0 failed | same |
+| Mathlib, substitution node visits | 17,673,047,516 | 15,618,905,453 | |
+| Mathlib, intern probe steps | 16,896,873,722 | 10,554,843,725 | |
+| Prefix, CPU (side by side) | 416.2 s | 270.7 s at `3ea8d55`, then −10% to `54b6de0` | about −41% |
+| Prefix, peak resident memory | 1,000,236 KB | 785,020 to 826,568 KB | −17% to −21% |
+| `Init`, CPU (side by side, twice) | 87.9 s, 88.9 s | **60.3 s, 59.5 s** | −32% |
+| `Init`, wall clock | 74.8 s, 75.9 s | 47.3 s, 47.0 s | |
+| `Init`, peak resident memory | 494,276 KB, 492,080 KB | 432,124 KB, 437,088 KB | −12% |
+| Arena, 269 runs: exit status | as `r2` | identical to `r2` for every test | |
+| Arena, total time of 269 runs | 1,480 s (`r2`, not side by side) | 971 s | |
+
+The two full runs were made one after the other, not side by side, and the machine was busier
+for the second: load average about 20 during the base run and rising to 190 to 290 during the last
+part of the run after. So 3,303 s is an upper bound for this machine, and the reduction is at least
+what the table shows; CPU time fell from 4,578 s to 3,287 s and allocation from 83.7 GB to
+71.8 GB. Both runs accept the same 714,712 declarations and reject none. Declarations over one
+second: 236 taking 927 s before, 168 taking 654 s after; the largest, about 216 million node
+visits, is unchanged in work. The Arena allows 4,120 s, and Lean's kernel takes 3,029 s on the
+Arena's runner. That runner's processor is not known here, so whether 3,303 s on this 2017 Xeon
+at 2.1 GHz is inside the limit there is an estimate, not a measurement: it is if the runner is no
+more than about 25% slower per core. Peak memory is 6.5 GB of the 16 GB, with the
+collector's 8 heaps.
+
+The base's own complete run on the same day (`mathlib436-m6`, unrestricted CPUs, load average
+100 to 237) took 6,423 s wall clock (371 s loading, 6,050 s checking) and 8,029,656 KB; an
+intermediate commit (`3ea8d55`) run with the runner's limits at load 25 to 80 took 3,608 s
+(260 s loading, 3,347 s checking) and 7,751,224 KB. All three accepted the same 714,712
+declarations.
+
+### Where the time and memory went at base
+
+A sampled profile of the prefix at base: substitution (`Subst.TraverseCore`) 31% of the samples,
+deleting rolled-back intern entries (`RollbackTo`) 12%, hash-consing (`Mk`) 11%, universe
+substitution 5%, renting and returning pooled arrays 4%, the binder-name dictionary 2%. Comparing
+binder telescopes (`IsDefEqBinder`) was 39% inclusive: it instantiated both whole remaining bodies
+at every binder. After loading all of Mathlib at base the arena tracked 3.95 GB: 2.05 GB of nodes,
+1.0 GB of intern table, 0.41 GB of free-variable bounds that were all zero (loaded terms are
+closed), and about 0.46 GB of binder names in a dictionary beside the arena. `HeightOf` allocated
+12 GB of a full run's 66 GB for heights nothing reads.
+
+### The changes, one commit each
+
+Each row is a side-by-side run on the prefix, bound to one NUMA node; the commit messages give the
+soundness argument and the test that fails if the invariant is broken.
+
+| Commit | Change | Measured effect on the prefix |
+|---|---|---|
+| `a8f8d0b` | Compute a definitional height only for a regular definition, the only kind whose height lazy delta reads | Allocation 7.8 → 6.3 GB; counters identical |
+| `b4734c3` | Keep lambda and forall binder names in the node's unused third word, outside identity | Peak memory 1,022,580 → 943,768 KB |
+| `d3d0dba` | Give a node block a free-variable array only when one of its nodes has a free variable | Peak memory 943,768 → 845,016 KB; Mathlib: free-variable arrays 438 → 30 MB |
+| `38e3c8f` | Compare a binder telescope at once, as Lean's `is_def_eq_binding` | Node visits 1,624 M → 1,415 M, probe steps 1,845 M → 1,690 M, CPU 349.3 → 335.9 s |
+| `34f3b7b` | Keep the intern entries of terms made since the open mark in a table of their own | CPU 410.0 → 318.6 s (−22%), probe steps 1.69 G → 1.07 G; peak memory +75 MB |
+| `56054da` | Instantiate from the caller's arguments without copying them into a pooled array | CPU 318.6 → 316.2 s |
+| `3ea8d55` | Take application spines from a stack owned by the checker instead of a locked pool | CPU 252.5 → 240.6 s (−4.7%) |
+| `884a7ed` | Allocate node blocks and intern tables pinned and advise them for 2 MB pages | CPU 238.4 → 223.7 s (−6%), peak memory 917,128 → 814,148 KB (−11%) |
+| `5ac5f16` | Look at an application's head before building its spine in `WhnfCore` and `TryQuot` | Spines built 241.6 M → 113.0 M; CPU 197.2 → 194.3 s |
+| `66967f1` | Return a term a substitution leaves alone before setting up the walk | CPU 196.7 → 193.0 s and 194.3 → 190.4 s; counters identical |
+| `54b6de0` | Keep the types of constant instances from one declaration to the next | Level-substitution calls 7.14 M → 5.10 M; CPU 193.0 → 191.1 s and 190.4 → 189.3 s |
+
+CPU times differ between rows because the machine's load changed between pairs; only the pair in
+one row compares. From `3ea8d55` to `54b6de0`, multiplying the pairs: about −10% CPU on the prefix.
+
+Huge pages need a word. The intern table and the nodes are read at random addresses, so nearly
+every probe also misses the processor's address-translation cache with 4 KB pages. Linux gives
+2 MB pages to anonymous memory only where the program asks (`transparent_hugepage=madvise`, the
+common default), and the .NET collector does not ask. In one binary, pinned arrays without the
+advice against pinned arrays with it: 230.1 s against 209.4 s; a running check showed 381 MB of
+its 846 MB resident in 2 MB pages. Pinning alone also lowered peak memory by about 100 MB. On an
+operating system or kernel without the call the arrays are allocated as before. This adds a
+P/Invoke of `madvise` to `Diesis.Core`; it uses no unsafe code.
+
+### Tried and dropped
+
+- **Reading each node once per traversal visit** (one `ref readonly` read instead of several
+  accessor calls): CPU 249.5 s against 248.7 s; not kept.
+- **Reusing the node when a rebuilt node's children are unchanged**, in substitution and universe
+  substitution: 1.7% fewer intern calls on `Init`, no CPU difference; not kept.
+- **Not pushing children the substitution will skip** (rebuilding from the node instead): node
+  visits −14%, CPU 254.5 s against 257.5 s; the time is in memory reads, not in the stack. Not
+  kept.
+- **Garbage-collector settings**, with the prefix at `3ea8d55`: the default server collector
+  241.3 s and 916,024 KB; 8 heaps 240.3 s and 1,338,392 KB; workstation 238.0 s and 1,418,364 KB;
+  workstation concurrent 238.3 s and 1,320,008 KB. Time within 1.5%; the default uses the least
+  memory. Kept as it is. With 8 CPUs, as on the runner, the server collector runs 8 heaps, which
+  on the prefix cost about 0.4 GB of peak memory against 32.
+- **Fusing an unfolding with the beta reduction that follows it**, suggested in a review: not
+  tried. It would skip the `WhnfCore` cache lookup of the unfolded application and so could
+  return a different reduct, and so take a different path through definitional equality, than
+  Lean's order does.
+
+### What is left
+
+On the prefix at `884a7ed`, sampled: substitution 21%, intern probing 16%, `Mk` 9%, universe
+substitution 6%, `SpineOf` 5% (halved since), reading the export 7%. Inclusive, definitional
+equality is two thirds of the time, proof irrelevance (inferring both sides' types) 40% of it.
+Further candidates, not measured: caching an application's head in the unused third word of
+`App` nodes; skipping the fresh local in a telescope when neither body uses it, as Lean does;
+instantiating universes only in the part of a constant's type an unchecked application keeps.
+The scratch intern table keeps its largest size between declarations (on Mathlib the intern
+tables tracked 1,280 MB against 1,024 MB at base).

@@ -59,7 +59,8 @@ a shared and heavily loaded machine, so the times are upper bounds and not bench
 exports of Lean 4.36.0 libraries made with `lean4export` 3.1.0. The kernel measured is commit
 `f4e8214` unless a paragraph says otherwise.
 
-**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 538 passed, 0 failed.
+**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 538 passed, 0 failed; 566 passed, 0
+failed at `54b6de0` (11 December 2026).
 
 **Lean Kernel Arena tests.** The [Arena](https://arena.lean-lang.org/) publishes 278 tests and
 each checker's result on them. 268 were run here with a time limit of 180 seconds each: the
@@ -126,8 +127,15 @@ before the change, both took 3 minutes 7 seconds and 189 seconds of CPU on the l
 complete run, at `45886a5`: rejected. 703,975 declarations checked, 10,838 rejected by the checks
 on inductive types, which reject valid inductive declarations from about declaration 50,000 on
 (present at `185c0ca` as well), none undecided. 5,932 seconds wall clock, 5,679 seconds of CPU
-and 6.7 GiB peak resident memory on the loaded machine; the Arena allows 4,120 seconds. Diesis
-makes no claim about Mathlib until a run is accepted.
+and 6.7 GiB peak resident memory on the loaded machine; the Arena allows 4,120 seconds.
+
+On 11 December 2026, with the Arena runner's 8 CPUs and 16 GB imitated (a cgroup with
+`AllowedCPUs` and `MemoryMax`): **accepted**, 714,712 declarations checked, none rejected or
+undecided, at `2e000c7` and at `54b6de0` alike. At `54b6de0`: 3,303 seconds wall clock (224
+loading, 3,078 checking), 3,287 seconds of CPU and 6.2 GiB peak resident memory, at a load
+average that rose to 290; at `2e000c7`, at a load average of about 20: 4,602 seconds and 7.6 GiB.
+Whether that is inside 4,120 seconds on the Arena's own runner depends on its processor, which was
+not measured; see [docs/performance.md](docs/performance.md).
 
 Earlier results on Lean 4.33 (July and August 2026) are in
 [docs/performance.md](docs/performance.md) and [docs/findings.md](docs/findings.md). They describe
@@ -167,7 +175,7 @@ incomplete. Diesis can therefore accept a universe constraint that Lean's kernel
 
 **Not done or not measured.**
 
-- Mathlib and the Arena's other large tests have not been completed with this kernel.
+- The Arena's large tests other than Mathlib have not been completed with this kernel.
 - The reference checker `Diesis.Ref` has not been run over a full library since the December
   2026 changes.
 - Speed has not been measured on a quiet machine since July 2026. It was about four times slower
