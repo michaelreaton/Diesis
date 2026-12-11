@@ -48,6 +48,27 @@ public sealed class ExprArenaTests
     }
 
     [Fact]
+    public void Application_head_follows_the_function_when_scratch_ids_are_reused()
+    {
+        (ExprArena a, _, _) = Setup();
+        ExprId first = a.BVar(0);
+        ExprId second = a.BVar(1);
+        ExprId arg = a.Sort(LevelArena.Zero);
+        ExprArena.ArenaMark mark = a.Mark();
+
+        ExprId old = a.App(a.App(first, arg), arg);
+        Assert.Equal(first, a.AppHead(old));
+        a.RollbackTo(mark);
+
+        ExprId partial = a.App(second, arg);
+        ExprId current = a.App(partial, arg);
+        Assert.Equal(old, current);
+        Assert.Equal(current, a.App(partial, arg));
+        Assert.Equal(second, a.AppHead(current));
+        Assert.Equal(second, a.AppHead(second));
+    }
+
+    [Fact]
     public void Binder_names_do_not_affect_identity()
     {
         // `fun x => x` and `fun y => y` are the same term. Including binder names in the

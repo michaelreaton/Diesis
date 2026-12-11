@@ -592,3 +592,33 @@ Further candidates, not measured: caching an application's head in the unused th
 instantiating universes only in the part of a constant's type an unchecked application keeps.
 The scratch intern table keeps its largest size between declarations (on Mathlib the intern
 tables tracked 1,280 MB against 1,024 MB at base).
+
+## 11 December 2026 — application spines
+
+At `4cbc58c`, a fresh `dotnet-trace` profile of the 100,000-declaration Mathlib prefix attributed
+23.7% of samples to the substitution traversal itself, 14.4% to intern probes, 7.8% to interning
+outside the probes, 6.5% to term traversal for universe substitution, and 2.8% to collecting
+application spines. Reading the export accounted for 10.3% including callees.
+
+Application nodes now keep their non-application head in their existing third word. The arena
+copies it from the function child as it derives the node's flags. Head tests in weak-head
+reduction and lazy delta can read it without walking the spine. Delta and iota collect arguments
+only after finding a candidate, and the iota constructor test needs only the head. The cached
+head comes from a descendant, so it is valid for the life of the node. Rollback discards the node
+with its metadata and a reused id gets a newly derived head. Intern keys and node size are
+unchanged.
+
+Paired runs used .NET SDK 11.0.100 on the shared Xeon Gold 6130. Each side had eight physical
+cores on the same NUMA node, memory bound to that node, and a 16 GiB cgroup memory cap. CPU is
+user plus system time and RSS is in KiB. Load is the range of the machine's one-minute average.
+
+| Export | Load | CPU seconds, base → after | Wall seconds, base → after | Peak RSS, base → after |
+|---|---|---:|---:|---:|
+| Mathlib, first 100,000 declarations | 33.92–66.18 | 310.81 → 289.06 | 308.74 → 286.94 | 778,800 → 780,824 |
+| Init | 32.51–34.83 | 77.08 → 70.89 | 74.87 → 68.70 | 415,620 → 412,572 |
+| Init, CPU sets swapped | 37.66–64.85 | 90.12 → 85.58 | 87.76 → 83.34 | 416,784 → 415,900 |
+
+On the prefix, the checker collected 100.9 million spines, down from 113.0 million. Substitution
+visits, intern probe steps and reduction steps were identical. The 269 small Arena cases matched
+the baseline test by test, including both timeouts. Init accepted 57,938 checked declarations
+and matched the same 604 recursors by identity, with three more matching by definitional equality.

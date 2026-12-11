@@ -20,7 +20,7 @@ public enum ExprKind : byte
     /// <summary>Constant. A = NameId, B = index into the level-list table.</summary>
     Const = 4,
 
-    /// <summary>Application. A = function, B = argument.</summary>
+    /// <summary>Application. A = function, B = argument, C = the non-application head.</summary>
     App = 5,
 
     /// <summary>

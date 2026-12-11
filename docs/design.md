@@ -32,12 +32,14 @@ has level parameter, has level metavariable), the loose bound variable range (on
 loose de Bruijn index, zero when closed) and three 32-bit operands. Nodes live in fixed-size blocks,
 so the store grows without copying and the garbage collector never traces into it.
 
-Terms are hash-consed through an open-addressed table of node ids with linear probing and a 70% load
-factor. The key is the tag, the binder info and the three operands. Binder names are kept in a side
-table and are not part of identity, so equal ids mean equal terms up to binder names. Binder info is
-part of identity, and definitional equality does not look at it. Constant level lists, literals and
-binder names live in side tables addressed by index. A parallel array holds, for every node, one
-past the largest free variable id below it.
+Terms are hash-consed through open-addressed tables of node ids with linear probing and a 70% load
+factor. The key uses the tag, binder info and the operands that determine the term. An application
+stores its non-application head in the third word, derived from its function child. A lambda or
+forall stores its binder name in that word, and a let stores its name in a side table. Binder names
+and derived application heads are excluded from the key. Binder info is part of identity, and
+definitional equality does not look at it. Constant level lists and literals live in side tables
+addressed by index. A parallel array, allocated where a node block needs it, holds one past each
+node's largest free variable id.
 
 Flags, the loose range and the largest free variable are computed from the children when a node is
 built, so none of them needs a traversal later.
@@ -82,7 +84,8 @@ must check. Application spines and lambda and pi telescopes are processed with l
 `let` is checked and then inferred by substituting the value. A literal has type `Nat` or `String`,
 the constants of those names in the file.
 
-**Weak head normal form.** `WhnfCore` applies every rule except delta and numeral arithmetic, as
+**Weak head normal form.** Head tests can read the head without walking the application spine.
+`WhnfCore` applies every rule except delta and numeral arithmetic, as
 Lean's `whnf_core` does: zeta; beta with the whole argument list substituted at once; projection
 at the head of an application; iota; projection of a constructor application; the quotient rule.
 With cheap projections, the term a projection projects is itself reduced only with `WhnfCore`.

@@ -331,18 +331,20 @@ public sealed partial class TypeChecker
         // Head first. Iota is attempted on every term weak-head-normalized, and all but a small
         // fraction are not a saturated recursor application at all — the argument list built for
         // those was allocated and discarded.
-        ExprId head = SpineHead(e, out int argCount);
+        ExprId head = _a.AppHead(e);
         if (_a.Kind(head) != ExprKind.Const) return false;
 
         RecursorMeta? rec = FindRecursor(_a.ConstName(head));
-        if (rec is null || argCount < rec.Arity) return false;
+        if (rec is null) return false;
+
+        using Spine args = SpineOf(e);
+        if (args.Count < rec.Arity) return false;
 
         // As many universe levels as the recursor declares, or no reduction (Lean's
         // inductive_reduce_rec makes the same check).
         if (_env.Find(rec.Name) is not { } recInfo || _a.ConstLevels(head).Length != recInfo.LevelParams.Length)
             return false;
 
-        using Spine args = SpineOf(e);
         ExprId major = args[rec.MajorPosition];
 
         // K first, and on the major premise as it stands. For a type such as Eq there is one
@@ -462,9 +464,8 @@ public sealed partial class TypeChecker
 
     private bool IsConstructorApplication(ExprId e)
     {
-        using Spine spine = SpineOf(e);
-        return _a.Kind(spine.Head) == ExprKind.Const
-            && FindConstructor(_a.ConstName(spine.Head)) is not null;
+        ExprId head = _a.AppHead(e);
+        return _a.Kind(head) == ExprKind.Const && FindConstructor(_a.ConstName(head)) is not null;
     }
 
     /// <summary>

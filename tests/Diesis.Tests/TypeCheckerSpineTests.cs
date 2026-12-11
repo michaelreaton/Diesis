@@ -44,15 +44,24 @@ public sealed class TypeCheckerSpineTests
     }
 
     [Fact]
-    public void Deep_application_spines_use_the_bounded_fallback_without_changing_the_term()
+    public void Deep_application_spines_are_collected_only_when_reduction_needs_arguments()
     {
         var f = new Fixture();
+        ExprArena a = f.Arena;
         ExprId head = f.C("head");
         ExprId term = head;
+        ExprId identity = a.Lam(f.N("x"), a.Sort(LevelArena.Zero), a.BVar(0));
+        ExprId reducible = a.App(identity, head);
         for (int i = 0; i < 5_000; i++)
-            term = f.Arena.App(term, f.C($"arg{i}"));
+        {
+            ExprId argument = f.C($"arg{i}");
+            term = a.App(term, argument);
+            reducible = a.App(reducible, argument);
+        }
 
         Assert.Equal(term, f.Checker.Whnf(term));
+        Assert.Equal(0, f.Checker.SpineOfArgs);
+        Assert.Equal(term, f.Checker.Whnf(reducible));
         Assert.True(f.Checker.SpineOfArgs >= 5_000);
     }
 

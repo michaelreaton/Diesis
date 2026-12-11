@@ -422,6 +422,13 @@ public sealed class ExprArena
 
     public ExprId AppArg(ExprId e) => new(Field(e, ExprKind.App).B);
 
+    /// <summary>The leftmost non-application of an application spine, or the term itself.</summary>
+    internal ExprId AppHead(ExprId e)
+    {
+        ref readonly Node node = ref this[e];
+        return node.Tag == ExprKind.App ? new ExprId(node.C) : e;
+    }
+
     /// <summary>Binder type of a lambda or pi.</summary>
     public ExprId BindingDomain(ExprId e)
     {
@@ -542,7 +549,7 @@ public sealed class ExprArena
     private static bool IsNamedBinder(ExprKind tag) => tag is ExprKind.Lam or ExprKind.ForallE;
 
     /// <summary>The third operand as far as identity is concerned.</summary>
-    private static uint KeyC(ExprKind tag, uint c) => IsNamedBinder(tag) ? 0u : c;
+    private static uint KeyC(ExprKind tag, uint c) => tag is ExprKind.LetE or ExprKind.Proj ? c : 0u;
 
     private static uint HashOf(in Node n) => Hash(n.Tag, n.Binder, n.A, n.B, KeyC(n.Tag, n.C));
 
@@ -647,7 +654,7 @@ public sealed class ExprArena
 
     private ExprId AppendNew(ExprKind tag, BinderInfo binder, uint a, uint b, uint c)
     {
-        (ExprTraits flags, uint loose) = Derive(tag, a, b, c);
+        (ExprTraits flags, uint loose) = Derive(tag, a, b, ref c);
         uint maxFVar = DeriveMaxFVar(tag, a, b, c);
 
         var id = new ExprId((uint)_count);
@@ -676,7 +683,7 @@ public sealed class ExprArena
             if (entry == 0) { found = false; return i; }
 
             ref readonly Node n = ref At(entry - 1);
-            if (n.Tag == tag && n.Binder == binder && n.A == a && n.B == b && KeyC(n.Tag, n.C) == keyC)
+            if (n.Tag == tag && n.Binder == binder && n.A == a && n.B == b && KeyC(tag, n.C) == keyC)
             {
                 found = true;
                 return i;
@@ -864,7 +871,7 @@ public sealed class ExprArena
         _ => 0u,
     };
 
-    private (ExprTraits Flags, uint Loose) Derive(ExprKind tag, uint a, uint b, uint c)
+    private (ExprTraits Flags, uint Loose) Derive(ExprKind tag, uint a, uint b, ref uint c)
     {
         switch (tag)
         {
@@ -896,6 +903,7 @@ public sealed class ExprArena
             {
                 ref readonly Node fn = ref At(a);
                 ref readonly Node arg = ref At(b);
+                c = fn.Tag == ExprKind.App ? fn.C : a;
                 return (fn.Flags | arg.Flags, Math.Max(fn.LooseBVars, arg.LooseBVars));
             }
 
