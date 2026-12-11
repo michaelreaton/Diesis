@@ -124,12 +124,17 @@ deterministic work counters went from 285,238,247 to 233,157,063 reduction steps
 before the change, both took 3 minutes 7 seconds and 189 seconds of CPU on the loaded machine
 (458 and 488 MiB peak resident memory).
 
-**Mathlib, Lean 4.36.0** (721,845 declarations, Mathlib revision `fc4f59e5`, the Arena's). One
-complete run, at `45886a5`: rejected. 703,975 declarations checked, 10,838 rejected by the checks
-on inductive types, which reject valid inductive declarations from about declaration 50,000 on
-(present at `185c0ca` as well), none undecided. 5,932 seconds wall clock, 5,679 seconds of CPU
-and 6.7 GiB peak resident memory on the loaded machine; the Arena allows 4,120 seconds. Diesis
-makes no claim about Mathlib until a run is accepted.
+**Mathlib, Lean 4.36.0** (721,845 declarations, Mathlib revision `fc4f59e5`, the Arena's).
+Accepted, in one complete run at `2e000c7` on 11 December 2026: 714,712 definitions, theorems and
+opaque constants checked, 4 axioms, 0 failures, 0 undecided. 7,162 inductive declarations checked;
+of their 7,283 recursors, 7,246 are identical to the exported ones and 37 differ in one binder
+annotation and are definitionally equal. 1 hour 47 minutes wall clock on the loaded machine (6,050
+seconds of checking after loading), 6,277 seconds of CPU and 7.7 GiB peak resident memory. That is
+too slow for the Arena, which allows 4,120 seconds; Lean's kernel takes 3,029 seconds there. The
+slowest declaration, `AlgebraicGeometry.Proj.awayι_comp_map`, took 101 seconds. Earlier runs the
+same week were rejected: until `2e000c7` the checks on inductive types refused valid declarations
+whose indices are hidden behind a definition (43 root failures at `b34260c`; see
+[docs/findings.md](docs/findings.md)).
 
 Earlier results on Lean 4.33 (July and August 2026) are in
 [docs/performance.md](docs/performance.md) and [docs/findings.md](docs/findings.md). They describe
@@ -168,7 +173,9 @@ incomplete. Diesis can therefore accept a universe constraint that Lean's kernel
 
 **Not done or not measured.**
 
-- Mathlib and the Arena's other large tests have not been completed with this kernel.
+- Mathlib is accepted but takes longer than the Arena allows (see above). The Arena's other
+  large tests (`std`, `cslib`, `cedar`, `con-leche`, `navier-stokes-euler`, `reachability`) have
+  not been run with this kernel.
 - The reference checker `Diesis.Ref` has not been run over a full library since the December
   2026 changes.
 - Speed has not been measured on a quiet machine since July 2026. It was about four times slower
@@ -185,8 +192,8 @@ incomplete. Diesis can therefore accept a universe constraint that Lean's kernel
 - **`lean4checker`** re-runs Lean's own kernel on compiled files. It guards against tampering
   with those files and is not a second implementation.
 - **`nanoda`, `lean4lean`, `con-ron`, `con-leche`** are independent checkers shipped with the Lean
-  toolchain. All of them are ahead of Diesis on the Arena's tests except in the count of wrong
-  answers, where `lean4lean` has five on this test set and the others none.
+  toolchain. All of them check Mathlib within the Arena's time limit, which Diesis does not. On
+  the 268 small tests run here their published results are in the table above.
 - **Tenet** is an independent Lean kernel on .NET, also in C#. It checks Mathlib, reads `.olean`
   files, and gives a right answer on every Arena test compared above. Diesis shares no code
   with it. Anyone who needs a .NET checker for Lean today should use Tenet.
