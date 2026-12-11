@@ -899,13 +899,32 @@ public sealed partial class TypeChecker
     /// Replaces universe parameters throughout a term.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// Skips subterms flagged as containing no level parameter, which is the common case for
     /// monomorphic constants.
+    /// </para>
+    /// <para>
+    /// Also returns the term itself when every parameter is given as itself, as when a
+    /// declaration with universe parameters <c>u v</c> uses a constant declared with the same
+    /// names at <c>.{u, v}</c>. On the first 100,000 declarations of Mathlib that was 366,344
+    /// substitutions and 11% of the nodes rebuilt for universes. The rebuild would give back
+    /// the same id: each parameter maps to itself, and every node is rebuilt from the same
+    /// children by the constructor that made it, which hash-conses. The universe constructors
+    /// simplify (<c>max a a</c> to <c>a</c>, and the like), but only on shapes no existing node
+    /// has, since each was either made by the same constructor or, for a normalised maximum,
+    /// from distinct non-zero parts; <c>Level_substitution_by_the_parameters_themselves_is_the_identity</c>
+    /// in the tests rebuilds such terms the long way and compares.
+    /// </para>
     /// </remarks>
-    private ExprId InstantiateLevelsIn(ExprId e, NameId[] ps, ReadOnlySpan<LevelId> args)
+    internal ExprId InstantiateLevelsIn(ExprId e, NameId[] ps, ReadOnlySpan<LevelId> args)
     {
         if (ps.Length == 0) return e;
         if ((_a.Flags(e) & ExprTraits.HasLevelParam) == 0) return e;
+        if (IsIdentityLevelSubstitution(ps, args))
+        {
+            LevelInstantiationIdentities++;
+            return e;
+        }
 
         LevelInstantiationCalls++;
         bool outermost = _levelSubstDepth++ == 0;
@@ -931,6 +950,18 @@ public sealed partial class TypeChecker
 
     /// <inheritdoc cref="LevelInstantiationCalls"/>
     public long LevelInstantiationSteps { get; private set; }
+
+    /// <summary>Substitutions that gave every universe parameter as itself, and so did nothing.</summary>
+    public long LevelInstantiationIdentities { get; private set; }
+
+    private bool IsIdentityLevelSubstitution(NameId[] ps, ReadOnlySpan<LevelId> args)
+    {
+        if (args.Length != ps.Length) return false;
+        for (int i = 0; i < ps.Length; i++)
+            if (_lv.Kind(args[i]) != LevelKind.Param || _lv.ParamName(args[i]) != ps[i])
+                return false;
+        return true;
+    }
 
     /// <summary>
     /// Results for subterms already rebuilt in the current level substitution.

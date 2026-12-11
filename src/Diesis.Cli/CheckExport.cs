@@ -1218,7 +1218,8 @@ public static class CheckExport
         Console.WriteLine($"  WORK: fuel burned {tc.FuelBurned:N0}, universe level steps {tc.LevelSteps:N0}");
         Console.WriteLine($"  WORK: level instantiation {tc.LevelInstantiationSteps:N0} steps over " +
                           $"{tc.LevelInstantiationCalls:N0} calls " +
-                          $"({(tc.LevelInstantiationCalls == 0 ? 0 : (double)tc.LevelInstantiationSteps / tc.LevelInstantiationCalls):F0}/call)");
+                          $"({(tc.LevelInstantiationCalls == 0 ? 0 : (double)tc.LevelInstantiationSteps / tc.LevelInstantiationCalls):F0}/call), " +
+                          $"{tc.LevelInstantiationIdentities:N0} by the parameters themselves");
 
         long instSteps = Subst.StepsInstantiate + Subst.StepsInstantiate1;
         long instWork = Subst.InstantiateSubstituted + Subst.InstantiateRenumbered;
