@@ -12,6 +12,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Real Lean 4.36 exports for the gate tests; see fixtures/gate/README.md. -->
+    <None Include="..\fixtures\gate\*.ndjson" Link="fixtures\gate\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Diesis.Cli\Diesis.Cli.csproj" />
     <ProjectReference Include="..\..\src\Diesis.Core\Diesis.Core.csproj" />
     <ProjectReference Include="..\..\src\Diesis.Load\Diesis.Load.csproj" />

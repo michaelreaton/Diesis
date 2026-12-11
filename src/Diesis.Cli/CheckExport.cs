@@ -59,6 +59,14 @@ public static class CheckExport
     public const int ExitInternalError = 70;
 
     /// <summary>
+    /// Refused by the gate's policy: the kernel accepted every declaration, but a target is
+    /// missing, is of another kind, states something else or depends on an axiom that is not
+    /// allowed; or the manifest given cannot be used. Produced only when gate options are
+    /// given, never by a plain check, and never to be read as accepted.
+    /// </summary>
+    public const int ExitRefused = 3;
+
+    /// <summary>
     /// Called with each declaration's name just before it is checked. Tests use it to raise a
     /// fault inside the per-declaration check, which no valid kernel path does on purpose.
     /// </summary>
@@ -350,7 +358,7 @@ public static class CheckExport
     /// worker would end the process with the runtime's own status and no explanation.
     /// </para>
     /// </remarks>
-    public static int Run(string path, int reportTop, IResourceBudget? resourceBudget = null)
+    public static int Run(string path, int reportTop, IResourceBudget? resourceBudget = null, GateOptions? gate = null)
     {
         int exit = ExitInternalError;
         System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
@@ -359,7 +367,7 @@ public static class CheckExport
             {
                 try
                 {
-                    exit = RunCore(path, reportTop, resourceBudget);
+                    exit = RunCore(path, reportTop, resourceBudget, gate);
                 }
                 catch (Exception ex)
                 {
@@ -504,10 +512,17 @@ public static class CheckExport
         return ok ? settings : null;
     }
 
-    private static int RunCore(string path, int reportTop, IResourceBudget? resourceBudget)
+    private static int RunCore(string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions)
     {
         if (ReadLimitSettings(Console.Error) is not { } limits)
             return ExitUsage;
+
+        Gate? gate = null;
+        if (gateOptions is not null)
+        {
+            gate = Gate.Prepare(gateOptions, path, out int refusal);
+            if (gate is null) return refusal;
+        }
 
         string traced = Environment.GetEnvironmentVariable("DIESIS_TRACE") ?? "";
 
@@ -547,6 +562,7 @@ public static class CheckExport
 
         var env = new Env();
         var tc = new TypeChecker(env, file.Exprs, resourceBudget);
+        gate?.Attach(file, env, tc);
 
         // Nat and String literals are typed at these constants. FromParts interns, so this
         // resolves to the ids the export already created rather than making new ones.
@@ -780,7 +796,10 @@ public static class CheckExport
             {
                 BeforeDeclarationForTesting?.Invoke(declarationName);
 
-                switch (decl)
+                // A declaration the manifest vouches for is admitted without its check; every
+                // other one goes to the kernel below.
+                if (gate is not null && gate.TryAdmit(decl)) { }
+                else switch (decl)
                 {
                     case ExportedAxiom ax:
                         tc.AddDeclaration(ConstantKind.Axiom, ax.Name, ax.LevelParams, ax.Type, null);
@@ -979,6 +998,8 @@ public static class CheckExport
                         break;
                     }
                 }
+
+                gate?.Admitted(decl);
             }
             catch (BudgetExceededException ex)
             {
@@ -1118,7 +1139,7 @@ public static class CheckExport
 
         sw.Stop();
 
-        int total = assumed + checkedOk + failed + budget;
+        int total = assumed + checkedOk + failed + budget + (gate?.AdmittedFromManifest ?? 0);
         Console.WriteLine($"Checked   {checkedOk,7:N0}   definitions, theorems, opaques and quotient constants verified");
         Console.WriteLine($"Assumed   {assumed,7:N0}   axioms, admitted once their type was checked");
         Console.WriteLine($"Failed    {failed,7:N0}");
@@ -1366,7 +1387,7 @@ public static class CheckExport
         int undecided = budget + (failed - rejected) + unprocessed;
         int exitCode = ExitCodeFor(rejected, undecided);
         Console.WriteLine();
-        Console.WriteLine(exitCode switch
+        string verdictLine = exitCode switch
         {
             ExitAccepted => "VERDICT   accepted: every declaration was checked",
             ExitRejected => $"VERDICT   rejected: {rejected:N0} declaration(s) are not valid",
@@ -1377,7 +1398,10 @@ public static class CheckExport
                         ? $"{failed - rejected:N0} failed after an unchecked declaration" : null,
                     unprocessed > 0 ? $"{unprocessed:N0} were not reached" : null,
                 }.Where(static part => part is not null)),
-        });
+        };
+        if (gate is not null)
+            return gate.Conclude(exitCode, verdictLine, checkedOk, assumed, failed, budget + (failed - rejected), unprocessed);
+        Console.WriteLine(verdictLine);
         return exitCode;
     }
 

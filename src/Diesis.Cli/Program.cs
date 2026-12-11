@@ -19,7 +19,9 @@ namespace Diesis.Cli;
 /// by a check that ran to its end. Every other outcome uses a status from the sysexits range
 /// so that no caller can read it as a verdict: <see cref="CheckExport.ExitUsage"/> (64),
 /// <see cref="CheckExport.ExitNoInput"/> (66), <see cref="CheckExport.ExitInternalError"/> (70)
-/// and <see cref="ResourceGuard.ResourceLimitExitCode"/> (75).
+/// and <see cref="ResourceGuard.ResourceLimitExitCode"/> (75). A run with gate options can also
+/// end with <see cref="CheckExport.ExitRefused"/> (3): the kernel accepted the file and the
+/// policy refused it.
 /// </para>
 /// </remarks>
 public static class Program
@@ -28,13 +30,29 @@ public static class Program
     {
         ArgumentNullException.ThrowIfNull(args);
 
-        if (args.Length > 1 && args[0] == "--check-export")
+        if (args.Length == 2 && args[0] == "--check-export")
             return RunGuarded(args[1], budget => CheckExport.Run(args[1], reportTop: 10, resourceBudget: budget));
+
+        if (args.Length > 2 && args[0] == "--check-export")
+        {
+            // Gate options: targets, an axiom policy, a JSON report, a manifest. A plain check
+            // takes none and is unchanged.
+            if (GateOptions.Parse(args.AsSpan(2), Console.Error) is not { } gate)
+            {
+                Console.Error.WriteLine(GateOptions.Usage);
+                return CheckExport.ExitUsage;
+            }
+            int exit = RunGuarded(args[1], budget => CheckExport.Run(args[1], reportTop: 10, resourceBudget: budget, gate: gate));
+            if (gate.JsonPath is not null && !gate.ReportWritten)
+                Gate.WriteBareReport(gate, exit, $"the run ended with exit status {exit} before the gate judged it; the output says why");
+            return exit;
+        }
 
         if (args.Length > 2 && args[0] == "--show")
             return RunGuarded(args[1], budget => ShowConstant.Run(args[1], args[2..], budget));
 
         Console.Error.WriteLine("usage: diesis --check-export <export.ndjson>");
+        Console.Error.WriteLine(GateOptions.Usage);
         Console.Error.WriteLine("       diesis --show <export.ndjson> <Name>...");
         return CheckExport.ExitUsage;
     }

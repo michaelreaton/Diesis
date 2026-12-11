@@ -38,19 +38,52 @@ dotnet src/Diesis.Cli/bin/Release/net11.0/diesis.dll --check-export <file.ndjson
 ```
 
 The input must be `lean4export` format 3.1.0. When the check runs to its end, the last line of
-output is `VERDICT accepted`, `rejected` or `declined`, and the exit code follows the Lean Kernel
-Arena's convention. Every other outcome has a status from the `sysexits` range, so it cannot be
-read as a verdict, and prints no `VERDICT` line:
+output is `VERDICT accepted`, `rejected` or `declined` (or, with gate options, `refused`), and the
+exit code follows the Lean Kernel Arena's convention. Every other outcome has a status from the
+`sysexits` range, so it cannot be read as a verdict, and prints no `VERDICT` line:
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Accepted: every declaration was checked. |
 | 1 | Rejected: the kernel found a declaration ill-typed, or the file is not a well-formed export (bad JSON, a record cut short). |
 | 2 | Declined: no verdict. A declaration ran into a limit the caller set or the stack (see below), or the file is not in a format this checker reads (unknown format version, no header), or it has more distinct terms than the term table holds (2^30 − 1). |
+| 3 | Refused: only with gate options (below). The kernel accepted every declaration and a target broke the policy, or the manifest given cannot be used. |
 | 64 | The command line was not understood. |
 | 66 | The input file could not be opened or read. |
 | 70 | Internal error: the checker itself failed. The declaration being checked and the exception are printed. A defect to report, never a verdict. |
 | 75 | The run stopped on memory: the ceiling set with `DIESIS_MEMORY_LIMIT_BYTES`, or the machine's. No verdict. (Until 10 December 2026 this was 70.) |
+
+### Gate options
+
+Options after the file name ask, for named declarations, what a caller needs beyond "every
+declaration is well typed". A plain `--check-export <file>` takes none and is unchanged.
+
+```
+# what does mid_in_range rest on, and what does it state?
+diesis --check-export closure.ndjson --target mid_in_range
+# refuse any target that rests on an axiom other than the three standard ones
+diesis --check-export cert.ndjson --target ExampleProof.correctness --allow-axioms propext,Quot.sound,Classical.choice
+# the target must be this theorem, stating exactly this
+diesis --check-export cert.ndjson --expect-statement ExampleProof.correctness=<64 hex digits>
+# a declaration of another kind
+diesis --check-export cert.ndjson --expect-kind Extracted.program=definition
+# allow an axiom of your own, pinned by its statement
+diesis --check-export cert.ndjson --target T --allow-axioms propext,myAx=<64 hex digits>
+# every theorem in the file, and a JSON report
+diesis --check-export cert.ndjson --all-theorems --allow-axioms propext,Quot.sound --json report.json
+# check a base once and record what was checked; later, check a certificate against it
+diesis --check-export base.ndjson --write-manifest base.manifest.json
+diesis --check-export cert.ndjson --manifest base.manifest.json --manifest-sha256 <64 hex digits> --target T
+```
+
+For each target the gate prints its kind, its statement fingerprint (SHA-256 over its type and
+universe parameters, independent of the export's numbering) and the axioms it rests on, computed
+as Lean's `#print axioms` computes them. A target must exist and, unless `--expect-kind` says
+otherwise, be a theorem. An allowed axiom must have the statement Lean gives it (built in for the
+three standard axioms; `NAME=SHA256` for any other). With a manifest, the definitions, theorems,
+opaque constants and axioms whose content fingerprint it lists are admitted without being checked,
+everything else is checked, and the last line says how many of each. Definitions, the soundness
+argument and its assumptions are in [docs/design.md](docs/design.md#9-the-gate-axiom-report-fingerprints-and-manifests).
 
 ## Measured results
 
@@ -177,6 +210,15 @@ other checkers validate these definitions first, and Diesis should.
 **Universe levels.** Level inequality is decided completely, where Lean's comparison is
 incomplete. Diesis can therefore accept a universe constraint that Lean's kernel rejects.
 
+**The gate is only as sound as the kernel under it.** The axiom report, the statement
+fingerprints and the manifest all assume the kernel's verdict: a kernel that accepts an ill-typed
+declaration makes a refusal-free gate run worthless too. A manifest carries a verdict from one run
+to another only for the same build of the kernel, and admits only definitions, theorems, opaque
+constants and axioms; inductive and quotient declarations are always checked. The axiom report
+walks the same edges as Lean 4.36's `CollectAxioms`, computes reachability exactly where Lean's
+walk can stop early on a cycle, and so could list more axioms than Lean, never fewer. No such case
+has been seen.
+
 **Not done or not measured.**
 
 - Speed. Every library fits the Arena's limit on this machine. The least room is on
@@ -220,6 +262,8 @@ accordingly: the measurements above are the evidence there is.
 | [docs/findings.md](docs/findings.md) | Seven defects and differences found while scaling over Lean 4.33 libraries, July and August 2026 |
 | [docs/calibration.md](docs/calibration.md) | How the adversarial unit tests are written and checked |
 | [docs/performance.md](docs/performance.md) | Speed and memory against Lean's kernel as measured in July and December 2026 |
+| [docs/dotnet-gate.md](docs/dotnet-gate.md) | Checking a .NET method's Lean certificate with the gate: what is shown, what is trusted |
+| [examples/dotnet-gate](examples/dotnet-gate) | The re-runnable demonstration behind it |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Build rules and conventions |
 
 ## Licence

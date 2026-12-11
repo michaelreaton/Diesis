@@ -93,6 +93,25 @@ public sealed class NameTable
         return id;
     }
 
+    /// <summary>
+    /// The last component of a name and the name it extends: a string component in
+    /// <paramref name="str"/>, or a numeric one in <paramref name="num"/> with
+    /// <paramref name="str"/> null. False for the anonymous root, which has no component.
+    /// </summary>
+    /// <remarks>
+    /// The structure, unlike <see cref="Format"/>, identifies a name: <c>a.b</c> written as two
+    /// components and «a.b» written as one format alike.
+    /// </remarks>
+    public bool TryDecompose(NameId id, out NameId prefix, out string? str, out long num)
+    {
+        CheckId(id);
+        Entry e = _entries[id.Value];
+        prefix = e.Prefix;
+        str = e.Str;
+        num = e.Num;
+        return !id.IsAnonymous;
+    }
+
     /// <summary>Renders the dotted form. For diagnostics only — never for identity.</summary>
     public string Format(NameId id)
     {
