@@ -217,7 +217,8 @@ to another only for the same build of the kernel, and admits only definitions, t
 constants and axioms; inductive and quotient declarations are always checked. The axiom report
 walks the same edges as Lean 4.36's `CollectAxioms`, computes reachability exactly where Lean's
 walk can stop early on a cycle, and so could list more axioms than Lean, never fewer. No such case
-has been seen.
+has been seen. The gate's code has been tested by its author and read in part during merging; it
+has not had an independent review.
 
 **Not done or not measured.**
 
