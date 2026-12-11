@@ -205,7 +205,7 @@ public sealed class ExportReader
             if (r.TokenType == JsonTokenType.EndObject) break;
             if (r.TokenType != JsonTokenType.PropertyName) { r.Skip(); continue; }
 
-            string prop = r.GetString()!;
+            string prop = PropertyName(ref r);
             if (prop is "in" or "il" or "ie") sawIndex = true;
             RecordKind k = ClassifyProperty(prop);
             if (k != RecordKind.Unknown)
@@ -865,9 +865,41 @@ public sealed class ExportReader
         if (r.TokenType != JsonTokenType.PropertyName)
             throw Error(ExportErrorCode.MalformedJson, $"Expected a property name, found {r.TokenType}.");
 
-        prop = r.GetString()!;
+        prop = PropertyName(ref r);
         return true;
     }
+
+    /// <summary>
+    /// The current property name, decoded once per distinct spelling rather than once per
+    /// occurrence.
+    /// </summary>
+    /// <remarks>
+    /// Every line is parsed twice and an export uses a few dozen property names, so decoding
+    /// each occurrence into a new string was most of the reader's allocation. A slot is
+    /// trusted only when its bytes equal the current ones, so a collision costs a decode and
+    /// never a wrong name; an escaped name is always decoded, since its raw bytes are not its
+    /// text.
+    /// </remarks>
+    private string PropertyName(ref Utf8JsonReader r)
+    {
+        if (r.ValueIsEscaped || r.HasValueSequence) return r.GetString()!;
+
+        ReadOnlySpan<byte> raw = r.ValueSpan;
+        uint hash = 2166136261;
+        foreach (byte b in raw) hash = (hash ^ b) * 16777619;
+
+        ref PropertyNameSlot slot = ref _propertyNames[hash & (PropertyNameSlots - 1)];
+        if (slot.Text is not null && raw.SequenceEqual(slot.Utf8)) return slot.Text;
+
+        string text = r.GetString()!;
+        slot = new PropertyNameSlot(raw.ToArray(), text);
+        return text;
+    }
+
+    private readonly record struct PropertyNameSlot(byte[] Utf8, string Text);
+
+    private const int PropertyNameSlots = 256;
+    private readonly PropertyNameSlot[] _propertyNames = new PropertyNameSlot[PropertyNameSlots];
 
     private void ExpectStartObject(ref Utf8JsonReader r)
     {
