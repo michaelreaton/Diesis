@@ -79,7 +79,9 @@ public readonly record struct CacheRetention(
     long MaxDefEqEntries,
     long MaxConstLevelEntries,
     long Evictions,
-    long LocalContextCapacity = 0)
+    long LocalContextCapacity = 0,
+    long InferOnlyEntries = 0,
+    long InferOnlyCapacity = 0)
 {
     private const int SimpleEntryBytes = 20;
     private const int PairEntryBytes = 24;
@@ -89,14 +91,15 @@ public readonly record struct CacheRetention(
     public long WhnfBytes => Estimate(WhnfCapacity, SimpleEntryBytes);
     public long InferBytes => Estimate(InferCapacity, SimpleEntryBytes);
     public long DefEqBytes => Estimate(DefEqCapacity, PairEntryBytes);
-    public long ConstLevelBytes => Estimate(ConstLevelCapacity, PairEntryBytes);
+    public long ConstLevelBytes => Estimate(ConstLevelCapacity, SimpleEntryBytes);
+    public long InferOnlyBytes => Estimate(InferOnlyCapacity, SimpleEntryBytes);
     public long LocalContextBytes => checked(LocalContextCapacity * ExprIdBytes);
 
     public long TrackedBytes => checked(
-        WhnfBytes + InferBytes + DefEqBytes + ConstLevelBytes + LocalContextBytes);
+        WhnfBytes + InferBytes + InferOnlyBytes + DefEqBytes + ConstLevelBytes + LocalContextBytes);
 
     public long TotalEntries => checked(
-        WhnfEntries + InferEntries + DefEqEntries + ConstLevelEntries);
+        WhnfEntries + InferEntries + InferOnlyEntries + DefEqEntries + ConstLevelEntries);
 
     public long MaxEntries => Math.Max(
         Math.Max(MaxWhnfEntries, MaxInferEntries),
@@ -266,7 +269,9 @@ public sealed partial class TypeChecker
         _maxDefEqCacheEntries,
         _maxConstLevelCacheEntries,
         CacheEvictions,
-        _fvarTypes.Capacity);
+        _fvarTypes.Capacity,
+        _inferOnlyCache.Count,
+        _inferOnlyCache.EnsureCapacity(0));
 
     /// <summary>
     /// Prepares one memo insertion without allowing a dictionary to grow beyond its deterministic
@@ -932,7 +937,7 @@ public sealed partial class TypeChecker
 
     // ---- inference -------------------------------------------------------
 
-    /// <summary>Infers the type of a term.</summary>
+    /// <summary>Infers the type of a term, checking that the term is well typed.</summary>
     public ExprId Infer(ExprId e)
     {
         if (_inferCache.TryGetValue(e.Value, out ExprId cached))
@@ -942,11 +947,69 @@ public sealed partial class TypeChecker
         }
 
         InferCacheMisses++;
-        ExprId result = InferCore(e);
+        ExprId result = InferCore(e, inferOnly: false);
         PrepareCacheInsert(ref _inferCache, ref _maxInferCacheEntries);
         _inferCache[e.Value] = result;
         return result;
     }
+
+    /// <summary>
+    /// Infers the type of a term without checking it: Lean's <c>infer_type</c>, that is
+    /// <c>infer_type_core(e, infer_only = true)</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Arguments are not compared with the domains they are passed to, the domains of lambdas
+    /// and the type and value of a <c>let</c> are not checked. The contract is Lean's: if the
+    /// term is well typed, the type returned is its type. It is used where Lean uses it, inside
+    /// reduction and definitional equality (proof irrelevance, eta, structure eta, unit-like
+    /// types, <see cref="IsProp"/>, the K rule and structure eta on a major premise), whose
+    /// terms come from terms already checked. The type and value of every declaration are
+    /// still checked in full with <see cref="Infer"/>.
+    /// </para>
+    /// <para>
+    /// Both modes run <see cref="InferCore"/>, which builds the same type in both and differs
+    /// only in the checks it makes, so a type found by checking is also the answer here and is
+    /// taken from the checking cache. The converse does not hold: a type found here certifies
+    /// nothing, so it has its own cache, as in Lean (<c>m_infer_type[2]</c>), and checking never
+    /// reads it.
+    /// </para>
+    /// </remarks>
+    private ExprId InferOnly(ExprId e)
+    {
+        if (!UseInferOnly) return Infer(e);
+
+        if (_inferCache.TryGetValue(e.Value, out ExprId cached)
+            || _inferOnlyCache.TryGetValue(e.Value, out cached))
+        {
+            InferOnlyCacheHits++;
+            return cached;
+        }
+
+        InferOnlyCacheMisses++;
+        ExprId result = InferCore(e, inferOnly: true);
+        PrepareCacheInsert(ref _inferOnlyCache, ref _maxInferOnlyCacheEntries);
+        _inferOnlyCache[e.Value] = result;
+        return result;
+    }
+
+    private ExprId Infer(ExprId e, bool inferOnly) => inferOnly ? InferOnly(e) : Infer(e);
+
+    /// <summary>
+    /// Whether inference inside reduction and definitional equality skips the checks, as
+    /// Lean's does. On by default; off (<c>DIESIS_INFERONLY=0</c>) checks there too, which is
+    /// what Diesis did before, so the two can be compared inside one binary.
+    /// </summary>
+    public bool UseInferOnly { get; set; } = true;
+
+    private Dictionary<uint, ExprId> _inferOnlyCache = [];
+    private long _maxInferOnlyCacheEntries;
+
+    /// <inheritdoc cref="WhnfCacheHits"/>
+    public long InferOnlyCacheHits { get; private set; }
+
+    /// <inheritdoc cref="WhnfCacheHits"/>
+    public long InferOnlyCacheMisses { get; private set; }
 
     /// <summary>
     /// Compares an argument's type with the domain it is passed to. An argument of the form
@@ -963,7 +1026,7 @@ public sealed partial class TypeChecker
         finally { _eagerReduce = false; }
     }
 
-    private ExprId InferCore(ExprId e)
+    private ExprId InferCore(ExprId e, bool inferOnly)
     {
         InferCoreCalls++;
         Burn();
@@ -1002,7 +1065,7 @@ public sealed partial class TypeChecker
                 // The spine is walked iteratively: a long application would otherwise recurse
                 // once per argument, and real proof terms apply constants to many arguments.
                 using Spine spine = SpineOf(e);
-                ExprId type = Infer(spine.Head);
+                ExprId type = Infer(spine.Head, inferOnly);
                 int i = 0;
                 while (i < spine.Count)
                 {
@@ -1020,11 +1083,14 @@ public sealed partial class TypeChecker
                     ExprId cur = fnType;
                     while (i < spine.Count && _a.Kind(cur) == ExprKind.ForallE)
                     {
-                        ExprId expected = InstantiateRev(_a.BindingDomain(cur), applied);
-                        ExprId actual = Infer(spine[i]);
-                        if (!ArgumentTypeMatches(spine[i], actual, expected))
-                            throw new TypeCheckException(
-                                $"Argument {i} has the wrong type.", _a, expected, actual);
+                        if (!inferOnly)
+                        {
+                            ExprId expected = InstantiateRev(_a.BindingDomain(cur), applied);
+                            ExprId actual = Infer(spine[i]);
+                            if (!ArgumentTypeMatches(spine[i], actual, expected))
+                                throw new TypeCheckException(
+                                    $"Argument {i} has the wrong type.", _a, expected, actual);
+                        }
 
                         applied.Add(spine[i]);
                         cur = _a.BindingBody(cur);
@@ -1060,7 +1126,7 @@ public sealed partial class TypeChecker
                 while (_a.Kind(cur) == ExprKind.Lam)
                 {
                     ExprId dom = InstantiateRev(_a.BindingDomain(cur), locals);
-                    EnsureSort(dom);
+                    if (!inferOnly) EnsureSort(dom);
 
                     ExprId local = PushLocal(dom);
                     names.Add(_a.BinderName(cur));
@@ -1073,7 +1139,7 @@ public sealed partial class TypeChecker
                 }
 
                 Span<uint> ids = CollectionsMarshal.AsSpan(fvars);
-                ExprId result = Subst.Abstract(_a, Infer(InstantiateRev(cur, locals)), ids);
+                ExprId result = Subst.Abstract(_a, Infer(InstantiateRev(cur, locals), inferOnly), ids);
 
                 // Each domain was instantiated with the free variables of the binders outside
                 // it, so it is abstracted against exactly that prefix — which is what the
@@ -1099,12 +1165,12 @@ public sealed partial class TypeChecker
                 while (_a.Kind(cur) == ExprKind.ForallE)
                 {
                     ExprId dom = InstantiateRev(_a.BindingDomain(cur), locals);
-                    levels.Add(EnsureSort(dom));
+                    levels.Add(EnsureSort(dom, inferOnly));
                     locals.Add(PushLocal(dom));
                     cur = _a.BindingBody(cur);
                 }
 
-                LevelId level = EnsureSort(InstantiateRev(cur, locals));
+                LevelId level = EnsureSort(InstantiateRev(cur, locals), inferOnly);
 
                 // imax is what makes Prop impredicative: a forall landing in Prop stays in
                 // Prop no matter how large its domain. Folded outwards so the nesting matches
@@ -1117,14 +1183,17 @@ public sealed partial class TypeChecker
 
             case ExprKind.LetE:
             {
-                ExprId type = _a.LetType(e);
-                EnsureSort(type);
+                if (!inferOnly)
+                {
+                    ExprId type = _a.LetType(e);
+                    EnsureSort(type);
 
-                ExprId valueType = Infer(_a.LetValue(e));
-                if (!IsDefEq(valueType, type))
-                    throw new TypeCheckException("A let binding's value does not match its declared type.");
+                    ExprId valueType = Infer(_a.LetValue(e));
+                    if (!IsDefEq(valueType, type))
+                        throw new TypeCheckException("A let binding's value does not match its declared type.");
+                }
 
-                return Infer(Subst.Instantiate1(_a, _a.LetBody(e), _a.LetValue(e)));
+                return Infer(Subst.Instantiate1(_a, _a.LetBody(e), _a.LetValue(e)), inferOnly);
             }
 
             case ExprKind.Lit:
@@ -1138,7 +1207,7 @@ public sealed partial class TypeChecker
             }
 
             case ExprKind.Proj:
-                return InferProj(e);
+                return InferProj(e, inferOnly);
 
             default:
                 throw new TypeCheckException($"Cannot infer the type of kind {_a.Kind(e)}.");
@@ -1156,9 +1225,9 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>Infers a term's type and requires it to be a universe, returning that universe.</summary>
-    private LevelId EnsureSort(ExprId e)
+    private LevelId EnsureSort(ExprId e, bool inferOnly = false)
     {
-        ExprId type = Whnf(Infer(e));
+        ExprId type = Whnf(Infer(e, inferOnly));
         if (_a.Kind(type) != ExprKind.Sort)
             throw new TypeCheckException("Expected a type.");
         return _a.SortLevel(type);
@@ -1282,7 +1351,7 @@ public sealed partial class TypeChecker
         result = default;
 
         ExprId type;
-        try { type = Whnf(Infer(e)); }
+        try { type = Whnf(InferOnly(e)); }
         catch (TypeCheckException) { return false; }
 
         if (_a.Kind(type) != ExprKind.ForallE) return false;
@@ -1306,7 +1375,7 @@ public sealed partial class TypeChecker
     {
         try
         {
-            ExprId sort = Whnf(Infer(type));
+            ExprId sort = Whnf(InferOnly(type));
             return _a.Kind(sort) == ExprKind.Sort && _lv.IsZero(_lv.Normalize(_a.SortLevel(sort)));
         }
         catch (TypeCheckException) { return false; }
@@ -1526,6 +1595,7 @@ public sealed partial class TypeChecker
         EmptyCache(ref _defEqCache);
         _argumentFailures.Clear();
         EmptyCache(ref _inferCache);
+        EmptyCache(ref _inferOnlyCache);
         EmptyCache(ref _constLevelCache);
         _fvarTypes.Clear();
         if (_fvarTypes.Capacity > LocalContextTrimThreshold)
