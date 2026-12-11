@@ -190,7 +190,7 @@ differ per runtime.
 
 ### F-004 — The normalize-both-sides fallback buys 5,928 declarations and costs 4
 
-**Class:** UNDER-SPECIFIED (a strategy choice, not a rule) · **Judged against:** measurement · **Recorded:** 29 and 30 July 2026 · **Status:** repaired for the unary family on 30 July 2026 (fa05d5e); the guards it relies on are calibrated guesses and are still in the kernel
+**Class:** UNDER-SPECIFIED (a strategy choice, not a rule) · **Judged against:** measurement · **Recorded:** 29 and 30 July 2026 · **Status:** repaired for the unary family on 30 July 2026 (fa05d5e); the guards it relies on are calibrated guesses and are still in the kernel. Superseded on 10 December 2026 (2f3bc49): see the note at the end of this entry
 
 Definitional equality in Lean is not decidable in practice, so every kernel decides a sound
 underapproximation of it. This is a setting that moves *which* one, with both sides measured.
@@ -338,6 +338,34 @@ That is the same shape as [F-002](#f-002--large-elimination-admitted-a-field-bur
 
 *Discovered by printing the term rather than reasoning about it: the producer was guessed to be a
 constant, then a literal, and is a recursor application.*
+
+#### 10 December 2026: the strategy replaced, and the guards removed
+
+The question left open above, why Lean's kernel never starts the 2^31-step walk, was answered by
+reading its source (`type_checker.cpp` of Lean 4.36.0) rather than by assuming. Lean's
+`is_def_eq_core` tries proof irrelevance before any unfolding and treats its answer as final; it
+orders lazy delta by the reducibility hints the export carries, and unfolds both sides on equal
+heights; it computes numeral arithmetic in `whnf` and, inside a comparison, only on terms without
+free variables; and it has no normalise-both-sides fallback. Diesis differed on all four. Since
+commit `2f3bc49` it follows that order, and the fallback, its depth limit of four, `MaxNatChain`,
+`MaxNatExpansions` and the `Nat.add` literal-tail shortcut are gone, with the counters and the
+driver rule that reported a failure after a guard as undecided.
+
+Measured the same day on `Init` of Lean 4.36.0, at `b34260c` and at `f4e8214`:
+
+| | `b34260c` (with the guards) | `f4e8214` (without) |
+|---|---|---|
+| Checked | 57,938 | 57,938 |
+| Failed, undecided | 0, 0 | 0, 0 |
+| `Int32.instRxcHasSize_eq` | 11,930,220 steps, 11.1 s | 1,686 steps, 2 ms |
+| fuel burned | 285,238,247 | 233,157,063 |
+| traversal steps | 663,692,074 | 501,548,323 |
+| CPU time | 284 s | 168 s |
+| peak resident memory | 960 MiB | 518 MiB |
+
+On the Lean Kernel Arena tests run locally (268, 180 seconds each) the declined count went from 9
+to 3 with no wrong answer. Whether Mathlib's `Char.all._proof_1`, which needed 57,371 numeral
+expansions under the old strategy, still checks has not been measured.
 
 ---
 

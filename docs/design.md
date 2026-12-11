@@ -8,18 +8,18 @@ that were planned and not built are listed once, at the end. Measured results ar
 
 | Project | Lines | Role | Trust |
 |---|---|---|---|
-| `src/Diesis.Core` | 8,585 | Term and level storage, substitution, the type checker, inductive types, recursors, the environment | A bug here can accept a false theorem |
+| `src/Diesis.Core` | 8,346 | Term and level storage, substitution, the type checker, inductive types, recursors, the environment | A bug here can accept a false theorem |
 | `src/Diesis.Load` | 2,238 | Reader for `lean4export` NDJSON | Builds the terms the kernel checks. A reader bug can change what is checked, and the kernel re-checks everything it is handed |
-| `src/Diesis.Cli` | 3,041 | The `diesis` executable: runs a file through the kernel, compares recursors, reports the verdict | Decides the exit code, so it is trusted for the verdict on a file |
-| `src/Diesis.Ref` | 733 | A second, naive checker used to cross-check Core | Not trusted, and shares Core's inductive metadata |
-| `tests/Diesis.Tests` | 8,183 | xUnit tests, 308 test methods | Not trusted |
+| `src/Diesis.Cli` | 2,965 | The `diesis` executable: runs a file through the kernel, compares recursors, reports the verdict | Decides the exit code, so it is trusted for the verdict on a file |
+| `src/Diesis.Ref` | 737 | A second, naive checker used to cross-check Core | Not trusted, and shares Core's inductive metadata |
+| `tests/Diesis.Tests` | 8,786 | xUnit tests, 324 test methods | Not trusted |
 | `bench/Diesis.Bench` | | BenchmarkDotNet microbenchmarks of the arena | Not trusted |
 
 Line counts are physical lines of every `.cs` file outside `bin` and `obj`, comments and blank lines
-included (`cat | wc -l`). About 750 lines of `Diesis.Load` (the nested recursor plan and container
-certificate classes) and the method `AddTrustedFamily` in Core belong to an older way of handling
-nested inductives. The checking path no longer calls them. Only the `--show-inductive-block`
-diagnostic command and their own tests do.
+included (`cat | wc -l`), counted on 10 December 2026 at commit `f4e8214`. About 750 lines of
+`Diesis.Load` (the nested recursor plan and container certificate classes) and the method
+`AddTrustedFamily` in Core belong to an older way of handling nested inductives. The checking path
+no longer calls them. Only the `--show-inductive-block` diagnostic command and their own tests do.
 
 All projects target `net11.0`, with the SDK pinned in `global.json`. Core, Load, Ref and Cli have no
 package references. Tests reference xUnit and the .NET test SDK, and Bench references BenchmarkDotNet.
@@ -80,50 +80,75 @@ unchecked inference mode. Application spines and lambda and pi telescopes are pr
 `let` is checked and then inferred by substituting the value. A literal has type `Nat` or `String`,
 the constants of those names in the file.
 
-**Weak head normal form.** `WhnfCore` applies every rule except delta, in this order: zeta; beta
-with the whole argument list substituted at once; projection at the head of an application; iota;
-projection of a constructor application; the quotient rule; `Nat` arithmetic. `Whnf` repeats
-`WhnfCore` and then unfolds the head constant if it is a definition or theorem, until neither
-applies. `Whnf` results are memoised for the current declaration.
+**Weak head normal form.** `WhnfCore` applies every rule except delta and numeral arithmetic, as
+Lean's `whnf_core` does: zeta; beta with the whole argument list substituted at once; projection
+at the head of an application; iota; projection of a constructor application; the quotient rule.
+With cheap projections, the term a projection projects is itself reduced only with `WhnfCore`.
+`Whnf` repeats `WhnfCore`, then computes `Nat` arithmetic when the head is one of the operations
+below and its operands reduce to numerals, which ends the reduction, and otherwise unfolds the
+head constant if it is a definition or theorem, until none of these applies. This is the loop of
+Lean's `whnf`. `Whnf` results are memoised for the current declaration.
 
-Iota reduces the major premise with `Whnf`. A `Nat` literal major premise is rewritten one
-constructor deep and a string literal is expanded. For a recursor with the K property, a major
-premise that is not a constructor application is replaced by the constructor applied to the
-parameters taken from its type, after checking that the types agree. For a structure that supports
-eta, a major premise that is not a constructor application is replaced by the constructor applied to
-its projections, unless its type is a proposition. The reduct is built from the minor premise and
-the constructor's fields. The induction hypotheses are built at reduction time by inferring the type
-of each recursive field. Lean instead instantiates a rule right-hand side stored with the recursor.
+Iota follows Lean's `inductive_reduce_rec`. For a recursor with the K property, the major premise
+as written is first replaced by the constructor applied to the parameters taken from its type,
+after checking that the types agree, so a proof is never reduced to find this out. The major
+premise is then reduced with `Whnf`. A `Nat` literal is rewritten one constructor deep and used as
+it is, and a string literal is expanded and reduced. For a structure that supports eta, a major
+premise that is not a constructor application is replaced by the constructor applied to its
+projections, unless its type is a proposition. The reduct is built from the minor premise and the
+constructor's fields. The induction hypotheses are built at reduction time by inferring the type
+of each recursive field. Lean instead instantiates a rule right-hand side stored with the
+recursor.
 
 **Definitional equality.** `IsDefEq` first compares ids, then consults a memo that holds positive
-and negative answers for the current declaration. Otherwise, in this order:
+and negative answers for the current declaration. Otherwise it applies these rules in the order of
+Lean 4.36's `is_def_eq_core` and `lazy_delta_reduction`:
 
-1. `WhnfCore` on both sides, without delta, then compare ids again.
-2. A shortcut for `Nat.add` chains whose right-hand tails are numerals (below).
-3. Two sorts: level equivalence.
-4. Two pi types or two lambdas: domains, then bodies under one shared fresh variable.
-5. Eta: a lambda against a term whose type reduces to a pi type.
-6. Two literals by value. A `Nat` literal against a non-literal is rewritten one constructor deep.
-   A string literal against a non-literal is expanded to `String.ofList` of its characters.
-7. Two projections of the same field of the same structure: compare the projected terms.
-8. Structure eta: a constructor application of a structure against another term of that structure
-   type, which is replaced by the constructor applied to its projections. Not applied when the type
-   is a proposition, and not to recursive structures.
-9. Two terms of a structure type whose constructor has no fields are equal.
-10. Proof irrelevance: both types are inferred, the first must be a proposition, and the two types
-    must be definitionally equal.
-11. Lazy delta on the two application spines. With the same constant at both heads and the same
-    number of arguments, levels and arguments are compared first. Otherwise one side is unfolded
-    and reduced with `WhnfCore`: the one whose head has the greater height, the left one on a tie.
-    When neither head can be unfolded, the heads are compared as atoms and then the arguments.
-12. Fallback: both sides are reduced with full `Whnf`, and if either changed the comparison starts
-    again. This nests at most `MaxFallbackDepth` deep.
+1. Quick cases: two sorts by level equivalence; two pi types or two lambdas, domains then bodies
+   under one shared fresh variable; two literals by value.
+2. When the right side is `Bool.true` and the left side has no free variables, the left side is
+   reduced with `Whnf`, and the two are equal if that gives `Bool.true`. This is how proofs by
+   `decide` are checked.
+3. `WhnfCore` with cheap projections on both sides, and the quick cases again if either changed.
+4. Proof irrelevance: when the type of the left side is a proposition, the answer is whether the
+   two types are definitionally equal, and that answer is final either way.
+5. Lazy delta, repeated until it decides or neither head can be unfolded:
+   1. Zero against zero is equal. Two successors, a nonzero literal counting as one, compare their
+      predecessors, and that answer is final.
+   2. On terms without free variables, numeral arithmetic on either side; the comparison goes on
+      with the result, and its answer is final.
+   3. One unfolding step. When only one head is a definition and the other side is an application
+      of a projection that reduces, the projection is reduced instead. Otherwise the side whose
+      reducibility hint comes first is unfolded: an abbreviation before a regular definition, a
+      regular one before an opaque one (a theorem counts as opaque), and of two regular
+      definitions the greater height. On a tie both sides are unfolded, and when the two heads are
+      the same regular definition, levels and arguments are compared first: equality ends the
+      comparison, and a failure is remembered for the declaration so the pair is not tried again.
+      An unfolded side is reduced with `WhnfCore` and cheap projections, and the quick cases are
+      tried.
+6. Two constants of the same name with equivalent levels are equal.
+7. Two projections of the same field of the same structure: lazy delta on the projected terms.
+   When it stops, the two fields are compared if both terms are constructor applications, and
+   otherwise the two terms.
+8. `WhnfCore` with full projections on both sides. If either changed, the comparison starts again.
+9. Two applications with equal heads and equal argument lists.
+10. Eta: a lambda against a term whose type reduces to a pi type.
+11. Structure eta: a constructor application of a structure without recursive fields against
+    another term of that type, compared field by field through projections. Proofs never get
+    here, because rule 4 has answered for them.
+12. A string literal against `String.ofList` applied to a list: the literal is expanded.
+13. Two terms of a structure type whose constructor has no fields are equal.
 
-Differences from Lean's kernel that we know of: proof irrelevance is tried late where Lean tries it
-early; the height that orders unfolding is computed by Diesis as one more than the greatest height
-among the constants a declaration's type and value mention, and the reducibility hint in the export
-is stored and not used; Lean unfolds both sides when heights are equal; step 2 has no counterpart
-in Lean.
+An application argument written `eagerReduce _ _` has its type compared in eager mode, as in Lean:
+rules 2 and 5.2 then apply to terms with free variables too. A negative answer found in eager mode
+is not memoised.
+
+The height that orders unfolding is the one the export states for a regular definition. A caller
+that states none, such as a unit test, gets one more than the greatest height among the constants
+the declaration's type and value mention. Differences from Lean's kernel that we know of: the memo
+also keeps negative answers, where Lean caches only positive ones and the argument failures of
+rule 5.3; and inference inside these rules (proof irrelevance, eta, K, structure eta) checks every
+argument, where Lean infers without checking.
 
 **Projections.** `InferProj` requires the value's type to reduce to the named structure applied to
 its parameters, instantiates the constructor type with those parameters, and substitutes earlier
@@ -133,19 +158,17 @@ be a proof, and so must any earlier field that a later field's type depends on.
 **Numerals.** Natural number literals are `BigInteger` values from the .NET base library; no GMP or
 other native library is involved. `Nat.add`, `sub`, `mul`, `div`, `mod`, `pow`, `gcd`, `beq`,
 `ble`, `land`, `lor`, `xor`, `shiftLeft` and `shiftRight` are computed directly when applied to two
-arguments that both reduce to numerals. This is the list in Lean 4.36's kernel. A numeral is a
-literal, `Nat.zero`, or `Nat.succ` applied to a numeral. As in Lean, the result of `add`, `mul`,
-`pow` and `shiftLeft` may not exceed 128 MB, and the second argument of `pow` and of a `shiftLeft`
-of a nonzero number must fit 32 bits. Lean reports a violation as an error. Diesis declines the
-declaration, because the refusal says nothing about whether it is valid.
+arguments that both reduce with `Whnf` to a literal or `Nat.zero`. This is the list in Lean 4.36's
+kernel. `Whnf` also turns `Nat.succ n` into a literal when `n` reduces to one, so a numeral written
+with successors counts as well. As in Lean, the result of `add`, `mul`, `pow` and `shiftLeft` may
+not exceed 128 MB, and the second argument of `pow` and of a `shiftLeft` of a nonzero number must
+fit 32 bits. Lean reports a violation as an error. Diesis declines the declaration, because the
+refusal says nothing about whether it is valid.
 
-Lean applies this arithmetic in full normalisation, and inside definitional equality only to terms
-without free variables. Diesis applies it inside `WhnfCore`, to open terms as well. That
-difference in placement is one cause of the numeral limits in section 8.
-
-The shortcut in step 2 treats `(x + a) + b` and `x + c` as equal when `a + b = c` for numeral tails
-and the remaining terms are definitionally equal. It is only tried when a literal of at least 4,096
-is involved, and it can only answer "equal".
+As in Lean, this arithmetic is part of `Whnf` and not of `WhnfCore`, and inside definitional
+equality it is computed directly only on terms without free variables or in eager mode (rules 2
+and 5.2). Until 10 December 2026 Diesis computed it inside `WhnfCore`, on open terms as well, and
+needed the numeral limits that section 8 no longer lists.
 
 These constants, and `Nat`, `String`, `Bool.true`, `Bool.false`, `Char`, `Char.ofNat`, `List.nil`,
 `List.cons` and `String.ofList`, are identified by name. The kernel does not check that the file
@@ -227,14 +250,15 @@ The run ends with a line `VERDICT accepted|rejected|declined` and exit code:
 - **0, accepted.** Every declaration was checked and accepted.
 - **1, rejected.** A declaration was found invalid while everything before it had been checked, or
   the file is not a well-formed export.
-- **2, declined.** No verdict. A declaration ran out of a budget, or it failed after a reduction
-  guard had stopped short within it, or it failed after an earlier declaration was left undecided,
-  or the format version is not one the reader knows.
+- **2, declined.** No verdict. A declaration ran out of a budget, or it failed after an earlier
+  declaration was left undecided, or the format version is not one the reader knows.
 - **70.** The optional memory ceiling was reached. No verdict.
 
-Checking runs on one worker thread with a 512 MiB stack. No memory limit applies unless
-`DIESIS_MEMORY_LIMIT_BYTES` is set. When it is set, the process samples its own memory and also
-installs a Windows job object limit or a POSIX address-space limit.
+Checking runs on one worker thread whose stack is the largest the .NET thread API accepts,
+`int.MaxValue` bytes (2 GiB less one byte). That reserves address space; pages are committed only as
+the recursion reaches them. No memory limit applies unless `DIESIS_MEMORY_LIMIT_BYTES` is set. When
+it is set, the process samples its own memory and also installs a Windows job object limit or a
+POSIX address-space limit.
 
 ## 6. The reference checker
 
@@ -258,32 +282,32 @@ It is run in three places:
 
 `Whnf`, `IsDefEq` and inference recurse on the CLR stack, in both checkers. Each call asks the
 runtime whether enough stack remains (`RuntimeHelpers.TryEnsureSufficientExecutionStack`) and
-declines the declaration when it does not, so the bound is the stack the thread actually has and
-not a count. Lean's kernel bounds its recursion by stack space in the same way. Substitution, the
-positivity and occurrence walks, and the reader do not recurse. Level normalisation and comparison
-recurse on the structure of a level and are not guarded.
+declines the declaration when it does not, so the bound is the stack the thread actually has and not
+a count. Lean's kernel bounds its recursion by stack space in the same way. The depth needed can be
+large on valid input: evaluating a numeral built by `n` nested `+ 1` nests `Whnf` `n` deep, in
+Lean's kernel as here, because arithmetic normalises each operand in full. The Arena's
+`perf/unfold-before-literal` tests evaluate one with `n` = 2^19, a `Whnf` nesting of 524,291. On 10
+December 2026 that ran out of a 512 MiB stack at a nesting of 425,197, and fitted in it once the
+frame of the recursion was made smaller: `TryNatOp` normalises the operands and `ComputeNatOp` does
+the arithmetic. Substitution, the positivity and occurrence walks, and the reader do not recurse.
+Level normalisation and comparison recurse on the structure of a level and are not guarded.
 
 ## 8. Limits
 
-"Declined" means the declaration gets no verdict and the file exits 2. "Counted" means the guard
-increments a per-declaration counter, and a declaration that then fails is declined, not rejected.
+"Declined" means the declaration gets no verdict and the file exits 2.
 
 | Limit | Value | Override | When it trips | Basis |
 |---|---|---|---|---|
 | Reduction and inference steps per declaration | 350,000,000 | `DIESIS_FUEL` | Declined | Guess: 1.14 times the largest need seen in a partial Mathlib run |
 | Substitution node visits per declaration | 32,000,000,000 | `DIESIS_WORK` | Declined | Guess |
 | Recursion depth of `Whnf`, `IsDefEq` and inference | the thread's stack | none | Declined | Real: the stack of the checking thread, as in Lean |
-| Fallback nesting (step 12) | 4 | `DIESIS_FALLBACK` | Fallback skipped; counted | Guess |
-| Numeral rewrites per declaration | 65,536 | `DIESIS_EXPAND` | Literal left as it is; counted | Guess: largest observed need is 57,371 |
-| Successors folded in one run | 262,144 | `DIESIS_CHAIN` | Fold abandoned; counted | Guess |
 | Size of a computed numeral | 128 MB | none | Declined | Lean's rule and Lean's default (`LEAN_NAT_MAX_SIZE`) |
 | Second argument of `Nat.pow` and `Nat.shiftLeft` | 2^32 - 1 | none | Declined | Lean's rule |
-| `Nat.add` tail shortcut | literal ≥ 4,096; 16 and 64 unfolding steps | none | Shortcut not taken | Heuristic. It can only add acceptances |
 | Level comparison steps | 1,048,576 per comparison | none | Declined | Guess. The complete comparison is exponential in the worst case; Lean's incomplete one needs no bound |
 | Memo entries per cache | 4,000,000 | `DIESIS_CACHE` | Cache emptied. No effect on answers | Memory |
 | Live term nodes | about 751 million | none | Unhandled exception when the intern table must exceed 2^30 slots | Real: one .NET array, 32-bit ids. The failure mode is a defect |
 | Bytes in one record | 2,147,483,590 | none | Exit 70, no verdict | Real: largest .NET byte array |
-| Worker stack | 512 MiB | none | Sets the recursion depth above | Chosen |
+| Worker stack | `int.MaxValue` bytes | none | Sets the recursion depth above | Real: the largest stack the .NET thread API accepts |
 | Process memory | unlimited | `DIESIS_MEMORY_LIMIT_BYTES` | Exit 70, no verdict | Operator's choice |
 | Declarations processed | all | `DIESIS_LIMIT` | The rest are "not reached": declined | Diagnostic |
 | Reference checker steps per declaration | 20,000,000 | none | Counted as "budget" in the cross-check | Guess |
@@ -291,9 +315,18 @@ increments a per-declaration counter, and a declaration that then fails is decli
 
 None of the values marked "guess" has a counterpart in Lean's kernel as far as we know. Lean
 bounds recursion by stack space and numerals by size, and otherwise runs until it finishes or is
-interrupted. The three numeral and fallback guards exist because Diesis's reduction strategy
-starts some long computations that Lean's never starts; `Int32.instRxcHasSize_eq` in `Init` is
-accepted only because the numeral rewrite limit stops a walk of 2^31 steps.
+interrupted.
+
+Until 10 December 2026 this table also listed two guards on numeral reduction, a depth limit on a
+normalise-both-sides fallback, and a `Nat.add` shortcut. They existed because Diesis's reduction
+strategy started long computations that Lean's never starts. Since commit `2f3bc49` the strategy
+follows Lean's rule order (section 3) and they are gone. `Int32.instRxcHasSize_eq` in `Init`, which
+was accepted only because one of them stopped a walk of 2^31 steps, now checks in 1,686 steps and
+2 ms, against 11,930,220 steps and 11 seconds at commit `b34260c`.
+
+The step budget is what declines the Arena test `perf/magma-list-deep-n36`. With the budget lifted
+(`DIESIS_FUEL=2000000000`) Diesis accepted it on 10 December 2026 after 892,128,063 steps and 328
+seconds; Lean's kernel needs 68 seconds on the Arena.
 
 ## 9. Not built
 
