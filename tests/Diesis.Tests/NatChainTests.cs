@@ -142,7 +142,7 @@ public sealed class NatChainTests
     /// <remarks>
     /// The reason declining beats raising, stated directly. Neither side can be folded under the
     /// cap, and the comparison succeeds anyway because they are the same term — which is exactly
-    /// what rescued the four `Int32`/`Int64` declarations that had exhausted since M3.
+    /// what rescued four `Int32`/`Int64` declarations that had been running out of budget.
     /// </remarks>
     [Fact]
     public void Two_stuck_runs_that_are_identical_still_compare_equal()

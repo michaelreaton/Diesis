@@ -3,8 +3,9 @@
   <!--
     The checker driver, separated from the benchmark project so it can be published with
     NativeAOT. BenchmarkDotNet pulls in System.Management, which is not AOT-compatible, and ILC
-    fails the publish on it — so the AOT half of M3's "JIT and NativeAOT builds agree" criterion
-    is unreachable from a project that references it. Nothing here may reference BenchmarkDotNet.
+    fails the publish on it, so a project that references it cannot be published that way.
+    scripts/aot-differential.ps1 publishes this one and compares its verdicts with the JIT
+    build's. Nothing here may reference BenchmarkDotNet.
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>

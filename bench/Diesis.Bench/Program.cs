@@ -15,8 +15,8 @@ public static class Program
             return 0;
         }
 
-        // Forwarded to Diesis.Cli, which now owns the driver so that it can be published with
-        // NativeAOT. Kept here because it is the command every document records.
+        // Forwarded to Diesis.Cli, which owns the driver so that it can be published with
+        // NativeAOT. The documented command is the diesis executable itself.
         if (args.Length > 1 && args[0] == "--check-export")
             return Diesis.Cli.CheckExport.Run(args[1], reportTop: 10);
 
@@ -31,7 +31,7 @@ public static class Program
     }
 
     /// <summary>
-    /// A quick, coarse pass over the M0 gate criteria. Deliberately separate from the
+    /// A quick, coarse pass over the arena's scale. Deliberately separate from the
     /// BenchmarkDotNet suite: this answers "does the data layout survive 10 million nodes and
     /// what does it cost in memory", which is a question about scale rather than about
     /// nanoseconds.

@@ -156,7 +156,7 @@ public sealed class ExportReader
         catch (JsonException ex)
         {
             // Every rejection this reader makes must carry an ExportErrorCode, so that a
-            // conformance suite can assert which check fired. A raw parser exception
+            // test can assert which check fired. A raw parser exception
             // escaping would be an untyped hole in that contract.
             throw Error(ExportErrorCode.MalformedJson, ex.Message);
         }
@@ -183,7 +183,7 @@ public sealed class ExportReader
             default:
                 // An index with no payload is a different defect from an unrecognizable
                 // record, and saying so is the difference between a usable error and a
-                // shrug. The conformance suite asserts on this distinction.
+                // shrug. The reader tests assert on this distinction.
                 throw sawIndex
                     ? Error(ExportErrorCode.MissingProperty,
                         "The record declares a table index but carries no payload.")

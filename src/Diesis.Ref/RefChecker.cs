@@ -25,8 +25,8 @@ namespace Diesis.Ref;
 /// What it shares with the fast kernel is term storage and the metadata derived from
 /// inductive declarations — those are data, not strategy, and duplicating them would test
 /// the copy rather than the kernel. What it cannot catch is a shared misunderstanding of the
-/// type theory: same authors, same reading of the same documents. Only genuinely independent
-/// implementations can, which is the entire reason the conformance harness exists.
+/// type theory: same authors, same reading of the same documents. Only comparison with
+/// genuinely independent implementations can.
 /// </para>
 /// </remarks>
 public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)

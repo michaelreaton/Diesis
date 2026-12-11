@@ -284,8 +284,8 @@ public sealed class ExprArenaTests
     [Fact]
     public void Hash_consing_collapses_a_realistic_term_mix()
     {
-        // M0 gate: if interning is not collapsing terms, the physical-equality fast paths
-        // that IsDefEq will depend on cannot fire.
+        // If interning is not collapsing terms, the physical-equality fast paths that IsDefEq
+        // depends on cannot fire.
         (ExprArena a, _, NameTable names) = Setup();
         ExprId ty = a.Sort(LevelArena.Zero);
         NameId f = names.FromParts("f");
@@ -304,7 +304,7 @@ public sealed class ExprArenaTests
         }
 
         double hitRate = 1.0 - ((double)a.Count / constructed);
-        Assert.True(hitRate >= 0.5, $"hash-cons hit rate {hitRate:P1} is below the 50% M0 gate");
+        Assert.True(hitRate >= 0.5, $"hash-cons hit rate {hitRate:P1} is below 50%");
     }
 
     // ---- checkpoint and rollback -----------------------------------------

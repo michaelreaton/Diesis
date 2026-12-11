@@ -44,9 +44,9 @@ public sealed class LevelBudgetExceededException(string message) : BudgetExceede
 /// trepplein performs complete <c>imax</c> case-splitting while Lean's normalization is
 /// deliberately incomplete, so the two can return different verdicts on the same input.
 ///
-/// Diesis implements the complete algorithm. Characterizing Lean's incompleteness, and
-/// reproducing it behind an emulation strategy, is deferred until we can measure it against
-/// the real kernel rather than guess at it.
+/// Diesis implements the complete algorithm, so it can accept a universe constraint that
+/// Lean's kernel rejects. How often that happens has not been measured, and nothing here
+/// reproduces Lean's incomplete comparison.
 /// </remarks>
 public sealed class LevelArena
 {

@@ -7,13 +7,12 @@ using Diesis;
 namespace Diesis.Bench;
 
 /// <summary>
-/// The M0 data-layout gate.
+/// Microbenchmarks of the term arena.
 /// </summary>
 /// <remarks>
-/// M0 has no reducer, so there is nothing yet to compare against the C++ kernel. What M0
-/// actually decides is whether the arena representation can carry a 10^8-node export at all,
-/// and that is what these measure: construction throughput, intern lookup, and whether the
-/// cached loose-bvar range really does make substitution over a closed subterm constant time.
+/// They measure whether the arena representation can carry a 10^8-node export: construction
+/// throughput, intern lookup, and whether the cached loose-bvar range really does make
+/// substitution over a closed subterm constant time.
 /// </remarks>
 [MemoryDiagnoser]
 [SimpleJob(warmupCount: 2, iterationCount: 5)]
