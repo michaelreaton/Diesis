@@ -615,6 +615,7 @@ user plus system time and RSS is in KiB. Load is the range of the machine's one-
 | Export | Load | CPU seconds, base → after | Wall seconds, base → after | Peak RSS, base → after |
 |---|---|---:|---:|---:|
 | Mathlib, first 100,000 declarations | 33.92–66.18 | 310.81 → 289.06 | 308.74 → 286.94 | 778,800 → 780,824 |
+| Mathlib prefix, CPU sets swapped | 44.91–67.06 | 298.52 → 283.98 | 296.99 → 282.83 | 777,700 → 779,744 |
 | Init | 32.51–34.83 | 77.08 → 70.89 | 74.87 → 68.70 | 415,620 → 412,572 |
 | Init, CPU sets swapped | 37.66–64.85 | 90.12 → 85.58 | 87.76 → 83.34 | 416,784 → 415,900 |
 
@@ -622,3 +623,34 @@ On the prefix, the checker collected 100.9 million spines, down from 113.0 milli
 visits, intern probe steps and reduction steps were identical. The 269 small Arena cases matched
 the baseline test by test, including both timeouts. Init accepted 57,938 checked declarations
 and matched the same 604 recursors by identity, with three more matching by definitional equality.
+
+### Compact application records
+
+The Mathlib prefix contains 12.9 million application records in the compact form emitted by
+`lean4export`. The reader can recognize that exact layout and parse the three indices in one
+pass. It resolves the references and defines the expression index with the same validation as
+the general reader. Other layouts, including differing property order, spacing and escaped
+property names, continue through the general parser.
+
+The base for these pairs already caches application heads. The first two pairs used `--show`
+to measure loading apart from checking and printed identical results. The Init pair checked
+the whole export and retained identical declaration and recursor counts.
+
+| Export | Load | CPU seconds, base → after | Wall seconds, base → after | Peak RSS, base → after |
+|---|---|---:|---:|---:|
+| Mathlib prefix, loading | 44.46–58.75 | 41.12 → 26.23 | 41.59 → 26.48 | 713,200 → 731,160 |
+| Mathlib prefix, loading, CPU sets swapped | 61.93–62.33 | 38.56 → 18.73 | 37.79 → 17.83 | 712,012 → 749,964 |
+| Full Mathlib, loading | 37.89–60.69 | 213.00 → 129.11 | 212.26 → 130.70 | 4,812,092 → 5,029,968 |
+| Init, loading and checking | 56.19–66.33 | 85.12 → 78.46 | 82.99 → 75.98 | 414,584 → 422,092 |
+
+On that Init pair, loading took 13.5 s before and 8.2 s after. The 269 Arena cases matched the
+baseline test by test.
+
+### Experiments dropped
+
+- Skipping inert subtrees before consulting the substitution memo took 82.95 s CPU on Init
+  against 82.51 s with the original memo path.
+- Collecting spines in one walk and indexing the collected arguments in reverse took 283.42 s
+  CPU on the Mathlib prefix against 284.11 s. The small difference was within run variation.
+- Probing the scratch intern table first saved 2–3% CPU in two Init pairs, but took 273.17 s
+  CPU on the Mathlib prefix against 269.47 s with the main table first.

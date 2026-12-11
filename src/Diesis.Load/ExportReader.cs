@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Buffers.Text;
 using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
@@ -171,6 +172,8 @@ public sealed class ExportReader
 
     private void ParseLineCore(ReadOnlySpan<byte> line)
     {
+        if (TryReadApplication(line)) return;
+
         var r = new Utf8JsonReader(line, isFinalBlock: true, state: default);
 
         if (!r.Read() || r.TokenType != JsonTokenType.StartObject)
@@ -197,6 +200,36 @@ public sealed class ExportReader
                     : Error(ExportErrorCode.UnknownRecordKind,
                         "No known record kind among this object's properties.");
         }
+    }
+
+    private bool TryReadApplication(ReadOnlySpan<byte> line)
+    {
+        // Applications dominate the term table. A record with precisely the writer's layout
+        // has one payload and one index by construction, so it needs no discriminator scan.
+        // All other records go through the general reader.
+        if (!TryReadIndex(ref line, "{\"app\":{\"arg\":"u8, out int arg)
+            || !TryReadIndex(ref line, ",\"fn\":"u8, out int fn)
+            || !TryReadIndex(ref line, "},\"ie\":"u8, out int index)
+            || !line.SequenceEqual("}"u8))
+            return false;
+
+        DefineExpr(index, _exprs.App(ResolveExpr(fn), ResolveExpr(arg)));
+        return true;
+    }
+
+    private static bool TryReadIndex(ref ReadOnlySpan<byte> line, ReadOnlySpan<byte> prefix, out int index)
+    {
+        index = 0;
+        if (!line.StartsWith(prefix)) return false;
+
+        ReadOnlySpan<byte> digits = line[prefix.Length..];
+        if (digits.IsEmpty || digits[0] is < (byte)'0' or > (byte)'9'
+            || !Utf8Parser.TryParse(digits, out index, out int consumed)
+            || (digits[0] == (byte)'0' && consumed != 1))
+            return false;
+
+        line = digits[consumed..];
+        return true;
     }
 
     private enum RecordKind { Unknown, Meta, Name, Level, Expr, Declaration }
@@ -564,8 +597,13 @@ public sealed class ExportReader
         if (index < 0) throw Error(ExportErrorCode.MissingProperty, "An expression record is missing 'ie'.");
         if (result is null) throw Error(ExportErrorCode.MissingProperty, "An expression record is missing its payload.");
 
+        DefineExpr(index, result.Value);
+    }
+
+    private void DefineExpr(int index, ExprId result)
+    {
         CheckIndex(index, _exprTable, "expression");
-        _exprTable.Define(index, result.Value);
+        _exprTable.Define(index, result);
     }
 
     // ---- declarations ----------------------------------------------------
@@ -891,11 +929,10 @@ public sealed class ExportReader
     /// occurrence.
     /// </summary>
     /// <remarks>
-    /// Every line is parsed twice and an export uses a few dozen property names, so decoding
-    /// each occurrence into a new string was most of the reader's allocation. A slot is
-    /// trusted only when its bytes equal the current ones, so a collision costs a decode and
-    /// never a wrong name; an escaped name is always decoded, since its raw bytes are not its
-    /// text.
+    /// The general reader scans for the record kind and then parses the payload. An export
+    /// uses a few dozen property names, so decoding every occurrence into a new string was
+    /// most of the reader's allocation. A slot answers only when its bytes equal the current
+    /// ones. Escaped names are decoded because their raw bytes differ from their text.
     /// </remarks>
     private string PropertyName(ref Utf8JsonReader r)
     {

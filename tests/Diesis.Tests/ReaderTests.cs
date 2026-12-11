@@ -100,6 +100,37 @@ public sealed class ReaderTests
     }
 
     [Fact]
+    public void Compact_and_reordered_application_records_build_the_same_term()
+    {
+        ExportFile f = Read(
+            Header,
+            """{"ie":0,"sort":0}""",
+            """{"ie":1,"bvar":0}""",
+            """{"app":{"arg":1,"fn":0},"ie":2}""",
+            """{ "ie": 3, "app": { "fn": 0, "arg": 1 } }""",
+            """{"app":{"arg":3,"fn":2},"ie":4}""");
+
+        ExprArena a = f.Exprs;
+        ExprId expected = new(2);
+        Assert.Equal(new ExprId(0), a.AppFn(expected));
+        Assert.Equal(new ExprId(1), a.AppArg(expected));
+        Assert.Equal(expected, a.AppFn(new ExprId(3)));
+        Assert.Equal(expected, a.AppArg(new ExprId(3)));
+    }
+
+    [Theory]
+    [InlineData("""{"app":{"arg":00,"fn":0},"ie":1}""", ExportErrorCode.MalformedJson)]
+    [InlineData("""{"app":{"arg":0,"fn":+0},"ie":1}""", ExportErrorCode.MalformedJson)]
+    [InlineData("""{"app":{"arg":0,"fn":0},"ie":2147483648}""", ExportErrorCode.IndexOutOfRange)]
+    [InlineData("""{"app":{"arg":1,"fn":0},"ie":1}""", ExportErrorCode.ForwardReference)]
+    [InlineData("""{"app":{"arg":0,"fn":0},"ie":0}""", ExportErrorCode.DuplicateIndex)]
+    public void Compact_application_errors_keep_the_readers_validation(string record, ExportErrorCode expected)
+    {
+        ExportFormatException ex = ReadExpectingError(Header, """{"ie":0,"sort":0}""", record);
+        Assert.Equal(expected, ex.Code);
+    }
+
+    [Fact]
     public void Nat_literals_beyond_a_machine_word_survive()
     {
         // Nat literals are strings in the format precisely because they are unbounded.

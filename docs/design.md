@@ -276,9 +276,11 @@ Recursors are named by the caller. The driver uses `<Type>.rec` for declared typ
 ## 5. The driver
 
 `diesis --check-export <file>` reads the whole file into memory and then checks declarations in
-file order. The reader accepts `lean4export` format `3.1.0` only. It parses each record with
-`Utf8JsonReader`, rejects unknown properties and references to indices that are not yet defined,
-and rejects declarations marked `unsafe` or `partial`. Table indices need not be consecutive.
+file order. The reader accepts `lean4export` format `3.1.0` only. It reads compact application
+records with three plain decimal indices directly from UTF-8. Records in other layouts go through
+`Utf8JsonReader`. Both paths resolve references and check the table index before defining it.
+The reader rejects unknown properties, references to indices that are not yet defined, and
+declarations marked `unsafe` or `partial`. Table indices need not be consecutive.
 
 For an inductive record the driver first checks that the record is consistent: who owns which
 constructor, and that every member lists the same family. It hands the declared types to the kernel
