@@ -1389,6 +1389,10 @@ public sealed partial class TypeChecker
     {
         if (locals.Count == 0) return e;
 
+        // Closed: no variable is replaced, so the order of the arguments is immaterial and they
+        // are not copied into reverse order first. Across a telescope that copy is quadratic.
+        if (_a.LooseBVars(e) == 0) return Subst.Instantiate(_a, e, CollectionsMarshal.AsSpan(locals));
+
         _revArgs.Clear();
         for (int i = locals.Count - 1; i >= 0; i--) _revArgs.Add(locals[i]);
         return Subst.Instantiate(_a, e, CollectionsMarshal.AsSpan(_revArgs));

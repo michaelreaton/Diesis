@@ -208,8 +208,10 @@ public static class Subst
     }
 
     /// <summary>Replaces the given free variables with bound variables.</summary>
-    private readonly struct Abstractor(uint[] fvars, uint minFVar) : INodeMap
+    private readonly ref struct Abstractor(ReadOnlySpan<uint> fvars, uint minFVar) : INodeMap
     {
+        private readonly ReadOnlySpan<uint> _fvars = fvars;
+
         // Note the different skip condition: abstraction targets free variables, which can
         // occur inside terms that are closed with respect to bound variables.
         //
@@ -228,14 +230,14 @@ public static class Subst
 
             uint id = a.FVarId(e);
             AbstractFVarsSeen++;
-            for (int i = 0; i < fvars.Length; i++)
+            for (int i = 0; i < _fvars.Length; i++)
             {
-                if (fvars[i] == id)
+                if (_fvars[i] == id)
                 {
                     AbstractHits++;
                     // Last listed variable becomes index 0, matching the order binders are
                     // reintroduced by the caller.
-                    result = a.BVar((uint)(depth + fvars.Length - 1 - i));
+                    result = a.BVar((uint)(depth + _fvars.Length - 1 - i));
                     return true;
                 }
             }
@@ -491,7 +493,7 @@ public static class Subst
         ExprId r = Traverse(
             a,
             e,
-            new Abstractor(fvarIds.ToArray(), minFVar),
+            new Abstractor(fvarIds, minFVar),
             memoizeAfterVisits: AdaptiveMemoVisitThreshold);
         StepsAbstract += TraverseSteps - before;
         AbstractMemoHits += TraverseMemoHits - memoBefore;
@@ -535,6 +537,16 @@ public static class Subst
         // argument it substitutes, and `Lift` is another traversal. A single shared pair of
         // stacks would be corrupted by the inner call. Beyond the pooled depth it falls back to
         // allocating, so correctness does not depend on the bound being generous enough.
+        // A root the map skips is its own result, as the first visit below would find; taking
+        // that answer here spares the setup, which for a closed term is all of the cost. It is
+        // still one call and one node visited, so every count and ceiling reads as before.
+        if (map.Skip(a, root, 0))
+        {
+            TraverseCalls++;
+            TraverseSteps++;
+            return root;
+        }
+
         TraverseCalls++;
         long before = TraverseSteps;
         if (MeasureSharing && _nesting == 0) _seen.Clear();
