@@ -46,9 +46,11 @@ public sealed partial class TypeChecker
     /// Opens the leading foralls of a type exactly as written, without reducing anything.
     /// </summary>
     /// <remarks>
-    /// The type of an inductive and the types of its constructors must be manifest
-    /// telescopes. Reducing to expose a binder would let a declaration hide its shape behind
-    /// a definition, and the shape is what every later rule is stated about.
+    /// Lean reads a constructor type as written: its parameters, its fields and its conclusion
+    /// (<c>check_constructors</c> in <c>inductive.cpp</c>). It also takes the parameters of the
+    /// first type of a declaration as written (<c>get_params</c> in
+    /// <c>elim_nested_inductive_fn</c>). Everything else about an inductive's own type is read
+    /// modulo weak head normal form; see <see cref="OpenIndicesAndSort"/>.
     /// </remarks>
     private (List<Binder> Binders, ExprId Body) OpenManifestTelescope(ExprId type, int max = int.MaxValue)
     {
@@ -65,6 +67,49 @@ public sealed partial class TypeChecker
         }
 
         return (binders, cur);
+    }
+
+    /// <summary>
+    /// Opens the parameters of the first type of a declaration, which must be written out.
+    /// </summary>
+    private (List<Binder> Parameters, ExprId Remainder) OpenFirstTypeParameters(ExprId type, int nParams)
+    {
+        (List<Binder> parameters, ExprId rest) = OpenManifestTelescope(type, nParams);
+        if (parameters.Count != nParams)
+            throw new InductiveException(InductiveErrorCode.BadTelescope,
+                $"declared {nParams} parameters but the type has {parameters.Count} leading binders");
+        return (parameters, rest);
+    }
+
+    /// <summary>
+    /// Opens the indices of an inductive type after its parameters, and its universe, as
+    /// Lean's <c>check_inductive_types</c> does: the type is put in weak head normal form
+    /// before and after every binder, and what remains must be a sort.
+    /// </summary>
+    /// <remarks>
+    /// So the indices may be hidden behind a definition. Mathlib declares
+    /// <c>inductive Presieve.ofArrows ... : Presieve X</c>, and <c>Presieve X</c> unfolds to
+    /// <c>∀ ⦃Y⦄, Set (Y ⟶ X)</c>, which has two indices only after both definitions are
+    /// unfolded.
+    /// </remarks>
+    private (List<Binder> Indices, LevelId Level) OpenIndicesAndSort(ExprId afterParameters, uint numIndices)
+    {
+        (List<Binder> indices, ExprId result) = OpenTelescope(afterParameters);
+        if (_a.Kind(result) != ExprKind.Sort)
+        {
+            if (indices.Count < numIndices)
+                throw new InductiveException(InductiveErrorCode.BadTelescope,
+                    $"declared {numIndices} indices but the type has {indices.Count} binders after " +
+                    "its parameters, in weak head normal form");
+            throw new InductiveException(InductiveErrorCode.NotASort,
+                "an inductive type must reduce to a universe after its parameters and indices");
+        }
+
+        if (indices.Count != numIndices)
+            throw new InductiveException(InductiveErrorCode.BadTelescope,
+                $"declared {numIndices} indices but the type has {indices.Count} binders after " +
+                "its parameters, in weak head normal form");
+        return (indices, _a.SortLevel(result));
     }
 
     /// <summary>Whether a universe level is at least one under every assignment.</summary>
@@ -543,13 +588,12 @@ public sealed partial class TypeChecker
         var indLevels = new LevelId[levelParams.Length];
         for (int i = 0; i < indLevels.Length; i++) indLevels[i] = _lv.Param(levelParams[i]);
 
-        // One parameter telescope for the whole family, taken from the first member. Every
-        // other type and every constructor must begin with the same parameters.
+        // One parameter telescope for the whole family, taken from the first member as
+        // written. Every other type must begin with the same parameters up to definitional
+        // equality and weak head normal form, and every constructor with the same parameters
+        // as written.
         EnsureSort(members[0].Type);
-        (List<Binder> sharedParams, ExprId afterParams) = OpenManifestTelescope(members[0].Type, nParams);
-        if (sharedParams.Count != nParams)
-            throw new InductiveException(InductiveErrorCode.BadTelescope,
-                $"declared {nParams} parameters but the type has {sharedParams.Count} leading binders");
+        (List<Binder> sharedParams, ExprId afterParams) = OpenFirstTypeParameters(members[0].Type, nParams);
 
         var context = new FamilyContext(declared, sharedParams);
         List<FamilyMember> family = context.Members;
@@ -559,21 +603,13 @@ public sealed partial class TypeChecker
             if (i > 0)
             {
                 EnsureSort(member.Type);
-                afterParams = InstantiateSharedParameters(member.Type, sharedParams,
-                    "the members of a family do not share one parameter telescope");
+                afterParams = InstantiateTypeParameters(member.Type, sharedParams);
             }
 
-            (List<Binder> indices, ExprId resultSort) = OpenManifestTelescope(afterParams);
-            if (indices.Count != member.NumIndices)
-                throw new InductiveException(InductiveErrorCode.BadTelescope,
-                    $"declared {member.NumIndices} indices but the type has {indices.Count} binders after its parameters");
-            if (_a.Kind(resultSort) != ExprKind.Sort)
-                throw new InductiveException(InductiveErrorCode.NotASort,
-                    "an inductive type must end in a universe");
-
+            (List<Binder> indices, LevelId level) = OpenIndicesAndSort(afterParams, member.NumIndices);
             ExprId head = _a.Const(member.Name, indLevels);
             family.Add(new FamilyMember(member.Name, isAuxiliary: false, head,
-                Apply(head, FVarsOf(sharedParams)), indices, _a.SortLevel(resultSort), (uint)nParams));
+                Apply(head, FVarsOf(sharedParams)), indices, level, (uint)nParams));
         }
 
         // All type formers must exist before any constructor is inspected: a constructor may
@@ -856,7 +892,31 @@ public sealed partial class TypeChecker
         => _inductives.TryGetValue(n.Value, out InductiveMeta? m) ? m : null;
 
     /// <summary>
-    /// Requires a type to begin with the family's parameters and returns what follows them.
+    /// Requires the type of a family member after the first to begin with the family's
+    /// parameters, and returns what follows them.
+    /// </summary>
+    /// <remarks>
+    /// As in Lean's <c>check_inductive_types</c>: the type is put in weak head normal form
+    /// before and after each parameter, and each parameter's type need only be definitionally
+    /// equal to the first member's.
+    /// </remarks>
+    private ExprId InstantiateTypeParameters(ExprId type, List<Binder> parameters)
+    {
+        ExprId cur = Whnf(type);
+        foreach (Binder parameter in parameters)
+        {
+            if (_a.Kind(cur) != ExprKind.ForallE || !IsDefEq(_a.BindingDomain(cur), parameter.Domain))
+                throw new InductiveException(InductiveErrorCode.ParameterMismatch,
+                    "the members of a family do not share one parameter telescope");
+            cur = Whnf(Subst.Instantiate1(_a, _a.BindingBody(cur), parameter.FVar));
+        }
+
+        return cur;
+    }
+
+    /// <summary>
+    /// Requires a constructor type to begin, as written, with the family's parameters and
+    /// returns what follows them.
     /// </summary>
     private ExprId InstantiateSharedParameters(ExprId type, List<Binder> parameters, string complaint)
     {
@@ -871,14 +931,23 @@ public sealed partial class TypeChecker
         return cur;
     }
 
-    /// <summary>Instantiates the leading binders of a type that is known to have them.</summary>
+    /// <summary>
+    /// Instantiates the parameters of an existing inductive or constructor type, which must
+    /// be written out, with the parameters of a nested occurrence.
+    /// </summary>
+    /// <remarks>
+    /// Lean's <c>instantiate_pi_params</c> reads them as written. A member of a mutual family
+    /// other than the first may have been admitted with parameters behind a definition, and
+    /// Lean then refuses to nest a new family inside it.
+    /// </remarks>
     private ExprId InstantiateLeadingBinders(ExprId type, in Spine args, int count)
     {
         ExprId cur = type;
         for (int i = 0; i < count; i++)
         {
             if (_a.Kind(cur) != ExprKind.ForallE)
-                throw new InvalidOperationException("an admitted inductive has fewer binders than parameters");
+                throw new InductiveException(InductiveErrorCode.BadTelescope,
+                    "a nested occurrence is in an inductive whose parameters are not written out");
             cur = Subst.Instantiate1(_a, _a.BindingBody(cur), args[i]);
         }
 
@@ -1020,12 +1089,8 @@ public sealed partial class TypeChecker
 
             ExprId type = InstantiateLeadingBinders(
                 InstantiateLevelsIn(info.Type, info.LevelParams, levels), in occurrence, np);
-            (List<Binder> indices, ExprId resultSort) = OpenManifestTelescope(type);
-            if (_a.Kind(resultSort) != ExprKind.Sort)
-                throw new InvalidOperationException("an admitted inductive does not end in a universe");
-
-            var member = new FamilyMember(name, isAuxiliary: true, head, applied, indices,
-                _a.SortLevel(resultSort), (uint)np);
+            (List<Binder> indices, LevelId level) = OpenIndicesAndSort(type, meta.NumIndices);
+            var member = new FamilyMember(name, isAuxiliary: true, head, applied, indices, level, (uint)np);
             foreach (NameId ctorName in meta.Constructors)
             {
                 ConstantInfo ctor = _env.Get(ctorName);
@@ -1141,23 +1206,11 @@ public sealed partial class TypeChecker
             CheckLevelParamsDeclared(decl.LevelParams, ctorDecl.Type);
         CheckFamilyNamesAreNew([decl], [recursorName]);
 
-        // The type former must be a type, and a manifest telescope of exactly the parameters
-        // and indices it claims, ending in a literal universe.
+        // The type former must be a type: its parameters written out, then exactly the indices
+        // it claims and a universe, each found after weak head normalisation.
         EnsureSort(decl.Type);
-        (List<Binder> formerBinders, ExprId resultSort) = OpenManifestTelescope(decl.Type);
-
-        if (formerBinders.Count != nParams + nIndices)
-            throw new InductiveException(InductiveErrorCode.BadTelescope,
-                $"declared {nParams} parameters and {nIndices} indices but the type has " +
-                $"{formerBinders.Count} leading binders");
-
-        if (_a.Kind(resultSort) != ExprKind.Sort)
-            throw new InductiveException(InductiveErrorCode.NotASort,
-                "an inductive type must end in a universe");
-
-        LevelId indLevel = _a.SortLevel(resultSort);
-        var paramBinders = formerBinders.GetRange(0, nParams);
-        var indexBinders = formerBinders.GetRange(nParams, nIndices);
+        (List<Binder> paramBinders, ExprId afterParams) = OpenFirstTypeParameters(decl.Type, nParams);
+        (List<Binder> indexBinders, LevelId indLevel) = OpenIndicesAndSort(afterParams, decl.NumIndices);
 
         // The inductive itself is admitted before its constructors are checked, because their
         // types refer to it. Nothing is trusted by this: the constructors are checked against
