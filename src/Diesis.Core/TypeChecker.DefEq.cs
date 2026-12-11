@@ -114,7 +114,7 @@ public sealed partial class TypeChecker
         return kind switch
         {
             ExprKind.Lam or ExprKind.ForallE => Decided(IsDefEqBinder(t, s)),
-            ExprKind.Sort => Decided(_lv.Equiv(_a.SortLevel(t), _a.SortLevel(s))),
+            ExprKind.Sort => Decided(_lv.Equiv(_a.SortLevel(t), _a.SortLevel(s), _levelStep)),
             ExprKind.Lit => Decided(LiteralsEqual(_a.Literal(t), _a.Literal(s))),
             _ => Verdict.Unknown,
         };

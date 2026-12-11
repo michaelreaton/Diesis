@@ -1,6 +1,5 @@
 using System;
 using System.Linq;
-using Diesis;
 using Xunit;
 
 namespace Diesis.Tests;

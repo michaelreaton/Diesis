@@ -1,5 +1,5 @@
 using System;
-using Diesis;
+using Diesis.Ref;
 using Xunit;
 
 namespace Diesis.Tests;
@@ -153,6 +153,47 @@ public sealed class NestedInductiveTests
         Assert.Equal(nat, f.Tc.Whnf(f.Tc.Infer(applied)));
         Assert.True(f.Tc.IsDefEq(applied, a.App(succ, a.App(succ, zero))));
         Assert.False(f.Tc.IsDefEq(applied, a.App(succ, zero)));
+    }
+
+    /// <summary>
+    /// Iota on each of the two recursors calls the other where a field crosses between the
+    /// members, and the reference checker, which builds the reduct separately, agrees.
+    /// </summary>
+    [Fact]
+    public void Nested_iota_crosses_between_the_recursors_in_both_checkers()
+    {
+        var f = new Fixture();
+        f.AddList();
+        f.AddTree();
+        ExprArena a = f.Arena;
+        foreach (string name in new[] { "MTree", "MList", "onNode", "onNil", "onCons" })
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], f.Type0, null);
+
+        ExprId tree = f.C("Tree");
+        ExprId nil = f.App(f.C(f.Sub("List", "nil")), tree);
+        ExprId leaf = f.App(f.C(f.Sub("Tree", "node")), nil);
+        ExprId list = f.App(f.C(f.Sub("List", "cons")), tree, leaf, nil);
+        ExprId value = f.App(f.C(f.Sub("Tree", "node")), list);
+
+        LevelId one = f.Levels.Literal(1);
+        ExprId treeRec = a.Const(f.Sub("Tree", "rec"), [one]);
+        ExprId listRec = a.Const(f.AuxiliaryRecursor("Tree", 1), [one]);
+        ExprId[] prefix = [f.C("MTree"), f.C("MList"), f.C("onNode"), f.C("onNil"), f.C("onCons")];
+
+        ExprId onTree = f.App(treeRec, [.. prefix, value]);
+        ExprId onList = f.App(listRec, [.. prefix, list]);
+        ExprId expectedOnTree = f.App(f.C("onNode"), list, f.App(listRec, [.. prefix, list]));
+        ExprId expectedOnList = f.App(f.C("onCons"), leaf, nil,
+            f.App(treeRec, [.. prefix, leaf]), f.App(listRec, [.. prefix, nil]));
+
+        Assert.Equal(expectedOnTree, f.Tc.Whnf(onTree));
+        Assert.Equal(expectedOnList, f.Tc.Whnf(onList));
+
+        var reference = new RefChecker(f.Env, f.Arena, f.Tc);
+        reference.ResetFuel();
+        Assert.Equal(expectedOnTree, reference.Whnf(onTree));
+        reference.ResetFuel();
+        Assert.Equal(expectedOnList, reference.Whnf(onList));
     }
 
     [Fact]

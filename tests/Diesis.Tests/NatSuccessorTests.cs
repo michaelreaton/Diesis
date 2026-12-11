@@ -1,7 +1,6 @@
 using System;
 using System.Globalization;
 using System.Numerics;
-using Diesis;
 using Xunit;
 
 namespace Diesis.Tests;

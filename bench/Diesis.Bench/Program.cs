@@ -1,7 +1,6 @@
 using System;
 using System.Diagnostics;
 using BenchmarkDotNet.Running;
-using Diesis;
 
 namespace Diesis.Bench;
 

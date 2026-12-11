@@ -44,6 +44,7 @@ public sealed class DriverExitStatusTests : IDisposable
     public void Dispose()
     {
         CheckExport.BeforeDeclarationForTesting = null;
+        CheckExport.TermTableSlotsForTesting = null;
         Directory.Delete(_dir, recursive: true);
     }
 
@@ -110,7 +111,7 @@ public sealed class DriverExitStatusTests : IDisposable
     [InlineData]
     [InlineData("--check-export")]
     [InlineData("--no-such-command", "file.ndjson")]
-    [InlineData("--show-inductive-block", "file.ndjson")]
+    [InlineData("--show", "file.ndjson")]
     public void A_usage_error_exits_64_which_no_verdict_uses(params string[] args)
     {
         (int exit, string output, string error) = Run(args);
@@ -137,7 +138,14 @@ public sealed class DriverExitStatusTests : IDisposable
     [InlineData("DIESIS_FUEL", "-5")]
     [InlineData("DIESIS_WORK", "1e9")]
     [InlineData("DIESIS_CACHE", "99999999999")]
-    public void A_ceiling_that_is_not_a_positive_number_is_a_usage_error_not_ignored(string variable, string value)
+    [InlineData("DIESIS_LIMIT", "abc")]
+    [InlineData("DIESIS_LIMIT", "0")]
+    [InlineData("DIESIS_LIMIT", "99999999999")]
+    [InlineData("DIESIS_SLOW", "abc")]
+    [InlineData("DIESIS_SLOW", "-1")]
+    [InlineData("DIESIS_TARGET_FUEL", "lots")]
+    [InlineData("DIESIS_TARGET_WORK", "0")]
+    public void A_numeric_switch_that_is_not_a_number_in_range_is_a_usage_error_not_ignored(string variable, string value)
     {
         (int exit, string output, string error) =
             RunWith(variable, value, "--check-export", WriteExport("valid.ndjson", Valid));
@@ -280,6 +288,29 @@ public sealed class DriverExitStatusTests : IDisposable
 
         Assert.Equal(1, exit);
         Assert.StartsWith("REJECTED  the export is not well formed", LastLine(output), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A file with more distinct terms than the term table can hold cannot be checked by this
+    /// process, and no amount of memory changes that: the table's bound is the largest array the
+    /// runtime allows. So it is declined, as a declaration that fills the table while it is being
+    /// checked is, and not reported as running out of memory (75), which promises that the same
+    /// run can finish with more. A small table stands in for the real one.
+    /// </summary>
+    [Theory]
+    [InlineData("--check-export")]
+    [InlineData("--show")]
+    public void An_export_with_more_terms_than_the_table_holds_is_declined(string command)
+    {
+        var lines = new System.Collections.Generic.List<string>(Valid);
+        for (int i = 2; i < 5_000; i++) lines.Add($$"""{"ie":{{i}},"bvar":{{i}}}""");
+        string path = WriteExport("many-terms.ndjson", [.. lines]);
+        CheckExport.TermTableSlotsForTesting = 1 << 12;
+
+        (int exit, string output, _) = command == "--show" ? Run(command, path, "A") : Run(command, path);
+
+        Assert.Equal(CheckExport.ExitDeclined, exit);
+        Assert.StartsWith("DECLINED  the export has more distinct terms than this checker can hold", LastLine(output), StringComparison.Ordinal);
     }
 
     [Fact]

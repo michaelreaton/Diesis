@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using Diesis;
 using Diesis.Load;
 
 namespace Diesis.Cli;
@@ -22,7 +21,11 @@ public static class ShowConstant
     {
         ExportFile file = ExportReader.ReadFile(
             path,
-            new ExportReaderOptions { ResourceBudget = resourceBudget });
+            new ExportReaderOptions
+            {
+                ResourceBudget = resourceBudget,
+                TermTableSlots = CheckExport.TermTableSlotsForTesting,
+            });
         var pp = new Printer(file.Exprs, file.Names);
 
         var wanted = new HashSet<int>();

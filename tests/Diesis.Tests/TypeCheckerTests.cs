@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using Diesis;
 using Xunit;
 
 namespace Diesis.Tests;
@@ -233,7 +232,6 @@ public sealed class TypeCheckerTests
     public void Whnf_performs_delta_reduction_but_not_through_opaque_constants()
     {
         var f = new Fixture();
-        ExprArena a = f.Arena;
         f.Axiom("A", f.Prop);
         f.Axiom("ha", f.C("A"));
 

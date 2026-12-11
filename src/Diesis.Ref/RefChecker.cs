@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
-using Diesis;
 
 namespace Diesis.Ref;
 
@@ -38,6 +37,8 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
 
     private readonly List<ExprId> _fvarTypes = [];
     private long _fuel = TypeChecker.NoLimit;
+    private Action? _levelStep;
+    private Action LevelStep => _levelStep ??= BurnLevel;
 
     /// <summary>
     /// Starts the step count afresh. There is no ceiling unless one is given, as in the fast
@@ -52,6 +53,12 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         if (!System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
             throw new BudgetExceededException("The reference kernel ran out of stack space.");
 
+        if (--_fuel < 0) throw new BudgetExceededException("The reference kernel reached the step ceiling it was given.");
+    }
+
+    /// <summary>Charged for each step of universe level work, against the same ceiling.</summary>
+    private void BurnLevel()
+    {
         if (--_fuel < 0) throw new BudgetExceededException("The reference kernel reached the step ceiling it was given.");
     }
 
@@ -230,24 +237,6 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
 
         var fields = ctorArgs.GetRange((int)ctor.NumParams, (int)ctor.NumFields);
 
-        // An exported rule carries the whole right-hand side, hypotheses included. Needed for
-        // nested families, whose hypotheses range over auxiliary types this kernel does not
-        // construct.
-        if (rec.Rules is { } exported && exported.TryGetValue(ctor.Name.Value, out (uint NFields, ExprId Rhs) rule))
-        {
-            if (rule.NFields != ctor.NumFields) return false;
-
-            int prefixLen = (int)(rec.NumParams + rec.NumMotives + rec.NumMinors);
-            ExprId fromRule = InstantiateLevels(rule.Rhs,
-                _env.Get(rec.Name).LevelParams, _a.ConstLevels(head));
-
-            fromRule = Apply(fromRule, args.GetRange(0, prefixLen));
-            fromRule = Apply(fromRule, fields);
-
-            result = Apply(fromRule, args, rec.Arity);
-            return true;
-        }
-
         MutualRecursorCase? mutualCase = null;
         if (rec.MutualCases is { } mutualCases && !mutualCases.TryGetValue(ctor.Name.Value, out mutualCase))
             return false;
@@ -400,7 +389,7 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         ExprKind kx = _a.Kind(nx), ky = _a.Kind(ny);
 
         if (kx == ExprKind.Sort && ky == ExprKind.Sort)
-            return _lv.Equiv(_a.SortLevel(nx), _a.SortLevel(ny));
+            return _lv.Equiv(_a.SortLevel(nx), _a.SortLevel(ny), LevelStep);
 
         if (kx == ExprKind.Lit && ky == ExprKind.Lit)
         {
@@ -468,7 +457,7 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
                 ReadOnlySpan<LevelId> lx2 = _a.ConstLevels(hx), ly2 = _a.ConstLevels(hy);
                 if (lx2.Length != ly2.Length) return false;
                 for (int i = 0; i < lx2.Length; i++)
-                    if (!_lv.Equiv(lx2[i], ly2[i])) return false;
+                    if (!_lv.Equiv(lx2[i], ly2[i], LevelStep)) return false;
             }
             else if (_a.Kind(hx) == ExprKind.Proj)
             {
@@ -562,7 +551,7 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         try
         {
             ExprId sort = Whnf(Infer(type));
-            return _a.Kind(sort) == ExprKind.Sort && _lv.IsZero(_lv.Normalize(_a.SortLevel(sort)));
+            return _a.Kind(sort) == ExprKind.Sort && _lv.IsZero(_lv.Normalize(_a.SortLevel(sort), LevelStep));
         }
         catch (TypeCheckException) { return false; }
     }
@@ -574,7 +563,7 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         {
             type = Infer(e);
             ExprId sort = Whnf(Infer(type));
-            return _a.Kind(sort) == ExprKind.Sort && _lv.IsZero(_lv.Normalize(_a.SortLevel(sort)));
+            return _a.Kind(sort) == ExprKind.Sort && _lv.IsZero(_lv.Normalize(_a.SortLevel(sort), LevelStep));
         }
         catch (TypeCheckException) { return false; }
     }

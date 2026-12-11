@@ -4,25 +4,25 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using Diesis;
 using Diesis.Load;
 
 namespace Diesis.Cli;
 
 /// <summary>
-/// Drives the kernel over a real Lean export and reports what it was able to verify.
+/// Checks every declaration of a Lean export in file order and reports the verdict on the file.
 /// </summary>
 /// <remarks>
 /// <para>
-/// M1 has no inductive types, constructors or recursors, so their exported types are admitted
-/// as <b>axioms</b> rather than checked. This is deliberate and is made visible rather than
-/// glossed: a theorem checked in this mode has had its proof term genuinely verified, but
-/// against assumed inductive machinery, and the axiom closure says exactly that.
+/// Definitions, theorems, opaque constants and quotients go to the kernel's
+/// <see cref="TypeChecker.AddDeclaration"/> and <see cref="TypeChecker.AddQuot"/>; axioms are
+/// admitted once their type is checked, and counted. For an inductive record the kernel checks
+/// the family and derives its recursors, and the driver then requires every recursor the record
+/// states to be the derived one: identical, or definitionally equal with the same counts, flags
+/// and computation rules. A family whose record disagrees is withdrawn and rejected.
 /// </para>
 /// <para>
-/// When M2 lands and inductives are checked for real, those constants stop being axioms and
-/// disappear from every closure. The size of the closure is therefore a live measure of how
-/// much is still taken on trust — which is the honest way to report partial progress.
+/// The exit status is the verdict on the whole file (<see cref="ExitCodeFor"/>). The rest of the
+/// report, the counts, timings and caches, is for the person running it.
 /// </para>
 /// </remarks>
 public static class CheckExport
@@ -64,6 +64,12 @@ public static class CheckExport
     /// </summary>
     internal static Action<string>? BeforeDeclarationForTesting { get; set; }
 
+    /// <summary>
+    /// The largest the reader's term table may grow, when set. Tests use a small table to reach
+    /// what a file with more distinct terms than the real one holds does.
+    /// </summary>
+    internal static int? TermTableSlotsForTesting { get; set; }
+
     /// <summary>The verdict on a whole file, as a process exit code.</summary>
     /// <param name="rejected">
     /// Declarations found invalid while every earlier declaration had been checked. A failure
@@ -71,13 +77,12 @@ public static class CheckExport
     /// <paramref name="undecided"/> instead.
     /// </param>
     /// <param name="undecided">
-    /// Declarations that ran out of budget, were taken on trust, or failed downstream of one
-    /// that was.
+    /// Declarations that were declined, failed after one that was, or were not reached.
     /// </param>
     /// <remarks>
-    /// Accepting means every declaration was checked by this kernel. A file with anything
-    /// taken on trust is declined however much of it passed, because "accepted" from a proof
-    /// checker is a statement about the whole file.
+    /// Accepting means every declaration was checked by this kernel. A file with anything left
+    /// undecided is declined however much of it passed, because "accepted" from a proof checker
+    /// is a statement about the whole file.
     /// </remarks>
     public static int ExitCodeFor(int rejected, int undecided)
         => rejected > 0 ? ExitRejected
@@ -88,11 +93,11 @@ public static class CheckExport
     public sealed class DeclarationStopper(
         string target,
         TextWriter output,
-        string? targetWorkText = null,
-        string? targetFuelText = null)
+        long? targetWork = null,
+        long? targetFuel = null)
     {
-        private readonly long? _targetWork = ParseTargetWork(targetWorkText);
-        private readonly long? _targetFuel = ParseTargetFuel(targetFuelText);
+        private readonly long? _targetWork = targetWork;
+        private readonly long? _targetFuel = targetFuel;
 
         public IDisposable ApplyTargetWork(
             string declaration,
@@ -160,18 +165,6 @@ public static class CheckExport
             output.Flush();
             return true;
         }
-
-        private static long? ParseTargetWork(string? text)
-            => long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long value)
-                && value > 0
-                ? value
-                : null;
-
-        private static long? ParseTargetFuel(string? text)
-            => long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long value)
-                && value > 0
-                ? value
-                : null;
 
         private bool Matches(string declaration)
             => MatchesTarget(target, declaration);
@@ -423,16 +416,22 @@ public static class CheckExport
     /// <summary>The verdict on a file the reader would not load.</summary>
     /// <remarks>
     /// A format this reader was not written against is declined: it may be a perfectly good
-    /// proof. Everything else is a file that states something no valid export states, including
-    /// a declaration marked unsafe or partial, and that is a rejection.
+    /// proof. So is a file with more distinct terms than the term table can hold. Everything
+    /// else is a file that states something no valid export states, including a declaration
+    /// marked unsafe or partial, and that is a rejection.
     /// </remarks>
     internal static int ReportUnreadable(ExportFormatException ex)
     {
-        bool unsupported = ex.Code == ExportErrorCode.BadHeader;
-        Console.WriteLine(unsupported
-            ? $"DECLINED  the export is in a format this checker does not read: {ex.Message}"
-            : $"REJECTED  the export is not well formed: {ex.Message}");
-        return unsupported ? ExitDeclined : ExitRejected;
+        (string line, int exit) = ex.Code switch
+        {
+            ExportErrorCode.BadHeader =>
+                ($"DECLINED  the export is in a format this checker does not read: {ex.Message}", ExitDeclined),
+            ExportErrorCode.TermTableFull =>
+                ($"DECLINED  the export has more distinct terms than this checker can hold: {ex.Message}", ExitDeclined),
+            _ => ($"REJECTED  the export is not well formed: {ex.Message}", ExitRejected),
+        };
+        Console.WriteLine(line);
+        return exit;
     }
 
     internal static string FormatSubstMemory(SubstRetention retained)
@@ -462,33 +461,46 @@ public static class CheckExport
                $"evictions {retained.Evictions:N0})";
     }
 
-    /// <summary>The ceilings a caller asked for in the environment. Null means none.</summary>
-    internal readonly record struct LimitSettings(long? Fuel, long? Work, long? CacheEntries);
+    /// <summary>The numbers a caller set in the environment. Null means unset.</summary>
+    internal readonly record struct LimitSettings(
+        long? Fuel,
+        long? Work,
+        long? CacheEntries,
+        long? Declarations,
+        long? SlowMilliseconds,
+        long? TargetFuel,
+        long? TargetWork);
 
     /// <summary>
-    /// Reads <c>DIESIS_FUEL</c>, <c>DIESIS_WORK</c> and <c>DIESIS_CACHE</c>. Unset means no
-    /// ceiling. A value that is set and is not a positive integer is refused, because ignoring
-    /// it would run without the ceiling the caller believes is in force.
+    /// Reads the numeric switches: <c>DIESIS_FUEL</c>, <c>DIESIS_WORK</c>, <c>DIESIS_CACHE</c>,
+    /// <c>DIESIS_LIMIT</c>, <c>DIESIS_SLOW</c>, <c>DIESIS_TARGET_FUEL</c> and
+    /// <c>DIESIS_TARGET_WORK</c>. Unset means the default. A value that is set and is not a whole
+    /// number in range is refused, because ignoring it would run without the setting the caller
+    /// believes is in force.
     /// </summary>
     internal static LimitSettings? ReadLimitSettings(TextWriter error)
     {
         bool ok = true;
-        long? Read(string variable, long max)
+        long? Read(string variable, long min, long max)
         {
             string? text = Environment.GetEnvironmentVariable(variable);
             if (text is null) return null;
             if (long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long value)
-                && value > 0 && value <= max)
+                && value >= min && value <= max)
                 return value;
-            error.WriteLine($"usage: {variable} must be a whole number from 1 to {max}, not '{text}'");
+            error.WriteLine($"usage: {variable} must be a whole number from {min} to {max}, not '{text}'");
             ok = false;
             return null;
         }
 
         var settings = new LimitSettings(
-            Read("DIESIS_FUEL", long.MaxValue),
-            Read("DIESIS_WORK", long.MaxValue),
-            Read("DIESIS_CACHE", int.MaxValue));
+            Read("DIESIS_FUEL", 1, long.MaxValue),
+            Read("DIESIS_WORK", 1, long.MaxValue),
+            Read("DIESIS_CACHE", 1, int.MaxValue),
+            Read("DIESIS_LIMIT", 1, int.MaxValue),
+            Read("DIESIS_SLOW", 0, long.MaxValue),
+            Read("DIESIS_TARGET_FUEL", 1, long.MaxValue),
+            Read("DIESIS_TARGET_WORK", 1, long.MaxValue));
         return ok ? settings : null;
     }
 
@@ -513,6 +525,7 @@ public static class CheckExport
                 {
                     ResourceBudget = resourceBudget,
                     RequireSequentialIndices = false,
+                    TermTableSlots = TermTableSlotsForTesting,
                 });
         }
         catch (ExportFormatException ex)
@@ -611,14 +624,7 @@ public static class CheckExport
         // those. Retain scratch only for the named declaration: disabling rollback for the
         // whole prefix turns a targeted diagnostic into tens of gigabytes of unrelated debris.
         if (traced.Length > 0)
-        {
             Console.WriteLine($"  keeping reduction debris only for trace target {traced}");
-        }
-        else if (Environment.GetEnvironmentVariable("DIESIS_ROLLBACK") == "0")
-        {
-            tc.RollbackScratchPerDeclaration = false;
-            Console.WriteLine("  keeping reduction debris (DIESIS_ROLLBACK=0)");
-        }
 
         if (Environment.GetEnvironmentVariable("DIESIS_NOPOOL") is not null)
         {
@@ -662,12 +668,12 @@ public static class CheckExport
         int assumed = 0, checkedOk = 0, failed = 0, budget = 0;
 
         // What the exit code is made of. A failure counts as a rejection only while everything
-        // before it was checked; after a declaration that was skipped or taken on trust, a
-        // failure may be nothing more than its consequence.
+        // before it was checked; after a declaration that was declined, a failure may be
+        // nothing more than its consequence.
         int rejected = 0, processed = 0;
         int nestedFamilies = 0;
         var budgetNames = new List<string>();
-        int inductivesChecked = 0, unsupportedInductives = 0, certifiedNestedIota = 0;
+        int inductivesChecked = 0;
         int recursorsMatched = 0, recursorsMismatched = 0;
         int recursorsDefEq = 0;
         int kFlagMismatches = 0;
@@ -688,19 +694,18 @@ public static class CheckExport
         var stopper = new DeclarationStopper(
             Environment.GetEnvironmentVariable("DIESIS_STOP") ?? "",
             Console.Out,
-            Environment.GetEnvironmentVariable("DIESIS_TARGET_WORK"),
-            Environment.GetEnvironmentVariable("DIESIS_TARGET_FUEL"));
+            limits.TargetWork,
+            limits.TargetFuel);
 
         var sw = Stopwatch.StartNew();
 
         // A declaration limit, so that an experiment about the hot path costs a minute instead of
         // ten. Everything that has worked on this project came from making diagnosis cheap.
         int limit = int.MaxValue;
-        if (Environment.GetEnvironmentVariable("DIESIS_LIMIT") is { } limitText
-            && int.TryParse(limitText, out int limitValue) && limitValue > 0)
+        if (limits.Declarations is long limitValue)
         {
-            limit = limitValue;
-            Console.WriteLine($"  stopping after {limit:N0} declarations");
+            limit = (int)limitValue;
+            Console.WriteLine($"  stopping after {limit:N0} declarations (DIESIS_LIMIT)");
         }
 
         int seen = 0;
@@ -724,11 +729,10 @@ public static class CheckExport
         // one-second declaration is already four orders of magnitude off the median — while a
         // corpus in trouble explains itself immediately.
         long slowMs = 1000;
-        if (Environment.GetEnvironmentVariable("DIESIS_SLOW") is { } slowText
-            && long.TryParse(slowText, out long slowValue) && slowValue >= 0)
+        if (limits.SlowMilliseconds is long slowValue)
         {
             slowMs = slowValue;
-            Console.WriteLine($"  naming declarations slower than {slowMs:N0} ms");
+            Console.WriteLine($"  naming declarations slower than {slowMs:N0} ms (DIESIS_SLOW)");
         }
 
         var slowDeclarations = new SlowDeclarationReporter(Console.Out, capacity: 40);
@@ -738,7 +742,7 @@ public static class CheckExport
             long declStartMs = sw.ElapsedMilliseconds;
             string declarationName = file.Names.Format(decl.Name);
             processed++;
-            bool everythingBeforeWasChecked = budget == 0 && unsupportedInductives == 0;
+            bool everythingBeforeWasChecked = budget == 0;
             DeclarationVerdict declarationVerdict = DeclarationVerdict.Accepted;
             long sharingTraverseStart = Subst.TraverseSteps;
             long sharingRevisitedStart = Subst.RevisitedSteps;
@@ -870,10 +874,9 @@ public static class CheckExport
 
                         inductivesChecked += declarations.Length;
 
-                        // Lean exports the family-level recursion bit used by its structure-eta
-                        // gate. The checked paths derive the same fact while validating recursive
-                        // fields, so compare the independent results rather than assuming they
-                        // agree. Trusted paths consume the exported bit directly.
+                        // Lean exports whether a type is recursive, which decides structure eta.
+                        // The kernel derives the same fact from the constructor fields, so the
+                        // two are compared rather than assumed to agree.
                         foreach (InductiveType type in ind.Types)
                         {
                             bool projectionCapable = type.Ctors.Length == 1 && type.NumIndices == 0;
@@ -931,9 +934,11 @@ public static class CheckExport
                                 // are nonetheless DEFINITIONALLY equal is the one that matters: it
                                 // separates "this kernel generates a different recursor" from "the
                                 // same recursor written differently". Only the first is a
-                                // disagreement; the second is presentation, and the export does not
-                                // preserve enough to reproduce Lean's spelling (F-001). Running out
-                                // of budget here leaves the question open and is reported as such.
+                                // disagreement. The second happens because lean4export writes one
+                                // term for terms that differ only in binder names and annotations,
+                                // so a constructor or type former in the export can carry another
+                                // term's annotations (docs/design.md, section 5). Running out of
+                                // budget here declines the declaration.
                                 bool sameUpToDefEq = false;
                                 if (difference is null)
                                 {
@@ -980,10 +985,10 @@ public static class CheckExport
                 budget++;
                 declarationVerdict = DeclarationVerdict.Budgeted;
 
-                // Named, not just counted. "Ran out of fuel" is a distinct verdict from
-                // "rejected" — it is the EXHAUSTED of the four-valued answer — and a verdict
-                // nobody can attribute to a declaration is not a result anyone can act on.
-                // These also do not enter the environment, so they head their own cascades.
+                // Named, not just counted. A declined declaration is no verdict, which is
+                // different from a rejection, and an outcome nobody can attribute to a
+                // declaration is not one anyone can act on. These also do not enter the
+                // environment, so they head their own cascades.
                 firstProblems.ReportBudget(
                     declarationName,
                     ex.Message,
@@ -1114,15 +1119,14 @@ public static class CheckExport
         sw.Stop();
 
         int total = assumed + checkedOk + failed + budget;
-        Console.WriteLine($"Checked   {checkedOk,7:N0}   definitions, theorems and opaques verified");
-        Console.WriteLine($"Assumed   {assumed,7:N0}   axioms, and the constants of nested inductive families");
+        Console.WriteLine($"Checked   {checkedOk,7:N0}   definitions, theorems, opaques and quotient constants verified");
+        Console.WriteLine($"Assumed   {assumed,7:N0}   axioms, admitted once their type was checked");
         Console.WriteLine($"Failed    {failed,7:N0}");
-        Console.WriteLine($"Budget    {budget,7:N0}   declined: stack, numeral size, or a ceiling set for the run");
+        Console.WriteLine($"Budget    {budget,7:N0}   declined: stack, numeral size, term table, or a ceiling set for the run");
         Console.WriteLine($"Depth     {tc.MaxDefEqDepthSeen,7:N0}   deepest IsDefEq nesting");
-        // Reported next to it because the two are unrelated and only one of them has ever been
-        // the thing that ran out. Whnf nests through iota, projection and literal folding, none
-        // of which the fuel budget can see, and on the full `Lean` environment that reached
-        // 179,316 frames and killed the process outright.
+        // Reported next to it because the two nest independently. Whnf nests through iota,
+        // projection and literal folding; each level is a step against the ceiling and is
+        // bounded by the stack check, and this is the deepest the run went.
         Console.WriteLine($"Whnf      {tc.MaxWhnfDepthSeen,7:N0}   deepest Whnf nesting");
         // How much of the run was the tail. On `Lean` one declaration is 37% of all traversal
         // work, so an average over the corpus is mostly a statement about that declaration —
@@ -1132,10 +1136,9 @@ public static class CheckExport
                               $"{slowDeclarations.TotalMilliseconds / 1000.0:N1}s of " +
                               $"{sw.Elapsed.TotalSeconds:N1}s total " +
                               $"({100.0 * slowDeclarations.TotalMilliseconds / Math.Max(sw.ElapsedMilliseconds, 1):F1}%)");
-        // How much of the arena is the library, and how much is reduction debris that outlived
-        // the declaration that made it. The arena is append-only and globally hash-consed, so
-        // every intermediate term from every whnf survives to the end of the run; this is the
-        // number that decides whether per-declaration rollback is worth building.
+        // How much of the arena is the library, and how much was created while checking and
+        // kept. Each declaration's scratch terms are rolled back when it finishes; inductive
+        // families keep theirs, because their derived recursor types must outlive them.
         long grown = file.Exprs.Count - loadedNodes;
         Console.WriteLine($"Arena     {file.Exprs.Count,7:N0}   nodes ({loadedNodes:N0} loaded, " +
                           $"{grown:N0} created while checking, {(double)grown / Math.Max(loadedNodes, 1):F1}x)");
@@ -1156,13 +1159,13 @@ public static class CheckExport
         Console.WriteLine($"Memory    {System.Environment.WorkingSet / (1024 * 1024),7:N0}   MB working set" +
                           $"  (server GC: {System.Runtime.GCSettings.IsServerGC})");
 
-        // Allocation rate, because a 1.5 GB peak over an arena holding ~130 MB of nodes is not
-        // the arena — it is transient garbage, and the hot paths allocate a List per call.
+        // Total allocation, which is transient garbage rather than retained terms, and the
+        // collections it caused.
         Console.WriteLine($"Alloc     {GC.GetTotalAllocatedBytes(false) / (1024.0 * 1024 * 1024),7:F1}   GB allocated in total, " +
                           $"gen0/1/2 collections {GC.CollectionCount(0):N0}/{GC.CollectionCount(1):N0}/{GC.CollectionCount(2):N0}");
 
-        // Sibling steps inside AddDeclaration, so these partition rather than nest. Anything the
-        // four do not account for is the driver, the reader, or inductives.
+        // Sibling steps inside AddDeclaration, so these partition rather than nest. Anything they
+        // do not account for is the driver, the reader, or inductives.
         double gb = 1024.0 * 1024 * 1024;
         Console.WriteLine($"  by phase: EnsureSort {tc.AllocEnsureSort / gb:F1} GB, " +
                           $"Infer {tc.AllocInfer / gb:F1} GB, " +
@@ -1212,7 +1215,7 @@ public static class CheckExport
                               $"({(ts == 0 ? 0 : 100.0 * Subst.RevisitedSteps / ts):F1}%)");
         }
 
-        Console.WriteLine($"  WORK: fuel burned {tc.FuelBurned:N0}");
+        Console.WriteLine($"  WORK: fuel burned {tc.FuelBurned:N0}, universe level steps {tc.LevelSteps:N0}");
         Console.WriteLine($"  WORK: level instantiation {tc.LevelInstantiationSteps:N0} steps over " +
                           $"{tc.LevelInstantiationCalls:N0} calls " +
                           $"({(tc.LevelInstantiationCalls == 0 ? 0 : (double)tc.LevelInstantiationSteps / tc.LevelInstantiationCalls):F0}/call)");
@@ -1253,40 +1256,29 @@ public static class CheckExport
                           $"{cpu.TotalSeconds:F1}s CPU");
         Console.WriteLine();
 
-        Console.WriteLine($"Inductives checked   {inductivesChecked,6:N0}   " +
-                           $"(mutual or nested, still assumed: {unsupportedInductives:N0})");
-        Console.WriteLine($"Certified nested iota {certifiedNestedIota,5:N0}   " +
-                          "algorithmic virtual-mutual reduction; derivation still trusted");
-        foreach ((string why, int n) in _trustedReasons.OrderByDescending(kv => kv.Value))
-        {
-            Console.WriteLine($"  {n,4:N0}  {why}");
-            if (_trustedExamples.TryGetValue(why, out List<string>? tex))
-                Console.WriteLine($"        {string.Join(", ", tex)}");
-        }
+        Console.WriteLine($"Inductives checked   {inductivesChecked,6:N0}");
         Console.WriteLine($"Recursors matched    {recursorsMatched,6:N0}   " +
                           $"generated type identical to Lean's own");
         Console.WriteLine($"Recursors differing  {recursorsMismatched,6:N0}   " +
                           $"syntactically; {recursorsDefEq:N0} of them definitionally equal, " +
                           $"{recursorsMismatched - recursorsDefEq:N0} not");
+        if (mismatches.Count > 0)
+            Console.WriteLine($"  e.g. {string.Join(", ", mismatches)}");
         Console.WriteLine($"Recursor rules       {tc.RulesIdentical + tc.RulesEqualUpToBinderTypes,6:N0}   " +
                           $"as derived; {tc.RulesEqualUpToBinderTypes:N0} of them with binder types " +
                           "written differently");
         Console.WriteLine($"K flag disagreements {kFlagMismatches,5:N0}");
-        Console.WriteLine($"Eta flag disagreements {etaFlagMismatches,3:N0}   checked paths only; " +
-                          $"{unsupportedInductives:N0} trusted family blocks consumed Lean's isRec");
+        if (kMismatchNames.Count > 0)
+            Console.WriteLine($"  {string.Join(", ", kMismatchNames)}");
+        Console.WriteLine($"Eta flag disagreements {etaFlagMismatches,3:N0}");
+        if (etaMismatchNames.Count > 0)
+            Console.WriteLine($"  {string.Join(", ", etaMismatchNames)}");
         Console.WriteLine($"Structures {tc.StructureCount,7:N0}   projection-capable; " +
                           $"{tc.EtaStructureCount:N0} eta-capable, " +
                           $"{tc.StructureCount - tc.EtaStructureCount:N0} recursive eta-disabled");
-        if (kMismatchNames.Count > 0)
-            Console.WriteLine($"  {string.Join(", ", kMismatchNames)}");
-        if (etaMismatchNames.Count > 0)
-            Console.WriteLine($"  {string.Join(", ", etaMismatchNames)}");
-        if (mismatches.Count > 0)
-            Console.WriteLine($"  e.g. {string.Join(", ", mismatches)}");
 
-        // The shape breakdown. This histogram was being collected and never printed, so 106
-        // differences read as one undifferentiated number when they are a handful of causes —
-        // and which causes they are is the whole conformance-map question.
+        // The differing recursors grouped by the kind of their first difference, so that a
+        // handful of causes does not read as one undifferentiated number.
         if (_recDiffs.Count > 0)
         {
             Console.WriteLine();
@@ -1302,9 +1294,9 @@ public static class CheckExport
 
         if (_categories.Count > 0)
         {
-            // Grouped rather than listed. With no iota reduction the failures cascade --
-            // one unchecked declaration makes every dependent report an unknown constant --
-            // so a raw list is mostly noise and the shape is what carries information.
+            // Grouped rather than listed. Failures cascade -- a declaration that failed is not
+            // admitted, so every one that uses it reports an unknown constant -- and a raw list
+            // is mostly noise.
             Console.WriteLine("Failures by cause:");
             var ordered = new List<KeyValuePair<string, int>>(_categories);
             ordered.Sort((x, y) => y.Value.CompareTo(x.Value));
@@ -1355,19 +1347,13 @@ public static class CheckExport
             Console.WriteLine();
         }
 
-        // Probe a specific reduction against the real environment. Building the term from
-        // library constants and an opaque variable isolates one question — does this compute,
-        // and to what — from the three thousand declarations around it.
-        if (Environment.GetEnvironmentVariable("DIESIS_PROBE") is { } probe && probe.Length > 0)
-            Probe(tc, file, probe);
-
         // A concrete end-to-end result: one real theorem, with what it rests on.
         if (checkedTheorems.Count > 0)
         {
             NameId sample = checkedTheorems[checkedTheorems.Count / 2];
             NameId[] closure = env.AxiomClosure(file.Exprs, sample);
             Console.WriteLine($"Sample verified theorem: {file.Names.Format(sample)}");
-            Console.WriteLine($"  axiom closure: {closure.Length} constants");
+            Console.WriteLine($"  rests on {closure.Length} axioms and quotient constants");
             int shown = 0;
             foreach (NameId n in closure)
             {
@@ -1377,7 +1363,7 @@ public static class CheckExport
         }
 
         int unprocessed = file.Declarations.Count - processed;
-        int undecided = budget + unsupportedInductives + (failed - rejected) + unprocessed;
+        int undecided = budget + (failed - rejected) + unprocessed;
         int exitCode = ExitCodeFor(rejected, undecided);
         Console.WriteLine();
         Console.WriteLine(exitCode switch
@@ -1386,9 +1372,7 @@ public static class CheckExport
             ExitRejected => $"VERDICT   rejected: {rejected:N0} declaration(s) are not valid",
             _ => "VERDICT   declined: " + string.Join(", ", new[]
                 {
-                    budget > 0 ? $"{budget:N0} could not be finished (stack, numeral size, or a ceiling set for the run)" : null,
-                    unsupportedInductives > 0
-                        ? $"{unsupportedInductives:N0} nested inductive families were not checked" : null,
+                    budget > 0 ? $"{budget:N0} could not be finished (stack, numeral size, term table, or a ceiling set for the run)" : null,
                     failed - rejected > 0
                         ? $"{failed - rejected:N0} failed after an unchecked declaration" : null,
                     unprocessed > 0 ? $"{unprocessed:N0} were not reached" : null,
@@ -1457,13 +1441,7 @@ public static class CheckExport
         return false;
     }
 
-    /// <summary>
-    /// Reports the first structural difference between two terms, as a path.
-    /// </summary>
-    /// <remarks>
-    /// More useful than printing both terms: recursor types are large, and what is wanted is
-    /// the position and nature of the first divergence, not a wall of syntax to eyeball.
-    /// </remarks>
+    /// <summary>What the kernel is handed for one inductive record, and the recursors it states.</summary>
     private sealed class GeneratedFamilyPlan(
         InductiveDecl[] declarations,
         NameId[] recursorNames,
@@ -1555,15 +1533,16 @@ public static class CheckExport
     }
 
     /// <summary>
-    /// Turns a validated record of a family without nested occurrences into what the kernel
-    /// checks, and pairs every member with the recursor the record states for it.
+    /// Turns a validated inductive record into what the kernel checks, and pairs every declared
+    /// member with the recursor the record states for it.
     /// </summary>
     /// <remarks>
-    /// The recursors of such a family are exactly one per member, named <c>Member.rec</c>.
-    /// The names are the kernel's to choose, not the record's: a record that offers any other
-    /// recursor, or one more, or one fewer, is describing eliminators the family does not have.
-    /// That is judged after the family itself has been checked, so a family that is invalid is
-    /// reported as that and not as a record with the wrong recursors.
+    /// Each declared member's recursor is named <c>Member.rec</c>; those of nested occurrences
+    /// are named by the caller of <see cref="TypeChecker.AddInductiveFamily"/>. The names are the
+    /// kernel's to choose, not the record's: a record that offers any other recursor, or one more,
+    /// or one fewer, is describing eliminators the family does not have. That is judged after
+    /// the family itself has been checked, so a family that is invalid is reported as that and
+    /// not as a record with the wrong recursors.
     /// </remarks>
     private static GeneratedFamilyPlan BuildFamilyPlan(ExportedInductive family, NameTable names)
     {
@@ -1622,54 +1601,12 @@ public static class CheckExport
     }
 
     /// <summary>
-    /// Builds the first fail-closed nested lane: direct zero-index List/Array occurrences with a
-    /// structurally decoded virtual-mutual graph.
+    /// Reports the first structural difference between two terms, as a path.
     /// </summary>
-    private static NestedRecursorPlan? TryBuildCertifiedNestedPlan(
-        ExportedInductive family,
-        ExportFile file)
-    {
-        MotiveShapeExtraction layout =
-            NestedTypeFormerExtractor.ExtractFamily(family, file.Exprs);
-        if (!layout.IsValid || layout.NestedTypeFormers.Length == 0) return null;
-
-        var certificates = new Dictionary<int, NestedContainerCertificate>();
-        foreach (NestedTypeFormerSpec nested in layout.NestedTypeFormers)
-        {
-            NameId container = HeadConstant(file.Exprs, nested.MajorType);
-            if (container.IsAnonymous) return null;
-
-            ExportedInductive? containerFamily = null;
-            foreach (ExportedDeclaration declaration in file.Declarations)
-            {
-                if (declaration is not ExportedInductive candidate) continue;
-                foreach (InductiveType type in candidate.Types)
-                    if (type.Name == container) { containerFamily = candidate; break; }
-                if (containerFamily is not null) break;
-            }
-            if (containerFamily is null) return null;
-
-            NestedContainerCertification certification =
-                NestedContainerCertificateExtractor.Certify(
-                    nested, containerFamily, file.Exprs, file.Names);
-            if (!certification.IsCertified) return null;
-            certificates[nested.Ordinal] = certification.Certificate!;
-        }
-
-        NestedRecursorPlanning planning =
-            NestedRecursorPlanner.Build(family, layout, certificates, file.Exprs, file.Names);
-        return planning.IsValid ? planning.Plan : null;
-    }
-
-    private static NameId HeadConstant(ExprArena arena, ExprId expression)
-    {
-        while (arena.Kind(expression) == ExprKind.App)
-            expression = arena.AppFn(expression);
-        return arena.Kind(expression) == ExprKind.Const
-            ? arena.ConstName(expression)
-            : NameId.Anonymous;
-    }
-
+    /// <remarks>
+    /// More useful than printing both terms: recursor types are large, and what is wanted is
+    /// the position and nature of the first divergence, not a wall of syntax to eyeball.
+    /// </remarks>
     public static string? FirstDifference(ExprArena a, ExprId x, ExprId y, string path = "")
     {
         if (x == y) return null;
@@ -1741,10 +1678,6 @@ public static class CheckExport
 
     private static readonly Dictionary<string, List<string>> _recDiffExamples = [];
 
-    private static readonly Dictionary<string, int> _trustedReasons = [];
-
-    private static readonly Dictionary<string, List<string>> _trustedExamples = [];
-
     /// <summary>The kind of a difference, with the path it was found at stripped off.</summary>
     /// <remarks>
     /// <see cref="FirstDifference"/> returns "<c>&lt;path&gt;: &lt;what&gt;</c>", and the path is
@@ -1785,13 +1718,13 @@ public static class CheckExport
         return message switch
         {
             _ when message.Contains("projections require", StringComparison.Ordinal)
-                => "structure projection (needs inductives, M2)",
+                => "structure projection",
             _ when message.Contains("Unknown constant", StringComparison.Ordinal)
                 => CascadeCause,
             _ when message.Contains("wrong type", StringComparison.Ordinal)
-                => "argument type mismatch (usually a missing iota reduction, M2)",
+                => "argument type mismatch",
             _ when message.Contains("non-function type", StringComparison.Ordinal)
-                => "applied a non-function (usually a missing iota reduction, M2)",
+                => "applied a non-function",
             _ when message.Contains("Expected a type", StringComparison.Ordinal)
                 => "expected a type",
             _ when message.Contains("does not have its declared type", StringComparison.Ordinal)
@@ -1915,221 +1848,6 @@ public static class CheckExport
     }
 
     private static string Shorten(string s) => s.Length <= 150 ? s : s[..150] + "…";
-
-    /// <summary>
-    /// Explains why a term is in weak head normal form, following the chain of blocked
-    /// reductions inward.
-    /// </summary>
-    /// <remarks>
-    /// A stuck recursor is blocked by its major premise; a stuck projection by its target.
-    /// Each of those is usually stuck for the same reason one level down, so the useful
-    /// answer is the innermost blocker, not the outermost.
-    /// </remarks>
-    private static void WhyStuck(TypeChecker tc, ExportFile file, Printer pp, ExprId e, int depth)
-    {
-        if (depth > 8) { Console.WriteLine($"{Pad(depth)}(deeper)"); return; }
-
-        ExprArena a = file.Exprs;
-        (ExprId head, List<ExprId> args) = Spine(a, e);
-        string pad = Pad(depth);
-
-        if (a.Kind(head) == ExprKind.Proj)
-        {
-            ExprId target = tc.Whnf(a.ProjExpr(head));
-            Console.WriteLine($"{pad}projection .{a.ProjIndex(head)} of {file.Names.Format(a.ProjStruct(head))} " +
-                              $"is blocked by its target");
-            WhyStuck(tc, file, pp, target, depth + 1);
-            return;
-        }
-
-        if (a.Kind(head) != ExprKind.Const)
-        {
-            Console.WriteLine($"{pad}head is {a.Kind(head)}, which cannot reduce further");
-            return;
-        }
-
-        NameId name = a.ConstName(head);
-
-        if (tc.FindRecursor(name) is { } rec)
-        {
-            if (args.Count < rec.Arity)
-            {
-                Console.WriteLine($"{pad}{file.Names.Format(name)} is under-applied " +
-                                  $"({args.Count} of {rec.Arity}); no major premise");
-                return;
-            }
-
-            Console.WriteLine($"{pad}{file.Names.Format(name)} is blocked by its major premise");
-            WhyStuck(tc, file, pp, tc.Whnf(args[rec.MajorPosition]), depth + 1);
-            return;
-        }
-
-        if (tc.FindConstructor(name) is { } ctor)
-        {
-            Console.WriteLine($"{pad}{file.Names.Format(name)} is a constructor of " +
-                              $"{file.Names.Format(ctor.InductiveName)} with {args.Count} arguments " +
-                              $"(expects {ctor.NumParams} + {ctor.NumFields}) — this should have reduced");
-            return;
-        }
-
-        ConstantInfo? info = tc.Environment.Find(name);
-        string what = info is null ? "not in the environment"
-            : info.Value is null ? $"{info.Kind} with no value, so delta cannot unfold it"
-            : $"{info.Kind}, reducibility {info.Reducibility}";
-
-        Console.WriteLine($"{pad}{file.Names.Format(name)}: {what}");
-    }
-
-    private static string Pad(int depth) => new(' ', 4 + depth * 2);
-
-    /// <summary>
-    /// Reduces <c>f a (Nat.succ b)</c> for a named binary Nat function and two opaque
-    /// variables, and reports what it becomes.
-    /// </summary>
-    /// <remarks>
-    /// The failing comparisons all have the same shape: a recursive Nat function applied to
-    /// a successor, which should step once and expose the recursive call. Asking that
-    /// directly says whether the machinery computes at all, which is a different question
-    /// from whether two large types happen to match.
-    /// </remarks>
-    private static void Probe(TypeChecker tc, ExportFile file, string fnName)
-    {
-        var pp = new Printer(file.Exprs, file.Names);
-        ExprArena a = file.Exprs;
-
-        NameId fn = file.Names.FromParts(fnName.Split('.'));
-        if (!tc.Environment.Contains(fn))
-        {
-            Console.WriteLine($"PROBE {fnName}: not in the environment");
-            return;
-        }
-
-        NameId nat = file.Names.FromParts("Nat");
-        NameId succ = file.Names.FromParts("Nat", "succ");
-        ExprId natC = a.Const(nat, ReadOnlySpan<LevelId>.Empty);
-
-        // Two opaque inhabitants, so nothing can be decided by computing on numerals.
-        NameId x = file.Names.FromParts("probeX");
-        NameId y = file.Names.FromParts("probeY");
-        if (!tc.Environment.Contains(x)) tc.AddDeclaration(ConstantKind.Axiom, x, [], natC, null);
-        if (!tc.Environment.Contains(y)) tc.AddDeclaration(ConstantKind.Axiom, y, [], natC, null);
-
-        ExprId xc = a.Const(x, ReadOnlySpan<LevelId>.Empty);
-        ExprId yc = a.Const(y, ReadOnlySpan<LevelId>.Empty);
-        ExprId succY = a.App(a.Const(succ, ReadOnlySpan<LevelId>.Empty), yc);
-
-        ExprId term = a.App(a.App(a.Const(fn, ReadOnlySpan<LevelId>.Empty), xc), succY);
-
-        Console.WriteLine($"PROBE {fnName} probeX (Nat.succ probeY)");
-        tc.ResetFuel();
-
-        try
-        {
-            List<(TypeChecker.ReductionRule Rule, ExprId Term)> steps = tc.ExplainWhnf(term, 100000);
-            Console.WriteLine($"  {steps.Count} reduction steps");
-            if (steps.Count > 0)
-            {
-                ExprId end = steps[^1].Term;
-                Console.WriteLine($"  ends at: {Shorten(pp.Print(end))}");
-
-                // Why it is stuck matters more than what it looks like. For a recursor the
-                // answer is nearly always the arity or the shape of the major premise.
-                WhyStuck(tc, file, pp, end, 0);
-
-            }
-
-            // The invariant that must hold no matter what: a term is definitionally equal to
-            // its own reduct. If this fails, the defect is in the comparison rather than in
-            // any rule, and every downstream failure is a symptom.
-            if (steps.Count > 0)
-            {
-                tc.ResetFuel();
-                bool selfEq;
-                try { selfEq = tc.IsDefEq(term, steps[^1].Term); }
-                catch (ResourceLimitException) { throw; }
-                catch (Exception ex) { selfEq = false; Console.WriteLine($"  self-defeq threw {ex.GetType().Name}"); }
-                Console.WriteLine($"  term is defeq to its own reduct: {selfEq}");
-            }
-
-            // Compare against the shape the library expects: `g (f x y)` for a unary g.
-            // For subtraction that is exactly `Nat.pred (Nat.sub x y)` against
-            // `Nat.sub x (Nat.succ y)`, which is the comparison Nat.sub_le fails on.
-            if (Environment.GetEnvironmentVariable("DIESIS_PROBE_RHS") is { } rhsName && rhsName.Length > 0)
-            {
-                NameId g = file.Names.FromParts(rhsName.Split('.'));
-                if (!tc.Environment.Contains(g))
-                {
-                    Console.WriteLine($"  rhs {rhsName}: not in the environment");
-                }
-                else
-                {
-                    ExprId rhs = a.App(a.Const(g, ReadOnlySpan<LevelId>.Empty),
-                        a.App(a.App(a.Const(fn, ReadOnlySpan<LevelId>.Empty), xc), yc));
-
-                    tc.ResetFuel();
-                    bool eq;
-                    try { eq = tc.IsDefEq(term, rhs); }
-                    catch (ResourceLimitException) { throw; }
-                    catch (Exception ex) { eq = false; Console.WriteLine($"  rhs comparison threw {ex.GetType().Name}"); }
-
-                    Console.WriteLine($"  {fnName} x (succ y)  ==  {rhsName} ({fnName} x y)  :  {eq}");
-
-                    if (!eq)
-                    {
-                        List<(TypeChecker.ReductionRule Rule, ExprId Term)> rsteps = tc.ExplainWhnf(rhs, 100000);
-                        Console.WriteLine($"  rhs reduces in {rsteps.Count} steps");
-                        if (rsteps.Count > 0)
-                        {
-                            Console.WriteLine($"  rhs ends at: {Shorten(pp.Print(rsteps[^1].Term))}");
-                            Console.WriteLine($"  reducts identical: {rsteps[^1].Term == steps[^1].Term}");
-                            Console.WriteLine("  drilling the two reducts:");
-                            Drill(tc, pp, a, steps[^1].Term, rsteps[^1].Term, depth: 0);
-
-                            // The crux: the folded recursive call against its own expansion.
-                            ExprId plain = a.App(a.App(a.Const(fn, ReadOnlySpan<LevelId>.Empty), xc), yc);
-                            tc.ResetFuel();
-                            ExprId plainWhnf = tc.Whnf(plain);
-                            Console.WriteLine($"  {fnName} x y  whnf changes it: {plainWhnf != plain}");
-                            tc.ResetFuel();
-                            Console.WriteLine($"  {fnName} x y  ==  its own whnf : {tc.IsDefEq(plain, plainWhnf)}");
-
-                            (ExprId lh, List<ExprId> la) = Spine(a, steps[^1].Term);
-                            (ExprId rh, List<ExprId> ra) = Spine(a, rsteps[^1].Term);
-                            if (lh == rh && la.Count == ra.Count && la.Count == 4)
-                            {
-                                tc.ResetFuel();
-                                Console.WriteLine($"  majors defeq   : {tc.IsDefEq(la[3], ra[3])}");
-                                tc.ResetFuel();
-                                ExprId rhsMajor = tc.Whnf(ra[3]);
-                                Console.WriteLine($"  whnf(rhs major) == lhs major : {rhsMajor == la[3]}");
-                                Console.WriteLine($"  first difference between the two majors:");
-                                Console.WriteLine($"    {FirstDifference(a, la[3], rhsMajor) ?? "(none)"}");
-                                Console.WriteLine($"    lhs major: {Shorten(pp.Print(la[3]))}");
-                                Console.WriteLine($"    rhs major: {Shorten(pp.Print(rhsMajor))}");
-                            }
-                        }
-                    }
-                }
-            }
-
-            var counts = new Dictionary<TypeChecker.ReductionRule, int>();
-            foreach ((TypeChecker.ReductionRule rule, ExprId _) in steps)
-                counts[rule] = counts.TryGetValue(rule, out int n) ? n + 1 : 1;
-
-            foreach (KeyValuePair<TypeChecker.ReductionRule, int> kv in counts)
-                Console.WriteLine($"    {kv.Value,6:N0}  {kv.Key}");
-        }
-        catch (ResourceLimitException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"  threw {ex.GetType().Name}: {Truncate(ex.Message)}");
-        }
-
-        Console.WriteLine();
-    }
 
     private static string Truncate(string s)
         => s.Length <= 76 ? s : s[..76] + "...";

@@ -46,7 +46,7 @@ read as a verdict, and prints no `VERDICT` line:
 |---|---|
 | 0 | Accepted: every declaration was checked. |
 | 1 | Rejected: the kernel found a declaration ill-typed, or the file is not a well-formed export (bad JSON, a record cut short). |
-| 2 | Declined: no verdict. A declaration ran into a limit the caller set or the stack (see below), or the file is not in a format this checker reads (unknown format version, no header). |
+| 2 | Declined: no verdict. A declaration ran into a limit the caller set or the stack (see below), or the file is not in a format this checker reads (unknown format version, no header), or it has more distinct terms than the term table holds (2^30 − 1). |
 | 64 | The command line was not understood. |
 | 66 | The input file could not be opened or read. |
 | 70 | Internal error: the checker itself failed. The declaration being checked and the exception are printed. A defect to report, never a verdict. |
@@ -108,11 +108,13 @@ The 10 tests not run are the large libraries and the two largest performance tes
 `perf/magma-string-n4` and `perf/magma-string-pair-n9`. This table is a local run, not an entry on
 the Arena. Diesis has not been submitted there.
 
-**`Init`, Lean 4.36.0** (58,547 export records). Accepted: 57,938 definitions, theorems and
-opaque constants checked, 4 axioms, 0 failures, 0 undecided. 605 inductive families checked. Of
-their recursors, 585 are identical to the exported ones and 22 differ in form and are
-definitionally equal. 149 seconds wall clock, 168 seconds of CPU time and 518 MiB peak resident
-memory. At `c2dd0e0`, run side by side with `185c0ca` (the commit before the changes in
+**`Init`, Lean 4.36.0** (58,547 export records). Accepted: 57,938 definitions, theorems, opaque
+and quotient constants checked, 4 axioms, 0 failures, 0 undecided. 605 inductive families checked.
+Of their recursors, 604 are identical to the exported ones and 3 differ in one binder annotation
+and are definitionally equal; the export, not the kernel, is the cause
+([docs/design.md](docs/design.md#5-the-driver)). On 11 December 2026, on the loaded machine: 149
+seconds wall clock, 147 seconds of CPU time and 438 MiB peak resident memory, 75,400,296 reduction
+steps. At `c2dd0e0`, run side by side with `185c0ca` (the commit before the changes in
 [docs/performance.md](docs/performance.md)'s December section) on the same loaded machine: 106
 seconds wall clock and 109 seconds of CPU, against 151 and 153 for `185c0ca`, 435 and 436 MiB peak
 resident memory, 74,953,316 reduction steps against 233,157,063, with the same verdicts. At `b34260c` the same run took 261 seconds, 284 seconds of CPU and 960 MiB; the kernel's
@@ -153,9 +155,8 @@ uses the reducibility hints in the export, and computes numeral arithmetic where
 Two guards on numeral reduction, a depth limit on a normalise-both-sides fallback and a `Nat.add`
 shortcut, which the earlier strategy needed, are gone. `Int32.instRxcHasSize_eq` in `Init`, which
 was accepted only because one of those guards stopped a walk of 2^31 steps, now checks in 1,686
-steps. The differences that remain are listed in [docs/design.md](docs/design.md#3-the-checker): the
-equality memo keeps negative answers, and inference inside equality checks arguments where Lean's
-does not.
+steps. The difference that remains is listed in [docs/design.md](docs/design.md#3-the-checker): the
+equality memo keeps negative answers.
 
 **Built-in constants are recognised by name.** `Nat.add` and the other accelerated operations,
 `Nat`, `String`, `Char.ofNat` and `String.ofList` are identified by name, and nothing checks that
@@ -176,8 +177,6 @@ incomplete. Diesis can therefore accept a universe constraint that Lean's kernel
 - Windows and macOS: the code is portable and CI is configured for all three systems, but the
   results above are from Linux only.
 - `.olean` files are not read. There is no NuGet package and no library API promise.
-- About 750 lines of an older approach to nested inductives remain in `Diesis.Load` and are used
-  only by a diagnostic command.
 
 ## Relation to other checkers
 

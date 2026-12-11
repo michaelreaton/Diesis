@@ -42,14 +42,6 @@ public sealed class ConstructorMeta(NameId name, NameId inductiveName, uint cidx
     public uint NumFields { get; } = numFields;
 }
 
-/// <summary>
-/// What the kernel needs to perform iota reduction for a recursor.
-/// </summary>
-/// <remarks>
-/// The reduct is built algorithmically at reduction time rather than stored as a term per
-/// rule. The two are equivalent, and computing it keeps a single description of the
-/// eliminator instead of one for generation and another for reduction that could drift.
-/// </remarks>
 /// <summary>What the kernel records about an inductive type once it has checked it.</summary>
 /// <param name="All">The types declared together with it, itself included, in order.</param>
 /// <param name="Constructors">Its constructors, in order.</param>
@@ -66,6 +58,14 @@ public sealed record InductiveMeta(
     NameId[] Constructors,
     uint NumNested);
 
+/// <summary>
+/// What the kernel needs to perform iota reduction for a recursor.
+/// </summary>
+/// <remarks>
+/// The reduct is built algorithmically at reduction time rather than stored as a term per
+/// rule. The two are equivalent, and computing it keeps a single description of the
+/// eliminator instead of one for generation and another for reduction that could drift.
+/// </remarks>
 public sealed class RecursorMeta(
     NameId name,
     NameId inductiveName,
@@ -96,9 +96,9 @@ public sealed class RecursorMeta(
 
     /// <summary>
     /// Number of leading arguments on the eliminated type former that are parameters rather than
-    /// indices. For ordinary and mutual recursors this equals <see cref="NumParams"/>. A compiled
-    /// nested auxiliary such as <c>List Tree</c> has one type-former parameter baked into its
-    /// major premise even when the specialized recursor itself has no parameters.
+    /// indices. For the members declared by name this equals <see cref="NumParams"/>. For the
+    /// member that stands for a nested occurrence such as <c>List Tree</c> it is the container's
+    /// parameter count, here one (<c>Tree</c>), whatever the family's own parameter count is.
     /// </summary>
     public uint MajorTypeParameterCount { get; } = majorTypeParameterCount ?? numParams;
 
@@ -110,27 +110,10 @@ public sealed class RecursorMeta(
     public ExprId[] RuleRightHandSides { get; init; } = [];
 
     /// <summary>
-    /// Reduction rules as supplied by the exporter, keyed by constructor name.
-    /// </summary>
-    /// <remarks>
-    /// When present these are used in place of constructing induction hypotheses. For a
-    /// nested inductive the hypotheses are not a simple re-application of the recursor —
-    /// they range over the auxiliary types the nesting compiles to — so computing them
-    /// requires performing that compilation. The exported right-hand side already encodes
-    /// the answer, and using it is what lets a nested family reduce at all.
-    ///
-    /// A recursor admitted this way is <em>trusted rather than derived</em>, and the
-    /// constants carrying it are reported in axiom closures so that the distinction is
-    /// visible to anyone reading a proof's dependencies.
-    /// </remarks>
-    public Dictionary<int, (uint NFields, ExprId Rhs)>? Rules { get; init; }
-
-    /// <summary>
     /// Generated mutual-family case layout, keyed by constructor name.
     /// </summary>
     /// <remarks>
-    /// A constructor's exported <see cref="ConstructorMeta.Cidx"/> is local to its owning
-    /// inductive. Mutual recursors instead share one minor-premise telescope, so reduction needs
+    /// A constructor's <see cref="ConstructorMeta.Cidx"/> is local to its owning inductive. Mutual recursors instead share one minor-premise telescope, so reduction needs
     /// this global minor position and the recursor to use for each cross-member hypothesis.
     /// </remarks>
     public Dictionary<int, MutualRecursorCase>? MutualCases { get; init; }
@@ -148,70 +131,6 @@ public sealed class MutualRecursorCase(uint minorIndex, int[] fieldIndices, Name
     public uint MinorIndex { get; } = minorIndex;
     public int[] FieldIndices { get; } = fieldIndices;
     public NameId[] TargetRecursors { get; } = targetRecursors;
-}
-
-/// <summary>A constructor of a family admitted on the exporter's word.</summary>
-public sealed class TrustedCtorSpec(NameId name, NameId[] levelParams, ExprId type,
-    NameId inductiveName, uint cidx, uint numParams, uint numFields)
-{
-    public NameId Name { get; } = name;
-    public NameId[] LevelParams { get; } = levelParams;
-    public ExprId Type { get; } = type;
-    public NameId InductiveName { get; } = inductiveName;
-    public uint Cidx { get; } = cidx;
-    public uint NumParams { get; } = numParams;
-    public uint NumFields { get; } = numFields;
-}
-
-/// <summary>A recursor of a family admitted on the exporter's word, with its reduction rules.</summary>
-public sealed class TrustedRecSpec(NameId name, NameId[] levelParams, ExprId type,
-    NameId inductiveName, uint numParams, uint numIndices, uint numMotives, uint numMinors,
-    (NameId Ctor, uint NFields, ExprId Rhs)[] rules, bool isK)
-{
-    public NameId Name { get; } = name;
-    public NameId[] LevelParams { get; } = levelParams;
-    public ExprId Type { get; } = type;
-    public NameId InductiveName { get; } = inductiveName;
-    public uint NumParams { get; } = numParams;
-    public uint NumIndices { get; } = numIndices;
-    public uint NumMotives { get; } = numMotives;
-    public uint NumMinors { get; } = numMinors;
-    public (NameId Ctor, uint NFields, ExprId Rhs)[] Rules { get; } = rules;
-    public bool IsK { get; } = isK;
-
-    /// <summary>
-    /// Algorithmically derived virtual-mutual cases. When present, exported rule right-hand sides
-    /// are retained only as conformance metadata and are never used for reduction.
-    /// </summary>
-    public CertifiedRecursorCaseSpec[]? CertifiedCases { get; init; }
-
-    /// <summary>Leading arguments on the eliminated type former, including baked-in containers.</summary>
-    public uint? MajorTypeParameterCount { get; init; }
-}
-
-/// <summary>One certified virtual-mutual iota case for a nested recursor.</summary>
-public sealed class CertifiedRecursorCaseSpec(
-    NameId constructor,
-    uint minorIndex,
-    int[] fieldIndices,
-    NameId[] targetRecursors)
-{
-    public NameId Constructor { get; } = constructor;
-    public uint MinorIndex { get; } = minorIndex;
-    public int[] FieldIndices { get; } = fieldIndices;
-    public NameId[] TargetRecursors { get; } = targetRecursors;
-}
-
-/// <summary>A type of a family admitted on the exporter's word.</summary>
-public sealed class TrustedTypeSpec(NameId name, NameId[] levelParams, ExprId type,
-    uint numParams, uint numIndices, bool isRec)
-{
-    public NameId Name { get; } = name;
-    public NameId[] LevelParams { get; } = levelParams;
-    public ExprId Type { get; } = type;
-    public uint NumParams { get; } = numParams;
-    public uint NumIndices { get; } = numIndices;
-    public bool IsRec { get; } = isRec;
 }
 
 /// <summary>

@@ -85,18 +85,10 @@ public sealed class ConstantInfo
         => Value is not null && Kind is ConstantKind.Definition or ConstantKind.Theorem;
 
     /// <summary>
-    /// Admitted on the exporter's word rather than re-derived by this kernel.
+    /// Whether this constant is an assumption rather than a construction: an axiom, or one of
+    /// the four quotient constants, which the kernel admits without a definition.
     /// </summary>
-    /// <remarks>
-    /// Set only by <c>TypeChecker.AddTrustedFamily</c>, an older way of admitting nested
-    /// inductive families that the checking path no longer calls: the driver derives every
-    /// recursor, nested ones included. Reported in axiom closures, because a trusted constant
-    /// is an assumption.
-    /// </remarks>
-    public bool IsTrusted { get; init; }
-
-    /// <summary>Whether this constant is an assumption rather than a construction.</summary>
-    public bool IsAxiomatic => Kind is ConstantKind.Axiom or ConstantKind.Quot || IsTrusted;
+    public bool IsAxiomatic => Kind is ConstantKind.Axiom or ConstantKind.Quot;
 }
 
 /// <summary>
@@ -210,7 +202,7 @@ public sealed class Env
     }
 
     /// <summary>
-    /// The axioms a constant transitively depends on.
+    /// The axioms and quotient constants a constant transitively depends on.
     /// </summary>
     /// <remarks>
     /// A first-class kernel feature, not a reporting tool. "Does this proof use

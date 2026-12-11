@@ -1,5 +1,4 @@
 using System;
-using Diesis;
 using Diesis.Ref;
 using Xunit;
 
@@ -233,20 +232,16 @@ public sealed class StructureEtaTests
     }
 
     [Fact]
-    public void Trusted_mutual_recursion_disables_eta_for_each_recursive_member()
+    public void Mutual_recursion_disables_eta_for_each_recursive_member()
     {
         var f = new Fixture();
-        f.Tc.AddTrustedFamily(
+        f.Tc.AddInductiveFamily(
         [
-            new TrustedTypeSpec(f.N("A"), [], f.Type0, 0, 0, true),
-            new TrustedTypeSpec(f.N("B"), [], f.Type0, 0, 0, true),
-        ],
-        [
-            new TrustedCtorSpec(f.Sub("A", "mk"), [], f.Arrow(f.C("B"), f.C("A")),
-                f.N("A"), 0, 0, 1),
-            new TrustedCtorSpec(f.Sub("B", "mk"), [], f.Arrow(f.C("A"), f.C("B")),
-                f.N("B"), 0, 0, 1),
-        ], []);
+            new InductiveDecl(f.N("A"), [], f.Type0, 0, 0,
+                [new ConstructorDecl(f.Sub("A", "mk"), f.Arrow(f.C("B"), f.C("A")))]),
+            new InductiveDecl(f.N("B"), [], f.Type0, 0, 0,
+                [new ConstructorDecl(f.Sub("B", "mk"), f.Arrow(f.C("A"), f.C("B")))]),
+        ], [f.Sub("A", "rec"), f.Sub("B", "rec")]);
 
         ExprId value = f.Axiom("a", f.C("A"));
         ExprId projected = f.Arena.Proj(f.N("A"), 0, value);

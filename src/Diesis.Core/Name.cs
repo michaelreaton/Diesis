@@ -93,18 +93,6 @@ public sealed class NameTable
         return id;
     }
 
-    public NameId PrefixOf(NameId id)
-    {
-        CheckId(id);
-        return _entries[id.Value].Prefix;
-    }
-
-    public bool IsNumeric(NameId id)
-    {
-        CheckId(id);
-        return !id.IsAnonymous && _entries[id.Value].Str is null;
-    }
-
     /// <summary>Renders the dotted form. For diagnostics only — never for identity.</summary>
     public string Format(NameId id)
     {

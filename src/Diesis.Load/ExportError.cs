@@ -51,6 +51,12 @@ public enum ExportErrorCode
 
     /// <summary>The file header was absent or unrecognized.</summary>
     BadHeader,
+
+    /// <summary>
+    /// The file has more distinct terms than the term table can hold. The table's bound is the
+    /// largest array the runtime allows, so this says nothing about the file except its size.
+    /// </summary>
+    TermTableFull,
 }
 
 /// <summary>Raised when an export file fails validation.</summary>

@@ -20,21 +20,6 @@ public sealed partial class TypeChecker
     private NameId _quotInd = NameId.Anonymous;
 
     /// <summary>
-    /// Names the quotient constants, so that their reduction rules can fire.
-    /// </summary>
-    /// <remarks>
-    /// The kernel carries no name table, so the names come from whoever admitted them. Quot
-    /// is primitive: it is not an inductive type and its computation rule is built in rather
-    /// than derived from constructors.
-    /// </remarks>
-    public void SetQuotNames(NameId mk, NameId lift, NameId ind)
-    {
-        _quotMk = mk;
-        _quotLift = lift;
-        _quotInd = ind;
-    }
-
-    /// <summary>
     /// Admits one of the four quotient constants, which must be exactly the constant the
     /// kernel's quotient rule is written for.
     /// </summary>
@@ -336,7 +321,7 @@ public sealed partial class TypeChecker
         // in `Sort u` is a proposition at `u := 0` and only there. As in Lean's `is_prop`, the
         // type of the type must reduce to a sort: a stuck sort is an error, not "not a
         // proposition" (lean4#14807; the Arena's bugs/proj-of-subst-prop).
-        bool structIsProp = _lv.IsZero(_lv.Normalize(EnsureSort(valueType)));
+        bool structIsProp = _lv.IsZero(_lv.Normalize(EnsureSort(valueType), _levelStep));
 
         for (uint j = 0; j < index; j++)
         {
@@ -348,7 +333,7 @@ public sealed partial class TypeChecker
             if (_a.LooseBVars(body) > 0)
             {
                 // A later field that depends on this one would mention the projection of it.
-                if (structIsProp && !_lv.IsZero(_lv.Normalize(EnsureSort(_a.BindingDomain(w)))))
+                if (structIsProp && !_lv.IsZero(_lv.Normalize(EnsureSort(_a.BindingDomain(w)), _levelStep)))
                     throw new TypeCheckException(
                         $"field {index} of a proposition depends on field {j}, which is not a proof");
                 ctorType = Subst.Instantiate1(_a, body, _a.Proj(structName, j, value));
@@ -364,7 +349,7 @@ public sealed partial class TypeChecker
             throw new TypeCheckException($"the structure has no field {index}");
 
         ExprId fieldType = _a.BindingDomain(field);
-        if (structIsProp && !_lv.IsZero(_lv.Normalize(EnsureSort(fieldType))))
+        if (structIsProp && !_lv.IsZero(_lv.Normalize(EnsureSort(fieldType), _levelStep)))
             throw new TypeCheckException(
                 $"field {index} of a proposition is not a proof and cannot be projected");
 

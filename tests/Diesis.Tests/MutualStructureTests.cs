@@ -1,23 +1,21 @@
 using System;
-using Diesis;
 using Xunit;
 
 namespace Diesis.Tests;
 
 /// <summary>
-/// Projections on the members of a mutual family admitted through the trusted path.
+/// Projections on the members of a mutual family.
 /// </summary>
 /// <remarks>
 /// Being a structure is a property of a TYPE — one constructor, no indices — and not of the block
 /// it was declared in. Mutual recursion is a statement about how the family had to be checked; it
 /// says nothing about whether a value of one member can be taken apart.
 ///
-/// The check here used to be <c>types.Length == 1 &amp;&amp; ctors.Length == 1</c>, which reads as
-/// "one constructor" and means "the whole family is one type". `Init` has exactly one trusted
-/// family and it is one type, so the two coincide there and no case distinguished them. On the
-/// full `Lean` environment they do not, and the gap cost 594 declarations.
+/// An earlier admission path tested <c>types.Length == 1 &amp;&amp; ctors.Length == 1</c>, which
+/// reads as "one constructor" and means "the whole family is one type". On the full `Lean`
+/// environment that cost 594 declarations. These cases keep the per-member rule.
 /// </remarks>
-public sealed class TrustedFamilyTests
+public sealed class MutualStructureTests
 {
     private sealed class Fixture
     {
@@ -48,11 +46,18 @@ public sealed class TrustedFamilyTests
                     [new ConstructorDecl(Sub(name, "mk"), C(name))]),
                 Sub(name, "rec"));
 
-        public TrustedTypeSpec Type(string name, uint numIndices = 0, bool isRec = false)
-            => new(N(name), [], numIndices == 0 ? Small : Arrow(C("D"), Small), 0, numIndices, isRec);
+        public InductiveDecl Type(string name, uint numIndices, params ConstructorDecl[] ctors)
+            => new(N(name), [], numIndices == 0 ? Small : Arrow(C("D"), Small), 0, numIndices, ctors);
 
-        public TrustedCtorSpec Ctor(string ind, string ctor, uint cidx, ExprId type, uint fields)
-            => new(Sub(ind, ctor), [], type, N(ind), cidx, 0, fields);
+        public ConstructorDecl Ctor(string ind, string ctor, ExprId type)
+            => new(Sub(ind, ctor), type);
+
+        public void Family(params InductiveDecl[] types)
+        {
+            var recursors = new NameId[types.Length];
+            for (int i = 0; i < types.Length; i++) recursors[i] = Names.Str(types[i].Name, "rec");
+            Tc.AddInductiveFamily(types, recursors);
+        }
     }
 
     /// <summary>A single-constructor member of a mutual family is still a structure.</summary>
@@ -72,13 +77,9 @@ public sealed class TrustedFamilyTests
         var f = new Fixture();
         f.Carrier("D");
 
-        f.Tc.AddTrustedFamily(
-            [f.Type("A"), f.Type("B")],
-            [
-                f.Ctor("A", "mk", 0, f.Arrow(f.C("D"), f.C("A")), 1),
-                f.Ctor("B", "mk", 0, f.Arrow(f.C("D"), f.C("B")), 1),
-            ],
-            []);
+        f.Family(
+            f.Type("A", 0, f.Ctor("A", "mk", f.Arrow(f.C("D"), f.C("A")))),
+            f.Type("B", 0, f.Ctor("B", "mk", f.Arrow(f.C("D"), f.C("B")))));
 
         Assert.True(f.Tc.TryStructureConstructor(f.N("A"), out NameId a));
         Assert.Equal(f.Sub("A", "mk"), a);
@@ -108,13 +109,9 @@ public sealed class TrustedFamilyTests
         var f = new Fixture();
         f.Carrier("D");
 
-        f.Tc.AddTrustedFamily(
-            [f.Type("A"), f.Type("B")],
-            [
-                f.Ctor("A", "mk", 0, f.Arrow(f.C("D"), f.C("A")), 1),
-                f.Ctor("B", "mk", 0, f.Arrow(f.C("D"), f.C("B")), 1),
-            ],
-            []);
+        f.Family(
+            f.Type("A", 0, f.Ctor("A", "mk", f.Arrow(f.C("D"), f.C("A")))),
+            f.Type("B", 0, f.Ctor("B", "mk", f.Arrow(f.C("D"), f.C("B")))));
 
         ExprId value = f.Arena.App(f.C(f.Sub("A", "mk")), f.C(f.Sub("D", "mk")));
 
@@ -137,14 +134,11 @@ public sealed class TrustedFamilyTests
         var f = new Fixture();
         f.Carrier("D");
 
-        f.Tc.AddTrustedFamily(
-            [f.Type("A"), f.Type("M")],
-            [
-                f.Ctor("A", "mk", 0, f.Arrow(f.C("D"), f.C("A")), 1),
-                f.Ctor("M", "left", 0, f.Arrow(f.C("D"), f.C("M")), 1),
-                f.Ctor("M", "right", 1, f.Arrow(f.C("D"), f.C("M")), 1),
-            ],
-            []);
+        f.Family(
+            f.Type("A", 0, f.Ctor("A", "mk", f.Arrow(f.C("D"), f.C("A")))),
+            f.Type("M", 0,
+                f.Ctor("M", "left", f.Arrow(f.C("D"), f.C("M"))),
+                f.Ctor("M", "right", f.Arrow(f.C("D"), f.C("M")))));
 
         Assert.True(f.Tc.TryStructureConstructor(f.N("A"), out _));
         Assert.False(f.Tc.TryStructureConstructor(f.N("M"), out _));
@@ -161,14 +155,10 @@ public sealed class TrustedFamilyTests
         var f = new Fixture();
         f.Carrier("D");
 
-        f.Tc.AddTrustedFamily(
-            [f.Type("A"), f.Type("I", numIndices: 1)],
-            [
-                f.Ctor("A", "mk", 0, f.Arrow(f.C("D"), f.C("A")), 1),
-                f.Ctor("I", "mk", 0,
-                    f.Arena.Forall(f.N("d"), f.C("D"), f.Arena.App(f.C("I"), f.Arena.BVar(0))), 1),
-            ],
-            []);
+        f.Family(
+            f.Type("A", 0, f.Ctor("A", "mk", f.Arrow(f.C("D"), f.C("A")))),
+            f.Type("I", 1, f.Ctor("I", "mk",
+                f.Arena.Forall(f.N("d"), f.C("D"), f.Arena.App(f.C("I"), f.Arena.BVar(0))))));
 
         Assert.True(f.Tc.TryStructureConstructor(f.N("A"), out _));
         Assert.False(f.Tc.TryStructureConstructor(f.N("I"), out _));
