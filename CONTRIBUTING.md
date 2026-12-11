@@ -92,8 +92,9 @@ bash scripts/smoke-memory-ceiling.sh
 
 `-warnaserror` turns MSBuild's own warnings into errors as well, which `TreatWarningsAsErrors`
 does not. The smoke test runs the built CLI on a small fixture three times: with no memory
-ceiling, with a ceiling below what the process already uses (it must refuse, exit 70), and with a
-generous one (it must accept and report the ceiling).
+ceiling, with a ceiling below what the process already uses (it must refuse, exit 75), and with a
+generous one (it must accept and report the ceiling). It then checks the two statuses that are
+not verdicts and need no fixture: a usage error (64) and a missing input file (66).
 
 If you change the workflow, also run [`actionlint`](https://github.com/rhysd/actionlint) on it.
 

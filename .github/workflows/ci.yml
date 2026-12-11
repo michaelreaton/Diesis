@@ -106,7 +106,7 @@ jobs:
         if: steps.changes.outputs.build == 'true'
         run: dotnet test tests/Diesis.Tests/Diesis.Tests.csproj -c Release --no-build --logger "console;verbosity=minimal"
 
-      - name: Smoke the CLI and its optional memory ceiling
+      - name: Smoke the CLI, its memory ceiling and exit statuses
         if: steps.changes.outputs.build == 'true'
         run: bash scripts/smoke-memory-ceiling.sh
 
@@ -150,6 +150,6 @@ jobs:
       - name: Unit tests
         run: dotnet test tests/Diesis.Tests/Diesis.Tests.csproj -c Release --no-build --logger "console;verbosity=minimal"
 
-      - name: Smoke the CLI and its optional memory ceiling
+      - name: Smoke the CLI, its memory ceiling and exit statuses
         shell: bash
         run: bash scripts/smoke-memory-ceiling.sh

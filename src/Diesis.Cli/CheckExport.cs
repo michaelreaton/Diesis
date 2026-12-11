@@ -46,6 +46,24 @@ public static class CheckExport
     /// </summary>
     public const int ExitDeclined = 2;
 
+    /// <summary>The command line was not understood (sysexits <c>EX_USAGE</c>). No verdict.</summary>
+    public const int ExitUsage = 64;
+
+    /// <summary>The input file could not be opened or read (sysexits <c>EX_NOINPUT</c>). No verdict.</summary>
+    public const int ExitNoInput = 66;
+
+    /// <summary>
+    /// The checker itself failed: an exception that is not one of the kernel's answers (sysexits
+    /// <c>EX_SOFTWARE</c>). No verdict, whatever had been checked before it.
+    /// </summary>
+    public const int ExitInternalError = 70;
+
+    /// <summary>
+    /// Called with each declaration's name just before it is checked. Tests use it to raise a
+    /// fault inside the per-declaration check, which no valid kernel path does on purpose.
+    /// </summary>
+    internal static Action<string>? BeforeDeclarationForTesting { get; set; }
+
     /// <summary>The verdict on a whole file, as a process exit code.</summary>
     /// <param name="rejected">
     /// Declarations found invalid while every earlier declaration had been checked. A failure
@@ -333,11 +351,16 @@ public static class CheckExport
     /// This reserves address space, not memory: pages are committed only as the recursion
     /// reaches them.
     /// </para>
+    /// <para>
+    /// Whatever the worker throws is rethrown on the calling thread, where
+    /// <see cref="Program"/> turns it into an exit status. An exception left unhandled on the
+    /// worker would end the process with the runtime's own status and no explanation.
+    /// </para>
     /// </remarks>
     public static int Run(string path, int reportTop, IResourceBudget? resourceBudget = null)
     {
-        int exit = 1;
-        ResourceLimitException? resourceFailure = null;
+        int exit = ExitInternalError;
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
         var worker = new System.Threading.Thread(
             () =>
             {
@@ -345,19 +368,56 @@ public static class CheckExport
                 {
                     exit = RunCore(path, reportTop, resourceBudget);
                 }
-                catch (ResourceLimitException ex)
+                catch (Exception ex)
                 {
-                    resourceFailure = ex;
+                    failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
                 }
             },
             maxStackSize: int.MaxValue);
 
         worker.Start();
         worker.Join();
-        if (resourceFailure is not null)
-            throw resourceFailure;
+        failure?.Throw();
 
         return exit;
+    }
+
+    /// <summary>
+    /// An exception from inside the check of one declaration that is not one of the kernel's
+    /// answers: not a rejection (<see cref="TypeCheckException"/>, <see cref="InductiveException"/>),
+    /// not a declined declaration (<see cref="BudgetExceededException"/>), and not a resource
+    /// stop. It means the checker is broken, so the run ends without a verdict.
+    /// </summary>
+    internal sealed class CheckerFaultException(string declaration, int index, int count, Exception inner)
+        : Exception($"the checker failed while checking {declaration} (declaration {index} of {count})", inner)
+    {
+        public string Declaration { get; } = declaration;
+    }
+
+    /// <summary>Reports a fault in the checker itself. Never a verdict.</summary>
+    internal static int ReportInternalError(Exception ex, TextWriter output, TextWriter error)
+    {
+        string where = ex is CheckerFaultException fault
+            ? fault.Message
+            : "the checker failed outside the check of any declaration";
+        Exception cause = ex is CheckerFaultException { InnerException: { } inner } ? inner : ex;
+
+        output.WriteLine();
+        output.WriteLine($"INTERNAL ERROR  {where}: {cause.GetType().FullName}: {cause.Message}");
+        output.WriteLine("  This is a defect in the checker, not a verdict on the file. No verdict was reached.");
+        output.Flush();
+        error.WriteLine($"INTERNAL ERROR  {where}");
+        error.WriteLine(cause.ToString());
+        error.Flush();
+        return ExitInternalError;
+    }
+
+    /// <summary>The input could not be opened or read. Not a verdict on its contents.</summary>
+    internal static int ReportNoInput(string path, Exception ex, TextWriter error)
+    {
+        error.WriteLine($"diesis: cannot read {path}: {ex.Message}");
+        error.Flush();
+        return ExitNoInput;
     }
 
     /// <summary>The verdict on a file the reader would not load.</summary>
@@ -423,6 +483,10 @@ public static class CheckExport
         catch (ExportFormatException ex)
         {
             return ReportUnreadable(ex);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return ReportNoInput(path, ex, Console.Error);
         }
         long readerAlloc = GC.GetTotalAllocatedBytes(false) - readerAlloc0;
         swRead.Stop();
@@ -658,6 +722,8 @@ public static class CheckExport
 
             try
             {
+                BeforeDeclarationForTesting?.Invoke(declarationName);
+
                 switch (decl)
                 {
                     case ExportedAxiom ax:
@@ -915,20 +981,13 @@ public static class CheckExport
                 if (failures.Count < reportTop)
                     failures.Add((declarationName, Truncate(ex.Message) + "  <- " + TopFrame(ex)));
             }
-            catch (InvalidOperationException ex)
+            catch (Exception ex) when (ex is not (ResourceLimitException or OutOfMemoryException))
             {
-                failed++;
-                if (everythingBeforeWasChecked) rejected++;
-
-                declarationVerdict = DeclarationVerdict.Failed;
-                firstProblems.ReportFailure(
-                    declarationName,
-                    ex.Message,
-                    seen + 1,
-                    file.Declarations.Count);
-                Categorize(declarationName, ex.Message);
-                if (failures.Count < reportTop)
-                    failures.Add((declarationName, Truncate(ex.Message) + "  <- " + TopFrame(ex)));
+                // The kernel answers with the three exceptions above and nothing else. Anything
+                // else — an index out of range, a null reference, a broken invariant — says
+                // the checker is wrong, and counting it as a rejection would let a bug in the
+                // checker pass for a verdict on the file.
+                throw new CheckerFaultException(declarationName, seen + 1, file.Declarations.Count, ex);
             }
 
             tc.RollbackScratchPerDeclaration = previousRollback;

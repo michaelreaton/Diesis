@@ -37,15 +37,20 @@ dotnet test tests/Diesis.Tests -c Release
 dotnet src/Diesis.Cli/bin/Release/net11.0/diesis.dll --check-export <file.ndjson>
 ```
 
-The input must be `lean4export` format 3.1.0. The last line of output is
-`VERDICT accepted`, `rejected` or `declined`, and the exit code follows the Lean Kernel Arena's
-convention:
+The input must be `lean4export` format 3.1.0. When the check runs to its end, the last line of
+output is `VERDICT accepted`, `rejected` or `declined`, and the exit code follows the Lean Kernel
+Arena's convention. Every other outcome has a status from the `sysexits` range, so it cannot be
+read as a verdict, and prints no `VERDICT` line:
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Accepted: every declaration was checked. |
-| 1 | Rejected: a declaration is invalid, or the file is not a well-formed export. |
-| 2 | Declined: no verdict. A declaration ran into one of the limits below, or the format version is unknown. |
+| 1 | Rejected: the kernel found a declaration ill-typed, or the file is not a well-formed export (bad JSON, a record cut short). |
+| 2 | Declined: no verdict. A declaration ran into a limit the caller set or the stack (see below), or the file is not in a format this checker reads (unknown format version, no header). |
+| 64 | The command line was not understood. |
+| 66 | The input file could not be opened or read. |
+| 70 | Internal error: the checker itself failed. The declaration being checked and the exception are printed. A defect to report, never a verdict. |
+| 75 | The run stopped on memory: the ceiling set with `DIESIS_MEMORY_LIMIT_BYTES`, or the machine's. No verdict. (Until 10 December 2026 this was 70.) |
 
 ## Measured results
 

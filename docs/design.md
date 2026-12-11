@@ -245,14 +245,34 @@ each rule, and its type. Types are compared by identity first and by definitiona
 A difference is a rejection. The right-hand sides of the exported rules are not compared or
 type-checked: the kernel reduces with its own derived recursors in every case and never uses them.
 
-The run ends with a line `VERDICT accepted|rejected|declined` and exit code:
+A check that runs to its end prints a last line `VERDICT accepted|rejected|declined` and exits:
 
 - **0, accepted.** Every declaration was checked and accepted.
 - **1, rejected.** A declaration was found invalid while everything before it had been checked, or
-  the file is not a well-formed export.
-- **2, declined.** No verdict. A declaration ran out of a budget, or it failed after an earlier
-  declaration was left undecided, or the format version is not one the reader knows.
-- **70.** The optional memory ceiling was reached. No verdict.
+  the file is not a well-formed export (malformed JSON, a record cut short). "Invalid" means the
+  kernel answered with `TypeCheckException` or `InductiveException`, its two ways of saying a
+  declaration is ill-typed.
+- **2, declined.** No verdict. A declaration raised `BudgetExceededException` (a limit the caller
+  set, the stack, or a numeral rule of Lean's, section 8), or it failed after an earlier
+  declaration was left undecided, or the file has no header or a format version the reader does
+  not know.
+
+Everything else ends the run without a `VERDICT` line and with a status from the `sysexits` range:
+
+- **64.** The command line was not understood.
+- **66.** The input could not be opened or read.
+- **70.** Internal error. An exception other than the kernel's three answers was raised (an index
+  out of range, a null reference, a broken invariant). The run stops at once and prints the
+  declaration being checked and the exception. Until 10 December 2026 an
+  `InvalidOperationException` here was counted as a rejection, and any other exception ended the
+  process with the runtime's own status.
+- **75.** Memory ran out: the optional ceiling `DIESIS_MEMORY_LIMIT_BYTES` was reached, or an
+  allocation failed. Neither the file nor the checker is at fault and the same run can finish
+  with more memory, which is what `EX_TEMPFAIL` means. This was 70 until 10 December 2026; 70 is
+  now the internal error, as in `sysexits`.
+
+A file cut at a line boundary cannot be told from a shorter export: the format has no closing
+record, so such a file is checked as what it is.
 
 Checking runs on one worker thread whose stack is the largest the .NET thread API accepts,
 `int.MaxValue` bytes (2 GiB less one byte). That reserves address space; pages are committed only as
@@ -306,9 +326,9 @@ Level normalisation and comparison recurse on the structure of a level and are n
 | Level comparison steps | 1,048,576 per comparison | none | Declined | Guess. The complete comparison is exponential in the worst case; Lean's incomplete one needs no bound |
 | Memo entries per cache | 4,000,000 | `DIESIS_CACHE` | Cache emptied. No effect on answers | Memory |
 | Live term nodes | about 751 million | none | Unhandled exception when the intern table must exceed 2^30 slots | Real: one .NET array, 32-bit ids. The failure mode is a defect |
-| Bytes in one record | 2,147,483,590 | none | Exit 70, no verdict | Real: largest .NET byte array |
+| Bytes in one record | 2,147,483,590 | none | Exit 75, no verdict | Real: largest .NET byte array |
 | Worker stack | `int.MaxValue` bytes | none | Sets the recursion depth above | Real: the largest stack the .NET thread API accepts |
-| Process memory | unlimited | `DIESIS_MEMORY_LIMIT_BYTES` | Exit 70, no verdict | Operator's choice |
+| Process memory | unlimited | `DIESIS_MEMORY_LIMIT_BYTES` | Exit 75, no verdict | Operator's choice |
 | Declarations processed | all | `DIESIS_LIMIT` | The rest are "not reached": declined | Diagnostic |
 | Reference checker steps per declaration | 20,000,000 | none | Counted as "budget" in the cross-check | Guess |
 | Reference checker numeral expansion | 4,096 | none | Same | Guess |

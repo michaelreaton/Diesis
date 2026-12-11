@@ -12,8 +12,9 @@
   reported side by side rather than diffed.
 
   The checker exits 0 when it accepts the export, 1 when it rejects it and 2 when it declines to
-  give a verdict. All three are answers, and all three are compared. Any other exit code (70 is
-  the optional memory ceiling) means a run did not finish, and nothing is compared.
+  give a verdict. All three are answers, and all three are compared. Any other exit code (64
+  usage, 66 unreadable input, 70 internal error, 75 out of memory) means a run did not finish, and
+  nothing is compared.
 
   The NativeAOT build is published for the machine the script runs on. It needs the platform's
   native toolchain: the Visual Studio C++ build tools on Windows, clang on Linux, Xcode on macOS.
