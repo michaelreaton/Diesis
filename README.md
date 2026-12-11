@@ -110,9 +110,12 @@ resident memory, 74,953,316 reduction steps against 233,157,063, with the same v
 deterministic work counters went from 285,238,247 to 233,157,063 reduction steps and from
 663,692,074 to 501,548,323 substitution node visits.
 
-**Mathlib, Lean 4.36.0** (721,845 declarations, Mathlib revision `fc4f59e5`, the Arena's). Not
-yet completed. A run was in progress when this was written; the result will be added here,
-whatever it is. Until then Diesis makes no claim about Mathlib.
+**Mathlib, Lean 4.36.0** (721,845 declarations, Mathlib revision `fc4f59e5`, the Arena's). One
+complete run, at `45886a5`: rejected. 703,975 declarations checked, 10,838 rejected by the checks
+on inductive types, which reject valid inductive declarations from about declaration 50,000 on
+(present at `185c0ca` as well), none undecided. 5,932 seconds wall clock, 5,679 seconds of CPU
+and 6.7 GiB peak resident memory on the loaded machine; the Arena allows 4,120 seconds. Diesis
+makes no claim about Mathlib until a run is accepted.
 
 Earlier results on Lean 4.33 (July and August 2026) are in
 [docs/performance.md](docs/performance.md) and [docs/findings.md](docs/findings.md). They describe

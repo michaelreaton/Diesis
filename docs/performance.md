@@ -386,6 +386,17 @@ its step budget and which is now accepted in 66 s (the Arena allows 360). The `I
 Mathlib-prefix runs used commit `c2dd0e0`; the reader change after it does not affect verdicts.
 No speed was bought with memory: peak resident memory fell or stayed the same everywhere.
 
+**All of Mathlib**, at `45886a5`, measured once at a load average of 60 to 80: 5,932 s wall clock
+(320 s loading, 5,609 s checking), 5,679 s of CPU, 7,046,384 KB peak resident memory, 3.29
+billion reduction steps. 703,975 declarations checked, 10,838 rejected, none stopped by the
+budget. The rejections are the inductive-type defect seen in the prefix, and the list of root
+failures is the one the base run (`185c0ca`, started earlier the same day and still running)
+reports, less one: `AlgebraicGeometry.Proj.awayι_comp_map`, which base stopped at its step budget
+and which is now accepted in 98.8 s and 216,607,011 steps, the largest single declaration. The
+base run had reached 550,000 declarations after about 3.6 hours. The Arena allows 4,120 s for
+Mathlib and Lean's kernel takes 3,029 s there; on this loaded machine Diesis took 1.44 times the
+limit. Declarations over one second account for 764 s of the 5,609; the rest is spread thinly.
+
 ## Where the time went at base
 
 Three things Lean 4.36's kernel does and base Diesis did not accounted for most of the work:
@@ -452,5 +463,8 @@ terminate either, now take 86 to 92 s instead of about 60 s to reach the step bu
 of their endless loop is now a cache hit and a spine rebuild, so the same budget buys more
 iterations. Both are declined before and after; the Arena allows 60 s for them.
 
-The reader takes 242 s to load all of Mathlib (107 million terms) before `45886a5`; that change
-was measured on `Init` and the closure only.
+The reader took 218 to 320 s to load all of Mathlib (107 million terms) in these runs, at
+different machine loads, before and after `45886a5`; that change was measured side by side on
+`Init` and the closure only. On the closure, rollback deletes 49.5 million intern entries and
+reads 41 million nodes for the backward shift that moves only 0.88 million of them; keeping the
+table in insertion order through growth would let a newest-first rollback skip those reads.
