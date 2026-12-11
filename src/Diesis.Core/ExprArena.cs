@@ -267,7 +267,7 @@ public sealed class ExprArena
         int slots = MinInternSlots;
         long wanted = (long)(expectedNodes / 0.7) * 4 + 1;
         while (slots < wanted && slots < _maxInternSlots) slots <<= 1;
-        _internSlots = new uint[slots];
+        _internSlots = LargePages.Allocate<uint>(slots);
         _internMask = (uint)slots - 1;
 
         // Index 0 of the level-list table is the empty list, so a monomorphic constant
@@ -713,7 +713,7 @@ public sealed class ExprArena
         int targetSlots = InternSlotsFor(keep);
         if (_internSlots.Length > (long)targetSlots * 4)
         {
-            _internSlots = new uint[targetSlots];
+            _internSlots = LargePages.Allocate<uint>(targetSlots);
             _internMask = (uint)targetSlots - 1;
             InternResizes++;
         }
@@ -743,7 +743,7 @@ public sealed class ExprArena
     /// <summary>The entries of a table, placed in a new one of the given size.</summary>
     private uint[] Rehashed(uint[] old, int slots)
     {
-        var grown = new uint[slots];
+        uint[] grown = LargePages.Allocate<uint>(slots);
         uint mask = (uint)slots - 1;
         for (int i = 0; i < old.Length; i++)
         {
@@ -1309,7 +1309,7 @@ public sealed class ExprArena
             else
             {
                 BlocksAllocated++;
-                _blocks[block] = new Node[_blockSize];
+                _blocks[block] = LargePages.Allocate<Node>(_blockSize);
             }
         }
 
