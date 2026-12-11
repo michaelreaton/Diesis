@@ -1,5 +1,4 @@
 using System.IO;
-using Diesis;
 using Diesis.Cli;
 using Xunit;
 

@@ -409,9 +409,6 @@ public sealed class LevelArena
     /// <summary>Decides <c>a = b</c> for all assignments, i.e. <c>a &lt;= b</c> and <c>b &lt;= a</c>.</summary>
     public bool Equiv(LevelId a, LevelId b) => Leq(a, b) && Leq(b, a);
 
-    /// <summary>True when <paramref name="l"/> is non-zero under every assignment.</summary>
-    public bool IsDefinitelyNotZero(LevelId l) => Leq(Literal(1), l);
-
     /// <summary>Decides <c>l &lt;= r + diff</c>. Both arguments must already be normalized.</summary>
     private bool LeqCore(LevelId l, LevelId r, int diff)
     {

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using Diesis;
 using Diesis.Load;
 
 namespace Diesis.Cli;

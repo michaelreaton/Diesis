@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
-using Diesis;
 
 namespace Diesis.Ref;
 
@@ -229,24 +228,6 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         if (ctorArgs.Count != ctor.NumParams + ctor.NumFields) return false;
 
         var fields = ctorArgs.GetRange((int)ctor.NumParams, (int)ctor.NumFields);
-
-        // An exported rule carries the whole right-hand side, hypotheses included. Needed for
-        // nested families, whose hypotheses range over auxiliary types this kernel does not
-        // construct.
-        if (rec.Rules is { } exported && exported.TryGetValue(ctor.Name.Value, out (uint NFields, ExprId Rhs) rule))
-        {
-            if (rule.NFields != ctor.NumFields) return false;
-
-            int prefixLen = (int)(rec.NumParams + rec.NumMotives + rec.NumMinors);
-            ExprId fromRule = InstantiateLevels(rule.Rhs,
-                _env.Get(rec.Name).LevelParams, _a.ConstLevels(head));
-
-            fromRule = Apply(fromRule, args.GetRange(0, prefixLen));
-            fromRule = Apply(fromRule, fields);
-
-            result = Apply(fromRule, args, rec.Arity);
-            return true;
-        }
 
         MutualRecursorCase? mutualCase = null;
         if (rec.MutualCases is { } mutualCases && !mutualCases.TryGetValue(ctor.Name.Value, out mutualCase))

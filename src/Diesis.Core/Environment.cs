@@ -84,19 +84,8 @@ public sealed class ConstantInfo
     public bool IsDeltaCandidate
         => Value is not null && Kind is ConstantKind.Definition or ConstantKind.Theorem;
 
-    /// <summary>
-    /// Admitted on the exporter's word rather than re-derived by this kernel.
-    /// </summary>
-    /// <remarks>
-    /// Set only by <c>TypeChecker.AddTrustedFamily</c>, an older way of admitting nested
-    /// inductive families that the checking path no longer calls: the driver derives every
-    /// recursor, nested ones included. Reported in axiom closures, because a trusted constant
-    /// is an assumption.
-    /// </remarks>
-    public bool IsTrusted { get; init; }
-
     /// <summary>Whether this constant is an assumption rather than a construction.</summary>
-    public bool IsAxiomatic => Kind is ConstantKind.Axiom or ConstantKind.Quot || IsTrusted;
+    public bool IsAxiomatic => Kind is ConstantKind.Axiom or ConstantKind.Quot;
 }
 
 /// <summary>

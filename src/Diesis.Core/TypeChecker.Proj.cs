@@ -20,21 +20,6 @@ public sealed partial class TypeChecker
     private NameId _quotInd = NameId.Anonymous;
 
     /// <summary>
-    /// Names the quotient constants, so that their reduction rules can fire.
-    /// </summary>
-    /// <remarks>
-    /// The kernel carries no name table, so the names come from whoever admitted them. Quot
-    /// is primitive: it is not an inductive type and its computation rule is built in rather
-    /// than derived from constructors.
-    /// </remarks>
-    public void SetQuotNames(NameId mk, NameId lift, NameId ind)
-    {
-        _quotMk = mk;
-        _quotLift = lift;
-        _quotInd = ind;
-    }
-
-    /// <summary>
     /// Admits one of the four quotient constants, which must be exactly the constant the
     /// kernel's quotient rule is written for.
     /// </summary>

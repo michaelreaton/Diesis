@@ -16,10 +16,7 @@ that were planned and not built are listed once, at the end. Measured results ar
 | `bench/Diesis.Bench` | | BenchmarkDotNet microbenchmarks of the arena | Not trusted |
 
 Line counts are physical lines of every `.cs` file outside `bin` and `obj`, comments and blank lines
-included (`cat | wc -l`), counted on 10 December 2026 at commit `f4e8214`. About 750 lines of
-`Diesis.Load` (the nested recursor plan and container certificate classes) and the method
-`AddTrustedFamily` in Core belong to an older way of handling nested inductives. The checking path
-no longer calls them. Only the `--show-inductive-block` diagnostic command and their own tests do.
+included (`cat | wc -l`), counted on 10 December 2026 at commit `f4e8214`.
 
 All projects target `net11.0`, with the SDK pinned in `global.json`. Core, Load, Ref and Cli have no
 package references. Tests reference xUnit and the .NET test SDK, and Bench references BenchmarkDotNet.
@@ -341,7 +338,7 @@ in Core. It cannot catch a wrong recursor, or a rule both checkers misread.
 
 It is run in three places:
 
-- Unit tests (`StructureEtaTests`, `MutualInductiveTests`, `CertifiedNestedIotaTests`) compare
+- Unit tests (`StructureEtaTests`, `MutualInductiveTests`, `NestedInductiveTests`) compare
   `Whnf` and `IsDefEq` answers from both checkers on small hand-built terms.
 - With `DIESIS_CROSSCHECK` set, after the whole file is checked the driver re-checks every admitted
   constant with it (type is a type, value has the declared type) and prints how many agreed, differed

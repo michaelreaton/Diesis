@@ -1,6 +1,5 @@
 using System;
 using System.Numerics;
-using Diesis;
 using Diesis.Ref;
 using Xunit;
 

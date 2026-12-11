@@ -176,8 +176,6 @@ incomplete. Diesis can therefore accept a universe constraint that Lean's kernel
 - Windows and macOS: the code is portable and CI is configured for all three systems, but the
   results above are from Linux only.
 - `.olean` files are not read. There is no NuGet package and no library API promise.
-- About 750 lines of an older approach to nested inductives remain in `Diesis.Load` and are used
-  only by a diagnostic command.
 
 ## Relation to other checkers
 

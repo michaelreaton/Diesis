@@ -1,5 +1,4 @@
 using System;
-using Diesis;
 using Diesis.Ref;
 using Xunit;
 

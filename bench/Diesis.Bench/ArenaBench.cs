@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using BenchmarkDotNet.Attributes;
-using Diesis;
 
 namespace Diesis.Bench;
 

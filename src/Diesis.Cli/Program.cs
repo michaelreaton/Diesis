@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using Diesis;
 using Diesis.Load;
 
 namespace Diesis.Cli;
@@ -35,12 +34,8 @@ public static class Program
         if (args.Length > 2 && args[0] == "--show")
             return RunGuarded(args[1], budget => ShowConstant.Run(args[1], args[2..], budget));
 
-        if (args.Length == 3 && args[0] == "--show-inductive-block")
-            return RunGuarded(args[1], budget => ShowInductiveBlock.Run(args[1], args[2], budget));
-
         Console.Error.WriteLine("usage: diesis --check-export <export.ndjson>");
         Console.Error.WriteLine("       diesis --show <export.ndjson> <Name>...");
-        Console.Error.WriteLine("       diesis --show-inductive-block <export.ndjson> <InductiveMember>");
         return CheckExport.ExitUsage;
     }
 

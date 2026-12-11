@@ -110,7 +110,7 @@ public sealed class DriverExitStatusTests : IDisposable
     [InlineData]
     [InlineData("--check-export")]
     [InlineData("--no-such-command", "file.ndjson")]
-    [InlineData("--show-inductive-block", "file.ndjson")]
+    [InlineData("--show", "file.ndjson")]
     public void A_usage_error_exits_64_which_no_verdict_uses(params string[] args)
     {
         (int exit, string output, string error) = Run(args);

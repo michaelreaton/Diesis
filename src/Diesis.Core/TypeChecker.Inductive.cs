@@ -374,27 +374,6 @@ public sealed partial class TypeChecker
         if (ctor is null || ctor.InductiveName != rec.InductiveName) return false;
         if (ctorArgs.Count != ctor.NumParams + ctor.NumFields) return false;
 
-        // An exported rule already encodes the whole right-hand side, including whatever
-        // induction hypotheses the encoding calls for. Applied to the recursor's parameters,
-        // motives and minor premises, then to the constructor's fields.
-        if (rec.Rules is { } rules && rules.TryGetValue(ctor.Name.Value, out (uint NFields, ExprId Rhs) rule))
-        {
-            if (rule.NFields != ctor.NumFields) return false;
-
-            int prefixLen = (int)(rec.NumParams + rec.NumMotives + rec.NumMinors);
-            ExprId fromRule = InstantiateLevelsIn(rule.Rhs,
-                _env.Get(rec.Name).LevelParams, _a.ConstLevels(head));
-
-            fromRule = Apply(fromRule, in args, 0, prefixLen);
-            fromRule = Apply(fromRule, in ctorArgs, (int)ctor.NumParams, (int)ctor.NumFields);
-
-            for (int i = rec.Arity; i < args.Count; i++)
-                fromRule = _a.App(fromRule, args[i]);
-
-            result = fromRule;
-            return true;
-        }
-
         MutualRecursorCase? mutualCase = null;
         if (rec.MutualCases is { } mutualCases && !mutualCases.TryGetValue(ctor.Name.Value, out mutualCase))
             return false;
@@ -902,7 +881,7 @@ public sealed partial class TypeChecker
         // certainly not a proposition: subsingleton elimination is never granted to several
         // types at once, and an auxiliary member counts as one.
         bool largeElim = IsNeverZero(family[0].Level);
-        NameId motiveUniverse = largeElim ? MotiveUniverseName(members[0]) : NameId.Anonymous;
+        NameId motiveUniverse = largeElim ? MotiveUniverseName() : NameId.Anonymous;
         LevelId motiveLevel = largeElim ? _lv.Param(motiveUniverse) : LevelArena.Zero;
         NameId[] recLevels = largeElim ? Prepend(motiveUniverse, levelParams) : levelParams;
 
@@ -1509,7 +1488,7 @@ public sealed partial class TypeChecker
         // A family that is certainly not a proposition eliminates into every universe. One that
         // is, or may be for some universe assignment, does so only when it is a subsingleton.
         bool largeElim = IsNeverZero(indLevel) || IsSubsingleton(decl, ctorFieldBinders, ctorIndexArgs);
-        NameId motiveUniverse = largeElim ? MotiveUniverseName(decl) : NameId.Anonymous;
+        NameId motiveUniverse = largeElim ? MotiveUniverseName() : NameId.Anonymous;
         LevelId motiveLevel = largeElim ? _lv.Param(motiveUniverse) : LevelArena.Zero;
 
         NameId[] recLevelParams = largeElim
@@ -1632,187 +1611,6 @@ public sealed partial class TypeChecker
         _recMeta[recursorName.Value] = recMeta;
 
         return recMeta;
-    }
-
-    /// <summary>
-    /// Admits a family whose recursors this kernel cannot derive, using the exported ones.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// For nested and mutual families, generating the eliminator means compiling the nesting
-    /// to auxiliary mutual types, checking that block, generating its recursors and
-    /// transporting the result back. Until that exists, the alternative to refusing the
-    /// family outright is to check everything that <em>can</em> be checked and take the rest
-    /// on the exporter's word.
-    /// </para>
-    /// <para>
-    /// What is still checked: every type, constructor and recursor type is verified to be a
-    /// well-formed type, and each constructor's conclusion must be the family it claims.
-    /// What is trusted: that the exported recursor is the one this declaration generates.
-    /// Reduction rules are trusted only when no certified virtual-mutual case graph is supplied.
-    /// Positivity is <em>not</em> verified, because nested positivity is exactly the analysis that
-    /// has not been implemented.
-    /// </para>
-    /// <para>
-    /// Every constant admitted here is marked trusted and therefore appears in the axiom
-    /// closure of anything that uses it. A proof depending on this family will say so, which
-    /// is the whole point: the alternative — admitting them silently as ordinary
-    /// inductives — would make the closures claim more than has been established.
-    /// </para>
-    /// </remarks>
-    public void AddTrustedFamily(TrustedTypeSpec[] types, TrustedCtorSpec[] ctors, TrustedRecSpec[] recs)
-    {
-        ArgumentNullException.ThrowIfNull(types);
-        ArgumentNullException.ThrowIfNull(ctors);
-        ArgumentNullException.ThrowIfNull(recs);
-        ResetFuel();
-
-        foreach (TrustedTypeSpec t in types)
-        {
-            EnsureSort(t.Type);
-            _env.Add(new ConstantInfo(ConstantKind.Inductive, t.Name, t.LevelParams, t.Type,
-                null, ReducibilityKind.Opaque, _env.HeightOf(_a, t.Type)) { IsTrusted = true });
-            InvalidateEnvironmentCaches();
-        }
-
-        foreach (TrustedCtorSpec c in ctors)
-        {
-            EnsureSort(c.Type);
-
-            (List<Binder> _, ExprId conclusion) = OpenTelescope(c.Type);
-            using Spine spine = SpineOf(Whnf(conclusion));
-            ExprId head = spine.Head;
-            if (_a.Kind(head) != ExprKind.Const || _a.ConstName(head) != c.InductiveName)
-                throw new InductiveException(InductiveErrorCode.BadConclusion,
-                    "a constructor must conclude in the family it belongs to");
-
-            _env.Add(new ConstantInfo(ConstantKind.Constructor, c.Name, c.LevelParams, c.Type,
-                null, ReducibilityKind.Opaque, _env.HeightOf(_a, c.Type)) { IsTrusted = true });
-            _ctorMeta[c.Name.Value] = new ConstructorMeta(c.Name, c.InductiveName, c.Cidx,
-                c.NumParams, c.NumFields);
-            InvalidateEnvironmentCaches();
-        }
-
-        var exportedRuleFields = new Dictionary<int, uint>();
-        var recursorNames = new HashSet<int>();
-        foreach (TrustedRecSpec rec in recs)
-        {
-            if (!recursorNames.Add(rec.Name.Value))
-                throw new InductiveException(InductiveErrorCode.BadElimination,
-                    "a trusted family contains duplicate recursor names");
-            foreach ((NameId ctor, uint nfields, ExprId _) in rec.Rules)
-            {
-                if (exportedRuleFields.TryGetValue(ctor.Value, out uint prior))
-                {
-                    if (prior != nfields)
-                        throw new InductiveException(InductiveErrorCode.BadElimination,
-                            "exported recursor rules disagree on a constructor field count");
-                }
-                else exportedRuleFields[ctor.Value] = nfields;
-            }
-        }
-
-        foreach (TrustedRecSpec r in recs)
-        {
-            EnsureSort(r.Type);
-
-            Dictionary<int, (uint NFields, ExprId Rhs)>? rules =
-                r.CertifiedCases is null ? [] : null;
-            var ctorNames = new NameId[r.Rules.Length];
-            var fieldCounts = new uint[r.Rules.Length];
-            var recursive = new int[r.Rules.Length][];
-
-            for (int i = 0; i < r.Rules.Length; i++)
-            {
-                (NameId ctor, uint nfields, ExprId rhs) = r.Rules[i];
-                if (rules is not null) rules[ctor.Value] = (nfields, rhs);
-                ctorNames[i] = ctor;
-                fieldCounts[i] = nfields;
-                recursive[i] = [];   // unused: the exported rule carries the hypotheses
-            }
-
-            Dictionary<int, MutualRecursorCase>? certifiedCases = null;
-            if (r.CertifiedCases is { } supplied)
-            {
-                if (supplied.Length != exportedRuleFields.Count)
-                    throw new InductiveException(InductiveErrorCode.BadElimination,
-                        "certified nested cases do not cover the exported constructor rules");
-
-                certifiedCases = [];
-                var minorPositions = new HashSet<uint>();
-                foreach (CertifiedRecursorCaseSpec c in supplied)
-                {
-                    if (!exportedRuleFields.TryGetValue(c.Constructor.Value, out uint fields)
-                        || c.FieldIndices.Length != c.TargetRecursors.Length
-                        || c.MinorIndex >= r.NumMinors
-                        || !minorPositions.Add(c.MinorIndex))
-                        throw new InductiveException(InductiveErrorCode.BadElimination,
-                            "a certified nested case disagrees with exported rule metadata");
-                    foreach (int field in c.FieldIndices)
-                        if (field < 0 || field >= fields)
-                            throw new InductiveException(InductiveErrorCode.BadElimination,
-                                "a certified nested recursive field is outside the constructor");
-                    foreach (NameId target in c.TargetRecursors)
-                        if (!recursorNames.Contains(target.Value))
-                            throw new InductiveException(InductiveErrorCode.BadElimination,
-                                "a certified nested case targets an unknown recursor");
-                    if (!certifiedCases.TryAdd(c.Constructor.Value,
-                            new MutualRecursorCase(c.MinorIndex, c.FieldIndices, c.TargetRecursors)))
-                        throw new InductiveException(InductiveErrorCode.BadElimination,
-                            "a certified nested case names a constructor twice");
-                }
-            }
-
-            // A nested family carries auxiliary recursors that eliminate the *nested* type
-            // rather than the outer one — `Lean.Syntax` is exported with recursors over the
-            // list of syntax nodes it contains. Taking the family's own name for all of them
-            // makes iota reject every constructor it sees, so the eliminated type is read off
-            // the rules instead, which name their own constructors.
-            NameId eliminated = r.InductiveName;
-            if (r.Rules.Length > 0 && FindConstructor(r.Rules[0].Ctor) is { } firstCtor)
-                eliminated = firstCtor.InductiveName;
-
-            _env.Add(new ConstantInfo(ConstantKind.Recursor, r.Name, r.LevelParams, r.Type,
-                null, ReducibilityKind.Opaque, _env.HeightOf(_a, r.Type)) { IsTrusted = true });
-
-            _recMeta[r.Name.Value] = new RecursorMeta(r.Name, eliminated, r.NumParams,
-                r.NumIndices, r.NumMotives, r.NumMinors, ctorNames, fieldCounts, recursive, r.IsK,
-                r.MajorTypeParameterCount)
-            {
-                Rules = rules,
-                MutualCases = certifiedCases,
-            };
-
-            InvalidateEnvironmentCaches();
-        }
-
-        // Projections are a property of each TYPE, not of the block it was declared in. A type
-        // with one constructor and no indices is a structure whether or not it happens to be
-        // mutually recursive with something else — being in a mutual block is a statement about
-        // how the family was checked, and says nothing about whether a value of one member can be
-        // taken apart.
-        //
-        // The condition here used to be `types.Length == 1 && ctors.Length == 1`, which reads as
-        // "one constructor" and means "the whole family is a single type". On `Init` those
-        // coincide, because it has exactly one trusted family and that family is one type. On the
-        // full `Lean` environment they do not: `Lean.Meta.Grind.Arith.CommRing.EqCnstr` is 0
-        // params, 0 indices, 1 constructor, 4 fields — a textbook structure — and is mutually
-        // recursive with `EqCnstrProof`, so the block went down this path and no member of it
-        // could be projected. Every projection then failed with "is not a single-constructor type
-        // and has no projections", and everything downstream cascaded.
-        foreach (TrustedTypeSpec t in types)
-        {
-            if (t.NumIndices != 0) continue;
-
-            NameId only = NameId.Anonymous;
-            int count = 0;
-            foreach (TrustedCtorSpec c in ctors)
-                if (c.InductiveName == t.Name) { only = c.Name; count++; }
-
-            if (count == 1) RegisterStructure(t.Name, only, supportsEta: !t.IsRec);
-        }
-
-        InvalidateEnvironmentCaches();
     }
 
     /// <summary>
@@ -2250,7 +2048,7 @@ public sealed partial class TypeChecker
     /// </summary>
     public NameId MotiveUniverse { get; set; } = NameId.Anonymous;
 
-    private NameId MotiveUniverseName(InductiveDecl decl)
+    private NameId MotiveUniverseName()
     {
         if (!MotiveUniverse.IsAnonymous) return MotiveUniverse;
         throw new InvalidOperationException(

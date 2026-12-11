@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using Diesis;
 using Diesis.Load;
 
 namespace Diesis.Cli;
@@ -667,7 +666,7 @@ public static class CheckExport
         int rejected = 0, processed = 0;
         int nestedFamilies = 0;
         var budgetNames = new List<string>();
-        int inductivesChecked = 0, unsupportedInductives = 0, certifiedNestedIota = 0;
+        int inductivesChecked = 0;
         int recursorsMatched = 0, recursorsMismatched = 0;
         int recursorsDefEq = 0;
         int kFlagMismatches = 0;
@@ -738,7 +737,7 @@ public static class CheckExport
             long declStartMs = sw.ElapsedMilliseconds;
             string declarationName = file.Names.Format(decl.Name);
             processed++;
-            bool everythingBeforeWasChecked = budget == 0 && unsupportedInductives == 0;
+            bool everythingBeforeWasChecked = budget == 0;
             DeclarationVerdict declarationVerdict = DeclarationVerdict.Accepted;
             long sharingTraverseStart = Subst.TraverseSteps;
             long sharingRevisitedStart = Subst.RevisitedSteps;
@@ -1253,16 +1252,7 @@ public static class CheckExport
                           $"{cpu.TotalSeconds:F1}s CPU");
         Console.WriteLine();
 
-        Console.WriteLine($"Inductives checked   {inductivesChecked,6:N0}   " +
-                           $"(mutual or nested, still assumed: {unsupportedInductives:N0})");
-        Console.WriteLine($"Certified nested iota {certifiedNestedIota,5:N0}   " +
-                          "algorithmic virtual-mutual reduction; derivation still trusted");
-        foreach ((string why, int n) in _trustedReasons.OrderByDescending(kv => kv.Value))
-        {
-            Console.WriteLine($"  {n,4:N0}  {why}");
-            if (_trustedExamples.TryGetValue(why, out List<string>? tex))
-                Console.WriteLine($"        {string.Join(", ", tex)}");
-        }
+        Console.WriteLine($"Inductives checked   {inductivesChecked,6:N0}");
         Console.WriteLine($"Recursors matched    {recursorsMatched,6:N0}   " +
                           $"generated type identical to Lean's own");
         Console.WriteLine($"Recursors differing  {recursorsMismatched,6:N0}   " +
@@ -1272,8 +1262,7 @@ public static class CheckExport
                           $"as derived; {tc.RulesEqualUpToBinderTypes:N0} of them with binder types " +
                           "written differently");
         Console.WriteLine($"K flag disagreements {kFlagMismatches,5:N0}");
-        Console.WriteLine($"Eta flag disagreements {etaFlagMismatches,3:N0}   checked paths only; " +
-                          $"{unsupportedInductives:N0} trusted family blocks consumed Lean's isRec");
+        Console.WriteLine($"Eta flag disagreements {etaFlagMismatches,3:N0}");
         Console.WriteLine($"Structures {tc.StructureCount,7:N0}   projection-capable; " +
                           $"{tc.EtaStructureCount:N0} eta-capable, " +
                           $"{tc.StructureCount - tc.EtaStructureCount:N0} recursive eta-disabled");
@@ -1377,7 +1366,7 @@ public static class CheckExport
         }
 
         int unprocessed = file.Declarations.Count - processed;
-        int undecided = budget + unsupportedInductives + (failed - rejected) + unprocessed;
+        int undecided = budget + (failed - rejected) + unprocessed;
         int exitCode = ExitCodeFor(rejected, undecided);
         Console.WriteLine();
         Console.WriteLine(exitCode switch
@@ -1387,8 +1376,6 @@ public static class CheckExport
             _ => "VERDICT   declined: " + string.Join(", ", new[]
                 {
                     budget > 0 ? $"{budget:N0} could not be finished (stack, numeral size, or a ceiling set for the run)" : null,
-                    unsupportedInductives > 0
-                        ? $"{unsupportedInductives:N0} nested inductive families were not checked" : null,
                     failed - rejected > 0
                         ? $"{failed - rejected:N0} failed after an unchecked declaration" : null,
                     unprocessed > 0 ? $"{unprocessed:N0} were not reached" : null,
@@ -1621,55 +1608,6 @@ public static class CheckExport
         return null;
     }
 
-    /// <summary>
-    /// Builds the first fail-closed nested lane: direct zero-index List/Array occurrences with a
-    /// structurally decoded virtual-mutual graph.
-    /// </summary>
-    private static NestedRecursorPlan? TryBuildCertifiedNestedPlan(
-        ExportedInductive family,
-        ExportFile file)
-    {
-        MotiveShapeExtraction layout =
-            NestedTypeFormerExtractor.ExtractFamily(family, file.Exprs);
-        if (!layout.IsValid || layout.NestedTypeFormers.Length == 0) return null;
-
-        var certificates = new Dictionary<int, NestedContainerCertificate>();
-        foreach (NestedTypeFormerSpec nested in layout.NestedTypeFormers)
-        {
-            NameId container = HeadConstant(file.Exprs, nested.MajorType);
-            if (container.IsAnonymous) return null;
-
-            ExportedInductive? containerFamily = null;
-            foreach (ExportedDeclaration declaration in file.Declarations)
-            {
-                if (declaration is not ExportedInductive candidate) continue;
-                foreach (InductiveType type in candidate.Types)
-                    if (type.Name == container) { containerFamily = candidate; break; }
-                if (containerFamily is not null) break;
-            }
-            if (containerFamily is null) return null;
-
-            NestedContainerCertification certification =
-                NestedContainerCertificateExtractor.Certify(
-                    nested, containerFamily, file.Exprs, file.Names);
-            if (!certification.IsCertified) return null;
-            certificates[nested.Ordinal] = certification.Certificate!;
-        }
-
-        NestedRecursorPlanning planning =
-            NestedRecursorPlanner.Build(family, layout, certificates, file.Exprs, file.Names);
-        return planning.IsValid ? planning.Plan : null;
-    }
-
-    private static NameId HeadConstant(ExprArena arena, ExprId expression)
-    {
-        while (arena.Kind(expression) == ExprKind.App)
-            expression = arena.AppFn(expression);
-        return arena.Kind(expression) == ExprKind.Const
-            ? arena.ConstName(expression)
-            : NameId.Anonymous;
-    }
-
     public static string? FirstDifference(ExprArena a, ExprId x, ExprId y, string path = "")
     {
         if (x == y) return null;
@@ -1740,10 +1678,6 @@ public static class CheckExport
     private static readonly Dictionary<string, int> _recDiffs = [];
 
     private static readonly Dictionary<string, List<string>> _recDiffExamples = [];
-
-    private static readonly Dictionary<string, int> _trustedReasons = [];
-
-    private static readonly Dictionary<string, List<string>> _trustedExamples = [];
 
     /// <summary>The kind of a difference, with the path it was found at stripped off.</summary>
     /// <remarks>
