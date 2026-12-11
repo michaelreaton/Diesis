@@ -81,7 +81,9 @@ public readonly record struct CacheRetention(
     long Evictions,
     long LocalContextCapacity = 0,
     long InferOnlyEntries = 0,
-    long InferOnlyCapacity = 0)
+    long InferOnlyCapacity = 0,
+    long WhnfCoreEntries = 0,
+    long WhnfCoreCapacity = 0)
 {
     private const int SimpleEntryBytes = 20;
     private const int PairEntryBytes = 24;
@@ -93,13 +95,16 @@ public readonly record struct CacheRetention(
     public long DefEqBytes => Estimate(DefEqCapacity, PairEntryBytes);
     public long ConstLevelBytes => Estimate(ConstLevelCapacity, SimpleEntryBytes);
     public long InferOnlyBytes => Estimate(InferOnlyCapacity, SimpleEntryBytes);
+    public long WhnfCoreBytes => Estimate(WhnfCoreCapacity, SimpleEntryBytes);
     public long LocalContextBytes => checked(LocalContextCapacity * ExprIdBytes);
 
     public long TrackedBytes => checked(
-        WhnfBytes + InferBytes + InferOnlyBytes + DefEqBytes + ConstLevelBytes + LocalContextBytes);
+        WhnfBytes + WhnfCoreBytes + InferBytes + InferOnlyBytes + DefEqBytes + ConstLevelBytes
+        + LocalContextBytes);
 
     public long TotalEntries => checked(
-        WhnfEntries + InferEntries + InferOnlyEntries + DefEqEntries + ConstLevelEntries);
+        WhnfEntries + WhnfCoreEntries + InferEntries + InferOnlyEntries + DefEqEntries
+        + ConstLevelEntries);
 
     public long MaxEntries => Math.Max(
         Math.Max(MaxWhnfEntries, MaxInferEntries),
@@ -271,7 +276,9 @@ public sealed partial class TypeChecker
         CacheEvictions,
         _fvarTypes.Capacity,
         _inferOnlyCache.Count,
-        _inferOnlyCache.EnsureCapacity(0));
+        _inferOnlyCache.EnsureCapacity(0),
+        _whnfCoreCache.Count,
+        _whnfCoreCache.EnsureCapacity(0));
 
     /// <summary>
     /// Prepares one memo insertion without allowing a dictionary to grow beyond its deterministic
@@ -402,6 +409,7 @@ public sealed partial class TypeChecker
     private void InvalidateEnvironmentCaches()
     {
         EmptyCache(ref _whnfCache);
+        EmptyCache(ref _whnfCoreCache);
         EmptyCache(ref _defEqCache);
         _argumentFailures.Clear();
     }
@@ -603,6 +611,23 @@ public sealed partial class TypeChecker
     {
         WhnfCoreCalls++;
 
+        // Lean's m_whnf_core: consulted in either mode, filled only by the full one. A full
+        // result reduces at least as far as a cheap one would, and both are reducts of the
+        // same term, so answering a cheap call with it is as sound as any other reduction;
+        // a cheap result is not stored, because a full call must not stop where it stopped.
+        // Only the shapes that can reduce are looked up, as in Lean, so the lookup is not
+        // paid on a constant, a sort, a binder or a variable.
+        ExprKind kind = _a.Kind(e);
+        bool cacheable = UseWhnfCoreCache && kind is ExprKind.App or ExprKind.LetE or ExprKind.Proj;
+        if (cacheable && _whnfCoreCache.TryGetValue(e.Value, out ExprId known))
+        {
+            WhnfCoreCacheHits++;
+            return known;
+        }
+
+        ExprId start = e;
+        if (cacheable) WhnfCoreCacheMisses++;
+
         while (true)
         {
             Burn();
@@ -677,9 +702,29 @@ public sealed partial class TypeChecker
             if (TryProj(e, out ExprId projected, cheapProj)) { e = projected; continue; }
             if (TryQuot(e, out ExprId quotient)) { e = quotient; continue; }
 
+            if (cacheable && !cheapProj && e != start)
+            {
+                PrepareCacheInsert(ref _whnfCoreCache, ref _maxWhnfCoreCacheEntries);
+                _whnfCoreCache[start.Value] = e;
+            }
             return e;
         }
     }
+
+    /// <summary>
+    /// Whether <see cref="WhnfCore"/> remembers its full results within a declaration, as
+    /// Lean's <c>m_whnf_core</c> does. Off only to measure what the cache saves.
+    /// </summary>
+    public bool UseWhnfCoreCache { get; set; } = true;
+
+    private Dictionary<uint, ExprId> _whnfCoreCache = [];
+    private long _maxWhnfCoreCacheEntries;
+
+    /// <summary>Reductions without delta answered from the cache.</summary>
+    public long WhnfCoreCacheHits { get; private set; }
+
+    /// <summary>Reductions without delta that were looked up and not found.</summary>
+    public long WhnfCoreCacheMisses { get; private set; }
 
     private ExprId Rebuild(ExprId head, in Spine args, int from)
     {
@@ -1599,6 +1644,7 @@ public sealed partial class TypeChecker
     private void DiscardAllTermCaches()
     {
         EmptyCache(ref _whnfCache);
+        EmptyCache(ref _whnfCoreCache);
         EmptyCache(ref _defEqCache);
         _argumentFailures.Clear();
         EmptyCache(ref _inferCache);

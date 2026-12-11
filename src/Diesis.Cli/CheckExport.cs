@@ -391,6 +391,7 @@ public static class CheckExport
         const double MiB = 1024.0 * 1024.0;
         return $"CacheMem {retained.TrackedBytes / MiB,7:N1}   MB tracked retained " +
                $"(whnf {retained.WhnfBytes / MiB:N1}, " +
+               $"whnf-core {retained.WhnfCoreBytes / MiB:N1}, " +
                $"infer {retained.InferBytes / MiB:N1}, " +
                $"infer-only {retained.InferOnlyBytes / MiB:N1}, " +
                $"defeq {retained.DefEqBytes / MiB:N1}, " +
@@ -527,6 +528,12 @@ public static class CheckExport
         {
             tc.UseInferOnly = false;
             Console.WriteLine("  inference inside reduction checks arguments (DIESIS_INFERONLY=0)");
+        }
+
+        if (Environment.GetEnvironmentVariable("DIESIS_WHNFCORECACHE") == "0")
+        {
+            tc.UseWhnfCoreCache = false;
+            Console.WriteLine("  reduction without delta not cached (DIESIS_WHNFCORECACHE=0)");
         }
 
         if (Environment.GetEnvironmentVariable("DIESIS_CLCACHE") == "0")
@@ -1114,6 +1121,9 @@ public static class CheckExport
         long oT = tc.InferOnlyCacheHits + tc.InferOnlyCacheMisses;
         Console.WriteLine($"  CACHE: infer-only {tc.InferOnlyCacheHits:N0}/{oT:N0} " +
                           $"({(oT == 0 ? 0 : 100.0 * tc.InferOnlyCacheHits / oT):F1}% hit)");
+        long cT = tc.WhnfCoreCacheHits + tc.WhnfCoreCacheMisses;
+        Console.WriteLine($"  CACHE: whnf-core {tc.WhnfCoreCacheHits:N0}/{cT:N0} " +
+                          $"({(cT == 0 ? 0 : 100.0 * tc.WhnfCoreCacheHits / cT):F1}% hit)");
         Console.WriteLine($"  reader {readerAlloc / gb:F1} GB, " +
                           $"unattributed {(GC.GetTotalAllocatedBytes(false) - readerAlloc - tc.AllocEnsureSort
                               - tc.AllocInfer - tc.AllocIsDefEq - tc.AllocHeight - tc.AllocRollback) / gb:F1} GB");
