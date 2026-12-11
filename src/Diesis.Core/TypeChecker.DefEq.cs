@@ -77,7 +77,7 @@ public sealed partial class TypeChecker
         {
             ExprId tc = _a.ProjExpr(tn);
             ExprId sc = _a.ProjExpr(sn);
-            if (LazyDeltaProjReduction(ref tc, ref sc, _a.ProjIndex(tn)))
+            if (LazyDeltaProjReduction(ref tc, ref sc, _a.ProjStruct(tn), _a.ProjIndex(tn)))
                 return true;
         }
 
@@ -385,7 +385,7 @@ public sealed partial class TypeChecker
     /// <c>t.i =?= s.i</c>: unfold the two projected terms lazily, and compare the fields
     /// themselves once both have become constructor applications.
     /// </summary>
-    private bool LazyDeltaProjReduction(ref ExprId tn, ref ExprId sn, uint index)
+    private bool LazyDeltaProjReduction(ref ExprId tn, ref ExprId sn, NameId structName, uint index)
     {
         while (true)
         {
@@ -395,25 +395,37 @@ public sealed partial class TypeChecker
             if (step == Verdict.Equal) return true;
             if (step == Verdict.Unknown && !stuck) continue;
 
-            if (TryConstructorField(tn, index, out ExprId tf) && TryConstructorField(sn, index, out ExprId sf))
+            if (TryConstructorField(tn, structName, index, out ExprId tf)
+                && TryConstructorField(sn, structName, index, out ExprId sf))
                 return IsDefEqCore(tf, sf);
 
             return IsDefEqCore(tn, sn);
         }
     }
 
-    /// <summary>Field <paramref name="index"/> of a saturated constructor application.</summary>
-    private bool TryConstructorField(ExprId e, uint index, out ExprId field)
+    /// <summary>
+    /// Field <paramref name="index"/> of a saturated constructor application of the structure
+    /// <paramref name="structName"/>, as Lean's <c>reduce_proj_core</c>.
+    /// </summary>
+    private bool TryConstructorField(ExprId e, NameId structName, uint index, out ExprId field)
     {
         field = default;
 
+        // A string literal is a `String.mk` application in disguise. Without this, projecting
+        // its field — which is how `String.toByteArray` reduces — is stuck on a normal form.
+        // Reduced again afterwards because `String.mk` is a definition over the real
+        // constructor, not the constructor itself.
         if (TryExpandStrLit(e, out ExprId asConstructor)) e = Whnf(asConstructor);
 
+        // Head first, arguments only once the head is known to be the right constructor.
         ExprId head = SpineHead(e, out int argCount);
         if (_a.Kind(head) != ExprKind.Const) return false;
 
+        // A constructor of another type is not projected: the index means a field of
+        // `structName` only. Only an ill-typed projection gets here.
         ConstructorMeta? meta = FindConstructor(_a.ConstName(head));
-        if (meta is null || argCount != meta.NumParams + meta.NumFields || index >= meta.NumFields)
+        if (meta is null || meta.InductiveName != structName
+            || argCount != meta.NumParams + meta.NumFields || index >= meta.NumFields)
             return false;
 
         using Spine spine = SpineOf(e);

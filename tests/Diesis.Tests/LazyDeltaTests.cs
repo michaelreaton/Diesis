@@ -251,6 +251,29 @@ public sealed class LazyDeltaTests
         Assert.False(f.Tc.IsDefEq(f.Arena.Proj(f.N("S"), 0, f.App(mk, f.Lit(7))), f.Lit(8)));
     }
 
+    /// <summary>A projection names its structure, and a constructor of another one is not projected.</summary>
+    /// <remarks>
+    /// As Lean's <c>reduce_proj_core</c>: only an ill-typed projection reaches this, since
+    /// inference rejects a projection whose structure is not the type of what it projects.
+    /// </remarks>
+    [Fact]
+    public void A_projection_does_not_reduce_on_a_constructor_of_another_structure()
+    {
+        var f = new Fixture();
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("T"), [], f.Type0, 0, 0,
+            [new ConstructorDecl(f.Sub("T", "mk"), f.Arrow(f.C("Nat"), f.C("T")))]),
+            f.Sub("T", "rec"));
+
+        ExprId wrong = f.Arena.Proj(f.N("T"), 0, f.App(f.C(f.Sub("S", "mk")), f.Lit(7)));
+
+        Assert.Equal(wrong, f.Tc.Whnf(wrong));
+        Assert.False(f.Tc.IsDefEq(wrong, f.Lit(7)));
+        Assert.False(f.Tc.IsDefEq(
+            wrong,
+            f.Arena.Proj(f.N("T"), 0, f.App(f.C(f.Sub("S", "mk")), f.App(f.C(f.Sub("S", "mk")), f.Lit(7))))));
+    }
+
     /// <summary>
     /// An argument written <c>eagerReduce _ _</c> has its type compared with arithmetic computed
     /// on terms that have free variables.

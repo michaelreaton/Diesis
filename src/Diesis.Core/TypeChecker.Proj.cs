@@ -377,33 +377,7 @@ public sealed partial class TypeChecker
 
         ExprId inner = cheapProj ? WhnfCore(_a.ProjExpr(e), cheapProj: true) : Whnf(_a.ProjExpr(e));
 
-        // A string literal is a `String.mk` application in disguise. Without this, projecting
-        // its field — which is how `String.toByteArray` reduces — is stuck on a normal form.
-        //
-        // Reduced again afterwards because `String.mk` is a *definition* over the real
-        // constructor, not the constructor itself: since Lean 4.33 a String holds a ByteArray
-        // and a proof that it is valid UTF-8, and `String.mk` is the bridge from a list of
-        // characters. Handing the unreduced application to the spine below finds a definition
-        // at the head, no constructor, and the projection stays exactly as stuck as before.
-        if (TryExpandStrLit(inner, out ExprId asCtor)) inner = Whnf(asCtor);
-
-        // Head first, arguments only once the head is known to be the right constructor. Nearly
-        // every projection attempt is rejected here, and building the argument list before asking
-        // meant an allocation per rejection.
-        ExprId head = SpineHead(inner, out int argCount);
-        if (_a.Kind(head) != ExprKind.Const) return false;
-
-        ConstructorMeta? meta = FindConstructor(_a.ConstName(head));
-        if (meta is null) return false;
-        if (argCount != meta.NumParams + meta.NumFields) return false;
-
-        uint index = _a.ProjIndex(e);
-        if (index >= meta.NumFields) return false;
-
-        using Spine spine = SpineOf(inner);
-
-        result = spine[(int)(meta.NumParams + index)];
-        return true;
+        return TryConstructorField(inner, _a.ProjStruct(e), _a.ProjIndex(e), out result);
     }
 
     /// <summary>
