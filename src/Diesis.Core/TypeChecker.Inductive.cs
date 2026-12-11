@@ -509,6 +509,63 @@ public sealed partial class TypeChecker
 
     // ---- admission -------------------------------------------------------
 
+    /// <summary>The constants admitted while an admission is open, in order.</summary>
+    private readonly List<NameId> _admitted = [];
+    private int _openAdmissions;
+
+    /// <summary>
+    /// Opens an admission: every inductive declaration admitted until it is disposed is
+    /// withdrawn again unless <see cref="InductiveAdmission.Commit"/> was called.
+    /// </summary>
+    /// <remarks>
+    /// Lean adds an inductive declaration to a copy of the environment and keeps the copy only
+    /// when every check has passed. The kernel does the same for its own checks by itself. A
+    /// caller that checks more after the kernel is done, as the driver compares the recursors
+    /// an export states with the ones derived, opens an admission around both so that a
+    /// rejection there also leaves the environment as it was.
+    /// </remarks>
+    public InductiveAdmission OpenAdmission()
+    {
+        _openAdmissions++;
+        return new InductiveAdmission(this, _admitted.Count);
+    }
+
+    internal void CloseAdmission(int mark, bool committed)
+    {
+        _openAdmissions--;
+        if (!committed) Withdraw(mark);
+        if (_openAdmissions == 0) _admitted.Clear();
+    }
+
+    /// <summary>Admits one constant of an inductive declaration.</summary>
+    private void Admit(ConstantInfo info)
+    {
+        _env.Add(info);
+        _admitted.Add(info.Name);
+        InvalidateEnvironmentCaches();
+    }
+
+    /// <summary>Withdraws every constant admitted since <paramref name="mark"/>, with what is kept about it.</summary>
+    private void Withdraw(int mark)
+    {
+        for (int i = _admitted.Count - 1; i >= mark; i--)
+        {
+            NameId name = _admitted[i];
+            _env.Withdraw(name);
+            _ctorMeta.Remove(name.Value);
+            _recMeta.Remove(name.Value);
+            _inductives.Remove(name.Value);
+            _structures.Remove(name.Value);
+        }
+
+        _admitted.RemoveRange(mark, _admitted.Count - mark);
+
+        // Every memo may hold an answer that relied on a withdrawn constant.
+        InvalidateEnvironmentCaches();
+        EmptyCache(ref _inferCache);
+        EmptyCache(ref _constLevelCache);
+    }
+
     /// <summary>
     /// Checks an inductive family, admits it with its constructors, and generates and admits
     /// its recursor.
@@ -557,9 +614,21 @@ public sealed partial class TypeChecker
         ArgumentNullException.ThrowIfNull(recursorNames);
         if (members.Length == 0 || members.Length != recursorNames.Length)
             throw new ArgumentException("a family needs one recursor name per member");
-        if (members.Length == 1 && !HasNestedOccurrence(members[0]))
-            return [AddInductiveSingle(members[0], recursorNames[0])];
 
+        // All or nothing: a declaration that fails any check leaves no constant behind.
+        using InductiveAdmission admission = OpenAdmission();
+        RecursorMeta[] result = members.Length == 1 && !HasNestedOccurrence(members[0])
+            ? [AddInductiveSingle(members[0], recursorNames[0])]
+            : AddInductiveFamilyCore(members, recursorNames, auxiliaryRecursorName);
+        admission.Commit();
+        return result;
+    }
+
+    private RecursorMeta[] AddInductiveFamilyCore(
+        InductiveDecl[] members,
+        NameId[] recursorNames,
+        Func<int, NameId>? auxiliaryRecursorName)
+    {
         ResetFuel();
         int nParams = checked((int)members[0].NumParams);
         NameId[] levelParams = members[0].LevelParams;
@@ -615,11 +684,8 @@ public sealed partial class TypeChecker
         // All type formers must exist before any constructor is inspected: a constructor may
         // mention any member, and positivity below is what keeps that admission sound.
         foreach (InductiveDecl member in members)
-        {
-            _env.Add(new ConstantInfo(ConstantKind.Inductive, member.Name, levelParams,
+            Admit(new ConstantInfo(ConstantKind.Inductive, member.Name, levelParams,
                 member.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, member.Type)));
-            InvalidateEnvironmentCaches();
-        }
 
         for (int i = 0; i < members.Length; i++)
         {
@@ -672,6 +738,7 @@ public sealed partial class TypeChecker
         // Check every constructor, the auxiliary members' included. A container that is not
         // positive in its parameter is caught here, on the constructor that makes it so.
         var constructors = new List<FamilyConstructorState>();
+        var pendingConstructors = new List<(ConstantInfo Info, ConstructorMeta Meta)>();
         for (int owner = 0; owner < family.Count; owner++)
         {
             FamilyMember member = family[owner];
@@ -711,14 +778,20 @@ public sealed partial class TypeChecker
                 constructors.Add(state);
 
                 if (!member.IsAuxiliary)
-                {
-                    _env.Add(new ConstantInfo(ConstantKind.Constructor, ctor.Name, levelParams,
-                        ctor.DeclaredType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, ctor.DeclaredType)));
-                    _ctorMeta[ctor.Name.Value] = new ConstructorMeta(ctor.Name, member.InductiveName,
-                        (uint)cidx, (uint)nParams, (uint)fields.Count);
-                    InvalidateEnvironmentCaches();
-                }
+                    pendingConstructors.Add((
+                        new ConstantInfo(ConstantKind.Constructor, ctor.Name, levelParams,
+                            ctor.DeclaredType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, ctor.DeclaredType)),
+                        new ConstructorMeta(ctor.Name, member.InductiveName, (uint)cidx, (uint)nParams,
+                            (uint)fields.Count)));
             }
+        }
+
+        // As in Lean, no constructor exists until every constructor has been checked, so a
+        // constructor type cannot mention one.
+        foreach ((ConstantInfo info, ConstructorMeta meta) in pendingConstructors)
+        {
+            Admit(info);
+            _ctorMeta[info.Name.Value] = meta;
         }
 
         // A family of more than one type eliminates into every universe only when it is
@@ -818,10 +891,9 @@ public sealed partial class TypeChecker
                 (uint)member.Indices.Count, (uint)family.Count, (uint)constructors.Count,
                 [.. ownNames[i]], [.. ownFieldCounts[i]], [.. ownRecursive[i]], isK: false,
                 majorTypeParameterCount: member.TypeParameterCount) { MutualCases = cases[i] };
-            _env.Add(new ConstantInfo(ConstantKind.Recursor, allRecursorNames[i], recLevels,
+            Admit(new ConstantInfo(ConstantKind.Recursor, allRecursorNames[i], recLevels,
                 recType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, recType)));
             _recMeta[allRecursorNames[i].Value] = rec;
-            InvalidateEnvironmentCaches();
             result[i] = rec;
         }
 
@@ -1215,10 +1287,8 @@ public sealed partial class TypeChecker
         // The inductive itself is admitted before its constructors are checked, because their
         // types refer to it. Nothing is trusted by this: the constructors are checked against
         // the type just validated, and positivity is what rules out the vicious cases.
-        var indInfo = new ConstantInfo(ConstantKind.Inductive, decl.Name, decl.LevelParams,
-            decl.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, decl.Type));
-        _env.Add(indInfo);
-        InvalidateEnvironmentCaches();
+        Admit(new ConstantInfo(ConstantKind.Inductive, decl.Name, decl.LevelParams,
+            decl.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, decl.Type)));
 
         var indLevels = new LevelId[decl.LevelParams.Length];
         for (int i = 0; i < decl.LevelParams.Length; i++)
@@ -1292,11 +1362,16 @@ public sealed partial class TypeChecker
             ctorFieldBinders.Add(fields);
             ctorIndexArgs.Add(indices);
             ctorRecursive.Add([.. recursive]);
+        }
 
-            _env.Add(new ConstantInfo(ConstantKind.Constructor, ctor.Name, decl.LevelParams,
+        // As in Lean, no constructor exists until every constructor has been checked, so a
+        // constructor type cannot mention one.
+        for (int ci = 0; ci < decl.Ctors.Length; ci++)
+        {
+            ConstructorDecl ctor = decl.Ctors[ci];
+            Admit(new ConstantInfo(ConstantKind.Constructor, ctor.Name, decl.LevelParams,
                 ctor.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, ctor.Type)));
-            _ctorMeta[ctor.Name.Value] = meta;
-            InvalidateEnvironmentCaches();
+            _ctorMeta[ctor.Name.Value] = ctorMetas[ci];
         }
 
         // ---- eliminating universe ----
@@ -1408,10 +1483,9 @@ public sealed partial class TypeChecker
                  && decl.Ctors.Length == 1
                  && ctorFieldBinders[0].Count == 0);
 
-        _env.Add(new ConstantInfo(ConstantKind.Recursor, recursorName, recLevelParams,
+        Admit(new ConstantInfo(ConstantKind.Recursor, recursorName, recLevelParams,
             recType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, recType)));
         _recMeta[recursorName.Value] = recMeta;
-        InvalidateEnvironmentCaches();
 
         return recMeta;
     }

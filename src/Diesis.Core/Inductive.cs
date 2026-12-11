@@ -255,6 +255,35 @@ public enum InductiveErrorCode
     RecursorMismatch,
 }
 
+/// <summary>
+/// An open admission of inductive declarations: what the kernel admits while it is open is
+/// withdrawn again when it is disposed, unless it was committed.
+/// </summary>
+/// <remarks>Opened by <see cref="TypeChecker.OpenAdmission"/>. Admissions nest.</remarks>
+public sealed class InductiveAdmission : IDisposable
+{
+    private readonly TypeChecker _checker;
+    private readonly int _mark;
+    private bool _committed;
+    private bool _closed;
+
+    internal InductiveAdmission(TypeChecker checker, int mark)
+    {
+        _checker = checker;
+        _mark = mark;
+    }
+
+    /// <summary>Keeps what was admitted.</summary>
+    public void Commit() => _committed = true;
+
+    public void Dispose()
+    {
+        if (_closed) return;
+        _closed = true;
+        _checker.CloseAdmission(_mark, _committed);
+    }
+}
+
 /// <summary>Which of the four quotient constants a declaration is.</summary>
 public enum QuotConstant : byte
 {

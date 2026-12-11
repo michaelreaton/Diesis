@@ -97,8 +97,9 @@ public sealed class ConstantInfo
 /// The set of admitted constants.
 /// </summary>
 /// <remarks>
-/// Append-only. Nothing is ever removed or replaced, which is what makes it safe for the
-/// parallel value-checking pass to read while holding no lock.
+/// Nothing is ever replaced. The only removal is the kernel withdrawing the constants of an
+/// inductive declaration that failed a check after some of them were admitted, before anything
+/// else can have used them. Checking is single-threaded.
 /// </remarks>
 public sealed class Env
 {
@@ -130,6 +131,16 @@ public sealed class Env
         // The axiom-closure cache is deliberately NOT invalidated here. A cached entry is only
         // ever stored when its walk reached no missing constant, and an environment that only
         // grows cannot change a constant's type or value — so a complete closure stays complete.
+    }
+
+    /// <summary>
+    /// Withdraws a constant of an inductive declaration that has failed. Only the kernel calls
+    /// this, and only for constants it admitted within the same failed admission.
+    /// </summary>
+    internal void Withdraw(NameId name)
+    {
+        _constants.Remove(name.Value);
+        _axiomClosureCache.Clear();
     }
 
     /// <summary>

@@ -721,6 +721,10 @@ public static class CheckExport
 
                     case ExportedInductive ind:
                     {
+                        // A family the driver rejects below, after the kernel admitted it, is
+                        // withdrawn again, as Lean keeps nothing of a declaration that fails.
+                        using InductiveAdmission admission = tc.OpenAdmission();
+
                         // What the record says about itself is checked before anything in it is
                         // used: who owns which constructor, that every member lists the same
                         // family, and that the recursors are the family's own and no others.
@@ -857,6 +861,7 @@ public static class CheckExport
                                 "the export states a recursor that is not the one this family has (" +
                                 firstRecursorMismatch + ")");
 
+                        admission.Commit();
                         break;
                     }
                 }

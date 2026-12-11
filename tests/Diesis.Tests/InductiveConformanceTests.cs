@@ -187,4 +187,133 @@ public sealed class InductiveConformanceTests
             new InductiveDecl(f.N("I"), [], f.App(f.C("Set"), f.C("Nat")), 1, 0, []), f.Sub("I", "rec")));
         Assert.Equal(InductiveErrorCode.BadTelescope, ex.Code);
     }
+
+    // ---- check_constructors: constructors are admitted together, after all are checked --
+
+    /// <summary>
+    /// <c>inductive I | a : I | b : (fun _ : I => Nat) I.a → I</c>
+    /// </summary>
+    /// <remarks>
+    /// Lean checks every constructor type before it declares any constructor
+    /// (<c>check_constructors</c>, then <c>declare_constructors</c>), so a constructor type
+    /// cannot mention a sibling constructor: the constant is unknown when it is checked.
+    /// </remarks>
+    [Fact]
+    public void A_constructor_type_cannot_mention_another_constructor()
+    {
+        var f = new Fixture();
+        f.AddNat();
+        ExprId i = f.C("I");
+        ExprId field = f.App(f.Lam("x", i, f.C("Nat")), f.C(f.Sub("I", "a")));
+
+        Assert.Throws<TypeCheckException>(() => f.Tc.AddInductive(
+            new InductiveDecl(f.N("I"), [], f.Type0, 0, 0,
+            [
+                new ConstructorDecl(f.Sub("I", "a"), i),
+                new ConstructorDecl(f.Sub("I", "b"), f.Arrow(field, i)),
+            ]),
+            f.Sub("I", "rec")));
+    }
+
+    /// <summary>The same in a mutual family: no constructor exists while any is checked.</summary>
+    [Fact]
+    public void A_constructor_in_a_family_cannot_mention_a_constructor_of_another_member()
+    {
+        var f = new Fixture();
+        f.AddNat();
+        ExprId field = f.App(f.Lam("x", f.C("A"), f.C("Nat")), f.C(f.Sub("A", "mk")));
+
+        Assert.Throws<TypeCheckException>(() => f.Tc.AddInductiveFamily(
+        [
+            new InductiveDecl(f.N("A"), [], f.Type0, 0, 0, [new ConstructorDecl(f.Sub("A", "mk"), f.C("A"))]),
+            new InductiveDecl(f.N("B"), [], f.Type0, 0, 0,
+                [new ConstructorDecl(f.Sub("B", "mk"), f.Arrow(field, f.C("B")))]),
+        ],
+        [f.Sub("A", "rec"), f.Sub("B", "rec")]));
+    }
+
+    // ---- a declaration that fails leaves the environment as it was ---------------------
+
+    /// <summary>
+    /// A rejected inductive must not leave its type former or its earlier constructors behind.
+    /// </summary>
+    /// <remarks>
+    /// Lean adds an inductive declaration to a copy of the environment and keeps the copy only
+    /// when every check passes. Diesis admitted the type former, and each constructor as it
+    /// was checked, into the one environment it has and kept them when a later check failed.
+    /// </remarks>
+    [Fact]
+    public void A_rejected_inductive_leaves_nothing_behind()
+    {
+        var f = new Fixture();
+        ExprId bad = f.C("Bad");
+
+        // inductive Bad | ok : Bad | mk : (Bad → Bad) → Bad      -- not positive
+        var ex = Assert.Throws<InductiveException>(() => f.Tc.AddInductive(
+            new InductiveDecl(f.N("Bad"), [], f.Type0, 0, 0,
+            [
+                new ConstructorDecl(f.Sub("Bad", "ok"), bad),
+                new ConstructorDecl(f.Sub("Bad", "mk"), f.Arrow(f.Arrow(bad, bad), bad)),
+            ]),
+            f.Sub("Bad", "rec")));
+        Assert.Equal(InductiveErrorCode.NotStrictlyPositive, ex.Code);
+
+        Assert.False(f.Env.Contains(f.N("Bad")));
+        Assert.False(f.Env.Contains(f.Sub("Bad", "ok")));
+        Assert.Null(f.Tc.FindConstructor(f.Sub("Bad", "ok")));
+        Assert.Null(f.Tc.FindInductive(f.N("Bad")));
+
+        // The name is free again, and a valid declaration of it is admitted.
+        f.Tc.AddInductive(new InductiveDecl(f.N("Bad"), [], f.Type0, 0, 0,
+            [new ConstructorDecl(f.Sub("Bad", "ok"), bad)]), f.Sub("Bad", "rec"));
+        Assert.NotNull(f.Tc.FindRecursor(f.Sub("Bad", "rec")));
+    }
+
+    /// <summary>The same for a mutual family that fails on its second member.</summary>
+    [Fact]
+    public void A_rejected_family_leaves_nothing_behind()
+    {
+        var f = new Fixture();
+        ExprId a = f.C("A");
+        ExprId b = f.C("B");
+
+        Assert.Throws<InductiveException>(() => f.Tc.AddInductiveFamily(
+        [
+            new InductiveDecl(f.N("A"), [], f.Type0, 0, 0, [new ConstructorDecl(f.Sub("A", "mk"), f.Arrow(b, a))]),
+            new InductiveDecl(f.N("B"), [], f.Type0, 0, 0,
+                [new ConstructorDecl(f.Sub("B", "mk"), f.Arrow(f.Arrow(a, b), b))]),
+        ],
+        [f.Sub("A", "rec"), f.Sub("B", "rec")]));
+
+        foreach (NameId name in new[] { f.N("A"), f.N("B"), f.Sub("A", "mk"), f.Sub("B", "mk") })
+            Assert.False(f.Env.Contains(name));
+        Assert.Null(f.Tc.FindConstructor(f.Sub("A", "mk")));
+    }
+
+    /// <summary>
+    /// A caller that rejects a family after the kernel admitted it, as the driver does when the
+    /// export states a recursor the family does not have, can withdraw it again.
+    /// </summary>
+    [Fact]
+    public void An_admission_that_is_not_committed_is_withdrawn()
+    {
+        var f = new Fixture();
+        using (f.Tc.OpenAdmission())
+        {
+            f.AddNat();
+            Assert.True(f.Env.Contains(f.Sub("Nat", "rec")));
+        }
+
+        Assert.False(f.Env.Contains(f.N("Nat")));
+        Assert.False(f.Env.Contains(f.Sub("Nat", "succ")));
+        Assert.Null(f.Tc.FindRecursor(f.Sub("Nat", "rec")));
+
+        using (InductiveAdmission admission = f.Tc.OpenAdmission())
+        {
+            f.AddNat();
+            admission.Commit();
+        }
+
+        Assert.True(f.Env.Contains(f.Sub("Nat", "rec")));
+    }
 }
