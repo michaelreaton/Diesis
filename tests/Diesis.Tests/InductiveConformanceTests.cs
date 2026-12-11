@@ -316,4 +316,78 @@ public sealed class InductiveConformanceTests
 
         Assert.True(f.Env.Contains(f.Sub("Nat", "rec")));
     }
+
+    // ---- check_uniform_ind_occs: every occurrence as written takes the parameters --------
+
+    /// <summary>
+    /// <c>inductive I (α : Type) | mk : (fun _ : Type => Nat) (I Nat) → I α</c>
+    /// </summary>
+    /// <remarks>
+    /// Weak head normalisation erases <c>I Nat</c> before positivity looks at the field, so
+    /// no later check sees it. Lean 4.36 rejects it first, in <c>check_uniform_ind_occs</c>:
+    /// every occurrence of a type being declared, in a constructor type as written, must be
+    /// applied to the declaration's parameters and universe parameters.
+    /// </remarks>
+    [Fact]
+    public void An_occurrence_with_other_parameters_is_rejected_even_where_reduction_erases_it()
+    {
+        var f = new Fixture();
+        f.AddNat();
+        ExprId field = f.App(f.Lam("_", f.Type0, f.C("Nat")), f.App(f.C("I"), f.C("Nat")));
+
+        var ex = Assert.Throws<InductiveException>(() => f.Tc.AddInductive(
+            new InductiveDecl(f.N("I"), [], f.Arrow(f.Type0, f.Type0), 1, 0,
+                [new ConstructorDecl(f.Sub("I", "mk"),
+                    f.Pi("α", f.Type0, f.Arrow(field, f.App(f.C("I"), f.V(1)))))]),
+            f.Sub("I", "rec")));
+        Assert.Equal(InductiveErrorCode.NonUniformOccurrence, ex.Code);
+    }
+
+    /// <summary>The same rule for the universe arguments of an occurrence.</summary>
+    [Fact]
+    public void An_occurrence_at_other_universe_arguments_is_rejected()
+    {
+        var f = new Fixture();
+        f.AddNat();
+        NameId u = f.N("v");
+        LevelId uLevel = f.Levels.Param(u);
+        ExprId sortU = f.Arena.Sort(f.Levels.Succ(uLevel));
+        ExprId atZero = f.Arena.Const(f.N("I"), [LevelArena.Zero]);
+        ExprId atU = f.Arena.Const(f.N("I"), [uLevel]);
+        ExprId field = f.App(f.Lam("_", f.Type0, f.C("Nat")), atZero);
+
+        var ex = Assert.Throws<InductiveException>(() => f.Tc.AddInductive(
+            new InductiveDecl(f.N("I"), [u], sortU, 0, 0,
+                [new ConstructorDecl(f.Sub("I", "mk"), f.Arrow(field, atU))]),
+            f.Sub("I", "rec")));
+        Assert.Equal(InductiveErrorCode.NonUniformOccurrence, ex.Code);
+    }
+
+    /// <summary>A nested occurrence must also pass the family's own parameters.</summary>
+    /// <remarks>
+    /// The Arena's <c>corner-cases/nested-nonuniform-param</c>: the parameters of the
+    /// occurrence inside the container are dropped when the auxiliary type is built, so a
+    /// constant there would escape every other check.
+    /// </remarks>
+    [Fact]
+    public void A_nested_occurrence_with_other_parameters_is_rejected()
+    {
+        var f = new Fixture();
+        f.AddNat();
+
+        // inductive Box (α : Type) : Type | mk : Box α          (stores nothing)
+        f.Tc.AddInductive(new InductiveDecl(f.N("Box"), [], f.Arrow(f.Type0, f.Type0), 1, 0,
+            [new ConstructorDecl(f.Sub("Box", "mk"), f.Pi("α", f.Type0, f.App(f.C("Box"), f.V(0))))]),
+            f.Sub("Box", "rec"));
+
+        // inductive E (n : Nat) : Type | mk : Box (E Nat.zero) → E n
+        ExprId eZero = f.App(f.C("E"), f.C(f.Sub("Nat", "zero")));
+        var ex = Assert.Throws<InductiveException>(() => f.Tc.AddInductiveFamily(
+            [new InductiveDecl(f.N("E"), [], f.Arrow(f.C("Nat"), f.Type0), 1, 0,
+                [new ConstructorDecl(f.Sub("E", "mk"),
+                    f.Pi("n", f.C("Nat"), f.Arrow(f.App(f.C("Box"), eZero), f.App(f.C("E"), f.V(1)))))])],
+            [f.Sub("E", "rec")],
+            k => f.Sub("E", "rec_" + k)));
+        Assert.Equal(InductiveErrorCode.NonUniformOccurrence, ex.Code);
+    }
 }

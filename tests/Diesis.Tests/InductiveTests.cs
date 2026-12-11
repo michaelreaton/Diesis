@@ -549,8 +549,12 @@ public sealed class InductiveTests
                 f.Arena.Forall(f.N("α"), f.Type0, f.Arena.App(f.C("I"), f.C("Nat")))),
         ]);
 
+        // Lean rejects this before it reads the conclusion: `check_uniform_ind_occs` requires
+        // every occurrence of `I`, as written, to be applied to the parameter itself
+        // (inductive.cpp, lines 118 to 152, called from `add_inductive` at line 1236 before
+        // `check_constructors`).
         var ex = Assert.Throws<InductiveException>(() => f.Tc.AddInductive(decl, f.Sub("I", "rec")));
-        Assert.Equal(InductiveErrorCode.BadConclusion, ex.Code);
+        Assert.Equal(InductiveErrorCode.NonUniformOccurrence, ex.Code);
     }
 
     [Fact]

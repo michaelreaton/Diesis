@@ -253,6 +253,12 @@ public enum InductiveErrorCode
 
     /// <summary>A recursor the record states is not the one the kernel derives.</summary>
     RecursorMismatch,
+
+    /// <summary>
+    /// A constructor type mentions a type being declared without applying it to the
+    /// declaration's own parameters and universe parameters.
+    /// </summary>
+    NonUniformOccurrence,
 }
 
 /// <summary>

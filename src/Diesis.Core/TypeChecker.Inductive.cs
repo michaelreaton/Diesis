@@ -112,6 +112,94 @@ public sealed partial class TypeChecker
         return (indices, _a.SortLevel(result));
     }
 
+    /// <summary>
+    /// Requires every occurrence of a type being declared, in every constructor type as
+    /// written, to be applied to the declaration's universe parameters and to its parameters.
+    /// </summary>
+    /// <remarks>
+    /// Lean 4.36's <c>check_uniform_ind_occs</c>. The later checks read a field modulo weak
+    /// head normal form, which can erase an occurrence (<c>(fun _ => Nat) (T Nat)</c>), and the
+    /// parameters of a nested occurrence are dropped when its auxiliary member is built. Only
+    /// a check on the term as written sees every occurrence: reduction never creates one,
+    /// because the types being declared are not yet in the environment when the constructor
+    /// types are written. An occurrence applied to more arguments than the parameters is
+    /// searched inside, so that its indices are checked too; one applied to fewer is invalid.
+    /// </remarks>
+    private void CheckUniformOccurrences(InductiveDecl[] members, int nParams, LevelId[] levels)
+    {
+        var declared = new HashSet<int>();
+        foreach (InductiveDecl member in members) declared.Add(member.Name.Value);
+
+        var seen = new HashSet<(uint, int)>();
+        var stack = new Stack<(ExprId Term, int Depth)>();
+        foreach (InductiveDecl member in members)
+            foreach (ConstructorDecl ctor in member.Ctors)
+                stack.Push((ctor.Type, 0));
+
+        while (stack.Count > 0)
+        {
+            (ExprId e, int depth) = stack.Pop();
+            if (!seen.Add((e.Value, depth))) continue;
+
+            switch (_a.Kind(e))
+            {
+                case ExprKind.Const:
+                case ExprKind.App:
+                    ExprId head = SpineHead(e, out int argCount);
+                    if (_a.Kind(head) == ExprKind.Const && declared.Contains(_a.ConstName(head).Value)
+                        && argCount <= nParams)
+                    {
+                        if (!IsUniformOccurrence(e, head, argCount, nParams, depth, levels))
+                            throw new InductiveException(InductiveErrorCode.NonUniformOccurrence,
+                                "a type being declared occurs in a constructor without being applied to " +
+                                "the declaration's parameters and universe parameters");
+                        continue;
+                    }
+
+                    if (_a.Kind(e) == ExprKind.App)
+                    {
+                        stack.Push((_a.AppArg(e), depth));
+                        stack.Push((_a.AppFn(e), depth));
+                    }
+                    break;
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    stack.Push((_a.BindingBody(e), depth + 1));
+                    stack.Push((_a.BindingDomain(e), depth));
+                    break;
+                case ExprKind.LetE:
+                    stack.Push((_a.LetBody(e), depth + 1));
+                    stack.Push((_a.LetValue(e), depth));
+                    stack.Push((_a.LetType(e), depth));
+                    break;
+                case ExprKind.Proj:
+                    stack.Push((_a.ProjExpr(e), depth));
+                    break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="e"/> is a declared type applied to exactly the declaration's
+    /// parameters, which at binder depth <paramref name="depth"/> are the bound variables
+    /// <c>#(depth-1) … #(depth-nParams)</c>, at exactly the declaration's universe parameters.
+    /// </summary>
+    private bool IsUniformOccurrence(ExprId e, ExprId head, int argCount, int nParams, int depth, LevelId[] levels)
+    {
+        if (argCount != nParams || depth < nParams) return false;
+
+        ReadOnlySpan<LevelId> actual = _a.ConstLevels(head);
+        if (actual.Length != levels.Length) return false;
+        for (int i = 0; i < levels.Length; i++)
+            if (actual[i] != levels[i]) return false;
+
+        using Spine args = SpineOf(e);
+        for (int i = 0; i < nParams; i++)
+            if (_a.Kind(args[i]) != ExprKind.BVar || _a.BVarIndex(args[i]) != (uint)(depth - 1 - i))
+                return false;
+        return true;
+    }
+
     /// <summary>Whether a universe level is at least one under every assignment.</summary>
     /// <remarks>
     /// This decides whether an inductive is certainly not a proposition. A bare parameter is
@@ -656,6 +744,7 @@ public sealed partial class TypeChecker
 
         var indLevels = new LevelId[levelParams.Length];
         for (int i = 0; i < indLevels.Length; i++) indLevels[i] = _lv.Param(levelParams[i]);
+        CheckUniformOccurrences(members, nParams, indLevels);
 
         // One parameter telescope for the whole family, taken from the first member as
         // written. Every other type must begin with the same parameters up to definitional
@@ -1278,6 +1367,11 @@ public sealed partial class TypeChecker
             CheckLevelParamsDeclared(decl.LevelParams, ctorDecl.Type);
         CheckFamilyNamesAreNew([decl], [recursorName]);
 
+        var indLevels = new LevelId[decl.LevelParams.Length];
+        for (int i = 0; i < decl.LevelParams.Length; i++)
+            indLevels[i] = _lv.Param(decl.LevelParams[i]);
+        CheckUniformOccurrences([decl], nParams, indLevels);
+
         // The type former must be a type: its parameters written out, then exactly the indices
         // it claims and a universe, each found after weak head normalisation.
         EnsureSort(decl.Type);
@@ -1289,10 +1383,6 @@ public sealed partial class TypeChecker
         // the type just validated, and positivity is what rules out the vicious cases.
         Admit(new ConstantInfo(ConstantKind.Inductive, decl.Name, decl.LevelParams,
             decl.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, decl.Type)));
-
-        var indLevels = new LevelId[decl.LevelParams.Length];
-        for (int i = 0; i < decl.LevelParams.Length; i++)
-            indLevels[i] = _lv.Param(decl.LevelParams[i]);
 
         ExprId indConst = _a.Const(decl.Name, indLevels);
         bool indIsProp = _lv.IsZero(_lv.Normalize(indLevel));
