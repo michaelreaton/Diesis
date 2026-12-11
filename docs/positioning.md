@@ -1,6 +1,6 @@
 # Where Diesis stands among Lean kernels
 
-Written 10 December 2026. Every statement about another project was read from that project's
+Written 10 December 2026, revised 11 December 2026. Every statement about another project was read from that project's
 public repository or from the Lean Kernel Arena on that date, and may be out of date later.
 
 ## What already exists
@@ -13,12 +13,13 @@ none on .NET. That premise no longer holds.
 - [Tenet](https://github.com/keithadler/tenet) is an independent Lean 4 kernel written in C# on
   .NET. It reads both `lean4export` files and `.olean` files, derives recursors itself, and its
   README reports checking all of Mathlib (765,497 declarations) in about six minutes on a laptop
-  with no failures. On the Arena tests Diesis can run locally, Tenet has no wrong answer and
-  declines nothing.
+  with no failures. On the Arena it has no wrong answer and declines nothing.
 - `nanoda`, `lean4lean`, `con-ron` and `con-leche` ship with the Lean 4.36 toolchain itself.
 
-So Diesis is not the first Lean kernel on .NET, it is not the fastest, and on the Arena's tests it
-is not the most complete. The README gives the measured numbers.
+So Diesis is not the first Lean kernel on .NET and it is not the fastest. In a local run of the
+Arena's tests it gave no wrong answer and accepted every library, Mathlib included, but it took
+longer over Mathlib than the Arena allows, and it has no entry on the Arena. The README gives the
+measured numbers.
 
 ## What a second .NET kernel is worth
 
@@ -26,15 +27,17 @@ A second implementation is evidence only to the extent that its mistakes are ind
 first one's. For Diesis that holds in part.
 
 - **Independent code.** Diesis shares no source with Tenet or with any other kernel. Its term
-  store, substitution, reduction strategy and inductive checking were written separately, and it
-  differs from Lean's kernel in ways listed in [design.md](design.md): it orders unfolding by a
-  height it computes itself, it decides universe level inequality completely where Lean's
-  comparison is incomplete, and it derives iota reduction from the constructor rather than from a
-  stored rule.
-- **Not an independent reading of the theory.** The rules follow Lean's C++ kernel. During
-  December 2026 several rules were corrected by reading that source directly, and the Arena's
-  tests were used to find where Diesis was wrong. A misunderstanding shared with Lean's kernel
-  would be shared here too.
+  store, substitution, caches and inductive checking were written separately. It differs from
+  Lean's kernel in the ways listed in [design.md](design.md): it decides universe level
+  inequality completely where Lean's comparison is incomplete, and it derives every recursor and
+  its reduction rules itself and compares them with the ones the export states.
+- **Not an independent reading of the theory, and since December 2026 not an independent
+  strategy.** The rules follow Lean's C++ kernel. Until December 2026 Diesis chose what to unfold
+  and when by a strategy of its own; it now applies reduction and definitional equality in the
+  order of Lean 4.36's kernel, uses the same reducibility hints, and checks inductive types as
+  Lean's `inductive.cpp` does. Those changes were made by reading that source directly, with the
+  Arena's tests and Mathlib showing where Diesis was wrong. A misunderstanding shared with Lean's
+  kernel would be shared here too, and a term on which Lean's strategy is slow is slow here.
 - **Not independent authorship in the usual sense.** Diesis was written with heavy use of AI
   coding assistants, and so, by its author's own account, was Tenet. Two programs produced with
   similar tools can share blind spots that two programs by unrelated people would not. We know of
@@ -84,9 +87,9 @@ Diesis does not record or replay queries. An earlier design document in this rep
 such a protocol in the present tense, with a results table. None of it was built, and that
 document has been removed.
 
-What exists is the starting material: a kernel whose reduction and equality procedures differ from
-Lean's in known ways, a second checker inside the same process, and a driver that can already put
-the two failing terms of a declaration to both. Building the recording and the replay against
+What exists is the starting material: a kernel that follows Lean's procedures in separately
+written code, a second checker inside the same process, and a driver that can already put the two
+failing terms of a declaration to both. Building the recording and the replay against
 other kernels is the work this project proposes to do next. Until it exists, Diesis is one more
 checker with a measured score and a list of known gaps.
 
