@@ -108,11 +108,13 @@ The 10 tests not run are the large libraries and the two largest performance tes
 `perf/magma-string-n4` and `perf/magma-string-pair-n9`. This table is a local run, not an entry on
 the Arena. Diesis has not been submitted there.
 
-**`Init`, Lean 4.36.0** (58,547 export records). Accepted: 57,938 definitions, theorems and
-opaque constants checked, 4 axioms, 0 failures, 0 undecided. 605 inductive families checked. Of
-their recursors, 585 are identical to the exported ones and 22 differ in form and are
-definitionally equal. 149 seconds wall clock, 168 seconds of CPU time and 518 MiB peak resident
-memory. At `c2dd0e0`, run side by side with `185c0ca` (the commit before the changes in
+**`Init`, Lean 4.36.0** (58,547 export records). Accepted: 57,938 definitions, theorems, opaque
+and quotient constants checked, 4 axioms, 0 failures, 0 undecided. 605 inductive families checked.
+Of their recursors, 604 are identical to the exported ones and 3 differ in one binder annotation
+and are definitionally equal; the export, not the kernel, is the cause
+([docs/design.md](docs/design.md#5-the-driver)). On 11 December 2026, on the loaded machine: 149
+seconds wall clock, 147 seconds of CPU time and 438 MiB peak resident memory, 75,400,296 reduction
+steps. At `c2dd0e0`, run side by side with `185c0ca` (the commit before the changes in
 [docs/performance.md](docs/performance.md)'s December section) on the same loaded machine: 106
 seconds wall clock and 109 seconds of CPU, against 151 and 153 for `185c0ca`, 435 and 436 MiB peak
 resident memory, 74,953,316 reduction steps against 233,157,063, with the same verdicts. At `b34260c` the same run took 261 seconds, 284 seconds of CPU and 960 MiB; the kernel's

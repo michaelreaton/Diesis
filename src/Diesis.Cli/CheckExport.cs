@@ -1119,7 +1119,7 @@ public static class CheckExport
         sw.Stop();
 
         int total = assumed + checkedOk + failed + budget;
-        Console.WriteLine($"Checked   {checkedOk,7:N0}   definitions, theorems and opaques verified");
+        Console.WriteLine($"Checked   {checkedOk,7:N0}   definitions, theorems, opaques and quotient constants verified");
         Console.WriteLine($"Assumed   {assumed,7:N0}   axioms, admitted once their type was checked");
         Console.WriteLine($"Failed    {failed,7:N0}");
         Console.WriteLine($"Budget    {budget,7:N0}   declined: stack, numeral size, term table, or a ceiling set for the run");
@@ -1262,20 +1262,20 @@ public static class CheckExport
         Console.WriteLine($"Recursors differing  {recursorsMismatched,6:N0}   " +
                           $"syntactically; {recursorsDefEq:N0} of them definitionally equal, " +
                           $"{recursorsMismatched - recursorsDefEq:N0} not");
+        if (mismatches.Count > 0)
+            Console.WriteLine($"  e.g. {string.Join(", ", mismatches)}");
         Console.WriteLine($"Recursor rules       {tc.RulesIdentical + tc.RulesEqualUpToBinderTypes,6:N0}   " +
                           $"as derived; {tc.RulesEqualUpToBinderTypes:N0} of them with binder types " +
                           "written differently");
         Console.WriteLine($"K flag disagreements {kFlagMismatches,5:N0}");
+        if (kMismatchNames.Count > 0)
+            Console.WriteLine($"  {string.Join(", ", kMismatchNames)}");
         Console.WriteLine($"Eta flag disagreements {etaFlagMismatches,3:N0}");
+        if (etaMismatchNames.Count > 0)
+            Console.WriteLine($"  {string.Join(", ", etaMismatchNames)}");
         Console.WriteLine($"Structures {tc.StructureCount,7:N0}   projection-capable; " +
                           $"{tc.EtaStructureCount:N0} eta-capable, " +
                           $"{tc.StructureCount - tc.EtaStructureCount:N0} recursive eta-disabled");
-        if (kMismatchNames.Count > 0)
-            Console.WriteLine($"  {string.Join(", ", kMismatchNames)}");
-        if (etaMismatchNames.Count > 0)
-            Console.WriteLine($"  {string.Join(", ", etaMismatchNames)}");
-        if (mismatches.Count > 0)
-            Console.WriteLine($"  e.g. {string.Join(", ", mismatches)}");
 
         // The differing recursors grouped by the kind of their first difference, so that a
         // handful of causes does not read as one undifferentiated number.
