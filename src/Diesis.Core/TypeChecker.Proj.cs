@@ -395,8 +395,9 @@ public sealed partial class TypeChecker
         result = default;
         if (_quotMk.IsAnonymous) return false;
 
-        using Spine spine = SpineOf(e);
-        ExprId head = spine.Head;
+        // Head first, as iota does: this is tried on every term left in weak head normal form,
+        // and almost none of them is a quotient eliminator.
+        ExprId head = SpineHead(e, out _);
         if (_a.Kind(head) != ExprKind.Const) return false;
 
         NameId name = _a.ConstName(head);
@@ -408,6 +409,7 @@ public sealed partial class TypeChecker
         else if (name == _quotInd) { majorPos = 4; funPos = 3; }
         else return false;
 
+        using Spine spine = SpineOf(e);
         if (spine.Count < majorPos + 1) return false;
 
         ExprId major = Whnf(spine[majorPos]);
