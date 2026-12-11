@@ -23,13 +23,18 @@ public enum ExprKind : byte
     /// <summary>Application. A = function, B = argument.</summary>
     App = 5,
 
-    /// <summary>Lambda. A = binder type, B = body. Binder name lives in a side table.</summary>
+    /// <summary>
+    /// Lambda. A = binder type, B = body, C = binder name, which is not part of identity.
+    /// </summary>
     Lam = 6,
 
-    /// <summary>Dependent function type. A = binder type, B = body.</summary>
+    /// <summary>
+    /// Dependent function type. A = binder type, B = body, C = binder name, which is not part
+    /// of identity.
+    /// </summary>
     ForallE = 7,
 
-    /// <summary>Let binding. A = type, B = value, C = body.</summary>
+    /// <summary>Let binding. A = type, B = value, C = body. Binder name lives in a side table.</summary>
     LetE = 8,
 
     /// <summary>Literal. A = index into the literal side table.</summary>

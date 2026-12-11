@@ -1,6 +1,5 @@
 using System;
 using System.Runtime.CompilerServices;
-using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -126,65 +125,75 @@ public readonly record struct CacheRetention(
 /// </remarks>
 public sealed partial class TypeChecker
 {
-    private const int MaxPooledSpineArguments = 4_096;
-    private const int MaxPooledSpineArraysPerBucket = 8;
-    private static readonly ArrayPool<ExprId> SpinePool =
-        ArrayPool<ExprId>.Create(MaxPooledSpineArguments, MaxPooledSpineArraysPerBucket);
-
     /// <summary>
     /// Owns the argument storage for one application-spine walk.
     /// </summary>
     /// <remarks>
-    /// The old representation allocated a <see cref="List{T}"/> and backing array on every
-    /// walk. This scoped value keeps the hot path to a bounded pool rent, and returns the array
-    /// even when a nested inference or a type error unwinds the caller. Arrays larger than the
-    /// pool's retention bound are deliberately dropped on disposal rather than retained in a
-    /// process-global pool; a deep application is still accepted, but cannot turn one unusual
-    /// term into permanent scratch memory.
+    /// <para>
+    /// The arguments live in a stack owned by the checker (<see cref="_spineStack"/>): a walk
+    /// takes the next <see cref="Count"/> slots and gives them back when disposed. Spines are
+    /// only ever held in <c>using</c> locals, so they are released in the reverse order of
+    /// creation, including when a type error unwinds the caller, and the stack needs no other
+    /// bookkeeping. A release out of that order would let a later walk overwrite arguments
+    /// still being read, so it is refused with an exception rather than trusted.
+    /// </para>
+    /// <para>
+    /// This replaced a shared <see cref="System.Buffers.ArrayPool{T}"/>, whose locked renting
+    /// and returning were 3.8% of the checker's time on a 100,000-declaration Mathlib prefix.
+    /// When the stack grows, the walks already open keep the array they were given; only new
+    /// walks use the larger one.
+    /// </para>
     /// </remarks>
     private ref struct Spine
     {
-        private ExprId[]? _buffer;
-        private readonly bool _pooled;
+        private readonly TypeChecker? _owner;
+        private readonly Span<ExprId> _args;
+        private readonly int _start;
 
-        public Spine(ExprId head, int count)
+        public Spine(TypeChecker owner, ExprId head, int count)
         {
             Head = head;
-            Count = count;
-            if (count == 0)
-            {
-                _buffer = null;
-                _pooled = false;
-            }
-            else if (count <= MaxPooledSpineArguments)
-            {
-                _buffer = SpinePool.Rent(count);
-                _pooled = true;
-            }
-            else
-            {
-                _buffer = new ExprId[count];
-                _pooled = false;
-            }
+            _owner = owner;
+            _args = owner.TakeSpineSlots(count, out _start);
         }
 
         public ExprId Head { get; }
 
-        public int Count { get; }
+        public readonly int Count => _args.Length;
 
         public ExprId this[int index]
         {
-            get => _buffer![index];
-            set => _buffer![index] = value;
+            readonly get => _args[index];
+            set => _args[index] = value;
         }
 
-        public void Dispose()
-        {
-            ExprId[]? buffer = _buffer;
-            _buffer = null;
-            if (_pooled && buffer is not null)
-                SpinePool.Return(buffer, clearArray: false);
-        }
+        public void Dispose() => _owner?.ReleaseSpineSlots(_start, _start + _args.Length);
+    }
+
+    private ExprId[] _spineStack = new ExprId[SpineStackRetainedSlots];
+    private int _spineTop;
+
+    // The stack keeps its high-water size within a declaration; past this it is given back to
+    // the collector between declarations, so one unusually wide application does not hold
+    // memory for the rest of the run.
+    private const int SpineStackRetainedSlots = 4_096;
+
+    private Span<ExprId> TakeSpineSlots(int count, out int start)
+    {
+        start = _spineTop;
+        int top = checked(start + count);
+        if (top > _spineStack.Length)
+            _spineStack = new ExprId[Math.Max(top, (int)Math.Min(Array.MaxLength, _spineStack.Length * 2L))];
+        _spineTop = top;
+        return _spineStack.AsSpan(start, count);
+    }
+
+    private void ReleaseSpineSlots(int start, int end)
+    {
+        if (_spineTop != end)
+            throw new InvalidOperationException(
+                "Application spines must be released in the reverse order of their creation.");
+        _spineTop = start;
     }
 
     /// <summary>Default maximum population of any one term memo dictionary.</summary>
@@ -649,6 +658,13 @@ public sealed partial class TypeChecker
 
                 case ExprKind.App:
                 {
+                    // The rules here need the arguments only under a let, a lambda or a
+                    // projection; anything else goes straight on to the rules below. Most
+                    // applications are headed by a constant; with this and the same test in
+                    // TryQuot, 53% fewer argument lists are built on a Mathlib prefix.
+                    if (_a.Kind(SpineHead(e, out _)) is not (ExprKind.LetE or ExprKind.Lam or ExprKind.Proj))
+                        break;
+
                     using Spine spine = SpineOf(e);
                     ExprId head = spine.Head;
 
@@ -805,7 +821,7 @@ public sealed partial class TypeChecker
         SpineOfArgs += n;
 
         ExprId head = walk;
-        Spine spine = new(head, n);
+        Spine spine = new(this, head, n);
         try
         {
             walk = e;
@@ -1001,6 +1017,72 @@ public sealed partial class TypeChecker
         return result;
     }
 
+    /// <summary>
+    /// The types of universe-polymorphic constant instances, kept from one declaration to the
+    /// next.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Inferring a constant instantiates its type's universe parameters, and the other term
+    /// caches are emptied at every declaration, so each declaration rebuilt the types of the
+    /// same instances again: on the first 100,000 declarations of Mathlib, 4.0 million such
+    /// instantiations for 0.5 million distinct instances, with the result already among the
+    /// loaded terms more than half of the time.
+    /// </para>
+    /// <para>
+    /// Sound because the type of an instance is a function of the instance alone: the
+    /// constant term names the constant and its universe arguments, and a constant's type and
+    /// universe parameters never change once it is admitted. The environment lookup and the
+    /// universe-arity check still run before the cache is consulted, as they did. What must
+    /// hold besides is that both ids still name the terms they named when they were stored,
+    /// since a rollback hands discarded ids out again. Only pairs of terms older than the open
+    /// mark are stored, which the per-declaration rollback never discards; and should any
+    /// rollback ever cut below an entry, the whole cache is dropped before the next lookup
+    /// (<see cref="ExprArena.IsLive"/> over the rollbacks since the last check). Lean has no
+    /// such cache — its <c>infer_constant</c> instantiates every time within a declaration's
+    /// checker and the checker is new for each declaration — so this is a pure saving.
+    /// </para>
+    /// </remarks>
+    private Dictionary<uint, ExprId> _constTypeCache = [];
+    private long _maxConstTypeCacheEntries;
+    private int _constTypeCacheEpoch;
+    private uint _constTypeCacheTop;
+
+    /// <summary>Constant types answered from <see cref="_constTypeCache"/>.</summary>
+    public long ConstTypeCacheHits { get; private set; }
+
+    private bool TryConstType(ExprId constant, out ExprId type)
+    {
+        if (_a.Epoch != _constTypeCacheEpoch)
+        {
+            if (_constTypeCacheTop > 0 && !_a.IsLive(new ExprId(_constTypeCacheTop - 1), _constTypeCacheEpoch))
+            {
+                EmptyCache(ref _constTypeCache);
+                _constTypeCacheTop = 0;
+            }
+
+            _constTypeCacheEpoch = _a.Epoch;
+        }
+
+        if (_constTypeCache.TryGetValue(constant.Value, out type))
+        {
+            ConstTypeCacheHits++;
+            return true;
+        }
+
+        return false;
+    }
+
+    private void RememberConstType(ExprId constant, ExprId type)
+    {
+        if (_a.IsScratch(constant) || _a.IsScratch(type)) return;
+
+        PrepareCacheInsert(ref _constTypeCache, ref _maxConstTypeCacheEntries);
+        if (_constTypeCache.Count == 0) _constTypeCacheTop = 0;
+        _constTypeCache[constant.Value] = type;
+        _constTypeCacheTop = Math.Max(_constTypeCacheTop, Math.Max(constant.Value, type.Value) + 1);
+    }
+
     // ---- inference -------------------------------------------------------
 
     /// <summary>Infers the type of a term, checking that the term is well typed.</summary>
@@ -1123,7 +1205,12 @@ public sealed partial class TypeChecker
                     throw new TypeCheckException(
                         $"Constant #{name.Value} takes {c.LevelParams.Length} universe parameters, given {us.Length}.");
 
-                return InstantiateLevelsIn(c.Type, c.LevelParams, us);
+                if (c.LevelParams.Length == 0) return c.Type;
+                if (TryConstType(e, out ExprId known)) return known;
+
+                ExprId instantiated = InstantiateLevelsIn(c.Type, c.LevelParams, us);
+                RememberConstType(e, instantiated);
+                return instantiated;
             }
 
             case ExprKind.App:
@@ -1395,21 +1482,47 @@ public sealed partial class TypeChecker
     {
         if (locals.Count == 0) return e;
 
+        // Closed: no variable is replaced, so the order of the arguments is immaterial and they
+        // are not copied into reverse order first. Across a telescope that copy is quadratic.
+        if (_a.LooseBVars(e) == 0) return Subst.Instantiate(_a, e, CollectionsMarshal.AsSpan(locals));
+
         _revArgs.Clear();
         for (int i = locals.Count - 1; i >= 0; i--) _revArgs.Add(locals[i]);
         return Subst.Instantiate(_a, e, CollectionsMarshal.AsSpan(_revArgs));
     }
 
     private readonly List<ExprId> _revArgs = [];
+    /// <summary>
+    /// Two lambdas or two foralls: the whole telescope of binders of that kind at once, as
+    /// Lean's <c>is_def_eq_binding</c>.
+    /// </summary>
+    /// <remarks>
+    /// Each pair of domains is compared under the variables of the binders outside it, and the
+    /// bodies once at the end. Until December 2026 this took one binder at a time and
+    /// instantiated both whole remaining bodies at each, which walks a telescope of depth
+    /// <i>n</i> about <i>n</i> times. The questions asked are the same: a domain that is the
+    /// same term on both sides is equal under any instantiation, which is why it is skipped,
+    /// and once the remaining terms are the same term so are their instantiations.
+    /// </remarks>
     private bool IsDefEqBinder(ExprId x, ExprId y)
     {
-        ExprId dx = _a.BindingDomain(x), dy = _a.BindingDomain(y);
-        if (!IsDefEq(dx, dy)) return false;
+        ExprKind kind = _a.Kind(x);
+        var locals = new List<ExprId>();
+        do
+        {
+            if (x == y) return true;
 
-        ExprId fv = PushLocal(dx);
-        return IsDefEq(
-            Subst.Instantiate1(_a, _a.BindingBody(x), fv),
-            Subst.Instantiate1(_a, _a.BindingBody(y), fv));
+            ExprId dx = _a.BindingDomain(x), dy = _a.BindingDomain(y);
+            ExprId local = InstantiateRev(dx, locals);
+            if (dx != dy && !IsDefEq(local, InstantiateRev(dy, locals))) return false;
+
+            locals.Add(PushLocal(local));
+            x = _a.BindingBody(x);
+            y = _a.BindingBody(y);
+        }
+        while (_a.Kind(x) == kind && _a.Kind(y) == kind);
+
+        return x == y || IsDefEq(InstantiateRev(x, locals), InstantiateRev(y, locals));
     }
 
     private bool TryEtaExpand(ExprId e, out ExprId result)
@@ -1523,9 +1636,13 @@ public sealed partial class TypeChecker
             long a3 = GC.GetAllocatedBytesForCurrentThread();
             // The height only orders unfolding, so the one the declaration came with is used
             // as it is: a wrong one can cost time, or leave a true equation undecided, and
-            // cannot make a false one hold.
+            // cannot make a false one hold. It is read only for a regular definition (see
+            // CompareHints), so it is computed only for one that came without it. A theorem
+            // or opaque constant used to have it computed too, by a walk over its whole value
+            // that was 12 GB of the 66 GB allocated over Mathlib, for a number never read.
             uint height = hintHeight
-                ?? (value is { } hv ? _env.HeightOf(_a, type, hv) : _env.HeightOf(_a, type));
+                ?? (kind != ConstantKind.Definition || reducibility != ReducibilityKind.Regular ? 0u
+                    : value is { } hv ? _env.HeightOf(_a, type, hv) : _env.HeightOf(_a, type));
             AllocHeight += GC.GetAllocatedBytesForCurrentThread() - a3;
             long a4 = GC.GetAllocatedBytesForCurrentThread();
             var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
@@ -1669,6 +1786,8 @@ public sealed partial class TypeChecker
         if (_fvarTypes.Capacity > LocalContextTrimThreshold)
             _fvarTypes.Capacity = LocalContextRetentionLimit;
         Subst.TrimRetainedPools();
+        if (_spineTop == 0 && _spineStack.Length > SpineStackRetainedSlots)
+            _spineStack = new ExprId[SpineStackRetainedSlots];
     }
 
     /// <summary>

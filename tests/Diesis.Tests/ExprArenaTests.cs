@@ -68,6 +68,46 @@ public sealed class ExprArenaTests
     }
 
     [Fact]
+    public void Binder_names_stay_out_of_identity_through_growth_and_rollback()
+    {
+        // A lambda or forall keeps its name in an operand the intern table must neither hash
+        // nor compare. Growing the table rehashes every stored node and a rollback re-probes
+        // each discarded one, so both have to leave the name out as well, or a term built
+        // again under another name would get a second id.
+        (ExprArena a, _, NameTable names) = Setup(blockShift: 8);
+        ExprId ty = a.Sort(LevelArena.Zero);
+        var lams = new ExprId[3_000];
+        var pis = new ExprId[3_000];
+        for (int i = 0; i < lams.Length; i++)
+        {
+            lams[i] = a.Lam(names.FromParts("a", i.ToString()), ty, a.BVar((uint)i));
+            pis[i] = a.Forall(names.FromParts("b", i.ToString()), ty, a.BVar((uint)i));
+        }
+
+        ExprArena.ArenaMark mark = a.Mark();
+        ExprId scratch = a.Lam(names.FromParts("s"), ty, a.BVar(9_999));
+        for (int i = 0; i < lams.Length; i++)
+        {
+            Assert.Equal(lams[i], a.Lam(names.FromParts("c", i.ToString()), ty, a.BVar((uint)i)));
+            Assert.Equal(pis[i], a.Forall(NameId.Anonymous, ty, a.BVar((uint)i)));
+        }
+
+        a.RollbackTo(mark);
+        int count = a.Count;
+        for (int i = 0; i < lams.Length; i++)
+        {
+            Assert.Equal(lams[i], a.Lam(names.FromParts("d", i.ToString()), ty, a.BVar((uint)i)));
+            Assert.Equal("a." + i, names.Format(a.BinderName(lams[i])));
+            Assert.Equal("b." + i, names.Format(a.BinderName(pis[i])));
+        }
+
+        Assert.Equal(count, a.Count);
+        Assert.Equal(scratch, a.Lam(names.FromParts("t"), ty, a.BVar(9_999)));
+        Assert.Equal("t", names.Format(a.BinderName(scratch)));
+        Assert.NotEqual(a.Lam(NameId.Anonymous, ty, a.BVar(0)), a.Forall(NameId.Anonymous, ty, a.BVar(0)));
+    }
+
+    [Fact]
     public void Anonymous_first_binder_creation_keeps_the_anonymous_hint()
     {
         (ExprArena a, _, NameTable names) = Setup();
@@ -434,6 +474,33 @@ public sealed class ExprArenaTests
     }
 
     [Fact]
+    public void Free_variable_bounds_stay_exact_when_blocks_get_their_array_late()
+    {
+        // A block has a free-variable array only once a node in it has a free variable, and a
+        // rolled-back array is handed to the next block that needs one. The nodes already in
+        // that block must still read zero, which the abstraction skip test relies on to stay
+        // tight, and blocks of closed terms must not get an array at all.
+        (ExprArena a, _, _) = Setup(blockShift: 8);
+        ExprId ty = a.Sort(LevelArena.Zero);
+        for (uint i = 0; i < 600; i++) _ = a.BVar(i);
+        Assert.Equal(0, a.RetainedBytes.MaxFVarBlockBytes);
+
+        ExprArena.ArenaMark mark = a.Mark();
+        for (uint i = 0; i < 1_000; i++) _ = a.App(a.FVar(i + 500), ty);
+        Assert.True(a.RetainedBytes.MaxFVarBlockBytes > 0);
+        a.RollbackTo(mark);
+
+        var closed = new System.Collections.Generic.List<ExprId>();
+        for (uint i = 10_000; i < 10_300; i++) closed.Add(a.BVar(i));
+        ExprId open = a.App(a.FVar(3), ty);
+        for (uint i = 20_000; i < 20_300; i++) closed.Add(a.Lam(NameId.Anonymous, ty, a.BVar(i)));
+
+        foreach (ExprId e in closed) Assert.Equal(0u, a.MaxFVarPlus1(e));
+        Assert.Equal(4u, a.MaxFVarPlus1(open));
+        Assert.Equal(4u, a.MaxFVarPlus1(a.Lam(NameId.Anonymous, open, a.BVar(0))));
+    }
+
+    [Fact]
     public void Large_rollback_releases_side_blocks_and_shrinks_intern_capacity()
     {
         (ExprArena a, _, _) = Setup(blockShift: 8);
@@ -476,9 +543,64 @@ public sealed class ExprArenaTests
 
         for (uint i = 256; i < 656; i++) _ = a.BVar(i);
         ExprArena.ArenaMark kept = a.Mark();
+        long atKept = a.RetainedBytes.InternSlotBytes;
         for (uint i = 656; i < 756; i++) _ = a.BVar(i);
         a.RollbackTo(kept);
-        Assert.Equal(4096L * 4, a.RetainedBytes.InternSlotBytes);
+
+        // Both intern tables are still at their smallest, and the rollback resized neither.
+        Assert.Equal(atKept, a.RetainedBytes.InternSlotBytes);
+        Assert.True(atKept < 3 * 4096L * 4);
+        Assert.Equal(resizes, a.InternResizes);
+    }
+
+    [Fact]
+    public void Scratch_terms_are_found_once_and_discarded_completely_across_nested_marks()
+    {
+        // Terms made while a mark is open live in a second intern table until the mark is
+        // rolled back, or until a later mark moves them into the main one. Whichever table a
+        // term is in, building it again must find it, and a rollback must forget it in both:
+        // an entry that outlived its term would answer for a different term that reuses its id.
+        (ExprArena a, _, NameTable names) = Setup(blockShift: 8);
+        ExprId ty = a.Sort(LevelArena.Zero);
+        ExprId Term(int i) => a.Let(names.FromParts("x", i.ToString()), ty, a.BVar((uint)i), a.App(a.BVar(0), a.BVar((uint)i + 1)));
+
+        ExprArena.ArenaMark outer = a.Mark();
+        var first = new ExprId[300];
+        for (int i = 0; i < first.Length; i++) first[i] = Term(i);
+
+        ExprArena.ArenaMark inner = a.Mark();          // moves the first 300 to the main table
+        var second = new ExprId[300];
+        for (int i = 0; i < second.Length; i++) second[i] = Term(1_000 + i);
+        int both = a.Count;
+        for (int i = 0; i < first.Length; i++) Assert.Equal(first[i], Term(i));
+        for (int i = 0; i < second.Length; i++) Assert.Equal(second[i], Term(1_000 + i));
+        Assert.Equal(both, a.Count);
+
+        a.RollbackTo(inner);                            // only the second 300 go
+        for (int i = 0; i < first.Length; i++) Assert.Equal(first[i], Term(i));
+        Assert.Equal(inner.Nodes, a.Count);
+
+        var other = new ExprId[300];                    // reuse the ids the second 300 had
+        for (int i = 0; i < other.Length; i++) other[i] = Term(5_000 + i);
+        a.RollbackTo(outer);                            // both tables
+        Assert.Equal(outer.Nodes, a.Count);
+
+        var again = new ExprId[300];
+        for (int i = 0; i < again.Length; i++) again[i] = Term(1_000 + i);
+        int after = a.Count;
+        for (int i = 0; i < again.Length; i++)
+        {
+            Assert.Equal(again[i], Term(1_000 + i));
+            Assert.Equal(ExprKind.LetE, a.Kind(again[i]));
+            Assert.Equal("x." + (1_000 + i), names.Format(a.BinderName(again[i])));
+        }
+
+        Assert.Equal(after, a.Count);
+        var rebuilt = new ExprId[first.Length];
+        for (int i = 0; i < first.Length; i++) rebuilt[i] = Term(i);
+        int settled = a.Count;
+        for (int i = 0; i < first.Length; i++) Assert.Equal(rebuilt[i], Term(i));
+        Assert.Equal(settled, a.Count);
     }
 
     [Fact]
@@ -491,7 +613,7 @@ public sealed class ExprArenaTests
         for (int i = 0; i < 5_000; i++)
         {
             _ = a.StrLit($"literal-{i}");
-            _ = a.Lam(names.FromParts("x", i.ToString()), type, a.BVar((uint)i));
+            _ = a.Let(names.FromParts("x", i.ToString()), type, type, a.BVar((uint)i));
         }
 
         ArenaRetention high = a.RetainedBytes;

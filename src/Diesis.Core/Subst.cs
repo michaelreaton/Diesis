@@ -1,5 +1,4 @@
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 
 namespace Diesis;
@@ -62,12 +61,6 @@ public static class Subst
     private const int StackTrimThreshold = StackRetentionLimit * 4;
     private const int MemoRetentionLimit = 4_096;
     private const int MemoTrimThreshold = MemoRetentionLimit * 4;
-    private const int MaxPooledInstantiationArguments = 64;
-    private const int MaxPooledInstantiationArraysPerBucket = 8;
-    private static readonly ArrayPool<ExprId> InstantiationArgumentPool =
-        ArrayPool<ExprId>.Create(
-            MaxPooledInstantiationArguments,
-            MaxPooledInstantiationArraysPerBucket);
 
     private const int WorkItemBytes = 12;
     private const int ResultItemBytes = 4;
@@ -91,8 +84,15 @@ public static class Subst
     }
 
     /// <summary>Replaces loose bvars 0..n-1 with the given arguments.</summary>
-    private readonly struct Instantiator(ExprId[] args, int count) : INodeMap
+    /// <remarks>
+    /// Reads the caller's arguments in place. It used to copy them into an array rented from a
+    /// shared <see cref="System.Buffers.ArrayPool{T}"/>, whose renting and returning were 2.2% of
+    /// the samples on the first 100,000 declarations of Mathlib.
+    /// </remarks>
+    private readonly ref struct Instantiator(ReadOnlySpan<ExprId> args) : INodeMap
     {
+        private readonly ReadOnlySpan<ExprId> _args = args;
+
         // LooseBVars is one past the largest loose index, so `<= depth` means every loose
         // variable in the subtree has index < depth — the `index < depth` branch below, which
         // returns the node unchanged. Nothing in the subtree can move.
@@ -109,17 +109,17 @@ public static class Subst
                 InstantiateInert++;
                 result = e;
             }
-            else if (index - (uint)depth < (uint)count)
+            else if (index - (uint)depth < (uint)_args.Length)
             {
                 // The argument moves under `depth` binders, so its own loose variables lift.
                 InstantiateSubstituted++;
-                result = Lift(a, args[(int)(index - (uint)depth)], depth);
+                result = Lift(a, _args[(int)(index - (uint)depth)], depth);
             }
             else
             {
                 // Points past the substituted window; close the gap the arguments left.
                 InstantiateRenumbered++;
-                result = a.BVar(index - (uint)count);
+                result = a.BVar(index - (uint)_args.Length);
             }
 
             return true;
@@ -208,8 +208,10 @@ public static class Subst
     }
 
     /// <summary>Replaces the given free variables with bound variables.</summary>
-    private readonly struct Abstractor(uint[] fvars, uint minFVar) : INodeMap
+    private readonly ref struct Abstractor(ReadOnlySpan<uint> fvars, uint minFVar) : INodeMap
     {
+        private readonly ReadOnlySpan<uint> _fvars = fvars;
+
         // Note the different skip condition: abstraction targets free variables, which can
         // occur inside terms that are closed with respect to bound variables.
         //
@@ -228,14 +230,14 @@ public static class Subst
 
             uint id = a.FVarId(e);
             AbstractFVarsSeen++;
-            for (int i = 0; i < fvars.Length; i++)
+            for (int i = 0; i < _fvars.Length; i++)
             {
-                if (fvars[i] == id)
+                if (_fvars[i] == id)
                 {
                     AbstractHits++;
                     // Last listed variable becomes index 0, matching the order binders are
                     // reintroduced by the caller.
-                    result = a.BVar((uint)(depth + fvars.Length - 1 - i));
+                    result = a.BVar((uint)(depth + _fvars.Length - 1 - i));
                     return true;
                 }
             }
@@ -275,34 +277,11 @@ public static class Subst
         }
         else
         {
-            ExprId[]? rented = null;
-            try
-            {
-                ExprId[] storage;
-                if (args.Length <= MaxPooledInstantiationArguments)
-                {
-                    rented = InstantiationArgumentPool.Rent(args.Length);
-                    args.CopyTo(rented);
-                    storage = rented;
-                }
-                else
-                {
-                    // A pathological arity is still valid, but its exact array must not become
-                    // permanent process-wide scratch storage.
-                    storage = args.ToArray();
-                }
-
-                r = Traverse(
-                    a,
-                    body,
-                    new Instantiator(storage, args.Length),
-                    memoizeAfterVisits: 0);
-            }
-            finally
-            {
-                if (rented is not null)
-                    InstantiationArgumentPool.Return(rented, clearArray: false);
-            }
+            r = Traverse(
+                a,
+                body,
+                new Instantiator(args),
+                memoizeAfterVisits: 0);
         }
 
         StepsInstantiate += TraverseSteps - before;
@@ -514,7 +493,7 @@ public static class Subst
         ExprId r = Traverse(
             a,
             e,
-            new Abstractor(fvarIds.ToArray(), minFVar),
+            new Abstractor(fvarIds, minFVar),
             memoizeAfterVisits: AdaptiveMemoVisitThreshold);
         StepsAbstract += TraverseSteps - before;
         AbstractMemoHits += TraverseMemoHits - memoBefore;
@@ -546,7 +525,7 @@ public static class Subst
         ExprId root,
         TMap map,
         long memoizeAfterVisits = NeverMemoize)
-        where TMap : struct, INodeMap
+        where TMap : struct, INodeMap, allows ref struct
     {
         // The two stacks are reused rather than allocated per call. This runs on every beta
         // reduction and every instantiation, and for a term of N nodes the work stack grows to
@@ -558,6 +537,16 @@ public static class Subst
         // argument it substitutes, and `Lift` is another traversal. A single shared pair of
         // stacks would be corrupted by the inner call. Beyond the pooled depth it falls back to
         // allocating, so correctness does not depend on the bound being generous enough.
+        // A root the map skips is its own result, as the first visit below would find; taking
+        // that answer here spares the setup, which for a closed term is all of the cost. It is
+        // still one call and one node visited, so every count and ceiling reads as before.
+        if (map.Skip(a, root, 0))
+        {
+            TraverseCalls++;
+            TraverseSteps++;
+            return root;
+        }
+
         TraverseCalls++;
         long before = TraverseSteps;
         if (MeasureSharing && _nesting == 0) _seen.Clear();
@@ -618,7 +607,7 @@ public static class Subst
         TraversalMemo? memo,
         long memoizeAfterVisits,
         int poolSlot)
-        where TMap : struct, INodeMap
+        where TMap : struct, INodeMap, allows ref struct
     {
         work.Push((root, 0, Stage.Visit));
         long visits = 0;

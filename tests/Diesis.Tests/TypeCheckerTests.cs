@@ -480,6 +480,66 @@ public sealed class TypeCheckerTests
         Assert.True(l3.Height > l2.Height);
     }
 
+    [Fact]
+    public void Binder_telescopes_compare_every_domain_under_the_outer_variables()
+    {
+        // ∀ (a : A) (b : P a) (c : Q a b), R a b c against versions that differ in one place.
+        // Equality takes the telescope at once, so each domain must be compared under the
+        // variables of the binders outside it, and a domain equal only by unfolding must
+        // still be unfolded.
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Axiom("A", f.Type0);
+        ExprId pType = a.Forall(f.N("x"), f.C("A"), f.Type0);
+        f.Axiom("P", pType);
+        f.Axiom("P2", pType);
+        f.Def("PDef", pType, a.Lam(f.N("x"), f.C("A"), a.App(f.C("P"), a.BVar(0))));
+        ExprId qType = a.Forall(f.N("x"), f.C("A"), a.Forall(f.N("y"), a.App(f.C("P"), a.BVar(0)), f.Type0));
+        f.Axiom("Q", qType);
+        f.Axiom("Q2", qType);
+        f.Axiom("R", a.Forall(f.N("x"), f.C("A"), a.Forall(f.N("y"), a.App(f.C("P"), a.BVar(0)),
+            a.Forall(f.N("z"), a.App(a.App(f.C("Q"), a.BVar(1)), a.BVar(0)), f.Type0))));
+
+        ExprId Tele(string p, string q, Func<ExprId, ExprId, ExprId, ExprId> body, bool lam = false)
+        {
+            ExprId inner = body(a.BVar(2), a.BVar(1), a.BVar(0));
+            ExprId c = lam ? a.Lam(f.N("c"), a.App(a.App(f.C(q), a.BVar(1)), a.BVar(0)), inner)
+                : a.Forall(f.N("c"), a.App(a.App(f.C(q), a.BVar(1)), a.BVar(0)), inner);
+            ExprId b = lam ? a.Lam(f.N("b"), a.App(f.C(p), a.BVar(0)), c) : a.Forall(f.N("b"), a.App(f.C(p), a.BVar(0)), c);
+            return lam ? a.Lam(f.N("a"), f.C("A"), b) : a.Forall(f.N("a"), f.C("A"), b);
+        }
+
+        ExprId R(ExprId x, ExprId y, ExprId z) => a.App(a.App(a.App(f.C("R"), x), y), z);
+        ExprId baseline = Tele("P", "Q", R);
+
+        Assert.True(f.Tc.IsDefEq(baseline, Tele("PDef", "Q", R)));
+        Assert.False(f.Tc.IsDefEq(baseline, Tele("P2", "Q", R)));
+        Assert.False(f.Tc.IsDefEq(baseline, Tele("P", "Q2", R)));
+        Assert.False(f.Tc.IsDefEq(baseline, Tele("P", "Q", (x, y, z) => R(x, y, a.BVar(1)))));
+        Assert.True(f.Tc.IsDefEq(Tele("P", "Q", R, lam: true), Tele("PDef", "Q", R, lam: true)));
+        Assert.False(f.Tc.IsDefEq(Tele("P", "Q", R, lam: true), baseline));
+    }
+
+    [Fact]
+    public void Only_a_regular_definition_is_given_a_height()
+    {
+        // Lazy delta reads a height only when both constants are regular definitions; anything
+        // else counts as opaque there. So nothing else has one computed, and a definition above
+        // a theorem is as tall as Lean's get_max_height makes it, which counts definitions only.
+        var f = new Fixture();
+        f.Axiom("A", f.Prop);
+        f.Axiom("ha", f.C("A"));
+        ConstantInfo l1 = f.Def("l1", f.C("A"), f.C("ha"));
+        ConstantInfo l2 = f.Def("l2", f.C("A"), f.C("l1"));
+
+        ConstantInfo t = f.Thm("t", f.C("A"), f.C("l2"));
+        ConstantInfo above = f.Def("above", f.C("A"), f.C("t"));
+
+        Assert.Equal(0u, t.Height);
+        Assert.True(l2.Height > l1.Height);
+        Assert.Equal(1u, above.Height);
+    }
+
     // ---- end to end ------------------------------------------------------
 
     [Fact]
