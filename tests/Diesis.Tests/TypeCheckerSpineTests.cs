@@ -89,4 +89,30 @@ public sealed class TypeCheckerSpineTests
         ExprId application = a.App(a.App(identityFirst, first), second);
         Assert.Equal(first, f.Checker.Whnf(application));
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_spine_stack_that_grows_under_an_open_walk_keeps_both_walks_intact(bool same)
+    {
+        // The outer walks over `outer _` stay open while the inner ones take more slots than the
+        // stack holds, so the stack is replaced underneath them. Both the arguments compared
+        // before the growth and the ones after must still be the terms they were.
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        ExprId prop = a.Sort(LevelArena.Zero);
+        ExprId identity = a.Lam(f.N("x"), prop, a.BVar(0));
+        ExprId left = f.C("head"), right = f.C("head");
+        for (int i = 0; i < 9_000; i++)
+        {
+            left = a.App(left, f.C($"arg{i}"));
+            right = a.App(right, f.C(!same && i == 8_999 ? "other" : $"arg{i}"));
+        }
+
+        ExprId outer = a.App(a.App(f.C("outer"), f.C("first")), a.App(identity, left));
+        ExprId expected = a.App(a.App(f.C("outer"), f.C("first")), right);
+
+        Assert.Equal(same, f.Checker.IsDefEq(outer, expected));
+        Assert.Equal(same, f.Checker.IsDefEq(expected, outer));
+    }
 }
