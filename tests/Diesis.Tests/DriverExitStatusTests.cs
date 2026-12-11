@@ -1,0 +1,313 @@
+using System;
+using System.IO;
+using Diesis.Cli;
+using Xunit;
+
+namespace Diesis.Tests;
+
+/// <summary>
+/// The driver's exit status is its answer, so every status is checked here by running the real
+/// entry point on a real file: 0, 1 and 2 are verdicts and nothing else may produce them.
+/// </summary>
+/// <remarks>
+/// The entry point writes to the process console, which is redirected for each run. The test
+/// assembly runs serially (see AssemblyInfo.cs), so no other test writes there meanwhile.
+/// </remarks>
+public sealed class DriverExitStatusTests : IDisposable
+{
+    private const string Header =
+        """{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"abc","version":"4.36.0"}}}""";
+
+    // A : Type, a : A. Two axioms, so the whole file is checked and accepted.
+    private static readonly string[] Valid =
+    [
+        Header,
+        """{"in":1,"str":{"pre":0,"str":"A"}}""",
+        """{"in":2,"str":{"pre":0,"str":"a"}}""",
+        """{"in":3,"str":{"pre":0,"str":"bad"}}""",
+        """{"il":1,"succ":0}""",
+        """{"ie":0,"sort":1}""",
+        """{"ie":1,"const":{"name":1,"us":[]}}""",
+        """{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}""",
+        """{"axiom":{"isUnsafe":false,"levelParams":[],"name":2,"type":1}}""",
+    ];
+
+    // bad : A := A, and A is a type, not an inhabitant of A.
+    private static readonly string[] Invalid =
+    [
+        .. Valid,
+        """{"def":{"all":[3],"hints":"abbrev","levelParams":[],"name":3,"safety":"safe","type":1,"value":1}}""",
+    ];
+
+    private readonly string _dir = Directory.CreateTempSubdirectory("diesis-exit-").FullName;
+
+    public void Dispose()
+    {
+        CheckExport.BeforeDeclarationForTesting = null;
+        Directory.Delete(_dir, recursive: true);
+    }
+
+    private string WriteExport(string name, params string[] lines)
+    {
+        string path = Path.Combine(_dir, name);
+        File.WriteAllText(path, string.Join('\n', lines) + "\n");
+        return path;
+    }
+
+    private static (int Exit, string Out, string Err) Run(params string[] args)
+    {
+        TextWriter stdout = Console.Out, stderr = Console.Error;
+        var output = new StringWriter { NewLine = "\n" };
+        var error = new StringWriter { NewLine = "\n" };
+        Console.SetOut(output);
+        Console.SetError(error);
+        try
+        {
+            int exit = Program.Main(args);
+            return (exit, output.ToString(), error.ToString());
+        }
+        finally
+        {
+            Console.SetOut(stdout);
+            Console.SetError(stderr);
+        }
+    }
+
+    private static string LastLine(string text)
+    {
+        string[] lines = text.TrimEnd('\n').Split('\n');
+        return lines[^1];
+    }
+
+    private static void AssertNoVerdict(string output)
+    {
+        Assert.DoesNotContain("VERDICT", output, StringComparison.Ordinal);
+    }
+
+    // ---- verdicts -------------------------------------------------------
+
+    [Fact]
+    public void A_valid_file_is_accepted_with_status_0()
+    {
+        (int exit, string output, _) = Run("--check-export", WriteExport("valid.ndjson", Valid));
+
+        Assert.Equal(0, exit);
+        Assert.StartsWith("VERDICT   accepted", LastLine(output), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_ill_typed_declaration_is_rejected_with_status_1()
+    {
+        (int exit, string output, _) = Run("--check-export", WriteExport("invalid.ndjson", Invalid));
+
+        Assert.Equal(1, exit);
+        Assert.StartsWith("VERDICT   rejected", LastLine(output), StringComparison.Ordinal);
+    }
+
+    // ---- usage ----------------------------------------------------------
+
+    [Theory]
+    [InlineData]
+    [InlineData("--check-export")]
+    [InlineData("--no-such-command", "file.ndjson")]
+    [InlineData("--show-inductive-block", "file.ndjson")]
+    public void A_usage_error_exits_64_which_no_verdict_uses(params string[] args)
+    {
+        (int exit, string output, string error) = Run(args);
+
+        Assert.Equal(64, exit);
+        Assert.Equal(CheckExport.ExitUsage, exit);
+        Assert.Contains("usage: diesis --check-export", error, StringComparison.Ordinal);
+        AssertNoVerdict(output);
+    }
+
+    // ---- ceilings the caller sets ---------------------------------------
+
+    private static (int Exit, string Out, string Err) RunWith(string variable, string value, params string[] args)
+    {
+        string? previous = Environment.GetEnvironmentVariable(variable);
+        Environment.SetEnvironmentVariable(variable, value);
+        try { return Run(args); }
+        finally { Environment.SetEnvironmentVariable(variable, previous); }
+    }
+
+    [Theory]
+    [InlineData("DIESIS_FUEL", "abc")]
+    [InlineData("DIESIS_FUEL", "0")]
+    [InlineData("DIESIS_FUEL", "-5")]
+    [InlineData("DIESIS_WORK", "1e9")]
+    [InlineData("DIESIS_CACHE", "99999999999")]
+    public void A_ceiling_that_is_not_a_positive_number_is_a_usage_error_not_ignored(string variable, string value)
+    {
+        (int exit, string output, string error) =
+            RunWith(variable, value, "--check-export", WriteExport("valid.ndjson", Valid));
+
+        Assert.Equal(CheckExport.ExitUsage, exit);
+        Assert.Contains($"usage: {variable} must be a whole number", error, StringComparison.Ordinal);
+        AssertNoVerdict(output);
+    }
+
+    [Theory]
+    [InlineData("DIESIS_FUEL")]
+    [InlineData("DIESIS_WORK")]
+    public void A_declaration_that_reaches_a_ceiling_the_caller_set_is_declined(string variable)
+    {
+        string[] withDefinition =
+        [
+            .. Valid,
+            """{"in":4,"str":{"pre":0,"str":"f"}}""",
+            """{"in":5,"str":{"pre":0,"str":"x"}}""",
+            """{"ie":2,"forallE":{"binderInfo":"default","body":1,"name":5,"type":1}}""",
+            """{"ie":3,"bvar":0}""",
+            """{"ie":4,"lam":{"binderInfo":"default","body":3,"name":5,"type":1}}""",
+            """{"def":{"all":[4],"hints":"abbrev","levelParams":[],"name":4,"safety":"safe","type":2,"value":4}}""",
+        ];
+        string path = WriteExport("def.ndjson", withDefinition);
+
+        (int unlimited, _, _) = Run("--check-export", path);
+        Assert.Equal(CheckExport.ExitAccepted, unlimited);
+
+        (int exit, string output, _) = RunWith(variable, "1", "--check-export", path);
+        Assert.Equal(CheckExport.ExitDeclined, exit);
+        Assert.StartsWith("VERDICT   declined", LastLine(output), StringComparison.Ordinal);
+    }
+
+    // ---- internal faults ------------------------------------------------
+
+    [Theory]
+    [InlineData(typeof(InvalidOperationException))]
+    [InlineData(typeof(IndexOutOfRangeException))]
+    [InlineData(typeof(NullReferenceException))]
+    [InlineData(typeof(ArgumentException))]
+    public void A_fault_inside_the_checker_is_not_a_rejection(Type exceptionType)
+    {
+        CheckExport.BeforeDeclarationForTesting = name =>
+        {
+            if (name == "a")
+                throw (Exception)Activator.CreateInstance(exceptionType, "invariant broken for the test")!;
+        };
+
+        (int exit, string output, string error) = Run("--check-export", WriteExport("valid.ndjson", Valid));
+
+        Assert.Equal(70, exit);
+        Assert.Equal(CheckExport.ExitInternalError, exit);
+        AssertNoVerdict(output);
+
+        // The declaration is named, and the exception is printed with its type and stack.
+        Assert.Contains("INTERNAL ERROR", output, StringComparison.Ordinal);
+        Assert.Contains("while checking a (declaration 2 of 2)", output, StringComparison.Ordinal);
+        Assert.Contains(exceptionType.FullName!, error, StringComparison.Ordinal);
+        Assert.Contains("invariant broken for the test", error, StringComparison.Ordinal);
+        Assert.Contains("CheckExport.RunCore", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Running_out_of_memory_is_a_resource_stop_and_not_a_verdict()
+    {
+        CheckExport.BeforeDeclarationForTesting = name =>
+        {
+            // The runtime raises OutOfMemoryException itself for an array longer than any
+            // .NET array can be, which makes a real allocation failure without using memory.
+            if (name == "a") GC.KeepAlive(new byte[Array.MaxLength + 1L]);
+        };
+
+        (int exit, string output, string error) = Run("--check-export", WriteExport("valid.ndjson", Valid));
+
+        Assert.Equal(75, exit);
+        Assert.Equal(ResourceGuard.ResourceLimitExitCode, exit);
+        AssertNoVerdict(output);
+        Assert.Contains("reason=out-of-memory", error, StringComparison.Ordinal);
+        Assert.Contains("INCOMPLETE", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_fault_ends_the_run_at_the_faulting_declaration()
+    {
+        int seen = 0;
+        CheckExport.BeforeDeclarationForTesting = name =>
+        {
+            seen++;
+            if (name == "A") throw new InvalidOperationException("first declaration");
+        };
+
+        (int exit, _, _) = Run("--check-export", WriteExport("valid.ndjson", Valid));
+
+        Assert.Equal(CheckExport.ExitInternalError, exit);
+        Assert.Equal(1, seen);
+    }
+
+    // ---- input that cannot be read or is not an export ------------------
+
+    [Fact]
+    public void A_missing_input_file_exits_66_without_a_verdict()
+    {
+        (int exit, string output, string error) =
+            Run("--check-export", Path.Combine(_dir, "does-not-exist.ndjson"));
+
+        Assert.Equal(66, exit);
+        Assert.Equal(CheckExport.ExitNoInput, exit);
+        Assert.Contains("cannot read", error, StringComparison.Ordinal);
+        AssertNoVerdict(output);
+    }
+
+    [Fact]
+    public void A_directory_given_as_input_exits_66_without_a_verdict()
+    {
+        (int exit, string output, _) = Run("--check-export", _dir);
+
+        Assert.Equal(CheckExport.ExitNoInput, exit);
+        AssertNoVerdict(output);
+    }
+
+    [Fact]
+    public void Malformed_json_is_a_rejection()
+    {
+        (int exit, string output, _) =
+            Run("--check-export", WriteExport("bad.ndjson", Header, "{not json"));
+
+        Assert.Equal(1, exit);
+        Assert.StartsWith("REJECTED  the export is not well formed", LastLine(output), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_file_cut_inside_a_record_is_a_rejection()
+    {
+        string whole = string.Join('\n', Valid);
+        string path = Path.Combine(_dir, "cut.ndjson");
+        File.WriteAllText(path, whole[..(whole.Length - 20)]);
+
+        (int exit, string output, _) = Run("--check-export", path);
+
+        Assert.Equal(1, exit);
+        Assert.StartsWith("REJECTED  the export is not well formed", LastLine(output), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_unknown_format_version_is_declined()
+    {
+        string header = Header.Replace("\"format\":{\"version\":\"3.1.0\"}", "\"format\":{\"version\":\"9.0.0\"}", StringComparison.Ordinal);
+        (int exit, string output, _) = Run("--check-export", WriteExport("future.ndjson", header));
+
+        Assert.Equal(2, exit);
+        Assert.StartsWith("DECLINED  the export is in a format this checker does not read", LastLine(output), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_empty_file_is_declined_as_not_an_export_this_checker_reads()
+    {
+        (int exit, string output, _) = Run("--check-export", WriteExport("empty.ndjson"));
+
+        Assert.Equal(2, exit);
+        Assert.Contains("did not begin with a meta record", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_diagnostic_command_on_a_malformed_file_reports_it_instead_of_crashing()
+    {
+        (int exit, string output, _) =
+            Run("--show", WriteExport("bad.ndjson", Header, "{not json"), "A");
+
+        Assert.Equal(1, exit);
+        Assert.Contains("the export is not well formed", output, StringComparison.Ordinal);
+    }
+}

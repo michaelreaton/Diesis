@@ -46,6 +46,24 @@ public static class CheckExport
     /// </summary>
     public const int ExitDeclined = 2;
 
+    /// <summary>The command line was not understood (sysexits <c>EX_USAGE</c>). No verdict.</summary>
+    public const int ExitUsage = 64;
+
+    /// <summary>The input file could not be opened or read (sysexits <c>EX_NOINPUT</c>). No verdict.</summary>
+    public const int ExitNoInput = 66;
+
+    /// <summary>
+    /// The checker itself failed: an exception that is not one of the kernel's answers (sysexits
+    /// <c>EX_SOFTWARE</c>). No verdict, whatever had been checked before it.
+    /// </summary>
+    public const int ExitInternalError = 70;
+
+    /// <summary>
+    /// Called with each declaration's name just before it is checked. Tests use it to raise a
+    /// fault inside the per-declaration check, which no valid kernel path does on purpose.
+    /// </summary>
+    internal static Action<string>? BeforeDeclarationForTesting { get; set; }
+
     /// <summary>The verdict on a whole file, as a process exit code.</summary>
     /// <param name="rejected">
     /// Declarations found invalid while every earlier declaration had been checked. A failure
@@ -74,7 +92,7 @@ public static class CheckExport
         string? targetFuelText = null)
     {
         private readonly long? _targetWork = ParseTargetWork(targetWorkText);
-        private readonly int? _targetFuel = ParseTargetFuel(targetFuelText);
+        private readonly long? _targetFuel = ParseTargetFuel(targetFuelText);
 
         public IDisposable ApplyTargetWork(
             string declaration,
@@ -94,18 +112,18 @@ public static class CheckExport
 
         public IDisposable ApplyTargetFuel(
             string declaration,
-            Func<int> getFuelLimit,
-            Action<int> setFuelLimit)
+            Func<long> getFuelLimit,
+            Action<long> setFuelLimit)
         {
-            if (_targetFuel is not int targetFuel
+            if (_targetFuel is not long targetFuel
                 || !Matches(declaration))
             {
                 return NoopScope.Instance;
             }
 
-            int previous = getFuelLimit();
+            long previous = getFuelLimit();
             setFuelLimit(targetFuel);
-            return new RestoreScope<int>(previous, setFuelLimit);
+            return new RestoreScope<long>(previous, setFuelLimit);
         }
 
         public bool TryStop(
@@ -149,8 +167,8 @@ public static class CheckExport
                 ? value
                 : null;
 
-        private static int? ParseTargetFuel(string? text)
-            => int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int value)
+        private static long? ParseTargetFuel(string? text)
+            => long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long value)
                 && value > 0
                 ? value
                 : null;
@@ -333,11 +351,16 @@ public static class CheckExport
     /// This reserves address space, not memory: pages are committed only as the recursion
     /// reaches them.
     /// </para>
+    /// <para>
+    /// Whatever the worker throws is rethrown on the calling thread, where
+    /// <see cref="Program"/> turns it into an exit status. An exception left unhandled on the
+    /// worker would end the process with the runtime's own status and no explanation.
+    /// </para>
     /// </remarks>
     public static int Run(string path, int reportTop, IResourceBudget? resourceBudget = null)
     {
-        int exit = 1;
-        ResourceLimitException? resourceFailure = null;
+        int exit = ExitInternalError;
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
         var worker = new System.Threading.Thread(
             () =>
             {
@@ -345,19 +368,56 @@ public static class CheckExport
                 {
                     exit = RunCore(path, reportTop, resourceBudget);
                 }
-                catch (ResourceLimitException ex)
+                catch (Exception ex)
                 {
-                    resourceFailure = ex;
+                    failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
                 }
             },
             maxStackSize: int.MaxValue);
 
         worker.Start();
         worker.Join();
-        if (resourceFailure is not null)
-            throw resourceFailure;
+        failure?.Throw();
 
         return exit;
+    }
+
+    /// <summary>
+    /// An exception from inside the check of one declaration that is not one of the kernel's
+    /// answers: not a rejection (<see cref="TypeCheckException"/>, <see cref="InductiveException"/>),
+    /// not a declined declaration (<see cref="BudgetExceededException"/>), and not a resource
+    /// stop. It means the checker is broken, so the run ends without a verdict.
+    /// </summary>
+    internal sealed class CheckerFaultException(string declaration, int index, int count, Exception inner)
+        : Exception($"the checker failed while checking {declaration} (declaration {index} of {count})", inner)
+    {
+        public string Declaration { get; } = declaration;
+    }
+
+    /// <summary>Reports a fault in the checker itself. Never a verdict.</summary>
+    internal static int ReportInternalError(Exception ex, TextWriter output, TextWriter error)
+    {
+        string where = ex is CheckerFaultException fault
+            ? fault.Message
+            : "the checker failed outside the check of any declaration";
+        Exception cause = ex is CheckerFaultException { InnerException: { } inner } ? inner : ex;
+
+        output.WriteLine();
+        output.WriteLine($"INTERNAL ERROR  {where}: {cause.GetType().FullName}: {cause.Message}");
+        output.WriteLine("  This is a defect in the checker, not a verdict on the file. No verdict was reached.");
+        output.Flush();
+        error.WriteLine($"INTERNAL ERROR  {where}");
+        error.WriteLine(cause.ToString());
+        error.Flush();
+        return ExitInternalError;
+    }
+
+    /// <summary>The input could not be opened or read. Not a verdict on its contents.</summary>
+    internal static int ReportNoInput(string path, Exception ex, TextWriter error)
+    {
+        error.WriteLine($"diesis: cannot read {path}: {ex.Message}");
+        error.Flush();
+        return ExitNoInput;
     }
 
     /// <summary>The verdict on a file the reader would not load.</summary>
@@ -400,8 +460,41 @@ public static class CheckExport
                $"evictions {retained.Evictions:N0})";
     }
 
+    /// <summary>The ceilings a caller asked for in the environment. Null means none.</summary>
+    internal readonly record struct LimitSettings(long? Fuel, long? Work, long? CacheEntries);
+
+    /// <summary>
+    /// Reads <c>DIESIS_FUEL</c>, <c>DIESIS_WORK</c> and <c>DIESIS_CACHE</c>. Unset means no
+    /// ceiling. A value that is set and is not a positive integer is refused, because ignoring
+    /// it would run without the ceiling the caller believes is in force.
+    /// </summary>
+    internal static LimitSettings? ReadLimitSettings(TextWriter error)
+    {
+        bool ok = true;
+        long? Read(string variable, long max)
+        {
+            string? text = Environment.GetEnvironmentVariable(variable);
+            if (text is null) return null;
+            if (long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long value)
+                && value > 0 && value <= max)
+                return value;
+            error.WriteLine($"usage: {variable} must be a whole number from 1 to {max}, not '{text}'");
+            ok = false;
+            return null;
+        }
+
+        var settings = new LimitSettings(
+            Read("DIESIS_FUEL", long.MaxValue),
+            Read("DIESIS_WORK", long.MaxValue),
+            Read("DIESIS_CACHE", int.MaxValue));
+        return ok ? settings : null;
+    }
+
     private static int RunCore(string path, int reportTop, IResourceBudget? resourceBudget)
     {
+        if (ReadLimitSettings(Console.Error) is not { } limits)
+            return ExitUsage;
+
         string traced = Environment.GetEnvironmentVariable("DIESIS_TRACE") ?? "";
 
         Console.WriteLine($"Reading {path} ...");
@@ -423,6 +516,10 @@ public static class CheckExport
         catch (ExportFormatException ex)
         {
             return ReportUnreadable(ex);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return ReportNoInput(path, ex, Console.Error);
         }
         long readerAlloc = GC.GetTotalAllocatedBytes(false) - readerAlloc0;
         swRead.Stop();
@@ -476,31 +573,28 @@ public static class CheckExport
             ListCons = file.Names.FromParts("List", "cons"),
         });
 
-        if (Environment.GetEnvironmentVariable("DIESIS_FUEL") is { } fuelText
-            && int.TryParse(fuelText, out int fuelValue))
+        // Ceilings exist only when the caller asks for them (see TypeChecker.NoLimit).
+        if (limits.Fuel is long fuelValue)
         {
             tc.FuelPerDeclaration = fuelValue;
-            Console.WriteLine($"  fuel per declaration set to {fuelValue:N0}");
+            Console.WriteLine($"  step ceiling per declaration set to {fuelValue:N0} (DIESIS_FUEL)");
         }
 
         // A deterministic memo ceiling keeps one pathological declaration from committing an
         // unobserved dictionary resize. It is deliberately independent of host pressure so a
         // cache miss cannot change a logical verdict merely because the machine is different.
-        if (Environment.GetEnvironmentVariable("DIESIS_CACHE") is { } cacheText
-            && int.TryParse(cacheText, out int cacheValue) && cacheValue > 0)
+        if (limits.CacheEntries is long cacheValue)
         {
-            tc.CacheEntryLimit = cacheValue;
+            tc.CacheEntryLimit = (int)cacheValue;
             Console.WriteLine($"  term memo cache entry limit set to {cacheValue:N0}");
         }
 
-        // The traversal cap is a separate budget from fuel, and the two are easy to confuse: a
-        // declaration stopped by either is reported as "exceeded their fuel". Exposing it makes
-        // the difference testable without a rebuild, which is how the last one got attributed.
-        if (Environment.GetEnvironmentVariable("DIESIS_WORK") is { } workText
-            && long.TryParse(workText, out long workValue))
+        // The traversal ceiling is separate from the step ceiling: one step can drive a
+        // substitution over millions of nodes. A declaration stopped by either says which.
+        if (limits.Work is long workValue)
         {
             tc.MaxTraverseStepsPerDeclaration = workValue;
-            Console.WriteLine($"  traversal steps per declaration set to {workValue:N0}");
+            Console.WriteLine($"  traversal ceiling per declaration set to {workValue:N0} (DIESIS_WORK)");
         }
 
         // Tracing drills into the two terms a failure reported, and rollback discards exactly
@@ -658,6 +752,8 @@ public static class CheckExport
 
             try
             {
+                BeforeDeclarationForTesting?.Invoke(declarationName);
+
                 switch (decl)
                 {
                     case ExportedAxiom ax:
@@ -915,20 +1011,13 @@ public static class CheckExport
                 if (failures.Count < reportTop)
                     failures.Add((declarationName, Truncate(ex.Message) + "  <- " + TopFrame(ex)));
             }
-            catch (InvalidOperationException ex)
+            catch (Exception ex) when (ex is not (ResourceLimitException or OutOfMemoryException))
             {
-                failed++;
-                if (everythingBeforeWasChecked) rejected++;
-
-                declarationVerdict = DeclarationVerdict.Failed;
-                firstProblems.ReportFailure(
-                    declarationName,
-                    ex.Message,
-                    seen + 1,
-                    file.Declarations.Count);
-                Categorize(declarationName, ex.Message);
-                if (failures.Count < reportTop)
-                    failures.Add((declarationName, Truncate(ex.Message) + "  <- " + TopFrame(ex)));
+                // The kernel answers with the three exceptions above and nothing else. Anything
+                // else — an index out of range, a null reference, a broken invariant — says
+                // the checker is wrong, and counting it as a rejection would let a bug in the
+                // checker pass for a verdict on the file.
+                throw new CheckerFaultException(declarationName, seen + 1, file.Declarations.Count, ex);
             }
 
             tc.RollbackScratchPerDeclaration = previousRollback;
@@ -989,7 +1078,7 @@ public static class CheckExport
         Console.WriteLine($"Checked   {checkedOk,7:N0}   definitions, theorems and opaques verified");
         Console.WriteLine($"Assumed   {assumed,7:N0}   axioms, and the constants of nested inductive families");
         Console.WriteLine($"Failed    {failed,7:N0}");
-        Console.WriteLine($"Budget    {budget,7:N0}   exceeded their fuel");
+        Console.WriteLine($"Budget    {budget,7:N0}   declined: stack, numeral size, or a ceiling set for the run");
         Console.WriteLine($"Depth     {tc.MaxDefEqDepthSeen,7:N0}   deepest IsDefEq nesting");
         // Reported next to it because the two are unrelated and only one of them has ever been
         // the thing that ran out. Whnf nests through iota, projection and literal folding, none
@@ -1211,7 +1300,7 @@ public static class CheckExport
 
             Console.WriteLine($"Cross-check agreed   {agreed,6:N0}");
             Console.WriteLine($"Cross-check differed {disagreed,6:N0}");
-            Console.WriteLine($"Cross-check budget   {refBudget,6:N0}   exceeded the naive kernel's fuel");
+            Console.WriteLine($"Cross-check budget   {refBudget,6:N0}   stopped by the naive kernel's stack or the step ceiling");
             Console.WriteLine($"  in {swRef.Elapsed.TotalSeconds:F1}s");
             if (disagreements.Count > 0)
                 Console.WriteLine($"  e.g. {string.Join(", ", disagreements)}");
@@ -1249,7 +1338,7 @@ public static class CheckExport
             ExitRejected => $"VERDICT   rejected: {rejected:N0} declaration(s) are not valid",
             _ => "VERDICT   declined: " + string.Join(", ", new[]
                 {
-                    budget > 0 ? $"{budget:N0} ran out of budget" : null,
+                    budget > 0 ? $"{budget:N0} could not be finished (stack, numeral size, or a ceiling set for the run)" : null,
                     unsupportedInductives > 0
                         ? $"{unsupportedInductives:N0} nested inductive families were not checked" : null,
                     failed - rejected > 0

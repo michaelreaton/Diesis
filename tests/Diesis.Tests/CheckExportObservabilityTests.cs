@@ -126,7 +126,7 @@ public sealed class CheckExportObservabilityTests
             "AlgebraicGeometry.Scheme.Modules.toOpen_fromTilde*",
             output,
             targetFuelText: "500000000");
-        int fuelLimit = TypeChecker.DefaultFuel;
+        long fuelLimit = TypeChecker.NoLimit;
 
         using (stopper.ApplyTargetFuel(
             "AlgebraicGeometry.Scheme.Modules.toOpen_fromTilde\uD800_app",
@@ -239,14 +239,14 @@ public sealed class CheckExportObservabilityTests
             "Wanted.declaration",
             new StringWriter(),
             targetFuelText: "200000000");
-        int fuelLimit = TypeChecker.DefaultFuel;
+        long fuelLimit = TypeChecker.NoLimit;
 
         using (stopper.ApplyTargetFuel(
             "Earlier.declaration",
             () => fuelLimit,
             value => fuelLimit = value))
         {
-            Assert.Equal(TypeChecker.DefaultFuel, fuelLimit);
+            Assert.Equal(TypeChecker.NoLimit, fuelLimit);
         }
 
         using (stopper.ApplyTargetFuel(
@@ -257,7 +257,7 @@ public sealed class CheckExportObservabilityTests
             Assert.Equal(200_000_000, fuelLimit);
         }
 
-        Assert.Equal(TypeChecker.DefaultFuel, fuelLimit);
+        Assert.Equal(TypeChecker.NoLimit, fuelLimit);
     }
 
     [Fact]

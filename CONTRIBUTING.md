@@ -21,7 +21,7 @@ goes green forever. Nothing in a trusted computing base should be able to go qui
 |---|---|---|
 | `TreatWarningsAsErrors` — a warning fails the build | `Directory.Build.props` | every build, including CI |
 | `EnableNETAnalyzers`, `AnalysisLevel`, `EnforceCodeStyleInBuild` | `Directory.Build.props` | every build, including CI |
-| No `#pragma warning disable`, `[SuppressMessage]`, `<NoWarn>`, `<WarningsNotAsErrors>` | `scripts/check-no-suppressions.ps1` | CI, on every pull request and push to `main`. The build itself does not run it; run it yourself before pushing (see [Continuous integration](#continuous-integration)) |
+| No `#pragma warning disable`, `[SuppressMessage]`, `<NoWarn>`, `<WarningsNotAsErrors>`, `<WarningsAsMessages>`, `<MSBuildWarningsAsMessages>`, `<MSBuildWarningsNotAsErrors>`, or `-nowarn`/`-warnAsMessage` in a `.rsp` file | `scripts/check-no-suppressions.ps1` | CI, on every pull request and push to `main`. The build itself does not run it; run it yourself before pushing (see [Continuous integration](#continuous-integration)) |
 
 ```bash
 dotnet build -c Release Diesis.slnx
@@ -92,8 +92,9 @@ bash scripts/smoke-memory-ceiling.sh
 
 `-warnaserror` turns MSBuild's own warnings into errors as well, which `TreatWarningsAsErrors`
 does not. The smoke test runs the built CLI on a small fixture three times: with no memory
-ceiling, with a ceiling below what the process already uses (it must refuse, exit 70), and with a
-generous one (it must accept and report the ceiling).
+ceiling, with a ceiling below what the process already uses (it must refuse, exit 75), and with a
+generous one (it must accept and report the ceiling). It then checks the two statuses that are
+not verdicts and need no fixture: a usage error (64) and a missing input file (66).
 
 If you change the workflow, also run [`actionlint`](https://github.com/rhysd/actionlint) on it.
 

@@ -43,12 +43,13 @@ public sealed class TypeCheckException : Exception
     public TermRef Actual { get; }
 }
 
-/// <summary>Raised when checking exceeds its budget.</summary>
+/// <summary>Raised when checking a declaration cannot go on, so it gets no verdict.</summary>
 /// <remarks>
-/// Definitional equality in Lean is not decidable and reduction is not normalizing, so a
-/// budget is part of the interface rather than a safety net. Reporting exhaustion is a
-/// distinct answer from reporting inequality, and conflating them would manufacture
-/// disagreements against other kernels.
+/// Raised when the thread's stack runs out, when a numeral would break one of Lean's own size
+/// rules, and when a declaration reaches a step or traversal ceiling the caller asked for. There
+/// is no ceiling unless one is asked for: like Lean's kernel, the checker otherwise runs until it
+/// finishes or is stopped. Reporting exhaustion is a distinct answer from reporting inequality,
+/// and conflating them would manufacture disagreements against other kernels.
 /// </remarks>
 public class BudgetExceededException(string message) : Exception(message);
 
@@ -291,17 +292,20 @@ public sealed partial class TypeChecker
         if (next > highWater) highWater = next;
     }
 
-    private int _fuel;
+    private long _fuel;
 
     /// <summary>
-    /// Default logical-step budget per declaration.
+    /// The value of <see cref="FuelPerDeclaration"/> and <see cref="MaxTraverseStepsPerDeclaration"/>
+    /// that sets no ceiling, and their default.
     /// </summary>
     /// <remarks>
-    /// Mathlib's measured maximum through declaration 229,405 is 305,949,336 steps at
-    /// <c>CategoryTheory.Localization.Monoidal.instBraidedCategoryLocalizedMonoidal._proof_1</c>;
-    /// 350M retains 1.14x headroom while preserving a finite kernel verdict.
+    /// Lean's kernel has neither ceiling: it runs until it finishes, the stack or the memory runs
+    /// out, or the caller interrupts it. Until 10 December 2026 the defaults here were 350,000,000
+    /// steps and 32,000,000,000 node visits, values taken from the largest need seen so far rather
+    /// than from any rule. At a billion steps a second this value would take 292 years to reach,
+    /// so the counters are compared against it as against any other ceiling, at no extra cost.
     /// </remarks>
-    public const int DefaultFuel = 350_000_000;
+    public const long NoLimit = long.MaxValue;
 
     public TypeChecker(Env env, ExprArena arena, IResourceBudget? resourceBudget = null)
     {
@@ -310,14 +314,20 @@ public sealed partial class TypeChecker
         _lv = arena.Levels;
         _resourceBudget = resourceBudget;
         Subst.ResourceBudget = resourceBudget;
-        _fuel = DefaultFuel;
+        _fuel = FuelPerDeclaration;
     }
 
     public Env Environment => _env;
     public ExprArena Arena => _a;
 
-    /// <summary>Resets the budget. Call once per declaration, not per query.</summary>
-    public void ResetFuel(int fuel = DefaultFuel)
+    /// <summary>
+    /// Starts a declaration's step count afresh against <see cref="FuelPerDeclaration"/>. Call
+    /// once per declaration, not per query.
+    /// </summary>
+    public void ResetFuel() => ResetFuel(FuelPerDeclaration);
+
+    /// <summary>Starts the step count afresh against an explicit ceiling.</summary>
+    public void ResetFuel(long fuel)
     {
         _fuel = fuel;
         _traverseBase = Subst.TraverseSteps;
@@ -365,18 +375,16 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>
-    /// The budget each declaration starts with.
+    /// The most reduction and inference steps one declaration may take before it is declined.
     /// </summary>
     /// <remarks>
-    /// Settable so that exhaustion can be diagnosed rather than guessed at. A declaration that
-    /// passes at a higher budget was merely expensive; one that does not is reducing something
-    /// it should not be reducing, and raising the limit would only convert a reported
-    /// exhaustion into a longer run with the same outcome.
-    ///
-    /// The default is calibrated by <see cref="DefaultFuel"/> from the largest accepted
-    /// declaration in the authoritative Mathlib prefix rather than from an exhausted run.
+    /// <see cref="NoLimit"/> unless the caller sets a ceiling (<c>DIESIS_FUEL</c> in the driver).
+    /// A ceiling makes a run that would not end, or would end too late to be useful, finish with
+    /// "declined" instead; it is the caller's choice, because no value follows from the type
+    /// theory or from Lean's kernel. Every step is counted whether or not a ceiling is set: the
+    /// count is what the report and the SLOW lines show.
     /// </remarks>
-    public int FuelPerDeclaration { get; set; } = DefaultFuel;
+    public long FuelPerDeclaration { get; set; } = NoLimit;
 
     /// <summary>
     /// Discards reduction and equality caches after the environment has grown.
@@ -414,54 +422,32 @@ public sealed partial class TypeChecker
         FuelBurned++;
         _resourceBudget?.Check("type-check", FuelBurned);
         if (--_fuel < 0)
-            throw new BudgetExceededException("The type checker exceeded its budget.");
+            throw new BudgetExceededException("The type checker reached the step ceiling set for this run.");
 
         if (Subst.TraverseSteps - _traverseBase > MaxTraverseStepsPerDeclaration)
             throw new BudgetExceededException(
-                $"The type checker exceeded its traversal budget of " +
+                $"The type checker reached the traversal ceiling set for this run, " +
                 $"{MaxTraverseStepsPerDeclaration:N0} nodes.");
     }
 
     /// <summary>
-    /// Traversal nodes one declaration may visit before it is reported exhausted.
+    /// Traversal nodes one declaration may visit before it is declined.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The step budget counts calls to <see cref="Burn"/>, and one of those can drive a traversal
-    /// over hundreds of nodes. That makes it a poor measure of work, and worse, it neutralises
-    /// optimisation: a declaration that exhausts its budget spends exactly its budget, so making
-    /// one kind of step cheaper lets it do more of another rather than finishing sooner. A cache
-    /// that removed 39% of this kernel's <c>Burn</c> calls made the corpus <i>slower</i> for
-    /// exactly that reason.
+    /// <see cref="NoLimit"/> unless the caller sets a ceiling (<c>DIESIS_WORK</c> in the driver).
+    /// The step count of <see cref="FuelPerDeclaration"/> counts calls to <see cref="Burn"/>, and
+    /// one of those can drive a substitution over millions of nodes, so a ceiling on steps alone
+    /// does not bound the time a declaration takes; this one does. The two are reported with
+    /// different messages so that a declined declaration says which ceiling it reached.
     /// </para>
     /// <para>
-    /// The threshold is set from measurement, not taste. The most traversal any <b>accepted</b>
-    /// declaration in `Init` needs is 132,448,138 nodes and the runner-up needs 56,872,173, so a
-    /// billion leaves better than seven times the headroom. An earlier attempt at a work-aware
-    /// cap had to be abandoned because the worst accepted declaration then needed 27.5 billion —
-    /// the optimisations in this branch are what made this safe.
-    /// </para>
-    /// <para>
-    /// A billion was measured against `Init`, and the full `Lean` environment does not fit in it.
-    /// <c>Std.Tactic.BVDecide.BVExpr.bitblast.blastUdiv.denote_blastDivSubtractShift_q</c> needs
-    /// <b>3,298,101,166</b> steps — it bitblasts a division circuit, so it is enormous rather
-    /// than divergent, and it was the last declaration on either corpus that did not check. Its
-    /// cascade was another twenty.
-    /// </para>
-    /// <para>
-    /// 8 billion is 2.4x that. The headroom is deliberately tighter than elsewhere because this
-    /// limit costs time rather than memory when it is wrong in the generous direction: traversal
-    /// runs at roughly 17 million steps a second, so a genuinely divergent declaration spends
-    /// about eight minutes here before being stopped. That is the trade being made, and it is
-    /// the reason not to simply raise it further.
-    /// </para>
-    /// <para>
-    /// This limit and the fuel budget are both reported as "exceeded their fuel", which cost two
-    /// wrong attributions before the last one was found — 12x the fuel changed nothing, twice.
-    /// <c>DIESIS_WORK</c> exists so the two can be told apart without a rebuild.
+    /// Until 10 December 2026 the default was 32,000,000,000, chosen from the largest need seen
+    /// (3,298,101,166 nodes for one bit-blasting declaration in the <c>Lean</c> package) and not
+    /// from any rule.
     /// </para>
     /// </remarks>
-    public long MaxTraverseStepsPerDeclaration { get; set; } = 32_000_000_000;
+    public long MaxTraverseStepsPerDeclaration { get; set; } = NoLimit;
 
     /// <summary>Total budget consumed across the run.</summary>
     /// <remarks>
@@ -684,6 +670,11 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>Unfolds the constant at the head of an application spine, if delta permits.</summary>
+    /// <remarks>
+    /// Only with as many universe levels as the definition declares, as in Lean's
+    /// <c>unfold_definition_core</c>. Any other number leaves the term as it is, for inference to
+    /// reject; substituting would either throw or quietly drop the levels that do not fit.
+    /// </remarks>
     private bool TryUnfoldHead(ExprId e, out ExprId result)
     {
         result = default;
@@ -693,7 +684,8 @@ public sealed partial class TypeChecker
         if (_a.Kind(head) != ExprKind.Const) return false;
 
         ConstantInfo? c = _env.Find(_a.ConstName(head));
-        if (c is null || !c.IsDeltaCandidate) return false;
+        if (c is null || !c.IsDeltaCandidate || _a.ConstLevels(head).Length != c.LevelParams.Length)
+            return false;
 
         ExprId value = InstantiateConstLevels(c, head);
         result = Rebuild(value, in spine, 0);

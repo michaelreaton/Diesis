@@ -7,9 +7,11 @@ root = true
 # Directory.Build.props for the enforcement and CONTRIBUTING.md for the reasoning.
 #
 # What follows is NOT suppression. Suppression is silencing a finding about a
-# particular piece of code — a #pragma, a [SuppressMessage], a NoWarn — which
-# leaves the build green and the question unanswered. Those are prohibited and
-# scripts/check-no-suppressions.ps1 fails the build if any appears.
+# particular piece of code — a #pragma, a [SuppressMessage], a NoWarn, a
+# WarningsAsMessages — which leaves the build green and the question unanswered.
+# Those are prohibited: scripts/check-no-suppressions.ps1 reports any that
+# appears, and CI runs it on every pull request and push to main. The build
+# itself does not run it.
 #
 # This file instead chooses which rule SET applies to which kind of project, in
 # the open and with reasons. A rule written for shipped API surface is not

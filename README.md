@@ -37,15 +37,20 @@ dotnet test tests/Diesis.Tests -c Release
 dotnet src/Diesis.Cli/bin/Release/net11.0/diesis.dll --check-export <file.ndjson>
 ```
 
-The input must be `lean4export` format 3.1.0. The last line of output is
-`VERDICT accepted`, `rejected` or `declined`, and the exit code follows the Lean Kernel Arena's
-convention:
+The input must be `lean4export` format 3.1.0. When the check runs to its end, the last line of
+output is `VERDICT accepted`, `rejected` or `declined`, and the exit code follows the Lean Kernel
+Arena's convention. Every other outcome has a status from the `sysexits` range, so it cannot be
+read as a verdict, and prints no `VERDICT` line:
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Accepted: every declaration was checked. |
-| 1 | Rejected: a declaration is invalid, or the file is not a well-formed export. |
-| 2 | Declined: no verdict. A declaration ran into one of the limits below, or the format version is unknown. |
+| 1 | Rejected: the kernel found a declaration ill-typed, or the file is not a well-formed export (bad JSON, a record cut short). |
+| 2 | Declined: no verdict. A declaration ran into a limit the caller set or the stack (see below), or the file is not in a format this checker reads (unknown format version, no header). |
+| 64 | The command line was not understood. |
+| 66 | The input file could not be opened or read. |
+| 70 | Internal error: the checker itself failed. The declaration being checked and the exception are printed. A defect to report, never a verdict. |
+| 75 | The run stopped on memory: the ceiling set with `DIESIS_MEMORY_LIMIT_BYTES`, or the machine's. No verdict. (Until 10 December 2026 this was 70.) |
 
 ## Measured results
 
@@ -54,16 +59,20 @@ a shared and heavily loaded machine, so the times are upper bounds and not bench
 exports of Lean 4.36.0 libraries made with `lean4export` 3.1.0. The kernel measured is commit
 `f4e8214` unless a paragraph says otherwise.
 
-**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 464 passed, 0 failed.
+**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 464 passed, 0 failed. After the
+changes of the evening of 10 December 2026 (no default step limits, exit statuses, level counts in
+unfolding): 514 passed, 0 failed.
 
 **Lean Kernel Arena tests.** The [Arena](https://arena.lean-lang.org/) publishes 278 tests and
 each checker's result on them. 268 were run here with a time limit of 180 seconds each: the
 downloadable test archive plus the corner cases built from the Arena's repository. The other
-columns are the Arena's own published results of 10 December 2026 for the same 268 tests.
+columns are the Arena's own published results of 10 December 2026 for the same 268 tests. The
+Diesis row is the kernel without default step limits (evening of 10 December 2026); "Error" for
+it, as for Lean's kernel, is the time limit.
 
 | Checker | Correct | Wrong | Declined | Error | Tests where either answer is right |
 |---|---|---|---|---|---|
-| **Diesis** | 237 | 0 | 3 | 0 | 28 |
+| **Diesis** | 237 | 0 | 0 | 3 | 28 |
 | Lean's kernel (`official`) | 238 | 0 | 0 | 2 | 28 |
 | `tenet` | 238 | 0 | 0 | 0 | 30 |
 | `nanoda` | 234 | 0 | 4 | 2 | 28 |
@@ -72,15 +81,19 @@ columns are the Arena's own published results of 10 December 2026 for the same 2
 | `con-leche` | 230 | 0 | 8 | 0 | 30 |
 
 "Wrong" means accepting a file that must be rejected or rejecting one that must be accepted.
-Diesis does neither on these tests. On 3 it gives no verdict:
+Diesis does neither on these tests. On 3 it gives no answer within 180 seconds:
 
-- `perf/magma-list-deep-n36`, a valid file, stopped by the step budget after about two minutes.
-  With the budget lifted Diesis accepted it in 328 seconds; Lean's kernel takes 68 seconds on the
-  Arena.
+- `perf/magma-list-deep-n36`, a valid file. Without a time limit Diesis accepted it in 281
+  seconds (892,128,063 reduction steps, 1.3 GB peak resident memory). The Arena allows this test
+  360 seconds; Lean's kernel takes 68 seconds there. Until the step limit was removed it was
+  declined after 350,000,000 steps.
 - two corner cases where either answer is right, `corner-cases/eta-struct-major-no-whnf` and
   `corner-cases/eta-struct-major-and-no-whnf`. Diesis reduces a recursor's major premise to weak
   head normal form before trying structure eta on it, as Lean 4.36's kernel does, and that
-  reduction does not end on these files. Lean's kernel times out on both on the Arena.
+  reduction does not end on these files. Lean's kernel times out on both on the Arena. Run for
+  ten minutes each, Diesis kept one core busy at a steady 51 MB resident memory, so it runs until
+  it is stopped and its memory does not grow. Until the step limit was removed both were
+  declined.
 
 Against commit `b34260c` on the same day, six tests went from no verdict to the right answer
 (`perf/magma-list-deep-n21`, `perf/unfold-before-literal-fallback`, `perf/ite-taken-branch-bad`,
@@ -101,7 +114,10 @@ their recursors, 585 are identical to the exported ones and 22 differ in form an
 definitionally equal. 149 seconds wall clock, 168 seconds of CPU time and 518 MiB peak resident
 memory. At `b34260c` the same run took 261 seconds, 284 seconds of CPU and 960 MiB; the kernel's
 deterministic work counters went from 285,238,247 to 233,157,063 reduction steps and from
-663,692,074 to 501,548,323 substitution node visits.
+663,692,074 to 501,548,323 substitution node visits. Without the default step limits (evening of
+10 December 2026) the result and both counters are unchanged; run side by side with the kernel
+before the change, both took 3 minutes 7 seconds and 189 seconds of CPU on the loaded machine
+(458 and 488 MiB peak resident memory).
 
 **Mathlib, Lean 4.36.0** (721,845 declarations, Mathlib revision `fc4f59e5`, the Arena's). Not
 yet completed. A run was in progress when this was written; the result will be added here,
@@ -113,15 +129,17 @@ an earlier kernel and are kept as history.
 
 ## Known gaps
 
-**Limits that can change a verdict.** The kernel stops a declaration that exceeds a step budget
-(350,000,000 reduction steps, 32,000,000,000 substitution node visits). These two values were
-chosen from the largest need observed, not derived from anything, and Lean's kernel has no
-counterpart: it runs until it finishes or is interrupted. A declaration stopped by them is
-reported as undecided, never as accepted or rejected, but they decide what Diesis can finish, as
-`perf/magma-list-deep-n36` above shows. The complete table, with what each limit is based on, is
-in [docs/design.md](docs/design.md#8-limits). Recursion depth is bounded by the actual stack of the
-checking thread, the largest the .NET thread API accepts (2 GiB), and numerals by Lean's own rule
-of 128 MB.
+**No limit on how long a declaration may take.** Like Lean's kernel, Diesis runs a declaration
+until it is decided, the stack or the memory runs out, or the caller stops it. A file whose check
+does not end therefore runs until it is stopped. Until 10 December 2026 the kernel declined any
+declaration that took more than 350,000,000 reduction steps or 32,000,000,000 substitution node
+visits, and any universe comparison that took more than 1,048,576 steps; those values were taken
+from the largest need seen, not from any rule, and are gone. A caller who wants a declaration cut
+short can still ask for it with `DIESIS_FUEL` (steps) or `DIESIS_WORK` (node visits): a
+declaration that reaches the ceiling is declined, never accepted or rejected. Recursion depth is
+bounded by the actual stack of the checking thread, the largest the .NET thread API accepts
+(2 GiB), and numerals by Lean's own rule of 128 MB; a declaration that reaches either is declined.
+The complete table is in [docs/design.md](docs/design.md#8-limits).
 
 **The unfolding strategy follows Lean's.** Since commit `2f3bc49` (10 December 2026) definitional
 equality applies its rules in the order of Lean 4.36's `is_def_eq_core` and lazy delta reduction,

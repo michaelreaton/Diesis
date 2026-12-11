@@ -8,13 +8,22 @@
   warning because it is invisible: the build is green and the question the analyzer asked has been
   answered by nobody.
 
-  This is the enforcement for the second half. It looks for the four mechanisms that silence a
-  finding about specific code:
+  This is the enforcement for the second half. It looks for the mechanisms that silence a finding
+  about specific code:
 
-    #pragma warning disable    - silences a region of a file
-    [SuppressMessage]          - silences a member
-    <NoWarn>                   - silences a project
-    <WarningsNotAsErrors>      - demotes an error back to a warning nobody reads
+    #pragma warning disable           - silences a region of a file
+    [SuppressMessage]                 - silences a member
+    <NoWarn>                          - silences a project
+    <WarningsNotAsErrors>             - demotes an error back to a warning nobody reads
+    <WarningsAsMessages>              - demotes a compiler warning to a message nobody reads
+    <MSBuildWarningsAsMessages>       - the same for MSBuild's own warnings
+    <MSBuildWarningsNotAsErrors>      - keeps an MSBuild warning from failing a -warnaserror build
+    -nowarn / -warnAsMessage          - the command-line forms, in a response (.rsp) file
+
+  MSBuild settings are looked for in project files, .props and .targets files alike, since any
+  of them can set a property for the whole build.
+
+  It runs in CI on every pull request and push to main (.github/workflows/ci.yml).
 
   It deliberately does NOT flag .editorconfig severity settings. Those choose which rule SET
   applies to which kind of project, which is a policy decision made in the open with a stated
@@ -27,12 +36,15 @@
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 
+$msbuildProperties = '<(NoWarn|WarningsNotAsErrors|WarningsAsMessages|MSBuildWarningsAsMessages|MSBuildWarningsNotAsErrors)\b'
+
 $patterns = @(
     @{ Name = '#pragma warning disable'; Regex = '#pragma\s+warning\s+disable'; Glob = '*.cs' }
     @{ Name = '[SuppressMessage]';       Regex = 'SuppressMessage';             Glob = '*.cs' }
-    @{ Name = '<NoWarn>';                Regex = '<NoWarn>';                    Glob = '*.*proj' }
-    @{ Name = '<WarningsNotAsErrors>';   Regex = '<WarningsNotAsErrors>';       Glob = '*.*proj' }
-    @{ Name = '<NoWarn> in props';       Regex = '<NoWarn>';                    Glob = '*.props' }
+    @{ Name = 'MSBuild property';        Regex = $msbuildProperties;            Glob = '*.*proj' }
+    @{ Name = 'MSBuild property';        Regex = $msbuildProperties;            Glob = '*.props' }
+    @{ Name = 'MSBuild property';        Regex = $msbuildProperties;            Glob = '*.targets' }
+    @{ Name = 'response-file switch';    Regex = '(^|\s)[-/](nowarn|warnasmessage)\b'; Glob = '*.rsp' }
 )
 
 $found = @()

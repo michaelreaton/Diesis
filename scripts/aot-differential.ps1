@@ -12,9 +12,9 @@
   reported side by side rather than diffed.
 
   The checker exits 0 when it accepts the export, 1 when it rejects it and 2 when it declines to
-  give a verdict. All three are answers, and all three are compared. Any other exit code (70 is
-  the optional memory ceiling), or a run stopped by -TimeoutSeconds, means a run did not finish,
-  and nothing is compared for that export.
+  give a verdict. All three are answers, and all three are compared. Any other exit code (64
+  usage, 66 unreadable input, 70 internal error, 75 out of memory), or a run stopped by
+  -TimeoutSeconds, means a run did not finish, and nothing is compared for that export.
 
   Both builds are made from the working tree on every invocation, so the two always come from the
   same source: the JIT build into artifacts/jit, the NativeAOT build into artifacts/aot/<rid>.

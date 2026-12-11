@@ -89,7 +89,17 @@ internal sealed class ResourceGuardBudget(
 /// </remarks>
 public static class ResourceGuard
 {
-    public const int ResourceLimitExitCode = 70;
+    /// <summary>
+    /// The run stopped on memory, either the requested ceiling or the machine's own, and gave no
+    /// verdict.
+    /// </summary>
+    /// <remarks>
+    /// sysexits <c>EX_TEMPFAIL</c>: neither the input nor the checker is at fault, and the same
+    /// run can finish with more memory. Until 10 December 2026 this was 70, which sysexits
+    /// reserves for an internal software error; that status now means exactly that
+    /// (<see cref="CheckExport.ExitInternalError"/>), so the two can be told apart.
+    /// </remarks>
+    public const int ResourceLimitExitCode = 75;
     public const string MemoryLimitEnvironmentVariable = "DIESIS_MEMORY_LIMIT_BYTES";
 
     private const uint JobObjectExtendedLimitInformationClass = 9;
@@ -165,6 +175,18 @@ public static class ResourceGuard
             $"RESOURCE-LIMIT phase={exception.Phase} progress={exception.Progress} " +
             $"currentBytes={exception.CurrentBytes} limitBytes={exception.LimitBytes} " +
             $"reason={exception.Reason}");
+        error.WriteLine("INCOMPLETE: no logical verdict was produced for the resource-limited run");
+        error.Flush();
+    }
+
+    /// <summary>Reports that the runtime could not allocate, in the same form as a ceiling stop.</summary>
+    public static void ReportOutOfMemory(OutOfMemoryException exception, TextWriter error)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        ArgumentNullException.ThrowIfNull(error);
+        error.WriteLine(
+            $"RESOURCE-LIMIT phase=allocation progress=0 currentBytes={System.Environment.WorkingSet} " +
+            $"limitBytes=0 reason=out-of-memory: {exception.Message}");
         error.WriteLine("INCOMPLETE: no logical verdict was produced for the resource-limited run");
         error.Flush();
     }

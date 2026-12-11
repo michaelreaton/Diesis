@@ -24,9 +24,11 @@
         AnalysisLevel           - latest-recommended, see below
         EnforceCodeStyleInBuild - style rules are reported at build, not only in an IDE
 
-      NoWarn, WarningsNotAsErrors, #pragma warning disable and [SuppressMessage] are prohibited.
-      scripts/check-no-suppressions.ps1 reports any that appears. The build does not run that
-      script; it is run by hand (see CONTRIBUTING.md).
+      NoWarn, WarningsNotAsErrors, WarningsAsMessages, MSBuildWarningsAsMessages,
+      MSBuildWarningsNotAsErrors, #pragma warning disable and [SuppressMessage] are prohibited.
+      scripts/check-no-suppressions.ps1 reports any that appears. The build itself does not run
+      that script; CI runs it on every pull request and push to main, and it can be run by hand
+      (see CONTRIBUTING.md).
 
       On the level: `latest-all` was tried and is wrong here, for a reason worth recording.
       It enables CA1028, which asks that every enum be backed by Int32. BinderInfo, ExprKind and

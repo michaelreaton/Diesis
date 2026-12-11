@@ -26,15 +26,6 @@ public enum LevelTraits : byte
     HasMVar = 1 << 1,
 }
 
-/// <summary>Raised when a level comparison exceeds its budget.</summary>
-/// <remarks>
-/// Not a safety net. Complete <c>imax</c> case-splitting branches two ways per distinct
-/// parameter in an <c>imax</c> position, so the search is exponential in the worst case and
-/// a budget is part of the interface, exactly as it is for definitional equality. It is a
-/// <see cref="BudgetExceededException"/>, so a declaration that meets it gets no verdict.
-/// </remarks>
-public sealed class LevelBudgetExceededException(string message) : BudgetExceededException(message);
-
 /// <summary>
 /// Hash-consed universe levels, with normalization and the decidable <c>&lt;=</c>.
 /// </summary>
@@ -63,9 +54,6 @@ public sealed class LevelArena
     private readonly List<LNode> _nodes = new();
     private readonly Dictionary<Key, LevelId> _intern = new();
     private readonly Dictionary<int, LevelId> _normalCache = new();
-
-    /// <summary>Default budget for a single <see cref="Leq"/> call, in case-split steps.</summary>
-    public const int DefaultBudget = 1 << 20;
 
     public static readonly LevelId Zero = new(0);
 
@@ -408,25 +396,28 @@ public sealed class LevelArena
     // ---- comparison ------------------------------------------------------
 
     /// <summary>Decides <c>a &lt;= b</c> for all assignments of the universe parameters.</summary>
-    public bool Leq(LevelId a, LevelId b, int budget = DefaultBudget)
-    {
-        int fuel = budget;
-        return LeqCore(Normalize(a), Normalize(b), 0, ref fuel);
-    }
+    /// <remarks>
+    /// Complete <c>imax</c> case-splitting branches two ways per distinct parameter in an
+    /// <c>imax</c> position, so the search is exponential in that number in the worst case. It
+    /// always ends (each split removes an <c>imax</c> and adds none), and it is not cut off: a
+    /// step limit of 1,048,576 per comparison, which no rule called for, was removed on
+    /// 10 December 2026. The recursion is bounded by the thread's stack, and running out of it
+    /// declines the declaration, as everywhere else in the kernel.
+    /// </remarks>
+    public bool Leq(LevelId a, LevelId b) => LeqCore(Normalize(a), Normalize(b), 0);
 
     /// <summary>Decides <c>a = b</c> for all assignments, i.e. <c>a &lt;= b</c> and <c>b &lt;= a</c>.</summary>
-    public bool Equiv(LevelId a, LevelId b, int budget = DefaultBudget)
-        => Leq(a, b, budget) && Leq(b, a, budget);
+    public bool Equiv(LevelId a, LevelId b) => Leq(a, b) && Leq(b, a);
 
     /// <summary>True when <paramref name="l"/> is non-zero under every assignment.</summary>
     public bool IsDefinitelyNotZero(LevelId l) => Leq(Literal(1), l);
 
     /// <summary>Decides <c>l &lt;= r + diff</c>. Both arguments must already be normalized.</summary>
-    private bool LeqCore(LevelId l, LevelId r, int diff, ref int fuel)
+    private bool LeqCore(LevelId l, LevelId r, int diff)
     {
-        if (--fuel < 0)
-            throw new LevelBudgetExceededException(
-                "Level comparison exceeded its budget; the imax case split did not converge.");
+        if (!System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            throw new BudgetExceededException(
+                "Level comparison ran out of stack space: the levels are too deeply nested for this thread.");
 
         if (l == r && diff >= 0)
             return true;
@@ -441,7 +432,7 @@ public sealed class LevelArena
         // branch alone holds. It only holds once you know whether u is zero, which is
         // exactly what the split establishes. Found by the semantic-model property test.
         if (TryFindSplitParam(l, out LevelId param) || TryFindSplitParam(r, out param))
-            return SplitOn(param, l, r, diff, ref fuel);
+            return SplitOn(param, l, r, diff);
 
         // From here neither side contains an imax at all.
         LevelKind kl = Kind(l), kr = Kind(r);
@@ -456,21 +447,21 @@ public sealed class LevelArena
 
         // Strip successors into the offset.
         if (kl == LevelKind.Succ)
-            return LeqCore(ChildA(l), r, diff - 1, ref fuel);
+            return LeqCore(ChildA(l), r, diff - 1);
         if (kr == LevelKind.Succ)
-            return LeqCore(l, ChildA(r), diff + 1, ref fuel);
+            return LeqCore(l, ChildA(r), diff + 1);
 
         // max a b <= r  iff  a <= r and b <= r.
         if (kl == LevelKind.Max)
-            return LeqCore(ChildA(l), r, diff, ref fuel)
-                && LeqCore(ChildB(l), r, diff, ref fuel);
+            return LeqCore(ChildA(l), r, diff)
+                && LeqCore(ChildB(l), r, diff);
 
         // l <= max a b  is implied by  l <= a  or  l <= b.  Sound here because the left
         // side is atomic at this point: max on the left and imax on either side are both
         // already handled above.
         if (kr == LevelKind.Max)
-            return LeqCore(l, ChildA(r), diff, ref fuel)
-                || LeqCore(l, ChildB(r), diff, ref fuel);
+            return LeqCore(l, ChildA(r), diff)
+                || LeqCore(l, ChildB(r), diff);
 
         // Atoms.
         if (kl is LevelKind.Param or LevelKind.MVar && kr is LevelKind.Param or LevelKind.MVar)
@@ -531,19 +522,19 @@ public sealed class LevelArena
         }
     }
 
-    private bool SplitOn(LevelId param, LevelId l, LevelId r, int diff, ref int fuel)
+    private bool SplitOn(LevelId param, LevelId l, LevelId r, int diff)
     {
         // Case 1: the parameter is zero.
         LevelId l0 = Normalize(Substitute(l, param, Zero));
         LevelId r0 = Normalize(Substitute(r, param, Zero));
-        if (!LeqCore(l0, r0, diff, ref fuel))
+        if (!LeqCore(l0, r0, diff))
             return false;
 
         // Case 2: the parameter is a successor, hence non-zero.
         LevelId s = Succ(param);
         LevelId l1 = Normalize(Substitute(l, param, s));
         LevelId r1 = Normalize(Substitute(r, param, s));
-        return LeqCore(l1, r1, diff, ref fuel);
+        return LeqCore(l1, r1, diff);
     }
 
     // ---- diagnostics -----------------------------------------------------
