@@ -66,7 +66,9 @@ public sealed class ConstantInfo
 
     /// <summary>
     /// The height of a regular definition: the one its declaration states when it states one,
-    /// otherwise one more than the greatest height among the constants it references.
+    /// otherwise one more than the greatest height among the constants it references. Zero for
+    /// a theorem, an opaque constant, an axiom and a definition whose hint is not regular, for
+    /// which it is never read.
     /// </summary>
     /// <remarks>
     /// Lazy delta unfolds the taller of two regular definitions first, and both at once when

@@ -1501,9 +1501,13 @@ public sealed partial class TypeChecker
             long a3 = GC.GetAllocatedBytesForCurrentThread();
             // The height only orders unfolding, so the one the declaration came with is used
             // as it is: a wrong one can cost time, or leave a true equation undecided, and
-            // cannot make a false one hold.
+            // cannot make a false one hold. It is read only for a regular definition (see
+            // CompareHints), so it is computed only for one that came without it. A theorem
+            // or opaque constant used to have it computed too, by a walk over its whole value
+            // that was 12 GB of the 66 GB allocated over Mathlib, for a number never read.
             uint height = hintHeight
-                ?? (value is { } hv ? _env.HeightOf(_a, type, hv) : _env.HeightOf(_a, type));
+                ?? (kind != ConstantKind.Definition || reducibility != ReducibilityKind.Regular ? 0u
+                    : value is { } hv ? _env.HeightOf(_a, type, hv) : _env.HeightOf(_a, type));
             AllocHeight += GC.GetAllocatedBytesForCurrentThread() - a3;
             long a4 = GC.GetAllocatedBytesForCurrentThread();
             var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);

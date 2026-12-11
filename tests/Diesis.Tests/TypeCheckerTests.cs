@@ -482,6 +482,26 @@ public sealed class TypeCheckerTests
         Assert.True(l3.Height > l2.Height);
     }
 
+    [Fact]
+    public void Only_a_regular_definition_is_given_a_height()
+    {
+        // Lazy delta reads a height only when both constants are regular definitions; anything
+        // else counts as opaque there. So nothing else has one computed, and a definition above
+        // a theorem is as tall as Lean's get_max_height makes it, which counts definitions only.
+        var f = new Fixture();
+        f.Axiom("A", f.Prop);
+        f.Axiom("ha", f.C("A"));
+        ConstantInfo l1 = f.Def("l1", f.C("A"), f.C("ha"));
+        ConstantInfo l2 = f.Def("l2", f.C("A"), f.C("l1"));
+
+        ConstantInfo t = f.Thm("t", f.C("A"), f.C("l2"));
+        ConstantInfo above = f.Def("above", f.C("A"), f.C("t"));
+
+        Assert.Equal(0u, t.Height);
+        Assert.True(l2.Height > l1.Height);
+        Assert.Equal(1u, above.Height);
+    }
+
     // ---- end to end ------------------------------------------------------
 
     [Fact]
