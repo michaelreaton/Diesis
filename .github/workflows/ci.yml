@@ -1,0 +1,155 @@
+name: CI
+
+# What runs when (CONTRIBUTING.md has the same commands for running locally):
+#
+#   pull request          Check (Linux): suppression and workflow checks, build with warnings as
+#                         errors, unit tests, CLI smoke test. The one required check.
+#   push to main          Check (Linux), then Check (Windows) and Check (macOS) after it passes.
+#   manual dispatch       Check (Linux), and Windows and macOS unless `platforms` is `linux`.
+#                         Use it on a branch before merging a change that depends on the system.
+#
+# A change that touches only documentation (the list is in .github/scripts/classify-changes.sh)
+# still gets Check (Linux), so the required check always reports, but it skips every step after
+# the classification and starts no other job. Nothing here publishes, packages or uses a secret.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: 'Systems to check'
+        type: choice
+        options: [all, linux]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+
+jobs:
+  linux:
+    name: Check (Linux)
+    runs-on: ubuntu-latest
+    # Measured in December 2026 on a heavily loaded development machine: restore 3 s, build 34 s,
+    # unit suite 16 s (25 s of CPU). A hosted runner is slower but not twenty times so. The limit
+    # stops a test or smoke run that never terminates from holding a runner for the default six
+    # hours.
+    timeout-minutes: 20
+    outputs:
+      build: ${{ steps.changes.outputs.build }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A pull request is checked out as its merge commit, whose first parent is the base, so
+          # depth 2 is enough to diff it. A push is diffed against the previous head of the branch,
+          # which can be any number of commits back.
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
+          persist-credentials: false
+
+      - name: Decide whether the change needs the build
+        id: changes
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            pull_request)
+              bash .github/scripts/classify-changes.sh HEAD^1 HEAD ;;
+            push)
+              if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+                bash .github/scripts/classify-changes.sh "$BEFORE" HEAD
+              else
+                echo "previous head '$BEFORE' is not in the history; checking everything"
+                echo "build=true" >> "$GITHUB_OUTPUT"
+              fi ;;
+            *)
+              echo "build=true" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: Verify workflow concurrency
+        if: steps.changes.outputs.build == 'true'
+        run: python3 .github/scripts/check-workflow-concurrency.py
+
+      - name: Check for warning suppressions
+        if: steps.changes.outputs.build == 'true'
+        shell: pwsh
+        run: ./scripts/check-no-suppressions.ps1
+
+      - name: Set up .NET
+        if: steps.changes.outputs.build == 'true'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        if: steps.changes.outputs.build == 'true'
+        run: dotnet restore Diesis.slnx -warnaserror
+
+      - name: Build Release with warnings as errors
+        if: steps.changes.outputs.build == 'true'
+        run: dotnet build Diesis.slnx -c Release --no-restore -warnaserror
+
+      - name: Unit tests
+        if: steps.changes.outputs.build == 'true'
+        run: dotnet test tests/Diesis.Tests/Diesis.Tests.csproj -c Release --no-build --logger "console;verbosity=minimal"
+
+      - name: Smoke the CLI and its optional memory ceiling
+        if: steps.changes.outputs.build == 'true'
+        run: bash scripts/smoke-memory-ceiling.sh
+
+  platforms:
+    name: Check (${{ matrix.system }})
+    needs: linux
+    if: >-
+      needs.linux.outputs.build == 'true'
+      && (github.event_name == 'push' || inputs.platforms == 'all')
+    runs-on: ${{ matrix.runner }}
+    # Same reasoning as the Linux job, with more room because hosted Windows and macOS runners are
+    # slower. While the repository is private, a macOS minute counts as ten Linux minutes.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Hosted runners unless the repository variable names another runner label.
+          - system: Windows
+            runner: ${{ vars.CI_WINDOWS_RUNNER || 'windows-latest' }}
+          - system: macOS
+            runner: ${{ vars.CI_MACOS_RUNNER || 'macos-latest' }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore Diesis.slnx -warnaserror
+
+      - name: Build Release with warnings as errors
+        run: dotnet build Diesis.slnx -c Release --no-restore -warnaserror
+
+      - name: Unit tests
+        run: dotnet test tests/Diesis.Tests/Diesis.Tests.csproj -c Release --no-build --logger "console;verbosity=minimal"
+
+      - name: Smoke the CLI and its optional memory ceiling
+        shell: bash
+        run: bash scripts/smoke-memory-ceiling.sh
