@@ -355,6 +355,43 @@ public sealed class ExprArenaTests
             Assert.Equal(kept[i], Shape(a, names, levels, i));
     }
 
+    /// <summary>
+    /// The rollback above discards more than a quarter of what it keeps and so rebuilds the
+    /// table; this one discards less and deletes entry by entry, the path most declarations
+    /// take. Deleting the wrong slot, or none, shows here as a kept term minted again under a
+    /// new id, a discarded term that cannot be rebuilt in the space it had, or a binder name
+    /// that survives its binder.
+    /// </summary>
+    [Fact]
+    public void Small_rollback_deletes_exactly_the_discarded_entries()
+    {
+        var (a, levels, names) = Setup();
+        var kept = new ExprId[20_000];
+        for (int i = 0; i < kept.Length; i++) kept[i] = Shape(a, names, levels, i);
+        ExprId keptBinder = a.Lam(names.FromParts("kept"), a.Sort(LevelArena.Zero), a.BVar(0));
+
+        ExprArena.ArenaMark mark = a.Mark();
+        int atMark = a.Count;
+        for (int i = 100_000; i < 102_000; i++) Shape(a, names, levels, i);
+        ExprId discardedBinder = a.Lam(names.FromParts("old"), a.Sort(LevelArena.Zero), a.BVar(1));
+        int scratch = a.Count - atMark;
+        Assert.True(scratch < atMark / 4, "the test must take the entry-by-entry path");
+
+        a.RollbackTo(mark);
+        Assert.Equal(atMark, a.Count);
+
+        for (int i = 0; i < kept.Length; i++)
+            Assert.Equal(kept[i], Shape(a, names, levels, i));
+        Assert.Equal(atMark, a.Count);
+        Assert.Equal("kept", names.Format(a.BinderName(keptBinder)));
+
+        for (int i = 100_000; i < 102_000; i++) Shape(a, names, levels, i);
+        ExprId rebuiltBinder = a.Lam(names.FromParts("new"), a.Sort(LevelArena.Zero), a.BVar(1));
+        Assert.Equal(scratch, a.Count - atMark);
+        Assert.Equal(discardedBinder, rebuiltBinder);
+        Assert.Equal("new", names.Format(a.BinderName(rebuiltBinder)));
+    }
+
     [Fact]
     public void Rebuilding_a_rolled_back_term_reuses_the_slot_rather_than_growing()
     {

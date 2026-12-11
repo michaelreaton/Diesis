@@ -837,18 +837,26 @@ public sealed class ExprArena
         if (largeRollback)
         {
             RebuildInternFrom(mark.Nodes);
+            for (uint id = (uint)mark.Nodes; id < (uint)_count; id++)
+                if (At(id).Tag is ExprKind.Lam or ExprKind.ForallE or ExprKind.LetE) _binderNames.Remove(id);
         }
         else
         {
             for (uint id = (uint)mark.Nodes; id < (uint)_count; id++)
             {
                 ref readonly Node n = ref At(id);
-                uint slot = Probe(n.Tag, n.Binder, n.A, n.B, n.C, out bool found);
-                if (found && _internSlots[slot] == id + 1) DeleteSlot(slot);
+                // The slot holds exactly id + 1, so it is found by reading slots alone. A
+                // content probe would also read every node it passes, each at a random address.
+                uint slot = Hash(n.Tag, n.Binder, n.A, n.B, n.C) & _internMask;
+                uint entry;
+                while ((entry = _internSlots[slot]) != id + 1 && entry != 0)
+                    slot = (slot + 1) & _internMask;
+                if (entry != 0) DeleteSlot(slot);
+
+                // Only binders have names.
+                if (n.Tag is ExprKind.Lam or ExprKind.ForallE or ExprKind.LetE) _binderNames.Remove(id);
             }
         }
-
-        for (uint id = (uint)mark.Nodes; id < (uint)_count; id++) _binderNames.Remove(id);
 
         _rollbackMarks.Add(mark.Nodes);
 
