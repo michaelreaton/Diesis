@@ -284,7 +284,9 @@ POSIX address-space limit.
 
 `Diesis.Ref` re-implements reduction, inference and definitional equality in the plainest way: no
 memoisation, no lazy delta (both sides are fully reduced and then compared), no built-in arithmetic
-(a numeral is expanded to constructors), and no string literal expansion. It shares the arena, the
+(a numeral is turned into a constructor one step at a time, `n + 1` into `Nat.succ n`, as Lean's
+`nat_lit_to_constructor` does), and no string literal expansion. It has no step limit unless the
+caller passes one to `ResetFuel`; its recursion is bounded by the stack. It shares the arena, the
 environment and the metadata Core derived from inductive declarations: constructor and recursor
 tables, which types are structures, the quotient positions. It can therefore catch a wrong fast path
 in Core. It cannot catch a wrong recursor, or a rule both checkers misread.
@@ -295,7 +297,7 @@ It is run in three places:
   `Whnf` and `IsDefEq` answers from both checkers on small hand-built terms.
 - With `DIESIS_CROSSCHECK` set, after the whole file is checked the driver re-checks every admitted
   constant with it (type is a type, value has the declared type) and prints how many agreed, differed
-  or exceeded its budget. This is off by default and is not part of CI.
+  or were stopped by its stack. This is off by default and is not part of CI.
 - With `DIESIS_TRACE` naming a failed declaration, the two terms Core failed to equate are put to it.
 
 ## 7. Recursion
@@ -310,32 +312,50 @@ Lean's kernel as here, because arithmetic normalises each operand in full. The A
 December 2026 that ran out of a 512 MiB stack at a nesting of 425,197, and fitted in it once the
 frame of the recursion was made smaller: `TryNatOp` normalises the operands and `ComputeNatOp` does
 the arithmetic. Substitution, the positivity and occurrence walks, and the reader do not recurse.
-Level normalisation and comparison recurse on the structure of a level and are not guarded.
+Level comparison is guarded the same way since 10 December 2026; level normalisation recurses on
+the structure of a level and is not guarded.
 
 ## 8. Limits
 
-"Declined" means the declaration gets no verdict and the file exits 2.
+"Declined" means the declaration gets no verdict and the file exits 2. Lean's kernel bounds its
+work only by the stack, by the size of numerals and by memory, and otherwise runs until it finishes
+or is interrupted. Diesis does the same: every limit below is a real bound, one of Lean's own rules,
+a ceiling the caller asks for, or a memory policy that cannot change an answer. Checked 10 December
+2026.
 
 | Limit | Value | Override | When it trips | Basis |
 |---|---|---|---|---|
-| Reduction and inference steps per declaration | 350,000,000 | `DIESIS_FUEL` | Declined | Guess: 1.14 times the largest need seen in a partial Mathlib run |
-| Substitution node visits per declaration | 32,000,000,000 | `DIESIS_WORK` | Declined | Guess |
-| Recursion depth of `Whnf`, `IsDefEq` and inference | the thread's stack | none | Declined | Real: the stack of the checking thread, as in Lean |
+| Recursion depth of `Whnf`, `IsDefEq`, inference and level comparison | the thread's stack | none | Declined | Real: the stack of the checking thread, as in Lean |
+| Worker stack | `int.MaxValue` bytes | none | Sets the recursion depth above | Real: the largest stack the .NET thread API accepts |
 | Size of a computed numeral | 128 MB | none | Declined | Lean's rule and Lean's default (`LEAN_NAT_MAX_SIZE`) |
 | Second argument of `Nat.pow` and `Nat.shiftLeft` | 2^32 - 1 | none | Declined | Lean's rule |
-| Level comparison steps | 1,048,576 per comparison | none | Declined | Guess. The complete comparison is exponential in the worst case; Lean's incomplete one needs no bound |
-| Memo entries per cache | 4,000,000 | `DIESIS_CACHE` | Cache emptied. No effect on answers | Memory |
-| Live term nodes | about 751 million | none | Unhandled exception when the intern table must exceed 2^30 slots | Real: one .NET array, 32-bit ids. The failure mode is a defect |
 | Bytes in one record | 2,147,483,590 | none | Exit 75, no verdict | Real: largest .NET byte array |
-| Worker stack | `int.MaxValue` bytes | none | Sets the recursion depth above | Real: the largest stack the .NET thread API accepts |
-| Process memory | unlimited | `DIESIS_MEMORY_LIMIT_BYTES` | Exit 75, no verdict | Operator's choice |
+| Live term nodes | about 751 million | none | An exception when the intern table must exceed 2^30 slots; the driver now ends any such run without a verdict (exit 70, or 75 if it is an allocation failure). Not reproduced | Real: one .NET array, 32-bit ids. The failure mode is a defect |
+| Reduction and inference steps per declaration | none | `DIESIS_FUEL` | Declined | Caller's choice. Unset means none |
+| Substitution node visits per declaration | none | `DIESIS_WORK` | Declined | Caller's choice. Unset means none |
+| Steps or node visits for one named declaration | none | `DIESIS_TARGET_FUEL`, `DIESIS_TARGET_WORK` with `DIESIS_STOP` | Declined | Diagnostic |
+| Process memory | none | `DIESIS_MEMORY_LIMIT_BYTES` | Exit 75, no verdict | Caller's choice |
 | Declarations processed | all | `DIESIS_LIMIT` | The rest are "not reached": declined | Diagnostic |
-| Reference checker steps per declaration | 20,000,000 | none | Counted as "budget" in the cross-check | Guess |
-| Reference checker numeral expansion | 4,096 | none | Same | Guess |
+| Memo entries per cache | 4,000,000 | `DIESIS_CACHE` | Cache emptied and refilled. No effect on answers | Memory policy, not a limit on checking |
+| Reference checker steps | none | `ResetFuel(n)` | Counted separately in the cross-check | Caller's choice |
 
-None of the values marked "guess" has a counterpart in Lean's kernel as far as we know. Lean
-bounds recursion by stack space and numerals by size, and otherwise runs until it finishes or is
-interrupted.
+A value of `DIESIS_FUEL`, `DIESIS_WORK` or `DIESIS_CACHE` that is set and is not a positive whole
+number is a usage error (exit 64): ignoring it would run without the ceiling the caller believes
+is set.
+
+Removed on 10 December 2026, because no rule called for them and Lean's kernel has none: a default
+of 350,000,000 reduction steps and 32,000,000,000 node visits per declaration (taken from the
+largest need seen in partial Mathlib and `Lean` runs), 1,048,576 steps per universe comparison
+(complete `imax` splitting always ends, since each split removes an `imax`, and is now bounded by
+the stack like the rest), and the reference checker's 20,000,000 steps and its refusal to expand a
+numeral above 4,096 (it now exposes one constructor at a time). Without them a file whose check does
+not end runs until it is stopped. On the Arena tests (see the README's measured results) that changes three
+results from declined to the time limit: `corner-cases/eta-struct-major-no-whnf` and
+`corner-cases/eta-struct-major-and-no-whnf`, which Lean's kernel does not finish either and on which
+Diesis held a steady 51 MB resident for ten minutes, and `perf/magma-list-deep-n36`, which Diesis
+now accepts by itself after 892,128,063 steps and 281 seconds (1.3 GB peak), more than the 180
+seconds of the local run and less than the Arena's 360 for that test. On `Init` the result, the
+step and node counts and the time are unchanged.
 
 Until 10 December 2026 this table also listed two guards on numeral reduction, a depth limit on a
 normalise-both-sides fallback, and a `Nat.add` shortcut. They existed because Diesis's reduction
@@ -343,10 +363,6 @@ strategy started long computations that Lean's never starts. Since commit `2f3bc
 follows Lean's rule order (section 3) and they are gone. `Int32.instRxcHasSize_eq` in `Init`, which
 was accepted only because one of them stopped a walk of 2^31 steps, now checks in 1,686 steps and
 2 ms, against 11,930,220 steps and 11 seconds at commit `b34260c`.
-
-The step budget is what declines the Arena test `perf/magma-list-deep-n36`. With the budget lifted
-(`DIESIS_FUEL=2000000000`) Diesis accepted it on 10 December 2026 after 892,128,063 steps and 328
-seconds; Lean's kernel needs 68 seconds on the Arena.
 
 ## 9. Not built
 

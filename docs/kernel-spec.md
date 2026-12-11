@@ -158,8 +158,10 @@ impossible:
 
 The practical consequence: the conformance target is *behavioral* — what the reference kernel accepts
 — not "the set of true typing judgments." Two sound kernels may legitimately disagree, and the
-algorithm below is a good approximation, not a specification of truth. Fuel or depth limits are a
-required part of the interface, not a safety net, because non-termination is reachable.
+algorithm below is a good approximation, not a specification of truth. Because non-termination is
+reachable, a checker must be able to stop without an answer: Lean's kernel does so when the stack or
+the memory runs out or the caller interrupts it, and so does Diesis. A step ceiling is a choice for
+the caller to make, not a part of the type theory.
 
 Given that, `IsDefEq(a, b)` is where the checker spends its time. Order the strategies by cost:
 

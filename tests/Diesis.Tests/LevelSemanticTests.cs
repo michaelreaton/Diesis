@@ -327,31 +327,27 @@ public sealed class LevelSemanticTests
     }
 
     [Fact]
-    public void Deeply_nested_imax_terminates()
+    public void Deeply_nested_imax_is_decided_and_agrees_with_the_semantics()
     {
         (LevelArena a, _, LevelId[] ps) = Setup(4);
 
         // imax(u0, imax(u1, imax(u2, imax(u3, ...)))) — the shape that forces repeated
         // case splitting. Complete splitting is exponential in the number of distinct
-        // parameters, so this must terminate on its budget rather than run forever.
+        // parameters, and it always ends: each split removes an imax. There is no step limit,
+        // so the comparison must decide, and decide what the semantics says.
         LevelId nested = ps[3];
         for (int i = 0; i < 12; i++)
             nested = a.IMax(ps[i % 4], nested);
 
         LevelId other = a.Max(a.Succ(ps[0]), a.IMax(ps[1], ps[2]));
 
-        // Either it decides, or it reports budget exhaustion. It must not hang or throw
-        // anything else.
-        try
-        {
-            a.Leq(nested, other);
-            a.Leq(other, nested);
-            a.Equiv(nested, nested);
-        }
-        catch (LevelBudgetExceededException)
-        {
-            // Acceptable: the budget is part of the interface.
-        }
+        var sigmas = new List<Dictionary<int, int>>(Assignments(a, ps, NarrowRange));
+        bool semanticallyBelow = sigmas.TrueForAll(s => Eval(a, nested, s) <= Eval(a, other, s));
+        bool semanticallyAbove = sigmas.TrueForAll(s => Eval(a, other, s) <= Eval(a, nested, s));
+
+        Assert.Equal(semanticallyBelow, a.Leq(nested, other));
+        Assert.Equal(semanticallyAbove, a.Leq(other, nested));
+        Assert.True(a.Equiv(nested, nested));
     }
 
     [Fact]

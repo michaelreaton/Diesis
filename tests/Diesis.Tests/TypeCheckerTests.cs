@@ -40,17 +40,17 @@ public sealed class TypeCheckerTests
     // ---- inference -------------------------------------------------------
 
     [Fact]
-    public void Default_traversal_budget_covers_the_measured_mathlib_prefix()
+    public void Default_traversal_ceiling_is_none()
     {
         var f = new Fixture();
-        Assert.Equal(32_000_000_000, f.Tc.MaxTraverseStepsPerDeclaration);
+        Assert.Equal(TypeChecker.NoLimit, f.Tc.MaxTraverseStepsPerDeclaration);
     }
 
     [Fact]
-    public void Default_fuel_covers_the_measured_mathlib_declaration()
+    public void Default_step_ceiling_is_none()
     {
         var f = new Fixture();
-        Assert.Equal(350_000_000, f.Tc.FuelPerDeclaration);
+        Assert.Equal(TypeChecker.NoLimit, f.Tc.FuelPerDeclaration);
     }
 
     [Fact]

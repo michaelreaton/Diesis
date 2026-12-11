@@ -92,7 +92,7 @@ public static class CheckExport
         string? targetFuelText = null)
     {
         private readonly long? _targetWork = ParseTargetWork(targetWorkText);
-        private readonly int? _targetFuel = ParseTargetFuel(targetFuelText);
+        private readonly long? _targetFuel = ParseTargetFuel(targetFuelText);
 
         public IDisposable ApplyTargetWork(
             string declaration,
@@ -112,18 +112,18 @@ public static class CheckExport
 
         public IDisposable ApplyTargetFuel(
             string declaration,
-            Func<int> getFuelLimit,
-            Action<int> setFuelLimit)
+            Func<long> getFuelLimit,
+            Action<long> setFuelLimit)
         {
-            if (_targetFuel is not int targetFuel
+            if (_targetFuel is not long targetFuel
                 || !Matches(declaration))
             {
                 return NoopScope.Instance;
             }
 
-            int previous = getFuelLimit();
+            long previous = getFuelLimit();
             setFuelLimit(targetFuel);
-            return new RestoreScope<int>(previous, setFuelLimit);
+            return new RestoreScope<long>(previous, setFuelLimit);
         }
 
         public bool TryStop(
@@ -167,8 +167,8 @@ public static class CheckExport
                 ? value
                 : null;
 
-        private static int? ParseTargetFuel(string? text)
-            => int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int value)
+        private static long? ParseTargetFuel(string? text)
+            => long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long value)
                 && value > 0
                 ? value
                 : null;
@@ -460,8 +460,41 @@ public static class CheckExport
                $"evictions {retained.Evictions:N0})";
     }
 
+    /// <summary>The ceilings a caller asked for in the environment. Null means none.</summary>
+    internal readonly record struct LimitSettings(long? Fuel, long? Work, long? CacheEntries);
+
+    /// <summary>
+    /// Reads <c>DIESIS_FUEL</c>, <c>DIESIS_WORK</c> and <c>DIESIS_CACHE</c>. Unset means no
+    /// ceiling. A value that is set and is not a positive integer is refused, because ignoring
+    /// it would run without the ceiling the caller believes is in force.
+    /// </summary>
+    internal static LimitSettings? ReadLimitSettings(TextWriter error)
+    {
+        bool ok = true;
+        long? Read(string variable, long max)
+        {
+            string? text = Environment.GetEnvironmentVariable(variable);
+            if (text is null) return null;
+            if (long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long value)
+                && value > 0 && value <= max)
+                return value;
+            error.WriteLine($"usage: {variable} must be a whole number from 1 to {max}, not '{text}'");
+            ok = false;
+            return null;
+        }
+
+        var settings = new LimitSettings(
+            Read("DIESIS_FUEL", long.MaxValue),
+            Read("DIESIS_WORK", long.MaxValue),
+            Read("DIESIS_CACHE", int.MaxValue));
+        return ok ? settings : null;
+    }
+
     private static int RunCore(string path, int reportTop, IResourceBudget? resourceBudget)
     {
+        if (ReadLimitSettings(Console.Error) is not { } limits)
+            return ExitUsage;
+
         string traced = Environment.GetEnvironmentVariable("DIESIS_TRACE") ?? "";
 
         Console.WriteLine($"Reading {path} ...");
@@ -540,31 +573,28 @@ public static class CheckExport
             ListCons = file.Names.FromParts("List", "cons"),
         });
 
-        if (Environment.GetEnvironmentVariable("DIESIS_FUEL") is { } fuelText
-            && int.TryParse(fuelText, out int fuelValue))
+        // Ceilings exist only when the caller asks for them (see TypeChecker.NoLimit).
+        if (limits.Fuel is long fuelValue)
         {
             tc.FuelPerDeclaration = fuelValue;
-            Console.WriteLine($"  fuel per declaration set to {fuelValue:N0}");
+            Console.WriteLine($"  step ceiling per declaration set to {fuelValue:N0} (DIESIS_FUEL)");
         }
 
         // A deterministic memo ceiling keeps one pathological declaration from committing an
         // unobserved dictionary resize. It is deliberately independent of host pressure so a
         // cache miss cannot change a logical verdict merely because the machine is different.
-        if (Environment.GetEnvironmentVariable("DIESIS_CACHE") is { } cacheText
-            && int.TryParse(cacheText, out int cacheValue) && cacheValue > 0)
+        if (limits.CacheEntries is long cacheValue)
         {
-            tc.CacheEntryLimit = cacheValue;
+            tc.CacheEntryLimit = (int)cacheValue;
             Console.WriteLine($"  term memo cache entry limit set to {cacheValue:N0}");
         }
 
-        // The traversal cap is a separate budget from fuel, and the two are easy to confuse: a
-        // declaration stopped by either is reported as "exceeded their fuel". Exposing it makes
-        // the difference testable without a rebuild, which is how the last one got attributed.
-        if (Environment.GetEnvironmentVariable("DIESIS_WORK") is { } workText
-            && long.TryParse(workText, out long workValue))
+        // The traversal ceiling is separate from the step ceiling: one step can drive a
+        // substitution over millions of nodes. A declaration stopped by either says which.
+        if (limits.Work is long workValue)
         {
             tc.MaxTraverseStepsPerDeclaration = workValue;
-            Console.WriteLine($"  traversal steps per declaration set to {workValue:N0}");
+            Console.WriteLine($"  traversal ceiling per declaration set to {workValue:N0} (DIESIS_WORK)");
         }
 
         // Tracing drills into the two terms a failure reported, and rollback discards exactly
@@ -1048,7 +1078,7 @@ public static class CheckExport
         Console.WriteLine($"Checked   {checkedOk,7:N0}   definitions, theorems and opaques verified");
         Console.WriteLine($"Assumed   {assumed,7:N0}   axioms, and the constants of nested inductive families");
         Console.WriteLine($"Failed    {failed,7:N0}");
-        Console.WriteLine($"Budget    {budget,7:N0}   exceeded their fuel");
+        Console.WriteLine($"Budget    {budget,7:N0}   declined: stack, numeral size, or a ceiling set for the run");
         Console.WriteLine($"Depth     {tc.MaxDefEqDepthSeen,7:N0}   deepest IsDefEq nesting");
         // Reported next to it because the two are unrelated and only one of them has ever been
         // the thing that ran out. Whnf nests through iota, projection and literal folding, none
@@ -1270,7 +1300,7 @@ public static class CheckExport
 
             Console.WriteLine($"Cross-check agreed   {agreed,6:N0}");
             Console.WriteLine($"Cross-check differed {disagreed,6:N0}");
-            Console.WriteLine($"Cross-check budget   {refBudget,6:N0}   exceeded the naive kernel's fuel");
+            Console.WriteLine($"Cross-check budget   {refBudget,6:N0}   stopped by the naive kernel's stack or the step ceiling");
             Console.WriteLine($"  in {swRef.Elapsed.TotalSeconds:F1}s");
             if (disagreements.Count > 0)
                 Console.WriteLine($"  e.g. {string.Join(", ", disagreements)}");
@@ -1308,7 +1338,7 @@ public static class CheckExport
             ExitRejected => $"VERDICT   rejected: {rejected:N0} declaration(s) are not valid",
             _ => "VERDICT   declined: " + string.Join(", ", new[]
                 {
-                    budget > 0 ? $"{budget:N0} ran out of budget" : null,
+                    budget > 0 ? $"{budget:N0} could not be finished (stack, numeral size, or a ceiling set for the run)" : null,
                     unsupportedInductives > 0
                         ? $"{unsupportedInductives:N0} nested inductive families were not checked" : null,
                     failed - rejected > 0

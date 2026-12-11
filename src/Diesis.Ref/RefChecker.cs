@@ -37,12 +37,14 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
     private readonly TypeChecker _meta = metadata ?? throw new ArgumentNullException(nameof(metadata));
 
     private readonly List<ExprId> _fvarTypes = [];
-    private int _fuel;
+    private long _fuel = TypeChecker.NoLimit;
 
-    /// <summary>Lower than the fast kernel's, because everything here is recomputed.</summary>
-    public const int DefaultFuel = 20_000_000;
-
-    public void ResetFuel(int fuel = DefaultFuel) => _fuel = fuel;
+    /// <summary>
+    /// Starts the step count afresh. There is no ceiling unless one is given, as in the fast
+    /// kernel (<see cref="TypeChecker.NoLimit"/>); a caller that wants a question cut short
+    /// passes the number of steps it is willing to spend.
+    /// </summary>
+    public void ResetFuel(long fuel = TypeChecker.NoLimit) => _fuel = fuel;
 
     private void Burn()
     {
@@ -50,7 +52,7 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         if (!System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
             throw new BudgetExceededException("The reference kernel ran out of stack space.");
 
-        if (--_fuel < 0) throw new BudgetExceededException("The reference kernel exceeded its budget.");
+        if (--_fuel < 0) throw new BudgetExceededException("The reference kernel reached the step ceiling it was given.");
     }
 
     private ExprId PushLocal(ExprId type)
@@ -156,8 +158,8 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         {
             LiteralValue lit = _a.Literal(major);
             if (lit.Kind != LiteralKind.Nat) return false;
-            if (!TryUnary(lit.AsBigInteger(), out ExprId unary)) return false;
-            major = Whnf(unary);
+            if (!TryNatLitToConstructor(lit.AsBigInteger(), out ExprId unary)) return false;
+            major = unary;
         }
 
         // K-like reduction. A rule of the theory rather than an optimization, so the naive
@@ -322,30 +324,24 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
     }
 
     /// <summary>
-    /// Expands a numeral into constructor form. Bounded, because unary is unusable at scale.
+    /// A numeral as a constructor application, one constructor at a time: <c>0</c> is
+    /// <c>Nat.zero</c> and <c>n + 1</c> is <c>Nat.succ n</c> with <c>n</c> still a numeral.
     /// </summary>
     /// <remarks>
-    /// Exceeding the bound raises exhaustion rather than returning false. The distinction is
-    /// the whole point: a kernel that cannot compute <c>2^64</c> in unary has not decided
-    /// that two terms differ, it has run out of room to decide anything. Reporting that as a
-    /// disagreement would manufacture one — the failure this project's own conformance
-    /// protocol names first, and the reason its answers are four-valued rather than two.
+    /// This is what a numeral means, and it is how Lean's kernel turns one into a constructor
+    /// (<c>nat_lit_to_constructor</c>). Expanding only the outermost constructor makes the cost
+    /// proportional to how far a computation actually looks into the number, so no bound is
+    /// needed; until 10 December 2026 the whole numeral was expanded and anything above 4,096 was
+    /// refused.
     /// </remarks>
-    private const int UnaryLimit = 4096;
-
-    private bool TryUnary(BigInteger n, out ExprId result)
+    private bool TryNatLitToConstructor(BigInteger n, out ExprId result)
     {
         result = default;
         if (!_meta.TryNatConstructors(out NameId zero, out NameId succ)) return false;
 
-        if (n > UnaryLimit)
-            throw new BudgetExceededException(
-                $"The reference kernel cannot expand the numeral {n} to unary; " +
-                $"its limit is {UnaryLimit}. This is exhaustion, not a disagreement.");
-
-        result = _a.Const(zero, ReadOnlySpan<LevelId>.Empty);
-        ExprId succConst = _a.Const(succ, ReadOnlySpan<LevelId>.Empty);
-        for (BigInteger i = 0; i < n; i++) result = _a.App(succConst, result);
+        result = n.IsZero
+            ? _a.Const(zero, ReadOnlySpan<LevelId>.Empty)
+            : _a.App(_a.Const(succ, ReadOnlySpan<LevelId>.Empty), _a.NatLit(n - 1));
         return true;
     }
 
@@ -415,12 +411,12 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         // Numerals meet constructors by expansion, never by arithmetic.
         if (kx == ExprKind.Lit && ky != ExprKind.Lit
             && _a.Literal(nx).Kind == LiteralKind.Nat
-            && TryUnary(_a.Literal(nx).AsBigInteger(), out ExprId ux))
+            && TryNatLitToConstructor(_a.Literal(nx).AsBigInteger(), out ExprId ux))
             return IsDefEq(ux, ny);
 
         if (ky == ExprKind.Lit && kx != ExprKind.Lit
             && _a.Literal(ny).Kind == LiteralKind.Nat
-            && TryUnary(_a.Literal(ny).AsBigInteger(), out ExprId uy))
+            && TryNatLitToConstructor(_a.Literal(ny).AsBigInteger(), out ExprId uy))
             return IsDefEq(nx, uy);
 
         if ((kx == ExprKind.ForallE && ky == ExprKind.ForallE)

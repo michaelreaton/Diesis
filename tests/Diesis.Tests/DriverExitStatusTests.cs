@@ -121,6 +121,57 @@ public sealed class DriverExitStatusTests : IDisposable
         AssertNoVerdict(output);
     }
 
+    // ---- ceilings the caller sets ---------------------------------------
+
+    private static (int Exit, string Out, string Err) RunWith(string variable, string value, params string[] args)
+    {
+        string? previous = Environment.GetEnvironmentVariable(variable);
+        Environment.SetEnvironmentVariable(variable, value);
+        try { return Run(args); }
+        finally { Environment.SetEnvironmentVariable(variable, previous); }
+    }
+
+    [Theory]
+    [InlineData("DIESIS_FUEL", "abc")]
+    [InlineData("DIESIS_FUEL", "0")]
+    [InlineData("DIESIS_FUEL", "-5")]
+    [InlineData("DIESIS_WORK", "1e9")]
+    [InlineData("DIESIS_CACHE", "99999999999")]
+    public void A_ceiling_that_is_not_a_positive_number_is_a_usage_error_not_ignored(string variable, string value)
+    {
+        (int exit, string output, string error) =
+            RunWith(variable, value, "--check-export", WriteExport("valid.ndjson", Valid));
+
+        Assert.Equal(CheckExport.ExitUsage, exit);
+        Assert.Contains($"usage: {variable} must be a whole number", error, StringComparison.Ordinal);
+        AssertNoVerdict(output);
+    }
+
+    [Theory]
+    [InlineData("DIESIS_FUEL")]
+    [InlineData("DIESIS_WORK")]
+    public void A_declaration_that_reaches_a_ceiling_the_caller_set_is_declined(string variable)
+    {
+        string[] withDefinition =
+        [
+            .. Valid,
+            """{"in":4,"str":{"pre":0,"str":"f"}}""",
+            """{"in":5,"str":{"pre":0,"str":"x"}}""",
+            """{"ie":2,"forallE":{"binderInfo":"default","body":1,"name":5,"type":1}}""",
+            """{"ie":3,"bvar":0}""",
+            """{"ie":4,"lam":{"binderInfo":"default","body":3,"name":5,"type":1}}""",
+            """{"def":{"all":[4],"hints":"abbrev","levelParams":[],"name":4,"safety":"safe","type":2,"value":4}}""",
+        ];
+        string path = WriteExport("def.ndjson", withDefinition);
+
+        (int unlimited, _, _) = Run("--check-export", path);
+        Assert.Equal(CheckExport.ExitAccepted, unlimited);
+
+        (int exit, string output, _) = RunWith(variable, "1", "--check-export", path);
+        Assert.Equal(CheckExport.ExitDeclined, exit);
+        Assert.StartsWith("VERDICT   declined", LastLine(output), StringComparison.Ordinal);
+    }
+
     // ---- internal faults ------------------------------------------------
 
     [Theory]
