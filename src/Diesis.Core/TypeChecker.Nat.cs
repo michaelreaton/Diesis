@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Diesis;
 
@@ -109,66 +110,81 @@ public sealed partial class TypeChecker
     /// Computes an accelerated <c>Nat</c> operation on literal arguments.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// Unary arithmetic is unusable at scale, so these stand in for the real definitions.
     /// That makes them trusted code: a disagreement with the unfolded definition is an
     /// unsoundness, not a performance bug, which is why each is differential-tested against
     /// the unary interpretation.
+    /// </para>
+    /// <para>
+    /// This method is a frame of the recursion <c>Whnf</c> → operands → <c>Whnf</c>, which is
+    /// as deep as a numeral computed by repeated <c>+ 1</c> is large. It therefore only
+    /// normalises the operands; the arithmetic is in <see cref="ComputeNatOp"/>, so that its
+    /// temporaries do not enlarge every frame of that recursion.
+    /// </para>
     /// </remarks>
     private bool TryNatOp(ExprId e, out ExprId result)
     {
         result = default;
-        if (_nat is null) return false;
+        if (_nat is null || _a.Kind(e) != ExprKind.App) return false;
 
-        ExprId head = SpineHead(e, out int argCount);
-        if (_a.Kind(head) != ExprKind.Const) return false;
-        NameId op = _a.ConstName(head);
+        ExprId fn = _a.AppFn(e);
 
         // `Nat.succ n` for a numeral `n` is the numeral after it. This is what turns a
         // number written with constructors back into a literal, one successor at a time.
-        if (argCount == 1)
+        if (_a.Kind(fn) == ExprKind.Const)
         {
-            if (op != _nat.Succ) return false;
+            if (_a.ConstName(fn) != _nat.Succ) return false;
             if (!TryNatValue(Whnf(_a.AppArg(e)), out BigInteger n)) return false;
             result = _a.NatLit(SizedNat(n + 1));
             return true;
         }
 
-        if (argCount != 2 || !IsAcceleratedNatOp(op)) return false;
+        if (_a.Kind(fn) != ExprKind.App) return false;
+        ExprId head = _a.AppFn(fn);
+        if (_a.Kind(head) != ExprKind.Const || !IsAcceleratedNatOp(_a.ConstName(head))) return false;
 
-        using Spine spine = SpineOf(e);
-        if (!TryNatValue(Whnf(spine[0]), out BigInteger x)) return false;
-        if (!TryNatValue(Whnf(spine[1]), out BigInteger y)) return false;
+        if (!TryNatValue(Whnf(_a.AppArg(fn)), out BigInteger x)) return false;
+        if (!TryNatValue(Whnf(_a.AppArg(e)), out BigInteger y)) return false;
 
+        result = ComputeNatOp(_a.ConstName(head), x, y);
+        return true;
+    }
+
+    /// <summary>One accelerated binary operation on two numerals.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ExprId ComputeNatOp(NameId op, BigInteger x, BigInteger y)
+    {
         // Addition, subtraction and multiplication can build up large numerals inside a
         // recursor loop, so their results are held to the size rule. The other operations
         // never return more than their operands hold.
-        if (op == _nat.Add) { result = _a.NatLit(SizedNat(x + y)); return true; }
-        if (op == _nat.Mul) { result = _a.NatLit(SizedNat(MultiplyNat(x, y))); return true; }
+        if (op == _nat!.Add) return _a.NatLit(SizedNat(x + y));
+        if (op == _nat.Mul) return _a.NatLit(SizedNat(MultiplyNat(x, y)));
 
         // Nat subtraction is truncated, not signed.
-        if (op == _nat.Sub) { result = _a.NatLit(x > y ? x - y : BigInteger.Zero); return true; }
+        if (op == _nat.Sub) return _a.NatLit(x > y ? x - y : BigInteger.Zero);
 
         // Division and modulus by zero are total in Lean and yield zero.
-        if (op == _nat.Div) { result = _a.NatLit(y.IsZero ? BigInteger.Zero : x / y); return true; }
-        if (op == _nat.Mod) { result = _a.NatLit(y.IsZero ? x : x % y); return true; }
+        if (op == _nat.Div) return _a.NatLit(y.IsZero ? BigInteger.Zero : x / y);
+        if (op == _nat.Mod) return _a.NatLit(y.IsZero ? x : x % y);
 
-        if (op == _nat.Gcd) { result = _a.NatLit(BigInteger.GreatestCommonDivisor(x, y)); return true; }
+        if (op == _nat.Gcd) return _a.NatLit(BigInteger.GreatestCommonDivisor(x, y));
 
-        if (op == _nat.Pow) { result = _a.NatLit(PowNat(x, y)); return true; }
+        if (op == _nat.Pow) return _a.NatLit(PowNat(x, y));
 
-        if (op == _nat.Beq) { result = Boolean(x == y); return true; }
-        if (op == _nat.Ble) { result = Boolean(x <= y); return true; }
+        if (op == _nat.Beq) return Boolean(x == y);
+        if (op == _nat.Ble) return Boolean(x <= y);
 
         // Both operands are non-negative, so the two's-complement operators of BigInteger
         // agree with the bitwise operations on natural numbers.
-        if (op == _nat.Land) { result = _a.NatLit(x & y); return true; }
-        if (op == _nat.Lor) { result = _a.NatLit(x | y); return true; }
-        if (op == _nat.Xor) { result = _a.NatLit(x ^ y); return true; }
+        if (op == _nat.Land) return _a.NatLit(x & y);
+        if (op == _nat.Lor) return _a.NatLit(x | y);
+        if (op == _nat.Xor) return _a.NatLit(x ^ y);
 
-        if (op == _nat.ShiftLeft) { result = _a.NatLit(ShiftLeftNat(x, y)); return true; }
-        if (op == _nat.ShiftRight) { result = _a.NatLit(ShiftRightNat(x, y)); return true; }
+        if (op == _nat.ShiftLeft) return _a.NatLit(ShiftLeftNat(x, y));
+        if (op == _nat.ShiftRight) return _a.NatLit(ShiftRightNat(x, y));
 
-        return false;
+        throw new InvalidOperationException("Not an accelerated Nat operation.");
     }
 
     /// <summary>

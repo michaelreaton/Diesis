@@ -322,11 +322,17 @@ public static class CheckExport
     /// Runs the check on a worker with a large stack.
     /// </summary>
     /// <remarks>
-    /// Inference still recurses over term structure, and .NET's default one-megabyte stack is
-    /// not enough for real Lean terms — a StackOverflowException is uncatchable and takes the
-    /// process down with it. The kernel's own substitution is already iterative; making
-    /// inference iterative too is its own change, and until then this is the documented
-    /// mitigation rather than an accident waiting to happen.
+    /// <para>
+    /// <c>Whnf</c>, <c>IsDefEq</c> and inference recurse on the thread's stack, and the kernel
+    /// declines a declaration when the stack runs out (see <c>TypeChecker.Burn</c>). So the
+    /// stack size is the recursion bound, and the largest the thread API accepts is used.
+    /// Evaluating a numeral built by <c>n</c> nested <c>+ 1</c> needs <c>n</c> levels of
+    /// <c>Whnf</c>, as it does in Lean's kernel, and the Arena has tests with 2^19.
+    /// </para>
+    /// <para>
+    /// This reserves address space, not memory: pages are committed only as the recursion
+    /// reaches them.
+    /// </para>
     /// </remarks>
     public static int Run(string path, int reportTop, IResourceBudget? resourceBudget = null)
     {
@@ -344,7 +350,7 @@ public static class CheckExport
                     resourceFailure = ex;
                 }
             },
-            maxStackSize: 512 * 1024 * 1024);
+            maxStackSize: int.MaxValue);
 
         worker.Start();
         worker.Join();
