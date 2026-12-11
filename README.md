@@ -54,24 +54,24 @@ read as a verdict, and prints no `VERDICT` line:
 
 ## Measured results
 
-Measured on 10 and 11 December 2026 on Linux x86-64 with .NET SDK 11.0.100, on a shared machine
-whose load average was between 25 and 250 throughout, so the times are upper bounds and not
-benchmarks. Inputs are exports of Lean 4.36.0 libraries made with `lean4export` 3.1.0, built with
-the Lean Kernel Arena's own tooling and byte-identical to the exports the Arena publishes. The
-kernel measured is commit `2e000c7`. The record of how the numbers moved during the week, and why,
-is in [docs/performance.md](docs/performance.md) and [docs/findings.md](docs/findings.md).
+Measured on 11 December 2026 on Linux x86-64 with .NET SDK 11.0.100, on a shared machine whose
+load average was between 25 and 250 throughout, so the times are upper bounds and not benchmarks.
+Inputs are exports of Lean 4.36.0 libraries made with `lean4export` 3.1.0, built with the Lean
+Kernel Arena's own tooling and byte-identical to the exports the Arena publishes. The kernel
+measured is commit `8ee409a` unless a line says otherwise. The record of how the numbers moved
+during the week, and why, is in [docs/performance.md](docs/performance.md) and
+[docs/findings.md](docs/findings.md).
 
-**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 544 passed, 0 failed.
+**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 556 passed, 0 failed.
 
 **Lean Kernel Arena tests.** The [Arena](https://arena.lean-lang.org/) publishes 278 tests and
-each checker's result on them. All 278 were run here, the 270 small ones through the Arena's own
-harness (`lka.py`), which gives each test its own time limit. The Diesis row is this local run.
-It is not an entry on the Arena: Diesis has not been submitted there, and the Arena's runner is a
-different machine. The other rows are the Arena's published results of 10 December 2026.
+each checker's result on them. All 278 were run here. The Diesis row is this local run. It is not
+an entry on the Arena: Diesis has not been submitted there, and the Arena's runner is a different
+machine. The other rows are the Arena's published results of 10 December 2026.
 
 | Checker | Correct | Wrong | Declined | Timed out | Tests where either answer is right |
 |---|---|---|---|---|---|
-| **Diesis** (local run) | 247 | 0 | 0 | 3 | 28 |
+| **Diesis** (local run) | 248 | 0 | 0 | 2 | 28 |
 | Lean's kernel (`official`) | 248 | 0 | 0 | 2 | 28 |
 | `tenet` | 248 | 0 | 0 | 0 | 30 |
 | `nanoda` | 244 | 0 | 4 | 2 | 28 |
@@ -80,60 +80,62 @@ different machine. The other rows are the Arena's published results of 10 Decemb
 | `con-leche` | 239 | 0 | 9 | 0 | 30 |
 
 "Wrong" means accepting a file that must be rejected or rejecting one that must be accepted.
-Diesis did neither on any test. On the small tests it finished, its answer is the one Lean's
-kernel gives except on two where either answer is right, `corner-cases/imax-nested-absorption` and
-`corner-cases/imax-right-successor`: Diesis accepts them and Lean's kernel rejects them, because
-Diesis decides universe-level inequality completely (see Known gaps). The three it did not finish
-in time:
+Diesis did neither on any test. How the row was obtained:
 
-- `corner-cases/eta-struct-major-no-whnf` and `corner-cases/eta-struct-major-and-no-whnf`, where
-  either answer is right. Diesis reduces a recursor's major premise to weak head normal form
-  before trying structure eta on it, as Lean 4.36's kernel does, and that reduction does not end
-  on these files. Lean's kernel times out on both on the Arena. Run for ten minutes each, Diesis
-  kept one core busy at a steady 51 MB, so its memory does not grow.
-- `mathlib`: accepted, but in 6,423 seconds against a limit of 4,120 (see below).
-
-Three results depended on the machine's load and are counted above as correct on the strength of
-a rerun; on the Arena's runner they could go either way:
-
-- `cslib` (limit 1,600 seconds) took 2,211 seconds at a load average near 200 and 1,171 near 25.
-- `navier-stokes-euler` (limit 1,840 seconds) took 1,956 seconds and then 1,559.
-- `perf/prop-struct-projections` (limit 40 seconds) once produced no output for 40 seconds; in 11
-  reruns it took between 0.7 and 7.5 seconds. The stall is not explained.
-
-`perf/grind-field-kernel-cancel` finished inside its limit of 120 seconds both times, in 110 and
-82 seconds. Lean's kernel takes 31 seconds for it on the Arena.
+- The 270 small tests were run at `2e000c7` through the Arena's own harness (`lka.py`), which gives
+  each test its own time limit, and again at `8ee409a` with a flat limit of 180 seconds; every
+  test ended with the same status both times.
+- The two tests Diesis does not finish are `corner-cases/eta-struct-major-no-whnf` and
+  `corner-cases/eta-struct-major-and-no-whnf`, where either answer is right. Diesis reduces a
+  recursor's major premise to weak head normal form before trying structure eta on it, as Lean
+  4.36's kernel does, and that reduction does not end on these files. Lean's kernel times out on
+  both on the Arena. Run for ten minutes each, Diesis kept one core busy at a steady 51 MB, so its
+  memory does not grow.
+- On the tests it finished, its answer is the one Lean's kernel gives except on two where either
+  answer is right, `corner-cases/imax-nested-absorption` and `corner-cases/imax-right-successor`:
+  Diesis accepts them and Lean's kernel rejects them, because Diesis decides universe-level
+  inequality completely (see Known gaps).
+- Two small tests came close to their limits under the harness at `2e000c7` and have not been run
+  under it since. `perf/grind-field-kernel-cancel` (limit 120 seconds) took 110 and 82 seconds;
+  Lean's kernel takes 31 on the Arena. `perf/prop-struct-projections` (limit 40 seconds) once
+  produced no output for 40 seconds, and in 11 reruns took between 0.7 and 7.5 seconds; the stall
+  is not explained.
 
 **Libraries.** Every one is accepted with 0 failures and 0 undecided declarations, and every
-exported recursor is identical or definitionally equal to the one Diesis derives.
+exported recursor is identical or definitionally equal to the one Diesis derives. The eight were
+checked at the same time, one process each.
 
 | Library | Declarations checked | Wall clock here | Peak memory | Arena's limit | Lean's kernel on the Arena |
 |---|---|---|---|---|---|
-| `reachability` | 4,225 | 61 s | 0.6 GiB | 220 s | 36 s |
-| `init` | 57,938 | 86 s | 0.5 GiB | 370 s | 49 s |
-| `con-leche` | 36,275 | 272 s | 1.0 GiB | 920 s | 177 s |
-| `std` | 100,096 | 325 s | 0.6 GiB | 600 s | 140 s |
-| `cedar` | 144,089 | 408 s | 1.0 GiB | 640 s | 97 s |
-| `cslib` | 397,608 | 1,171 s | 2.2 GiB | 1,600 s | 529 s |
-| `navier-stokes-euler` | 124,851 | 1,559 s | 1.8 GiB | 1,840 s | 1,006 s |
-| `mathlib` | 714,712 | 6,423 s | 7.7 GiB | 4,120 s | 3,029 s |
+| `reachability` | 4,225 | 53 s | 0.6 GiB | 220 s | 36 s |
+| `init` | 57,938 | 100 s | 0.4 GiB | 370 s | 49 s |
+| `std` | 100,096 | 147 s | 0.5 GiB | 600 s | 140 s |
+| `con-leche` | 36,275 | 166 s | 0.8 GiB | 920 s | 177 s |
+| `cedar` | 144,089 | 181 s | 0.8 GiB | 640 s | 97 s |
+| `cslib` | 397,608 | 678 s | 1.8 GiB | 1,600 s | 529 s |
+| `navier-stokes-euler` | 124,851 | 1,218 s | 1.3 GiB | 1,840 s | 1,006 s |
+| `mathlib` | 714,712 | 3,507 s | 5.8 GiB | 4,120 s | 3,029 s |
 
-Lean's own kernel, timed on this machine during the same runs, was between 1.3 and 2.5 times
-slower than its published Arena time, so the "here" column overstates what the Arena's runner
-would see by an unknown factor in that range.
+Each finished inside the Arena's limit here. That is not a measurement of the Arena's runner:
+Lean's own kernel, timed on this machine on six of these libraries, was between 1.3 and 2.5 times
+slower than its published Arena time, and `mathlib` leaves the least room. At `2e000c7`, before
+the last round of speed work, `mathlib` took 6,423 seconds here and `cslib` and
+`navier-stokes-euler` exceeded their limits when the machine was at its busiest.
 
 On `init`, of 607 recursors 604 are the exact term the export states; on `mathlib`, 7,246 of
 7,283. The others differ in one binder annotation inside a binder's type. The cause is in the
 export: `lean4export` writes one shared term for terms that are equal up to binder names and
 annotations ([docs/design.md](docs/design.md#5-the-driver) has the detail).
 
-**Mathlib** (revision `fc4f59e5`, the Arena's; 721,845 declarations). One complete run: 714,712
-definitions, theorems and opaque constants checked, 4 axioms, 7,162 inductive declarations, 0
-failures, 0 undecided. 1 hour 47 minutes wall clock, of which 6,050 seconds were checking and the
-rest loading; 6,277 seconds of CPU. The slowest declaration,
-`AlgebraicGeometry.Proj.awayι_comp_map`, took 101 seconds. Runs earlier in the same week were
-rejected: until `2e000c7` the checks on inductive types refused valid declarations whose indices
-sit behind a definition (43 root failures at `b34260c`).
+**Mathlib** (revision `fc4f59e5`, the Arena's; 721,845 records). Accepted in three complete runs
+on 11 December 2026: at `2e000c7` (6,423 seconds, 7.7 GiB), at `54b6de0` confined to 8 CPUs and
+16 GB as the Arena's runner is (3,303 seconds, 6.2 GiB), and at `8ee409a` alongside the seven
+other libraries (3,507 seconds, of which 3,270 were checking; 3,473 seconds of CPU; 5.8 GiB). Each
+checked 714,712 definitions, theorems and opaque constants, 4 axioms and 7,162 inductive
+declarations, with 0 failures and 0 undecided. The slowest declaration at `8ee409a`,
+`CategoryTheory.instIsIsoIndCoimageImageComparison`, took 52 seconds. Runs earlier in the same
+week were rejected: until `2e000c7` the checks on inductive types refused valid declarations whose
+indices sit behind a definition (43 root failures at `b34260c`).
 
 **Native build.** `scripts/aot-differential.ps1` compares the ordinary build with a NativeAOT
 build. Over the Arena's 269 small inputs at `2e080d0` the two agreed on all 266 that finished
@@ -172,12 +174,9 @@ incomplete. Diesis can therefore accept a universe constraint that Lean's kernel
 
 **Not done or not measured.**
 
-- Speed. Mathlib is accepted but takes longer than the Arena allows, and `cslib` and
-  `navier-stokes-euler` fit their limits only when the machine was not overloaded (see above).
-  On the libraries Diesis took between 1.5 and 4 times the time Lean's kernel takes on the
-  Arena's runner, on a slower and busier machine; it has not been timed on a quiet one.
-- The reference checker `Diesis.Ref` has not been run over a full library since the December
-  2026 changes.
+- Speed. Every library fits the Arena's limit on this machine, `mathlib` with the least room
+  (3,507 of 4,120 seconds), and Diesis took between 0.9 and 2.0 times the time Lean's kernel
+  takes on the Arena's runner, on a different and busier machine. It has not been timed on a quiet machine.
 - Nothing here was run on the Arena's runner or in its build environment.
 - Checking is single-threaded and the whole export is held in memory.
 - Windows and macOS: the code is portable and CI is configured for all three systems, but the
@@ -191,8 +190,8 @@ incomplete. Diesis can therefore accept a universe constraint that Lean's kernel
 - **`lean4checker`** re-runs Lean's own kernel on compiled files. It guards against tampering
   with those files and is not a second implementation.
 - **`nanoda`, `lean4lean`, `con-ron`, `con-leche`** are independent checkers that ship with the Lean
-  4.36 toolchain. All of them check Mathlib within the Arena's time limit, which Diesis does not. Their
-  published results are in the table above.
+  4.36 toolchain. Each has a published result on the Arena; they are in the table above. `nanoda`,
+  `con-ron` and `con-leche` check Mathlib there in under ten minutes.
 - **Tenet** is an independent Lean kernel on .NET, also in C#. It checks Mathlib, reads `.olean`
   files, and gives a right answer on every Arena test compared above. Diesis shares no code
   with it. Anyone who needs a .NET checker for Lean today should use Tenet.

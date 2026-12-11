@@ -17,8 +17,9 @@ none on .NET. That premise no longer holds.
 - `nanoda`, `lean4lean`, `con-ron` and `con-leche` ship with the Lean 4.36 toolchain itself.
 
 So Diesis is not the first Lean kernel on .NET and it is not the fastest. In a local run of the
-Arena's tests it gave no wrong answer and accepted every library, Mathlib included, but it took
-longer over Mathlib than the Arena allows, and it has no entry on the Arena. The README gives the
+Arena's tests it gave no wrong answer and accepted every library, Mathlib included, each inside
+the Arena's time limit on the machine used, but it has no entry on the Arena and has not been run
+on the Arena's runner. The README gives the
 measured numbers.
 
 ## What a second .NET kernel is worth
