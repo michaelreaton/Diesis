@@ -67,7 +67,9 @@ during the week, and why, is in [docs/performance.md](docs/performance.md) and
 **Lean Kernel Arena tests.** The [Arena](https://arena.lean-lang.org/) publishes 278 tests and
 each checker's result on them. All 278 were run here. The Diesis row is this local run. It is not
 an entry on the Arena: Diesis has not been submitted there, and the Arena's runner is a different
-machine. The other rows are the Arena's published results of 10 December 2026.
+machine. The other rows are the Arena's published results of 10 December 2026 for six of the 41
+checker entries it listed that day: Lean's own kernel and the independent checkers named under
+"Relation to other checkers".
 
 | Checker | Correct | Wrong | Declined | Timed out | Tests where either answer is right |
 |---|---|---|---|---|---|
