@@ -13,6 +13,8 @@ on:
       - 'tests/Diesis.Tests/**'
       - 'Directory.Build.props'
       - 'Diesis.slnx'
+      - 'scripts/smoke-memory-ceiling.sh'
+      - 'tests/fixtures/**'
 
 permissions:
   contents: read
@@ -54,30 +56,4 @@ jobs:
 
       - name: Smoke the CLI and its optional memory ceiling
         shell: bash
-        run: |
-          set -uo pipefail
-          cli="src/Diesis.Cli/bin/Release/net11.0/diesis.dll"
-          fixture="tests/fixtures/resource-safe-header.ndjson"
-
-          # With no ceiling requested the checker runs on every host and imposes none.
-          output="$(dotnet "$cli" --check-export "$fixture" 2>&1)"
-          status=$?
-          printf '%s\n' "$output"
-          [[ "$status" -eq 0 ]] || { echo "unlimited run returned $status" >&2; exit 1; }
-          if grep -q 'RESOURCE-GUARD' <<< "$output"; then
-            echo "an unlimited run reported a resource guard" >&2; exit 1
-          fi
-
-          # A ceiling below what the process already uses is refused before anything is read.
-          output="$(DIESIS_MEMORY_LIMIT_BYTES=1 dotnet "$cli" --check-export "$fixture" 2>&1)"
-          status=$?
-          printf '%s\n' "$output"
-          [[ "$status" -eq 70 ]] || { echo "one-byte ceiling returned $status" >&2; exit 1; }
-          grep -F 'RESOURCE-GUARD rejected' <<< "$output"
-
-          # A generous ceiling is accepted, reported, and does not change the verdict.
-          output="$(DIESIS_MEMORY_LIMIT_BYTES=4000000000 dotnet "$cli" --check-export "$fixture" 2>&1)"
-          status=$?
-          printf '%s\n' "$output"
-          [[ "$status" -eq 0 ]] || { echo "generous ceiling returned $status" >&2; exit 1; }
-          grep -E 'RESOURCE-GUARD mode=' <<< "$output"
+        run: bash scripts/smoke-memory-ceiling.sh
