@@ -103,6 +103,13 @@ public sealed class RecursorMeta(
     public uint MajorTypeParameterCount { get; } = majorTypeParameterCount ?? numParams;
 
     /// <summary>
+    /// The right-hand side of each of this recursor's computation rules, in the order of
+    /// <see cref="CtorNames"/>, as Lean states them. Derived by the kernel and used only to
+    /// compare with the rules an export states.
+    /// </summary>
+    public ExprId[] RuleRightHandSides { get; init; } = [];
+
+    /// <summary>
     /// Reduction rules as supplied by the exporter, keyed by constructor name.
     /// </summary>
     /// <remarks>
@@ -253,6 +260,53 @@ public enum InductiveErrorCode
 
     /// <summary>A recursor the record states is not the one the kernel derives.</summary>
     RecursorMismatch,
+
+    /// <summary>
+    /// A constructor type mentions a type being declared without applying it to the
+    /// declaration's own parameters and universe parameters.
+    /// </summary>
+    NonUniformOccurrence,
+}
+
+/// <summary>
+/// An open admission of inductive declarations: what the kernel admits while it is open is
+/// withdrawn again when it is disposed, unless it was committed.
+/// </summary>
+/// <remarks>Opened by <see cref="TypeChecker.OpenAdmission"/>. Admissions nest.</remarks>
+public sealed class InductiveAdmission : IDisposable
+{
+    private readonly TypeChecker _checker;
+    private readonly int _mark;
+    private bool _committed;
+    private bool _closed;
+
+    internal InductiveAdmission(TypeChecker checker, int mark)
+    {
+        _checker = checker;
+        _mark = mark;
+    }
+
+    /// <summary>Keeps what was admitted.</summary>
+    public void Commit() => _committed = true;
+
+    public void Dispose()
+    {
+        if (_closed) return;
+        _closed = true;
+        _checker.CloseAdmission(_mark, _committed);
+    }
+}
+
+/// <summary>
+/// The names of Lean's type annotation gadgets: <c>optParam</c>, <c>autoParam</c>,
+/// <c>outParam</c> and <c>semiOutParam</c>.
+/// </summary>
+public sealed class TypeAnnotationNames
+{
+    public NameId OptParam { get; init; }
+    public NameId AutoParam { get; init; }
+    public NameId OutParam { get; init; }
+    public NameId SemiOutParam { get; init; }
 }
 
 /// <summary>Which of the four quotient constants a declaration is.</summary>

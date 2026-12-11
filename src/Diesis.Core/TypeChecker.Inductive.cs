@@ -46,9 +46,11 @@ public sealed partial class TypeChecker
     /// Opens the leading foralls of a type exactly as written, without reducing anything.
     /// </summary>
     /// <remarks>
-    /// The type of an inductive and the types of its constructors must be manifest
-    /// telescopes. Reducing to expose a binder would let a declaration hide its shape behind
-    /// a definition, and the shape is what every later rule is stated about.
+    /// Lean reads a constructor type as written: its parameters, its fields and its conclusion
+    /// (<c>check_constructors</c> in <c>inductive.cpp</c>). It also takes the parameters of the
+    /// first type of a declaration as written (<c>get_params</c> in
+    /// <c>elim_nested_inductive_fn</c>). Everything else about an inductive's own type is read
+    /// modulo weak head normal form; see <see cref="OpenIndicesAndSort"/>.
     /// </remarks>
     private (List<Binder> Binders, ExprId Body) OpenManifestTelescope(ExprId type, int max = int.MaxValue)
     {
@@ -65,6 +67,153 @@ public sealed partial class TypeChecker
         }
 
         return (binders, cur);
+    }
+
+    /// <summary>
+    /// Opens the parameters of the first type of a declaration, which must be written out.
+    /// </summary>
+    private (List<Binder> Parameters, ExprId Remainder) OpenFirstTypeParameters(ExprId type, int nParams)
+    {
+        (List<Binder> parameters, ExprId rest) = OpenManifestTelescope(type, nParams);
+        if (parameters.Count != nParams)
+            throw new InductiveException(InductiveErrorCode.BadTelescope,
+                $"declared {nParams} parameters but the type has {parameters.Count} leading binders");
+        return (parameters, rest);
+    }
+
+    /// <summary>
+    /// Opens the indices of an inductive type after its parameters, and its universe, as
+    /// Lean's <c>check_inductive_types</c> does: the type is put in weak head normal form
+    /// before and after every binder, and what remains must be a sort.
+    /// </summary>
+    /// <remarks>
+    /// So the indices may be hidden behind a definition. Mathlib declares
+    /// <c>inductive Presieve.ofArrows ... : Presieve X</c>, and <c>Presieve X</c> unfolds to
+    /// <c>∀ ⦃Y⦄, Set (Y ⟶ X)</c>, which has two indices only after both definitions are
+    /// unfolded.
+    /// </remarks>
+    private (List<Binder> Indices, LevelId Level) OpenIndicesAndSort(ExprId afterParameters, uint numIndices)
+    {
+        (List<Binder> indices, ExprId result) = OpenTelescope(afterParameters);
+        if (_a.Kind(result) != ExprKind.Sort)
+        {
+            if (indices.Count < numIndices)
+                throw new InductiveException(InductiveErrorCode.BadTelescope,
+                    $"declared {numIndices} indices but the type has {indices.Count} binders after " +
+                    "its parameters, in weak head normal form");
+            throw new InductiveException(InductiveErrorCode.NotASort,
+                "an inductive type must reduce to a universe after its parameters and indices");
+        }
+
+        if (indices.Count != numIndices)
+            throw new InductiveException(InductiveErrorCode.BadTelescope,
+                $"declared {numIndices} indices but the type has {indices.Count} binders after " +
+                "its parameters, in weak head normal form");
+        return (indices, _a.SortLevel(result));
+    }
+
+    /// <summary>
+    /// Requires every occurrence of a type being declared, in every constructor type as
+    /// written, to be applied to the declaration's universe parameters and to its parameters.
+    /// </summary>
+    /// <remarks>
+    /// Lean 4.36's <c>check_uniform_ind_occs</c>. The later checks read a field modulo weak
+    /// head normal form, which can erase an occurrence (<c>(fun _ => Nat) (T Nat)</c>), and the
+    /// parameters of a nested occurrence are dropped when its auxiliary member is built. Only
+    /// a check on the term as written sees every occurrence: reduction never creates one,
+    /// because the types being declared are not yet in the environment when the constructor
+    /// types are written. An occurrence applied to more arguments than the parameters is
+    /// searched inside, so that its indices are checked too; one applied to fewer is invalid.
+    /// </remarks>
+    private void CheckUniformOccurrences(InductiveDecl[] members, int nParams, LevelId[] levels)
+    {
+        var declared = new HashSet<int>();
+        foreach (InductiveDecl member in members) declared.Add(member.Name.Value);
+
+        var seen = new HashSet<(uint, int)>();
+        var stack = new Stack<(ExprId Term, int Depth)>();
+        foreach (InductiveDecl member in members)
+            foreach (ConstructorDecl ctor in member.Ctors)
+                stack.Push((ctor.Type, 0));
+
+        while (stack.Count > 0)
+        {
+            (ExprId e, int depth) = stack.Pop();
+            if (!seen.Add((e.Value, depth))) continue;
+
+            switch (_a.Kind(e))
+            {
+                case ExprKind.Const:
+                case ExprKind.App:
+                    ExprId head = SpineHead(e, out int argCount);
+                    if (_a.Kind(head) == ExprKind.Const && declared.Contains(_a.ConstName(head).Value)
+                        && argCount <= nParams)
+                    {
+                        if (!IsUniformOccurrence(e, head, argCount, nParams, depth, levels))
+                            throw new InductiveException(InductiveErrorCode.NonUniformOccurrence,
+                                "a type being declared occurs in a constructor without being applied to " +
+                                "the declaration's parameters and universe parameters");
+                        continue;
+                    }
+
+                    if (_a.Kind(e) == ExprKind.App)
+                    {
+                        stack.Push((_a.AppArg(e), depth));
+                        stack.Push((_a.AppFn(e), depth));
+                    }
+                    break;
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    stack.Push((_a.BindingBody(e), depth + 1));
+                    stack.Push((_a.BindingDomain(e), depth));
+                    break;
+                case ExprKind.LetE:
+                    stack.Push((_a.LetBody(e), depth + 1));
+                    stack.Push((_a.LetValue(e), depth));
+                    stack.Push((_a.LetType(e), depth));
+                    break;
+                case ExprKind.Proj:
+                    stack.Push((_a.ProjExpr(e), depth));
+                    break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="e"/> is a declared type applied to exactly the declaration's
+    /// parameters, which at binder depth <paramref name="depth"/> are the bound variables
+    /// <c>#(depth-1) … #(depth-nParams)</c>, at exactly the declaration's universe parameters.
+    /// </summary>
+    private bool IsUniformOccurrence(ExprId e, ExprId head, int argCount, int nParams, int depth, LevelId[] levels)
+    {
+        if (argCount != nParams || depth < nParams) return false;
+
+        ReadOnlySpan<LevelId> actual = _a.ConstLevels(head);
+        if (actual.Length != levels.Length) return false;
+        for (int i = 0; i < levels.Length; i++)
+            if (actual[i] != levels[i]) return false;
+
+        using Spine args = SpineOf(e);
+        for (int i = 0; i < nParams; i++)
+            if (_a.Kind(args[i]) != ExprKind.BVar || _a.BVarIndex(args[i]) != (uint)(depth - 1 - i))
+                return false;
+        return true;
+    }
+
+    /// <summary>
+    /// Whether any constructor field, as written, mentions a type being declared: Lean's
+    /// <c>is_rec</c>, which decides whether a structure has eta.
+    /// </summary>
+    /// <remarks>
+    /// The flag is syntactic in Lean and in the export. An occurrence that weak head
+    /// normalisation erases, as in <c>x : (fun _ => Nat) S</c>, makes no field recursive for
+    /// positivity and the recursor, and still makes the structure recursive here.
+    /// </remarks>
+    private bool MentionsDeclaredType(Dictionary<int, int> declared, List<Binder> fields)
+    {
+        foreach (Binder field in fields)
+            if (OccursAny(declared, field.Domain)) return true;
+        return false;
     }
 
     /// <summary>Whether a universe level is at least one under every assignment.</summary>
@@ -461,6 +610,63 @@ public sealed partial class TypeChecker
 
     // ---- admission -------------------------------------------------------
 
+    /// <summary>The constants admitted while an admission is open, in order.</summary>
+    private readonly List<NameId> _admitted = [];
+    private int _openAdmissions;
+
+    /// <summary>
+    /// Opens an admission: every inductive declaration admitted until it is disposed is
+    /// withdrawn again unless <see cref="InductiveAdmission.Commit"/> was called.
+    /// </summary>
+    /// <remarks>
+    /// Lean adds an inductive declaration to a copy of the environment and keeps the copy only
+    /// when every check has passed. The kernel does the same for its own checks by itself. A
+    /// caller that checks more after the kernel is done, as the driver compares the recursors
+    /// an export states with the ones derived, opens an admission around both so that a
+    /// rejection there also leaves the environment as it was.
+    /// </remarks>
+    public InductiveAdmission OpenAdmission()
+    {
+        _openAdmissions++;
+        return new InductiveAdmission(this, _admitted.Count);
+    }
+
+    internal void CloseAdmission(int mark, bool committed)
+    {
+        _openAdmissions--;
+        if (!committed) Withdraw(mark);
+        if (_openAdmissions == 0) _admitted.Clear();
+    }
+
+    /// <summary>Admits one constant of an inductive declaration.</summary>
+    private void Admit(ConstantInfo info)
+    {
+        _env.Add(info);
+        _admitted.Add(info.Name);
+        InvalidateEnvironmentCaches();
+    }
+
+    /// <summary>Withdraws every constant admitted since <paramref name="mark"/>, with what is kept about it.</summary>
+    private void Withdraw(int mark)
+    {
+        for (int i = _admitted.Count - 1; i >= mark; i--)
+        {
+            NameId name = _admitted[i];
+            _env.Withdraw(name);
+            _ctorMeta.Remove(name.Value);
+            _recMeta.Remove(name.Value);
+            _inductives.Remove(name.Value);
+            _structures.Remove(name.Value);
+        }
+
+        _admitted.RemoveRange(mark, _admitted.Count - mark);
+
+        // Every memo may hold an answer that relied on a withdrawn constant.
+        InvalidateEnvironmentCaches();
+        EmptyCache(ref _inferCache);
+        EmptyCache(ref _constLevelCache);
+    }
+
     /// <summary>
     /// Checks an inductive family, admits it with its constructors, and generates and admits
     /// its recursor.
@@ -509,9 +715,21 @@ public sealed partial class TypeChecker
         ArgumentNullException.ThrowIfNull(recursorNames);
         if (members.Length == 0 || members.Length != recursorNames.Length)
             throw new ArgumentException("a family needs one recursor name per member");
-        if (members.Length == 1 && !HasNestedOccurrence(members[0]))
-            return [AddInductiveSingle(members[0], recursorNames[0])];
 
+        // All or nothing: a declaration that fails any check leaves no constant behind.
+        using InductiveAdmission admission = OpenAdmission();
+        RecursorMeta[] result = members.Length == 1 && !HasNestedOccurrence(members[0])
+            ? [AddInductiveSingle(members[0], recursorNames[0])]
+            : AddInductiveFamilyCore(members, recursorNames, auxiliaryRecursorName);
+        admission.Commit();
+        return result;
+    }
+
+    private RecursorMeta[] AddInductiveFamilyCore(
+        InductiveDecl[] members,
+        NameId[] recursorNames,
+        Func<int, NameId>? auxiliaryRecursorName)
+    {
         ResetFuel();
         int nParams = checked((int)members[0].NumParams);
         NameId[] levelParams = members[0].LevelParams;
@@ -539,14 +757,14 @@ public sealed partial class TypeChecker
 
         var indLevels = new LevelId[levelParams.Length];
         for (int i = 0; i < indLevels.Length; i++) indLevels[i] = _lv.Param(levelParams[i]);
+        CheckUniformOccurrences(members, nParams, indLevels);
 
-        // One parameter telescope for the whole family, taken from the first member. Every
-        // other type and every constructor must begin with the same parameters.
+        // One parameter telescope for the whole family, taken from the first member as
+        // written. Every other type must begin with the same parameters up to definitional
+        // equality and weak head normal form, and every constructor with the same parameters
+        // as written.
         EnsureSort(members[0].Type);
-        (List<Binder> sharedParams, ExprId afterParams) = OpenManifestTelescope(members[0].Type, nParams);
-        if (sharedParams.Count != nParams)
-            throw new InductiveException(InductiveErrorCode.BadTelescope,
-                $"declared {nParams} parameters but the type has {sharedParams.Count} leading binders");
+        (List<Binder> sharedParams, ExprId afterParams) = OpenFirstTypeParameters(members[0].Type, nParams);
 
         var context = new FamilyContext(declared, sharedParams);
         List<FamilyMember> family = context.Members;
@@ -556,31 +774,20 @@ public sealed partial class TypeChecker
             if (i > 0)
             {
                 EnsureSort(member.Type);
-                afterParams = InstantiateSharedParameters(member.Type, sharedParams,
-                    "the members of a family do not share one parameter telescope");
+                afterParams = InstantiateTypeParameters(member.Type, sharedParams);
             }
 
-            (List<Binder> indices, ExprId resultSort) = OpenManifestTelescope(afterParams);
-            if (indices.Count != member.NumIndices)
-                throw new InductiveException(InductiveErrorCode.BadTelescope,
-                    $"declared {member.NumIndices} indices but the type has {indices.Count} binders after its parameters");
-            if (_a.Kind(resultSort) != ExprKind.Sort)
-                throw new InductiveException(InductiveErrorCode.NotASort,
-                    "an inductive type must end in a universe");
-
+            (List<Binder> indices, LevelId level) = OpenIndicesAndSort(afterParams, member.NumIndices);
             ExprId head = _a.Const(member.Name, indLevels);
             family.Add(new FamilyMember(member.Name, isAuxiliary: false, head,
-                Apply(head, FVarsOf(sharedParams)), indices, _a.SortLevel(resultSort), (uint)nParams));
+                Apply(head, FVarsOf(sharedParams)), indices, level, (uint)nParams));
         }
 
         // All type formers must exist before any constructor is inspected: a constructor may
         // mention any member, and positivity below is what keeps that admission sound.
         foreach (InductiveDecl member in members)
-        {
-            _env.Add(new ConstantInfo(ConstantKind.Inductive, member.Name, levelParams,
+            Admit(new ConstantInfo(ConstantKind.Inductive, member.Name, levelParams,
                 member.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, member.Type)));
-            InvalidateEnvironmentCaches();
-        }
 
         for (int i = 0; i < members.Length; i++)
         {
@@ -633,6 +840,8 @@ public sealed partial class TypeChecker
         // Check every constructor, the auxiliary members' included. A container that is not
         // positive in its parameter is caught here, on the constructor that makes it so.
         var constructors = new List<FamilyConstructorState>();
+        var pendingConstructors = new List<(ConstantInfo Info, ConstructorMeta Meta)>();
+        bool familyIsRecursive = false;
         for (int owner = 0; owner < family.Count; owner++)
         {
             FamilyMember member = family[owner];
@@ -640,6 +849,7 @@ public sealed partial class TypeChecker
             {
                 FamilyConstructor ctor = member.Constructors[cidx];
                 (List<Binder> fields, ExprId conclusion) = OpenManifestTelescope(ctor.Body);
+                familyIsRecursive |= MentionsDeclaredType(context.Declared, fields);
                 var recursiveFields = new List<int>();
                 var recursiveTargets = new List<int>();
                 for (int fi = 0; fi < fields.Count; fi++)
@@ -672,14 +882,20 @@ public sealed partial class TypeChecker
                 constructors.Add(state);
 
                 if (!member.IsAuxiliary)
-                {
-                    _env.Add(new ConstantInfo(ConstantKind.Constructor, ctor.Name, levelParams,
-                        ctor.DeclaredType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, ctor.DeclaredType)));
-                    _ctorMeta[ctor.Name.Value] = new ConstructorMeta(ctor.Name, member.InductiveName,
-                        (uint)cidx, (uint)nParams, (uint)fields.Count);
-                    InvalidateEnvironmentCaches();
-                }
+                    pendingConstructors.Add((
+                        new ConstantInfo(ConstantKind.Constructor, ctor.Name, levelParams,
+                            ctor.DeclaredType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, ctor.DeclaredType)),
+                        new ConstructorMeta(ctor.Name, member.InductiveName, (uint)cidx, (uint)nParams,
+                            (uint)fields.Count)));
             }
+        }
+
+        // As in Lean, no constructor exists until every constructor has been checked, so a
+        // constructor type cannot mention one.
+        foreach ((ConstantInfo info, ConstructorMeta meta) in pendingConstructors)
+        {
+            Admit(info);
+            _ctorMeta[info.Name.Value] = meta;
         }
 
         // A family of more than one type eliminates into every universe only when it is
@@ -693,11 +909,11 @@ public sealed partial class TypeChecker
         var motives = new List<Binder>(family.Count);
         foreach (FamilyMember member in family)
         {
-            List<Binder> indices = FreshCopy(member.Indices);
+            List<Binder> indices = Consumed(FreshCopy(member.Indices));
             ExprId majorType = Apply(member.Applied, FVarsOf(indices));
             var major = new Binder(PushLocal(majorType), majorType, member.InductiveName, BinderInfo.Default);
             ExprId motiveType = MkForall([.. indices, major], _a.Sort(motiveLevel));
-            motives.Add(new Binder(PushLocal(motiveType), motiveType, member.InductiveName, BinderInfo.Implicit));
+            motives.Add(new Binder(PushLocal(motiveType), motiveType, member.InductiveName, BinderInfo.Default));
         }
 
         var minors = new List<Binder>(constructors.Count);
@@ -705,7 +921,7 @@ public sealed partial class TypeChecker
         {
             ExprId ctorApp = Apply(constructor.Constructor.Applied, FVarsOf(constructor.Fields));
             ExprId conclusion = Apply(Apply(motives[constructor.Owner].FVar, constructor.Indices), [ctorApp]);
-            var telescope = new List<Binder>(constructor.Fields);
+            var telescope = Consumed(constructor.Fields);
             for (int r = 0; r < constructor.RecursiveFields.Length; r++)
             {
                 int target = constructor.RecursiveTargets[r];
@@ -732,11 +948,30 @@ public sealed partial class TypeChecker
             ownRecursive[i] = [];
         }
 
-        bool familyIsRecursive = false;
+        // The computation rules, as Lean states them, so that the ones an export states can be
+        // compared with them. Reduction does not use these: it builds the same reduct itself.
+        List<Binder> recParams = RecursorParams(sharedParams);
+        List<Binder> rulePrefix = RulePrefix(sharedParams, motives, minors);
+        var recLevelArgs = new LevelId[recLevels.Length];
+        for (int l = 0; l < recLevels.Length; l++) recLevelArgs[l] = _lv.Param(recLevels[l]);
+        var ownRules = new List<ExprId>[family.Count];
+        for (int i = 0; i < family.Count; i++) ownRules[i] = [];
+
         for (int i = 0; i < constructors.Count; i++)
         {
             FamilyConstructorState constructor = constructors[i];
-            familyIsRecursive |= constructor.RecursiveFields.Length != 0;
+            var hypotheses = new List<ExprId>(constructor.RecursiveFields.Length);
+            for (int r = 0; r < constructor.RecursiveFields.Length; r++)
+            {
+                int target = constructor.RecursiveTargets[r];
+                hypotheses.Add(InductionHypothesisValue(
+                    _a.Const(allRecursorNames[target], recLevelArgs), rulePrefix,
+                    (int)context.Members[target].TypeParameterCount,
+                    constructor.Fields[constructor.RecursiveFields[r]]));
+            }
+            ownRules[constructor.Owner].Add(
+                RuleRightHandSide(rulePrefix, minors[i].FVar, constructor.Fields, hypotheses));
+
             var targets = new NameId[constructor.RecursiveTargets.Length];
             for (int r = 0; r < targets.Length; r++)
                 targets[r] = allRecursorNames[constructor.RecursiveTargets[r]];
@@ -751,16 +986,16 @@ public sealed partial class TypeChecker
         for (int i = 0; i < family.Count; i++)
         {
             FamilyMember member = family[i];
-            List<Binder> indices = FreshCopy(member.Indices);
+            List<Binder> indices = Consumed(FreshCopy(member.Indices));
             ExprId majorType = Apply(member.Applied, FVarsOf(indices));
             var major = new Binder(PushLocal(majorType), majorType, member.InductiveName, BinderInfo.Default);
             ExprId recResult = Apply(Apply(motives[i].FVar, FVarsOf(indices)), [major.FVar]);
-            var telescope = new List<Binder>(RecursorParams(sharedParams));
+            var telescope = new List<Binder>(recParams);
             telescope.AddRange(motives);
             telescope.AddRange(minors);
-            telescope.AddRange(WithInfo(indices, BinderInfo.Implicit));
+            telescope.AddRange(indices);
             telescope.Add(major);
-            ExprId recType = MkForall(telescope, recResult);
+            ExprId recType = MkForall(InferImplicit(telescope), recResult);
             EnsureSort(recType);
 
             if (!member.IsAuxiliary)
@@ -778,11 +1013,14 @@ public sealed partial class TypeChecker
             var rec = new RecursorMeta(allRecursorNames[i], member.InductiveName, (uint)nParams,
                 (uint)member.Indices.Count, (uint)family.Count, (uint)constructors.Count,
                 [.. ownNames[i]], [.. ownFieldCounts[i]], [.. ownRecursive[i]], isK: false,
-                majorTypeParameterCount: member.TypeParameterCount) { MutualCases = cases[i] };
-            _env.Add(new ConstantInfo(ConstantKind.Recursor, allRecursorNames[i], recLevels,
+                majorTypeParameterCount: member.TypeParameterCount)
+            {
+                MutualCases = cases[i],
+                RuleRightHandSides = [.. ownRules[i]],
+            };
+            Admit(new ConstantInfo(ConstantKind.Recursor, allRecursorNames[i], recLevels,
                 recType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, recType)));
             _recMeta[allRecursorNames[i].Value] = rec;
-            InvalidateEnvironmentCaches();
             result[i] = rec;
         }
 
@@ -853,7 +1091,31 @@ public sealed partial class TypeChecker
         => _inductives.TryGetValue(n.Value, out InductiveMeta? m) ? m : null;
 
     /// <summary>
-    /// Requires a type to begin with the family's parameters and returns what follows them.
+    /// Requires the type of a family member after the first to begin with the family's
+    /// parameters, and returns what follows them.
+    /// </summary>
+    /// <remarks>
+    /// As in Lean's <c>check_inductive_types</c>: the type is put in weak head normal form
+    /// before and after each parameter, and each parameter's type need only be definitionally
+    /// equal to the first member's.
+    /// </remarks>
+    private ExprId InstantiateTypeParameters(ExprId type, List<Binder> parameters)
+    {
+        ExprId cur = Whnf(type);
+        foreach (Binder parameter in parameters)
+        {
+            if (_a.Kind(cur) != ExprKind.ForallE || !IsDefEq(_a.BindingDomain(cur), parameter.Domain))
+                throw new InductiveException(InductiveErrorCode.ParameterMismatch,
+                    "the members of a family do not share one parameter telescope");
+            cur = Whnf(Subst.Instantiate1(_a, _a.BindingBody(cur), parameter.FVar));
+        }
+
+        return cur;
+    }
+
+    /// <summary>
+    /// Requires a constructor type to begin, as written, with the family's parameters and
+    /// returns what follows them.
     /// </summary>
     private ExprId InstantiateSharedParameters(ExprId type, List<Binder> parameters, string complaint)
     {
@@ -868,14 +1130,23 @@ public sealed partial class TypeChecker
         return cur;
     }
 
-    /// <summary>Instantiates the leading binders of a type that is known to have them.</summary>
+    /// <summary>
+    /// Instantiates the parameters of an existing inductive or constructor type, which must
+    /// be written out, with the parameters of a nested occurrence.
+    /// </summary>
+    /// <remarks>
+    /// Lean's <c>instantiate_pi_params</c> reads them as written. A member of a mutual family
+    /// other than the first may have been admitted with parameters behind a definition, and
+    /// Lean then refuses to nest a new family inside it.
+    /// </remarks>
     private ExprId InstantiateLeadingBinders(ExprId type, in Spine args, int count)
     {
         ExprId cur = type;
         for (int i = 0; i < count; i++)
         {
             if (_a.Kind(cur) != ExprKind.ForallE)
-                throw new InvalidOperationException("an admitted inductive has fewer binders than parameters");
+                throw new InductiveException(InductiveErrorCode.BadTelescope,
+                    "a nested occurrence is in an inductive whose parameters are not written out");
             cur = Subst.Instantiate1(_a, _a.BindingBody(cur), args[i]);
         }
 
@@ -1017,12 +1288,8 @@ public sealed partial class TypeChecker
 
             ExprId type = InstantiateLeadingBinders(
                 InstantiateLevelsIn(info.Type, info.LevelParams, levels), in occurrence, np);
-            (List<Binder> indices, ExprId resultSort) = OpenManifestTelescope(type);
-            if (_a.Kind(resultSort) != ExprKind.Sort)
-                throw new InvalidOperationException("an admitted inductive does not end in a universe");
-
-            var member = new FamilyMember(name, isAuxiliary: true, head, applied, indices,
-                _a.SortLevel(resultSort), (uint)np);
+            (List<Binder> indices, LevelId level) = OpenIndicesAndSort(type, meta.NumIndices);
+            var member = new FamilyMember(name, isAuxiliary: true, head, applied, indices, level, (uint)np);
             foreach (NameId ctorName in meta.Constructors)
             {
                 ConstantInfo ctor = _env.Get(ctorName);
@@ -1121,7 +1388,7 @@ public sealed partial class TypeChecker
         int typeParameters = (int)context.Members[target].TypeParameterCount;
         var indices = Slice(in args, typeParameters, args.Count - typeParameters);
         ExprId applied = Apply(field.FVar, FVarsOf(ys));
-        return MkForall(ys, Apply(Apply(motive, indices), [applied]));
+        return MkForall(Consumed(ys), Apply(Apply(motive, indices), [applied]));
     }
 
     private RecursorMeta AddInductiveSingle(InductiveDecl decl, NameId recursorName)
@@ -1138,35 +1405,22 @@ public sealed partial class TypeChecker
             CheckLevelParamsDeclared(decl.LevelParams, ctorDecl.Type);
         CheckFamilyNamesAreNew([decl], [recursorName]);
 
-        // The type former must be a type, and a manifest telescope of exactly the parameters
-        // and indices it claims, ending in a literal universe.
+        var indLevels = new LevelId[decl.LevelParams.Length];
+        for (int i = 0; i < decl.LevelParams.Length; i++)
+            indLevels[i] = _lv.Param(decl.LevelParams[i]);
+        CheckUniformOccurrences([decl], nParams, indLevels);
+
+        // The type former must be a type: its parameters written out, then exactly the indices
+        // it claims and a universe, each found after weak head normalisation.
         EnsureSort(decl.Type);
-        (List<Binder> formerBinders, ExprId resultSort) = OpenManifestTelescope(decl.Type);
-
-        if (formerBinders.Count != nParams + nIndices)
-            throw new InductiveException(InductiveErrorCode.BadTelescope,
-                $"declared {nParams} parameters and {nIndices} indices but the type has " +
-                $"{formerBinders.Count} leading binders");
-
-        if (_a.Kind(resultSort) != ExprKind.Sort)
-            throw new InductiveException(InductiveErrorCode.NotASort,
-                "an inductive type must end in a universe");
-
-        LevelId indLevel = _a.SortLevel(resultSort);
-        var paramBinders = formerBinders.GetRange(0, nParams);
-        var indexBinders = formerBinders.GetRange(nParams, nIndices);
+        (List<Binder> paramBinders, ExprId afterParams) = OpenFirstTypeParameters(decl.Type, nParams);
+        (List<Binder> indexBinders, LevelId indLevel) = OpenIndicesAndSort(afterParams, decl.NumIndices);
 
         // The inductive itself is admitted before its constructors are checked, because their
         // types refer to it. Nothing is trusted by this: the constructors are checked against
         // the type just validated, and positivity is what rules out the vicious cases.
-        var indInfo = new ConstantInfo(ConstantKind.Inductive, decl.Name, decl.LevelParams,
-            decl.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, decl.Type));
-        _env.Add(indInfo);
-        InvalidateEnvironmentCaches();
-
-        var indLevels = new LevelId[decl.LevelParams.Length];
-        for (int i = 0; i < decl.LevelParams.Length; i++)
-            indLevels[i] = _lv.Param(decl.LevelParams[i]);
+        Admit(new ConstantInfo(ConstantKind.Inductive, decl.Name, decl.LevelParams,
+            decl.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, decl.Type)));
 
         ExprId indConst = _a.Const(decl.Name, indLevels);
         bool indIsProp = _lv.IsZero(_lv.Normalize(indLevel));
@@ -1178,6 +1432,7 @@ public sealed partial class TypeChecker
         var ctorFieldBinders = new List<List<Binder>>();
         var ctorIndexArgs = new List<List<ExprId>>();
         var ctorRecursive = new List<int[]>();
+        bool isRec = false;
 
         for (uint ci = 0; ci < decl.Ctors.Length; ci++)
         {
@@ -1202,6 +1457,7 @@ public sealed partial class TypeChecker
             }
 
             (List<Binder> fields, ExprId conclusion) = OpenManifestTelescope(body);
+            isRec |= MentionsDeclaredType(members, fields);
 
             // Every field must respect strict positivity and the universe bound.
             var recursive = new List<int>();
@@ -1236,11 +1492,16 @@ public sealed partial class TypeChecker
             ctorFieldBinders.Add(fields);
             ctorIndexArgs.Add(indices);
             ctorRecursive.Add([.. recursive]);
+        }
 
-            _env.Add(new ConstantInfo(ConstantKind.Constructor, ctor.Name, decl.LevelParams,
+        // As in Lean, no constructor exists until every constructor has been checked, so a
+        // constructor type cannot mention one.
+        for (int ci = 0; ci < decl.Ctors.Length; ci++)
+        {
+            ConstructorDecl ctor = decl.Ctors[ci];
+            Admit(new ConstantInfo(ConstantKind.Constructor, ctor.Name, decl.LevelParams,
                 ctor.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, ctor.Type)));
-            _ctorMeta[ctor.Name.Value] = meta;
-            InvalidateEnvironmentCaches();
+            _ctorMeta[ctor.Name.Value] = ctorMetas[ci];
         }
 
         // ---- eliminating universe ----
@@ -1258,18 +1519,13 @@ public sealed partial class TypeChecker
         // ---- recursor type ----
 
         // motive : forall (indices) (t : I params indices), Sort v
-        var motiveIndexBinders = FreshCopy(indexBinders);
+        var motiveIndexBinders = Consumed(FreshCopy(indexBinders));
         ExprId motiveMajorType = Apply(Apply(indConst, FVarsOf(paramBinders)), FVarsOf(motiveIndexBinders));
         var motiveMajor = new Binder(PushLocal(motiveMajorType), motiveMajorType, decl.Name, BinderInfo.Default);
 
         var motiveTelescope = new List<Binder>(motiveIndexBinders) { motiveMajor };
         ExprId motiveType = MkForall(motiveTelescope, _a.Sort(motiveLevel));
-        // An empty inductive's motive is explicit. With no constructors there are no minor
-        // premises, so nothing downstream could determine the motive by unification and
-        // leaving it implicit would make the eliminator unusable. False.rec, Empty.rec and
-        // PEmpty.rec are the cases.
-        BinderInfo motiveInfo = decl.Ctors.Length == 0 ? BinderInfo.Default : BinderInfo.Implicit;
-        var motiveBinder = new Binder(PushLocal(motiveType), motiveType, decl.Name, motiveInfo);
+        var motiveBinder = new Binder(PushLocal(motiveType), motiveType, decl.Name, BinderInfo.Default);
 
         // one minor premise per constructor
         var minorBinders = new List<Binder>();
@@ -1290,7 +1546,7 @@ public sealed partial class TypeChecker
                 ihBinders.Add(new Binder(PushLocal(ihType), ihType, decl.Ctors[ci].Name, BinderInfo.Default));
             }
 
-            var minorTelescope = new List<Binder>(fields);
+            var minorTelescope = Consumed(fields);
             minorTelescope.AddRange(ihBinders);
 
             ExprId minorType = MkForall(minorTelescope, conclusion);
@@ -1298,7 +1554,7 @@ public sealed partial class TypeChecker
         }
 
         // the trailing indices and major premise
-        var tailIndexBinders = FreshCopy(indexBinders);
+        var tailIndexBinders = Consumed(FreshCopy(indexBinders));
         ExprId majorType = Apply(Apply(indConst, FVarsOf(paramBinders)), FVarsOf(tailIndexBinders));
         var majorBinder = new Binder(PushLocal(majorType), majorType, decl.Name, BinderInfo.Default);
 
@@ -1309,17 +1565,33 @@ public sealed partial class TypeChecker
         // premises and the major premise explicit -- `Eq.rec` reads
         // `{a} {motive} (refl case) {b} (t : a = b)`. Inheriting the inductive's annotations
         // instead was the single systematic difference against Lean's exported recursors.
-        var recTelescope = new List<Binder>(RecursorParams(paramBinders)) { motiveBinder };
+        List<Binder> recParams = RecursorParams(paramBinders);
+        var recTelescope = new List<Binder>(recParams) { motiveBinder };
         recTelescope.AddRange(minorBinders);
-        recTelescope.AddRange(WithInfo(tailIndexBinders, BinderInfo.Implicit));
+        recTelescope.AddRange(tailIndexBinders);
         recTelescope.Add(majorBinder);
 
-        ExprId recType = MkForall(recTelescope, recResult);
+        ExprId recType = MkForall(InferImplicit(recTelescope), recResult);
 
         // The generated type must itself be a type. A generation bug that produced garbage
         // would otherwise be admitted silently and only surface much later, in whatever
         // proof happened to use the eliminator.
         EnsureSort(recType);
+
+        // The computation rules, as Lean states them, so that the ones an export states can be
+        // compared with them. Reduction does not use these: it builds the same reduct itself.
+        List<Binder> rulePrefix = RulePrefix(paramBinders, [motiveBinder], minorBinders);
+        var recLevelArgs = new LevelId[recLevelParams.Length];
+        for (int l = 0; l < recLevelParams.Length; l++) recLevelArgs[l] = _lv.Param(recLevelParams[l]);
+        ExprId recConst = _a.Const(recursorName, recLevelArgs);
+        var rules = new ExprId[decl.Ctors.Length];
+        for (int ci = 0; ci < decl.Ctors.Length; ci++)
+        {
+            var hypotheses = new List<ExprId>(ctorRecursive[ci].Length);
+            foreach (int fi in ctorRecursive[ci])
+                hypotheses.Add(InductionHypothesisValue(recConst, rulePrefix, nParams, ctorFieldBinders[ci][fi]));
+            rules[ci] = RuleRightHandSide(rulePrefix, minorBinders[ci].FVar, ctorFieldBinders[ci], hypotheses);
+        }
 
         var fieldCounts = new uint[decl.Ctors.Length];
         var ctorNames = new NameId[decl.Ctors.Length];
@@ -1334,10 +1606,10 @@ public sealed partial class TypeChecker
         _inductives[decl.Name.Value] = new InductiveMeta(decl.Name, decl.LevelParams, decl.NumParams,
             decl.NumIndices, [decl.Name], ownCtorNames, NumNested: 0);
 
-        // A single-constructor family without indices supports projections.
+        // A single-constructor family without indices supports projections, and eta when no
+        // field mentions it (Lean's `is_non_rec_structure`).
         if (decl.Ctors.Length == 1 && nIndices == 0)
-            RegisterStructure(decl.Name, decl.Ctors[0].Name,
-                supportsEta: ctorRecursive[0].Length == 0);
+            RegisterStructure(decl.Name, decl.Ctors[0].Name, supportsEta: !isRec);
 
         var recMeta = new RecursorMeta(recursorName, decl.Name, decl.NumParams, decl.NumIndices,
             1, (uint)decl.Ctors.Length, ctorNames, fieldCounts, [.. ctorRecursive],
@@ -1350,12 +1622,14 @@ public sealed partial class TypeChecker
             // which disagreed on 22 recursors before this.
             isK: indIsProp
                  && decl.Ctors.Length == 1
-                 && ctorFieldBinders[0].Count == 0);
+                 && ctorFieldBinders[0].Count == 0)
+        {
+            RuleRightHandSides = rules,
+        };
 
-        _env.Add(new ConstantInfo(ConstantKind.Recursor, recursorName, recLevelParams,
+        Admit(new ConstantInfo(ConstantKind.Recursor, recursorName, recLevelParams,
             recType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, recType)));
         _recMeta[recursorName.Value] = recMeta;
-        InvalidateEnvironmentCaches();
 
         return recMeta;
     }
@@ -1541,6 +1815,131 @@ public sealed partial class TypeChecker
         InvalidateEnvironmentCaches();
     }
 
+    /// <summary>
+    /// The induction hypothesis a computation rule passes for a recursive field
+    /// <c>u : ∀ ys, M idx</c>: <c>fun ys => M.rec params motives minors idx (u ys)</c>.
+    /// </summary>
+    /// <remarks>
+    /// As in Lean's <c>mk_rec_rules</c>: the field's type is put in weak head normal form
+    /// before and after each binder, and the recursor is that of the member the field
+    /// concludes in, applied to the family's parameters and to the indices after that member's
+    /// own parameters.
+    /// </remarks>
+    private ExprId InductionHypothesisValue(ExprId recursor, List<Binder> prefix, int typeParameters, Binder field)
+    {
+        (List<Binder> ys, ExprId body) = OpenTelescope(field.Domain);
+        using Spine args = SpineOf(Whnf(body));
+        ExprId call = Apply(recursor, FVarsOf(prefix));
+        call = Apply(call, in args, typeParameters, args.Count - typeParameters);
+        call = _a.App(call, Apply(field.FVar, FVarsOf(ys)));
+        return MkLambda(Consumed(ys), call);
+    }
+
+    /// <summary>
+    /// The binders a computation rule abstracts before the constructor's fields, as Lean's
+    /// <c>mk_rec_rules</c> writes them: the parameters as the inductive's type has them, then
+    /// the motives and the minor premises, all explicit.
+    /// </summary>
+    private List<Binder> RulePrefix(List<Binder> parameters, List<Binder> motives, List<Binder> minors)
+    {
+        List<Binder> prefix = Consumed(parameters);
+        prefix.AddRange(WithInfo(motives, BinderInfo.Default));
+        prefix.AddRange(WithInfo(minors, BinderInfo.Default));
+        return prefix;
+    }
+
+    /// <summary>
+    /// The right-hand side of a computation rule:
+    /// <c>fun params motives minors fields => minor fields hypotheses</c>.
+    /// </summary>
+    private ExprId RuleRightHandSide(List<Binder> prefix, ExprId minor, List<Binder> fields, List<ExprId> hypotheses)
+    {
+        ExprId body = Apply(Apply(minor, FVarsOf(fields)), hypotheses);
+        return MkLambda([.. prefix, .. Consumed(fields)], body);
+    }
+
+    /// <summary>Rules whose stated right-hand side was the derived one, term for term.</summary>
+    public int RulesIdentical { get; private set; }
+
+    /// <summary>Rules whose stated right-hand side differed from the derived one only in binder types.</summary>
+    public int RulesEqualUpToBinderTypes { get; private set; }
+
+    /// <summary>
+    /// Whether the right-hand side an export states for a recursor's rule is the one derived.
+    /// </summary>
+    /// <remarks>
+    /// The two must be the same term, except that the type of each binder may be written
+    /// differently as long as the two types are definitionally equal: the recursor's own type
+    /// is compared the same way, because the export does not keep enough to reproduce Lean's
+    /// spelling of every binder type. The bodies are compared as terms and never by
+    /// definitional equality, under which a different rule could pass by proof irrelevance.
+    /// Reduction never uses a stated rule; this only decides whether the export states the
+    /// recursor this family has, as Lean's own checker requires.
+    /// </remarks>
+    public bool RuleMatches(RecursorMeta derived, int rule, ExprId stated)
+    {
+        ArgumentNullException.ThrowIfNull(derived);
+        ExprId mine = derived.RuleRightHandSides[rule];
+        if (mine == stated)
+        {
+            RulesIdentical++;
+            return true;
+        }
+
+        if (!SameUpToBinderTypes(mine, stated)) return false;
+        RulesEqualUpToBinderTypes++;
+        return true;
+    }
+
+    private bool SameUpToBinderTypes(ExprId x, ExprId y)
+    {
+        var pending = new Stack<(ExprId, ExprId)>();
+        pending.Push((x, y));
+        while (pending.Count > 0)
+        {
+            Burn();
+            (ExprId l, ExprId r) = pending.Pop();
+            if (l == r) continue;
+            if (_a.Kind(l) != _a.Kind(r)) return false;
+
+            switch (_a.Kind(l))
+            {
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                {
+                    ExprId domain = _a.BindingDomain(l);
+                    if (!IsDefEq(domain, _a.BindingDomain(r))) return false;
+                    ExprId local = PushLocal(domain);
+                    pending.Push((Subst.Instantiate1(_a, _a.BindingBody(l), local),
+                        Subst.Instantiate1(_a, _a.BindingBody(r), local)));
+                    break;
+                }
+                case ExprKind.LetE:
+                {
+                    ExprId type = _a.LetType(l);
+                    if (!IsDefEq(type, _a.LetType(r))) return false;
+                    ExprId local = PushLocal(type);
+                    pending.Push((_a.LetValue(l), _a.LetValue(r)));
+                    pending.Push((Subst.Instantiate1(_a, _a.LetBody(l), local),
+                        Subst.Instantiate1(_a, _a.LetBody(r), local)));
+                    break;
+                }
+                case ExprKind.App:
+                    pending.Push((_a.AppFn(l), _a.AppFn(r)));
+                    pending.Push((_a.AppArg(l), _a.AppArg(r)));
+                    break;
+                case ExprKind.Proj:
+                    if (_a.ProjStruct(l) != _a.ProjStruct(r) || _a.ProjIndex(l) != _a.ProjIndex(r)) return false;
+                    pending.Push((_a.ProjExpr(l), _a.ProjExpr(r)));
+                    break;
+                default:
+                    return false;
+            }
+        }
+
+        return true;
+    }
+
     /// <summary>The type of the induction hypothesis accompanying a recursive field.</summary>
     /// <remarks>
     /// A recursive field has the shape <c>forall (y : Y), I params jdx</c>, and its hypothesis
@@ -1560,7 +1959,7 @@ public sealed partial class TypeChecker
         ExprId applied = Apply(field.FVar, FVarsOf(ys));
         ExprId conclusion = Apply(Apply(motive, indices), [applied]);
 
-        return MkForall(ys, conclusion);
+        return MkForall(Consumed(ys), conclusion);
     }
 
     /// <summary>
@@ -1749,57 +2148,84 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>
-    /// The recursor's parameter binders: implicit, and with their domains in weak head
-    /// normal form.
+    /// The names of Lean's four type annotation gadgets, which the kernel strips from the type
+    /// of every local it builds a recursor from. Supplied by the caller because the kernel
+    /// carries no name table; when not supplied nothing is stripped.
+    /// </summary>
+    public TypeAnnotationNames? TypeAnnotations { get; set; }
+
+    /// <summary>
+    /// Lean's <c>consume_type_annotations</c>: removes <c>optParam T v</c>,
+    /// <c>autoParam T s</c>, <c>outParam T</c> and <c>semiOutParam T</c> from the head of a type,
+    /// as often as they occur there, and nothing below the head.
     /// </summary>
     /// <remarks>
-    /// Normalizing the domain is what makes classes with <c>outParam</c> parameters match.
-    /// A class declared <c>HAdd (α : outParam (Type u)) ...</c> keeps <c>outParam (Type u)</c>
-    /// in the inductive's own telescope, but Lean's exported recursor carries plain
-    /// <c>Type u</c>. Since <c>outParam</c> is a reducible identity, the two are definitionally
-    /// equal and only the syntactic form differs — but the syntactic form is exactly what a
-    /// recursor comparison is testing.
+    /// Lean applies it to the type of every local it creates while it builds recursors and
+    /// their rules (<c>mk_local_decl_for</c> in <c>inductive.cpp</c>). A class parameter
+    /// declared <c>(α : outParam (Type u))</c> therefore has type <c>Type u</c> in the recursor,
+    /// while a parameter of type <c>SyntaxNodeKinds</c>, an ordinary definition, keeps it.
     /// </remarks>
-    private List<Binder> RecursorParams(List<Binder> binders)
+    private ExprId ConsumeTypeAnnotations(ExprId type)
+    {
+        TypeAnnotationNames? names = TypeAnnotations;
+        if (names is null) return type;
+
+        while (true)
+        {
+            ExprId head = SpineHead(type, out int argCount);
+            if (_a.Kind(head) != ExprKind.Const) return type;
+            NameId name = _a.ConstName(head);
+            if ((name == names.OptParam || name == names.AutoParam) && argCount == 2)
+                type = _a.AppArg(_a.AppFn(type));
+            else if ((name == names.OutParam || name == names.SemiOutParam) && argCount == 1)
+                type = _a.AppArg(type);
+            else
+                return type;
+        }
+    }
+
+    /// <summary>The binders with their types stripped of annotations, as Lean's locals are.</summary>
+    private List<Binder> Consumed(List<Binder> binders)
     {
         var result = new List<Binder>(binders.Count);
         foreach (Binder b in binders)
-        {
-            // Instance parameters keep their annotation; everything else becomes implicit.
-            BinderInfo info = b.Info == BinderInfo.InstImplicit ? b.Info : BinderInfo.Implicit;
-            result.Add(new Binder(b.FVar, Whnf(b.Domain), b.Name, info));
-        }
+            result.Add(new Binder(b.FVar, ConsumeTypeAnnotations(b.Domain), b.Name, b.Info));
         return result;
     }
 
+    /// <summary>The recursor's parameter binders, as Lean's locals for them are.</summary>
+    private List<Binder> RecursorParams(List<Binder> binders) => Consumed(binders);
+
     /// <summary>
-    /// Weak head normal form that unfolds only <c>@[reducible]</c> definitions.
+    /// Lean's <c>infer_implicit(t, strict = true)</c> over a telescope of locals: an explicit
+    /// binder becomes implicit when its variable occurs in the type of a later explicit
+    /// binder, or in the type of a later binder that does so in turn.
     /// </summary>
     /// <remarks>
-    /// The distinction is load-bearing for matching Lean's recursors. <c>outParam</c> is
-    /// reducible and Lean unfolds it in a recursor's parameter domains; <c>SyntaxNodeKinds</c>
-    /// is an ordinary definition and Lean leaves it folded. Using full whnf gets the first
-    /// case right and the second wrong, which is how the difference was found — the two
-    /// classes of mismatch pointed in opposite directions.
+    /// Lean applies it to the recursor's whole type. The parameters and indices become
+    /// implicit because the major premise mentions them, and a motive because a minor premise
+    /// does; a motive no minor premise mentions, as that of an empty type, stays explicit.
+    /// Binders that were already implicit, strict implicit or instance implicit keep it.
     /// </remarks>
-    private ExprId WhnfReducible(ExprId e)
+    private List<Binder> InferImplicit(List<Binder> telescope)
     {
-        while (true)
+        int n = telescope.Count;
+        var infos = new BinderInfo[n];
+        var reaches = new bool[n];
+        for (int t = n - 1; t >= 0; t--)
         {
-            Burn();
-            ExprId core = WhnfCore(e);
-            using Spine spine = SpineOf(core);
-            ExprId head = spine.Head;
-
-            if (_a.Kind(head) != ExprKind.Const) return core;
-
-            ConstantInfo? c = _env.Find(_a.ConstName(head));
-            if (c is null || c.Value is null || c.Reducibility != ReducibilityKind.Abbrev
-                || _a.ConstLevels(head).Length != c.LevelParams.Length)
-                return core;
-
-            e = Rebuild(InstantiateConstLevels(c, head), in spine, 0);
+            bool reach = false;
+            for (int j = t + 1; j < n && !reach; j++)
+                reach = (infos[j] == BinderInfo.Default || reaches[j])
+                        && Occurs(telescope[t].FVar, telescope[j].Domain);
+            reaches[t] = reach;
+            infos[t] = telescope[t].Info == BinderInfo.Default && reach ? BinderInfo.Implicit : telescope[t].Info;
         }
+
+        var result = new List<Binder>(n);
+        for (int i = 0; i < n; i++)
+            result.Add(new Binder(telescope[i].FVar, telescope[i].Domain, telescope[i].Name, infos[i]));
+        return result;
     }
 
     private static List<Binder> WithInfo(List<Binder> binders, BinderInfo info)

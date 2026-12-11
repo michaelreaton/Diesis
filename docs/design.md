@@ -204,14 +204,23 @@ deterministic and does not change any answer.
 ## 4. Inductive types
 
 `AddInductiveFamily` takes the declared types with their constructors and the names to give the
-recursors. It checks:
+recursors. The rules follow `inductive.cpp` of Lean 4.36, and each one is tested against it in
+`InductiveConformanceTests`, for being too strict as well as too lax. It checks:
 
 - the family's names are new, and universe parameters are declared, distinct and shared;
-- each type is a type and is written as a telescope of exactly the stated parameters and indices
-  ending in a sort, with nothing reduced to expose a binder;
-- every type and constructor starts with the same parameter telescope;
-- each constructor ends in its own type applied to the parameters themselves, with indices that do
-  not mention the family;
+- every occurrence of a type being declared, in a constructor type as written, is applied to the
+  family's parameters (as bound variables, in place) and to exactly its universe parameters
+  (`check_uniform_ind_occs`). An occurrence applied to more arguments is searched inside. This runs
+  first, on the terms as written, because the later checks reduce fields and can erase an
+  occurrence;
+- each type is a type. The first type's parameters are written out. After them, each type is put
+  in weak head normal form before and after every binder, must have exactly the stated number of
+  indices that way, and must then be a sort (`check_inductive_types`). So indices and the universe
+  may sit behind definitions, as in Mathlib's `Presieve.ofArrows ... : Presieve X`;
+- every later type's parameters, read the same way, are definitionally equal to the first type's;
+  every constructor starts with the first type's parameters as written;
+- each constructor, read as written, ends in its own type applied to the parameters themselves,
+  with indices that do not mention the family;
 - each field's universe is at most the family's, unless the family is in `Prop`;
 - strict positivity: a field's type is reduced, the family may not occur in the domain of any of
   its binders, and where the family occurs in its conclusion it must be a member applied to the
@@ -233,12 +242,34 @@ single inductive that may be a proposition also does so when it is a subsingleto
 or one constructor whose every field is a proof or is itself one of the indices of the conclusion.
 Mutual and nested families never get subsingleton elimination.
 
+**Admission.** The type formers are admitted before the constructors are checked, because the
+constructor types mention them. The constructors are admitted together after all are checked, so no
+constructor type can mention a constructor (`declare_constructors`). A declaration is admitted all
+or nothing: what the kernel admits while checking it is withdrawn, with everything recorded about
+it, when a later check fails. `OpenAdmission` extends that to a caller's own checks; the driver uses
+it. Withdrawal empties the memo tables. It is the only removal from the environment, and checking
+is single-threaded.
+
 **Recursors.** The kernel derives every recursor type: parameters, one motive per member, one minor
 premise per constructor with an induction hypothesis for each recursive field, then indices and the
-major premise. The derived type is itself type-checked. A recursor has the K property when the type
-is a single inductive in `Prop` with one constructor and no fields. A type with one constructor and
-no indices is recorded as a structure, which permits projections. It also supports eta when no
-constructor field is recursive.
+major premise. It is written as Lean writes it: every binder's type has `optParam`, `autoParam`,
+`outParam` and `semiOutParam` stripped from its head and nothing unfolded
+(`consume_type_annotations`, applied by `mk_local_decl_for`), and the binder annotations come from
+`infer_implicit` with `strict` over the whole type. The caller supplies the four names
+(`TypeAnnotations`), because the kernel carries no name table; without them nothing is stripped.
+The derived type is itself type-checked. The kernel also derives each computation rule as
+`mk_rec_rules` states it, `fun params motives minors fields => minor fields hypotheses`, only so
+that a stated rule can be compared with it (`RuleMatches`); reduction builds the same reduct
+directly. A recursor has the K property when the type is a single inductive in `Prop` with one
+constructor and no fields. A type with one constructor and no indices is recorded as a structure,
+which permits projections. It also supports eta when no constructor field mentions a type of the
+family as written (Lean's syntactic `is_rec`), even where reduction would erase the mention.
+
+**Known differences from Lean.** Lean refuses a declaration whose names use the reserved `_nested`
+prefix of its auxiliary types (`check_no_nested_aux`); Diesis builds no auxiliary types and does
+not check the prefix. Lean compares a field's universe with the family's by `is_geq`, which is
+incomplete; Diesis decides the comparison exactly, so it can accept a field universe that Lean's
+check would not confirm.
 
 Recursors are named by the caller. The driver uses `<Type>.rec` for declared types and
 `<FirstType>.rec_1`, `rec_2`, ... for nested occurrences.
@@ -255,9 +286,12 @@ constructor, and that every member lists the same family. It hands the declared 
 and then compares what the record states with what the kernel derived: the number of nested
 occurrences, the set of recursor names, and for each recursor its universe parameters, its counts
 of parameters, indices, motives and minor premises, its K flag, the constructor and field count of
-each rule, and its type. Types are compared by identity first and by definitional equality second.
-A difference is a rejection. The right-hand sides of the exported rules are not compared or
-type-checked: the kernel reduces with its own derived recursors in every case and never uses them.
+each rule, its type, and the right-hand side of each rule. Types are compared by identity first and
+by definitional equality second. A rule's right-hand side must be the derived term, its binder
+types allowed to differ up to definitional equality; its body is compared as a term, never by
+definitional equality. A difference is a rejection, and the family is withdrawn: the driver
+holds an admission open around the kernel's checks and its own. The kernel still reduces with its
+own derived recursors in every case and never uses a stated rule.
 
 A check that runs to its end prints a last line `VERDICT accepted|rejected|declined` and exits:
 

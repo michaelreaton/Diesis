@@ -565,6 +565,14 @@ public static class CheckExport
         });
 
         tc.EagerReduce = file.Names.FromParts("eagerReduce");
+        // Stripped from the types of a recursor's binders, as Lean's kernel strips them.
+        tc.TypeAnnotations = new TypeAnnotationNames
+        {
+            OptParam = file.Names.FromParts("optParam"),
+            AutoParam = file.Names.FromParts("autoParam"),
+            OutParam = file.Names.FromParts("outParam"),
+            SemiOutParam = file.Names.FromParts("semiOutParam"),
+        };
 
         tc.SetStringOps(new StringOps
         {
@@ -810,6 +818,10 @@ public static class CheckExport
 
                     case ExportedInductive ind:
                     {
+                        // A family the driver rejects below, after the kernel admitted it, is
+                        // withdrawn again, as Lean keeps nothing of a declaration that fails.
+                        using InductiveAdmission admission = tc.OpenAdmission();
+
                         // What the record says about itself is checked before anything in it is
                         // used: who owns which constructor, that every member lists the same
                         // family, and that the recursors are the family's own and no others.
@@ -895,6 +907,18 @@ public static class CheckExport
 
                             string? difference = DescribeRecursorDifference(exported, mine, generated);
 
+                            // The rules' right-hand sides must be the family's own as well, though
+                            // reduction never uses the stated ones.
+                            for (int r = 0; difference is null && r < exported.Rules.Length; r++)
+                            {
+                                bool sameRule;
+                                try { sameRule = tc.RuleMatches(mine, r, exported.Rules[r].Rhs); }
+                                catch (TypeCheckException) { sameRule = false; }
+                                if (!sameRule)
+                                    difference = $"its rule for {file.Names.Format(exported.Rules[r].Ctor)} " +
+                                                 "is not the one the kernel derives";
+                            }
+
                             // Hash-consing makes structural identity an integer compare, and
                             // binder names are excluded from node identity, so this *is* the
                             // alpha-equality test.
@@ -946,6 +970,7 @@ public static class CheckExport
                                 "the export states a recursor that is not the one this family has (" +
                                 firstRecursorMismatch + ")");
 
+                        admission.Commit();
                         break;
                     }
                 }
@@ -1243,6 +1268,9 @@ public static class CheckExport
         Console.WriteLine($"Recursors differing  {recursorsMismatched,6:N0}   " +
                           $"syntactically; {recursorsDefEq:N0} of them definitionally equal, " +
                           $"{recursorsMismatched - recursorsDefEq:N0} not");
+        Console.WriteLine($"Recursor rules       {tc.RulesIdentical + tc.RulesEqualUpToBinderTypes,6:N0}   " +
+                          $"as derived; {tc.RulesEqualUpToBinderTypes:N0} of them with binder types " +
+                          "written differently");
         Console.WriteLine($"K flag disagreements {kFlagMismatches,5:N0}");
         Console.WriteLine($"Eta flag disagreements {etaFlagMismatches,3:N0}   checked paths only; " +
                           $"{unsupportedInductives:N0} trusted family blocks consumed Lean's isRec");

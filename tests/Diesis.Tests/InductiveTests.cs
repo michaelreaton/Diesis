@@ -485,19 +485,22 @@ public sealed class InductiveTests
     // ---- the shape of a declaration --------------------------------------
 
     [Fact]
-    public void A_universe_hidden_behind_a_definition_is_not_a_universe()
+    public void A_universe_behind_a_definition_is_a_universe()
     {
         // def T := Type;  inductive I : T
         //
-        // The type reduces to a universe but is not one as written, and every later rule
-        // reads the declaration as written.
+        // Lean's `check_inductive_types` puts the type in weak head normal form before it
+        // looks for a binder and again before `ensure_sort` (inductive.cpp, lines 253, 271 and
+        // 276), so a universe behind a definition is a universe. This test asserted the
+        // opposite until Mathlib's `Presieve.ofArrows`, whose indices are behind definitions,
+        // showed the rule to be stricter than Lean's.
         var f = new Fixture();
         f.Tc.AddDeclaration(ConstantKind.Definition, f.N("T"), [],
             f.Arena.Sort(f.Levels.Literal(2)), f.Type0);
 
         var decl = new InductiveDecl(f.N("I"), [], f.C("T"), 0, 0, []);
-        var ex = Assert.Throws<InductiveException>(() => f.Tc.AddInductive(decl, f.Sub("I", "rec")));
-        Assert.Equal(InductiveErrorCode.NotASort, ex.Code);
+        f.Tc.AddInductive(decl, f.Sub("I", "rec"));
+        Assert.NotNull(f.Tc.FindRecursor(f.Sub("I", "rec")));
     }
 
     [Fact]
@@ -546,8 +549,12 @@ public sealed class InductiveTests
                 f.Arena.Forall(f.N("α"), f.Type0, f.Arena.App(f.C("I"), f.C("Nat")))),
         ]);
 
+        // Lean rejects this before it reads the conclusion: `check_uniform_ind_occs` requires
+        // every occurrence of `I`, as written, to be applied to the parameter itself
+        // (inductive.cpp, lines 118 to 152, called from `add_inductive` at line 1236 before
+        // `check_constructors`).
         var ex = Assert.Throws<InductiveException>(() => f.Tc.AddInductive(decl, f.Sub("I", "rec")));
-        Assert.Equal(InductiveErrorCode.BadConclusion, ex.Code);
+        Assert.Equal(InductiveErrorCode.NonUniformOccurrence, ex.Code);
     }
 
     [Fact]

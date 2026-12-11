@@ -333,8 +333,10 @@ public sealed partial class TypeChecker
         // definitionally equal, so a projection that returned data from one would make any two
         // values of the field's type equal. Whether the structure is a proposition is asked of
         // the type this value actually has, with its universe arguments in place: a structure
-        // in `Sort u` is a proposition at `u := 0` and only there.
-        bool structIsProp = IsProp(valueType);
+        // in `Sort u` is a proposition at `u := 0` and only there. As in Lean's `is_prop`, the
+        // type of the type must reduce to a sort: a stuck sort is an error, not "not a
+        // proposition" (lean4#14807; the Arena's bugs/proj-of-subst-prop).
+        bool structIsProp = _lv.IsZero(_lv.Normalize(EnsureSort(valueType)));
 
         for (uint j = 0; j < index; j++)
         {
@@ -346,7 +348,7 @@ public sealed partial class TypeChecker
             if (_a.LooseBVars(body) > 0)
             {
                 // A later field that depends on this one would mention the projection of it.
-                if (structIsProp && !IsProp(_a.BindingDomain(w)))
+                if (structIsProp && !_lv.IsZero(_lv.Normalize(EnsureSort(_a.BindingDomain(w)))))
                     throw new TypeCheckException(
                         $"field {index} of a proposition depends on field {j}, which is not a proof");
                 ctorType = Subst.Instantiate1(_a, body, _a.Proj(structName, j, value));
@@ -362,7 +364,7 @@ public sealed partial class TypeChecker
             throw new TypeCheckException($"the structure has no field {index}");
 
         ExprId fieldType = _a.BindingDomain(field);
-        if (structIsProp && !IsProp(fieldType))
+        if (structIsProp && !_lv.IsZero(_lv.Normalize(EnsureSort(fieldType))))
             throw new TypeCheckException(
                 $"field {index} of a proposition is not a proof and cannot be projected");
 
