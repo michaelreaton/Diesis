@@ -297,6 +297,18 @@ public sealed class InductiveAdmission : IDisposable
     }
 }
 
+/// <summary>
+/// The names of Lean's type annotation gadgets: <c>optParam</c>, <c>autoParam</c>,
+/// <c>outParam</c> and <c>semiOutParam</c>.
+/// </summary>
+public sealed class TypeAnnotationNames
+{
+    public NameId OptParam { get; init; }
+    public NameId AutoParam { get; init; }
+    public NameId OutParam { get; init; }
+    public NameId SemiOutParam { get; init; }
+}
+
 /// <summary>Which of the four quotient constants a declaration is.</summary>
 public enum QuotConstant : byte
 {

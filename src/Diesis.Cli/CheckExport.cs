@@ -463,6 +463,15 @@ public static class CheckExport
             BoolFalse = file.Names.FromParts("Bool", "false"),
         });
 
+        // Stripped from the types of a recursor's binders, as Lean's kernel strips them.
+        tc.TypeAnnotations = new TypeAnnotationNames
+        {
+            OptParam = file.Names.FromParts("optParam"),
+            AutoParam = file.Names.FromParts("autoParam"),
+            OutParam = file.Names.FromParts("outParam"),
+            SemiOutParam = file.Names.FromParts("semiOutParam"),
+        };
+
         tc.SetStringOps(new StringOps
         {
             StringOfList = file.Names.FromParts("String", "ofList"),

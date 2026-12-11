@@ -451,6 +451,68 @@ public sealed class InductiveConformanceTests
         Assert.False(f.Tc.RuleMatches(rec, 1, succRule(wrapped)));
     }
 
+    /// <summary>
+    /// The recursor is written as Lean writes it: annotation gadgets stripped from the type of
+    /// each binder, nothing else unfolded, and binder annotations from <c>infer_implicit</c>.
+    /// </summary>
+    /// <remarks>
+    /// Diesis put parameter types in weak head normal form and made every parameter and index
+    /// implicit. The result was definitionally equal to Lean's recursor and not the same term,
+    /// for 22 of Init's 607 recursors (F-001). Lean strips <c>outParam</c> and the other
+    /// gadgets from the type of every local it builds (<c>mk_local_decl_for</c>), keeps a
+    /// definition such as <c>Set α</c> folded, and leaves a strict-implicit index strict.
+    /// </remarks>
+    [Fact]
+    public void The_recursor_is_written_as_Lean_writes_it()
+    {
+        var f = new Fixture();
+        f.Tc.TypeAnnotations = new TypeAnnotationNames
+        {
+            OptParam = f.N("optParam"),
+            AutoParam = f.N("autoParam"),
+            OutParam = f.N("outParam"),
+            SemiOutParam = f.N("semiOutParam"),
+        };
+        f.DefineSet();
+        f.Define("outParam", f.Arrow(f.Type1, f.Type1), f.Lam("α", f.Type1, f.V(0)));
+
+        // inductive I (α : outParam Type) (s : Set α) : ∀ ⦃x : α⦄, Prop | mk (a : α) : I α s a
+        ExprId alphaType = f.App(f.C("outParam"), f.Type0);
+        ExprId type = f.Pi("α", alphaType, f.Pi("s", f.App(f.C("Set"), f.V(0)),
+            f.Arena.Forall(f.N("x"), f.V(1), f.Prop, BinderInfo.StrictImplicit)));
+        ExprId ctor = f.Pi("α", alphaType, f.Pi("s", f.App(f.C("Set"), f.V(0)),
+            f.Pi("a", f.V(1), f.App(f.C("I"), f.V(2), f.V(1), f.V(0)))));
+        f.Tc.AddInductive(new InductiveDecl(f.N("I"), [], type, 2, 1,
+            [new ConstructorDecl(f.Sub("I", "mk"), ctor)]), f.Sub("I", "rec"));
+
+        ExprId rec = f.Env.Get(f.Sub("I", "rec")).Type;
+        ExprArena a = f.Arena;
+
+        // {α : Type} {s : Set α} {motive : ...} (mk : ...) ⦃x : α⦄ (t : I α s x)
+        Assert.Equal(f.Type0, a.BindingDomain(rec));
+        Assert.Equal(BinderInfo.Implicit, a.Binder(rec));
+        rec = a.BindingBody(rec);
+        Assert.Equal(f.App(f.C("Set"), f.V(0)), a.BindingDomain(rec));
+        Assert.Equal(BinderInfo.Implicit, a.Binder(rec));
+        rec = a.BindingBody(rec);
+        Assert.Equal(BinderInfo.Implicit, a.Binder(rec));
+        rec = a.BindingBody(rec);
+        Assert.Equal(BinderInfo.Default, a.Binder(rec));
+        rec = a.BindingBody(rec);
+        Assert.Equal(BinderInfo.StrictImplicit, a.Binder(rec));
+        rec = a.BindingBody(rec);
+        Assert.Equal(BinderInfo.Default, a.Binder(rec));
+    }
+
+    /// <summary>The motive of a type without constructors stays explicit, as in Lean.</summary>
+    [Fact]
+    public void The_motive_of_an_empty_type_is_explicit()
+    {
+        var f = new Fixture();
+        f.Tc.AddInductive(new InductiveDecl(f.N("Empty"), [], f.Type0, 0, 0, []), f.Sub("Empty", "rec"));
+        Assert.Equal(BinderInfo.Default, f.Arena.Binder(f.Env.Get(f.Sub("Empty", "rec")).Type));
+    }
+
     // ---- is_rec: structure eta follows Lean's syntactic recursion flag ------------------
 
     /// <summary>

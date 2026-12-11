@@ -912,11 +912,11 @@ public sealed partial class TypeChecker
         var motives = new List<Binder>(family.Count);
         foreach (FamilyMember member in family)
         {
-            List<Binder> indices = FreshCopy(member.Indices);
+            List<Binder> indices = Consumed(FreshCopy(member.Indices));
             ExprId majorType = Apply(member.Applied, FVarsOf(indices));
             var major = new Binder(PushLocal(majorType), majorType, member.InductiveName, BinderInfo.Default);
             ExprId motiveType = MkForall([.. indices, major], _a.Sort(motiveLevel));
-            motives.Add(new Binder(PushLocal(motiveType), motiveType, member.InductiveName, BinderInfo.Implicit));
+            motives.Add(new Binder(PushLocal(motiveType), motiveType, member.InductiveName, BinderInfo.Default));
         }
 
         var minors = new List<Binder>(constructors.Count);
@@ -924,7 +924,7 @@ public sealed partial class TypeChecker
         {
             ExprId ctorApp = Apply(constructor.Constructor.Applied, FVarsOf(constructor.Fields));
             ExprId conclusion = Apply(Apply(motives[constructor.Owner].FVar, constructor.Indices), [ctorApp]);
-            var telescope = new List<Binder>(constructor.Fields);
+            var telescope = Consumed(constructor.Fields);
             for (int r = 0; r < constructor.RecursiveFields.Length; r++)
             {
                 int target = constructor.RecursiveTargets[r];
@@ -989,16 +989,16 @@ public sealed partial class TypeChecker
         for (int i = 0; i < family.Count; i++)
         {
             FamilyMember member = family[i];
-            List<Binder> indices = FreshCopy(member.Indices);
+            List<Binder> indices = Consumed(FreshCopy(member.Indices));
             ExprId majorType = Apply(member.Applied, FVarsOf(indices));
             var major = new Binder(PushLocal(majorType), majorType, member.InductiveName, BinderInfo.Default);
             ExprId recResult = Apply(Apply(motives[i].FVar, FVarsOf(indices)), [major.FVar]);
             var telescope = new List<Binder>(recParams);
             telescope.AddRange(motives);
             telescope.AddRange(minors);
-            telescope.AddRange(WithInfo(indices, BinderInfo.Implicit));
+            telescope.AddRange(indices);
             telescope.Add(major);
-            ExprId recType = MkForall(telescope, recResult);
+            ExprId recType = MkForall(InferImplicit(telescope), recResult);
             EnsureSort(recType);
 
             if (!member.IsAuxiliary)
@@ -1391,7 +1391,7 @@ public sealed partial class TypeChecker
         int typeParameters = (int)context.Members[target].TypeParameterCount;
         var indices = Slice(in args, typeParameters, args.Count - typeParameters);
         ExprId applied = Apply(field.FVar, FVarsOf(ys));
-        return MkForall(ys, Apply(Apply(motive, indices), [applied]));
+        return MkForall(Consumed(ys), Apply(Apply(motive, indices), [applied]));
     }
 
     private RecursorMeta AddInductiveSingle(InductiveDecl decl, NameId recursorName)
@@ -1522,18 +1522,13 @@ public sealed partial class TypeChecker
         // ---- recursor type ----
 
         // motive : forall (indices) (t : I params indices), Sort v
-        var motiveIndexBinders = FreshCopy(indexBinders);
+        var motiveIndexBinders = Consumed(FreshCopy(indexBinders));
         ExprId motiveMajorType = Apply(Apply(indConst, FVarsOf(paramBinders)), FVarsOf(motiveIndexBinders));
         var motiveMajor = new Binder(PushLocal(motiveMajorType), motiveMajorType, decl.Name, BinderInfo.Default);
 
         var motiveTelescope = new List<Binder>(motiveIndexBinders) { motiveMajor };
         ExprId motiveType = MkForall(motiveTelescope, _a.Sort(motiveLevel));
-        // An empty inductive's motive is explicit. With no constructors there are no minor
-        // premises, so nothing downstream could determine the motive by unification and
-        // leaving it implicit would make the eliminator unusable. False.rec, Empty.rec and
-        // PEmpty.rec are the cases.
-        BinderInfo motiveInfo = decl.Ctors.Length == 0 ? BinderInfo.Default : BinderInfo.Implicit;
-        var motiveBinder = new Binder(PushLocal(motiveType), motiveType, decl.Name, motiveInfo);
+        var motiveBinder = new Binder(PushLocal(motiveType), motiveType, decl.Name, BinderInfo.Default);
 
         // one minor premise per constructor
         var minorBinders = new List<Binder>();
@@ -1554,7 +1549,7 @@ public sealed partial class TypeChecker
                 ihBinders.Add(new Binder(PushLocal(ihType), ihType, decl.Ctors[ci].Name, BinderInfo.Default));
             }
 
-            var minorTelescope = new List<Binder>(fields);
+            var minorTelescope = Consumed(fields);
             minorTelescope.AddRange(ihBinders);
 
             ExprId minorType = MkForall(minorTelescope, conclusion);
@@ -1562,7 +1557,7 @@ public sealed partial class TypeChecker
         }
 
         // the trailing indices and major premise
-        var tailIndexBinders = FreshCopy(indexBinders);
+        var tailIndexBinders = Consumed(FreshCopy(indexBinders));
         ExprId majorType = Apply(Apply(indConst, FVarsOf(paramBinders)), FVarsOf(tailIndexBinders));
         var majorBinder = new Binder(PushLocal(majorType), majorType, decl.Name, BinderInfo.Default);
 
@@ -1576,10 +1571,10 @@ public sealed partial class TypeChecker
         List<Binder> recParams = RecursorParams(paramBinders);
         var recTelescope = new List<Binder>(recParams) { motiveBinder };
         recTelescope.AddRange(minorBinders);
-        recTelescope.AddRange(WithInfo(tailIndexBinders, BinderInfo.Implicit));
+        recTelescope.AddRange(tailIndexBinders);
         recTelescope.Add(majorBinder);
 
-        ExprId recType = MkForall(recTelescope, recResult);
+        ExprId recType = MkForall(InferImplicit(recTelescope), recResult);
 
         // The generated type must itself be a type. A generation bug that produced garbage
         // would otherwise be admitted silently and only surface much later, in whatever
@@ -1840,17 +1835,17 @@ public sealed partial class TypeChecker
         ExprId call = Apply(recursor, FVarsOf(prefix));
         call = Apply(call, in args, typeParameters, args.Count - typeParameters);
         call = _a.App(call, Apply(field.FVar, FVarsOf(ys)));
-        return MkLambda(ys, call);
+        return MkLambda(Consumed(ys), call);
     }
 
     /// <summary>
     /// The binders a computation rule abstracts before the constructor's fields, as Lean's
-    /// <c>mk_rec_rules</c> writes them: the parameters, then the motives and the minor
-    /// premises, all explicit.
+    /// <c>mk_rec_rules</c> writes them: the parameters as the inductive's type has them, then
+    /// the motives and the minor premises, all explicit.
     /// </summary>
-    private static List<Binder> RulePrefix(List<Binder> parameters, List<Binder> motives, List<Binder> minors)
+    private List<Binder> RulePrefix(List<Binder> parameters, List<Binder> motives, List<Binder> minors)
     {
-        var prefix = new List<Binder>(parameters);
+        List<Binder> prefix = Consumed(parameters);
         prefix.AddRange(WithInfo(motives, BinderInfo.Default));
         prefix.AddRange(WithInfo(minors, BinderInfo.Default));
         return prefix;
@@ -1863,7 +1858,7 @@ public sealed partial class TypeChecker
     private ExprId RuleRightHandSide(List<Binder> prefix, ExprId minor, List<Binder> fields, List<ExprId> hypotheses)
     {
         ExprId body = Apply(Apply(minor, FVarsOf(fields)), hypotheses);
-        return MkLambda([.. prefix, .. fields], body);
+        return MkLambda([.. prefix, .. Consumed(fields)], body);
     }
 
     /// <summary>Rules whose stated right-hand side was the derived one, term for term.</summary>
@@ -1967,7 +1962,7 @@ public sealed partial class TypeChecker
         ExprId applied = Apply(field.FVar, FVarsOf(ys));
         ExprId conclusion = Apply(Apply(motive, indices), [applied]);
 
-        return MkForall(ys, conclusion);
+        return MkForall(Consumed(ys), conclusion);
     }
 
     /// <summary>
@@ -2156,56 +2151,84 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>
-    /// The recursor's parameter binders: implicit, and with their domains in weak head
-    /// normal form.
+    /// The names of Lean's four type annotation gadgets, which the kernel strips from the type
+    /// of every local it builds a recursor from. Supplied by the caller because the kernel
+    /// carries no name table; when not supplied nothing is stripped.
+    /// </summary>
+    public TypeAnnotationNames? TypeAnnotations { get; set; }
+
+    /// <summary>
+    /// Lean's <c>consume_type_annotations</c>: removes <c>optParam T v</c>,
+    /// <c>autoParam T s</c>, <c>outParam T</c> and <c>semiOutParam T</c> from the head of a type,
+    /// as often as they occur there, and nothing below the head.
     /// </summary>
     /// <remarks>
-    /// Normalizing the domain is what makes classes with <c>outParam</c> parameters match.
-    /// A class declared <c>HAdd (α : outParam (Type u)) ...</c> keeps <c>outParam (Type u)</c>
-    /// in the inductive's own telescope, but Lean's exported recursor carries plain
-    /// <c>Type u</c>. Since <c>outParam</c> is a reducible identity, the two are definitionally
-    /// equal and only the syntactic form differs — but the syntactic form is exactly what a
-    /// recursor comparison is testing.
+    /// Lean applies it to the type of every local it creates while it builds recursors and
+    /// their rules (<c>mk_local_decl_for</c> in <c>inductive.cpp</c>). A class parameter
+    /// declared <c>(α : outParam (Type u))</c> therefore has type <c>Type u</c> in the recursor,
+    /// while a parameter of type <c>SyntaxNodeKinds</c>, an ordinary definition, keeps it.
     /// </remarks>
-    private List<Binder> RecursorParams(List<Binder> binders)
+    private ExprId ConsumeTypeAnnotations(ExprId type)
+    {
+        TypeAnnotationNames? names = TypeAnnotations;
+        if (names is null) return type;
+
+        while (true)
+        {
+            ExprId head = SpineHead(type, out int argCount);
+            if (_a.Kind(head) != ExprKind.Const) return type;
+            NameId name = _a.ConstName(head);
+            if ((name == names.OptParam || name == names.AutoParam) && argCount == 2)
+                type = _a.AppArg(_a.AppFn(type));
+            else if ((name == names.OutParam || name == names.SemiOutParam) && argCount == 1)
+                type = _a.AppArg(type);
+            else
+                return type;
+        }
+    }
+
+    /// <summary>The binders with their types stripped of annotations, as Lean's locals are.</summary>
+    private List<Binder> Consumed(List<Binder> binders)
     {
         var result = new List<Binder>(binders.Count);
         foreach (Binder b in binders)
-        {
-            // Instance parameters keep their annotation; everything else becomes implicit.
-            BinderInfo info = b.Info == BinderInfo.InstImplicit ? b.Info : BinderInfo.Implicit;
-            result.Add(new Binder(b.FVar, Whnf(b.Domain), b.Name, info));
-        }
+            result.Add(new Binder(b.FVar, ConsumeTypeAnnotations(b.Domain), b.Name, b.Info));
         return result;
     }
 
+    /// <summary>The recursor's parameter binders, as Lean's locals for them are.</summary>
+    private List<Binder> RecursorParams(List<Binder> binders) => Consumed(binders);
+
     /// <summary>
-    /// Weak head normal form that unfolds only <c>@[reducible]</c> definitions.
+    /// Lean's <c>infer_implicit(t, strict = true)</c> over a telescope of locals: an explicit
+    /// binder becomes implicit when its variable occurs in the type of a later explicit
+    /// binder, or in the type of a later binder that does so in turn.
     /// </summary>
     /// <remarks>
-    /// The distinction is load-bearing for matching Lean's recursors. <c>outParam</c> is
-    /// reducible and Lean unfolds it in a recursor's parameter domains; <c>SyntaxNodeKinds</c>
-    /// is an ordinary definition and Lean leaves it folded. Using full whnf gets the first
-    /// case right and the second wrong, which is how the difference was found — the two
-    /// classes of mismatch pointed in opposite directions.
+    /// Lean applies it to the recursor's whole type. The parameters and indices become
+    /// implicit because the major premise mentions them, and a motive because a minor premise
+    /// does; a motive no minor premise mentions, as that of an empty type, stays explicit.
+    /// Binders that were already implicit, strict implicit or instance implicit keep it.
     /// </remarks>
-    private ExprId WhnfReducible(ExprId e)
+    private List<Binder> InferImplicit(List<Binder> telescope)
     {
-        while (true)
+        int n = telescope.Count;
+        var infos = new BinderInfo[n];
+        var reaches = new bool[n];
+        for (int t = n - 1; t >= 0; t--)
         {
-            Burn();
-            ExprId core = WhnfCore(e);
-            using Spine spine = SpineOf(core);
-            ExprId head = spine.Head;
-
-            if (_a.Kind(head) != ExprKind.Const) return core;
-
-            ConstantInfo? c = _env.Find(_a.ConstName(head));
-            if (c is null || c.Value is null || c.Reducibility != ReducibilityKind.Abbrev)
-                return core;
-
-            e = Rebuild(InstantiateConstLevels(c, head), in spine, 0);
+            bool reach = false;
+            for (int j = t + 1; j < n && !reach; j++)
+                reach = (infos[j] == BinderInfo.Default || reaches[j])
+                        && Occurs(telescope[t].FVar, telescope[j].Domain);
+            reaches[t] = reach;
+            infos[t] = telescope[t].Info == BinderInfo.Default && reach ? BinderInfo.Implicit : telescope[t].Info;
         }
+
+        var result = new List<Binder>(n);
+        for (int i = 0; i < n; i++)
+            result.Add(new Binder(telescope[i].FVar, telescope[i].Domain, telescope[i].Name, infos[i]));
+        return result;
     }
 
     private static List<Binder> WithInfo(List<Binder> binders, BinderInfo info)
