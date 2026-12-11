@@ -5,7 +5,7 @@ libraries. Each entry records what was observed, how it was diagnosed and what w
 it, including the diagnoses that were wrong first.
 
 **When and on what.** F-001 to F-005 were recorded on 29 and 30 July 2026, F-006 and F-007 on
-13 August 2026. Unless an entry says otherwise, the inputs were `lean4export` NDJSON exports of
+13 August 2026, F-008 to F-014 on 10 December 2026 (on Lean 4.36.0 exports, as each says). Unless an entry says otherwise, the inputs were `lean4export` NDJSON exports of
 Lean 4.33.0-rc1: `Init.Core` (3,268 declarations), all of `Init` (57,977 declaration records)
 and all of `Lean` (163,396), checked on .NET 10. The counts, timings and limits quoted are those
 of the day they were recorded. Where a limit has changed since, the entry says so; the current
@@ -24,7 +24,7 @@ Commit ids refer to this repository's history.
 
 ### F-001 — Recursor parameter domains are not reproducible from the export
 
-**Class:** UNDER-SPECIFIED · **Judged against:** Lean's exported recursors · **Recorded:** 29 July 2026 · **Status:** open; this record does not show it being raised with the maintainers of the export format
+**Class:** UNDER-SPECIFIED, then BUG (this kernel) · **Judged against:** Lean's exported recursors, then Lean 4.36 `inductive.cpp` · **Recorded:** 29 July 2026 · **Status:** resolved, 07bc3e3 (10 December 2026): the rule is reproducible, and the diagnosis below was wrong
 
 Lean normalizes *some* parameter domains when generating a recursor and leaves others folded.
 A class declared with `outParam (Type u)` keeps that in the inductive's own telescope but its
@@ -101,6 +101,25 @@ or definitionally equal to the derived one (same universe parameters, counts, K 
 and rejects the family otherwise. On `Init` of Lean 4.36.0, measured on 10 December 2026 before
 nested families were derived: 582 identical, 22 definitionally equal, 0 neither. The judge is
 still this kernel, so the first caveat above stands.
+
+#### Resolved on 10 December 2026: Lean strips annotations, it does not unfold
+
+The diagnosis above, that Lean unfolds `@[reducible]` definitions in a recursor's parameter
+domains, was wrong. `inductive.cpp` builds every local of a recursor and of its rules with
+`mk_local_decl_for`, which applies `consume_type_annotations` to the local's type: it removes
+`optParam` and `autoParam` (two arguments) and `outParam` and `semiOutParam` (one argument) from
+the head of the type, as often as they occur there, and unfolds nothing. That is why
+`outParam (Type u)` becomes `Type u` and `SyntaxNodeKinds` stays folded. The four names are
+fixed, so the rule is reproducible from the export after all. The binder annotations come from
+`infer_implicit(rec_ty, strict = true)` over the whole recursor type: an explicit binder becomes
+implicit when its variable occurs in the type of a later explicit binder, or of a later binder
+that does so in turn. Diesis had made every parameter and index implicit instead.
+
+With both (07bc3e3), on Init of Lean 4.36.0: 604 of 607 recursors are the exported term, and
+the other 3 are definitionally equal and differ in one binder annotation inside a field's type,
+which `infer_implicit` does not visit (`Lean.Order.PartialOrder.rec` and the two
+`NonnegCoeffs.below.rec`). They differed in the same way before this change. Their cause is not
+yet known.
 
 ---
 
@@ -492,3 +511,141 @@ The arena also reports the bytes it retains (node chunks, free-variable chunks, 
 side tables, rollback metadata), separately from GC heap and working-set figures, and releases
 whole chunks after a large declaration is rolled back. That is accounting and containment. It is
 not a claim that any particular corpus completes in any particular amount of memory.
+
+---
+
+### F-008 — An inductive's indices and universe were read as written, not after reduction
+
+**Class:** BUG (this kernel) · **Judged against:** Lean 4.36 `inductive.cpp` · **Recorded:** 10 December 2026 · **Status:** fixed, 7fb330b (10 December 2026)
+
+Diesis required an inductive's type to be a manifest telescope of exactly its parameters and
+indices, ending in a literal universe. Lean's `check_inductive_types` reads less strictly: it
+takes the first type's parameters as written (`get_params` in `elim_nested_inductive_fn`), but
+puts the type in weak head normal form before and after every binder, counts the indices it
+finds that way, and only then asks for a sort. A later member of a mutual family is read the same
+way, and its parameter types need only be definitionally equal to the first member's.
+
+The Mathlib export of Lean 4.36.0 (721,845 declarations) showed it. Mathlib declares
+
+```lean
+inductive Presieve.ofArrows ... : Presieve X
+```
+
+where `Presieve X` unfolds to `∀ ⦃Y⦄, Set (Y ⟶ X)`, and `Set _` to a function into `Prop`: two
+indices, both behind definitions. Diesis rejected it with `BadTelescope: declared 6 parameters
+and 2 indices but the type has 6 leading binders`. The roots of this class in the first 70,000
+declarations were `Presieve.ofArrows` (50538), `Presieve.map` (50545), `HomRel.CompClosure`
+(52423), `MorphismProperty.multiplicativeClosure` (52474), `ofHoms` (52475), `strictMap` (52479)
+and `ObjectProperty.ofObj` (65575). Further on the same shape recurs (`Presieve.singleton`,
+`SSet.innerHornInclusions`, `Quiver.FreeGroupoid.redStep` and others).
+`Precoverage.ZeroHypercover.toPreZeroHypercover` (50543) and five others failed with "is not a
+single-constructor type and has no projections"; each projects out of a structure that depends
+on one of these inductives, and none fails once they are admitted.
+
+A test in the suite asserted the stricter rule (`def T := Type; inductive I : T` rejected). It
+now asserts acceptance, with the lines of `inductive.cpp` that decide it (253, 271, 276).
+
+Admitting these declarations as Lean does exposed one more difference, recorded as F-014.
+
+---
+
+### F-009 — A declaration that failed left some of its constants admitted
+
+**Class:** BUG (this kernel) · **Judged against:** Lean 4.36 `add_inductive` · **Recorded:** 10 December 2026 · **Status:** fixed, c217c3e (10 December 2026)
+
+Lean checks an inductive declaration against a copy of the environment and keeps the copy only
+when every check has passed. Diesis admitted constants into the environment itself as it went:
+the type formers before the constructors were checked, each constructor as soon as it was
+checked, and in the driver the whole family before the driver's own comparison of the exported
+recursors with the derived ones. A declaration rejected part way through therefore left type
+formers, and sometimes constructors, admitted. Later declarations could mention them. The
+report that this happened was confirmed by reading the code, and by tests that reject a single
+inductive on its second constructor and a mutual family on its second member and then find
+nothing of either in the environment.
+
+The kernel now records what it admits during a declaration and withdraws it, with everything
+kept about it, when the declaration fails. The driver opens an admission around its own checks,
+so a family it refuses after the kernel accepted it is withdrawn too. The environment gained the
+one removal this needs, and the memo tables are emptied when anything is withdrawn.
+
+---
+
+### F-010 — A constructor type could mention a constructor checked before it
+
+**Class:** BUG (this kernel) · **Judged against:** Lean 4.36 `declare_constructors` · **Recorded:** 10 December 2026 · **Status:** fixed, c217c3e (10 December 2026)
+
+Lean declares the constructors of a declaration only after all of them have been checked, so
+no constructor type can mention a constructor. In the single-inductive path Diesis admitted each
+constructor as soon as it was checked, so the second constructor's type could mention the first.
+The constructors are now admitted together after the last is checked, in both paths.
+
+---
+
+### F-011 — An occurrence of an inductive with other parameters was not always rejected
+
+**Class:** BUG (this kernel) · **Judged against:** Lean 4.36 `check_uniform_ind_occs` · **Recorded:** 10 December 2026 · **Status:** fixed, f1c3a83 (10 December 2026)
+
+Lean requires every occurrence of a type being declared, in a constructor type as written, to be
+applied to the declaration's own parameters (bound variables in place) and to exactly its
+universe parameters; an occurrence applied to more arguments is searched inside. This runs
+before the constructors are checked. Diesis checked only the conclusion and what weak head
+normalisation leaves of each field, so three kinds of occurrence escaped:
+
+- one that reduction erases, as in a field of type `(fun _ => Nat) (I Nat)`;
+- one at other universe arguments;
+- one nested in a container at other parameters, whose parameters are dropped when the
+  auxiliary member is built. The Arena's `corner-cases/nested-nonuniform-param` is this case;
+  Lean rejects it and Diesis accepted it. The Arena counts it as either answer being acceptable.
+
+An existing test of a constructor that changes a parameter now expects this error instead of a
+bad conclusion, because Lean raises it first (`inductive.cpp`, lines 118 to 152, called at line
+1236).
+
+---
+
+### F-012 — Structure eta followed positivity, not Lean's syntactic recursion flag
+
+**Class:** BUG (this kernel) · **Judged against:** Lean 4.36 `is_rec` · **Recorded:** 10 December 2026 · **Status:** fixed, 5b75748 (10 December 2026)
+
+F-006 gave eta only to non-recursive structures, and took "recursive" from the recursive fields
+positivity found after weak head normalisation. Lean's `is_rec` is syntactic: a declared type
+occurring anywhere in the type of a constructor field, as written. For
+`structure S where x : (fun _ => Nat) S` reduction erases the occurrence, so Diesis granted eta
+that Lean, and the export's own `isRec` flag, withhold. The Arena's
+`corner-cases/vanishing-occurrence` has this shape. The flag is now computed as Lean computes it.
+
+---
+
+### F-013 — The right-hand sides of exported recursor rules were never compared
+
+**Class:** BUG (this kernel) · **Judged against:** Lean 4.36 `leanchecker --from-export` · **Recorded:** 10 December 2026 · **Status:** fixed, 7a32963 (10 December 2026)
+
+The driver compared each rule an export states with the derived recursor's constructor and field
+count, and never compared its right-hand side. Reduction uses only rules the kernel builds, so a
+forged rule was never used, but an export Lean refuses was accepted: the first 276 lines of the
+Arena's `rec-rule-wrong-arg`, which state `W.rec` with one wrong rule and nothing that uses it,
+were accepted by Diesis and refused by Lean's checker with "Invalid recursor W.rec". The report
+that rule right-hand sides were never compared was confirmed this way.
+
+The kernel now derives each rule as `mk_rec_rules` writes it,
+`fun params motives minors fields => minor fields hypotheses`, and the driver requires the stated
+one to be the same term, with binder types allowed to differ only up to definitional equality, as
+the recursor's own type is compared. Bodies are compared as terms and never by definitional
+equality, under which a different rule could pass by proof irrelevance. On Init of Lean 4.36.0,
+all 828 stated rules are the derived ones, 817 of them term for term.
+
+---
+
+### F-014 — A projection out of a structure whose sort was stuck was allowed
+
+**Class:** BUG (this kernel) · **Judged against:** Lean 4.36 `infer_proj`, lean4#14807 · **Recorded:** 10 December 2026 · **Status:** fixed, d98a3cc (10 December 2026)
+
+Lean's `infer_proj` asks `is_prop` of the structure's type, and `is_prop` calls `ensure_sort` on
+the type of that type: if it does not reduce to a universe, the projection is an error. Diesis
+treated such a type as "not a proposition" and allowed the projection, which may take data out of
+a proof. The Arena's `bugs/proj-of-subst-prop` builds this. Diesis rejected it only because it
+rejected an inductive the test relies on; once F-008 admitted that inductive as Lean does, the
+test became a wrong acceptance. The projection now requires the sort, in the structure's check
+and in the two field checks beside it. There is no unit test: the case needs a definitional
+equality that is not transitive, and the export that builds it is 261 KB. The Arena test is the
+regression test.
