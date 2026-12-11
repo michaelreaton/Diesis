@@ -866,14 +866,21 @@ public sealed partial class TypeChecker
     /// <c>instantiate_lparams</c> goes through <c>replace_rec_fn</c>, which caches every shared
     /// subterm in the same way. Valid only for one parameter list and one argument list, so it
     /// is emptied when the outermost substitution returns; no substitution starts another.
+    /// Emptied in constant time (see <see cref="TraversalMemo"/>): it is emptied once per
+    /// substitution, and a <c>Dictionary</c> zeroes its whole bucket array each time, which
+    /// came to 4.5 billion slots over a 17,974-declaration Mathlib closure.
     /// </remarks>
-    private readonly Dictionary<uint, ExprId> _levelSubstMemo = [];
+    private TraversalMemo _levelSubstMemo = new();
+
+    // A substitution into a very large value grows the memo; it is dropped at the end of the
+    // declaration rather than kept for the life of the process.
+    private const int LevelSubstMemoRetainedSlots = 1 << 15;
     private int _levelSubstDepth;
 
     private ExprId InstantiateLevelsCore(ExprId e, NameId[] ps, ReadOnlySpan<LevelId> args)
     {
         if ((_a.Flags(e) & ExprTraits.HasLevelParam) == 0) return e;
-        if (_levelSubstMemo.TryGetValue(e.Value, out ExprId done)) return done;
+        if (_levelSubstMemo.TryGetValue(e, 0, out ExprId done)) return done;
 
         // Counted separately because this is a second term rebuilder, entirely outside
         // Subst.Traverse, so none of its work appears in the traversal figures.
@@ -931,7 +938,7 @@ public sealed partial class TypeChecker
                 return e;
         }
 
-        _levelSubstMemo[e.Value] = result;
+        _levelSubstMemo.Set(e, 0, result);
         return result;
     }
 
@@ -1597,6 +1604,7 @@ public sealed partial class TypeChecker
         EmptyCache(ref _inferCache);
         EmptyCache(ref _inferOnlyCache);
         EmptyCache(ref _constLevelCache);
+        if (_levelSubstMemo.Slots > LevelSubstMemoRetainedSlots) _levelSubstMemo = new TraversalMemo();
         _fvarTypes.Clear();
         if (_fvarTypes.Capacity > LocalContextTrimThreshold)
             _fvarTypes.Capacity = LocalContextRetentionLimit;
