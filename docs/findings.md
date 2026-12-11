@@ -731,3 +731,18 @@ of the six libraries; it never reached a commit.
 `BuiltinValidationTests` covers the other ways to declare a reserved name: as an axiom or opaque
 constant, with another shape, in a mutual block, before its prerequisites, twice, withdrawn, or
 under a look-alike name.
+
+---
+
+### F-017 — Types kept across declarations outlived a withdrawn constant
+
+**Class:** BUG (this kernel) · **Judged against:** the kernel's own all-or-nothing admission · **Recorded:** 11 December 2026 · **Status:** fixed (11 December 2026)
+
+The kernel keeps the type of a constant instance, and since the third round of speed work the
+checked type of a closed term, from one declaration to the next. Both rest on the environment only
+growing. It shrinks in one place: an inductive declaration that fails is withdrawn. The kept
+entries were not dropped then, so a later declaration of the same name was answered with the
+withdrawn one's types. No verdict depended on it, because a withdrawal follows a failed
+declaration and a file with a failed declaration is never accepted; a caller that went on using
+the checker after the failure could have been misled. Withdrawal now empties the kept tables with
+the others. One unit test fails before the change and passes after it.

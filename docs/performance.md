@@ -654,3 +654,52 @@ baseline test by test.
   CPU on the Mathlib prefix against 284.11 s. The small difference was within run variation.
 - Probing the scratch intern table first saved 2–3% CPU in two Init pairs, but took 273.17 s
   CPU on the Mathlib prefix against 269.47 s with the main table first.
+
+## 11 December 2026 — third pass
+
+Base `b75b20b`. Fresh `dotnet-trace` profiles of the base on the Mathlib prefix, `Init` and cedar.
+On the prefix, substitution's own traversal was 25.8% of the samples, intern probes 15.4%,
+interning outside the probes 8.5%, and universe substitution 21.4% inclusive: 8.1% unfolding
+definitions, 7.3% instantiating the types of constants, 4.2% the constructor type in the
+inference of a projection. On the 17,974-declaration closure of five slow Mathlib declarations,
+which Lean's kernel had checked in 62.4 s, the base took 50.6 s wall clock, so the slowest
+declarations show no algorithmic gap against Lean; the time is spread over many declarations.
+
+Pairs were run as in the previous section: each side on eight physical cores of one NUMA node
+(CPUs 0–7 and 8–15, or 16–23 and 24–31), memory bound to that node, a 16 GiB cgroup cap, the two
+started together on the same input. CPU is user plus system seconds.
+
+| Commit | Change | Paired measurement (CPU seconds, base → after) |
+|---|---|---|
+| `7c69cfe` | The check that a declaration's universe parameters are declared enters only subterms flagged as holding a universe parameter, a universe metavariable or a metavariable, and keeps its visited set (stamped) and stacks from one declaration to the next | against the base: cedar 117.73 → 114.35, Mathlib prefix 196.39 → 192.82; with a since-dropped change on both sides: cedar 118.61 → 115.84, 126.97 → 121.93, and 145.62 → 139.02 with the sides swapped. Counters identical |
+| `fc0b77f` | Universe substitution that gives every parameter as itself returns the term without rebuilding it (a declaration with parameters `u v` using a constant declared with the same names at `.{u, v}`) | cedar 108.24 → 106.80 and, sides swapped, 117.71 → 115.43; Mathlib prefix 203.37 → 201.24. On the prefix, 366,344 substitutions skipped and universe-substitution steps 177.1 M → 157.8 M; other counters identical |
+| `3587732` | The inference of a projection takes the constructor's type at the structure's universes from the constant-type cache instead of instantiating it each time, and instance types that involve terms made since the open mark are kept for the rest of the declaration | Mathlib prefix 249.17 → 231.17 and, sides swapped, 261.56 → 256.51 (load 41–94); cedar 142.57 → 131.39; `Init`, sides swapped, 69.31 → 68.07. On the prefix, universe-substitution steps 157.8 M → 125.4 M; other counters identical |
+| (this commit) | The checked types of compound closed terms older than the open mark, and the pairs of such terms found definitionally equal, are kept from one declaration to the next (only positive answers; only types found by checking) | `Init` 97.35 → 90.50 and, sides swapped, 99.68 → 90.07; cedar 189.77 → 181.27; Mathlib prefix 350.09 → 330.50 and, sides swapped, 330.21 → 330.50 (load 128–167 throughout). Peak RSS within the pairs' spread (prefix 801 → 788 MiB, 799 → 821 MiB). Verdicts and `Init` counts identical |
+
+How much of the work repeats across declarations was measured with a throwaway instrumented
+build before the last change. Of the inferences, reductions and comparisons of closed terms
+older than the open mark that missed the per-declaration caches, the ones repeating a query
+answered in an earlier declaration took 27 s of 113 s spent checking `Init` and 39 s of 419 s
+on the Mathlib prefix, inference the largest part. Keyed by content instead of id, so that
+closed terms rebuilt in every declaration count too, the bound is 73 of 131 s on `Init` (58 s of
+it definitional equality inside about 760 generated `_proof_` lemmas over arrays and vectors)
+and 66 of 416 s on the prefix. No caching of this kind can give an order of magnitude: the
+rest of the time is spent on terms under binders, whose free variables belong to one
+declaration. A content-keyed cache would need its keys kept outside the rolled-back scratch
+and compared structurally on a hit, and is not attempted here.
+
+Tried in this pass and dropped, each below the noise of the pairs or worse:
+
+- Array-backed work and result stacks for the substitution traversal (8 bytes a work item
+  instead of 12): Mathlib prefix −1.4%, +1.3%, −0.4% over three pairs.
+- Keeping instantiated constant values (the unfold cache) across declarations when the value
+  is older than the open mark: 10.8 million hits on the prefix saved 7.8 million of 1.4 billion
+  traversal steps, and the pair was 1.6% slower with 30 MiB more.
+- Keeping the types of every closed term, constants included (the last change without the
+  restriction to compound terms): `Init` gained as much or more, but the prefix none, with
+  56 MiB more peak memory in its pair.
+- Emptying the per-declaration caches by capacity instead of by `Dictionary.Clear`, which the
+  sampler put at 3.5% of `Init` and cedar: no change (60.06 → 60.30, 63.57 → 61.35 swapped),
+  the sampler's known over-weighting of native memset.
+- Memoising multi-argument substitution only after a visit count, as single-argument
+  substitution does: `Init` traversal steps 414 M → 500 M and probe steps 247 M → 280 M.

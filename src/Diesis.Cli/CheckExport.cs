@@ -1254,7 +1254,8 @@ public static class CheckExport
         Console.WriteLine($"  WORK: fuel burned {tc.FuelBurned:N0}, universe level steps {tc.LevelSteps:N0}");
         Console.WriteLine($"  WORK: level instantiation {tc.LevelInstantiationSteps:N0} steps over " +
                           $"{tc.LevelInstantiationCalls:N0} calls " +
-                          $"({(tc.LevelInstantiationCalls == 0 ? 0 : (double)tc.LevelInstantiationSteps / tc.LevelInstantiationCalls):F0}/call)");
+                          $"({(tc.LevelInstantiationCalls == 0 ? 0 : (double)tc.LevelInstantiationSteps / tc.LevelInstantiationCalls):F0}/call), " +
+                          $"{tc.LevelInstantiationIdentities:N0} by the parameters themselves");
 
         long instSteps = Subst.StepsInstantiate + Subst.StepsInstantiate1;
         long instWork = Subst.InstantiateSubstituted + Subst.InstantiateRenumbered;
@@ -1277,6 +1278,8 @@ public static class CheckExport
         long cT = tc.WhnfCoreCacheHits + tc.WhnfCoreCacheMisses;
         Console.WriteLine($"  CACHE: whnf-core {tc.WhnfCoreCacheHits:N0}/{cT:N0} " +
                           $"({(cT == 0 ? 0 : 100.0 * tc.WhnfCoreCacheHits / cT):F1}% hit)");
+        Console.WriteLine($"  CACHE: kept across declarations: constant types {tc.ConstTypeCacheHits:N0}, " +
+                          $"closed-term types {tc.KeptTypeHits:N0}, equalities {tc.KeptEqualityHits:N0}");
         Console.WriteLine($"  reader {readerAlloc / gb:F1} GB, " +
                           $"unattributed {(GC.GetTotalAllocatedBytes(false) - readerAlloc - tc.AllocEnsureSort
                               - tc.AllocInfer - tc.AllocIsDefEq - tc.AllocHeight - tc.AllocRollback) / gb:F1} GB");

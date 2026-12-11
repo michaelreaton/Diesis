@@ -316,6 +316,37 @@ public sealed class InductiveConformanceTests
         Assert.True(f.Env.Contains(f.Sub("Nat", "rec")));
     }
 
+    /// <summary>
+    /// What the kernel keeps from one declaration to the next about a term (the type of a
+    /// constant instance, the checked type of a closed term) goes with a withdrawn constant the
+    /// term names. Otherwise a later declaration of the same name would be answered with the
+    /// withdrawn one's types.
+    /// </summary>
+    [Fact]
+    public void A_withdrawn_declaration_takes_the_types_kept_about_it()
+    {
+        var f = new Fixture();
+        ExprId zero = f.C(f.Sub("Nat", "zero"));
+        ExprId one = f.App(f.C(f.Sub("Nat", "succ")), zero);
+
+        using (f.Tc.OpenAdmission())
+        {
+            f.AddNat();
+            Assert.Equal(f.C("Nat"), f.Tc.Infer(zero));
+            Assert.Equal(f.C("Nat"), f.Tc.Infer(one));
+        }
+
+        // The same names, declared otherwise: zero : Other and succ : Other -> Other.
+        ExprId other = f.C("Other");
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Other"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Nat"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.Sub("Nat", "zero"), [], other, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.Sub("Nat", "succ"), [], f.Arrow(other, other), null);
+
+        Assert.Equal(other, f.Tc.Infer(zero));
+        Assert.Equal(other, f.Tc.Infer(one));
+    }
+
     // ---- check_uniform_ind_occs: every occurrence as written takes the parameters --------
 
     /// <summary>

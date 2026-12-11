@@ -642,10 +642,14 @@ public sealed partial class TypeChecker
 
         _admitted.RemoveRange(mark, _admitted.Count - mark);
 
-        // Every memo may hold an answer that relied on a withdrawn constant.
+        // Every memo may hold an answer that relied on a withdrawn constant, the ones kept from
+        // one declaration to the next included: they rest on the environment only growing, and
+        // here it shrinks.
         InvalidateEnvironmentCaches();
         EmptyCache(ref _inferCache);
+        EmptyCache(ref _inferOnlyCache);
         EmptyCache(ref _constLevelCache);
+        DropKeptCaches();
     }
 
     /// <summary>

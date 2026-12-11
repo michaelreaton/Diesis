@@ -899,13 +899,32 @@ public sealed partial class TypeChecker
     /// Replaces universe parameters throughout a term.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// Skips subterms flagged as containing no level parameter, which is the common case for
     /// monomorphic constants.
+    /// </para>
+    /// <para>
+    /// Also returns the term itself when every parameter is given as itself, as when a
+    /// declaration with universe parameters <c>u v</c> uses a constant declared with the same
+    /// names at <c>.{u, v}</c>. On the first 100,000 declarations of Mathlib that was 366,344
+    /// substitutions and 11% of the nodes rebuilt for universes. The rebuild would give back
+    /// the same id: each parameter maps to itself, and every node is rebuilt from the same
+    /// children by the constructor that made it, which hash-conses. The universe constructors
+    /// simplify (<c>max a a</c> to <c>a</c>, and the like), but only on shapes no existing node
+    /// has, since each was either made by the same constructor or, for a normalised maximum,
+    /// from distinct non-zero parts; <c>Level_substitution_by_the_parameters_themselves_is_the_identity</c>
+    /// in the tests rebuilds such terms the long way and compares.
+    /// </para>
     /// </remarks>
-    private ExprId InstantiateLevelsIn(ExprId e, NameId[] ps, ReadOnlySpan<LevelId> args)
+    internal ExprId InstantiateLevelsIn(ExprId e, NameId[] ps, ReadOnlySpan<LevelId> args)
     {
         if (ps.Length == 0) return e;
         if ((_a.Flags(e) & ExprTraits.HasLevelParam) == 0) return e;
+        if (IsIdentityLevelSubstitution(ps, args))
+        {
+            LevelInstantiationIdentities++;
+            return e;
+        }
 
         LevelInstantiationCalls++;
         bool outermost = _levelSubstDepth++ == 0;
@@ -931,6 +950,18 @@ public sealed partial class TypeChecker
 
     /// <inheritdoc cref="LevelInstantiationCalls"/>
     public long LevelInstantiationSteps { get; private set; }
+
+    /// <summary>Substitutions that gave every universe parameter as itself, and so did nothing.</summary>
+    public long LevelInstantiationIdentities { get; private set; }
+
+    private bool IsIdentityLevelSubstitution(NameId[] ps, ReadOnlySpan<LevelId> args)
+    {
+        if (args.Length != ps.Length) return false;
+        for (int i = 0; i < ps.Length; i++)
+            if (_lv.Kind(args[i]) != LevelKind.Param || _lv.ParamName(args[i]) != ps[i])
+                return false;
+        return true;
+    }
 
     /// <summary>
     /// Results for subterms already rebuilt in the current level substitution.
@@ -1045,25 +1076,107 @@ public sealed partial class TypeChecker
     /// </remarks>
     private Dictionary<uint, ExprId> _constTypeCache = [];
     private long _maxConstTypeCacheEntries;
-    private int _constTypeCacheEpoch;
-    private uint _constTypeCacheTop;
 
     /// <summary>Constant types answered from <see cref="_constTypeCache"/>.</summary>
     public long ConstTypeCacheHits { get; private set; }
 
+    /// <summary>
+    /// The checked types of closed terms older than the open mark, kept from one declaration to
+    /// the next.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The term caches are emptied at every declaration, as Lean's are (its checker is new for
+    /// each declaration), and the same loaded subterms (instance arguments, the statements of
+    /// lemmas applied, the certificates of generated proofs) were inferred again in declaration
+    /// after declaration: on <c>Init</c>, 1.9 million of 2.1 million inferences of such terms
+    /// repeated one made in an earlier declaration, and those repeats were about 15% of the
+    /// time spent checking.
+    /// </para>
+    /// <para>
+    /// Sound because what <see cref="Infer"/> finds for a term with no free variable is a
+    /// function of the term and the environment alone: the local context is not consulted, the
+    /// declaration's universe parameters are checked once over its whole type and value before
+    /// any inference (<see cref="CheckLevelParamsDeclared"/>) and not by inference, and the
+    /// environment only grows, which leaves a type found in it a type. Only types found by
+    /// checking are kept (one found by <see cref="InferOnly"/> certifies nothing), only once
+    /// found, never a failure, and only when the term and its type are both older than the open
+    /// mark, so that the per-declaration rollback never hands their ids out again; a rollback
+    /// that cuts below an entry drops the kept caches (<see cref="ValidateKeptCaches"/>).
+    /// </para>
+    /// </remarks>
+    private Dictionary<uint, ExprId> _keptTypes = [];
+    private long _maxKeptTypeEntries;
+
+    /// <summary>Inferences answered from <see cref="_keptTypes"/>.</summary>
+    public long KeptTypeHits { get; private set; }
+
+    /// <summary>
+    /// The pairs of closed terms older than the open mark found definitionally equal, kept
+    /// from one declaration to the next.
+    /// </summary>
+    /// <remarks>
+    /// Only positive answers: a definitional equality that held in an environment holds in any
+    /// larger one, since every rule that established it still applies, and two terms without
+    /// free variables do not depend on the local context. A negative answer can become false
+    /// when the environment grows and is never kept. The ids are protected as for
+    /// <see cref="_keptTypes"/>. Keyed by both ids in their order, as the per-declaration
+    /// cache is.
+    /// </remarks>
+    private Dictionary<ulong, bool> _keptEqualities = [];
+    private long _maxKeptEqualityEntries;
+
+    /// <summary>Equalities answered from <see cref="_keptEqualities"/>.</summary>
+    public long KeptEqualityHits { get; private set; }
+
+    /// <summary>
+    /// The arena epoch at which the kept caches were last validated, and one past the largest
+    /// id any of their entries holds.
+    /// </summary>
+    private int _keptEpoch;
+    private uint _keptTop;
+
+    /// <summary>
+    /// Drops <see cref="_constTypeCache"/>, <see cref="_keptTypes"/> and
+    /// <see cref="_keptEqualities"/> if a rollback since the last call discarded an id one of
+    /// their entries holds (<see cref="ExprArena.IsLive"/>). The per-declaration rollback never
+    /// does, since only terms older than the open mark are entered.
+    /// </summary>
+    private void ValidateKeptCaches()
+    {
+        if (_a.Epoch == _keptEpoch) return;
+        if (_keptTop > 0 && !_a.IsLive(new ExprId(_keptTop - 1), _keptEpoch))
+            DropKeptCaches();
+
+        _keptEpoch = _a.Epoch;
+    }
+
+    /// <summary>
+    /// Empties the caches kept from one declaration to the next. Called when a rollback takes
+    /// an id they hold, and when a constant is withdrawn from the environment: what they hold
+    /// is true of an environment that only grows.
+    /// </summary>
+    private void DropKeptCaches()
+    {
+        EmptyCache(ref _constTypeCache);
+        EmptyCache(ref _keptTypes);
+        EmptyCache(ref _keptEqualities);
+        _keptTop = 0;
+    }
+
+    private void NoteKept(uint first, uint second)
+    {
+        if (_constTypeCache.Count + _keptTypes.Count + _keptEqualities.Count == 1) _keptTop = 0;
+        _keptTop = Math.Max(_keptTop, Math.Max(first, second) + 1);
+    }
+
+    /// <summary>Whether a term can key a kept cache: older than the open mark and closed
+    /// under the local context.</summary>
+    private bool IsKeepable(ExprId e) => !_a.IsScratch(e) && !_a.HasFVar(e);
+
     private bool TryConstType(ExprId constant, out ExprId type)
     {
-        if (_a.Epoch != _constTypeCacheEpoch)
-        {
-            if (_constTypeCacheTop > 0 && !_a.IsLive(new ExprId(_constTypeCacheTop - 1), _constTypeCacheEpoch))
-            {
-                EmptyCache(ref _constTypeCache);
-                _constTypeCacheTop = 0;
-            }
-
-            _constTypeCacheEpoch = _a.Epoch;
-        }
-
+        ValidateKeptCaches();
         if (_constTypeCache.TryGetValue(constant.Value, out type))
         {
             ConstTypeCacheHits++;
@@ -1073,15 +1186,111 @@ public sealed partial class TypeChecker
         return false;
     }
 
-    private void RememberConstType(ExprId constant, ExprId type)
+    private bool RememberConstType(ExprId constant, ExprId type)
     {
-        if (_a.IsScratch(constant) || _a.IsScratch(type)) return;
+        if (_a.IsScratch(constant) || _a.IsScratch(type)) return false;
 
         PrepareCacheInsert(ref _constTypeCache, ref _maxConstTypeCacheEntries);
-        if (_constTypeCache.Count == 0) _constTypeCacheTop = 0;
         _constTypeCache[constant.Value] = type;
-        _constTypeCacheTop = Math.Max(_constTypeCacheTop, Math.Max(constant.Value, type.Value) + 1);
+        NoteKept(constant.Value, type.Value);
+        return true;
     }
+
+    /// <summary>
+    /// Whether the type of a term is worth keeping: a compound term older than the open mark
+    /// and closed under the local context. The type of a constant, a sort or a literal is
+    /// found at once, from the environment or the term itself, and keeping it would only cost
+    /// memory and lookups.
+    /// </summary>
+    private bool IsKeepableForType(ExprId e)
+        => _a.Kind(e) is ExprKind.App or ExprKind.Lam or ExprKind.ForallE or ExprKind.LetE or ExprKind.Proj
+           && IsKeepable(e);
+
+    private bool TryKeptType(ExprId e, out ExprId type)
+    {
+        type = default;
+        if (!IsKeepableForType(e)) return false;
+        ValidateKeptCaches();
+        if (!_keptTypes.TryGetValue(e.Value, out type)) return false;
+        KeptTypeHits++;
+        return true;
+    }
+
+    private void RememberKeptType(ExprId e, ExprId type)
+    {
+        if (!IsKeepableForType(e) || _a.IsScratch(type)) return;
+        ValidateKeptCaches();
+        PrepareCacheInsert(ref _keptTypes, ref _maxKeptTypeEntries);
+        _keptTypes[e.Value] = type;
+        NoteKept(e.Value, type.Value);
+    }
+
+    private static ulong EqualityKey(ExprId x, ExprId y) => ((ulong)x.Value << 32) | y.Value;
+
+    private bool IsKeptEquality(ExprId x, ExprId y)
+    {
+        if (!IsKeepable(x) || !IsKeepable(y)) return false;
+        ValidateKeptCaches();
+        if (!_keptEqualities.ContainsKey(EqualityKey(x, y))) return false;
+        KeptEqualityHits++;
+        return true;
+    }
+
+    private void RememberKeptEquality(ExprId x, ExprId y)
+    {
+        if (!IsKeepable(x) || !IsKeepable(y)) return;
+        ValidateKeptCaches();
+        PrepareCacheInsert(ref _keptEqualities, ref _maxKeptEqualityEntries);
+        _keptEqualities[EqualityKey(x, y)] = true;
+        NoteKept(x.Value, y.Value);
+    }
+
+    /// <summary>
+    /// The type of a constant instance <c>c.{us}</c>: <paramref name="c"/>'s type with its
+    /// universe parameters replaced by the instance's universe arguments.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Answered from <see cref="_constTypeCache"/> when the instance and its type are older than
+    /// the open mark, and otherwise from <see cref="_scratchConstTypes"/>, which holds the rest
+    /// for the declaration being checked and is emptied with the other term caches before the
+    /// rollback that hands their ids out again (<see cref="DiscardAllTermCaches"/>). Both are
+    /// sound for the reason given on <see cref="_constTypeCache"/>: the type of an instance is a
+    /// function of the instance alone.
+    /// </para>
+    /// <para>
+    /// The inference of a projection asks this for the structure's constructor at the
+    /// structure's universe arguments, as Lean's <c>infer_proj</c> does, and instantiated the
+    /// constructor's type afresh each time until December 2026: on the first 100,000
+    /// declarations of Mathlib that was 552,000 substitutions and 24% of the nodes rebuilt for
+    /// universes, three quarters of them repeating one already made in the same declaration.
+    /// </para>
+    /// </remarks>
+    private ExprId ConstInstanceType(ConstantInfo c, ExprId constant)
+    {
+        if (c.LevelParams.Length == 0) return c.Type;
+        if (TryConstType(constant, out ExprId known)) return known;
+        if (_scratchConstTypes.TryGetValue(constant.Value, out known))
+        {
+            ConstTypeCacheHits++;
+            return known;
+        }
+
+        ExprId instantiated = InstantiateLevelsIn(c.Type, c.LevelParams, _a.ConstLevels(constant));
+        if (!RememberConstType(constant, instantiated))
+        {
+            PrepareCacheInsert(ref _scratchConstTypes, ref _maxConstTypeCacheEntries);
+            _scratchConstTypes[constant.Value] = instantiated;
+        }
+
+        return instantiated;
+    }
+
+    /// <summary>
+    /// The instance types of <see cref="ConstInstanceType"/> that involve a term made since the
+    /// open mark. Emptied with the other term caches.
+    /// </summary>
+    private Dictionary<uint, ExprId> _scratchConstTypes = [];
 
     // ---- inference -------------------------------------------------------
 
@@ -1094,10 +1303,13 @@ public sealed partial class TypeChecker
             return cached;
         }
 
+        if (TryKeptType(e, out ExprId kept)) return kept;
+
         InferCacheMisses++;
         ExprId result = InferCore(e, inferOnly: false);
         PrepareCacheInsert(ref _inferCache, ref _maxInferCacheEntries);
         _inferCache[e.Value] = result;
+        RememberKeptType(e, result);
         return result;
     }
 
@@ -1133,6 +1345,8 @@ public sealed partial class TypeChecker
             InferOnlyCacheHits++;
             return cached;
         }
+
+        if (TryKeptType(e, out cached)) return cached;
 
         InferOnlyCacheMisses++;
         ExprId result = InferCore(e, inferOnly: true);
@@ -1205,12 +1419,7 @@ public sealed partial class TypeChecker
                     throw new TypeCheckException(
                         $"Constant #{name.Value} takes {c.LevelParams.Length} universe parameters, given {us.Length}.");
 
-                if (c.LevelParams.Length == 0) return c.Type;
-                if (TryConstType(e, out ExprId known)) return known;
-
-                ExprId instantiated = InstantiateLevelsIn(c.Type, c.LevelParams, us);
-                RememberConstType(e, instantiated);
-                return instantiated;
+                return ConstInstanceType(c, e);
             }
 
             case ExprKind.App:
@@ -1410,6 +1619,8 @@ public sealed partial class TypeChecker
             return cached;
         }
 
+        if (IsKeptEquality(x, y)) return true;
+
         DefEqCacheMisses++;
 
         bool result = IsDefEqCore(x, y);
@@ -1419,6 +1630,7 @@ public sealed partial class TypeChecker
             _defEqCache[key] = result;
         }
 
+        if (result) RememberKeptEquality(x, y);
         return result;
     }
 
@@ -1782,6 +1994,7 @@ public sealed partial class TypeChecker
         EmptyCache(ref _inferCache);
         EmptyCache(ref _inferOnlyCache);
         EmptyCache(ref _constLevelCache);
+        EmptyCache(ref _scratchConstTypes);
         if (_levelSubstMemo.Slots > LevelSubstMemoRetainedSlots) _levelSubstMemo = new TraversalMemo();
         _fvarTypes.Clear();
         if (_fvarTypes.Capacity > LocalContextTrimThreshold)
@@ -1795,29 +2008,49 @@ public sealed partial class TypeChecker
     /// Requires every universe parameter occurring in a term to be one the declaration lists.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// A level parameter that is not declared is not a parameter of anything: a later
     /// declaration that happens to declare the same name would silently capture it, and the
     /// constant would have no fixed universe. Walks the term once as a DAG.
+    /// </para>
+    /// <para>
+    /// Only the subterms flagged as holding a universe parameter, a universe metavariable or a
+    /// metavariable are entered: nothing else can hold what this looks for, and the flags are
+    /// derived from the children when each node is made. The subterms entered are visited in
+    /// the same order as before, so the first fault found, and its message, are the same. The
+    /// visited set and the stacks are kept from one declaration to the next and the set is
+    /// emptied by stamp: allocating them for every declaration was most of this walk's cost,
+    /// 1.2% of the samples on the first 100,000 declarations of Mathlib and 1.8% on cedar.
+    /// </para>
     /// </remarks>
     internal void CheckLevelParamsDeclared(NameId[] declared, ExprId root)
     {
-        var seen = new HashSet<uint>();
-        var seenLevels = new HashSet<int>();
-        var stack = new Stack<ExprId>();
+        const ExprTraits relevant = ExprTraits.HasLevelParam | ExprTraits.HasLevelMVar | ExprTraits.HasMVar;
+
+        if (_levelCheckSeen.Slots > LevelSubstMemoRetainedSlots) _levelCheckSeen = new TraversalMemo();
+        _levelCheckSeen.Clear();
+        if (_levelCheckSeenLevels.Count > LevelSubstMemoRetainedSlots) _levelCheckSeenLevels = [];
+        else _levelCheckSeenLevels.Clear();
+        if (_levelCheckStack.EnsureCapacity(0) > LevelSubstMemoRetainedSlots) _levelCheckStack = new Stack<ExprId>();
+        Stack<ExprId> stack = _levelCheckStack;
+        stack.Clear();
+
         stack.Push(root);
         while (stack.Count > 0)
         {
             ExprId e = stack.Pop();
-            if (!seen.Add(e.Value)) continue;
+            if ((_a.Flags(e) & relevant) == 0) continue;
+            if (_levelCheckSeen.TryGetValue(e, 0, out _)) continue;
+            _levelCheckSeen.Set(e, 0, e);
 
             switch (_a.Kind(e))
             {
                 case ExprKind.Sort:
-                    CheckLevelDeclared(declared, _a.SortLevel(e), seenLevels);
+                    CheckLevelDeclared(declared, _a.SortLevel(e), _levelCheckSeenLevels);
                     break;
                 case ExprKind.Const:
                     foreach (LevelId level in _a.ConstLevels(e))
-                        CheckLevelDeclared(declared, level, seenLevels);
+                        CheckLevelDeclared(declared, level, _levelCheckSeenLevels);
                     break;
                 case ExprKind.App:
                     stack.Push(_a.AppFn(e));
@@ -1842,11 +2075,17 @@ public sealed partial class TypeChecker
         }
     }
 
+    private TraversalMemo _levelCheckSeen = new();
+    private HashSet<int> _levelCheckSeenLevels = [];
+    private Stack<ExprId> _levelCheckStack = new();
+    private readonly Stack<LevelId> _levelCheckLevelStack = new();
+
     private void CheckLevelDeclared(NameId[] declared, LevelId root, HashSet<int> seen)
     {
         if (!_lv.HasParam(root) && !_lv.HasMVar(root)) return;
 
-        var stack = new Stack<LevelId>();
+        Stack<LevelId> stack = _levelCheckLevelStack;
+        stack.Clear();
         stack.Push(root);
         while (stack.Count > 0)
         {

@@ -306,8 +306,8 @@ constructor types mention them. The constructors are admitted together after all
 constructor type can mention a constructor (`declare_constructors`). A declaration is admitted all
 or nothing: what the kernel admits while checking it is withdrawn, with everything recorded about
 it, when a later check fails. `OpenAdmission` extends that to a caller's own checks; the driver uses
-it. Withdrawal empties the memo tables. It is the only removal from the environment, and checking
-is single-threaded.
+it. Withdrawal empties the memo tables, those kept from one declaration to the next included. It is
+the only removal from the environment, and checking is single-threaded.
 
 **Recursors.** The kernel derives every recursor type: parameters, one motive per member, one minor
 premise per constructor with an induction hypothesis for each recursive field, then indices and the
