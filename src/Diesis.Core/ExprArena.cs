@@ -172,6 +172,26 @@ public sealed class ExprArena
     private uint _internMask;
     private readonly int _maxInternSlots;
 
+    // The scratch table: the intern entries of the terms made since the last mark, while one is
+    // open. Same layout as the table above, and never holding a term that one holds. A term is
+    // looked up in the main table first and here second, and a new one goes here; rolling back
+    // to the mark empties this table, so that discarding a declaration's terms no longer means
+    // finding and deleting each of their entries in the main table, one random access and a
+    // backward shift each. That deletion was 12% of the samples on the first 100,000
+    // declarations of Mathlib. Lean has nothing to delete: its terms are not hash-consed, and
+    // reference counting frees the ones a declaration made. -1 when no mark is open.
+    private uint[] _scratchSlots = new uint[MinInternSlots];
+    private int _scratchCount;
+    private uint _scratchMask = MinInternSlots - 1;
+    private int _scratchFrom = -1;
+
+    // The scratch slots in use, so that emptying the table touches only those.
+    private readonly List<uint> _scratchUsed = [];
+
+    // The let binders with a name in _binderNames, oldest first, so that a rollback removes the
+    // names of the ones it discards without reading every discarded node.
+    private readonly List<uint> _namedLets = [];
+
     private readonly LevelArena _levels;
 
     // Side tables. None of this may ever move into Node.
@@ -325,7 +345,7 @@ public sealed class ExprArena
             return new ArenaRetention(
                 nodeBlockBytes,
                 maxFVarBlockBytes,
-                (long)_internSlots.LongLength * UIntBytes,
+                (_internSlots.LongLength + _scratchSlots.LongLength + _scratchUsed.Capacity) * UIntBytes,
                 (long)_blocks.Length * IntPtr.Size,
                 (long)_maxFVarBlocks.Length * IntPtr.Size,
                 EstimateDictionaryBytes(binderCapacity, BinderNameEntryBytes),
@@ -533,7 +553,10 @@ public sealed class ExprArena
         // intern hit has no new side-table state to add, and a direct Add is cheaper than a
         // TryAdd that can never succeed for a newly-created id.
         if (created && !name.IsAnonymous)
+        {
             _binderNames.Add(id.Value, name);
+            _namedLets.Add(id.Value);
+        }
         return id;
     }
 
@@ -548,11 +571,51 @@ public sealed class ExprArena
         uint c,
         out bool created)
     {
-        uint slot = Probe(tag, binder, a, b, c, out bool found);
-        if (found)
+        uint keyC = KeyC(tag, c);
+        uint hash = Hash(tag, binder, a, b, keyC);
+        ProbeCalls++;
+
+        // A term with a subterm made since the open mark was itself made since then, so it can
+        // only be in the scratch table: every term in the main table is older than the mark,
+        // and a term is always newer than its subterms. That spares the probe of the large
+        // table, a likely cache miss, for most terms made while checking.
+        uint slot = 0;
+        bool found = false;
+        if (_scratchFrom < 0 || !HasSubtermFrom(tag, a, b, c, (uint)_scratchFrom))
         {
-            created = false;
-            return new ExprId(_internSlots[slot] - 1);
+            slot = Probe(_internSlots, _internMask, hash, tag, binder, a, b, keyC, out found);
+            if (found)
+            {
+                created = false;
+                return new ExprId(_internSlots[slot] - 1);
+            }
+        }
+
+        if (_scratchFrom >= 0)
+        {
+            uint scratchSlot = Probe(_scratchSlots, _scratchMask, hash, tag, binder, a, b, keyC, out found);
+            if (found)
+            {
+                created = false;
+                return new ExprId(_scratchSlots[scratchSlot] - 1);
+            }
+
+            created = true;
+
+            // The main table must be able to take every scratch entry, should a later mark
+            // move them there, so the bound is on the two together.
+            if (!InternHasRoom(_scratchCount, _scratchSlots.Length)
+                || !InternHasRoom(_internCount + _scratchCount, _maxInternSlots))
+                throw InternTableFull();
+
+            ExprId made = AppendNew(tag, binder, a, b, c);
+            _scratchSlots[scratchSlot] = made.Value + 1;
+            _scratchUsed.Add(scratchSlot);
+            _scratchCount++;
+            if (InternNeedsGrowth(_scratchCount, _scratchSlots.Length, _maxInternSlots))
+                ResizeScratch(GrownInternSlots(_scratchSlots.Length));
+
+            return made;
         }
 
         created = true;
@@ -562,12 +625,7 @@ public sealed class ExprArena
         if (!InternHasRoom(_internCount, _internSlots.Length))
             throw InternTableFull();
 
-        (ExprTraits flags, uint loose) = Derive(tag, a, b, c);
-        uint maxFVar = DeriveMaxFVar(tag, a, b, c);
-
-        var id = new ExprId((uint)_count);
-        Append(new Node(tag, binder, flags, loose, a, b, c), maxFVar);
-
+        ExprId id = AppendNew(tag, binder, a, b, c);
         _internSlots[slot] = id.Value + 1;
         _internCount++;
 
@@ -578,14 +636,34 @@ public sealed class ExprArena
         return id;
     }
 
-    /// <summary>
-    /// Finds the slot for a node, either its existing one or the empty slot it belongs in.
-    /// </summary>
-    private uint Probe(ExprKind tag, BinderInfo binder, uint a, uint b, uint c, out bool found)
+    /// <summary>Whether an operand of a node of this kind is a subterm at or after an id.</summary>
+    private static bool HasSubtermFrom(ExprKind tag, uint a, uint b, uint c, uint from) => tag switch
     {
-        uint keyC = KeyC(tag, c);
-        uint i = Hash(tag, binder, a, b, keyC) & _internMask;
-        ProbeCalls++;
+        ExprKind.App or ExprKind.Lam or ExprKind.ForallE => a >= from || b >= from,
+        ExprKind.LetE => a >= from || b >= from || c >= from,
+        ExprKind.Proj => c >= from,
+        _ => false,
+    };
+
+    private ExprId AppendNew(ExprKind tag, BinderInfo binder, uint a, uint b, uint c)
+    {
+        (ExprTraits flags, uint loose) = Derive(tag, a, b, c);
+        uint maxFVar = DeriveMaxFVar(tag, a, b, c);
+
+        var id = new ExprId((uint)_count);
+        Append(new Node(tag, binder, flags, loose, a, b, c), maxFVar);
+        return id;
+    }
+
+    /// <summary>
+    /// Finds the slot for a node in one table, either its existing one or the empty slot it
+    /// belongs in.
+    /// </summary>
+    private uint Probe(
+        uint[] slots, uint mask, uint hash, ExprKind tag, BinderInfo binder, uint a, uint b, uint keyC,
+        out bool found)
+    {
+        uint i = hash & mask;
         while (true)
         {
             // Steps, not calls. A call count says how often the table is consulted; a step count
@@ -594,7 +672,7 @@ public sealed class ExprArena
             // to the machine noise that makes timing here unusable.
             ProbeSteps++;
 
-            uint entry = _internSlots[i];
+            uint entry = slots[i];
             if (entry == 0) { found = false; return i; }
 
             ref readonly Node n = ref At(entry - 1);
@@ -604,7 +682,7 @@ public sealed class ExprArena
                 return i;
             }
 
-            i = (i + 1) & _internMask;
+            i = (i + 1) & mask;
         }
     }
 
@@ -657,22 +735,92 @@ public sealed class ExprArena
 
     private void GrowIntern()
     {
-        uint[] old = _internSlots;
-        var grown = new uint[GrownInternSlots(old.Length)];
-        _internSlots = grown;
-        _internMask = (uint)grown.Length - 1;
+        _internSlots = Rehashed(_internSlots, GrownInternSlots(_internSlots.Length));
+        _internMask = (uint)_internSlots.Length - 1;
         InternResizes++;
+    }
 
+    /// <summary>The entries of a table, placed in a new one of the given size.</summary>
+    private uint[] Rehashed(uint[] old, int slots)
+    {
+        var grown = new uint[slots];
+        uint mask = (uint)slots - 1;
         for (int i = 0; i < old.Length; i++)
         {
             uint entry = old[i];
             if (entry == 0) continue;
 
             ref readonly Node n = ref At(entry - 1);
-            uint j = HashOf(in n) & _internMask;
-            while (grown[j] != 0) j = (j + 1) & _internMask;
+            uint j = HashOf(in n) & mask;
+            while (grown[j] != 0) j = (j + 1) & mask;
             grown[j] = entry;
         }
+
+        return grown;
+    }
+
+    /// <summary>
+    /// Moves the scratch table's entries into the main table, so that the terms made since the
+    /// open mark outlive the next one.
+    /// </summary>
+    /// <remarks>
+    /// Only reached when a mark is taken while another is open and has not been rolled back:
+    /// the checker takes one mark per declaration and rolls back to it, and an inductive
+    /// declaration, whose terms persist, is checked with no mark open. Room for every entry is
+    /// checked before any is moved, so a full table leaves both as they were.
+    /// </remarks>
+    private void SealScratch()
+    {
+        if ((long)_internCount + _scratchCount >= _maxInternSlots - 1)
+            throw InternTableFull();
+
+        for (uint id = (uint)_scratchFrom; id < (uint)_count; id++)
+        {
+            ref readonly Node n = ref At(id);
+            uint j = HashOf(in n) & _internMask;
+            while (_internSlots[j] != 0) j = (j + 1) & _internMask;
+            _internSlots[j] = id + 1;
+            _internCount++;
+            if (InternNeedsGrowth(_internCount, _internSlots.Length, _maxInternSlots))
+                GrowIntern();
+        }
+
+        EmptyScratch();
+    }
+
+    /// <summary>
+    /// Forgets every scratch entry, in time proportional to the entries: only the slots in use
+    /// are cleared, so a table that one large declaration grew costs the small ones after it
+    /// nothing. A rollback that discards more than a quarter of the arena gives the table up,
+    /// as it gives up the node blocks.
+    /// </summary>
+    private void EmptyScratch(bool release = false)
+    {
+        if (release)
+        {
+            _scratchSlots = new uint[MinInternSlots];
+            _scratchMask = MinInternSlots - 1;
+            _scratchUsed.Clear();
+            _scratchUsed.TrimExcess();
+        }
+        else
+        {
+            foreach (uint used in _scratchUsed) _scratchSlots[used] = 0;
+            _scratchUsed.Clear();
+        }
+
+        _scratchCount = 0;
+    }
+
+    /// <summary>Moves the scratch entries into a table of the given size.</summary>
+    private void ResizeScratch(int slots)
+    {
+        _scratchSlots = Rehashed(_scratchSlots, slots);
+        _scratchMask = (uint)slots - 1;
+        InternResizes++;
+        _scratchUsed.Clear();
+        for (int i = 0; i < _scratchSlots.Length; i++)
+            if (_scratchSlots[i] != 0) _scratchUsed.Add((uint)i);
     }
 
     /// <summary>
@@ -883,7 +1031,16 @@ public sealed class ExprArena
     public readonly record struct ArenaMark(int Nodes, int Literals, int LevelLists, int LevelPool);
 
     /// <summary>Records the current position, for a later <see cref="RollbackTo"/>.</summary>
-    public ArenaMark Mark() => new(_count, _literals.Count, _levelListStart.Count, _levelPool.Count);
+    /// <remarks>
+    /// Opens the scratch table from here, first moving into the main table whatever an earlier
+    /// mark left in it.
+    /// </remarks>
+    public ArenaMark Mark()
+    {
+        if (_scratchFrom >= 0 && _scratchCount > 0) SealScratch();
+        _scratchFrom = _count;
+        return new(_count, _literals.Count, _levelListStart.Count, _levelPool.Count);
+    }
 
     /// <summary>Where each rollback so far cut the arena back to.</summary>
     /// <remarks>
@@ -966,31 +1123,47 @@ public sealed class ExprArena
         // declaration produced scratch on the order of the library itself. A profiler put
         // RollbackTo at 15% of real work, nearly all of it in the heavy declarations, which is
         // what the second path is for.
+        //
+        // The terms made since the open mark are in the scratch table, and emptying it discards
+        // them all at once. Only terms below the open mark, which a rollback to an older mark
+        // also discards, are in the main table and need the two ways above.
         int scratch = _count - mark.Nodes;
         bool largeRollback = scratch > mark.Nodes / 4;
-        if (largeRollback)
+        int scratchFrom = _scratchFrom;
+        int mainEnd = scratchFrom >= 0 ? scratchFrom : _count;
+
+        if (scratchFrom >= 0)
+        {
+            if (mark.Nodes <= scratchFrom)
+            {
+                EmptyScratch(release: largeRollback);
+            }
+            else
+            {
+                for (uint id = (uint)mark.Nodes; id < (uint)_count; id++)
+                    if (RemoveEntry(_scratchSlots, _scratchMask, id)) _scratchCount--;
+                ResizeScratch(_scratchSlots.Length);
+            }
+        }
+
+        int mainDiscarded = mainEnd - mark.Nodes;
+        if (mainDiscarded > mark.Nodes / 4)
         {
             RebuildInternFrom(mark.Nodes);
-            for (uint id = (uint)mark.Nodes; id < (uint)_count; id++)
-                if (At(id).Tag is ExprKind.LetE) _binderNames.Remove(id);
         }
         else
         {
-            for (uint id = (uint)mark.Nodes; id < (uint)_count; id++)
-            {
-                ref readonly Node n = ref At(id);
-                // The slot holds exactly id + 1, so it is found by reading slots alone. A
-                // content probe would also read every node it passes, each at a random address.
-                uint slot = HashOf(in n) & _internMask;
-                uint entry;
-                while ((entry = _internSlots[slot]) != id + 1 && entry != 0)
-                    slot = (slot + 1) & _internMask;
-                if (entry != 0) DeleteSlot(slot);
-
-                // Only a let keeps its name in the dictionary.
-                if (n.Tag is ExprKind.LetE) _binderNames.Remove(id);
-            }
+            for (uint id = (uint)mark.Nodes; id < (uint)mainEnd; id++)
+                if (RemoveEntry(_internSlots, _internMask, id)) _internCount--;
         }
+
+        while (_namedLets.Count > 0 && _namedLets[^1] >= (uint)mark.Nodes)
+        {
+            _binderNames.Remove(_namedLets[^1]);
+            _namedLets.RemoveAt(_namedLets.Count - 1);
+        }
+
+        if (scratchFrom >= 0) _scratchFrom = Math.Min(scratchFrom, mark.Nodes);
 
         _rollbackMarks.Add(mark.Nodes);
 
@@ -1068,37 +1241,54 @@ public sealed class ExprArena
     /// equality is alpha-equality. Tombstones would avoid that but accumulate forever, and this
     /// runs once per scratch node.
     /// </remarks>
-    private void DeleteSlot(uint slot)
+    private void DeleteSlot(uint[] slots, uint mask, uint slot)
     {
-        _internSlots[slot] = 0;
-        _internCount--;
+        slots[slot] = 0;
 
         uint i = slot;
         uint j = slot;
         while (true)
         {
-            j = (j + 1) & _internMask;
-            uint entry = _internSlots[j];
+            j = (j + 1) & mask;
+            uint entry = slots[j];
             if (entry == 0) return;
 
             ref readonly Node n = ref At(entry - 1);
-            uint k = HashOf(in n) & _internMask;
+            uint k = HashOf(in n) & mask;
 
             // Leave the entry alone when its home position lies cyclically in (i, j]: moving it
             // back to i would put it before its own hash slot, where no probe would find it.
             bool inRange = i < j ? (i < k && k <= j) : (i < k || k <= j);
             if (inRange) continue;
 
-            _internSlots[i] = entry;
-            _internSlots[j] = 0;
+            slots[i] = entry;
+            slots[j] = 0;
             i = j;
         }
     }
 
+    /// <summary>Deletes the entry for one node from one table; false when it holds none.</summary>
+    /// <remarks>
+    /// The slot holds exactly id + 1, so it is found by reading slots alone. A content probe
+    /// would also read every node it passes, each at a random address.
+    /// </remarks>
+    private bool RemoveEntry(uint[] slots, uint mask, uint id)
+    {
+        uint slot = HashOf(in At(id)) & mask;
+        uint entry;
+        while ((entry = slots[slot]) != id + 1 && entry != 0)
+            slot = (slot + 1) & mask;
+        if (entry == 0) return false;
+
+        DeleteSlot(slots, mask, slot);
+        return true;
+    }
+
     private void Append(Node node, uint maxFVar)
     {
-        // Every node owns an intern slot, so _count stays below MaxInternSlots and neither the
-        // count nor the doubling of the block directory can overflow.
+        // Every node owns a slot in one of the two intern tables, each of which holds fewer than
+        // MaxInternSlots, so _count stays below 2^31 and neither the count nor the doubling of
+        // the block directory can overflow.
         int block = _count >> _blockShift;
         if (block >= _blocks.Length)
         {

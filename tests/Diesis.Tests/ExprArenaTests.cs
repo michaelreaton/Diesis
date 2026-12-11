@@ -544,9 +544,64 @@ public sealed class ExprArenaTests
 
         for (uint i = 256; i < 656; i++) _ = a.BVar(i);
         ExprArena.ArenaMark kept = a.Mark();
+        long atKept = a.RetainedBytes.InternSlotBytes;
         for (uint i = 656; i < 756; i++) _ = a.BVar(i);
         a.RollbackTo(kept);
-        Assert.Equal(4096L * 4, a.RetainedBytes.InternSlotBytes);
+
+        // Both intern tables are still at their smallest, and the rollback resized neither.
+        Assert.Equal(atKept, a.RetainedBytes.InternSlotBytes);
+        Assert.True(atKept < 3 * 4096L * 4);
+        Assert.Equal(resizes, a.InternResizes);
+    }
+
+    [Fact]
+    public void Scratch_terms_are_found_once_and_discarded_completely_across_nested_marks()
+    {
+        // Terms made while a mark is open live in a second intern table until the mark is
+        // rolled back, or until a later mark moves them into the main one. Whichever table a
+        // term is in, building it again must find it, and a rollback must forget it in both:
+        // an entry that outlived its term would answer for a different term that reuses its id.
+        (ExprArena a, _, NameTable names) = Setup(blockShift: 8);
+        ExprId ty = a.Sort(LevelArena.Zero);
+        ExprId Term(int i) => a.Let(names.FromParts("x", i.ToString()), ty, a.BVar((uint)i), a.App(a.BVar(0), a.BVar((uint)i + 1)));
+
+        ExprArena.ArenaMark outer = a.Mark();
+        var first = new ExprId[300];
+        for (int i = 0; i < first.Length; i++) first[i] = Term(i);
+
+        ExprArena.ArenaMark inner = a.Mark();          // moves the first 300 to the main table
+        var second = new ExprId[300];
+        for (int i = 0; i < second.Length; i++) second[i] = Term(1_000 + i);
+        int both = a.Count;
+        for (int i = 0; i < first.Length; i++) Assert.Equal(first[i], Term(i));
+        for (int i = 0; i < second.Length; i++) Assert.Equal(second[i], Term(1_000 + i));
+        Assert.Equal(both, a.Count);
+
+        a.RollbackTo(inner);                            // only the second 300 go
+        for (int i = 0; i < first.Length; i++) Assert.Equal(first[i], Term(i));
+        Assert.Equal(inner.Nodes, a.Count);
+
+        var other = new ExprId[300];                    // reuse the ids the second 300 had
+        for (int i = 0; i < other.Length; i++) other[i] = Term(5_000 + i);
+        a.RollbackTo(outer);                            // both tables
+        Assert.Equal(outer.Nodes, a.Count);
+
+        var again = new ExprId[300];
+        for (int i = 0; i < again.Length; i++) again[i] = Term(1_000 + i);
+        int after = a.Count;
+        for (int i = 0; i < again.Length; i++)
+        {
+            Assert.Equal(again[i], Term(1_000 + i));
+            Assert.Equal(ExprKind.LetE, a.Kind(again[i]));
+            Assert.Equal("x." + (1_000 + i), names.Format(a.BinderName(again[i])));
+        }
+
+        Assert.Equal(after, a.Count);
+        var rebuilt = new ExprId[first.Length];
+        for (int i = 0; i < first.Length; i++) rebuilt[i] = Term(i);
+        int settled = a.Count;
+        for (int i = 0; i < first.Length; i++) Assert.Equal(rebuilt[i], Term(i));
+        Assert.Equal(settled, a.Count);
     }
 
     [Fact]
