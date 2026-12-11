@@ -15,13 +15,13 @@ why it cannot happen. Never to silence it.
 has answered yet; a suppression is a question somebody answered with silence, in a build that then
 goes green forever. Nothing in a trusted computing base should be able to go quiet that way.
 
-### What is enforced, and what is only checked by hand
+### What is enforced, and where
 
 | Mechanism | Where | Enforced by |
 |---|---|---|
 | `TreatWarningsAsErrors` — a warning fails the build | `Directory.Build.props` | every build, including CI |
 | `EnableNETAnalyzers`, `AnalysisLevel`, `EnforceCodeStyleInBuild` | `Directory.Build.props` | every build, including CI |
-| No `#pragma warning disable`, `[SuppressMessage]`, `<NoWarn>`, `<WarningsNotAsErrors>` | `scripts/check-no-suppressions.ps1` | **nothing automatic.** Neither the build nor the CI workflow runs the script today; run it yourself before opening a pull request |
+| No `#pragma warning disable`, `[SuppressMessage]`, `<NoWarn>`, `<WarningsNotAsErrors>` | `scripts/check-no-suppressions.ps1` | CI, on every pull request and push to `main`. The build itself does not run it; run it yourself before pushing (see [Continuous integration](#continuous-integration)) |
 
 ```bash
 dotnet build -c Release Diesis.slnx
@@ -56,6 +56,46 @@ Two such policy decisions exist, and both are written down where they take effec
 
 If you need a third, add it there with its reasoning. If you find yourself wanting a `#pragma`,
 that is the signal that the code should change instead.
+
+## Continuous integration
+
+One workflow, [`.github/workflows/ci.yml`](.github/workflows/ci.yml), checks every change. It
+publishes nothing and uses no secret.
+
+| When | Jobs |
+|---|---|
+| Pull request | **Check (Linux)**, the one required check |
+| Push to `main` | Check (Linux), then Check (Windows) and Check (macOS) once it passes |
+| Manual run (*Actions → CI → Run workflow*, on any branch) | Check (Linux), plus Windows and macOS unless `platforms` is `linux` |
+
+Windows and macOS do not run on pull requests, because their runners cost more and start later; a
+problem on one of them is found after the merge instead. If your change depends on the system
+(the memory ceiling, paths, the stack of the checking thread), run the workflow by hand on your
+branch with `platforms: all` before asking for a merge.
+
+A change that touches only documentation (`docs/`, any `*.md`, `LICENSE`; the list is in
+[`.github/scripts/classify-changes.sh`](.github/scripts/classify-changes.sh)) still gets Check
+(Linux), so the required check reports, but skips the build. Anything else runs everything. A newer
+push to the same pull request or branch cancels the run it replaces.
+
+Each job runs these commands, which you can run yourself from the repository root on any system
+with the .NET SDK from `global.json`, PowerShell 7 (`pwsh`) and bash (Git Bash on Windows):
+
+```bash
+python3 .github/scripts/check-workflow-concurrency.py      # Linux job only
+pwsh ./scripts/check-no-suppressions.ps1                     # Linux job only
+dotnet restore Diesis.slnx -warnaserror
+dotnet build Diesis.slnx -c Release --no-restore -warnaserror
+dotnet test tests/Diesis.Tests/Diesis.Tests.csproj -c Release --no-build
+bash scripts/smoke-memory-ceiling.sh
+```
+
+`-warnaserror` turns MSBuild's own warnings into errors as well, which `TreatWarningsAsErrors`
+does not. The smoke test runs the built CLI on a small fixture three times: with no memory
+ceiling, with a ceiling below what the process already uses (it must refuse, exit 70), and with a
+generous one (it must accept and report the ceiling).
+
+If you change the workflow, also run [`actionlint`](https://github.com/rhysd/actionlint) on it.
 
 ## Calibrate against a synthetic set built to break the kernel
 
