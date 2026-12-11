@@ -677,3 +677,17 @@ test became a wrong acceptance. The projection now requires the sort, in the str
 and in the two field checks beside it. There is no unit test: the case needs a definitional
 equality that is not transitive, and the export that builds it is 261 KB. The Arena test is the
 regression test.
+
+---
+
+### F-015 — Bytes after a complete record on a line were ignored
+
+**Class:** BUG (this reader) · **Judged against:** the export format, one record per line · **Recorded:** 11 December 2026 · **Status:** fixed (11 December 2026)
+
+The reader parsed a line's record and stopped at its closing brace without looking at what came
+next. Stray text after a record was accepted, and so was a second record on the same line, which
+was dropped unread: the file was then reported as checked in full although one of its records had
+never been looked at. `lean4export` writes neither, so no export it produced was affected, but a
+file edited or damaged in that way should be refused. The reader now requires that only white
+space follows the record, and refuses the file as malformed otherwise. Eleven unit tests cover each
+record kind, the compact application record and trailing white space.

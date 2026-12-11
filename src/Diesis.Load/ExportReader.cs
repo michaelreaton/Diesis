@@ -200,6 +200,13 @@ public sealed class ExportReader
                     : Error(ExportErrorCode.UnknownRecordKind,
                         "No known record kind among this object's properties.");
         }
+
+        // A line is one record and nothing else. The JSON reader stops at the brace that closes
+        // the record and looks no further unless asked, so without this a second record on the
+        // same line would be dropped unread and the file still reported as checked in full.
+        // Reading on returns false at the end of the line and throws on anything but white space.
+        if (r.CurrentDepth != 0 || r.TokenType != JsonTokenType.EndObject || r.Read())
+            throw Error(ExportErrorCode.MalformedJson, "Bytes follow the record on its line.");
     }
 
     private bool TryReadApplication(ReadOnlySpan<byte> line)

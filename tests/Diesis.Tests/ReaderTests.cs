@@ -124,10 +124,51 @@ public sealed class ReaderTests
     [InlineData("""{"app":{"arg":0,"fn":0},"ie":2147483648}""", ExportErrorCode.IndexOutOfRange)]
     [InlineData("""{"app":{"arg":1,"fn":0},"ie":1}""", ExportErrorCode.ForwardReference)]
     [InlineData("""{"app":{"arg":0,"fn":0},"ie":0}""", ExportErrorCode.DuplicateIndex)]
+    [InlineData("""{"app":{"arg":0,"fn":0},"ie":1} x""", ExportErrorCode.MalformedJson)]
+    [InlineData("""{"app":{"arg":0,"fn":0},"ie":1}{"ie":2,"sort":0}""", ExportErrorCode.MalformedJson)]
     public void Compact_application_errors_keep_the_readers_validation(string record, ExportErrorCode expected)
     {
         ExportFormatException ex = ReadExpectingError(Header, """{"ie":0,"sort":0}""", record);
         Assert.Equal(expected, ex.Code);
+    }
+
+    [Theory]
+    [InlineData("""{"in":1,"str":{"pre":0,"str":"A"}} x""")]
+    [InlineData("""{"il":1,"succ":0} x""")]
+    [InlineData("""{"ie":0,"sort":0} x""")]
+    [InlineData("""{"ie":0,"sort":0}{"ie":1,"sort":0}""")]
+    [InlineData("""{"ie":0,"sort":0},""")]
+    [InlineData("""{"ie":0,"sort":0}}""")]
+    public void Bytes_after_a_complete_record_are_refused(string record)
+    {
+        ExportFormatException ex = ReadExpectingError(Header, record);
+        Assert.Equal(ExportErrorCode.MalformedJson, ex.Code);
+    }
+
+    [Fact]
+    public void Bytes_after_a_complete_declaration_are_refused()
+    {
+        ExportFormatException ex = ReadExpectingError(
+            Header,
+            """{"in":1,"str":{"pre":0,"str":"A"}}""",
+            """{"ie":0,"sort":0}""",
+            """{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}} trailing""");
+        Assert.Equal(ExportErrorCode.MalformedJson, ex.Code);
+    }
+
+    [Fact]
+    public void Bytes_after_the_meta_record_are_refused()
+    {
+        ExportFormatException ex = ReadExpectingError(Header + " x");
+        Assert.Equal(ExportErrorCode.MalformedJson, ex.Code);
+    }
+
+    [Fact]
+    public void White_space_after_a_complete_record_is_accepted()
+    {
+        ExportFile f = Read(Header + " ", """{"ie":0,"sort":0}  """, "{\"ie\":1,\"bvar\":0}\t\r");
+        Assert.Equal(ExprKind.Sort, f.Exprs.Kind(new ExprId(0)));
+        Assert.Equal(ExprKind.BVar, f.Exprs.Kind(new ExprId(1)));
     }
 
     [Fact]
