@@ -334,7 +334,7 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 | Size of a computed numeral | 128 MB | none | Declined | Lean's rule and Lean's default (`LEAN_NAT_MAX_SIZE`) |
 | Second argument of `Nat.pow` and `Nat.shiftLeft` | 2^32 - 1 | none | Declined | Lean's rule |
 | Bytes in one record | 2,147,483,590 | none | Exit 75, no verdict | Real: largest .NET byte array |
-| Live term nodes | about 751 million | none | An exception when the intern table must exceed 2^30 slots; the driver now ends any such run without a verdict (exit 70, or 75 if it is an allocation failure). Not reproduced | Real: one .NET array, 32-bit ids. The failure mode is a defect |
+| Live term nodes | 1,073,741,823 (2^30 − 1) | none | While a declaration is checked, the declaration is declined (exit 2) and the arena is left intact; while the file is loaded, the run ends without a verdict (exit 75). The growth rule and the refusal are unit-tested on a small table; the bound itself has not been reached on a real file | Real: the intern table is one array addressed by a power-of-two mask, and 2^30 is the largest power of two that is a legal .NET array length; one slot must stay empty |
 | Reduction and inference steps per declaration | none | `DIESIS_FUEL` | Declined | Caller's choice. Unset means none |
 | Substitution node visits per declaration | none | `DIESIS_WORK` | Declined | Caller's choice. Unset means none |
 | Steps or node visits for one named declaration | none | `DIESIS_TARGET_FUEL`, `DIESIS_TARGET_WORK` with `DIESIS_STOP` | Declined | Diagnostic |
@@ -375,5 +375,6 @@ cross-kernel conformance harness and protocol; a binary arena format and memory-
 selectable strategies that emulate other kernels; a parallel checking pass; an explicit-stack `Whnf`
 and `IsDefEq`; property-based tests, mutation testing, fuzzing of the reader and a mechanised proof
 of any component; per-commit benchmark tracking; an analyzer that enforces the API restrictions on
-Core; a NuGet package. A JIT-against-NativeAOT comparison exists only as a Windows script and has
-not been run on a full library.
+Core; a NuGet package. The JIT-against-NativeAOT comparison (`scripts/aot-differential.ps1`) has been run on Linux
+over the Kernel Arena inputs (10 December 2026, commit `2e080d0`: 266 of 269 agree, 3 did not
+finish in 180 s) and not over a full library such as `Init`.
