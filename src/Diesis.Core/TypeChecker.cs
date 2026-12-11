@@ -995,6 +995,72 @@ public sealed partial class TypeChecker
         return result;
     }
 
+    /// <summary>
+    /// The types of universe-polymorphic constant instances, kept from one declaration to the
+    /// next.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Inferring a constant instantiates its type's universe parameters, and the other term
+    /// caches are emptied at every declaration, so each declaration rebuilt the types of the
+    /// same instances again: on the first 100,000 declarations of Mathlib, 4.0 million such
+    /// instantiations for 0.5 million distinct instances, with the result already among the
+    /// loaded terms more than half of the time.
+    /// </para>
+    /// <para>
+    /// Sound because the type of an instance is a function of the instance alone: the
+    /// constant term names the constant and its universe arguments, and a constant's type and
+    /// universe parameters never change once it is admitted. The environment lookup and the
+    /// universe-arity check still run before the cache is consulted, as they did. What must
+    /// hold besides is that both ids still name the terms they named when they were stored,
+    /// since a rollback hands discarded ids out again. Only pairs of terms older than the open
+    /// mark are stored, which the per-declaration rollback never discards; and should any
+    /// rollback ever cut below an entry, the whole cache is dropped before the next lookup
+    /// (<see cref="ExprArena.IsLive"/> over the rollbacks since the last check). Lean has no
+    /// such cache — its <c>infer_constant</c> instantiates every time within a declaration's
+    /// checker and the checker is new for each declaration — so this is a pure saving.
+    /// </para>
+    /// </remarks>
+    private Dictionary<uint, ExprId> _constTypeCache = [];
+    private long _maxConstTypeCacheEntries;
+    private int _constTypeCacheEpoch;
+    private uint _constTypeCacheTop;
+
+    /// <summary>Constant types answered from <see cref="_constTypeCache"/>.</summary>
+    public long ConstTypeCacheHits { get; private set; }
+
+    private bool TryConstType(ExprId constant, out ExprId type)
+    {
+        if (_a.Epoch != _constTypeCacheEpoch)
+        {
+            if (_constTypeCacheTop > 0 && !_a.IsLive(new ExprId(_constTypeCacheTop - 1), _constTypeCacheEpoch))
+            {
+                EmptyCache(ref _constTypeCache);
+                _constTypeCacheTop = 0;
+            }
+
+            _constTypeCacheEpoch = _a.Epoch;
+        }
+
+        if (_constTypeCache.TryGetValue(constant.Value, out type))
+        {
+            ConstTypeCacheHits++;
+            return true;
+        }
+
+        return false;
+    }
+
+    private void RememberConstType(ExprId constant, ExprId type)
+    {
+        if (_a.IsScratch(constant) || _a.IsScratch(type)) return;
+
+        PrepareCacheInsert(ref _constTypeCache, ref _maxConstTypeCacheEntries);
+        if (_constTypeCache.Count == 0) _constTypeCacheTop = 0;
+        _constTypeCache[constant.Value] = type;
+        _constTypeCacheTop = Math.Max(_constTypeCacheTop, Math.Max(constant.Value, type.Value) + 1);
+    }
+
     // ---- inference -------------------------------------------------------
 
     /// <summary>Infers the type of a term, checking that the term is well typed.</summary>
@@ -1117,7 +1183,12 @@ public sealed partial class TypeChecker
                     throw new TypeCheckException(
                         $"Constant #{name.Value} takes {c.LevelParams.Length} universe parameters, given {us.Length}.");
 
-                return InstantiateLevelsIn(c.Type, c.LevelParams, us);
+                if (c.LevelParams.Length == 0) return c.Type;
+                if (TryConstType(e, out ExprId known)) return known;
+
+                ExprId instantiated = InstantiateLevelsIn(c.Type, c.LevelParams, us);
+                RememberConstType(e, instantiated);
+                return instantiated;
             }
 
             case ExprKind.App:

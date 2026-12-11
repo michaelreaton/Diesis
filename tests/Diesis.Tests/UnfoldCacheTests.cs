@@ -81,6 +81,39 @@ public sealed class UnfoldCacheTests
         Assert.Contains("does not have its declared type", ex.Message);
     }
 
+    /// <summary>
+    /// The types of constant instances are kept across declarations, keyed by arena id. A
+    /// rollback below a kept entry hands its ids out again, here to a different instance whose
+    /// type differs, and the entry must not answer for it.
+    /// </summary>
+    [Fact]
+    public void A_kept_constant_type_does_not_outlive_a_rollback_below_it()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("c"), [f.N("u")], a.Sort(f.Levels.Param(f.N("u"))), null);
+
+        ExprArena.ArenaMark outer = a.Mark();
+        ExprId instance = f.C("c", f.Levels.Literal(1));
+        ExprId type = a.Sort(f.Levels.Literal(1));
+
+        // c.{1} : Sort 1. Both terms are older than the mark the check opens, so the type of
+        // the instance is kept for later declarations.
+        f.Def("d", type, instance);
+        long hits = f.Tc.ConstTypeCacheHits;
+        f.Def("d2", type, instance);
+        Assert.True(f.Tc.ConstTypeCacheHits > hits, "the instance's type was not kept");
+
+        a.RollbackTo(outer);
+        ExprId other = f.C("c", f.Levels.Literal(2));
+        ExprId sortOne = a.Sort(f.Levels.Literal(1));
+        Assert.Equal(instance, other);
+        Assert.Equal(type, sortOne);
+
+        // c.{2} : Sort 2, so this is false; the entry for the recycled id would say Sort 1.
+        Assert.Throws<TypeCheckException>(() => f.Def("e", sortOne, other));
+    }
+
     [Fact]
     public void Repeated_unfolding_of_one_instance_reuses_the_instantiated_value()
     {

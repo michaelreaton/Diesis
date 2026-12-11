@@ -1072,6 +1072,11 @@ public sealed class ExprArena
     /// was rolled back and has since been overwritten by an unrelated term, which is the case
     /// that matters and the case that is silent.
     /// </remarks>
+    /// <summary>
+    /// Whether a term was made since the open mark, and so goes when the arena rolls back to it.
+    /// </summary>
+    public bool IsScratch(ExprId id) => _scratchFrom >= 0 && id.Value >= (uint)_scratchFrom;
+
     public bool IsLive(ExprId id, int epoch)
     {
         if (id.Value >= (uint)_count) return false;
