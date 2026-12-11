@@ -304,7 +304,7 @@ public sealed partial class TypeChecker
         if (typeSpine.Count < meta.NumParams)
             throw new TypeCheckException("the structure type is not fully applied to its parameters");
 
-        ExprId ctorType = InstantiateLevelsIn(ctor.Type, ctor.LevelParams, _a.ConstLevels(head));
+        ExprId ctorType = ConstInstanceType(ctor, _a.Const(ctorName, _a.ConstLevels(head)));
 
         for (int i = 0; i < meta.NumParams; i++)
         {

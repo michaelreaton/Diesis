@@ -81,6 +81,51 @@ public sealed class UnfoldCacheTests
     }
 
     /// <summary>
+    /// The type of a constant instance made since the open mark is kept only for the declaration
+    /// being checked. Here the instance <c>F.{1}</c> and its type are made in one declaration's
+    /// scratch, and after the rollback the same id is <c>G.{1}</c>, whose type differs. The two
+    /// types have different sizes, so that the stale answer is not, by accident of the order
+    /// in which ids are handed out, the id of the right one.
+    /// </summary>
+    [Fact]
+    public void A_scratch_constant_type_does_not_outlive_the_rollback_that_recycles_its_key()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        LevelArena lv = f.Levels;
+        LevelId u = lv.Param(f.N("u"));
+        LevelId one = lv.Literal(1);
+        ExprId GType(LevelId l) => a.Forall(f.N("x"), a.Sort(lv.Max(l, lv.Literal(9))), a.Sort(lv.Max(l, lv.Literal(9))));
+
+        // F.{u} : Sort (max u 7) and G.{u} : Sort (max u 9) -> Sort (max u 9); neither type
+        // exists at universe 1 until it is instantiated.
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("F"), [f.N("u")], a.Sort(lv.Max(u, lv.Literal(7))), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("G"), [f.N("u")], GType(u), null);
+
+        ExprArena.ArenaMark mark = a.Mark();
+        ExprId first = f.C("F", one);
+        ExprId firstType = f.Tc.Infer(first);
+        Assert.True(a.IsScratch(first) && a.IsScratch(firstType));
+        DiscardTermCaches(f.Tc);
+        a.RollbackTo(mark);
+
+        a.Mark();
+        ExprId second = f.C("G", one);
+        Assert.Equal(first, second);
+        ExprId inferred = f.Tc.Infer(second);
+        Assert.Equal(GType(one), inferred);
+    }
+
+    private static void DiscardTermCaches(TypeChecker tc)
+    {
+        System.Reflection.MethodInfo method = typeof(TypeChecker).GetMethod(
+            "DiscardAllTermCaches",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("DiscardAllTermCaches method is missing.");
+        method.Invoke(tc, null);
+    }
+
+    /// <summary>
     /// The types of constant instances are kept across declarations, keyed by arena id. A
     /// rollback below a kept entry hands its ids out again, here to a different instance whose
     /// type differs, and the entry must not answer for it.
