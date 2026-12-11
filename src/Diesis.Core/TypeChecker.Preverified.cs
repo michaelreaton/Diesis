@@ -38,6 +38,11 @@ public sealed partial class TypeChecker
         if (kind is not (ConstantKind.Definition or ConstantKind.Theorem or ConstantKind.Opaque or ConstantKind.Axiom))
             throw new ArgumentOutOfRangeException(nameof(kind), kind, "Only definitions, theorems, opaque constants and axioms can be admitted from a manifest.");
 
+        // A built-in is trusted only through the check AddDeclaration makes of it, so there is
+        // no admitting one on a caller's word.
+        if (IsReservedName(name))
+            throw new InvalidOperationException($"Name #{name.Value} is a built-in's and must be checked in full.");
+
         if (_env.Contains(name))
             throw new TypeCheckException($"Constant #{name.Value} is already declared.");
 

@@ -110,6 +110,14 @@ internal sealed class Gate
 
         if (_manifest is null || !_manifest.Entries.Contains(_current)) return false;
 
+        // A built-in is always checked. The kernel computes with a built-in only after the
+        // check that its declaration is the one Lean's core library gives, and that check is
+        // part of admitting it in full; a built-in taken from the manifest would sit in the
+        // environment unused, and every numeral above it would be computed by unfolding.
+        if (declaration is ExportedAxiom or ExportedTheorem or ExportedDefinition or ExportedOpaque
+            && _tc!.IsReservedName(declaration.Name))
+            return false;
+
         switch (declaration)
         {
             case ExportedAxiom ax:

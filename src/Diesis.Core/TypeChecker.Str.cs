@@ -8,11 +8,11 @@ namespace Diesis;
 /// The constants the kernel special-cases for <c>String</c>.
 /// </summary>
 /// <remarks>
-/// Supplied by the caller for the same reason as <see cref="NatOps"/>: the kernel carries no
-/// name table. A string literal is a primitive in the export format but an ordinary structure
-/// value in the theory, and something has to bridge the two.
+/// A string literal is a primitive in the export format but an ordinary structure value in the
+/// theory, and something has to bridge the two. Set only once <c>Nat</c>, <c>Char.ofNat</c> and
+/// <c>String.ofList</c> have all been admitted as the built-ins.
 /// </remarks>
-public sealed class StringOps
+internal sealed class StringOps
 {
     /// <summary>
     /// The function taking a list of characters to the string of those characters.
@@ -34,8 +34,6 @@ public sealed class StringOps
 public sealed partial class TypeChecker
 {
     private StringOps? _str;
-
-    public void SetStringOps(StringOps ops) => _str = ops;
 
     /// <summary>
     /// Rewrites a <c>String</c> literal into the constructor application it denotes.

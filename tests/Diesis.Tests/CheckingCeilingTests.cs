@@ -26,9 +26,9 @@ public sealed class CheckingCeilingTests
             Tc.MotiveUniverse = Names.FromParts("u");
             if (!withNat) return;
 
+            // Declared as the built-in, so that numerals have their type.
+            TestBuiltins.Reserve(Names, Arena, Tc);
             Tc.AddInductive(NatDecl(), Sub("Nat", "rec"));
-            Tc.SetNatOps(new NatOps { Zero = Sub("Nat", "zero"), Succ = Sub("Nat", "succ") });
-            Tc.SetLiteralTypes(N("Nat"), N("String"));
         }
 
         public InductiveDecl NatDecl() => new(N("Nat"), [], Arena.Sort(Levels.Literal(1)), 0, 0,

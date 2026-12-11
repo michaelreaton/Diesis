@@ -26,6 +26,9 @@ public sealed class LazyDeltaTests
 
     private const int SmallFuel = 200_000;
 
+    /// <summary>Enough for a comparison that computes a sum directly, far too few to unfold it.</summary>
+    private const int EagerFuel = 2_000;
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -40,31 +43,15 @@ public sealed class LazyDeltaTests
             Tc = new TypeChecker(Env, Arena);
             Tc.MotiveUniverse = Names.FromParts("u");
 
-            Tc.AddInductive(
-                new InductiveDecl(N("Nat"), [], Type0, 0, 0,
-                [
-                    new ConstructorDecl(Sub("Nat", "zero"), C("Nat")),
-                    new ConstructorDecl(Sub("Nat", "succ"), Arrow(C("Nat"), C("Nat"))),
-                ]),
-                Sub("Nat", "rec"));
+            // `Nat` and `Nat.add` as Lean's core library declares them, so that the kernel admits
+            // them as the built-ins and computes on numerals with its own arithmetic.
+            TestBuiltins.Reserve(Names, Arena, Tc).AddNat().AddAdd();
 
             // A structure with one field, for projections.
             Tc.AddInductive(
                 new InductiveDecl(N("S"), [], Type0, 0, 0,
                 [new ConstructorDecl(Sub("S", "mk"), Arrow(C("Nat"), C("S")))]),
                 Sub("S", "rec"));
-
-            Tc.AddDeclaration(ConstantKind.Axiom, Sub("Nat", "add"), [],
-                Arrow(C("Nat"), Arrow(C("Nat"), C("Nat"))), null);
-            Tc.SetNatOps(new NatOps
-            {
-                Zero = Sub("Nat", "zero"),
-                Succ = Sub("Nat", "succ"),
-                Add = Sub("Nat", "add"),
-                BoolTrue = N("Bool.true"),
-                BoolFalse = N("Bool.false"),
-            });
-            Tc.SetLiteralTypes(N("Nat"), N("String"));
         }
 
         public ExprId Type0 => Arena.Sort(Levels.Literal(1));
@@ -279,8 +266,10 @@ public sealed class LazyDeltaTests
     /// </summary>
     /// <remarks>
     /// Outside eager mode, arithmetic inside a comparison is computed on closed terms only, as in
-    /// Lean. <c>Nat.add</c> is an axiom here, so <c>2 + (fun _ => 2) x = 4</c> holds only by the
-    /// kernel's arithmetic, and only eager mode applies it under the binder for <c>x</c>.
+    /// Lean. Under the binder for <c>x</c>, <c>2 + (fun _ => n) x = n + 2</c> then holds only by
+    /// unfolding <c>Nat.add</c>, which takes <c>n</c> recursor steps; eager mode computes it in
+    /// one. The two give the same answer, since <c>Nat.add</c> is the built-in, so the
+    /// difference shows in the steps: with far fewer than <c>n</c>, only eager mode succeeds.
     /// </remarks>
     [Fact]
     public void Eager_mode_computes_arithmetic_on_open_terms()
@@ -292,19 +281,23 @@ public sealed class LazyDeltaTests
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("eagerReduce"), [],
             a.Forall(f.N("α"), f.Prop, f.Arrow(a.BVar(0), a.BVar(1))), null);
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Arrow(f.C("Nat"), f.Prop), null);
-        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p4"), [], f.App(f.C("P"), f.Lit(4)), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("pSum"), [], f.App(f.C("P"), f.Lit(Long + 2)), null);
 
-        // consume : (x : Nat) → P (2 + (fun _ => 2) x) → Nat
-        ExprId twoOf = a.App(a.Lam(f.N("_"), f.C("Nat"), f.Lit(2)), a.BVar(0));
-        ExprId sum = f.App(f.C(f.Sub("Nat", "add")), f.Lit(2), twoOf);
+        // consume : (x : Nat) → P (2 + (fun _ => Long) x) → Nat
+        ExprId longOf = a.App(a.Lam(f.N("_"), f.C("Nat"), f.Lit(Long)), a.BVar(0));
+        ExprId sum = f.App(f.C(f.Sub("Nat", "add")), f.Lit(2), longOf);
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("consume"), [],
             a.Forall(f.N("x"), f.C("Nat"), f.Arrow(f.App(f.C("P"), sum), f.C("Nat"))), null);
 
         ExprId eager = a.Lam(f.N("x"), f.C("Nat"),
-            f.App(f.C("consume"), a.BVar(0), f.App(f.C("eagerReduce"), f.App(f.C("P"), f.Lit(4)), f.C("p4"))));
-        ExprId plain = a.Lam(f.N("x"), f.C("Nat"), f.App(f.C("consume"), a.BVar(0), f.C("p4")));
+            f.App(f.C("consume"), a.BVar(0),
+                f.App(f.C("eagerReduce"), f.App(f.C("P"), f.Lit(Long + 2)), f.C("pSum"))));
+        ExprId plain = a.Lam(f.N("x"), f.C("Nat"), f.App(f.C("consume"), a.BVar(0), f.C("pSum")));
 
-        Assert.Throws<TypeCheckException>(() => f.Tc.Infer(plain));
+        // Few steps, so that the unfolding stops long before it is deep.
+        f.Tc.ResetFuel(EagerFuel);
+        Assert.Throws<BudgetExceededException>(() => f.Tc.Infer(plain));
+        f.Tc.ResetFuel(EagerFuel);
         f.Tc.Infer(eager);
     }
 

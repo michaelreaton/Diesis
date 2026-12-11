@@ -5,7 +5,8 @@ libraries. Each entry records what was observed, how it was diagnosed and what w
 it, including the diagnoses that were wrong first.
 
 **When and on what.** F-001 to F-005 were recorded on 29 and 30 July 2026, F-006 and F-007 on
-13 August 2026, F-008 to F-014 on 10 December 2026 (on Lean 4.36.0 exports, as each says). Unless an entry says otherwise, the inputs were `lean4export` NDJSON exports of
+13 August 2026, F-008 to F-014 on 10 December 2026, F-015 and F-016 on 11 December 2026 (on Lean
+4.36.0 exports, as each says). Unless an entry says otherwise, the inputs were `lean4export` NDJSON exports of
 Lean 4.33.0-rc1: `Init.Core` (3,268 declarations), all of `Init` (57,977 declaration records)
 and all of `Lean` (163,396), checked on .NET 10. The counts, timings and limits quoted are those
 of the day they were recorded. Where a limit has changed since, the entry says so; the current
@@ -691,3 +692,42 @@ never been looked at. `lean4export` writes neither, so no export it produced was
 file edited or damaged in that way should be refused. The reader now requires that only white
 space follows the record, and refuses the file as malformed otherwise. Eleven unit tests cover each
 record kind, the compact application record and trailing white space.
+
+---
+
+### F-016 — Built-in constants were trusted by name
+
+**Class:** BUG (this kernel) · **Judged against:** Lean4Lean's `checkPrimitiveInductive` and `checkPrimitiveDef` (Lean 4.36), Tenet's negative corpus (`literal-type`, `primitive-body`) · **Recorded:** 11 December 2026 · **Status:** fixed, f544df8 (11 December 2026)
+
+The kernel typed a numeral at whatever constant the file named `Nat`. It computed `Nat.add` and
+the other accelerated operations on numerals whatever their declared bodies, and it typed and
+expanded string literals with whatever `String`, `Char.ofNat` and `String.ofList` the file gave.
+It also stripped `optParam`, `autoParam`, `outParam` and `semiOutParam` from recursor binder types
+whatever their bodies. The driver bound all of these by name. Tenet's `literal-type` file declares
+`def Nat : Prop := False` and then `def boom : False := 3`, and Diesis accepted it: a proof of
+`False` with no axioms. A file whose `Nat.add` returns its first argument proved `P 4` from
+`P (Nat.add 2 2)`. Lean's own kernel has the same property, as Lean4Lean's `divergences.md`
+records: it relies on files importing its prelude.
+
+Each of these names is now reserved before the first declaration. A declaration with a reserved
+name is admitted only if it passes Lean4Lean's check, restated in C#: the inductives' exact shape
+and constructors, and each operation's defining equations by definitional equality on free
+variables. Diesis passes hypotheses where Lean4Lean passes proofs built from named lemmas. Every
+other declaration of a reserved name is rejected. The kernel computes with a built-in, and gives a
+literal a type, only after it has been admitted. [docs/design.md](design.md), section 3, lists
+every name and its check, and where this is stricter than Lean.
+
+Lean 4.36's declarations of all 24 built-ins pass. On Init the checked, failed and recursor counts
+are unchanged, and the run burns 6,968 more units of reduction fuel than before (72,581,813 to
+72,588,781, 0.01%). Nineteen
+export-level tests (`BuiltinExportTests`) give the literal cases, the `2 + 2 = 4` proof, and Lean's
+own built-in declarations with one operation's body replaced by another's or by a wrong one of the
+right type. All 19 fail on the previous commit: nine of the files were accepted, and in the others
+the wrong built-in was admitted and only a later theorem failed. All pass now. A twentieth gives
+Lean 4.34's declarations of the 22 built-ins a Lean 4.34 project uses. Lean 4.34 builds
+`Decidable` differently, and a first version of the checks, which expected Lean 4.36's
+`Decidable.intro`, rejected Lean 4.34's `Nat.div`, `Nat.mod` and `Nat.bitwise`, and with them two
+of the six libraries; it never reached a commit.
+`BuiltinValidationTests` covers the other ways to declare a reserved name: as an axiom or opaque
+constant, with another shape, in a mutual block, before its prerequisites, twice, withdrawn, or
+under a look-alike name.

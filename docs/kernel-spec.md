@@ -251,7 +251,13 @@ Three non-negotiable rules:
 
 1. **Every accelerated operation must be provably equal to unfolding the actual definition.** This
    is trusted code standing in for a definition; a mismatch is an unsoundness. Differential-test each
-   one against the unary interpretation on small inputs, exhaustively.
+   one against the unary interpretation on small inputs, exhaustively. "The actual definition" is the
+   one in the file, and a file may give the name any declaration. So match a constant by name only
+   after its declaration has been checked to be the built-in. Give a literal a type only once `Nat`
+   (or, for strings, `Char.ofNat` and `String.ofList`) has passed that check. Reject any other
+   declaration of a reserved name. Lean's C++ kernel does not do this; Lean4Lean's
+   `checkPrimitiveInductive` and `checkPrimitiveDef` do. The checks Diesis performs, and the names
+   they cover, are listed in [design.md](design.md), section 3, "Built-ins".
 2. `lit (Nat n)` must be definitionally equal to the corresponding `Nat.succ (… Nat.zero)` term, so
    the kernel converts on demand when a literal meets a constructor pattern.
 3. **Hybrid numeric representation:** the overwhelming majority of `Nat` literals in real proofs are

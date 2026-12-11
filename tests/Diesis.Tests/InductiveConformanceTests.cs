@@ -465,18 +465,20 @@ public sealed class InductiveConformanceTests
     public void The_recursor_is_written_as_Lean_writes_it()
     {
         var f = new Fixture();
-        f.Tc.TypeAnnotations = new TypeAnnotationNames
-        {
-            OptParam = f.N("optParam"),
-            AutoParam = f.N("autoParam"),
-            OutParam = f.N("outParam"),
-            SemiOutParam = f.N("semiOutParam"),
-        };
+        TestBuiltins.Reserve(f.Names, f.Arena, f.Tc);
         f.DefineSet();
-        f.Define("outParam", f.Arrow(f.Type1, f.Type1), f.Lam("α", f.Type1, f.V(0)));
+
+        // outParam.{u} (α : Sort u) : Sort u := α, as Lean's core library declares it, so that
+        // the kernel admits it as the built-in and strips it.
+        NameId u = f.N("u");
+        ExprId sortU = f.Arena.Sort(f.Levels.Param(u));
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("outParam"), [u],
+            f.Arena.Forall(f.N("α"), sortU, sortU), f.Arena.Lam(f.N("α"), sortU, f.V(0)),
+            ReducibilityKind.Regular, 1);
+        Assert.True(f.Tc.IsTrustedBuiltin(f.N("outParam")));
 
         // inductive I (α : outParam Type) (s : Set α) : ∀ ⦃x : α⦄, Prop | mk (a : α) : I α s a
-        ExprId alphaType = f.App(f.C("outParam"), f.Type0);
+        ExprId alphaType = f.Arena.App(f.Arena.Const(f.N("outParam"), [f.Levels.Literal(2)]), f.Type0);
         ExprId type = f.Pi("α", alphaType, f.Pi("s", f.App(f.C("Set"), f.V(0)),
             f.Arena.Forall(f.N("x"), f.V(1), f.Prop, BinderInfo.StrictImplicit)));
         ExprId ctor = f.Pi("α", alphaType, f.Pi("s", f.App(f.C("Set"), f.V(0)),

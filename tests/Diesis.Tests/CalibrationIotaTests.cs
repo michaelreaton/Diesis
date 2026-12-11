@@ -253,28 +253,9 @@ public sealed class CalibrationIotaTests
         var f = new Fixture();
         f.Result();
 
-        f.Tc.AddInductive(
-            new InductiveDecl(f.N("Nat"), [], f.Small, 0, 0,
-            [
-                new ConstructorDecl(f.Sub("Nat", "zero"), f.C("Nat")),
-                new ConstructorDecl(f.Sub("Nat", "succ"), f.Arrow(f.C("Nat"), f.C("Nat"))),
-            ]),
-            f.Sub("Nat", "rec"));
-
-        f.Tc.SetNatOps(new NatOps
-        {
-            Zero = f.Sub("Nat", "zero"),
-            Succ = f.Sub("Nat", "succ"),
-        });
-
-        // A numeral's own type has to be nameable before anything can be inferred about it.
-        // Omitting this does not make the numeral cases fail — it makes them THROW, which xUnit
-        // reports as a failure either way. The first run of this group looked like a defect in
-        // both directions at once (a numeral unequal to its own unary form, and equal to its
-        // neighbour's), which is not a shape any single bug produces. It was one exception
-        // wearing two costumes. There is a `String` here only because the same call registers
-        // both; no case in this file uses one.
-        f.Tc.SetLiteralTypes(f.N("Nat"), f.N("String"));
+        // Nat as Lean's core library declares it, which the kernel admits as the built-in. Only
+        // then does a numeral have a type, and only then is it read as a successor chain.
+        TestBuiltins.Reserve(f.Names, f.Arena, f.Tc).AddNat();
 
         return f;
     }

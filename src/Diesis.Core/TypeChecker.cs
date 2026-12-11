@@ -1354,8 +1354,9 @@ public sealed partial class TypeChecker
                 LiteralValue lit = _a.Literal(e);
                 NameId name = lit.Kind == LiteralKind.Nat ? NatName : StringName;
                 if (name.IsAnonymous || !_env.Contains(name))
-                    throw new TypeCheckException(
-                        "Literals require Nat and String in the environment; register them with SetLiteralTypes.");
+                    throw new TypeCheckException(lit.Kind == LiteralKind.Nat
+                        ? "A numeral has a type only once Nat has been admitted as the built-in."
+                        : "A string literal has a type only once Nat, Char.ofNat and String.ofList have been admitted as the built-ins.");
                 return _a.Const(name, ReadOnlySpan<LevelId>.Empty);
             }
 
@@ -1367,15 +1368,9 @@ public sealed partial class TypeChecker
         }
     }
 
+    /// <summary>The types of literals, anonymous until they have been admitted as the built-ins.</summary>
     private NameId NatName { get; set; } = NameId.Anonymous;
     private NameId StringName { get; set; } = NameId.Anonymous;
-
-    /// <summary>Names the constants literals are typed at, once they exist in the environment.</summary>
-    public void SetLiteralTypes(NameId nat, NameId str)
-    {
-        NatName = nat;
-        StringName = str;
-    }
 
     /// <summary>Infers a term's type and requires it to be a universe, returning that universe.</summary>
     private LevelId EnsureSort(ExprId e, bool inferOnly = false)
@@ -1633,6 +1628,11 @@ public sealed partial class TypeChecker
                 throw new TypeCheckException($"#{name.Value} is a {kind} but has no value.");
             }
 
+            // A reserved name is admitted only as the built-in it is reserved for.
+            Builtin? builtin = _reservedNames.Count == 0
+                ? null
+                : CheckReservedDeclaration(kind, name, levelParams, type, value);
+
             long a3 = GC.GetAllocatedBytesForCurrentThread();
             // The height only orders unfolding, so the one the declaration came with is used
             // as it is: a wrong one can cost time, or leave a true equation undecided, and
@@ -1648,6 +1648,7 @@ public sealed partial class TypeChecker
             var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
             _env.Add(info);
             InvalidateEnvironmentCaches();
+            if (builtin is { } admitted) MarkValidated(admitted);
             RecordAcceptedWork(name);
             AllocTail += GC.GetAllocatedBytesForCurrentThread() - a4;
             return info;

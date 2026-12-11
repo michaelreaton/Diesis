@@ -263,45 +263,103 @@ public sealed class ManifestTests : IDisposable
     }
 
     /// <summary>
-    /// A string literal's meaning depends on <c>String.ofList</c>, which the declaration need not
-    /// name. A certificate whose <c>String.ofList</c> differs from the base's has the literal's
-    /// declaration checked, not admitted.
+    /// The kernel computes with a built-in only after checking its declaration to be Lean's own.
+    /// A manifest run makes that check too: it admits no declaration with a reserved name, and
+    /// ends with the same built-ins trusted as the full check.
     /// </summary>
     [Fact]
-    public void A_literal_is_admitted_only_with_the_same_string_constants_as_the_base()
+    public void Built_ins_are_checked_in_full_whatever_the_manifest_lists()
     {
-        string Write(string ofListType, string file)
+        string prelude = Path.Combine(_dir, "prelude.ndjson");
+        File.WriteAllText(prelude, LeanCorePrelude.Text());
+
+        (int fullExit, string full, _) = Cli.Run("--check-export", prelude, "--write-manifest", Manifest);
+        Assert.Equal(0, fullExit);
+        string trusted = BuiltinsLine(full);
+        Assert.DoesNotContain(" 0   of", trusted, StringComparison.Ordinal);
+
+        (int exit, string output, JsonElement report) = WithManifest(prelude, Sha(Manifest));
+
+        Assert.Equal(0, exit);
+        Assert.Equal(trusted, BuiltinsLine(output));
+        Assert.True(Admitted(report) > 0);
+        Assert.True(Admitted(report) < Admissible(prelude));
+    }
+
+    private static string BuiltinsLine(string output)
+        => output.Split('\n').Single(line => line.StartsWith("Built-ins", StringComparison.Ordinal));
+
+    /// <summary>
+    /// A string literal's meaning depends on <c>String.ofList</c>, which the declaration need not
+    /// name. With the base's own <c>String.ofList</c> the literal's declaration is admitted. A
+    /// certificate that declares <c>String.ofList</c> otherwise is not accepted on the manifest's
+    /// word: the name is a built-in's, it is checked, and it is not Lean's declaration.
+    /// </summary>
+    [Fact]
+    public void A_literal_is_admitted_only_with_the_string_constants_Lean_declares()
+    {
+        string[] prelude = LeanCorePrelude.Text().TrimEnd('\n').Split('\n');
+        var names = new Dictionary<string, int> { [""] = 0 };
+        var text = new Dictionary<int, string> { [0] = "" };
+        int nextName = 1, nextExpr = 0;
+        foreach (string line in prelude)
         {
-            string[] lines =
-            [
-                """{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"abc","version":"4.36.0"}}}""",
-                """{"in":1,"str":{"pre":0,"str":"String"}}""",
-                """{"in":2,"str":{"pre":1,"str":"ofList"}}""",
-                """{"in":3,"str":{"pre":0,"str":"s"}}""",
-                """{"il":1,"succ":0}""",
-                """{"ie":0,"sort":1}""",
-                """{"ie":1,"const":{"name":1,"us":[]}}""",
-                """{"ie":2,"strVal":"a"}""",
-                """{"ie":3,"forallE":{"binderInfo":"default","body":1,"name":0,"type":1}}""",
-                """{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}""",
-                $$$"""{"axiom":{"isUnsafe":false,"levelParams":[],"name":2,"type":{{{ofListType}}}}}""",
-                """{"def":{"all":[3],"hints":"abbrev","levelParams":[],"name":3,"safety":"safe","type":1,"value":2}}""",
-            ];
+            JsonElement record = JsonElement.Parse(line);
+            if (record.TryGetProperty("in", out JsonElement id))
+            {
+                bool isString = record.TryGetProperty("str", out JsonElement part);
+                if (!isString) part = record.GetProperty("num");
+                string prefix = text[part.GetProperty("pre").GetInt32()];
+                string component = isString ? part.GetProperty("str").GetString()! : part.GetProperty("i").GetRawText();
+                string full = (prefix.Length == 0 ? "" : prefix + ".") + component;
+                text[id.GetInt32()] = full;
+                names[full] = id.GetInt32();
+            }
+            if (record.TryGetProperty("in", out JsonElement anyName)) nextName = Math.Max(nextName, anyName.GetInt32() + 1);
+            if (record.TryGetProperty("ie", out JsonElement expr)) nextExpr = Math.Max(nextExpr, expr.GetInt32() + 1);
+        }
+
+        // def s : String := "a"
+        string[] literal =
+        [
+            $$$"""{"in":{{{nextName}}},"str":{"pre":0,"str":"s"}}""",
+            $$$"""{"const":{"name":{{{names["String"]}}},"us":[]},"ie":{{{nextExpr}}}}""",
+            $$$"""{"ie":{{{nextExpr + 1}}},"strVal":"a"}""",
+            $$$"""{"def":{"all":[{{{nextName}}}],"hints":"abbrev","levelParams":[],"name":{{{nextName}}},"safety":"safe","type":{{{nextExpr}}},"value":{{{nextExpr + 1}}}}}""",
+        ];
+
+        string Write(string file, IEnumerable<string> lines)
+        {
             string path = Path.Combine(_dir, file);
-            File.WriteAllText(path, string.Join('\n', lines) + "\n");
+            File.WriteAllLines(path, lines);
             return path;
         }
 
-        string sha = WriteManifest(Write("1", "string-base.ndjson"));
+        string library = Write("string-library.ndjson", prelude);
+        string withLiteral = Write("string-base.ndjson", prelude.Concat(literal));
+        string sha = WriteManifest(withLiteral);
 
-        (int same, _, JsonElement sameReport) = WithManifest(Write("1", "string-same.ndjson"), sha);
+        // The same file again: s is admitted, so no more is checked than for the library alone.
+        (int same, _, JsonElement sameReport) = WithManifest(withLiteral, sha);
+        (int alone, _, JsonElement aloneReport) = WithManifest(library, sha);
         Assert.Equal(0, same);
-        Assert.Equal(3, Admitted(sameReport));
+        Assert.Equal(0, alone);
+        Assert.Equal(Checked(aloneReport), Checked(sameReport));
+        Assert.Equal(Admitted(aloneReport) + 1, Admitted(sameReport));
 
-        (int other, _, JsonElement otherReport) = WithManifest(Write("3", "string-other.ndjson"), sha);
-        Assert.Equal(0, other);
-        // String is admitted; String.ofList and s are checked.
-        Assert.Equal(1, Admitted(otherReport));
+        // String.ofList declared as an axiom of its own type: not Lean's declaration.
+        int ofList = names["String.ofList"];
+        int at = Array.FindIndex(prelude, line => line.StartsWith("{\"def\":", StringComparison.Ordinal)
+            && JsonElement.Parse(line).GetProperty("def").GetProperty("name").GetInt32() == ofList);
+        Assert.True(at >= 0, "String.ofList is not a definition in the prelude");
+        int type = JsonElement.Parse(prelude[at]).GetProperty("def").GetProperty("type").GetInt32();
+        string[] altered = [.. prelude];
+        altered[at] = $$$"""{"axiom":{"isUnsafe":false,"levelParams":[],"name":{{{ofList}}},"type":{{{type}}}}}""";
+
+        (int other, string output, _) = WithManifest(Write("string-other.ndjson", altered.Concat(literal)), sha);
+        Assert.Equal(1, other);
+        Assert.Contains("String.ofList", output, StringComparison.Ordinal);
+        Assert.Contains("is reserved for a built-in", output, StringComparison.Ordinal);
     }
 
     [Fact]
