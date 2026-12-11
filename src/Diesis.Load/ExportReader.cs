@@ -107,19 +107,29 @@ public sealed class ExportReader
         using var splitter = new LineSplitter(stream, _options.MaxLineBytes, () => _line);
         long bytesSinceProgress = 0;
         long bytesRead = 0;
-        while (splitter.TryReadLine(out ReadOnlySpan<byte> line))
+        try
         {
-            _line++;
-            if (line.Length == 0) continue;
-            bytesSinceProgress += line.Length;
-            bytesRead += line.Length;
-            _options.ResourceBudget?.Check("load", _line);
-            if (bytesSinceProgress >= _options.ProgressIntervalBytes)
+            while (splitter.TryReadLine(out ReadOnlySpan<byte> line))
             {
-                bytesSinceProgress = 0;
-                _options.ResourceBudget?.Check("load-bytes", bytesRead);
+                _line++;
+                if (line.Length == 0) continue;
+                bytesSinceProgress += line.Length;
+                bytesRead += line.Length;
+                _options.ResourceBudget?.Check("load", _line);
+                if (bytesSinceProgress >= _options.ProgressIntervalBytes)
+                {
+                    bytesSinceProgress = 0;
+                    _options.ResourceBudget?.Check("load-bytes", bytesRead);
+                }
+                ParseLine(line);
             }
-            ParseLine(line);
+        }
+        catch (ArenaCapacityException ex)
+        {
+            // A file whose terms do not fit the arena is one this process cannot check, which
+            // says nothing about whether it is valid. Reported as the reader's other bound of
+            // the runtime, a record too large for one array, is: no verdict.
+            throw new ResourceLimitException("load-terms", _line, ex.CurrentBytes, ex.LimitBytes, ex.Message);
         }
 
         if (_metadata is null)
