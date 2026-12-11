@@ -391,6 +391,66 @@ public sealed class InductiveConformanceTests
         Assert.Equal(InductiveErrorCode.NonUniformOccurrence, ex.Code);
     }
 
+    // ---- mk_rec_rules: the computation rules an export states are compared ---------------
+
+    /// <summary>
+    /// Lean's rules for <c>Nat.rec</c>, written as Lean writes them, are the derived ones, and
+    /// a rule that computes something else is not, even when it is well typed.
+    /// </summary>
+    /// <remarks>
+    /// The driver compared the constructor and field count of each stated rule and never its
+    /// right-hand side, so an export could state any rule at all. Reduction uses only the
+    /// derived rules, so such a rule could not be used; but Lean's checker refuses an export
+    /// whose recursor is not the one the declaration has, and so must Diesis.
+    /// </remarks>
+    [Fact]
+    public void The_stated_computation_rules_must_be_the_derived_ones()
+    {
+        var f = new Fixture();
+        f.AddNat();
+        RecursorMeta rec = f.Tc.FindRecursor(f.Sub("Nat", "rec"))!;
+        ExprArena a = f.Arena;
+        LevelId u = f.Levels.Param(f.N("u"));
+        ExprId nat = f.C("Nat");
+        ExprId succ = f.C(f.Sub("Nat", "succ"));
+        ExprId natRec = a.Const(f.Sub("Nat", "rec"), [u]);
+
+        // fun (motive : Nat → Sort u) (zero : motive Nat.zero)
+        //     (succ : (n : Nat) → motive n → motive (Nat.succ n)) => <body>
+        ExprId motiveType = f.Arrow(nat, a.Sort(u));
+        ExprId zeroType = f.App(f.V(0), f.C(f.Sub("Nat", "zero")));
+        ExprId succType = f.Pi("n", nat, f.Arrow(f.App(f.V(2), f.V(0)), f.App(f.V(3), f.App(succ, f.V(1)))));
+        ExprId rule(ExprId body) => f.Lam("motive", motiveType, f.Lam("zero", zeroType, f.Lam("succ", succType, body)));
+
+        // ... (n : Nat) => succ n (Nat.rec motive zero succ n)
+        ExprId recursiveCall(ExprId major) => f.App(natRec, f.V(3), f.V(2), f.V(1), major);
+        ExprId succRule(ExprId body) => rule(f.Lam("n", nat, body));
+        ExprId leanSucc = succRule(f.App(f.V(1), f.V(0), recursiveCall(f.V(0))));
+
+        Assert.True(f.Tc.RuleMatches(rec, 0, rule(f.V(1))));
+        Assert.True(f.Tc.RuleMatches(rec, 1, leanSucc));
+
+        // A binder type written differently but definitionally equal is the same rule.
+        ExprId identityOnSorts = f.Lam("T", f.Type1, f.V(0));
+        ExprId respelled = f.Lam("motive", f.App(identityOnSorts, motiveType),
+            f.Lam("zero", zeroType, f.Lam("succ", succType, f.V(1))));
+        Assert.True(f.Tc.RuleMatches(rec, 0, respelled));
+
+        // The zero case returned for every successor, which nat-rec-rules in the Arena uses.
+        Assert.False(f.Tc.RuleMatches(rec, 1, succRule(f.V(2))));
+
+        // The induction hypothesis taken at the wrong argument.
+        Assert.False(f.Tc.RuleMatches(rec, 1,
+            succRule(f.App(f.V(1), f.V(0), recursiveCall(f.C(f.Sub("Nat", "zero")))))));
+
+        // A body that is definitionally equal and not the same term is not the derived rule:
+        // bodies are compared as terms, so proof irrelevance cannot make a different rule pass.
+        ExprId wrapped = f.App(f.Lam("x", f.App(f.V(3), f.App(succ, f.V(0))), f.V(0)),
+            f.App(f.V(1), f.V(0), recursiveCall(f.V(0))));
+        Assert.True(f.Tc.IsDefEq(succRule(wrapped), leanSucc));
+        Assert.False(f.Tc.RuleMatches(rec, 1, succRule(wrapped)));
+    }
+
     // ---- is_rec: structure eta follows Lean's syntactic recursion flag ------------------
 
     /// <summary>

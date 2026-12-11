@@ -810,6 +810,18 @@ public static class CheckExport
 
                             string? difference = DescribeRecursorDifference(exported, mine, generated);
 
+                            // The rules' right-hand sides must be the family's own as well, though
+                            // reduction never uses the stated ones.
+                            for (int r = 0; difference is null && r < exported.Rules.Length; r++)
+                            {
+                                bool sameRule;
+                                try { sameRule = tc.RuleMatches(mine, r, exported.Rules[r].Rhs); }
+                                catch (TypeCheckException) { sameRule = false; }
+                                if (!sameRule)
+                                    difference = $"its rule for {file.Names.Format(exported.Rules[r].Ctor)} " +
+                                                 "is not the one the kernel derives";
+                            }
+
                             // Hash-consing makes structural identity an integer compare, and
                             // binder names are excluded from node identity, so this *is* the
                             // alpha-equality test.
@@ -1218,6 +1230,9 @@ public static class CheckExport
         Console.WriteLine($"Recursors differing  {recursorsMismatched,6:N0}   " +
                           $"syntactically; {recursorsDefEq:N0} of them definitionally equal, " +
                           $"{recursorsMismatched - recursorsDefEq:N0} not");
+        Console.WriteLine($"Recursor rules       {tc.RulesIdentical + tc.RulesEqualUpToBinderTypes,6:N0}   " +
+                          $"as derived; {tc.RulesEqualUpToBinderTypes:N0} of them with binder types " +
+                          "written differently");
         Console.WriteLine($"K flag disagreements {kFlagMismatches,5:N0}");
         Console.WriteLine($"Eta flag disagreements {etaFlagMismatches,3:N0}   checked paths only; " +
                           $"{unsupportedInductives:N0} trusted family blocks consumed Lean's isRec");

@@ -103,6 +103,13 @@ public sealed class RecursorMeta(
     public uint MajorTypeParameterCount { get; } = majorTypeParameterCount ?? numParams;
 
     /// <summary>
+    /// The right-hand side of each of this recursor's computation rules, in the order of
+    /// <see cref="CtorNames"/>, as Lean states them. Derived by the kernel and used only to
+    /// compare with the rules an export states.
+    /// </summary>
+    public ExprId[] RuleRightHandSides { get; init; } = [];
+
+    /// <summary>
     /// Reduction rules as supplied by the exporter, keyed by constructor name.
     /// </summary>
     /// <remarks>

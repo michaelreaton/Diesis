@@ -951,9 +951,30 @@ public sealed partial class TypeChecker
             ownRecursive[i] = [];
         }
 
+        // The computation rules, as Lean states them, so that the ones an export states can be
+        // compared with them. Reduction does not use these: it builds the same reduct itself.
+        List<Binder> recParams = RecursorParams(sharedParams);
+        List<Binder> rulePrefix = RulePrefix(sharedParams, motives, minors);
+        var recLevelArgs = new LevelId[recLevels.Length];
+        for (int l = 0; l < recLevels.Length; l++) recLevelArgs[l] = _lv.Param(recLevels[l]);
+        var ownRules = new List<ExprId>[family.Count];
+        for (int i = 0; i < family.Count; i++) ownRules[i] = [];
+
         for (int i = 0; i < constructors.Count; i++)
         {
             FamilyConstructorState constructor = constructors[i];
+            var hypotheses = new List<ExprId>(constructor.RecursiveFields.Length);
+            for (int r = 0; r < constructor.RecursiveFields.Length; r++)
+            {
+                int target = constructor.RecursiveTargets[r];
+                hypotheses.Add(InductionHypothesisValue(
+                    _a.Const(allRecursorNames[target], recLevelArgs), rulePrefix,
+                    (int)context.Members[target].TypeParameterCount,
+                    constructor.Fields[constructor.RecursiveFields[r]]));
+            }
+            ownRules[constructor.Owner].Add(
+                RuleRightHandSide(rulePrefix, minors[i].FVar, constructor.Fields, hypotheses));
+
             var targets = new NameId[constructor.RecursiveTargets.Length];
             for (int r = 0; r < targets.Length; r++)
                 targets[r] = allRecursorNames[constructor.RecursiveTargets[r]];
@@ -972,7 +993,7 @@ public sealed partial class TypeChecker
             ExprId majorType = Apply(member.Applied, FVarsOf(indices));
             var major = new Binder(PushLocal(majorType), majorType, member.InductiveName, BinderInfo.Default);
             ExprId recResult = Apply(Apply(motives[i].FVar, FVarsOf(indices)), [major.FVar]);
-            var telescope = new List<Binder>(RecursorParams(sharedParams));
+            var telescope = new List<Binder>(recParams);
             telescope.AddRange(motives);
             telescope.AddRange(minors);
             telescope.AddRange(WithInfo(indices, BinderInfo.Implicit));
@@ -995,7 +1016,11 @@ public sealed partial class TypeChecker
             var rec = new RecursorMeta(allRecursorNames[i], member.InductiveName, (uint)nParams,
                 (uint)member.Indices.Count, (uint)family.Count, (uint)constructors.Count,
                 [.. ownNames[i]], [.. ownFieldCounts[i]], [.. ownRecursive[i]], isK: false,
-                majorTypeParameterCount: member.TypeParameterCount) { MutualCases = cases[i] };
+                majorTypeParameterCount: member.TypeParameterCount)
+            {
+                MutualCases = cases[i],
+                RuleRightHandSides = [.. ownRules[i]],
+            };
             Admit(new ConstantInfo(ConstantKind.Recursor, allRecursorNames[i], recLevels,
                 recType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, recType)));
             _recMeta[allRecursorNames[i].Value] = rec;
@@ -1548,7 +1573,8 @@ public sealed partial class TypeChecker
         // premises and the major premise explicit -- `Eq.rec` reads
         // `{a} {motive} (refl case) {b} (t : a = b)`. Inheriting the inductive's annotations
         // instead was the single systematic difference against Lean's exported recursors.
-        var recTelescope = new List<Binder>(RecursorParams(paramBinders)) { motiveBinder };
+        List<Binder> recParams = RecursorParams(paramBinders);
+        var recTelescope = new List<Binder>(recParams) { motiveBinder };
         recTelescope.AddRange(minorBinders);
         recTelescope.AddRange(WithInfo(tailIndexBinders, BinderInfo.Implicit));
         recTelescope.Add(majorBinder);
@@ -1559,6 +1585,21 @@ public sealed partial class TypeChecker
         // would otherwise be admitted silently and only surface much later, in whatever
         // proof happened to use the eliminator.
         EnsureSort(recType);
+
+        // The computation rules, as Lean states them, so that the ones an export states can be
+        // compared with them. Reduction does not use these: it builds the same reduct itself.
+        List<Binder> rulePrefix = RulePrefix(paramBinders, [motiveBinder], minorBinders);
+        var recLevelArgs = new LevelId[recLevelParams.Length];
+        for (int l = 0; l < recLevelParams.Length; l++) recLevelArgs[l] = _lv.Param(recLevelParams[l]);
+        ExprId recConst = _a.Const(recursorName, recLevelArgs);
+        var rules = new ExprId[decl.Ctors.Length];
+        for (int ci = 0; ci < decl.Ctors.Length; ci++)
+        {
+            var hypotheses = new List<ExprId>(ctorRecursive[ci].Length);
+            foreach (int fi in ctorRecursive[ci])
+                hypotheses.Add(InductionHypothesisValue(recConst, rulePrefix, nParams, ctorFieldBinders[ci][fi]));
+            rules[ci] = RuleRightHandSide(rulePrefix, minorBinders[ci].FVar, ctorFieldBinders[ci], hypotheses);
+        }
 
         var fieldCounts = new uint[decl.Ctors.Length];
         var ctorNames = new NameId[decl.Ctors.Length];
@@ -1589,7 +1630,10 @@ public sealed partial class TypeChecker
             // which disagreed on 22 recursors before this.
             isK: indIsProp
                  && decl.Ctors.Length == 1
-                 && ctorFieldBinders[0].Count == 0);
+                 && ctorFieldBinders[0].Count == 0)
+        {
+            RuleRightHandSides = rules,
+        };
 
         Admit(new ConstantInfo(ConstantKind.Recursor, recursorName, recLevelParams,
             recType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, recType)));
@@ -1777,6 +1821,131 @@ public sealed partial class TypeChecker
         }
 
         InvalidateEnvironmentCaches();
+    }
+
+    /// <summary>
+    /// The induction hypothesis a computation rule passes for a recursive field
+    /// <c>u : ∀ ys, M idx</c>: <c>fun ys => M.rec params motives minors idx (u ys)</c>.
+    /// </summary>
+    /// <remarks>
+    /// As in Lean's <c>mk_rec_rules</c>: the field's type is put in weak head normal form
+    /// before and after each binder, and the recursor is that of the member the field
+    /// concludes in, applied to the family's parameters and to the indices after that member's
+    /// own parameters.
+    /// </remarks>
+    private ExprId InductionHypothesisValue(ExprId recursor, List<Binder> prefix, int typeParameters, Binder field)
+    {
+        (List<Binder> ys, ExprId body) = OpenTelescope(field.Domain);
+        using Spine args = SpineOf(Whnf(body));
+        ExprId call = Apply(recursor, FVarsOf(prefix));
+        call = Apply(call, in args, typeParameters, args.Count - typeParameters);
+        call = _a.App(call, Apply(field.FVar, FVarsOf(ys)));
+        return MkLambda(ys, call);
+    }
+
+    /// <summary>
+    /// The binders a computation rule abstracts before the constructor's fields, as Lean's
+    /// <c>mk_rec_rules</c> writes them: the parameters, then the motives and the minor
+    /// premises, all explicit.
+    /// </summary>
+    private static List<Binder> RulePrefix(List<Binder> parameters, List<Binder> motives, List<Binder> minors)
+    {
+        var prefix = new List<Binder>(parameters);
+        prefix.AddRange(WithInfo(motives, BinderInfo.Default));
+        prefix.AddRange(WithInfo(minors, BinderInfo.Default));
+        return prefix;
+    }
+
+    /// <summary>
+    /// The right-hand side of a computation rule:
+    /// <c>fun params motives minors fields => minor fields hypotheses</c>.
+    /// </summary>
+    private ExprId RuleRightHandSide(List<Binder> prefix, ExprId minor, List<Binder> fields, List<ExprId> hypotheses)
+    {
+        ExprId body = Apply(Apply(minor, FVarsOf(fields)), hypotheses);
+        return MkLambda([.. prefix, .. fields], body);
+    }
+
+    /// <summary>Rules whose stated right-hand side was the derived one, term for term.</summary>
+    public int RulesIdentical { get; private set; }
+
+    /// <summary>Rules whose stated right-hand side differed from the derived one only in binder types.</summary>
+    public int RulesEqualUpToBinderTypes { get; private set; }
+
+    /// <summary>
+    /// Whether the right-hand side an export states for a recursor's rule is the one derived.
+    /// </summary>
+    /// <remarks>
+    /// The two must be the same term, except that the type of each binder may be written
+    /// differently as long as the two types are definitionally equal: the recursor's own type
+    /// is compared the same way, because the export does not keep enough to reproduce Lean's
+    /// spelling of every binder type. The bodies are compared as terms and never by
+    /// definitional equality, under which a different rule could pass by proof irrelevance.
+    /// Reduction never uses a stated rule; this only decides whether the export states the
+    /// recursor this family has, as Lean's own checker requires.
+    /// </remarks>
+    public bool RuleMatches(RecursorMeta derived, int rule, ExprId stated)
+    {
+        ArgumentNullException.ThrowIfNull(derived);
+        ExprId mine = derived.RuleRightHandSides[rule];
+        if (mine == stated)
+        {
+            RulesIdentical++;
+            return true;
+        }
+
+        if (!SameUpToBinderTypes(mine, stated)) return false;
+        RulesEqualUpToBinderTypes++;
+        return true;
+    }
+
+    private bool SameUpToBinderTypes(ExprId x, ExprId y)
+    {
+        var pending = new Stack<(ExprId, ExprId)>();
+        pending.Push((x, y));
+        while (pending.Count > 0)
+        {
+            Burn();
+            (ExprId l, ExprId r) = pending.Pop();
+            if (l == r) continue;
+            if (_a.Kind(l) != _a.Kind(r)) return false;
+
+            switch (_a.Kind(l))
+            {
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                {
+                    ExprId domain = _a.BindingDomain(l);
+                    if (!IsDefEq(domain, _a.BindingDomain(r))) return false;
+                    ExprId local = PushLocal(domain);
+                    pending.Push((Subst.Instantiate1(_a, _a.BindingBody(l), local),
+                        Subst.Instantiate1(_a, _a.BindingBody(r), local)));
+                    break;
+                }
+                case ExprKind.LetE:
+                {
+                    ExprId type = _a.LetType(l);
+                    if (!IsDefEq(type, _a.LetType(r))) return false;
+                    ExprId local = PushLocal(type);
+                    pending.Push((_a.LetValue(l), _a.LetValue(r)));
+                    pending.Push((Subst.Instantiate1(_a, _a.LetBody(l), local),
+                        Subst.Instantiate1(_a, _a.LetBody(r), local)));
+                    break;
+                }
+                case ExprKind.App:
+                    pending.Push((_a.AppFn(l), _a.AppFn(r)));
+                    pending.Push((_a.AppArg(l), _a.AppArg(r)));
+                    break;
+                case ExprKind.Proj:
+                    if (_a.ProjStruct(l) != _a.ProjStruct(r) || _a.ProjIndex(l) != _a.ProjIndex(r)) return false;
+                    pending.Push((_a.ProjExpr(l), _a.ProjExpr(r)));
+                    break;
+                default:
+                    return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>The type of the induction hypothesis accompanying a recursive field.</summary>
