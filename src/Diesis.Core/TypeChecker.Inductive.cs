@@ -200,6 +200,22 @@ public sealed partial class TypeChecker
         return true;
     }
 
+    /// <summary>
+    /// Whether any constructor field, as written, mentions a type being declared: Lean's
+    /// <c>is_rec</c>, which decides whether a structure has eta.
+    /// </summary>
+    /// <remarks>
+    /// The flag is syntactic in Lean and in the export. An occurrence that weak head
+    /// normalisation erases, as in <c>x : (fun _ => Nat) S</c>, makes no field recursive for
+    /// positivity and the recursor, and still makes the structure recursive here.
+    /// </remarks>
+    private bool MentionsDeclaredType(Dictionary<int, int> declared, List<Binder> fields)
+    {
+        foreach (Binder field in fields)
+            if (OccursAny(declared, field.Domain)) return true;
+        return false;
+    }
+
     /// <summary>Whether a universe level is at least one under every assignment.</summary>
     /// <remarks>
     /// This decides whether an inductive is certainly not a proposition. A bare parameter is
@@ -828,6 +844,7 @@ public sealed partial class TypeChecker
         // positive in its parameter is caught here, on the constructor that makes it so.
         var constructors = new List<FamilyConstructorState>();
         var pendingConstructors = new List<(ConstantInfo Info, ConstructorMeta Meta)>();
+        bool familyIsRecursive = false;
         for (int owner = 0; owner < family.Count; owner++)
         {
             FamilyMember member = family[owner];
@@ -835,6 +852,7 @@ public sealed partial class TypeChecker
             {
                 FamilyConstructor ctor = member.Constructors[cidx];
                 (List<Binder> fields, ExprId conclusion) = OpenManifestTelescope(ctor.Body);
+                familyIsRecursive |= MentionsDeclaredType(context.Declared, fields);
                 var recursiveFields = new List<int>();
                 var recursiveTargets = new List<int>();
                 for (int fi = 0; fi < fields.Count; fi++)
@@ -933,11 +951,9 @@ public sealed partial class TypeChecker
             ownRecursive[i] = [];
         }
 
-        bool familyIsRecursive = false;
         for (int i = 0; i < constructors.Count; i++)
         {
             FamilyConstructorState constructor = constructors[i];
-            familyIsRecursive |= constructor.RecursiveFields.Length != 0;
             var targets = new NameId[constructor.RecursiveTargets.Length];
             for (int r = 0; r < targets.Length; r++)
                 targets[r] = allRecursorNames[constructor.RecursiveTargets[r]];
@@ -1394,6 +1410,7 @@ public sealed partial class TypeChecker
         var ctorFieldBinders = new List<List<Binder>>();
         var ctorIndexArgs = new List<List<ExprId>>();
         var ctorRecursive = new List<int[]>();
+        bool isRec = false;
 
         for (uint ci = 0; ci < decl.Ctors.Length; ci++)
         {
@@ -1418,6 +1435,7 @@ public sealed partial class TypeChecker
             }
 
             (List<Binder> fields, ExprId conclusion) = OpenManifestTelescope(body);
+            isRec |= MentionsDeclaredType(members, fields);
 
             // Every field must respect strict positivity and the universe bound.
             var recursive = new List<int>();
@@ -1555,10 +1573,10 @@ public sealed partial class TypeChecker
         _inductives[decl.Name.Value] = new InductiveMeta(decl.Name, decl.LevelParams, decl.NumParams,
             decl.NumIndices, [decl.Name], ownCtorNames, NumNested: 0);
 
-        // A single-constructor family without indices supports projections.
+        // A single-constructor family without indices supports projections, and eta when no
+        // field mentions it (Lean's `is_non_rec_structure`).
         if (decl.Ctors.Length == 1 && nIndices == 0)
-            RegisterStructure(decl.Name, decl.Ctors[0].Name,
-                supportsEta: ctorRecursive[0].Length == 0);
+            RegisterStructure(decl.Name, decl.Ctors[0].Name, supportsEta: !isRec);
 
         var recMeta = new RecursorMeta(recursorName, decl.Name, decl.NumParams, decl.NumIndices,
             1, (uint)decl.Ctors.Length, ctorNames, fieldCounts, [.. ctorRecursive],

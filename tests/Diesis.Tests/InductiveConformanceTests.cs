@@ -390,4 +390,34 @@ public sealed class InductiveConformanceTests
             k => f.Sub("E", "rec_" + k)));
         Assert.Equal(InductiveErrorCode.NonUniformOccurrence, ex.Code);
     }
+
+    // ---- is_rec: structure eta follows Lean's syntactic recursion flag ------------------
+
+    /// <summary>
+    /// <c>structure S where x : (fun _ : Type => Nat) S</c> has no structure eta.
+    /// </summary>
+    /// <remarks>
+    /// Lean grants structure eta to a non-recursive structure, and decides recursion
+    /// syntactically (<c>is_rec</c>: a declared type occurs in the domain of a constructor
+    /// binder as written), not by positivity after reduction. Here reduction erases the only
+    /// occurrence, so positivity sees no recursive field, while Lean's flag, which the export
+    /// also carries, says the structure is recursive. The Arena's
+    /// <c>corner-cases/vanishing-occurrence</c> has this shape.
+    /// </remarks>
+    [Fact]
+    public void A_structure_whose_field_mentions_it_only_in_an_erased_position_has_no_eta()
+    {
+        var f = new Fixture();
+        f.AddNat();
+        ExprId s = f.C("S");
+        ExprId field = f.App(f.Lam("_", f.Type0, f.C("Nat")), s);
+
+        RecursorMeta rec = f.Tc.AddInductive(
+            new InductiveDecl(f.N("S"), [], f.Type0, 0, 0,
+                [new ConstructorDecl(f.Sub("S", "mk"), f.Arrow(field, s))]),
+            f.Sub("S", "rec"));
+
+        Assert.Empty(rec.RecursiveFields[0]);
+        Assert.False(f.Tc.TryEtaStructureConstructor(f.N("S"), out _));
+    }
 }
