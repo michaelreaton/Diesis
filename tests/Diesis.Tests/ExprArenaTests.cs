@@ -69,6 +69,46 @@ public sealed class ExprArenaTests
     }
 
     [Fact]
+    public void Binder_names_stay_out_of_identity_through_growth_and_rollback()
+    {
+        // A lambda or forall keeps its name in an operand the intern table must neither hash
+        // nor compare. Growing the table rehashes every stored node and a rollback re-probes
+        // each discarded one, so both have to leave the name out as well, or a term built
+        // again under another name would get a second id.
+        (ExprArena a, _, NameTable names) = Setup(blockShift: 8);
+        ExprId ty = a.Sort(LevelArena.Zero);
+        var lams = new ExprId[3_000];
+        var pis = new ExprId[3_000];
+        for (int i = 0; i < lams.Length; i++)
+        {
+            lams[i] = a.Lam(names.FromParts("a", i.ToString()), ty, a.BVar((uint)i));
+            pis[i] = a.Forall(names.FromParts("b", i.ToString()), ty, a.BVar((uint)i));
+        }
+
+        ExprArena.ArenaMark mark = a.Mark();
+        ExprId scratch = a.Lam(names.FromParts("s"), ty, a.BVar(9_999));
+        for (int i = 0; i < lams.Length; i++)
+        {
+            Assert.Equal(lams[i], a.Lam(names.FromParts("c", i.ToString()), ty, a.BVar((uint)i)));
+            Assert.Equal(pis[i], a.Forall(NameId.Anonymous, ty, a.BVar((uint)i)));
+        }
+
+        a.RollbackTo(mark);
+        int count = a.Count;
+        for (int i = 0; i < lams.Length; i++)
+        {
+            Assert.Equal(lams[i], a.Lam(names.FromParts("d", i.ToString()), ty, a.BVar((uint)i)));
+            Assert.Equal("a." + i, names.Format(a.BinderName(lams[i])));
+            Assert.Equal("b." + i, names.Format(a.BinderName(pis[i])));
+        }
+
+        Assert.Equal(count, a.Count);
+        Assert.Equal(scratch, a.Lam(names.FromParts("t"), ty, a.BVar(9_999)));
+        Assert.Equal("t", names.Format(a.BinderName(scratch)));
+        Assert.NotEqual(a.Lam(NameId.Anonymous, ty, a.BVar(0)), a.Forall(NameId.Anonymous, ty, a.BVar(0)));
+    }
+
+    [Fact]
     public void Anonymous_first_binder_creation_keeps_the_anonymous_hint()
     {
         (ExprArena a, _, NameTable names) = Setup();
@@ -492,7 +532,7 @@ public sealed class ExprArenaTests
         for (int i = 0; i < 5_000; i++)
         {
             _ = a.StrLit($"literal-{i}");
-            _ = a.Lam(names.FromParts("x", i.ToString()), type, a.BVar((uint)i));
+            _ = a.Let(names.FromParts("x", i.ToString()), type, type, a.BVar((uint)i));
         }
 
         ArenaRetention high = a.RetainedBytes;

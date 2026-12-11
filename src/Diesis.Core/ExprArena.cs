@@ -169,6 +169,8 @@ public sealed class ExprArena
     private readonly LevelArena _levels;
 
     // Side tables. None of this may ever move into Node.
+    // Names of let binders only. A lambda or forall keeps its name in the node's third operand,
+    // which those two kinds do not otherwise use and which is not part of their identity.
     private readonly Dictionary<uint, NameId> _binderNames = new();
     private readonly List<LevelId> _levelPool = new();
     private readonly List<int> _levelListStart = new();
@@ -437,7 +439,8 @@ public sealed class ExprArena
     public NameId BinderName(ExprId e)
     {
         ref readonly Node n = ref this[e];
-        if (n.Tag is not (ExprKind.Lam or ExprKind.ForallE or ExprKind.LetE))
+        if (IsNamedBinder(n.Tag)) return new NameId((int)n.C);
+        if (n.Tag is not ExprKind.LetE)
             throw new InvalidOperationException($"Expression of kind {n.Tag} has no binder name.");
         return _binderNames.TryGetValue(e.Value, out NameId name) ? name : NameId.Anonymous;
     }
@@ -467,10 +470,10 @@ public sealed class ExprArena
         => Mk(ExprKind.App, BinderInfo.Default, fn.Value, arg.Value, 0);
 
     public ExprId Lam(NameId name, ExprId domain, ExprId body, BinderInfo binder = BinderInfo.Default)
-        => MkBinder(ExprKind.Lam, name, binder, domain.Value, body.Value, 0);
+        => Mk(ExprKind.Lam, binder, domain.Value, body.Value, (uint)name.Value);
 
     public ExprId Forall(NameId name, ExprId domain, ExprId body, BinderInfo binder = BinderInfo.Default)
-        => MkBinder(ExprKind.ForallE, name, binder, domain.Value, body.Value, 0);
+        => Mk(ExprKind.ForallE, binder, domain.Value, body.Value, (uint)name.Value);
 
     public ExprId Let(NameId name, ExprId type, ExprId value, ExprId body)
         => MkBinder(ExprKind.LetE, name, BinderInfo.Default, type.Value, value.Value, body.Value);
@@ -495,6 +498,26 @@ public sealed class ExprArena
         }
         return Mk(ExprKind.Lit, BinderInfo.Default, idx, 0, 0);
     }
+
+    /// <summary>
+    /// Whether a node of this kind keeps its binder name in its third operand.
+    /// </summary>
+    /// <remarks>
+    /// A lambda and a forall use only two operands. Their name goes in the third, which the
+    /// intern table neither hashes nor compares for these two kinds, so a name stays a hint and
+    /// never part of identity: the name recorded is the one the term was first built with, as
+    /// before. Until December 2026 every name lived in a dictionary keyed by node id, which
+    /// held about 24 million entries for Mathlib (an estimated 458 MB), cost a lookup every
+    /// time substitution rebuilt a binder, and an insertion and a removal for every binder a
+    /// declaration created and rolled back. A let uses all three operands and keeps the
+    /// dictionary; lets are rare.
+    /// </remarks>
+    private static bool IsNamedBinder(ExprKind tag) => tag is ExprKind.Lam or ExprKind.ForallE;
+
+    /// <summary>The third operand as far as identity is concerned.</summary>
+    private static uint KeyC(ExprKind tag, uint c) => IsNamedBinder(tag) ? 0u : c;
+
+    private static uint HashOf(in Node n) => Hash(n.Tag, n.Binder, n.A, n.B, KeyC(n.Tag, n.C));
 
     private ExprId MkBinder(ExprKind kind, NameId name, BinderInfo binder, uint a, uint b, uint c)
     {
@@ -553,7 +576,8 @@ public sealed class ExprArena
     /// </summary>
     private uint Probe(ExprKind tag, BinderInfo binder, uint a, uint b, uint c, out bool found)
     {
-        uint i = Hash(tag, binder, a, b, c) & _internMask;
+        uint keyC = KeyC(tag, c);
+        uint i = Hash(tag, binder, a, b, keyC) & _internMask;
         ProbeCalls++;
         while (true)
         {
@@ -567,7 +591,7 @@ public sealed class ExprArena
             if (entry == 0) { found = false; return i; }
 
             ref readonly Node n = ref At(entry - 1);
-            if (n.Tag == tag && n.Binder == binder && n.A == a && n.B == b && n.C == c)
+            if (n.Tag == tag && n.Binder == binder && n.A == a && n.B == b && KeyC(n.Tag, n.C) == keyC)
             {
                 found = true;
                 return i;
@@ -617,7 +641,7 @@ public sealed class ExprArena
         for (uint id = 0; id < (uint)keep; id++)
         {
             ref readonly Node n = ref At(id);
-            uint j = Hash(n.Tag, n.Binder, n.A, n.B, n.C) & _internMask;
+            uint j = HashOf(in n) & _internMask;
             while (_internSlots[j] != 0) j = (j + 1) & _internMask;
             _internSlots[j] = id + 1;
             _internCount++;
@@ -638,7 +662,7 @@ public sealed class ExprArena
             if (entry == 0) continue;
 
             ref readonly Node n = ref At(entry - 1);
-            uint j = Hash(n.Tag, n.Binder, n.A, n.B, n.C) & _internMask;
+            uint j = HashOf(in n) & _internMask;
             while (grown[j] != 0) j = (j + 1) & _internMask;
             grown[j] = entry;
         }
@@ -929,7 +953,7 @@ public sealed class ExprArena
         {
             RebuildInternFrom(mark.Nodes);
             for (uint id = (uint)mark.Nodes; id < (uint)_count; id++)
-                if (At(id).Tag is ExprKind.Lam or ExprKind.ForallE or ExprKind.LetE) _binderNames.Remove(id);
+                if (At(id).Tag is ExprKind.LetE) _binderNames.Remove(id);
         }
         else
         {
@@ -938,14 +962,14 @@ public sealed class ExprArena
                 ref readonly Node n = ref At(id);
                 // The slot holds exactly id + 1, so it is found by reading slots alone. A
                 // content probe would also read every node it passes, each at a random address.
-                uint slot = Hash(n.Tag, n.Binder, n.A, n.B, n.C) & _internMask;
+                uint slot = HashOf(in n) & _internMask;
                 uint entry;
                 while ((entry = _internSlots[slot]) != id + 1 && entry != 0)
                     slot = (slot + 1) & _internMask;
                 if (entry != 0) DeleteSlot(slot);
 
-                // Only binders have names.
-                if (n.Tag is ExprKind.Lam or ExprKind.ForallE or ExprKind.LetE) _binderNames.Remove(id);
+                // Only a let keeps its name in the dictionary.
+                if (n.Tag is ExprKind.LetE) _binderNames.Remove(id);
             }
         }
 
@@ -1042,7 +1066,7 @@ public sealed class ExprArena
             if (entry == 0) return;
 
             ref readonly Node n = ref At(entry - 1);
-            uint k = Hash(n.Tag, n.Binder, n.A, n.B, n.C) & _internMask;
+            uint k = HashOf(in n) & _internMask;
 
             // Leave the entry alone when its home position lies cyclically in (i, j]: moving it
             // back to i would put it before its own hash slot, where no probe would find it.
