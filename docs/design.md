@@ -75,8 +75,13 @@ value's type in full and requires it to be definitionally equal to the declared 
 and theorems must have a value. Axioms have none. An `opaque` constant has its value checked and is
 never unfolded afterwards.
 
-**Inference.** Every application checks every argument against its binder domain; there is no
-unchecked inference mode. Application spines and lambda and pi telescopes are processed with loops.
+**Inference.** Checking a declaration infers its type and value in full: every application checks
+every argument against its binder domain. Inside definitional equality and reduction, where Lean
+calls `infer_type`, types are inferred without those checks, as Lean does there: proof
+irrelevance, eta for functions and structures, unit-like types, `IsProp`, the induction hypotheses
+of iota and the K rule. A projection's type is inferred in the mode of the request it is part of.
+Types found without checking are kept in a separate memo, so they never answer a request that
+must check. Application spines and lambda and pi telescopes are processed with loops.
 `let` is checked and then inferred by substituting the value. A literal has type `Nat` or `String`,
 the constants of those names in the file.
 
@@ -87,7 +92,9 @@ With cheap projections, the term a projection projects is itself reduced only wi
 `Whnf` repeats `WhnfCore`, then computes `Nat` arithmetic when the head is one of the operations
 below and its operands reduce to numerals, which ends the reduction, and otherwise unfolds the
 head constant if it is a definition or theorem, until none of these applies. This is the loop of
-Lean's `whnf`. `Whnf` results are memoised for the current declaration.
+Lean's `whnf`. `Whnf` results are memoised for the current declaration, and so are full
+`WhnfCore` results, as Lean's `m_whnf_core`: a cheap-projection call may read a full result but
+never stores its own.
 
 Iota follows Lean's `inductive_reduce_rec`. For a recursor with the K property, the major premise
 as written is first replaced by the constructor applied to the parameters taken from its type,
@@ -182,9 +189,12 @@ canonical ones, and in an order where each constant it is stated in terms of alr
 type, and `Eq.refl` at its canonical type as its only constructor. The reduction rule fires for
 `Quot.lift` and `Quot.ind` applied to a `Quot.mk`.
 
-**Caches.** The `Whnf`, inference and definitional-equality memos are dictionaries keyed by term id.
-All are emptied at the end of each declaration, and the first and last also when the environment
-grows. A memo that reaches `DefaultCacheEntryLimit` entries is emptied and refilled. This is
+**Caches.** The `Whnf`, `WhnfCore`, inference (checked and unchecked), definitional-equality and
+unfolding memos are dictionaries keyed by term id. The unfolding memo, Lean's `m_unfold`, holds a
+constant's value with its universe arguments substituted, keyed by the constant term. All are
+emptied at the end of each declaration, and the `Whnf`, `WhnfCore` and definitional-equality memos
+also when the environment grows. Substituting universe levels memoises shared subterms within one
+substitution, as Lean's `instantiate_lparams` does, in a table emptied in constant time. A memo that reaches `DefaultCacheEntryLimit` entries is emptied and refilled. This is
 deterministic and does not change any answer.
 
 ## 4. Inductive types
