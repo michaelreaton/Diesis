@@ -8,11 +8,11 @@ that were planned and not built are listed once, at the end. Measured results ar
 
 | Project | Lines | Role | Trust |
 |---|---|---|---|
-| `src/Diesis.Core` | 8,952 | Term and level storage, substitution, the type checker, inductive types, recursors, the environment | A bug here can accept a false theorem |
-| `src/Diesis.Load` | 1,548 | Reader for `lean4export` NDJSON | Builds the terms the kernel checks. A reader bug can change what is checked, and the kernel re-checks everything it is handed |
-| `src/Diesis.Cli` | 2,660 | The `diesis` executable: runs a file through the kernel, compares recursors, reports the verdict | Decides the exit code, so it is trusted for the verdict on a file |
+| `src/Diesis.Core` | 9,480 | Term and level storage, substitution, the type checker, inductive types, recursors, the environment | A bug here can accept a false theorem |
+| `src/Diesis.Load` | 1,592 | Reader for `lean4export` NDJSON | Builds the terms the kernel checks. A reader bug can change what is checked, and the kernel re-checks everything it is handed except what a manifest admits (section 9.5) |
+| `src/Diesis.Cli` | 4,776 | The `diesis` executable: runs a file through the kernel, compares recursors, reports the verdict; the gate of section 9 | Decides the exit code, so it is trusted for the verdict on a file; the gate's fingerprints and manifest admission are trusted as section 9.6 says |
 | `src/Diesis.Ref` | 725 | A second, naive checker used to cross-check Core | Not trusted, and shares Core's inductive metadata |
-| `tests/Diesis.Tests` | 9,976 | xUnit tests, 373 test methods | Not trusted |
+| `tests/Diesis.Tests` | 11,432 | xUnit tests, 426 test methods | Not trusted |
 | `bench/Diesis.Bench` | 390 | BenchmarkDotNet microbenchmarks of the arena | Not trusted |
 
 Line counts are physical lines of every `.cs` file outside `bin` and `obj`, comments and blank lines
@@ -318,6 +318,9 @@ reader refuses prints one line instead, `REJECTED` or `DECLINED` and the reason.
   an earlier declaration was left undecided, or the file has no header, a format version the
   reader does not know, or more distinct terms than the term table holds.
 
+With gate options (section 9) one more verdict exists: **3, refused**, for a file the kernel
+accepted and the gate's policy did not.
+
 Everything else ends the run without a `VERDICT` line and with a status from the `sysexits` range:
 
 - **64.** The command line was not understood.
@@ -452,7 +455,194 @@ follows Lean's rule order (section 3) and they are gone. `Int32.instRxcHasSize_e
 was accepted only because one of them stopped a walk of 2^31 steps, now checks in 1,686 steps and
 2 ms, against 11,930,220 steps and 11 seconds at commit `b34260c`.
 
-## 9. Not built
+## 9. The gate: axiom report, fingerprints and manifests
+
+The kernel answers one question: is every declaration in the file well typed? A file that passes
+can still prove the wrong statement, rest on an axiom nobody agreed to, or name its theorem with an
+axiom of the same name. The gate (`src/Diesis.Cli/Gate.cs` and the files it uses) answers the
+questions a caller asks after that, for the declarations they name. It runs only when
+`--check-export` is given options beyond the file name. A plain `diesis --check-export <file>`
+takes none, prints nothing new and exits as in section 5.
+
+The gate judges only a file the kernel accepted. A rejected or declined file keeps its verdict
+whatever the policy says, and its report says the policy was not judged.
+
+### 9.1 Options
+
+| Option | Effect |
+|---|---|
+| `--target NAME` | Report on `NAME`. It must exist; by default it must be a theorem |
+| `--all-theorems` | Report on every theorem in the file |
+| `--expect-kind NAME=KIND` | `NAME` must be of this kind: `theorem`, `definition`, `opaque`, `axiom`, `quot`, `inductive`, `constructor`, `recursor` or `any`. Implies `--target NAME` |
+| `--expect-statement NAME=SHA256` | `NAME`'s statement fingerprint (9.3) must be this. Implies `--target NAME` |
+| `--allow-axioms A,B=SHA256,...` | Every target may rest only on these axioms (9.2) |
+| `--json PATH` | Also write the report as JSON, schema `diesis-gate-report-1` |
+| `--write-manifest PATH` | After a run the kernel accepted, write the fingerprints it checked (9.5) |
+| `--manifest PATH --manifest-sha256 SHA256` | Admit, without checking, the declarations this manifest lists (9.5). The manifest must have this SHA-256 |
+
+Names are written as Lean prints them: components separated by dots, a component made of digits
+read as a number, and `«...»` around a component that contains a dot or is not an identifier. A
+target is found by its exact name in the export, never by its printed form.
+
+### 9.2 The axiom report
+
+For each target the gate lists the axioms it rests on, as Lean's `#print axioms` does. Lean 4.36's
+`Lean.CollectAxioms` walks the environment from the target: for an axiom it records the axiom and
+walks its type; for a definition, theorem or opaque constant, its type and value; for a quotient
+constant, nothing; for a constructor or recursor, its type; for an inductive type, its type and its
+constructors. The gate walks the same edges (`AxiomDependencies.cs`). It computes reachability
+exactly, with strongly connected components; Lean marks a constant as visited before its walk ends,
+so on a cycle through an inductive type and its constructors Lean can report fewer. Where the two
+could differ the gate reports more, never fewer.
+
+With `--allow-axioms`, a target that rests on an axiom outside the list is refused, and the axioms
+are named. An allowed axiom is matched by name and statement, never by name alone: a file can
+declare `axiom propext : True`. The three standard axioms, `propext`, `Quot.sound` and
+`Classical.choice`, carry built-in statement fingerprints, computed from Lean 4.36's `Init`
+(`StandardAxioms.cs`). Any other allowed axiom must be given with its fingerprint as
+`NAME=SHA256`, or the command line is refused. An allowed axiom present in the file with another
+statement refuses every target that rests on it.
+
+### 9.3 Fingerprints
+
+Two SHA-256 fingerprints are defined, named by the scheme string `diesis-fingerprint-1`, which
+every manifest and report carries. Both are independent of the export's numbering: the same
+declarations exported in another order, with other table indices or other sharing, give the same
+fingerprints. `Fingerprint.cs` is the only implementation.
+
+Every object is encoded as bytes that start with a tag naming its kind, give every variable-length
+part its length, and contain the digests of its parts, never their table indices. Integers are
+little-endian. Names: anonymous `0x31`; a string component `0x32`, the prefix's digest, the length
+and the UTF-8 bytes; a numeric component `0x33`, the prefix's digest and the number as 64 bits.
+Levels: `0x21` zero, `0x22` successor, `0x23` max, `0x24` imax, `0x25` a parameter with its name's
+digest. Terms: `0x01` bound variable and index, `0x02` sort, `0x03` constant, `0x04` application,
+`0x05` lambda, `0x06` forall, `0x07` let, `0x08` natural number literal (its bytes), `0x09` string
+literal (its UTF-8 bytes), `0x0A` projection. A constant or projection carries the referenced
+name's digest followed by a *reference*: `0` and the declaration fingerprint of the declaration
+that introduced the name; `1` for a member of the inductive declaration being hashed; `2` for a name
+not yet admitted. Binder names, binder annotations, `mdata` and the `nondep` flag of a let are not
+encoded.
+
+The **declaration fingerprint** D of a declaration is the digest of a domain string, a tag (`0x41`
+axiom, `0x42` definition, `0x43` theorem, `0x44` opaque, `0x45` quotient, `0x46` inductive), the
+name, the universe parameters by name, the digests of its terms, and then everything else the
+record states: a definition's hint kind, height and safety; an opaque constant's unsafe flag; a
+quotient constant's kind; for an inductive declaration, all of it as one unit — every type with its
+parameter, index and nested counts, flags and constructor names; every constructor with its type,
+type name, index, counts and flag; every recursor with its type, counts, K flag and every rule.
+Because references carry D, a declaration's D covers its whole dependency cone. The `all` lists of
+definitions and theorems are not encoded; the kernel does not read them.
+
+The kernel types and expands literals at constants it finds by name, not by reference: `Nat` for a
+number; for a string also `String`, `Char`, `Char.ofNat`, `String.ofList`, `List.nil` and
+`List.cons`. So when the cone of a declaration contains a literal, D also covers those names as the
+environment holds them when the declaration is checked: their D, or that they are absent.
+
+The **statement fingerprint** S of a constant is the digest of a domain string, its universe
+parameters by name and its type's digest, with the same literal rule. It says what the constant
+states, including what every constant in its statement means, and nothing about its proof. A
+theorem and an axiom that state the same thing have the same S; `--expect-kind` tells them apart.
+
+### 9.4 Exit status
+
+The gate adds one status to those of section 5:
+
+- **3, refused.** The kernel accepted every declaration, and the policy refused a target, or an
+  allowed axiom has another statement, or the manifest given cannot be used. The last line is
+  `VERDICT   refused: ...`, or for the manifest a single line `REFUSED   ...`.
+
+The kernel's verdict comes first: rejected (1), then declined (2), then refused (3), then accepted
+(0). A file that is both rejected and against the policy exits 1. When `--json` is given and the
+options are understood, a report is written whatever the outcome, an unreadable file or a fault
+included, so a report left by an earlier run is never taken for this one.
+
+### 9.5 Manifests: checking a certificate against a checked base
+
+A full check with `--write-manifest` records the D of every declaration the kernel accepted,
+including inductive and quotient declarations, and writes them sorted, as JSON (schema
+`diesis-manifest-1`), with the scheme, the kernel build (9.6), the export's name and SHA-256 and
+the Lean version. It is written only when the kernel accepted the whole file. The run prints the
+manifest's own SHA-256.
+
+A later run with `--manifest` first checks the manifest's SHA-256 against `--manifest-sha256`,
+its schema, its scheme and its kernel build, and refuses it (exit 3) if any differs. It then reads
+the certificate as usual and, for each declaration in file order, computes its D against what has
+been admitted so far. A definition, theorem, opaque constant or axiom whose D is in the manifest
+is admitted without its check. Admission still requires a new name, distinct and declared universe
+parameters, a value where the kind needs one and that every constant its terms name exists, and
+computes the definition's height as the kernel would. Everything else is checked in full:
+declarations not in the manifest, and every inductive and quotient declaration, because the kernel
+derives recursors and reduction rules from them. The last line states how many declarations were
+checked and how many were admitted, and from which manifest.
+
+### 9.6 Why admission is sound
+
+*Claim.* If the same build of the kernel accepted a declaration with fingerprint D in one
+environment, it accepts any declaration with fingerprint D in any environment in which every
+constant the declaration names was itself accepted or admitted, given the assumptions below.
+
+*Argument.* The kernel's check of a declaration reads only: its own record; the declarations of
+the constants its terms name, and transitively theirs; and the constants it finds by name, which
+are the literal built-ins above and, for arithmetic on literals, constants such as `Nat.add` and
+`Bool.true` that it uses only when a term already names `Nat.add`, whose cone contains `Bool`
+through its type. D encodes the record, minus parts the kernel does not read, and through the
+references the D of every named constant, recursively, so equal D means an equal cone, and the
+literal rule covers the built-ins. With equal inputs the same deterministic program gives the
+same answer. Universe parameter names, hints, safety and kind are encoded, though not every one
+changes the answer: this costs a match now and then and keeps the argument free of a proof that
+the kernel ignores them. The order of declarations is not encoded, and the kernel's answer for a
+declaration does not depend on it beyond which constants exist, which the references fix.
+
+*What is trusted.*
+- SHA-256 is collision-resistant.
+- The encoding is injective: every part is tagged or length-prefixed. Strings are encoded as
+  UTF-8 by a strict encoder; the reader yields only well-formed UTF-16, and a malformed string
+  would stop the run rather than collide.
+- Whether a definition, theorem, opaque constant or axiom is well typed does not depend on binder
+  names, binder annotations, `mdata`, a let's `nondep` flag or the `all` lists: Lean's type theory
+  ignores them, and Diesis's definitional equality compares terms by de Bruijn structure without
+  reading them. They can change which cache entries are hit and so the step counts, which matter
+  only under a step ceiling the caller sets; a ceiling can decline a declaration, never accept one.
+- The kernel looks up no constant by name other than those listed. A change that adds one must
+  add it to the literal rule and change the scheme name.
+- The manifest is the one the caller pinned, and it was written by a run of this kernel build. The
+  build is identified by its informational version and the SHA-256 of `Diesis.Core.dll`,
+  `Diesis.Load.dll` and `diesis.dll` (or of the executable when compiled ahead of time). A fix to
+  the kernel therefore invalidates every manifest written before it. The .NET runtime and JIT
+  are not part of the identity: they are trusted for every verdict, with or without a manifest.
+- The reader produced, for both runs, the terms the file states. It is trusted in a plain check
+  too.
+- The gate's own code: `Fingerprint.cs`, `ManifestFile.cs`, `Gate.cs` and
+  `TypeChecker.Preverified.cs`.
+
+*The attacks considered, each with a unit test in `ManifestTests` or `FingerprintTests`:*
+- **A name clash.** A certificate that declares a name the base declares, with other content, has
+  another D and is checked; the kernel rejects a second declaration of a name. With the same
+  content, the second copy fails the new-name rule.
+- **A reordered or renumbered copy.** Same D, admitted: nothing the kernel reads has changed.
+- **A renamed copy.** The name is in D, so it is checked.
+- **One altered subterm.** Its digest changes, so the declaration's D changes and so does the D of
+  every declaration that names it, directly or not. They are all checked. An altered base
+  declaration that still type-checks is accepted, as it would be in a plain check, and a target
+  that rests on it has another statement fingerprint.
+- **Other universe parameter names.** Encoded, so checked.
+- **Other binder names or annotations.** Not encoded, so admitted; the kernel's answer does not
+  depend on them. `lean4export` shares terms that differ only in these (section 5), so two
+  exports of one environment can disagree on them, and both must match.
+- **Other hints, safety or kind.** Encoded, so checked.
+- **A swapped proof.** The value is in D, so the declaration is checked, and the kernel rejects a
+  proof of another statement.
+- **A redefined literal built-in.** A declaration whose cone holds a literal also covers `Nat`
+  (and the string built-ins), so a certificate that defines its own `Nat` before the
+  declaration gets another D for it.
+- **A forged or edited manifest.** The SHA-256 the caller pins does not match. A manifest from
+  another kernel build is refused by its kernel field.
+
+*Not shipped.* Inductive and quotient declarations are never admitted. Admitting them would
+need the kernel's derived recursors to be part of what the manifest vouches for, and they are not
+recorded. In Lean 4.36's `Init` they are 609 of the 58,547 declarations (605 inductive, 4 quotient).
+
+## 10. Not built
 
 Earlier versions of this document described the following in the present tense. None exists: a
 cross-kernel conformance harness and protocol; a binary arena format and memory-mapped loading;
