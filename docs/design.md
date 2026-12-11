@@ -357,8 +357,8 @@ Lean's kernel as here, because arithmetic normalises each operand in full. The A
 December 2026 that ran out of a 512 MiB stack at a nesting of 425,197, and fitted in it once the
 frame of the recursion was made smaller: `TryNatOp` normalises the operands and `ComputeNatOp` does
 the arithmetic. Substitution, the positivity and occurrence walks, and the reader do not recurse.
-Level comparison is guarded the same way since 10 December 2026; level normalisation recurses on
-the structure of a level and is not guarded.
+Universe levels are normalised, substituted, instantiated and compared by recursion on their
+structure, and each of those steps makes the same check.
 
 ## 8. Limits
 
@@ -370,13 +370,13 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 
 | Limit | Value | Override | When it trips | Basis |
 |---|---|---|---|---|
-| Recursion depth of `Whnf`, `IsDefEq`, inference and level comparison | the thread's stack | none | Declined | Real: the stack of the checking thread, as in Lean |
+| Recursion depth of `Whnf`, `IsDefEq`, inference and universe level work | the thread's stack | none | Declined | Real: the stack of the checking thread, as in Lean |
 | Worker stack | `int.MaxValue` bytes | none | Sets the recursion depth above | Real: the largest stack the .NET thread API accepts |
 | Size of a computed numeral | 128 MB | none | Declined | Lean's rule and Lean's default (`LEAN_NAT_MAX_SIZE`) |
 | Second argument of `Nat.pow` and `Nat.shiftLeft` | 2^32 - 1 | none | Declined | Lean's rule |
 | Bytes in one record | 2,147,483,590 | none | Exit 75, no verdict | Real: largest .NET byte array |
 | Live term nodes | 1,073,741,823 (2^30 − 1) | none | While a declaration is checked, the declaration is declined (exit 2) and the arena is left intact; while the file is loaded, the run ends without a verdict (exit 75). The growth rule and the refusal are unit-tested on a small table; the bound itself has not been reached on a real file | Real: the intern table is one array addressed by a power-of-two mask, and 2^30 is the largest power of two that is a legal .NET array length; one slot must stay empty |
-| Reduction and inference steps per declaration | none | `DIESIS_FUEL` | Declined | Caller's choice. Unset means none |
+| Reduction, inference and universe level steps per declaration | none | `DIESIS_FUEL` | Declined | Caller's choice. Unset means none. Level steps are counted apart (the report's "universe level steps") and charged against the same ceiling |
 | Substitution node visits per declaration | none | `DIESIS_WORK` | Declined | Caller's choice. Unset means none |
 | Steps or node visits for one named declaration | none | `DIESIS_TARGET_FUEL`, `DIESIS_TARGET_WORK` with `DIESIS_STOP` | Declined | Diagnostic |
 | Process memory | none | `DIESIS_MEMORY_LIMIT_BYTES` | Exit 75, no verdict | Caller's choice |

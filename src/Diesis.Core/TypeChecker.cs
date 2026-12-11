@@ -327,6 +327,7 @@ public sealed partial class TypeChecker
         _resourceBudget = resourceBudget;
         Subst.ResourceBudget = resourceBudget;
         _fuel = FuelPerDeclaration;
+        _levelStep = BurnLevel;
     }
 
     public Env Environment => _env;
@@ -471,6 +472,28 @@ public sealed partial class TypeChecker
     /// itself: total fuel roughly unchanged, its composition shifted.
     /// </remarks>
     public long FuelBurned { get; private set; }
+
+    /// <summary>
+    /// Steps of universe level normalisation, substitution and comparison, over the whole run.
+    /// </summary>
+    /// <remarks>
+    /// Counted apart from <see cref="FuelBurned"/>, which counts reduction and inference, and
+    /// charged against the same ceiling, <see cref="FuelPerDeclaration"/>: one comparison of two
+    /// sorts is one step of definitional equality and can be exponentially many level steps.
+    /// </remarks>
+    public long LevelSteps { get; private set; }
+
+    /// <summary><see cref="BurnLevel"/>, allocated once and handed to every level operation.</summary>
+    private readonly Action _levelStep;
+
+    private void BurnLevel()
+    {
+        LevelSteps++;
+        _resourceBudget?.Check("level", LevelSteps);
+        if (--_fuel < 0)
+            throw new BudgetExceededException(
+                "The type checker reached the step ceiling set for this run in universe level work.");
+    }
 
     // ---- local context ---------------------------------------------------
 
@@ -1420,7 +1443,7 @@ public sealed partial class TypeChecker
         try
         {
             ExprId sort = Whnf(InferOnly(type));
-            return _a.Kind(sort) == ExprKind.Sort && _lv.IsZero(_lv.Normalize(_a.SortLevel(sort)));
+            return _a.Kind(sort) == ExprKind.Sort && _lv.IsZero(_lv.Normalize(_a.SortLevel(sort), _levelStep));
         }
         catch (TypeCheckException) { return false; }
     }
@@ -1429,7 +1452,7 @@ public sealed partial class TypeChecker
     {
         if (a.Length != b.Length) return false;
         for (int i = 0; i < a.Length; i++)
-            if (!_lv.Equiv(a[i], b[i])) return false;
+            if (!_lv.Equiv(a[i], b[i], _levelStep)) return false;
         return true;
     }
 
@@ -1474,7 +1497,7 @@ public sealed partial class TypeChecker
             LevelId typeLevel = EnsureSort(type);
             // A theorem states a proposition. Without this a "theorem" could be data, and
             // everything that treats theorems as irrelevant would be treating data that way.
-            if (kind == ConstantKind.Theorem && !_lv.IsZero(_lv.Normalize(typeLevel)))
+            if (kind == ConstantKind.Theorem && !_lv.IsZero(_lv.Normalize(typeLevel, _levelStep)))
                 throw new TypeCheckException($"The type of theorem #{name.Value} is not a proposition.");
             long a1 = GC.GetAllocatedBytesForCurrentThread();
             AllocEnsureSort += a1 - a0;

@@ -809,9 +809,9 @@ public sealed partial class TypeChecker
         // The same universe, not the same expression: `Sort ((max u v) + 1)` and
         // `Sort (max (u + 1) (v + 1))` are one universe written two ways, and a container
         // instantiated at the family's level routinely arrives in the other form.
-        LevelId familyLevel = _lv.Normalize(family[0].Level);
+        LevelId familyLevel = _lv.Normalize(family[0].Level, _levelStep);
         for (int i = 1; i < family.Count; i++)
-            if (!_lv.Equiv(family[i].Level, familyLevel))
+            if (!_lv.Equiv(family[i].Level, familyLevel, _levelStep))
                 throw new InductiveException(InductiveErrorCode.BadElimination,
                     "the members of a family, including the inductives it is nested in, must live in one universe");
         bool familyIsProp = _lv.IsZero(familyLevel);
@@ -836,7 +836,7 @@ public sealed partial class TypeChecker
                     if (!familyIsProp)
                     {
                         LevelId fieldLevel = EnsureSort(fields[fi].Domain);
-                        if (!_lv.Leq(fieldLevel, member.Level))
+                        if (!_lv.Leq(fieldLevel, member.Level, _levelStep))
                             throw new InductiveException(InductiveErrorCode.UniverseTooLarge,
                                 $"field {fi} of a constructor lives above the inductive's universe");
                     }
@@ -1402,7 +1402,7 @@ public sealed partial class TypeChecker
             decl.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, decl.Type)));
 
         ExprId indConst = _a.Const(decl.Name, indLevels);
-        bool indIsProp = _lv.IsZero(_lv.Normalize(indLevel));
+        bool indIsProp = _lv.IsZero(_lv.Normalize(indLevel, _levelStep));
         var members = new Dictionary<int, int> { [decl.Name.Value] = 0 };
         ExprId[] memberConstants = [indConst];
         uint[] memberIndexCounts = [decl.NumIndices];
@@ -1447,7 +1447,7 @@ public sealed partial class TypeChecker
                 if (!indIsProp)
                 {
                     LevelId fieldLevel = EnsureSort(fieldType);
-                    if (!_lv.Leq(fieldLevel, indLevel))
+                    if (!_lv.Leq(fieldLevel, indLevel, _levelStep))
                         throw new InductiveException(InductiveErrorCode.UniverseTooLarge,
                             $"field {fi} of a constructor lives above the inductive's universe");
                 }

@@ -55,6 +55,13 @@ public sealed class LevelArena
     private readonly Dictionary<Key, LevelId> _intern = new();
     private readonly Dictionary<int, LevelId> _normalCache = new();
 
+    /// <summary>
+    /// Charged once per step of normalisation, substitution and comparison, for the duration of
+    /// the outermost public call that was given one. The type checker passes its own, so that a
+    /// step ceiling a caller sets bounds level work as well.
+    /// </summary>
+    private Action? _step;
+
     public static readonly LevelId Zero = new(0);
 
     public LevelArena()
@@ -193,7 +200,17 @@ public sealed class LevelArena
     /// <c>IMax</c> is a <c>Param</c> or <c>MVar</c> — every other case is rewritten away,
     /// which is what keeps <see cref="Leq"/>'s case analysis tractable.
     /// </summary>
-    public LevelId Normalize(LevelId l)
+    /// <param name="l">The level.</param>
+    /// <param name="step">Charged once per step, when given.</param>
+    public LevelId Normalize(LevelId l, Action? step = null)
+    {
+        Action? outer = _step;
+        _step = outer ?? step;
+        try { return NormalizeCached(l); }
+        finally { _step = outer; }
+    }
+
+    private LevelId NormalizeCached(LevelId l)
     {
         Check(l);
         if (_normalCache.TryGetValue(l.Value, out LevelId cached))
@@ -204,8 +221,21 @@ public sealed class LevelArena
         return result;
     }
 
+    /// <summary>
+    /// Every recursion over a level's structure comes through here, as <c>Burn</c> does in the
+    /// type checker: the stack bounds the depth, and running out of it declines.
+    /// </summary>
+    private void Step()
+    {
+        if (!System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            throw new BudgetExceededException(
+                "Universe level work ran out of stack space: the levels are too deeply nested for this thread.");
+        _step?.Invoke();
+    }
+
     private LevelId NormalizeCore(LevelId l)
     {
+        Step();
         switch (Kind(l))
         {
             case LevelKind.Zero:
@@ -214,38 +244,38 @@ public sealed class LevelArena
                 return l;
 
             case LevelKind.Succ:
-                return Succ(Normalize(ChildA(l)));
+                return Succ(NormalizeCached(ChildA(l)));
 
             case LevelKind.Max:
-                return MaxNormalized(Normalize(ChildA(l)), Normalize(ChildB(l)));
+                return MaxNormalized(NormalizeCached(ChildA(l)), NormalizeCached(ChildB(l)));
 
             case LevelKind.IMax:
             {
                 LevelId a = ChildA(l);
-                LevelId b = Normalize(ChildB(l));
+                LevelId b = NormalizeCached(ChildB(l));
 
                 // imax a 0 = 0
                 if (IsZero(b)) return Zero;
 
                 // b is definitely non-zero, so imax degenerates to max
-                if (Kind(b) == LevelKind.Succ) return MaxNormalized(Normalize(a), b);
+                if (Kind(b) == LevelKind.Succ) return MaxNormalized(NormalizeCached(a), b);
 
                 // imax a (max c d) = max (imax a c) (imax a d)
                 if (Kind(b) == LevelKind.Max)
                 {
                     LevelId c = ChildA(b), d = ChildB(b);
-                    return MaxNormalized(Normalize(IMax(a, c)), Normalize(IMax(a, d)));
+                    return MaxNormalized(NormalizeCached(IMax(a, c)), NormalizeCached(IMax(a, d)));
                 }
 
                 // imax a (imax c d) = imax (max a c) d
                 if (Kind(b) == LevelKind.IMax)
                 {
                     LevelId c = ChildA(b), d = ChildB(b);
-                    return Normalize(IMax(Max(a, c), d));
+                    return NormalizeCached(IMax(Max(a, c), d));
                 }
 
                 // b is Param or MVar: nothing more to do without a case split.
-                return IMax(Normalize(a), b);
+                return IMax(NormalizeCached(a), b);
             }
 
             default:
@@ -307,6 +337,7 @@ public sealed class LevelArena
 
     private void Flatten(LevelId l, int extra, List<(LevelId Base, int Off)> acc)
     {
+        Step();
         LevelId cur = l;
         int off = extra;
 
@@ -340,6 +371,7 @@ public sealed class LevelArena
     public LevelId Substitute(LevelId l, LevelId target, LevelId replacement)
     {
         Check(l);
+        Step();
         if (l == target) return replacement;
 
         switch (Kind(l))
@@ -368,6 +400,7 @@ public sealed class LevelArena
             throw new ArgumentException("Parameter and argument counts differ.", nameof(args));
 
         Check(l);
+        Step();
         switch (Kind(l))
         {
             case LevelKind.Zero:
@@ -402,19 +435,24 @@ public sealed class LevelArena
     /// always ends (each split removes an <c>imax</c> and adds none), and it is not cut off: a
     /// step limit of 1,048,576 per comparison, which no rule called for, was removed on
     /// 10 December 2026. The recursion is bounded by the thread's stack, and running out of it
-    /// declines the declaration, as everywhere else in the kernel.
+    /// declines the declaration, as everywhere else in the kernel. A caller that bounds its own
+    /// steps passes <paramref name="step"/>, which is charged for every step of the comparison.
     /// </remarks>
-    public bool Leq(LevelId a, LevelId b) => LeqCore(Normalize(a), Normalize(b), 0);
+    public bool Leq(LevelId a, LevelId b, Action? step = null)
+    {
+        Action? outer = _step;
+        _step = outer ?? step;
+        try { return LeqCore(NormalizeCached(a), NormalizeCached(b), 0); }
+        finally { _step = outer; }
+    }
 
     /// <summary>Decides <c>a = b</c> for all assignments, i.e. <c>a &lt;= b</c> and <c>b &lt;= a</c>.</summary>
-    public bool Equiv(LevelId a, LevelId b) => Leq(a, b) && Leq(b, a);
+    public bool Equiv(LevelId a, LevelId b, Action? step = null) => Leq(a, b, step) && Leq(b, a, step);
 
     /// <summary>Decides <c>l &lt;= r + diff</c>. Both arguments must already be normalized.</summary>
     private bool LeqCore(LevelId l, LevelId r, int diff)
     {
-        if (!System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
-            throw new BudgetExceededException(
-                "Level comparison ran out of stack space: the levels are too deeply nested for this thread.");
+        Step();
 
         if (l == r && diff >= 0)
             return true;
@@ -488,6 +526,7 @@ public sealed class LevelArena
     /// </remarks>
     private bool TryFindSplitParam(LevelId l, out LevelId param)
     {
+        Step();
         switch (Kind(l))
         {
             case LevelKind.Zero:
@@ -522,15 +561,15 @@ public sealed class LevelArena
     private bool SplitOn(LevelId param, LevelId l, LevelId r, int diff)
     {
         // Case 1: the parameter is zero.
-        LevelId l0 = Normalize(Substitute(l, param, Zero));
-        LevelId r0 = Normalize(Substitute(r, param, Zero));
+        LevelId l0 = NormalizeCached(Substitute(l, param, Zero));
+        LevelId r0 = NormalizeCached(Substitute(r, param, Zero));
         if (!LeqCore(l0, r0, diff))
             return false;
 
         // Case 2: the parameter is a successor, hence non-zero.
         LevelId s = Succ(param);
-        LevelId l1 = Normalize(Substitute(l, param, s));
-        LevelId r1 = Normalize(Substitute(r, param, s));
+        LevelId l1 = NormalizeCached(Substitute(l, param, s));
+        LevelId r1 = NormalizeCached(Substitute(r, param, s));
         return LeqCore(l1, r1, diff);
     }
 
