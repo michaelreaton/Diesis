@@ -9,8 +9,8 @@
     delta, no literal acceleration. Every disagreement is a bug in the fast kernel.
 
     It cannot catch a shared misunderstanding of the type theory, since both are written by
-    the same authors from the same reading of the same documents. That is what the
-    independent kernels in the conformance harness are for.
+    the same authors from the same reading of the same documents. Only comparison with
+    independently written kernels, such as the Lean Kernel Arena's, can catch that.
   -->
 
   <PropertyGroup>

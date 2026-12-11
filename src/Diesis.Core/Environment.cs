@@ -88,10 +88,10 @@ public sealed class ConstantInfo
     /// Admitted on the exporter's word rather than re-derived by this kernel.
     /// </summary>
     /// <remarks>
-    /// Set for the recursors of nested inductive families, whose generation requires
-    /// compiling the nesting to auxiliary mutual types. Their types are still checked; what
-    /// is taken on trust is that the exported recursor is the one the declaration generates.
-    /// Reported in axiom closures for exactly that reason.
+    /// Set only by <c>TypeChecker.AddTrustedFamily</c>, an older way of admitting nested
+    /// inductive families that the checking path no longer calls: the driver derives every
+    /// recursor, nested ones included. Reported in axiom closures, because a trusted constant
+    /// is an assumption.
     /// </remarks>
     public bool IsTrusted { get; init; }
 
@@ -103,8 +103,8 @@ public sealed class ConstantInfo
 /// The set of admitted constants.
 /// </summary>
 /// <remarks>
-/// Append-only. Nothing is ever removed or replaced, which is what makes it safe for the
-/// parallel value-checking pass to read while holding no lock.
+/// Append-only. Nothing is ever removed or replaced, so a constant keeps the type and value it
+/// was admitted with for every declaration checked after it.
 /// </remarks>
 public sealed class Env
 {

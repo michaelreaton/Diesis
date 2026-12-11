@@ -107,19 +107,29 @@ public sealed class ExportReader
         using var splitter = new LineSplitter(stream, _options.MaxLineBytes, () => _line);
         long bytesSinceProgress = 0;
         long bytesRead = 0;
-        while (splitter.TryReadLine(out ReadOnlySpan<byte> line))
+        try
         {
-            _line++;
-            if (line.Length == 0) continue;
-            bytesSinceProgress += line.Length;
-            bytesRead += line.Length;
-            _options.ResourceBudget?.Check("load", _line);
-            if (bytesSinceProgress >= _options.ProgressIntervalBytes)
+            while (splitter.TryReadLine(out ReadOnlySpan<byte> line))
             {
-                bytesSinceProgress = 0;
-                _options.ResourceBudget?.Check("load-bytes", bytesRead);
+                _line++;
+                if (line.Length == 0) continue;
+                bytesSinceProgress += line.Length;
+                bytesRead += line.Length;
+                _options.ResourceBudget?.Check("load", _line);
+                if (bytesSinceProgress >= _options.ProgressIntervalBytes)
+                {
+                    bytesSinceProgress = 0;
+                    _options.ResourceBudget?.Check("load-bytes", bytesRead);
+                }
+                ParseLine(line);
             }
-            ParseLine(line);
+        }
+        catch (ArenaCapacityException ex)
+        {
+            // A file whose terms do not fit the arena is one this process cannot check, which
+            // says nothing about whether it is valid. Reported as the reader's other bound of
+            // the runtime, a record too large for one array, is: no verdict.
+            throw new ResourceLimitException("load-terms", _line, ex.CurrentBytes, ex.LimitBytes, ex.Message);
         }
 
         if (_metadata is null)
@@ -146,7 +156,7 @@ public sealed class ExportReader
         catch (JsonException ex)
         {
             // Every rejection this reader makes must carry an ExportErrorCode, so that a
-            // conformance suite can assert which check fired. A raw parser exception
+            // test can assert which check fired. A raw parser exception
             // escaping would be an untyped hole in that contract.
             throw Error(ExportErrorCode.MalformedJson, ex.Message);
         }
@@ -173,7 +183,7 @@ public sealed class ExportReader
             default:
                 // An index with no payload is a different defect from an unrecognizable
                 // record, and saying so is the difference between a usable error and a
-                // shrug. The conformance suite asserts on this distinction.
+                // shrug. The reader tests assert on this distinction.
                 throw sawIndex
                     ? Error(ExportErrorCode.MissingProperty,
                         "The record declares a table index but carries no payload.")

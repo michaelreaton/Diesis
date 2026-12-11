@@ -6,8 +6,7 @@ using Xunit;
 namespace Diesis.Tests;
 
 /// <summary>
-/// The M0 acceptance test: <see cref="LevelArena.Leq"/> must agree with a brute-force
-/// semantic model.
+/// <see cref="LevelArena.Leq"/> must agree with a brute-force semantic model.
 /// </summary>
 /// <remarks>
 /// Universe comparison is the single most bug-prone corner of a Lean kernel and the one
@@ -253,8 +252,7 @@ public sealed class LevelSemanticTests
     }
 
     /// <summary>
-    /// The acceptance criterion as written in the M0 plan: four universe parameters,
-    /// every assignment in 0..4.
+    /// Four universe parameters, every assignment in 0..4.
     /// </summary>
     [Fact]
     public void Leq_agrees_with_the_semantic_model_over_four_parameters()

@@ -96,6 +96,25 @@ public readonly record struct ArenaRetention(
 }
 
 /// <summary>
+/// Raised when the term arena cannot hold another distinct term or universe list, because a
+/// structure in it has reached a bound of the runtime.
+/// </summary>
+/// <remarks>
+/// A <see cref="BudgetExceededException"/>, so a declaration that meets it is declined, never
+/// rejected: running out of room says nothing about whether the declaration is valid. It is
+/// raised before anything is added, so the arena is left as it was.
+/// </remarks>
+public sealed class ArenaCapacityException(string message, long currentBytes, long limitBytes)
+    : BudgetExceededException(message)
+{
+    /// <summary>The bytes of the structure that is full.</summary>
+    public long CurrentBytes { get; } = currentBytes;
+
+    /// <summary>The bytes that structure has at the runtime's bound.</summary>
+    public long LimitBytes { get; } = limitBytes;
+}
+
+/// <summary>
 /// Hash-consed term storage: a chunked arena of 20-byte pointer-free nodes addressed by
 /// <see cref="ExprId"/>.
 /// </summary>
@@ -133,7 +152,9 @@ public sealed class ExprArena
     private int _resourceCheckCountdown;
     private const int ResourceCheckInterval = 4096;
 
-    // Open-addressed intern table holding ExprId+1, with 0 meaning empty.
+    // Open-addressed intern table holding ExprId+1, with 0 meaning empty. Its size is a power of
+    // two, at most _maxInternSlots, and it always keeps at least one slot empty, which is what
+    // ends every probe.
     //
     // Deliberately not a Dictionary<NodeKey, ExprId>. The key is already stored in the arena,
     // so storing it again in the table doubles the cost of every node. Measured at 20M nodes:
@@ -143,6 +164,7 @@ public sealed class ExprArena
     private uint[] _internSlots;
     private int _internCount;
     private uint _internMask;
+    private readonly int _maxInternSlots;
 
     private readonly LevelArena _levels;
 
@@ -175,13 +197,33 @@ public sealed class ExprArena
         int blockShift = 16,
         int expectedNodes = 0,
         IResourceBudget? resourceBudget = null)
+        : this(levels, blockShift, expectedNodes, resourceBudget, MaxInternSlots)
+    {
+    }
+
+    /// <param name="maxInternSlots">
+    /// The largest the intern table may grow. Every arena outside the tests uses
+    /// <see cref="MaxInternSlots"/>, the runtime's bound. Tests pass a small power of two so that
+    /// they can fill the table and reach the path a full table takes without allocating a
+    /// billion slots.
+    /// </param>
+    internal ExprArena(
+        LevelArena levels,
+        int blockShift,
+        int expectedNodes,
+        IResourceBudget? resourceBudget,
+        int maxInternSlots)
     {
         ArgumentNullException.ThrowIfNull(levels);
         if (blockShift is < 8 or > 24)
             throw new ArgumentOutOfRangeException(nameof(blockShift), blockShift, "Block shift must be in 8..24.");
         ArgumentOutOfRangeException.ThrowIfNegative(expectedNodes);
+        if (maxInternSlots < MinInternSlots || maxInternSlots > MaxInternSlots || !BitOperations.IsPow2(maxInternSlots))
+            throw new ArgumentOutOfRangeException(nameof(maxInternSlots), maxInternSlots,
+                $"The intern table's largest size must be a power of two in {MinInternSlots}..{MaxInternSlots}.");
 
         _levels = levels;
+        _maxInternSlots = maxInternSlots;
         _resourceBudget = resourceBudget;
         _blockShift = blockShift;
         _blockSize = 1 << blockShift;
@@ -194,9 +236,9 @@ public sealed class ExprArena
         // and allocates on the large object heap; a profiler put GrowIntern at 9.5% of real work,
         // which is what paying for a dozen doublings during the run looks like. Two extra
         // doublings up front cost tens of megabytes once.
-        int slots = 1 << 12;
+        int slots = MinInternSlots;
         long wanted = (long)(expectedNodes / 0.7) * 4 + 1;
-        while (slots < wanted && slots < (1 << 30)) slots <<= 1;
+        while (slots < wanted && slots < _maxInternSlots) slots <<= 1;
         _internSlots = new uint[slots];
         _internMask = (uint)slots - 1;
 
@@ -485,6 +527,11 @@ public sealed class ExprArena
 
         created = true;
 
+        // Checked before anything is appended, so that a full table leaves the arena exactly as
+        // it was: every id still names its term and every probe still ends.
+        if (!InternHasRoom(_internCount, _internSlots.Length))
+            throw InternTableFull();
+
         (ExprTraits flags, uint loose) = Derive(tag, a, b, c);
         uint maxFVar = DeriveMaxFVar(tag, a, b, c);
 
@@ -495,7 +542,7 @@ public sealed class ExprArena
         _internCount++;
 
         // Grow at 70% load; linear probing degrades sharply beyond that.
-        if (_internCount * 10 >= (_internMask + 1) * 7)
+        if (InternNeedsGrowth(_internCount, _internSlots.Length, _maxInternSlots))
             GrowIntern();
 
         return id;
@@ -580,7 +627,7 @@ public sealed class ExprArena
     private void GrowIntern()
     {
         uint[] old = _internSlots;
-        var grown = new uint[old.Length * 2];
+        var grown = new uint[GrownInternSlots(old.Length)];
         _internSlots = grown;
         _internMask = (uint)grown.Length - 1;
         InternResizes++;
@@ -735,11 +782,55 @@ public sealed class ExprArena
     private static long EstimateDictionaryBytes(int capacity, int entryBytes)
         => checked((long)capacity * (entryBytes + DictionaryBucketBytes));
 
-    private static int InternSlotsFor(int nodes)
+    private const int MinInternSlots = 1 << 12;
+
+    /// <summary>
+    /// The most slots the intern table can have: a real bound of the runtime, not a choice.
+    /// </summary>
+    /// <remarks>
+    /// The table is one array addressed through a power-of-two mask, so its size is a power of
+    /// two, and the largest power of two that is a legal .NET array length is 2^30
+    /// (<see cref="Array.MaxLength"/> is 2^31 - 57). One slot always stays empty, so the arena
+    /// holds at most 2^30 - 1 distinct terms; beyond 70% of this size the table keeps filling
+    /// rather than growing. Going further would take a table that is not one power-of-two
+    /// array, at a cost on the hottest path in the kernel.
+    /// </remarks>
+    internal static int MaxInternSlots { get; } = 1 << BitOperations.Log2((uint)Array.MaxLength);
+
+    /// <summary>
+    /// Whether a table of <paramref name="slots"/> holding <paramref name="count"/> entries must
+    /// double. Never for the largest table, which can only fill.
+    /// </summary>
+    /// <remarks>
+    /// In 64-bit arithmetic. The rule was once computed in <c>int</c>, where <c>count * 10</c>
+    /// overflows past 214,748,364 entries: a table of 2^29 slots then never reached its growth
+    /// point and filled until a probe found no empty slot and never returned.
+    /// </remarks>
+    internal static bool InternNeedsGrowth(int count, int slots, int maxSlots)
+        => slots < maxSlots && (long)count * 10 >= (long)slots * 7;
+
+    /// <summary>The next size of a table that <see cref="InternNeedsGrowth"/> says must grow.</summary>
+    internal static int GrownInternSlots(int slots) => checked(slots * 2);
+
+    /// <summary>
+    /// Whether one more entry fits in a table of <paramref name="slots"/> holding
+    /// <paramref name="count"/>: it must leave a slot empty, or a probe for a term the table
+    /// does not hold would never end.
+    /// </summary>
+    internal static bool InternHasRoom(int count, int slots) => count < slots - 1;
+
+    private ArenaCapacityException InternTableFull()
+        => new(
+            $"The term arena holds {_internCount:N0} distinct terms and its hash-consing table cannot grow past " +
+            $"{_internSlots.Length:N0} slots, the largest power-of-two array the runtime allows.",
+            (long)_internSlots.Length * UIntBytes,
+            (long)_maxInternSlots * UIntBytes);
+
+    private int InternSlotsFor(int nodes)
     {
-        long wanted = Math.Max(4096L, (long)Math.Ceiling(nodes / 0.7) + 1);
-        int slots = 4096;
-        while (slots < wanted && slots < (1 << 30)) slots <<= 1;
+        long wanted = Math.Max(MinInternSlots, (long)Math.Ceiling(nodes / 0.7) + 1);
+        int slots = MinInternSlots;
+        while (slots < wanted && slots < _maxInternSlots) slots <<= 1;
         return slots;
     }
 
@@ -958,6 +1049,8 @@ public sealed class ExprArena
 
     private void Append(Node node, uint maxFVar)
     {
+        // Every node owns an intern slot, so _count stays below MaxInternSlots and neither the
+        // count nor the doubling of the block directory can overflow.
         int block = _count >> _blockShift;
         if (block >= _blocks.Length)
         {
@@ -1068,6 +1161,15 @@ public sealed class ExprArena
             _levelListIntern.GetAlternateLookup<ReadOnlySpan<LevelId>>();
         if (lookup.TryGetValue(levels, out uint existing))
             return existing;
+
+        // The pool is a List, which holds at most Array.MaxLength elements: a bound of the runtime.
+        // Checked here so that reaching it is a declined declaration, not an exception from List.
+        if (levels.Length > Array.MaxLength - _levelPool.Count)
+            throw new ArenaCapacityException(
+                $"The term arena's pool of universe arguments holds {_levelPool.Count:N0} entries and cannot take " +
+                $"{levels.Length} more: a .NET list holds at most {Array.MaxLength:N0}.",
+                (long)_levelPool.Count * sizeof(int),
+                (long)Array.MaxLength * sizeof(int));
 
         // A miss must retain one stable key array. Materialize it only after the allocation-free
         // alternate lookup has proved that the list is new.

@@ -8,8 +8,8 @@ namespace Diesis.Load;
 /// <remarks>
 /// Not decoration. Parser strictness is a documented conformance surface: the historical
 /// leanchecker/trepplein divergence included a case where one checker skipped validation of
-/// unused lines and accepted malformed input the other rejected. A conformance suite must be
-/// able to assert *which* check fired, because a coincidental rejection masks a missing one.
+/// unused lines and accepted malformed input the other rejected. A test must be able to
+/// assert *which* check fired, because a coincidental rejection masks a missing one.
 /// </remarks>
 public enum ExportErrorCode
 {
