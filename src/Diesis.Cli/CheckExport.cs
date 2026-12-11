@@ -522,10 +522,10 @@ public static class CheckExport
             Console.WriteLine("  substitution stacks not pooled");
         }
 
-        if (Environment.GetEnvironmentVariable("DIESIS_CLCACHE") is not null)
+        if (Environment.GetEnvironmentVariable("DIESIS_CLCACHE") == "0")
         {
-            tc.UseConstLevelCache = true;
-            Console.WriteLine("  level-substitution cache enabled (off by default)");
+            tc.UseConstLevelCache = false;
+            Console.WriteLine("  unfolding cache disabled (DIESIS_CLCACHE=0)");
         }
 
         var sharingProbe = new DeclarationSharingProbe(

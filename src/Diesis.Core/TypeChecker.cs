@@ -760,38 +760,36 @@ public sealed partial class TypeChecker
         }
     }
 
-    /// <summary>Substitutes a constant's universe parameters into its value.</summary>
     /// <summary>
     /// A constant's value with its universe parameters substituted, remembered per instance.
     /// </summary>
     /// <remarks>
-    /// The result depends only on the constant and which universe arguments it was given, and
-    /// level lists are interned so the second is a single integer. Every unfold of the same
-    /// instance would otherwise rebuild the entire definition body again: measured at 83,955,505
-    /// nodes over 4,259,850 unfolds, work that appears in none of the traversal counters because
-    /// it happens in its own rebuilder.
-    ///
-    /// Cleared with the other caches on rollback — the values it holds are scratch ids, and
-    /// rolled-back ids are handed out again.
+    /// <para>
+    /// This is Lean's <c>m_unfold</c> (<c>type_checker::unfold_definition_core</c>): the
+    /// instantiated value is cached per constant term, and constant terms are hash-consed, so
+    /// the key stands for the name and the universe arguments together. Without it every unfold
+    /// rebuilt the definition's body. On `Init` at 185c0ca that was 166,881,858 rebuilt nodes
+    /// over 6,755,987 unfolds, 72% of all fuel burned.
+    /// </para>
+    /// <para>
+    /// Sound because the result is a function of the key alone: the environment only grows and
+    /// a constant's value and universe parameters never change once admitted, and the value is
+    /// closed, so neither the local context nor eager mode enters into it. The key and the
+    /// cached term are arena ids, which a rollback hands out again, so the cache is emptied with
+    /// the other term caches before every rollback (see <see cref="DiscardAllTermCaches"/>).
+    /// An earlier version of this cache measured slower only because it was emptied with
+    /// <c>Dictionary.Clear</c>, which is O(capacity); see <see cref="EmptyCache"/>.
+    /// </para>
     /// </remarks>
     private ExprId InstantiateConstLevels(ConstantInfo c, ExprId constNode)
     {
         ExprId value = c.Value ?? throw new InvalidOperationException("Constant has no value.");
         if (c.LevelParams.Length == 0) return value;
 
-        // Every unfold of the same instance would otherwise rebuild the whole definition body:
-        // 83,955,505 nodes over 4,259,850 unfolds, work that appears in no traversal counter
-        // because it has its own rebuilder.
-        //
-        // This cache was built once, measured 40% SLOWER, and removed — because it was emptied
-        // with Dictionary.Clear, which is O(capacity) rather than O(count). One huge declaration
-        // inflated it and every later declaration paid to zero the oversized arrays. The saving
-        // was always real; the clear cost more. See EmptyCache.
         if (!UseConstLevelCache)
             return InstantiateLevelsIn(value, c.LevelParams, _a.ConstLevels(constNode));
 
-        var key = (c.Name.Value, _a.ConstLevelsId(constNode));
-        if (_constLevelCache.TryGetValue(key, out ExprId hit))
+        if (_constLevelCache.TryGetValue(constNode.Value, out ExprId hit))
         {
             LevelInstantiationHits++;
             return hit;
@@ -799,37 +797,23 @@ public sealed partial class TypeChecker
 
         ExprId built = InstantiateLevelsIn(value, c.LevelParams, _a.ConstLevels(constNode));
         PrepareCacheInsert(ref _constLevelCache, ref _maxConstLevelCacheEntries);
-        _constLevelCache[key] = built;
+        _constLevelCache[constNode.Value] = built;
         return built;
     }
 
-    private Dictionary<(int Name, uint Levels), ExprId> _constLevelCache = [];
+    private Dictionary<uint, ExprId> _constLevelCache = [];
 
     /// <summary>
-    /// Whether the per-instance level-substitution cache is consulted. Off by default.
+    /// Whether instantiated constant values are cached per instance. On by default.
     /// </summary>
     /// <remarks>
-    /// Kept, and disabled, because the finding is worth more than the feature. It does strictly
-    /// less work — on a subset with no exhausted declaration, traversal steps are identical at
-    /// 254,321,696 while intern probes fall 18% and fuel 39% — and it buys no measurable time.
-    /// On the full corpus it is confounded by the exhausted declarations, and a same-binary A/B
-    /// there was inconclusive: wall favoured it, CPU favoured its absence, on a machine that had
-    /// drifted from 118s to 190s for an unchanged binary.
-    ///
-    /// A cache that must be invalidated on rollback is a correctness surface, and this branch has
-    /// already had two bugs from exactly that. Unproven complexity in a trusted computing base is
-    /// not worth carrying, so it stays off until something makes it demonstrably pay.
+    /// Switchable so that the cache can be measured against its absence inside one binary
+    /// (<c>DIESIS_CLCACHE=0</c>). It changes no answer, only how often a value is rebuilt.
     /// </remarks>
-    public bool UseConstLevelCache { get; set; }
+    public bool UseConstLevelCache { get; set; } = true;
 
     /// <inheritdoc cref="LevelInstantiationCalls"/>
     public long LevelInstantiationHits { get; private set; }
-
-    private ExprId InstantiateConstLevels(ConstantInfo c, ReadOnlySpan<LevelId> levels)
-    {
-        ExprId value = c.Value ?? throw new InvalidOperationException("Constant has no value.");
-        return InstantiateLevelsIn(value, c.LevelParams, levels);
-    }
 
     /// <summary>
     /// Replaces universe parameters throughout a term.
@@ -844,7 +828,16 @@ public sealed partial class TypeChecker
         if ((_a.Flags(e) & ExprTraits.HasLevelParam) == 0) return e;
 
         LevelInstantiationCalls++;
-        return InstantiateLevelsCore(e, ps, args);
+        bool outermost = _levelSubstDepth++ == 0;
+        try
+        {
+            return InstantiateLevelsCore(e, ps, args);
+        }
+        finally
+        {
+            _levelSubstDepth--;
+            if (outermost) _levelSubstMemo.Clear();
+        }
     }
 
     /// <summary>Work done rebuilding terms to substitute universe parameters.</summary>
@@ -859,58 +852,82 @@ public sealed partial class TypeChecker
     /// <inheritdoc cref="LevelInstantiationCalls"/>
     public long LevelInstantiationSteps { get; private set; }
 
+    /// <summary>
+    /// Results for subterms already rebuilt in the current level substitution.
+    /// </summary>
+    /// <remarks>
+    /// Terms are hash-consed, so a subterm that occurs many times in a value is one id, and
+    /// rebuilding it once per occurrence walks the value as a tree instead of a graph. Lean's
+    /// <c>instantiate_lparams</c> goes through <c>replace_rec_fn</c>, which caches every shared
+    /// subterm in the same way. Valid only for one parameter list and one argument list, so it
+    /// is emptied when the outermost substitution returns; no substitution starts another.
+    /// </remarks>
+    private readonly Dictionary<uint, ExprId> _levelSubstMemo = [];
+    private int _levelSubstDepth;
+
     private ExprId InstantiateLevelsCore(ExprId e, NameId[] ps, ReadOnlySpan<LevelId> args)
     {
         if ((_a.Flags(e) & ExprTraits.HasLevelParam) == 0) return e;
+        if (_levelSubstMemo.TryGetValue(e.Value, out ExprId done)) return done;
 
         // Counted separately because this is a second term rebuilder, entirely outside
-        // Subst.Traverse, so none of its work appears in the traversal figures. Every delta
-        // unfold of a universe-polymorphic constant rebuilds its whole body here.
+        // Subst.Traverse, so none of its work appears in the traversal figures.
         LevelInstantiationSteps++;
         Burn();
 
+        ExprId result;
         switch (_a.Kind(e))
         {
             case ExprKind.Sort:
-                return _a.Sort(_lv.InstantiateParams(_a.SortLevel(e), ps, args));
+                result = _a.Sort(_lv.InstantiateParams(_a.SortLevel(e), ps, args));
+                break;
 
             case ExprKind.Const:
             {
                 ReadOnlySpan<LevelId> us = _a.ConstLevels(e);
-                var mapped = new LevelId[us.Length];
+                Span<LevelId> mapped = us.Length <= 16 ? stackalloc LevelId[us.Length] : new LevelId[us.Length];
                 for (int i = 0; i < us.Length; i++)
                     mapped[i] = _lv.InstantiateParams(us[i], ps, args);
-                return _a.Const(_a.ConstName(e), mapped);
+                result = _a.Const(_a.ConstName(e), mapped);
+                break;
             }
 
             case ExprKind.App:
-                return _a.App(
+                result = _a.App(
                     InstantiateLevelsCore(_a.AppFn(e), ps, args),
                     InstantiateLevelsCore(_a.AppArg(e), ps, args));
+                break;
 
             case ExprKind.Lam:
-                return _a.Lam(_a.BinderName(e),
+                result = _a.Lam(_a.BinderName(e),
                     InstantiateLevelsCore(_a.BindingDomain(e), ps, args),
                     InstantiateLevelsCore(_a.BindingBody(e), ps, args), _a.Binder(e));
+                break;
 
             case ExprKind.ForallE:
-                return _a.Forall(_a.BinderName(e),
+                result = _a.Forall(_a.BinderName(e),
                     InstantiateLevelsCore(_a.BindingDomain(e), ps, args),
                     InstantiateLevelsCore(_a.BindingBody(e), ps, args), _a.Binder(e));
+                break;
 
             case ExprKind.LetE:
-                return _a.Let(_a.BinderName(e),
+                result = _a.Let(_a.BinderName(e),
                     InstantiateLevelsCore(_a.LetType(e), ps, args),
                     InstantiateLevelsCore(_a.LetValue(e), ps, args),
                     InstantiateLevelsCore(_a.LetBody(e), ps, args));
+                break;
 
             case ExprKind.Proj:
-                return _a.Proj(_a.ProjStruct(e), _a.ProjIndex(e),
+                result = _a.Proj(_a.ProjStruct(e), _a.ProjIndex(e),
                     InstantiateLevelsCore(_a.ProjExpr(e), ps, args));
+                break;
 
             default:
                 return e;
         }
+
+        _levelSubstMemo[e.Value] = result;
+        return result;
     }
 
     // ---- inference -------------------------------------------------------
