@@ -475,6 +475,33 @@ public sealed class ExprArenaTests
     }
 
     [Fact]
+    public void Free_variable_bounds_stay_exact_when_blocks_get_their_array_late()
+    {
+        // A block has a free-variable array only once a node in it has a free variable, and a
+        // rolled-back array is handed to the next block that needs one. The nodes already in
+        // that block must still read zero, which the abstraction skip test relies on to stay
+        // tight, and blocks of closed terms must not get an array at all.
+        (ExprArena a, _, _) = Setup(blockShift: 8);
+        ExprId ty = a.Sort(LevelArena.Zero);
+        for (uint i = 0; i < 600; i++) _ = a.BVar(i);
+        Assert.Equal(0, a.RetainedBytes.MaxFVarBlockBytes);
+
+        ExprArena.ArenaMark mark = a.Mark();
+        for (uint i = 0; i < 1_000; i++) _ = a.App(a.FVar(i + 500), ty);
+        Assert.True(a.RetainedBytes.MaxFVarBlockBytes > 0);
+        a.RollbackTo(mark);
+
+        var closed = new System.Collections.Generic.List<ExprId>();
+        for (uint i = 10_000; i < 10_300; i++) closed.Add(a.BVar(i));
+        ExprId open = a.App(a.FVar(3), ty);
+        for (uint i = 20_000; i < 20_300; i++) closed.Add(a.Lam(NameId.Anonymous, ty, a.BVar(i)));
+
+        foreach (ExprId e in closed) Assert.Equal(0u, a.MaxFVarPlus1(e));
+        Assert.Equal(4u, a.MaxFVarPlus1(open));
+        Assert.Equal(4u, a.MaxFVarPlus1(a.Lam(NameId.Anonymous, open, a.BVar(0))));
+    }
+
+    [Fact]
     public void Large_rollback_releases_side_blocks_and_shrinks_intern_capacity()
     {
         (ExprArena a, _, _) = Setup(blockShift: 8);

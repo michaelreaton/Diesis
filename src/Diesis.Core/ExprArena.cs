@@ -144,7 +144,13 @@ public sealed class ExprArena
     private readonly uint _blockMask;
 
     private Node[][] _blocks;
-    private uint[][] _maxFVarBlocks;
+
+    // One array per node block, holding each node's largest free variable plus one, or null
+    // while every node in the block has none. Terms read from an export never contain a free
+    // variable, so the blocks they fill never get one: for Mathlib that is 107 million nodes,
+    // whose zeroes took 428 MB until December 2026. Checking makes nodes with free variables,
+    // and the block they land in gets its array then.
+    private uint[]?[] _maxFVarBlocks;
     private Node[]? _spareNodes;
     private uint[]? _spareMaxFVar;
     private int _count;
@@ -306,7 +312,7 @@ public sealed class ExprArena
             int literalCapacity = _literalIntern.EnsureCapacity(0);
 
             long nodeBlockBytes = (long)activeBlocks * _blockSize * NodeBytes;
-            long maxFVarBlockBytes = (long)activeBlocks * _blockSize * UIntBytes;
+            long maxFVarBlockBytes = (long)ActiveMaxFVarBlockCount() * _blockSize * UIntBytes;
             long levelSideTableBytes = checked(
                 ((long)_levelPool.Capacity
                     + _levelListStart.Capacity
@@ -326,7 +332,8 @@ public sealed class ExprArena
                 levelSideTableBytes,
                 literalSideTableBytes,
                 (long)_rollbackMarks.Capacity * IntBytes,
-                _spareNodes is null ? 0 : (long)_blockSize * (NodeBytes + UIntBytes));
+                (_spareNodes is null ? 0 : (long)_blockSize * NodeBytes)
+                    + (_spareMaxFVar is null ? 0 : (long)_blockSize * UIntBytes));
         }
     }
 
@@ -792,7 +799,10 @@ public sealed class ExprArena
     }
 
     private uint MaxFVarAt(uint raw)
-        => _maxFVarBlocks[raw >> _blockShift][raw & _blockMask];
+    {
+        uint[]? block = _maxFVarBlocks[raw >> _blockShift];
+        return block is null ? 0u : block[raw & _blockMask];
+    }
 
     private int ActiveBlockCount()
     {
@@ -800,6 +810,15 @@ public sealed class ExprArena
         int active = 0;
         for (int i = 0; i < blocks; i++)
             if (_blocks[i] is not null) active++;
+        return active;
+    }
+
+    private int ActiveMaxFVarBlockCount()
+    {
+        int blocks = (_count + _blockSize - 1) >> _blockShift;
+        int active = 0;
+        for (int i = 0; i < blocks; i++)
+            if (_maxFVarBlocks[i] is not null) active++;
         return active;
     }
 
@@ -990,12 +1009,9 @@ public sealed class ExprArena
             if (nodes is null) continue;
 
             _blocks[b] = null!;
-            _maxFVarBlocks[b] = null!;
-            if (_spareNodes is null)
-            {
-                _spareNodes = nodes;
-                _spareMaxFVar = maxFVar!;
-            }
+            _maxFVarBlocks[b] = null;
+            _spareNodes ??= nodes;
+            if (maxFVar is not null) _spareMaxFVar ??= maxFVar;
         }
 
         for (int i = mark.Literals; i < _literals.Count; i++)
@@ -1097,21 +1113,40 @@ public sealed class ExprArena
             if (_spareNodes is not null)
             {
                 _blocks[block] = _spareNodes;
-                _maxFVarBlocks[block] = _spareMaxFVar!;
                 _spareNodes = null;
-                _spareMaxFVar = null;
                 BlocksReused++;
             }
             else
             {
                 BlocksAllocated++;
                 _blocks[block] = new Node[_blockSize];
-                _maxFVarBlocks[block] = new uint[_blockSize];
             }
         }
 
+        // A block without a free-variable array reads zero for every node, so a node with none
+        // needs nothing written. The first node with one gives the block its array, which must
+        // then read zero for the nodes already in it: a reused array still holds the values of
+        // the terms rolled back from it, so the part below this node is cleared. The part from
+        // here on is written as nodes are appended.
+        uint[]? maxFVars = _maxFVarBlocks[block];
+        if (maxFVars is null && maxFVar != 0)
+        {
+            if (_spareMaxFVar is not null)
+            {
+                maxFVars = _spareMaxFVar;
+                _spareMaxFVar = null;
+                Array.Clear(maxFVars, 0, (int)((uint)_count & _blockMask));
+            }
+            else
+            {
+                maxFVars = new uint[_blockSize];
+            }
+
+            _maxFVarBlocks[block] = maxFVars;
+        }
+
         _blocks[block][_count & _blockMask] = node;
-        _maxFVarBlocks[block][_count & _blockMask] = maxFVar;
+        if (maxFVars is not null) maxFVars[_count & _blockMask] = maxFVar;
         _count++;
 
         if (_resourceBudget is IResourceBudget budget && --_resourceCheckCountdown <= 0)
