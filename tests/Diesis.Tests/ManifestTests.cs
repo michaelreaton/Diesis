@@ -1,0 +1,334 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Diesis.Cli;
+using Xunit;
+
+namespace Diesis.Tests;
+
+/// <summary>
+/// Admission from a manifest: what a full check vouched for is admitted without its check, and
+/// nothing else is, whatever the certificate does to look like the base.
+/// </summary>
+public sealed class ManifestTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("diesis-manifest-").FullName;
+
+    public void Dispose() => Directory.Delete(_dir, recursive: true);
+
+    private string Manifest => Path.Combine(_dir, "base.manifest.json");
+    private string Json => Path.Combine(_dir, "report.json");
+
+    /// <summary>Checks <paramref name="basePath"/> in full and writes its manifest; returns the manifest's SHA-256.</summary>
+    private string WriteManifest(string basePath)
+    {
+        (int exit, string output, _) = Cli.Run("--check-export", basePath, "--write-manifest", Manifest);
+        Assert.Equal(0, exit);
+        Assert.Contains("manifest written to", output, StringComparison.Ordinal);
+        return Sha(Manifest);
+    }
+
+    private static string Sha(string path) => Fingerprint.Of(File.ReadAllBytes(path)).ToHex();
+
+    private (int Exit, string Out, JsonElement Report) WithManifest(string certificate, string sha, params string[] options)
+    {
+        (int exit, string output, _) = Cli.Run(["--check-export", certificate, "--manifest", Manifest, "--manifest-sha256", sha, "--json", Json, .. options]);
+        return (exit, output, File.Exists(Json) ? Cli.Json(Json) : default);
+    }
+
+    private static int Admitted(JsonElement report) => report.GetProperty("declarations").GetProperty("admittedFromManifest").GetInt32();
+    private static int Checked(JsonElement report) => report.GetProperty("declarations").GetProperty("checked").GetInt32();
+
+    private static readonly string BaseA = ExportText.FixturePath("gate-a.ndjson");
+
+    /// <summary>
+    /// The base without the user's part: Init's declarations only, as a library a certificate
+    /// would be checked against.
+    /// </summary>
+    private string LibraryOnly()
+    {
+        ExportText export = ExportText.Load("gate-a.ndjson");
+        foreach (string name in new[] { "t_none", "t_propext", "t_choice", "t_quot", "t_wrap", "t_myax", "myAx", "Wrap", "pick" })
+            export.RemoveDeclaration(name);
+        return export.Write(_dir, "library.ndjson");
+    }
+
+    private static int Admissible(string path)
+        => File.ReadLines(path).Count(l => l.StartsWith("{\"thm\"", StringComparison.Ordinal) || l.StartsWith("{\"def\"", StringComparison.Ordinal)
+                                           || l.StartsWith("{\"axiom\"", StringComparison.Ordinal) || l.StartsWith("{\"opaque\"", StringComparison.Ordinal));
+
+    [Fact]
+    public void A_certificate_on_a_checked_base_admits_the_base_and_checks_the_rest()
+    {
+        string library = LibraryOnly();
+        string sha = WriteManifest(library);
+
+        // The certificate is the whole closure, numbered differently from the base.
+        (int exit, string output, JsonElement report) = WithManifest(ExportText.FixturePath("gate-b.ndjson"), sha,
+            "--target", "t_propext", "--allow-axioms", "propext,Quot.sound,Classical.choice");
+
+        Assert.Equal(0, exit);
+        // Every definition, theorem and axiom of the library is admitted, and nothing else:
+        // the user's six theorems, myAx and pick are checked.
+        Assert.Equal(Admissible(library), Admitted(report));
+        Assert.Equal(Admissible(ExportText.FixturePath("gate-b.ndjson")) - Admissible(library),
+                     Checked(report) + report.GetProperty("declarations").GetProperty("assumedAxiomsChecked").GetInt32() - QuotDeclarations(ExportText.FixturePath("gate-b.ndjson")));
+        Assert.Contains($"admitted from the manifest {sha}", Cli.LastLine(output), StringComparison.Ordinal);
+        Assert.Contains("declarations admitted without checking", output, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The quotient declarations, which are always checked and counted with the checked
+    /// declarations. (Inductive declarations are always checked too, but counted apart.)
+    /// </summary>
+    private static int QuotDeclarations(string path)
+        => File.ReadLines(path).Count(l => l.StartsWith("{\"quot\"", StringComparison.Ordinal));
+
+    [Fact]
+    public void The_same_file_with_its_own_manifest_admits_every_definition_theorem_and_axiom()
+    {
+        string sha = WriteManifest(BaseA);
+        int admissible = Admissible(BaseA);
+
+        (int exit, _, JsonElement report) = WithManifest(BaseA, sha);
+
+        Assert.Equal(0, exit);
+        Assert.Equal(admissible, Admitted(report));
+    }
+
+    // ---- the manifest itself --------------------------------------------------------------------
+
+    [Fact]
+    public void A_manifest_whose_bytes_are_not_the_pinned_ones_is_refused()
+    {
+        string sha = WriteManifest(BaseA);
+        File.AppendAllText(Manifest, " ");
+
+        (int exit, string output, JsonElement report) = WithManifest(BaseA, sha);
+
+        Assert.Equal(3, exit);
+        Assert.StartsWith("REFUSED   the manifest", Cli.LastLine(output), StringComparison.Ordinal);
+        Assert.Contains("not the pinned", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("VERDICT", output, StringComparison.Ordinal);
+        Assert.Equal("refused", report.GetProperty("verdict").GetString());
+    }
+
+    [Fact]
+    public void A_manifest_written_by_another_kernel_build_is_refused_even_when_pinned()
+    {
+        WriteManifest(BaseA);
+        JsonObject m = JsonNode.Parse(File.ReadAllText(Manifest))!.AsObject();
+        m["kernel"] = "diesis 0.0 build sha256:" + new string('0', 64);
+        File.WriteAllText(Manifest, m.ToJsonString());
+
+        (int exit, string output, _) = WithManifest(BaseA, Sha(Manifest));
+
+        Assert.Equal(3, exit);
+        Assert.Contains("written by kernel build", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_manifest_is_written_only_by_a_run_that_accepted_the_file()
+    {
+        // t_choice's proof replaced by t_propext's: well formed, and rejected by the kernel.
+        ExportText export = ExportText.Load("gate-a.ndjson");
+        (_, JsonObject choice) = export.Declaration("t_choice");
+        (_, JsonObject propext) = export.Declaration("t_propext");
+        choice["value"] = propext["value"]!.GetValue<int>();
+        export.SetDeclaration("t_choice", "thm", choice);
+
+        (int exit, string output, _) = Cli.Run("--check-export", export.Write(_dir, "bad.ndjson"), "--write-manifest", Manifest);
+
+        Assert.Equal(1, exit);
+        Assert.False(File.Exists(Manifest));
+        Assert.Contains("manifest not written", output, StringComparison.Ordinal);
+    }
+
+    // ---- certificates that try to pass for the base ----------------------------------------------
+
+    /// <summary>
+    /// A proof term swapped for another theorem's, under the original name and statement: not
+    /// in the manifest, so checked, so rejected.
+    /// </summary>
+    [Fact]
+    public void A_base_theorem_with_another_proof_is_checked_and_rejected()
+    {
+        string sha = WriteManifest(BaseA);
+        ExportText export = ExportText.Load("gate-b.ndjson");
+        (_, JsonObject choice) = export.Declaration("t_choice");
+        (_, JsonObject propext) = export.Declaration("t_propext");
+        propext["value"] = choice["value"]!.GetValue<int>();
+        export.SetDeclaration("t_propext", "thm", propext);
+
+        (int exit, string output, _) = WithManifest(export.Write(_dir, "swapped.ndjson"), sha);
+
+        Assert.Equal(1, exit);
+        Assert.StartsWith("VERDICT   rejected", Cli.LastLine(output), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A base definition altered and kept under its name: it is checked, and so is everything
+    /// that depends on it, because their fingerprints cover it.
+    /// </summary>
+    [Fact]
+    public void An_altered_base_definition_is_checked_and_so_is_everything_above_it()
+    {
+        string sha = WriteManifest(BaseA);
+        (_, _, JsonElement intact) = WithManifest(ExportText.FixturePath("gate-b.ndjson"), sha);
+
+        ExportText export = ExportText.Load("gate-b.ndjson");
+        (_, JsonObject pick) = export.Declaration("pick");
+        // One field altered, and the declaration is still valid, so the run is accepted.
+        pick["hints"] = new JsonObject { ["regular"] = 9 };
+        export.SetDeclaration("pick", "def", pick);
+
+        (int exit, _, JsonElement report) = WithManifest(export.Write(_dir, "altered.ndjson"), sha);
+
+        Assert.Equal(0, exit);
+        // pick, t_choice (mentions pick), Wrap's block (always checked anyway) and t_wrap
+        // (mentions Wrap, whose fingerprint covers pick) lose their admission.
+        Assert.Equal(Admitted(intact) - 3, Admitted(report));
+    }
+
+    [Fact]
+    public void A_renamed_copy_of_a_base_theorem_is_checked()
+    {
+        string sha = WriteManifest(BaseA);
+        ExportText export = ExportText.Load("gate-b.ndjson");
+        (_, JsonObject tNone) = export.Declaration("t_none");
+        int copy = export.AddName("t_none_copy");
+        tNone["name"] = copy;
+        tNone["all"] = new JsonArray(copy);
+        export.Add("thm", tNone);
+
+        (int exit, _, JsonElement report) = WithManifest(export.Write(_dir, "copy.ndjson"), sha);
+        (_, _, JsonElement intact) = WithManifest(ExportText.FixturePath("gate-b.ndjson"), sha);
+
+        Assert.Equal(0, exit);
+        Assert.Equal(Admitted(intact), Admitted(report));
+        Assert.Equal(Checked(intact) + 1, Checked(report));
+    }
+
+    [Fact]
+    public void A_name_clash_with_a_base_declaration_is_rejected()
+    {
+        string sha = WriteManifest(BaseA);
+        ExportText export = ExportText.Load("gate-b.ndjson");
+        export.Lines.Add(export.Lines[export.DeclarationLine("t_none")]);
+
+        (int exit, string output, _) = WithManifest(export.Write(_dir, "twice.ndjson"), sha);
+
+        Assert.Equal(1, exit);
+        Assert.Contains("already declared", output, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Universe parameter names are covered (by name, not position), so a copy with renamed
+    /// parameters is not taken for the base's.
+    /// </summary>
+    [Fact]
+    public void Renamed_universe_parameters_are_checked()
+    {
+        string sha = WriteManifest(BaseA);
+        ExportText export = ExportText.Load("gate-b.ndjson");
+        export.ReplaceEverywhere("\"str\":\"u\"}", "\"str\":\"w\"}");
+        (_, _, JsonElement intact) = WithManifest(ExportText.FixturePath("gate-b.ndjson"), sha);
+
+        (int exit, _, JsonElement report) = WithManifest(export.Write(_dir, "renamed-u.ndjson"), sha);
+
+        Assert.Equal(0, exit);
+        Assert.True(Admitted(report) < Admitted(intact));
+    }
+
+    /// <summary>
+    /// Binder annotations are not covered, because the kernel's answer does not depend on them,
+    /// and the exporter's sharing changes them between exports. A copy that differs only there
+    /// is admitted: that is the reuse the design wants, and it is sound.
+    /// </summary>
+    [Fact]
+    public void Binder_annotations_alone_do_not_prevent_admission()
+    {
+        string sha = WriteManifest(BaseA);
+        ExportText export = ExportText.Load("gate-b.ndjson");
+        export.ReplaceEverywhere("\"binderInfo\":\"implicit\"", "\"binderInfo\":\"default\"");
+        (_, _, JsonElement intact) = WithManifest(ExportText.FixturePath("gate-b.ndjson"), sha);
+
+        (int exit, _, JsonElement report) = WithManifest(export.Write(_dir, "binders.ndjson"), sha);
+
+        Assert.Equal(0, exit);
+        Assert.Equal(Admitted(intact), Admitted(report));
+    }
+
+    /// <summary>
+    /// A string literal's meaning depends on <c>String.ofList</c>, which the declaration need not
+    /// name. A certificate whose <c>String.ofList</c> differs from the base's has the literal's
+    /// declaration checked, not admitted.
+    /// </summary>
+    [Fact]
+    public void A_literal_is_admitted_only_with_the_same_string_constants_as_the_base()
+    {
+        string Write(string ofListType, string file)
+        {
+            string[] lines =
+            [
+                """{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"abc","version":"4.36.0"}}}""",
+                """{"in":1,"str":{"pre":0,"str":"String"}}""",
+                """{"in":2,"str":{"pre":1,"str":"ofList"}}""",
+                """{"in":3,"str":{"pre":0,"str":"s"}}""",
+                """{"il":1,"succ":0}""",
+                """{"ie":0,"sort":1}""",
+                """{"ie":1,"const":{"name":1,"us":[]}}""",
+                """{"ie":2,"strVal":"a"}""",
+                """{"ie":3,"forallE":{"binderInfo":"default","body":1,"name":0,"type":1}}""",
+                """{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}""",
+                $$$"""{"axiom":{"isUnsafe":false,"levelParams":[],"name":2,"type":{{{ofListType}}}}}""",
+                """{"def":{"all":[3],"hints":"abbrev","levelParams":[],"name":3,"safety":"safe","type":1,"value":2}}""",
+            ];
+            string path = Path.Combine(_dir, file);
+            File.WriteAllText(path, string.Join('\n', lines) + "\n");
+            return path;
+        }
+
+        string sha = WriteManifest(Write("1", "string-base.ndjson"));
+
+        (int same, _, JsonElement sameReport) = WithManifest(Write("1", "string-same.ndjson"), sha);
+        Assert.Equal(0, same);
+        Assert.Equal(3, Admitted(sameReport));
+
+        (int other, _, JsonElement otherReport) = WithManifest(Write("3", "string-other.ndjson"), sha);
+        Assert.Equal(0, other);
+        // String is admitted; String.ofList and s are checked.
+        Assert.Equal(1, Admitted(otherReport));
+    }
+
+    [Fact]
+    public void A_manifest_run_with_a_policy_still_judges_the_policy()
+    {
+        string sha = WriteManifest(BaseA);
+
+        (int exit, string output, JsonElement report) = WithManifest(ExportText.FixturePath("gate-b.ndjson"), sha,
+            "--target", "t_myax", "--allow-axioms", "propext,Quot.sound,Classical.choice");
+
+        Assert.Equal(3, exit);
+        Assert.StartsWith("VERDICT   refused", Cli.LastLine(output), StringComparison.Ordinal);
+        Assert.Equal(["myAx"], Cli.Strings(Cli.Target(report, "t_myax").GetProperty("disallowedAxioms")));
+    }
+
+    [Fact]
+    public void Manifest_entries_are_sorted_distinct_and_counted()
+    {
+        WriteManifest(BaseA);
+        JsonObject m = JsonNode.Parse(File.ReadAllText(Manifest))!.AsObject();
+        List<string> entries = [.. m["fingerprints"]!.AsArray().Select(e => e!.GetValue<string>())];
+
+        Assert.Equal(ManifestFile.Schema, m["schema"]!.GetValue<string>());
+        Assert.Equal(Fingerprinter.Scheme, m["fingerprintScheme"]!.GetValue<string>());
+        Assert.Equal(KernelIdentity.Value, m["kernel"]!.GetValue<string>());
+        Assert.Equal(entries.Count, m["count"]!.GetValue<int>());
+        Assert.Equal(entries.OrderBy(e => e, StringComparer.Ordinal), entries);
+        Assert.Equal(entries.Count, entries.Distinct().Count());
+    }
+}

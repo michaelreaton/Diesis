@@ -10,7 +10,7 @@ namespace Diesis.Cli;
 
 /// <summary>
 /// What a run of <c>--check-export</c> with gate options does besides checking: fingerprints,
-/// the policy on the named targets, and the reports.
+/// admission from a manifest, the policy on the named targets, and the reports.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -24,6 +24,7 @@ namespace Diesis.Cli;
 internal sealed class Gate
 {
     private readonly GateOptions _options;
+    private readonly ManifestFile? _manifest;
     private readonly string _exportPath;
     private ExportFile? _file;
     private Env? _env;
@@ -33,20 +34,52 @@ internal sealed class Gate
     private bool _haveCurrent;
     private readonly Stopwatch _fingerprintTime = new();
 
-    private Gate(GateOptions options, string exportPath)
+    private Gate(GateOptions options, ManifestFile? manifest, string exportPath)
     {
         _options = options;
+        _manifest = manifest;
         _exportPath = exportPath;
     }
 
+    /// <summary>Declarations admitted from the manifest without being checked.</summary>
+    public int AdmittedFromManifest { get; private set; }
+
     /// <summary>
-    /// Prepares the gate for a run. Returns null and an exit status when the run cannot go
-    /// ahead.
+    /// Loads and verifies the manifest, if any. Returns null and an exit status when the run
+    /// cannot go ahead.
     /// </summary>
     public static Gate? Prepare(GateOptions options, string exportPath, out int exit)
     {
         exit = CheckExport.ExitAccepted;
-        return new Gate(options, exportPath);
+        ManifestFile? manifest = null;
+        if (options.ManifestPath is { } manifestPath)
+        {
+            try
+            {
+                manifest = ManifestFile.Load(manifestPath, options.ManifestSha256!.Value);
+            }
+            catch (ManifestFile.RefusedException ex)
+            {
+                Console.WriteLine($"REFUSED   the manifest {manifestPath} cannot be used: {ex.Message}");
+                exit = CheckExport.ExitRefused;
+                WriteBareReport(options, CheckExport.ExitRefused, ex.Message);
+                return null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                exit = CheckExport.ReportNoInput(manifestPath, ex, Console.Error);
+                return null;
+            }
+        }
+
+        if (options.WriteManifestPath is not null)
+        {
+            // The identity must be known before anything is checked, so a run that cannot
+            // write the manifest it was asked for fails now and not after an hour.
+            _ = KernelIdentity.Value;
+        }
+
+        return new Gate(options, manifest, exportPath);
     }
 
     /// <summary>Called once the export is read and before anything is checked.</summary>
@@ -58,11 +91,15 @@ internal sealed class Gate
         _fingerprintTime.Start();
         _fingerprints = new Fingerprinter(file);
         _fingerprintTime.Stop();
+        if (_manifest is not null)
+            Console.WriteLine($"  manifest {_options.ManifestPath}: {_manifest.Entries.Count:N0} fingerprints, " +
+                              $"SHA-256 {_manifest.FileSha256.ToHex()}, written for {_manifest.ExportName}");
     }
 
     /// <summary>
-    /// Computes the declaration's fingerprint before it is checked. Returns false: the caller
-    /// checks every declaration.
+    /// Computes the declaration's fingerprint and, when the manifest lists it and it is a
+    /// definition, theorem, opaque constant or axiom, admits it without checking. True when it
+    /// was admitted; false when the caller must check it.
     /// </summary>
     public bool TryAdmit(ExportedDeclaration declaration)
     {
@@ -71,7 +108,37 @@ internal sealed class Gate
         _fingerprintTime.Stop();
         _haveCurrent = true;
 
-        return false;
+        if (_manifest is null || !_manifest.Entries.Contains(_current)) return false;
+
+        switch (declaration)
+        {
+            case ExportedAxiom ax:
+                _tc!.AdmitPreverified(ConstantKind.Axiom, ax.Name, ax.LevelParams, ax.Type, null, ReducibilityKind.Regular, null);
+                break;
+            case ExportedTheorem thm:
+                _tc!.AdmitPreverified(ConstantKind.Theorem, thm.Name, thm.LevelParams, thm.Type, thm.Value, ReducibilityKind.Regular, null);
+                break;
+            case ExportedDefinition def:
+                _tc!.AdmitPreverified(ConstantKind.Definition, def.Name, def.LevelParams, def.Type, def.Value,
+                    def.Hints.Kind switch
+                    {
+                        ReducibilityHintKind.Opaque => ReducibilityKind.Opaque,
+                        ReducibilityHintKind.Abbrev => ReducibilityKind.Abbrev,
+                        _ => ReducibilityKind.Regular,
+                    },
+                    def.Hints.Kind == ReducibilityHintKind.Regular ? def.Hints.Height : null);
+                break;
+            case ExportedOpaque op:
+                _tc!.AdmitPreverified(ConstantKind.Opaque, op.Name, op.LevelParams, op.Type, op.Value, ReducibilityKind.Opaque, null);
+                break;
+            default:
+                // Inductive and quotient declarations are always checked: the kernel derives
+                // its recursors and reduction rules from them, and that is not skipped.
+                return false;
+        }
+
+        AdmittedFromManifest++;
+        return true;
     }
 
     /// <summary>Called after a declaration has been admitted, checked or not.</summary>
@@ -99,7 +166,7 @@ internal sealed class Gate
 
     /// <summary>
     /// Judges the policy, prints the gate report and the verdict line, writes the JSON report
-    /// when asked, and returns the exit status.
+    /// and the manifest when asked, and returns the exit status.
     /// </summary>
     public int Conclude(int kernelExit, string kernelLine, int checkedCount, int assumed, int failed, int declined, int notReached)
     {
@@ -113,6 +180,9 @@ internal sealed class Gate
         Console.WriteLine("Gate");
         Console.WriteLine($"  fingerprints {Fingerprinter.Scheme}: {_fingerprints!.RecordedCount:N0} names, " +
                           $"{_fingerprintTime.Elapsed.TotalSeconds:F1}s");
+        if (_manifest is not null)
+            Console.WriteLine($"  manifest: {AdmittedFromManifest:N0} declarations admitted without checking, " +
+                              $"{checkedCount + assumed:N0} checked");
 
         if (judged)
         {
@@ -232,14 +302,32 @@ internal sealed class Gate
             Console.WriteLine("  policy not judged: the kernel did not accept every declaration");
         }
 
+        // The manifest records only what this run checked, and only when it accepted the file.
+        Fingerprint? written = null;
         string exportSha = "";
-        if (_options.JsonPath is not null)
+        if (_options.WriteManifestPath is not null || _options.JsonPath is not null)
             exportSha = FileDigest.Of(_exportPath).ToHex();
+        if (_options.WriteManifestPath is { } manifestOut)
+        {
+            if (kernelExit == CheckExport.ExitAccepted)
+            {
+                written = ManifestFile.Write(manifestOut, _fingerprints.RecordedDeclarations(),
+                    Path.GetFileName(_exportPath), exportSha, file.Metadata.LeanVersion);
+                Console.WriteLine($"  manifest written to {manifestOut}: {_fingerprints.RecordedDeclarations().Count:N0} fingerprints, SHA-256 {written.Value.ToHex()}");
+            }
+            else
+            {
+                Console.WriteLine("  manifest not written: the kernel did not accept every declaration");
+            }
+        }
+
         int exit = kernelExit;
         string line = kernelLine;
         if (judged)
         {
-            const string counted = "every declaration was checked";
+            string counted = _manifest is null
+                ? "every declaration was checked"
+                : $"{checkedCount + assumed:N0} declarations checked and {AdmittedFromManifest:N0} admitted from the manifest {_manifest.FileSha256.ToHex()}";
             if (failures.Count > 0)
             {
                 exit = CheckExport.ExitRefused;
@@ -255,7 +343,7 @@ internal sealed class Gate
 
         if (_options.JsonPath is { } jsonPath)
         {
-            WriteJson(jsonPath, exit, file, exportSha, checkedCount, assumed, failed, declined, notReached, targets, allowed, failures, judged);
+            WriteJson(jsonPath, exit, file, exportSha, checkedCount, assumed, failed, declined, notReached, targets, allowed, failures, written, judged);
             _options.ReportWritten = true;
         }
 
@@ -309,7 +397,7 @@ internal sealed class Gate
         string path, int exit, ExportFile file, string exportSha,
         int checkedCount, int assumed, int failed, int declined, int notReached,
         List<TargetResult> targets, List<AllowedResult> allowed, List<string> failures,
-        bool judged)
+        Fingerprint? written, bool judged)
     {
         using FileStream stream = File.Create(path);
         using var w = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true });
@@ -331,10 +419,25 @@ internal sealed class Gate
         w.WriteNumber("total", file.Declarations.Count);
         w.WriteNumber("checked", checkedCount);
         w.WriteNumber("assumedAxiomsChecked", assumed);
+        w.WriteNumber("admittedFromManifest", AdmittedFromManifest);
         w.WriteNumber("failed", failed);
         w.WriteNumber("declined", declined);
         w.WriteNumber("notReached", notReached);
         w.WriteEndObject();
+        if (_manifest is not null)
+        {
+            w.WriteStartObject("manifest");
+            w.WriteString("path", _options.ManifestPath);
+            w.WriteString("sha256", _manifest.FileSha256.ToHex());
+            w.WriteNumber("entries", _manifest.Entries.Count);
+            w.WriteEndObject();
+        }
+        else
+        {
+            w.WriteNull("manifest");
+        }
+        if (written is { } m)
+            w.WriteString("manifestWritten", m.ToHex());
         if (_options.AllowedAxioms is null)
         {
             w.WriteNull("allowedAxioms");
@@ -388,8 +491,8 @@ internal sealed class Gate
     public const string ReportSchema = "diesis-gate-report-1";
 
     /// <summary>
-    /// The JSON report of a run that ended before the gate judged it: an export that cannot
-    /// be read or is not well formed, a resource stop or a
+    /// The JSON report of a run that ended before the gate judged it: a manifest that cannot
+    /// be used, an export that cannot be read or is not well formed, a resource stop or a
     /// fault in the checker. Asking for a report always leaves one that matches the exit
     /// status, so a report from an earlier run is never mistaken for this run's.
     /// </summary>

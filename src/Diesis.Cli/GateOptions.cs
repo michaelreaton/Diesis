@@ -19,8 +19,8 @@ public enum ExpectedKind
 }
 
 /// <summary>
-/// The options of <c>--check-export</c> after the file name: the targets, the policy and the
-/// report. With none of them a run is a plain check, unchanged.
+/// The options of <c>--check-export</c> after the file name: the targets, the policy, the
+/// report, and the manifest. With none of them a run is a plain check, unchanged.
 /// </summary>
 public sealed class GateOptions
 {
@@ -46,6 +46,9 @@ public sealed class GateOptions
 
     /// <summary>Set once the JSON report for this run has been written.</summary>
     internal bool ReportWritten { get; set; }
+    public string? WriteManifestPath { get; private set; }
+    public string? ManifestPath { get; private set; }
+    public Fingerprint? ManifestSha256 { get; private set; }
 
     /// <summary>Whether any option asks for more than a plain check.</summary>
     public bool HasPolicy => Targets.Count > 0 || AllTheorems || AllowedAxioms is not null;
@@ -53,7 +56,8 @@ public sealed class GateOptions
     public const string Usage =
         "       diesis --check-export <export.ndjson> [--target NAME]... [--all-theorems]\n" +
         "              [--expect-kind NAME=KIND]... [--expect-statement NAME=SHA256]...\n" +
-        "              [--allow-axioms NAME[=SHA256][,NAME[=SHA256]]...] [--json PATH]";
+        "              [--allow-axioms NAME[=SHA256][,NAME[=SHA256]]...] [--json PATH]\n" +
+        "              [--write-manifest PATH | --manifest PATH --manifest-sha256 SHA256]";
 
     /// <summary>Parses the options; on a usage error writes it and returns null.</summary>
     public static GateOptions? Parse(ReadOnlySpan<string> args, TextWriter error)
@@ -120,11 +124,29 @@ public sealed class GateOptions
                 case "--json":
                     o.JsonPath = value;
                     break;
+                case "--write-manifest":
+                    o.WriteManifestPath = value;
+                    break;
+                case "--manifest":
+                    o.ManifestPath = value;
+                    break;
+                case "--manifest-sha256":
+                    if (!Fingerprint.TryParseHex(value, out Fingerprint sha))
+                        return Fail(error, $"--manifest-sha256 needs 64 hexadecimal digits, not '{value}'");
+                    o.ManifestSha256 = sha;
+                    break;
                 default:
                     return Fail(error, $"unknown option '{option}'");
             }
         }
 
+        if (o.ManifestPath is not null && o.WriteManifestPath is not null)
+            return Fail(error, "--manifest and --write-manifest cannot be combined: a manifest lists only what its own run checked");
+        if (o.ManifestSha256 is not null && o.ManifestPath is null)
+            return Fail(error, "--manifest-sha256 needs --manifest");
+        if (o.ManifestPath is not null && o.ManifestSha256 is null)
+            return Fail(error, "--manifest needs --manifest-sha256: the manifest is trusted, so the gate must pin it" +
+                               ManifestFile.DescribeHash(o.ManifestPath));
         return o;
     }
 

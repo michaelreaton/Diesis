@@ -61,7 +61,7 @@ public static class CheckExport
     /// <summary>
     /// Refused by the gate's policy: the kernel accepted every declaration, but a target is
     /// missing, is of another kind, states something else or depends on an axiom that is not
-    /// allowed. Produced only when gate options are
+    /// allowed; or the manifest given cannot be used. Produced only when gate options are
     /// given, never by a plain check, and never to be read as accepted.
     /// </summary>
     public const int ExitRefused = 3;
@@ -796,7 +796,8 @@ public static class CheckExport
             {
                 BeforeDeclarationForTesting?.Invoke(declarationName);
 
-                // The gate fingerprints every declaration before the kernel checks it.
+                // A declaration the manifest vouches for is admitted without its check; every
+                // other one goes to the kernel below.
                 if (gate is not null && gate.TryAdmit(decl)) { }
                 else switch (decl)
                 {
@@ -1138,7 +1139,7 @@ public static class CheckExport
 
         sw.Stop();
 
-        int total = assumed + checkedOk + failed + budget;
+        int total = assumed + checkedOk + failed + budget + (gate?.AdmittedFromManifest ?? 0);
         Console.WriteLine($"Checked   {checkedOk,7:N0}   definitions, theorems, opaques and quotient constants verified");
         Console.WriteLine($"Assumed   {assumed,7:N0}   axioms, admitted once their type was checked");
         Console.WriteLine($"Failed    {failed,7:N0}");

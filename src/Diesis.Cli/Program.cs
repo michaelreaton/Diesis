@@ -35,7 +35,7 @@ public static class Program
 
         if (args.Length > 2 && args[0] == "--check-export")
         {
-            // Gate options: targets, an axiom policy, a JSON report. A plain check
+            // Gate options: targets, an axiom policy, a JSON report, a manifest. A plain check
             // takes none and is unchanged.
             if (GateOptions.Parse(args.AsSpan(2), Console.Error) is not { } gate)
             {
