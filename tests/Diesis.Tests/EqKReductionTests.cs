@@ -244,4 +244,68 @@ public sealed class EqKReductionTests
         // Stuck, and it must stay stuck.
         Assert.NotEqual(f.C("m"), f.Tc.Whnf(applied));
     }
+
+    /// <summary>
+    /// K is applied to the major premise as it is written, before it is normalised.
+    /// </summary>
+    /// <remarks>
+    /// The proof here is <c>Nat.rec (motive := fun _ => x = x) h (fun _ ih => ih) n</c>, which
+    /// reduces to <c>h</c> only after <c>n</c> recursor steps. Its type is <c>x = x</c> without
+    /// any of them, so K needs none: as in Lean's <c>inductive_reduce_rec</c>, the type decides
+    /// it and the proof is never reduced.
+    /// </remarks>
+    [Fact]
+    public void K_is_applied_before_the_major_premise_is_normalised()
+    {
+        var f = new Fixture();
+        AddEq(f);
+        ExprArena a = f.Arena;
+
+        f.Tc.MotiveUniverse = f.N("w");
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("Nat"), [], f.Type0, 0, 0,
+            [
+                new ConstructorDecl(f.Sub("Nat", "zero"), f.C("Nat")),
+                new ConstructorDecl(f.Sub("Nat", "succ"), a.Forall(f.N("_"), f.C("Nat"), f.C("Nat"))),
+            ]),
+            f.Sub("Nat", "rec"));
+        f.Tc.SetNatOps(new NatOps
+        {
+            Zero = f.Sub("Nat", "zero"),
+            Succ = f.Sub("Nat", "succ"),
+            BoolTrue = f.N("Bool.true"),
+            BoolFalse = f.N("Bool.false"),
+        });
+        f.Tc.SetLiteralTypes(f.N("Nat"), f.N("String"));
+
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("A"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("x"), [], f.C("A"), null);
+
+        LevelId one = f.Levels.Literal(1);
+        ExprId eqA = a.Const(f.N("Eq"), [one]);
+        ExprId xEqX = a.App(a.App(a.App(eqA, f.C("A")), f.C("x")), f.C("x"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("h"), [], xEqX, null);
+
+        ExprId motiveType = a.Forall(f.N("b"), f.C("A"),
+            a.Forall(f.N("hh"), a.App(a.App(a.App(eqA, f.C("A")), f.C("x")), a.BVar(0)), f.Type0));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("M"), [], motiveType, null);
+        ExprId refl = a.App(a.App(a.Const(f.Sub("Eq", "refl"), [one]), f.C("A")), f.C("x"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("m"), [],
+            a.App(a.App(f.C("M"), f.C("x")), refl), null);
+
+        // slow := Nat.rec (motive := fun _ => x = x) h (fun _ ih => ih) 10^7
+        ExprId natRec = a.Const(f.Sub("Nat", "rec"), [LevelArena.Zero]);
+        ExprId slow = a.App(a.App(a.App(a.App(natRec,
+            a.Lam(f.N("_"), f.C("Nat"), xEqX)),
+            f.C("h")),
+            a.Lam(f.N("_"), f.C("Nat"), a.Lam(f.N("ih"), xEqX, a.BVar(0)))),
+            a.NatLit(10_000_000UL));
+
+        ExprId rec = a.Const(f.Sub("Eq", "rec"), [one, one]);
+        ExprId applied = a.App(a.App(a.App(a.App(a.App(a.App(
+            rec, f.C("A")), f.C("x")), f.C("M")), f.C("m")), f.C("x")), slow);
+
+        f.Tc.ResetFuel(200_000);
+        Assert.Equal(f.C("m"), f.Tc.Whnf(applied));
+    }
 }

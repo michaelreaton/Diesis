@@ -321,64 +321,7 @@ public sealed partial class TypeChecker
     {
         _fuel = fuel;
         _traverseBase = Subst.TraverseSteps;
-        LongestNatChainThisDeclaration = 0;
-        NatExpansionsThisDeclaration = 0;
-        ReductionsDeclinedThisDeclaration = 0;
     }
-
-    /// <summary>
-    /// How many times, in this declaration, a guard left a numeral unreduced or a comparison
-    /// unfinished.
-    /// </summary>
-    /// <remarks>
-    /// Declining to reduce is sound for an acceptance: it can only make two terms look
-    /// different, never the same. It is not sound for a rejection. A declaration that fails
-    /// after one of these guards has fired has not been shown to be wrong, only not shown to
-    /// be right, and whoever reports the verdict has to say so. This count is how they know.
-    /// </remarks>
-    public long ReductionsDeclinedThisDeclaration { get; internal set; }
-
-    /// <summary>How many times this declaration has rewritten a numeral one constructor deep.</summary>
-    /// <remarks>
-    /// The opposite direction from <see cref="LongestNatChainThisDeclaration"/>, and the one that
-    /// drives the four declarations that never finish: iota expands a numeral major premise to
-    /// <c>succ (n-1)</c>, reduces, and meets the next numeral. Counted per declaration because
-    /// "consecutive" has no meaning across a recursion that reduces other things in between.
-    /// </remarks>
-    public long NatExpansionsThisDeclaration { get; internal set; }
-
-    /// <summary>The most such rewrites any <i>accepted</i> declaration needed.</summary>
-    public long NatExpansionsAccepted { get; private set; }
-
-    /// <inheritdoc cref="NatExpansionsAccepted"/>
-    public NameId NatExpansionsAcceptedName { get; private set; }
-
-    /// <summary>The longest run of successors this declaration has walked one at a time.</summary>
-    /// <remarks>
-    /// <para>
-    /// The quantity a guard on unary expansion has to bound, and it is <b>not</b> the size of the
-    /// numeral. Expanding a numeral one constructor deep is a single cheap step whatever its
-    /// value; what costs is doing it again and again on the result. `Int64.toBitVec_maxValue` is
-    /// an accepted declaration that expands 27,670,116,110,564,327,423 — larger than 2^64 — and
-    /// then resolves immediately, so a cap on the value would reject it for no reason.
-    /// </para>
-    /// <para>
-    /// That is why the cap guessed at ten million broke 4,031 declarations: it bounded the value,
-    /// which is uncorrelated with the work. The chain length is the work.
-    /// </para>
-    /// </remarks>
-    public long LongestNatChainThisDeclaration { get; internal set; }
-
-    /// <summary>The longest such run in any <i>accepted</i> declaration.</summary>
-    /// <remarks>
-    /// The number a cap must clear. Without it the only evidence available is the longest chain
-    /// overall, which is dominated by the declarations that never finish and therefore says
-    /// nothing about what real proofs need.
-    /// </remarks>
-    public long LongestNatChainAccepted { get; private set; }
-
-    /// <inheritdoc cref="LongestNatChainAccepted"/>
-    public NameId LongestNatChainAcceptedName { get; private set; }
 
     private long _traverseBase;
 
@@ -419,18 +362,6 @@ public sealed partial class TypeChecker
             SecondTraverseStepsAccepted = used;
             SecondTraverseStepsAcceptedName = name;
         }
-
-        if (LongestNatChainThisDeclaration > LongestNatChainAccepted)
-        {
-            LongestNatChainAccepted = LongestNatChainThisDeclaration;
-            LongestNatChainAcceptedName = name;
-        }
-
-        if (NatExpansionsThisDeclaration > NatExpansionsAccepted)
-        {
-            NatExpansionsAccepted = NatExpansionsThisDeclaration;
-            NatExpansionsAcceptedName = name;
-        }
     }
 
     /// <summary>
@@ -467,6 +398,7 @@ public sealed partial class TypeChecker
     {
         EmptyCache(ref _whnfCache);
         EmptyCache(ref _defEqCache);
+        _argumentFailures.Clear();
     }
 
     private void Burn()
@@ -609,6 +541,16 @@ public sealed partial class TypeChecker
                 // since unfolding a definition can expose a redex for the others.
                 ExprId core = WhnfCore(e);
 
+                // Arithmetic on numerals belongs here and not in WhnfCore: it normalises
+                // its operands in full, which the comparison of two terms must be able to
+                // avoid.
+                if (TryNatOp(core, out ExprId computed))
+                {
+                    PrepareCacheInsert(ref _whnfCache, ref _maxWhnfCacheEntries);
+                    _whnfCache[start.Value] = computed;
+                    return computed;
+                }
+
                 if (!TryUnfoldHead(core, out ExprId unfolded))
                 {
                     PrepareCacheInsert(ref _whnfCache, ref _maxWhnfCacheEntries);
@@ -631,9 +573,10 @@ public sealed partial class TypeChecker
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Beta, zeta, iota, projection, quotient and literal computation. Delta is deliberately
-    /// the only rule left out, because it is the one that has to be applied lazily — which is
-    /// what the outer <see cref="Whnf"/> loop does.
+    /// Beta, zeta, iota, projection and quotient, as Lean's <c>whnf_core</c>. Delta is left
+    /// out because it is the one that has to be applied lazily — which is what the outer
+    /// <see cref="Whnf"/> loop does — and so is numeral arithmetic, which normalises its
+    /// operands in full.
     /// </para>
     /// <para>
     /// That split is load-bearing, and getting it wrong is invisible from the outside. When
@@ -647,7 +590,11 @@ public sealed partial class TypeChecker
     /// recursing down the function position.
     /// </para>
     /// </remarks>
-    private ExprId WhnfCore(ExprId e)
+    /// <param name="cheapProj">
+    /// Reduce what a projection projects without delta as well, so that <c>a.i</c> stays as
+    /// it is unless <c>a</c> is already a constructor application up to the other rules.
+    /// </param>
+    private ExprId WhnfCore(ExprId e, bool cheapProj = false)
     {
         WhnfCoreCalls++;
 
@@ -707,7 +654,7 @@ public sealed partial class TypeChecker
                     // Class methods are exactly this shape: unfolding `LE.le Nat inst a b`
                     // gives `inst.1 a b`, and reducing only whole-term projections leaves that
                     // stuck forever — so every instance method stayed opaque.
-                    if (_a.Kind(head) == ExprKind.Proj && TryProj(head, out ExprId field))
+                    if (_a.Kind(head) == ExprKind.Proj && TryProj(head, out ExprId field, cheapProj))
                     {
                         e = Rebuild(field, in spine, 0);
                         progressed = true;
@@ -722,9 +669,8 @@ public sealed partial class TypeChecker
             // The remaining non-delta rules. Each inspects the head of the spine, so they run
             // after beta rather than instead of it.
             if (TryIota(e, out ExprId reduced)) { e = reduced; continue; }
-            if (TryProj(e, out ExprId projected)) { e = projected; continue; }
+            if (TryProj(e, out ExprId projected, cheapProj)) { e = projected; continue; }
             if (TryQuot(e, out ExprId quotient)) { e = quotient; continue; }
-            if (TryNatOp(e, out ExprId computed)) { e = computed; continue; }
 
             return e;
         }
@@ -985,6 +931,21 @@ public sealed partial class TypeChecker
         return result;
     }
 
+    /// <summary>
+    /// Compares an argument's type with the domain it is passed to. An argument of the form
+    /// <c>eagerReduce _ _</c> switches on eager arithmetic for the duration.
+    /// </summary>
+    private bool ArgumentTypeMatches(ExprId argument, ExprId actual, ExprId expected)
+    {
+        if (EagerReduce.IsAnonymous || _eagerReduce
+            || !IsConstant(SpineHead(argument, out int argCount), EagerReduce) || argCount != 2)
+            return IsDefEq(actual, expected);
+
+        _eagerReduce = true;
+        try { return IsDefEq(actual, expected); }
+        finally { _eagerReduce = false; }
+    }
+
     private ExprId InferCore(ExprId e)
     {
         InferCoreCalls++;
@@ -1044,7 +1005,7 @@ public sealed partial class TypeChecker
                     {
                         ExprId expected = InstantiateRev(_a.BindingDomain(cur), applied);
                         ExprId actual = Infer(spine[i]);
-                        if (!IsDefEq(actual, expected))
+                        if (!ArgumentTypeMatches(spine[i], actual, expected))
                             throw new TypeCheckException(
                                 $"Argument {i} has the wrong type.", _a, expected, actual);
 
@@ -1201,12 +1162,15 @@ public sealed partial class TypeChecker
         if (x == y) return true;
 
         // Both answers are cached. A negative is as final as a positive here, because
-        // IsDefEqCore does the whole job — congruence, unfolding and the normalization
-        // fallback — before returning, and the cache is discarded whenever the environment
-        // grows. Caching only positives was measured and changed nothing while costing about
+        // IsDefEqCore applies every rule it has before returning, and the cache is discarded
+        // whenever the environment grows. Lean's kernel caches only positive answers here;
+        // a cached negative can only repeat an answer this kernel has already given. Caching only positives was measured and changed nothing while costing about
         // a sixth of throughput.
         var key = (x.Value, y.Value);
-        if (_defEqCache.TryGetValue(key, out bool cached))
+        // A negative answer is kept only for the mode it was found in: eager arithmetic
+        // decides some comparisons differently, so a negative from one mode says nothing
+        // about the other. Negatives found in eager mode, which is rare, are not kept.
+        if (_defEqCache.TryGetValue(key, out bool cached) && (cached || !_eagerReduce))
         {
             DefEqCacheHits++;
             return cached;
@@ -1215,8 +1179,12 @@ public sealed partial class TypeChecker
         DefEqCacheMisses++;
 
         bool result = IsDefEqCore(x, y);
-        PrepareCacheInsert(ref _defEqCache, ref _maxDefEqCacheEntries);
-        _defEqCache[key] = result;
+        if (result || !_eagerReduce)
+        {
+            PrepareCacheInsert(ref _defEqCache, ref _maxDefEqCacheEntries);
+            _defEqCache[key] = result;
+        }
+
         return result;
     }
 
@@ -1260,109 +1228,6 @@ public sealed partial class TypeChecker
     /// <inheritdoc cref="AllocEnsureSort"/>
     public long AllocHeight { get; private set; }
 
-    private bool IsDefEqBody(ExprId x, ExprId y)
-    {
-        x = WhnfCore(x);
-        y = WhnfCore(y);
-        if (x == y) return true;
-
-        if (TryDefEqNatAddLiteralTails(x, y))
-            return true;
-
-        ExprKind kx = _a.Kind(x), ky = _a.Kind(y);
-
-        if (kx == ExprKind.Sort && ky == ExprKind.Sort)
-            return _lv.Equiv(_a.SortLevel(x), _a.SortLevel(y));
-
-        if (kx == ExprKind.ForallE && ky == ExprKind.ForallE)
-            return IsDefEqBinder(x, y);
-
-        if (kx == ExprKind.Lam && ky == ExprKind.Lam)
-            return IsDefEqBinder(x, y);
-
-        // Eta: `fun x => f x` and `f` are the same function.
-        if (kx == ExprKind.Lam && ky != ExprKind.Lam && TryEtaExpand(y, out ExprId etaY))
-            return IsDefEq(x, etaY);
-        if (ky == ExprKind.Lam && kx != ExprKind.Lam && TryEtaExpand(x, out ExprId etaX))
-            return IsDefEq(etaX, y);
-
-        if (kx == ExprKind.Lit && ky == ExprKind.Lit)
-            return LiteralsEqual(_a.Literal(x), _a.Literal(y));
-
-        // A literal and a constructor application denote the same number, so one side is
-        // rewritten a single constructor deep to let the comparison proceed.
-        if (kx == ExprKind.Lit && ky != ExprKind.Lit && TryExpandNatLit(x, out ExprId expandedX))
-            return IsDefEq(expandedX, y);
-        if (ky == ExprKind.Lit && kx != ExprKind.Lit && TryExpandNatLit(y, out ExprId expandedY))
-            return IsDefEq(x, expandedY);
-
-        // The same, for string literals, which denote `String.mk` applied to a list of chars.
-        if (kx == ExprKind.Lit && ky != ExprKind.Lit && TryExpandStrLit(x, out ExprId strX))
-            return IsDefEq(strX, y);
-        if (ky == ExprKind.Lit && kx != ExprKind.Lit && TryExpandStrLit(y, out ExprId strY))
-            return IsDefEq(x, strY);
-
-        // Two projections of the same field are equal when their targets are.
-        //
-        // Necessary because a stuck projection is a normal form: `(t).0 a` cannot reduce
-        // until `t` becomes a constructor application, and if `t` recurses on an opaque
-        // variable it never will. Two such terms then meet with projections at the head,
-        // where the only remaining question is whether the targets agree — and the atom
-        // comparison, which handles sorts, constants and literals, reported them unequal.
-        //
-        // Recursing on the target is safe: it is a strict subterm, so this terminates.
-        if (kx == ExprKind.Proj && ky == ExprKind.Proj
-            && _a.ProjStruct(x) == _a.ProjStruct(y)
-            && _a.ProjIndex(x) == _a.ProjIndex(y)
-            && IsDefEq(_a.ProjExpr(x), _a.ProjExpr(y)))
-            return true;
-
-        // Structure eta, in whichever direction has the constructor application.
-        if (TryStructEta(x, y, out ExprId etaStructY)) return IsDefEq(x, etaStructY);
-        if (TryStructEta(y, x, out ExprId etaStructX)) return IsDefEq(etaStructX, y);
-
-        // Structure eta in the degenerate case, where there is no constructor application to
-        // trigger the rule above because the structure has no fields to build one from.
-        if (IsDefEqUnitLike(x, y)) return true;
-
-        // Any two proofs of the same proposition are equal. Checked late because it needs
-        // inference, which is not free.
-        if (IsProofIrrelevantlyEqual(x, y)) return true;
-
-        if (IsDefEqSpine(x, y)) return true;
-
-        // Last resort: normalize both sides fully and compare.
-        //
-        // Lazy delta chooses which side to unfold, by definition height. That heuristic is
-        // what keeps ordinary comparisons cheap, but it is a heuristic: on a long chain of
-        // class projections and instances it can walk one side past the point where the two
-        // would have met. Falling back to plain weak head normalization costs nothing when
-        // the fast path already succeeded, and it is sound because whnf preserves
-        // definitional equality.
-        //
-        // Bounded, because the fallback re-enters the comparison it is backing up.
-        if (_fallbackDepth >= MaxFallbackDepth)
-        {
-            ReductionsDeclinedThisDeclaration++;
-        }
-        else
-        {
-            _fallbackDepth++;
-            try
-            {
-                ExprId fx = Whnf(x);
-                ExprId fy = Whnf(y);
-                if (fx != x || fy != y)
-                    return IsDefEq(fx, fy);
-            }
-            finally { _fallbackDepth--; }
-        }
-
-        return false;
-    }
-
-    private int _fallbackDepth;
-
     /// <summary>Reusable buffer for the reversed beta-reduction argument window.</summary>
     private readonly List<ExprId> _betaArgs = [];
 
@@ -1384,18 +1249,6 @@ public sealed partial class TypeChecker
     }
 
     private readonly List<ExprId> _revArgs = [];
-    /// <summary>
-    /// How deep the normalize-both-sides fallback may nest. Settable so it can be switched
-    /// off and the difference measured.
-    /// </summary>
-    /// <remarks>
-    /// The fallback is bounded in <i>depth</i>, but one invocation is unbounded in <i>cost</i>:
-    /// normalizing `Nat.add 2^31 x` for opaque `x` cannot use the literal acceleration, so it
-    /// unfolds into structural recursion and walks 2^31 successors. Whether that is what the
-    /// four exhausted declarations are paying for is a question this setting answers.
-    /// </remarks>
-    public int MaxFallbackDepth { get; set; } = 4;
-
     private bool IsDefEqBinder(ExprId x, ExprId y)
     {
         ExprId dx = _a.BindingDomain(x), dy = _a.BindingDomain(y);
@@ -1432,22 +1285,6 @@ public sealed partial class TypeChecker
             : a.AsBigInteger() == b.AsBigInteger();
     }
 
-    private bool IsProofIrrelevantlyEqual(ExprId x, ExprId y)
-    {
-        ProofIrrelevanceChecks++;
-
-        ExprId tx, ty;
-        try
-        {
-            tx = Infer(x);
-            ty = Infer(y);
-        }
-        catch (TypeCheckException) { return false; }
-
-        if (!IsProp(tx)) return false;
-        return IsDefEq(tx, ty);
-    }
-
     private bool IsProp(ExprId type)
     {
         try
@@ -1458,140 +1295,11 @@ public sealed partial class TypeChecker
         catch (TypeCheckException) { return false; }
     }
 
-    /// <summary>
-    /// Compares two application spines, unfolding definitions only when it must.
-    /// </summary>
-    /// <remarks>
-    /// Lazy delta: when both heads are constants, unfold the taller one first. Unfolding both
-    /// eagerly is the classic performance cliff, and when the heads are the same constant it
-    /// is usually cheaper to compare arguments than to unfold at all.
-    /// </remarks>
-    private bool IsDefEqSpine(ExprId x, ExprId y)
-    {
-        bool unfolded = false;
-
-        while (true)
-        {
-            Burn();
-
-            using Spine ax = SpineOf(x);
-            using Spine ay = SpineOf(y);
-            ExprId hx = ax.Head;
-            ExprId hy = ay.Head;
-
-            bool cx = _a.Kind(hx) == ExprKind.Const;
-            bool cy = _a.Kind(hy) == ExprKind.Const;
-
-            if (cx && cy && _a.ConstName(hx) == _a.ConstName(hy) && ax.Count == ay.Count)
-            {
-                // Same head: try congruence before unfolding anything.
-                if (LevelsEquiv(_a.ConstLevels(hx), _a.ConstLevels(hy)) && ArgsDefEq(ax, ay))
-                    return true;
-            }
-
-            ConstantInfo? dx = cx ? _env.Find(_a.ConstName(hx)) : null;
-            ConstantInfo? dy = cy ? _env.Find(_a.ConstName(hy)) : null;
-
-            bool canX = dx is not null && dx.IsDeltaCandidate;
-            bool canY = dy is not null && dy.IsDeltaCandidate;
-
-            if (!canX && !canY)
-            {
-                // A numeral can still meet a constructor here. Delta unfolding routinely
-                // produces one — `OfNat.ofNat Nat 0 (instOfNatNat 0)` reduces to the literal
-                // 0, which then has to meet `Nat.zero`. The expansion in IsDefEqCore does not
-                // help, because once lazy delta has entered this loop it never returns there.
-                if (_a.Kind(hx) == ExprKind.Lit && _a.Kind(hy) != ExprKind.Lit
-                    && TryExpandNatLit(hx, out ExprId litX))
-                    return IsDefEq(Rebuild(litX, in ax, 0), y);
-
-                if (_a.Kind(hy) == ExprKind.Lit && _a.Kind(hx) != ExprKind.Lit
-                    && TryExpandNatLit(hy, out ExprId litY))
-                    return IsDefEq(x, Rebuild(litY, in ay, 0));
-
-                // Unfolding can turn a constant into a binder — `Not p` becomes `p -> False`
-                // — and a binder is not an atom. Hand those back to the general comparison,
-                // which knows how to descend under them. Only after progress, so that a pair
-                // which never unfolded cannot bounce between the two functions forever; and
-                // the general comparison routes binders to IsDefEqBinder rather than back
-                // here, so the return trip is bounded.
-                if (unfolded && (IsCompound(hx) || IsCompound(hy)))
-                    return IsDefEqCore(x, y);
-
-                // Nothing left to unfold, so the heads decide it.
-                //
-                // The heads must be compared *directly* rather than by calling back into
-                // IsDefEq. Two distinct atoms — say two different free variables — would
-                // otherwise re-enter this same function with the same arguments and recur
-                // until the stack died, which is exactly what happened the first time.
-                if (ax.Count != ay.Count) return false;
-                if (!IsDefEqAtom(hx, hy)) return false;
-                return ArgsDefEq(ax, ay);
-            }
-
-            unfolded = true;
-
-            // Unfold the taller definition, so that the shorter one is not walked past.
-            bool unfoldX = !canY || (canX && dx!.Height >= dy!.Height);
-            if (unfoldX)
-                x = WhnfCore(Rebuild(InstantiateConstLevels(dx!, hx), in ax, 0));
-            else
-                y = WhnfCore(Rebuild(InstantiateConstLevels(dy!, hy), in ay, 0));
-
-            if (x == y) return true;
-        }
-    }
-
-    /// <summary>
-    /// Compares two irreducible heads without re-entering the spine comparison.
-    /// </summary>
-    /// <remarks>
-    /// Terminating by construction: every case either answers directly or reports inequality.
-    /// Nothing here recurses.
-    /// </remarks>
-    /// <summary>True when a head is a binder or projection rather than an atom.</summary>
-    private bool IsCompound(ExprId e)
-        => _a.Kind(e) is ExprKind.Lam or ExprKind.ForallE or ExprKind.LetE or ExprKind.Proj;
-
-    private bool IsDefEqAtom(ExprId x, ExprId y)
-    {
-        if (x == y) return true;
-
-        ExprKind k = _a.Kind(x);
-        if (k != _a.Kind(y)) return false;
-
-        return k switch
-        {
-            ExprKind.Sort => _lv.Equiv(_a.SortLevel(x), _a.SortLevel(y)),
-            ExprKind.Const => _a.ConstName(x) == _a.ConstName(y)
-                              && LevelsEquiv(_a.ConstLevels(x), _a.ConstLevels(y)),
-            ExprKind.Lit => LiteralsEqual(_a.Literal(x), _a.Literal(y)),
-
-            // A stuck projection is a normal form, and two of them are equal when they take
-            // the same field of equal targets. The target is a strict subterm, so this
-            // terminates.
-            ExprKind.Proj => _a.ProjStruct(x) == _a.ProjStruct(y)
-                             && _a.ProjIndex(x) == _a.ProjIndex(y)
-                             && IsDefEq(_a.ProjExpr(x), _a.ProjExpr(y)),
-
-            // Free and bound variables are interned, so distinct ids are distinct variables.
-            _ => false,
-        };
-    }
-
     private bool LevelsEquiv(ReadOnlySpan<LevelId> a, ReadOnlySpan<LevelId> b)
     {
         if (a.Length != b.Length) return false;
         for (int i = 0; i < a.Length; i++)
             if (!_lv.Equiv(a[i], b[i])) return false;
-        return true;
-    }
-
-    private bool ArgsDefEq(in Spine a, in Spine b)
-    {
-        if (a.Count != b.Count) return false;
-        for (int i = 0; i < a.Count; i++)
-            if (!IsDefEq(a[i], b[i])) return false;
         return true;
     }
 
@@ -1610,7 +1318,8 @@ public sealed partial class TypeChecker
         NameId[] levelParams,
         ExprId type,
         ExprId? value,
-        ReducibilityKind reducibility = ReducibilityKind.Regular)
+        ReducibilityKind reducibility = ReducibilityKind.Regular,
+        uint? hintHeight = null)
     {
         ArgumentNullException.ThrowIfNull(levelParams);
         ResetFuel(FuelPerDeclaration);
@@ -1660,7 +1369,11 @@ public sealed partial class TypeChecker
             }
 
             long a3 = GC.GetAllocatedBytesForCurrentThread();
-            uint height = value is { } hv ? _env.HeightOf(_a, type, hv) : _env.HeightOf(_a, type);
+            // The height only orders unfolding, so the one the declaration came with is used
+            // as it is: a wrong one can cost time, or leave a true equation undecided, and
+            // cannot make a false one hold.
+            uint height = hintHeight
+                ?? (value is { } hv ? _env.HeightOf(_a, type, hv) : _env.HeightOf(_a, type));
             AllocHeight += GC.GetAllocatedBytesForCurrentThread() - a3;
             long a4 = GC.GetAllocatedBytesForCurrentThread();
             var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
@@ -1724,8 +1437,8 @@ public sealed partial class TypeChecker
     /// <remarks>
     /// A low hit rate here would explain a term being reduced over and over. The whnf cache
     /// records only the term a caller asked about and its normal form — the intermediate steps
-    /// of the delta loop are not recorded, and <c>IsDefEqSpine</c> calls <c>WhnfCore</c> directly
-    /// and so never consults it at all.
+    /// of the delta loop are not recorded, and lazy delta in <see cref="IsDefEq"/> calls
+    /// <c>WhnfCore</c> directly and so never consults it at all.
     /// </remarks>
     public long WhnfCacheHits { get; private set; }
 
@@ -1794,6 +1507,7 @@ public sealed partial class TypeChecker
     {
         EmptyCache(ref _whnfCache);
         EmptyCache(ref _defEqCache);
+        _argumentFailures.Clear();
         EmptyCache(ref _inferCache);
         EmptyCache(ref _constLevelCache);
         _fvarTypes.Clear();

@@ -15,16 +15,21 @@ public enum ConstantKind : byte
     Recursor = 7,
 }
 
-/// <summary>Reduction hint, controlling how eagerly delta unfolds a definition.</summary>
+/// <summary>Reduction hint: the order in which lazy delta unfolds definitions.</summary>
+/// <remarks>
+/// A hint never forbids unfolding, as in Lean's kernel. When two definitions meet, an
+/// abbreviation is unfolded before a regular definition, a regular one before an opaque one,
+/// and of two regular ones the greater height first.
+/// </remarks>
 public enum ReducibilityKind : byte
 {
-    /// <summary>Never unfolded by delta.</summary>
+    /// <summary>Unfolded last.</summary>
     Opaque = 0,
 
-    /// <summary>Unfolded eagerly; height is treated as maximal.</summary>
+    /// <summary>Unfolded first.</summary>
     Abbrev = 1,
 
-    /// <summary>Unfolded by height order.</summary>
+    /// <summary>Unfolded by height, the greater first.</summary>
     Regular = 2,
 }
 
@@ -60,12 +65,13 @@ public sealed class ConstantInfo
     public ReducibilityKind Reducibility { get; }
 
     /// <summary>
-    /// One more than the greatest height among the constants this one references.
+    /// The height of a regular definition: the one its declaration states when it states one,
+    /// otherwise one more than the greatest height among the constants it references.
     /// </summary>
     /// <remarks>
-    /// Lazy delta unfolds the taller of two constants first. Unfolding both eagerly is the
-    /// classic performance cliff, and unfolding the shorter one first tends to walk past the
-    /// definition that would have exposed a mismatch.
+    /// Lazy delta unfolds the taller of two regular definitions first, and both at once when
+    /// they are equally tall. The height only orders unfolding: a wrong one can cost time, or
+    /// leave a true equation undecided, and cannot make a false one hold.
     /// </remarks>
     public uint Height { get; }
 

@@ -189,36 +189,28 @@ public sealed partial class TypeChecker
         if (rec is null || argCount < rec.Arity) return false;
 
         using Spine args = SpineOf(e);
-        ExprId major = Whnf(args[rec.MajorPosition]);
+        ExprId major = args[rec.MajorPosition];
 
-        // A recursor applied to a numeral must still compute, so the literal is rewritten
-        // one constructor deep first.
-        if (TryExpandNatLit(major, out ExprId expandedMajor)) major = Whnf(expandedMajor);
+        // K first, and on the major premise as it stands. For a type such as Eq there is one
+        // constructor and it has no fields, so any proof of `a = a` is the reflexivity proof
+        // whether or not it is written as one. Deciding that from the type means the proof
+        // itself is never normalised, and a proof need not have a normal form.
+        if (rec.IsK && TryCanonicalConstructor(rec, major, out ExprId canonical))
+            major = canonical;
+
+        major = Whnf(major);
+
+        // A numeral is rewritten one constructor deep and used as it is: normalising it
+        // again would fold it straight back into a numeral.
+        if (TryExpandNatLit(major, out ExprId expandedMajor)) major = expandedMajor;
         else if (TryExpandStrLit(major, out ExprId expandedStr)) major = Whnf(expandedStr);
 
-        // K-like reduction. For a subsingleton such as Eq there is exactly one constructor
-        // and no fields, so any proof of `a = a` is definitionally the reflexivity proof
-        // whether or not it is written as one. Without this, `Eq.rec` applied to an opaque
-        // hypothesis never computes, and a large fraction of real proofs stop dead.
-        // The only thing that should suppress K is the major premise *already* being a
-        // constructor application, which needs no rewriting. An earlier version also skipped
-        // when the major was a Const — but an opaque hypothesis is a Const, and that is
-        // precisely the case K exists to handle, so the rule never fired where it mattered.
-        if (rec.IsK && !IsConstructorApplication(major))
-        {
-            if (TryCanonicalConstructor(rec, args[rec.MajorPosition], out ExprId canonical))
-                major = canonical;
-        }
-
-        // Structure eta, applied to the major premise rather than to a comparison.
-        //
-        // A value of a single-constructor type is its own reassembly, so an opaque `u : Unit`
-        // is definitionally `PUnit.unit` and a recursor applied to it must still compute.
-        // Without this, `sizeOf u` for any structure-typed variable is stuck, and the whole
-        // sizeOf family of generated theorems fails.
-        if (!IsConstructorApplication(major)
+        // Structure eta on the major premise: a value of a structure type is its own
+        // reassembly, so a recursor applied to an opaque `u : Unit` still computes. Never
+        // for a proof.
+        else if (!IsConstructorApplication(major)
             && TryEtaExpandStructure(rec.InductiveName, major, out ExprId reassembled))
-            major = Whnf(reassembled);
+            major = reassembled;
 
         using Spine ctorArgs = SpineOf(major);
         ExprId ctorHead = ctorArgs.Head;

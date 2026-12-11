@@ -370,12 +370,12 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>Projection out of a literal constructor application selects the field.</summary>
-    internal bool TryProj(ExprId e, out ExprId result)
+    internal bool TryProj(ExprId e, out ExprId result, bool cheapProj = false)
     {
         result = default;
         if (_a.Kind(e) != ExprKind.Proj) return false;
 
-        ExprId inner = Whnf(_a.ProjExpr(e));
+        ExprId inner = cheapProj ? WhnfCore(_a.ProjExpr(e), cheapProj: true) : Whnf(_a.ProjExpr(e));
 
         // A string literal is a `String.mk` application in disguise. Without this, projecting
         // its field — which is how `String.toByteArray` reduces — is stuck on a normal form.

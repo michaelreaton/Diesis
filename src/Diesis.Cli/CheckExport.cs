@@ -354,10 +354,6 @@ public static class CheckExport
         return exit;
     }
 
-    private static string Undecided(string failure)
-        => "No verdict: a reduction guard stopped short in this declaration, and the check then " +
-           "failed with: " + failure;
-
     /// <summary>The verdict on a file the reader would not load.</summary>
     /// <remarks>
     /// A format this reader was not written against is declined: it may be a perfectly good
@@ -463,6 +459,8 @@ public static class CheckExport
             BoolFalse = file.Names.FromParts("Bool", "false"),
         });
 
+        tc.EagerReduce = file.Names.FromParts("eagerReduce");
+
         tc.SetStringOps(new StringOps
         {
             StringOfList = file.Names.FromParts("String", "ofList"),
@@ -497,30 +495,6 @@ public static class CheckExport
         {
             tc.MaxTraverseStepsPerDeclaration = workValue;
             Console.WriteLine($"  traversal steps per declaration set to {workValue:N0}");
-        }
-
-        // The two numeral guards, tunable for the same reason the traversal cap is: their right
-        // values are a property of the corpus, and finding them by rebuilding is how a ten-minute
-        // question becomes an hour.
-        if (Environment.GetEnvironmentVariable("DIESIS_EXPAND") is { } expText
-            && long.TryParse(expText, out long expValue) && expValue > 0)
-        {
-            tc.MaxNatExpansions = expValue;
-            Console.WriteLine($"  numeral expansions per declaration set to {expValue:N0}");
-        }
-
-        if (Environment.GetEnvironmentVariable("DIESIS_CHAIN") is { } chText
-            && long.TryParse(chText, out long chValue) && chValue > 0)
-        {
-            tc.MaxNatChain = chValue;
-            Console.WriteLine($"  successor run limit set to {chValue:N0}");
-        }
-
-        if (Environment.GetEnvironmentVariable("DIESIS_FALLBACK") is { } fbText
-            && int.TryParse(fbText, out int fbValue))
-        {
-            tc.MaxFallbackDepth = fbValue;
-            Console.WriteLine($"  normalize-both-sides fallback depth set to {fbValue}");
         }
 
         // Tracing drills into the two terms a failure reported, and rollback discards exactly
@@ -571,8 +545,6 @@ public static class CheckExport
         int rejected = 0, processed = 0;
         int nestedFamilies = 0;
         var budgetNames = new List<string>();
-        long worstChain = 0;
-        string worstChainDecl = "";
         int inductivesChecked = 0, unsupportedInductives = 0, certifiedNestedIota = 0;
         int recursorsMatched = 0, recursorsMismatched = 0;
         int recursorsDefEq = 0;
@@ -700,7 +672,8 @@ public static class CheckExport
                                 ReducibilityHintKind.Opaque => ReducibilityKind.Opaque,
                                 ReducibilityHintKind.Abbrev => ReducibilityKind.Abbrev,
                                 _ => ReducibilityKind.Regular,
-                            });
+                            },
+                            def.Hints.Kind == ReducibilityHintKind.Regular ? def.Hints.Height : null);
                         checkedOk++;
                         break;
 
@@ -877,23 +850,6 @@ public static class CheckExport
                     file.Declarations.Count);
                 budgetNames.Add(declarationName);
             }
-            catch (InductiveException ex) when (tc.ReductionsDeclinedThisDeclaration > 0)
-            {
-                budget++;
-                declarationVerdict = DeclarationVerdict.Budgeted;
-                firstProblems.ReportBudget(declarationName, Undecided(ex.Message), seen + 1, file.Declarations.Count);
-                budgetNames.Add(declarationName);
-            }
-            catch (TypeCheckException ex) when (tc.ReductionsDeclinedThisDeclaration > 0)
-            {
-                // The kernel stopped reducing somewhere in this declaration and the check then
-                // failed. That is not a proof that the declaration is wrong: the comparison
-                // that failed may be one the unfinished reduction would have settled.
-                budget++;
-                declarationVerdict = DeclarationVerdict.Budgeted;
-                firstProblems.ReportBudget(declarationName, Undecided(ex.Message), seen + 1, file.Declarations.Count);
-                budgetNames.Add(declarationName);
-            }
             catch (InductiveException ex)
             {
                 failed++;
@@ -974,16 +930,6 @@ public static class CheckExport
             long declDelta = GC.GetAllocatedBytesForCurrentThread() - declA0;
             if (isInductive) allocInductives += declDelta; else allocDriver += declDelta;
 
-            // Attribute the worst unary chain to the declaration that provoked it. The kernel
-            // can name the constant producing successors but not the proof that asked, and it
-            // is the latter that says whether the pathology is confined to the four already
-            // reported or is lurking under declarations that merely happened to stay cheap.
-            if (tc.LongestNatChain > worstChain)
-            {
-                worstChain = tc.LongestNatChain;
-                worstChainDecl = declarationName;
-            }
-
             // Name the declarations that are actually costing the time, as they happen.
             //
             // This is the other half of the heartbeat and the more useful half. The heartbeat
@@ -1044,14 +990,6 @@ public static class CheckExport
         // of which the fuel budget can see, and on the full `Lean` environment that reached
         // 179,316 frames and killed the process outright.
         Console.WriteLine($"Whnf      {tc.MaxWhnfDepthSeen,7:N0}   deepest Whnf nesting");
-        // The number a cap on unary expansion has to clear. Expanding a numeral used as a
-        // recursor's major premise is linear in its VALUE, and the fuel budget cannot see the
-        // difference between walking 3 and walking two billion — both are one step at a time.
-        Console.WriteLine($"Expand    {tc.NatExpansionsAccepted,7:N0}   numeral expansions any " +
-                          $"ACCEPTED declaration needed" +
-                          (tc.NatExpansionsAcceptedName.IsAnonymous
-                              ? ""
-                              : $" ({file.Names.Format(tc.NatExpansionsAcceptedName)})"));
         // How much of the run was the tail. On `Lean` one declaration is 37% of all traversal
         // work, so an average over the corpus is mostly a statement about that declaration —
         // this line is what makes that visible without reading a profile.
@@ -1060,11 +998,6 @@ public static class CheckExport
                               $"{slowDeclarations.TotalMilliseconds / 1000.0:N1}s of " +
                               $"{sw.Elapsed.TotalSeconds:N1}s total " +
                               $"({100.0 * slowDeclarations.TotalMilliseconds / Math.Max(sw.ElapsedMilliseconds, 1):F1}%)");
-        Console.WriteLine($"Chain     {tc.LongestNatChainAccepted,7:N0}   longest successor run any " +
-                          $"ACCEPTED declaration walked" +
-                          (tc.LongestNatChainAcceptedName.IsAnonymous
-                              ? ""
-                              : $" ({file.Names.Format(tc.LongestNatChainAcceptedName)})"));
         // How much of the arena is the library, and how much is reduction debris that outlived
         // the declaration that made it. The arena is append-only and globally hash-consed, so
         // every intermediate term from every whnf survives to the end of the run; this is the
@@ -1169,24 +1102,6 @@ public static class CheckExport
                           $"unattributed {(GC.GetTotalAllocatedBytes(false) - readerAlloc - tc.AllocEnsureSort
                               - tc.AllocInfer - tc.AllocIsDefEq - tc.AllocHeight - tc.AllocRollback) / gb:F1} GB");
 
-        Console.WriteLine($"Unary     {tc.LongestNatChain,7:N0}   longest Nat.succ chain folded" +
-                          (tc.LongestNatChainUnder.IsAnonymous
-                              ? ""
-                              : $", producer {file.Names.Format(tc.LongestNatChainUnder)}") +
-                          (tc.LongestNatChain > 0 && tc.LongestNatChainUnder.IsAnonymous
-                              ? $", producer is a {tc.LongestNatChainKind}"
-                              : ""));
-        if (worstChainDecl.Length > 0)
-            Console.WriteLine($"  while checking {worstChainDecl}");
-        if (tc.LongestNatChainTerm.TryResolve(file.Exprs, out ExprId chainTerm))
-        {
-            var chainPp = new Printer(file.Exprs, file.Names);
-            Console.WriteLine($"  producer: {chainPp.Print(chainTerm)}");
-        }
-        else if (tc.LongestNatChain > 0)
-        {
-            Console.WriteLine("  producer: discarded with its declaration's scratch");
-        }
         if (budgetNames.Count > 0)
             Console.WriteLine($"  {string.Join(", ", budgetNames)}");
         // CPU time alongside wall clock. Wall clock on a machine running other work has been
