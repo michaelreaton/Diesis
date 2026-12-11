@@ -81,8 +81,9 @@ irrelevance, eta for functions and structures, unit-like types, `IsProp`, the in
 of iota and the K rule. A projection's type is inferred in the mode of the request it is part of.
 Types found without checking are kept in a separate memo, so they never answer a request that
 must check. Application spines and lambda and pi telescopes are processed with loops.
-`let` is checked and then inferred by substituting the value. A literal has type `Nat` or `String`,
-the constants of those names in the file.
+`let` is checked and then inferred by substituting the value. A numeral has type `Nat` and a string
+literal type `String`, but only once the built-ins they stand for have been admitted (see
+**Built-ins** below); until then a literal has no type, and a declaration that uses one is rejected.
 
 **Weak head normal form.** Head tests can read the head without walking the application spine.
 `WhnfCore` applies every rule except delta and numeral arithmetic, as
@@ -180,10 +181,69 @@ equality it is computed directly only on terms without free variables or in eage
 and 5.2). Until 10 December 2026 Diesis computed it inside `WhnfCore`, on open terms as well, and
 needed the numeral limits that section 8 no longer lists.
 
-These constants, and `Nat`, `String`, `Bool.true`, `Bool.false`, `Char`, `Char.ofNat`, `List.nil`,
-`List.cons` and `String.ofList`, are identified by name. The kernel does not check that the file
-defines them as Lean's core library does. A file that defines `Nat.add` differently would have the
-built-in arithmetic applied to it all the same.
+**Built-ins.** The kernel computes with some constants it knows by name, and each of those rules
+is sound only for the declaration Lean's core library gives the name. Nothing is trusted because of
+its name. The driver reserves the names before the first declaration (`ReserveBuiltins`). A
+declaration with a reserved name is admitted only if it passes the check below; otherwise it is
+rejected, with the reason. The kernel computes with a built-in only after that, reading names that
+stay anonymous until then (`TypeChecker.Builtins.cs`). If an inductive admission is withdrawn, any
+built-in in it is forgotten. The checks follow Lean4Lean's `checkPrimitiveInductive` and
+`checkPrimitiveDef` (`Lean4Lean/Primitive.lean`, written against Lean 4.36), restated here; no code
+is shared. This is the complete list of names the kernel trusts:
+
+| Reserved name | What the kernel does with it | Admitted only as |
+|---|---|---|
+| `Nat`, `Nat.zero`, `Nat.succ` | types numerals; turns a numeral into `Nat.succ` of its predecessor and back; offset comparison | an inductive alone in its declaration, with no universe, parameters or indices, of type `Type`, with exactly `zero : Nat` and `succ : Nat → Nat` in that order |
+| `Bool`, `Bool.false`, `Bool.true` | the result of `Nat.beq` and `Nat.ble` | the same, with `false` then `true` |
+| `Nat.pred` | stating `Nat.sub` | a definition `Nat → Nat` with `pred 0 ≡ 0` and `pred (succ x) ≡ x` |
+| `Nat.add`, `Nat.sub`, `Nat.mul`, `Nat.pow`, `Nat.shiftLeft`, `Nat.shiftRight` | computed on numerals | a definition `Nat → Nat → Nat` with its two equations by recursion on the second argument, `f x 0 ≡ …` and `f x (succ y) ≡ …`, with `x` and `y` free |
+| `Nat.beq`, `Nat.ble` | computed on numerals | a definition `Nat → Nat → Bool` with its four equations on `0`/`succ` × `0`/`succ` |
+| `Nat.div`, `Nat.mod` | computed on numerals | a definition that equals Lean's fuel recursion: the top equation into `Nat.div.go` or `Nat.modCore.go`, and the helper's equation at `succ fuel`, where `≤` is decided by `Nat.decLe`, which, unfolded once, is checked to make `ite` and `dite` choose by `Nat.ble`: with `Nat.ble x y` replaced by a free boolean, the first branch at `true` and the second at `false` |
+| `Nat.gcd`, `Nat.bitwise` | `gcd` computed; `bitwise` stating the next row | a definition that unfolds to `WellFounded.Nat.fix` on the first argument, whose helper is checked to be one step of `Nat.rec` with eager fuel, and whose functional satisfies Lean's equations (`gcd 0 n ≡ n`, `gcd (succ m) n ≡ gcd (n % succ m) (succ m)`; `bitwise`'s three cases, with `Nat.decEq` and `decide` checked by `Nat.beq` as for `div`) |
+| `Nat.land`, `Nat.lor`, `Nat.xor` | computed on numerals | `Nat.bitwise g`, with `g`'s truth table checked |
+| `Char.ofNat`, `String.ofList` | type and expand string literals as `String.ofList [Char.ofNat c, …]` | definitions of types `Nat → Char` and `List Char → String`, with `List.nil` and `List.cons` at `Char` of the expected types |
+| `optParam`, `autoParam`, `outParam`, `semiOutParam` | stripped from the binder types of derived recursors | a definition with one universe parameter `u`, a first argument of type `Sort u`, result `Sort u`, and `annotation α … ≡ α` |
+
+Every equation is checked by definitional equality on free variables, so it holds for every numeral
+by induction, and the arithmetic agrees with unfolding everywhere. Where Lean4Lean passes a proof
+built from named lemmas (`Nat.lt_succ_self`, the private `_proof_1` of `gcd` and `bitwise`), Diesis
+passes a hypothesis of the required type. Proofs are compared by proof irrelevance, so only the type
+matters, and no lemma or private name has to be found in the file. An operation must come after the
+built-ins its equations are stated with (`Nat.mul` after `Nat.add`, `Nat.div` after `Nat.sub`,
+`Nat.ble` and `Bool`, and so on), which is the order Lean's core library declares them in.
+
+Other names appear only in how the equations are stated: `Char`, `String`, `List`, `List.nil`,
+`List.cons`, `Not`, `Eq`, `LE.le`, `instLENat`, `Nat.decLe`, `Nat.decEq`, `Bool.decEq`,
+`ite`, `dite`, `Decidable.decide`, `Nat.div.go`, `Nat.modCore.go`,
+`WellFounded.Nat.fix`. They are not reserved and not trusted. A file may declare them however it
+likes, and the checks pin down only what they must reduce to for the equations to hold. A string
+literal's type is the `String` that `String.ofList` returns, and a wrong `Char` or `String` only
+changes what that type is. The kernel computes nothing else on strings.
+
+The rest of the kernel's name-keyed behaviour needs no reservation. `Quot`, `Quot.mk`, `Quot.lift`
+and `Quot.ind` are admitted only from a `quot` record, at their canonical types, and `Eq` is
+checked when `Quot.lift` is (below). `eagerReduce` only allows arithmetic on open terms, which is
+sound once the operations are the built-ins. Nested inductives' auxiliary types are never given
+names (section 4), so the `_nested` namespace Lean derives them into is not reserved. The reference
+checker (section 6) reads the same admitted names.
+
+**Where this differs from Lean.** Lean 4.36's C++ kernel checks none of this.
+`type_checker::infer_lit` returns `Nat` or `String` by name. `reduce_nat` matches `Nat.add` and the
+others as constants and computes, `try_string_lit_expansion` matches `String.ofList` by name, and
+`consume_type_annotations` strips the four gadgets by name. Only `Eq` is checked, for `Quot`
+(`check_eq_type` in `quot.cpp`). Lean4Lean's `docs/divergences.md` records the same:
+Lean relies on files importing its own prelude. A file that declares one of these names otherwise,
+and therefore does not import Lean's `Init`, is accepted by Lean and rejected by Diesis. A file that
+imports `Init` gets Lean's own declarations of the names, since a name is declared once. Those are
+admitted, on Lean 4.36's `Init` and every library checked (see the README), two of which were
+built with Lean 4.34. The structural equations have been the same since well before Lean 4.29. The
+fuel and well-founded shapes of `div`, `mod`, `gcd` and `bitwise` are the same in Lean 4.34 and
+4.36, but `Decidable` is not: Lean 4.36 builds a decision as `Decidable.intro b _`, Lean 4.34 as
+`isTrue _` or `isFalse _` chosen by `b`, so `Nat.decLe`, `Nat.decEq` and `decide` are built
+differently. The conditions are therefore checked by the branch each one takes once the boolean
+is known, not by how the decision is built, and both versions' declarations pass (tests
+`Lean_s_own_built_ins_are_admitted` and `Lean_4_34_s_own_built_ins_are_admitted`). Other
+versions have not been tried.
 
 **Quotients.** `AddQuot` admits `Quot`, `Quot.mk`, `Quot.lift` and `Quot.ind` only under those
 names, with the expected number of universe parameters, at types definitionally equal to the four
@@ -254,8 +314,10 @@ premise per constructor with an induction hypothesis for each recursive field, t
 major premise. It is written as Lean writes it: every binder's type has `optParam`, `autoParam`,
 `outParam` and `semiOutParam` stripped from its head and nothing unfolded
 (`consume_type_annotations`, applied by `mk_local_decl_for`), and the binder annotations come from
-`infer_implicit` with `strict` over the whole type. The caller supplies the four names
-(`TypeAnnotations`), because the kernel carries no name table; without them nothing is stripped.
+`infer_implicit` with `strict` over the whole type. The four are built-ins (section 3): each is
+stripped only once its declaration has been admitted as Lean's, the identity on its first argument.
+Stripping a gadget with any other body would change the type, which is how a file with its own
+`autoParam` would give a proposition large elimination.
 The derived type is itself type-checked. The kernel also derives each computation rule as
 `mk_rec_rules` states it, `fun params motives minors fields => minor fields hypotheses`, only so
 that a stated rule can be compared with it (`RuleMatches`); reduction builds the same reduct
@@ -371,7 +433,10 @@ that `ReaderTests` reads in full, skipped when unset.
 `Diesis.Ref` re-implements reduction, inference and definitional equality in the plainest way: no
 memoisation, no lazy delta (both sides are fully reduced and then compared), no built-in arithmetic
 (a numeral is turned into a constructor one step at a time, `n + 1` into `Nat.succ n`, as Lean's
-`nat_lit_to_constructor` does), and no string literal expansion. It has no step limit unless the
+`nat_lit_to_constructor` does), and no string literal expansion. It reads the type of a literal and
+the names of `Nat`'s constructors from Core, which gives them only once `Nat` (and, for strings,
+`Char.ofNat` and `String.ofList`) has been admitted as the built-in, so it needs no protection of
+its own. It has no step limit unless the
 caller passes one to `ResetFuel`; its recursion is bounded by the stack. It shares the arena, the
 environment and the metadata Core derived from inductive declarations: constructor and recursor
 tables, which types are structures, the quotient positions. It can therefore catch a wrong fast path

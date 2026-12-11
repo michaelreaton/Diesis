@@ -22,6 +22,10 @@ For each declaration in the export, in file order:
 - **Quotients.** `Quot`, `Quot.mk`, `Quot.lift` and `Quot.ind` are admitted only at their
   canonical types, and only once `Eq` has its canonical definition.
 - **Axioms** are admitted after their type is checked, and counted.
+- **Built-ins.** `Nat`, `Bool`, the accelerated `Nat` operations, `Char.ofNat`, `String.ofList` and
+  the four annotation gadgets (`optParam` and its relatives) are admitted only as the declarations
+  Lean's core library gives them. The kernel computes with them, and gives a literal a type, only
+  after that.
 
 Declarations marked `unsafe` or `partial` make the file ill-formed. The rules, the order in which
 they are applied and the places where they differ from Lean's own kernel are described in
@@ -169,10 +173,15 @@ was accepted only because one of those guards stopped a walk of 2^31 steps, now 
 steps. The difference that remains is listed in [docs/design.md](docs/design.md#3-the-checker): the
 equality memo keeps negative answers.
 
-**Built-in constants are recognised by name.** `Nat.add` and the other accelerated operations,
-`Nat`, `String`, `Char.ofNat` and `String.ofList` are identified by name, and nothing checks that
-the file defines them as Lean's core library does. Lean's own kernel has the same property. Some
-other checkers validate these definitions first, and Diesis should.
+**Built-in constants are checked, where Lean's kernel trusts them by name.** Until 11 December
+2026 Diesis recognised `Nat.add` and the other accelerated operations, `Nat`, `String`,
+`Char.ofNat`, `String.ofList` and the annotation gadgets by name alone. A file that declared `Nat`
+as a proposition could then prove it with a numeral (F-016 in
+[docs/findings.md](docs/findings.md)). Now each of these names is reserved. Its declaration is
+admitted only if it is Lean's, checked as Lean4Lean checks it, and the kernel uses it only after
+that. Lean's own kernel does not check these names, so a file that declares one of them some other
+way, which cannot import Lean's `Init`, is accepted by Lean and rejected by Diesis. Lean 4.36's and
+Lean 4.34's own declarations are admitted; other versions have not been tried.
 
 **Universe levels.** Level inequality is decided completely, where Lean's comparison is
 incomplete. Diesis can therefore accept a universe constraint that Lean's kernel rejects.
