@@ -87,7 +87,11 @@ With cheap projections, the term a projection projects is itself reduced only wi
 `Whnf` repeats `WhnfCore`, then computes `Nat` arithmetic when the head is one of the operations
 below and its operands reduce to numerals, which ends the reduction, and otherwise unfolds the
 head constant if it is a definition or theorem, until none of these applies. This is the loop of
-Lean's `whnf`. `Whnf` results are memoised for the current declaration.
+Lean's `whnf`. `Whnf` results are memoised for the current declaration. A constant is unfolded,
+and a recursor reduced, only when it is given as many universe levels as it declares, as in Lean's
+`unfold_definition_core` and `inductive_reduce_rec`; otherwise the term stays as it is and
+inference rejects it. (Until 10 December 2026 `Whnf` and the reference checker unfolded such a
+constant anyway, dropping or failing on the levels that did not fit, and iota did not look.)
 
 Iota follows Lean's `inductive_reduce_rec`. For a recursor with the K property, the major premise
 as written is first replaced by the constructor applied to the parameters taken from its type,

@@ -112,7 +112,8 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
             if (_a.Kind(head) == ExprKind.Const)
             {
                 ConstantInfo? c = _env.Find(_a.ConstName(head));
-                if (c is not null && c.IsDeltaCandidate && c.Value is { } value)
+                if (c is not null && c.IsDeltaCandidate && c.Value is { } value
+                    && _a.ConstLevels(head).Length == c.LevelParams.Length)
                 {
                     e = Apply(InstantiateLevels(value, c.LevelParams, _a.ConstLevels(head)), args);
                     continue;
@@ -150,6 +151,8 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
 
         RecursorMeta? rec = _meta.FindRecursor(_a.ConstName(head));
         if (rec is null || args.Count < rec.Arity) return false;
+        if (_env.Find(rec.Name) is not { } recInfo || _a.ConstLevels(head).Length != recInfo.LevelParams.Length)
+            return false;
 
         ExprId major = Whnf(args[rec.MajorPosition]);
 

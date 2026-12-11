@@ -188,6 +188,11 @@ public sealed partial class TypeChecker
         RecursorMeta? rec = FindRecursor(_a.ConstName(head));
         if (rec is null || argCount < rec.Arity) return false;
 
+        // As many universe levels as the recursor declares, or no reduction (Lean's
+        // inductive_reduce_rec makes the same check).
+        if (_env.Find(rec.Name) is not { } recInfo || _a.ConstLevels(head).Length != recInfo.LevelParams.Length)
+            return false;
+
         using Spine args = SpineOf(e);
         ExprId major = args[rec.MajorPosition];
 
@@ -1789,7 +1794,8 @@ public sealed partial class TypeChecker
             if (_a.Kind(head) != ExprKind.Const) return core;
 
             ConstantInfo? c = _env.Find(_a.ConstName(head));
-            if (c is null || c.Value is null || c.Reducibility != ReducibilityKind.Abbrev)
+            if (c is null || c.Value is null || c.Reducibility != ReducibilityKind.Abbrev
+                || _a.ConstLevels(head).Length != c.LevelParams.Length)
                 return core;
 
             e = Rebuild(InstantiateConstLevels(c, head), in spine, 0);

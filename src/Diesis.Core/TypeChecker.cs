@@ -670,6 +670,11 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>Unfolds the constant at the head of an application spine, if delta permits.</summary>
+    /// <remarks>
+    /// Only with as many universe levels as the definition declares, as in Lean's
+    /// <c>unfold_definition_core</c>. Any other number leaves the term as it is, for inference to
+    /// reject; substituting would either throw or quietly drop the levels that do not fit.
+    /// </remarks>
     private bool TryUnfoldHead(ExprId e, out ExprId result)
     {
         result = default;
@@ -679,7 +684,8 @@ public sealed partial class TypeChecker
         if (_a.Kind(head) != ExprKind.Const) return false;
 
         ConstantInfo? c = _env.Find(_a.ConstName(head));
-        if (c is null || !c.IsDeltaCandidate) return false;
+        if (c is null || !c.IsDeltaCandidate || _a.ConstLevels(head).Length != c.LevelParams.Length)
+            return false;
 
         ExprId value = InstantiateConstLevels(c, head);
         result = Rebuild(value, in spine, 0);
