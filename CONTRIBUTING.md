@@ -21,7 +21,7 @@ goes green forever. Nothing in a trusted computing base should be able to go qui
 |---|---|---|
 | `TreatWarningsAsErrors` — a warning fails the build | `Directory.Build.props` | every build, including CI |
 | `EnableNETAnalyzers`, `AnalysisLevel`, `EnforceCodeStyleInBuild` | `Directory.Build.props` | every build, including CI |
-| No `#pragma warning disable`, `[SuppressMessage]`, `<NoWarn>`, `<WarningsNotAsErrors>` | `scripts/check-no-suppressions.ps1` | CI, on every pull request and push to `main`. The build itself does not run it; run it yourself before pushing (see [Continuous integration](#continuous-integration)) |
+| No `#pragma warning disable`, `[SuppressMessage]`, `<NoWarn>`, `<WarningsNotAsErrors>`, `<WarningsAsMessages>`, `<MSBuildWarningsAsMessages>`, `<MSBuildWarningsNotAsErrors>`, or `-nowarn`/`-warnAsMessage` in a `.rsp` file | `scripts/check-no-suppressions.ps1` | CI, on every pull request and push to `main`. The build itself does not run it; run it yourself before pushing (see [Continuous integration](#continuous-integration)) |
 
 ```bash
 dotnet build -c Release Diesis.slnx
