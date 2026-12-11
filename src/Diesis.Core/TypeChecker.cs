@@ -1379,15 +1379,37 @@ public sealed partial class TypeChecker
     }
 
     private readonly List<ExprId> _revArgs = [];
+    /// <summary>
+    /// Two lambdas or two foralls: the whole telescope of binders of that kind at once, as
+    /// Lean's <c>is_def_eq_binding</c>.
+    /// </summary>
+    /// <remarks>
+    /// Each pair of domains is compared under the variables of the binders outside it, and the
+    /// bodies once at the end. Until December 2026 this took one binder at a time and
+    /// instantiated both whole remaining bodies at each, which walks a telescope of depth
+    /// <i>n</i> about <i>n</i> times. The questions asked are the same: a domain that is the
+    /// same term on both sides is equal under any instantiation, which is why it is skipped,
+    /// and once the remaining terms are the same term so are their instantiations.
+    /// </remarks>
     private bool IsDefEqBinder(ExprId x, ExprId y)
     {
-        ExprId dx = _a.BindingDomain(x), dy = _a.BindingDomain(y);
-        if (!IsDefEq(dx, dy)) return false;
+        ExprKind kind = _a.Kind(x);
+        var locals = new List<ExprId>();
+        do
+        {
+            if (x == y) return true;
 
-        ExprId fv = PushLocal(dx);
-        return IsDefEq(
-            Subst.Instantiate1(_a, _a.BindingBody(x), fv),
-            Subst.Instantiate1(_a, _a.BindingBody(y), fv));
+            ExprId dx = _a.BindingDomain(x), dy = _a.BindingDomain(y);
+            ExprId local = InstantiateRev(dx, locals);
+            if (dx != dy && !IsDefEq(local, InstantiateRev(dy, locals))) return false;
+
+            locals.Add(PushLocal(local));
+            x = _a.BindingBody(x);
+            y = _a.BindingBody(y);
+        }
+        while (_a.Kind(x) == kind && _a.Kind(y) == kind);
+
+        return x == y || IsDefEq(InstantiateRev(x, locals), InstantiateRev(y, locals));
     }
 
     private bool TryEtaExpand(ExprId e, out ExprId result)
