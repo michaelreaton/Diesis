@@ -55,14 +55,14 @@ read as a verdict, and prints no `VERDICT` line:
 ## Measured results
 
 Measured on 11 December 2026 on Linux x86-64 with .NET SDK 11.0.100, on a shared machine whose
-load average was between 25 and 250 throughout, so the times are upper bounds and not benchmarks.
+load average was between 20 and 250 during the day, so the times are upper bounds and not benchmarks.
 Inputs are exports of Lean 4.36.0 libraries made with `lean4export` 3.1.0, built with the Lean
 Kernel Arena's own tooling and byte-identical to the exports the Arena publishes. The kernel
-measured is commit `8ee409a` unless a line says otherwise. The record of how the numbers moved
+measured is commit `b75b20b` unless a line says otherwise. The record of how the numbers moved
 during the week, and why, is in [docs/performance.md](docs/performance.md) and
 [docs/findings.md](docs/findings.md).
 
-**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 556 passed, 0 failed.
+**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 574 passed, 0 failed.
 
 **Lean Kernel Arena tests.** The [Arena](https://arena.lean-lang.org/) publishes 278 tests and
 each checker's result on them. All 278 were run here. The Diesis row is this local run. It is not
@@ -83,8 +83,8 @@ machine. The other rows are the Arena's published results of 10 December 2026.
 Diesis did neither on any test. How the row was obtained:
 
 - The 270 small tests were run at `2e000c7` through the Arena's own harness (`lka.py`), which gives
-  each test its own time limit, and again at `8ee409a` with a flat limit of 180 seconds; every
-  test ended with the same status both times.
+  each test its own time limit, and again at `8ee409a` and at `b75b20b` with a flat limit of 180
+  seconds; every test ended with the same status each time.
 - The two tests Diesis does not finish are `corner-cases/eta-struct-major-no-whnf` and
   `corner-cases/eta-struct-major-and-no-whnf`, where either answer is right. Diesis reduces a
   recursor's major premise to weak head normal form before trying structure eta on it, as Lean
@@ -103,23 +103,23 @@ Diesis did neither on any test. How the row was obtained:
 
 **Libraries.** Every one is accepted with 0 failures and 0 undecided declarations, and every
 exported recursor is identical or definitionally equal to the one Diesis derives. The eight were
-checked at the same time, one process each.
+checked at the same time, one process each, while the load average rose from 23 to 49.
 
 | Library | Declarations checked | Wall clock here | Peak memory | Arena's limit | Lean's kernel on the Arena |
 |---|---|---|---|---|---|
-| `reachability` | 4,225 | 53 s | 0.6 GiB | 220 s | 36 s |
-| `init` | 57,938 | 100 s | 0.4 GiB | 370 s | 49 s |
-| `std` | 100,096 | 147 s | 0.5 GiB | 600 s | 140 s |
-| `con-leche` | 36,275 | 166 s | 0.8 GiB | 920 s | 177 s |
-| `cedar` | 144,089 | 181 s | 0.8 GiB | 640 s | 97 s |
-| `cslib` | 397,608 | 678 s | 1.8 GiB | 1,600 s | 529 s |
-| `navier-stokes-euler` | 124,851 | 1,218 s | 1.3 GiB | 1,840 s | 1,006 s |
-| `mathlib` | 714,712 | 3,507 s | 5.8 GiB | 4,120 s | 3,029 s |
+| `reachability` | 4,225 | 39 s | 0.6 GiB | 220 s | 36 s |
+| `init` | 57,938 | 68 s | 0.4 GiB | 370 s | 49 s |
+| `std` | 100,096 | 111 s | 0.5 GiB | 600 s | 140 s |
+| `con-leche` | 36,275 | 139 s | 0.8 GiB | 920 s | 177 s |
+| `cedar` | 144,089 | 141 s | 0.9 GiB | 640 s | 97 s |
+| `cslib` | 397,608 | 618 s | 1.8 GiB | 1,600 s | 529 s |
+| `navier-stokes-euler` | 124,851 | 1,044 s | 1.2 GiB | 1,840 s | 1,006 s |
+| `mathlib` | 714,712 | 2,787 s | 5.8 GiB | 4,120 s | 3,029 s |
 
 Each finished inside the Arena's limit here. That is not a measurement of the Arena's runner:
 Lean's own kernel, timed on this machine on six of these libraries, was between 1.3 and 2.5 times
-slower than its published Arena time, and `mathlib` leaves the least room. At `2e000c7`, before
-the last round of speed work, `mathlib` took 6,423 seconds here and `cslib` and
+slower than its published Arena time. `navier-stokes-euler` and `mathlib` leave the least room.
+At `2e000c7`, before the speed work, `mathlib` took 6,423 seconds here and `cslib` and
 `navier-stokes-euler` exceeded their limits when the machine was at its busiest.
 
 On `init`, of 607 recursors 604 are the exact term the export states; on `mathlib`, 7,246 of
@@ -127,13 +127,16 @@ On `init`, of 607 recursors 604 are the exact term the export states; on `mathli
 export: `lean4export` writes one shared term for terms that are equal up to binder names and
 annotations ([docs/design.md](docs/design.md#5-the-driver) has the detail).
 
-**Mathlib** (revision `fc4f59e5`, the Arena's; 721,845 records). Accepted in three complete runs
-on 11 December 2026: at `2e000c7` (6,423 seconds, 7.7 GiB), at `54b6de0` confined to 8 CPUs and
-16 GB as the Arena's runner is (3,303 seconds, 6.2 GiB), and at `8ee409a` alongside the seven
-other libraries (3,507 seconds, of which 3,270 were checking; 3,473 seconds of CPU; 5.8 GiB). Each
-checked 714,712 definitions, theorems and opaque constants, 4 axioms and 7,162 inductive
-declarations, with 0 failures and 0 undecided. The slowest declaration at `8ee409a`,
-`CategoryTheory.instIsIsoIndCoimageImageComparison`, took 52 seconds. Runs earlier in the same
+**Mathlib** (revision `fc4f59e5`, the Arena's; 721,845 records). Accepted in every complete
+run on 11 December 2026 from `2e000c7` on: at `2e000c7` (6,423 seconds, 7.7 GiB); at `54b6de0`
+confined to 8 CPUs and 16 GB as the Arena's runner is (3,303 seconds, 6.2 GiB); at `8ee409a` alongside the seven other
+libraries (3,507 seconds, 5.8 GiB); at `1458ac9` on 8 pinned cores under a 16 GB limit, beside
+`8ee409a` in the same shape at the same time (2,765 seconds against 2,987, and 6.1 GiB against
+5.8); and at `b75b20b` alongside the seven other libraries (2,787 seconds, of which 152 were
+reading the file and 2,634 checking; 2,782 seconds of CPU; 5.8 GiB). Each checked 714,712
+definitions, theorems and opaque constants, 4 axioms and 7,162 inductive declarations, with 0
+failures and 0 undecided. The slowest declaration at `b75b20b`,
+`AlgebraicGeometry.Proj.awayι_comp_map`, took 47 seconds. Runs earlier in the same
 week were rejected: until `2e000c7` the checks on inductive types refused valid declarations whose
 indices sit behind a definition (43 root failures at `b34260c`).
 
@@ -174,9 +177,10 @@ incomplete. Diesis can therefore accept a universe constraint that Lean's kernel
 
 **Not done or not measured.**
 
-- Speed. Every library fits the Arena's limit on this machine, `mathlib` with the least room
-  (3,507 of 4,120 seconds), and Diesis took between 0.9 and 2.0 times the time Lean's kernel
-  takes on the Arena's runner, on a different and busier machine. It has not been timed on a quiet machine.
+- Speed. Every library fits the Arena's limit on this machine. The least room is on
+  `navier-stokes-euler` (1,044 of 1,840 seconds) and `mathlib` (2,787 of 4,120). Diesis took
+  between 0.8 and 1.5 times the time Lean's kernel takes on the Arena's runner, on a different
+  and busier machine. It has not been timed on a quiet machine.
 - Nothing here was run on the Arena's runner or in its build environment.
 - Checking is single-threaded and the whole export is held in memory.
 - Windows and macOS: the code is portable and CI is configured for all three systems, but the
