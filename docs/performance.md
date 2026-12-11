@@ -654,3 +654,21 @@ baseline test by test.
   CPU on the Mathlib prefix against 284.11 s. The small difference was within run variation.
 - Probing the scratch intern table first saved 2–3% CPU in two Init pairs, but took 273.17 s
   CPU on the Mathlib prefix against 269.47 s with the main table first.
+
+## 11 December 2026 — third pass
+
+Base `b75b20b`. Fresh `dotnet-trace` profiles of the base on the Mathlib prefix, `Init` and cedar.
+On the prefix, substitution's own traversal was 25.8% of the samples, intern probes 15.4%,
+interning outside the probes 8.5%, and universe substitution 21.4% inclusive: 8.1% unfolding
+definitions, 7.3% instantiating the types of constants, 4.2% the constructor type in the
+inference of a projection. On the 17,974-declaration closure of five slow Mathlib declarations,
+which Lean's kernel had checked in 62.4 s, the base took 50.6 s wall clock, so the slowest
+declarations show no algorithmic gap against Lean; the time is spread over many declarations.
+
+Pairs were run as in the previous section: each side on eight physical cores of one NUMA node
+(CPUs 0–7 and 8–15, or 16–23 and 24–31), memory bound to that node, a 16 GiB cgroup cap, the two
+started together on the same input. CPU is user plus system seconds.
+
+| Commit | Change | Paired measurement (CPU seconds, base → after) |
+|---|---|---|
+| (this commit) | The check that a declaration's universe parameters are declared enters only subterms flagged as holding a universe parameter, a universe metavariable or a metavariable, and keeps its visited set (stamped) and stacks from one declaration to the next | against the base: cedar 117.73 → 114.35, Mathlib prefix 196.39 → 192.82; with a since-dropped change on both sides: cedar 118.61 → 115.84, 126.97 → 121.93, and 145.62 → 139.02 with the sides swapped. Counters identical |
