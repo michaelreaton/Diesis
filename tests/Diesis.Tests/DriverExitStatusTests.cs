@@ -137,7 +137,14 @@ public sealed class DriverExitStatusTests : IDisposable
     [InlineData("DIESIS_FUEL", "-5")]
     [InlineData("DIESIS_WORK", "1e9")]
     [InlineData("DIESIS_CACHE", "99999999999")]
-    public void A_ceiling_that_is_not_a_positive_number_is_a_usage_error_not_ignored(string variable, string value)
+    [InlineData("DIESIS_LIMIT", "abc")]
+    [InlineData("DIESIS_LIMIT", "0")]
+    [InlineData("DIESIS_LIMIT", "99999999999")]
+    [InlineData("DIESIS_SLOW", "abc")]
+    [InlineData("DIESIS_SLOW", "-1")]
+    [InlineData("DIESIS_TARGET_FUEL", "lots")]
+    [InlineData("DIESIS_TARGET_WORK", "0")]
+    public void A_numeric_switch_that_is_not_a_number_in_range_is_a_usage_error_not_ignored(string variable, string value)
     {
         (int exit, string output, string error) =
             RunWith(variable, value, "--check-export", WriteExport("valid.ndjson", Valid));

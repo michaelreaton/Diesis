@@ -384,9 +384,10 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 | Memo entries per cache | 4,000,000 | `DIESIS_CACHE` | Cache emptied and refilled. No effect on answers | Memory policy, not a limit on checking |
 | Reference checker steps | none | `ResetFuel(n)` | Counted separately in the cross-check | Caller's choice |
 
-A value of `DIESIS_FUEL`, `DIESIS_WORK` or `DIESIS_CACHE` that is set and is not a positive whole
-number is a usage error (exit 64): ignoring it would run without the ceiling the caller believes
-is set.
+A value of `DIESIS_FUEL`, `DIESIS_WORK`, `DIESIS_CACHE`, `DIESIS_LIMIT`, `DIESIS_TARGET_FUEL` or
+`DIESIS_TARGET_WORK` that is set and is not a positive whole number, or of `DIESIS_SLOW` that is
+not a whole number, is a usage error (exit 64): ignoring it would run without the setting the
+caller believes is in force.
 
 Removed on 10 December 2026, because no rule called for them and Lean's kernel has none: a default
 of 350,000,000 reduction steps and 32,000,000,000 node visits per declaration (taken from the

@@ -124,7 +124,7 @@ public sealed class CheckExportObservabilityTests
         var stopper = new CheckExport.DeclarationStopper(
             "AlgebraicGeometry.Scheme.Modules.toOpen_fromTilde*",
             output,
-            targetFuelText: "500000000");
+            targetFuel: 500_000_000);
         long fuelLimit = TypeChecker.NoLimit;
 
         using (stopper.ApplyTargetFuel(
@@ -186,7 +186,7 @@ public sealed class CheckExportObservabilityTests
         var stopper = new CheckExport.DeclarationStopper(
             "Wanted.declaration",
             new StringWriter(),
-            "1000000000");
+            1_000_000_000);
         long workLimit = 32_000_000_000;
 
         using (stopper.ApplyTargetWork(
@@ -208,18 +208,16 @@ public sealed class CheckExportObservabilityTests
         Assert.Equal(32_000_000_000, workLimit);
     }
 
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("0")]
-    [InlineData("-1")]
-    [InlineData("not-a-number")]
-    public void Invalid_target_work_does_not_change_limit(string? targetWork)
+    /// <remarks>
+    /// A value of <c>DIESIS_TARGET_WORK</c> that is not a positive number never gets here: the
+    /// driver refuses it as a usage error (<c>DriverExitStatusTests</c>).
+    /// </remarks>
+    [Fact]
+    public void No_target_work_does_not_change_limit()
     {
         var stopper = new CheckExport.DeclarationStopper(
             "Wanted.declaration",
-            new StringWriter(),
-            targetWork);
+            new StringWriter());
         long workLimit = 32_000_000_000;
 
         using (stopper.ApplyTargetWork(
@@ -237,7 +235,7 @@ public sealed class CheckExportObservabilityTests
         var stopper = new CheckExport.DeclarationStopper(
             "Wanted.declaration",
             new StringWriter(),
-            targetFuelText: "200000000");
+            targetFuel: 200_000_000);
         long fuelLimit = TypeChecker.NoLimit;
 
         using (stopper.ApplyTargetFuel(

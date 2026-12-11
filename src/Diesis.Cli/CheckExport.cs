@@ -87,11 +87,11 @@ public static class CheckExport
     public sealed class DeclarationStopper(
         string target,
         TextWriter output,
-        string? targetWorkText = null,
-        string? targetFuelText = null)
+        long? targetWork = null,
+        long? targetFuel = null)
     {
-        private readonly long? _targetWork = ParseTargetWork(targetWorkText);
-        private readonly long? _targetFuel = ParseTargetFuel(targetFuelText);
+        private readonly long? _targetWork = targetWork;
+        private readonly long? _targetFuel = targetFuel;
 
         public IDisposable ApplyTargetWork(
             string declaration,
@@ -159,18 +159,6 @@ public static class CheckExport
             output.Flush();
             return true;
         }
-
-        private static long? ParseTargetWork(string? text)
-            => long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long value)
-                && value > 0
-                ? value
-                : null;
-
-        private static long? ParseTargetFuel(string? text)
-            => long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long value)
-                && value > 0
-                ? value
-                : null;
 
         private bool Matches(string declaration)
             => MatchesTarget(target, declaration);
@@ -461,33 +449,46 @@ public static class CheckExport
                $"evictions {retained.Evictions:N0})";
     }
 
-    /// <summary>The ceilings a caller asked for in the environment. Null means none.</summary>
-    internal readonly record struct LimitSettings(long? Fuel, long? Work, long? CacheEntries);
+    /// <summary>The numbers a caller set in the environment. Null means unset.</summary>
+    internal readonly record struct LimitSettings(
+        long? Fuel,
+        long? Work,
+        long? CacheEntries,
+        long? Declarations,
+        long? SlowMilliseconds,
+        long? TargetFuel,
+        long? TargetWork);
 
     /// <summary>
-    /// Reads <c>DIESIS_FUEL</c>, <c>DIESIS_WORK</c> and <c>DIESIS_CACHE</c>. Unset means no
-    /// ceiling. A value that is set and is not a positive integer is refused, because ignoring
-    /// it would run without the ceiling the caller believes is in force.
+    /// Reads the numeric switches: <c>DIESIS_FUEL</c>, <c>DIESIS_WORK</c>, <c>DIESIS_CACHE</c>,
+    /// <c>DIESIS_LIMIT</c>, <c>DIESIS_SLOW</c>, <c>DIESIS_TARGET_FUEL</c> and
+    /// <c>DIESIS_TARGET_WORK</c>. Unset means the default. A value that is set and is not a whole
+    /// number in range is refused, because ignoring it would run without the setting the caller
+    /// believes is in force.
     /// </summary>
     internal static LimitSettings? ReadLimitSettings(TextWriter error)
     {
         bool ok = true;
-        long? Read(string variable, long max)
+        long? Read(string variable, long min, long max)
         {
             string? text = Environment.GetEnvironmentVariable(variable);
             if (text is null) return null;
             if (long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long value)
-                && value > 0 && value <= max)
+                && value >= min && value <= max)
                 return value;
-            error.WriteLine($"usage: {variable} must be a whole number from 1 to {max}, not '{text}'");
+            error.WriteLine($"usage: {variable} must be a whole number from {min} to {max}, not '{text}'");
             ok = false;
             return null;
         }
 
         var settings = new LimitSettings(
-            Read("DIESIS_FUEL", long.MaxValue),
-            Read("DIESIS_WORK", long.MaxValue),
-            Read("DIESIS_CACHE", int.MaxValue));
+            Read("DIESIS_FUEL", 1, long.MaxValue),
+            Read("DIESIS_WORK", 1, long.MaxValue),
+            Read("DIESIS_CACHE", 1, int.MaxValue),
+            Read("DIESIS_LIMIT", 1, int.MaxValue),
+            Read("DIESIS_SLOW", 0, long.MaxValue),
+            Read("DIESIS_TARGET_FUEL", 1, long.MaxValue),
+            Read("DIESIS_TARGET_WORK", 1, long.MaxValue));
         return ok ? settings : null;
     }
 
@@ -680,19 +681,18 @@ public static class CheckExport
         var stopper = new DeclarationStopper(
             Environment.GetEnvironmentVariable("DIESIS_STOP") ?? "",
             Console.Out,
-            Environment.GetEnvironmentVariable("DIESIS_TARGET_WORK"),
-            Environment.GetEnvironmentVariable("DIESIS_TARGET_FUEL"));
+            limits.TargetWork,
+            limits.TargetFuel);
 
         var sw = Stopwatch.StartNew();
 
         // A declaration limit, so that an experiment about the hot path costs a minute instead of
         // ten. Everything that has worked on this project came from making diagnosis cheap.
         int limit = int.MaxValue;
-        if (Environment.GetEnvironmentVariable("DIESIS_LIMIT") is { } limitText
-            && int.TryParse(limitText, out int limitValue) && limitValue > 0)
+        if (limits.Declarations is long limitValue)
         {
-            limit = limitValue;
-            Console.WriteLine($"  stopping after {limit:N0} declarations");
+            limit = (int)limitValue;
+            Console.WriteLine($"  stopping after {limit:N0} declarations (DIESIS_LIMIT)");
         }
 
         int seen = 0;
@@ -716,11 +716,10 @@ public static class CheckExport
         // one-second declaration is already four orders of magnitude off the median — while a
         // corpus in trouble explains itself immediately.
         long slowMs = 1000;
-        if (Environment.GetEnvironmentVariable("DIESIS_SLOW") is { } slowText
-            && long.TryParse(slowText, out long slowValue) && slowValue >= 0)
+        if (limits.SlowMilliseconds is long slowValue)
         {
             slowMs = slowValue;
-            Console.WriteLine($"  naming declarations slower than {slowMs:N0} ms");
+            Console.WriteLine($"  naming declarations slower than {slowMs:N0} ms (DIESIS_SLOW)");
         }
 
         var slowDeclarations = new SlowDeclarationReporter(Console.Out, capacity: 40);
