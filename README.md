@@ -46,7 +46,7 @@ read as a verdict, and prints no `VERDICT` line:
 |---|---|
 | 0 | Accepted: every declaration was checked. |
 | 1 | Rejected: the kernel found a declaration ill-typed, or the file is not a well-formed export (bad JSON, a record cut short). |
-| 2 | Declined: no verdict. A declaration ran into a limit the caller set or the stack (see below), or the file is not in a format this checker reads (unknown format version, no header). |
+| 2 | Declined: no verdict. A declaration ran into a limit the caller set or the stack (see below), or the file is not in a format this checker reads (unknown format version, no header), or it has more distinct terms than the term table holds (2^30 − 1). |
 | 64 | The command line was not understood. |
 | 66 | The input file could not be opened or read. |
 | 70 | Internal error: the checker itself failed. The declaration being checked and the exception are printed. A defect to report, never a verdict. |

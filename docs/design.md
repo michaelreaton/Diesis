@@ -298,9 +298,9 @@ A check that runs to its end prints a last line `VERDICT accepted|rejected|decli
   kernel answered with `TypeCheckException` or `InductiveException`, its two ways of saying a
   declaration is ill-typed.
 - **2, declined.** No verdict. A declaration raised `BudgetExceededException` (a limit the caller
-  set, the stack, or a numeral rule of Lean's, section 8), or it failed after an earlier
-  declaration was left undecided, or the file has no header or a format version the reader does
-  not know.
+  set, the stack, a numeral rule of Lean's, or a full term table, section 8), or it failed after
+  an earlier declaration was left undecided, or the file has no header, a format version the
+  reader does not know, or more distinct terms than the term table holds.
 
 Everything else ends the run without a `VERDICT` line and with a status from the `sysexits` range:
 
@@ -375,7 +375,7 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 | Size of a computed numeral | 128 MB | none | Declined | Lean's rule and Lean's default (`LEAN_NAT_MAX_SIZE`) |
 | Second argument of `Nat.pow` and `Nat.shiftLeft` | 2^32 - 1 | none | Declined | Lean's rule |
 | Bytes in one record | 2,147,483,590 | none | Exit 75, no verdict | Real: largest .NET byte array |
-| Live term nodes | 1,073,741,823 (2^30 − 1) | none | While a declaration is checked, the declaration is declined (exit 2) and the arena is left intact; while the file is loaded, the run ends without a verdict (exit 75). The growth rule and the refusal are unit-tested on a small table; the bound itself has not been reached on a real file | Real: the intern table is one array addressed by a power-of-two mask, and 2^30 is the largest power of two that is a legal .NET array length; one slot must stay empty |
+| Live term nodes | 1,073,741,823 (2^30 − 1) | none | Declined (exit 2): while a declaration is checked, that declaration, and the arena is left intact; while the file is loaded, the file. Not exit 75, because no amount of memory lets the same run finish. The growth rule and both refusals are unit-tested on a small table; the bound itself has not been reached on a real file | Real: the intern table is one array addressed by a power-of-two mask, and 2^30 is the largest power of two that is a legal .NET array length; one slot must stay empty |
 | Reduction, inference and universe level steps per declaration | none | `DIESIS_FUEL` | Declined | Caller's choice. Unset means none. Level steps are counted apart (the report's "universe level steps") and charged against the same ceiling |
 | Substitution node visits per declaration | none | `DIESIS_WORK` | Declined | Caller's choice. Unset means none |
 | Steps or node visits for one named declaration | none | `DIESIS_TARGET_FUEL`, `DIESIS_TARGET_WORK` with `DIESIS_STOP` | Declined | Diagnostic |

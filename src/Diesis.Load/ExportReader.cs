@@ -41,6 +41,12 @@ public sealed class ExportReaderOptions
     /// <summary>How many UTF-8 bytes may be read between loader budget checks.</summary>
     public int ProgressIntervalBytes { get; init; } = DefaultProgressIntervalBytes;
 
+    /// <summary>
+    /// The largest the term table may grow, when set. Unset means the runtime's bound; tests set
+    /// a small power of two to reach what a full table does.
+    /// </summary>
+    internal int? TermTableSlots { get; init; }
+
     /// <summary>Format versions this reader has been validated against real output for.</summary>
     public static readonly string[] SupportedFormatVersions = ["3.1.0"];
 }
@@ -91,7 +97,9 @@ public sealed class ExportReader
             throw new ArgumentOutOfRangeException(nameof(options), "MaxLineBytes must be between 1 and Int32.MaxValue - 1.");
         if (_options.ProgressIntervalBytes <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), "ProgressIntervalBytes must be positive.");
-        _exprs = new ExprArena(_levels, blockShift: 18, resourceBudget: _options.ResourceBudget);
+        _exprs = _options.TermTableSlots is int slots
+            ? new ExprArena(_levels, 18, 0, _options.ResourceBudget, slots)
+            : new ExprArena(_levels, blockShift: 18, resourceBudget: _options.ResourceBudget);
     }
 
     public static ExportFile ReadFile(string path, ExportReaderOptions? options = null)
@@ -126,10 +134,9 @@ public sealed class ExportReader
         }
         catch (ArenaCapacityException ex)
         {
-            // A file whose terms do not fit the arena is one this process cannot check, which
-            // says nothing about whether it is valid. Reported as the reader's other bound of
-            // the runtime, a record too large for one array, is: no verdict.
-            throw new ResourceLimitException("load-terms", _line, ex.CurrentBytes, ex.LimitBytes, ex.Message);
+            // A file whose terms do not fit the arena is one this checker cannot check, which
+            // says nothing about whether it is valid, and more memory would not change that.
+            throw Error(ExportErrorCode.TermTableFull, ex.Message);
         }
 
         if (_metadata is null)

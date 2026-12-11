@@ -63,6 +63,12 @@ public static class CheckExport
     /// </summary>
     internal static Action<string>? BeforeDeclarationForTesting { get; set; }
 
+    /// <summary>
+    /// The largest the reader's term table may grow, when set. Tests use a small table to reach
+    /// what a file with more distinct terms than the real one holds does.
+    /// </summary>
+    internal static int? TermTableSlotsForTesting { get; set; }
+
     /// <summary>The verdict on a whole file, as a process exit code.</summary>
     /// <param name="rejected">
     /// Declarations found invalid while every earlier declaration had been checked. A failure
@@ -410,16 +416,22 @@ public static class CheckExport
     /// <summary>The verdict on a file the reader would not load.</summary>
     /// <remarks>
     /// A format this reader was not written against is declined: it may be a perfectly good
-    /// proof. Everything else is a file that states something no valid export states, including
-    /// a declaration marked unsafe or partial, and that is a rejection.
+    /// proof. So is a file with more distinct terms than the term table can hold. Everything
+    /// else is a file that states something no valid export states, including a declaration
+    /// marked unsafe or partial, and that is a rejection.
     /// </remarks>
     internal static int ReportUnreadable(ExportFormatException ex)
     {
-        bool unsupported = ex.Code == ExportErrorCode.BadHeader;
-        Console.WriteLine(unsupported
-            ? $"DECLINED  the export is in a format this checker does not read: {ex.Message}"
-            : $"REJECTED  the export is not well formed: {ex.Message}");
-        return unsupported ? ExitDeclined : ExitRejected;
+        (string line, int exit) = ex.Code switch
+        {
+            ExportErrorCode.BadHeader =>
+                ($"DECLINED  the export is in a format this checker does not read: {ex.Message}", ExitDeclined),
+            ExportErrorCode.TermTableFull =>
+                ($"DECLINED  the export has more distinct terms than this checker can hold: {ex.Message}", ExitDeclined),
+            _ => ($"REJECTED  the export is not well formed: {ex.Message}", ExitRejected),
+        };
+        Console.WriteLine(line);
+        return exit;
     }
 
     internal static string FormatSubstMemory(SubstRetention retained)
@@ -513,6 +525,7 @@ public static class CheckExport
                 {
                     ResourceBudget = resourceBudget,
                     RequireSequentialIndices = false,
+                    TermTableSlots = TermTableSlotsForTesting,
                 });
         }
         catch (ExportFormatException ex)
