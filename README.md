@@ -153,9 +153,8 @@ uses the reducibility hints in the export, and computes numeral arithmetic where
 Two guards on numeral reduction, a depth limit on a normalise-both-sides fallback and a `Nat.add`
 shortcut, which the earlier strategy needed, are gone. `Int32.instRxcHasSize_eq` in `Init`, which
 was accepted only because one of those guards stopped a walk of 2^31 steps, now checks in 1,686
-steps. The differences that remain are listed in [docs/design.md](docs/design.md#3-the-checker): the
-equality memo keeps negative answers, and inference inside equality checks arguments where Lean's
-does not.
+steps. The difference that remains is listed in [docs/design.md](docs/design.md#3-the-checker): the
+equality memo keeps negative answers.
 
 **Built-in constants are recognised by name.** `Nat.add` and the other accelerated operations,
 `Nat`, `String`, `Char.ofNat` and `String.ofList` are identified by name, and nothing checks that

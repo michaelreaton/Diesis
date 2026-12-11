@@ -8,15 +8,15 @@ that were planned and not built are listed once, at the end. Measured results ar
 
 | Project | Lines | Role | Trust |
 |---|---|---|---|
-| `src/Diesis.Core` | 8,346 | Term and level storage, substitution, the type checker, inductive types, recursors, the environment | A bug here can accept a false theorem |
-| `src/Diesis.Load` | 2,238 | Reader for `lean4export` NDJSON | Builds the terms the kernel checks. A reader bug can change what is checked, and the kernel re-checks everything it is handed |
-| `src/Diesis.Cli` | 2,965 | The `diesis` executable: runs a file through the kernel, compares recursors, reports the verdict | Decides the exit code, so it is trusted for the verdict on a file |
-| `src/Diesis.Ref` | 737 | A second, naive checker used to cross-check Core | Not trusted, and shares Core's inductive metadata |
-| `tests/Diesis.Tests` | 8,786 | xUnit tests, 324 test methods | Not trusted |
-| `bench/Diesis.Bench` | | BenchmarkDotNet microbenchmarks of the arena | Not trusted |
+| `src/Diesis.Core` | 8,952 | Term and level storage, substitution, the type checker, inductive types, recursors, the environment | A bug here can accept a false theorem |
+| `src/Diesis.Load` | 1,548 | Reader for `lean4export` NDJSON | Builds the terms the kernel checks. A reader bug can change what is checked, and the kernel re-checks everything it is handed |
+| `src/Diesis.Cli` | 2,660 | The `diesis` executable: runs a file through the kernel, compares recursors, reports the verdict | Decides the exit code, so it is trusted for the verdict on a file |
+| `src/Diesis.Ref` | 725 | A second, naive checker used to cross-check Core | Not trusted, and shares Core's inductive metadata |
+| `tests/Diesis.Tests` | 9,976 | xUnit tests, 373 test methods | Not trusted |
+| `bench/Diesis.Bench` | 390 | BenchmarkDotNet microbenchmarks of the arena | Not trusted |
 
 Line counts are physical lines of every `.cs` file outside `bin` and `obj`, comments and blank lines
-included (`cat | wc -l`), counted on 10 December 2026 at commit `f4e8214`.
+included (`cat | wc -l`), counted on 11 December 2026.
 
 All projects target `net11.0`, with the SDK pinned in `global.json`. Core, Load, Ref and Cli have no
 package references. Tests reference xUnit and the .NET test SDK, and Bench references BenchmarkDotNet.
@@ -153,10 +153,9 @@ is not memoised.
 
 The height that orders unfolding is the one the export states for a regular definition. A caller
 that states none, such as a unit test, gets one more than the greatest height among the constants
-the declaration's type and value mention. Differences from Lean's kernel that we know of: the memo
-also keeps negative answers, where Lean caches only positive ones and the argument failures of
-rule 5.3; and inference inside these rules (proof irrelevance, eta, K, structure eta) checks every
-argument, where Lean infers without checking.
+the declaration's type and value mention. The difference from Lean's kernel that we know of: the
+memo also keeps negative answers, where Lean caches only positive ones and the argument failures
+of rule 5.3.
 
 **Projections.** `InferProj` requires the value's type to reduce to the named structure applied to
 its parameters, instantiates the constructor type with those parameters, and substitutes earlier
@@ -290,7 +289,19 @@ definitional equality. A difference is a rejection, and the family is withdrawn:
 holds an admission open around the kernel's checks and its own. The kernel still reduces with its
 own derived recursors in every case and never uses a stated rule.
 
-A check that runs to its end prints a last line `VERDICT accepted|rejected|declined` and exits:
+A recursor type that is not identical but is definitionally equal is counted as differing in form.
+On `Init` (Lean 4.36) three do, each in one binder annotation: `Lean.Order.PartialOrder.rec` and
+the `rec` of `Lean.Grind.Linarith.Poly.NonnegCoeffs.below` and
+`Lean.Grind.CommRing.Poly.NonnegCoeffs.below`. The export, not the kernel, is the cause.
+`lean4export` writes one term for all terms that are equal up to binder names and annotations,
+because Lean's term equality ignores both. `PartialOrder.mk`'s field `rel_refl` is written as a
+term first exported for an earlier declaration with an explicit binder, where Lean's constructor
+has `{x}`; the recursor's minor premise, a term of its own, keeps `{x}`. The derived recursor copies
+the constructor as the export states it and so has `(x)`. The two `below` families are the same
+with the type former's index binder `a`.
+
+A check that runs to its end prints a last line `VERDICT accepted|rejected|declined`. A file the
+reader refuses prints one line instead, `REJECTED` or `DECLINED` and the reason. Either way it exits:
 
 - **0, accepted.** Every declaration was checked and accepted.
 - **1, rejected.** A declaration was found invalid while everything before it had been checked, or
@@ -324,6 +335,31 @@ Checking runs on one worker thread whose stack is the largest the .NET thread AP
 the recursion reaches them. No memory limit applies unless `DIESIS_MEMORY_LIMIT_BYTES` is set. When
 it is set, the process samples its own memory and also installs a Windows job object limit or a
 POSIX address-space limit.
+
+These environment variables change what the driver does. Each is read once, when the run starts,
+and none is needed for a normal run.
+
+| Variable | Effect | Unset |
+|---|---|---|
+| `DIESIS_FUEL` | Ceiling on reduction, inference and universe level steps per declaration; a declaration that reaches it is declined | No ceiling |
+| `DIESIS_WORK` | Ceiling on substitution node visits per declaration; declined likewise | No ceiling |
+| `DIESIS_MEMORY_LIMIT_BYTES` | Process memory ceiling; reaching it ends the run with 75 | No ceiling |
+| `DIESIS_STOP` | Stop right after the declaration with this exact name; the rest are not reached, so the file is declined | Run to the end |
+| `DIESIS_TARGET_FUEL`, `DIESIS_TARGET_WORK` | `DIESIS_FUEL` and `DIESIS_WORK` for the `DIESIS_STOP` declaration only | |
+| `DIESIS_LIMIT` | Process only the first N declarations; the rest are not reached | All |
+| `DIESIS_CACHE` | Entries per term memo before it is emptied and refilled; answers are unchanged | 4,000,000 |
+| `DIESIS_SLOW` | Name every declaration that took at least this many milliseconds | 1,000 |
+| `DIESIS_TRACE` | A declaration name: keep its intermediate terms and, if it fails, trace the two terms Core failed to equate (section 6) | Off |
+| `DIESIS_CROSSCHECK` | Set: re-check every admitted constant with the reference checker after the run (section 6) | Off |
+| `DIESIS_SHARING` | `1`: count substitution visits to an already visited node over the whole run; a declaration name: for that one. Slow | Off |
+| `DIESIS_INFERONLY=0` | Inference inside reduction and equality checks arguments too | Lean's unchecked inference |
+| `DIESIS_WHNFCORECACHE=0` | Do not cache reduction without delta | Cached |
+| `DIESIS_CLCACHE=0` | Do not cache a constant's value at its universe arguments | Cached |
+| `DIESIS_NOPOOL` | Set: allocate substitution stacks per call instead of pooling them | Pooled |
+
+The last four exist to measure what each of those mechanisms saves. The numeric ones refuse a
+malformed value (section 8). `DIESIS_EXPORT` is read only by the unit tests: the path of an export
+that `ReaderTests` reads in full, skipped when unset.
 
 ## 6. The reference checker
 
@@ -385,8 +421,9 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 | Reference checker steps | none | `ResetFuel(n)` | Counted separately in the cross-check | Caller's choice |
 
 A value of `DIESIS_FUEL`, `DIESIS_WORK`, `DIESIS_CACHE`, `DIESIS_LIMIT`, `DIESIS_TARGET_FUEL` or
-`DIESIS_TARGET_WORK` that is set and is not a positive whole number, or of `DIESIS_SLOW` that is
-not a whole number, is a usage error (exit 64): ignoring it would run without the setting the
+`DIESIS_TARGET_WORK` that is set and is not a whole number from 1 to the largest its type holds
+(2^31 − 1 for `DIESIS_CACHE` and `DIESIS_LIMIT`, 2^63 − 1 otherwise), or of `DIESIS_SLOW` that is not
+one from 0, is a usage error (exit 64): ignoring it would run without the setting the
 caller believes is in force.
 
 Removed on 10 December 2026, because no rule called for them and Lean's kernel has none: a default

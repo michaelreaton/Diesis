@@ -84,7 +84,10 @@ public sealed class ConstantInfo
     public bool IsDeltaCandidate
         => Value is not null && Kind is ConstantKind.Definition or ConstantKind.Theorem;
 
-    /// <summary>Whether this constant is an assumption rather than a construction.</summary>
+    /// <summary>
+    /// Whether this constant is an assumption rather than a construction: an axiom, or one of
+    /// the four quotient constants, which the kernel admits without a definition.
+    /// </summary>
     public bool IsAxiomatic => Kind is ConstantKind.Axiom or ConstantKind.Quot;
 }
 
@@ -199,7 +202,7 @@ public sealed class Env
     }
 
     /// <summary>
-    /// The axioms a constant transitively depends on.
+    /// The axioms and quotient constants a constant transitively depends on.
     /// </summary>
     /// <remarks>
     /// A first-class kernel feature, not a reporting tool. "Does this proof use

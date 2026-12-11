@@ -10,8 +10,7 @@ namespace Diesis.Tests;
 /// <see cref="TypeChecker.Whnf"/> loops iteratively but the rules it applies do not: iota reduces
 /// the major premise by calling back into it, as do projection and literal folding. So nesting is
 /// a property of the term. On the full `Lean` environment that reached 179,316 frames and killed
-/// the process — no verdict for any of the 163,396 declarations, which is the one outcome the
-/// four-answer protocol has no room for.
+/// the process, leaving no verdict for any of its 163,396 declarations.
 ///
 /// See F-005 in <c>docs/findings.md</c>.
 /// </remarks>

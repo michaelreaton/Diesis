@@ -63,7 +63,7 @@ public class BudgetExceededException(string message) : Exception(message);
 /// </para>
 /// <para>
 /// High-water counts record the largest dictionary population before an eviction or boundary
-/// clear. They are useful for choosing a tighter ceiling from a real corpus without guessing.
+/// clear, which shows how close a run came to <see cref="TypeChecker.CacheEntryLimit"/>.
 /// </para>
 /// </remarks>
 public readonly record struct CacheRetention(
@@ -212,7 +212,6 @@ public sealed partial class TypeChecker
     /// Maximum entries retained by one term memo before it is replaced on the next miss.
     /// </summary>
     /// <remarks>
-    /// The default is intentionally generous until an external corpus reports its high-water.
     /// The limit is deterministic rather than host-pressure-driven so recomputation cannot make
     /// a logical verdict depend on the machine running the checker.
     /// </remarks>

@@ -1,7 +1,7 @@
 # Kernel specification
 
 The trusted core, with **no third-party dependencies**. The original target was about 5,000 lines;
-`src/Diesis.Core` measures 8,585 lines in 15 files on 10 December 2026, of which about 5,200 are
+`src/Diesis.Core` measures 8,952 lines in 18 files on 11 December 2026, of which 5,559 are
 neither blank nor comment-only. Everything in this document sits inside the trust boundary; a bug
 here can make the system accept a false theorem.
 
@@ -286,9 +286,8 @@ this implementation `TypeChecker` has three that a checker uses:
 - `AddQuot` for each of the four quotient constants: the stated type must be the canonical one of
   § 5, and `Eq` must already be present with its expected shape.
 
-Each adds to the environment or throws a structured error. `AddTrustedFamily` is also public; it
-admits a family on the exporter's word, the command-line checker no longer calls it, and it is to
-be removed.
+Each adds to the environment or throws a structured error. `Env.Add` is public as well and checks
+nothing; in `src` only these entry points call it.
 
 A design with persistent (structurally shared) environments would let checking fork, backtrack and
 run on several threads from consistent snapshots. This implementation does not do that: the
@@ -348,8 +347,8 @@ Three consequences worth acting on:
 3. **`isUnsafe` / `safety` must be honoured** — unsafe declarations are not to be admitted to a
    checking run as though they were verified.
 
-The format evolves across Lean releases, so pin a toolchain version and re-verify against
-`format_ndjson.md` before implementation. Other independently written checkers are useful
+The format evolves across Lean releases, so a reader is written against one toolchain version and
+re-verified against `format_ndjson.md` when it moves. Other independently written checkers are useful
 behavioural reference points — the [Lean Kernel Arena](https://arena.lean-lang.org) lists them and
 publishes each one's verdict on a shared set of tests; `lean4checker` is **not** one — it re-runs
 Lean's own kernel and is a tamper check rather than an independent checker.

@@ -9,19 +9,20 @@ using Diesis.Load;
 namespace Diesis.Cli;
 
 /// <summary>
-/// Drives the kernel over a real Lean export and reports what it was able to verify.
+/// Checks every declaration of a Lean export in file order and reports the verdict on the file.
 /// </summary>
 /// <remarks>
 /// <para>
-/// M1 has no inductive types, constructors or recursors, so their exported types are admitted
-/// as <b>axioms</b> rather than checked. This is deliberate and is made visible rather than
-/// glossed: a theorem checked in this mode has had its proof term genuinely verified, but
-/// against assumed inductive machinery, and the axiom closure says exactly that.
+/// Definitions, theorems, opaque constants and quotients go to the kernel's
+/// <see cref="TypeChecker.AddDeclaration"/> and <see cref="TypeChecker.AddQuot"/>; axioms are
+/// admitted once their type is checked, and counted. For an inductive record the kernel checks
+/// the family and derives its recursors, and the driver then requires every recursor the record
+/// states to be the derived one: identical, or definitionally equal with the same counts, flags
+/// and computation rules. A family whose record disagrees is withdrawn and rejected.
 /// </para>
 /// <para>
-/// When M2 lands and inductives are checked for real, those constants stop being axioms and
-/// disappear from every closure. The size of the closure is therefore a live measure of how
-/// much is still taken on trust — which is the honest way to report partial progress.
+/// The exit status is the verdict on the whole file (<see cref="ExitCodeFor"/>). The rest of the
+/// report, the counts, timings and caches, is for the person running it.
 /// </para>
 /// </remarks>
 public static class CheckExport
@@ -76,13 +77,12 @@ public static class CheckExport
     /// <paramref name="undecided"/> instead.
     /// </param>
     /// <param name="undecided">
-    /// Declarations that ran out of budget, were taken on trust, or failed downstream of one
-    /// that was.
+    /// Declarations that were declined, failed after one that was, or were not reached.
     /// </param>
     /// <remarks>
-    /// Accepting means every declaration was checked by this kernel. A file with anything
-    /// taken on trust is declined however much of it passed, because "accepted" from a proof
-    /// checker is a statement about the whole file.
+    /// Accepting means every declaration was checked by this kernel. A file with anything left
+    /// undecided is declined however much of it passed, because "accepted" from a proof checker
+    /// is a statement about the whole file.
     /// </remarks>
     public static int ExitCodeFor(int rejected, int undecided)
         => rejected > 0 ? ExitRejected
@@ -668,8 +668,8 @@ public static class CheckExport
         int assumed = 0, checkedOk = 0, failed = 0, budget = 0;
 
         // What the exit code is made of. A failure counts as a rejection only while everything
-        // before it was checked; after a declaration that was skipped or taken on trust, a
-        // failure may be nothing more than its consequence.
+        // before it was checked; after a declaration that was declined, a failure may be
+        // nothing more than its consequence.
         int rejected = 0, processed = 0;
         int nestedFamilies = 0;
         var budgetNames = new List<string>();
@@ -874,10 +874,9 @@ public static class CheckExport
 
                         inductivesChecked += declarations.Length;
 
-                        // Lean exports the family-level recursion bit used by its structure-eta
-                        // gate. The checked paths derive the same fact while validating recursive
-                        // fields, so compare the independent results rather than assuming they
-                        // agree. Trusted paths consume the exported bit directly.
+                        // Lean exports whether a type is recursive, which decides structure eta.
+                        // The kernel derives the same fact from the constructor fields, so the
+                        // two are compared rather than assumed to agree.
                         foreach (InductiveType type in ind.Types)
                         {
                             bool projectionCapable = type.Ctors.Length == 1 && type.NumIndices == 0;
@@ -935,9 +934,11 @@ public static class CheckExport
                                 // are nonetheless DEFINITIONALLY equal is the one that matters: it
                                 // separates "this kernel generates a different recursor" from "the
                                 // same recursor written differently". Only the first is a
-                                // disagreement; the second is presentation, and the export does not
-                                // preserve enough to reproduce Lean's spelling (F-001). Running out
-                                // of budget here leaves the question open and is reported as such.
+                                // disagreement. The second happens because lean4export writes one
+                                // term for terms that differ only in binder names and annotations,
+                                // so a constructor or type former in the export can carry another
+                                // term's annotations (docs/design.md, section 5). Running out of
+                                // budget here declines the declaration.
                                 bool sameUpToDefEq = false;
                                 if (difference is null)
                                 {
@@ -984,10 +985,10 @@ public static class CheckExport
                 budget++;
                 declarationVerdict = DeclarationVerdict.Budgeted;
 
-                // Named, not just counted. "Ran out of fuel" is a distinct verdict from
-                // "rejected" — it is the EXHAUSTED of the four-valued answer — and a verdict
-                // nobody can attribute to a declaration is not a result anyone can act on.
-                // These also do not enter the environment, so they head their own cascades.
+                // Named, not just counted. A declined declaration is no verdict, which is
+                // different from a rejection, and an outcome nobody can attribute to a
+                // declaration is not one anyone can act on. These also do not enter the
+                // environment, so they head their own cascades.
                 firstProblems.ReportBudget(
                     declarationName,
                     ex.Message,
@@ -1119,14 +1120,13 @@ public static class CheckExport
 
         int total = assumed + checkedOk + failed + budget;
         Console.WriteLine($"Checked   {checkedOk,7:N0}   definitions, theorems and opaques verified");
-        Console.WriteLine($"Assumed   {assumed,7:N0}   axioms, and the constants of nested inductive families");
+        Console.WriteLine($"Assumed   {assumed,7:N0}   axioms, admitted once their type was checked");
         Console.WriteLine($"Failed    {failed,7:N0}");
-        Console.WriteLine($"Budget    {budget,7:N0}   declined: stack, numeral size, or a ceiling set for the run");
+        Console.WriteLine($"Budget    {budget,7:N0}   declined: stack, numeral size, term table, or a ceiling set for the run");
         Console.WriteLine($"Depth     {tc.MaxDefEqDepthSeen,7:N0}   deepest IsDefEq nesting");
-        // Reported next to it because the two are unrelated and only one of them has ever been
-        // the thing that ran out. Whnf nests through iota, projection and literal folding, none
-        // of which the fuel budget can see, and on the full `Lean` environment that reached
-        // 179,316 frames and killed the process outright.
+        // Reported next to it because the two nest independently. Whnf nests through iota,
+        // projection and literal folding; each level is a step against the ceiling and is
+        // bounded by the stack check, and this is the deepest the run went.
         Console.WriteLine($"Whnf      {tc.MaxWhnfDepthSeen,7:N0}   deepest Whnf nesting");
         // How much of the run was the tail. On `Lean` one declaration is 37% of all traversal
         // work, so an average over the corpus is mostly a statement about that declaration —
@@ -1136,10 +1136,9 @@ public static class CheckExport
                               $"{slowDeclarations.TotalMilliseconds / 1000.0:N1}s of " +
                               $"{sw.Elapsed.TotalSeconds:N1}s total " +
                               $"({100.0 * slowDeclarations.TotalMilliseconds / Math.Max(sw.ElapsedMilliseconds, 1):F1}%)");
-        // How much of the arena is the library, and how much is reduction debris that outlived
-        // the declaration that made it. The arena is append-only and globally hash-consed, so
-        // every intermediate term from every whnf survives to the end of the run; this is the
-        // number that decides whether per-declaration rollback is worth building.
+        // How much of the arena is the library, and how much was created while checking and
+        // kept. Each declaration's scratch terms are rolled back when it finishes; inductive
+        // families keep theirs, because their derived recursor types must outlive them.
         long grown = file.Exprs.Count - loadedNodes;
         Console.WriteLine($"Arena     {file.Exprs.Count,7:N0}   nodes ({loadedNodes:N0} loaded, " +
                           $"{grown:N0} created while checking, {(double)grown / Math.Max(loadedNodes, 1):F1}x)");
@@ -1160,13 +1159,13 @@ public static class CheckExport
         Console.WriteLine($"Memory    {System.Environment.WorkingSet / (1024 * 1024),7:N0}   MB working set" +
                           $"  (server GC: {System.Runtime.GCSettings.IsServerGC})");
 
-        // Allocation rate, because a 1.5 GB peak over an arena holding ~130 MB of nodes is not
-        // the arena — it is transient garbage, and the hot paths allocate a List per call.
+        // Total allocation, which is transient garbage rather than retained terms, and the
+        // collections it caused.
         Console.WriteLine($"Alloc     {GC.GetTotalAllocatedBytes(false) / (1024.0 * 1024 * 1024),7:F1}   GB allocated in total, " +
                           $"gen0/1/2 collections {GC.CollectionCount(0):N0}/{GC.CollectionCount(1):N0}/{GC.CollectionCount(2):N0}");
 
-        // Sibling steps inside AddDeclaration, so these partition rather than nest. Anything the
-        // four do not account for is the driver, the reader, or inductives.
+        // Sibling steps inside AddDeclaration, so these partition rather than nest. Anything they
+        // do not account for is the driver, the reader, or inductives.
         double gb = 1024.0 * 1024 * 1024;
         Console.WriteLine($"  by phase: EnsureSort {tc.AllocEnsureSort / gb:F1} GB, " +
                           $"Infer {tc.AllocInfer / gb:F1} GB, " +
@@ -1278,9 +1277,8 @@ public static class CheckExport
         if (mismatches.Count > 0)
             Console.WriteLine($"  e.g. {string.Join(", ", mismatches)}");
 
-        // The shape breakdown. This histogram was being collected and never printed, so 106
-        // differences read as one undifferentiated number when they are a handful of causes —
-        // and which causes they are is the whole conformance-map question.
+        // The differing recursors grouped by the kind of their first difference, so that a
+        // handful of causes does not read as one undifferentiated number.
         if (_recDiffs.Count > 0)
         {
             Console.WriteLine();
@@ -1296,9 +1294,9 @@ public static class CheckExport
 
         if (_categories.Count > 0)
         {
-            // Grouped rather than listed. With no iota reduction the failures cascade --
-            // one unchecked declaration makes every dependent report an unknown constant --
-            // so a raw list is mostly noise and the shape is what carries information.
+            // Grouped rather than listed. Failures cascade -- a declaration that failed is not
+            // admitted, so every one that uses it reports an unknown constant -- and a raw list
+            // is mostly noise.
             Console.WriteLine("Failures by cause:");
             var ordered = new List<KeyValuePair<string, int>>(_categories);
             ordered.Sort((x, y) => y.Value.CompareTo(x.Value));
@@ -1355,7 +1353,7 @@ public static class CheckExport
             NameId sample = checkedTheorems[checkedTheorems.Count / 2];
             NameId[] closure = env.AxiomClosure(file.Exprs, sample);
             Console.WriteLine($"Sample verified theorem: {file.Names.Format(sample)}");
-            Console.WriteLine($"  axiom closure: {closure.Length} constants");
+            Console.WriteLine($"  rests on {closure.Length} axioms and quotient constants");
             int shown = 0;
             foreach (NameId n in closure)
             {
@@ -1374,7 +1372,7 @@ public static class CheckExport
             ExitRejected => $"VERDICT   rejected: {rejected:N0} declaration(s) are not valid",
             _ => "VERDICT   declined: " + string.Join(", ", new[]
                 {
-                    budget > 0 ? $"{budget:N0} could not be finished (stack, numeral size, or a ceiling set for the run)" : null,
+                    budget > 0 ? $"{budget:N0} could not be finished (stack, numeral size, term table, or a ceiling set for the run)" : null,
                     failed - rejected > 0
                         ? $"{failed - rejected:N0} failed after an unchecked declaration" : null,
                     unprocessed > 0 ? $"{unprocessed:N0} were not reached" : null,
@@ -1443,13 +1441,7 @@ public static class CheckExport
         return false;
     }
 
-    /// <summary>
-    /// Reports the first structural difference between two terms, as a path.
-    /// </summary>
-    /// <remarks>
-    /// More useful than printing both terms: recursor types are large, and what is wanted is
-    /// the position and nature of the first divergence, not a wall of syntax to eyeball.
-    /// </remarks>
+    /// <summary>What the kernel is handed for one inductive record, and the recursors it states.</summary>
     private sealed class GeneratedFamilyPlan(
         InductiveDecl[] declarations,
         NameId[] recursorNames,
@@ -1541,15 +1533,16 @@ public static class CheckExport
     }
 
     /// <summary>
-    /// Turns a validated record of a family without nested occurrences into what the kernel
-    /// checks, and pairs every member with the recursor the record states for it.
+    /// Turns a validated inductive record into what the kernel checks, and pairs every declared
+    /// member with the recursor the record states for it.
     /// </summary>
     /// <remarks>
-    /// The recursors of such a family are exactly one per member, named <c>Member.rec</c>.
-    /// The names are the kernel's to choose, not the record's: a record that offers any other
-    /// recursor, or one more, or one fewer, is describing eliminators the family does not have.
-    /// That is judged after the family itself has been checked, so a family that is invalid is
-    /// reported as that and not as a record with the wrong recursors.
+    /// Each declared member's recursor is named <c>Member.rec</c>; those of nested occurrences
+    /// are named by the caller of <see cref="TypeChecker.AddInductiveFamily"/>. The names are the
+    /// kernel's to choose, not the record's: a record that offers any other recursor, or one more,
+    /// or one fewer, is describing eliminators the family does not have. That is judged after
+    /// the family itself has been checked, so a family that is invalid is reported as that and
+    /// not as a record with the wrong recursors.
     /// </remarks>
     private static GeneratedFamilyPlan BuildFamilyPlan(ExportedInductive family, NameTable names)
     {
@@ -1607,6 +1600,13 @@ public static class CheckExport
         return null;
     }
 
+    /// <summary>
+    /// Reports the first structural difference between two terms, as a path.
+    /// </summary>
+    /// <remarks>
+    /// More useful than printing both terms: recursor types are large, and what is wanted is
+    /// the position and nature of the first divergence, not a wall of syntax to eyeball.
+    /// </remarks>
     public static string? FirstDifference(ExprArena a, ExprId x, ExprId y, string path = "")
     {
         if (x == y) return null;
@@ -1718,13 +1718,13 @@ public static class CheckExport
         return message switch
         {
             _ when message.Contains("projections require", StringComparison.Ordinal)
-                => "structure projection (needs inductives, M2)",
+                => "structure projection",
             _ when message.Contains("Unknown constant", StringComparison.Ordinal)
                 => CascadeCause,
             _ when message.Contains("wrong type", StringComparison.Ordinal)
-                => "argument type mismatch (usually a missing iota reduction, M2)",
+                => "argument type mismatch",
             _ when message.Contains("non-function type", StringComparison.Ordinal)
-                => "applied a non-function (usually a missing iota reduction, M2)",
+                => "applied a non-function",
             _ when message.Contains("Expected a type", StringComparison.Ordinal)
                 => "expected a type",
             _ when message.Contains("does not have its declared type", StringComparison.Ordinal)

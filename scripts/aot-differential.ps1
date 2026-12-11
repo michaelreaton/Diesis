@@ -78,7 +78,7 @@ dotnet publish $project -c Release -r $rid -p:PublishAot=true -o $aotDir
 if ($LASTEXITCODE -ne 0) { throw 'AOT publish failed.' }
 
 # The lines that are a verdict about the library, as opposed to a measurement of this machine.
-$verdict = '^(VERDICT|Checked|Assumed|Failed|Budget|Depth|Arena|Unary|Inductives|Recursors|K flag)'
+$verdict = '^(VERDICT|REJECTED|DECLINED|Checked|Assumed|Failed|Budget|Depth|Arena|Inductives|Recursor|K flag|Eta flag|Structures)'
 
 # 0 accepted, 1 rejected, 2 declined. Anything else is a run that did not finish.
 $answers = @(0, 1, 2)
