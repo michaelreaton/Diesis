@@ -261,21 +261,7 @@ public sealed class EqKReductionTests
         ExprArena a = f.Arena;
 
         f.Tc.MotiveUniverse = f.N("w");
-        f.Tc.AddInductive(
-            new InductiveDecl(f.N("Nat"), [], f.Type0, 0, 0,
-            [
-                new ConstructorDecl(f.Sub("Nat", "zero"), f.C("Nat")),
-                new ConstructorDecl(f.Sub("Nat", "succ"), a.Forall(f.N("_"), f.C("Nat"), f.C("Nat"))),
-            ]),
-            f.Sub("Nat", "rec"));
-        f.Tc.SetNatOps(new NatOps
-        {
-            Zero = f.Sub("Nat", "zero"),
-            Succ = f.Sub("Nat", "succ"),
-            BoolTrue = f.N("Bool.true"),
-            BoolFalse = f.N("Bool.false"),
-        });
-        f.Tc.SetLiteralTypes(f.N("Nat"), f.N("String"));
+        TestBuiltins.Reserve(f.Names, a, f.Tc).AddNat();
 
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("A"), [], f.Type0, null);
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("x"), [], f.C("A"), null);

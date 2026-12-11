@@ -5,14 +5,15 @@ using System.Runtime.CompilerServices;
 namespace Diesis;
 
 /// <summary>
-/// The constants the kernel special-cases for <c>Nat</c>.
+/// The constants the kernel special-cases for <c>Nat</c>, as far as they have been admitted as
+/// the built-ins (see <see cref="TypeChecker.ReserveBuiltins"/>).
 /// </summary>
 /// <remarks>
-/// Supplied by the caller because the kernel carries no name table. Every accelerated
-/// operation stands in for a definition the kernel would otherwise unfold, so each one is
-/// trusted code and must agree with the unary interpretation exactly.
+/// Every accelerated operation stands in for a definition the kernel would otherwise unfold, so
+/// each one is trusted code and must agree with the unary interpretation exactly. An operation
+/// whose declaration has not passed its check is anonymous here, and is never matched.
 /// </remarks>
-public sealed class NatOps
+internal sealed class NatOps
 {
     public NameId Zero { get; init; }
     public NameId Succ { get; init; }
@@ -36,9 +37,8 @@ public sealed class NatOps
 
 public sealed partial class TypeChecker
 {
+    /// <summary>Null until <c>Nat</c> itself has been admitted as the built-in.</summary>
     private NatOps? _nat;
-
-    public void SetNatOps(NatOps ops) => _nat = ops;
 
     /// <summary>
     /// Rewrites a <c>Nat</c> literal one constructor deep.
@@ -271,7 +271,7 @@ public sealed partial class TypeChecker
     }
 
     private bool IsAcceleratedNatOp(NameId op)
-        => _nat is not null
+        => _nat is not null && !op.IsAnonymous
         && (op == _nat.Add || op == _nat.Sub || op == _nat.Mul || op == _nat.Div
          || op == _nat.Mod || op == _nat.Pow || op == _nat.Gcd
          || op == _nat.Beq || op == _nat.Ble

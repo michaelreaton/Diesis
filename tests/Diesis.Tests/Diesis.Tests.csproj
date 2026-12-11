@@ -12,6 +12,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="..\fixtures\lean-4.36-builtins.ndjson.gz" LogicalName="lean-4.36-builtins.ndjson.gz" />
+    <EmbeddedResource Include="..\fixtures\lean-4.34-builtins.ndjson.gz" LogicalName="lean-4.34-builtins.ndjson.gz" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Diesis.Cli\Diesis.Cli.csproj" />
     <ProjectReference Include="..\..\src\Diesis.Core\Diesis.Core.csproj" />
     <ProjectReference Include="..\..\src\Diesis.Load\Diesis.Load.csproj" />

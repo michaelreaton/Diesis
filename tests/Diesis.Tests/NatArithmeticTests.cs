@@ -8,58 +8,26 @@ namespace Diesis.Tests;
 /// The arithmetic the kernel computes directly on numerals, against the values Lean's
 /// definitions give.
 /// </summary>
-public class NatArithmeticTests
+public class NatArithmeticTests(NatArithmeticTests.Fixture f) : IClassFixture<NatArithmeticTests.Fixture>
 {
-    private sealed class Fixture
+    /// <summary>Lean 4.36's own declarations of <c>Nat</c> and its operations, admitted as the built-ins.</summary>
+    /// <remarks>
+    /// Each operation is checked to be the built-in on admission, and only then does the kernel
+    /// compute it on numerals. That every one here was admitted is asserted, so a result on
+    /// numerals far too large to unfold comes from the kernel's own arithmetic.
+    /// </remarks>
+    public sealed class Fixture
     {
-        public NameTable Names { get; } = new();
-        public LevelArena Levels { get; } = new();
-        public ExprArena Arena { get; }
-        public Env Env { get; } = new();
-        public TypeChecker Tc { get; }
+        private readonly LeanCorePrelude _prelude = LeanCorePrelude.Load();
 
         public Fixture()
         {
-            Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena);
-            Tc.MotiveUniverse = Names.FromParts("u");
-
-            Tc.AddInductive(
-                new InductiveDecl(N("Nat"), [], Arena.Sort(Levels.Literal(1)), 0, 0,
-                [
-                    new ConstructorDecl(Sub("Nat", "zero"), C("Nat")),
-                    new ConstructorDecl(Sub("Nat", "succ"),
-                        Arena.Forall(N("_"), C("Nat"), C("Nat"))),
-                ]),
-                Sub("Nat", "rec"));
-
-            // Each operation is a constant with no definition, so a result can only come
-            // from the kernel's own arithmetic.
-            ExprId binary = Arena.Forall(N("_"), C("Nat"), Arena.Forall(N("_"), C("Nat"), C("Nat")));
             foreach (string op in Operations)
-                Tc.AddDeclaration(ConstantKind.Axiom, Sub("Nat", op), [], binary, null);
-
-            Tc.SetNatOps(new NatOps
-            {
-                Zero = Sub("Nat", "zero"),
-                Succ = Sub("Nat", "succ"),
-                Add = Sub("Nat", "add"),
-                Sub = Sub("Nat", "sub"),
-                Mul = Sub("Nat", "mul"),
-                Div = Sub("Nat", "div"),
-                Mod = Sub("Nat", "mod"),
-                Pow = Sub("Nat", "pow"),
-                Gcd = Sub("Nat", "gcd"),
-                Land = Sub("Nat", "land"),
-                Lor = Sub("Nat", "lor"),
-                Xor = Sub("Nat", "xor"),
-                ShiftLeft = Sub("Nat", "shiftLeft"),
-                ShiftRight = Sub("Nat", "shiftRight"),
-                BoolTrue = N("Bool.true"),
-                BoolFalse = N("Bool.false"),
-            });
-            Tc.SetLiteralTypes(N("Nat"), N("String"));
+                Assert.True(Tc.IsTrustedBuiltin(Sub("Nat", op)), $"Nat.{op} was not admitted as the built-in");
         }
+
+        public TypeChecker Tc => _prelude.Tc;
+        public ExprArena Arena => _prelude.Arena;
 
         public static readonly string[] Operations =
         [
@@ -77,9 +45,7 @@ public class NatArithmeticTests
             return Arena.Literal(r).AsBigInteger();
         }
 
-        public NameId N(string s) => Names.FromParts(s);
-        public NameId Sub(string p, string c) => Names.Str(N(p), c);
-        public ExprId C(string s) => Arena.Const(N(s), ReadOnlySpan<LevelId>.Empty);
+        public NameId Sub(string p, string c) => _prelude.N(p, c);
         public ExprId C(NameId n) => Arena.Const(n, ReadOnlySpan<LevelId>.Empty);
     }
 
@@ -107,8 +73,6 @@ public class NatArithmeticTests
     [InlineData("mod", "7", "0", "7")]
     public void An_operation_on_two_numerals_is_computed(string op, string a, string b, string expected)
     {
-        var f = new Fixture();
-
         BigInteger? value = f.Value(f.Apply(op, BigInteger.Parse(a), BigInteger.Parse(b)));
 
         Assert.Equal(BigInteger.Parse(expected), value);
@@ -118,7 +82,6 @@ public class NatArithmeticTests
     [Fact]
     public void Bitwise_operations_agree_with_the_bits_of_their_operands()
     {
-        var f = new Fixture();
         var random = new Random(20261210);
 
         for (int round = 0; round < 200; round++)
@@ -155,8 +118,6 @@ public class NatArithmeticTests
     [Fact]
     public void A_shift_by_more_than_a_machine_word_is_zero_when_no_bits_remain()
     {
-        var f = new Fixture();
-
         Assert.Equal(BigInteger.Zero, f.Value(f.Apply("shiftRight", 42, TwoTo64)));
         Assert.Equal(BigInteger.Zero, f.Value(f.Apply("shiftLeft", 0, TwoTo64)));
     }
@@ -169,25 +130,27 @@ public class NatArithmeticTests
     [InlineData("pow", "2", "4294967295")]
     public void A_numeral_beyond_the_size_rule_is_declined(string op, string a, string b)
     {
-        var f = new Fixture();
+        // A checker of its own, as a declined reduction stops partway.
+        var own = new Fixture();
 
         Assert.Throws<BudgetExceededException>(
-            () => f.Tc.Whnf(f.Apply(op, BigInteger.Parse(a), BigInteger.Parse(b))));
+            () => own.Tc.Whnf(own.Apply(op, BigInteger.Parse(a), BigInteger.Parse(b))));
     }
 
     /// <summary>The size rule is about the result, so it moves with the setting.</summary>
     [Fact]
     public void The_size_rule_applies_to_the_result_of_addition_and_multiplication()
     {
-        var f = new Fixture();
-        f.Tc.MaxNatBytes = 16;
+        // A checker of its own, as this one changes a setting.
+        var own = new Fixture();
+        own.Tc.MaxNatBytes = 16;
 
         BigInteger big = BigInteger.Pow(2, 120);
 
-        Assert.Equal(big + 1, f.Value(f.Apply("add", big, 1)));
-        Assert.Throws<BudgetExceededException>(() => f.Tc.Whnf(f.Apply("mul", big, big)));
-        Assert.Throws<BudgetExceededException>(() => f.Tc.Whnf(f.Apply("add", big * 255, big * 255)));
-        Assert.Equal(BigInteger.Zero, f.Value(f.Apply("mul", big, 0)));
+        Assert.Equal(big + 1, own.Value(own.Apply("add", big, 1)));
+        Assert.Throws<BudgetExceededException>(() => own.Tc.Whnf(own.Apply("mul", big, big)));
+        Assert.Throws<BudgetExceededException>(() => own.Tc.Whnf(own.Apply("add", big * 255, big * 255)));
+        Assert.Equal(BigInteger.Zero, own.Value(own.Apply("mul", big, 0)));
     }
 
     private static BigInteger RandomNat(Random random, int bits)

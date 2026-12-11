@@ -637,6 +637,7 @@ public sealed partial class TypeChecker
             _recMeta.Remove(name.Value);
             _inductives.Remove(name.Value);
             _structures.Remove(name.Value);
+            ForgetBuiltin(name);
         }
 
         _admitted.RemoveRange(mark, _admitted.Count - mark);
@@ -698,10 +699,15 @@ public sealed partial class TypeChecker
 
         // All or nothing: a declaration that fails any check leaves no constant behind.
         using InductiveAdmission admission = OpenAdmission();
+        int firstAdmitted = _admitted.Count;
         RecursorMeta[] result = members.Length == 1 && !HasNestedOccurrence(members[0])
             ? [AddInductiveSingle(members[0], recursorNames[0])]
             : AddInductiveFamilyCore(members, recursorNames, auxiliaryRecursorName);
+
+        // A reserved name is admitted only as the built-in it is reserved for.
+        Builtin? builtin = _reservedNames.Count == 0 ? null : CheckReservedFamily(members, firstAdmitted);
         admission.Commit();
+        if (builtin is { } admitted) MarkValidated(admitted);
         return result;
     }
 
@@ -1948,10 +1954,10 @@ public sealed partial class TypeChecker
 
     /// <summary>
     /// The names of Lean's four type annotation gadgets, which the kernel strips from the type
-    /// of every local it builds a recursor from. Supplied by the caller because the kernel
-    /// carries no name table; when not supplied nothing is stripped.
+    /// of every local it builds a recursor from. Each is anonymous, and nothing is stripped for
+    /// it, until its declaration has been admitted as the built-in.
     /// </summary>
-    public TypeAnnotationNames? TypeAnnotations { get; set; }
+    public TypeAnnotationNames? TypeAnnotations { get; private set; }
 
     /// <summary>
     /// Lean's <c>consume_type_annotations</c>: removes <c>optParam T v</c>,

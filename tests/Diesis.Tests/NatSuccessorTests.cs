@@ -31,45 +31,27 @@ public sealed class NatSuccessorTests
             Tc = new TypeChecker(Env, Arena);
             Tc.MotiveUniverse = Names.FromParts("u");
 
-            Tc.AddInductive(
-                new InductiveDecl(N("Nat"), [], Arena.Sort(Levels.Literal(1)), 0, 0,
-                [
-                    new ConstructorDecl(Sub("Nat", "zero"), C("Nat")),
-                    new ConstructorDecl(Sub("Nat", "succ"),
-                        Arena.Forall(N("_"), C("Nat"), C("Nat"))),
-                ]),
-                Sub("Nat", "rec"));
-
-            // `Nat.add` as an opaque constant with the accelerated implementation bound to it,
-            // so that a result can only come from the kernel's own arithmetic.
+            // `Nat` and `Nat.add` as Lean's core library declares them, so that the kernel admits
+            // them as the built-ins and computes on numerals with its own arithmetic.
+            TestBuiltins.Reserve(Names, Arena, Tc).AddNat().AddAdd();
             ExprId natToNat = Arena.Forall(N("_"), C("Nat"), Arena.Forall(N("_"), C("Nat"), C("Nat")));
-            Tc.AddDeclaration(ConstantKind.Axiom, N("Nat.add"), [], natToNat, null);
             ExprId wrappedAdd = Arena.Lam(
                 N("a"),
                 C("Nat"),
                 Arena.Lam(
                     N("b"),
                     C("Nat"),
-                    Arena.App(Arena.App(C("Nat.add"), Arena.BVar(1)), Arena.BVar(0))));
+                    Arena.App(Arena.App(C(NatAdd), Arena.BVar(1)), Arena.BVar(0))));
             Tc.AddDeclaration(ConstantKind.Definition, N("wrappedAdd"), [], natToNat, wrappedAdd);
             ExprId natIdentityType = Arena.Forall(N("_"), C("Nat"), C("Nat"));
             ExprId wrappedNat = Arena.Lam(N("n"), C("Nat"), Arena.BVar(0));
             Tc.AddDeclaration(ConstantKind.Definition, N("wrappedNat"), [], natIdentityType, wrappedNat);
             Tc.AddDeclaration(ConstantKind.Axiom, N("x"), [], C("Nat"), null);
-
-            Tc.SetNatOps(new NatOps
-            {
-                Zero = Sub("Nat", "zero"),
-                Succ = Sub("Nat", "succ"),
-                Add = N("Nat.add"),
-                BoolTrue = N("Bool.true"),
-                BoolFalse = N("Bool.false"),
-            });
-            Tc.SetLiteralTypes(N("Nat"), N("String"));
         }
 
         /// <summary><c>Nat.add a b</c>, which forces both operands to fold into numerals.</summary>
-        public ExprId Add(ExprId a, ExprId b) => Arena.App(Arena.App(C("Nat.add"), a), b);
+        public ExprId Add(ExprId a, ExprId b) => Arena.App(Arena.App(C(NatAdd), a), b);
+        public NameId NatAdd => Sub("Nat", "add");
         public ExprId WrappedAdd(ExprId a, ExprId b) => Arena.App(Arena.App(C("wrappedAdd"), a), b);
         public ExprId WrappedNat(BigInteger value) => Arena.App(C("wrappedNat"), Arena.NatLit(value));
 
@@ -180,8 +162,11 @@ public sealed class NatSuccessorTests
 
     /// <summary>Different literal tails on an opaque sum are different terms.</summary>
     /// <remarks>
-    /// <c>Nat.add</c> is an axiom here, so nothing relates <c>(x + 57344) + 2</c> to
-    /// <c>x + 57345</c>: they must not be found equal.
+    /// <c>(x + 57344) + 2</c> is <c>x + 57346</c>, not <c>x + 57345</c>: with <c>x</c> opaque, no
+    /// arithmetic on numerals applies, and they must not be found equal. <c>Nat.add</c> is Lean's
+    /// here, so the comparison unfolds it, and folding the successors it produces recurses once
+    /// per successor, as Lean's <c>whnf</c> does; it runs on a thread with the stack the driver
+    /// gives the checker.
     /// </remarks>
     [Fact]
     public void Different_literal_tails_on_an_opaque_sum_are_unequal()
@@ -189,8 +174,30 @@ public sealed class NatSuccessorTests
         var f = new Fixture();
         ExprId x = f.C("x");
 
-        Assert.False(f.Tc.IsDefEq(
+        Assert.False(OnTheDriverStack(() => f.Tc.IsDefEq(
             f.Add(f.Add(x, f.Arena.NatLit(57_344UL)), f.Arena.NatLit(2UL)),
-            f.Add(x, f.Arena.NatLit(57_345UL))));
+            f.Add(x, f.Arena.NatLit(57_345UL)))));
+    }
+
+    /// <summary>Runs <paramref name="check"/> on a thread with the stack the driver's checker has.</summary>
+    private static T OnTheDriverStack<T>(Func<T> check)
+    {
+        T result = default!;
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
+        var thread = new System.Threading.Thread(() =>
+        {
+            try
+            {
+                result = check();
+            }
+            catch (Exception ex)
+            {
+                failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+            }
+        }, maxStackSize: int.MaxValue);
+        thread.Start();
+        thread.Join();
+        failure?.Throw();
+        return result;
     }
 }

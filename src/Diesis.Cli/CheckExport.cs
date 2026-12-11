@@ -504,6 +504,63 @@ public static class CheckExport
         return ok ? settings : null;
     }
 
+    /// <summary>
+    /// The names of the built-ins in an export's name table. <c>FromParts</c> interns, so this
+    /// resolves to the ids the export already created rather than making new ones.
+    /// </summary>
+    internal static BuiltinNames BuiltinNamesOf(NameTable names) => new()
+    {
+        Nat = names.FromParts("Nat"),
+        NatZero = names.FromParts("Nat", "zero"),
+        NatSucc = names.FromParts("Nat", "succ"),
+        Bool = names.FromParts("Bool"),
+        BoolFalse = names.FromParts("Bool", "false"),
+        BoolTrue = names.FromParts("Bool", "true"),
+        NatAdd = names.FromParts("Nat", "add"),
+        NatSub = names.FromParts("Nat", "sub"),
+        NatMul = names.FromParts("Nat", "mul"),
+        NatDiv = names.FromParts("Nat", "div"),
+        NatMod = names.FromParts("Nat", "mod"),
+        NatPow = names.FromParts("Nat", "pow"),
+        NatGcd = names.FromParts("Nat", "gcd"),
+        NatBeq = names.FromParts("Nat", "beq"),
+        NatBle = names.FromParts("Nat", "ble"),
+        NatLand = names.FromParts("Nat", "land"),
+        NatLor = names.FromParts("Nat", "lor"),
+        NatXor = names.FromParts("Nat", "xor"),
+        NatShiftLeft = names.FromParts("Nat", "shiftLeft"),
+        NatShiftRight = names.FromParts("Nat", "shiftRight"),
+        NatPred = names.FromParts("Nat", "pred"),
+        NatBitwise = names.FromParts("Nat", "bitwise"),
+        CharOfNat = names.FromParts("Char", "ofNat"),
+        // `String.ofList`, not `String.mk`: a kernel rule may not depend on a constant that
+        // happens to have been declared yet, and `String.ofList` is in `Init.Prelude` right
+        // after the structure, before anything that could mention a string.
+        StringOfList = names.FromParts("String", "ofList"),
+        OptParam = names.FromParts("optParam"),
+        AutoParam = names.FromParts("autoParam"),
+        OutParam = names.FromParts("outParam"),
+        SemiOutParam = names.FromParts("semiOutParam"),
+        StringType = names.FromParts("String"),
+        CharType = names.FromParts("Char"),
+        ListType = names.FromParts("List"),
+        ListNil = names.FromParts("List", "nil"),
+        ListCons = names.FromParts("List", "cons"),
+        Not = names.FromParts("Not"),
+        Eq = names.FromParts("Eq"),
+        LeLe = names.FromParts("LE", "le"),
+        InstLENat = names.FromParts("instLENat"),
+        NatDecLe = names.FromParts("Nat", "decLe"),
+        NatDecEq = names.FromParts("Nat", "decEq"),
+        BoolDecEq = names.FromParts("Bool", "decEq"),
+        Ite = names.FromParts("ite"),
+        Dite = names.FromParts("dite"),
+        DecidableDecide = names.FromParts("Decidable", "decide"),
+        NatDivGo = names.FromParts("Nat", "div", "go"),
+        NatModCoreGo = names.FromParts("Nat", "modCore", "go"),
+        WellFoundedNatFix = names.FromParts("WellFounded", "Nat", "fix"),
+    };
+
     private static int RunCore(string path, int reportTop, IResourceBudget? resourceBudget)
     {
         if (ReadLimitSettings(Console.Error) is not { } limits)
@@ -548,53 +605,11 @@ public static class CheckExport
         var env = new Env();
         var tc = new TypeChecker(env, file.Exprs, resourceBudget);
 
-        // Nat and String literals are typed at these constants. FromParts interns, so this
-        // resolves to the ids the export already created rather than making new ones.
-        tc.SetLiteralTypes(file.Names.FromParts("Nat"), file.Names.FromParts("String"));
-
-        // The kernel special-cases these rather than unfolding their definitions: unary
-        // arithmetic is unusable at scale, and a literal that cannot meet a constructor
-        // makes numerals opaque to definitional equality.
-        tc.SetNatOps(new NatOps
-        {
-            Zero = file.Names.FromParts("Nat", "zero"),
-            Succ = file.Names.FromParts("Nat", "succ"),
-            Add = file.Names.FromParts("Nat", "add"),
-            Sub = file.Names.FromParts("Nat", "sub"),
-            Mul = file.Names.FromParts("Nat", "mul"),
-            Div = file.Names.FromParts("Nat", "div"),
-            Mod = file.Names.FromParts("Nat", "mod"),
-            Pow = file.Names.FromParts("Nat", "pow"),
-            Gcd = file.Names.FromParts("Nat", "gcd"),
-            Beq = file.Names.FromParts("Nat", "beq"),
-            Ble = file.Names.FromParts("Nat", "ble"),
-            Land = file.Names.FromParts("Nat", "land"),
-            Lor = file.Names.FromParts("Nat", "lor"),
-            Xor = file.Names.FromParts("Nat", "xor"),
-            ShiftLeft = file.Names.FromParts("Nat", "shiftLeft"),
-            ShiftRight = file.Names.FromParts("Nat", "shiftRight"),
-            BoolTrue = file.Names.FromParts("Bool", "true"),
-            BoolFalse = file.Names.FromParts("Bool", "false"),
-        });
-
+        // The constants the kernel computes with or relies on by name. Reserving them trusts
+        // nothing: each is admitted only as the declaration Lean's core library gives it, and
+        // only then used.
+        tc.ReserveBuiltins(BuiltinNamesOf(file.Names));
         tc.EagerReduce = file.Names.FromParts("eagerReduce");
-        // Stripped from the types of a recursor's binders, as Lean's kernel strips them.
-        tc.TypeAnnotations = new TypeAnnotationNames
-        {
-            OptParam = file.Names.FromParts("optParam"),
-            AutoParam = file.Names.FromParts("autoParam"),
-            OutParam = file.Names.FromParts("outParam"),
-            SemiOutParam = file.Names.FromParts("semiOutParam"),
-        };
-
-        tc.SetStringOps(new StringOps
-        {
-            StringOfList = file.Names.FromParts("String", "ofList"),
-            CharType = file.Names.FromParts("Char"),
-            CharOfNat = file.Names.FromParts("Char", "ofNat"),
-            ListNil = file.Names.FromParts("List", "nil"),
-            ListCons = file.Names.FromParts("List", "cons"),
-        });
 
         // Ceilings exist only when the caller asks for them (see TypeChecker.NoLimit).
         if (limits.Fuel is long fuelValue)
@@ -1276,6 +1291,8 @@ public static class CheckExport
         Console.WriteLine($"Structures {tc.StructureCount,7:N0}   projection-capable; " +
                           $"{tc.EtaStructureCount:N0} eta-capable, " +
                           $"{tc.StructureCount - tc.EtaStructureCount:N0} recursive eta-disabled");
+        (int trustedBuiltins, int reservedBuiltins) = tc.BuiltinCounts;
+        Console.WriteLine($"Built-ins {trustedBuiltins,8:N0}   of {reservedBuiltins:N0} admitted, each checked to be the declaration Lean's core library gives it");
 
         // The differing recursors grouped by the kind of their first difference, so that a
         // handful of causes does not read as one undifferentiated number.
@@ -1442,7 +1459,7 @@ public static class CheckExport
     }
 
     /// <summary>What the kernel is handed for one inductive record, and the recursors it states.</summary>
-    private sealed class GeneratedFamilyPlan(
+    internal sealed class GeneratedFamilyPlan(
         InductiveDecl[] declarations,
         NameId[] recursorNames,
         RecursorInfo?[] recursors)
@@ -1544,7 +1561,7 @@ public static class CheckExport
     /// the family itself has been checked, so a family that is invalid is reported as that and
     /// not as a record with the wrong recursors.
     /// </remarks>
-    private static GeneratedFamilyPlan BuildFamilyPlan(ExportedInductive family, NameTable names)
+    internal static GeneratedFamilyPlan BuildFamilyPlan(ExportedInductive family, NameTable names)
     {
         var constructors = new Dictionary<int, ConstructorInfo>();
         foreach (ConstructorInfo ctor in family.Ctors) constructors[ctor.Name.Value] = ctor;
