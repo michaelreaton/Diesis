@@ -143,10 +143,12 @@ public sealed class UnfoldCacheTests
 
         // c.{1} : Sort 1. Both terms are older than the mark the check opens, so the type of
         // the instance is kept for later declarations.
+        // The second check finds the type among the closed-term types kept across
+        // declarations, which are dropped by the same test as the constant types.
         f.Def("d", type, instance);
-        long hits = f.Tc.ConstTypeCacheHits;
+        long hits = f.Tc.ConstTypeCacheHits + f.Tc.KeptTypeHits;
         f.Def("d2", type, instance);
-        Assert.True(f.Tc.ConstTypeCacheHits > hits, "the instance's type was not kept");
+        Assert.True(f.Tc.ConstTypeCacheHits + f.Tc.KeptTypeHits > hits, "the instance's type was not kept");
 
         a.RollbackTo(outer);
         ExprId other = f.C("c", f.Levels.Literal(2));

@@ -111,9 +111,11 @@ public sealed class WhnfCoreCacheTests
         Assert.Equal(0, f.Tc.RetainedBytes.WhnfCoreEntries);
 
         // A rejected declaration does not grow the environment, so only the rollback's own
-        // clearing stands between its entries and the next declaration.
+        // clearing stands between its entries and the next declaration. Its value is a term
+        // not inferred before, so that its type is not taken from those kept across
+        // declarations and the reduction of g's type is done again here.
         misses = f.Tc.WhnfCoreCacheMisses;
-        Assert.Throws<TypeCheckException>(() => f.Def("bad", f.C("S"), a.App(f.C("g"), f.Zero)));
+        Assert.Throws<TypeCheckException>(() => f.Def("bad", f.C("S"), a.App(f.C("g"), f.Succ(f.Zero))));
         Assert.True(f.Tc.WhnfCoreCacheMisses > misses);
         Assert.Equal(0, f.Tc.RetainedBytes.WhnfCoreEntries);
     }
