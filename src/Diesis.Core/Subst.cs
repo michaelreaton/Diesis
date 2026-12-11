@@ -1,5 +1,4 @@
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 
 namespace Diesis;
@@ -62,12 +61,6 @@ public static class Subst
     private const int StackTrimThreshold = StackRetentionLimit * 4;
     private const int MemoRetentionLimit = 4_096;
     private const int MemoTrimThreshold = MemoRetentionLimit * 4;
-    private const int MaxPooledInstantiationArguments = 64;
-    private const int MaxPooledInstantiationArraysPerBucket = 8;
-    private static readonly ArrayPool<ExprId> InstantiationArgumentPool =
-        ArrayPool<ExprId>.Create(
-            MaxPooledInstantiationArguments,
-            MaxPooledInstantiationArraysPerBucket);
 
     private const int WorkItemBytes = 12;
     private const int ResultItemBytes = 4;
@@ -91,8 +84,15 @@ public static class Subst
     }
 
     /// <summary>Replaces loose bvars 0..n-1 with the given arguments.</summary>
-    private readonly struct Instantiator(ExprId[] args, int count) : INodeMap
+    /// <remarks>
+    /// Reads the caller's arguments in place. It used to copy them into an array rented from a
+    /// shared <see cref="System.Buffers.ArrayPool{T}"/>, whose renting and returning were 2.2% of
+    /// the samples on the first 100,000 declarations of Mathlib.
+    /// </remarks>
+    private readonly ref struct Instantiator(ReadOnlySpan<ExprId> args) : INodeMap
     {
+        private readonly ReadOnlySpan<ExprId> _args = args;
+
         // LooseBVars is one past the largest loose index, so `<= depth` means every loose
         // variable in the subtree has index < depth — the `index < depth` branch below, which
         // returns the node unchanged. Nothing in the subtree can move.
@@ -109,17 +109,17 @@ public static class Subst
                 InstantiateInert++;
                 result = e;
             }
-            else if (index - (uint)depth < (uint)count)
+            else if (index - (uint)depth < (uint)_args.Length)
             {
                 // The argument moves under `depth` binders, so its own loose variables lift.
                 InstantiateSubstituted++;
-                result = Lift(a, args[(int)(index - (uint)depth)], depth);
+                result = Lift(a, _args[(int)(index - (uint)depth)], depth);
             }
             else
             {
                 // Points past the substituted window; close the gap the arguments left.
                 InstantiateRenumbered++;
-                result = a.BVar(index - (uint)count);
+                result = a.BVar(index - (uint)_args.Length);
             }
 
             return true;
@@ -275,34 +275,11 @@ public static class Subst
         }
         else
         {
-            ExprId[]? rented = null;
-            try
-            {
-                ExprId[] storage;
-                if (args.Length <= MaxPooledInstantiationArguments)
-                {
-                    rented = InstantiationArgumentPool.Rent(args.Length);
-                    args.CopyTo(rented);
-                    storage = rented;
-                }
-                else
-                {
-                    // A pathological arity is still valid, but its exact array must not become
-                    // permanent process-wide scratch storage.
-                    storage = args.ToArray();
-                }
-
-                r = Traverse(
-                    a,
-                    body,
-                    new Instantiator(storage, args.Length),
-                    memoizeAfterVisits: 0);
-            }
-            finally
-            {
-                if (rented is not null)
-                    InstantiationArgumentPool.Return(rented, clearArray: false);
-            }
+            r = Traverse(
+                a,
+                body,
+                new Instantiator(args),
+                memoizeAfterVisits: 0);
         }
 
         StepsInstantiate += TraverseSteps - before;
@@ -546,7 +523,7 @@ public static class Subst
         ExprId root,
         TMap map,
         long memoizeAfterVisits = NeverMemoize)
-        where TMap : struct, INodeMap
+        where TMap : struct, INodeMap, allows ref struct
     {
         // The two stacks are reused rather than allocated per call. This runs on every beta
         // reduction and every instantiation, and for a term of N nodes the work stack grows to
@@ -618,7 +595,7 @@ public static class Subst
         TraversalMemo? memo,
         long memoizeAfterVisits,
         int poolSlot)
-        where TMap : struct, INodeMap
+        where TMap : struct, INodeMap, allows ref struct
     {
         work.Push((root, 0, Stage.Visit));
         long visits = 0;
