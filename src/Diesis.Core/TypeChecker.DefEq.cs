@@ -126,13 +126,13 @@ public sealed partial class TypeChecker
         ProofIrrelevanceChecks++;
 
         ExprId tType;
-        try { tType = Infer(t); }
+        try { tType = InferOnly(t); }
         catch (TypeCheckException) { return Verdict.Unknown; }
 
         if (!IsProp(tType)) return Verdict.Unknown;
 
         ExprId sType;
-        try { sType = Infer(s); }
+        try { sType = InferOnly(s); }
         catch (TypeCheckException) { return Verdict.Unknown; }
 
         return Decided(IsDefEq(tType, sType));
@@ -462,7 +462,7 @@ public sealed partial class TypeChecker
 
         try
         {
-            if (!IsDefEq(Infer(t), Infer(s))) return false;
+            if (!IsDefEq(InferOnly(t), InferOnly(s))) return false;
         }
         catch (TypeCheckException) { return false; }
 

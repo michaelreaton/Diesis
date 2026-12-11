@@ -126,6 +126,30 @@ public sealed class ReaderTests
         Assert.Equal(ExprKind.Const, f.Exprs.Kind(new ExprId(0)));
     }
 
+    /// <summary>
+    /// The reader decodes each distinct property name once and keeps it in a small table
+    /// indexed by a hash of its bytes. "pre" and "name" share a slot, and "app" and
+    /// "inductive" another, so alternating them shows that a slot is trusted only when its
+    /// bytes match; an escaped name is the same name.
+    /// </summary>
+    [Fact]
+    public void Property_names_that_share_a_decoding_slot_stay_distinct()
+    {
+        ExportFile f = Read(
+            Header,
+            """{"in":1,"str":{"pre":0,"str":"Nat"}}""",
+            """{"ie":0,"const":{"name":1,"us":[]}}""",
+            """{"in":2,"str":{"pre":1,"str":"succ"}}""",
+            """{"ie":1,"const":{"name":2,"us":[]}}""",
+            """{"ie":2,"\u0061pp":{"fn":1,"arg":0}}""",
+            """{"ie":3,"app":{"fn":1,"arg":2}}""");
+
+        ExprArena a = f.Exprs;
+        Assert.Equal("Nat.succ", f.Names.Format(a.ConstName(new ExprId(1))));
+        Assert.Equal(a.App(new ExprId(1), new ExprId(0)), new ExprId(2));
+        Assert.Equal(a.App(new ExprId(1), new ExprId(2)), new ExprId(3));
+    }
+
     [Fact]
     public void Declarations_of_every_kind_are_read()
     {

@@ -262,7 +262,7 @@ public sealed partial class TypeChecker
         {
             int fi = recursiveFields[recursiveIndex];
             ExprId field = ctorArgs[(int)ctor.NumParams + fi];
-            (List<Binder> ys, ExprId body) = OpenTelescope(Infer(field));
+            (List<Binder> ys, ExprId body) = OpenTelescope(InferOnly(field));
             using Spine indArgs = SpineOf(Whnf(body));
             ExprId indHead = indArgs.Head;
 
@@ -309,7 +309,7 @@ public sealed partial class TypeChecker
 
         // The value must actually inhabit this structure; the parameters come from its type.
         ExprId type;
-        try { type = Whnf(Infer(value)); }
+        try { type = Whnf(InferOnly(value)); }
         catch (TypeCheckException) { return false; }
 
         using Spine spine = SpineOf(type);
@@ -355,7 +355,7 @@ public sealed partial class TypeChecker
         if (rec.CtorNames.Length != 1 || rec.CtorFieldCounts[0] != 0) return false;
 
         ExprId majorType;
-        try { majorType = Whnf(Infer(major)); }
+        try { majorType = Whnf(InferOnly(major)); }
         catch (TypeCheckException) { return false; }
 
         using Spine spine = SpineOf(majorType);
@@ -369,7 +369,7 @@ public sealed partial class TypeChecker
 
         try
         {
-            if (!IsDefEq(Infer(ctorApp), majorType)) return false;
+            if (!IsDefEq(InferOnly(ctorApp), majorType)) return false;
         }
         catch (TypeCheckException) { return false; }
 

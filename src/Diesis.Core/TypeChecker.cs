@@ -80,7 +80,11 @@ public readonly record struct CacheRetention(
     long MaxDefEqEntries,
     long MaxConstLevelEntries,
     long Evictions,
-    long LocalContextCapacity = 0)
+    long LocalContextCapacity = 0,
+    long InferOnlyEntries = 0,
+    long InferOnlyCapacity = 0,
+    long WhnfCoreEntries = 0,
+    long WhnfCoreCapacity = 0)
 {
     private const int SimpleEntryBytes = 20;
     private const int PairEntryBytes = 24;
@@ -90,14 +94,18 @@ public readonly record struct CacheRetention(
     public long WhnfBytes => Estimate(WhnfCapacity, SimpleEntryBytes);
     public long InferBytes => Estimate(InferCapacity, SimpleEntryBytes);
     public long DefEqBytes => Estimate(DefEqCapacity, PairEntryBytes);
-    public long ConstLevelBytes => Estimate(ConstLevelCapacity, PairEntryBytes);
+    public long ConstLevelBytes => Estimate(ConstLevelCapacity, SimpleEntryBytes);
+    public long InferOnlyBytes => Estimate(InferOnlyCapacity, SimpleEntryBytes);
+    public long WhnfCoreBytes => Estimate(WhnfCoreCapacity, SimpleEntryBytes);
     public long LocalContextBytes => checked(LocalContextCapacity * ExprIdBytes);
 
     public long TrackedBytes => checked(
-        WhnfBytes + InferBytes + DefEqBytes + ConstLevelBytes + LocalContextBytes);
+        WhnfBytes + WhnfCoreBytes + InferBytes + InferOnlyBytes + DefEqBytes + ConstLevelBytes
+        + LocalContextBytes);
 
     public long TotalEntries => checked(
-        WhnfEntries + InferEntries + DefEqEntries + ConstLevelEntries);
+        WhnfEntries + WhnfCoreEntries + InferEntries + InferOnlyEntries + DefEqEntries
+        + ConstLevelEntries);
 
     public long MaxEntries => Math.Max(
         Math.Max(MaxWhnfEntries, MaxInferEntries),
@@ -267,7 +275,11 @@ public sealed partial class TypeChecker
         _maxDefEqCacheEntries,
         _maxConstLevelCacheEntries,
         CacheEvictions,
-        _fvarTypes.Capacity);
+        _fvarTypes.Capacity,
+        _inferOnlyCache.Count,
+        _inferOnlyCache.EnsureCapacity(0),
+        _whnfCoreCache.Count,
+        _whnfCoreCache.EnsureCapacity(0));
 
     /// <summary>
     /// Prepares one memo insertion without allowing a dictionary to grow beyond its deterministic
@@ -405,6 +417,7 @@ public sealed partial class TypeChecker
     private void InvalidateEnvironmentCaches()
     {
         EmptyCache(ref _whnfCache);
+        EmptyCache(ref _whnfCoreCache);
         EmptyCache(ref _defEqCache);
         _argumentFailures.Clear();
     }
@@ -584,6 +597,23 @@ public sealed partial class TypeChecker
     {
         WhnfCoreCalls++;
 
+        // Lean's m_whnf_core: consulted in either mode, filled only by the full one. A full
+        // result reduces at least as far as a cheap one would, and both are reducts of the
+        // same term, so answering a cheap call with it is as sound as any other reduction;
+        // a cheap result is not stored, because a full call must not stop where it stopped.
+        // Only the shapes that can reduce are looked up, as in Lean, so the lookup is not
+        // paid on a constant, a sort, a binder or a variable.
+        ExprKind kind = _a.Kind(e);
+        bool cacheable = UseWhnfCoreCache && kind is ExprKind.App or ExprKind.LetE or ExprKind.Proj;
+        if (cacheable && _whnfCoreCache.TryGetValue(e.Value, out ExprId known))
+        {
+            WhnfCoreCacheHits++;
+            return known;
+        }
+
+        ExprId start = e;
+        if (cacheable) WhnfCoreCacheMisses++;
+
         while (true)
         {
             Burn();
@@ -658,9 +688,29 @@ public sealed partial class TypeChecker
             if (TryProj(e, out ExprId projected, cheapProj)) { e = projected; continue; }
             if (TryQuot(e, out ExprId quotient)) { e = quotient; continue; }
 
+            if (cacheable && !cheapProj && e != start)
+            {
+                PrepareCacheInsert(ref _whnfCoreCache, ref _maxWhnfCoreCacheEntries);
+                _whnfCoreCache[start.Value] = e;
+            }
             return e;
         }
     }
+
+    /// <summary>
+    /// Whether <see cref="WhnfCore"/> remembers its full results within a declaration, as
+    /// Lean's <c>m_whnf_core</c> does. Off only to measure what the cache saves.
+    /// </summary>
+    public bool UseWhnfCoreCache { get; set; } = true;
+
+    private Dictionary<uint, ExprId> _whnfCoreCache = [];
+    private long _maxWhnfCoreCacheEntries;
+
+    /// <summary>Reductions without delta answered from the cache.</summary>
+    public long WhnfCoreCacheHits { get; private set; }
+
+    /// <summary>Reductions without delta that were looked up and not found.</summary>
+    public long WhnfCoreCacheMisses { get; private set; }
 
     private ExprId Rebuild(ExprId head, in Spine args, int from)
     {
@@ -752,38 +802,36 @@ public sealed partial class TypeChecker
         }
     }
 
-    /// <summary>Substitutes a constant's universe parameters into its value.</summary>
     /// <summary>
     /// A constant's value with its universe parameters substituted, remembered per instance.
     /// </summary>
     /// <remarks>
-    /// The result depends only on the constant and which universe arguments it was given, and
-    /// level lists are interned so the second is a single integer. Every unfold of the same
-    /// instance would otherwise rebuild the entire definition body again: measured at 83,955,505
-    /// nodes over 4,259,850 unfolds, work that appears in none of the traversal counters because
-    /// it happens in its own rebuilder.
-    ///
-    /// Cleared with the other caches on rollback — the values it holds are scratch ids, and
-    /// rolled-back ids are handed out again.
+    /// <para>
+    /// This is Lean's <c>m_unfold</c> (<c>type_checker::unfold_definition_core</c>): the
+    /// instantiated value is cached per constant term, and constant terms are hash-consed, so
+    /// the key stands for the name and the universe arguments together. Without it every unfold
+    /// rebuilt the definition's body. On `Init` at 185c0ca that was 166,881,858 rebuilt nodes
+    /// over 6,755,987 unfolds, 72% of all fuel burned.
+    /// </para>
+    /// <para>
+    /// Sound because the result is a function of the key alone: the environment only grows and
+    /// a constant's value and universe parameters never change once admitted, and the value is
+    /// closed, so neither the local context nor eager mode enters into it. The key and the
+    /// cached term are arena ids, which a rollback hands out again, so the cache is emptied with
+    /// the other term caches before every rollback (see <see cref="DiscardAllTermCaches"/>).
+    /// An earlier version of this cache measured slower only because it was emptied with
+    /// <c>Dictionary.Clear</c>, which is O(capacity); see <see cref="EmptyCache"/>.
+    /// </para>
     /// </remarks>
     private ExprId InstantiateConstLevels(ConstantInfo c, ExprId constNode)
     {
         ExprId value = c.Value ?? throw new InvalidOperationException("Constant has no value.");
         if (c.LevelParams.Length == 0) return value;
 
-        // Every unfold of the same instance would otherwise rebuild the whole definition body:
-        // 83,955,505 nodes over 4,259,850 unfolds, work that appears in no traversal counter
-        // because it has its own rebuilder.
-        //
-        // This cache was built once, measured 40% SLOWER, and removed — because it was emptied
-        // with Dictionary.Clear, which is O(capacity) rather than O(count). One huge declaration
-        // inflated it and every later declaration paid to zero the oversized arrays. The saving
-        // was always real; the clear cost more. See EmptyCache.
         if (!UseConstLevelCache)
             return InstantiateLevelsIn(value, c.LevelParams, _a.ConstLevels(constNode));
 
-        var key = (c.Name.Value, _a.ConstLevelsId(constNode));
-        if (_constLevelCache.TryGetValue(key, out ExprId hit))
+        if (_constLevelCache.TryGetValue(constNode.Value, out ExprId hit))
         {
             LevelInstantiationHits++;
             return hit;
@@ -791,37 +839,23 @@ public sealed partial class TypeChecker
 
         ExprId built = InstantiateLevelsIn(value, c.LevelParams, _a.ConstLevels(constNode));
         PrepareCacheInsert(ref _constLevelCache, ref _maxConstLevelCacheEntries);
-        _constLevelCache[key] = built;
+        _constLevelCache[constNode.Value] = built;
         return built;
     }
 
-    private Dictionary<(int Name, uint Levels), ExprId> _constLevelCache = [];
+    private Dictionary<uint, ExprId> _constLevelCache = [];
 
     /// <summary>
-    /// Whether the per-instance level-substitution cache is consulted. Off by default.
+    /// Whether instantiated constant values are cached per instance. On by default.
     /// </summary>
     /// <remarks>
-    /// Kept, and disabled, because the finding is worth more than the feature. It does strictly
-    /// less work — on a subset with no exhausted declaration, traversal steps are identical at
-    /// 254,321,696 while intern probes fall 18% and fuel 39% — and it buys no measurable time.
-    /// On the full corpus it is confounded by the exhausted declarations, and a same-binary A/B
-    /// there was inconclusive: wall favoured it, CPU favoured its absence, on a machine that had
-    /// drifted from 118s to 190s for an unchanged binary.
-    ///
-    /// A cache that must be invalidated on rollback is a correctness surface, and this branch has
-    /// already had two bugs from exactly that. Unproven complexity in a trusted computing base is
-    /// not worth carrying, so it stays off until something makes it demonstrably pay.
+    /// Switchable so that the cache can be measured against its absence inside one binary
+    /// (<c>DIESIS_CLCACHE=0</c>). It changes no answer, only how often a value is rebuilt.
     /// </remarks>
-    public bool UseConstLevelCache { get; set; }
+    public bool UseConstLevelCache { get; set; } = true;
 
     /// <inheritdoc cref="LevelInstantiationCalls"/>
     public long LevelInstantiationHits { get; private set; }
-
-    private ExprId InstantiateConstLevels(ConstantInfo c, ReadOnlySpan<LevelId> levels)
-    {
-        ExprId value = c.Value ?? throw new InvalidOperationException("Constant has no value.");
-        return InstantiateLevelsIn(value, c.LevelParams, levels);
-    }
 
     /// <summary>
     /// Replaces universe parameters throughout a term.
@@ -836,7 +870,16 @@ public sealed partial class TypeChecker
         if ((_a.Flags(e) & ExprTraits.HasLevelParam) == 0) return e;
 
         LevelInstantiationCalls++;
-        return InstantiateLevelsCore(e, ps, args);
+        bool outermost = _levelSubstDepth++ == 0;
+        try
+        {
+            return InstantiateLevelsCore(e, ps, args);
+        }
+        finally
+        {
+            _levelSubstDepth--;
+            if (outermost) _levelSubstMemo.Clear();
+        }
     }
 
     /// <summary>Work done rebuilding terms to substitute universe parameters.</summary>
@@ -851,63 +894,94 @@ public sealed partial class TypeChecker
     /// <inheritdoc cref="LevelInstantiationCalls"/>
     public long LevelInstantiationSteps { get; private set; }
 
+    /// <summary>
+    /// Results for subterms already rebuilt in the current level substitution.
+    /// </summary>
+    /// <remarks>
+    /// Terms are hash-consed, so a subterm that occurs many times in a value is one id, and
+    /// rebuilding it once per occurrence walks the value as a tree instead of a graph. Lean's
+    /// <c>instantiate_lparams</c> goes through <c>replace_rec_fn</c>, which caches every shared
+    /// subterm in the same way. Valid only for one parameter list and one argument list, so it
+    /// is emptied when the outermost substitution returns; no substitution starts another.
+    /// Emptied in constant time (see <see cref="TraversalMemo"/>): it is emptied once per
+    /// substitution, and a <c>Dictionary</c> zeroes its whole bucket array each time, which
+    /// came to 4.5 billion slots over a 17,974-declaration Mathlib closure.
+    /// </remarks>
+    private TraversalMemo _levelSubstMemo = new();
+
+    // A substitution into a very large value grows the memo; it is dropped at the end of the
+    // declaration rather than kept for the life of the process.
+    private const int LevelSubstMemoRetainedSlots = 1 << 15;
+    private int _levelSubstDepth;
+
     private ExprId InstantiateLevelsCore(ExprId e, NameId[] ps, ReadOnlySpan<LevelId> args)
     {
         if ((_a.Flags(e) & ExprTraits.HasLevelParam) == 0) return e;
+        if (_levelSubstMemo.TryGetValue(e, 0, out ExprId done)) return done;
 
         // Counted separately because this is a second term rebuilder, entirely outside
-        // Subst.Traverse, so none of its work appears in the traversal figures. Every delta
-        // unfold of a universe-polymorphic constant rebuilds its whole body here.
+        // Subst.Traverse, so none of its work appears in the traversal figures.
         LevelInstantiationSteps++;
         Burn();
 
+        ExprId result;
         switch (_a.Kind(e))
         {
             case ExprKind.Sort:
-                return _a.Sort(_lv.InstantiateParams(_a.SortLevel(e), ps, args));
+                result = _a.Sort(_lv.InstantiateParams(_a.SortLevel(e), ps, args));
+                break;
 
             case ExprKind.Const:
             {
                 ReadOnlySpan<LevelId> us = _a.ConstLevels(e);
-                var mapped = new LevelId[us.Length];
+                Span<LevelId> mapped = us.Length <= 16 ? stackalloc LevelId[us.Length] : new LevelId[us.Length];
                 for (int i = 0; i < us.Length; i++)
                     mapped[i] = _lv.InstantiateParams(us[i], ps, args);
-                return _a.Const(_a.ConstName(e), mapped);
+                result = _a.Const(_a.ConstName(e), mapped);
+                break;
             }
 
             case ExprKind.App:
-                return _a.App(
+                result = _a.App(
                     InstantiateLevelsCore(_a.AppFn(e), ps, args),
                     InstantiateLevelsCore(_a.AppArg(e), ps, args));
+                break;
 
             case ExprKind.Lam:
-                return _a.Lam(_a.BinderName(e),
+                result = _a.Lam(_a.BinderName(e),
                     InstantiateLevelsCore(_a.BindingDomain(e), ps, args),
                     InstantiateLevelsCore(_a.BindingBody(e), ps, args), _a.Binder(e));
+                break;
 
             case ExprKind.ForallE:
-                return _a.Forall(_a.BinderName(e),
+                result = _a.Forall(_a.BinderName(e),
                     InstantiateLevelsCore(_a.BindingDomain(e), ps, args),
                     InstantiateLevelsCore(_a.BindingBody(e), ps, args), _a.Binder(e));
+                break;
 
             case ExprKind.LetE:
-                return _a.Let(_a.BinderName(e),
+                result = _a.Let(_a.BinderName(e),
                     InstantiateLevelsCore(_a.LetType(e), ps, args),
                     InstantiateLevelsCore(_a.LetValue(e), ps, args),
                     InstantiateLevelsCore(_a.LetBody(e), ps, args));
+                break;
 
             case ExprKind.Proj:
-                return _a.Proj(_a.ProjStruct(e), _a.ProjIndex(e),
+                result = _a.Proj(_a.ProjStruct(e), _a.ProjIndex(e),
                     InstantiateLevelsCore(_a.ProjExpr(e), ps, args));
+                break;
 
             default:
                 return e;
         }
+
+        _levelSubstMemo.Set(e, 0, result);
+        return result;
     }
 
     // ---- inference -------------------------------------------------------
 
-    /// <summary>Infers the type of a term.</summary>
+    /// <summary>Infers the type of a term, checking that the term is well typed.</summary>
     public ExprId Infer(ExprId e)
     {
         if (_inferCache.TryGetValue(e.Value, out ExprId cached))
@@ -917,11 +991,69 @@ public sealed partial class TypeChecker
         }
 
         InferCacheMisses++;
-        ExprId result = InferCore(e);
+        ExprId result = InferCore(e, inferOnly: false);
         PrepareCacheInsert(ref _inferCache, ref _maxInferCacheEntries);
         _inferCache[e.Value] = result;
         return result;
     }
+
+    /// <summary>
+    /// Infers the type of a term without checking it: Lean's <c>infer_type</c>, that is
+    /// <c>infer_type_core(e, infer_only = true)</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Arguments are not compared with the domains they are passed to, the domains of lambdas
+    /// and the type and value of a <c>let</c> are not checked. The contract is Lean's: if the
+    /// term is well typed, the type returned is its type. It is used where Lean uses it, inside
+    /// reduction and definitional equality (proof irrelevance, eta, structure eta, unit-like
+    /// types, <see cref="IsProp"/>, the K rule and structure eta on a major premise), whose
+    /// terms come from terms already checked. The type and value of every declaration are
+    /// still checked in full with <see cref="Infer"/>.
+    /// </para>
+    /// <para>
+    /// Both modes run <see cref="InferCore"/>, which builds the same type in both and differs
+    /// only in the checks it makes, so a type found by checking is also the answer here and is
+    /// taken from the checking cache. The converse does not hold: a type found here certifies
+    /// nothing, so it has its own cache, as in Lean (<c>m_infer_type[2]</c>), and checking never
+    /// reads it.
+    /// </para>
+    /// </remarks>
+    private ExprId InferOnly(ExprId e)
+    {
+        if (!UseInferOnly) return Infer(e);
+
+        if (_inferCache.TryGetValue(e.Value, out ExprId cached)
+            || _inferOnlyCache.TryGetValue(e.Value, out cached))
+        {
+            InferOnlyCacheHits++;
+            return cached;
+        }
+
+        InferOnlyCacheMisses++;
+        ExprId result = InferCore(e, inferOnly: true);
+        PrepareCacheInsert(ref _inferOnlyCache, ref _maxInferOnlyCacheEntries);
+        _inferOnlyCache[e.Value] = result;
+        return result;
+    }
+
+    private ExprId Infer(ExprId e, bool inferOnly) => inferOnly ? InferOnly(e) : Infer(e);
+
+    /// <summary>
+    /// Whether inference inside reduction and definitional equality skips the checks, as
+    /// Lean's does. On by default; off (<c>DIESIS_INFERONLY=0</c>) checks there too, which is
+    /// what Diesis did before, so the two can be compared inside one binary.
+    /// </summary>
+    public bool UseInferOnly { get; set; } = true;
+
+    private Dictionary<uint, ExprId> _inferOnlyCache = [];
+    private long _maxInferOnlyCacheEntries;
+
+    /// <inheritdoc cref="WhnfCacheHits"/>
+    public long InferOnlyCacheHits { get; private set; }
+
+    /// <inheritdoc cref="WhnfCacheHits"/>
+    public long InferOnlyCacheMisses { get; private set; }
 
     /// <summary>
     /// Compares an argument's type with the domain it is passed to. An argument of the form
@@ -938,7 +1070,7 @@ public sealed partial class TypeChecker
         finally { _eagerReduce = false; }
     }
 
-    private ExprId InferCore(ExprId e)
+    private ExprId InferCore(ExprId e, bool inferOnly)
     {
         InferCoreCalls++;
         Burn();
@@ -977,7 +1109,7 @@ public sealed partial class TypeChecker
                 // The spine is walked iteratively: a long application would otherwise recurse
                 // once per argument, and real proof terms apply constants to many arguments.
                 using Spine spine = SpineOf(e);
-                ExprId type = Infer(spine.Head);
+                ExprId type = Infer(spine.Head, inferOnly);
                 int i = 0;
                 while (i < spine.Count)
                 {
@@ -995,11 +1127,14 @@ public sealed partial class TypeChecker
                     ExprId cur = fnType;
                     while (i < spine.Count && _a.Kind(cur) == ExprKind.ForallE)
                     {
-                        ExprId expected = InstantiateRev(_a.BindingDomain(cur), applied);
-                        ExprId actual = Infer(spine[i]);
-                        if (!ArgumentTypeMatches(spine[i], actual, expected))
-                            throw new TypeCheckException(
-                                $"Argument {i} has the wrong type.", _a, expected, actual);
+                        if (!inferOnly)
+                        {
+                            ExprId expected = InstantiateRev(_a.BindingDomain(cur), applied);
+                            ExprId actual = Infer(spine[i]);
+                            if (!ArgumentTypeMatches(spine[i], actual, expected))
+                                throw new TypeCheckException(
+                                    $"Argument {i} has the wrong type.", _a, expected, actual);
+                        }
 
                         applied.Add(spine[i]);
                         cur = _a.BindingBody(cur);
@@ -1035,7 +1170,7 @@ public sealed partial class TypeChecker
                 while (_a.Kind(cur) == ExprKind.Lam)
                 {
                     ExprId dom = InstantiateRev(_a.BindingDomain(cur), locals);
-                    EnsureSort(dom);
+                    if (!inferOnly) EnsureSort(dom);
 
                     ExprId local = PushLocal(dom);
                     names.Add(_a.BinderName(cur));
@@ -1048,7 +1183,7 @@ public sealed partial class TypeChecker
                 }
 
                 Span<uint> ids = CollectionsMarshal.AsSpan(fvars);
-                ExprId result = Subst.Abstract(_a, Infer(InstantiateRev(cur, locals)), ids);
+                ExprId result = Subst.Abstract(_a, Infer(InstantiateRev(cur, locals), inferOnly), ids);
 
                 // Each domain was instantiated with the free variables of the binders outside
                 // it, so it is abstracted against exactly that prefix — which is what the
@@ -1074,12 +1209,12 @@ public sealed partial class TypeChecker
                 while (_a.Kind(cur) == ExprKind.ForallE)
                 {
                     ExprId dom = InstantiateRev(_a.BindingDomain(cur), locals);
-                    levels.Add(EnsureSort(dom));
+                    levels.Add(EnsureSort(dom, inferOnly));
                     locals.Add(PushLocal(dom));
                     cur = _a.BindingBody(cur);
                 }
 
-                LevelId level = EnsureSort(InstantiateRev(cur, locals));
+                LevelId level = EnsureSort(InstantiateRev(cur, locals), inferOnly);
 
                 // imax is what makes Prop impredicative: a forall landing in Prop stays in
                 // Prop no matter how large its domain. Folded outwards so the nesting matches
@@ -1092,14 +1227,17 @@ public sealed partial class TypeChecker
 
             case ExprKind.LetE:
             {
-                ExprId type = _a.LetType(e);
-                EnsureSort(type);
+                if (!inferOnly)
+                {
+                    ExprId type = _a.LetType(e);
+                    EnsureSort(type);
 
-                ExprId valueType = Infer(_a.LetValue(e));
-                if (!IsDefEq(valueType, type))
-                    throw new TypeCheckException("A let binding's value does not match its declared type.");
+                    ExprId valueType = Infer(_a.LetValue(e));
+                    if (!IsDefEq(valueType, type))
+                        throw new TypeCheckException("A let binding's value does not match its declared type.");
+                }
 
-                return Infer(Subst.Instantiate1(_a, _a.LetBody(e), _a.LetValue(e)));
+                return Infer(Subst.Instantiate1(_a, _a.LetBody(e), _a.LetValue(e)), inferOnly);
             }
 
             case ExprKind.Lit:
@@ -1113,7 +1251,7 @@ public sealed partial class TypeChecker
             }
 
             case ExprKind.Proj:
-                return InferProj(e);
+                return InferProj(e, inferOnly);
 
             default:
                 throw new TypeCheckException($"Cannot infer the type of kind {_a.Kind(e)}.");
@@ -1131,9 +1269,9 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>Infers a term's type and requires it to be a universe, returning that universe.</summary>
-    private LevelId EnsureSort(ExprId e)
+    private LevelId EnsureSort(ExprId e, bool inferOnly = false)
     {
-        ExprId type = Whnf(Infer(e));
+        ExprId type = Whnf(Infer(e, inferOnly));
         if (_a.Kind(type) != ExprKind.Sort)
             throw new TypeCheckException("Expected a type.");
         return _a.SortLevel(type);
@@ -1257,7 +1395,7 @@ public sealed partial class TypeChecker
         result = default;
 
         ExprId type;
-        try { type = Whnf(Infer(e)); }
+        try { type = Whnf(InferOnly(e)); }
         catch (TypeCheckException) { return false; }
 
         if (_a.Kind(type) != ExprKind.ForallE) return false;
@@ -1281,7 +1419,7 @@ public sealed partial class TypeChecker
     {
         try
         {
-            ExprId sort = Whnf(Infer(type));
+            ExprId sort = Whnf(InferOnly(type));
             return _a.Kind(sort) == ExprKind.Sort && _lv.IsZero(_lv.Normalize(_a.SortLevel(sort)));
         }
         catch (TypeCheckException) { return false; }
@@ -1498,10 +1636,13 @@ public sealed partial class TypeChecker
     private void DiscardAllTermCaches()
     {
         EmptyCache(ref _whnfCache);
+        EmptyCache(ref _whnfCoreCache);
         EmptyCache(ref _defEqCache);
         _argumentFailures.Clear();
         EmptyCache(ref _inferCache);
+        EmptyCache(ref _inferOnlyCache);
         EmptyCache(ref _constLevelCache);
+        if (_levelSubstMemo.Slots > LevelSubstMemoRetainedSlots) _levelSubstMemo = new TraversalMemo();
         _fvarTypes.Clear();
         if (_fvarTypes.Capacity > LocalContextTrimThreshold)
             _fvarTypes.Capacity = LocalContextRetentionLimit;

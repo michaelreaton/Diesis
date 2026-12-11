@@ -337,3 +337,134 @@ set varied 1.5–2.3 GB across identical Diesis runs, which is server-GC heap si
 anything the kernel did. Cold-cache control was not attempted. The order of magnitude is safe;
 the second digit is not. Redo this on a quiet machine, on a current toolchain, before quoting
 any ratio from this document.
+
+---
+
+# 10 December 2026: removing avoidable work, on Lean 4.36
+
+Measured on 10 December 2026 on Linux x86-64 (Intel Xeon Gold 6130, 64 logical CPUs, shared),
+.NET SDK 11.0.100, exports of Lean 4.36.0 made with `lean4export` 3.1.0. The machine was running
+other jobs throughout: its load average was between 22 and 230. So every timing below is a
+comparison made **side by side**, the two binaries started together on the same input, or is
+stated as one-off, and the deterministic counters (reduction steps, substitution node visits,
+call counts) carry the argument wherever the timings are close. Base is commit `185c0ca`.
+
+The inputs: `Init`; a closure of 17,974 Mathlib declarations exported for five slow ones
+(`SheafOfModules.instHasColimitsOfShapeOfPresheafOfModulesObjFunctorOppositeRingCatIsSheaf`,
+`AlgebraicGeometry.Spec.sheafedSpaceMap_comp`,
+`CommRingCat.instCreatesLimitRingCatForget₂RingHomCarrierCarrier`,
+`AlgebraicGeometry.LocallyRingedSpace.comp_ring_hom_ext`,
+`CategoryTheory.MonoidalCategory.ofBifunctor.Pentagon.firstMap`; "the closure" below); the
+first 75,000 declarations of Mathlib (revision `fc4f59e5`); and the Arena's tests.
+
+## Result
+
+| | Base `185c0ca` | After | |
+|---|---|---|---|
+| `Init`, CPU (side by side) | 152.7 s | **108.6 s** | −29% |
+| `Init`, wall clock | 150.7 s | 106.4 s | |
+| `Init`, reduction steps | 233,157,063 | 74,953,316 | −68% |
+| `Init`, substitution node visits | 501,548,323 | 421,612,224 | −16% |
+| `Init`, peak resident memory | 446,284 KB | 445,300 KB | same |
+| Closure, CPU (side by side) | 412.9 s | **74.4 s** | 5.5× |
+| Closure, reduction steps | 1,040,406,028 | 72,784,827 | −93% |
+| Closure, substitution node visits | 1,583,034,679 | 361,325,805 | −77% |
+| Closure, peak resident memory | 475,536 KB | 290,328 KB | −39% |
+| Mathlib, first 75,000 declarations, checking time (one after the other) | 1,136.8 s | **231.2 s** | 4.9× |
+| Mathlib prefix, reduction steps | 1,648,856,917 | 247,127,106 | −85% |
+| Mathlib prefix, substitution node visits | 2,747,698,287 | 1,074,359,429 | −61% |
+| Mathlib prefix, peak resident memory | 6,661,536 KB | 5,985,628 KB | −10% |
+| Arena, total time of 269 runs | 1,122 s | 910 s | |
+| Arena, correct / wrong / declined | 237 / 0 / 3 | 238 / 0 / 2 | |
+
+Lean's kernel (`leanchecker --from-export`) took 62.4 s wall clock and 311,596 KB on the closure,
+measured once. On the Mathlib prefix both commits check 72,893 declarations and reject the same
+308 with the same messages, all from the checks on inductive types and present at base. Loading
+the whole Mathlib export took 218 s and 242 s in those two runs, before the reader change.
+Every verdict is the same as at base except `perf/magma-list-deep-n36`, which base stopped at
+its step budget and which is now accepted in 66 s (the Arena allows 360). The `Init`, Arena and
+Mathlib-prefix runs used commit `c2dd0e0`; the reader change after it does not affect verdicts.
+No speed was bought with memory: peak resident memory fell or stayed the same everywhere.
+
+**All of Mathlib**, at `45886a5`, measured once at a load average of 60 to 80: 5,932 s wall clock
+(320 s loading, 5,609 s checking), 5,679 s of CPU, 7,046,384 KB peak resident memory, 3.29
+billion reduction steps. 703,975 declarations checked, 10,838 rejected, none stopped by the
+budget. The rejections are the inductive-type defect seen in the prefix, and the list of root
+failures is the one the base run (`185c0ca`, started earlier the same day and still running)
+reports, less one: `AlgebraicGeometry.Proj.awayι_comp_map`, which base stopped at its step budget
+and which is now accepted in 98.8 s and 216,607,011 steps, the largest single declaration. The
+base run had reached 550,000 declarations after about 3.6 hours. The Arena allows 4,120 s for
+Mathlib and Lean's kernel takes 3,029 s there; on this loaded machine Diesis took 1.44 times the
+limit. Declarations over one second account for 764 s of the 5,609; the rest is spread thinly.
+
+## Where the time went at base
+
+Three things Lean 4.36's kernel does and base Diesis did not accounted for most of the work:
+
+- **Universe substitution into unfolded constants**: 72% of `Init`'s reduction steps
+  (166,881,858 of 233,157,063) were spent substituting universe levels into a constant's value,
+  over 6,755,987 calls, most of them repeats of the same constant at the same levels.
+- **Inference that checks inside equality**: Lean infers types without checking them when
+  definitional equality needs a type (proof irrelevance, eta, unit-like types). Diesis checked
+  every argument there too, which on the closure tripled the reductions.
+- **Reduction without delta**: `WhnfCore` was recomputed for the same term each time equality
+  met it.
+
+The profiles were taken with `dotnet-trace` (sampled thread time, viewed as Speedscope). Two
+cautions came out of using it. The sampler over-weights native code: it put an emptied
+`Dictionary` (a `memset`) at 22% of the closure, and counting the bytes it zeroed showed about
+1% of the run. And on a loaded machine a single timing says little: one binary's CPU time on `Init`
+ranged from 126 s to 175 s between runs made at different times.
+
+## The changes, one commit each
+
+| Commit | Change | Measured effect |
+|---|---|---|
+| `c46906e` | Cache a constant's value with its universe arguments substituted, keyed by the constant term (Lean's `m_unfold`), and memoise shared subterms within one level substitution (Lean's `replace_rec_fn`) | `Init`: reduction steps 233.2 M → 85.8 M, level-substitution steps 166.9 M → 19.5 M; closure: steps 1,040 M → 298 M; `magma-list-deep-n21` with the cache off and on in one binary: 15.2 s → 10.5 s |
+| `0add226` | Empty the substitution memo in constant time, by stamp, instead of clearing a `Dictionary` | `Init` allocation 5.0 GB → 4.0 GB; `magma-list-deep-n21`, interleaved: 12.9 and 12.1 s → 9.7 and 10.2 s |
+| `153c114` | Infer without checking inside equality, as Lean's `infer_type` does | Closure: steps 298 M → 104.7 M, node visits 1,583 M → 482 M, `WhnfCore` calls 89.5 M → 26.3 M, CPU 458 s → 175 s (one binary, on then off, at load ~200); `Init`: steps 85.8 M → 79.0 M, CPU unchanged within noise |
+| `078e7d1` | Empty the level-substitution memo in constant time | Removes 4.47 billion bucket slots zeroed on the closure and 4.05 billion on `Init`, counted with an instrumented build; the time saved is within the noise of side-by-side runs |
+| `1b45758` | Find rolled-back intern slots by comparing slot values, without reading nodes | `RollbackTo`'s own time on the closure, traced side by side: 13.7% of 263 s → 7.9% of 221 s |
+| `c2dd0e0` | Cache `WhnfCore` results (Lean's `m_whnf_core`) | One binary, on and off side by side: closure steps 104.7 M → 72.8 M, CPU 151.8 s → 133.4 s; `magma-list-deep-n21` 14.6 s → 7.8 s; `Init` steps 79.0 M → 75.0 M, CPU the same |
+| `45886a5` | Decode each distinct property name in the export once | `Init` reader allocation 1.7 GB → 0.5 GB, load median 15.7 s → 13.8 s over three paired runs; closure 0.6 GB → 0.2 GB, 5.8 s → 5.1 s |
+
+Why each is sound, briefly; the commit messages and tests give the detail.
+
+- The unfolding cache is keyed by the constant term, which carries its universe arguments, and
+  is emptied with the other term caches before a rollback reuses ids. A test builds two
+  declarations whose terms reuse a rolled-back id and fails if the cache survives the rollback.
+- Unchecked inference never answers a checked request: the two have separate caches, as Lean's
+  `m_infer_type[2]`, and the unchecked one is used only where Lean uses `infer_type`. A test gives
+  equality an ill-typed term that unchecked inference types, and requires the declaration using
+  it to be rejected.
+- A cheap `WhnfCore` result is never stored, so a full call cannot stop where a cheap one did;
+  a full result answers a cheap call, as in Lean. Tests fail if cheap results are stored or if
+  the rollback leaves entries.
+- Rollback deletion relies on the intern table shifting entries back rather than leaving
+  tombstones, so a scan from the home slot to the first empty one finds the entry.
+- A property-name slot answers only when its bytes match.
+
+## Tried and dropped
+
+- **Storing every term `WhnfCore` passes through**, as Lean's recursion does, not only the first:
+  node visits on the closure fell 0.9% and peak memory rose 35 MB; not kept.
+
+## What is left
+
+On the closure, after these changes, the profile is: substitution (`Subst.TraverseCore`) 33% of
+samples, almost all of it beta reduction in `WhnfCore`; `RollbackTo` 8%; hash-consing (`Mk`) 7%;
+`SpineOf` 4%; level substitution 4%. Beta reduction substitutes eagerly and rebuilds the spine
+above every replaced variable, as Lean's `instantiate` does; Lean pays for it in C++ with
+pointer-identity sharing instead of a hash-consed arena. Rollback still deletes each discarded
+term's intern entry one at a time.
+
+`corner-cases/eta-struct-major-no-whnf` and `-and-no-whnf`, on which Lean's kernel does not
+terminate either, now take 86 to 92 s instead of about 60 s to reach the step budget: each step
+of their endless loop is now a cache hit and a spine rebuild, so the same budget buys more
+iterations. Both are declined before and after; the Arena allows 60 s for them.
+
+The reader took 218 to 320 s to load all of Mathlib (107 million terms) in these runs, at
+different machine loads, before and after `45886a5`; that change was measured side by side on
+`Init` and the closure only. On the closure, rollback deletes 49.5 million intern entries and
+reads 41 million nodes for the backward shift that moves only 0.88 million of them; keeping the
+table in insertion order through growth would let a newest-first rollback skip those reads.

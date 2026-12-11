@@ -71,8 +71,6 @@ public static class Subst
 
     private const int WorkItemBytes = 12;
     private const int ResultItemBytes = 4;
-    private const int MemoEntryBytes = 28;
-    private const int MemoBucketBytes = 4;
     private const long ResourceCheckInterval = 256;
 
     /// <summary>Decides which subtrees a traversal can skip and how it rewrites leaves.</summary>
@@ -540,7 +538,7 @@ public static class Subst
 
     [ThreadStatic] private static Stack<(ExprId Node, int Depth, Stage Stage)>?[]? _workPool;
     [ThreadStatic] private static Stack<ExprId>?[]? _resultPool;
-    [ThreadStatic] private static Dictionary<(ExprId Node, int Depth), ExprId>?[]? _memoPool;
+    [ThreadStatic] private static TraversalMemo?[]? _memoPool;
     [ThreadStatic] private static int _nesting;
 
     private static ExprId Traverse<TMap>(
@@ -567,7 +565,7 @@ public static class Subst
         int slot = PoolStacks ? _nesting : PoolDepth;
         Stack<(ExprId Node, int Depth, Stage Stage)> work;
         Stack<ExprId> results;
-        Dictionary<(ExprId Node, int Depth), ExprId>? memo = null;
+        TraversalMemo? memo = null;
 
         if (slot >= PoolDepth) TraverseFallbackCalls++;
 
@@ -617,7 +615,7 @@ public static class Subst
         TMap map,
         Stack<(ExprId Node, int Depth, Stage Stage)> work,
         Stack<ExprId> results,
-        Dictionary<(ExprId Node, int Depth), ExprId>? memo,
+        TraversalMemo? memo,
         long memoizeAfterVisits,
         int poolSlot)
         where TMap : struct, INodeMap
@@ -681,7 +679,7 @@ public static class Subst
 
                 results.Push(rebuilt);
                 if (memo is not null)
-                    memo[(n, depth)] = rebuilt;
+                    memo.Set(n, depth, rebuilt);
                 continue;
             }
 
@@ -699,7 +697,7 @@ public static class Subst
                 }
             }
 
-            if (memo is not null && memo.TryGetValue((n, depth), out ExprId cached))
+            if (memo is not null && memo.TryGetValue(n, depth, out ExprId cached))
             {
                 TraverseMemoHits++;
                 results.Push(cached);
@@ -716,7 +714,7 @@ public static class Subst
             {
                 results.Push(n);
                 if (memo is not null)
-                    memo[(n, depth)] = n;
+                    memo.Set(n, depth, n);
                 continue;
             }
 
@@ -724,7 +722,7 @@ public static class Subst
             {
                 results.Push(mapped);
                 if (memo is not null)
-                    memo[(n, depth)] = mapped;
+                    memo.Set(n, depth, mapped);
                 continue;
             }
 
@@ -759,7 +757,7 @@ public static class Subst
                     // Atoms the map declined to rewrite are unchanged.
                     results.Push(n);
                     if (memo is not null)
-                        memo[(n, depth)] = n;
+                        memo.Set(n, depth, n);
                     break;
             }
         }
@@ -767,14 +765,13 @@ public static class Subst
         return results.Pop();
     }
 
-    private static Dictionary<(ExprId Node, int Depth), ExprId> AcquireMemo(int slot)
+    private static TraversalMemo AcquireMemo(int slot)
     {
         if (slot >= PoolDepth)
-            return new Dictionary<(ExprId Node, int Depth), ExprId>();
+            return new TraversalMemo();
 
-        _memoPool ??= new Dictionary<(ExprId Node, int Depth), ExprId>[PoolDepth];
-        Dictionary<(ExprId Node, int Depth), ExprId> memo =
-            _memoPool[slot] ??= new Dictionary<(ExprId Node, int Depth), ExprId>();
+        _memoPool ??= new TraversalMemo[PoolDepth];
+        TraversalMemo memo = _memoPool[slot] ??= new TraversalMemo();
         memo.Clear();
         return memo;
     }
@@ -826,9 +823,9 @@ public static class Subst
             trimmed = true;
         }
 
-        if (_memoPool?[slot] is { } memo && memo.EnsureCapacity(0) > MemoTrimThreshold)
+        if (_memoPool?[slot] is { } memo && memo.Slots > MemoTrimThreshold * 2)
         {
-            _memoPool[slot] = new Dictionary<(ExprId Node, int Depth), ExprId>(MemoRetentionLimit);
+            _memoPool[slot] = new TraversalMemo(MemoRetentionLimit);
             trimmed = true;
         }
 
@@ -867,8 +864,7 @@ public static class Subst
             Stack<(ExprId Node, int Depth, Stage Stage)>? work =
                 _workPool is null ? null : _workPool[slot];
             Stack<ExprId>? results = _resultPool is null ? null : _resultPool[slot];
-            Dictionary<(ExprId Node, int Depth), ExprId>? memo =
-                _memoPool is null ? null : _memoPool[slot];
+            TraversalMemo? memo = _memoPool is null ? null : _memoPool[slot];
 
             if (work is not null || results is not null || memo is not null)
                 pooledSlots++;
@@ -877,7 +873,7 @@ public static class Subst
             if (results is not null)
                 resultBytes += (long)results.Capacity * ResultItemBytes;
             if (memo is not null)
-                memoBytes += (long)memo.EnsureCapacity(0) * (MemoEntryBytes + MemoBucketBytes);
+                memoBytes += memo.Bytes;
         }
 
         return new SubstRetention(

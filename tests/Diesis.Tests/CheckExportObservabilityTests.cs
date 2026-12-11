@@ -47,8 +47,8 @@ public sealed class CheckExportObservabilityTests
                 LocalContextCapacity: 1_024));
 
         Assert.Equal(
-            "CacheMem     0.0   MB tracked retained (whnf 0.0, infer 0.0, " +
-            "defeq 0.0, const-level 0.0, local-context 0.0, entries 15, " +
+            "CacheMem     0.0   MB tracked retained (whnf 0.0, whnf-core 0.0, infer 0.0, " +
+            "infer-only 0.0, defeq 0.0, const-level 0.0, local-context 0.0, entries 15, " +
             "high-water 17, evictions 2)",
             line);
     }

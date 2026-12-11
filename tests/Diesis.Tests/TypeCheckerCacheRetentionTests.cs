@@ -119,8 +119,9 @@ public sealed class TypeCheckerCacheRetentionTests
         Assert.Equal(4_096, after.LocalContextCapacity);
         Assert.Equal(16_384, after.LocalContextBytes);
         Assert.Equal(
-            after.WhnfBytes + after.InferBytes + after.DefEqBytes + after.ConstLevelBytes
-                + after.LocalContextBytes,
+            after.WhnfBytes + after.WhnfCoreBytes + after.InferBytes + after.InferOnlyBytes
+                + after.DefEqBytes
+                + after.ConstLevelBytes + after.LocalContextBytes,
             after.TrackedBytes);
     }
 

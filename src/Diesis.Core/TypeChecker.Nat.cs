@@ -300,7 +300,7 @@ public sealed partial class TypeChecker
     private bool IsDefEqUnitLike(ExprId x, ExprId y)
     {
         ExprId xType;
-        try { xType = Whnf(Infer(x)); }
+        try { xType = Whnf(InferOnly(x)); }
         catch (TypeCheckException) { return false; }
 
         using Spine spine = SpineOf(xType);
@@ -316,7 +316,7 @@ public sealed partial class TypeChecker
         if (meta is null || meta.NumFields != 0) return false;
 
         ExprId yType;
-        try { yType = Infer(y); }
+        try { yType = InferOnly(y); }
         catch (TypeCheckException) { return false; }
 
         return IsDefEq(xType, yType);

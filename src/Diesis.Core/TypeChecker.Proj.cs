@@ -293,13 +293,13 @@ public sealed partial class TypeChecker
     /// what makes dependent fields work: in <c>{ fst : α, snd : β fst }</c>, the type of
     /// <c>p.snd</c> is <c>β p.fst</c>, not <c>β</c> applied to some unrelated variable.
     /// </remarks>
-    private ExprId InferProj(ExprId e)
+    private ExprId InferProj(ExprId e, bool inferOnly)
     {
         NameId structName = _a.ProjStruct(e);
         uint index = _a.ProjIndex(e);
         ExprId value = _a.ProjExpr(e);
 
-        ExprId valueType = Whnf(Infer(value));
+        ExprId valueType = Whnf(Infer(value, inferOnly));
         using Spine typeSpine = SpineOf(valueType);
         ExprId head = typeSpine.Head;
 

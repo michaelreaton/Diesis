@@ -59,9 +59,7 @@ a shared and heavily loaded machine, so the times are upper bounds and not bench
 exports of Lean 4.36.0 libraries made with `lean4export` 3.1.0. The kernel measured is commit
 `f4e8214` unless a paragraph says otherwise.
 
-**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 464 passed, 0 failed. After the
-changes of the evening of 10 December 2026 (no default step limits, exit statuses, level counts in
-unfolding): 514 passed, 0 failed.
+**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 538 passed, 0 failed.
 
 **Lean Kernel Arena tests.** The [Arena](https://arena.lean-lang.org/) publishes 278 tests and
 each checker's result on them. 268 were run here with a time limit of 180 seconds each: the
@@ -72,7 +70,7 @@ it, as for Lean's kernel, is the time limit.
 
 | Checker | Correct | Wrong | Declined | Error | Tests where either answer is right |
 |---|---|---|---|---|---|
-| **Diesis** | 237 | 0 | 0 | 3 | 28 |
+| **Diesis** | 238 | 0 | 0 | 2 | 28 |
 | Lean's kernel (`official`) | 238 | 0 | 0 | 2 | 28 |
 | `tenet` | 238 | 0 | 0 | 0 | 30 |
 | `nanoda` | 234 | 0 | 4 | 2 | 28 |
@@ -81,12 +79,8 @@ it, as for Lean's kernel, is the time limit.
 | `con-leche` | 230 | 0 | 8 | 0 | 30 |
 
 "Wrong" means accepting a file that must be rejected or rejecting one that must be accepted.
-Diesis does neither on these tests. On 3 it gives no answer within 180 seconds:
+Diesis does neither on these tests. On 2 it gives no answer within the time limit:
 
-- `perf/magma-list-deep-n36`, a valid file. Without a time limit Diesis accepted it in 281
-  seconds (892,128,063 reduction steps, 1.3 GB peak resident memory). The Arena allows this test
-  360 seconds; Lean's kernel takes 68 seconds there. Until the step limit was removed it was
-  declined after 350,000,000 steps.
 - two corner cases where either answer is right, `corner-cases/eta-struct-major-no-whnf` and
   `corner-cases/eta-struct-major-and-no-whnf`. Diesis reduces a recursor's major premise to weak
   head normal form before trying structure eta on it, as Lean 4.36's kernel does, and that
@@ -103,6 +97,12 @@ Diesis now evaluates what Lean's kernel evaluates: `perf/unfold-before-literal`,
 `perf/proj-applied-struct` and `perf/ite-taken-branch` took 64 to 70 seconds here, against 24 to
 32 seconds for Lean's kernel on the Arena and under 5 seconds for Diesis at `b34260c`.
 
+At `c2dd0e0`, which adds Lean's unfolding, `whnf_core` and unchecked-inference behaviour (see
+[docs/performance.md](docs/performance.md)), `perf/magma-list-deep-n36` went from stopped by the
+step budget to accepted in 66 seconds (Lean's kernel takes 68 on the Arena) and no other result
+changed. Those three tests took 38 to 50 seconds, and the 269 runs together 910 seconds instead
+of 1,122.
+
 The 10 tests not run are the large libraries and the two largest performance tests: `init`,
 `std`, `mathlib`, `cslib`, `cedar`, `con-leche`, `navier-stokes-euler`, `reachability`,
 `perf/magma-string-n4` and `perf/magma-string-pair-n9`. This table is a local run, not an entry on
@@ -112,16 +112,22 @@ the Arena. Diesis has not been submitted there.
 opaque constants checked, 4 axioms, 0 failures, 0 undecided. 605 inductive families checked. Of
 their recursors, 585 are identical to the exported ones and 22 differ in form and are
 definitionally equal. 149 seconds wall clock, 168 seconds of CPU time and 518 MiB peak resident
-memory. At `b34260c` the same run took 261 seconds, 284 seconds of CPU and 960 MiB; the kernel's
+memory. At `c2dd0e0`, run side by side with `185c0ca` (the commit before the changes in
+[docs/performance.md](docs/performance.md)'s December section) on the same loaded machine: 106
+seconds wall clock and 109 seconds of CPU, against 151 and 153 for `185c0ca`, 435 and 436 MiB peak
+resident memory, 74,953,316 reduction steps against 233,157,063, with the same verdicts. At `b34260c` the same run took 261 seconds, 284 seconds of CPU and 960 MiB; the kernel's
 deterministic work counters went from 285,238,247 to 233,157,063 reduction steps and from
 663,692,074 to 501,548,323 substitution node visits. Without the default step limits (evening of
 10 December 2026) the result and both counters are unchanged; run side by side with the kernel
 before the change, both took 3 minutes 7 seconds and 189 seconds of CPU on the loaded machine
 (458 and 488 MiB peak resident memory).
 
-**Mathlib, Lean 4.36.0** (721,845 declarations, Mathlib revision `fc4f59e5`, the Arena's). Not
-yet completed. A run was in progress when this was written; the result will be added here,
-whatever it is. Until then Diesis makes no claim about Mathlib.
+**Mathlib, Lean 4.36.0** (721,845 declarations, Mathlib revision `fc4f59e5`, the Arena's). One
+complete run, at `45886a5`: rejected. 703,975 declarations checked, 10,838 rejected by the checks
+on inductive types, which reject valid inductive declarations from about declaration 50,000 on
+(present at `185c0ca` as well), none undecided. 5,932 seconds wall clock, 5,679 seconds of CPU
+and 6.7 GiB peak resident memory on the loaded machine; the Arena allows 4,120 seconds. Diesis
+makes no claim about Mathlib until a run is accepted.
 
 Earlier results on Lean 4.33 (July and August 2026) are in
 [docs/performance.md](docs/performance.md) and [docs/findings.md](docs/findings.md). They describe
@@ -203,7 +209,7 @@ accordingly: the measurements above are the evidence there is.
 | [docs/kernel-spec.md](docs/kernel-spec.md) | The type theory and the export format, independent of implementation language |
 | [docs/findings.md](docs/findings.md) | Seven defects and differences found while scaling over Lean 4.33 libraries, July and August 2026 |
 | [docs/calibration.md](docs/calibration.md) | How the adversarial unit tests are written and checked |
-| [docs/performance.md](docs/performance.md) | Speed and memory against Lean's kernel as measured in July 2026 |
+| [docs/performance.md](docs/performance.md) | Speed and memory against Lean's kernel as measured in July and December 2026 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Build rules and conventions |
 
 ## Licence
