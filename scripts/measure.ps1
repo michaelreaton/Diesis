@@ -22,6 +22,11 @@
   macOS discard them when the process exits, so there they are the last sample taken while it ran,
   at most 100 ms before it ended: accurate for a run of minutes, not for one of a second.
 
+  The report shows each run's exit status. Figures from a run that did not end in a verdict are
+  not a measurement of a check, so when any run exits with a status other than 0, 1 or 2
+  (accepted, rejected, declined) the script still prints the report and then exits with that
+  status.
+
 .EXAMPLE
   ./scripts/measure.ps1 -Pin -Runs 3 -Exe leanchecker -Arguments '--fresh','Init'
 #>
@@ -36,7 +41,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if (-not $Label) { $Label = Split-Path -Leaf $Exe }
 
-$wall = @(); $cpu = @(); $ws = @()
+$wall = @(); $cpu = @(); $ws = @(); $statuses = @()
 $pinnedRuns = 0
 
 for ($i = 1; $i -le $Runs; $i++) {
@@ -81,6 +86,7 @@ for ($i = 1; $i -le $Runs; $i++) {
         if ($null -ne $exactPeak -and $exactPeak -gt 0) { $peakBytes = $exactPeak }
     } catch { }
 
+    $statuses += $p.ExitCode
     $wall += $sw.Elapsed.TotalSeconds
     $cpu  += $cpuSeconds
     $ws   += [math]::Round($peakBytes / 1MB)
@@ -90,5 +96,13 @@ function Med($xs) { $s = @($xs | Sort-Object); $s[[int]([math]::Floor($s.Count /
 
 $pinned = if (-not $Pin) { 'False' } elseif ($pinnedRuns -eq $Runs) { 'True' } else { "$pinnedRuns/$Runs" }
 
-"{0,-22} pinned={1,-5} wall {2,7:N1}s  CPU {3,7:N1}s  peak {4,6:N0} MB   (runs: {5})" -f `
-    $Label, $pinned, (Med $wall), (Med $cpu), (Med $ws), (($wall | ForEach-Object { '{0:N0}' -f $_ }) -join '/')
+"{0,-22} pinned={1,-5} wall {2,7:N1}s  CPU {3,7:N1}s  peak {4,6:N0} MB   (runs: {5}; exit {6})" -f `
+    $Label, $pinned, (Med $wall), (Med $cpu), (Med $ws), (($wall | ForEach-Object { '{0:N0}' -f $_ }) -join '/'), `
+    ($statuses -join '/')
+
+$failed = @($statuses | Where-Object { $_ -notin 0, 1, 2 })
+if ($failed.Count -gt 0) {
+    [Console]::Error.WriteLine(("{0}: {1} of {2} run(s) ended with a status that is not a verdict (exit {3}); the figures above are not a measurement of a check" -f `
+        $Label, $failed.Count, $Runs, $failed[0]))
+    exit $failed[0]
+}
