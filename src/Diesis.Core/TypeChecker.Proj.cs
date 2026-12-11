@@ -382,7 +382,7 @@ public sealed partial class TypeChecker
 
         // Head first, as iota does: this is tried on every term left in weak head normal form,
         // and almost none of them is a quotient eliminator.
-        ExprId head = SpineHead(e, out _);
+        ExprId head = _a.AppHead(e);
         if (_a.Kind(head) != ExprKind.Const) return false;
 
         NameId name = _a.ConstName(head);

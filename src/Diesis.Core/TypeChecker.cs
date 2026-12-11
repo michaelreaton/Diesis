@@ -662,7 +662,7 @@ public sealed partial class TypeChecker
                     // projection; anything else goes straight on to the rules below. Most
                     // applications are headed by a constant; with this and the same test in
                     // TryQuot, 53% fewer argument lists are built on a Mathlib prefix.
-                    if (_a.Kind(SpineHead(e, out _)) is not (ExprKind.LetE or ExprKind.Lam or ExprKind.Proj))
+                    if (_a.Kind(_a.AppHead(e)) is not (ExprKind.LetE or ExprKind.Lam or ExprKind.Proj))
                         break;
 
                     using Spine spine = SpineOf(e);
@@ -767,14 +767,14 @@ public sealed partial class TypeChecker
     {
         result = default;
 
-        using Spine spine = SpineOf(e);
-        ExprId head = spine.Head;
+        ExprId head = _a.AppHead(e);
         if (_a.Kind(head) != ExprKind.Const) return false;
 
         ConstantInfo? c = _env.Find(_a.ConstName(head));
         if (c is null || !c.IsDeltaCandidate || _a.ConstLevels(head).Length != c.LevelParams.Length)
             return false;
 
+        using Spine spine = SpineOf(e);
         ExprId value = InstantiateConstLevels(c, head);
         result = Rebuild(value, in spine, 0);
         return true;

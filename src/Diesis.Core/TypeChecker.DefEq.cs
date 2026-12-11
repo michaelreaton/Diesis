@@ -215,7 +215,7 @@ public sealed partial class TypeChecker
                     (uint, uint) pair = OrderedPair(tn, sn);
                     if (!_argumentFailures.Contains(pair))
                     {
-                        if (LevelsEquiv(_a.ConstLevels(HeadOf(tn)), _a.ConstLevels(HeadOf(sn)))
+                        if (LevelsEquiv(_a.ConstLevels(_a.AppHead(tn)), _a.ConstLevels(_a.AppHead(sn)))
                             && IsDefEqArgs(tn, sn))
                             return Verdict.Equal;
 
@@ -234,16 +234,10 @@ public sealed partial class TypeChecker
     private static (uint, uint) OrderedPair(ExprId a, ExprId b)
         => a.Value <= b.Value ? (a.Value, b.Value) : (b.Value, a.Value);
 
-    private ExprId HeadOf(ExprId e)
-    {
-        while (_a.Kind(e) == ExprKind.App) e = _a.AppFn(e);
-        return e;
-    }
-
     /// <summary>The definition at the head of a term, when delta can unfold it.</summary>
     private ConstantInfo? DeltaTarget(ExprId e)
     {
-        ExprId head = HeadOf(e);
+        ExprId head = _a.AppHead(e);
         if (_a.Kind(head) != ExprKind.Const) return null;
 
         ConstantInfo? info = _env.Find(_a.ConstName(head));
@@ -262,7 +256,7 @@ public sealed partial class TypeChecker
     private bool TryUnfoldProjApp(ExprId e, out ExprId reduced)
     {
         reduced = default;
-        if (_a.Kind(HeadOf(e)) != ExprKind.Proj) return false;
+        if (_a.Kind(_a.AppHead(e)) != ExprKind.Proj) return false;
 
         reduced = WhnfCore(e);
         return reduced != e;
