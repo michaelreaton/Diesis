@@ -879,6 +879,59 @@ public sealed class ExprArena
         }
     }
 
+    /// <summary>
+    /// How many terms the hash-consing table holds, the ones made since an open mark not
+    /// counted.
+    /// </summary>
+    public int InternedTerms => _internCount;
+
+    /// <summary>
+    /// The number of terms at which the hash-consing table next grows, or
+    /// <see cref="int.MaxValue"/> when it is as large as it can be.
+    /// </summary>
+    public int InternGrowthPoint
+        => _internSlots.Length >= _maxInternSlots
+            ? int.MaxValue
+            : (int)(((long)_internSlots.Length * 7 + 9) / 10);
+
+    /// <summary>
+    /// Makes the hash-consing table large enough for this many terms now, if it is not already.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Left to itself the table doubles each time it is 70% full, and each doubling reads every
+    /// term it holds and writes its slot again, both at addresses memory cannot predict; over a
+    /// load that is as many slot writes again as the terms themselves cost, and the table is
+    /// near its fullest, where probes are longest, for much of the time. A caller that can say
+    /// how many terms are coming, as the export reader can from the length of its file, spares
+    /// most of that. Reading all of Mathlib took 212 s with doubling and 195 s sized this way:
+    /// the table was rebuilt twice instead of sixteen times, and the probe steps fell from
+    /// 311 million to 227 million.
+    /// </para>
+    /// <para>
+    /// This changes how large the table is and nothing else: which terms exist and which id
+    /// each has do not depend on it. A number that turns out too small costs a later doubling;
+    /// one too large costs slots that stay empty.
+    /// </para>
+    /// </remarks>
+    public void ExpectTerms(long terms)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(terms);
+        RequireWritable();
+        RequireOwnMainTable();
+
+        // The smallest table that holds this many terms without having reached the point at
+        // which it would grow: the same rule as InternNeedsGrowth, asked ahead of time.
+        int slots = _internSlots.Length;
+        while (slots < _maxInternSlots && terms >= ((long)slots * 7 + 9) / 10)
+            slots = GrownInternSlots(slots);
+        if (slots == _internSlots.Length) return;
+
+        _internSlots = Rehashed(_internSlots, slots);
+        _internMask = (uint)slots - 1;
+        InternResizes++;
+    }
+
     private void GrowIntern()
     {
         RequireOwnMainTable();

@@ -121,6 +121,10 @@ public sealed class ExportReader
     {
         ArgumentNullException.ThrowIfNull(stream);
 
+        // Where the length of the input is known, the term table is sized from it: see
+        // ProjectTerms.
+        long bytesToRead = stream.CanSeek ? stream.Length - stream.Position : 0;
+
         using var splitter = new LineSplitter(stream, _options.MaxLineBytes, () => _line);
         long bytesSinceProgress = 0;
         long bytesRead = 0;
@@ -132,6 +136,8 @@ public sealed class ExportReader
                 if (line.Length == 0) continue;
                 bytesSinceProgress += line.Length;
                 bytesRead += line.Length;
+                if (bytesToRead > 0 && _exprs.InternedTerms >= _exprs.InternGrowthPoint - 1)
+                    _exprs.ExpectTerms(ProjectTerms(_exprs.InternedTerms, bytesRead + _line, bytesToRead));
                 _options.ResourceBudget?.Check("load", _line);
                 if (bytesSinceProgress >= _options.ProgressIntervalBytes)
                 {
@@ -159,6 +165,25 @@ public sealed class ExportReader
         _exprTable = new();
 
         return new ExportFile(_metadata, _names, _levels, _exprs, _decls);
+    }
+
+    /// <summary>
+    /// How many terms a file will hold in all, if the rest of it holds them as densely as the
+    /// part read so far.
+    /// </summary>
+    /// <remarks>
+    /// Asked each time the term table is about to double, so that it grows once to about its
+    /// final size instead of doubling a dozen times (<see cref="ExprArena.ExpectTerms"/>). The
+    /// first answers rest on little of the file and may be well off; each later one rests on
+    /// more, and a wrong one costs only a table doubled later or slots left empty. Nothing
+    /// about what is read depends on it. An input whose length is not known, a pipe say, is
+    /// read with the table doubling as before.
+    /// </remarks>
+    internal static long ProjectTerms(long termsSoFar, long bytesSoFar, long bytesInAll)
+    {
+        if (bytesSoFar <= 0 || bytesInAll <= bytesSoFar) return termsSoFar;
+        double projected = (double)termsSoFar * bytesInAll / bytesSoFar;
+        return projected >= long.MaxValue ? long.MaxValue : (long)projected;
     }
 
     // ---- line dispatch ---------------------------------------------------

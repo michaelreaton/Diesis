@@ -33,10 +33,13 @@ loose de Bruijn index, zero when closed) and three 32-bit operands. Nodes live i
 so the store grows without copying and the garbage collector never traces into it.
 
 Terms are hash-consed through open-addressed tables of node ids with linear probing and a 70% load
-factor. The key uses the tag, binder info and the operands that determine the term. An application
-stores its non-application head in the third word, derived from its function child. A lambda or
-forall stores its binder name in that word, and a let stores its name in a side table. Binder names
-and derived application heads are excluded from the key. Binder info is part of identity, and
+factor. A table that reaches it doubles, except that the export reader, when it knows the length of
+its file, sizes the main table at that moment for the terms the whole file should hold, projected
+from those read so far (`ExprArena.ExpectTerms`); the size of a table changes no id and no answer.
+The key uses the tag, binder info and the operands that determine the term. An application stores
+its non-application head in the third word, derived from its function child. A lambda or forall
+stores its binder name in that word, and a let stores its name in a side table. Binder names and
+derived application heads are excluded from the key. Binder info is part of identity, and
 definitional equality does not look at it. Constant level lists and literals live in side tables
 addressed by index. A parallel array, allocated where a node block needs it, holds one past each
 node's largest free variable id.

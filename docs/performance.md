@@ -903,3 +903,26 @@ Dropped with it:
   settles 1,106,624 of the 1,547,724 tests on `Init` and the time does not move. In CPU
   seconds, `Init` 87.7 → 81.0 and, with the sides swapped, 84.4 → 87.3 the other way; the
   prefix 341.9 → 338.9 and, swapped, 357.4 → 367.7. The tests it settles were the cheap ones.
+
+### Sizing the term table from the file
+
+Base `58714df`. The hash-consing table doubled each time it was 70% full: sixteen times over
+Mathlib's 107 million terms, each time reading every term back and writing its slot again, and
+running near its fullest, where probes are longest, for much of the load. The reader knows the
+length of its file. Each time the table is about to double it now projects the terms the whole
+file should hold from those read so far and the share of the file read (Mathlib has 59.1 bytes
+of export for each term, the prefix 57.1, `Init` 56.7), and the table goes straight to the size
+for that. A projection that is off costs one more doubling or some empty slots; no id and no
+answer depends on it, and an input of unknown length is read as before.
+
+Loading only, base against this change, one core each on NUMA node 0, started together (load
+147 to 215):
+
+| Export | Read s, base → after | CPU s, base → after | Table rebuilt | Probe steps | Peak RSS KiB, base → after |
+|---|---:|---:|---:|---:|---:|
+| Full Mathlib | 212.4 → 195.0 | 192.2 → 166.4 | 16 → 2 times | 311.1 M → 226.8 M | 5,218,920 → 5,133,520 |
+| Full Mathlib, sides swapped | 212.3 → 194.9 | 192.5 → 162.1 | | | 5,176,728 → 5,176,316 |
+| Mathlib prefix | 15.7 → 13.5 | | 13 → 2 times | 2.80 → 2.11 a call | |
+| Mathlib prefix, sides swapped | 16.5 → 15.3 | | | | |
+
+The table ends at the same size, 1,024 MiB for Mathlib, so peak memory is unchanged.
