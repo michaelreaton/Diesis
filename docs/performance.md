@@ -1133,3 +1133,77 @@ Substitution visits fell from 920,462,991 to 818,667,583 and intern probe steps 
 comparisons changed from 1,935,723 to 1,935,734, with nine given up in both runs.
 On `Init` visits fell only from 349,627,205 to 347,417,552 and checking was unchanged
 in aggregate (300.5 → 300.4 seconds). All eight pairs agreed on the results.
+
+All of Mathlib on one thread, twice, each pair started together on two cores of NUMA node 0
+(cores 2 and 5, then exchanged), 16 GiB each. Both builds are accepted with the base's report
+both times, and each build's work counters are the same in its two runs.
+
+| Pair | Check s, base → after | CPU s, base → after | Peak RSS KiB, base → after |
+|---|---:|---:|---:|
+| Cores 2, 5 | 1,772.8 → 1,869.0 | 1,899.8 → 1,932.7 | 5,794,360 → 5,777,152 |
+| Cores 5, 2 | 1,919.3 → 1,757.9 | 1,949.1 → 1,776.5 | 5,792,724 → 5,704,076 |
+
+The two pairs point opposite ways, so they show which core was the faster and little else.
+The work is not in doubt: steps 1,575.7 M → 1,564.2 M, substitution visits 8,702.6 M →
+7,483.8 M (14.0% fewer), probe steps 5,367.6 M → 4,892.5 M (8.9% fewer). The comparisons of
+arguments made early went from 14,902,588 to 14,893,057 and the ones given up from 134 to 139,
+because the allowance is counted in steps and the steps changed ([design](design.md), section
+3). A third pair is in the next section.
+
+## 12 December 2026 — where it stands after the projection change
+
+Head `11cb8eb`. All of Mathlib, started together at 12:02: the head on one, two, four and eight
+threads, the build before the projection change (`ffe132f`) on one thread and on eight, and the
+base `334b12d` on one thread. Each run has that many physical cores (one thread: one core) and
+a 16 GiB cgroup; the runs on eight threads are on NUMA node 1 and the rest on node 0. The run
+on sixteen threads was started on node 1 when the two on eight had ended, beside the others.
+The machine's one-minute load was between 285 and 388 for the first ten minutes, above 197 for
+the first twenty and down to 57 by the end, so the short runs had the worst of it (the run on
+sixteen threads: 209 to 366). Every run is accepted and every line of
+its report about the file is the base's.
+
+| Build, threads | Wall s | Read s | Check s | CPU s | Peak RSS KiB | Wall against the base | Checking against the base |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Base `334b12d`, 1 | 4,074 | 208.6 | 3,864.7 | 3,987 | 6,670,648 | | |
+| `ffe132f`, 1 | 2,405 | 159.6 | 2,243.8 | 2,325 | 5,205,940 | 1.69× | 1.72× |
+| Head, 1 | 2,299 | 158.3 | 2,139.3 | 2,222 | 5,328,564 | 1.77× | 1.81× |
+| Head, 2 | 1,296 | 154.7 | 1,139.4 | 2,246 | 5,603,096 | 3.1× | 3.4× |
+| Head, 4 | 787 | 152.3 | 632.4 | 2,103 | 5,716,820 | 5.2× | 6.1× |
+| `ffe132f`, 8 | 623 | 153.0 | 468.1 | 2,202 | 5,814,052 | 6.5× | 8.3× |
+| Head, 8 (the Arena's shape) | 586 | 152.3 | 432.6 | 2,087 | 5,627,044 | 7.0× | 8.9× |
+| Head, 16 | 441 | 155.7 | 283.0 | 2,295 | 6,531,492 | 9.2× | 13.7× |
+
+The projection change is 4.7% of the checking on one thread in this pair (2,243.8 → 2,139.3 s,
+CPU 2,325 → 2,222 s) and 7.6% on eight (468.1 → 432.6 s, CPU 2,202 → 2,087 s). These are one
+pair each without the cores exchanged; with the two pairs above, the direction on one thread is
+two against one and the size is a few per cent. The slowest declaration took 80.6 s at the
+base and 8.7 to 8.8 s on one thread since.
+
+Against the tables above: the eight threads took 586 s here where the repair's four pairs gave
+485 to 607 s at a lower load, and the base took 4,074 s where it had taken 3,802 s. An order
+of magnitude end to end is still not reached on eight cores (7.0×) and is nearly reached on
+sixteen (9.2×); in checking alone it is 8.9× on eight and 13.7× on sixteen. Reading is 152 to
+160 s of every run of the head, a quarter of the wall time on eight threads and a third on
+sixteen. On eight threads the first pass, with its rounds, took 92.5 s (97.5 s before the
+projection change).
+
+**The seven smaller libraries** at the head: on one thread (one core each on node 0, started
+with the runs above, load 285 to 388) and on eight threads (eight cores of node 1, one after
+another, load 200 to 235). Reading plus checking; the base's column is its recorded run of the
+day before, so these are not pairs.
+
+| Library | Base, 1 thread, s | Head, 1 thread, s | Head, 8 threads, s | Peak RSS KiB, 1 → 8 threads |
+|---|---:|---:|---:|---:|
+| `Init` | 94.6 | 87.4 | 33.1 | 394,644 → 527,172 |
+| std | 155.6 | 142.3 | 50.0 | 522,156 → 666,828 |
+| cslib | 903.0 | 704.0 | 221.3 | 1,854,184 → 1,977,448 |
+| cedar | 181.5 | 171.3 | 62.2 | 837,452 → 956,380 |
+| con-leche | 198.3 | 178.0 | 71.2 | 840,948 → 1,192,088 |
+| navier-stokes-euler | 994.0 | 422.3 | 156.0 | 1,209,488 → 1,332,748 |
+| reachability | 61.3 | 68.6 | 38.7 | 613,700 → 1,623,360 |
+
+All fourteen runs are accepted with the base's results, line for line. The times on eight
+threads are above those recorded at `870c528` (24 to 172 s). The rounds of the repair are in
+them now and the load was higher, and the two sets were not run together, so the difference
+is not a measurement of either. The same holds for reachability on one thread against its
+base.
