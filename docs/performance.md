@@ -949,8 +949,7 @@ accepted and every line of its report about the file is the base's.
 | Head, 16 | 331 | 145.9 | 183.5 | 2,239 | 6,473,264 | 11.5× |
 
 The base took 3,667 s (268 s reading, 3,398 s checking) in the run its results were recorded
-from, a day earlier and by itself; against that the eight threads are 8.4× and the sixteen
-11.1×. Checking alone is 11.5× faster on eight threads (10.9× against the earlier run). So an
+from, eleven hours earlier; against that the eight threads are 8.4× and the sixteen 11.1×. Checking alone is 11.5× faster on eight threads (10.9× against the earlier run). So an
 order of magnitude end to end is reached on sixteen cores and not on the Arena's eight, and
 what stands between is reading, which is one thread's work and 28% of the wall time on eight
 threads and 44% on sixteen. Memory does not grow with the threads: the terms of the file are
@@ -958,7 +957,7 @@ shared, and a thread adds its scratch terms and caches.
 
 The work: 2,928 M steps at the base, 1,576 M at the head on one thread and 1,592 M on eight;
 substitution visits 15,103 M, 8,703 M and 8,812 M. The slowest declaration went from 70.4 s
-(`AlgebraicGeometry.Proj.awayι_comp_map`) to under 10 s. On one thread the comparison of
+(`AlgebraicGeometry.Proj.awayι_comp_map`) to between 7.7 and 12.5 s in the five runs. On one thread the comparison of
 arguments is made early 14.9 million times, finds them equal 13.1 million times and is given up
 134 times; the count given up was 134 on eight and on sixteen threads too.
 
