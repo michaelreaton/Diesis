@@ -89,7 +89,7 @@ public static class Subst
     /// shared <see cref="System.Buffers.ArrayPool{T}"/>, whose renting and returning were 2.2% of
     /// the samples on the first 100,000 declarations of Mathlib.
     /// </remarks>
-    private readonly ref struct Instantiator(ReadOnlySpan<ExprId> args) : INodeMap
+    private readonly ref struct Instantiator(ReadOnlySpan<ExprId> args, Counters counters) : INodeMap
     {
         private readonly ReadOnlySpan<ExprId> _args = args;
 
@@ -106,19 +106,19 @@ public static class Subst
             if (index < (uint)depth)
             {
                 // Bound by a binder the traversal has entered; untouched.
-                InstantiateInert++;
+                counters.InstantiateInert++;
                 result = e;
             }
             else if (index - (uint)depth < (uint)_args.Length)
             {
                 // The argument moves under `depth` binders, so its own loose variables lift.
-                InstantiateSubstituted++;
+                counters.InstantiateSubstituted++;
                 result = Lift(a, _args[(int)(index - (uint)depth)], depth);
             }
             else
             {
                 // Points past the substituted window; close the gap the arguments left.
-                InstantiateRenumbered++;
+                counters.InstantiateRenumbered++;
                 result = a.BVar(index - (uint)_args.Length);
             }
 
@@ -127,7 +127,7 @@ public static class Subst
     }
 
     /// <summary>Replaces one loose bound variable without allocating an argument array.</summary>
-    private readonly struct SingleInstantiator(ExprId arg) : INodeMap
+    private readonly struct SingleInstantiator(ExprId arg, Counters counters) : INodeMap
     {
         public bool Skip(ExprArena a, ExprId e, int depth)
             => a.LooseBVars(e) <= (uint)depth;
@@ -139,17 +139,17 @@ public static class Subst
             uint index = a.BVarIndex(e);
             if (index < (uint)depth)
             {
-                InstantiateInert++;
+                counters.InstantiateInert++;
                 result = e;
             }
             else if (index == (uint)depth)
             {
-                InstantiateSubstituted++;
+                counters.InstantiateSubstituted++;
                 result = Lift(a, arg, depth);
             }
             else
             {
-                InstantiateRenumbered++;
+                counters.InstantiateRenumbered++;
                 result = a.BVar(index - 1);
             }
 
@@ -158,7 +158,7 @@ public static class Subst
     }
 
     /// <summary>Replaces the two outermost bound variables without scratch storage.</summary>
-    private readonly struct PairInstantiator(ExprId first, ExprId second) : INodeMap
+    private readonly struct PairInstantiator(ExprId first, ExprId second, Counters counters) : INodeMap
     {
         public bool Skip(ExprArena a, ExprId e, int depth)
             => a.LooseBVars(e) <= (uint)depth;
@@ -170,7 +170,7 @@ public static class Subst
             uint index = a.BVarIndex(e);
             if (index < (uint)depth)
             {
-                InstantiateInert++;
+                counters.InstantiateInert++;
                 result = e;
                 return true;
             }
@@ -178,12 +178,12 @@ public static class Subst
             uint relative = index - (uint)depth;
             if (relative < 2)
             {
-                InstantiateSubstituted++;
+                counters.InstantiateSubstituted++;
                 result = Lift(a, relative == 0 ? first : second, depth);
             }
             else
             {
-                InstantiateRenumbered++;
+                counters.InstantiateRenumbered++;
                 result = a.BVar(index - 2);
             }
 
@@ -208,7 +208,7 @@ public static class Subst
     }
 
     /// <summary>Replaces the given free variables with bound variables.</summary>
-    private readonly ref struct Abstractor(ReadOnlySpan<uint> fvars, uint minFVar) : INodeMap
+    private readonly ref struct Abstractor(ReadOnlySpan<uint> fvars, uint minFVar, Counters counters) : INodeMap
     {
         private readonly ReadOnlySpan<uint> _fvars = fvars;
 
@@ -229,12 +229,12 @@ public static class Subst
             if (a.Kind(e) != ExprKind.FVar) { result = default; return false; }
 
             uint id = a.FVarId(e);
-            AbstractFVarsSeen++;
+            counters.AbstractFVarsSeen++;
             for (int i = 0; i < _fvars.Length; i++)
             {
                 if (_fvars[i] == id)
                 {
-                    AbstractHits++;
+                    counters.AbstractHits++;
                     // Last listed variable becomes index 0, matching the order binders are
                     // reintroduced by the caller.
                     result = a.BVar((uint)(depth + _fvars.Length - 1 - i));
@@ -256,36 +256,40 @@ public static class Subst
         ArgumentNullException.ThrowIfNull(a);
         if (args.Length == 0) return body;
 
-        long before = TraverseSteps;
-        long memoBefore = TraverseMemoHits;
+        Counters c = Current;
+        long before = c.TraverseSteps;
+        long memoBefore = c.TraverseMemoHits;
         ExprId r;
         if (args.Length == 1)
         {
             r = Traverse(
                 a,
+                c,
                 body,
-                new SingleInstantiator(args[0]),
+                new SingleInstantiator(args[0], c),
                 memoizeAfterVisits: AdaptiveMemoVisitThreshold);
         }
         else if (args.Length == 2)
         {
             r = Traverse(
                 a,
+                c,
                 body,
-                new PairInstantiator(args[0], args[1]),
+                new PairInstantiator(args[0], args[1], c),
                 memoizeAfterVisits: 0);
         }
         else
         {
             r = Traverse(
                 a,
+                c,
                 body,
-                new Instantiator(args),
+                new Instantiator(args, c),
                 memoizeAfterVisits: 0);
         }
 
-        StepsInstantiate += TraverseSteps - before;
-        InstantiateMemoHits += TraverseMemoHits - memoBefore;
+        c.StepsInstantiate += c.TraverseSteps - before;
+        c.InstantiateMemoHits += c.TraverseMemoHits - memoBefore;
         return r;
     }
 
@@ -293,17 +297,19 @@ public static class Subst
     public static ExprId Instantiate1(ExprArena a, ExprId body, ExprId arg)
     {
         ArgumentNullException.ThrowIfNull(a);
-        Instantiate1Calls++;
+        Counters c = Current;
+        c.Instantiate1Calls++;
 
-        long before = TraverseSteps;
-        long memoBefore = TraverseMemoHits;
+        long before = c.TraverseSteps;
+        long memoBefore = c.TraverseMemoHits;
         ExprId r = Traverse(
             a,
+            c,
             body,
-            new SingleInstantiator(arg),
+            new SingleInstantiator(arg, c),
             memoizeAfterVisits: AdaptiveMemoVisitThreshold);
-        StepsInstantiate1 += TraverseSteps - before;
-        Instantiate1MemoHits += TraverseMemoHits - memoBefore;
+        c.StepsInstantiate1 += c.TraverseSteps - before;
+        c.Instantiate1MemoHits += c.TraverseMemoHits - memoBefore;
         return r;
     }
 
@@ -315,16 +321,16 @@ public static class Subst
     /// <i>which kind</i> of substitution burns them decides the fix: beta reduction, recursor
     /// instantiation, lifting under binders and abstraction have nothing in common.
     /// </remarks>
-    public static long StepsInstantiate { get; private set; }
+    public static long StepsInstantiate => Current.StepsInstantiate;
 
     /// <inheritdoc cref="StepsInstantiate"/>
-    public static long StepsInstantiate1 { get; private set; }
+    public static long StepsInstantiate1 => Current.StepsInstantiate1;
 
     /// <inheritdoc cref="StepsInstantiate"/>
-    public static long StepsLift { get; private set; }
+    public static long StepsLift => Current.StepsLift;
 
     /// <inheritdoc cref="StepsInstantiate"/>
-    public static long StepsAbstract { get; private set; }
+    public static long StepsAbstract => Current.StepsAbstract;
 
     /// <summary>
     /// Abstraction calls and the total variables abstracted, to read steps-per-call.
@@ -334,10 +340,10 @@ public static class Subst
     /// which points at a caller invoking it in a loop, or few enormous ones, which points at the
     /// terms themselves. They need opposite fixes.
     /// </remarks>
-    public static long AbstractCalls { get; private set; }
+    public static long AbstractCalls => Current.AbstractCalls;
 
     /// <inheritdoc cref="AbstractCalls"/>
-    public static long AbstractVars { get; private set; }
+    public static long AbstractVars => Current.AbstractVars;
 
     /// <summary>
     /// Free variables abstraction actually rewrote, against the nodes it walked to find them.
@@ -348,10 +354,10 @@ public static class Subst
     /// the hits are negligible against the steps, almost the whole traversal is wasted and the
     /// fix is a sharper skip test rather than a faster walk.
     /// </remarks>
-    public static long AbstractHits { get; private set; }
+    public static long AbstractHits => Current.AbstractHits;
 
     /// <inheritdoc cref="AbstractHits"/>
-    public static long AbstractFVarsSeen { get; private set; }
+    public static long AbstractFVarsSeen => Current.AbstractFVarsSeen;
 
     /// <summary>
     /// What instantiation did at each bound variable it reached.
@@ -363,13 +369,13 @@ public static class Subst
     /// is letting the walk into subtrees it need not enter; a small one means the remaining
     /// traversal is necessary and only a different representation could remove it.
     /// </remarks>
-    public static long InstantiateSubstituted { get; private set; }
+    public static long InstantiateSubstituted => Current.InstantiateSubstituted;
 
     /// <inheritdoc cref="InstantiateSubstituted"/>
-    public static long InstantiateRenumbered { get; private set; }
+    public static long InstantiateRenumbered => Current.InstantiateRenumbered;
 
     /// <inheritdoc cref="InstantiateSubstituted"/>
-    public static long InstantiateInert { get; private set; }
+    public static long InstantiateInert => Current.InstantiateInert;
 
     /// <summary>
     /// Results reused by per-traversal memoization, counted at the generic traversal and
@@ -381,19 +387,19 @@ public static class Subst
     /// reductions retain the lower-overhead path while pathological shared DAGs stop expanding
     /// as trees. Lifting and abstraction use the same adaptive threshold.
     /// </remarks>
-    public static long TraverseMemoHits { get; private set; }
+    public static long TraverseMemoHits => Current.TraverseMemoHits;
 
     /// <inheritdoc cref="TraverseMemoHits"/>
-    public static long InstantiateMemoHits { get; private set; }
+    public static long InstantiateMemoHits => Current.InstantiateMemoHits;
 
     /// <inheritdoc cref="TraverseMemoHits"/>
-    public static long Instantiate1MemoHits { get; private set; }
+    public static long Instantiate1MemoHits => Current.Instantiate1MemoHits;
 
     /// <inheritdoc cref="TraverseMemoHits"/>
-    public static long LiftMemoHits { get; private set; }
+    public static long LiftMemoHits => Current.LiftMemoHits;
 
     /// <inheritdoc cref="TraverseMemoHits"/>
-    public static long AbstractMemoHits { get; private set; }
+    public static long AbstractMemoHits => Current.AbstractMemoHits;
 
     /// <summary>
     /// Whether to count revisits of the same (node, depth) inside one traversal.
@@ -407,7 +413,7 @@ public static class Subst
     public static bool MeasureSharing { get; set; }
 
     /// <inheritdoc cref="MeasureSharing"/>
-    public static long RevisitedSteps { get; private set; }
+    public static long RevisitedSteps => Current.RevisitedSteps;
 
     private static readonly HashSet<(uint Node, int Depth)> _seen = new();
 
@@ -433,25 +439,25 @@ public static class Subst
     }
 
     /// <summary>Number of high-water pool slots released after large traversals.</summary>
-    public static long PoolReleases { get; private set; }
+    public static long PoolReleases => Current.PoolReleases;
 
     /// <summary>Number of medium high-water pool slots trimmed to warm capacities.</summary>
-    public static long PoolTrims { get; private set; }
+    public static long PoolTrims => Current.PoolTrims;
 
     /// <summary>Current deterministic estimate of retained substitution pool storage.</summary>
     public static SubstRetention RetainedBytes => MeasureRetention();
 
     /// <summary>Exact call counts, for attributing allocation without sampling.</summary>
-    public static long Instantiate1Calls { get; private set; }
+    public static long Instantiate1Calls => Current.Instantiate1Calls;
 
     /// <inheritdoc cref="Instantiate1Calls"/>
-    public static long TraverseCalls { get; private set; }
+    public static long TraverseCalls => Current.TraverseCalls;
 
     /// <summary>Nodes popped across all traversals — the actual work, not the call count.</summary>
-    public static long TraverseSteps { get; private set; }
+    public static long TraverseSteps => Current.TraverseSteps;
 
     /// <inheritdoc cref="Instantiate1Calls"/>
-    public static long TraverseFallbackCalls { get; private set; }
+    public static long TraverseFallbackCalls => Current.TraverseFallbackCalls;
 
     /// <summary>Shifts every loose bound variable up by <paramref name="amount"/>.</summary>
     public static ExprId Lift(ExprArena a, ExprId e, int amount)
@@ -460,15 +466,17 @@ public static class Subst
         ArgumentOutOfRangeException.ThrowIfNegative(amount);
         if (amount == 0) return e;
 
-        long before = TraverseSteps;
-        long memoBefore = TraverseMemoHits;
+        Counters c = Current;
+        long before = c.TraverseSteps;
+        long memoBefore = c.TraverseMemoHits;
         ExprId r = Traverse(
             a,
+            c,
             e,
             new Lifter(amount),
             memoizeAfterVisits: AdaptiveMemoVisitThreshold);
-        StepsLift += TraverseSteps - before;
-        LiftMemoHits += TraverseMemoHits - memoBefore;
+        c.StepsLift += c.TraverseSteps - before;
+        c.LiftMemoHits += c.TraverseMemoHits - memoBefore;
         return r;
     }
 
@@ -481,22 +489,24 @@ public static class Subst
         ArgumentNullException.ThrowIfNull(a);
         if (fvarIds.Length == 0) return e;
 
-        AbstractCalls++;
-        AbstractVars += fvarIds.Length;
+        Counters c = Current;
+        c.AbstractCalls++;
+        c.AbstractVars += fvarIds.Length;
 
         uint minFVar = uint.MaxValue;
         for (int i = 0; i < fvarIds.Length; i++)
             if (fvarIds[i] < minFVar) minFVar = fvarIds[i];
 
-        long before = TraverseSteps;
-        long memoBefore = TraverseMemoHits;
+        long before = c.TraverseSteps;
+        long memoBefore = c.TraverseMemoHits;
         ExprId r = Traverse(
             a,
+            c,
             e,
-            new Abstractor(fvarIds, minFVar),
+            new Abstractor(fvarIds, minFVar, c),
             memoizeAfterVisits: AdaptiveMemoVisitThreshold);
-        StepsAbstract += TraverseSteps - before;
-        AbstractMemoHits += TraverseMemoHits - memoBefore;
+        c.StepsAbstract += c.TraverseSteps - before;
+        c.AbstractMemoHits += c.TraverseMemoHits - memoBefore;
         return r;
     }
 
@@ -522,6 +532,7 @@ public static class Subst
 
     private static ExprId Traverse<TMap>(
         ExprArena a,
+        Counters c,
         ExprId root,
         TMap map,
         long memoizeAfterVisits = NeverMemoize)
@@ -542,13 +553,13 @@ public static class Subst
         // still one call and one node visited, so every count and ceiling reads as before.
         if (map.Skip(a, root, 0))
         {
-            TraverseCalls++;
-            TraverseSteps++;
+            c.TraverseCalls++;
+            c.TraverseSteps++;
             return root;
         }
 
-        TraverseCalls++;
-        long before = TraverseSteps;
+        c.TraverseCalls++;
+        long before = c.TraverseSteps;
         if (MeasureSharing && _nesting == 0) _seen.Clear();
 
         int slot = PoolStacks ? _nesting : PoolDepth;
@@ -556,7 +567,7 @@ public static class Subst
         Stack<ExprId> results;
         TraversalMemo? memo = null;
 
-        if (slot >= PoolDepth) TraverseFallbackCalls++;
+        if (slot >= PoolDepth) c.TraverseFallbackCalls++;
 
         if (slot < PoolDepth)
         {
@@ -581,6 +592,7 @@ public static class Subst
         {
             return TraverseCore(
                 a,
+                c,
                 root,
                 map,
                 work,
@@ -592,7 +604,7 @@ public static class Subst
         finally
         {
             _nesting--;
-            long steps = TraverseSteps - before;
+            long steps = c.TraverseSteps - before;
             if (steps > LargeTraversalSteps)
                 ReleasePoolSlot(slot);
         }
@@ -600,6 +612,7 @@ public static class Subst
 
     private static ExprId TraverseCore<TMap>(
         ExprArena a,
+        Counters c,
         ExprId root,
         TMap map,
         Stack<(ExprId Node, int Depth, Stage Stage)> work,
@@ -618,7 +631,7 @@ public static class Subst
         {
             // Nodes visited, not traversals started. 123 million calls says nothing about cost
             // if the average call visits two nodes, and everything if it visits two hundred.
-            TraverseSteps++;
+            c.TraverseSteps++;
 
             (ExprId n, int depth, Stage stage) = work.Pop();
 
@@ -682,13 +695,13 @@ public static class Subst
                 if (resourceBudget is not null && resourceCountdown <= 0)
                 {
                     resourceCountdown = ResourceCheckInterval;
-                    resourceBudget.Check("subst", TraverseSteps);
+                    resourceBudget.Check("subst", c.TraverseSteps);
                 }
             }
 
             if (memo is not null && memo.TryGetValue(n, depth, out ExprId cached))
             {
-                TraverseMemoHits++;
+                c.TraverseMemoHits++;
                 results.Push(cached);
                 continue;
             }
@@ -697,7 +710,7 @@ public static class Subst
             // places has one id; pushing children unconditionally walks it once per reference and
             // expands the DAG back into a tree. Counting revisits of the same (node, depth) says
             // whether a per-traversal memo would pay, and by how much.
-            if (MeasureSharing && !_seen.Add((n.Value, depth))) RevisitedSteps++;
+            if (MeasureSharing && !_seen.Add((n.Value, depth))) c.RevisitedSteps++;
 
             if (map.Skip(a, n, depth))
             {
@@ -782,7 +795,7 @@ public static class Subst
             _resultPool[slot] = null;
         if (_memoPool is not null)
             _memoPool[slot] = null;
-        PoolReleases++;
+        Current.PoolReleases++;
     }
 
     /// <summary>
@@ -819,7 +832,7 @@ public static class Subst
         }
 
         if (trimmed)
-            PoolTrims++;
+            Current.PoolTrims++;
     }
 
     /// <summary>
@@ -840,6 +853,119 @@ public static class Subst
         for (int slot = 0; slot < PoolDepth; slot++)
             TrimPoolSlot(slot);
     }
+
+    /// <summary>
+    /// The calling thread's counters, in a fixed order, for a caller that sums the work of
+    /// several checking threads (<see cref="AddCounters"/>).
+    /// </summary>
+    /// <remarks>
+    /// Every counter of this class belongs to one thread: a checker runs on one thread, and
+    /// counters shared between threads would be written without synchronisation and would
+    /// make the threads contend for one cache line on the hottest loop in the kernel.
+    /// </remarks>
+    public static long[] CaptureCounters()
+    {
+        Counters c = Current;
+        return
+        [
+            c.StepsInstantiate,
+            c.StepsInstantiate1,
+            c.StepsLift,
+            c.StepsAbstract,
+            c.AbstractCalls,
+            c.AbstractVars,
+            c.AbstractHits,
+            c.AbstractFVarsSeen,
+            c.InstantiateSubstituted,
+            c.InstantiateRenumbered,
+            c.InstantiateInert,
+            c.TraverseMemoHits,
+            c.InstantiateMemoHits,
+            c.Instantiate1MemoHits,
+            c.LiftMemoHits,
+            c.AbstractMemoHits,
+            c.RevisitedSteps,
+            c.PoolReleases,
+            c.PoolTrims,
+            c.Instantiate1Calls,
+            c.TraverseCalls,
+            c.TraverseSteps,
+            c.TraverseFallbackCalls,
+        ];
+    }
+
+    /// <summary>Adds counters captured on another thread to the calling thread's.</summary>
+    public static void AddCounters(ReadOnlySpan<long> captured)
+    {
+        if (captured.Length != CounterCount)
+            throw new ArgumentException("Not a capture of this class's counters.", nameof(captured));
+        Counters c = Current;
+        c.StepsInstantiate += captured[0];
+        c.StepsInstantiate1 += captured[1];
+        c.StepsLift += captured[2];
+        c.StepsAbstract += captured[3];
+        c.AbstractCalls += captured[4];
+        c.AbstractVars += captured[5];
+        c.AbstractHits += captured[6];
+        c.AbstractFVarsSeen += captured[7];
+        c.InstantiateSubstituted += captured[8];
+        c.InstantiateRenumbered += captured[9];
+        c.InstantiateInert += captured[10];
+        c.TraverseMemoHits += captured[11];
+        c.InstantiateMemoHits += captured[12];
+        c.Instantiate1MemoHits += captured[13];
+        c.LiftMemoHits += captured[14];
+        c.AbstractMemoHits += captured[15];
+        c.RevisitedSteps += captured[16];
+        c.PoolReleases += captured[17];
+        c.PoolTrims += captured[18];
+        c.Instantiate1Calls += captured[19];
+        c.TraverseCalls += captured[20];
+        c.TraverseSteps += captured[21];
+        c.TraverseFallbackCalls += captured[22];
+    }
+
+    private const int CounterCount = 23;
+
+    /// <summary>One thread's counters.</summary>
+    /// <remarks>
+    /// An object reached through one per-thread reference, read once where a substitution
+    /// starts and handed down, rather than twenty-three per-thread fields: the count of nodes
+    /// visited is written once a node in the hottest loop of the kernel, and a per-thread field
+    /// written there costs a lookup of the thread's storage every time. Measured on Lean's core
+    /// library, per-thread fields made the whole check 5 to 10% slower than the shared fields
+    /// they replaced; a field of an object already in a register costs what a shared one did.
+    /// </remarks>
+    private sealed class Counters
+    {
+        public long StepsInstantiate;
+        public long StepsInstantiate1;
+        public long StepsLift;
+        public long StepsAbstract;
+        public long AbstractCalls;
+        public long AbstractVars;
+        public long AbstractHits;
+        public long AbstractFVarsSeen;
+        public long InstantiateSubstituted;
+        public long InstantiateRenumbered;
+        public long InstantiateInert;
+        public long TraverseMemoHits;
+        public long InstantiateMemoHits;
+        public long Instantiate1MemoHits;
+        public long LiftMemoHits;
+        public long AbstractMemoHits;
+        public long RevisitedSteps;
+        public long PoolReleases;
+        public long PoolTrims;
+        public long Instantiate1Calls;
+        public long TraverseCalls;
+        public long TraverseSteps;
+        public long TraverseFallbackCalls;
+    }
+
+    [ThreadStatic] private static Counters? _counters;
+
+    private static Counters Current => _counters ??= new Counters();
 
     private static SubstRetention MeasureRetention()
     {

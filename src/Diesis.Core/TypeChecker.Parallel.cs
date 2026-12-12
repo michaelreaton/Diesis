@@ -1,0 +1,661 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+
+namespace Diesis;
+
+/// <summary>
+/// A request to the checkers of several threads to stop: set once by whichever of them finds
+/// that the run cannot be accepted, and read by all of them at every step.
+/// </summary>
+public sealed class CheckCancellation
+{
+    private int _requested;
+
+    /// <summary>Whether a stop was requested.</summary>
+    public bool Requested => Volatile.Read(ref _requested) != 0;
+
+    /// <summary>Requests a stop. Returns true for the first caller only.</summary>
+    public bool Request() => Interlocked.Exchange(ref _requested, 1) == 0;
+}
+
+// Checking declarations on several threads.
+//
+// The single-threaded check admits one declaration at a time, in file order, each checked
+// against the environment the ones before it built. The parallel check does the same work in
+// another order, and rests on one fact: the check of a declaration reads its own terms and
+// the constants they name, directly or through those constants' own terms, and nothing else.
+//
+// 1. One thread goes through the file in order. Inductive types, quotient constants and the
+//    built-ins are admitted in full, as always. Every other declaration is only registered
+//    (Register): entered into the environment with what its record states, unchecked.
+// 2. Before anything is admitted in full, the registered declarations it can read are checked
+//    (ScheduleCone names them): an admission never runs against a declaration that has not
+//    been checked, and the lookup of a constant refuses one that has not (FindConstant).
+// 3. For a round of checks the arena and the environment are frozen. Each worker thread gets a
+//    fork of the checker (Fork): the frozen arena, levels and environment and what was derived
+//    from inductive types, shared and read by all; the terms and levels it makes and every
+//    cache, its own. Nothing a worker writes is visible to another thread, and a fork checks
+//    nothing once the environment was thawed.
+// 4. Each registered declaration is checked once (CheckRegistered), by a worker or, between
+//    rounds, by the first thread: the same checks AddDeclaration makes, and first that its
+//    terms name only constants declared before it.
+//
+// If every check passes, then by induction in file order the single-threaded check accepts
+// the file too: when it reaches a declaration, the declarations before it are all admitted
+// with the same records as were registered, the declaration names only those, so its check
+// reads the same things and answers the same. The converse holds for the same reason. A
+// parallel run therefore only ever concludes "accepted"; on anything else the caller checks
+// the file again single-threaded, whose verdict and report are the reference.
+public sealed partial class TypeChecker
+{
+    private CheckCancellation? _cancellation;
+
+    /// <summary>Whether this checker is a fork, which checks registered declarations only.</summary>
+    private readonly bool _isFork;
+
+    /// <summary>For a fork, which freeze of the environment it was made in (<see cref="Env.Freezes"/>).</summary>
+    private readonly long _forkedInFreeze;
+
+    /// <summary>
+    /// The order of the declaration a fork is checking. A constant with this order or a
+    /// greater one is the declaration itself or comes after it in the file, and does not
+    /// exist for its check. No bound for a checker that is not a fork: its environment holds
+    /// only what was admitted before.
+    /// </summary>
+    private int _visibleBelow = int.MaxValue;
+
+    /// <summary>A constant that was admitted in full, or registered and since checked.</summary>
+    private const byte StateChecked = 0;
+
+    /// <summary>A registered constant whose check has been asked for and may be running.</summary>
+    private const byte StateScheduled = 1;
+
+    /// <summary>A registered constant whose check has not been asked for.</summary>
+    private const byte StatePending = 2;
+
+    /// <summary>
+    /// For each constant, by its order, how far its check has come: one of the three states
+    /// above. Null on a checker that never registered anything, where every constant in the
+    /// environment was checked as it was admitted. A constant past the end was admitted in
+    /// full.
+    /// </summary>
+    /// <remarks>
+    /// Written by the checker that registers, on its own thread and only while no fork is in
+    /// use; the forks of a round share the array and only read it.
+    /// </remarks>
+    private byte[]? _checkState;
+
+    /// <summary>
+    /// The least advanced state of a constant this checker may read: only checked ones for the
+    /// checker that admits, and for a fork also the ones scheduled with the declaration it is
+    /// checking.
+    /// </summary>
+    private byte _readableState = StateChecked;
+
+    /// <summary>How many registered constants have not been checked yet.</summary>
+    public int UncheckedCount { get; private set; }
+
+    /// <summary>
+    /// The constant of this name, as the declaration being checked may see it: absent when it
+    /// was declared at or after that declaration's place in the file.
+    /// </summary>
+    /// <remarks>
+    /// Every read of a constant's type or value by reduction, inference and comparison comes
+    /// through here, so this is where a registered declaration that has not been checked is
+    /// kept from being used. The checker that admits reads only checked constants: whatever
+    /// it admits in full is checked against valid declarations and nothing else, as it is on
+    /// one thread. A fork reads those and the declarations scheduled in its own round, which
+    /// other threads may still be checking (see <see cref="CheckRegistered"/>). Reading any
+    /// other constant is refused with an exception that is not a verdict: the caller gives up
+    /// the check on several threads.
+    /// </remarks>
+    private ConstantInfo? FindConstant(NameId name)
+    {
+        ConstantInfo? c = _env.Find(name);
+        if (c is null || c.Order >= _visibleBelow) return null;
+        if (_checkState is { } state && (uint)c.Order < (uint)state.Length && state[c.Order] > _readableState)
+            throw new InvalidOperationException(
+                $"Constant #{name.Value} is registered and has not been checked, and a check was about to read it.");
+        return c;
+    }
+
+    /// <summary>
+    /// Sets a checker that is not a fork back to seeing the whole environment and trusting
+    /// every built-in that was admitted.
+    /// </summary>
+    private void ViewEverything()
+    {
+        _visibleBelow = int.MaxValue;
+        bool changed = false;
+        for (int b = 0; b < BuiltinCount; b++)
+        {
+            bool trusted = _validatedAt[b] != int.MaxValue;
+            if (_validated[b] == trusted) continue;
+            _validated[b] = trusted;
+            changed = true;
+        }
+
+        if (changed) RefreshTrustedBuiltins();
+    }
+
+    /// <summary>
+    /// Sets a fork to the place in the file of the declaration with the given order: later
+    /// constants do not exist, and a built-in is trusted only if it was admitted before.
+    /// </summary>
+    private void ViewAsOf(int order)
+    {
+        _visibleBelow = order;
+        bool changed = false;
+        for (int b = 0; b < BuiltinCount; b++)
+        {
+            bool trusted = _validatedAt[b] <= order;
+            if (_validated[b] == trusted) continue;
+            _validated[b] = trusted;
+            changed = true;
+        }
+
+        if (changed) RefreshTrustedBuiltins();
+    }
+
+    /// <summary>
+    /// Enters a declaration into the environment without checking it, for
+    /// <see cref="CheckRegistered"/> to check later, on any thread.
+    /// </summary>
+    /// <remarks>
+    /// Nothing is trusted because of this: the caller must not report the file as accepted
+    /// unless <see cref="CheckRegistered"/> passed for every constant registered. A built-in
+    /// cannot be registered, because the kernel computes with a built-in only once its
+    /// declaration was checked to be Lean's, and that check belongs to admitting it in full.
+    /// </remarks>
+    public ConstantInfo Register(
+        ConstantKind kind,
+        NameId name,
+        NameId[] levelParams,
+        ExprId type,
+        ExprId? value,
+        ReducibilityKind reducibility = ReducibilityKind.Regular,
+        uint? hintHeight = null)
+    {
+        ArgumentNullException.ThrowIfNull(levelParams);
+        if (kind is not (ConstantKind.Definition or ConstantKind.Theorem or ConstantKind.Opaque or ConstantKind.Axiom))
+            throw new ArgumentOutOfRangeException(nameof(kind), kind,
+                "Only definitions, theorems, opaque constants and axioms can be registered for a later check.");
+        if (IsReservedName(name))
+            throw new InvalidOperationException($"Name #{name.Value} is a built-in's and must be checked as it is admitted.");
+        if (_env.Contains(name))
+            throw new TypeCheckException($"Constant #{name.Value} is already declared.");
+
+        uint height = HeightFor(kind, reducibility, type, value, hintHeight);
+        var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
+        _env.Add(info);
+        InvalidateEnvironmentCaches();
+
+        // The terms of the file are all older than this, and none of them is ever rolled
+        // back: the walk for what an admission reads remembers the ones it has been over.
+        _coneWalked ??= new ulong[((long)_a.Count + 63) / 64];
+
+        if (_checkState is null || info.Order >= _checkState.Length)
+            Array.Resize(ref _checkState, Math.Max(checked((info.Order + 1) * 2), 1024));
+        _checkState[info.Order] = StatePending;
+        _registered.Add(info);
+        UncheckedCount++;
+        return info;
+    }
+
+    /// <summary>Every declaration registered, in the order registered, which is file order.</summary>
+    private readonly List<ConstantInfo> _registered = [];
+
+    /// <summary>How many of <see cref="_registered"/>, from the first, are known to be
+    /// scheduled or checked: <see cref="ScheduleRest"/> starts looking after them.</summary>
+    private int _registeredScheduledUpTo;
+
+    /// <summary>For each term of the file, by id, whether <see cref="ScheduleCone"/> has
+    /// been over it.</summary>
+    private ulong[]? _coneWalked;
+
+    /// <summary>
+    /// The registered declarations that a check of the given terms can read and that have not
+    /// been checked or scheduled: the ones the terms name, the ones those name in their types
+    /// and values, and so on. They are marked scheduled and returned in file order. The caller
+    /// must have every one of them checked (<see cref="CheckRegistered"/>, on this checker or
+    /// on forks followed by <see cref="ConfirmChecked"/>) before it admits what the terms
+    /// belong to.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A check reads its own terms, the constants they name, and through those constants'
+    /// types and values the constants those name; nothing else. So this is everything an
+    /// admission can reach, and usually more than it does read. It does not have to be exact
+    /// for the admission to be safe: a registered declaration that was missed is refused when
+    /// it is read (<see cref="FindConstant"/>).
+    /// </para>
+    /// <para>
+    /// A term of the file is walked once in the whole run. When it was walked, every
+    /// registered constant under it was scheduled, and it is checked before the caller goes
+    /// on; a constant that was not yet declared then can only be named by a declaration that
+    /// is not valid.
+    /// </para>
+    /// </remarks>
+    public List<ConstantInfo> ScheduleCone(ReadOnlySpan<ExprId> roots)
+    {
+        if (_isFork)
+            throw new InvalidOperationException("A fork schedules nothing.");
+
+        var found = new List<ConstantInfo>();
+        if (_checkState is null || UncheckedCount == 0) return found;
+
+        ulong[] walked = _coneWalked!;
+        long walkedLimit = (long)walked.Length * 64;
+        HashSet<uint>? walkedAbove = null;
+        if (_referenceStack.EnsureCapacity(0) > LevelSubstMemoRetainedSlots) _referenceStack = new Stack<ExprId>();
+        Stack<ExprId> stack = _referenceStack;
+        stack.Clear();
+        foreach (ExprId root in roots) stack.Push(root);
+
+        void Consider(NameId name)
+        {
+            ConstantInfo? c = name.IsAnonymous ? null : _env.Find(name);
+            if (c is null || c.Order >= _checkState.Length || _checkState[c.Order] != StatePending) return;
+            _checkState[c.Order] = StateScheduled;
+            found.Add(c);
+            stack.Push(c.Type);
+            if (c.Value is { } value) stack.Push(value);
+        }
+
+        while (stack.Count > 0)
+        {
+            ExprId e = stack.Pop();
+            uint id = e.Value;
+            if (id < walkedLimit)
+            {
+                ulong bit = 1UL << (int)(id & 63);
+                if ((walked[id >> 6] & bit) != 0) continue;
+                walked[id >> 6] |= bit;
+            }
+            else if (!(walkedAbove ??= []).Add(id))
+            {
+                continue;
+            }
+
+            switch (_a.Kind(e))
+            {
+                case ExprKind.Const:
+                    Consider(_a.ConstName(e));
+                    break;
+                case ExprKind.App:
+                    stack.Push(_a.AppFn(e));
+                    stack.Push(_a.AppArg(e));
+                    break;
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    stack.Push(_a.BindingDomain(e));
+                    stack.Push(_a.BindingBody(e));
+                    break;
+                case ExprKind.LetE:
+                    stack.Push(_a.LetType(e));
+                    stack.Push(_a.LetValue(e));
+                    stack.Push(_a.LetBody(e));
+                    break;
+                case ExprKind.Proj:
+                    Consider(_a.ProjStruct(e));
+                    stack.Push(_a.ProjExpr(e));
+                    break;
+            }
+        }
+
+        found.Sort(static (x, y) => x.Order.CompareTo(y.Order));
+        return found;
+    }
+
+    /// <summary>
+    /// Marks as scheduled, and returns in file order, every registered declaration that has
+    /// not been checked or scheduled: for the last round, which checks whatever no admission
+    /// needed.
+    /// </summary>
+    public List<ConstantInfo> ScheduleRest()
+    {
+        if (_isFork)
+            throw new InvalidOperationException("A fork schedules nothing.");
+
+        var found = new List<ConstantInfo>();
+        for (int i = _registeredScheduledUpTo; i < _registered.Count; i++)
+        {
+            ConstantInfo c = _registered[i];
+            if (_checkState![c.Order] != StatePending) continue;
+            _checkState[c.Order] = StateScheduled;
+            found.Add(c);
+        }
+
+        _registeredScheduledUpTo = _registered.Count;
+        return found;
+    }
+
+    /// <summary>
+    /// Records that forks of this checker checked the given scheduled declarations, every
+    /// one of them, and that each check passed. Only then may this checker read them.
+    /// </summary>
+    /// <remarks>
+    /// The forks cannot record it themselves: they share the record and only read it. This
+    /// is the caller's statement, and the caller is the one that reports the file as accepted
+    /// on the strength of the same checks.
+    /// </remarks>
+    public void ConfirmChecked(IReadOnlyList<ConstantInfo> checkedByForks)
+    {
+        ArgumentNullException.ThrowIfNull(checkedByForks);
+        if (_isFork || _a.IsFrozen || _env.IsFrozen)
+            throw new InvalidOperationException(
+                "Checks are confirmed on the checker that registered, once no fork is in use.");
+        foreach (ConstantInfo c in checkedByForks)
+        {
+            if (_checkState is null || c.Order < 0 || c.Order >= _checkState.Length
+                || _checkState[c.Order] != StateScheduled || !ReferenceEquals(_env.Find(c.Name), c))
+                throw new InvalidOperationException($"Constant #{c.Name.Value} was not scheduled for a check.");
+            _checkState[c.Order] = StateChecked;
+            UncheckedCount--;
+        }
+    }
+
+    /// <summary>
+    /// Checks a registered declaration: everything <see cref="AddDeclaration"/> checks, and
+    /// that its terms name only constants declared before it. Throws as
+    /// <see cref="AddDeclaration"/> does; returns when the declaration is valid.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The environment already holds the declarations after this one, and this one itself.
+    /// <see cref="RequireDeclaredBefore"/> is what keeps them out of its check: a declaration
+    /// that names itself or a later one is refused here, as it is in file order, where the
+    /// name is not yet known. The constants reached through earlier ones need no test of their
+    /// own: an earlier declaration passes the same test for what it names, or the run is not
+    /// accepted.
+    /// </para>
+    /// <para>
+    /// The test reads the terms and never a cache, so a type or an equality kept from another
+    /// declaration (<see cref="_keptTypes"/>) cannot answer for a name it would have refused.
+    /// </para>
+    /// <para>
+    /// The declaration must have been scheduled (<see cref="ScheduleCone"/>,
+    /// <see cref="ScheduleRest"/>). On the checker that registered it, the check reads only
+    /// declarations already checked, and passing it makes the declaration one of them. On a
+    /// fork it may also read the declarations scheduled with it, which other threads may be
+    /// checking at that moment or may have found invalid. Nothing is concluded from a check
+    /// that read an invalid declaration, since the round then fails as a whole. Such a check
+    /// is stopped by the invalid declaration's own: the earliest invalid declaration of a
+    /// round is checked against valid ones only, as every check on one thread is, and its
+    /// failure stops the other threads at their next step (<see cref="CheckCancellation"/>).
+    /// </para>
+    /// </remarks>
+    public void CheckRegistered(ConstantInfo info)
+    {
+        ArgumentNullException.ThrowIfNull(info);
+        if (!ReferenceEquals(_env.Find(info.Name), info))
+            throw new InvalidOperationException($"Constant #{info.Name.Value} is not registered in this environment.");
+        if (_checkState is not { } state || info.Order >= state.Length || state[info.Order] != StateScheduled)
+            throw new InvalidOperationException($"Constant #{info.Name.Value} was not scheduled for a check.");
+
+        if (_isFork)
+        {
+            // A fork is of the environment as it was frozen for its round. After a thaw the
+            // environment, the arena and the tables the fork shares may all have changed.
+            if (!_env.IsFrozen || _env.Freezes != _forkedInFreeze)
+                throw new InvalidOperationException(
+                    "A fork checks declarations only while the environment stays frozen as it was when the fork was made.");
+            CheckRegisteredAsOfItsPlace(info);
+            return;
+        }
+
+        // On the checker that admits, between rounds. What it keeps from one declaration to
+        // the next was found with the whole environment in view and is true of an
+        // environment that only grows; this declaration is checked at an earlier place, so
+        // none of it is carried into the check. Afterwards the checker sees everything again.
+        if (_openAdmissions != 0 || _a.IsFrozen)
+            throw new InvalidOperationException(
+                "The checker that admits checks a registered declaration only between admissions and rounds.");
+        DropKeptCaches();
+        try
+        {
+            CheckRegisteredAsOfItsPlace(info);
+        }
+        finally
+        {
+            ViewEverything();
+            DropKeptCaches();
+        }
+
+        _checkState![info.Order] = StateChecked;
+        UncheckedCount--;
+    }
+
+    private void CheckRegisteredAsOfItsPlace(ConstantInfo info)
+    {
+        ViewAsOf(info.Order);
+        ResetFuel(FuelPerDeclaration);
+        CheckNoDuplicateLevelParams(info.LevelParams);
+        CheckLevelParamsDeclared(info.LevelParams, info.Type);
+        if (info.Value is { } declaredValue)
+            CheckLevelParamsDeclared(info.LevelParams, declaredValue);
+
+        RequireDeclaredBefore(info.Order, info.Type);
+        if (info.Value is { } namedValue)
+            RequireDeclaredBefore(info.Order, namedValue);
+
+        ExprArena.ArenaMark mark = _a.Mark();
+        long aTotal = GC.GetAllocatedBytesForCurrentThread();
+        try
+        {
+            CheckTypeAndValue(info.Kind, info.Name, info.Type, info.Value);
+            RecordAcceptedWork(info.Name);
+        }
+        finally
+        {
+            long aR = GC.GetAllocatedBytesForCurrentThread();
+            DiscardAllTermCaches();
+            _a.RollbackTo(mark);
+            AllocRollback += GC.GetAllocatedBytesForCurrentThread() - aR;
+            AllocAddDeclaration += GC.GetAllocatedBytesForCurrentThread() - aTotal;
+        }
+    }
+
+    private TraversalMemo _referenceSeen = new();
+    private Stack<ExprId> _referenceStack = new();
+
+    /// <summary>
+    /// Requires every constant a term names to have been admitted before the given order: the
+    /// constants themselves, the structures of projections, and for a literal the built-ins
+    /// that give it its type and its expansion, which the kernel finds by name without the
+    /// term naming them.
+    /// </summary>
+    internal void RequireDeclaredBefore(int order, ExprId root)
+    {
+        if (_referenceSeen.Slots > LevelSubstMemoRetainedSlots) _referenceSeen = new TraversalMemo();
+        _referenceSeen.Clear();
+        if (_referenceStack.EnsureCapacity(0) > LevelSubstMemoRetainedSlots) _referenceStack = new Stack<ExprId>();
+        Stack<ExprId> stack = _referenceStack;
+        stack.Clear();
+
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            ExprId e = stack.Pop();
+            if (_referenceSeen.TryGetValue(e, 0, out _)) continue;
+            _referenceSeen.Set(e, 0, e);
+
+            switch (_a.Kind(e))
+            {
+                case ExprKind.Const:
+                    RequireEarlier(order, _a.ConstName(e));
+                    break;
+                case ExprKind.Lit:
+                    if (_a.Literal(e).Kind == LiteralKind.Nat)
+                    {
+                        RequireEarlier(order, NatName);
+                    }
+                    else
+                    {
+                        // A string literal is typed and expanded through all of these.
+                        RequireEarlier(order, NatName);
+                        RequireEarlier(order, StringName);
+                        RequireEarlier(order, _str?.CharOfNat ?? NameId.Anonymous);
+                        RequireEarlier(order, _str?.StringOfList ?? NameId.Anonymous);
+                    }
+                    break;
+                case ExprKind.App:
+                    stack.Push(_a.AppFn(e));
+                    stack.Push(_a.AppArg(e));
+                    break;
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    stack.Push(_a.BindingDomain(e));
+                    stack.Push(_a.BindingBody(e));
+                    break;
+                case ExprKind.LetE:
+                    stack.Push(_a.LetType(e));
+                    stack.Push(_a.LetValue(e));
+                    stack.Push(_a.LetBody(e));
+                    break;
+                case ExprKind.Proj:
+                    RequireEarlier(order, _a.ProjStruct(e));
+                    stack.Push(_a.ProjExpr(e));
+                    break;
+            }
+        }
+    }
+
+    private void RequireEarlier(int order, NameId name)
+    {
+        // An anonymous name is that of a built-in not yet admitted: no constant at all.
+        ConstantInfo? c = name.IsAnonymous ? null : _env.Find(name);
+        if (c is null || c.Order >= order)
+            throw new TypeCheckException($"Unknown constant #{name.Value}.");
+    }
+
+    /// <summary>
+    /// A checker for another thread: the same environment and the same knowledge of inductive
+    /// types, quotients and built-ins, all of it shared and only read; the given arena, which
+    /// must be a fork of this checker's (<see cref="ExprArena.Fork"/>); and caches, local
+    /// context and counters of its own.
+    /// </summary>
+    /// <remarks>
+    /// The fork can only check registered declarations (<see cref="CheckRegistered"/>). It
+    /// cannot admit anything: the environment is frozen for as long as forks are in use, and
+    /// the tables it shares with this checker are written only by admissions. The caller
+    /// freezes the environment and the arena before the first fork and uses this checker
+    /// again only after the last thread using a fork has ended.
+    /// </remarks>
+    public TypeChecker Fork(ExprArena arena, CheckCancellation? cancellation = null)
+    {
+        ArgumentNullException.ThrowIfNull(arena);
+        if (!arena.IsFork || !_a.IsFrozen || !_env.IsFrozen)
+            throw new InvalidOperationException(
+                "A checker is forked onto a fork of its arena, with the arena and the environment frozen.");
+        if (_resourceBudget is not null)
+            throw new InvalidOperationException(
+                "A checker with a resource budget cannot be forked: the budget is not shared between threads.");
+        if (_openAdmissions != 0)
+            throw new InvalidOperationException("A checker cannot be forked while an admission is open.");
+        return new TypeChecker(this, arena, cancellation);
+    }
+
+    private TypeChecker(TypeChecker parent, ExprArena arena, CheckCancellation? cancellation)
+    {
+        _env = parent._env;
+        _a = arena;
+        _lv = arena.Levels;
+        _resourceBudget = null;
+        _fuel = parent.FuelPerDeclaration;
+        _levelStep = BurnLevel;
+        _cancellation = cancellation;
+
+        // Shared, and only read while forks are in use: each is written by admissions alone.
+        _ctorMeta = parent._ctorMeta;
+        _recMeta = parent._recMeta;
+        _inductives = parent._inductives;
+        _structures = parent._structures;
+        _reservedNames = parent._reservedNames;
+        _builtinNames = parent._builtinNames;
+        _validatedAt = parent._validatedAt;
+
+        // Which built-ins are trusted is the fork's own, set for each declaration it checks
+        // (ViewAsOf). Until then none is.
+        _isFork = true;
+        _forkedInFreeze = _env.Freezes;
+        _visibleBelow = 0;
+
+        // The record of what was checked is the parent's, read here and never written; a fork
+        // may also read what was scheduled with the declaration it checks.
+        _checkState = parent._checkState;
+        _readableState = StateScheduled;
+        if (_builtinNames is not null) RefreshTrustedBuiltins();
+        _quotMk = parent._quotMk;
+        _quotLift = parent._quotLift;
+        _quotInd = parent._quotInd;
+
+        EagerReduce = parent.EagerReduce;
+        MotiveUniverse = parent.MotiveUniverse;
+        MaxNatBytes = parent.MaxNatBytes;
+        FuelPerDeclaration = parent.FuelPerDeclaration;
+        MaxTraverseStepsPerDeclaration = parent.MaxTraverseStepsPerDeclaration;
+        CacheEntryLimit = parent.CacheEntryLimit;
+        EarlyArgumentSteps = parent.EarlyArgumentSteps;
+        UseInferOnly = parent.UseInferOnly;
+        UseWhnfCoreCache = parent.UseWhnfCoreCache;
+        UseConstLevelCache = parent.UseConstLevelCache;
+    }
+
+    /// <summary>
+    /// Adds the work a fork did to this checker's counters, for a report of the whole run:
+    /// sums for the counts, the greater for the depths, and the two largest for the accepted
+    /// declarations with the most traversal work.
+    /// </summary>
+    public void AddCounters(TypeChecker fork)
+    {
+        ArgumentNullException.ThrowIfNull(fork);
+
+        CacheEvictions += fork.CacheEvictions;
+        _maxWhnfCacheEntries = Math.Max(_maxWhnfCacheEntries, fork._maxWhnfCacheEntries);
+        _maxInferCacheEntries = Math.Max(_maxInferCacheEntries, fork._maxInferCacheEntries);
+        _maxDefEqCacheEntries = Math.Max(_maxDefEqCacheEntries, fork._maxDefEqCacheEntries);
+        _maxConstLevelCacheEntries = Math.Max(_maxConstLevelCacheEntries, fork._maxConstLevelCacheEntries);
+        FuelBurned += fork.FuelBurned;
+        LevelSteps += fork.LevelSteps;
+        MaxWhnfDepthSeen = Math.Max(MaxWhnfDepthSeen, fork.MaxWhnfDepthSeen);
+        MaxDefEqDepthSeen = Math.Max(MaxDefEqDepthSeen, fork.MaxDefEqDepthSeen);
+        WhnfCoreCacheHits += fork.WhnfCoreCacheHits;
+        WhnfCoreCacheMisses += fork.WhnfCoreCacheMisses;
+        LevelInstantiationHits += fork.LevelInstantiationHits;
+        LevelInstantiationCalls += fork.LevelInstantiationCalls;
+        LevelInstantiationSteps += fork.LevelInstantiationSteps;
+        LevelInstantiationIdentities += fork.LevelInstantiationIdentities;
+        ConstTypeCacheHits += fork.ConstTypeCacheHits;
+        KeptTypeHits += fork.KeptTypeHits;
+        KeptEqualityHits += fork.KeptEqualityHits;
+        InferOnlyCacheHits += fork.InferOnlyCacheHits;
+        InferOnlyCacheMisses += fork.InferOnlyCacheMisses;
+        AllocEnsureSort += fork.AllocEnsureSort;
+        AllocInfer += fork.AllocInfer;
+        AllocIsDefEq += fork.AllocIsDefEq;
+        AllocHeight += fork.AllocHeight;
+        AllocRollback += fork.AllocRollback;
+        AllocTail += fork.AllocTail;
+        AllocAddDeclaration += fork.AllocAddDeclaration;
+        SpineOfCalls += fork.SpineOfCalls;
+        SpineOfArgs += fork.SpineOfArgs;
+        InferCoreCalls += fork.InferCoreCalls;
+        WhnfCoreCalls += fork.WhnfCoreCalls;
+        IsDefEqCoreCalls += fork.IsDefEqCoreCalls;
+        WhnfCacheHits += fork.WhnfCacheHits;
+        WhnfCacheMisses += fork.WhnfCacheMisses;
+        DefEqCacheHits += fork.DefEqCacheHits;
+        DefEqCacheMisses += fork.DefEqCacheMisses;
+        InferCacheHits += fork.InferCacheHits;
+        InferCacheMisses += fork.InferCacheMisses;
+        ProofIrrelevanceChecks += fork.ProofIrrelevanceChecks;
+        SameHeadArgumentChecks += fork.SameHeadArgumentChecks;
+        SameHeadArgumentsEqual += fork.SameHeadArgumentsEqual;
+        SameHeadArgumentsAbandoned += fork.SameHeadArgumentsAbandoned;
+
+        NoteAcceptedWork(fork.MaxTraverseStepsAccepted, fork.MaxTraverseStepsAcceptedName);
+        NoteAcceptedWork(fork.SecondTraverseStepsAccepted, fork.SecondTraverseStepsAcceptedName);
+    }
+}

@@ -59,9 +59,7 @@ public sealed partial class TypeChecker
         if (value is { } v)
             RequireDeclared(v);
 
-        uint height = hintHeight
-            ?? (kind != ConstantKind.Definition || reducibility != ReducibilityKind.Regular ? 0u
-                : value is { } hv ? _env.HeightOf(_a, type, hv) : _env.HeightOf(_a, type));
+        uint height = HeightFor(kind, reducibility, type, value, hintHeight);
         var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
         _env.Add(info);
         InvalidateEnvironmentCaches();

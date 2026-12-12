@@ -11,6 +11,7 @@ using Xunit;
 // gets attributed to whatever was being changed at the time.
 //
 // Serialising the assembly is the honest fix, and it is cheap here — the suite is a couple of
-// seconds either way. Making the counters thread-local instead would be wrong: they are meant to
-// total the process's work, and the checker itself is single-threaded per declaration.
+// seconds either way. Since the check on several threads, substitution's counters are per thread
+// and the driver adds each thread's to its own; the checker's are per checker. The tests stay
+// serial all the same: several redirect the process console and set environment variables.
 [assembly: CollectionBehavior(DisableTestParallelization = true)]

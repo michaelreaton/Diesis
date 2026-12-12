@@ -83,6 +83,18 @@ public sealed class ConstantInfo
     /// hint, including the hint <c>opaque</c>, only orders unfolding and never forbids it: a
     /// definition exported with that hint is still definitionally equal to its value.
     /// </remarks>
+    /// <summary>
+    /// The position of this constant among everything the environment ever admitted: a constant
+    /// admitted later has a greater one. -1 until the environment admits it.
+    /// </summary>
+    /// <remarks>
+    /// Read where a declaration is checked after later declarations are already in the
+    /// environment (<see cref="TypeChecker.CheckRegistered"/>): it may name only constants
+    /// with a smaller order than its own, which are the ones that were there when a check in
+    /// file order would have reached it.
+    /// </remarks>
+    public int Order { get; internal set; } = -1;
+
     public bool IsDeltaCandidate
         => Value is not null && Kind is ConstantKind.Definition or ConstantKind.Theorem;
 
@@ -105,6 +117,44 @@ public sealed class Env
 {
     private readonly Dictionary<int, ConstantInfo> _constants = new();
     private readonly Dictionary<int, NameId[]> _axiomClosureCache = new();
+    private int _nextOrder;
+
+    /// <summary>
+    /// The order the next admitted constant gets: every constant admitted so far has a smaller
+    /// one, every later constant this one or a greater.
+    /// </summary>
+    internal int NextOrder => _nextOrder;
+    private bool _frozen;
+
+    /// <summary>
+    /// Forbids admitting or withdrawing a constant until <see cref="Thaw"/>, so that several
+    /// threads can read the environment at once: it is then read by all and written by none.
+    /// </summary>
+    public void Freeze()
+    {
+        if (_frozen) return;
+        _frozen = true;
+        Freezes++;
+    }
+
+    /// <summary>
+    /// How many times the environment has been frozen. A checker forked for other threads is
+    /// of one freeze, and is of no use once the environment was thawed: it may have changed.
+    /// </summary>
+    public long Freezes { get; private set; }
+
+    /// <summary>Allows changes again. The caller must have stopped every other reader.</summary>
+    public void Thaw() => _frozen = false;
+
+    /// <summary>Whether <see cref="Freeze"/> is in force.</summary>
+    public bool IsFrozen => _frozen;
+
+    private void RequireWritable()
+    {
+        if (_frozen)
+            throw new InvalidOperationException(
+                "The environment is frozen while other threads read it; no constant can be admitted or withdrawn.");
+    }
 
     public int Count => _constants.Count;
 
@@ -125,8 +175,12 @@ public sealed class Env
     public void Add(ConstantInfo info)
     {
         ArgumentNullException.ThrowIfNull(info);
+        RequireWritable();
         if (_constants.ContainsKey(info.Name.Value))
             throw new InvalidOperationException($"Constant #{info.Name.Value} is already declared.");
+        if (info.Order >= 0)
+            throw new InvalidOperationException($"Constant #{info.Name.Value} was already admitted to an environment.");
+        info.Order = _nextOrder++;
         _constants.Add(info.Name.Value, info);
         // The axiom-closure cache is deliberately NOT invalidated here. A cached entry is only
         // ever stored when its walk reached no missing constant, and an environment that only
@@ -139,6 +193,7 @@ public sealed class Env
     /// </summary>
     internal void Withdraw(NameId name)
     {
+        RequireWritable();
         _constants.Remove(name.Value);
         _axiomClosureCache.Clear();
     }

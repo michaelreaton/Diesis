@@ -703,3 +703,395 @@ Tried in this pass and dropped, each below the noise of the pairs or worse:
   the sampler's known over-weighting of native memset.
 - Memoising multi-argument substitution only after a visit count, as single-argument
   substitution does: `Init` traversal steps 414 M → 500 M and probe steps 247 M → 280 M.
+
+## 11 December 2026 — checking on several threads
+
+Base `334b12d`. Everything before this section made one thread do less. On all of Mathlib that
+thread spends 3,398 s checking declarations whose checks do not depend on each other's
+*results*, only on each other's *statements*, so this change checks them on several threads
+(`--jobs N`, [design](design.md), section 11): one thread admits the inductive types, the
+quotient and the built-in constants in file order and registers every other declaration
+unchecked; the terms and the environment are then frozen; and each thread checks registered
+declarations, taken one at a time in file order, in its own fork of the term arena, seeing only
+the constants that come before the declaration in the file. Several threads can only conclude
+"accepted". Any other end is discarded and the file is checked again on one thread, which
+remains the reference and the default. (The first pass described here admitted inductive
+types against declarations that were only registered. That was a fault, repaired on
+12 December: see "admissions that read only what was checked" below, which also replaces the
+times of this section and the next ones for runs on several threads.)
+
+Pairs as before: the base on one thread against this change on N threads, each side on N
+physical cores of one NUMA node (node 0, memory bound to it, a 16 GiB cgroup each), started
+together on the same input. The machine's one-minute load was between 110 and 168 throughout.
+Check is the time from the end of reading to the verdict; wall and CPU are the whole run,
+reading included (reading is not changed here: 21 s of the prefix, 11 s of `Init`).
+
+| Export | Threads | Check s, base → after | Wall s, base → after | CPU s, base → after | Peak RSS KiB, base → after |
+|---|---:|---:|---:|---:|---:|
+| Mathlib, first 100,000 declarations | 8 | 313.6 → 50.1 (6.3×) | 335.1 → 72.1 (4.6×) | 336.1 → 358.4 | 817,912 → 1,277,860 |
+| | 4 | 330.3 → 96.9 (3.4×) | 355.7 → 121.4 (2.9×) | 354.3 → 383.6 | 810,124 → 1,035,732 |
+| | 2 | 325.7 → 193.2 (1.7×) | 351.4 → 216.3 (1.6×) | 350.6 → 394.2 | 848,572 → 992,388 |
+| | 1 | 306.3 → 304.1 | 329.1 → 326.6 | 329.7 → 327.6 | 842,196 → 891,056 |
+| `Init` | 8 | 65.6 → 12.5 (5.2×) | 75.5 → 24.7 (3.1×) | 77.6 → 94.3 | 418,612 → 547,052 |
+| | 4 | 76.1 → 22.8 (3.3×) | 87.1 → 37.2 (2.3×) | 88.9 → 98.9 | 450,868 → 456,016 |
+| | 2 | 68.9 → 47.7 (1.4×) | 80.3 → 58.4 (1.4×) | 81.8 → 105.2 | 414,900 → 438,048 |
+| | 1 | 74.8 → 75.5 | 84.7 → 86.5 | 86.6 → 88.4 | 413,224 → 410,140 |
+
+With one thread the new build takes the old path, and it is the old speed: a second pair on the
+prefix, with the sides swapped, gave 323.9 → 325.8 s and 324.1 → 326.4 s of checking, and
+every work counter on `Init` is the base's.
+
+What limits the gain. Reading the file is one thread's work and is a third of the wall time
+of the prefix at eight threads. The first pass (the inductive types and the registering) is
+also one thread: 4.3 s on the prefix and 1.4 s on `Init` in these runs. The threads then do a little more work between them than
+one thread does, because each keeps its own carried-over types and equalities: at eight
+threads the prefix burned 1.2% more fuel and made 7.4% more intern probe steps. And the memory
+each thread adds is its fork's scratch terms and its own caches, about 60 MiB a thread on the
+prefix.
+
+What is the same on several threads and what is not. The verdict and every count about the
+file are the same: declarations checked, assumed and failed, inductive types, recursors
+identical and equal by definitional equality, rules, structures, built-in constants. The
+counts of work (fuel, traversal steps, probe steps, cache hits, the deepest recursion, the
+slowest declarations) are sums or maxima over the threads; they differ from one thread's and,
+because the threads take declarations as they become free, from one run to the next.
+
+Tried and dropped while building it:
+
+- Per-thread counters for the substitution traversal as twenty-three `[ThreadStatic]` fields.
+  The count of nodes visited is written once a node, and a per-thread field written there
+  made the one-thread path 5 to 10% slower (`Init` 79.2 → 89.9 s CPU for the same tree with
+  shared and with per-thread fields). The counters are now fields of one per-thread object
+  read once where a traversal starts, which costs nothing measurable.
+
+### Reading the common records directly
+
+Reading is one thread's work and, once checking is spread over eight threads, a quarter of the
+wall time of Mathlib. Its 721,845 declarations are 107 million term records and 4.3 million
+name records, and all but about 1% of the lines of an export are of six kinds: an application
+(78.5% of the prefix's lines), a lambda (8.0%), a function type (5.6%), a string name and a
+number name (4.9% together) and a constant (2.0%). The application already had a reader of its
+own; the other five went through the general JSON reader. Each of the six is now read straight
+from its bytes when the line has exactly the layout `lean4export` writes (property order,
+no spaces, digits without a sign or a leading zero, a name of printable ASCII with nothing
+escaped). Any other line goes to the general reader as before, so a record written another
+way is read as it always was, and the direct readers resolve references and report errors in
+the same order with the same codes.
+
+Loading only (the file is read, one declaration is checked, the run stops), base against this
+change, one core each on NUMA node 0, started together:
+
+| Export | Load | Read s, base → after | CPU s, base → after | Peak RSS KiB, base → after |
+|---|---|---:|---:|---:|
+| Full Mathlib | 107–116 | 195.5 → 162.6 | 188.8 → 155.1 | 5,038,376 → 4,784,088 |
+| Full Mathlib, sides swapped | 113–127 | 178.0 → 147.9 | 181.1 → 134.5 | 5,196,276 → 4,784,140 |
+| Mathlib prefix | — | 22.1 → 18.9 | | |
+| Mathlib prefix, sides swapped | — | 23.8 → 14.9 | | |
+
+The counts of terms, names and levels and the intern probe steps (311,077,249 on Mathlib) are
+identical. A first version of the binder readers consumed one brace too many and so never
+matched; every lambda and function type fell through to the general reader, correctly and
+with no gain (23.8 → 22.0 s and, swapped, 20.6 → 21.6 s). A test now requires that more than
+95% of the lines of Lean's core prelude are read directly.
+
+Where the rest of the reading goes was measured with throwaway builds on the prefix, whose
+reading took 22.8 s in that run: splitting the file into lines alone 1.6 s; splitting and
+parsing every record 3.2 s; everything except making the application, lambda, function-type
+and constant terms 12.9 s. So parsing is a seventh of the reading and making terms most of
+it: the hash-consing table and the index tables, at addresses memory cannot predict. Parsing
+on other threads could save little, and was not built.
+
+## 12 December 2026 — comparing arguments before unfolding
+
+Base `f384f9b`. Several threads divide the work; this change removes some of it, on one thread
+as on many.
+
+**Where the time was.** A throwaway build timed the proof-irrelevance test (rule 4 of
+[design](design.md), section 3) on the first 100,000 declarations of Mathlib. Of 335 s of
+checking, 134 s were inside it, and 113 s of those on 459,063 pairs of terms that really are
+proofs, of which 458,292 were equal. The test infers the two types and compares them, and for
+two proofs `thm a b` and `thm a' b'` that means instantiating the theorem's statement twice
+and comparing the two statements. Most such pairs have the same theorem at the head and
+arguments that are equal one by one. Deciding before any inference that a term cannot be a
+proof was tried first and is among the dropped experiments below: it settles most tests and
+saves almost no time, because the time is in the pairs that are proofs.
+
+**The change.** Straight after the quick cases, two applications of the very same constant
+(same name, same levels, same number of arguments) have their arguments compared, if the
+constant is one the checker can unfold: a definition or a theorem. Equal arguments make the
+terms equal, by congruence; anything else concludes nothing and the rules go on in Lean's
+order. Lean makes this comparison only during lazy unfolding and only for definitions of
+ordinary reducibility.
+
+**Which heads.** One build with a switch, on the prefix, one core for each run (these builds
+also carried the dropped proof test; without the comparison 329.6 s and 288.0 M steps):
+
+| Arguments compared first for | Check s | Steps |
+|---|---:|---:|
+| every pair with the same head, of any kind | 238.4 | |
+| definitions and theorems (kept) | 219.4 | 184.5 M |
+| everything unfoldable but definitions of ordinary reducibility | 221.9 | |
+| all definitions, no theorems | 227.7 | |
+| reducible definitions only | 229.9 | 187.6 M |
+| theorems only | 263.0 | 237.6 M |
+
+With every head, one declaration went from under 2 s to 11.9 s and peak memory rose by 30%:
+for a constructor, an axiom, a recursor or a local variable the arguments are compared in the
+end anyway, and comparing them first only repeats work.
+
+**Why it needs an allowance.** With no bound, the prefix went from 336.5 to 214.8 s of
+checking (330.8 → 214.9 with the sides swapped), all of Mathlib was accepted on eight threads
+in 504 s, and con-leche was not accepted at all: `ConLeche.defeqProjPair_shift`, under a
+second before, ran for 294 s and out of stack. Its terms apply a reducible definition that
+throws most of an argument away to two large arguments that differ; comparing those first
+unfolds everything in them, which Lean's order never starts. The cases that go wrong are all
+reducible definitions (theorems alone are safe there), and reducible definitions are also
+where most of the gain is, so the comparison is kept for them and bounded.
+
+Three ways of bounding it were measured.
+
+*An allowance of steps for each comparison.* con-leche is accepted again. But a hard
+comparison that many others lead to is started afresh and given up each time:
+`LinearMap.lTensor_tensor` in cslib went from under 2 s to 9.3 s with 2,048 steps for each
+comparison and to 55.4 s with 16,384, and a declaration of Mathlib took 175 s with 2,048.
+Dropped.
+
+*An allowance of steps for each declaration* (kept). Comparisons that do not end in "equal"
+draw on one allowance; when it is spent the declaration is checked in Lean's order alone. On
+the prefix, one core each, the four values side by side (297.4 M steps and about 330 s without
+the comparison):
+
+| Allowance, steps | Steps | Check s | Comparisons given up | Slowest declaration, s |
+|---:|---:|---:|---:|---:|
+| 2,048 | 230.1 M | 248.4 | 3,398 | 3.9 |
+| 16,384 | 198.7 M | 215.3 | 195 | 3.5 |
+| 131,072 (kept) | 190.7 M | 205.1 | 9 | 1.9 |
+| 1,048,576 | 192.3 M | 204.4 | 0 | 1.3 |
+
+All of Mathlib on eight threads, the two middle values side by side on eight cores each of one
+NUMA node (load 120 to 197): 475.9 s with 16,384 (320.4 s of it checking, 2,226 s CPU) and
+459.0 s with 131,072 (303.5 s, 2,103 s CPU); both accepted with the base's results. The seven
+smaller libraries gave the same results at both values, and the problem range of con-leche
+finishes at every value in the table.
+
+*An allowance in proportion to the declaration's other work*, so that no number is chosen:
+the comparisons that settle nothing may use as many steps as everything else in the
+declaration has. Fewer steps than any fixed value (188.8 M on the prefix, 1,548 M against
+1,592 M on Mathlib) and more time: 225.5 s against 214.4 s on the prefix side by side, 2,289 s
+against 2,206 s of CPU on Mathlib, with 41,326 and 333,444 comparisons given up, each an
+exception thrown and caught. And a declaration can take twice as long, which one does: the
+slowest of reachability took 40.7 s against 18 to 21 s. Dropped.
+
+**The pair for the change as kept**, this change against its base on one core each, started
+together (load 139 to 215):
+
+| Export | Check s, base → after | CPU s, base → after | Steps, base → after | Peak RSS KiB, base → after |
+|---|---:|---:|---:|---:|
+| Mathlib, first 100,000 declarations | 335.6 → 231.8 | 346.8 → 244.5 | 297.4 M → 190.7 M | 820,688 → 842,904 |
+| the same, sides swapped | 340.5 → 228.6 | 350.0 → 241.9 | | 834,828 → 859,464 |
+| `Init` | 84.7 → 77.0 | 90.3 → 81.8 | 59.5 M → 55.6 M | 436,556 → 434,240 |
+| the same, sides swapped | 85.9 → 80.0 | 90.0 → 85.6 | | 443,620 → 443,124 |
+
+On the prefix the comparison is made 1,935,723 times, finds the arguments equal 1,710,343
+times and is given up 9 times; the proof-irrelevance tests fall from 9,043,269 to 3,691,999
+and the substitution visits from 1,367 M to 920 M. The prefix's slowest declaration went from
+4.9 s to 1.6 s.
+
+`DIESIS_EARLY_ARGUMENT_STEPS` sets the allowance, and 0 makes no early comparison.
+
+Dropped with it:
+
+- Deciding from a term's shape that it cannot be a proof (a sort, a function type, a literal,
+  a constructor or type former applied) before the proof-irrelevance test infers anything. It
+  settles 1,106,624 of the 1,547,724 tests on `Init` and the time does not move. In CPU
+  seconds, `Init` 87.7 → 81.0 and, with the sides swapped, 84.4 → 87.3 the other way; the
+  prefix 341.9 → 338.9 and, swapped, 357.4 → 367.7. The tests it settles were the cheap ones.
+
+### Sizing the term table from the file
+
+Base `58714df`. The hash-consing table doubled each time it was 70% full: sixteen times over
+Mathlib's 107 million terms, each time reading every term back and writing its slot again, and
+running near its fullest, where probes are longest, for much of the load. The reader knows the
+length of its file. Each time the table is about to double it now projects the terms the whole
+file should hold from those read so far and the share of the file read (Mathlib has 59.1 bytes
+of export for each term, the prefix 57.1, `Init` 56.7), and the table goes straight to the size
+for that. A projection that is off costs one more doubling or some empty slots; no id and no
+answer depends on it, and an input of unknown length is read as before.
+
+Loading only, base against this change, one core each on NUMA node 0, started together (load
+147 to 215):
+
+| Export | Read s, base → after | CPU s, base → after | Table rebuilt | Probe steps | Peak RSS KiB, base → after |
+|---|---:|---:|---:|---:|---:|
+| Full Mathlib | 212.4 → 195.0 | 192.2 → 166.4 | 16 → 2 times | 311.1 M → 226.8 M | 5,218,920 → 5,133,520 |
+| Full Mathlib, sides swapped | 212.3 → 194.9 | 192.5 → 162.1 | | | 5,176,728 → 5,176,316 |
+| Mathlib prefix | 15.7 → 13.5 | | 13 → 2 times | 2.80 → 2.11 a call | |
+| Mathlib prefix, sides swapped | 16.5 → 15.3 | | | | |
+
+The table ends at the same size, 1,024 MiB for Mathlib, so peak memory is unchanged.
+
+## 12 December 2026 — where the four changes leave it
+
+Head `870c528`: several threads, the direct record readers, the early comparison of arguments
+and the sized term table, against the base `334b12d`.
+
+**All of Mathlib** (721,845 declarations, 714,712 checked, a 6.3 GB export), each run on that
+many physical cores of NUMA node 0 with its memory bound there and a 16 GiB cgroup. The runs on
+four, two and one thread and the base were started together; the run on eight threads ran
+beside the seven smaller libraries and the run on sixteen by itself, half an hour and an hour
+earlier. The machine's one-minute load was between 104 and 199 throughout. Every run is
+accepted and every line of its report about the file is the base's.
+
+| Build, threads | Wall s | Read s | Check s | CPU s | Peak RSS KiB | Against the base |
+|---|---:|---:|---:|---:|---:|---:|
+| Base, 1 | 3,802 | 213.3 | 3,587.7 | 3,706 | 6,694,144 | |
+| Head, 1 | 2,223 | 137.3 | 2,084.7 | 2,193 | 5,474,288 | 1.7× |
+| Head, 2 | 1,198 | 137.8 | 1,058.3 | 2,168 | 5,449,260 | 3.2× |
+| Head, 4 | 682 | 137.7 | 542.1 | 2,139 | 5,392,268 | 5.6× |
+| Head, 8 (the Arena's shape) | 435 | 122.6 | 311.2 | 2,120 | 5,822,684 | 8.7× |
+| Head, 16 | 331 | 145.9 | 183.5 | 2,239 | 6,473,264 | 11.5× |
+
+The base took 3,667 s (268 s reading, 3,398 s checking) in the run its results were recorded
+from, eleven hours earlier; against that the eight threads are 8.4× and the sixteen 11.1×. Checking alone is 11.5× faster on eight threads (10.9× against the earlier run). So an
+order of magnitude end to end is reached on sixteen cores and not on the Arena's eight, and
+what stands between is reading, which is one thread's work and 28% of the wall time on eight
+threads and 44% on sixteen. Memory does not grow with the threads: the terms of the file are
+shared, and a thread adds its scratch terms and caches.
+
+The work: 2,928 M steps at the base, 1,576 M at the head on one thread and 1,592 M on eight;
+substitution visits 15,103 M, 8,703 M and 8,812 M. The slowest declaration went from 70.4 s
+(`AlgebraicGeometry.Proj.awayι_comp_map`) to between 7.7 and 12.5 s in the five runs. On one thread the comparison of
+arguments is made early 14.9 million times, finds them equal 13.1 million times and is given up
+134 times; the count given up was 134 on eight and on sixteen threads too.
+
+**The seven smaller libraries**, the head on eight threads (eight cores, 16 GiB, one after
+another, load 147 to 192) and on one thread (one core each, the seven started together, load
+131 to 219) against the base's recorded run. The base's column is its reading plus its
+checking. These are not pairs: the base's runs were made at another time, so a difference of
+a tenth either way on one thread says nothing (cedar's 163 s of checking against 150 is such
+a one).
+
+| Library | Base, 1 thread, s | Head, 1 thread, s | Head, 8 threads, s | Peak RSS KiB, 1 → 8 threads |
+|---|---:|---:|---:|---:|
+| `Init` | 94.6 | 85.4 | 24.3 | 393,048 → 509,660 |
+| std | 155.6 | 144.0 | 33.6 | 515,668 → 677,904 |
+| cslib | 903.0 | 716.6 | 172.3 | 1,850,328 → 2,062,524 |
+| cedar | 181.5 | 178.2 | 42.6 | 879,996 → 1,034,440 |
+| con-leche | 198.3 | 168.2 | 45.2 | 839,552 → 1,254,340 |
+| navier-stokes-euler | 994.0 | 430.0 | 104.9 | 1,209,836 → 1,464,800 |
+| reachability | 61.3 | 59.9 | 24.1 | 624,268 → 1,677,748 |
+
+All fourteen runs are accepted with the base's results, line for line. Two libraries gain
+little from threads because one declaration is most of their checking: 19 s of reachability's
+58 and 10 to 16 s of con-leche's.
+
+**The Arena's tests.** The 269 tests have the base's status test for test on one thread and
+with `DIESIS_JOBS=4` (time limit 900 s, eight and four tests at a time on sixteen cores). With
+four threads 113 of them are not accepted on the first attempt and are checked again on one
+thread, as designed.
+
+What is left, in the order the numbers above suggest: reading (122 to 146 s of Mathlib, most
+of it making 107 million terms in one hash-consing table; reading and checking do not yet
+overlap); the first pass on one thread (16.4 s); and the per-core work itself, where the
+fastest checkers of the Arena use an order of magnitude fewer instructions than Lean's kernel
+or this one.
+
+## 12 December 2026 — admissions that read only what was checked
+
+Head `9b3731f` had a fault on several threads, found after the results above were recorded.
+The first pass admitted
+inductive types, quotient constants and built-ins in full while the definitions before them
+were only registered, and a check against a declaration that is not well typed need not end.
+With `loop : Type := (fun x : Type => x x) (fun x : Type => x x)` followed by
+`inductive I : loop`, one thread rejects `loop`, never unfolds it and answers "rejected: 2
+declaration(s) are not valid"; two threads asked whether `loop` is a sort and unfolded it for
+ever. The same file with `Quot : loop` or with `Nat.add : loop := Type` in place of the
+inductive type did the same. It was never a wrong acceptance: several threads can only
+conclude "accepted", and these runs concluded nothing.
+
+**The repair** ([design](design.md), section 11). Before anything is admitted in full, the
+registered declarations it can read are checked, in a round: on the threads when there are at
+least as many declarations as threads, otherwise by the first thread itself. The lookup of a
+constant refuses one that was registered and not checked, so the property does not rest on
+finding the right declarations; finding them only keeps the lookup from refusing on a valid
+file. The three files above are now rejected at once on any number of threads, with the
+single-threaded report, and three tests that run them in a process of their own fail on
+`870c528` (each waits five minutes and reports that the check did not end).
+
+**What it costs.** The declarations checked before an admission are 100,915 of Mathlib's
+714,690 (14.1%; in the first 100,000 declarations 53%), in 470 rounds on the threads and
+1,603 small ones on the first thread. A round ends when its slowest thread ends, and nothing
+is admitted meanwhile, so threads wait where they did not before. All of Mathlib on 8 threads,
+`870c528` against the repair, the two started together on eight physical cores each of one
+NUMA node with a 16 GiB cgroup: on node 1, again with the cores exchanged, a third time on
+node 0, and a fourth on node 1 with the build of the commit itself. The machine's one-minute
+load was between 156 and 244. Every run is accepted with the base's report about the file.
+
+| Pair | Check s, before → after | Wall s, before → after | CPU s, before → after | Peak RSS KiB, before → after |
+|---|---:|---:|---:|---:|
+| Node 1 | 331.8 → 395.2 (+19%) | 484.9 → 548.3 (+13%) | 2,156 → 2,203 | 6,435,592 → 5,677,212 |
+| Node 1, cores exchanged | 305.3 → 355.2 (+16%) | 435.4 → 485.2 (+11%) | 2,176 → 2,212 | 6,356,760 → 5,515,336 |
+| Node 0 | 348.0 → 415.6 (+19%) | 543.7 → 606.9 (+12%) | 2,177 → 2,250 | 5,912,740 → 5,340,252 |
+| Node 1, the commit's build | 339.8 → 370.8 (+9%) | 495.9 → 527.0 (+6%) | 2,342 → 2,295 | 6,435,028 → 5,521,312 |
+
+So the repair makes Mathlib on 8 threads 6 to 13% slower end to end, and its checking 9 to
+19% slower: 485, 527, 548 and 607 s where `870c528` took 435, 496, 485 and 544 s beside them.
+Against the base's 3,802 s those are 7.8×, 7.2×, 6.9× and 6.3×, where the faulty build's were
+8.7×, 7.7×, 7.8× and 7.0×. The CPU time is within 3% either way; the loss is waiting. In the second pair the first pass took
+68.8 s where it had taken 16.2 s: 53.5 s in the rounds on the threads, 2.5 s in the small
+rounds, 1.1 s finding what to check, and the admissions as before. The declarations checked in
+those rounds are about 9% of the checking work, which eight busy threads would do in under
+30 s; they are not all busy, because most rounds are short and end with one thread still
+working (in 109 of the 173 rounds of the prefix the slowest declaration took more than half
+the round), and on a machine this loaded a thread that loses its core holds up its whole
+round. Peak memory was 0.6 to 0.9 GB lower with the repair in all four pairs; the reason is
+not known. (The fourth pair's "after" is this commit; the third's and the second's are it but
+for comments. The first's is the build before two last changes that are not on the path of an accepted
+file: memory running out on several threads, and what a fork that was given up still holds.)
+
+**How it got there.** The first build of the repair was much slower than this: 577.7 s of
+checking against 337.1 s in a pair, with 4,644 s of CPU against 2,333 s. A probe showed that
+the threads spent 1,098 of their 1,834 seconds in rounds making forks. Until then a fork had
+been made once a run for each thread, and it copied the level table and the tables of universe
+lists and literals, two of them hash tables: 22 MB a fork on Mathlib, 82 GB over the 470
+rounds. Three changes, each measured on the first 100,000 declarations (173 rounds on the
+threads; sums over the eight threads):
+
+| | Level fork s | Arena fork s | Allocated in rounds GB | Collector pauses s | Check s |
+|---|---:|---:|---:|---:|---:|
+| Forks copy the tables | 25.5 | 37.9 | 13.2 | | 62.7 |
+| Forks share the lookup tables | 19.0 | 15.1 | 11.2 | | 63.7 |
+| Forks share the lists too | 0.09 to 0.35 | 2.3 to 5.9 | 8.7 to 9.0 | 5.9 | 58.6 to 61.6 |
+| A fork takes the node block of the thread's last fork | 0.01 to 0.02 | 0.3 to 0.7 | 1.6 | 1.0 to 1.1 | 48.6 to 49.7 |
+
+`870c528` took 43.1 and 42.9 s beside a run of each of the last two rows. A fork now shares the levels, the
+universe lists and the literals of the arena it is made from, read and never written, with
+tables of its own for what it adds, numbered on from the shared ones; the arena, its levels
+and the environment refuse every write while frozen, and a fork refuses to check once the
+environment was thawed. The 5 MB node block is what a fresh fork allocated when it made its
+first term.
+
+**Simulated** from the base's time for each declaration and its dependencies, with threads
+that are never interrupted: checking only what an admission can read costs 3.0% at 8 threads
+(444.2 s against 431.1 s for the faulty order) and 8.3% at 16 (239.4 against 221.1). The
+measured cost is several times that, for the reasons above.
+
+Tried and dropped:
+
+- Giving idle threads of a round other pending declarations to check while the round's own
+  finish. Simulated only: no gain at 8 threads (444.7 s) and a loss at 16 (352.7 s), because a
+  heavy declaration taken as filler holds the round and every other thread until it ends.
+- Putting everything that is pending into each round. Simulated only: 561.3 s at 8 threads,
+  for the same reason. It would make the declaration that decides a round the first invalid
+  one of the file in every round, which is so only in the last round as built (design,
+  section 11).
+- Checking a declaration only when the ones it depends on have been checked, so that no
+  thread ever reads a declaration that another thread may yet reject. Simulated on the first
+  100,000 declarations: 6.3× against 7.2× at 8 threads. Not built: a round is already stopped
+  by the check of its earliest invalid declaration, and what it leaves open is memory (design,
+  section 11).
+
+What is left here: fewer and larger rounds. A theorem's statement could be checked before an
+admission and its proof left for the last round, since an admission reads statements and
+almost never proofs; that takes most of what is checked early out of the rounds, and it needs
+the lookup to tell a statement from a proof. Not built and not measured.

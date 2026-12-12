@@ -145,6 +145,8 @@ public sealed class DriverExitStatusTests : IDisposable
     [InlineData("DIESIS_SLOW", "-1")]
     [InlineData("DIESIS_TARGET_FUEL", "lots")]
     [InlineData("DIESIS_TARGET_WORK", "0")]
+    [InlineData("DIESIS_EARLY_ARGUMENT_STEPS", "few")]
+    [InlineData("DIESIS_EARLY_ARGUMENT_STEPS", "-1")]
     public void A_numeric_switch_that_is_not_a_number_in_range_is_a_usage_error_not_ignored(string variable, string value)
     {
         (int exit, string output, string error) =
@@ -178,6 +180,69 @@ public sealed class DriverExitStatusTests : IDisposable
         (int exit, string output, _) = RunWith(variable, "1", "--check-export", path);
         Assert.Equal(CheckExport.ExitDeclined, exit);
         Assert.StartsWith("VERDICT   declined", LastLine(output), StringComparison.Ordinal);
+    }
+
+    // ---- the order of the rules -----------------------------------------
+
+    // A : Type, a : A, f x := x, g := a, P : A → Type, q : P (f g), and h : P (f a) := q.
+    // Checking h compares f g with f a: two applications of one definition.
+    private static readonly string[] SameDefinitionTwice =
+    [
+        Header,
+        """{"in":1,"str":{"pre":0,"str":"A"}}""",
+        """{"in":2,"str":{"pre":0,"str":"a"}}""",
+        """{"in":3,"str":{"pre":0,"str":"f"}}""",
+        """{"in":4,"str":{"pre":0,"str":"g"}}""",
+        """{"in":5,"str":{"pre":0,"str":"P"}}""",
+        """{"in":6,"str":{"pre":0,"str":"q"}}""",
+        """{"in":7,"str":{"pre":0,"str":"h"}}""",
+        """{"in":8,"str":{"pre":0,"str":"x"}}""",
+        """{"il":1,"succ":0}""",
+        """{"ie":0,"sort":1}""",
+        """{"ie":1,"const":{"name":1,"us":[]}}""",
+        """{"ie":2,"const":{"name":2,"us":[]}}""",
+        """{"ie":3,"forallE":{"binderInfo":"default","body":1,"name":8,"type":1}}""",
+        """{"ie":4,"bvar":0}""",
+        """{"ie":5,"lam":{"binderInfo":"default","body":4,"name":8,"type":1}}""",
+        """{"ie":6,"const":{"name":3,"us":[]}}""",
+        """{"ie":7,"const":{"name":4,"us":[]}}""",
+        """{"ie":8,"forallE":{"binderInfo":"default","body":0,"name":8,"type":1}}""",
+        """{"ie":9,"const":{"name":5,"us":[]}}""",
+        """{"ie":10,"app":{"fn":6,"arg":2}}""",
+        """{"ie":11,"app":{"fn":6,"arg":7}}""",
+        """{"ie":12,"app":{"fn":9,"arg":10}}""",
+        """{"ie":13,"app":{"fn":9,"arg":11}}""",
+        """{"ie":14,"const":{"name":6,"us":[]}}""",
+        """{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}""",
+        """{"axiom":{"isUnsafe":false,"levelParams":[],"name":2,"type":1}}""",
+        """{"def":{"all":[3],"hints":"abbrev","levelParams":[],"name":3,"safety":"safe","type":3,"value":5}}""",
+        """{"def":{"all":[4],"hints":"abbrev","levelParams":[],"name":4,"safety":"safe","type":1,"value":2}}""",
+        """{"axiom":{"isUnsafe":false,"levelParams":[],"name":5,"type":8}}""",
+        """{"axiom":{"isUnsafe":false,"levelParams":[],"name":6,"type":13}}""",
+        """{"def":{"all":[7],"hints":"abbrev","levelParams":[],"name":7,"safety":"safe","type":12,"value":14}}""",
+    ];
+
+    [Theory]
+    [InlineData]
+    [InlineData("--jobs", "2")]
+    public void Arguments_are_compared_ahead_of_the_other_rules_unless_the_caller_turns_that_off(params string[] jobs)
+    {
+        string path = WriteExport("same-definition.ndjson", SameDefinitionTwice);
+
+        (int exit, string output, _) = Run(["--check-export", path, .. jobs]);
+        Assert.Equal(CheckExport.ExitAccepted, exit);
+        Assert.Contains("compared first 1, found equal 1, given up 0", output, StringComparison.Ordinal);
+
+        (int exitOff, string outputOff, _) =
+            RunWith("DIESIS_EARLY_ARGUMENT_STEPS", "0", ["--check-export", path, .. jobs]);
+        Assert.Equal(CheckExport.ExitAccepted, exitOff);
+        Assert.Contains(
+            "arguments are not compared ahead of Lean's order of rules", outputOff, StringComparison.Ordinal);
+        Assert.Contains("compared first 0, found equal 0, given up 0", outputOff, StringComparison.Ordinal);
+
+        // The same verdict on the same file by either order.
+        Assert.Equal(LastLine(output), LastLine(outputOff));
+        Assert.StartsWith("VERDICT   accepted", LastLine(outputOff), StringComparison.Ordinal);
     }
 
     // ---- internal faults ------------------------------------------------

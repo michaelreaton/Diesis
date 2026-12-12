@@ -39,6 +39,7 @@ Requires the .NET 11 SDK (pinned in `global.json`). No other dependencies.
 dotnet build src/Diesis.Cli -c Release
 dotnet test tests/Diesis.Tests -c Release
 dotnet src/Diesis.Cli/bin/Release/net11.0/diesis.dll --check-export <file.ndjson>
+dotnet src/Diesis.Cli/bin/Release/net11.0/diesis.dll --check-export <file.ndjson> --jobs 8
 ```
 
 The input must be `lean4export` format 3.1.0. When the check runs to its end, the last line of
@@ -214,8 +215,12 @@ uses the reducibility hints in the export, and computes numeral arithmetic where
 Two guards on numeral reduction, a depth limit on a normalise-both-sides fallback and a `Nat.add`
 shortcut, which the earlier strategy needed, are gone. `Int32.instRxcHasSize_eq` in `Init`, which
 was accepted only because one of those guards stopped a walk of 2^31 steps, now checks in 1,686
-steps. The difference that remains is listed in [docs/design.md](docs/design.md#3-the-checker): the
-equality memo keeps negative answers.
+steps. The differences that remain are listed in [docs/design.md](docs/design.md#3-the-checker): the
+equality memo keeps negative answers, and the arguments of two applications of the same definition
+or theorem are compared before the other rules are tried, which Lean's kernel does later and for
+fewer definitions. That comparison can only find two terms equal, by congruence; each declaration
+has an allowance of steps for the ones that do not, after which it is checked in Lean's order
+alone, and `DIESIS_EARLY_ARGUMENT_STEPS=0` turns the comparison off.
 
 **Built-in constants are checked, where Lean's kernel trusts them by name.** Until 11 December
 2026 Diesis recognised `Nat.add` and the other accelerated operations, `Nat`, `String`,
@@ -247,7 +252,9 @@ has not had an independent review.
   runs Diesis took between 0.8 and 1.9 times the time Lean's kernel takes on the Arena's runner,
   on a different and busier machine. It has not been timed on a quiet machine.
 - Nothing here was run on the Arena's runner or in its build environment.
-- Checking is single-threaded and the whole export is held in memory.
+- Checking is single-threaded unless `--jobs N` is given, and the whole export is held in memory.
+  With `--jobs` only the accepted verdict comes from the threads; anything else is checked again
+  on one (docs/design.md, section 11). Reading the file is single-threaded either way.
 - Windows and macOS: the code is portable and CI is configured for all three systems, but the
   results above are from Linux only.
 - `.olean` files are not read. There is no NuGet package and no library API promise.
