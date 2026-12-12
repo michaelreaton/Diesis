@@ -863,11 +863,11 @@ disagreements, structures, built-ins, the sample theorem and its axioms. The lin
 run (steps, substitution visits, probe steps, cache hits, depths, memory, time) are sums or
 maxima over the threads and differ from the single-threaded run and between runs, because each
 thread has caches of its own and which thread takes which declaration depends on timing. On
-Mathlib with 8 threads the steps were 0.7% and the substitution visits 0.9% above the
+Mathlib with 8 threads the steps were 1.0% and the substitution visits 1.3% above the
 single-threaded run.
 
-**What still runs on one thread.** Reading the file; the admission of inductive types (16.5 of
-499 seconds on Mathlib with 8 threads); and any run with gate options, a memory limit, a ceiling
+**What still runs on one thread.** Reading the file; the admission of inductive types (16.4 of
+311 seconds on Mathlib with 8 threads); and any run with gate options, a memory limit, a ceiling
 (`DIESIS_FUEL`, `DIESIS_WORK` and the target ones), `DIESIS_LIMIT`, `DIESIS_STOP`, `DIESIS_TRACE`,
 `DIESIS_SHARING` or `DIESIS_CROSSCHECK`: each of those is defined by the single-threaded check,
 and the driver says so and uses it. `DIESIS_EARLY_ARGUMENT_STEPS` is not among them: every

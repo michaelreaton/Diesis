@@ -926,3 +926,70 @@ Loading only, base against this change, one core each on NUMA node 0, started to
 | Mathlib prefix, sides swapped | 16.5 → 15.3 | | | | |
 
 The table ends at the same size, 1,024 MiB for Mathlib, so peak memory is unchanged.
+
+## 12 December 2026 — where the four changes leave it
+
+Head `870c528`: several threads, the direct record readers, the early comparison of arguments
+and the sized term table, against the base `334b12d`.
+
+**All of Mathlib** (721,845 declarations, 714,712 checked, a 6.3 GB export), each run on that
+many physical cores of NUMA node 0 with its memory bound there and a 16 GiB cgroup. The runs on
+four, two and one thread and the base were started together; the run on eight threads ran
+beside the seven smaller libraries and the run on sixteen by itself, half an hour and an hour
+earlier. The machine's one-minute load was between 104 and 199 throughout. Every run is
+accepted and every line of its report about the file is the base's.
+
+| Build, threads | Wall s | Read s | Check s | CPU s | Peak RSS KiB | Against the base |
+|---|---:|---:|---:|---:|---:|---:|
+| Base, 1 | 3,802 | 213.3 | 3,587.7 | 3,706 | 6,694,144 | |
+| Head, 1 | 2,223 | 137.3 | 2,084.7 | 2,193 | 5,474,288 | 1.7× |
+| Head, 2 | 1,198 | 137.8 | 1,058.3 | 2,168 | 5,449,260 | 3.2× |
+| Head, 4 | 682 | 137.7 | 542.1 | 2,139 | 5,392,268 | 5.6× |
+| Head, 8 (the Arena's shape) | 435 | 122.6 | 311.2 | 2,120 | 5,822,684 | 8.7× |
+| Head, 16 | 331 | 145.9 | 183.5 | 2,239 | 6,473,264 | 11.5× |
+
+The base took 3,667 s (268 s reading, 3,398 s checking) in the run its results were recorded
+from, a day earlier and by itself; against that the eight threads are 8.4× and the sixteen
+11.1×. Checking alone is 11.5× faster on eight threads (10.9× against the earlier run). So an
+order of magnitude end to end is reached on sixteen cores and not on the Arena's eight, and
+what stands between is reading, which is one thread's work and 28% of the wall time on eight
+threads and 44% on sixteen. Memory does not grow with the threads: the terms of the file are
+shared, and a thread adds its scratch terms and caches.
+
+The work: 2,928 M steps at the base, 1,576 M at the head on one thread and 1,592 M on eight;
+substitution visits 15,103 M, 8,703 M and 8,812 M. The slowest declaration went from 70.4 s
+(`AlgebraicGeometry.Proj.awayι_comp_map`) to under 10 s. On one thread the comparison of
+arguments is made early 14.9 million times, finds them equal 13.1 million times and is given up
+134 times; the count given up was 134 on eight and on sixteen threads too.
+
+**The seven smaller libraries**, the head on eight threads (eight cores, 16 GiB, one after
+another, load 147 to 192) and on one thread (one core each, the seven started together, load
+131 to 219) against the base's recorded run. The base's column is its reading plus its
+checking. These are not pairs: the base's runs were made at another time, so a difference of
+a tenth either way on one thread says nothing (cedar's 163 s of checking against 150 is such
+a one).
+
+| Library | Base, 1 thread, s | Head, 1 thread, s | Head, 8 threads, s | Peak RSS KiB, 1 → 8 threads |
+|---|---:|---:|---:|---:|
+| `Init` | 94.6 | 85.4 | 24.3 | 393,048 → 509,660 |
+| std | 155.6 | 144.0 | 33.6 | 515,668 → 677,904 |
+| cslib | 903.0 | 716.6 | 172.3 | 1,850,328 → 2,062,524 |
+| cedar | 181.5 | 178.2 | 42.6 | 879,996 → 1,034,440 |
+| con-leche | 198.3 | 168.2 | 45.2 | 839,552 → 1,254,340 |
+| navier-stokes-euler | 994.0 | 430.0 | 104.9 | 1,209,836 → 1,464,800 |
+| reachability | 61.3 | 59.9 | 24.1 | 624,268 → 1,677,748 |
+
+All fourteen runs are accepted with the base's results, line for line. Two libraries gain
+little from threads because one declaration is most of their checking: 19 s of reachability's
+58 and 10 to 16 s of con-leche's.
+
+**The Arena's tests.** The 269 tests have the base's status test for test on one thread and
+with `DIESIS_JOBS=4` (time limit 900 s, eight and four tests at a time on sixteen cores). With
+four threads 113 of them are not accepted on the first attempt and are checked again on one
+thread, as designed.
+
+What is left, in the order the numbers above suggest: reading (122 to 146 s of Mathlib, most
+of it making 107 million terms in one hash-consing table; reading and checking do not yet
+overlap); the first pass on one thread (16.4 s); and the per-core work itself, where the
+fastest checkers of the Arena use an order of magnitude fewer instructions than Lean's kernel
+or this one.
