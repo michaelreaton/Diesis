@@ -1634,3 +1634,100 @@ alone are given for two instrumentation runs that had no simultaneous control.
   Keeping these results in the single stack version restored 574.273 M visits.
   Before the change to intern slots, that version took 190.2 → 169.0 and
   175.2 → 159.6 s checking, 162.18 → 153.88 and 160.11 → 144.96 s CPU.
+
+### Rechecking runs in the workers
+
+The earlier eight-worker trial of runs reported 913% CPU for one process. Eight
+pinned CPUs cannot supply that. On this host the user service cgroup exposed
+`cpu memory pids` and lacked the cpuset controller. A profiling process started
+with only the unit's CPU setting had 64 server GC threads. The repeat used
+`taskset` before runtime startup and bound memory to the same NUMA node on both
+sides. The eight-worker processes then had eight server GC threads each, one per
+assigned CPU, verified in `/proc`. This was reason to rerun the earlier discarded
+build. In each pair the control was the starting build of this pass.
+
+| Workers | Prefix check s | Process CPU s | Steps M | Peak MiB | Voluntary context switches |
+|---|---:|---:|---:|---:|---:|
+| 3 | 178.1 → 154.3 | 208.30 → 196.80 | 174.46 → 112.07 | 854 → 1,029 | 3,824 → 3,573 |
+| 3, exchanged | 169.7 → 212.0 | 215.20 → 198.54 | 174.37 → 109.55 | 834 → 987 | 2,951 → 3,907 |
+| 8 | 149.0 → 181.2 | 245.54 → 254.54 | 177.25 → 124.68 | 872 → 1,313 | 7,362 → 16,178 |
+| 8, exchanged | 121.0 → 122.5 | 238.04 → 253.16 | 177.31 → 126.91 | 858 → 1,426 | 9,524 → 17,061 |
+
+The extreme slowdown disappeared. At eight workers allocation still rose from
+3.0 and 3.1 GB to 6.8 and 6.9 GB. Full collections rose from 23 and 22 to 47
+each time. Probes rose from 587.0 to 642.3 M and 588.6 to 654.6 M despite fewer
+steps. Runs alone lost CPU in both orders.
+
+A separate diagnostic used the same discarded worker binary on both sides,
+four workers on four CPUs each, on `Init`. GC thread affinity was disabled inside
+both CPU sets. The controls used four server GC threads and finished in 70.35
+and 68.13 s of process CPU. Forcing the runtime processor and GC heap counts
+to 64 reproduced a stall. The 64 GC threads alone accumulated 172.95 and 147.20
+CPU seconds before the diagnostics were stopped, measured from per-thread user
+and system ticks. In the first order, the checking threads stayed at 16.56 CPU
+seconds while the GC threads went from zero to 172.95. These are lower bounds
+for GC cost, with no verdict or completion time for the forced cases. Excess
+GC threads can account for such a stall. No thread-level trace of the earlier
+913% run is available to attribute its exact cost.
+
+A second prototype let a worker take consecutive groups, with the group size
+given by the integer square root of the average number of declarations per
+worker in that round. This aims to share more local definitions while keeping
+several groups available for load balancing. On eight cores per side, then
+exchanged, steps fell from 177.24 to 108.08 M and 177.09 to 108.40 M. Process
+CPU fell from 227.28 to 213.72 and 237.45 to 223.96 s. Checking took
+133.3 → 161.3 and 164.2 → 136.1 s, essentially unchanged in sum, and peak
+memory rose from 822 to 1,285 and 877 to 1,333 MiB. Dropped. To make this
+pay, the next experiment should reuse empty private memo storage across
+rounds and measure collection time and time spent waiting for the last worker.
+No cached answer could cross the round boundary.
+
+## 12 December 2026 — scratch boundary, packed slots and substitution together
+
+The starting build (`6b4a63d`) against `46fa74f`. Each row is a pair started
+together, the second row of each input with cores exchanged. CPU is process user
+plus system time, including loading. Each process had a 16 GiB memory limit. CPU
+affinity was set explicitly before starting the runtime. Memory was bound to
+node 0 for one thread and node 1 for eight. Steps, visits and probes are in
+millions. The several-thread counts vary with the assignment of work to forks.
+
+| Input | Threads | Cores, base / changed | Read s | Check s | CPU s | Steps | Substitution visits | Intern probes | Peak MiB |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| Init | 1 | 0 / 1 | 19.8 → 16.8 | 87.7 → 60.9 | 74.82 → 62.83 | 26.214 → 26.214 | 229.006 → 229.006 | 138.716 → 138.716 | 540 → 578 |
+| Init | 1 | 1 / 0 | 19.3 → 19.4 | 77.6 → 80.2 | 69.99 → 65.21 | 26.214 → 26.214 | 229.006 → 229.006 | 138.716 → 138.716 | 581 → 536 |
+| Prefix | 1 | 0 / 1 | 34.3 → 32.3 | 234.9 → 167.7 | 173.43 → 152.88 | 99.351 → 99.351 | 574.273 → 574.273 | 411.811 → 411.811 | 942 → 959 |
+| Prefix | 1 | 1 / 0 | 38.0 → 38.1 | 236.3 → 237.2 | 179.65 → 157.45 | 99.351 → 99.351 | 574.273 → 574.273 | 411.811 → 411.811 | 944 → 958 |
+| Mathlib | 1 | 3 / 4 | 172.8 → 201.3 | 1846.9 → 1705.2 | 1457.17 → 1291.63 | 954.304 → 954.304 | 5388.265 → 5388.265 | 3550.500 → 3550.500 | 8925 → 7610 |
+| Mathlib | 1 | 4 / 3 | 151.9 → 151.9 | 1806.7 → 1623.2 | 1392.21 → 1242.68 | 954.304 → 954.304 | 5388.265 → 5388.265 | 3550.500 → 3550.500 | 8954 → 7568 |
+| Init | 8 | 16–23 / 24–31 | 9.3 → 9.5 | 38.5 → 38.6 | 93.59 → 86.19 | 57.427 → 57.497 | 357.940 → 358.262 | 220.861 → 219.627 | 536 → 532 |
+| Init | 8 | 24–31 / 16–23 | 9.1 → 9.1 | 41.4 → 38.6 | 92.56 → 85.17 | 57.435 → 57.329 | 358.007 → 357.393 | 220.308 → 219.687 | 507 → 548 |
+| Prefix | 8 | 16–23 / 24–31 | 13.8 → 13.3 | 40.4 → 40.7 | 198.66 → 174.44 | 177.385 → 177.228 | 716.913 → 716.695 | 588.627 → 580.448 | 861 → 871 |
+| Prefix | 8 | 24–31 / 16–23 | 16.0 → 12.8 | 52.0 → 47.3 | 209.85 → 183.32 | 177.330 → 177.224 | 716.887 → 716.499 | 587.532 → 579.707 | 964 → 893 |
+| Mathlib | 8 | 16–23 / 24–31 | 167.5 → 143.8 | 1241.3 → 1323.2 | 1975.38 → 1780.34 | 1427.120 → 1426.313 | 6331.213 → 6329.018 | 4523.617 → 4485.579 | 5119 → 4977 |
+| Mathlib | 8 | 24–31 / 16–23 | 140.8 → 130.7 | 638.7 → 590.7 | 1726.67 → 1570.61 | 1426.788 → 1426.826 | 6329.859 → 6330.116 | 4519.403 → 4490.491 | 4987 → 4927 |
+
+On full Mathlib with one thread, summed checking time fell 8.9%, process CPU
+11.1% and reading plus checking 7.5%. Reading alone took longer in one pair
+and tied in the other. The one-thread process used workstation GC, with peak
+memory well above the earlier measurements using server GC. With eight workers,
+summed process CPU fell 9.5% and checking time rose 1.8%. Reading plus checking
+was effectively unchanged at 2,188.3 → 2,188.4 s. The machine was shared.
+Even with the same binary and eight pinned cores, checking took nearly twice as
+long in one pair as in the other. Neither configuration reached a 25% saving.
+
+All eight full Mathlib runs accepted with the reference counts, including
+714,712 checked, 0 failures, 0 budget refusals, 7,246 recursors identical
+and 37 by definitional equality. All seven smaller libraries matched the
+reference on one and eight threads. All 269 Arena statuses matched on one
+and four threads, including two timeouts. The suite passed all 953 tests.
+
+The next target is the work shared by inference and head reduction. In the
+starting profile even eliminating all the substitution samples reached through
+head reduction would save at most 16.86 points directly. A larger gain needs
+to avoid opening terms in inference too. One possible first step is to carry a
+function body, its universe arguments and the spine supplying its bound variables
+until the next product or lambda is demanded. Compare each materialised result
+against eager substitution before using the new representation for equality.
+Keep suspended terms local to that operation until their identity and lifetime
+can be proved across a rollback. The tests above give no performance result
+for that design.
