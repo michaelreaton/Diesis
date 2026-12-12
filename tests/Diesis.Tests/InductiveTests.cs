@@ -583,7 +583,80 @@ public sealed class InductiveTests
         Assert.False(f.Env.Contains(f.N("I")));
     }
 
+    [Fact]
+    public void Projection_instantiates_parameters_and_earlier_fields_in_binder_order()
+    {
+        // Pack (α : Type) (F : α → α → Type) has fields x y : α and g : α → F x y.
+        var f = new Fixture();
+        f.AddNat();
+        ExprArena a = f.Arena;
+        NameId pack = f.N("Pack");
+        ExprId WithParameters(ExprId body) =>
+            f.Arrow(f.Type0, f.Arrow(f.Arrow(a.BVar(0), f.Arrow(a.BVar(1), f.Type0)), body));
+        ExprId g = f.Arrow(a.BVar(3), a.App(a.App(a.BVar(3), a.BVar(2)), a.BVar(1)));
+        ExprId result = a.App(a.App(f.C(pack), a.BVar(4)), a.BVar(3));
+        ExprId ctor = WithParameters(f.Arrow(a.BVar(1), f.Arrow(a.BVar(2), f.Arrow(g, result))));
+        f.Tc.AddInductive(new InductiveDecl(pack, [], WithParameters(f.Type0), 2, 0,
+            [new ConstructorDecl(f.Sub("Pack", "mk"), ctor)]), f.Sub("Pack", "rec"));
+
+        ExprId nat = f.C("Nat");
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("F"), [], f.Arrow(nat, f.Arrow(nat, f.Type0)), null);
+        ExprId type = a.App(a.App(f.C(pack), nat), f.C("F"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p"), [], type, null);
+        ExprId p = f.C("p");
+        ExprId x = a.Proj(pack, 0, p), y = a.Proj(pack, 1, p), field = a.Proj(pack, 2, p);
+        ExprId expected = f.Arrow(nat, a.App(a.App(f.C("F"), x), y));
+        var reference = new Ref.RefChecker(f.Env, a, f.Tc);
+        reference.ResetFuel();
+        Assert.Equal(expected, reference.Infer(field));
+        Assert.Equal(expected, f.Tc.Infer(field));
+        Assert.Throws<TypeCheckException>(() => f.Tc.Infer(a.Proj(pack, 3, p)));
+        ExprId swapped = f.Arrow(nat, a.App(a.App(f.C("F"), y), x));
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N("bad"), [], swapped, field));
+    }
+
+    [Fact]
+    public void Projection_substitutes_constructor_universes_only_in_the_field_domain()
+    {
+        // Cell.{v} (α : Sort v) has one field α → Sort v. In Cell.{1} T.{v},
+        // the v of T belongs to the caller and must survive.
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        NameId v = f.N("v"), cell = f.N("Cell");
+        LevelId level = f.Levels.Param(v);
+        ExprId sort = a.Sort(level);
+        ExprId ctor = f.Arrow(sort, f.Arrow(f.Arrow(a.BVar(0), sort),
+            a.App(a.Const(cell, [level]), a.BVar(1))));
+        f.Tc.AddInductive(new InductiveDecl(cell, [v], f.Arrow(sort, a.Sort(f.Levels.Succ(level))), 1, 0,
+            [new ConstructorDecl(f.Sub("Cell", "mk"), ctor)]), f.Sub("Cell", "rec"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("T"), [v], f.Type0, null);
+        ExprId t = a.Const(f.N("T"), [level]);
+        ExprId type = a.App(a.Const(cell, [f.Levels.Literal(1)]), t);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p"), [v], type, null);
+        ExprId field = a.Proj(cell, 0, a.Const(f.N("p"), [level]));
+        Assert.Equal(f.Arrow(t, f.Type0), f.Tc.Infer(field));
+    }
+
     // ---- projections out of propositions ---------------------------------
+
+    [Fact]
+    public void A_proof_field_depending_on_an_earlier_data_field_cannot_be_projected_from_Prop()
+    {
+        // Ex : Prop has fields n : Nat and h : P n. Even h would expose n in its type.
+        var f = new Fixture();
+        f.AddNat();
+        ExprArena a = f.Arena;
+        ExprId nat = f.C("Nat");
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Arrow(nat, f.Prop), null);
+        ExprId ctor = f.Arrow(nat, f.Arrow(a.App(f.C("P"), a.BVar(0)), f.C("Ex")));
+        f.Tc.AddInductive(new InductiveDecl(f.N("Ex"), [], f.Prop, 0, 0,
+            [new ConstructorDecl(f.Sub("Ex", "mk"), ctor)]), f.Sub("Ex", "rec"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p"), [], f.C("Ex"), null);
+        TypeCheckException error = Assert.Throws<TypeCheckException>(() =>
+            f.Tc.Infer(a.Proj(f.N("Ex"), 1, f.C("p"))));
+        Assert.Contains("depends on field 0", error.Message, StringComparison.Ordinal);
+    }
 
     [Fact]
     public void Data_cannot_be_projected_out_of_a_proof()

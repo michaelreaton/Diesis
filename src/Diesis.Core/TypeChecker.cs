@@ -1276,11 +1276,8 @@ public sealed partial class TypeChecker
     /// function of the instance alone.
     /// </para>
     /// <para>
-    /// The inference of a projection asks this for the structure's constructor at the
-    /// structure's universe arguments, as Lean's <c>infer_proj</c> does, and instantiated the
-    /// constructor's type afresh each time until December 2026: on the first 100,000
-    /// declarations of Mathlib that was 552,000 substitutions and 24% of the nodes rebuilt for
-    /// universes, three quarters of them repeating one already made in the same declaration.
+    /// Projection from a proof uses this for the whole constructor type to check dependencies.
+    /// Other projections instantiate just the selected field's domain in <see cref="InferProj"/>.
     /// </para>
     /// </remarks>
     private ExprId ConstInstanceType(ConstantInfo c, ExprId constant)

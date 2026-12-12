@@ -304,6 +304,45 @@ public sealed partial class TypeChecker
         if (typeSpine.Count < meta.NumParams)
             throw new TypeCheckException("the structure type is not fully applied to its parameters");
 
+        // A proof may not be taken apart to obtain data. Two proofs of one proposition are
+        // definitionally equal, so a projection that returned data from one would make any two
+        // values of the field's type equal. Whether the structure is a proposition is asked of
+        // the type this value actually has, with its universe arguments in place: a structure
+        // in `Sort u` is a proposition at `u := 0` and only there. As in Lean's `is_prop`, the
+        // type of the type must reduce to a sort: a stuck sort is an error, not "not a
+        // proposition" (lean4#14807; the Arena's bugs/proj-of-subst-prop).
+        bool structIsProp = _lv.IsZero(_lv.Normalize(EnsureSort(valueType), _levelStep));
+        if (!structIsProp)
+        {
+            // Admission requires every parameter and field to be a visible forall. Neither
+            // level nor term substitution can change those binders. Take just the selected
+            // domain, then substitute its universes before inserting terms from the caller.
+            ExprId fieldBinder = ctor.Type;
+            var args = new List<ExprId>();
+            for (int i = 0; i < meta.NumParams; i++)
+            {
+                if (_a.Kind(fieldBinder) != ExprKind.ForallE)
+                    throw new TypeCheckException("the constructor has fewer parameters than declared");
+                args.Add(typeSpine[i]);
+                fieldBinder = _a.BindingBody(fieldBinder);
+            }
+
+            for (uint j = 0; j < index; j++)
+            {
+                if (_a.Kind(fieldBinder) != ExprKind.ForallE)
+                    throw new TypeCheckException($"the structure has no field {index}");
+                args.Add(_a.Proj(structName, j, value));
+                fieldBinder = _a.BindingBody(fieldBinder);
+            }
+
+            if (_a.Kind(fieldBinder) != ExprKind.ForallE)
+                throw new TypeCheckException($"the structure has no field {index}");
+            ExprId domain = InstantiateLevelsIn(_a.BindingDomain(fieldBinder), ctor.LevelParams, _a.ConstLevels(head));
+            return InstantiateRev(domain, args);
+        }
+
+        // In Prop the dependency check below needs the remaining telescope after each
+        // substitution, so keep opening it one binder at a time.
         ExprId ctorType = ConstInstanceType(ctor, _a.Const(ctorName, _a.ConstLevels(head)));
 
         for (int i = 0; i < meta.NumParams; i++)
@@ -313,15 +352,6 @@ public sealed partial class TypeChecker
                 throw new TypeCheckException("the constructor has fewer parameters than declared");
             ctorType = Subst.Instantiate1(_a, _a.BindingBody(w), typeSpine[i]);
         }
-
-        // A proof may not be taken apart to obtain data. Two proofs of one proposition are
-        // definitionally equal, so a projection that returned data from one would make any two
-        // values of the field's type equal. Whether the structure is a proposition is asked of
-        // the type this value actually has, with its universe arguments in place: a structure
-        // in `Sort u` is a proposition at `u := 0` and only there. As in Lean's `is_prop`, the
-        // type of the type must reduce to a sort: a stuck sort is an error, not "not a
-        // proposition" (lean4#14807; the Arena's bugs/proj-of-subst-prop).
-        bool structIsProp = _lv.IsZero(_lv.Normalize(EnsureSort(valueType), _levelStep));
 
         for (uint j = 0; j < index; j++)
         {
@@ -333,7 +363,7 @@ public sealed partial class TypeChecker
             if (_a.LooseBVars(body) > 0)
             {
                 // A later field that depends on this one would mention the projection of it.
-                if (structIsProp && !_lv.IsZero(_lv.Normalize(EnsureSort(_a.BindingDomain(w)), _levelStep)))
+                if (!_lv.IsZero(_lv.Normalize(EnsureSort(_a.BindingDomain(w)), _levelStep)))
                     throw new TypeCheckException(
                         $"field {index} of a proposition depends on field {j}, which is not a proof");
                 ctorType = Subst.Instantiate1(_a, body, _a.Proj(structName, j, value));
@@ -349,7 +379,7 @@ public sealed partial class TypeChecker
             throw new TypeCheckException($"the structure has no field {index}");
 
         ExprId fieldType = _a.BindingDomain(field);
-        if (structIsProp && !_lv.IsZero(_lv.Normalize(EnsureSort(fieldType), _levelStep)))
+        if (!_lv.IsZero(_lv.Normalize(EnsureSort(fieldType), _levelStep)))
             throw new TypeCheckException(
                 $"field {index} of a proposition is not a proof and cannot be projected");
 

@@ -1095,3 +1095,41 @@ What is left here: fewer and larger rounds. A theorem's statement could be check
 admission and its proof left for the last round, since an admission reads statements and
 almost never proofs; that takes most of what is checked early out of the rounds, and it needs
 the lookup to tell a statement from a proof. Not built and not measured.
+
+## 12 December 2026 — instantiating the type of one projected field
+
+Base `ffe132f`, one checking thread. A fresh `dotnet-trace` profile on the first 100,000
+declarations of Mathlib, excluding samples in the reader, put 45.1% of sampled time in
+`Subst.TraverseCore` including callees. Of that, 21.9 percentage points came from inference
+in `InferCore`, 17.2 from `WhnfCore` and 3.5 from `InferProj`. A separate build counted
+98,006,294 substitution visits for constructor parameters in `InferProj` and 7,856,362 for
+earlier fields. Each parameter went through the entire remaining constructor type, including
+fields after the projection and the constructor's conclusion.
+
+Outside `Prop`, the checker now walks to the selected domain and substitutes its universes
+and then its term arguments there alone ([design](design.md), section 3). A scratch build
+computed both types on the prefix and compared their term ids. All 230,929 comparisons
+agreed. In `Prop` the dependency checks still use the whole remaining constructor type.
+
+Each pair started together on two physical cores of one NUMA node, one core per process,
+memory bound to that node, 16 GiB per process. The core numbers are in base, candidate order.
+Check excludes reading. CPU is user plus system time for the whole process. Steps are fuel
+burned, excluding the separately reported universe level steps.
+
+| Input | Cores | Check s, base → after | CPU s, base → after | Steps, base → after | Peak RSS KiB, base → after |
+|---|---|---:|---:|---:|---:|
+| Mathlib prefix | 2, 5 | 188.3 → 188.3 | 209.80 → 207.97 | 190,716,471 → 187,768,180 | 855,524 → 858,052 |
+| Mathlib prefix | 5, 2 | 200.2 → 178.2 | 217.32 → 199.10 | 190,716,471 → 187,768,180 | 858,180 → 857,272 |
+| Mathlib prefix | 17, 24 | 199.0 → 189.6 | 221.00 → 211.44 | 190,716,471 → 187,768,180 | 856,216 → 859,564 |
+| Mathlib prefix | 24, 17 | 191.7 → 183.2 | 213.69 → 205.19 | 190,716,471 → 187,768,180 | 856,588 → 857,904 |
+| `Init` | 9, 13 | 70.5 → 72.9 | 84.59 → 86.13 | 55,617,187 → 55,312,675 | 443,268 → 439,092 |
+| `Init` | 13, 9 | 73.5 → 73.7 | 86.01 → 86.73 | 55,617,187 → 55,312,675 | 437,160 → 439,400 |
+| `Init` | 26, 30 | 75.8 → 76.6 | 89.19 → 90.40 | 55,617,187 → 55,312,675 | 437,712 → 436,336 |
+| `Init` | 30, 26 | 80.7 → 77.2 | 94.62 → 91.38 | 55,617,187 → 55,312,675 | 436,032 → 438,120 |
+
+Summing the four pairs on each input, prefix checking fell 5.1% and CPU fell 4.4%.
+Substitution visits fell from 920,462,991 to 818,667,583 and intern probe steps from
+635,506,799 to 589,832,999. The existing allowance depends on steps. Early argument
+comparisons changed from 1,935,723 to 1,935,734, with nine given up in both runs.
+On `Init` visits fell only from 349,627,205 to 347,417,552 and checking was unchanged
+in aggregate (300.5 → 300.4 seconds). All eight pairs agreed on the results.

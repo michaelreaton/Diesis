@@ -207,9 +207,24 @@ same case, an equality that holds and that Lean's order does not find. We know o
 was met in the eight libraries or the Arena's tests.
 
 **Projections.** `InferProj` requires the value's type to reduce to the named structure applied to
-its parameters, instantiates the constructor type with those parameters, and substitutes earlier
-fields by projections of the same value. If the structure is a proposition, the projected field must
-be a proof, and so must any earlier field that a later field's type depends on.
+its parameters. It checks the sort of that type at the actual universe arguments. For a
+proposition it opens the instantiated constructor type one binder at a time. The projected
+field must be a proof, and so must any earlier field that a later field's type depends on.
+
+Otherwise it takes the selected field's domain directly from the constructor type. Admission
+requires a forall node for each parameter and field as written (section 4). Level and term
+substitution preserve those nodes, and weak head reduction leaves a forall alone. Walking
+past them therefore selects the same domain, and a missing binder still fails the check.
+Only that domain needs the constructor's universe substitution. It is done before inserting
+any terms from the caller, whose universe names may coincide with the constructor's.
+One simultaneous substitution then supplies the parameters in order followed
+by the earlier projections of this same value. In de Bruijn order the last of those arguments
+replaces index zero. Under a further binder the substitution lifts the arguments as usual.
+This gives exactly the type obtained by opening each binder in turn. No result is shared
+between projections beyond the existing inference caches. The argument list belongs to this
+call and the substituted type has the same lifetime as any other inferred type. The equality
+rules are unchanged. Doing less work can change when the existing allowance for comparing
+arguments early runs out, with the qualification about completeness above.
 
 **Numerals.** Natural number literals are `BigInteger` values from the .NET base library; no GMP or
 other native library is involved. `Nat.add`, `sub`, `mul`, `div`, `mod`, `pow`, `gcd`, `beq`,
