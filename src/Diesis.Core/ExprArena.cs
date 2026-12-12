@@ -1090,6 +1090,9 @@ public sealed class ExprArena
         }
 
         EmptyScratch();
+        // Freeze can seal without opening another mark. Lookups and rollbacks must
+        // now treat all the terms just moved as members of the main table.
+        _scratchFrom = _count;
     }
 
     /// <summary>

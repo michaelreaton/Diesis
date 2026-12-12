@@ -1522,3 +1522,13 @@ cores, so these ratios are not to be set beside that one: the pairs are what was
 
 The Arena's 269 tests on the head's build have the base's status test for test, on one thread
 and with `DIESIS_JOBS=4` (four and one at a time on four cores, 900 seconds each).
+
+## 12 December 2026 — advancing the mark when freezing the arena
+
+A regression test on `6b4a63d` looked up a freshly sealed application while the arena was
+frozen. The lookup missed and attempted a forbidden write. Advancing the scratch boundary
+when the entries move fixes that lookup and lets rollback find them in the main table.
+This is a correctness fix. One thread does not freeze its arena. The control on `Init`,
+base and fix started together on cores 8 and 13 and then exchanged, gave 68.1 → 67.7 and
+72.9 → 71.4 seconds checking, 69.69 → 67.72 and 69.96 → 69.90 seconds of process CPU.
+All four runs accepted, with 26.214 million steps and 229.006 million substitution visits.

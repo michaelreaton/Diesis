@@ -957,6 +957,15 @@ on a fork of the arena (`ExprArena.Fork`, `LevelArena.Fork`):
   term past a mark or roll back below what it started with, because either would write a shared
   table.
 
+Freezing moves the outstanding scratch terms into the main intern table and advances the
+scratch boundary to the next id. This is done before sharing the table. Every term and its
+children keep their ids, so no memo changes meaning. Looking up an application may skip the
+main table when a child is scratch. After the move no such child remains, so a lookup can
+still find every moved application, even while writes are forbidden. A later rollback to
+an older mark removes moved entries from the main table before their ids can be reused.
+Previously freezing left the old boundary in place. A lookup could miss the moved term and
+try to create it again.
+
 A fork copies nothing that grows with the file, so making one costs the same for Mathlib as
 for a small file; a run makes several thousand. The only thing a thread's fork takes from the
 thread's fork of the round before is the memory of one node block, which is written before it
