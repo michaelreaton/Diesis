@@ -217,6 +217,43 @@ public sealed class ExprArena
     private readonly List<LiteralValue> _literals = new();
     private readonly Dictionary<LiteralKey, uint> _literalIntern = new();
 
+    /// <summary>
+    /// For a fork: the side tables of the arena it was forked from, which hold every universe
+    /// list and literal the fork started with. They are read here and never written; the
+    /// fork's own tables hold only what it has made since. Null otherwise.
+    /// </summary>
+    private readonly List<LevelId>? _baseLevelPool;
+    private readonly List<int>? _baseLevelListStart;
+    private readonly List<int>? _baseLevelListCount;
+    private readonly Dictionary<LevelListKey, uint>? _baseLevelListIntern;
+    private readonly List<LiteralValue>? _baseLiterals;
+    private readonly Dictionary<LiteralKey, uint>? _baseLiteralIntern;
+
+    /// <summary>
+    /// For a fork: how many literals, universe lists and pooled universes it started with.
+    /// An index below these is into the shared tables and any other into the fork's own,
+    /// counted from here. Zero otherwise, so that every index is into this arena's own.
+    /// </summary>
+    private readonly int _forkLiterals, _forkLevelLists, _forkLevelPool;
+
+    private int LiteralCount => _forkLiterals + _literals.Count;
+
+    private int LevelListCount => _forkLevelLists + _levelListStart.Count;
+
+    private int LevelPoolCount => _forkLevelPool + _levelPool.Count;
+
+    /// <summary>The universes of the list with the given index.</summary>
+    private ReadOnlySpan<LevelId> LevelList(int index)
+    {
+        // The pools are append-only, so a slice is stable.
+        int own = index - _forkLevelLists;
+        return own < 0
+            ? System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_baseLevelPool!)
+                .Slice(_baseLevelListStart![index], _baseLevelListCount![index])
+            : System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_levelPool)
+                .Slice(_levelListStart[own], _levelListCount[own]);
+    }
+
     private const int NodeBytes = 20;
     private const int UIntBytes = 4;
     private const int IntBytes = 4;
@@ -313,12 +350,15 @@ public sealed class ExprArena
         _scratchFrom = _forkBase;
 
         _baseBinderNames = parent._binderNames;
-        _levelPool = new List<LevelId>(parent._levelPool);
-        _levelListStart = new List<int>(parent._levelListStart);
-        _levelListCount = new List<int>(parent._levelListCount);
-        _levelListIntern = new Dictionary<LevelListKey, uint>(parent._levelListIntern, LevelListComparer.Instance);
-        _literals = new List<LiteralValue>(parent._literals);
-        _literalIntern = new Dictionary<LiteralKey, uint>(parent._literalIntern);
+        _baseLevelPool = parent._levelPool;
+        _baseLevelListStart = parent._levelListStart;
+        _baseLevelListCount = parent._levelListCount;
+        _baseLevelListIntern = parent._levelListIntern;
+        _baseLiterals = parent._literals;
+        _baseLiteralIntern = parent._literalIntern;
+        _forkLiterals = parent._literals.Count;
+        _forkLevelLists = parent._levelListStart.Count;
+        _forkLevelPool = parent._levelPool.Count;
     }
 
     /// <summary>
@@ -339,10 +379,17 @@ public sealed class ExprArena
         // they would at the next mark.
         if (_scratchFrom >= 0 && _scratchCount > 0) SealScratch();
         _frozen = true;
+        _levels.Freeze();
     }
 
     /// <summary>Allows changes again. The caller must have stopped using every fork.</summary>
-    public void Thaw() => _frozen = false;
+    public void Thaw()
+    {
+        if (_forkBase >= 0)
+            throw new InvalidOperationException("A fork is frozen only when it is given up, and stays so.");
+        _frozen = false;
+        _levels.Thaw();
+    }
 
     /// <summary>Whether <see cref="Freeze"/> is in force.</summary>
     public bool IsFrozen => _frozen;
@@ -360,9 +407,13 @@ public sealed class ExprArena
     /// either: its own terms start at the next block boundary and are interned in its own
     /// scratch table, exactly as the terms a declaration makes after a mark are. So a term
     /// equal to one of this arena's is found in the shared table and has this arena's id, and
-    /// any other term is the fork's alone. The small side tables (universe lists, literals)
-    /// are copied, and <paramref name="levels"/> must be a copy of this arena's levels
-    /// (<see cref="LevelArena.Clone"/>) that no other thread uses.
+    /// any other term is the fork's alone. The side tables (universe lists, literals) are
+    /// shared in the same way: read and never written, with tables of the fork's own for what
+    /// it adds, numbered on from this arena's counts. Nothing that grows with the arena is
+    /// copied, so a fork of a large arena costs what a fork of a small one does.
+    /// <paramref name="levels"/> must be a fork or a copy of this arena's levels
+    /// (<see cref="LevelArena.Fork"/>, <see cref="LevelArena.Clone"/>) that no other thread
+    /// uses.
     /// </para>
     /// <para>
     /// What makes sharing safe is that this arena is frozen (<see cref="Freeze"/>) for as long
@@ -372,14 +423,64 @@ public sealed class ExprArena
     /// the terms made since a mark, because they would have to enter the shared table.
     /// </para>
     /// </remarks>
-    public ExprArena Fork(LevelArena levels)
+    /// <param name="levels">The fork's levels.</param>
+    /// <param name="spent">
+    /// A fork the same thread has finished with, or null. The new fork takes the memory of one
+    /// of its node blocks, so that a thread which forks again and again (once for every round
+    /// of checks) does not allocate a block each time. Nothing else passes from one to the
+    /// other: a block is written before it is read. The spent fork can make no term afterwards.
+    /// </param>
+    public ExprArena Fork(LevelArena levels, ExprArena? spent = null)
     {
         ArgumentNullException.ThrowIfNull(levels);
         if (!_frozen)
             throw new InvalidOperationException("Only a frozen arena can be forked.");
         if (levels.Count != _levels.Count || ReferenceEquals(levels, _levels))
             throw new ArgumentException("A fork needs its own copy of this arena's levels.", nameof(levels));
-        return new ExprArena(this, levels);
+        if (spent is not null && (spent._forkBase < 0 || spent._blockSize != _blockSize || spent._frozen))
+            throw new ArgumentException(
+                "Only a fork that is still in use by its thread, with blocks of this arena's size, can be given up.",
+                nameof(spent));
+
+        var fork = new ExprArena(this, levels);
+        if (spent is not null) fork.TakeBlockOf(spent);
+        return fork;
+    }
+
+    /// <summary>
+    /// Takes one node block from a fork that is finished with, and its array of free-variable
+    /// bounds if it has one to spare, as this arena's blocks in reserve; and ends the other
+    /// fork's use.
+    /// </summary>
+    /// <remarks>
+    /// A block in reserve holds whatever was last written to it, as it does after any
+    /// rollback: a node is written before it can be read, and the array of bounds is cleared
+    /// below the first node that needs it. The block is taken out of the other fork, which
+    /// keeps no reference to it and is frozen for good, so no block is ever written by two
+    /// arenas.
+    /// </remarks>
+    private void TakeBlockOf(ExprArena spent)
+    {
+        _spareNodes = spent._spareNodes;
+        _spareMaxFVar = spent._spareMaxFVar;
+        spent._spareNodes = null;
+        spent._spareMaxFVar = null;
+
+        // A fork that ended in the middle of a declaration has its block still in place.
+        for (int b = spent._forkBase >> _blockShift; _spareNodes is null && b < spent._blocks.Length; b++)
+        {
+            _spareNodes = spent._blocks[b];
+            _spareMaxFVar ??= spent._maxFVarBlocks[b];
+            spent._blocks[b] = null!;
+            spent._maxFVarBlocks[b] = null;
+        }
+
+        // Whatever the other fork had made went with its block: it holds no term of its own
+        // any more, and makes none.
+        spent.EmptyScratch(release: true);
+        spent._count = spent._forkBase;
+        spent._scratchFrom = spent._forkBase;
+        spent._frozen = true;
     }
 
     /// <summary>Adds the work counters of a fork to this arena's, for a report of the whole run.</summary>
@@ -542,11 +643,7 @@ public sealed class ExprArena
 
     public ReadOnlySpan<LevelId> ConstLevels(ExprId e)
     {
-        uint idx = Field(e, ExprKind.Const).B;
-        int start = _levelListStart[(int)idx];
-        int count = _levelListCount[(int)idx];
-        // CollectionsMarshal-free: the pool is append-only, so a slice is stable.
-        return System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_levelPool).Slice(start, count);
+        return LevelList((int)Field(e, ExprKind.Const).B);
     }
 
     public ExprId AppFn(ExprId e) => new(Field(e, ExprKind.App).A);
@@ -590,7 +687,12 @@ public sealed class ExprArena
 
     public ExprId ProjExpr(ExprId e) => new(Field(e, ExprKind.Proj).C);
 
-    public LiteralValue Literal(ExprId e) => _literals[(int)Field(e, ExprKind.Lit).A];
+    public LiteralValue Literal(ExprId e)
+    {
+        int index = (int)Field(e, ExprKind.Lit).A;
+        int own = index - _forkLiterals;
+        return own < 0 ? _baseLiterals![index] : _literals[own];
+    }
 
     /// <summary>
     /// The binder name recorded for this node, or anonymous if none was supplied.
@@ -658,10 +760,11 @@ public sealed class ExprArena
     private ExprId LitFrom(LiteralValue v)
     {
         var key = new LiteralKey(v.Kind, v.IsBig, v.Small, v.Big, v.Str);
-        if (!_literalIntern.TryGetValue(key, out uint idx))
+        if (!(_baseLiteralIntern is not null && _baseLiteralIntern.TryGetValue(key, out uint idx))
+            && !_literalIntern.TryGetValue(key, out idx))
         {
             RequireWritable();
-            idx = (uint)_literals.Count;
+            idx = (uint)LiteralCount;
             _literals.Add(v);
             _literalIntern.Add(key, idx);
         }
@@ -1087,9 +1190,8 @@ public sealed class ExprArena
             case ExprKind.Const:
             {
                 ExprTraits f = ExprTraits.None;
-                int start = _levelListStart[(int)b], count = _levelListCount[(int)b];
-                for (int i = 0; i < count; i++)
-                    f |= LevelTraitsOf(_levelPool[start + i]);
+                foreach (LevelId level in LevelList((int)b))
+                    f |= LevelTraitsOf(level);
                 return (f, 0);
             }
 
@@ -1242,7 +1344,7 @@ public sealed class ExprArena
         RequireWritable();
         if (_scratchFrom >= 0 && _scratchCount > 0) SealScratch();
         _scratchFrom = _count;
-        return new(_count, _literals.Count, _levelListStart.Count, _levelPool.Count);
+        return new(_count, LiteralCount, LevelListCount, LevelPoolCount);
     }
 
     /// <summary>Where each rollback so far cut the arena back to.</summary>
@@ -1316,11 +1418,12 @@ public sealed class ExprArena
     /// </remarks>
     public void RollbackTo(ArenaMark mark)
     {
-        if (mark.Nodes > _count || mark.Literals > _literals.Count
-            || mark.LevelLists > _levelListStart.Count || mark.LevelPool > _levelPool.Count)
+        if (mark.Nodes > _count || mark.Literals > LiteralCount
+            || mark.LevelLists > LevelListCount || mark.LevelPool > LevelPoolCount)
             throw new ArgumentOutOfRangeException(nameof(mark), "Mark is ahead of the arena.");
         RequireWritable();
-        if (mark.Nodes < _forkBase)
+        if (mark.Nodes < _forkBase || mark.Literals < _forkLiterals || mark.LevelLists < _forkLevelLists
+            || mark.LevelPool < _forkLevelPool)
             throw new ArgumentOutOfRangeException(nameof(mark),
                 "A forked arena cannot roll back into the arena it was forked from.");
 
@@ -1399,22 +1502,27 @@ public sealed class ExprArena
             if (maxFVar is not null) _spareMaxFVar ??= maxFVar;
         }
 
-        for (int i = mark.Literals; i < _literals.Count; i++)
+        // Indices into this arena's own tables: for a fork, the mark counts from what it
+        // started with, which the test above keeps it from going below.
+        int keptLiterals = mark.Literals - _forkLiterals;
+        for (int i = keptLiterals; i < _literals.Count; i++)
         {
             LiteralValue v = _literals[i];
             _literalIntern.Remove(new LiteralKey(v.Kind, v.IsBig, v.Small, v.Big, v.Str));
         }
-        _literals.RemoveRange(mark.Literals, _literals.Count - mark.Literals);
+        _literals.RemoveRange(keptLiterals, _literals.Count - keptLiterals);
 
-        for (int i = mark.LevelLists; i < _levelListStart.Count; i++)
+        int keptLevelLists = mark.LevelLists - _forkLevelLists;
+        int keptLevelPool = mark.LevelPool - _forkLevelPool;
+        for (int i = keptLevelLists; i < _levelListStart.Count; i++)
         {
             var items = new LevelId[_levelListCount[i]];
             for (int k = 0; k < items.Length; k++) items[k] = _levelPool[_levelListStart[i] + k];
             _levelListIntern.Remove(new LevelListKey(items));
         }
-        _levelListStart.RemoveRange(mark.LevelLists, _levelListStart.Count - mark.LevelLists);
-        _levelListCount.RemoveRange(mark.LevelLists, _levelListCount.Count - mark.LevelLists);
-        _levelPool.RemoveRange(mark.LevelPool, _levelPool.Count - mark.LevelPool);
+        _levelListStart.RemoveRange(keptLevelLists, _levelListStart.Count - keptLevelLists);
+        _levelListCount.RemoveRange(keptLevelLists, _levelListCount.Count - keptLevelLists);
+        _levelPool.RemoveRange(keptLevelPool, _levelPool.Count - keptLevelPool);
 
         if (largeRollback)
             TrimSideTables();
@@ -1626,6 +1734,10 @@ public sealed class ExprArena
         // constants. Hits compare the caller's span directly and allocate nothing.
         InternLevelListCalls++;
 
+        if (_baseLevelListIntern is not null
+            && _baseLevelListIntern.GetAlternateLookup<ReadOnlySpan<LevelId>>().TryGetValue(levels, out uint shared))
+            return shared;
+
         Dictionary<LevelListKey, uint>.AlternateLookup<ReadOnlySpan<LevelId>> lookup =
             _levelListIntern.GetAlternateLookup<ReadOnlySpan<LevelId>>();
         if (lookup.TryGetValue(levels, out uint existing))
@@ -1645,7 +1757,7 @@ public sealed class ExprArena
         // A miss must retain one stable key array. Materialize it only after the allocation-free
         // alternate lookup has proved that the list is new.
         var key = new LevelListKey(levels.ToArray());
-        var idx = (uint)_levelListStart.Count;
+        var idx = (uint)LevelListCount;
         _levelListStart.Add(_levelPool.Count);
         _levelListCount.Add(levels.Length);
         for (int i = 0; i < levels.Length; i++)

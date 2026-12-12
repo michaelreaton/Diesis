@@ -56,6 +56,30 @@ public sealed class LevelArena
     private readonly Dictionary<int, LevelId> _normalCache = new();
 
     /// <summary>
+    /// For an arena made by <see cref="Fork"/>: the list and the two tables of the arena it
+    /// was made from, which hold every level the fork started with. They are read here and
+    /// never written; this arena's own hold only what it has made since. Null otherwise.
+    /// </summary>
+    private readonly List<LNode>? _baseNodes;
+    private readonly Dictionary<Key, LevelId>? _baseIntern;
+    private readonly Dictionary<int, LevelId>? _baseNormalCache;
+
+    /// <summary>
+    /// For a fork, how many levels it started with: the ids below this are in
+    /// <see cref="_baseNodes"/> and the others in <see cref="_nodes"/>, counted from here.
+    /// Zero otherwise, so that every level is in <see cref="_nodes"/> under its own id.
+    /// </summary>
+    private readonly int _forkBase;
+
+    private LNode Node(int id)
+    {
+        int own = id - _forkBase;
+        return own < 0 ? _baseNodes![id] : _nodes[own];
+    }
+
+    private bool _frozen;
+
+    /// <summary>
     /// Charged once per step of normalisation, substitution and comparison, for the duration of
     /// the outermost public call that was given one. The type checker passes its own, so that a
     /// step ceiling a caller sets bounds level work as well.
@@ -70,11 +94,21 @@ public sealed class LevelArena
         _intern.Add(new Key(LevelKind.Zero, 0, 0), Zero);
     }
 
-    private LevelArena(LevelArena source)
+    private LevelArena(LevelArena source, bool fork)
     {
-        _nodes = new List<LNode>(source._nodes);
-        _intern = new Dictionary<Key, LevelId>(source._intern);
-        _normalCache = new Dictionary<int, LevelId>(source._normalCache);
+        if (fork)
+        {
+            _baseNodes = source._nodes;
+            _forkBase = source._nodes.Count;
+            _baseIntern = source._intern;
+            _baseNormalCache = source._normalCache;
+        }
+        else
+        {
+            _nodes = new List<LNode>(source._nodes);
+            _intern = new Dictionary<Key, LevelId>(source._intern);
+            _normalCache = new Dictionary<int, LevelId>(source._normalCache);
+        }
     }
 
     /// <summary>
@@ -82,29 +116,77 @@ public sealed class LevelArena
     /// levels made in either afterwards are unknown to the other.
     /// </summary>
     /// <remarks>
-    /// For a checking thread of its own (<see cref="ExprArena.Fork"/>). Levels are few, so each
-    /// thread copies the table instead of sharing one that all of them would have to write
-    /// under a lock. The caller must not be adding levels to this arena while it is copied.
+    /// The caller must not be adding levels to this arena while it is copied.
     /// </remarks>
-    public LevelArena Clone() => new(this);
+    public LevelArena Clone()
+    {
+        if (_baseIntern is not null)
+            throw new InvalidOperationException("A forked level arena is not copied.");
+        return new(this, fork: false);
+    }
+
+    /// <summary>
+    /// Forbids making a level in this arena, and remembering a normal form, until
+    /// <see cref="Thaw"/>: its tables are then read by the forks of several threads and
+    /// written by none. Looking up a level that exists still works.
+    /// </summary>
+    public void Freeze() => _frozen = true;
+
+    /// <summary>Allows changes again. The caller must have stopped using every fork.</summary>
+    public void Thaw() => _frozen = false;
+
+    /// <summary>Whether <see cref="Freeze"/> is in force.</summary>
+    public bool IsFrozen => _frozen;
+
+    /// <summary>
+    /// An arena for one more checking thread (<see cref="ExprArena.Fork"/>): every level of
+    /// this arena has the same id there, and the levels made in the fork are its own.
+    /// </summary>
+    /// <remarks>
+    /// The fork copies nothing. It shares this arena's list of levels and its two lookup
+    /// tables, which it reads and never writes: a level or a normal form it does not find
+    /// there goes into a list and tables of its own, numbered on from this arena's count.
+    /// Making a fork therefore costs the same for a large arena as for a small one. What
+    /// makes the sharing safe is that this arena is frozen for as long as a fork is in use,
+    /// so what is shared is read by every thread and written by none. A fork made on another
+    /// thread after the freeze sees every write made before it.
+    /// </remarks>
+    public LevelArena Fork()
+    {
+        if (!_frozen)
+            throw new InvalidOperationException("Only a frozen level arena can be forked.");
+        if (_baseIntern is not null)
+            throw new InvalidOperationException("A forked level arena cannot be forked again.");
+        return new(this, fork: true);
+    }
+
+    /// <summary>Whether this arena was made by <see cref="Fork"/>.</summary>
+    public bool IsFork => _baseIntern is not null;
+
+    private void RequireWritable()
+    {
+        if (_frozen)
+            throw new InvalidOperationException(
+                "The level arena is frozen while other threads read it; nothing can be added.");
+    }
 
     /// <summary>Cached properties of a level, computed once at construction.</summary>
-    public LevelTraits Flags(LevelId l) => _nodes[Check(l)].Flags;
+    public LevelTraits Flags(LevelId l) => Node(Check(l)).Flags;
 
     public bool HasParam(LevelId l) => (Flags(l) & LevelTraits.HasParam) != 0;
 
     public bool HasMVar(LevelId l) => (Flags(l) & LevelTraits.HasMVar) != 0;
 
-    public int Count => _nodes.Count;
+    public int Count => _forkBase + _nodes.Count;
 
     // ---- accessors -------------------------------------------------------
 
-    public LevelKind Kind(LevelId l) => _nodes[Check(l)].Kind;
+    public LevelKind Kind(LevelId l) => Node(Check(l)).Kind;
 
     /// <summary>First child of <c>Succ</c>/<c>Max</c>/<c>IMax</c>.</summary>
     public LevelId ChildA(LevelId l)
     {
-        LNode n = _nodes[Check(l)];
+        LNode n = Node(Check(l));
         if (n.Kind is not (LevelKind.Succ or LevelKind.Max or LevelKind.IMax))
             throw new InvalidOperationException($"Level of kind {n.Kind} has no child A.");
         return new LevelId(n.A);
@@ -113,7 +195,7 @@ public sealed class LevelArena
     /// <summary>Second child of <c>Max</c>/<c>IMax</c>.</summary>
     public LevelId ChildB(LevelId l)
     {
-        LNode n = _nodes[Check(l)];
+        LNode n = Node(Check(l));
         if (n.Kind is not (LevelKind.Max or LevelKind.IMax))
             throw new InvalidOperationException($"Level of kind {n.Kind} has no child B.");
         return new LevelId(n.B);
@@ -121,7 +203,7 @@ public sealed class LevelArena
 
     public NameId ParamName(LevelId l)
     {
-        LNode n = _nodes[Check(l)];
+        LNode n = Node(Check(l));
         if (n.Kind != LevelKind.Param)
             throw new InvalidOperationException($"Level of kind {n.Kind} is not a parameter.");
         return new NameId(n.A);
@@ -129,7 +211,7 @@ public sealed class LevelArena
 
     public int MVarId(LevelId l)
     {
-        LNode n = _nodes[Check(l)];
+        LNode n = Node(Check(l));
         if (n.Kind != LevelKind.MVar)
             throw new InvalidOperationException($"Level of kind {n.Kind} is not a metavariable.");
         return n.A;
@@ -183,8 +265,12 @@ public sealed class LevelArena
     private LevelId Mk(LevelKind kind, int a, int b)
     {
         var key = new Key(kind, a, b);
+        if (_baseIntern is not null && _baseIntern.TryGetValue(key, out LevelId shared))
+            return shared;
         if (_intern.TryGetValue(key, out LevelId existing))
             return existing;
+
+        RequireWritable();
 
         // Levels are built bottom-up, so a node's flags are the union of its children's,
         // already computed. No traversal is ever needed.
@@ -193,12 +279,12 @@ public sealed class LevelArena
             LevelKind.Zero => LevelTraits.None,
             LevelKind.Param => LevelTraits.HasParam,
             LevelKind.MVar => LevelTraits.HasMVar,
-            LevelKind.Succ => _nodes[a].Flags,
-            LevelKind.Max or LevelKind.IMax => _nodes[a].Flags | _nodes[b].Flags,
+            LevelKind.Succ => Node(a).Flags,
+            LevelKind.Max or LevelKind.IMax => Node(a).Flags | Node(b).Flags,
             _ => throw new InvalidOperationException($"Unhandled level kind {kind}."),
         };
 
-        var id = new LevelId(_nodes.Count);
+        var id = new LevelId(Count);
         _nodes.Add(new LNode(kind, flags, a, b));
         _intern.Add(key, id);
         return id;
@@ -206,7 +292,7 @@ public sealed class LevelArena
 
     private int Check(LevelId l)
     {
-        if ((uint)l.Value >= (uint)_nodes.Count)
+        if ((uint)l.Value >= (uint)Count)
             throw new ArgumentOutOfRangeException(nameof(l), l.Value, "LevelId is not in this arena.");
         return l.Value;
     }
@@ -231,10 +317,13 @@ public sealed class LevelArena
     private LevelId NormalizeCached(LevelId l)
     {
         Check(l);
+        if (_baseNormalCache is not null && _baseNormalCache.TryGetValue(l.Value, out LevelId shared))
+            return shared;
         if (_normalCache.TryGetValue(l.Value, out LevelId cached))
             return cached;
 
         LevelId result = NormalizeCore(l);
+        RequireWritable();
         _normalCache[l.Value] = result;
         return result;
     }

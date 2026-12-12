@@ -715,7 +715,10 @@ unchecked; the terms and the environment are then frozen; and each thread checks
 declarations, taken one at a time in file order, in its own fork of the term arena, seeing only
 the constants that come before the declaration in the file. Several threads can only conclude
 "accepted". Any other end is discarded and the file is checked again on one thread, which
-remains the reference and the default.
+remains the reference and the default. (The first pass described here admitted inductive
+types against declarations that were only registered. That was a fault, repaired on
+12 December: see "admissions that read only what was checked" below, which also replaces the
+times of this section and the next ones for runs on several threads.)
 
 Pairs as before: the base on one thread against this change on N threads, each side on N
 physical cores of one NUMA node (node 0, memory bound to it, a 16 GiB cgroup each), started
@@ -992,3 +995,102 @@ of it making 107 million terms in one hash-consing table; reading and checking d
 overlap); the first pass on one thread (16.4 s); and the per-core work itself, where the
 fastest checkers of the Arena use an order of magnitude fewer instructions than Lean's kernel
 or this one.
+
+## 12 December 2026 — admissions that read only what was checked
+
+Head `9b3731f` had a fault on several threads, found after the results above were recorded.
+The first pass admitted
+inductive types, quotient constants and built-ins in full while the definitions before them
+were only registered, and a check against a declaration that is not well typed need not end.
+With `loop : Type := (fun x : Type => x x) (fun x : Type => x x)` followed by
+`inductive I : loop`, one thread rejects `loop`, never unfolds it and answers "rejected: 2
+declaration(s) are not valid"; two threads asked whether `loop` is a sort and unfolded it for
+ever. The same file with `Quot : loop` or with `Nat.add : loop := Type` in place of the
+inductive type did the same. It was never a wrong acceptance: several threads can only
+conclude "accepted", and these runs concluded nothing.
+
+**The repair** ([design](design.md), section 11). Before anything is admitted in full, the
+registered declarations it can read are checked, in a round: on the threads when there are at
+least as many declarations as threads, otherwise by the first thread itself. The lookup of a
+constant refuses one that was registered and not checked, so the property does not rest on
+finding the right declarations; finding them only keeps the lookup from refusing on a valid
+file. The three files above are now rejected at once on any number of threads, with the
+single-threaded report, and three tests that run them in a process of their own fail on
+`870c528` (each waits five minutes and reports that the check did not end).
+
+**What it costs.** The declarations checked before an admission are 100,915 of Mathlib's
+714,690 (14.1%; in the first 100,000 declarations 53%), in 470 rounds on the threads and
+1,603 small ones on the first thread. A round ends when its slowest thread ends, and nothing
+is admitted meanwhile, so threads wait where they did not before. All of Mathlib on 8 threads,
+`870c528` against the repair, the two started together on eight physical cores each of one
+NUMA node with a 16 GiB cgroup: on node 1, again with the cores exchanged, and a third time on
+node 0. The machine's one-minute load was between 156 and 244. Every run is accepted with the
+base's report about the file.
+
+| Pair | Check s, before → after | Wall s, before → after | CPU s, before → after | Peak RSS KiB, before → after |
+|---|---:|---:|---:|---:|
+| Node 1 | 331.8 → 395.2 (+19%) | 484.9 → 548.3 (+13%) | 2,156 → 2,203 | 6,435,592 → 5,677,212 |
+| Node 1, cores exchanged | 305.3 → 355.2 (+16%) | 435.4 → 485.2 (+11%) | 2,176 → 2,212 | 6,356,760 → 5,515,336 |
+| Node 0 | 348.0 → 415.6 (+19%) | 543.7 → 606.9 (+12%) | 2,177 → 2,250 | 5,912,740 → 5,340,252 |
+
+So the repair makes Mathlib on 8 threads 11 to 13% slower end to end, and its checking 16 to
+19% slower: 485, 548 and 607 s where `870c528` took 435, 485 and 544 s beside them. Against
+the base's 3,802 s those are 7.8×, 6.9× and 6.3×, where the faulty build's were 8.7×, 7.8× and
+7.0×. The CPU time is 2 to 3% higher; the loss is waiting. In the second pair the first pass took
+68.8 s where it had taken 16.2 s: 53.5 s in the rounds on the threads, 2.5 s in the small
+rounds, 1.1 s finding what to check, and the admissions as before. The declarations checked in
+those rounds are about 9% of the checking work, which eight busy threads would do in under
+30 s; they are not all busy, because most rounds are short and end with one thread still
+working (in 109 of the 173 rounds of the prefix the slowest declaration took more than half
+the round), and on a machine this loaded a thread that loses its core holds up its whole
+round. Peak memory was 0.6 to 0.8 GB lower with the repair in all three pairs; the reason is
+not known. (The third pair's "after" is this commit but for comments, and so is the second's.
+The first's is the build before two last changes that are not on the path of an accepted
+file: memory running out on several threads, and what a fork that was given up still holds.)
+
+**How it got there.** The first build of the repair was much slower than this: 577.7 s of
+checking against 337.1 s in a pair, with 4,644 s of CPU against 2,333 s. A probe showed that
+the threads spent 1,098 of their 1,834 seconds in rounds making forks. Until then a fork had
+been made once a run for each thread, and it copied the level table and the tables of universe
+lists and literals, two of them hash tables: 22 MB a fork on Mathlib, 82 GB over the 470
+rounds. Three changes, each measured on the first 100,000 declarations (173 rounds on the
+threads; sums over the eight threads):
+
+| | Level fork s | Arena fork s | Allocated in rounds GB | Collector pauses s | Check s |
+|---|---:|---:|---:|---:|---:|
+| Forks copy the tables | 25.5 | 37.9 | 13.2 | | 62.7 |
+| Forks share the lookup tables | 19.0 | 15.1 | 11.2 | | 63.7 |
+| Forks share the lists too | 0.09 to 0.35 | 2.3 to 5.9 | 8.7 to 9.0 | 5.9 | 58.6 to 61.6 |
+| A fork takes the node block of the thread's last fork | 0.01 to 0.02 | 0.3 to 0.7 | 1.6 | 1.0 to 1.1 | 48.6 to 49.7 |
+
+`870c528` took 43.1 and 42.9 s beside a run of each of the last two rows. A fork now shares the levels, the
+universe lists and the literals of the arena it is made from, read and never written, with
+tables of its own for what it adds, numbered on from the shared ones; the arena, its levels
+and the environment refuse every write while frozen, and a fork refuses to check once the
+environment was thawed. The 5 MB node block is what a fresh fork allocated when it made its
+first term.
+
+**Simulated** from the base's time for each declaration and its dependencies, with threads
+that are never interrupted: checking only what an admission can read costs 3.0% at 8 threads
+(444.2 s against 431.1 s for the faulty order) and 8.3% at 16 (239.4 against 221.1). The
+measured cost is several times that, for the reasons above.
+
+Tried and dropped:
+
+- Giving idle threads of a round other pending declarations to check while the round's own
+  finish. Simulated only: no gain at 8 threads (444.7 s) and a loss at 16 (352.7 s), because a
+  heavy declaration taken as filler holds the round and every other thread until it ends.
+- Putting everything that is pending into each round. Simulated only: 561.3 s at 8 threads,
+  for the same reason. It would make the declaration that decides a round the first invalid
+  one of the file in every round, which is so only in the last round as built (design,
+  section 11).
+- Checking a declaration only when the ones it depends on have been checked, so that no
+  thread ever reads a declaration that another thread may yet reject. Simulated on the first
+  100,000 declarations: 6.3× against 7.2× at 8 threads. Not built: a round is already stopped
+  by the check of its earliest invalid declaration, and what it leaves open is memory (design,
+  section 11).
+
+What is left here: fewer and larger rounds. A theorem's statement could be checked before an
+admission and its proof left for the last round, since an admission reads statements and
+almost never proofs; that takes most of what is checked early out of the rounds, and it needs
+the lookup to tell a statement from a proof. Not built and not measured.

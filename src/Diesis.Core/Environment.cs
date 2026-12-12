@@ -130,7 +130,18 @@ public sealed class Env
     /// Forbids admitting or withdrawing a constant until <see cref="Thaw"/>, so that several
     /// threads can read the environment at once: it is then read by all and written by none.
     /// </summary>
-    public void Freeze() => _frozen = true;
+    public void Freeze()
+    {
+        if (_frozen) return;
+        _frozen = true;
+        Freezes++;
+    }
+
+    /// <summary>
+    /// How many times the environment has been frozen. A checker forked for other threads is
+    /// of one freeze, and is of no use once the environment was thawed: it may have changed.
+    /// </summary>
+    public long Freezes { get; private set; }
 
     /// <summary>Allows changes again. The caller must have stopped every other reader.</summary>
     public void Thaw() => _frozen = false;

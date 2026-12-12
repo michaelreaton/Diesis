@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using Diesis.Cli;
 using Xunit;
 
@@ -220,6 +223,263 @@ public sealed class ParallelDriverTests : IDisposable
         Assert.DoesNotContain("VERDICT", output, StringComparison.Ordinal);
         Assert.Contains("while checking a (declaration 2 of 4)", AfterTheSecondStart(output), StringComparison.Ordinal);
         Assert.Contains("invariant broken for the test", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Memory_that_runs_out_on_several_threads_leaves_the_answer_to_one()
+    {
+        // Several threads hold more than one does. Running out with them is no answer about
+        // the file: the single-threaded check, with the memory to itself, gives it. The
+        // runtime refuses an array longer than it can hold with the exception it gives when
+        // memory runs out, and allocates nothing.
+        int calls = 0;
+        CheckExport.BeforeDeclarationForTesting = name =>
+        {
+            if (name == "a" && ++calls == 1)
+                GC.KeepAlive(new byte[int.MaxValue]);
+        };
+        string path = WriteExport("valid.ndjson", [.. Prefix, YIsA, XIsY]);
+
+        (int exit, string output, _) = Run("--check-export", path, "--jobs", "4");
+
+        Assert.Equal(0, exit);
+        Assert.Equal(2, calls);
+        Assert.EndsWith(
+            "VERDICT   accepted: every declaration was checked\n", AfterTheSecondStart(output), StringComparison.Ordinal);
+    }
+
+    // ---- what is admitted in full reads only what was checked -----------
+
+    // loop : Type := (fun x : Type => x x) (fun x : Type => x x), and the term `loop`. The
+    // definition is not well typed, and unfolding it never ends.
+    private static readonly string[] Loop =
+    [
+        Header,
+        """{"in":1,"str":{"pre":0,"str":"loop"}}""",
+        """{"in":2,"str":{"pre":0,"str":"x"}}""",
+        """{"il":1,"succ":0}""",
+        """{"ie":0,"sort":1}""",
+        """{"ie":1,"bvar":0}""",
+        """{"ie":2,"app":{"arg":1,"fn":1}}""",
+        """{"ie":3,"lam":{"binderInfo":"default","body":2,"name":2,"type":0}}""",
+        """{"ie":4,"app":{"arg":3,"fn":3}}""",
+        """{"ie":5,"const":{"name":1,"us":[]}}""",
+        """{"def":{"all":[1],"hints":"abbrev","levelParams":[],"name":1,"safety":"safe","type":0,"value":4}}""",
+    ];
+
+    // inductive I : loop, with no constructors: is `loop` a sort?
+    private static readonly string[] AnInductiveTypeInLoop =
+    [
+        """{"in":3,"str":{"pre":0,"str":"I"}}""",
+        """{"inductive":{"ctors":[],"recs":[],"types":[{"all":[3],"ctors":[],"isRec":false,"isReflexive":false,"isUnsafe":false,"levelParams":[],"name":3,"numIndices":0,"numNested":0,"numParams":0,"type":5}]}}""",
+    ];
+
+    // Quot.{u} : loop: is `loop` the type `Quot` has?
+    private static readonly string[] AQuotientConstantInLoop =
+    [
+        """{"in":3,"str":{"pre":0,"str":"Quot"}}""",
+        """{"in":4,"str":{"pre":0,"str":"u"}}""",
+        """{"quot":{"kind":"type","levelParams":[4],"name":3,"type":5}}""",
+    ];
+
+    // Nat.add : loop := Type: is the type of `Type` the same as `loop`?
+    private static readonly string[] ABuiltInInLoop =
+    [
+        """{"in":3,"str":{"pre":0,"str":"Nat"}}""",
+        """{"in":4,"str":{"pre":3,"str":"add"}}""",
+        """{"def":{"all":[4],"hints":"abbrev","levelParams":[],"name":4,"safety":"safe","type":5,"value":0}}""",
+    ];
+
+    /// <summary>
+    /// How long a run in a process of its own is given before the test calls it a run
+    /// without end. The runs here take well under a second; the wait only has to outlast a
+    /// loaded machine.
+    /// </summary>
+    private static readonly TimeSpan Patience = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// Runs the checker in a process of its own. A check that does not end cannot be stopped
+    /// from inside the test process, so the files that once did not end are checked here.
+    /// Null when the process had to be stopped.
+    /// </summary>
+    private static (int Exit, string Out)? RunInItsOwnProcess(params string[] args)
+    {
+        string? host = Environment.ProcessPath;
+        if (host is null || Path.GetFileNameWithoutExtension(host) != "dotnet")
+            host = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+
+        var start = new ProcessStartInfo(host)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "diesis.dll"));
+        foreach (string arg in args) start.ArgumentList.Add(arg);
+
+        using Process process = Process.Start(start)!;
+        Task<string> output = process.StandardOutput.ReadToEndAsync();
+        Task<string> error = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(Patience))
+        {
+            process.Kill(entireProcessTree: true);
+            process.WaitForExit();
+            return null;
+        }
+
+        process.WaitForExit();
+        _ = error.Result;
+        return (process.ExitCode, output.Result.Replace("\r\n", "\n", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("inductive")]
+    [InlineData("quotient")]
+    [InlineData("built-in")]
+    public void An_admission_after_a_definition_that_does_not_end_is_rejected_as_on_one_thread(string shape)
+    {
+        // On one thread the definition is rejected before the admission is reached, and the
+        // admission then fails for a name that is not known. On several threads the
+        // definition was once only registered when the admission ran, and the admission
+        // unfolded it without end.
+        string[] admission = shape switch
+        {
+            "inductive" => AnInductiveTypeInLoop,
+            "quotient" => AQuotientConstantInLoop,
+            _ => ABuiltInInLoop,
+        };
+        string path = WriteExport("loop.ndjson", [.. Loop, .. admission]);
+
+        (int single, string reference, _) = Run("--check-export", path);
+        Assert.Equal(1, single);
+        Assert.Contains("VERDICT   rejected: 2 declaration(s) are not valid", reference, StringComparison.Ordinal);
+
+        (int Exit, string Out)? run = RunInItsOwnProcess("--check-export", path, "--jobs", "2");
+
+        Assert.True(run is not null, $"The check on 2 threads did not end within {Patience.TotalMinutes:F0} minutes.");
+        (int exit, string output) = run.Value;
+        Assert.Equal(1, exit);
+        Assert.Contains("checking on 2 threads", output, StringComparison.Ordinal);
+        Assert.Equal(Results(reference), Results(AfterTheSecondStart(output)));
+    }
+
+    /// <summary>
+    /// The numbers of the line that says how many registered declarations were checked
+    /// before an admission that could read them, and where.
+    /// </summary>
+    private static (int Registered, int First, int OnThreads, int RoundsOnThreads, int OnThisOne, int RoundsOnThisOne)
+        CheckedFirst(string output)
+    {
+        Match m = Regex.Match(
+            output,
+            @"^  ([\d,]+) declarations registered and [\d,]+ inductive types admitted in [\d.]+s; " +
+            @"([\d,]+) of the declarations were checked first, because an admission could read them: " +
+            @"([\d,]+) in ([\d,]+) rounds on several threads \([\d.]+s\), " +
+            @"([\d,]+) in ([\d,]+) rounds on this one \([\d.]+s\); finding them took [\d.]+s$",
+            RegexOptions.Multiline | RegexOptions.CultureInvariant);
+        Assert.True(m.Success, "the line about the declarations checked first was expected:\n" + output);
+        int N(int group) => int.Parse(
+            m.Groups[group].Value.Replace(",", "", StringComparison.Ordinal),
+            System.Globalization.CultureInfo.InvariantCulture);
+        return (N(1), N(2), N(3), N(4), N(5), N(6));
+    }
+
+    [Theory]
+    [InlineData(2, 4, 1, 0, 0)]   // four declarations for two threads: a round on the threads
+    [InlineData(8, 0, 0, 4, 1)]   // four for eight: checked by the thread that admits
+    public void What_an_inductive_type_can_read_is_checked_before_it_is_admitted(
+        int jobs, int onThreads, int roundsOnThreads, int onThisOne, int roundsOnThisOne)
+    {
+        // inductive B : (fun _ : A => Type) x, with no constructors, and its recursor
+        // B.rec.{u} : {motive : B → Sort u} → (t : B) → motive t. The type reads `x`, whose
+        // value is `y`, whose value is `a`, whose type is `A`: every declaration before it.
+        string path = WriteExport("reads.ndjson",
+        [
+            .. Prefix, YIsA, XIsY,
+            """{"in":5,"str":{"pre":0,"str":"B"}}""",
+            """{"in":6,"str":{"pre":5,"str":"rec"}}""",
+            """{"in":7,"str":{"pre":0,"str":"u"}}""",
+            """{"in":8,"str":{"pre":0,"str":"motive"}}""",
+            """{"in":9,"str":{"pre":0,"str":"t"}}""",
+            """{"il":2,"param":7}""",
+            """{"ie":5,"lam":{"binderInfo":"default","body":0,"name":3,"type":1}}""",
+            """{"ie":6,"app":{"arg":3,"fn":5}}""",
+            """{"ie":7,"const":{"name":5,"us":[]}}""",
+            """{"ie":8,"sort":2}""",
+            """{"ie":9,"forallE":{"binderInfo":"default","body":8,"name":9,"type":7}}""",
+            """{"ie":10,"bvar":0}""",
+            """{"ie":11,"bvar":1}""",
+            """{"ie":12,"app":{"arg":10,"fn":11}}""",
+            """{"ie":13,"forallE":{"binderInfo":"default","body":12,"name":9,"type":7}}""",
+            """{"ie":14,"forallE":{"binderInfo":"implicit","body":13,"name":8,"type":9}}""",
+            """{"inductive":{"ctors":[],"recs":[{"all":[5],"isUnsafe":false,"k":false,"levelParams":[7],"name":6,"numIndices":0,"numMinors":0,"numMotives":1,"numParams":0,"rules":[],"type":14}],"types":[{"all":[5],"ctors":[],"isRec":false,"isReflexive":false,"isUnsafe":false,"levelParams":[],"name":5,"numIndices":0,"numNested":0,"numParams":0,"type":6}]}}""",
+        ]);
+
+        (int single, string reference, _) = Run("--check-export", path);
+        (int exit, string output, _) = Run("--check-export", path, "--jobs", jobs.ToString());
+
+        Assert.Equal(0, single);
+        Assert.Equal(0, exit);
+        Assert.DoesNotContain(Again, output, StringComparison.Ordinal);
+        Assert.Equal(Results(reference), Results(output));
+        Assert.Equal((4, 4, onThreads, roundsOnThreads, onThisOne, roundsOnThisOne), CheckedFirst(output));
+    }
+
+    [Fact]
+    public void What_a_quotient_constant_can_read_is_checked_before_it_is_admitted()
+    {
+        // P : Type := Prop, and Quot.{u} : {α : Sort u} → (α → α → P) → Sort u, which is the
+        // type `Quot` has once `P` is unfolded.
+        string path = WriteExport("quot.ndjson",
+        [
+            Header,
+            """{"in":1,"str":{"pre":0,"str":"P"}}""",
+            """{"in":2,"str":{"pre":0,"str":"Quot"}}""",
+            """{"in":3,"str":{"pre":0,"str":"u"}}""",
+            """{"il":1,"succ":0}""",
+            """{"il":2,"param":3}""",
+            """{"ie":0,"sort":0}""",
+            """{"ie":1,"sort":1}""",
+            """{"ie":2,"const":{"name":1,"us":[]}}""",
+            """{"ie":3,"sort":2}""",
+            """{"ie":4,"bvar":0}""",
+            """{"ie":5,"bvar":1}""",
+            """{"ie":6,"forallE":{"binderInfo":"default","body":2,"name":3,"type":5}}""",
+            """{"ie":7,"forallE":{"binderInfo":"default","body":6,"name":3,"type":4}}""",
+            """{"ie":8,"forallE":{"binderInfo":"default","body":3,"name":3,"type":7}}""",
+            """{"ie":9,"forallE":{"binderInfo":"implicit","body":8,"name":3,"type":3}}""",
+            """{"def":{"all":[1],"hints":"abbrev","levelParams":[],"name":1,"safety":"safe","type":1,"value":0}}""",
+            """{"quot":{"kind":"type","levelParams":[3],"name":2,"type":9}}""",
+        ]);
+
+        (int single, string reference, _) = Run("--check-export", path);
+        (int exit, string output, _) = Run("--check-export", path, "--jobs", "2");
+
+        Assert.Equal(0, single);
+        Assert.Equal(0, exit);
+        Assert.DoesNotContain(Again, output, StringComparison.Ordinal);
+        Assert.Equal(Results(reference), Results(output));
+        Assert.Equal((1, 1, 0, 0, 1, 1), CheckedFirst(output));
+    }
+
+    [Fact]
+    public void Leans_own_built_ins_read_declarations_that_were_checked_before_them()
+    {
+        // In Lean's core library the built-ins and the inductive types come after
+        // definitions they are stated with. Each of those is checked in a round before the
+        // admission, and the rest in the last round; nothing is left for a second check.
+        string path = Path.Combine(_dir, "prelude.ndjson");
+        File.WriteAllText(path, LeanCorePrelude.Text());
+
+        (int exit, string output, _) = Run("--check-export", path, "--jobs", "2");
+
+        Assert.Equal(0, exit);
+        Assert.DoesNotContain(Again, output, StringComparison.Ordinal);
+        var (registered, first, onThreads, roundsOnThreads, onThisOne, roundsOnThisOne) = CheckedFirst(output);
+        Assert.Equal(first, onThreads + onThisOne);
+        Assert.InRange(first, 1, registered - 1);
+        Assert.True(roundsOnThreads > 0 && onThreads >= 2 * roundsOnThreads);
+        Assert.True(roundsOnThisOne > 0 && onThisOne == roundsOnThisOne);
     }
 
     // ---- asking for threads ---------------------------------------------

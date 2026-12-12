@@ -784,23 +784,86 @@ single-threaded check's three verdicts, the accepted one, and no way of reaching
 types, quotient constants and the built-ins are admitted in full on that thread, exactly as in
 the single-threaded check (sections 3 and 4). Every other declaration (definition, theorem,
 opaque constant, axiom) is only registered (`TypeChecker.Register`): entered into the environment
-with what its record states, unchecked. Then the arena and the environment are frozen and N
-threads check the registered declarations (`CheckRegistered`), each declaration on exactly one
-thread, taken in file order from one counter. When every check has passed the file is accepted.
+with what its record states, unchecked. A registered declaration is checked (`CheckRegistered`)
+exactly once, in a round:
 
-**What a thread sees.** Each thread has a fork of the checker (`TypeChecker.Fork`) on a fork of
-the arena (`ExprArena.Fork`):
+- before each admission, the registered declarations that the admission can read and that are
+  not yet checked (below);
+- after the last declaration, all the rest.
 
-- shared and only read: the arena's node blocks and main intern table, the environment, and the
-  tables derived from inductive types (constructors, recursors with their rules, structures) and
-  quotients. They are written only by admissions, and nothing is admitted while threads run:
-  the arena and the environment refuse every write while frozen;
+A round of at least N declarations is checked on N threads, the first thread being one of them:
+the arena and the environment are frozen for the round, each thread has a fork of the checker,
+and each declaration is taken by exactly one thread, in file order from one counter. A smaller
+round is checked by the first thread itself, between two admissions. When every check has
+passed the file is accepted. On Mathlib with 8 threads 100,915 of the 714,690 registered
+declarations are checked before an admission (97,466 in 470 rounds on the threads, 3,449 in
+1,603 rounds on the first thread) and 613,775 in the last round.
+
+**What an admission reads.** An admission checks terms, and a check can run on without end
+against a declaration that is not well typed: with `loop : Type := (fun x => x x) (fun x => x x)`
+registered, admitting `inductive I : loop` asks whether `loop` is a sort and unfolds it for
+ever. The single-threaded check never meets this, because it has rejected `loop` before it
+reaches `I`. So on several threads an admission, too, runs only against declarations that have
+been checked, and this is held in two places:
+
+- Each constant has a state (`_checkState`, by its order): pending when it is registered,
+  scheduled when it is put in a round, checked when its check has passed; a constant admitted
+  in full is checked from the start. Every read of a constant's type or value goes through
+  `FindConstant`, which refuses a constant less advanced than the reader may see: the checker
+  that admits sees checked constants only, and a fork sees those and the ones scheduled in its
+  own round. A refusal is not a verdict; the attempt on several threads ends (below).
+- Before an admission the driver gives the record's terms to `ScheduleCone`, which walks them
+  and, through the type and value of every registered constant they name, everything those
+  name in turn. Whatever is still pending is scheduled and checked in a round first. This is
+  everything the admission can reach, and usually more than it reads.
+
+The lookup is what makes the property hold; the walk is what makes the lookup never refuse on a
+valid file. The walk goes over each term of the file once in the whole run, so it can miss a
+constant in one case: the term named it before it was declared. The declaration that term
+belongs to is then not valid, and the file is not accepted either way.
+
+A scheduled declaration is checked against the ones scheduled with it, which other threads may
+still be checking, and one of which may be invalid. Nothing is concluded from that, since one
+failed check ends the attempt. A check that runs on against an invalid declaration is stopped
+by that declaration's own check: the declarations of a round are taken in file order, so the
+earliest invalid one is taken, and it is checked against valid declarations only, which is the
+position of every check on one thread. When it ends it asks the other threads to stop, which
+each of them reads at every step. In the last round that declaration is the first invalid one
+of the file, and its check is the single-threaded one step for step. In a round before an
+admission, an invalid declaration that the admission cannot read may come earlier in the file
+and still be pending; the single-threaded check would have stopped there. The check that
+decides the round is then the one the single-threaded check makes on the file without the
+declarations it does not read. So where a file is rejected on one thread, several threads can
+run on without end only if the check of one declaration against valid ones does not end; the
+single-threaded check then does not end either on the file made of that declaration and the
+ones it reads.
+
+**What a thread sees.** For a round each thread has a fork of the checker (`TypeChecker.Fork`)
+on a fork of the arena (`ExprArena.Fork`, `LevelArena.Fork`):
+
+- shared and only read: the arena's node blocks and main intern table; its tables of universe
+  lists and literals; the levels; the environment; and the tables derived from inductive types
+  (constructors, recursors with their rules, structures) and quotients. They are written only
+  by the first thread and only between rounds: the arena, the levels and the environment refuse
+  every write while frozen, and a fork of the checker refuses to check once the environment was
+  thawed (`Env.Freezes`);
 - its own: the terms it makes (their ids start at the next block boundary above the shared ones
   and are interned in the fork's scratch table, as a declaration's terms after a mark always
-  were), a copy of the level table, the small side tables for universe lists and literals, every
-  cache including those kept from one declaration to the next, the local context, the
-  substitution stacks and all counters. A fork cannot keep a term past a mark or roll back below
-  its own first id, because either would write the shared table.
+  were); the levels, universe lists and literals it makes, numbered on from the shared ones and
+  kept in tables of the fork's own; every cache including those kept from one declaration to
+  the next; the local context, the substitution stacks and all counters. A fork cannot keep a
+  term past a mark or roll back below what it started with, because either would write a shared
+  table.
+
+A fork copies nothing that grows with the file, so making one costs the same for Mathlib as
+for a small file; a run makes several thousand. The only thing a thread's fork takes from the
+thread's fork of the round before is the memory of one node block, which is written before it
+is read.
+
+The first thread checks a small round with the checker that admits. That checker has the whole
+environment in view and keeps types and equalities from one admission to the next; for a
+registered declaration it is set to the declaration's place as a fork is, what it kept is
+dropped before the check and again after it, and it then sees everything once more.
 
 A declaration is checked as it would be at its place in the file. Constants get an order when
 they enter the environment (`ConstantInfo.Order`), and for the check of a declaration:
@@ -845,16 +908,22 @@ known. The eight libraries and the Arena's tests give the same results both ways
 `DIESIS_EARLY_ARGUMENT_STEPS=0` there is no early comparison and no qualification.
 
 **Everything but acceptance.** A check that fails, cannot be finished (stack, numeral size, term
-table) or faults, on the first thread or any other, ends the attempt: the other threads are told
-to stop (`CheckCancellation`, read at every step), and the file is read and checked again on one
-thread from the start. A rejection, a declined file, an internal error and every line reported
-about them are therefore the single-threaded check's own. The cost is that a file that is not
-accepted is checked twice, and one difference in behaviour, on invalid files only: an inductive
-type is admitted before the definitions ahead of it in the file have been checked, so its
-admission can run against an invalid earlier definition and take longer than the single-threaded
-check, which would have stopped at that definition. No verdict can come of it, and with an
-invalid file even non-termination of that admission is possible where the reference rejects
-quickly; a caller that must bound the time of invalid input uses one thread.
+table, memory) or faults, on the first thread or any other, ends the attempt: the other threads
+are told to stop (`CheckCancellation`, read at every step), and the file is read and checked
+again on one thread from the start. A rejection, a declined file, an internal error and every
+line reported about them are therefore the single-threaded check's own. The cost is that a file
+that is not accepted is checked twice.
+
+Memory is the one place where several threads can still differ from one, on invalid files
+only. Several threads hold more than one does, and a thread that is checking against an invalid
+declaration of its own round, in the time before that declaration is rejected, can make terms
+the single-threaded check never makes. If the runtime then refuses an allocation, on any
+thread and in any round or admission, the attempt ends like any other and the single-threaded
+check answers. If instead the operating system ends the process for its memory (a cgroup's
+limit, the kernel's out-of-memory killer), there is nothing left to answer: a file the
+single-threaded check rejects can end that way on several threads. A caller that must have a
+verdict on invalid input within a memory bound uses one thread, which a memory limit
+(`DIESIS_MEMORY_LIMIT_BYTES`, section 8) selects by itself.
 
 **What is the same and what is not.** For an accepted file the verdict and every count in the
 report about the file are those of the single-threaded check: declarations checked and assumed,
@@ -862,12 +931,14 @@ inductive types, recursors identical and definitionally equal, recursor rules, f
 disagreements, structures, built-ins, the sample theorem and its axioms. The lines about the
 run (steps, substitution visits, probe steps, cache hits, depths, memory, time) are sums or
 maxima over the threads and differ from the single-threaded run and between runs, because each
-thread has caches of its own and which thread takes which declaration depends on timing. On
-Mathlib with 8 threads the steps were 1.0% and the substitution visits 1.3% above the
-single-threaded run.
+thread has caches of its own, starts every round with them empty, and which thread takes which
+declaration depends on timing. On Mathlib with 8 threads the steps were 2.2% and the
+substitution visits 1.5% above the single-threaded run.
 
-**What still runs on one thread.** Reading the file; the admission of inductive types (16.4 of
-311 seconds on Mathlib with 8 threads); and any run with gate options, a memory limit, a ceiling
+**What still runs on one thread.** Reading the file; the admissions and the small rounds
+between them (15.3 of 355 seconds on Mathlib with 8 threads; the rounds on the threads
+before admissions took 53.5 seconds more, during which nothing is admitted); and any run with
+gate options, a memory limit, a ceiling
 (`DIESIS_FUEL`, `DIESIS_WORK` and the target ones), `DIESIS_LIMIT`, `DIESIS_STOP`, `DIESIS_TRACE`,
 `DIESIS_SHARING` or `DIESIS_CROSSCHECK`: each of those is defined by the single-threaded check,
 and the driver says so and uses it. `DIESIS_EARLY_ARGUMENT_STEPS` is not among them: every
