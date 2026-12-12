@@ -47,6 +47,21 @@ public sealed partial class TypeChecker
     private readonly bool[] _validated = new bool[BuiltinCount];
 
     /// <summary>
+    /// For each built-in, <see cref="Env.NextOrder"/> when it was admitted: a declaration sees
+    /// the built-in as trusted exactly when its own order is this or greater. <c>int.MaxValue</c>
+    /// for one not admitted. Written with <see cref="_validated"/>; a fork reads its parent's
+    /// to give each declaration it checks the built-ins of that declaration's place in the file.
+    /// </summary>
+    private int[] _validatedAt = NeverValidated();
+
+    private static int[] NeverValidated()
+    {
+        int[] at = new int[BuiltinCount];
+        Array.Fill(at, int.MaxValue);
+        return at;
+    }
+
+    /// <summary>
     /// Reserves the built-ins' names. Must be called before any of them is declared.
     /// </summary>
     /// <remarks>
@@ -136,6 +151,7 @@ public sealed partial class TypeChecker
     private void MarkValidated(Builtin b)
     {
         _validated[(int)b] = true;
+        _validatedAt[(int)b] = _env.NextOrder;
         RefreshTrustedBuiltins();
     }
 
@@ -145,6 +161,7 @@ public sealed partial class TypeChecker
         if (_reservedNames.TryGetValue(name.Value, out Builtin b) && _validated[(int)b])
         {
             _validated[(int)b] = false;
+            _validatedAt[(int)b] = int.MaxValue;
             RefreshTrustedBuiltins();
         }
     }

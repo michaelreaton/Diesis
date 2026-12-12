@@ -358,8 +358,10 @@ public static class CheckExport
     /// worker would end the process with the runtime's own status and no explanation.
     /// </para>
     /// </remarks>
-    public static int Run(string path, int reportTop, IResourceBudget? resourceBudget = null, GateOptions? gate = null)
+    public static int Run(
+        string path, int reportTop, IResourceBudget? resourceBudget = null, GateOptions? gate = null, int jobs = 1)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(jobs, 1);
         int exit = ExitInternalError;
         System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
         var worker = new System.Threading.Thread(
@@ -367,7 +369,7 @@ public static class CheckExport
             {
                 try
                 {
-                    exit = RunCore(path, reportTop, resourceBudget, gate);
+                    exit = RunWithJobs(path, reportTop, resourceBudget, gate, jobs);
                 }
                 catch (Exception ex)
                 {
@@ -569,10 +571,227 @@ public static class CheckExport
         WellFoundedNatFix = names.FromParts("WellFounded", "Nat", "fix"),
     };
 
-    private static int RunCore(string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions)
+    /// <summary>
+    /// Checks on one thread, or first on several when the caller asked for that and the run
+    /// is a plain check.
+    /// </summary>
+    /// <remarks>
+    /// The check on several threads can end in one way only, with the file accepted. On
+    /// anything else it is abandoned and the file is checked again on one thread, from the
+    /// start: a rejection, a declined declaration and every report about them are the
+    /// single-threaded check's and no other's (docs/design.md, section 11).
+    /// </remarks>
+    private static int RunWithJobs(
+        string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs)
+    {
+        if (jobs > 1)
+        {
+            if (ReadLimitSettings(Console.Error) is not { } limits)
+                return ExitUsage;
+
+            if (WhyOnOneThread(limits, resourceBudget, gateOptions) is { } reason)
+            {
+                Console.WriteLine($"Checking on one thread: {reason}.");
+            }
+            else
+            {
+                if (RunCore(path, reportTop, null, null, jobs) is { } accepted)
+                    return accepted;
+
+                Console.WriteLine();
+                Console.WriteLine(
+                    "The check on several threads did not end with the file accepted, which is the only " +
+                    "thing it can conclude. Checking again on one thread.");
+                Console.WriteLine();
+            }
+        }
+
+        return RunCore(path, reportTop, resourceBudget, gateOptions, jobs: 1)
+               ?? throw new InvalidOperationException("The single-threaded check ended without a result.");
+    }
+
+    /// <summary>
+    /// Why a run for which several threads were asked is checked on one, or null when it is
+    /// checked on several. Everything that stops, limits, traces or measures single
+    /// declarations, and every gate option, is defined by the single-threaded check alone.
+    /// </summary>
+    internal static string? WhyOnOneThread(
+        LimitSettings limits, IResourceBudget? resourceBudget, GateOptions? gateOptions)
+    {
+        if (gateOptions is not null) return "gate options are judged by the single-threaded check";
+        if (resourceBudget is not null) return "a memory limit is accounted on one thread";
+        if (limits.Fuel is not null || limits.Work is not null || limits.TargetFuel is not null
+            || limits.TargetWork is not null)
+            return "a ceiling is set for the run";
+        if (limits.Declarations is not null) return "DIESIS_LIMIT is set";
+        foreach (string variable in (string[])["DIESIS_STOP", "DIESIS_TRACE", "DIESIS_SHARING", "DIESIS_CROSSCHECK"])
+            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(variable)))
+                return $"{variable} is set";
+        return null;
+    }
+
+    /// <summary>
+    /// Reads a worker count: a whole number from 1, or <c>auto</c> for the number of
+    /// processors this process may use. Null when the text is neither.
+    /// </summary>
+    internal static int? ParseJobs(string text)
+    {
+        if (text == "auto") return Environment.ProcessorCount;
+        return int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int jobs) && jobs >= 1
+            ? jobs
+            : null;
+    }
+
+    /// <summary>
+    /// Checks the declarations that were registered, each on one of <paramref name="jobs"/>
+    /// threads. True when every check passed; false when one did not or could not be
+    /// finished, in which case nothing about the file has been decided.
+    /// </summary>
+    /// <remarks>
+    /// The threads share the frozen arena and environment and only read them. Each has a fork
+    /// of the checker with a scratch arena, a level table and caches of its own, so nothing
+    /// one of them writes is visible to another. A declaration is taken by exactly one thread:
+    /// the next index comes from one counter. Each thread therefore takes declarations in
+    /// file order, as the single-threaded check does.
+    /// </remarks>
+    private static bool CheckRegisteredOnThreads(
+        ExportFile file,
+        Env env,
+        TypeChecker tc,
+        List<(ConstantInfo Info, int Index)> registered,
+        int jobs,
+        long slowMs,
+        SlowDeclarationReporter slowDeclarations,
+        Stopwatch sw)
+    {
+        const int HeartbeatEvery = 25_000;
+        var cancellation = new CheckCancellation();
+        var forks = new TypeChecker?[jobs];
+        var arenas = new ExprArena?[jobs];
+        var substCounters = new long[jobs][];
+        var threads = new System.Threading.Thread[jobs];
+        object reporting = new();
+        int next = 0;
+        int failures = 0;
+        long heartbeatBase = sw.ElapsedMilliseconds;
+
+        try
+        {
+            file.Exprs.Freeze();
+        }
+        catch (BudgetExceededException)
+        {
+            // The term table is full: declined, which the single-threaded check reports.
+            return false;
+        }
+
+        env.Freeze();
+        try
+        {
+            for (int w = 0; w < jobs; w++)
+            {
+                int worker = w;
+                // The same stack as the single-threaded check has, because the stack is the
+                // recursion bound (see Run): a smaller one would decline what that accepts.
+                threads[w] = new System.Threading.Thread(
+                    () =>
+                    {
+                        try
+                        {
+                            ExprArena arena = file.Exprs.Fork(file.Levels.Clone());
+                            TypeChecker fork = tc.Fork(arena, cancellation);
+                            arenas[worker] = arena;
+                            forks[worker] = fork;
+
+                            while (!cancellation.Requested)
+                            {
+                                int i = System.Threading.Interlocked.Increment(ref next) - 1;
+                                if (i >= registered.Count) break;
+
+                                (ConstantInfo info, int index) = registered[i];
+                                long startMs = sw.ElapsedMilliseconds;
+                                fork.CheckRegistered(info);
+                                long ms = sw.ElapsedMilliseconds - startMs;
+
+                                bool heartbeat = (i + 1) % HeartbeatEvery == 0;
+                                if (ms < slowMs && !heartbeat) continue;
+                                lock (reporting)
+                                {
+                                    if (ms >= slowMs)
+                                        slowDeclarations.Report(
+                                            ms,
+                                            fork.TraverseStepsThisDeclaration,
+                                            file.Names.Format(info.Name),
+                                            index + 1,
+                                            file.Declarations.Count);
+                                    if (heartbeat)
+                                    {
+                                        long now = sw.ElapsedMilliseconds;
+                                        Console.WriteLine(
+                                            $"  ..{i + 1,9:N0}/{registered.Count:N0} taken by {jobs:N0} threads  " +
+                                            $"[{(now - heartbeatBase) / 1000.0,6:F1}s for the last {HeartbeatEvery:N0}]");
+                                        Console.Out.Flush();
+                                        heartbeatBase = now;
+                                    }
+                                }
+                            }
+                        }
+                        catch (Exception)
+                        {
+                            // Whatever it is — a declaration that is not valid, one that could
+                            // not be finished, the stop another thread asked for, a fault — the
+                            // file is not accepted by this check, and the single-threaded one
+                            // says what it is.
+                            System.Threading.Interlocked.Increment(ref failures);
+                            cancellation.Request();
+                        }
+                        finally
+                        {
+                            substCounters[worker] = Subst.CaptureCounters();
+                        }
+                    },
+                    maxStackSize: int.MaxValue);
+            }
+
+            foreach (System.Threading.Thread thread in threads) thread.Start();
+            foreach (System.Threading.Thread thread in threads) thread.Join();
+        }
+        finally
+        {
+            env.Thaw();
+            file.Exprs.Thaw();
+        }
+
+        if (failures != 0 || cancellation.Requested || next < registered.Count)
+            return false;
+
+        for (int w = 0; w < jobs; w++)
+        {
+            tc.AddCounters(forks[w]!);
+            file.Exprs.AddCounters(arenas[w]!);
+            Subst.AddCounters(substCounters[w]);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// One check of the file. <paramref name="jobs"/> of 1 is the single-threaded check, the
+    /// reference. With more, the result is the accepted status or null: null says the check
+    /// on several threads decided nothing and the file must be checked on one.
+    /// </summary>
+    private static int? RunCore(
+        string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs)
     {
         if (ReadLimitSettings(Console.Error) is not { } limits)
             return ExitUsage;
+
+        // The tallies of a report are one run's: nothing an earlier run in this process
+        // counted, or a check on several threads that was abandoned, may reach this one's.
+        _recDiffs.Clear();
+        _recDiffExamples.Clear();
+        _categories.Clear();
+        _examplesByCause.Clear();
 
         Gate? gate = null;
         if (gateOptions is not null)
@@ -768,10 +987,32 @@ public static class CheckExport
 
         var slowDeclarations = new SlowDeclarationReporter(Console.Out, capacity: 40);
 
+        // On several threads: this loop admits inductive types, quotient constants and the
+        // built-ins in full and only registers every other declaration, to be checked after
+        // the loop (CheckRegisteredOnThreads). On one thread the list stays null.
+        List<(ConstantInfo Info, int Index)>? registered = jobs > 1 ? [] : null;
+        if (registered is not null)
+            Console.WriteLine($"  checking on {jobs:N0} threads; a file that is not accepted is checked again on one");
+        int declarationIndex = 0;
+
+        // A built-in is checked as it is admitted on any number of threads: the kernel
+        // computes with it only once its declaration was checked to be Lean's.
+        void Admit(
+            ConstantKind kind, NameId name, NameId[] levelParams, ExprId type, ExprId? value,
+            ReducibilityKind reducibility = ReducibilityKind.Regular, uint? hintHeight = null)
+        {
+            if (registered is null || tc.IsReservedName(name))
+                tc.AddDeclaration(kind, name, levelParams, type, value, reducibility, hintHeight);
+            else
+                registered.Add((tc.Register(kind, name, levelParams, type, value, reducibility, hintHeight),
+                    declarationIndex));
+        }
+
         foreach (ExportedDeclaration decl in file.Declarations)
         {
             long declStartMs = sw.ElapsedMilliseconds;
             string declarationName = file.Names.Format(decl.Name);
+            declarationIndex = processed;
             processed++;
             bool everythingBeforeWasChecked = budget == 0;
             DeclarationVerdict declarationVerdict = DeclarationVerdict.Accepted;
@@ -791,7 +1032,7 @@ public static class CheckExport
                 () => tc.FuelPerDeclaration,
                 value => tc.FuelPerDeclaration = value);
 
-            if (seen > 0 && seen % HeartbeatEvery == 0)
+            if (seen > 0 && seen % HeartbeatEvery == 0 && registered is null)
             {
                 long ms = sw.ElapsedMilliseconds;
                 Console.WriteLine(
@@ -817,18 +1058,18 @@ public static class CheckExport
                 else switch (decl)
                 {
                     case ExportedAxiom ax:
-                        tc.AddDeclaration(ConstantKind.Axiom, ax.Name, ax.LevelParams, ax.Type, null);
+                        Admit(ConstantKind.Axiom, ax.Name, ax.LevelParams, ax.Type, null);
                         assumed++;
                         break;
 
                     case ExportedTheorem thm:
-                        tc.AddDeclaration(ConstantKind.Theorem, thm.Name, thm.LevelParams, thm.Type, thm.Value);
+                        Admit(ConstantKind.Theorem, thm.Name, thm.LevelParams, thm.Type, thm.Value);
                         checkedOk++;
                         checkedTheorems.Add(thm.Name);
                         break;
 
                     case ExportedDefinition def:
-                        tc.AddDeclaration(ConstantKind.Definition, def.Name, def.LevelParams, def.Type, def.Value,
+                        Admit(ConstantKind.Definition, def.Name, def.LevelParams, def.Type, def.Value,
                             def.Hints.Kind switch
                             {
                                 ReducibilityHintKind.Opaque => ReducibilityKind.Opaque,
@@ -840,7 +1081,7 @@ public static class CheckExport
                         break;
 
                     case ExportedOpaque op:
-                        tc.AddDeclaration(ConstantKind.Opaque, op.Name, op.LevelParams, op.Type, op.Value,
+                        Admit(ConstantKind.Opaque, op.Name, op.LevelParams, op.Type, op.Value,
                             ReducibilityKind.Opaque);
                         checkedOk++;
                         break;
@@ -1016,6 +1257,12 @@ public static class CheckExport
 
                 gate?.Admitted(decl);
             }
+            catch (Exception ex) when (registered is not null && ex is not OutOfMemoryException)
+            {
+                // Not accepted, or a fault: the check on several threads ends here, and what
+                // this is, is for the single-threaded check to say.
+                return null;
+            }
             catch (BudgetExceededException ex)
             {
                 budget++;
@@ -1150,6 +1397,16 @@ public static class CheckExport
             if (MatchesTarget(traced, declarationName)) break;
 
             if (++seen >= limit) break;
+        }
+
+        if (registered is not null)
+        {
+            Console.WriteLine(
+                $"  {registered.Count:N0} declarations registered and {inductivesChecked:N0} inductive types admitted " +
+                $"in {sw.Elapsed.TotalSeconds:F1}s");
+            Console.Out.Flush();
+            if (!CheckRegisteredOnThreads(file, env, tc, registered, jobs, slowMs, slowDeclarations, sw))
+                return null;
         }
 
         sw.Stop();

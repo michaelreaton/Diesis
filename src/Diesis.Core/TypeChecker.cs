@@ -378,9 +378,10 @@ public sealed partial class TypeChecker
     /// <inheritdoc cref="SecondTraverseStepsAccepted"/>
     public NameId SecondTraverseStepsAcceptedName { get; private set; }
 
-    internal void RecordAcceptedWork(NameId name)
+    internal void RecordAcceptedWork(NameId name) => NoteAcceptedWork(TraverseStepsThisDeclaration, name);
+
+    private void NoteAcceptedWork(long used, NameId name)
     {
-        long used = TraverseStepsThisDeclaration;
         if (used > MaxTraverseStepsAccepted)
         {
             SecondTraverseStepsAccepted = MaxTraverseStepsAccepted;
@@ -445,6 +446,11 @@ public sealed partial class TypeChecker
         _resourceBudget?.Check("type-check", FuelBurned);
         if (--_fuel < 0)
             throw new BudgetExceededException("The type checker reached the step ceiling set for this run.");
+
+        // Another thread found that the run cannot be accepted; this check's answer is no
+        // longer wanted. Only a fork has a cancellation to read.
+        if (_cancellation is { Requested: true })
+            throw new OperationCanceledException("The check was stopped: the run is being checked again single-threaded.");
 
         if (Subst.TraverseSteps - _traverseBase > MaxTraverseStepsPerDeclaration)
             throw new BudgetExceededException(
@@ -770,7 +776,7 @@ public sealed partial class TypeChecker
         ExprId head = _a.AppHead(e);
         if (_a.Kind(head) != ExprKind.Const) return false;
 
-        ConstantInfo? c = _env.Find(_a.ConstName(head));
+        ConstantInfo? c = FindConstant(_a.ConstName(head));
         if (c is null || !c.IsDeltaCandidate || _a.ConstLevels(head).Length != c.LevelParams.Length)
             return false;
 
@@ -1411,7 +1417,7 @@ public sealed partial class TypeChecker
             case ExprKind.Const:
             {
                 NameId name = _a.ConstName(e);
-                ConstantInfo c = _env.Find(name)
+                ConstantInfo c = FindConstant(name)
                     ?? throw new TypeCheckException($"Unknown constant #{name.Value}.");
 
                 ReadOnlySpan<LevelId> us = _a.ConstLevels(e);
@@ -1811,34 +1817,7 @@ public sealed partial class TypeChecker
         long aTotal = GC.GetAllocatedBytesForCurrentThread();
         try
         {
-            // The declared type must itself be a type.
-            long a0 = GC.GetAllocatedBytesForCurrentThread();
-            LevelId typeLevel = EnsureSort(type);
-            // A theorem states a proposition. Without this a "theorem" could be data, and
-            // everything that treats theorems as irrelevant would be treating data that way.
-            if (kind == ConstantKind.Theorem && !_lv.IsZero(_lv.Normalize(typeLevel, _levelStep)))
-                throw new TypeCheckException($"The type of theorem #{name.Value} is not a proposition.");
-            long a1 = GC.GetAllocatedBytesForCurrentThread();
-            AllocEnsureSort += a1 - a0;
-
-            if (value is { } v)
-            {
-                ExprId inferred = Infer(v);
-                long a2 = GC.GetAllocatedBytesForCurrentThread();
-                AllocInfer += a2 - a1;
-
-                bool ok = IsDefEq(inferred, type);
-                AllocIsDefEq += GC.GetAllocatedBytesForCurrentThread() - a2;
-
-                if (!ok)
-                    throw new TypeCheckException(
-                        $"The value of #{name.Value} does not have its declared type.",
-                        _a, type, inferred);
-            }
-            else if (kind is ConstantKind.Definition or ConstantKind.Theorem)
-            {
-                throw new TypeCheckException($"#{name.Value} is a {kind} but has no value.");
-            }
+            CheckTypeAndValue(kind, name, type, value);
 
             // A reserved name is admitted only as the built-in it is reserved for.
             Builtin? builtin = _reservedNames.Count == 0
@@ -1852,9 +1831,7 @@ public sealed partial class TypeChecker
             // CompareHints), so it is computed only for one that came without it. A theorem
             // or opaque constant used to have it computed too, by a walk over its whole value
             // that was 12 GB of the 66 GB allocated over Mathlib, for a number never read.
-            uint height = hintHeight
-                ?? (kind != ConstantKind.Definition || reducibility != ReducibilityKind.Regular ? 0u
-                    : value is { } hv ? _env.HeightOf(_a, type, hv) : _env.HeightOf(_a, type));
+            uint height = HeightFor(kind, reducibility, type, value, hintHeight);
             AllocHeight += GC.GetAllocatedBytesForCurrentThread() - a3;
             long a4 = GC.GetAllocatedBytesForCurrentThread();
             var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
@@ -1881,6 +1858,50 @@ public sealed partial class TypeChecker
             }
 
             AllocAddDeclaration += GC.GetAllocatedBytesForCurrentThread() - aTotal;
+        }
+    }
+
+    private uint HeightFor(
+        ConstantKind kind, ReducibilityKind reducibility, ExprId type, ExprId? value, uint? hintHeight)
+        => hintHeight
+           ?? (kind != ConstantKind.Definition || reducibility != ReducibilityKind.Regular ? 0u
+               : value is { } hv ? _env.HeightOf(_a, type, hv) : _env.HeightOf(_a, type));
+
+    /// <summary>
+    /// The check of a declaration's own terms: its type is a type (a proposition, for a
+    /// theorem), and its value, when it has one, has that type. The one place this is done,
+    /// for a declaration checked as it is admitted (<see cref="AddDeclaration"/>) and for one
+    /// checked after it was registered (<see cref="CheckRegistered"/>).
+    /// </summary>
+    private void CheckTypeAndValue(ConstantKind kind, NameId name, ExprId type, ExprId? value)
+    {
+        // The declared type must itself be a type.
+        long a0 = GC.GetAllocatedBytesForCurrentThread();
+        LevelId typeLevel = EnsureSort(type);
+        // A theorem states a proposition. Without this a "theorem" could be data, and
+        // everything that treats theorems as irrelevant would be treating data that way.
+        if (kind == ConstantKind.Theorem && !_lv.IsZero(_lv.Normalize(typeLevel, _levelStep)))
+            throw new TypeCheckException($"The type of theorem #{name.Value} is not a proposition.");
+        long a1 = GC.GetAllocatedBytesForCurrentThread();
+        AllocEnsureSort += a1 - a0;
+
+        if (value is { } v)
+        {
+            ExprId inferred = Infer(v);
+            long a2 = GC.GetAllocatedBytesForCurrentThread();
+            AllocInfer += a2 - a1;
+
+            bool ok = IsDefEq(inferred, type);
+            AllocIsDefEq += GC.GetAllocatedBytesForCurrentThread() - a2;
+
+            if (!ok)
+                throw new TypeCheckException(
+                    $"The value of #{name.Value} does not have its declared type.",
+                    _a, type, inferred);
+        }
+        else if (kind is ConstantKind.Definition or ConstantKind.Theorem)
+        {
+            throw new TypeCheckException($"#{name.Value} is a {kind} but has no value.");
         }
     }
 

@@ -30,8 +30,42 @@ public static class Program
     {
         ArgumentNullException.ThrowIfNull(args);
 
+        // How many threads check: `--jobs N` after the file, or DIESIS_JOBS; one unless asked.
+        // The option is taken out here, so that what remains is read as it always was.
+        int jobs = 1;
+        if (args.Length >= 2 && args[0] == "--check-export")
+        {
+            string? asked = Environment.GetEnvironmentVariable("DIESIS_JOBS");
+            string source = "DIESIS_JOBS";
+            int at = Array.IndexOf(args, "--jobs", 2);
+            if (at >= 0)
+            {
+                if (at + 1 >= args.Length)
+                {
+                    Console.Error.WriteLine("usage: --jobs takes a number of threads, or auto");
+                    return CheckExport.ExitUsage;
+                }
+
+                asked = args[at + 1];
+                source = "--jobs";
+                args = [.. args[..at], .. args[(at + 2)..]];
+            }
+
+            if (asked is not null)
+            {
+                if (CheckExport.ParseJobs(asked) is not { } parsed)
+                {
+                    Console.Error.WriteLine(
+                        $"usage: {source} must be a whole number of threads from 1, or auto, not '{asked}'");
+                    return CheckExport.ExitUsage;
+                }
+
+                jobs = parsed;
+            }
+        }
+
         if (args.Length == 2 && args[0] == "--check-export")
-            return RunGuarded(args[1], budget => CheckExport.Run(args[1], reportTop: 10, resourceBudget: budget));
+            return RunGuarded(args[1], budget => CheckExport.Run(args[1], reportTop: 10, resourceBudget: budget, jobs: jobs));
 
         if (args.Length > 2 && args[0] == "--check-export")
         {
@@ -42,7 +76,7 @@ public static class Program
                 Console.Error.WriteLine(GateOptions.Usage);
                 return CheckExport.ExitUsage;
             }
-            int exit = RunGuarded(args[1], budget => CheckExport.Run(args[1], reportTop: 10, resourceBudget: budget, gate: gate));
+            int exit = RunGuarded(args[1], budget => CheckExport.Run(args[1], reportTop: 10, resourceBudget: budget, gate: gate, jobs: jobs));
             if (gate.JsonPath is not null && !gate.ReportWritten)
                 Gate.WriteBareReport(gate, exit, $"the run ended with exit status {exit} before the gate judged it; the output says why");
             return exit;
@@ -51,7 +85,7 @@ public static class Program
         if (args.Length > 2 && args[0] == "--show")
             return RunGuarded(args[1], budget => ShowConstant.Run(args[1], args[2..], budget));
 
-        Console.Error.WriteLine("usage: diesis --check-export <export.ndjson>");
+        Console.Error.WriteLine("usage: diesis --check-export <export.ndjson> [--jobs N|auto]");
         Console.Error.WriteLine(GateOptions.Usage);
         Console.Error.WriteLine("       diesis --show <export.ndjson> <Name>...");
         return CheckExport.ExitUsage;

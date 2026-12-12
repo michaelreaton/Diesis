@@ -342,7 +342,7 @@ public sealed partial class TypeChecker
 
         // As many universe levels as the recursor declares, or no reduction (Lean's
         // inductive_reduce_rec makes the same check).
-        if (_env.Find(rec.Name) is not { } recInfo || _a.ConstLevels(head).Length != recInfo.LevelParams.Length)
+        if (FindConstant(rec.Name) is not { } recInfo || _a.ConstLevels(head).Length != recInfo.LevelParams.Length)
             return false;
 
         ExprId major = args[rec.MajorPosition];

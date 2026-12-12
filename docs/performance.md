@@ -703,3 +703,60 @@ Tried in this pass and dropped, each below the noise of the pairs or worse:
   the sampler's known over-weighting of native memset.
 - Memoising multi-argument substitution only after a visit count, as single-argument
   substitution does: `Init` traversal steps 414 M → 500 M and probe steps 247 M → 280 M.
+
+## 11 December 2026 — checking on several threads
+
+Base `334b12d`. Everything before this section made one thread do less. On all of Mathlib that
+thread spends 3,398 s checking declarations whose checks do not depend on each other's
+*results*, only on each other's *statements*, so this change checks them on several threads
+(`--jobs N`, [design](design.md), section 11): one thread admits the inductive types, the
+quotient and the built-in constants in file order and registers every other declaration
+unchecked; the terms and the environment are then frozen; and each thread checks registered
+declarations, taken one at a time in file order, in its own fork of the term arena, seeing only
+the constants that come before the declaration in the file. Several threads can only conclude
+"accepted". Any other end is discarded and the file is checked again on one thread, which
+remains the reference and the default.
+
+Pairs as before: the base on one thread against this change on N threads, each side on N
+physical cores of one NUMA node (node 0, memory bound to it, a 16 GiB cgroup each), started
+together on the same input. The machine's one-minute load was between 110 and 168 throughout.
+Check is the time from the end of reading to the verdict; wall and CPU are the whole run,
+reading included (reading is not changed here: 21 s of the prefix, 11 s of `Init`).
+
+| Export | Threads | Check s, base → after | Wall s, base → after | CPU s, base → after | Peak RSS KiB, base → after |
+|---|---:|---:|---:|---:|---:|
+| Mathlib, first 100,000 declarations | 8 | 313.6 → 50.1 (6.3×) | 335.1 → 72.1 (4.6×) | 336.1 → 358.4 | 817,912 → 1,277,860 |
+| | 4 | 330.3 → 96.9 (3.4×) | 355.7 → 121.4 (2.9×) | 354.3 → 383.6 | 810,124 → 1,035,732 |
+| | 2 | 325.7 → 193.2 (1.7×) | 351.4 → 216.3 (1.6×) | 350.6 → 394.2 | 848,572 → 992,388 |
+| | 1 | 306.3 → 304.1 | 329.1 → 326.6 | 329.7 → 327.6 | 842,196 → 891,056 |
+| `Init` | 8 | 65.6 → 12.5 (5.2×) | 75.5 → 24.7 (3.1×) | 77.6 → 94.3 | 418,612 → 547,052 |
+| | 4 | 76.1 → 22.8 (3.3×) | 87.1 → 37.2 (2.3×) | 88.9 → 98.9 | 450,868 → 456,016 |
+| | 2 | 68.9 → 47.7 (1.4×) | 80.3 → 58.4 (1.4×) | 81.8 → 105.2 | 414,900 → 438,048 |
+| | 1 | 74.8 → 75.5 | 84.7 → 86.5 | 86.6 → 88.4 | 413,224 → 410,140 |
+
+With one thread the new build takes the old path, and it is the old speed: a second pair on the
+prefix, with the sides swapped, gave 323.9 → 325.8 s and 324.1 → 326.4 s of checking, and
+every work counter on `Init` is the base's.
+
+What limits the gain. Reading the file is one thread's work and is a third of the wall time
+of the prefix at eight threads. The first pass (the inductive types and the registering) is
+also one thread: 4.3 s on the prefix and 1.4 s on `Init` in these runs. The threads then do a little more work between them than
+one thread does, because each keeps its own carried-over types and equalities: at eight
+threads the prefix burned 1.2% more fuel and made 7.4% more intern probe steps. And the memory
+each thread adds is its fork's scratch terms and its own caches, about 60 MiB a thread on the
+prefix.
+
+What is the same on several threads and what is not. The verdict and every count about the
+file are the same: declarations checked, assumed and failed, inductive types, recursors
+identical and equal by definitional equality, rules, structures, built-in constants. The
+counts of work (fuel, traversal steps, probe steps, cache hits, the deepest recursion, the
+slowest declarations) are sums or maxima over the threads; they differ from one thread's and,
+because the threads take declarations as they become free, from one run to the next.
+
+Tried and dropped while building it:
+
+- Per-thread counters for the substitution traversal as twenty-three `[ThreadStatic]` fields.
+  The count of nodes visited is written once a node, and a per-thread field written there
+  made the one-thread path 5 to 10% slower (`Init` 79.2 → 89.9 s CPU for the same tree with
+  shared and with per-thread fields). The counters are now fields of one per-thread object
+  read once where a traversal starts, which costs nothing measurable.

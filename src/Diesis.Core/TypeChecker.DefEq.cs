@@ -240,7 +240,7 @@ public sealed partial class TypeChecker
         ExprId head = _a.AppHead(e);
         if (_a.Kind(head) != ExprKind.Const) return null;
 
-        ConstantInfo? info = _env.Find(_a.ConstName(head));
+        ConstantInfo? info = FindConstant(_a.ConstName(head));
         if (info is null || !info.IsDeltaCandidate) return null;
         return _a.ConstLevels(head).Length == info.LevelParams.Length ? info : null;
     }

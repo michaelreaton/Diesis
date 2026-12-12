@@ -307,7 +307,8 @@ constructor type can mention a constructor (`declare_constructors`). A declarati
 or nothing: what the kernel admits while checking it is withdrawn, with everything recorded about
 it, when a later check fails. `OpenAdmission` extends that to a caller's own checks; the driver uses
 it. Withdrawal empties the memo tables, those kept from one declaration to the next included. It is
-the only removal from the environment, and checking is single-threaded.
+the only removal from the environment, and it happens only while one thread uses the checker: the
+environment is frozen while several check (section 11).
 
 **Recursors.** The kernel derives every recursor type: parameters, one motive per member, one minor
 premise per constructor with an induction hypothesis for each recursive field, then indices and the
@@ -402,7 +403,9 @@ record, so such a file is checked as what it is.
 
 Checking runs on one worker thread whose stack is the largest the .NET thread API accepts,
 `int.MaxValue` bytes (2 GiB less one byte). That reserves address space; pages are committed only as
-the recursion reaches them. No memory limit applies unless `DIESIS_MEMORY_LIMIT_BYTES` is set. When
+the recursion reaches them. `--jobs N` after the file name, or `DIESIS_JOBS`, asks for N such
+threads (`auto`: one per processor the process may use); section 11 says what they do. Without it
+the check is the single-threaded one, which is the reference. No memory limit applies unless `DIESIS_MEMORY_LIMIT_BYTES` is set. When
 it is set, the process samples its own memory and also installs a Windows job object limit or a
 POSIX address-space limit.
 
@@ -414,6 +417,7 @@ and none is needed for a normal run.
 | `DIESIS_FUEL` | Ceiling on reduction, inference and universe level steps per declaration; a declaration that reaches it is declined | No ceiling |
 | `DIESIS_WORK` | Ceiling on substitution node visits per declaration; declined likewise | No ceiling |
 | `DIESIS_MEMORY_LIMIT_BYTES` | Process memory ceiling; reaching it ends the run with 75 | No ceiling |
+| `DIESIS_JOBS` | Number of checking threads, or `auto`; `--jobs` on the command line wins (section 11) | 1 |
 | `DIESIS_STOP` | Stop right after the declaration with this exact name; the rest are not reached, so the file is declined | Run to the end |
 | `DIESIS_TARGET_FUEL`, `DIESIS_TARGET_WORK` | `DIESIS_FUEL` and `DIESIS_WORK` for the `DIESIS_STOP` declaration only | |
 | `DIESIS_LIMIT` | Process only the first N declarations; the rest are not reached | All |
@@ -717,9 +721,97 @@ trusted as a full check of the same file.
 
 Earlier versions of this document described the following in the present tense. None exists: a
 cross-kernel conformance harness and protocol; a binary arena format and memory-mapped loading;
-selectable strategies that emulate other kernels; a parallel checking pass; an explicit-stack `Whnf`
+selectable strategies that emulate other kernels; an explicit-stack `Whnf`
 and `IsDefEq`; property-based tests, mutation testing, fuzzing of the reader and a mechanised proof
 of any component; per-commit benchmark tracking; an analyzer that enforces the API restrictions on
 Core; a NuGet package. The JIT-against-NativeAOT comparison (`scripts/aot-differential.ps1`) has been run on Linux
 over the Kernel Arena inputs (10 December 2026, commit `2e080d0`: 266 of 269 agree, 3 did not
 finish in 180 s) and not over a full library such as `Init`.
+
+## 11. Checking on several threads
+
+`--jobs N` with N above 1 checks a file on N threads. It is a second way of reaching one of the
+single-threaded check's three verdicts, the accepted one, and no way of reaching the other two.
+
+**What runs.** One thread goes through the declarations in file order, as always. Inductive
+types, quotient constants and the built-ins are admitted in full on that thread, exactly as in
+the single-threaded check (sections 3 and 4). Every other declaration (definition, theorem,
+opaque constant, axiom) is only registered (`TypeChecker.Register`): entered into the environment
+with what its record states, unchecked. Then the arena and the environment are frozen and N
+threads check the registered declarations (`CheckRegistered`), each declaration on exactly one
+thread, taken in file order from one counter. When every check has passed the file is accepted.
+
+**What a thread sees.** Each thread has a fork of the checker (`TypeChecker.Fork`) on a fork of
+the arena (`ExprArena.Fork`):
+
+- shared and only read: the arena's node blocks and main intern table, the environment, and the
+  tables derived from inductive types (constructors, recursors with their rules, structures) and
+  quotients. They are written only by admissions, and nothing is admitted while threads run:
+  the arena and the environment refuse every write while frozen;
+- its own: the terms it makes (their ids start at the next block boundary above the shared ones
+  and are interned in the fork's scratch table, as a declaration's terms after a mark always
+  were), a copy of the level table, the small side tables for universe lists and literals, every
+  cache including those kept from one declaration to the next, the local context, the
+  substitution stacks and all counters. A fork cannot keep a term past a mark or roll back below
+  its own first id, because either would write the shared table.
+
+A declaration is checked as it would be at its place in the file. Constants get an order when
+they enter the environment (`ConstantInfo.Order`), and for the check of a declaration:
+
+- its type and value may name only constants of smaller order, the structures of projections
+  included (`RequireDeclaredBefore`, a walk over the terms that reads no cache); it may not name
+  itself;
+- a constant of the same or greater order does not exist when looked up (`FindConstant`), so a
+  later one reached through an earlier, invalid declaration is not found either;
+- a built-in is trusted only if it was admitted before (`ViewAsOf`): numerals, string literals
+  and the arithmetic on them are available exactly from the declaration on that follows the
+  built-in's own.
+
+So each thread is the single-threaded checker run over the file with the declarations it does
+not take admitted unchecked, which is what the manifest gate already does for declarations a
+manifest vouches for (section 9.5). Its caches hold only what such a run would have put there:
+each thread takes declarations in increasing file order.
+
+**Why acceptance is the same.** The check of a declaration reads its own terms, the records of
+the constants they name, and through those the records of earlier constants; with the three
+rules above it reads nothing else. If every check passes on N threads, then by induction along
+the file the single-threaded check passes too: when it reaches a declaration, everything before
+it has been admitted with the same record that was registered, the declaration names only
+those, and the check reads the same things and gives the same answer. The same induction read
+backwards gives the converse. A declaration that is checked against an earlier one that is
+itself invalid proves nothing, and nothing is concluded from it: one failed check and the file
+is not accepted here.
+
+**Everything but acceptance.** A check that fails, cannot be finished (stack, numeral size, term
+table) or faults, on the first thread or any other, ends the attempt: the other threads are told
+to stop (`CheckCancellation`, read at every step), and the file is read and checked again on one
+thread from the start. A rejection, a declined file, an internal error and every line reported
+about them are therefore the single-threaded check's own. The cost is that a file that is not
+accepted is checked twice, and one difference in behaviour, on invalid files only: an inductive
+type is admitted before the definitions ahead of it in the file have been checked, so its
+admission can run against an invalid earlier definition and take longer than the single-threaded
+check, which would have stopped at that definition. No verdict can come of it, and with an
+invalid file even non-termination of that admission is possible where the reference rejects
+quickly; a caller that must bound the time of invalid input uses one thread.
+
+**What is the same and what is not.** For an accepted file the verdict and every count in the
+report about the file are those of the single-threaded check: declarations checked and assumed,
+inductive types, recursors identical and definitionally equal, recursor rules, flag
+disagreements, structures, built-ins, the sample theorem and its axioms. The lines about the
+run (steps, substitution visits, probe steps, cache hits, depths, memory, time) are sums or
+maxima over the threads and differ from the single-threaded run and between runs, because each
+thread has caches of its own and which thread takes which declaration depends on timing. On
+Mathlib with 8 threads the steps were 0.7% and the substitution visits 0.9% above the
+single-threaded run.
+
+**What still runs on one thread.** Reading the file; the admission of inductive types (16.5 of
+499 seconds on Mathlib with 8 threads); and any run with gate options, a memory limit, a ceiling
+(`DIESIS_FUEL`, `DIESIS_WORK` and the target ones), `DIESIS_LIMIT`, `DIESIS_STOP`, `DIESIS_TRACE`,
+`DIESIS_SHARING` or `DIESIS_CROSSCHECK`: each of those is defined by the single-threaded check,
+and the driver says so and uses it. Each thread has the same stack as the single-threaded
+check, since the stack is the recursion bound (section 7).
+
+The same scheme, a complete frozen environment with visibility cut at the declaration's own
+position and all mutable state private to the worker, is what nanoda (`Env.cutoff`), con-ron and
+con-leche use; con-leche states and proves the acceptance argument (`checkDecls_of_jobs`).
+Nothing was copied from them.

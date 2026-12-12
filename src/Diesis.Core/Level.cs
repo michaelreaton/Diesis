@@ -70,6 +70,24 @@ public sealed class LevelArena
         _intern.Add(new Key(LevelKind.Zero, 0, 0), Zero);
     }
 
+    private LevelArena(LevelArena source)
+    {
+        _nodes = new List<LNode>(source._nodes);
+        _intern = new Dictionary<Key, LevelId>(source._intern);
+        _normalCache = new Dictionary<int, LevelId>(source._normalCache);
+    }
+
+    /// <summary>
+    /// A copy that shares nothing with this arena: every level here has the same id there, and
+    /// levels made in either afterwards are unknown to the other.
+    /// </summary>
+    /// <remarks>
+    /// For a checking thread of its own (<see cref="ExprArena.Fork"/>). Levels are few, so each
+    /// thread copies the table instead of sharing one that all of them would have to write
+    /// under a lock. The caller must not be adding levels to this arena while it is copied.
+    /// </remarks>
+    public LevelArena Clone() => new(this);
+
     /// <summary>Cached properties of a level, computed once at construction.</summary>
     public LevelTraits Flags(LevelId l) => _nodes[Check(l)].Flags;
 

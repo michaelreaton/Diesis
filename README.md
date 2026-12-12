@@ -39,6 +39,7 @@ Requires the .NET 11 SDK (pinned in `global.json`). No other dependencies.
 dotnet build src/Diesis.Cli -c Release
 dotnet test tests/Diesis.Tests -c Release
 dotnet src/Diesis.Cli/bin/Release/net11.0/diesis.dll --check-export <file.ndjson>
+dotnet src/Diesis.Cli/bin/Release/net11.0/diesis.dll --check-export <file.ndjson> --jobs 8
 ```
 
 The input must be `lean4export` format 3.1.0. When the check runs to its end, the last line of
@@ -247,7 +248,9 @@ has not had an independent review.
   runs Diesis took between 0.8 and 1.9 times the time Lean's kernel takes on the Arena's runner,
   on a different and busier machine. It has not been timed on a quiet machine.
 - Nothing here was run on the Arena's runner or in its build environment.
-- Checking is single-threaded and the whole export is held in memory.
+- Checking is single-threaded unless `--jobs N` is given, and the whole export is held in memory.
+  With `--jobs` only the accepted verdict comes from the threads; anything else is checked again
+  on one (docs/design.md, section 11). Reading the file is single-threaded either way.
 - Windows and macOS: the code is portable and CI is configured for all three systems, but the
   results above are from Linux only.
 - `.olean` files are not read. There is no NuGet package and no library API promise.

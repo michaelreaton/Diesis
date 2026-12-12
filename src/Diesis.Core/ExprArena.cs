@@ -194,6 +194,18 @@ public sealed class ExprArena
 
     private readonly LevelArena _levels;
 
+    // Forking, for checking on several threads (see Fork). -1 in an arena that is not a fork;
+    // in a fork, the first id of its own: every id below names a term of the arena it was
+    // forked from, in node blocks and a main intern table that the fork shares and never
+    // writes.
+    private readonly int _forkBase = -1;
+
+    // Set while forks of this arena exist: nothing may then be added to it or taken from it.
+    private bool _frozen;
+
+    // In a fork, the let binder names of the arena it was forked from: read, never written.
+    private readonly Dictionary<uint, NameId>? _baseBinderNames;
+
     // Side tables. None of this may ever move into Node.
     // Names of let binders only. A lambda or forall keeps its name in the node's third operand,
     // which those two kinds do not otherwise use and which is not part of their identity.
@@ -275,6 +287,125 @@ public sealed class ExprArena
         _levelListStart.Add(0);
         _levelListCount.Add(0);
         _levelListIntern.Add(new LevelListKey([]), 0u);
+    }
+
+    private ExprArena(ExprArena parent, LevelArena levels)
+    {
+        _levels = levels;
+        _maxInternSlots = parent._maxInternSlots;
+        _blockShift = parent._blockShift;
+        _blockSize = parent._blockSize;
+        _blockMask = parent._blockMask;
+
+        // The fork's own terms start at a block boundary, so that no block is written by two
+        // arenas: the ids between the parent's last term and the boundary are never issued.
+        int baseBlocks = (parent._count + _blockSize - 1) >> _blockShift;
+        _forkBase = checked(baseBlocks << _blockShift);
+        _blocks = new Node[Math.Max(parent._blocks.Length, baseBlocks + 1)][];
+        _maxFVarBlocks = new uint[_blocks.Length][];
+        Array.Copy(parent._blocks, _blocks, baseBlocks);
+        Array.Copy(parent._maxFVarBlocks, _maxFVarBlocks, baseBlocks);
+        _count = _forkBase;
+
+        _internSlots = parent._internSlots;
+        _internMask = parent._internMask;
+        _internCount = parent._internCount;
+        _scratchFrom = _forkBase;
+
+        _baseBinderNames = parent._binderNames;
+        _levelPool = new List<LevelId>(parent._levelPool);
+        _levelListStart = new List<int>(parent._levelListStart);
+        _levelListCount = new List<int>(parent._levelListCount);
+        _levelListIntern = new Dictionary<LevelListKey, uint>(parent._levelListIntern, LevelListComparer.Instance);
+        _literals = new List<LiteralValue>(parent._literals);
+        _literalIntern = new Dictionary<LiteralKey, uint>(parent._literalIntern);
+    }
+
+    /// <summary>
+    /// Forbids every change to this arena until <see cref="Thaw"/>: no term, literal or universe
+    /// list can be added, no mark taken and nothing rolled back. Looking up a term that exists
+    /// still works. Forks are made of a frozen arena.
+    /// </summary>
+    /// <remarks>
+    /// Throws as <see cref="Mark"/> does when the main table has no room for the terms kept
+    /// since the last mark; the arena is then not frozen.
+    /// </remarks>
+    public void Freeze()
+    {
+        if (_forkBase >= 0)
+            throw new InvalidOperationException("A forked arena cannot be frozen and forked again.");
+        // Terms made since the last mark and kept (an inductive type's) are still in the
+        // scratch table, which a fork does not have: they go into the main table first, as
+        // they would at the next mark.
+        if (_scratchFrom >= 0 && _scratchCount > 0) SealScratch();
+        _frozen = true;
+    }
+
+    /// <summary>Allows changes again. The caller must have stopped using every fork.</summary>
+    public void Thaw() => _frozen = false;
+
+    /// <summary>Whether <see cref="Freeze"/> is in force.</summary>
+    public bool IsFrozen => _frozen;
+
+    /// <summary>Whether this arena was made by <see cref="Fork"/>.</summary>
+    public bool IsFork => _forkBase >= 0;
+
+    /// <summary>
+    /// An arena for one more checking thread: it holds every term of this arena under the same
+    /// id, and the terms made in it are its own.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The fork shares this arena's node blocks and its main intern table and never writes
+    /// either: its own terms start at the next block boundary and are interned in its own
+    /// scratch table, exactly as the terms a declaration makes after a mark are. So a term
+    /// equal to one of this arena's is found in the shared table and has this arena's id, and
+    /// any other term is the fork's alone. The small side tables (universe lists, literals)
+    /// are copied, and <paramref name="levels"/> must be a copy of this arena's levels
+    /// (<see cref="LevelArena.Clone"/>) that no other thread uses.
+    /// </para>
+    /// <para>
+    /// What makes sharing safe is that this arena is frozen (<see cref="Freeze"/>) for as long
+    /// as a fork is in use: the shared arrays are then read by every thread and written by
+    /// none. A fork starts a thread's work after the freeze, so the thread sees every shared
+    /// write. A fork can take a mark and roll back to it, and nothing else: it cannot keep
+    /// the terms made since a mark, because they would have to enter the shared table.
+    /// </para>
+    /// </remarks>
+    public ExprArena Fork(LevelArena levels)
+    {
+        ArgumentNullException.ThrowIfNull(levels);
+        if (!_frozen)
+            throw new InvalidOperationException("Only a frozen arena can be forked.");
+        if (levels.Count != _levels.Count || ReferenceEquals(levels, _levels))
+            throw new ArgumentException("A fork needs its own copy of this arena's levels.", nameof(levels));
+        return new ExprArena(this, levels);
+    }
+
+    /// <summary>Adds the work counters of a fork to this arena's, for a report of the whole run.</summary>
+    public void AddCounters(ExprArena fork)
+    {
+        ArgumentNullException.ThrowIfNull(fork);
+        ProbeCalls += fork.ProbeCalls;
+        ProbeSteps += fork.ProbeSteps;
+        InternLevelListCalls += fork.InternLevelListCalls;
+        BlocksAllocated += fork.BlocksAllocated;
+        BlocksReused += fork.BlocksReused;
+        InternResizes += fork.InternResizes;
+    }
+
+    private void RequireWritable()
+    {
+        if (_frozen)
+            throw new InvalidOperationException(
+                "The term arena is frozen while other threads read it; nothing can be added or removed.");
+    }
+
+    private void RequireOwnMainTable()
+    {
+        if (_forkBase >= 0)
+            throw new InvalidOperationException(
+                "A forked arena cannot change the main intern table: it belongs to the arena it was forked from.");
     }
 
     public int Count => _count;
@@ -476,7 +607,10 @@ public sealed class ExprArena
         if (IsNamedBinder(n.Tag)) return new NameId((int)n.C);
         if (n.Tag is not ExprKind.LetE)
             throw new InvalidOperationException($"Expression of kind {n.Tag} has no binder name.");
-        return _binderNames.TryGetValue(e.Value, out NameId name) ? name : NameId.Anonymous;
+        if (_binderNames.TryGetValue(e.Value, out NameId name)) return name;
+        return _baseBinderNames is not null && _baseBinderNames.TryGetValue(e.Value, out name)
+            ? name
+            : NameId.Anonymous;
     }
 
     private ref readonly Node Field(ExprId e, ExprKind expected)
@@ -526,6 +660,7 @@ public sealed class ExprArena
         var key = new LiteralKey(v.Kind, v.IsBig, v.Small, v.Big, v.Str);
         if (!_literalIntern.TryGetValue(key, out uint idx))
         {
+            RequireWritable();
             idx = (uint)_literals.Count;
             _literals.Add(v);
             _literalIntern.Add(key, idx);
@@ -608,6 +743,7 @@ public sealed class ExprArena
             }
 
             created = true;
+            RequireWritable();
 
             // The main table must be able to take every scratch entry, should a later mark
             // move them there, so the bound is on the two together.
@@ -626,6 +762,8 @@ public sealed class ExprArena
         }
 
         created = true;
+        RequireWritable();
+        RequireOwnMainTable();
 
         // Checked before anything is appended, so that a full table leaves the arena exactly as
         // it was: every id still names its term and every probe still ends.
@@ -717,6 +855,7 @@ public sealed class ExprArena
     /// </remarks>
     private void RebuildInternFrom(int keep)
     {
+        RequireOwnMainTable();
         int targetSlots = InternSlotsFor(keep);
         if (_internSlots.Length > (long)targetSlots * 4)
         {
@@ -742,6 +881,7 @@ public sealed class ExprArena
 
     private void GrowIntern()
     {
+        RequireOwnMainTable();
         _internSlots = Rehashed(_internSlots, GrownInternSlots(_internSlots.Length));
         _internMask = (uint)_internSlots.Length - 1;
         InternResizes++;
@@ -778,6 +918,7 @@ public sealed class ExprArena
     /// </remarks>
     private void SealScratch()
     {
+        RequireOwnMainTable();
         if ((long)_internCount + _scratchCount >= _maxInternSlots - 1)
             throw InternTableFull();
 
@@ -1045,6 +1186,7 @@ public sealed class ExprArena
     /// </remarks>
     public ArenaMark Mark()
     {
+        RequireWritable();
         if (_scratchFrom >= 0 && _scratchCount > 0) SealScratch();
         _scratchFrom = _count;
         return new(_count, _literals.Count, _levelListStart.Count, _levelPool.Count);
@@ -1124,6 +1266,10 @@ public sealed class ExprArena
         if (mark.Nodes > _count || mark.Literals > _literals.Count
             || mark.LevelLists > _levelListStart.Count || mark.LevelPool > _levelPool.Count)
             throw new ArgumentOutOfRangeException(nameof(mark), "Mark is ahead of the arena.");
+        RequireWritable();
+        if (mark.Nodes < _forkBase)
+            throw new ArgumentOutOfRangeException(nameof(mark),
+                "A forked arena cannot roll back into the arena it was forked from.");
 
         // Intern entries first, while the nodes they describe can still be read. Hash-consing
         // guarantees each node owns exactly one slot: a term structurally equal to an earlier
@@ -1431,6 +1577,8 @@ public sealed class ExprArena
             _levelListIntern.GetAlternateLookup<ReadOnlySpan<LevelId>>();
         if (lookup.TryGetValue(levels, out uint existing))
             return existing;
+
+        RequireWritable();
 
         // The pool is a List, which holds at most Array.MaxLength elements: a bound of the runtime.
         // Checked here so that reaching it is a declined declaration, not an exception from List.
