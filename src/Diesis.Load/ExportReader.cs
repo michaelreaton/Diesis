@@ -4,6 +4,7 @@ using System.Buffers.Text;
 using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
+using System.Text;
 using System.Text.Json;
 using Diesis;
 
@@ -47,6 +48,13 @@ public sealed class ExportReaderOptions
     /// a small power of two to reach what a full table does.
     /// </summary>
     internal int? TermTableSlots { get; init; }
+
+    /// <summary>
+    /// Whether the six most common records are read directly from their bytes when a line has
+    /// exactly the writer's layout (<c>ExportReader.TryReadPlain</c>). Tests turn it off to
+    /// read the same file through the general reader alone and compare.
+    /// </summary>
+    internal bool ReadPlainRecords { get; init; } = true;
 
     /// <summary>Format versions this reader has been validated against real output for.</summary>
     public static readonly string[] SupportedFormatVersions = ["3.1.0"];
@@ -172,7 +180,14 @@ public sealed class ExportReader
 
     private void ParseLineCore(ReadOnlySpan<byte> line)
     {
-        if (TryReadApplication(line)) return;
+        _plainLevels.Clear();
+        if (_options.ReadPlainRecords && TryReadPlain(line, _plainLevels, out PlainRecord plain))
+        {
+            PlainRecords++;
+            ApplyPlain(in plain, _plainLevels,
+                plain.Kind == PlainKind.NameStr ? Encoding.ASCII.GetString(line.Slice(plain.B, plain.C)) : null);
+            return;
+        }
 
         var r = new Utf8JsonReader(line, isFinalBlock: true, state: default);
 
@@ -209,19 +224,255 @@ public sealed class ExportReader
             throw Error(ExportErrorCode.MalformedJson, "Bytes follow the record on its line.");
     }
 
-    private bool TryReadApplication(ReadOnlySpan<byte> line)
-    {
-        // Applications dominate the term table. A record with precisely the writer's layout
-        // has one payload and one index by construction, so it needs no discriminator scan.
-        // All other records go through the general reader.
-        if (!TryReadIndex(ref line, "{\"app\":{\"arg\":"u8, out int arg)
-            || !TryReadIndex(ref line, ",\"fn\":"u8, out int fn)
-            || !TryReadIndex(ref line, "},\"ie\":"u8, out int index)
-            || !line.SequenceEqual("}"u8))
-            return false;
+    // ---- records in the writer's own layout ------------------------------
 
-        DefineExpr(index, _exprs.App(ResolveExpr(fn), ResolveExpr(arg)));
+    /// <summary>The kinds of record <see cref="TryReadPlain"/> reads.</summary>
+    internal enum PlainKind : byte { None, App, Lam, Forall, Const, NameStr, NameNum }
+
+    /// <summary>
+    /// A record read from a line that has exactly the layout lean4export writes for its kind:
+    /// the numbers the line states, not yet looked up in any table.
+    /// </summary>
+    /// <remarks>
+    /// <c>Index</c> is the table index the record defines. For an application <c>A</c> is the
+    /// function and <c>B</c> the argument. For a binder <c>A</c> is the name, <c>B</c> the
+    /// type and <c>C</c> the body. For a constant <c>A</c> is the name, and its universe
+    /// arguments are the <c>C</c> numbers from position <c>B</c> of the list the reader was
+    /// given. For a name <c>A</c> is the prefix; a string component is the <c>C</c> bytes at
+    /// offset <c>B</c> of the line, a numeric one is <c>Num</c>.
+    /// </remarks>
+    internal struct PlainRecord
+    {
+        public PlainKind Kind;
+        public BinderInfo Binder;
+        public int Index;
+        public int A;
+        public int B;
+        public int C;
+        public long Num;
+    }
+
+    private readonly List<int> _plainLevels = [];
+
+    /// <summary>How many lines <see cref="TryReadPlain"/> read, for tests of its coverage.</summary>
+    internal long PlainRecords { get; private set; }
+
+    /// <summary>How many lines were read, empty ones included.</summary>
+    internal long Lines => _line;
+
+    /// <summary>
+    /// Reads a line that is, byte for byte, one of the six records that make up almost all of
+    /// an export, in the layout the exporter writes: an application, a lambda, a pi, a
+    /// constant, and the two kinds of name component. False for every other line, which the
+    /// general reader then reads; nothing about the line has been decided.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// These are 99 of 100 lines of a library. Each has one payload and one index by
+    /// construction, so it needs no scan for the record kind and no JSON reader: on the first
+    /// 100,000 declarations of Mathlib the fifth of the lines that are not applications took
+    /// nearly half of the reading time through the general reader.
+    /// </para>
+    /// <para>
+    /// A line is taken here only when the general reader would read the same record from it.
+    /// Numbers are plain decimal digits with no sign, no leading zero and no fraction, within
+    /// the range the general reader accepts. A name's text is taken only when it is printable
+    /// ASCII with no quote and no backslash, so that its bytes are its characters. Anything
+    /// else, down to a space or a carriage return, makes the line the general reader's. This
+    /// method reads no table and changes nothing, so it can run on any thread.
+    /// </para>
+    /// </remarks>
+    internal static bool TryReadPlain(ReadOnlySpan<byte> line, List<int> levels, out PlainRecord record)
+    {
+        record = default;
+        if (line.Length < 4 || line[0] != (byte)'{' || line[1] != (byte)'"') return false;
+
+        switch (line[2])
+        {
+            case (byte)'a':
+                if (!TryReadIndex(ref line, "{\"app\":{\"arg\":"u8, out record.B)
+                    || !TryReadIndex(ref line, ",\"fn\":"u8, out record.A)
+                    || !TryReadIndex(ref line, "},\"ie\":"u8, out record.Index)
+                    || !line.SequenceEqual("}"u8))
+                    return false;
+                record.Kind = PlainKind.App;
+                return true;
+
+            case (byte)'f':
+                if (!TryReadBinder(ref line, "{\"forallE\":{\"binderInfo\":\""u8, ref record)
+                    || !TryReadIndex(ref line, ",\"ie\":"u8, out record.Index)
+                    || !line.SequenceEqual("}"u8))
+                    return false;
+                record.Kind = PlainKind.Forall;
+                return true;
+
+            case (byte)'c':
+            {
+                if (!TryReadIndex(ref line, "{\"const\":{\"name\":"u8, out record.A)
+                    || !line.StartsWith(",\"us\":["u8))
+                    return false;
+                line = line[",\"us\":[".Length..];
+
+                int first = levels.Count;
+                if (line.Length > 0 && line[0] != (byte)']')
+                {
+                    while (true)
+                    {
+                        if (!TryReadIndex(ref line, default, out int level) || line.Length == 0)
+                        {
+                            levels.RemoveRange(first, levels.Count - first);
+                            return false;
+                        }
+
+                        levels.Add(level);
+                        if (line[0] != (byte)',') break;
+                        line = line[1..];
+                    }
+                }
+
+                if (!TryReadIndex(ref line, "]},\"ie\":"u8, out record.Index) || !line.SequenceEqual("}"u8))
+                {
+                    levels.RemoveRange(first, levels.Count - first);
+                    return false;
+                }
+
+                record.B = first;
+                record.C = levels.Count - first;
+                record.Kind = PlainKind.Const;
+                return true;
+            }
+
+            case (byte)'i' when line[3] == (byte)'e':
+                if (!TryReadIndex(ref line, "{\"ie\":"u8, out record.Index)
+                    || !TryReadBinder(ref line, ",\"lam\":{\"binderInfo\":\""u8, ref record)
+                    || !line.SequenceEqual("}"u8))
+                    return false;
+                record.Kind = PlainKind.Lam;
+                return true;
+
+            case (byte)'i' when line[3] == (byte)'n':
+            {
+                int length = line.Length;
+                if (!TryReadIndex(ref line, "{\"in\":"u8, out record.Index)) return false;
+
+                if (TryReadIndex(ref line, ",\"str\":{\"pre\":"u8, out record.A))
+                {
+                    if (!line.StartsWith(",\"str\":\""u8)) return false;
+                    line = line[",\"str\":\"".Length..];
+
+                    int end = 0;
+                    while (end < line.Length && line[end] is >= 0x20 and < 0x7F and not (byte)'"' and not (byte)'\\')
+                        end++;
+                    if (!line[end..].SequenceEqual("\"}}"u8)) return false;
+
+                    record.B = length - line.Length;
+                    record.C = end;
+                    record.Kind = PlainKind.NameStr;
+                    return true;
+                }
+
+                if (!line.StartsWith(",\"num\":{\"i\":"u8)) return false;
+                ReadOnlySpan<byte> digits = line[",\"num\":{\"i\":".Length..];
+                if (digits.IsEmpty || digits[0] is < (byte)'0' or > (byte)'9'
+                    || !Utf8Parser.TryParse(digits, out record.Num, out int consumed)
+                    || (digits[0] == (byte)'0' && consumed != 1))
+                    return false;
+                line = digits[consumed..];
+                if (!TryReadIndex(ref line, ",\"pre\":"u8, out record.A) || !line.SequenceEqual("}}"u8))
+                    return false;
+                record.Kind = PlainKind.NameNum;
+                return true;
+            }
+
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Reads a binder's payload after <paramref name="prefix"/>, up to and including the brace
+    /// that closes it: the annotation, the body, the name and the type, in the writer's order.
+    /// </summary>
+    private static bool TryReadBinder(ref ReadOnlySpan<byte> line, ReadOnlySpan<byte> prefix, ref PlainRecord record)
+    {
+        if (!line.StartsWith(prefix)) return false;
+        line = line[prefix.Length..];
+
+        if (line.StartsWith("default"u8)) { record.Binder = BinderInfo.Default; line = line[7..]; }
+        else if (line.StartsWith("implicit"u8)) { record.Binder = BinderInfo.Implicit; line = line[8..]; }
+        else if (line.StartsWith("instImplicit"u8)) { record.Binder = BinderInfo.InstImplicit; line = line[12..]; }
+        else if (line.StartsWith("strictImplicit"u8)) { record.Binder = BinderInfo.StrictImplicit; line = line[14..]; }
+        else return false;
+
+        if (!TryReadIndex(ref line, "\",\"body\":"u8, out record.C)
+            || !TryReadIndex(ref line, ",\"name\":"u8, out record.A)
+            || !TryReadIndex(ref line, ",\"type\":"u8, out record.B)
+            || line.Length == 0 || line[0] != (byte)'}')
+            return false;
+        line = line[1..];
         return true;
+    }
+
+    /// <summary>
+    /// Enters a record <see cref="TryReadPlain"/> read into the tables: every reference is
+    /// looked up and every index checked, in the order the general reader does both for the
+    /// same line, so that a record that is wrong is refused with the same error.
+    /// </summary>
+    private void ApplyPlain(in PlainRecord record, List<int> levels, string? text)
+    {
+        switch (record.Kind)
+        {
+            case PlainKind.App:
+                DefineExpr(record.Index, _exprs.App(ResolveExpr(record.A), ResolveExpr(record.B)));
+                break;
+
+            case PlainKind.Lam:
+                DefineExpr(record.Index,
+                    _exprs.Lam(ResolveName(record.A), ResolveExpr(record.B), ResolveExpr(record.C), record.Binder));
+                break;
+
+            case PlainKind.Forall:
+                DefineExpr(record.Index,
+                    _exprs.Forall(ResolveName(record.A), ResolveExpr(record.B), ResolveExpr(record.C), record.Binder));
+                break;
+
+            case PlainKind.Const:
+            {
+                // The universe arguments are looked up as they are read, before the name.
+                LevelId[] rented = ArrayPool<LevelId>.Shared.Rent(record.C);
+                try
+                {
+                    for (int i = 0; i < record.C; i++)
+                        rented[i] = ResolveLevel(levels[record.B + i]);
+                    DefineExpr(record.Index, _exprs.Const(ResolveName(record.A), rented.AsSpan(0, record.C)));
+                }
+                finally
+                {
+                    ArrayPool<LevelId>.Shared.Return(rented);
+                }
+
+                break;
+            }
+
+            case PlainKind.NameStr:
+            {
+                CheckIndex(record.Index, _nameTable, "name");
+                NameId prefix = ResolveName(record.A);
+                _nameTable.Define(record.Index, _names.Str(prefix, text!));
+                break;
+            }
+
+            case PlainKind.NameNum:
+            {
+                CheckIndex(record.Index, _nameTable, "name");
+                NameId prefix = ResolveName(record.A);
+                _nameTable.Define(record.Index, _names.Num(prefix, record.Num));
+                break;
+            }
+
+            default:
+                throw new InvalidOperationException("No record was read.");
+        }
     }
 
     private static bool TryReadIndex(ref ReadOnlySpan<byte> line, ReadOnlySpan<byte> prefix, out int index)

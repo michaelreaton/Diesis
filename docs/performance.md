@@ -760,3 +760,40 @@ Tried and dropped while building it:
   made the one-thread path 5 to 10% slower (`Init` 79.2 → 89.9 s CPU for the same tree with
   shared and with per-thread fields). The counters are now fields of one per-thread object
   read once where a traversal starts, which costs nothing measurable.
+
+### Reading the common records directly
+
+Reading is one thread's work and, once checking is spread over eight threads, a quarter of the
+wall time of Mathlib. Its 721,845 declarations are 107 million term records and 4.3 million
+name records, and all but about 1% of the lines of an export are of six kinds: an application
+(78.5% of the prefix's lines), a lambda (8.0%), a function type (5.6%), a string name and a
+number name (4.9% together) and a constant (2.0%). The application already had a reader of its
+own; the other five went through the general JSON reader. Each of the six is now read straight
+from its bytes when the line has exactly the layout `lean4export` writes (property order,
+no spaces, digits without a sign or a leading zero, a name of printable ASCII with nothing
+escaped). Any other line goes to the general reader as before, so a record written another
+way is read as it always was, and the direct readers resolve references and report errors in
+the same order with the same codes.
+
+Loading only (the file is read, one declaration is checked, the run stops), base against this
+change, one core each on NUMA node 0, started together:
+
+| Export | Load | Read s, base → after | CPU s, base → after | Peak RSS KiB, base → after |
+|---|---|---:|---:|---:|
+| Full Mathlib | 107–116 | 195.5 → 162.6 | 188.8 → 155.1 | 5,038,376 → 4,784,088 |
+| Full Mathlib, sides swapped | 113–127 | 178.0 → 147.9 | 181.1 → 134.5 | 5,196,276 → 4,784,140 |
+| Mathlib prefix | — | 22.1 → 18.9 | | |
+| Mathlib prefix, sides swapped | — | 23.8 → 14.9 | | |
+
+The counts of terms, names and levels and the intern probe steps (311,077,249 on Mathlib) are
+identical. A first version of the binder readers consumed one brace too many and so never
+matched; every lambda and function type fell through to the general reader, correctly and
+with no gain (23.8 → 22.0 s and, swapped, 20.6 → 21.6 s). A test now requires that more than
+95% of the lines of Lean's core prelude are read directly.
+
+Where the rest of the reading goes was measured with throwaway builds on the prefix, whose
+reading took 22.8 s in that run: splitting the file into lines alone 1.6 s; splitting and
+parsing every record 3.2 s; everything except making the application, lambda, function-type
+and constant terms 12.9 s. So parsing is a seventh of the reading and making terms most of
+it: the hash-consing table and the index tables, at addresses memory cannot predict. Parsing
+on other threads could save little, and was not built.
