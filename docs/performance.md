@@ -1468,3 +1468,57 @@ how the work itself is done. In the order of what the evidence says each is wort
    Not measured.
 6. The profile's small items: `CheckLevelParamsDeclared` 2.5% (a walk over every declaration's
    whole type and value), reading the clock 0.7%.
+
+## 12 December 2026 — the same two changes, measured again
+
+Head `6b4a63d` (the code of `3bb78fb`; the build `bin-z31`) beside `67966fb` (`bin-z30`) and
+the base `334b12d`, all of Mathlib. Started together at 16:20: on one thread two pairs of the
+two builds on four cores of NUMA node 0, the builds on opposite sides in the second pair, and
+the base on a fifth core; on eight threads one pair on node 1. When that pair had ended, the
+same with the cores exchanged, and then the head on sixteen threads; the runs on one thread
+went on beside all of them. 16 GiB each. Every run is accepted and every line of its report
+about the file is the base's.
+
+The machine was more than busy: a one-minute load of 135 to 241, and the cores themselves
+shared with other work. A run on one thread got its core for about 63% of the time (2,123 s
+of CPU in 3,408 s), so the wall times are far above those of the sections before, and wall
+time is compared here only within a pair. CPU time is the steadier figure on one thread.
+
+| Build, threads | Wall s | Read s | Check s | CPU s | Peak RSS KiB |
+|---|---:|---:|---:|---:|---:|
+| Base `334b12d`, 1 | 5,822 | 265.1 | 5,555.3 | 3,903 | 6,882,952 |
+| `67966fb`, 1 | 3,408 | 146.4 | 3,257.2 | 2,123 | 5,235,696 |
+| `67966fb`, 1, the other pair | 3,437 | 128.8 | 3,305.8 | 2,125 | 5,229,812 |
+| Head, 1 | 2,483 | 177.3 | 2,303.3 | 1,574 | 5,249,908 |
+| Head, 1, the other pair | 2,482 | 154.8 | 2,325.2 | 1,593 | 5,303,524 |
+| `67966fb`, 8 | 1,088 | 178.5 | 907.1 | 2,160 | 5,825,484 |
+| Head, 8 | 844 | 139.3 | 702.8 | 2,520 | 5,867,096 |
+| `67966fb`, 8, cores exchanged | 1,176 | 204.3 | 969.1 | 4,287 | 6,243,328 |
+| Head, 8, cores exchanged | 1,004 | 199.4 | 798.0 | 2,563 | 5,999,880 |
+| Head, 16 | 758 | 169.9 | 584.9 | 3,852 | 6,440,132 |
+
+**One thread.** Checking fell 29.3% and 29.7% in the two pairs, wall time 27.1% and 27.8%, CPU
+25.9% and 25.0%. With the pair of the section before (30.9%, CPU 25.6%) that is three pairs,
+the builds on either side, that agree: a quarter of the CPU time, and somewhat more of the
+checking time. The work counters are the ones recorded there in every run (substitution visits
+7,483.8 M → 5,388.3 M, probe steps 4,892.5 M → 3,550.5 M; 5,921 runs, 708,773 declarations
+continuing one; early comparisons given up 139 → 64). Against the base `334b12d` beside it the
+head on one thread is 2.35 times as fast in wall time and 2.46 times in CPU time (`67966fb`:
+1.70 and 1.84 times). Peak memory is within 1.5% either way.
+
+**Eight threads**, where only the binder variables apply (4 runs of declarations, none
+continued): checking fell 22.5% in the first pair and 17.7% with the cores exchanged, wall
+time 22.4% and 14.6%; substitution visits 7,606 M → 6,331 M (16.8% fewer) and probe steps
+5,189 M → 4,517 M. The first pass took 133.4 and 138.2 s against 164.8 and 165.4 s. The CPU
+times of these four runs do not say anything: 2,160 and 4,287 s for the same build doing the
+same work, and the head's 2,520 s above the first of them with a sixth less work. Voluntary
+context switches went the same way (66,459 and 767,285 for `67966fb`; 548,416 and 300,559 for
+the head). Threads that wait for one another on a machine this loaded are counted as busy;
+what they wait for was not found out. Against the base beside them the head on eight threads
+is 6.9 times as fast end to end in the first pair and 5.8 times with the cores exchanged,
+`67966fb` 5.4 and 5.0 times, and the head on sixteen threads 7.7 times. The earlier table had
+7.0 times for `11cb8eb` on eight threads on a machine that left the short runs more of their
+cores, so these ratios are not to be set beside that one: the pairs are what was measured.
+
+The Arena's 269 tests on the head's build have the base's status test for test, on one thread
+and with `DIESIS_JOBS=4` (four and one at a time on four cores, 900 seconds each).
