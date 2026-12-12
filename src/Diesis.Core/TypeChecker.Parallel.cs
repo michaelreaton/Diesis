@@ -601,6 +601,7 @@ public sealed partial class TypeChecker
         UseInferOnly = parent.UseInferOnly;
         UseWhnfCoreCache = parent.UseWhnfCoreCache;
         UseConstLevelCache = parent.UseConstLevelCache;
+        UseScopedLocals = parent.UseScopedLocals;
     }
 
     /// <summary>
@@ -630,6 +631,7 @@ public sealed partial class TypeChecker
         ConstTypeCacheHits += fork.ConstTypeCacheHits;
         KeptTypeHits += fork.KeptTypeHits;
         KeptEqualityHits += fork.KeptEqualityHits;
+        ScopedLocalReuses += fork.ScopedLocalReuses;
         InferOnlyCacheHits += fork.InferOnlyCacheHits;
         InferOnlyCacheMisses += fork.InferOnlyCacheMisses;
         AllocEnsureSort += fork.AllocEnsureSort;

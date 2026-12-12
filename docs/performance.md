@@ -1207,3 +1207,68 @@ threads are above those recorded at `870c528` (24 to 172 s). The rounds of the r
 them now and the load was higher, and the two sets were not run together, so the difference
 is not a measurement of either. The same holds for reachability on one thread against its
 base.
+
+## 12 December 2026 — a binder keeps its variable
+
+Base `67966fb`, one checking thread. A separate pass, started from the question of what the
+fastest sound checker would do, not from the profile: it would never build a term it does not
+have to look at, and would never compute the same judgment twice. The public checkers that
+retire a twentieth to a thirtieth of the instructions of Lean's own kernel on Mathlib do both:
+they reduce with closures instead of substituting, and they keep what they have computed for
+as long as the terms it is about exist. Diesis substitutes, and it forgot almost everything
+at the end of each declaration and, under a binder, at every entry. This section and the next
+are about the forgetting.
+
+**Where the substitution visits are.** A throwaway build counted the visits by the place that
+asked for the substitution, on the base, one thread:
+
+| Substitution for | `Init`, M visits | Mathlib prefix, M visits |
+|---|---:|---:|
+| Beta reduction in weak head normal form | 232.6 | 301.7 |
+| The result type of an application (inference) | 24.5 | 152.8 |
+| The domain an argument is checked against (inference) | 30.0 | 112.7 |
+| Opening the body of a `fun` (inference) | 37.7 | 83.7 |
+| Abstracting the type of a `fun`'s body | 4.9 | 49.9 |
+| Opening the two sides of a comparison of binders | 5.8 | 40.1 |
+| Opening the body and domains of a function type | 4.8 | 30.5 |
+| Opening and abstracting the domains of a `fun` | 4.3 | 25.0 |
+| `let` (reduction and inference) | 1.9 | 10.6 |
+| The field type of a projection | 0.1 | 2.8 |
+| Elsewhere (inductive checks, eta, recursor rules) | 0.8 | 8.9 |
+| All | 347.4 | 818.7 |
+
+On the prefix 28% of the visits open a binder or close one again, and the comparison
+of binders alone entered 1.11 million binders, 0.53 million of them at a depth and with a
+type it had entered before. Each entry made a new free variable, so the opened body was a term
+the checker had never seen, and so was everything in it: no memo could answer, and the work
+under the binder was done again in full.
+
+**The change.** A binder entered by inference (a `fun`, a function type) or by the comparison
+of two binders is given the variable it had the last time it was entered in the same place
+with the same type: under the same outer variable, with the same term as its domain
+([design](design.md), section 2, with the argument for why no two open binders share a
+variable and why a memo's answer holds for every later entry). The opened body is then the
+same term as before, and the memos of types, weak head normal forms and equalities answer for
+it. `DIESIS_SCOPEDLOCALS=0` gives the old behaviour.
+
+Each pair started together on two physical cores of NUMA node 1, one core for each process,
+memory bound to the node, 16 GiB each; core numbers in base, candidate order. Check excludes
+reading. CPU is user plus system time of the whole process. The one-minute load was 58 to 94.
+
+| Input | Cores | Check s, base → after | Read s | CPU s, base → after | Steps, base → after | Substitution visits, base → after | Peak RSS KiB, base → after |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Mathlib prefix | 24, 28 | 215.4 → 184.5 | 16.4, 16.3 | 234.5 → 203.8 | 187,768,180 → 171,041,925 | 818,667,583 → 699,725,188 | 748,752 → 750,596 |
+| Mathlib prefix | 28, 24 | 209.3 → 184.9 | 15.0, 12.3 | 227.5 → 200.7 | the same | the same | 870,972 → 867,472 |
+| `Init` | 17, 31 | 76.8 → 75.7 | 7.1, 7.3 | 86.7 → 86.0 | 55,312,675 → 53,855,252 | 347,417,552 → 337,742,967 | 396,484 → 395,560 |
+| `Init` | 31, 17 | 70.9 → 72.5 | 6.2, 6.2 | 79.9 → 81.6 | the same | the same | 396,776 → 395,680 |
+
+On the prefix checking fell 13.0% over the two pairs (424.7 → 369.4 s) and CPU 12.4%; steps
+fell 8.9%, substitution visits 14.5% and intern probe steps 10.2% (589.8 M → 529.9 M).
+1,925,208 binders were entered with the variable of an earlier entry. The early comparisons
+of arguments went from 1,935,734 to 1,468,520 and the ones given up from 9 to 3: the
+comparisons that are no longer made were of terms now found in a memo. On `Init` the work fell
+by 2.6 to 2.8% and the time did not move (147.7 → 148.2 s over the two pairs): 510,932 binders
+reused a variable, but `Init`'s visits are in beta reduction, which this does not touch. All
+eight runs are accepted with the base's results, and `Init` with the counts of the reference
+run (57,938 checked, 0 failed, 604 recursors identical and 3 definitionally equal, 24 of 24
+built-ins).

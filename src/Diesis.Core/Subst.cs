@@ -218,9 +218,10 @@ public static class Subst
         // The second half is what makes it cheap. `!HasFVar` cannot tell which variables a
         // subterm holds, so a term mentioning any free variable was entered even when it
         // mentioned none of the targets — measured at 0.03% productive over the corpus, 6.9
-        // billion nodes walked for 2 million rewrites. Free variables are numbered in the order
-        // binders are entered, so a subtree whose largest id is below the smallest target cannot
-        // contain a target and is rejected without being entered.
+        // billion nodes walked for 2 million rewrites. A subtree whose largest id is below the
+        // smallest target cannot contain a target and is rejected without being entered; and
+        // free variables are numbered in the order binders are first entered, a binder after
+        // the ones around it, so that is what the terms from outside the targets' binders are.
         public bool Skip(ExprArena a, ExprId e, int depth)
             => !a.HasFVar(e) || a.MaxFVarPlus1(e) <= minFVar;
 

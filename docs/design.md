@@ -54,8 +54,41 @@ This is a complete decision procedure for level inequality. Lean's kernel uses a
 normal-form comparison, so Diesis can accept a universe equation that Lean rejects. We have not
 measured how often that happens in practice.
 
-**Locals.** The checker is locally nameless. Entering a binder allocates a fresh free variable whose
-type is stored in a per-declaration list. Free variable ids only grow within one declaration.
+**Locals.** The checker is locally nameless. Entering a binder opens its body with a free variable
+whose type is stored in a per-declaration list. Free variable ids only grow within one declaration.
+
+Inference of a function or a function type and the comparison of two binders leave a binder before
+they return, and they give a binder the variable it had the last time it was entered *in the same
+place with the same type*. The place is the variable of the binder entered just outside it (none,
+for an outermost binder); the type is the binder's domain opened with the variables outside it, as
+a term id. A table from that pair to a variable id is kept for the declaration, next to the list of
+types. A proof term enters the same binders again and again: the two sides of an equation, the
+arguments of two applications of one lemma, a `fun` whose type is being inferred and then compared.
+With a new variable for every entry, each entry made the body a new term, and every memo of section
+3 missed on it and on everything in it. Now the body is the same term and the memos answer.
+
+This cannot make the checker accept more, for two reasons that are tested one fault each
+(`ScopedLocalTests`).
+
+- *Two binders that are open at once never have the same variable.* The open ones are nested, and a
+  variable's key holds the variable of the binder outside it. A variable is created only after the
+  one in its key exists, so its id is larger; along the chain of open binders the ids strictly
+  increase, and no id occurs twice. This holds whatever is entered or left in between. The
+  variables that the inductive checks and the built-in validations create are not in the table and
+  are given to nothing else.
+- *A memo's answer about a term with such a variable holds every time the variable is given out
+  again.* Every answer (a type, a weak head normal form, an equality) is a statement about terms
+  under the types of their free variables, of the variables in those types, and so on. A variable's
+  id fixes all of these: its key holds its type, and the types of the variables in that type were
+  fixed the same way when they were made. Nothing else about a binder reaches the checker: names
+  and binder annotations are not read by any rule. So the statement found during one entry is
+  exactly the statement the other entry would compute.
+
+The table is emptied together with the list of types and the memos, before the arena is rolled
+back, so no key outlives the term id it holds. Abstraction still skips a subterm whose largest
+variable is below the ones it abstracts; a binder's variable is still larger than those of the
+binders around it, which is why the key is the outer variable and not the depth.
+`DIESIS_SCOPEDLOCALS=0` gives every entry a new variable, as before.
 
 **Substitution.** `Subst` implements instantiation of one, two or many bound variables, lifting, and
 abstraction of free variables as one generic traversal with explicit work and result stacks. It does
@@ -490,6 +523,7 @@ and none is needed for a normal run.
 | `DIESIS_INFERONLY=0` | Inference inside reduction and equality checks arguments too | Lean's unchecked inference |
 | `DIESIS_WHNFCORECACHE=0` | Do not cache reduction without delta | Cached |
 | `DIESIS_CLCACHE=0` | Do not cache a constant's value at its universe arguments | Cached |
+| `DIESIS_SCOPEDLOCALS=0` | A new free variable every time a binder is entered (section 2, Locals) | The variable of the last entry in the same place with the same type |
 | `DIESIS_NOPOOL` | Set: allocate substitution stacks per call instead of pooling them | Pooled |
 
 The last four exist to measure what each of those mechanisms saves. The numeric ones refuse a

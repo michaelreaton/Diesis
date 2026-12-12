@@ -1094,6 +1094,12 @@ public static class CheckExport
             Console.WriteLine("  unfolding cache disabled (DIESIS_CLCACHE=0)");
         }
 
+        if (Environment.GetEnvironmentVariable("DIESIS_SCOPEDLOCALS") == "0")
+        {
+            tc.UseScopedLocals = false;
+            Console.WriteLine("  a new variable for every binder entered (DIESIS_SCOPEDLOCALS=0)");
+        }
+
         var sharingProbe = new DeclarationSharingProbe(
             Environment.GetEnvironmentVariable("DIESIS_SHARING") ?? "",
             Console.Out);
@@ -1837,6 +1843,7 @@ public static class CheckExport
         long oT = tc.InferOnlyCacheHits + tc.InferOnlyCacheMisses;
         Console.WriteLine($"  CACHE: infer-only {tc.InferOnlyCacheHits:N0}/{oT:N0} " +
                           $"({(oT == 0 ? 0 : 100.0 * tc.InferOnlyCacheHits / oT):F1}% hit)");
+        Console.WriteLine($"  LOCALS: binders entered with the variable of an earlier entry {tc.ScopedLocalReuses:N0}");
         long cT = tc.WhnfCoreCacheHits + tc.WhnfCoreCacheMisses;
         Console.WriteLine($"  CACHE: whnf-core {tc.WhnfCoreCacheHits:N0}/{cT:N0} " +
                           $"({(cT == 0 ? 0 : 100.0 * tc.WhnfCoreCacheHits / cT):F1}% hit)");

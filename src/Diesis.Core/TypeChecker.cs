@@ -121,7 +121,9 @@ public readonly record struct CacheRetention(
 /// <remarks>
 /// Free variables are used for anything the checker has entered the binder of — the term
 /// representation is locally nameless — so inference under a binder instantiates the body
-/// with a fresh free variable, infers, and abstracts the result back.
+/// with a free variable, infers, and abstracts the result back. The variable is the one the
+/// binder had the last time it was entered in the same place with the same type
+/// (<see cref="PushScoped"/>).
 /// </remarks>
 public sealed partial class TypeChecker
 {
@@ -523,10 +525,94 @@ public sealed partial class TypeChecker
     // ---- local context ---------------------------------------------------
 
     /// <summary>Allocates a free variable standing for a binder the checker has entered.</summary>
+    /// <remarks>
+    /// Always a variable no term has named before. Inference and the comparison of binders,
+    /// which leave a binder before they return, use <see cref="PushScoped"/> instead.
+    /// </remarks>
     private ExprId PushLocal(ExprId type)
     {
         var id = (uint)_fvarTypes.Count;
         _fvarTypes.Add(type);
+        return _a.FVar(id);
+    }
+
+    /// <summary>
+    /// One past the id of the variable of the innermost binder that inference or a comparison
+    /// of binders is inside of at this moment, or zero when it is inside none.
+    /// </summary>
+    private uint _scopeTop;
+
+    /// <summary>
+    /// The variable that stands for a binder, by the binder it was entered under and its type:
+    /// <c>(_scopeTop at entry, type) → variable id</c>.
+    /// </summary>
+    private Dictionary<ulong, uint> _scopedLocals = [];
+
+    /// <summary>Binders entered that were given the variable of an earlier entry.</summary>
+    public long ScopedLocalReuses { get; private set; }
+
+    /// <summary>
+    /// Whether a binder entered again under the same binders and with the same type is given
+    /// the variable it had before (<see cref="PushScoped"/>). On by default; off
+    /// (<c>DIESIS_SCOPEDLOCALS=0</c>) gives every entry a new variable, which is what Diesis did
+    /// before, so the two can be compared inside one binary.
+    /// </summary>
+    public bool UseScopedLocals { get; set; } = true;
+
+    /// <summary>
+    /// The free variable for a binder that is entered now and left before the caller returns.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The variable is found by where the binder sits and what it binds: the variable of the
+    /// binder entered just outside it (<see cref="_scopeTop"/>) and its own type, which is a
+    /// term over the variables outside it. A binder entered a second time in the same place
+    /// with the same type gets the same variable, so the body opened with it is the same term
+    /// as the first time, and what was found about that term and its subterms (types, weak
+    /// head normal forms, equalities) is found in the caches. With a new variable for every
+    /// entry, as before, each entry made new terms and every cache missed. The caller restores
+    /// <see cref="_scopeTop"/> when it leaves the binder.
+    /// </para>
+    /// <para>
+    /// Why two binders that are open at the same time never share a variable: the binders
+    /// open at one moment are nested, each entered under the one before, and a variable's key
+    /// holds the variable of the binder outside it. Ids are given in the order of first entry,
+    /// so along the chain of open binders they strictly increase (a key can only be entered
+    /// after the variable in it exists), and two positions of one chain have different ids.
+    /// A variable made by <see cref="PushLocal"/> is in no key's result and so is no binder's
+    /// variable here.
+    /// </para>
+    /// <para>
+    /// Why giving the same variable to a later entry cannot mislead a cache. Every cached
+    /// answer is a statement about terms: a type, a reduct, an equality. What such a statement
+    /// rests on, besides the environment, is the type of each free variable in its terms, the
+    /// types of the variables in those types, and so on; and a variable's id fixes all of
+    /// that, because its key holds its type and, through the outer variable, the same for
+    /// every variable its type can mention. So a statement found during one entry holds
+    /// during any other entry that yields the same ids. Nothing but the type is read from a
+    /// variable (binder names and annotations are not part of a local), and the terms a check
+    /// has in hand mention only variables of binders that are open, since a result that
+    /// leaves a binder has had the binder's variable abstracted (a function type, a sort, a
+    /// truth value).
+    /// </para>
+    /// </remarks>
+    private ExprId PushScoped(ExprId type)
+    {
+        if (!UseScopedLocals) return PushLocal(type);
+
+        ulong key = ((ulong)_scopeTop << 32) | type.Value;
+        if (_scopedLocals.TryGetValue(key, out uint id))
+        {
+            ScopedLocalReuses++;
+        }
+        else
+        {
+            id = (uint)_fvarTypes.Count;
+            _fvarTypes.Add(type);
+            _scopedLocals.Add(key, id);
+        }
+
+        _scopeTop = id + 1;
         return _a.FVar(id);
     }
 
@@ -1498,24 +1584,33 @@ public sealed partial class TypeChecker
                 // and is quadratic in depth, the same defect as abstracting one at a time.
                 var locals = new List<ExprId>();
 
-                ExprId cur = e;
-                while (_a.Kind(cur) == ExprKind.Lam)
+                // The binders are left when the body's type has been abstracted, on every way
+                // out: a variable must not stay the innermost one after its binder is closed.
+                uint outerScope = _scopeTop;
+                ExprId result;
+                Span<uint> ids;
+                try
                 {
-                    ExprId dom = InstantiateRev(_a.BindingDomain(cur), locals);
-                    if (!inferOnly) EnsureSort(dom);
+                    ExprId cur = e;
+                    while (_a.Kind(cur) == ExprKind.Lam)
+                    {
+                        ExprId dom = InstantiateRev(_a.BindingDomain(cur), locals);
+                        if (!inferOnly) EnsureSort(dom);
 
-                    ExprId local = PushLocal(dom);
-                    names.Add(_a.BinderName(cur));
-                    domains.Add(dom);
-                    infos.Add(_a.Binder(cur));
-                    fvars.Add(_a.FVarId(local));
-                    locals.Add(local);
+                        ExprId local = PushScoped(dom);
+                        names.Add(_a.BinderName(cur));
+                        domains.Add(dom);
+                        infos.Add(_a.Binder(cur));
+                        fvars.Add(_a.FVarId(local));
+                        locals.Add(local);
 
-                    cur = _a.BindingBody(cur);
+                        cur = _a.BindingBody(cur);
+                    }
+
+                    ids = CollectionsMarshal.AsSpan(fvars);
+                    result = Subst.Abstract(_a, Infer(InstantiateRev(cur, locals), inferOnly), ids);
                 }
-
-                Span<uint> ids = CollectionsMarshal.AsSpan(fvars);
-                ExprId result = Subst.Abstract(_a, Infer(InstantiateRev(cur, locals), inferOnly), ids);
+                finally { _scopeTop = outerScope; }
 
                 // Each domain was instantiated with the free variables of the binders outside
                 // it, so it is abstracted against exactly that prefix — which is what the
@@ -1537,16 +1632,22 @@ public sealed partial class TypeChecker
                 var levels = new List<LevelId>();
                 var locals = new List<ExprId>();
 
-                ExprId cur = e;
-                while (_a.Kind(cur) == ExprKind.ForallE)
+                uint outerScope = _scopeTop;
+                LevelId level;
+                try
                 {
-                    ExprId dom = InstantiateRev(_a.BindingDomain(cur), locals);
-                    levels.Add(EnsureSort(dom, inferOnly));
-                    locals.Add(PushLocal(dom));
-                    cur = _a.BindingBody(cur);
-                }
+                    ExprId cur = e;
+                    while (_a.Kind(cur) == ExprKind.ForallE)
+                    {
+                        ExprId dom = InstantiateRev(_a.BindingDomain(cur), locals);
+                        levels.Add(EnsureSort(dom, inferOnly));
+                        locals.Add(PushScoped(dom));
+                        cur = _a.BindingBody(cur);
+                    }
 
-                LevelId level = EnsureSort(InstantiateRev(cur, locals), inferOnly);
+                    level = EnsureSort(InstantiateRev(cur, locals), inferOnly);
+                }
+                finally { _scopeTop = outerScope; }
 
                 // imax is what makes Prop impredicative: a forall landing in Prop stays in
                 // Prop no matter how large its domain. Folded outwards so the nesting matches
@@ -1729,21 +1830,26 @@ public sealed partial class TypeChecker
     {
         ExprKind kind = _a.Kind(x);
         var locals = new List<ExprId>();
-        do
+        uint outerScope = _scopeTop;
+        try
         {
-            if (x == y) return true;
+            do
+            {
+                if (x == y) return true;
 
-            ExprId dx = _a.BindingDomain(x), dy = _a.BindingDomain(y);
-            ExprId local = InstantiateRev(dx, locals);
-            if (dx != dy && !IsDefEq(local, InstantiateRev(dy, locals))) return false;
+                ExprId dx = _a.BindingDomain(x), dy = _a.BindingDomain(y);
+                ExprId local = InstantiateRev(dx, locals);
+                if (dx != dy && !IsDefEq(local, InstantiateRev(dy, locals))) return false;
 
-            locals.Add(PushLocal(local));
-            x = _a.BindingBody(x);
-            y = _a.BindingBody(y);
+                locals.Add(PushScoped(local));
+                x = _a.BindingBody(x);
+                y = _a.BindingBody(y);
+            }
+            while (_a.Kind(x) == kind && _a.Kind(y) == kind);
+
+            return x == y || IsDefEq(InstantiateRev(x, locals), InstantiateRev(y, locals));
         }
-        while (_a.Kind(x) == kind && _a.Kind(y) == kind);
-
-        return x == y || IsDefEq(InstantiateRev(x, locals), InstantiateRev(y, locals));
+        finally { _scopeTop = outerScope; }
     }
 
     private bool TryEtaExpand(ExprId e, out ExprId result)
@@ -2042,6 +2148,8 @@ public sealed partial class TypeChecker
         EmptyCache(ref _scratchConstTypes);
         if (_levelSubstMemo.Slots > LevelSubstMemoRetainedSlots) _levelSubstMemo = new TraversalMemo();
         _fvarTypes.Clear();
+        EmptyCache(ref _scopedLocals);
+        _scopeTop = 0;
         if (_fvarTypes.Capacity > LocalContextTrimThreshold)
             _fvarTypes.Capacity = LocalContextRetentionLimit;
         Subst.TrimRetainedPools();
