@@ -104,11 +104,29 @@ variable is below the ones it abstracts; a binder's variable is still larger tha
 binders around it, which is why the key is the outer variable and not the depth.
 `DIESIS_SCOPEDLOCALS=0` gives every entry a new variable, as before.
 
-**Substitution.** `Subst` implements instantiation of one, two or many bound variables, lifting, and
-abstraction of free variables as one generic traversal with explicit work and result stacks. It does
-not recurse on the CLR stack. A subterm is skipped when its loose range (for instantiation) or its
-largest free variable (for abstraction) shows there is nothing to do. After 4,096 node visits a
-traversal starts memoising on (node, depth) so that shared subterms are visited once.
+**Substitution.** Instantiation of one, two or many bound variables, lifting, and abstraction
+of free variables share one iterative traversal in `Subst`. It keeps a stack of unfinished
+parents. A frame holds the node id and depth at entry and the first two child results if
+already computed. A result is stored as its id plus one (always representable because ids are
+below an int-sized count). Zero is an empty slot. The last child needs no slot. It is in
+hand when the parent is rebuilt.
+
+The invariant on descent is that the frame has the results of exactly the preceding children
+in source order. The first child is the function, domain, let type or projected term. The
+second is the argument, binder body or let value. Only a let has a third child, its body.
+Only a binder body or let body adds one to the saved depth. Thus at each return the same
+map has been applied to each child at the same depth as in recursive substitution, and the
+same constructor is called with those children and the original annotations. A traversal
+starts with an empty stack. Each push overwrites the entire frame, including both empty
+result slots. An inner traversal to lift an argument has its own stack and memo, so it
+cannot disturb a suspended parent. This holds after an exception as well.
+
+A node whose loose range or largest free variable excludes every target needs no memo
+entry because the same test will always return that node. Other results, including lifted
+arguments, are memoised only once complete, by node and depth for this traversal alone.
+The memo starts empty by stamp, immediately for several arguments and after 4,096 visits
+otherwise. No frame or memo entry can be read by a subsequent substitution, even after
+rollback reuses a term id.
 
 **Scratch.** `AddDeclaration` marks the arena before checking and rolls back to the mark when the
 terms made above it are no longer wanted; the caches keyed by term id are emptied at the same

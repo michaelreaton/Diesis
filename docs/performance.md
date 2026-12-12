@@ -1559,3 +1559,78 @@ The core mattered more than the change for wall time. Summed process CPU fell 11
 the loading runs and 4.9% in the prefix pairs. The probe counts were unchanged, 226.799 M
 in the loading runs and 411.811 M on the prefix. All four prefix checks accepted with
 99.351 M steps and 574.273 M substitution visits.
+
+## 12 December 2026 — one stack of unfinished parents in substitution
+
+The interpreter can run a child immediately and deliver its result to its parent. A
+parent is pushed once. It stores the depth to restore and any child results needed for
+rebuilding. This removes the queue of visits to siblings and the stack of results,
+including the writes and reads for children that need no work. Merely changing the
+backing storage of the old stacks had been tried before. The order and the number
+of visits and rebuilds are the same. A skipped node needs no memo access. A lifted
+argument can still take a whole traversal, so its result is memoised.
+
+Mathlib prefix, one thread, the preceding change to the intern slots on both sides.
+Both processes started together, memory on node 0. CPU includes loading.
+
+| Cores | Read s | Check s | CPU s | Peak MiB |
+|---|---:|---:|---:|---:|
+| 8, 13 | 28.2 → 29.3 | 189.7 → 175.0 | 163.00 → 152.51 | 942 → 959 |
+| 13, 8 | 26.4 → 32.2 | 213.7 → 193.0 | 165.82 → 155.45 | 940 → 959 |
+
+All four accepted with 99.351 M steps, 574.273 M visits and 411.811 M probes.
+Summed CPU fell 6.3%. The optional sharing diagnostic now counts a revisit even
+when the memo answers it. The tests caught all five separate faults tried here,
+swapping application children, using the wrong depth after a binder, reusing filled
+slots, failing to memoise the lifted argument and omitting the depth increment in
+a product body.
+
+### Other ways to avoid the traversal
+
+A fresh sample of the starting build put 45.68% of samples in substitution including
+callees, 41.40% in its own code. On the same denominator 26.27 points came through
+inference and 16.86 through weak head reduction. Level instantiation accounted for
+19.11% including callees. The goal was to interpret an open expression once and
+supply many substitutions, ideally evaluating only the parts demanded by inference
+or head reduction.
+
+These prototypes are **discarded**. The timed tests are separate changes against
+the starting build on the Mathlib prefix, one pinned core each on node 0, started
+together then exchanged. CPU includes loading. Each pair accepted. Work counters
+alone are given for two instrumentation runs that had no simultaneous control.
+
+| Prototype | Check s, first pair | CPU s | Check s, exchanged | CPU s |
+|---|---:|---:|---:|---:|
+| Compile a substitution program on second use | 187.7 → 163.5 | 160.54 → 156.00 | 172.0 → 160.1 | 157.24 → 153.70 |
+| Share level substitutions within a run | 171.4 → 184.6 | 155.09 → 162.13 | 198.2 → 186.3 | 156.85 → 165.72 |
+| Match open domains against actual types | 183.1 → 169.2 | 159.25 → 152.76 | 181.4 → 163.3 | 155.39 → 148.71 |
+| Keep a separate result stack, omit leaf memo | 231.0 → 153.5 | 157.54 → 147.94 | 187.1 → 209.5 | 155.05 → 144.38 |
+| One stack, omit leaf memo | 179.7 → 155.5 | 159.54 → 149.58 | 170.5 → 150.2 | 162.00 → 148.51 |
+
+- A program for a root stored one instruction per open node and binder depth,
+  referring to closed children by id and open ones by register. It expired at the next
+  rollback. Recorded visits fell from 574.273 M to 431.142 M, but replay counts one
+  instruction per node and omits compilation. The 2.5% CPU saving did not pay for
+  a second substitution implementation. In a separate instrumented run, by 14.5 M
+  nontrivial instantiations 204.2 M visits had gone to first uses of a body and 160.2 M
+  to fifth or later uses. A first-use interpreter matters even with a good compiler.
+- Sharing level substitutions keyed by the node and an interned sequence of parameter
+  and level pairs cut level steps from 54.427 M to 40.407 M and total steps from
+  99.351 M to 85.346 M. The larger tables cost time and space. Peak MiB went from
+  942 to 1,272 and 941 to 1,226. Delaying the substitution would avoid constructing
+  parts that reduction never inspects, even for an instance seen only once.
+- An application-only structural comparison used the spine as the substitution, falling
+  back to ordinary instantiation and comparison at the first mismatch. It cut visits
+  to 528.650 M and probes to 392.860 M. Saving 4.2% CPU came with 47 to 49 MiB
+  extra peak memory and another path that could accept an argument. A separate attempt
+  checked lambdas directly against products with identical domains. Visits fell to
+  519.985 M (abstraction 69.597 M → 11.977 M), probes to 376.414 M, but steps rose
+  to 99.604 M. Neither additional checking path is in the kernel.
+- Reusing binder variables by type and the number of live variables of that type
+  reduced steps to 95.137 M and visits to 566.392 M. It lost the ordering of ids
+  that lets abstraction skip subtrees, raising abstraction visits to 92.344 M.
+- Both traversals without a leaf memo increased visits to 590.290 M. A shared variable
+  below a binder can require lifting a large open argument for each occurrence.
+  Keeping these results in the single stack version restored 574.273 M visits.
+  Before the change to intern slots, that version took 190.2 → 169.0 and
+  175.2 → 159.6 s checking, 162.18 → 153.88 and 160.11 → 144.96 s CPU.
