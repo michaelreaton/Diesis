@@ -1382,6 +1382,9 @@ public sealed class ExprArena
     /// </summary>
     public bool IsScratch(ExprId id) => _scratchFrom >= 0 && id.Value >= (uint)_scratchFrom;
 
+    /// <summary>Where the open mark is: the first id that is scratch. Negative when no mark is open.</summary>
+    public int ScratchStart => _scratchFrom;
+
     public bool IsLive(ExprId id, int epoch)
     {
         if (id.Value >= (uint)_count) return false;

@@ -480,12 +480,22 @@ public static class CheckExport
         long? SlowMilliseconds,
         long? TargetFuel,
         long? TargetWork,
-        long? EarlyArgumentSteps);
+        long? EarlyArgumentSteps,
+        long? RunTerms);
+
+    /// <summary>
+    /// The terms a run of declarations may leave for its next declaration, unless
+    /// <c>DIESIS_RUN_TERMS</c> says otherwise (<see cref="TypeChecker.RunTerms"/>). A bound on
+    /// memory, not on what is checked: measured beside 65,536, 16,777,216 and no bound in
+    /// docs/performance.md.
+    /// </summary>
+    internal const int DefaultRunTerms = 1 << 20;
 
     /// <summary>
     /// Reads the numeric switches: <c>DIESIS_FUEL</c>, <c>DIESIS_WORK</c>, <c>DIESIS_CACHE</c>,
     /// <c>DIESIS_LIMIT</c>, <c>DIESIS_SLOW</c>, <c>DIESIS_TARGET_FUEL</c>,
-    /// <c>DIESIS_TARGET_WORK</c> and <c>DIESIS_EARLY_ARGUMENT_STEPS</c>. Unset means the default.
+    /// <c>DIESIS_TARGET_WORK</c>, <c>DIESIS_EARLY_ARGUMENT_STEPS</c> and <c>DIESIS_RUN_TERMS</c>.
+    /// Unset means the default.
     /// A value that is set and is not a whole number in range is refused, because ignoring it
     /// would run without the setting the caller believes is in force.
     /// </summary>
@@ -512,7 +522,8 @@ public static class CheckExport
             Read("DIESIS_SLOW", 0, long.MaxValue),
             Read("DIESIS_TARGET_FUEL", 1, long.MaxValue),
             Read("DIESIS_TARGET_WORK", 1, long.MaxValue),
-            Read("DIESIS_EARLY_ARGUMENT_STEPS", 0, long.MaxValue));
+            Read("DIESIS_EARLY_ARGUMENT_STEPS", 0, long.MaxValue),
+            Read("DIESIS_RUN_TERMS", 0, int.MaxValue));
         return ok ? settings : null;
     }
 
@@ -1062,6 +1073,17 @@ public static class CheckExport
             Console.WriteLine(earlyValue == 0
                 ? "  arguments are not compared ahead of Lean's order of rules (DIESIS_EARLY_ARGUMENT_STEPS)"
                 : $"  steps per declaration for comparing arguments ahead of Lean's order of rules set to {earlyValue:N0} (DIESIS_EARLY_ARGUMENT_STEPS)");
+        }
+
+        // Consecutive declarations keep their terms and memos for one another up to this many
+        // terms (TypeChecker.RunTerms). It chooses what is remembered and no answer.
+        tc.RunTerms = DefaultRunTerms;
+        if (limits.RunTerms is long runValue)
+        {
+            tc.RunTerms = (int)runValue;
+            Console.WriteLine(runValue == 0
+                ? "  every declaration starts with empty memos (DIESIS_RUN_TERMS)"
+                : $"  terms a run of declarations may keep set to {runValue:N0} (DIESIS_RUN_TERMS)");
         }
 
         // Tracing drills into the two terms a failure reported, and rollback discards exactly
@@ -1844,6 +1866,8 @@ public static class CheckExport
         Console.WriteLine($"  CACHE: infer-only {tc.InferOnlyCacheHits:N0}/{oT:N0} " +
                           $"({(oT == 0 ? 0 : 100.0 * tc.InferOnlyCacheHits / oT):F1}% hit)");
         Console.WriteLine($"  LOCALS: binders entered with the variable of an earlier entry {tc.ScopedLocalReuses:N0}");
+        Console.WriteLine($"  RUNS: {tc.RunsOfDeclarations:N0} runs of declarations, " +
+                          $"{tc.DeclarationsContinuingARun:N0} declarations checked with the terms and memos of the ones before");
         long cT = tc.WhnfCoreCacheHits + tc.WhnfCoreCacheMisses;
         Console.WriteLine($"  CACHE: whnf-core {tc.WhnfCoreCacheHits:N0}/{cT:N0} " +
                           $"({(cT == 0 ? 0 : 100.0 * tc.WhnfCoreCacheHits / cT):F1}% hit)");

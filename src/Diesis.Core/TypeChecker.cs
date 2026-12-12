@@ -215,7 +215,18 @@ public sealed partial class TypeChecker
 
     private Dictionary<uint, ExprId> _inferCache = [];
     private Dictionary<uint, ExprId> _whnfCache = [];
-    private Dictionary<(uint, uint), bool> _defEqCache = [];
+
+    /// <summary>
+    /// The answers of <see cref="IsDefEq"/>: zero for "equal", and for "not equal" the number
+    /// of the declaration it was found in (<see cref="_declaration"/>), which is the only one
+    /// it answers in.
+    /// </summary>
+    private Dictionary<(uint, uint), int> _defEqCache = [];
+
+    /// <summary>
+    /// Counts the times the environment has grown, from one: the stamp of a "not equal".
+    /// </summary>
+    private int _declaration = 1;
 
     private int _cacheEntryLimit = DefaultCacheEntryLimit;
 
@@ -428,11 +439,19 @@ public sealed partial class TypeChecker
     /// </remarks>
     private void InvalidateEnvironmentCaches()
     {
+        // No "not equal" found so far answers again, whatever else is kept.
+        _declaration++;
+        _argumentFailures.Clear();
+        _earlyStepsSpent = 0;
+
+        // A declaration in a run of declarations (see OpenRun) has read no absent constant if
+        // its terms are kept, so its reducts and its equalities do not depend on what the
+        // environment lacked. If they are not kept, everything is discarded with them.
+        if (_inRun) return;
+
         EmptyCache(ref _whnfCache);
         EmptyCache(ref _whnfCoreCache);
         EmptyCache(ref _defEqCache);
-        _argumentFailures.Clear();
-        _earlyStepsSpent = 0;
     }
 
     private void Burn()
@@ -650,6 +669,7 @@ public sealed partial class TypeChecker
     /// <summary>Reduces to weak head normal form under beta, zeta and delta.</summary>
     public ExprId Whnf(ExprId e)
     {
+        if (_runIdle) EndRun();
         if (_whnfCache.TryGetValue(e.Value, out ExprId cached))
         {
             WhnfCacheHits++;
@@ -1397,6 +1417,7 @@ public sealed partial class TypeChecker
     /// <summary>Infers the type of a term, checking that the term is well typed.</summary>
     public ExprId Infer(ExprId e)
     {
+        if (_runIdle) EndRun();
         if (_inferCache.TryGetValue(e.Value, out ExprId cached))
         {
             InferCacheHits++;
@@ -1715,23 +1736,26 @@ public sealed partial class TypeChecker
     /// </remarks>
     public bool IsDefEq(ExprId x, ExprId y)
     {
+        if (_runIdle) EndRun();
+
         // Hash-consing makes this a complete test for structural alpha-equality, and it fires
         // constantly on real terms.
         if (x == y) return true;
 
         // Both answers are cached. A negative is as final as a positive here, because
-        // IsDefEqCore applies every rule it has before returning, and the cache is discarded
-        // whenever the environment grows. Lean's kernel caches only positive answers here;
+        // IsDefEqCore applies every rule it has before returning, and a negative answers only
+        // until the environment grows. Lean's kernel caches only positive answers here;
         // a cached negative can only repeat an answer this kernel has already given. Caching only positives was measured and changed nothing while costing about
         // a sixth of throughput.
         var key = (x.Value, y.Value);
         // A negative answer is kept only for the mode it was found in: eager arithmetic
         // decides some comparisons differently, so a negative from one mode says nothing
         // about the other. Negatives found in eager mode, which is rare, are not kept.
-        if (_defEqCache.TryGetValue(key, out bool cached) && (cached || !_eagerReduce))
+        if (_defEqCache.TryGetValue(key, out int found)
+            && (found == 0 || (found == _declaration && !_eagerReduce)))
         {
             DefEqCacheHits++;
-            return cached;
+            return found == 0;
         }
 
         if (IsKeptEquality(x, y)) return true;
@@ -1742,7 +1766,7 @@ public sealed partial class TypeChecker
         if (result || !_eagerReduce)
         {
             PrepareCacheInsert(ref _defEqCache, ref _maxDefEqCacheEntries);
-            _defEqCache[key] = result;
+            _defEqCache[key] = result ? 0 : _declaration;
         }
 
         if (result) RememberKeptEquality(x, y);
@@ -1926,8 +1950,11 @@ public sealed partial class TypeChecker
 
         // Everything built from here to the end of the check is scratch: the declaration's own
         // type and value were built by the reader and sit below this mark, and nothing else
-        // created while checking outlives the answer.
-        ExprArena.ArenaMark mark = _a.Mark();
+        // created while checking outlives the answer. In a run of declarations the mark is the
+        // one the run opened with, and the scratch and the memos of the declarations before
+        // are still there (see OpenRun).
+        ExprArena.ArenaMark mark = OpenRun(name);
+        bool keep = false;
         long aTotal = GC.GetAllocatedBytesForCurrentThread();
         try
         {
@@ -1954,17 +1981,23 @@ public sealed partial class TypeChecker
             if (builtin is { } admitted) MarkValidated(admitted);
             RecordAcceptedWork(name);
             AllocTail += GC.GetAllocatedBytesForCurrentThread() - a4;
+            keep = _inRun && !_absentRead && _a.Count - mark.Nodes <= RunTerms;
             return info;
         }
         finally
         {
+            _inRun = false;
             // On every exit, including failure. Debris is not spread evenly across a library —
             // it is concentrated in the declarations that do not finish. Exempting failures to
             // protect their diagnostics was measured on `Init` and cost almost the entire
             // saving: four declarations that exhaust their fuel had produced 231 million of the
             // 237 million surviving nodes between them.
             long aR = GC.GetAllocatedBytesForCurrentThread();
-            if (RollbackScratchPerDeclaration)
+            if (keep)
+            {
+                LeaveRunIdle(mark);
+            }
+            else if (RollbackScratchPerDeclaration)
             {
                 DiscardAllTermCaches();
                 _a.RollbackTo(mark);
@@ -1973,6 +2006,141 @@ public sealed partial class TypeChecker
 
             AllocAddDeclaration += GC.GetAllocatedBytesForCurrentThread() - aTotal;
         }
+    }
+
+    /// <summary>
+    /// How many terms made while checking a run of consecutive declarations may stay, with the
+    /// memos about them, for the next declaration of the run. Zero, the default, keeps nothing:
+    /// every declaration starts with an arena holding only what was loaded and with empty memos.
+    /// The driver sets it (<c>DIESIS_RUN_TERMS</c>).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>What a run is.</b> Declarations admitted by <see cref="AddDeclaration"/> one after
+    /// another, each accepted, with nothing else done to the checker or to the arena in
+    /// between. The first opens a mark; the ones after it are checked above the same mark, so
+    /// the terms the earlier ones made are still in the arena and the types, weak head normal
+    /// forms, equalities, unfolded values and binder variables found for them are still in the
+    /// memos. Proofs that follow one another in a file are about the same objects, and the
+    /// second finds much of its work done. When the run ends, the memos are emptied and the
+    /// arena is rolled back to the mark, as it was after every declaration before.
+    /// </para>
+    /// <para>
+    /// <b>Why an answer found in one declaration holds in a later one.</b> The environment
+    /// only gains constants between them, and a constant's record never changes. An answer
+    /// about terms depends on the environment through the records of the constants that were
+    /// looked up while it was found, and through nothing else. If all of those were present,
+    /// the answer is the same in every larger environment. If one was absent (a constant
+    /// named before it is declared), the answer could change when it is declared. That does
+    /// not happen in an accepted declaration: every term it reduces or compares has been
+    /// inferred first, and inference fails on a constant that is not declared; what the
+    /// checker knows about a declared name besides its record (that it is a recursor, a
+    /// constructor, a structure) is fixed when the name is declared, and names are declared
+    /// once. As a second line, a declaration during which any lookup found a constant absent
+    /// keeps nothing (<c>FindConstant</c> records it), and a run starts with empty memos. A
+    /// "not equal" is left out of this altogether: it answers only in the declaration that
+    /// found it (<see cref="_declaration"/>), as before.
+    /// </para>
+    /// <para>
+    /// <b>What ends a run</b>, each with the memos emptied and the rollback made before
+    /// anything else happens: a declaration that fails or is declined, for whatever reason;
+    /// one whose name is reserved for a built-in, since admitting it changes which rules the
+    /// checker applies; one checked with <see cref="RollbackScratchPerDeclaration"/> off; the
+    /// run's terms outnumbering this value; and every other way into the checker (an
+    /// inductive family, a quotient constant, an admission, a registration or a check for
+    /// several threads, a fork, the built-ins being reserved, and <see cref="Infer"/>,
+    /// <see cref="Whnf"/> and <see cref="IsDefEq"/> called from outside).
+    /// </para>
+    /// <para>
+    /// <b>Terms made by someone else.</b> Between two declarations of a run the mark is
+    /// open, so a term the caller makes then would be scratch and would go with the run. The
+    /// checker notices: it continues a run only if the arena is exactly as the run left it
+    /// (the same number of terms, no call that made or looked up a term, no rollback, the
+    /// same open mark, not frozen). If it is not, the run ends without the rollback, and the next mark
+    /// makes its terms permanent, which is what the caller's terms would have been without a
+    /// run. Its memos are emptied all the same.
+    /// </para>
+    /// </remarks>
+    public int RunTerms { get; set; }
+
+    /// <summary>Runs of declarations opened (<see cref="RunTerms"/>).</summary>
+    public long RunsOfDeclarations { get; private set; }
+
+    /// <summary>Declarations checked with the terms and memos of the ones before them.</summary>
+    public long DeclarationsContinuingARun { get; private set; }
+
+    /// <summary>A run is open and no declaration is being checked.</summary>
+    private bool _runIdle;
+
+    /// <summary>The declaration being checked may leave its terms and memos to the next.</summary>
+    private bool _inRun;
+
+    /// <summary>
+    /// A constant was looked up and found absent since the declaration being checked began.
+    /// </summary>
+    private bool _absentRead;
+
+    private ExprArena.ArenaMark _runMark;
+    private int _runLeftCount;
+    private long _runLeftProbes;
+    private int _runLeftEpoch;
+
+    /// <summary>
+    /// The mark the declaration is checked above: the open run's, if there is one and this
+    /// declaration can continue it, and a new one otherwise.
+    /// </summary>
+    private ExprArena.ArenaMark OpenRun(NameId name)
+    {
+        bool mayKeep = RunTerms > 0 && RollbackScratchPerDeclaration && !IsReservedName(name);
+        _absentRead = false;
+
+        if (_runIdle)
+        {
+            if (mayKeep && ArenaIsAsTheRunLeftIt())
+            {
+                _runIdle = false;
+                _inRun = true;
+                DeclarationsContinuingARun++;
+                return _runMark;
+            }
+
+            EndRun();
+        }
+
+        // A run starts with empty memos: what an inductive admission or a caller left in them
+        // was not found under the conditions a run keeps things under.
+        if (mayKeep) DiscardAllTermCaches();
+
+        ExprArena.ArenaMark mark = _a.Mark();
+        _inRun = mayKeep;
+        if (mayKeep) RunsOfDeclarations++;
+        return mark;
+    }
+
+    /// <summary>Leaves the run open, above <paramref name="mark"/>, for the next declaration.</summary>
+    private void LeaveRunIdle(ExprArena.ArenaMark mark)
+    {
+        _runMark = mark;
+        _runLeftCount = _a.Count;
+        _runLeftProbes = _a.ProbeCalls;
+        _runLeftEpoch = _a.Epoch;
+        _runIdle = true;
+    }
+
+    private bool ArenaIsAsTheRunLeftIt()
+        => _a.Count == _runLeftCount && _a.ProbeCalls == _runLeftProbes && _a.Epoch == _runLeftEpoch
+           && _a.ScratchStart == _runMark.Nodes && !_a.IsFrozen;
+
+    /// <summary>
+    /// Ends the open run: empties the memos and, if no one else has used the arena since the
+    /// run's last declaration, rolls it back to the run's mark.
+    /// </summary>
+    private void EndRun()
+    {
+        _runIdle = false;
+        bool untouched = ArenaIsAsTheRunLeftIt();
+        DiscardAllTermCaches();
+        if (untouched) _a.RollbackTo(_runMark);
     }
 
     private uint HeightFor(

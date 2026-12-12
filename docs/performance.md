@@ -1272,3 +1272,75 @@ reused a variable, but `Init`'s visits are in beta reduction, which this does no
 eight runs are accepted with the base's results, and `Init` with the counts of the reference
 run (57,938 checked, 0 failed, 604 recursors identical and 3 definitionally equal, 24 of 24
 built-ins).
+
+## 12 December 2026 — runs of declarations
+
+Base `2f9f427` (the binder variables above), one checking thread. Every declaration started
+with an arena holding only what was loaded and with empty memos, and ended by throwing away
+every term its check had made. The types and equalities of closed loaded terms have been kept
+from one declaration to the next since `1d305ef`; everything about a term with a free variable,
+and every reduct, unfolded value and instantiated type that is not itself a loaded term, was
+made again by the next declaration that needed it. Consecutive declarations need the same
+ones: a lemma and the lemmas after it are about the same structures and unfold the same
+instances.
+
+**The change.** Consecutive accepted declarations form a run. The arena is marked when the run
+opens and rolled back when it ends, not after each declaration, and the memos live as long
+([design](design.md), section 2: why an answer found in one declaration holds in a later one,
+what ends a run, and what happens when the caller makes or looks up a term in between). A "not
+equal" still answers only in the declaration that found it. `DIESIS_RUN_TERMS=0` gives the old
+behaviour.
+
+**How many terms a run may keep.** A run ends at the first inductive type, structure or
+built-in after it began; with nothing else to end it, it would keep every term made between
+two of those. The bound is on memory. One build, the first 100,000 declarations of Mathlib and
+`Init`, every value started together on one core each of NUMA node 1 (load 45 to 67):
+
+| Terms a run may keep | Prefix: check s | Steps | Substitution visits | Runs | Peak RSS KiB | `Init`: check s | Steps | Peak RSS KiB |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 (no runs) | 155.1 | 171,041,925 | 699,725,188 | 0 | 876,348 | 68.9 | 53,855,252 | 396,496 |
+| 65,536 | 126.0 | 117,460,290 | 609,804,434 | 2,635 | 757,924 | | | |
+| 1,048,576 (kept) | 114.5 | 99,350,775 | 574,273,008 | 1,617 | 863,692 | 48.7 | 26,214,204 | 436,956 |
+| 16,777,216 | 111.7 | 98,715,827 | 572,593,163 | 1,609 | 894,136 | | | |
+| no bound | 115.2 | 98,715,827 | 572,593,163 | 1,609 | 823,524 | 51.0 | 25,028,335 | 520,752 |
+
+On the prefix no run reaches 16,777,216 terms, so the last two rows did the same work: 1,609
+runs, each ended by an inductive type, a structure or a built-in. The bound of 1,048,576 terms
+makes them 1,617. On `Init`
+with no bound the arena ended at 9.6 million terms against 7.2 million and the peak was 84 MB
+higher, for 4.5% fewer steps and no less time. 1,048,576 is kept: the work is within 1% of
+what no bound gives on the prefix, and a file with few inductive types cannot grow a run
+without end. The peak RSS on the prefix moves by more between two runs of one build (748,752
+and 870,972 KiB for the base in the pairs above) than between these rows.
+
+**The pair for the change with the one before it**, base `67966fb` (`bin-z30`) against this
+commit, started together on two physical cores of NUMA node 0, one core for each process,
+16 GiB each; core numbers in base, candidate order. The machine's one-minute load was 187 to
+259, and a process did not always have its core to itself: CPU is user plus system time.
+
+| Input | Cores | Check s, base → after | Read s | CPU s, base → after | Steps, base → after | Substitution visits, base → after | Peak RSS KiB, base → after |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Mathlib prefix | 5, 7 | 253.0 → 166.7 | 13.9, 17.5 | 250.3 → 173.2 | 187,768,180 → 99,350,775 | 818,667,583 → 574,273,008 | 822,252 → 808,976 |
+| Mathlib prefix | 7, 5 | 280.2 → 196.9 | 17.2, 20.1 | 274.7 → 200.4 | the same | the same | 818,936 → 814,060 |
+| `Init` | 1, 11 | 87.0 → 55.7 | 6.5, 6.7 | 92.2 → 61.1 | 55,312,675 → 26,214,204 | 347,417,552 → 229,005,527 | 401,960 → 433,956 |
+| `Init` | 11, 1 | 101.2 → 69.4 | 10.3, 8.8 | 99.9 → 72.3 | the same | the same | 398,744 → 435,956 |
+
+Over the two pairs checking fell 31.8% on the prefix (533.2 → 363.6 s) and 33.5% on `Init`
+(188.2 → 125.1 s); CPU 28.9% and 30.6%. The steps fell 47.1% and 52.6%, the substitution
+visits 29.9% and 34.1%, the intern probe steps 30.2% (589.8 M → 411.8 M) and 31.3% (201.9 M →
+138.7 M). Of this the runs alone, against the binder variables without them (the first and
+third rows of the table above, one batch): 155.1 → 114.5 s on the prefix and 68.9 → 48.7 s on
+`Init`. On the prefix 96,241 of the 97,880 declarations that are not inductive types were checked
+with the terms and memos of the ones before them, in 1,617 runs; universe levels were substituted into a constant's
+type or value 1,459,882 times where it was 3,346,480 (54.4 M steps against 101.8 M), the weak
+head normal form memo answered 81.0% of the time against 65.8%, and the proof-irrelevance test
+ran 2,163,614 times against 2,872,714. `Init` gained 36 MB of peak memory. All runs are
+accepted with the base's results, and `Init` with the counts of the reference run (57,938
+checked, 0 failed, 604 recursors identical and 3 definitionally equal, 24 of 24 built-ins).
+
+**Where the time is after it.** A sampled profile of this commit on the prefix, reading
+included: `Subst.TraverseCore` 39.0% by itself (it was 40.5% at the base, of more time),
+`InstantiateLevelsCore` 10.1% by itself and 19.1% with what it calls, `ExprArena.Mk` 5.7%,
+the reader's `ApplyPlain` 3.4%, `CheckLevelParamsDeclared` 2.5%. Definitional equality is
+48.9% inclusive, of which the early comparison of arguments 23.4% and the comparison of
+binders 20.0%; weak head normal form 31.3%.

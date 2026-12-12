@@ -45,6 +45,7 @@ public sealed partial class TypeChecker
     {
         ArgumentNullException.ThrowIfNull(names);
         ArgumentNullException.ThrowIfNull(levelParams);
+        if (_runIdle) EndRun();
         ResetFuel();
 
         NameId fixedName = which switch

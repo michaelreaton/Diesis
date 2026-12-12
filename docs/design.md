@@ -96,10 +96,58 @@ not recurse on the CLR stack. A subterm is skipped when its loose range (for ins
 largest free variable (for abstraction) shows there is nothing to do. After 4,096 node visits a
 traversal starts memoising on (node, depth) so that shared subterms are visited once.
 
-**Scratch.** `AddDeclaration` marks the arena before checking and rolls back to the mark afterwards,
-on success and on failure. Every term created while checking a declaration is discarded, and the
-caches keyed by term id are emptied at the same point. Inductive declarations are not rolled back,
-because their recursor types must persist.
+**Scratch.** `AddDeclaration` marks the arena before checking and rolls back to the mark when the
+terms made above it are no longer wanted; the caches keyed by term id are emptied at the same
+point. Inductive declarations are not rolled back, because their recursor types must persist.
+
+**Runs of declarations.** The terms a declaration's check makes are wanted a little longer than
+the declaration: the proofs that follow it in the file are about the same objects. A *run* is a
+sequence of declarations admitted by `AddDeclaration` one after another, each accepted, with
+nothing else done to the checker or the arena in between. The first opens the mark. The others are
+checked above the same mark, so the terms made for the earlier ones are still in the arena, and
+the types, weak head normal forms, equalities, unfolded values and binder variables found for
+them are still in the memos. When the run ends the memos are emptied and the arena is rolled back
+to the mark. The driver turns runs on (`TypeChecker.RunTerms`, `DIESIS_RUN_TERMS`); a `TypeChecker`
+made without the setting rolls back after every declaration, as all of Diesis did before.
+
+*Why an answer found in one declaration holds in a later one.* Between the two the environment
+has only gained constants, and a constant's record never changes. An answer about terms depends
+on the environment through the records of the constants looked up while it was found, and through
+nothing else; if they were all present, it is the same answer in every larger environment. In an
+accepted declaration they are all present: every term that is reduced or compared has been
+inferred first, and inference fails on a constant that is not declared. What the checker knows
+about a declared name besides its record (that it is a recursor, a constructor, a structure) is
+fixed when the name is declared, and a name is declared once. Three things are added so that the
+argument does not rest on that alone. A declaration during which any lookup found a constant
+absent keeps nothing (every read of a constant by reduction, inference and comparison goes
+through one function, which records it). A run starts with empty memos, so nothing found outside
+its declarations is in them. And a "not equal" is not carried at all: it is stamped with the
+declaration it was found in and answers only there, as before. Binder variables (see Locals)
+carry over because their ids, and so their types, are kept with the terms.
+
+*What ends a run*, in each case before anything else is done: a declaration that fails or is
+declined, for any reason; a declaration whose name is reserved for a built-in, because admitting
+it changes which rules the checker applies; the run holding more terms than `RunTerms` (section
+8); and every other way into the checker: an inductive family, a quotient constant, an admission,
+a registration or check for several threads, a fork, the reserving of the built-ins, and `Infer`,
+`Whnf` and `IsDefEq` called from outside a declaration. So the memos of a run hold only what its
+own accepted declarations found, under one set of rules.
+
+*Terms made by someone else.* Between two declarations of a run the mark is open, and a term
+the caller made then would be above it and would go with the run; a term of the run the caller
+only looked up would be discarded under the caller's id. The checker continues a run only if the
+arena is exactly as the run left it: the same number of terms, no call since that made or looked
+up a term (the arena counts them), no rollback, the same open mark, not frozen. Otherwise the run
+ends without the rollback: its memos are emptied, and its terms stay, as the caller's terms would
+have stayed had there been no run.
+
+*What it changes.* No rule and no order of rules. What changes is which answers are already in
+the memos when a declaration starts, and through that the number of steps, and through the
+steps which comparisons of arguments are made early (section 3). That is the qualification that
+section 11 states for several threads, and it applies here in the same way: the rules are sound
+whichever route is taken, and they are not complete, so nothing proves that a check with the
+memos of its run finds exactly the equalities a check with empty memos finds. The eight libraries
+and the Arena's tests give the same results with runs and without.
 
 ## 3. The checker
 
@@ -149,7 +197,8 @@ of each recursive field. Lean instead instantiates a rule right-hand side stored
 recursor.
 
 **Definitional equality.** `IsDefEq` first compares ids, then consults a memo that holds positive
-and negative answers for the current declaration. Otherwise it applies these rules in the order of
+answers for the current run of declarations (section 2) and negative answers for the current
+declaration. Otherwise it applies these rules in the order of
 Lean 4.36's `is_def_eq_core` and `lazy_delta_reduction`, with one comparison made earlier than
 Lean makes it, described after the list:
 
@@ -348,8 +397,10 @@ type, and `Eq.refl` at its canonical type as its only constructor. The reduction
 **Caches.** The `Whnf`, `WhnfCore`, inference (checked and unchecked), definitional-equality and
 unfolding memos are dictionaries keyed by term id. The unfolding memo, Lean's `m_unfold`, holds a
 constant's value with its universe arguments substituted, keyed by the constant term. All are
-emptied at the end of each declaration, and the `Whnf`, `WhnfCore` and definitional-equality memos
-also when the environment grows. Substituting universe levels memoises shared subterms within one
+emptied when the arena is rolled back: at the end of a run of declarations (section 2), which
+without runs is the end of each declaration. When the environment grows outside a run the `Whnf`,
+`WhnfCore` and definitional-equality memos are emptied; inside a run they are kept, for the reason
+given in section 2, and only the "not equal" answers stop answering. Substituting universe levels memoises shared subterms within one
 substitution, as Lean's `instantiate_lparams` does, in a table emptied in constant time. A memo that reaches `DefaultCacheEntryLimit` entries is emptied and refilled. This is
 deterministic and does not change any answer.
 
@@ -523,6 +574,7 @@ and none is needed for a normal run.
 | `DIESIS_INFERONLY=0` | Inference inside reduction and equality checks arguments too | Lean's unchecked inference |
 | `DIESIS_WHNFCORECACHE=0` | Do not cache reduction without delta | Cached |
 | `DIESIS_CLCACHE=0` | Do not cache a constant's value at its universe arguments | Cached |
+| `DIESIS_RUN_TERMS` | Terms a run of consecutive declarations may keep, with the memos about them, for its next declaration (section 2). 0: every declaration starts with what was loaded and empty memos | 1,048,576 |
 | `DIESIS_SCOPEDLOCALS=0` | A new free variable every time a binder is entered (section 2, Locals) | The variable of the last entry in the same place with the same type |
 | `DIESIS_NOPOOL` | Set: allocate substitution stacks per call instead of pooling them | Pooled |
 
@@ -591,12 +643,13 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 | Declarations processed | all | `DIESIS_LIMIT` | The rest are "not reached": declined | Diagnostic |
 | Memo entries per cache | 4,000,000 | `DIESIS_CACHE` | Cache emptied and refilled. No effect on answers | Memory policy, not a limit on checking |
 | Steps a declaration spends comparing arguments ahead of Lean's order of rules without finding them equal | 131,072 | `DIESIS_EARLY_ARGUMENT_STEPS` | The comparison is given up and the declaration goes on in Lean's order alone | Not a limit on checking: it chooses between two routes to an answer (section 3). A measured value, not a rule's |
+| Terms a run of declarations keeps for its next declaration | 1,048,576 | `DIESIS_RUN_TERMS` | The run ends: memos emptied, arena rolled back, and the next declaration starts a new run. No effect on answers | Memory policy, not a limit on checking. A measured value: 65,536, 1,048,576, 16,777,216 and no bound side by side in [performance](performance.md) |
 | Reference checker steps | none | `ResetFuel(n)` | Counted separately in the cross-check | Caller's choice |
 
 A value of `DIESIS_FUEL`, `DIESIS_WORK`, `DIESIS_CACHE`, `DIESIS_LIMIT`, `DIESIS_TARGET_FUEL` or
 `DIESIS_TARGET_WORK` that is set and is not a whole number from 1 to the largest its type holds
-(2^31 − 1 for `DIESIS_CACHE` and `DIESIS_LIMIT`, 2^63 − 1 otherwise), or of `DIESIS_SLOW` or
-`DIESIS_EARLY_ARGUMENT_STEPS` that is not one from 0, is a usage error (exit 64): ignoring it would
+(2^31 − 1 for `DIESIS_CACHE` and `DIESIS_LIMIT`, 2^63 − 1 otherwise), or of `DIESIS_SLOW`,
+`DIESIS_EARLY_ARGUMENT_STEPS` or `DIESIS_RUN_TERMS` (to 2^31 − 1) that is not one from 0, is a usage error (exit 64): ignoring it would
 run without the setting the caller believes is in force.
 
 Removed on 10 December 2026, because no rule called for them and Lean's kernel has none: a default
