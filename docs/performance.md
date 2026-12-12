@@ -797,3 +797,109 @@ parsing every record 3.2 s; everything except making the application, lambda, fu
 and constant terms 12.9 s. So parsing is a seventh of the reading and making terms most of
 it: the hash-consing table and the index tables, at addresses memory cannot predict. Parsing
 on other threads could save little, and was not built.
+
+## 12 December 2026 — comparing arguments before unfolding
+
+Base `f384f9b`. Several threads divide the work; this change removes some of it, on one thread
+as on many.
+
+**Where the time was.** A throwaway build timed the proof-irrelevance test (rule 4 of
+[design](design.md), section 3) on the first 100,000 declarations of Mathlib. Of 335 s of
+checking, 134 s were inside it, and 113 s of those on 459,063 pairs of terms that really are
+proofs, of which 458,292 were equal. The test infers the two types and compares them, and for
+two proofs `thm a b` and `thm a' b'` that means instantiating the theorem's statement twice
+and comparing the two statements. Most such pairs have the same theorem at the head and
+arguments that are equal one by one. Deciding before any inference that a term cannot be a
+proof was tried first and is among the dropped experiments below: it settles most tests and
+saves almost no time, because the time is in the pairs that are proofs.
+
+**The change.** Straight after the quick cases, two applications of the very same constant
+(same name, same levels, same number of arguments) have their arguments compared, if the
+constant is one the checker can unfold: a definition or a theorem. Equal arguments make the
+terms equal, by congruence; anything else concludes nothing and the rules go on in Lean's
+order. Lean makes this comparison only during lazy unfolding and only for definitions of
+ordinary reducibility.
+
+**Which heads.** One build with a switch, on the prefix, one core for each run (these builds
+also carried the dropped proof test; without the comparison 329.6 s and 288.0 M steps):
+
+| Arguments compared first for | Check s | Steps |
+|---|---:|---:|
+| every pair with the same head, of any kind | 238.4 | |
+| definitions and theorems (kept) | 219.4 | 184.5 M |
+| everything unfoldable but definitions of ordinary reducibility | 221.9 | |
+| all definitions, no theorems | 227.7 | |
+| reducible definitions only | 229.9 | 187.6 M |
+| theorems only | 263.0 | 237.6 M |
+
+With every head, one declaration went from under 2 s to 11.9 s and peak memory rose by 30%:
+for a constructor, an axiom, a recursor or a local variable the arguments are compared in the
+end anyway, and comparing them first only repeats work.
+
+**Why it needs an allowance.** With no bound, the prefix went from 336.5 to 214.8 s of
+checking (330.8 → 214.9 with the sides swapped), all of Mathlib was accepted on eight threads
+in 504 s, and con-leche was not accepted at all: `ConLeche.defeqProjPair_shift`, under a
+second before, ran for 294 s and out of stack. Its terms apply a reducible definition that
+throws most of an argument away to two large arguments that differ; comparing those first
+unfolds everything in them, which Lean's order never starts. The cases that go wrong are all
+reducible definitions (theorems alone are safe there), and reducible definitions are also
+where most of the gain is, so the comparison is kept for them and bounded.
+
+Three ways of bounding it were measured.
+
+*An allowance of steps for each comparison.* con-leche is accepted again. But a hard
+comparison that many others lead to is started afresh and given up each time:
+`LinearMap.lTensor_tensor` in cslib went from under 2 s to 9.3 s with 2,048 steps for each
+comparison and to 55.4 s with 16,384, and a declaration of Mathlib took 175 s with 2,048.
+Dropped.
+
+*An allowance of steps for each declaration* (kept). Comparisons that do not end in "equal"
+draw on one allowance; when it is spent the declaration is checked in Lean's order alone. On
+the prefix, one core each, the four values side by side (297.4 M steps and about 330 s without
+the comparison):
+
+| Allowance, steps | Steps | Check s | Comparisons given up | Slowest declaration, s |
+|---:|---:|---:|---:|---:|
+| 2,048 | 230.1 M | 248.4 | 3,398 | 3.9 |
+| 16,384 | 198.7 M | 215.3 | 195 | 3.5 |
+| 131,072 (kept) | 190.7 M | 205.1 | 9 | 1.9 |
+| 1,048,576 | 192.3 M | 204.4 | 0 | 1.3 |
+
+All of Mathlib on eight threads, the two middle values side by side on eight cores each of one
+NUMA node (load 120 to 197): 475.9 s with 16,384 (320.4 s of it checking, 2,226 s CPU) and
+459.0 s with 131,072 (303.5 s, 2,103 s CPU); both accepted with the base's results. The seven
+smaller libraries gave the same results at both values, and the problem range of con-leche
+finishes at every value in the table.
+
+*An allowance in proportion to the declaration's other work*, so that no number is chosen:
+the comparisons that settle nothing may use as many steps as everything else in the
+declaration has. Fewer steps than any fixed value (188.8 M on the prefix, 1,548 M against
+1,592 M on Mathlib) and more time: 225.5 s against 214.4 s on the prefix side by side, 2,289 s
+against 2,206 s of CPU on Mathlib, with 41,326 and 333,444 comparisons given up, each an
+exception thrown and caught. And a declaration can take twice as long, which one does: the
+slowest of reachability took 40.7 s against 18 to 21 s. Dropped.
+
+**The pair for the change as kept**, this change against its base on one core each, started
+together (load 139 to 215):
+
+| Export | Check s, base → after | CPU s, base → after | Steps, base → after | Peak RSS KiB, base → after |
+|---|---:|---:|---:|---:|
+| Mathlib, first 100,000 declarations | 335.6 → 231.8 | 346.8 → 244.5 | 297.4 M → 190.7 M | 820,688 → 842,904 |
+| the same, sides swapped | 340.5 → 228.6 | 350.0 → 241.9 | | 834,828 → 859,464 |
+| `Init` | 84.7 → 77.0 | 90.3 → 81.8 | 59.5 M → 55.6 M | 436,556 → 434,240 |
+| the same, sides swapped | 85.9 → 80.0 | 90.0 → 85.6 | | 443,620 → 443,124 |
+
+On the prefix the comparison is made 1,935,723 times, finds the arguments equal 1,710,343
+times and is given up 9 times; the proof-irrelevance tests fall from 9,043,269 to 3,691,999
+and the substitution visits from 1,367 M to 920 M. The prefix's slowest declaration went from
+4.9 s to 1.6 s.
+
+`DIESIS_EARLY_ARGUMENT_STEPS` sets the allowance, and 0 makes no early comparison.
+
+Dropped with it:
+
+- Deciding from a term's shape that it cannot be a proof (a sort, a function type, a literal,
+  a constructor or type former applied) before the proof-irrelevance test infers anything. It
+  settles 1,106,624 of the 1,547,724 tests on `Init` and the time does not move. In CPU
+  seconds, `Init` 87.7 → 81.0 and, with the sides swapped, 84.4 → 87.3 the other way; the
+  prefix 341.9 → 338.9 and, swapped, 357.4 → 367.7. The tests it settles were the cheap ones.

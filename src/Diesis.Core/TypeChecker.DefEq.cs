@@ -34,13 +34,21 @@ public sealed partial class TypeChecker
 
     private bool _eagerReduce;
 
-    /// <summary>Pairs whose arguments were compared and found different during lazy unfolding.</summary>
+    /// <summary>
+    /// Pairs of applications whose arguments were compared to the end and not found equal, in
+    /// this declaration: where two applications of one definition are first met
+    /// (<see cref="SameDefinitionApplied"/>) or during lazy unfolding. Being here only spares
+    /// a pair the same comparison again; it is never read as "different".
+    /// </summary>
     private HashSet<(uint, uint)> _argumentFailures = [];
 
     private bool IsDefEqBody(ExprId t, ExprId s)
     {
         Verdict quick = QuickIsDefEq(t, s);
         if (quick != Verdict.Unknown) return quick == Verdict.Equal;
+
+        if (SameDefinitionApplied(t, s) && ArgumentsEqualWithinSteps(t, s))
+            return true;
 
         // Proofs by reflection end in `decide p = true`. A closed left side is evaluated
         // outright, which is far cheaper than unfolding it lazily against `true`.
@@ -98,6 +106,204 @@ public sealed partial class TypeChecker
         if (text != Verdict.Unknown) return text == Verdict.Equal;
 
         return IsDefEqUnitLike(tn, sn);
+    }
+
+    /// <summary>
+    /// Whether two terms apply the very same definition or theorem, at the same universe
+    /// levels, to the same number of arguments.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// For such a pair the arguments are compared before anything else is tried
+    /// (<see cref="IsDefEqBody"/>). If they are equal one by one the terms are equal, by
+    /// congruence, which is the rule <see cref="IsDefEqApp"/> applies last of all and which
+    /// asks nothing of the terms beyond what it compares; so an answer of "equal" found this
+    /// way is one the comparison could have reached anyway, and this only changes the order
+    /// in which the rules are tried. If the arguments are not found equal, or the comparison
+    /// takes more steps than the declaration has left for such comparisons
+    /// (<see cref="EarlyArgumentSteps"/>), nothing is concluded and the comparison goes on as
+    /// it would have.
+    /// </para>
+    /// <para>
+    /// Lean's kernel makes this comparison too, but later and for fewer heads: after reducing
+    /// both sides and after the proof-irrelevance test, and only for two applications of a
+    /// definition of ordinary reducibility that it is about to unfold. Two things make the
+    /// earlier place much cheaper on a library of mathematics. A comparison of two proofs,
+    /// <c>thm a b =?= thm a' b'</c>, otherwise goes to the proof-irrelevance test, which
+    /// instantiates the statement of the theorem twice and compares the two statements; and
+    /// two applications of a reducible definition, <c>HAdd.hAdd α α α i x y</c> say, are
+    /// otherwise both unfolded and their instances reduced before any argument is looked at.
+    /// On the first 100,000 declarations of Mathlib, 113 s of 335 s of checking went to the
+    /// proof-irrelevance test on 459,063 pairs of proofs, 458,292 of them equal.
+    /// </para>
+    /// <para>
+    /// The head must be the same node, which for a constant means the same name and the same
+    /// list of universe levels, and it must be a constant with a value this checker may
+    /// unfold. Other equal heads (a local variable, a constructor, an axiom, a recursor) are
+    /// left to the usual order: for those the arguments are compared in the end anyway unless
+    /// an earlier rule settles the pair, and comparing them first was measured to cost more
+    /// than it saved (one declaration of the prefix went from under 2 s to 11.9 s).
+    /// </para>
+    /// <para>
+    /// The same comparison before reduction is in several checkers of the Lean Kernel Arena
+    /// (nano-lean, sokonanoda, alien and others), each under a budget of steps of its own
+    /// design.
+    /// </para>
+    /// </remarks>
+    private bool SameDefinitionApplied(ExprId t, ExprId s)
+    {
+        if (_a.Kind(t) != ExprKind.App || _a.Kind(s) != ExprKind.App) return false;
+        if (_a.AppHead(t) != _a.AppHead(s)) return false;
+        if (DeltaTarget(t) is null) return false;
+
+        while (_a.Kind(t) == ExprKind.App && _a.Kind(s) == ExprKind.App)
+        {
+            t = _a.AppFn(t);
+            s = _a.AppFn(s);
+        }
+
+        return _a.Kind(t) != ExprKind.App && _a.Kind(s) != ExprKind.App;
+    }
+
+    /// <summary>
+    /// How many steps one declaration may spend on comparisons of arguments made ahead of the
+    /// usual order of rules (<see cref="SameDefinitionApplied"/>) that do not end in "equal".
+    /// When they are spent, no more are made in that declaration, which from there on is
+    /// checked with the rules in Lean's order.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This is not a limit on what can be checked: it chooses between two routes to the same
+    /// answer, and a comparison given up is made again by the rules in their usual order,
+    /// with no ceiling. It is needed because the early route can be far the longer one. A
+    /// reducible definition may throw most of an argument away, and comparing two large
+    /// arguments that differ means unfolding everything in them before giving up, which
+    /// Lean's order, unfolding the definition first, never starts. Without an allowance one
+    /// declaration of con-leche (<c>ConLeche.defeqProjPair_shift</c>) took 294 s and ran out
+    /// of stack, against under a second in Lean's order.
+    /// </para>
+    /// <para>
+    /// The allowance is for the declaration and not for each comparison. An allowance for
+    /// each comparison was tried first: a hard comparison that many others lead to is then
+    /// started afresh and given up each time, and one declaration of cslib
+    /// (<c>LinearMap.lTensor_tensor</c>) went from under 2 s to 55 s. With one allowance for
+    /// the declaration, the early comparisons that settle nothing add at most the allowance
+    /// to a declaration.
+    /// </para>
+    /// <para>
+    /// An early comparison is also given up if the checker's recursion runs out of stack
+    /// inside it, for the same reason: the usual order may not go as deep, and a comparison
+    /// made only to save work must not be what stops a declaration.
+    /// </para>
+    /// <para>
+    /// The value was measured, not reasoned out, and other values are defensible: on the
+    /// first 100,000 declarations of Mathlib the steps taken fell from 2,048 to 131,072 and
+    /// were level from there to 1,048,576. The measurements are in docs/performance.md, with
+    /// those of an allowance in proportion to the declaration's other work, which needs no
+    /// number and was slower. Zero makes no early comparison at all: the rules in Lean's
+    /// order and nothing else.
+    /// </para>
+    /// </remarks>
+    public long EarlyArgumentSteps { get; set; } = DefaultEarlyArgumentSteps;
+
+    /// <inheritdoc cref="EarlyArgumentSteps"/>
+    public const long DefaultEarlyArgumentSteps = 131_072;
+
+    /// <summary>
+    /// Steps this declaration has spent in early comparisons that did not end in "equal".
+    /// </summary>
+    private long _earlyStepsSpent;
+
+    /// <summary>
+    /// The count of steps (<see cref="FuelBurned"/>) past which the early comparison now
+    /// running is given up; <see cref="long.MaxValue"/> when none is running.
+    /// </summary>
+    private long _earlyDeadline = long.MaxValue;
+
+    /// <summary>Thrown by <see cref="Burn"/> to give up an early comparison of arguments.</summary>
+    private sealed class EarlyComparisonAbandoned : Exception
+    {
+        public static readonly EarlyComparisonAbandoned Instance = new();
+
+        private EarlyComparisonAbandoned()
+            : base("An early comparison of arguments was given up; the usual order of rules decides.")
+        {
+        }
+    }
+
+    /// <summary>
+    /// Compares the arguments of two applications of the same definition, within what is left
+    /// of the declaration's allowance. True only when every pair was found equal.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Giving up is an exception thrown where steps are counted (<see cref="Burn"/>), when
+    /// the steps or the stack run out, and caught here, by the outermost early comparison:
+    /// one started inside another runs under the outer one's allowance and is given up with
+    /// it. Nothing the exception passes on the way is left half done: the memos are written
+    /// only when a comparison, reduction or inference has returned; the depth counters, the
+    /// eager mode and the spine stack are restored by <c>finally</c> and <c>using</c>; and
+    /// the local variables made under binders are never reused within a declaration.
+    /// </para>
+    /// <para>
+    /// A pair whose arguments were compared to the end and not found equal is remembered, so
+    /// that lazy unfolding does not compare them again; that is the comparison it would have
+    /// made. A pair whose comparison was given up is not remembered: nothing was learnt about
+    /// its arguments, and lazy unfolding makes its own comparison where Lean's does.
+    /// </para>
+    /// </remarks>
+    private bool ArgumentsEqualWithinSteps(ExprId t, ExprId s)
+    {
+        (uint, uint) pair = OrderedPair(t, s);
+        if (_argumentFailures.Contains(pair)) return false;
+
+        if (_earlyDeadline != long.MaxValue)
+        {
+            // Inside another early comparison, and under its allowance.
+            SameHeadArgumentChecks++;
+            if (IsDefEqArgs(t, s))
+            {
+                SameHeadArgumentsEqual++;
+                return true;
+            }
+
+            _argumentFailures.Add(pair);
+            return false;
+        }
+
+        long left = EarlyArgumentSteps - _earlyStepsSpent;
+        if (left <= 0) return false;
+
+        SameHeadArgumentChecks++;
+        long start = FuelBurned;
+        _earlyDeadline = start > long.MaxValue - left ? long.MaxValue - 1 : start + left;
+
+        bool equal;
+        bool finished = true;
+        try
+        {
+            equal = IsDefEqArgs(t, s);
+        }
+        catch (EarlyComparisonAbandoned)
+        {
+            SameHeadArgumentsAbandoned++;
+            equal = false;
+            finished = false;
+        }
+        finally
+        {
+            _earlyDeadline = long.MaxValue;
+        }
+
+        if (equal)
+        {
+            SameHeadArgumentsEqual++;
+            return true;
+        }
+
+        _earlyStepsSpent += FuelBurned - start;
+        if (finished) _argumentFailures.Add(pair);
+        return false;
     }
 
     private bool IsConstant(ExprId e, NameId name)

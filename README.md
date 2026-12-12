@@ -215,8 +215,12 @@ uses the reducibility hints in the export, and computes numeral arithmetic where
 Two guards on numeral reduction, a depth limit on a normalise-both-sides fallback and a `Nat.add`
 shortcut, which the earlier strategy needed, are gone. `Int32.instRxcHasSize_eq` in `Init`, which
 was accepted only because one of those guards stopped a walk of 2^31 steps, now checks in 1,686
-steps. The difference that remains is listed in [docs/design.md](docs/design.md#3-the-checker): the
-equality memo keeps negative answers.
+steps. The differences that remain are listed in [docs/design.md](docs/design.md#3-the-checker): the
+equality memo keeps negative answers, and the arguments of two applications of the same definition
+or theorem are compared before the other rules are tried, which Lean's kernel does later and for
+fewer definitions. That comparison can only find two terms equal, by congruence; each declaration
+has an allowance of steps for the ones that do not, after which it is checked in Lean's order
+alone, and `DIESIS_EARLY_ARGUMENT_STEPS=0` turns the comparison off.
 
 **Built-in constants are checked, where Lean's kernel trusts them by name.** Until 11 December
 2026 Diesis recognised `Nat.add` and the other accelerated operations, `Nat`, `String`,

@@ -430,6 +430,7 @@ public sealed partial class TypeChecker
         EmptyCache(ref _whnfCoreCache);
         EmptyCache(ref _defEqCache);
         _argumentFailures.Clear();
+        _earlyStepsSpent = 0;
     }
 
     private void Burn()
@@ -439,8 +440,15 @@ public sealed partial class TypeChecker
         // recursion is bounded by the stack there actually is. Each of the three comes through
         // here once per call, and the runtime answers from the thread's own bounds.
         if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
+        {
+            // An early comparison of arguments that runs out of stack is given up, as one that
+            // runs out of steps is: the rules in their usual order may not go as deep.
+            if (_earlyDeadline != long.MaxValue)
+                throw EarlyComparisonAbandoned.Instance;
+
             throw new BudgetExceededException(
                 "The type checker ran out of stack space: the recursion is too deep for this thread.");
+        }
 
         FuelBurned++;
         _resourceBudget?.Check("type-check", FuelBurned);
@@ -451,6 +459,9 @@ public sealed partial class TypeChecker
         // longer wanted. Only a fork has a cancellation to read.
         if (_cancellation is { Requested: true })
             throw new OperationCanceledException("The check was stopped: the run is being checked again single-threaded.");
+
+        if (FuelBurned > _earlyDeadline)
+            throw EarlyComparisonAbandoned.Instance;
 
         if (Subst.TraverseSteps - _traverseBase > MaxTraverseStepsPerDeclaration)
             throw new BudgetExceededException(
@@ -1971,6 +1982,21 @@ public sealed partial class TypeChecker
     public long ProofIrrelevanceChecks { get; private set; }
 
     /// <summary>
+    /// How often the arguments of two applications of the same definition were compared
+    /// before any other rule was tried.
+    /// </summary>
+    public long SameHeadArgumentChecks { get; private set; }
+
+    /// <summary>How many of those comparisons found the arguments equal and so the terms.</summary>
+    public long SameHeadArgumentsEqual { get; private set; }
+
+    /// <summary>
+    /// How many of those comparisons were given up, for the steps they took or the stack they
+    /// needed.
+    /// </summary>
+    public long SameHeadArgumentsAbandoned { get; private set; }
+
+    /// <summary>
     /// Total bytes allocated inside <see cref="AddDeclaration"/>, phases included.
     /// </summary>
     /// <remarks>
@@ -2012,6 +2038,7 @@ public sealed partial class TypeChecker
         EmptyCache(ref _whnfCoreCache);
         EmptyCache(ref _defEqCache);
         _argumentFailures.Clear();
+        _earlyStepsSpent = 0;
         EmptyCache(ref _inferCache);
         EmptyCache(ref _inferOnlyCache);
         EmptyCache(ref _constLevelCache);

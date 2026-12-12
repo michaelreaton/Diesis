@@ -479,14 +479,15 @@ public static class CheckExport
         long? Declarations,
         long? SlowMilliseconds,
         long? TargetFuel,
-        long? TargetWork);
+        long? TargetWork,
+        long? EarlyArgumentSteps);
 
     /// <summary>
     /// Reads the numeric switches: <c>DIESIS_FUEL</c>, <c>DIESIS_WORK</c>, <c>DIESIS_CACHE</c>,
-    /// <c>DIESIS_LIMIT</c>, <c>DIESIS_SLOW</c>, <c>DIESIS_TARGET_FUEL</c> and
-    /// <c>DIESIS_TARGET_WORK</c>. Unset means the default. A value that is set and is not a whole
-    /// number in range is refused, because ignoring it would run without the setting the caller
-    /// believes is in force.
+    /// <c>DIESIS_LIMIT</c>, <c>DIESIS_SLOW</c>, <c>DIESIS_TARGET_FUEL</c>,
+    /// <c>DIESIS_TARGET_WORK</c> and <c>DIESIS_EARLY_ARGUMENT_STEPS</c>. Unset means the default.
+    /// A value that is set and is not a whole number in range is refused, because ignoring it
+    /// would run without the setting the caller believes is in force.
     /// </summary>
     internal static LimitSettings? ReadLimitSettings(TextWriter error)
     {
@@ -510,7 +511,8 @@ public static class CheckExport
             Read("DIESIS_LIMIT", 1, int.MaxValue),
             Read("DIESIS_SLOW", 0, long.MaxValue),
             Read("DIESIS_TARGET_FUEL", 1, long.MaxValue),
-            Read("DIESIS_TARGET_WORK", 1, long.MaxValue));
+            Read("DIESIS_TARGET_WORK", 1, long.MaxValue),
+            Read("DIESIS_EARLY_ARGUMENT_STEPS", 0, long.MaxValue));
         return ok ? settings : null;
     }
 
@@ -868,6 +870,17 @@ public static class CheckExport
         {
             tc.MaxTraverseStepsPerDeclaration = workValue;
             Console.WriteLine($"  traversal ceiling per declaration set to {workValue:N0} (DIESIS_WORK)");
+        }
+
+        // What a declaration may spend comparing arguments ahead of Lean's order of rules
+        // (TypeChecker.EarlyArgumentSteps). It chooses a route and no answer, so it is no
+        // ceiling and the check on several threads keeps it. Zero is Lean's order alone.
+        if (limits.EarlyArgumentSteps is long earlyValue)
+        {
+            tc.EarlyArgumentSteps = earlyValue;
+            Console.WriteLine(earlyValue == 0
+                ? "  arguments are not compared ahead of Lean's order of rules (DIESIS_EARLY_ARGUMENT_STEPS)"
+                : $"  steps per declaration for comparing arguments ahead of Lean's order of rules set to {earlyValue:N0} (DIESIS_EARLY_ARGUMENT_STEPS)");
         }
 
         // Tracing drills into the two terms a failure reported, and rollback discards exactly
@@ -1529,6 +1542,8 @@ public static class CheckExport
         Console.WriteLine($"  CACHE: infer {tc.InferCacheHits:N0}/{iT:N0} " +
                           $"({(iT == 0 ? 0 : 100.0 * tc.InferCacheHits / iT):F1}% hit), " +
                           $"proof-irrelevance checks {tc.ProofIrrelevanceChecks:N0}");
+        Console.WriteLine($"  DEFEQ: arguments of the same definition compared first {tc.SameHeadArgumentChecks:N0}, " +
+                          $"found equal {tc.SameHeadArgumentsEqual:N0}, given up {tc.SameHeadArgumentsAbandoned:N0}");
         long oT = tc.InferOnlyCacheHits + tc.InferOnlyCacheMisses;
         Console.WriteLine($"  CACHE: infer-only {tc.InferOnlyCacheHits:N0}/{oT:N0} " +
                           $"({(oT == 0 ? 0 : 100.0 * tc.InferOnlyCacheHits / oT):F1}% hit)");

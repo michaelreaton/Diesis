@@ -114,7 +114,8 @@ recursor.
 
 **Definitional equality.** `IsDefEq` first compares ids, then consults a memo that holds positive
 and negative answers for the current declaration. Otherwise it applies these rules in the order of
-Lean 4.36's `is_def_eq_core` and `lazy_delta_reduction`:
+Lean 4.36's `is_def_eq_core` and `lazy_delta_reduction`, with one comparison made earlier than
+Lean makes it, described after the list:
 
 1. Quick cases: two sorts by level equivalence; two pi types or two lambdas, domains then bodies
    under one shared fresh variable; two literals by value.
@@ -155,11 +156,52 @@ An application argument written `eagerReduce _ _` has its type compared in eager
 rules 2 and 5.2 then apply to terms with free variables too. A negative answer found in eager mode
 is not memoised.
 
+One comparison is made earlier than Lean's kernel makes it. Straight after rule 1, two
+applications of the very same definition or theorem (the same name and the same list of levels) to
+the same number of arguments have their arguments compared, last to first. If every pair is equal
+the terms are equal. Otherwise nothing is concluded and the comparison goes on with rule 2. The
+conclusion is the congruence of rule 9, which asks nothing of the two terms beyond what it
+compares, so it adds no equality that does not hold; it only finds some much sooner. Lean
+compares the arguments of two such applications only in rule 5.3, for a regular definition it is
+about to unfold, after it has reduced both sides and tried proof irrelevance. On a library of
+mathematics that order sends every pair of proofs `thm a b` and `thm a' b'` to rule 4, which
+instantiates the theorem's statement twice and compares the two statements, and unfolds both of
+two applications of a reducible definition before it looks at an argument. Other equal heads (a
+local variable, a constructor, an axiom, a recursor) are left to the usual order: comparing their
+arguments first was measured to cost more than it saved.
+
+The early comparison can also be far the longer route: a reducible definition may throw most of
+an argument away, and comparing two large arguments that differ means unfolding everything in
+them, which Lean's order, unfolding the definition first, never starts. So each declaration has
+an allowance of steps, `TypeChecker.EarlyArgumentSteps` (131,072), for early comparisons that do
+not end in "equal". A comparison that would take the declaration past it is given up where it
+stands, and from then on that declaration is checked with the rules in Lean's order alone. One
+that runs out of stack is given up in the same way. Giving up concludes nothing: the pair goes on
+to rule 2 as if it had not been tried, and it is not entered among the argument failures of rule
+5.3, where a pair compared to the end and not found equal is. A comparison is given up by an
+exception raised where steps are counted and caught where the comparison began; every memo is
+written only when the comparison, reduction or inference it records has returned, so nothing a
+comparison had in hand when it was given up is remembered. The allowance is not a limit on
+what can be checked. It chooses between two routes to an answer, both of which only ever apply
+the rules above, and it bounds what the earlier route can add to a declaration's time. Its value
+was measured, and so were the alternatives (none, one for each comparison, and one in proportion
+to the declaration's other work): see [performance.md](performance.md). Several checkers of the
+Lean Kernel Arena make the same comparison before reducing (nano-lean, sokonanoda and alien among
+them), each under a budget of steps of its own design.
+
 The height that orders unfolding is the one the export states for a regular definition. A caller
 that states none, such as a unit test, gets one more than the greatest height among the constants
-the declaration's type and value mention. The difference from Lean's kernel that we know of: the
-memo also keeps negative answers, where Lean caches only positive ones and the argument failures
-of rule 5.3.
+the declaration's type and value mention. The differences from Lean's kernel that we know of are
+two. The memo also keeps negative answers, where Lean caches only positive ones and the argument
+failures of rule 5.3. And the early comparison of arguments described above: an answer can differ
+from Lean's only where Lean's order would not have found an equality that holds, and the time a
+comparison takes can differ either way. Because the allowance is counted in steps, and the steps
+a comparison takes depend on the types and equalities a checker has kept from earlier
+declarations, whether a given pair is compared early can differ between two checkers that have
+checked different declarations before, as two threads of a run on several threads have
+([section 11](#11-checking-on-several-threads)). The answer could differ with it only in that
+same case, an equality that holds and that Lean's order does not find. We know of none, and none
+was met in the eight libraries or the Arena's tests.
 
 **Projections.** `InferProj` requires the value's type to reduce to the named structure applied to
 its parameters, instantiates the constructor type with those parameters, and substitutes earlier
@@ -423,6 +465,7 @@ and none is needed for a normal run.
 | `DIESIS_LIMIT` | Process only the first N declarations; the rest are not reached | All |
 | `DIESIS_CACHE` | Entries per term memo before it is emptied and refilled; answers are unchanged | 4,000,000 |
 | `DIESIS_SLOW` | Name every declaration that took at least this many milliseconds | 1,000 |
+| `DIESIS_EARLY_ARGUMENT_STEPS` | Steps a declaration may spend comparing arguments ahead of Lean's order of rules without finding them equal (section 3). 0 makes no such comparison: the rules in Lean's order and nothing else | 131,072 |
 | `DIESIS_TRACE` | A declaration name: keep its intermediate terms and, if it fails, trace the two terms Core failed to equate (section 6) | Off |
 | `DIESIS_CROSSCHECK` | Set: re-check every admitted constant with the reference checker after the run (section 6) | Off |
 | `DIESIS_SHARING` | `1`: count substitution visits to an already visited node over the whole run; a declaration name: for that one. Slow | Off |
@@ -495,13 +538,14 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 | Process memory | none | `DIESIS_MEMORY_LIMIT_BYTES` | Exit 75, no verdict | Caller's choice |
 | Declarations processed | all | `DIESIS_LIMIT` | The rest are "not reached": declined | Diagnostic |
 | Memo entries per cache | 4,000,000 | `DIESIS_CACHE` | Cache emptied and refilled. No effect on answers | Memory policy, not a limit on checking |
+| Steps a declaration spends comparing arguments ahead of Lean's order of rules without finding them equal | 131,072 | `DIESIS_EARLY_ARGUMENT_STEPS` | The comparison is given up and the declaration goes on in Lean's order alone | Not a limit on checking: it chooses between two routes to an answer (section 3). A measured value, not a rule's |
 | Reference checker steps | none | `ResetFuel(n)` | Counted separately in the cross-check | Caller's choice |
 
 A value of `DIESIS_FUEL`, `DIESIS_WORK`, `DIESIS_CACHE`, `DIESIS_LIMIT`, `DIESIS_TARGET_FUEL` or
 `DIESIS_TARGET_WORK` that is set and is not a whole number from 1 to the largest its type holds
-(2^31 − 1 for `DIESIS_CACHE` and `DIESIS_LIMIT`, 2^63 − 1 otherwise), or of `DIESIS_SLOW` that is not
-one from 0, is a usage error (exit 64): ignoring it would run without the setting the
-caller believes is in force.
+(2^31 − 1 for `DIESIS_CACHE` and `DIESIS_LIMIT`, 2^63 − 1 otherwise), or of `DIESIS_SLOW` or
+`DIESIS_EARLY_ARGUMENT_STEPS` that is not one from 0, is a usage error (exit 64): ignoring it would
+run without the setting the caller believes is in force.
 
 Removed on 10 December 2026, because no rule called for them and Lean's kernel has none: a default
 of 350,000,000 reduction steps and 32,000,000,000 node visits per declaration (taken from the
@@ -782,6 +826,21 @@ backwards gives the converse. A declaration that is checked against an earlier o
 itself invalid proves nothing, and nothing is concluded from it: one failed check and the file
 is not accepted here.
 
+One qualification, and it is new with the early comparison of arguments (section 3). The
+induction needs the check of a declaration to give the same answer on a thread as on the single
+thread. A check is a function of what it reads in every respect but one: the allowance for early
+comparisons is counted in steps, and how many steps a comparison takes depends on the types and
+equalities the checker has kept from the declarations it checked before, which are other
+declarations on a thread than on the single thread. So a pair of terms can be compared early in
+one run and by the rules in Lean's order in the other. Either way only the rules of section 3 are
+applied, so neither run can accept a declaration that is not well typed. But those rules are not
+complete, and nothing proves that one route finds every equality the other finds. A file could
+therefore, in principle, be accepted on several threads where the single-threaded check, taking
+the other route at some pair, fails to find an equality that holds and rejects it. (The reverse
+cannot be reported: a failure on a thread sends the file to the single thread.) No such file is
+known. The eight libraries and the Arena's tests give the same results both ways, and with
+`DIESIS_EARLY_ARGUMENT_STEPS=0` there is no early comparison and no qualification.
+
 **Everything but acceptance.** A check that fails, cannot be finished (stack, numeral size, term
 table) or faults, on the first thread or any other, ends the attempt: the other threads are told
 to stop (`CheckCancellation`, read at every step), and the file is read and checked again on one
@@ -808,7 +867,8 @@ single-threaded run.
 499 seconds on Mathlib with 8 threads); and any run with gate options, a memory limit, a ceiling
 (`DIESIS_FUEL`, `DIESIS_WORK` and the target ones), `DIESIS_LIMIT`, `DIESIS_STOP`, `DIESIS_TRACE`,
 `DIESIS_SHARING` or `DIESIS_CROSSCHECK`: each of those is defined by the single-threaded check,
-and the driver says so and uses it. Each thread has the same stack as the single-threaded
+and the driver says so and uses it. `DIESIS_EARLY_ARGUMENT_STEPS` is not among them: every
+thread has the allowance the run was given. Each thread has the same stack as the single-threaded
 check, since the stack is the recursion bound (section 7).
 
 The same scheme, a complete frozen environment with visibility cut at the declaration's own

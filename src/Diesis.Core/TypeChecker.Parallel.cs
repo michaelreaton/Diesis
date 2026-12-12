@@ -310,6 +310,7 @@ public sealed partial class TypeChecker
         FuelPerDeclaration = parent.FuelPerDeclaration;
         MaxTraverseStepsPerDeclaration = parent.MaxTraverseStepsPerDeclaration;
         CacheEntryLimit = parent.CacheEntryLimit;
+        EarlyArgumentSteps = parent.EarlyArgumentSteps;
         UseInferOnly = parent.UseInferOnly;
         UseWhnfCoreCache = parent.UseWhnfCoreCache;
         UseConstLevelCache = parent.UseConstLevelCache;
@@ -363,6 +364,9 @@ public sealed partial class TypeChecker
         InferCacheHits += fork.InferCacheHits;
         InferCacheMisses += fork.InferCacheMisses;
         ProofIrrelevanceChecks += fork.ProofIrrelevanceChecks;
+        SameHeadArgumentChecks += fork.SameHeadArgumentChecks;
+        SameHeadArgumentsEqual += fork.SameHeadArgumentsEqual;
+        SameHeadArgumentsAbandoned += fork.SameHeadArgumentsAbandoned;
 
         NoteAcceptedWork(fork.MaxTraverseStepsAccepted, fork.MaxTraverseStepsAcceptedName);
         NoteAcceptedWork(fork.SecondTraverseStepsAccepted, fork.SecondTraverseStepsAcceptedName);
