@@ -1023,29 +1023,30 @@ single-threaded report, and three tests that run them in a process of their own 
 1,603 small ones on the first thread. A round ends when its slowest thread ends, and nothing
 is admitted meanwhile, so threads wait where they did not before. All of Mathlib on 8 threads,
 `870c528` against the repair, the two started together on eight physical cores each of one
-NUMA node with a 16 GiB cgroup: on node 1, again with the cores exchanged, and a third time on
-node 0. The machine's one-minute load was between 156 and 244. Every run is accepted with the
-base's report about the file.
+NUMA node with a 16 GiB cgroup: on node 1, again with the cores exchanged, a third time on
+node 0, and a fourth on node 1 with the build of the commit itself. The machine's one-minute
+load was between 156 and 244. Every run is accepted with the base's report about the file.
 
 | Pair | Check s, before → after | Wall s, before → after | CPU s, before → after | Peak RSS KiB, before → after |
 |---|---:|---:|---:|---:|
 | Node 1 | 331.8 → 395.2 (+19%) | 484.9 → 548.3 (+13%) | 2,156 → 2,203 | 6,435,592 → 5,677,212 |
 | Node 1, cores exchanged | 305.3 → 355.2 (+16%) | 435.4 → 485.2 (+11%) | 2,176 → 2,212 | 6,356,760 → 5,515,336 |
 | Node 0 | 348.0 → 415.6 (+19%) | 543.7 → 606.9 (+12%) | 2,177 → 2,250 | 5,912,740 → 5,340,252 |
+| Node 1, the commit's build | 339.8 → 370.8 (+9%) | 495.9 → 527.0 (+6%) | 2,342 → 2,295 | 6,435,028 → 5,521,312 |
 
-So the repair makes Mathlib on 8 threads 11 to 13% slower end to end, and its checking 16 to
-19% slower: 485, 548 and 607 s where `870c528` took 435, 485 and 544 s beside them. Against
-the base's 3,802 s those are 7.8×, 6.9× and 6.3×, where the faulty build's were 8.7×, 7.8× and
-7.0×. The CPU time is 2 to 3% higher; the loss is waiting. In the second pair the first pass took
+So the repair makes Mathlib on 8 threads 6 to 13% slower end to end, and its checking 9 to
+19% slower: 485, 527, 548 and 607 s where `870c528` took 435, 496, 485 and 544 s beside them.
+Against the base's 3,802 s those are 7.8×, 7.2×, 6.9× and 6.3×, where the faulty build's were
+8.7×, 7.7×, 7.8× and 7.0×. The CPU time is within 3% either way; the loss is waiting. In the second pair the first pass took
 68.8 s where it had taken 16.2 s: 53.5 s in the rounds on the threads, 2.5 s in the small
 rounds, 1.1 s finding what to check, and the admissions as before. The declarations checked in
 those rounds are about 9% of the checking work, which eight busy threads would do in under
 30 s; they are not all busy, because most rounds are short and end with one thread still
 working (in 109 of the 173 rounds of the prefix the slowest declaration took more than half
 the round), and on a machine this loaded a thread that loses its core holds up its whole
-round. Peak memory was 0.6 to 0.8 GB lower with the repair in all three pairs; the reason is
-not known. (The third pair's "after" is this commit but for comments, and so is the second's.
-The first's is the build before two last changes that are not on the path of an accepted
+round. Peak memory was 0.6 to 0.9 GB lower with the repair in all four pairs; the reason is
+not known. (The fourth pair's "after" is this commit; the third's and the second's are it but
+for comments. The first's is the build before two last changes that are not on the path of an accepted
 file: memory running out on several threads, and what a fork that was given up still holds.)
 
 **How it got there.** The first build of the repair was much slower than this: 577.7 s of
