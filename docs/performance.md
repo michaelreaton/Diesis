@@ -1532,3 +1532,30 @@ This is a correctness fix. One thread does not freeze its arena. The control on 
 base and fix started together on cores 8 and 13 and then exchanged, gave 68.1 → 67.7 and
 72.9 → 71.4 seconds checking, 69.69 → 67.72 and 69.96 → 69.90 seconds of process CPU.
 All four runs accepted, with 26.214 million steps and 229.006 million substitution visits.
+
+## 12 December 2026 — filtering collisions in the term tables
+
+The index in a slot does not need all 32 bits. Keeping the unused part of the hash in the
+same word lets most collisions pass without a random node read. The key still has to match
+in full ([design](design.md), section 2). Tests include two different bound variables with
+the same 32-bit hash. Four faults were injected separately. The tests caught ignoring an
+operand on a hit, losing the fork's scratch origin, copying a slot unchanged through growth
+and omitting the hash on sealing.
+
+One thread, both sides started together, explicit CPU affinity and memory on node 0, 16 GiB
+per process. CPU is user plus system for the whole process. The loading pairs used
+`DIESIS_LIMIT=1` and deliberately stopped after one declaration, so they give no verdict on
+Mathlib. The prefix pairs checked all 100,000 declarations. Neither path freezes the arena,
+so the preceding boundary fix has no effect here. The baseline was the build of `6b4a63d`.
+
+| Input | Cores | Read s | Check s | CPU s | Peak MiB |
+|---|---|---:|---:|---:|---:|
+| Full Mathlib, loading | 3, 4 | 157.5 → 140.4 | — | 106.25 → 92.22 | 5,099 → 5,099 |
+| Full Mathlib, loading | 4, 3 | 139.6 → 139.5 | — | 106.80 → 96.65 | 5,097 → 5,098 |
+| Mathlib prefix | 0, 1 | 29.4 → 24.4 | 265.9 → 178.4 | 160.66 → 153.19 | 941 → 941 |
+| Mathlib prefix | 1, 0 | 25.0 → 27.8 | 164.4 → 182.9 | 161.43 → 152.99 | 941 → 940 |
+
+The core mattered more than the change for wall time. Summed process CPU fell 11.4% in
+the loading runs and 4.9% in the prefix pairs. The probe counts were unchanged, 226.799 M
+in the loading runs and 411.811 M on the prefix. All four prefix checks accepted with
+99.351 M steps and 574.273 M substitution visits.

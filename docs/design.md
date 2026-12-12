@@ -44,6 +44,20 @@ definitional equality does not look at it. Constant level lists and literals liv
 addressed by index. A parallel array, allocated where a node block needs it, holds one past each
 node's largest free variable id.
 
+A slot in a table of 2^k slots holds the offset of a term plus one in the low k bits and
+the high 32 − k bits of its hash above them. The main table starts at zero and scratch starts
+at its open mark (the fork's own block boundary on a fork). Each range is consecutive and
+has at most 2^k − 1 entries because a probe must have an empty slot to stop at. Thus every
+offset plus one fits and zero still means empty. Comparing the high bits rules out a
+collision without fetching a node. Even a match of the entire hash requires comparing every
+key field as before, so the set of hits and the sequence of ids are unchanged.
+
+Rehashing decodes each offset with the old mask and packs it with the new one. Sealing
+scratch and rebuilding the main table encode absolute ids. A deletion shifts whole slots
+within one table without changing their origin or mask. A rollback removes all entries in
+the discarded suffix before reusing its ids. Where the scratch origin moves, scratch has
+been emptied. No reference or separate table of hashes can outlive the term it describes.
+
 Flags, the loose range and the largest free variable are computed from the children when a node is
 built, so none of them needs a traversal later.
 

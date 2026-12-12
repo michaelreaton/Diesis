@@ -58,6 +58,66 @@ public sealed class ArenaGrowthTests
 
     private const int SmallMax = 1 << 12;
 
+    [Fact]
+    public void A_hash_match_still_requires_the_same_term()
+    {
+        // Both BVars hash to 0xbe23d826, so even the entire hash cannot distinguish them.
+        var arena = new ExprArena(new LevelArena());
+        ExprId first = arena.BVar(3_862);
+        ExprId second = arena.BVar(110_708);
+        Assert.NotEqual(first, second);
+        Assert.Equal(first, arena.BVar(3_862));
+        Assert.Equal(second, arena.BVar(110_708));
+
+        // A small rollback deletes a packed slot from the main table. A later term
+        // reuses its id, so a stale entry must not answer the next lookup.
+        ExprArena.ArenaMark mark = arena.Mark();
+        ExprId temporary = arena.FVar(0);
+        arena.Mark();
+        arena.RollbackTo(mark);
+        Assert.Equal(temporary, arena.FVar(1));
+        Assert.NotEqual(temporary, arena.FVar(0));
+        Assert.Equal(second, arena.BVar(110_708));
+    }
+
+    [Fact]
+    public void Growing_sealing_and_rolling_back_preserve_every_surviving_id()
+    {
+        var arena = new ExprArena(new LevelArena());
+        const int Count = 6_000;
+        for (uint i = 0; i < Count; i++) Assert.Equal(new ExprId(i), arena.BVar(i));
+        arena.ExpectTerms(4 * Count);
+        ExprArena.ArenaMark start = arena.Mark();
+        for (uint i = Count; i < 2 * Count; i++) Assert.Equal(new ExprId(i), arena.BVar(i));
+        for (uint i = 0; i < 2 * Count; i++) Assert.Equal(new ExprId(i), arena.BVar(i));
+
+        arena.Mark();
+        for (uint i = 0; i < 2 * Count; i++) Assert.Equal(new ExprId(i), arena.BVar(i));
+        arena.RollbackTo(start);
+        for (uint i = 0; i < Count; i++) Assert.Equal(new ExprId(i), arena.BVar(i));
+        for (uint i = Count; i < 2 * Count; i++) Assert.Equal(new ExprId(i), arena.FVar(i));
+        for (uint i = Count; i < 2 * Count; i++) Assert.NotEqual(new ExprId(i), arena.BVar(i));
+    }
+
+    [Fact]
+    public void A_fork_numbers_scratch_relative_to_its_block_boundary()
+    {
+        var levels = new LevelArena();
+        var arena = new ExprArena(levels);
+        ExprId shared = arena.BVar(0);
+        arena.Freeze();
+        ExprArena fork = arena.Fork(levels.Fork());
+        ExprArena.ArenaMark start = fork.Mark();
+        ExprId first = fork.BVar(1);
+        Assert.True(first.Value >= SmallMax);
+        for (uint i = 2; i <= SmallMax; i++) fork.BVar(i);
+        Assert.Equal(first, fork.BVar(1));
+        Assert.Equal(shared, fork.BVar(0));
+        fork.RollbackTo(start);
+        Assert.Equal(first, fork.FVar(0));
+        Assert.NotEqual(first, fork.BVar(1));
+    }
+
     private static ExprArena SmallArena(LevelArena levels)
         => new(levels, blockShift: 8, expectedNodes: 0, resourceBudget: null, maxInternSlots: SmallMax);
 
