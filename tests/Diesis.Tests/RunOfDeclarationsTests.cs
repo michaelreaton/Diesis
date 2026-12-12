@@ -357,6 +357,40 @@ public sealed class RunOfDeclarationsTests
     }
 
     /// <summary>
+    /// A declaration whose name is reserved for a built-in changes which rules the checker
+    /// applies once it is admitted. It ends the run before it and is in no run itself.
+    /// </summary>
+    [Fact]
+    public void A_built_in_is_not_part_of_a_run()
+    {
+        var names = new NameTable();
+        var levels = new LevelArena();
+        var arena = new ExprArena(levels);
+        var tc = new TypeChecker(new Env(), arena) { MotiveUniverse = names.FromParts("u") };
+        TestBuiltins builtins = TestBuiltins.Reserve(names, arena, tc).AddNat();
+        ExprId natToNat = builtins.Arrow(builtins.Nat, builtins.Nat);
+        ExprId identity = arena.Lam(names.FromParts("x"), builtins.Nat, arena.BVar(0));
+        tc.RunTerms = 1 << 20;
+
+        void Def(string name)
+            => tc.AddDeclaration(ConstantKind.Definition, names.FromParts(name), [], natToNat, identity);
+
+        Def("d1");
+        Def("d2");
+        Assert.Equal(1, tc.RunsOfDeclarations);
+        Assert.Equal(1, tc.DeclarationsContinuingARun);
+
+        builtins.AddAdd();
+        Assert.Equal(1, tc.RunsOfDeclarations);
+        Assert.Equal(1, tc.DeclarationsContinuingARun);
+
+        // The built-in left no run open for the next declaration to continue.
+        Def("d3");
+        Assert.Equal(2, tc.RunsOfDeclarations);
+        Assert.Equal(1, tc.DeclarationsContinuingARun);
+    }
+
+    /// <summary>
     /// With runs or without, the same declarations are accepted and the same refused.
     /// </summary>
     [Fact]
