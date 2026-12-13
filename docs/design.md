@@ -201,6 +201,37 @@ must check. Application spines and lambda and pi telescopes are processed with l
 literal type `String`, but only once the built-ins they stand for have been admitted (see
 **Built-ins** below); until then a literal has no type, and a declaration that uses one is rejected.
 
+When an application is headed by a universe-polymorphic constant whose type starts with visible
+`ForallE` binders and is not already cached in `_constTypeCache` or `_scratchConstTypes`,
+`InferApp` (`TypeChecker.LazyInfer.cs`) walks those binders directly while carrying the constant's
+universe substitution on the level-environment stack instead of instantiating the entire constant
+type up front. In `InferOnly` mode, binder domains are skipped completely and only the residual
+return type is materialised in one fused term-and-level pass (`MaterializeAppType`), without
+substituting callee universes into caller arguments. In checking mode, each argument's type is
+first compared against the unmaterialised domain closure via `MatchesUnderSubst` / `ClosuresEqual`,
+an iterative comparison that activates a DAG memo after 256 visits and returns true only when both
+sides would materialise to the exact same arena `ExprId` (requiring identical constructor, `BinderInfo`,
+`ProjStruct`/`ProjIndex`, and evaluated `LevelId`s). Because `IsDefEq` accepts identical ids
+immediately before inspecting eager mode or rules, this cannot accept anything `ArgumentTypeMatches`
+would not accept.
+
+For an uncached constant-headed application, `Lam` matched against a `ForallE`, or `LetE` telescope
+(as a declaration value, `let` value, or application argument), bidirectional checking
+(`TryCheckConstAppAgainstDomain`, `CheckLamAgainstClosure`, `CheckLetAgainstClosure`) checks its
+subterms recursively and compares its unmaterialised return-type closure directly against the
+expected type closure — avoiding binder re-abstraction (`Subst.Abstract`), `IsDefEqBinder`
+re-opening, quadratic `LetE` body substitution, and return-type materialisation whenever shapes
+align, and falling back to full materialisation and `IsDefEq`/`ArgumentTypeMatches` on any
+mismatch. Once a term passes bidirectional checking, its id is recorded in `_verifiedTerms`
+(cleared before every rollback); a later check of the same term in the same declaration or run
+computes its type via `InferOnly` (which builds the identical type id without re-checking subterms)
+and caches it in `_inferCache`. In the `Lam` telescope, when allocated free-variable ids strictly
+increase and a raw binder domain has `LooseBVars <= i` and no free variable at or above `ids[0]`,
+`Abstract(InstantiateRev(rawDom))` is identically `rawDom` and the domain is reused without
+re-abstraction. In `IsProp`, when `UseInferOnly` is enabled and stripping visible `ForallE` binders
+reaches a constant-headed term whose declared return type after those arguments is a `Sort` with
+no universe parameter, the zero test is answered directly (since `imax(u, v) = 0` iff `v = 0`).
+
 **Weak head normal form.** Head tests can read the head without walking the application spine.
 `WhnfCore` applies every rule except delta and numeral arithmetic, as
 Lean's `whnf_core` does: zeta; beta; projection

@@ -163,6 +163,8 @@ public sealed partial class TypeChecker
 
         public readonly int Count => _args.Length;
 
+        public readonly ReadOnlySpan<ExprId> Slice(int start, int length) => _args.Slice(start, length);
+
         public ExprId this[int index]
         {
             readonly get => _args[index];
@@ -1329,6 +1331,15 @@ public sealed partial class TypeChecker
 
         if (TryKeptType(e, out ExprId kept)) return kept;
 
+        if (UseInferOnly && _verifiedTerms.Contains(e.Value))
+        {
+            ExprId verified = InferOnly(e);
+            PrepareCacheInsert(ref _inferCache, ref _maxInferCacheEntries);
+            _inferCache[e.Value] = verified;
+            RememberKeptType(e, verified);
+            return verified;
+        }
+
         InferCacheMisses++;
         ExprId result = InferCore(e, inferOnly: false);
         PrepareCacheInsert(ref _inferCache, ref _maxInferCacheEntries);
@@ -1447,47 +1458,7 @@ public sealed partial class TypeChecker
             }
 
             case ExprKind.App:
-            {
-                // The spine is walked iteratively: a long application would otherwise recurse
-                // once per argument, and real proof terms apply constants to many arguments.
-                using Spine spine = SpineOf(e);
-                ExprId type = Infer(spine.Head, inferOnly);
-                int i = 0;
-                while (i < spine.Count)
-                {
-                    ExprId fnType = Whnf(type);
-                    if (_a.Kind(fnType) != ExprKind.ForallE)
-                        throw new TypeCheckException(
-                            $"Applied a term of non-function type at argument {i}.");
-
-                    // Consume the visible forall telescope without substituting every argument
-                    // through the whole remaining type. The old one-binder loop made a wide
-                    // dependent application quadratic: each argument re-traversed every later
-                    // domain and the result. Instantiate each domain from the accumulated
-                    // arguments, then instantiate the residual type once.
-                    var applied = new List<ExprId>();
-                    ExprId cur = fnType;
-                    while (i < spine.Count && _a.Kind(cur) == ExprKind.ForallE)
-                    {
-                        if (!inferOnly)
-                        {
-                            ExprId expected = InstantiateRev(_a.BindingDomain(cur), applied);
-                            ExprId actual = Infer(spine[i]);
-                            if (!ArgumentTypeMatches(spine[i], actual, expected))
-                                throw new TypeCheckException(
-                                    $"Argument {i} has the wrong type.", _a, expected, actual);
-                        }
-
-                        applied.Add(spine[i]);
-                        cur = _a.BindingBody(cur);
-                        i++;
-                    }
-
-                    type = InstantiateRev(cur, applied);
-                }
-
-                return type;
-            }
+                return InferApp(e, inferOnly);
 
             case ExprKind.Lam:
             {
@@ -1498,6 +1469,7 @@ public sealed partial class TypeChecker
                 // the 30 billion traversal steps, and 92% of that sat in a single deeply nested
                 // proof.
                 var names = new List<NameId>();
+                var rawDomains = new List<ExprId>();
                 var domains = new List<ExprId>();
                 var infos = new List<BinderInfo>();
                 var fvars = new List<uint>();
@@ -1513,19 +1485,24 @@ public sealed partial class TypeChecker
                 uint outerScope = _scopeTop;
                 ExprId result;
                 Span<uint> ids;
+                bool strictlyIncreasing = true;
                 try
                 {
                     ExprId cur = e;
                     while (_a.Kind(cur) == ExprKind.Lam)
                     {
-                        ExprId dom = InstantiateRev(_a.BindingDomain(cur), locals);
+                        ExprId rawDom = _a.BindingDomain(cur);
+                        ExprId dom = InstantiateRev(rawDom, locals);
                         if (!inferOnly) EnsureSort(dom);
 
                         ExprId local = PushScoped(dom);
+                        uint fvarId = _a.FVarId(local);
+                        if (fvars.Count > 0 && fvarId <= fvars[^1]) strictlyIncreasing = false;
                         names.Add(_a.BinderName(cur));
+                        rawDomains.Add(rawDom);
                         domains.Add(dom);
                         infos.Add(_a.Binder(cur));
-                        fvars.Add(_a.FVarId(local));
+                        fvars.Add(fvarId);
                         locals.Add(local);
 
                         cur = _a.BindingBody(cur);
@@ -1537,11 +1514,27 @@ public sealed partial class TypeChecker
                 finally { _scopeTop = outerScope; }
 
                 // Each domain was instantiated with the free variables of the binders outside
-                // it, so it is abstracted against exactly that prefix — which is what the
-                // one-at-a-time version did implicitly by abstracting the growing term.
+                // it, so it is abstracted against exactly that prefix. When the allocated ids
+                // strictly increase and the raw domain neither shifts any loose bvar past `i`
+                // nor already mentions any id in `ids[..i]`, Abstract(InstantiateRev(rawDom))
+                // is identically `rawDom`, avoiding the abstraction traversal altogether.
+                uint minId = ids.Length > 0 ? ids[0] : 0;
                 for (int i = names.Count - 1; i >= 0; i--)
                 {
-                    ExprId dom = i > 0 ? Subst.Abstract(_a, domains[i], ids[..i]) : domains[i];
+                    ExprId dom;
+                    if (i == 0)
+                    {
+                        dom = domains[0];
+                    }
+                    else
+                    {
+                        ExprId rawDom = rawDomains[i];
+                        dom = strictlyIncreasing
+                              && _a.LooseBVars(rawDom) <= (uint)i
+                              && (!_a.HasFVar(rawDom) || _a.MaxFVarPlus1(rawDom) <= minId)
+                            ? rawDom
+                            : Subst.Abstract(_a, domains[i], ids[..i]);
+                    }
                     result = _a.Forall(names[i], dom, result, infos[i]);
                 }
 
@@ -1584,17 +1577,35 @@ public sealed partial class TypeChecker
 
             case ExprKind.LetE:
             {
-                if (!inferOnly)
+                if (_a.Kind(_a.LetBody(e)) != ExprKind.LetE)
                 {
-                    ExprId type = _a.LetType(e);
-                    EnsureSort(type);
+                    ExprId val = _a.LetValue(e);
+                    if (!inferOnly)
+                    {
+                        ExprId type = _a.LetType(e);
+                        EnsureSort(type);
+                        CheckTermAgainstBareType(val, type, "A let binding's value does not match its declared type.");
+                    }
 
-                    ExprId valueType = Infer(_a.LetValue(e));
-                    if (!IsDefEq(valueType, type))
-                        throw new TypeCheckException("A let binding's value does not match its declared type.");
+                    return Infer(Subst.Instantiate1(_a, _a.LetBody(e), val), inferOnly);
                 }
 
-                return Infer(Subst.Instantiate1(_a, _a.LetBody(e), _a.LetValue(e)), inferOnly);
+                var vals = new List<ExprId>();
+                ExprId cur = e;
+                while (_a.Kind(cur) == ExprKind.LetE)
+                {
+                    ExprId val = InstantiateRev(_a.LetValue(cur), vals);
+                    if (!inferOnly)
+                    {
+                        ExprId type = InstantiateRev(_a.LetType(cur), vals);
+                        EnsureSort(type);
+                        CheckTermAgainstBareType(val, type, "A let binding's value does not match its declared type.");
+                    }
+                    vals.Add(val);
+                    cur = _a.LetBody(cur);
+                }
+
+                return Infer(InstantiateRev(cur, vals), inferOnly);
             }
 
             case ExprKind.Lit:
@@ -1803,6 +1814,9 @@ public sealed partial class TypeChecker
 
     private bool IsProp(ExprId type)
     {
+        if (UseInferOnly && TryIsVisiblyProp(type, out bool visibleProp))
+            return visibleProp;
+
         try
         {
             ExprId sort = Whnf(InferOnly(type));
@@ -2069,17 +2083,8 @@ public sealed partial class TypeChecker
 
         if (value is { } v)
         {
-            ExprId inferred = Infer(v);
-            long a2 = GC.GetAllocatedBytesForCurrentThread();
-            AllocInfer += a2 - a1;
-
-            bool ok = IsDefEq(inferred, type);
-            AllocIsDefEq += GC.GetAllocatedBytesForCurrentThread() - a2;
-
-            if (!ok)
-                throw new TypeCheckException(
-                    $"The value of #{name.Value} does not have its declared type.",
-                    _a, type, inferred);
+            CheckTermAgainstBareType(v, type, $"The value of #{name.Value} does not have its declared type.");
+            AllocInfer += GC.GetAllocatedBytesForCurrentThread() - a1;
         }
         else if (kind is ConstantKind.Definition or ConstantKind.Theorem)
         {
@@ -2222,6 +2227,7 @@ public sealed partial class TypeChecker
             _fvarTypes.Capacity = LocalContextRetentionLimit;
         Subst.TrimRetainedPools();
         TrimMachineStacks();
+        TrimLazyInferState();
         if (_spineTop == 0 && _spineStack.Length > SpineStackRetainedSlots)
             _spineStack = new ExprId[SpineStackRetainedSlots];
     }
