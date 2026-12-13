@@ -355,4 +355,75 @@ public sealed class LazyInferTests
         f.Axiom("a3", sortU, u);
         Assert.Throws<TypeCheckException>(() => f.Axiom("badUV", arrowUV, u));
     }
+
+    /// <summary>
+    /// A DAG-shared lambda checked bidirectionally against a bare inert expected type whose
+    /// domains and body type match syntactically must populate <c>_inferCache</c>, so a second
+    /// occurrence hits the inference cache without calling <c>InferOnly</c>.
+    /// </summary>
+    [Fact]
+    public void CheckLamAgainstClosure_caches_exact_type_for_shared_lambdas()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Axiom("A", f.Type0);
+        f.Axiom("B", f.Type0);
+        ExprId aToA = f.Arrow(f.C("A"), f.C("A"));
+        ExprId bToB = f.Arrow(f.C("B"), f.C("B"));
+        f.Axiom("use2", f.Arrow(aToA, f.Arrow(aToA, f.C("A"))));
+        f.Axiom("takeB", f.Arrow(bToB, f.C("B")));
+
+        ExprId lam = a.Lam(f.N("x"), f.C("A"), a.BVar(0));
+        ExprId shared = f.Ap(f.C("use2"), lam, lam);
+
+        long inferOnlyBefore = f.Tc.InferOnlyCacheHits + f.Tc.InferOnlyCacheMisses;
+        Assert.Equal(f.C("A"), f.Tc.Infer(shared));
+        long inferOnlyAfter = f.Tc.InferOnlyCacheHits + f.Tc.InferOnlyCacheMisses;
+        Assert.Equal(inferOnlyBefore, inferOnlyAfter);
+
+        Assert.Equal(aToA, f.Tc.Infer(lam));
+        Assert.Throws<TypeCheckException>(() => f.Tc.Infer(a.App(f.C("takeB"), lam)));
+    }
+
+    /// <summary>
+    /// When the expected <c>ForallE</c> has loose bound variables from an enclosing application
+    /// or only matches the lambda's domain definitionally, <c>CheckLamAgainstClosure</c> must
+    /// not cache the uninstantiated or non-matching expected type as the lambda's inferred type.
+    /// </summary>
+    [Fact]
+    public void CheckLamAgainstClosure_does_not_cache_non_inert_or_defeq_only_expected_type()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Axiom("A", f.Type0);
+        f.Axiom("B", f.Type0);
+        f.Def("AliasA", f.Type0, f.C("A"));
+
+        // dep : (X : Type 0) -> (X -> X) -> (X -> X) -> X
+        // Here the expected type for the lambda is `#0 -> #0` (has loose BVar #0).
+        ExprId depType = a.Forall(f.N("X"), f.Type0,
+            f.Arrow(f.Arrow(a.BVar(0), a.BVar(1)),
+                f.Arrow(f.Arrow(a.BVar(1), a.BVar(2)), a.BVar(2))));
+        f.Axiom("dep", depType);
+        f.Axiom("takeB", f.Arrow(f.Arrow(f.C("B"), f.C("B")), f.C("B")));
+
+        ExprId lam = a.Lam(f.N("x"), f.C("A"), a.BVar(0));
+        ExprId call = f.Ap(f.C("dep"), f.C("A"), lam, lam);
+
+        Assert.Equal(f.C("A"), f.Tc.Infer(call));
+        ExprId inferred = f.Tc.Infer(lam);
+        Assert.Equal(0u, a.LooseBVars(inferred));
+        Assert.Equal(f.Arrow(f.C("A"), f.C("A")), inferred);
+        Assert.Throws<TypeCheckException>(() => f.Tc.Infer(a.App(f.C("takeB"), lam)));
+
+        // Definitional-only domain match with syntactically matching body: `AliasA` unfolds to `A`,
+        // so `lam2 = fun (_ : A) => b0 : A -> B` is valid against `AliasA -> B`, and its inferred
+        // type must remain `A -> B` (not `AliasA -> B`).
+        f.Axiom("b0", f.C("B"));
+        f.Axiom("takeAlias", f.Arrow(f.Arrow(f.C("AliasA"), f.C("B")), f.C("A")));
+        ExprId lam2 = a.Lam(f.N("y"), f.C("A"), f.C("b0"));
+        Assert.Equal(f.C("A"), f.Tc.Infer(a.App(f.C("takeAlias"), lam2)));
+        Assert.Equal(f.Arrow(f.C("A"), f.C("B")), f.Tc.Infer(lam2));
+        Assert.Throws<TypeCheckException>(() => f.Tc.Infer(a.App(f.C("takeB"), lam2)));
+    }
 }

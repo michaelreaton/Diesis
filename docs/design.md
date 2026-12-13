@@ -223,9 +223,17 @@ expected type closure — avoiding binder re-abstraction (`Subst.Abstract`), `Is
 re-opening, quadratic `LetE` body substitution, and return-type materialisation whenever shapes
 align, and falling back to full materialisation and `IsDefEq`/`ArgumentTypeMatches` on any
 mismatch. Once a term passes bidirectional checking, its id is recorded in `_verifiedTerms`
-(cleared before every rollback); a later check of the same term in the same declaration or run
-computes its type via `InferOnly` (which builds the identical type id without re-checking subterms)
-and caches it in `_inferCache`. In the `Lam` telescope, when allocated free-variable ids strictly
+(cleared before every rollback and on `Withdraw`); a later check of the same term in the same
+declaration or run computes its type via `InferOnly` (which builds the identical type id without
+re-checking subterms) and caches it in `_inferCache`. For `CheckLamAgainstClosure`, when the
+expected `ForallE` `rawForall` is already bare and inert (no loose bound variables from `prevArgs`
+and no universe parameters from `lenv`), every binder domain matches syntactically under
+`MatchesUnderSubst`, and `CheckBodyAgainstClosure` confirms the body's inferred type matches
+`curForall` syntactically under the freshly opened locals (all at `id >= outerScope`, strictly
+disjoint from any local in `rawForall`), `rawForall` is alpha-equivalent to `Infer(lam)` and is
+stored directly in `_inferCache` (and in `_keptTypes` only when `!_a.HasFVar(rawForall)`), so
+DAG-shared lambdas hit `_inferCache` on subsequent visits without re-traversing their body via
+`InferOnly`. In the `Lam` telescope, when allocated free-variable ids strictly
 increase and a raw binder domain has `LooseBVars <= i` and no free variable at or above `ids[0]`,
 `Abstract(InstantiateRev(rawDom))` is identically `rawDom` and the domain is reused without
 re-abstraction. In `IsProp`, when `UseInferOnly` is enabled and stripping visible `ForallE` binders

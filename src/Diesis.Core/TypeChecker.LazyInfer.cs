@@ -608,6 +608,15 @@ public sealed partial class TypeChecker
             _bidirArgTop = needed;
             int localStart = needed;
 
+            // When rawForall is already bare and inert (no loose BVars to substitute from
+            // prevArgs, no universe parameters to substitute from lenv), and every binder domain
+            // plus the body's inferred type match rawForall syntactically under the freshly
+            // opened locals, rawForall is alpha-equivalent to Infer(lam) and can be cached in
+            // _inferCache directly so DAG-shared lambdas avoid redundant InferOnly re-traversals.
+            bool expectedIsBareInert = (prevCount == 0 || _a.LooseBVars(rawForall) == 0)
+                && (lenv < 0 || (_a.Flags(rawForall) & ExprTraits.HasLevelParam) == 0);
+            bool exactType = expectedIsBareInert;
+
             ExprId curLam = lam;
             ExprId curForall = rawForall;
             while (_a.Kind(curLam) == ExprKind.Lam && _a.Kind(curForall) == ExprKind.ForallE)
@@ -623,6 +632,7 @@ public sealed partial class TypeChecker
                 ReadOnlySpan<ExprId> extArgs = _bidirArgBuf.AsSpan(savedBidirTop, _bidirArgTop - savedBidirTop);
                 if (!MatchesUnderSubst(dom, rawExpDom, extArgs, lenv))
                 {
+                    exactType = false;
                     ExprId expDom = MaterializeAppType(rawExpDom, extArgs, lenv);
                     if (!IsDefEq(dom, expDom))
                         throw new TypeCheckException(
@@ -641,14 +651,24 @@ public sealed partial class TypeChecker
                 : MaterializeAppType(curLam, allLocals, -1);
             ReadOnlySpan<ExprId> allExtArgs = _bidirArgBuf.AsSpan(savedBidirTop, _bidirArgTop - savedBidirTop);
 
-            CheckBodyAgainstClosure(
+            bool bodyExact = CheckBodyAgainstClosure(
                 openedBody,
                 curForall,
                 allExtArgs,
                 lenv,
                 mismatchMessage ?? $"Argument {outerArgIndex} has the wrong type.");
 
-            _verifiedTerms.Add(lam.Value);
+            if (exactType && bodyExact)
+            {
+                PrepareCacheInsert(ref _inferCache, ref _maxInferCacheEntries);
+                _inferCache[lam.Value] = rawForall;
+                if (!_a.HasFVar(rawForall))
+                    RememberKeptType(lam, rawForall);
+            }
+            else
+            {
+                _verifiedTerms.Add(lam.Value);
+            }
         }
         finally
         {
@@ -657,7 +677,7 @@ public sealed partial class TypeChecker
         }
     }
 
-    private void CheckBodyAgainstClosure(
+    private bool CheckBodyAgainstClosure(
         ExprId body,
         ExprId rawExpected,
         ReadOnlySpan<ExprId> extArgs,
@@ -666,13 +686,12 @@ public sealed partial class TypeChecker
     {
         if (_inferCache.TryGetValue(body.Value, out ExprId cached) || TryKeptType(body, out cached))
         {
-            if (!MatchesUnderSubst(cached, rawExpected, extArgs, lenv))
-            {
-                ExprId exp = MaterializeAppType(rawExpected, extArgs, lenv);
-                if (!IsDefEq(cached, exp))
-                    throw new TypeCheckException(mismatchMessage, _a, exp, cached);
-            }
-            return;
+            if (MatchesUnderSubst(cached, rawExpected, extArgs, lenv))
+                return true;
+            ExprId exp = MaterializeAppType(rawExpected, extArgs, lenv);
+            if (!IsDefEq(cached, exp))
+                throw new TypeCheckException(mismatchMessage, _a, exp, cached);
+            return false;
         }
 
         if (UseInferOnly && _verifiedTerms.Contains(body.Value))
@@ -681,39 +700,40 @@ public sealed partial class TypeChecker
             PrepareCacheInsert(ref _inferCache, ref _maxInferCacheEntries);
             _inferCache[body.Value] = actualCached;
             RememberKeptType(body, actualCached);
-            if (!MatchesUnderSubst(actualCached, rawExpected, extArgs, lenv))
-            {
-                ExprId exp = MaterializeAppType(rawExpected, extArgs, lenv);
-                if (!IsDefEq(actualCached, exp))
-                    throw new TypeCheckException(mismatchMessage, _a, exp, actualCached);
-            }
-            return;
+            if (MatchesUnderSubst(actualCached, rawExpected, extArgs, lenv))
+                return true;
+            ExprId exp = MaterializeAppType(rawExpected, extArgs, lenv);
+            if (!IsDefEq(actualCached, exp))
+                throw new TypeCheckException(mismatchMessage, _a, exp, actualCached);
+            return false;
         }
 
         ExprKind bodyKind = _a.Kind(body);
         if (bodyKind == ExprKind.App && _a.Kind(_a.AppHead(body)) == ExprKind.Const)
         {
             if (TryCheckConstAppAgainstDomain(body, rawExpected, extArgs, lenv, mismatchMessage))
-                return;
+                return _inferCache.TryGetValue(body.Value, out ExprId ct)
+                    && MatchesUnderSubst(ct, rawExpected, extArgs, lenv);
         }
         else if (bodyKind == ExprKind.Lam && _a.Kind(rawExpected) == ExprKind.ForallE)
         {
             CheckLamAgainstClosure(body, rawExpected, extArgs, lenv, mismatchMessage);
-            return;
+            return _inferCache.TryGetValue(body.Value, out ExprId lt)
+                && MatchesUnderSubst(lt, rawExpected, extArgs, lenv);
         }
         else if (bodyKind == ExprKind.LetE)
         {
             CheckLetAgainstClosure(body, rawExpected, extArgs, lenv, mismatchMessage);
-            return;
+            return false;
         }
 
         ExprId actual = Infer(body);
-        if (!MatchesUnderSubst(actual, rawExpected, extArgs, lenv))
-        {
-            ExprId exp = MaterializeAppType(rawExpected, extArgs, lenv);
-            if (!IsDefEq(actual, exp))
-                throw new TypeCheckException(mismatchMessage, _a, exp, actual);
-        }
+        if (MatchesUnderSubst(actual, rawExpected, extArgs, lenv))
+            return true;
+        ExprId exp2 = MaterializeAppType(rawExpected, extArgs, lenv);
+        if (!IsDefEq(actual, exp2))
+            throw new TypeCheckException(mismatchMessage, _a, exp2, actual);
+        return false;
     }
 
     private void CheckLetAgainstClosure(
