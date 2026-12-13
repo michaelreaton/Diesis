@@ -2380,3 +2380,103 @@ measured the extra CPU on one logical processor per process.
 Both new sizing tests passed in the 994-test suite. In scratch copies the alias test
 failed with the original full first reservation, and omitting offset 1 when rehashing
 made the changing-density test return id 137,664 for the first application instead of 1.
+
+With two physical cores per process the batching experiment also lost both orders.
+Wall seconds were 15.59 → 18.01 and 14.70 → 14.87, CPU 14.66 → 16.19 and
+14.83 → 14.95 on CPUs 27–28 and 29–30. There was no reason to add a second
+thread or extend the reader's handling of exceptions and buffer ownership.
+
+For the reader change alone on physical cores, Init (24 and 25) took 58.31 → 60.81
+and 59.94 → 57.44 s wall, CPU 52.26 → 51.90 and 51.72 → 52.59. Its 25.565 M
+steps and 110.366 M substitution visits held steady, probes fell 69.938 → 64.904 M.
+The prefix on the same cores took 126.28 → 120.06 and 133.20 → 129.60 s wall,
+CPU 118.46 → 113.89 and 115.09 → 113.56. Steps stayed at 45.667 M, visits
+at 373.690 M and probes fell 236.159 → 225.841 M.
+
+### Where the eight workers waited
+
+An instrumented copy of `3bb100b` read Linux `/proc/thread-self/schedstat` before
+fork creation and after finishing each fork. It measured the wall interval around
+dispatch and join, each worker's own interval, CPU time and time **runnable** but
+waiting for a CPU. This was one diagnostic run on full Mathlib on CPUs 8–15,
+node 0, 16 GiB. It accepted. Times include the probes' own overhead.
+
+| Phase | Declarations | Wall s | Eight times wall s | CPU s | Runnable wait s | Outside worker intervals s | Residual s | GC pause wall s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 470 parallel rounds before admissions | 97,466 | 72.105 | 576.84 | 98.97 | 372.70 | 80.38 | 24.79 | 3.001 |
+| Last round | 613,775 | 197.691 | 1,581.53 | 768.26 | 761.12 | 0.17 | 51.98 | 5.854 |
+
+The four middle costs after eight times wall are worker-seconds. The residual is
+time inside worker intervals unaccounted for by CPU or runnable wait. GC pause time
+is the process-wide change in `GC.GetTotalPauseDuration` and overlaps those columns.
+Registration, admissions and early checks together took 85.7 s, including the
+72.1 s above. In the last round, just 0.10 worker-seconds went to starting and
+0.07 to finishing. The missing CPU time on this host is chiefly run queue delay.
+Changing the chunk allocator or adding workers to the same CPUs would not free
+those CPUs.
+
+### Checking experiments
+
+The prefix trace put 46.92% of checking samples in substitution including callees,
+27.96% in the loop itself and 9.91% in intern probing. Materialising closures
+and application spines accounted for 10.36 and 6.69 points of traversal time
+on that same denominator. A diagnostic table tracking the last result by source
+node within an epoch found the same result in 46.73 M of 121.20 M compound
+rewrites but only 2.70 M of 10.02 M roots. That observation alone cannot justify
+a cache hit because substitutions differ.
+
+All the following are discarded prototypes against `3bb100b`, full prefix check,
+CPUs 3 and 35 as above. All accepted. Unless stated, steps, substitution visits
+and probes held at 45.667, 373.690 and 236.159 million respectively.
+
+| Change | Wall s | CPU s | Wall s exchanged | CPU s exchanged |
+|---|---:|---:|---:|---:|
+| Reuse application substitutions after comparing arguments, levels, depth and epoch | 131.45 → 145.76 | 112.91 → 122.65 | 140.00 → 152.77 | 114.70 → 125.41 |
+| Remember checked application prefixes | 140.82 → 143.78 | 115.83 → 115.77 | 158.59 → 150.88 | 118.79 → 119.40 |
+| Hint at a previous application id and compare the key again | 150.12 → 152.45 | 113.40 → 115.46 | 150.16 → 160.25 | 115.14 → 121.26 |
+| Separate probe loop for applications | 141.11 → 136.59 | 115.49 → 113.21 | 137.82 → 143.14 | 117.19 → 113.88 |
+| Group memo fields and specialise application frames | 137.05 → 138.11 | 113.81 → 109.12 | 132.66 → 129.38 | 111.03 → 107.61 |
+| Specialise frames alone | 119.60 → 117.40 | 111.34 → 108.96 | 115.79 → 115.37 | 108.61 → 106.71 |
+| Inline probing and node construction | 132.37 → 128.00 | 111.38 → 108.25 | 127.30 → 119.45 | 112.80 → 108.23 |
+| Inline both, group memo fields and specialise frames | 123.21 → 115.99 | 110.98 → 103.89 | 114.75 → 110.30 | 107.55 → 102.97 |
+
+Substitution reuse cut visits to 351.225 M and probes to 225.418 M. Prefix caching
+cut steps to 45.477 M, visits to 371.174 M and probes to 234.999 M. The application
+hint cut probes to 127.544 M. None saved CPU across both pairs. A separate probe
+loop duplicated part of the interner. Specialised frames repurposed the sign of
+the depth to store a tag for too little gain.
+
+On physical cores 24 and 25, grouping memo fields and specialising frames took
+55.68 → 49.84 and 50.48 → 51.90 CPU seconds on Init, 26.67 → 25.90 and
+26.35 → 27.20 on reachability. With the reader change on both sides, inlining
+both probing and construction on physical cores saved prefix CPU (116.82 → 113.64
+and 117.24 → 112.04) but lost on Init (51.47 → 55.48 and 52.75 → 54.62)
+and reachability (26.80 → 27.71 and 26.65 → 27.22).
+
+On 27 and 28, grouping memo fields alone lost Init CPU 51.42 → 52.27 and
+51.30 → 52.26 and prefix CPU 117.78 → 118.08 and 115.81 → 119.45.
+An intermediate version with an extra wrapper and inlining just the probes on
+29 and 30 took 52.36 → 53.34 and 51.41 → 51.03 CPU seconds on Init,
+117.32 → 111.66 and 114.67 → 112.51 on the prefix and 27.32 → 28.87
+and 27.67 → 27.64 on reachability. All three work counters were unchanged.
+
+The last version called the existing interner directly without the extra wrapper and
+asked the JIT to inline only hashing, probing, the scratch boundary check and the
+interner itself. With the reader change on both sides, prefix CPU seconds fell
+118.25 → 115.38 and 117.51 → 111.72 (26 and 27), reachability fell
+28.08 → 27.07 and 29.47 → 27.99 (28 and 29), but Init rose 50.61 → 54.50
+and 52.46 → 55.99 (24 and 25). Work was unchanged. The 44 Arena performance
+cases with both changes against the original on CPUs 8–15, one CPU each, took
+298.39 → 298.36 and 301.21 → 298.76 CPU seconds in total. The consistent
+Init regression ruled this version out too.
+
+The reader alone passed all 994 tests including both new sizing tests, all seven
+differential tests at scale 20 and the suppression check. Both Arena runs (one
+and four checking threads) matched all 269 statuses, including the two timeouts.
+Init, std, cslib, cedar, con-leche, navier-stokes-euler and reachability matched
+the reference result lines on one and eight threads.
+
+A further test exercises two reservations followed by freezing, reading an application
+through the shared table and recycling the private slots for the next fork. It passed
+with the retained code. Dropping offset 2 during rehashing in a scratch build made the
+fork return private id 256 in place of shared id 2.

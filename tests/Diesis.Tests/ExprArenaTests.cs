@@ -14,6 +14,40 @@ public sealed class ExprArenaTests
     }
 
     [Fact]
+    public void Application_operands_keep_their_order_in_shared_and_private_slots()
+    {
+        var (arena, levels, _) = Setup(blockShift: 8);
+        ExprId f = arena.BVar(0);
+        ExprId x = arena.BVar(1);
+        ExprId fx = arena.App(f, x);
+        // Two reservations during reading change the mask twice before the forks
+        // share the resulting table. Both operands must still identify the same id.
+        arena.ExpectTerms(arena.InternGrowthPoint);
+        arena.ExpectTerms(arena.InternGrowthPoint);
+        arena.Freeze();
+
+        ExprArena first = arena.Fork(levels.Fork());
+        Assert.Equal(fx, first.App(f, x));
+        Assert.Equal(f, first.AppFn(fx));
+        Assert.Equal(x, first.AppArg(fx));
+
+        ExprId xf = first.App(x, f);
+        Assert.NotEqual(fx, xf);
+        Assert.Equal(x, first.AppFn(xf));
+        Assert.Equal(f, first.AppArg(xf));
+        Assert.Equal(xf, first.App(x, f));
+
+        // The next fork can give the same private id to a different application.
+        ExprArena second = arena.Fork(levels.Fork(), first);
+        ExprId xx = second.App(x, x);
+        Assert.Equal(xf, xx);
+        Assert.NotEqual(xx, second.App(x, f));
+        Assert.Equal(fx, second.App(f, x));
+        Assert.Throws<InvalidOperationException>(() => arena.App(x, f));
+        arena.Thaw();
+    }
+
+    [Fact]
     public void Freezing_moves_the_scratch_boundary_past_every_term_it_seals()
     {
         var arena = new ExprArena(new LevelArena());
