@@ -453,6 +453,15 @@ public static class CheckExport
         GC.GetConfigurationVariables().TryGetValue("GCDynamicAdaptationMode", out object? mode)
         && Convert.ToInt64(mode, CultureInfo.InvariantCulture) != 0;
 
+    /// <summary>
+    /// The most a heap may allocate in its young generation before a collection, in bytes, as
+    /// the runtime reports the setting it started with; the project sets it.
+    /// </summary>
+    internal static long CollectorYoungBudget() =>
+        GC.GetConfigurationVariables().TryGetValue("GCGen0MaxBudget", out object? budget)
+            ? Convert.ToInt64(budget, CultureInfo.InvariantCulture)
+            : 0;
+
     internal static string FormatSubstMemory(SubstRetention retained)
     {
         const double MiB = 1024.0 * 1024.0;
@@ -1848,7 +1857,8 @@ public static class CheckExport
         Console.WriteLine($"GC        {gc.HeapSizeBytes / (1024.0 * 1024):N1}   MB heap, " +
                           $"{gc.FragmentedBytes / (1024.0 * 1024):N1} MB fragmented");
         Console.WriteLine($"Memory    {System.Environment.WorkingSet / (1024 * 1024),7:N0}   MB working set" +
-                          $"  (server GC: {System.Runtime.GCSettings.IsServerGC}, adapting: {CollectorAdapts()})");
+                          $"  (server GC: {System.Runtime.GCSettings.IsServerGC}, adapting: {CollectorAdapts()}, " +
+                          $"young budget: {CollectorYoungBudget() / (1024 * 1024):N0} MB a heap)");
 
         // Total allocation, which is transient garbage rather than retained terms, and the
         // collections it caused.

@@ -1295,6 +1295,25 @@ and the driver says so and uses it. `DIESIS_EARLY_ARGUMENT_STEPS` is not among t
 thread has the allowance the run was given. Each thread has the same stack as the single-threaded
 check, since the stack is the recursion bound (section 7).
 
+**The collector.** The driver runs the runtime's server collector, which has a heap and a
+collector thread for each processor the process may use, without background collection and
+without the collector's dynamic adaptation (`GarbageCollectionAdaptationMode` 0 in the
+driver's project file). Every collection stops all the threads of a round. The adaptation
+sizes the young generation from what survives in the small-object heap, and this program
+keeps its terms in pinned blocks and its tables in large arrays, so under it the young
+generation was that of a small program: a check of Mathlib on eight threads was stopped 80 to
+340 times, and without it about 11 times, for 1.2 to 1.6 GiB more peak memory. Much of that
+memory was the young generation itself, which the runtime lets grow to 200 MB a heap; the
+project file sets that budget to 32 MB a heap (`System.GC.Gen0MaxBudget`), which leaves about
+35 collections in the Mathlib check at the same speed and gives back roughly half of the
+memory (`docs/performance.md`, 13 December 2026). The budget is not a bound on what can be
+checked; reaching it starts a collection. The `Memory` line of the report says whether the
+collector adapts and what the budget is, as the runtime reports its own settings. On one
+processor the runtime uses its workstation collector whatever the project file says, and
+neither setting changed a run there. No verdict depends on the collector. A run given a
+memory limit (`DIESIS_MEMORY_LIMIT_BYTES`) stops when the process reaches it, and the process
+is larger than it was under the adaptation.
+
 The same scheme, a complete frozen environment with visibility cut at the declaration's own
 position and all mutable state private to the worker, is what nanoda (`Env.cutoff`), con-ron and
 con-leche use; con-leche states and proves the acceptance argument (`checkDecls_of_jobs`).

@@ -365,14 +365,16 @@ public sealed class ParallelDriverTests : IDisposable
 
     /// <summary>
     /// The program is built to run without the collector's dynamic adaptation, under which
-    /// the workers of a run on several threads were stopped many times as often. The setting
-    /// is written in the project file and reaches the runtime through configuration the build
-    /// generates, so what is asked here is what the runtime of the program's own process says
-    /// it started with. (On a machine with one processor the runtime does not use the server
-    /// collector and reports the adaptation off whatever the build says.)
+    /// the workers of a run on several threads were stopped many times as often, and with the
+    /// young generation's budget set, without which that costs a gigabyte and more of memory.
+    /// Both settings are written in the project file and reach the runtime through
+    /// configuration the build generates, so what is asked here is what the runtime of the
+    /// program's own process says it started with. (On a machine with one processor the
+    /// runtime does not use the server collector and reports the adaptation off whatever the
+    /// build says.)
     /// </summary>
     [Fact]
-    public void The_program_runs_without_the_collectors_dynamic_adaptation()
+    public void The_program_runs_with_the_collector_settings_of_its_project_file()
     {
         string path = WriteExport("valid.ndjson", [.. Prefix, YIsA, XIsY]);
 
@@ -381,7 +383,7 @@ public sealed class ParallelDriverTests : IDisposable
         Assert.True(run is not null, $"The check did not end within {Patience.TotalMinutes:F0} minutes.");
         (int exit, string output) = run.Value;
         Assert.Equal(0, exit);
-        Assert.Contains("adapting: False)", output, StringComparison.Ordinal);
+        Assert.Contains("adapting: False, young budget: 32 MB a heap)", output, StringComparison.Ordinal);
     }
 
     /// <summary>
