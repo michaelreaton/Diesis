@@ -163,6 +163,8 @@ public sealed partial class TypeChecker
 
         public readonly int Count => _args.Length;
 
+        public readonly ReadOnlySpan<ExprId> Slice(int start, int length) => _args.Slice(start, length);
+
         public ExprId this[int index]
         {
             readonly get => _args[index];
@@ -211,7 +213,7 @@ public sealed partial class TypeChecker
     private readonly LevelArena _lv;
     private readonly IResourceBudget? _resourceBudget;
 
-    private readonly List<ExprId> _fvarTypes = [];
+    private List<ExprId> _fvarTypes = [];
 
     private Dictionary<uint, ExprId> _inferCache = [];
     private Dictionary<uint, ExprId> _whnfCache = [];
@@ -261,11 +263,19 @@ public sealed partial class TypeChecker
     /// This is what made a level-substitution cache measure 40% <i>slower</i> while cutting the
     /// work it targeted by 91%: the saving was real and the per-declaration clear cost more.
     /// </remarks>
-    private static void EmptyCache<TKey, TValue>(ref Dictionary<TKey, TValue> cache)
+    private int CacheRetainedEntries => _isFork && ForkRunTerms > 0 ? 65_536 : 8_192;
+
+    private void EmptyCache<TKey, TValue>(ref Dictionary<TKey, TValue> cache)
         where TKey : notnull
     {
-        if (cache.Count > 8192) cache = new Dictionary<TKey, TValue>();
+        if (cache.Count > CacheRetainedEntries) cache = new Dictionary<TKey, TValue>();
         else cache.Clear();
+    }
+
+    private void EmptySet<T>(ref HashSet<T> set)
+    {
+        if (set.Count > CacheRetainedEntries) set = [];
+        else set.Clear();
     }
 
     private long _maxWhnfCacheEntries;
@@ -441,7 +451,7 @@ public sealed partial class TypeChecker
     {
         // No "not equal" found so far answers again, whatever else is kept.
         _declaration++;
-        _argumentFailures.Clear();
+        EmptySet(ref _argumentFailures);
         _earlyStepsSpent = 0;
 
         // A declaration in a run of declarations (see OpenRun) has read no absent constant if
@@ -687,31 +697,13 @@ public sealed partial class TypeChecker
         {
             WhnfCacheMisses++;
             ExprId start = e;
-            while (true)
-            {
-                Burn();
-                // WhnfCore applies every rule but delta; this loop adds delta and repeats,
-                // since unfolding a definition can expose a redex for the others.
-                ExprId core = WhnfCore(e);
+            if (MayReduceWithoutDelta(start))
+                e = WhnfCore(start, cheapProj: false);
 
-                // Arithmetic on numerals belongs here and not in WhnfCore: it normalises
-                // its operands in full, which the comparison of two terms must be able to
-                // avoid.
-                if (TryNatOp(core, out ExprId computed))
-                {
-                    PrepareCacheInsert(ref _whnfCache, ref _maxWhnfCacheEntries);
-                    _whnfCache[start.Value] = computed;
-                    return computed;
-                }
-
-                if (!TryUnfoldHead(core, out ExprId unfolded))
-                {
-                    PrepareCacheInsert(ref _whnfCache, ref _maxWhnfCacheEntries);
-                    _whnfCache[start.Value] = core;
-                    return core;
-                }
-                e = unfolded;
-            }
+            ExprId result = WhnfMachineRun(e, delta: true, cheapProj: false, checkCacheInitially: e != start);
+            PrepareCacheInsert(ref _whnfCache, ref _maxWhnfCacheEntries);
+            _whnfCache[start.Value] = result;
+            return result;
         }
         finally { _whnfDepth--; }
     }
@@ -751,111 +743,32 @@ public sealed partial class TypeChecker
     {
         WhnfCoreCalls++;
 
+        if (!MayReduceWithoutDelta(e))
+        {
+            Burn();
+            return e;
+        }
+
         // Lean's m_whnf_core: consulted in either mode, filled only by the full one. A full
         // result reduces at least as far as a cheap one would, and both are reducts of the
         // same term, so answering a cheap call with it is as sound as any other reduction;
         // a cheap result is not stored, because a full call must not stop where it stopped.
-        // Only the shapes that can reduce are looked up, as in Lean, so the lookup is not
-        // paid on a constant, a sort, a binder or a variable.
-        ExprKind kind = _a.Kind(e);
-        bool cacheable = UseWhnfCoreCache && kind is ExprKind.App or ExprKind.LetE or ExprKind.Proj;
+        bool cacheable = UseWhnfCoreCache;
         if (cacheable && _whnfCoreCache.TryGetValue(e.Value, out ExprId known))
         {
             WhnfCoreCacheHits++;
             return known;
         }
 
-        ExprId start = e;
         if (cacheable) WhnfCoreCacheMisses++;
 
-        while (true)
+        ExprId result = WhnfMachineRun(e, delta: false, cheapProj: cheapProj, checkCacheInitially: false);
+        if (cacheable && !cheapProj && result != e)
         {
-            Burn();
-            bool progressed = false;
-
-            switch (_a.Kind(e))
-            {
-                case ExprKind.LetE:
-                    e = Subst.Instantiate1(_a, _a.LetBody(e), _a.LetValue(e));
-                    continue;
-
-                case ExprKind.App:
-                {
-                    // The rules here need the arguments only under a let, a lambda or a
-                    // projection; anything else goes straight on to the rules below. Most
-                    // applications are headed by a constant; with this and the same test in
-                    // TryQuot, 53% fewer argument lists are built on a Mathlib prefix.
-                    if (_a.Kind(_a.AppHead(e)) is not (ExprKind.LetE or ExprKind.Lam or ExprKind.Proj))
-                        break;
-
-                    using Spine spine = SpineOf(e);
-                    ExprId head = spine.Head;
-
-                    if (_a.Kind(head) == ExprKind.LetE)
-                    {
-                        head = Subst.Instantiate1(_a, _a.LetBody(head), _a.LetValue(head));
-                        e = Rebuild(head, in spine, 0);
-                        continue;
-                    }
-
-                    if (_a.Kind(head) == ExprKind.Lam && spine.Count > 0)
-                    {
-                        // All the arguments at once, not one at a time. Substituting singly walks
-                        // the body once per argument, and each walk rebuilds what the previous one
-                        // just produced — for a four-argument application that is four traversals
-                        // of nearly the same term. Traversal is the kernel's dominant cost at
-                        // roughly 32 billion node visits over the corpus, so this is the loop to
-                        // collapse.
-                        int i = 0;
-                        ExprId body = head;
-                        while (i < spine.Count && _a.Kind(body) == ExprKind.Lam)
-                        {
-                            body = _a.BindingBody(body);
-                            i++;
-                        }
-
-                        // Reversed: under `i` binders the innermost is bound variable 0, and it
-                        // was bound by the *last* lambda consumed, so the last argument is the
-                        // one that replaces index 0.
-                        _betaArgs.Clear();
-                        for (int j = i - 1; j >= 0; j--) _betaArgs.Add(spine[j]);
-
-                        head = Subst.Instantiate(_a, body, CollectionsMarshal.AsSpan(_betaArgs));
-
-                        e = Rebuild(head, in spine, i);
-                        progressed = true;
-                        break;
-                    }
-
-                    // A projection can sit at the head of a spine rather than standing alone.
-                    // Class methods are exactly this shape: unfolding `LE.le Nat inst a b`
-                    // gives `inst.1 a b`, and reducing only whole-term projections leaves that
-                    // stuck forever — so every instance method stayed opaque.
-                    if (_a.Kind(head) == ExprKind.Proj && TryProj(head, out ExprId field, cheapProj))
-                    {
-                        e = Rebuild(field, in spine, 0);
-                        progressed = true;
-                    }
-
-                    break;
-                }
-            }
-
-            if (progressed) continue;
-
-            // The remaining non-delta rules. Each inspects the head of the spine, so they run
-            // after beta rather than instead of it.
-            if (TryIota(e, out ExprId reduced)) { e = reduced; continue; }
-            if (TryProj(e, out ExprId projected, cheapProj)) { e = projected; continue; }
-            if (TryQuot(e, out ExprId quotient)) { e = quotient; continue; }
-
-            if (cacheable && !cheapProj && e != start)
-            {
-                PrepareCacheInsert(ref _whnfCoreCache, ref _maxWhnfCoreCacheEntries);
-                _whnfCoreCache[start.Value] = e;
-            }
-            return e;
+            PrepareCacheInsert(ref _whnfCoreCache, ref _maxWhnfCoreCacheEntries);
+            _whnfCoreCache[e.Value] = result;
         }
+        return result;
     }
 
     /// <summary>
@@ -1014,6 +927,13 @@ public sealed partial class TypeChecker
     /// (<c>DIESIS_CLCACHE=0</c>). It changes no answer, only how often a value is rebuilt.
     /// </remarks>
     public bool UseConstLevelCache { get; set; } = true;
+
+    /// <summary>
+    /// Number of lazy polymorphic uses of a constant instance before populating
+    /// <see cref="_constLevelCache"/> or <see cref="_constTypeCache"/>/<see cref="_scratchConstTypes"/>.
+    /// Zero caches on the first use; 3 keeps 1-, 2- and 3-off instances lazy and caches on the 4th.
+    /// </summary>
+    public int PolyCacheThreshold { get; set; } = 7;
 
     /// <inheritdoc cref="LevelInstantiationCalls"/>
     public long LevelInstantiationHits { get; private set; }
@@ -1426,6 +1346,15 @@ public sealed partial class TypeChecker
 
         if (TryKeptType(e, out ExprId kept)) return kept;
 
+        if (UseInferOnly && _verifiedTerms.Contains(e.Value))
+        {
+            ExprId verified = InferOnly(e);
+            PrepareCacheInsert(ref _inferCache, ref _maxInferCacheEntries);
+            _inferCache[e.Value] = verified;
+            RememberKeptType(e, verified);
+            return verified;
+        }
+
         InferCacheMisses++;
         ExprId result = InferCore(e, inferOnly: false);
         PrepareCacheInsert(ref _inferCache, ref _maxInferCacheEntries);
@@ -1544,47 +1473,7 @@ public sealed partial class TypeChecker
             }
 
             case ExprKind.App:
-            {
-                // The spine is walked iteratively: a long application would otherwise recurse
-                // once per argument, and real proof terms apply constants to many arguments.
-                using Spine spine = SpineOf(e);
-                ExprId type = Infer(spine.Head, inferOnly);
-                int i = 0;
-                while (i < spine.Count)
-                {
-                    ExprId fnType = Whnf(type);
-                    if (_a.Kind(fnType) != ExprKind.ForallE)
-                        throw new TypeCheckException(
-                            $"Applied a term of non-function type at argument {i}.");
-
-                    // Consume the visible forall telescope without substituting every argument
-                    // through the whole remaining type. The old one-binder loop made a wide
-                    // dependent application quadratic: each argument re-traversed every later
-                    // domain and the result. Instantiate each domain from the accumulated
-                    // arguments, then instantiate the residual type once.
-                    var applied = new List<ExprId>();
-                    ExprId cur = fnType;
-                    while (i < spine.Count && _a.Kind(cur) == ExprKind.ForallE)
-                    {
-                        if (!inferOnly)
-                        {
-                            ExprId expected = InstantiateRev(_a.BindingDomain(cur), applied);
-                            ExprId actual = Infer(spine[i]);
-                            if (!ArgumentTypeMatches(spine[i], actual, expected))
-                                throw new TypeCheckException(
-                                    $"Argument {i} has the wrong type.", _a, expected, actual);
-                        }
-
-                        applied.Add(spine[i]);
-                        cur = _a.BindingBody(cur);
-                        i++;
-                    }
-
-                    type = InstantiateRev(cur, applied);
-                }
-
-                return type;
-            }
+                return InferApp(e, inferOnly);
 
             case ExprKind.Lam:
             {
@@ -1595,6 +1484,7 @@ public sealed partial class TypeChecker
                 // the 30 billion traversal steps, and 92% of that sat in a single deeply nested
                 // proof.
                 var names = new List<NameId>();
+                var rawDomains = new List<ExprId>();
                 var domains = new List<ExprId>();
                 var infos = new List<BinderInfo>();
                 var fvars = new List<uint>();
@@ -1610,19 +1500,24 @@ public sealed partial class TypeChecker
                 uint outerScope = _scopeTop;
                 ExprId result;
                 Span<uint> ids;
+                bool strictlyIncreasing = true;
                 try
                 {
                     ExprId cur = e;
                     while (_a.Kind(cur) == ExprKind.Lam)
                     {
-                        ExprId dom = InstantiateRev(_a.BindingDomain(cur), locals);
+                        ExprId rawDom = _a.BindingDomain(cur);
+                        ExprId dom = InstantiateRev(rawDom, locals);
                         if (!inferOnly) EnsureSort(dom);
 
                         ExprId local = PushScoped(dom);
+                        uint fvarId = _a.FVarId(local);
+                        if (fvars.Count > 0 && fvarId <= fvars[^1]) strictlyIncreasing = false;
                         names.Add(_a.BinderName(cur));
+                        rawDomains.Add(rawDom);
                         domains.Add(dom);
                         infos.Add(_a.Binder(cur));
-                        fvars.Add(_a.FVarId(local));
+                        fvars.Add(fvarId);
                         locals.Add(local);
 
                         cur = _a.BindingBody(cur);
@@ -1634,11 +1529,27 @@ public sealed partial class TypeChecker
                 finally { _scopeTop = outerScope; }
 
                 // Each domain was instantiated with the free variables of the binders outside
-                // it, so it is abstracted against exactly that prefix — which is what the
-                // one-at-a-time version did implicitly by abstracting the growing term.
+                // it, so it is abstracted against exactly that prefix. When the allocated ids
+                // strictly increase and the raw domain neither shifts any loose bvar past `i`
+                // nor already mentions any id in `ids[..i]`, Abstract(InstantiateRev(rawDom))
+                // is identically `rawDom`, avoiding the abstraction traversal altogether.
+                uint minId = ids.Length > 0 ? ids[0] : 0;
                 for (int i = names.Count - 1; i >= 0; i--)
                 {
-                    ExprId dom = i > 0 ? Subst.Abstract(_a, domains[i], ids[..i]) : domains[i];
+                    ExprId dom;
+                    if (i == 0)
+                    {
+                        dom = domains[0];
+                    }
+                    else
+                    {
+                        ExprId rawDom = rawDomains[i];
+                        dom = strictlyIncreasing
+                              && _a.LooseBVars(rawDom) <= (uint)i
+                              && (!_a.HasFVar(rawDom) || _a.MaxFVarPlus1(rawDom) <= minId)
+                            ? rawDom
+                            : Subst.Abstract(_a, domains[i], ids[..i]);
+                    }
                     result = _a.Forall(names[i], dom, result, infos[i]);
                 }
 
@@ -1681,17 +1592,35 @@ public sealed partial class TypeChecker
 
             case ExprKind.LetE:
             {
-                if (!inferOnly)
+                if (_a.Kind(_a.LetBody(e)) != ExprKind.LetE)
                 {
-                    ExprId type = _a.LetType(e);
-                    EnsureSort(type);
+                    ExprId val = _a.LetValue(e);
+                    if (!inferOnly)
+                    {
+                        ExprId type = _a.LetType(e);
+                        EnsureSort(type);
+                        CheckTermAgainstBareType(val, type, "A let binding's value does not match its declared type.");
+                    }
 
-                    ExprId valueType = Infer(_a.LetValue(e));
-                    if (!IsDefEq(valueType, type))
-                        throw new TypeCheckException("A let binding's value does not match its declared type.");
+                    return Infer(Subst.Instantiate1(_a, _a.LetBody(e), val), inferOnly);
                 }
 
-                return Infer(Subst.Instantiate1(_a, _a.LetBody(e), _a.LetValue(e)), inferOnly);
+                var vals = new List<ExprId>();
+                ExprId cur = e;
+                while (_a.Kind(cur) == ExprKind.LetE)
+                {
+                    ExprId val = InstantiateRev(_a.LetValue(cur), vals);
+                    if (!inferOnly)
+                    {
+                        ExprId type = InstantiateRev(_a.LetType(cur), vals);
+                        EnsureSort(type);
+                        CheckTermAgainstBareType(val, type, "A let binding's value does not match its declared type.");
+                    }
+                    vals.Add(val);
+                    cur = _a.LetBody(cur);
+                }
+
+                return Infer(InstantiateRev(cur, vals), inferOnly);
             }
 
             case ExprKind.Lit:
@@ -1813,9 +1742,6 @@ public sealed partial class TypeChecker
     /// <inheritdoc cref="AllocEnsureSort"/>
     public long AllocHeight { get; private set; }
 
-    /// <summary>Reusable buffer for the reversed beta-reduction argument window.</summary>
-    private readonly List<ExprId> _betaArgs = [];
-
     /// <summary>
     /// Instantiates a term's outermost bound variables with the given locals, innermost last.
     /// </summary>
@@ -1837,7 +1763,7 @@ public sealed partial class TypeChecker
         return Subst.Instantiate(_a, e, CollectionsMarshal.AsSpan(_revArgs));
     }
 
-    private readonly List<ExprId> _revArgs = [];
+    private List<ExprId> _revArgs = [];
     /// <summary>
     /// Two lambdas or two foralls: the whole telescope of binders of that kind at once, as
     /// Lean's <c>is_def_eq_binding</c>.
@@ -1903,6 +1829,9 @@ public sealed partial class TypeChecker
 
     private bool IsProp(ExprId type)
     {
+        if (UseInferOnly && TryIsVisiblyProp(type, out bool visibleProp))
+            return visibleProp;
+
         try
         {
             ExprId sort = Whnf(InferOnly(type));
@@ -2063,6 +1992,13 @@ public sealed partial class TypeChecker
     /// </remarks>
     public int RunTerms { get; set; }
 
+    /// <summary>
+    /// How many terms made while checking a run of consecutive strictly-ordered declarations on a
+    /// parallel worker fork may stay, with the memos about them, for the next declaration on that
+    /// fork. Zero disables fork runs.
+    /// </summary>
+    public int ForkRunTerms { get; set; }
+
     /// <summary>Runs of declarations opened (<see cref="RunTerms"/>).</summary>
     public long RunsOfDeclarations { get; private set; }
 
@@ -2169,17 +2105,8 @@ public sealed partial class TypeChecker
 
         if (value is { } v)
         {
-            ExprId inferred = Infer(v);
-            long a2 = GC.GetAllocatedBytesForCurrentThread();
-            AllocInfer += a2 - a1;
-
-            bool ok = IsDefEq(inferred, type);
-            AllocIsDefEq += GC.GetAllocatedBytesForCurrentThread() - a2;
-
-            if (!ok)
-                throw new TypeCheckException(
-                    $"The value of #{name.Value} does not have its declared type.",
-                    _a, type, inferred);
+            CheckTermAgainstBareType(v, type, $"The value of #{name.Value} does not have its declared type.");
+            AllocInfer += GC.GetAllocatedBytesForCurrentThread() - a1;
         }
         else if (kind is ConstantKind.Definition or ConstantKind.Theorem)
         {
@@ -2308,7 +2235,7 @@ public sealed partial class TypeChecker
         EmptyCache(ref _whnfCache);
         EmptyCache(ref _whnfCoreCache);
         EmptyCache(ref _defEqCache);
-        _argumentFailures.Clear();
+        EmptySet(ref _argumentFailures);
         _earlyStepsSpent = 0;
         EmptyCache(ref _inferCache);
         EmptyCache(ref _inferOnlyCache);
@@ -2321,6 +2248,9 @@ public sealed partial class TypeChecker
         if (_fvarTypes.Capacity > LocalContextTrimThreshold)
             _fvarTypes.Capacity = LocalContextRetentionLimit;
         Subst.TrimRetainedPools();
+        TrimMachineStacks();
+        TrimLazyInferState();
+        InvalidateLevelCheckCache();
         if (_spineTop == 0 && _spineStack.Length > SpineStackRetainedSlots)
             _spineStack = new ExprId[SpineStackRetainedSlots];
     }
@@ -2344,62 +2274,144 @@ public sealed partial class TypeChecker
     /// 1.2% of the samples on the first 100,000 declarations of Mathlib and 1.8% on cedar.
     /// </para>
     /// </remarks>
+    private const int LevelCheckCacheSlots = 8;
+
+    private struct LevelCheckSlot
+    {
+        public NameId[]? Params;
+        public int Epoch;
+        public TraversalMemo Seen;
+        public HashSet<int> SeenLevels;
+    }
+
+    private static LevelCheckSlot[] NewLevelCheckCache()
+    {
+        var slots = new LevelCheckSlot[LevelCheckCacheSlots];
+        for (int i = 0; i < slots.Length; i++)
+        {
+            slots[i].Epoch = -1;
+            slots[i].Seen = new TraversalMemo();
+            slots[i].SeenLevels = [];
+        }
+        return slots;
+    }
+
+    private void InvalidateLevelCheckCache()
+    {
+        for (int i = 0; i < _levelCheckCache.Length; i++)
+        {
+            _levelCheckCache[i].Params = null;
+            _levelCheckCache[i].Epoch = -1;
+        }
+    }
+
     internal void CheckLevelParamsDeclared(NameId[] declared, ExprId root)
     {
         const ExprTraits relevant = ExprTraits.HasLevelParam | ExprTraits.HasLevelMVar | ExprTraits.HasMVar;
+        if ((_a.Flags(root) & relevant) == 0) return;
 
-        if (_levelCheckSeen.Slots > LevelSubstMemoRetainedSlots) _levelCheckSeen = new TraversalMemo();
-        _levelCheckSeen.Clear();
-        if (_levelCheckSeenLevels.Count > LevelSubstMemoRetainedSlots) _levelCheckSeenLevels = [];
-        else _levelCheckSeenLevels.Clear();
+        int epoch = _a.Epoch;
+        int slotIdx = -1;
+        for (int i = 0; i < _levelCheckCache.Length; i++)
+        {
+            if (_levelCheckCache[i].Epoch == epoch
+                && _levelCheckCache[i].Params is { } prev
+                && declared.AsSpan().SequenceEqual(prev))
+            {
+                slotIdx = i;
+                break;
+            }
+        }
+
+        bool reuse = slotIdx >= 0;
+        if (reuse)
+        {
+            if (_levelCheckCache[slotIdx].Seen.TryGetValue(root, 0, out _))
+                return;
+        }
+        else
+        {
+            slotIdx = _levelCheckNextSlot;
+            _levelCheckNextSlot = (slotIdx + 1) & (LevelCheckCacheSlots - 1);
+            ref LevelCheckSlot slot = ref _levelCheckCache[slotIdx];
+            if (slot.Seen.Slots > LevelSubstMemoRetainedSlots) slot.Seen = new TraversalMemo();
+            slot.Seen.Clear();
+            if (slot.SeenLevels.Count > LevelSubstMemoRetainedSlots) slot.SeenLevels = [];
+            else slot.SeenLevels.Clear();
+            slot.Params = null;
+            slot.Epoch = -1;
+        }
+
+        TraversalMemo seen = _levelCheckCache[slotIdx].Seen;
+        HashSet<int> seenLevels = _levelCheckCache[slotIdx].SeenLevels;
+
         if (_levelCheckStack.EnsureCapacity(0) > LevelSubstMemoRetainedSlots) _levelCheckStack = new Stack<ExprId>();
         Stack<ExprId> stack = _levelCheckStack;
         stack.Clear();
 
-        stack.Push(root);
-        while (stack.Count > 0)
+        try
         {
-            ExprId e = stack.Pop();
-            if ((_a.Flags(e) & relevant) == 0) continue;
-            if (_levelCheckSeen.TryGetValue(e, 0, out _)) continue;
-            _levelCheckSeen.Set(e, 0, e);
-
-            switch (_a.Kind(e))
+            stack.Push(root);
+            while (stack.Count > 0)
             {
-                case ExprKind.Sort:
-                    CheckLevelDeclared(declared, _a.SortLevel(e), _levelCheckSeenLevels);
-                    break;
-                case ExprKind.Const:
-                    foreach (LevelId level in _a.ConstLevels(e))
-                        CheckLevelDeclared(declared, level, _levelCheckSeenLevels);
-                    break;
-                case ExprKind.App:
-                    stack.Push(_a.AppFn(e));
-                    stack.Push(_a.AppArg(e));
-                    break;
-                case ExprKind.Lam:
-                case ExprKind.ForallE:
-                    stack.Push(_a.BindingDomain(e));
-                    stack.Push(_a.BindingBody(e));
-                    break;
-                case ExprKind.LetE:
-                    stack.Push(_a.LetType(e));
-                    stack.Push(_a.LetValue(e));
-                    stack.Push(_a.LetBody(e));
-                    break;
-                case ExprKind.Proj:
-                    stack.Push(_a.ProjExpr(e));
-                    break;
-                case ExprKind.MVar:
-                    throw new TypeCheckException("A metavariable reached the kernel.");
+                ExprId e = stack.Pop();
+                ref readonly Node node = ref _a[e];
+                if ((node.Flags & relevant) == 0) continue;
+                if (seen.TryGetValue(e, 0, out _)) continue;
+                seen.Set(e, 0, e);
+
+                switch (node.Tag)
+                {
+                    case ExprKind.Sort:
+                        CheckLevelDeclared(declared, new LevelId((int)node.A), seenLevels);
+                        break;
+                    case ExprKind.Const:
+                        foreach (LevelId level in _a.ConstLevels(e))
+                            CheckLevelDeclared(declared, level, seenLevels);
+                        break;
+                    case ExprKind.App:
+                        stack.Push(new ExprId(node.A));
+                        stack.Push(new ExprId(node.B));
+                        break;
+                    case ExprKind.Lam:
+                    case ExprKind.ForallE:
+                        stack.Push(new ExprId(node.A));
+                        stack.Push(new ExprId(node.B));
+                        break;
+                    case ExprKind.LetE:
+                        stack.Push(new ExprId(node.A));
+                        stack.Push(new ExprId(node.B));
+                        stack.Push(new ExprId(node.C));
+                        break;
+                    case ExprKind.Proj:
+                        stack.Push(new ExprId(node.C));
+                        break;
+                    case ExprKind.MVar:
+                        throw new TypeCheckException("A metavariable reached the kernel.");
+                }
             }
+        }
+        catch
+        {
+            // Never retain partially checked subtrees from a failing declaration.
+            seen.Clear();
+            seenLevels.Clear();
+            _levelCheckCache[slotIdx].Params = null;
+            _levelCheckCache[slotIdx].Epoch = -1;
+            throw;
+        }
+
+        if (!reuse)
+        {
+            _levelCheckCache[slotIdx].Params = declared.Length == 0 ? [] : (NameId[])declared.Clone();
+            _levelCheckCache[slotIdx].Epoch = epoch;
         }
     }
 
-    private TraversalMemo _levelCheckSeen = new();
-    private HashSet<int> _levelCheckSeenLevels = [];
+    private LevelCheckSlot[] _levelCheckCache = NewLevelCheckCache();
+    private int _levelCheckNextSlot;
     private Stack<ExprId> _levelCheckStack = new();
-    private readonly Stack<LevelId> _levelCheckLevelStack = new();
+    private Stack<LevelId> _levelCheckLevelStack = new();
 
     private void CheckLevelDeclared(NameId[] declared, LevelId root, HashSet<int> seen)
     {

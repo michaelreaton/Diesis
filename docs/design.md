@@ -201,9 +201,48 @@ must check. Application spines and lambda and pi telescopes are processed with l
 literal type `String`, but only once the built-ins they stand for have been admitted (see
 **Built-ins** below); until then a literal has no type, and a declaration that uses one is rejected.
 
+When an application is headed by a universe-polymorphic constant whose type starts with visible
+`ForallE` binders and is not already cached in `_constTypeCache` or `_scratchConstTypes`,
+`InferApp` (`TypeChecker.LazyInfer.cs`) walks those binders directly while carrying the constant's
+universe substitution on the level-environment stack instead of instantiating the entire constant
+type up front. In `InferOnly` mode, binder domains are skipped completely and only the residual
+return type is materialised in one fused term-and-level pass (`MaterializeAppType`), without
+substituting callee universes into caller arguments. In checking mode, each argument's type is
+first compared against the unmaterialised domain closure via `MatchesUnderSubst` / `ClosuresEqual`,
+an iterative comparison that activates a DAG memo after 256 visits and returns true only when both
+sides would materialise to the exact same arena `ExprId` (requiring identical constructor, `BinderInfo`,
+`ProjStruct`/`ProjIndex`, and evaluated `LevelId`s). Because `IsDefEq` accepts identical ids
+immediately before inspecting eager mode or rules, this cannot accept anything `ArgumentTypeMatches`
+would not accept.
+
+For an uncached constant-headed application, `Lam` matched against a `ForallE`, or `LetE` telescope
+(as a declaration value, `let` value, or application argument), bidirectional checking
+(`TryCheckConstAppAgainstDomain`, `CheckLamAgainstClosure`, `CheckLetAgainstClosure`) checks its
+subterms recursively and compares its unmaterialised return-type closure directly against the
+expected type closure — avoiding binder re-abstraction (`Subst.Abstract`), `IsDefEqBinder`
+re-opening, quadratic `LetE` body substitution, and return-type materialisation whenever shapes
+align, and falling back to full materialisation and `IsDefEq`/`ArgumentTypeMatches` on any
+mismatch. Once a term passes bidirectional checking, its id is recorded in `_verifiedTerms`
+(cleared before every rollback and on `Withdraw`); a later check of the same term in the same
+declaration or run computes its type via `InferOnly` (which builds the identical type id without
+re-checking subterms) and caches it in `_inferCache`. For `CheckLamAgainstClosure`, when the
+expected `ForallE` `rawForall` is already bare and inert (no loose bound variables from `prevArgs`
+and no universe parameters from `lenv`), every binder domain matches syntactically under
+`MatchesUnderSubst`, and `CheckBodyAgainstClosure` confirms the body's inferred type matches
+`curForall` syntactically under the freshly opened locals (all at `id >= outerScope`, strictly
+disjoint from any local in `rawForall`), `rawForall` is alpha-equivalent to `Infer(lam)` and is
+stored directly in `_inferCache` (and in `_keptTypes` only when `!_a.HasFVar(rawForall)`), so
+DAG-shared lambdas hit `_inferCache` on subsequent visits without re-traversing their body via
+`InferOnly`. In the `Lam` telescope, when allocated free-variable ids strictly
+increase and a raw binder domain has `LooseBVars <= i` and no free variable at or above `ids[0]`,
+`Abstract(InstantiateRev(rawDom))` is identically `rawDom` and the domain is reused without
+re-abstraction. In `IsProp`, when `UseInferOnly` is enabled and stripping visible `ForallE` binders
+reaches a constant-headed term whose declared return type after those arguments is a `Sort` with
+no universe parameter, the zero test is answered directly (since `imax(u, v) = 0` iff `v = 0`).
+
 **Weak head normal form.** Head tests can read the head without walking the application spine.
 `WhnfCore` applies every rule except delta and numeral arithmetic, as
-Lean's `whnf_core` does: zeta; beta with the whole argument list substituted at once; projection
+Lean's `whnf_core` does: zeta; beta; projection
 at the head of an application; iota; projection of a constructor application; the quotient rule.
 With cheap projections, the term a projection projects is itself reduced only with `WhnfCore`.
 `Whnf` repeats `WhnfCore`, then computes `Nat` arithmetic when the head is one of the operations
@@ -216,6 +255,91 @@ many universe levels as it declares, as in Lean's `unfold_definition_core` and
 `inductive_reduce_rec`; otherwise the term stays as it is and inference rejects it. (Until
 10 December 2026 `Whnf` and the reference checker unfolded such a constant anyway, dropping or
 failing on the levels that did not fit, and iota did not look.)
+
+Weak head reduction and `UnfoldAndReduce` run on a Krivine-style closure machine
+(`TypeChecker.WhnfMachine.cs`) rather than rebuilding syntax trees at every beta, zeta,
+projection, iota, quotient or delta step. A closure pairs a term id with an index into a
+per-checker environment of delayed bound-variable bindings (`EnvFrame`/`EnvVal`) and an index
+into a delayed universe-parameter substitution (`LevelEnvEntry`), while pending application
+arguments sit on a flat closure stack (`_argStack`). Binder domains, discarded arguments,
+non-projected structure fields and intermediate spines are never traversed or interned unless
+demanded. When unfolding a universe-polymorphic constant to arguments, leading lambdas are
+stripped against the argument stack; if the remaining body mentions no universe parameter, no
+universe substitution is pushed at all; otherwise cold applied instances run lazily on the
+closure stack until they reach `PolyCacheThreshold` uses (measured across 0, 1, 2, 3, 7 and 255),
+at which point they populate `_constLevelCache` (and `_constTypeCache`/`_scratchConstTypes` in `LazyInfer`). Non-reducible application heads return without
+unwinding so materialisation preserves intra-body DAG sharing in a single `Subst.TraverseMap`
+traversal. First full projections of bare or `BVar`-bound structures reduce on the closure stack so
+sibling structure fields are never materialised; repeated projections (including bare `BVar` slots
+already present in `_whnfCache` or `_projSeenOnce`) route through `Whnf` / `WhnfEnvSlot` so shared
+instances populate `_whnfCache`. Closed projected fields and closed iota results likewise route
+through `Whnf` (for applied projected fields and applied `BVar` thunks, only `App`/`Proj`/`LetE`
+and never `Const`, so accelerated `Nat` arithmetic still sees its arguments before any delta
+unfold); when a projected field is already in `_whnfCache` and every pending argument on `_argStack`
+unwraps through zero or more `BVar` bindings to a closed term, `TryBuildBareApp` routes the applied
+term through `Whnf` so repeated `brecOn` calls share their results. When unwinding a recursor-headed
+application, closed sub-applications consult `_whnfCache`/`_whnfCoreCache` and exact-arity closed
+recursor sub-applications route through `Whnf`/`WhnfCore` (returning immediately if stuck or if no
+trailing arguments remain, and continuing if a cached reduct made progress with trailing arguments).
+In `TryIotaClos`, `MinorUsesAnyIh` scans the minor premise body (including nested binder domains and
+let types, with a visited set of `(ExprId, depth)` pairs and no depth or node cap) after stripping
+the `numFields + numRecs` lambdas that `ReduceClos` immediately consumes; when no induction
+hypothesis binder is referenced, `recPrefix` materialisation and recursive call construction are
+skipped while the `InferOnly(field)` inductive-head check remains unchanged. On `BVar` lookup,
+`MaterializedPlus1` is used only when `ev.Value.Env < 0`, so materialising a closure into a
+recursor prefix never replaces an outer-environment closure with a flattened copy that discards
+call-by-need `WhnfPlus1` sharing. During lazy delta reduction, strictly
+higher-priority single-side unfolds chain directly inside `WhnfCoreUnfoldedChain` without
+materialising intermediate application spines whenever the other side cannot trigger a projection
+or numeral rule, preserving Lean's exact unfolding order. `CheckLevelParamsDeclared` retains an
+8-slot cache keyed by `(declared level parameter list, arena epoch)` so alternating parameter
+lists reuse their visited sets without clearing, invalidating the active slot on any exception
+and all slots on rollback.
+
+*Why the closure machine is sound.* Every binding in `_envVals` records the `(Expr, Env, LEnv)`
+closure captured at the site that produced it; materialising a bound variable evaluates it in its
+own level environment rather than the callee's, preventing universe-parameter capture when caller
+and callee share parameter names, and lifts open values by the binder depth entered. In full
+(`delta = true`, `cheapProj = false`) reduction only, a binding reduced bare caches its WHNF
+arena id on its `EnvVal` slot (call-by-need thunk update), which cannot be read by `WhnfCore` and
+computes the same reduct as re-evaluating the binding. Bare arena subterms in projections, iota
+and quotients route through `Whnf`/`WhnfCore` so `_whnfCache` stays populated. Every machine
+stack is restored to its entry watermark in `finally` (including on budget exhaustion or early
+comparison abandonment), and `_unfoldHits`/`_constTypeHits` are cleared alongside `_constLevelCache` before any
+arena rollback, so no closure or id can outlive the call or survive a rollback. No reduction rule
+or rule order changes; `WhnfMachineTests` covers each failure mode (universe capture, binding
+order, lifting under binders, cached constructor/major unwinding, cheap projections, extra iota
+arguments and exception stack restoration).
+
+*State lifetime across `Withdraw`, rollback and fork transfer.* An inductive admission that fails
+calls `Withdraw` to remove provisionally admitted constants from `_env` without rolling back the
+arena, so arena `ExprId`s stay live while constant definitions may change on a later admission:
+- `_verifiedTerms` holds `ExprId`s proven well-typed in the current environment; `Withdraw`,
+  `DiscardAllTermCaches` (before rollback) and `TakeStorageOf` (before fork transfer) all empty
+  it, so a term verified against a withdrawn constant can never take the `InferOnly` shortcut
+  after re-admission (`InductiveConformanceTests.A_withdrawn_declaration_clears_verified_terms`).
+- `_constTypeHits`, `_unfoldHits` and `_projSeenOnce` store only heuristic counters/flags
+  choosing between lazy closure evaluation and eager caching (both paths always read the current
+  `ConstantInfo` from `_env` and never return a cached type or reduct from the counter itself);
+  they are emptied in `Withdraw`, `DiscardAllTermCaches` and `TakeStorageOf`.
+- `_levelCheckCache` (8 slots keyed by `(declared level parameter list, arena epoch)`) records
+  purely syntactic arena-node checks (no `LevelMVar`, no `MVar`, every `LevelParam` in
+  `declared`) and never reads `_env` or any constant declaration. Because `Withdraw` neither
+  mutates nor reuses arena ids, entries remain valid across `Withdraw`; any exception invalidates
+  the active slot, any arena rollback advances `_a.Epoch` (invalidating all slots), and
+  `TakeStorageOf` clears every slot and resets `Params = null, Epoch = -1`.
+- All call-scoped stacks and scratch buffers (`_matchStack`, `_matchSeen`, `_bidirArgBuf`,
+  `_argStack`, `_envFrames`, `_envVals`, `_lEnvs`, `_lArgs`, `_iotaScratch`, `_fvarTypes`,
+  `_revArgs`, `_levelCheckLevelStack`) are restored/cleared in `finally` before returning to the
+  caller, so they are empty at every admission, rollback and fork-transfer boundary. The non-reentrant
+  scan scratch (`_bvarScanStack`, `_bvarScanVisited`) is cleared at the start of every
+  `MentionsBVarRange` call and trimmed/cleared in `TrimMachineStacks` (and never transferred across
+  forks).
+- Parallel fork transfer (`ExprArena.TakeBlockOf` and `TypeChecker.TakeStorageOf`) runs only on a
+  spent fork (`_spent = true`, `_forkedInFreeze = -1`, `_scratchSlots = []`) after calling
+  `DiscardAllTermCaches`, `DropKeptCaches`, and clearing `_levelCheckCache` and `_scratchUsed`,
+  and resets `_lastForkOrder = -1`, `_lastForkBuiltinsMask = 0`, `_keptEpoch = _a.Epoch` and
+  `_keptTop = 0`; `Withdraw` never runs on a frozen fork.
 
 Iota follows Lean's `inductive_reduce_rec`. For a recursor with the K property, the major premise
 as written is first replaced by the constructor applied to the parameters taken from its type,
@@ -668,7 +792,7 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 | Second argument of `Nat.pow` and `Nat.shiftLeft` | 2^32 - 1 | none | Declined | Lean's rule |
 | Bytes in one record | 2,147,483,590 | none | Exit 75, no verdict | Real: largest .NET byte array |
 | Live term nodes | 1,073,741,823 (2^30 − 1) | none | Declined (exit 2): while a declaration is checked, that declaration, and the arena is left intact; while the file is loaded, the file. Not exit 75, because no amount of memory lets the same run finish. The growth rule and both refusals are unit-tested on a small table; the bound itself has not been reached on a real file | Real: the intern table is one array addressed by a power-of-two mask, and 2^30 is the largest power of two that is a legal .NET array length; one slot must stay empty |
-| Reduction, inference and universe level steps per declaration | none | `DIESIS_FUEL` | Declined | Caller's choice. Unset means none. Level steps are counted apart (the report's "universe level steps") and charged against the same ceiling |
+| Reduction, inference and universe level steps per declaration | none | `DIESIS_FUEL` | Declined | Caller's choice. Unset means none. Level steps are counted apart (the report's "universe level steps") and charged against the same ceiling. Each `ReduceClos` entry and each reduction rule (`LetE` block, `Lam` beta block, `Proj`, `Iota`, `Quot`, `Delta`), each `WhnfCoreUnfoldedChain` step, each `InferCore`/`Check*` entry, each `IsDefEqCore` entry, and each `InstantiateLevelsCore` node visit burns one step |
 | Substitution node visits per declaration | none | `DIESIS_WORK` | Declined | Caller's choice. Unset means none |
 | Steps or node visits for one named declaration | none | `DIESIS_TARGET_FUEL`, `DIESIS_TARGET_WORK` with `DIESIS_STOP` | Declined | Diagnostic |
 | Process memory | none | `DIESIS_MEMORY_LIMIT_BYTES` | Exit 75, no verdict | Caller's choice |
@@ -999,9 +1123,36 @@ Previously freezing left the old boundary in place. A lookup could miss the move
 try to create it again.
 
 A fork copies nothing that grows with the file, so making one costs the same for Mathlib as
-for a small file; a run makes several thousand. The only thing a thread's fork takes from the
-thread's fork of the round before is the memory of one node block, which is written before it
-is read.
+for a small file; a run makes several thousand. Between rounds a thread's new fork takes only
+emptied backing storage from the thread's finished fork of the round before: its node block,
+its cleared scratch intern table (when not oversized), and its cleared empty memo dictionaries,
+sets and stacks (`ExprArena.Fork`, `TypeChecker.Fork`). Every cache is emptied before transfer
+and the spent fork is permanently disabled, so zero cached answers cross a round boundary.
+
+**Runs on worker forks.** Within a round, when `ForkRunTerms > 0` (the driver sets it via
+`DIESIS_FORK_RUN_TERMS`, defaulting to `RunTerms / jobs`), a worker fork keeps its scratch
+terms and term memos across consecutive accepted declarations on the same fork, just as the
+single-threaded checker does for runs of `AddDeclaration` (section 2), under four invariants:
+
+1. **Strictly increasing order and fixed built-ins.** A fork continues an open run only when
+   the next declaration has `info.Order > _lastForkOrder` and the exact same bitmask of trusted
+   built-ins (`BuiltinsMaskAsOf(info.Order) == _lastForkBuiltinsMask`). If either fails, the
+   open run is closed and kept caches are dropped before checking the declaration, so nothing
+   learned at a later order or with a later built-in can answer for an earlier declaration.
+2. **Untouched arena and no absent lookups.** Continuing requires `ArenaIsAsTheRunLeftIt()` and
+   that the previous declaration encountered no absent constant (`!_absentRead`), matching the
+   single-threaded run invariant. Any failure, budget stop or exception rolls back to the run
+   mark and empties all term caches.
+3. **Per-declaration negative-equality and step-budget isolation.** Each declaration continuing
+   a fork run increments `_declaration`, clears `_argumentFailures` and resets `_earlyStepsSpent`
+   so negative `IsDefEq` entries and early-argument step allowances never cross declarations.
+4. **Closure before thaw.** Every worker closes any open fork run (`FinishFork`) in a `finally`
+   block before the round ends and the shared arena and environment are thawed, and `TakeStorageOf`
+   closes and clears any spent fork before reusing its empty containers.
+
+Large rounds distribute declarations to workers in bounded contiguous chunks (`DIESIS_FORK_CHUNK`,
+tapering down toward 1 near the end of a round) so each worker receives local sequences of
+adjacent declarations from the file rather than strided singletons.
 
 The first thread checks a small round with the checker that admits. That checker has the whole
 environment in view and keeps types and equalities from one admission to the next; for a
