@@ -96,6 +96,9 @@ public sealed partial class TypeChecker
     /// </summary>
     private HashSet<uint> _projSeenOnce = [];
 
+    private readonly Stack<(ExprId Expr, uint Depth)> _bvarScanStack = new();
+    private readonly HashSet<(uint Expr, uint Depth)> _bvarScanVisited = [];
+
     /// <summary>
     /// Trims oversized closure-machine buffers at declaration/run rollback boundaries so a single
     /// huge reduction does not pin large arrays for the rest of the run.
@@ -114,6 +117,10 @@ public sealed partial class TypeChecker
             _lArgs = new LevelId[MachineStackRetainedSlots];
         if (_iotaScratchTop == 0 && _iotaScratch.Length > MachineStackRetainedSlots)
             _iotaScratch = new Clos[MachineStackRetainedSlots];
+        _bvarScanStack.Clear();
+        _bvarScanStack.TrimExcess(MachineStackRetainedSlots);
+        _bvarScanVisited.Clear();
+        _bvarScanVisited.TrimExcess(MachineStackRetainedSlots);
         EmptyCache(ref _unfoldHits);
         EmptySet(ref _projSeenOnce);
     }
@@ -288,7 +295,7 @@ public sealed partial class TypeChecker
             ExprId cur = e;
             int env = -1;
             int lenv = -1;
-            ReduceClos(ref cur, ref env, ref lenv, savedArgTop, delta, cheapProj, checkCacheInitially);
+            ReduceClos(ref cur, ref env, ref lenv, savedArgTop, delta, cheapProj, checkCacheInitially, rootExpr: e);
             return MaterializeApp(new Clos(cur, env, lenv), savedArgTop);
         }
         finally
@@ -535,7 +542,8 @@ public sealed partial class TypeChecker
         int argBase,
         bool delta,
         bool cheapProj,
-        bool checkCache = true)
+        bool checkCache = true,
+        ExprId rootExpr = default)
     {
         Burn();
 
@@ -584,9 +592,46 @@ public sealed partial class TypeChecker
                         return;
                 }
 
+                // When unwinding a recursor-headed application in full/whnf-core mode, consult
+                // _whnfCache/_whnfCoreCache on closed sub-applications and route exact-arity
+                // closed recursor sub-applications through Whnf/WhnfCore so higher-order recursors
+                // (e.g. `ih (ih a)`) share their computed values instead of re-reducing exponentially.
+                ExprId unwindHead = _a.AppHead(cur);
+                RecursorMeta? bareRec = !cheapProj && _a.Kind(unwindHead) == ExprKind.Const
+                    ? FindRecursor(_a.ConstName(unwindHead))
+                    : null;
+                ExprId topApp = cur;
+                int prevArgTop = _argTop;
                 int pushed = 0;
+                bool hitRecCache = false;
+                ExprId matchedRecApp = default;
                 do
                 {
+                    if (bareRec is not null && cur != rootExpr
+                        && (env < 0 || _a.LooseBVars(cur) == 0)
+                        && (lenv < 0 || (_a.Flags(cur) & ExprTraits.HasLevelParam) == 0))
+                    {
+                        if (delta && _whnfCache.TryGetValue(cur.Value, out ExprId recHit))
+                        {
+                            WhnfCacheHits++;
+                            matchedRecApp = cur;
+                            cur = recHit;
+                            env = -1;
+                            lenv = -1;
+                            hitRecCache = true;
+                            break;
+                        }
+                        if (!delta && UseWhnfCoreCache && _whnfCoreCache.TryGetValue(cur.Value, out ExprId coreHit))
+                        {
+                            WhnfCoreCacheHits++;
+                            matchedRecApp = cur;
+                            cur = coreHit;
+                            env = -1;
+                            lenv = -1;
+                            hitRecCache = true;
+                            break;
+                        }
+                    }
                     PushArg(new Clos(_a.AppArg(cur), env, lenv));
                     cur = _a.AppFn(cur);
                     pushed++;
@@ -594,6 +639,32 @@ public sealed partial class TypeChecker
                 while (_a.Kind(cur) == ExprKind.App);
                 SpineOfCalls++;
                 SpineOfArgs += pushed;
+
+                if (hitRecCache)
+                {
+                    if (_argTop == argBase) return;
+                    if (cur == matchedRecApp) return;
+                    if (_a.Kind(cur) == ExprKind.App) continue;
+                }
+                else if (bareRec is not null && pushed >= bareRec.Arity)
+                {
+                    int trailing = pushed - bareRec.Arity;
+                    ExprId exactRecApp = topApp;
+                    for (int t = 0; t < trailing; t++)
+                        exactRecApp = _a.AppFn(exactRecApp);
+                    if (exactRecApp != rootExpr
+                        && (env < 0 || _a.LooseBVars(exactRecApp) == 0)
+                        && (lenv < 0 || (_a.Flags(exactRecApp) & ExprTraits.HasLevelParam) == 0))
+                    {
+                        _argTop = prevArgTop + trailing;
+                        cur = delta ? Whnf(exactRecApp) : WhnfCore(exactRecApp);
+                        env = -1;
+                        lenv = -1;
+                        if (cur == exactRecApp || _argTop == argBase)
+                            return;
+                        continue;
+                    }
+                }
 
                 if (env >= 0 && _a.LooseBVars(cur) == 0) env = -1;
                 if (lenv >= 0 && (_a.Flags(cur) & ExprTraits.HasLevelParam) == 0) lenv = -1;
@@ -614,8 +685,9 @@ public sealed partial class TypeChecker
 
                     // Call-by-need thunk reuse in full WHNF: if this binding has already been
                     // reduced to WHNF, reuse it immediately; when reducing it bare (no pending
-                    // args), compute and memoise its WHNF so repeated references to the same
-                    // let/lambda variable never re-reduce exponentially.
+                    // args) or when it holds a non-value computation (App/Proj/LetE, never Const
+                    // so accelerated Nat ops still see their arguments), compute and memoise its
+                    // WHNF so repeated references never re-reduce exponentially.
                     if (delta && !cheapProj)
                     {
                         uint cachedWhnf = ev.WhnfPlus1 & ~EnvValSeenOnceBit;
@@ -635,9 +707,19 @@ public sealed partial class TypeChecker
                             lenv = -1;
                             return;
                         }
+
+                        if (_a.Kind(ev.Value.Expr) is ExprKind.App or ExprKind.Proj or ExprKind.LetE)
+                        {
+                            cur = WhnfEnvSlot(slot);
+                            env = -1;
+                            lenv = -1;
+                            continue;
+                        }
                     }
 
-                    if (ev.MaterializedPlus1 != 0)
+                    // Keep ev.Value when it carries an environment so call-by-need WhnfPlus1
+                    // sharing on outer slots is not discarded by a flattened MaterializedPlus1.
+                    if (ev.MaterializedPlus1 != 0 && ev.Value.Env < 0)
                     {
                         cur = new ExprId(ev.MaterializedPlus1 - 1);
                         env = -1;
@@ -684,6 +766,40 @@ public sealed partial class TypeChecker
                     if (TryProjClos(cur, env, lenv, cheapProj, out Clos fieldClos))
                     {
                         Burn();
+                        // Route closed projected fields through Whnf so repeated brecOn/structure
+                        // field evaluations populate and reuse _whnfCache. Applied fields are
+                        // routed only when App/Proj/LetE (never Const, preserving accelerated Nat
+                        // arithmetic); when the field is already cached and every pending argument
+                        // unwraps to a closed term, cache the applied call in _whnfCache too.
+                        if (delta && !cheapProj
+                            && (fieldClos.Env < 0 || _a.LooseBVars(fieldClos.Expr) == 0)
+                            && (fieldClos.LEnv < 0 || (_a.Flags(fieldClos.Expr) & ExprTraits.HasLevelParam) == 0))
+                        {
+                            if (_argTop == argBase)
+                            {
+                                cur = Whnf(fieldClos.Expr);
+                                env = -1;
+                                lenv = -1;
+                                return;
+                            }
+                            if (_a.Kind(fieldClos.Expr) is ExprKind.App or ExprKind.Proj or ExprKind.LetE)
+                            {
+                                if (_whnfCache.ContainsKey(fieldClos.Expr.Value)
+                                    && TryBuildBareApp(fieldClos.Expr, argBase, out ExprId applied)
+                                    && applied != rootExpr)
+                                {
+                                    _argTop = argBase;
+                                    cur = Whnf(applied);
+                                    env = -1;
+                                    lenv = -1;
+                                    return;
+                                }
+                                cur = Whnf(fieldClos.Expr);
+                                env = -1;
+                                lenv = -1;
+                                continue;
+                            }
+                        }
                         cur = fieldClos.Expr;
                         env = fieldClos.Env;
                         lenv = fieldClos.LEnv;
@@ -700,6 +816,16 @@ public sealed partial class TypeChecker
                     if (argCount > 0 && TryIotaClos(cur, lenv, cname, argBase, out Clos iotaNext))
                     {
                         Burn();
+                        if (delta && !cheapProj && _argTop == argBase
+                            && (iotaNext.Env < 0 || _a.LooseBVars(iotaNext.Expr) == 0)
+                            && (iotaNext.LEnv < 0 || (_a.Flags(iotaNext.Expr) & ExprTraits.HasLevelParam) == 0)
+                            && _a.Kind(iotaNext.Expr) is ExprKind.App or ExprKind.Proj or ExprKind.LetE)
+                        {
+                            cur = Whnf(iotaNext.Expr);
+                            env = -1;
+                            lenv = -1;
+                            return;
+                        }
                         cur = iotaNext.Expr;
                         env = iotaNext.Env;
                         lenv = iotaNext.LEnv;
@@ -745,6 +871,54 @@ public sealed partial class TypeChecker
                     return;
             }
         }
+    }
+
+    private bool TryBuildBareApp(ExprId head, int argBase, out ExprId applied)
+    {
+        applied = default;
+        int top = _argTop;
+        for (int i = top - 1; i >= argBase; i--)
+        {
+            if (!TryUnwrapBareArg(_argStack[i], out _))
+                return false;
+        }
+        ExprId res = head;
+        for (int i = top - 1; i >= argBase; i--)
+        {
+            TryUnwrapBareArg(_argStack[i], out ExprId bareArg);
+            res = _a.App(res, bareArg);
+        }
+        applied = res;
+        return true;
+    }
+
+    private bool TryUnwrapBareArg(Clos a, out ExprId bareArg)
+    {
+        while (a.Env >= 0 && _a.Kind(a.Expr) == ExprKind.BVar)
+        {
+            uint bIdx = _a.BVarIndex(a.Expr);
+            if (bIdx >= (uint)_envFrames[a.Env].TotalCount)
+            {
+                bareArg = default;
+                return false;
+            }
+            ref readonly EnvVal aev = ref _envVals[LookupEnvSlot(a.Env, bIdx)];
+            uint aWhnf = aev.WhnfPlus1 & ~EnvValSeenOnceBit;
+            if (aWhnf != 0)
+            {
+                bareArg = new ExprId(aWhnf - 1);
+                return true;
+            }
+            a = aev.Value;
+        }
+        if ((a.Env >= 0 && _a.LooseBVars(a.Expr) > 0)
+            || (a.LEnv >= 0 && (_a.Flags(a.Expr) & ExprTraits.HasLevelParam) != 0))
+        {
+            bareArg = default;
+            return false;
+        }
+        bareArg = a.Expr;
+        return true;
     }
 
     private ExprId WhnfEnvSlot(int slotIdx)
@@ -838,16 +1012,47 @@ public sealed partial class TypeChecker
 
                 if (raw == 0)
                 {
-                    _envVals[slot].WhnfPlus1 = EnvValSeenOnceBit;
                     ref readonly EnvVal ev = ref _envVals[slot];
-                    if (ev.MaterializedPlus1 != 0)
+                    ExprId bareVal = default;
+                    bool isBare = false;
+                    if (ev.MaterializedPlus1 != 0 && ev.Value.Env < 0)
                     {
-                        innerCur = new ExprId(ev.MaterializedPlus1 - 1);
+                        bareVal = new ExprId(ev.MaterializedPlus1 - 1);
+                        isBare = true;
+                    }
+                    else if ((ev.Value.Env < 0 || _a.LooseBVars(ev.Value.Expr) == 0)
+                        && (ev.Value.LEnv < 0 || (_a.Flags(ev.Value.Expr) & ExprTraits.HasLevelParam) == 0))
+                    {
+                        bareVal = ev.Value.Expr;
+                        isBare = true;
+                    }
+
+                    if (isBare)
+                    {
+                        if (_whnfCache.TryGetValue(bareVal.Value, out ExprId wHit))
+                        {
+                            WhnfCacheHits++;
+                            _envVals[slot].WhnfPlus1 = checked(wHit.Value + 1);
+                            if (TryExpandStrLit(wHit, out ExprId asCtor))
+                                wHit = Whnf(asCtor);
+                            return TryExtractBareProjField(wHit, structName, fieldIndex, out fieldClos);
+                        }
+                        if (!_projSeenOnce.Add(bareVal.Value))
+                        {
+                            ExprId reduced = Whnf(bareVal);
+                            _envVals[slot].WhnfPlus1 = checked(reduced.Value + 1);
+                            if (TryExpandStrLit(reduced, out ExprId asCtor))
+                                reduced = Whnf(asCtor);
+                            return TryExtractBareProjField(reduced, structName, fieldIndex, out fieldClos);
+                        }
+                        _envVals[slot].WhnfPlus1 = EnvValSeenOnceBit;
+                        innerCur = bareVal;
                         innerEnv = -1;
                         innerLEnv = -1;
                     }
                     else
                     {
+                        _envVals[slot].WhnfPlus1 = EnvValSeenOnceBit;
                         innerCur = ev.Value.Expr;
                         innerEnv = ev.Value.Env;
                         innerLEnv = ev.Value.LEnv;
@@ -892,6 +1097,67 @@ public sealed partial class TypeChecker
         {
             _argTop = innerArgBase;
         }
+    }
+
+    /// <summary>
+    /// True when <paramref name="minor"/> might reference any of the <paramref name="numRecs"/>
+    /// induction-hypothesis binders placed immediately after <paramref name="numFields"/> field
+    /// binders. Returns <c>false</c> only when <paramref name="minor"/> starts with at least
+    /// <c>numFields + numRecs</c> lambdas whose remaining body (including nested binder domains
+    /// and let types) has no free occurrence of bound variables <c>0 .. numRecs - 1</c>.
+    /// </summary>
+    private bool MinorUsesAnyIh(ExprId minor, int numFields, int numRecs)
+    {
+        ExprId m = minor;
+        int total = numFields + numRecs;
+        for (int k = 0; k < total; k++)
+        {
+            if (_a.Kind(m) != ExprKind.Lam) return true;
+            m = _a.BindingBody(m);
+        }
+        return MentionsBVarRange(m, (uint)numRecs);
+    }
+
+    private bool MentionsBVarRange(ExprId root, uint count)
+    {
+        if (_a.LooseBVars(root) == 0) return false;
+        _bvarScanStack.Clear();
+        _bvarScanVisited.Clear();
+        _bvarScanStack.Push((root, 0));
+        while (_bvarScanStack.Count > 0)
+        {
+            (ExprId e, uint d) = _bvarScanStack.Pop();
+            if (_a.LooseBVars(e) <= d) continue;
+            if (!_bvarScanVisited.Add((e.Value, d))) continue;
+
+            switch (_a.Kind(e))
+            {
+                case ExprKind.BVar:
+                {
+                    uint idx = _a.BVarIndex(e);
+                    if (idx >= d && idx - d < count) return true;
+                    break;
+                }
+                case ExprKind.App:
+                    _bvarScanStack.Push((_a.AppFn(e), d));
+                    _bvarScanStack.Push((_a.AppArg(e), d));
+                    break;
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    _bvarScanStack.Push((_a.BindingDomain(e), d));
+                    _bvarScanStack.Push((_a.BindingBody(e), d + 1));
+                    break;
+                case ExprKind.LetE:
+                    _bvarScanStack.Push((_a.LetType(e), d));
+                    _bvarScanStack.Push((_a.LetValue(e), d));
+                    _bvarScanStack.Push((_a.LetBody(e), d + 1));
+                    break;
+                case ExprKind.Proj:
+                    _bvarScanStack.Push((_a.ProjExpr(e), d));
+                    break;
+            }
+        }
+        return false;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1003,13 +1269,23 @@ public sealed partial class TypeChecker
             for (int f = 0; f < numFields; f++)
                 _iotaScratch[scratchStart + f] = _argStack[_argTop - 1 - ((int)ctor.NumParams + f)];
 
+            int minorOffset = mutualCase is null ? (int)ctor.Cidx : (int)mutualCase.MinorIndex;
+            int minorIndex = (int)(rec.NumParams + rec.NumMotives) + minorOffset;
+            next = _argStack[outerArgTop - 1 - minorIndex];
+
             if (recursiveFields.Length > 0)
             {
+                bool needsIhs = MinorUsesAnyIh(next.Expr, numFields, recursiveFields.Length);
                 int prefix = (int)(rec.NumParams + rec.NumMotives + rec.NumMinors);
-                ExprId headId = Materialize(new Clos(recHead, -1, recLEnv));
-                ExprId recPrefix = headId;
-                for (int p = 0; p < prefix; p++)
-                    recPrefix = _a.App(recPrefix, Materialize(_argStack[outerArgTop - 1 - p]));
+                ExprId headId = default;
+                ExprId recPrefix = default;
+                if (needsIhs)
+                {
+                    headId = Materialize(new Clos(recHead, -1, recLEnv));
+                    recPrefix = headId;
+                    for (int p = 0; p < prefix; p++)
+                        recPrefix = _a.App(recPrefix, Materialize(_argStack[outerArgTop - 1 - p]));
+                }
 
                 for (int r = 0; r < recursiveFields.Length; r++)
                 {
@@ -1028,6 +1304,15 @@ public sealed partial class TypeChecker
 
                     int targetTypeParameters = (int)target.MajorTypeParameterCount;
                     if (indArgs.Count < targetTypeParameters) return false;
+
+                    if (!needsIhs)
+                    {
+                        // Minor peels all numFields + recursiveFields.Length lambdas on the next
+                        // ReduceClos step and never references any IH binder; skip building
+                        // recPrefix and the recursive call while keeping the field-type check above.
+                        _iotaScratch[scratchStart + numFields + r] = new Clos(recHead, -1, -1);
+                        continue;
+                    }
 
                     ExprId applied = Apply(field, FVarsOf(ys));
                     ExprId callHead;
@@ -1048,10 +1333,6 @@ public sealed partial class TypeChecker
                     _iotaScratch[scratchStart + numFields + r] = new Clos(MkLambda(ys, call), -1, -1);
                 }
             }
-
-            int minorOffset = mutualCase is null ? (int)ctor.Cidx : (int)mutualCase.MinorIndex;
-            int minorIndex = (int)(rec.NumParams + rec.NumMotives) + minorOffset;
-            next = _argStack[outerArgTop - 1 - minorIndex];
 
             // Commit: drop major's args and the consumed recursor args, keeping any trailing args,
             // then push IHs and fields in reverse so field 0 sits at the top of the argument stack.
@@ -1180,6 +1461,10 @@ public sealed partial class TypeChecker
             return WhnfEnvSlot(LookupEnvSlot(env, _a.BVarIndex(cur)));
 
         int argBase = _argTop;
+        int savedEnvFrameTop = _envFrameTop;
+        int savedEnvValTop = _envValTop;
+        int savedLEnvTop = _lEnvTop;
+        int savedLArgTop = _lArgTop;
         try
         {
             ReduceClos(ref cur, ref env, ref lenv, argBase, delta: true, cheapProj: false);
@@ -1188,6 +1473,10 @@ public sealed partial class TypeChecker
         finally
         {
             _argTop = argBase;
+            _envFrameTop = savedEnvFrameTop;
+            _envValTop = savedEnvValTop;
+            _lEnvTop = savedLEnvTop;
+            _lArgTop = savedLArgTop;
         }
     }
 

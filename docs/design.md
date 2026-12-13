@@ -270,8 +270,25 @@ closure stack until they reach `PolyCacheThreshold` uses (measured across 0, 1, 
 at which point they populate `_constLevelCache` (and `_constTypeCache`/`_scratchConstTypes` in `LazyInfer`). Non-reducible application heads return without
 unwinding so materialisation preserves intra-body DAG sharing in a single `Subst.TraverseMap`
 traversal. First full projections of bare or `BVar`-bound structures reduce on the closure stack so
-sibling structure fields are never materialised; repeated projections route through `Whnf` /
-`WhnfEnvSlot` so shared instances populate `_whnfCache`. During lazy delta reduction, strictly
+sibling structure fields are never materialised; repeated projections (including bare `BVar` slots
+already present in `_whnfCache` or `_projSeenOnce`) route through `Whnf` / `WhnfEnvSlot` so shared
+instances populate `_whnfCache`. Closed projected fields and closed iota results likewise route
+through `Whnf` (for applied projected fields and applied `BVar` thunks, only `App`/`Proj`/`LetE`
+and never `Const`, so accelerated `Nat` arithmetic still sees its arguments before any delta
+unfold); when a projected field is already in `_whnfCache` and every pending argument on `_argStack`
+unwraps through zero or more `BVar` bindings to a closed term, `TryBuildBareApp` routes the applied
+term through `Whnf` so repeated `brecOn` calls share their results. When unwinding a recursor-headed
+application, closed sub-applications consult `_whnfCache`/`_whnfCoreCache` and exact-arity closed
+recursor sub-applications route through `Whnf`/`WhnfCore` (returning immediately if stuck or if no
+trailing arguments remain, and continuing if a cached reduct made progress with trailing arguments).
+In `TryIotaClos`, `MinorUsesAnyIh` scans the minor premise body (including nested binder domains and
+let types, with a visited set of `(ExprId, depth)` pairs and no depth or node cap) after stripping
+the `numFields + numRecs` lambdas that `ReduceClos` immediately consumes; when no induction
+hypothesis binder is referenced, `recPrefix` materialisation and recursive call construction are
+skipped while the `InferOnly(field)` inductive-head check remains unchanged. On `BVar` lookup,
+`MaterializedPlus1` is used only when `ev.Value.Env < 0`, so materialising a closure into a
+recursor prefix never replaces an outer-environment closure with a flattened copy that discards
+call-by-need `WhnfPlus1` sharing. During lazy delta reduction, strictly
 higher-priority single-side unfolds chain directly inside `WhnfCoreUnfoldedChain` without
 materialising intermediate application spines whenever the other side cannot trigger a projection
 or numeral rule, preserving Lean's exact unfolding order. `CheckLevelParamsDeclared` retains an
@@ -314,7 +331,10 @@ arena, so arena `ExprId`s stay live while constant definitions may change on a l
 - All call-scoped stacks and scratch buffers (`_matchStack`, `_matchSeen`, `_bidirArgBuf`,
   `_argStack`, `_envFrames`, `_envVals`, `_lEnvs`, `_lArgs`, `_iotaScratch`, `_fvarTypes`,
   `_revArgs`, `_levelCheckLevelStack`) are restored/cleared in `finally` before returning to the
-  caller, so they are empty at every admission, rollback and fork-transfer boundary.
+  caller, so they are empty at every admission, rollback and fork-transfer boundary. The non-reentrant
+  scan scratch (`_bvarScanStack`, `_bvarScanVisited`) is cleared at the start of every
+  `MentionsBVarRange` call and trimmed/cleared in `TrimMachineStacks` (and never transferred across
+  forks).
 - Parallel fork transfer (`ExprArena.TakeBlockOf` and `TypeChecker.TakeStorageOf`) runs only on a
   spent fork (`_spent = true`, `_forkedInFreeze = -1`, `_scratchSlots = []`) after calling
   `DiscardAllTermCaches`, `DropKeptCaches`, and clearing `_levelCheckCache` and `_scratchUsed`,

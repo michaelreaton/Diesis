@@ -333,4 +333,260 @@ public sealed class WhnfMachineTests
             f.Ap(a.Const(f.Sub("Pair", "rec"), [f.Levels.Literal(1)]), motive, minor, a.Proj(p2, 0, a.BVar(0))));
         Assert.Equal(f.C("y"), f.Tc.Whnf(recCall));
     }
+
+    /// <summary>
+    /// A stuck recursor application with trailing arguments (both bare and cached in
+    /// <c>_whnfCache</c>) must terminate instead of looping, and a cached recursor that reduced
+    /// to a partial application must still reduce further when trailing arguments are present.
+    /// </summary>
+    [Fact]
+    public void Stuck_recursor_with_trailing_arguments_terminates_and_reduces_cached_partial_reduct()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("Nat"), [], f.Type0, 0, 0,
+                [
+                    new ConstructorDecl(f.Sub("Nat", "zero"), f.C("Nat")),
+                    new ConstructorDecl(f.Sub("Nat", "succ"), f.Arrow(f.C("Nat"), f.C("Nat"))),
+                ]),
+            f.Sub("Nat", "rec"));
+
+        f.Axiom("T", f.Type0);
+        f.Axiom("a", f.C("T"));
+        f.Axiom("b", f.C("T"));
+        f.Axiom("n", f.C("Nat"));
+        // snd : T -> T -> T := fun x y => y
+        f.Def("snd", f.Arrow(f.C("T"), f.Arrow(f.C("T"), f.C("T"))),
+            a.Lam(f.N("x"), f.C("T"), a.Lam(f.N("y"), f.C("T"), a.BVar(0))));
+
+        ExprId nat = f.C("Nat");
+        ExprId t = f.C("T");
+        ExprId zero = f.C(f.Sub("Nat", "zero"));
+        ExprId rec = a.Const(f.Sub("Nat", "rec"), [f.Levels.Literal(1)]);
+        ExprId motive = a.Lam(f.N("_"), nat, f.Arrow(t, t));
+        // Zero case returns partial application `snd a : T -> T`.
+        ExprId mZero = a.App(f.C("snd"), f.C("a"));
+        ExprId mSucc = a.Lam(f.N("k"), nat, a.Lam(f.N("ih"), f.Arrow(t, t), a.BVar(0)));
+
+        // Stuck recursor with trailing argument: must return unchanged without looping.
+        ExprId stuckBase = f.Ap(rec, motive, mZero, mSucc, f.C("n"));
+        ExprId stuckTrailing = a.App(stuckBase, f.C("b"));
+        f.Tc.ResetFuel(100);
+        Assert.Equal(stuckTrailing, f.Tc.Whnf(stuckTrailing));
+        // Second call hits _whnfCache[stuckBase] == stuckBase with trailing arg: must also terminate.
+        Assert.Equal(a.App(stuckBase, f.C("a")), f.Tc.Whnf(a.App(stuckBase, f.C("a"))));
+
+        // Pre-warm _whnfCache with `rec ... zero ↦ snd a`, then reduce `(rec ... zero) b`.
+        // The cached partial-app reduct must continue unwinding against the trailing arg `b`.
+        ExprId zeroRec = f.Ap(rec, motive, mZero, mSucc, zero);
+        ExprId zeroRecWhnf = f.Tc.Whnf(zeroRec);
+        Assert.Equal(a.Lam(f.N("y"), t, a.BVar(0)), zeroRecWhnf);
+
+        // Also test a cached recursor whose WHNF is a stuck App `(constFun a)` where constFun
+        // reduces with 2 arguments: `rec2 ... zero` caches `snd2 a` (stuck App? use a 2-arg
+        // recursor or opaque-free const wrapper). With `mZero2 := pairId a`, we test `App` reduct
+        // in `_whnfCache`: `pairId := fun x y => y` is unfolded in Whnf, so test WhnfCore cache
+        // via IsDefEq where `snd a` stays an App in `_whnfCoreCache`!
+        Assert.True(f.Tc.IsDefEq(a.App(zeroRec, f.C("b")), f.C("b")));
+        Assert.False(f.Tc.IsDefEq(a.App(zeroRec, f.C("b")), f.C("a")));
+
+        // Verify WhnfCore cache hit on exactRecApp returning App (`snd a`) still applies trailing arg `b`:
+        ExprId zeroRec2 = f.Ap(rec, motive, a.App(f.C("snd"), f.C("a")), mSucc, zero);
+        ExprId zeroRec2Trailing = a.App(zeroRec2, f.C("b"));
+        Assert.True(f.Tc.IsDefEq(zeroRec2, a.App(f.C("snd"), f.C("a"))));
+        Assert.True(f.Tc.IsDefEq(zeroRec2Trailing, f.C("b")));
+        Assert.False(f.Tc.IsDefEq(zeroRec2Trailing, f.C("a")));
+    }
+
+    /// <summary>
+    /// Projecting an accelerated <c>Nat</c> operation (such as <c>Nat.add</c> from a typeclass
+    /// structure) and applying it to two large numerals must not unfold the projected constant
+    /// before <c>TryNatOpClos</c> sees both arguments.
+    /// </summary>
+    [Fact]
+    public void Projected_nat_op_does_not_unfold_before_accelerated_arithmetic()
+    {
+        LeanCorePrelude prelude = LeanCorePrelude.Load();
+        TypeChecker tc = prelude.Tc;
+        ExprArena a = prelude.Arena;
+
+        NameId natName = prelude.N("Nat");
+        ExprId nat = a.Const(natName, ReadOnlySpan<LevelId>.Empty);
+        ExprId natAdd = a.Const(prelude.N("Nat", "add"), ReadOnlySpan<LevelId>.Empty);
+        Assert.True(tc.IsTrustedBuiltin(prelude.N("Nat", "add")));
+
+        NameId boxName = prelude.N("AddBox");
+        NameId boxMk = prelude.N("AddBox", "mk");
+        ExprId binOp = a.Forall(prelude.N("_"), nat, a.Forall(prelude.N("_"), nat, nat));
+        tc.AddInductive(
+            new InductiveDecl(boxName, [], a.Sort(prelude.Levels.Literal(1)), 0, 0,
+                [new ConstructorDecl(boxMk, a.Forall(prelude.N("op"), binOp, a.Const(boxName, [])))]),
+            prelude.N("AddBox", "rec"));
+        tc.AddDeclaration(ConstantKind.Definition, prelude.N("instAddBox"), [],
+            a.Const(boxName, []), a.App(a.Const(boxMk, []), natAdd));
+
+        // Wrap the projection and let-binding inside definitions so reduction reaches Proj and
+        // BVar in full-delta mode (the shape of `HAdd.hAdd` / `Add.add`), not WhnfCore.
+        ExprId projOp = a.Proj(boxName, 0, a.Const(prelude.N("instAddBox"), []));
+        tc.AddDeclaration(ConstantKind.Definition, prelude.N("addViaBox"), [], binOp,
+            a.Lam(prelude.N("x"), nat, a.Lam(prelude.N("y"), nat,
+                a.App(a.App(projOp, a.BVar(1)), a.BVar(0)))));
+        ExprId sum = a.App(a.App(a.Const(prelude.N("addViaBox"), []),
+            a.NatLit(1_000_000UL)), a.NatLit(2_000_000UL));
+        tc.ResetFuel(200);
+        Assert.Equal(a.NatLit(3_000_000UL), tc.Whnf(sum));
+
+        tc.AddDeclaration(ConstantKind.Definition, prelude.N("addViaLet"), [], binOp,
+            a.Lam(prelude.N("x"), nat, a.Lam(prelude.N("y"), nat,
+                a.Let(prelude.N("op"), binOp, natAdd,
+                    a.App(a.App(a.BVar(0), a.BVar(2)), a.BVar(1))))));
+        ExprId viaLet = a.App(a.App(a.Const(prelude.N("addViaLet"), []),
+            a.NatLit(4_000_000UL)), a.NatLit(5_000_000UL));
+        tc.ResetFuel(200);
+        Assert.Equal(a.NatLit(9_000_000UL), tc.Whnf(viaLet));
+    }
+
+    /// <summary>
+    /// <c>TryIotaClos</c> skips materialising <c>recPrefix</c> only when the minor premise drops
+    /// every induction hypothesis binder; when an IH is referenced under a nested binder or in a
+    /// nested binder domain it must still be computed, and an ill-typed recursive field must
+    /// still refuse to reduce even when the IH is unused.
+    /// </summary>
+    [Fact]
+    public void Dead_ih_recursor_skips_recPrefix_while_live_ih_and_ill_typed_field_behave_exactly()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("Nat"), [], f.Type0, 0, 0,
+                [
+                    new ConstructorDecl(f.Sub("Nat", "zero"), f.C("Nat")),
+                    new ConstructorDecl(f.Sub("Nat", "succ"), f.Arrow(f.C("Nat"), f.C("Nat"))),
+                ]),
+            f.Sub("Nat", "rec"));
+
+        f.Axiom("T", f.Type0);
+        f.Axiom("t0", f.C("T"));
+        f.Axiom("P", f.Arrow(f.C("Nat"), f.Type0));
+        f.Axiom("g", f.Arrow(f.C("Nat"), f.C("Nat")));
+
+        ExprId nat = f.C("Nat");
+        ExprId zero = f.C(f.Sub("Nat", "zero"));
+        ExprId succ = f.C(f.Sub("Nat", "succ"));
+        ExprId one = a.App(succ, zero);
+        ExprId two = a.App(succ, one);
+        ExprId rec = a.Const(f.Sub("Nat", "rec"), [f.Levels.Literal(1)]);
+
+        // Case A: Dead IH (`fun n _ => g n`).
+        ExprId mDead = a.Lam(f.N("n"), nat, a.Lam(f.N("_"), nat, a.App(f.C("g"), a.BVar(1))));
+        Assert.Equal(a.App(f.C("g"), zero), f.Tc.Whnf(f.Ap(rec, a.Lam(f.N("_"), nat, nat), zero, mDead, one)));
+
+        // Case B1: Live IH referenced under an extra binder (`fun n ih extra => g (ih extra)`).
+        ExprId motiveFn = a.Lam(f.N("_"), nat, f.Arrow(nat, nat));
+        ExprId zFn = a.Lam(f.N("x"), nat, a.BVar(0));
+        ExprId sFn = a.Lam(f.N("n"), nat,
+            a.Lam(f.N("ih"), f.Arrow(nat, nat),
+                a.Lam(f.N("extra"), nat, a.App(f.C("g"), a.App(a.BVar(1), a.BVar(0))))));
+        Assert.True(f.Tc.IsDefEq(
+            f.Ap(rec, motiveFn, zFn, sFn, two, zero),
+            a.App(f.C("g"), a.App(f.C("g"), zero))));
+        Assert.False(f.Tc.IsDefEq(
+            f.Ap(rec, motiveFn, zFn, sFn, two, zero),
+            a.App(f.C("g"), zero)));
+
+        // Case B2: Live IH referenced ONLY in a nested binder's domain (`fun n ih => fun (_ : P ih) => zero`).
+        ExprId motiveDom = a.Lam(f.N("_"), nat, f.Arrow(f.Type0, nat));
+        ExprId sDom = a.Lam(f.N("n"), nat,
+            a.Lam(f.N("ih"), f.Arrow(f.Type0, nat),
+                a.Lam(f.N("_"), a.App(f.C("P"), a.App(a.BVar(0), f.Type0)), zero)));
+        ExprId zDom = a.Lam(f.N("_"), f.Type0, zero);
+        ExprId expectedIh = f.Ap(rec, motiveDom, zDom, sDom, zero);
+        ExprId domRes = f.Tc.Whnf(f.Ap(rec, motiveDom, zDom, sDom, one));
+        Assert.Equal(a.Lam(f.N("_"), a.App(f.C("P"), a.App(expectedIh, f.Type0)), zero), domRes);
+        Assert.True(f.Tc.IsDefEq(domRes, a.Lam(f.N("_"), a.App(f.C("P"), zero), zero)));
+
+        // Case C: Ill-typed recursive field (`Nat.succ t0`, where `t0 : T`, not `Nat`) must NOT
+        // reduce even though the minor premise drops the IH!
+        ExprId illTyped = f.Ap(rec, a.Lam(f.N("_"), nat, nat), zero, mDead, a.App(succ, f.C("t0")));
+        Assert.Equal(illTyped, f.Tc.Whnf(illTyped));
+    }
+
+    /// <summary>
+    /// Materialising a closure binding (e.g. inside <c>TryIotaClos</c>) must not replace a
+    /// closure carrying an outer environment with a flattened copy that discards call-by-need
+    /// <c>WhnfPlus1</c> sharing on outer bindings, and repeated projections applied through
+    /// multi-hop <c>BVar</c> chains to bare arguments must preserve exact distinct values.
+    /// </summary>
+    [Fact]
+    public void Closure_bvar_preserves_env_sharing_and_repeated_proj_bare_app_preserves_values()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("Nat"), [], f.Type0, 0, 0,
+                [
+                    new ConstructorDecl(f.Sub("Nat", "zero"), f.C("Nat")),
+                    new ConstructorDecl(f.Sub("Nat", "succ"), f.Arrow(f.C("Nat"), f.C("Nat"))),
+                ]),
+            f.Sub("Nat", "rec"));
+        f.Axiom("T", f.Type0);
+        f.Axiom("a", f.C("T"));
+        f.Axiom("b", f.C("T"));
+
+        NameId pair = f.N("Pair");
+        NameId mk = f.Sub("Pair", "mk");
+        ExprId t = f.C("T");
+        ExprId binT = f.Arrow(t, f.Arrow(t, t));
+        f.Tc.AddInductive(
+            new InductiveDecl(pair, [], f.Type0, 0, 0,
+                [new ConstructorDecl(mk, f.Arrow(binT, f.Arrow(t, f.C("Pair"))))]),
+            f.Sub("Pair", "rec"));
+
+        // `pick := fun x y => x`, wrapped in `Pair.mk (idFn pick) a` so `.0` is an App (`idFn pick`).
+        f.Def("idFn", f.Arrow(binT, binT), a.Lam(f.N("f"), binT, a.BVar(0)));
+        f.Def("pick", binT, a.Lam(f.N("x"), t, a.Lam(f.N("y"), t, a.BVar(1))));
+        f.Def("p", f.C("Pair"), f.Ap(a.Const(mk, []), a.App(f.C("idFn"), f.C("pick")), f.C("a")));
+
+        // Apply `p.0` through a 2-hop BVar chain to `(a, b)` and then `(b, a)`:
+        // first call populates `_whnfCache[idFn pick]`, second & third trigger TryBuildBareApp.
+        ExprId wrap = a.Lam(f.N("u"), t, a.Lam(f.N("v"), t,
+            a.App(a.App(a.Lam(f.N("u2"), t, a.Lam(f.N("v2"), t,
+                f.Ap(a.Proj(pair, 0, f.C("p")), a.BVar(1), a.BVar(0)))), a.BVar(1)), a.BVar(0))));
+
+        Assert.Equal(f.C("a"), f.Tc.Whnf(f.Ap(wrap, f.C("a"), f.C("b"))));
+        Assert.Equal(f.C("b"), f.Tc.Whnf(f.Ap(wrap, f.C("b"), f.C("a"))));
+        Assert.Equal(f.C("a"), f.Tc.Whnf(f.Ap(wrap, f.C("a"), f.C("b"))));
+
+        // Closure env sharing after materialisation: an open thunk `x := id^30(Nat.succ y)`
+        // (referencing an outer let-binding `y := zero`, so `WhnfEnvSlot(x)` populates only
+        // `_envVals[slot_x].WhnfPlus1`, never `_whnfCache`) is forced as `strictKeep`'s major
+        // premise, after which `TryIotaClos` materialises continuation `k` into `recPrefix`.
+        // When `k` then returns `x`, keeping `k`'s environment reuses `slot_x.WhnfPlus1` in O(1);
+        // discarding `env` in favour of `MaterializedPlus1` re-runs all 30 beta steps.
+        ExprId nat = f.C("Nat");
+        ExprId zero = f.C(f.Sub("Nat", "zero"));
+        ExprId succ = f.C(f.Sub("Nat", "succ"));
+        ExprId idN = a.Lam(f.N("n"), nat, a.BVar(0));
+        ExprId openHeavy = a.App(succ, a.BVar(0));
+        for (int i = 0; i < 30; i++) openHeavy = a.App(idN, openHeavy);
+
+        ExprId rec = a.Const(f.Sub("Nat", "rec"), [f.Levels.Literal(1)]);
+        ExprId strictKeep = a.Lam(f.N("v"), nat, a.Lam(f.N("k"), f.Arrow(nat, nat),
+            f.Ap(rec, a.Lam(f.N("_"), nat, nat), a.App(a.BVar(0), zero),
+                a.Lam(f.N("n"), nat, a.Lam(f.N("ih"), nat,
+                    a.App(a.Lam(f.N("_"), nat, a.App(a.BVar(3), a.BVar(2))), a.BVar(0)))),
+                a.BVar(1))));
+        ExprId term = a.Let(f.N("y"), nat, zero,
+            a.Let(f.N("x"), nat, openHeavy,
+                f.Ap(strictKeep, a.BVar(0),
+                    a.Lam(f.N("_"), nat, a.BVar(1)))));
+        // Wrap in a definition so Whnf enters full-delta mode directly (skipping WhnfCore).
+        f.Def("runKeep", nat, term);
+
+        long stepsBefore = f.Tc.FuelBurned;
+        Assert.Equal(a.App(succ, zero), f.Tc.Whnf(f.C("runKeep")));
+        long stepsUsed = f.Tc.FuelBurned - stepsBefore;
+        Assert.True(stepsUsed < 85, $"Expected call-by-need reuse of x; used {stepsUsed} steps");
+    }
 }
