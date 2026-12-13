@@ -14,6 +14,30 @@ public sealed class ExprArenaTests
     }
 
     [Fact]
+    public void Freezing_moves_the_scratch_boundary_past_every_term_it_seals()
+    {
+        var arena = new ExprArena(new LevelArena());
+        ExprId function = arena.BVar(0);
+        ExprArena.ArenaMark mark = arena.Mark();
+        ExprId argument = arena.BVar(1);
+        ExprId application = arena.App(function, argument);
+
+        arena.Freeze();
+        // The argument was scratch. A lookup of the application must now search the
+        // main table, even before thawing, when making a new term would be refused.
+        Assert.Equal(application, arena.App(function, argument));
+        arena.Thaw();
+        Assert.Equal(application, arena.App(function, argument));
+        Assert.Equal(arena.Count, arena.InternedTerms);
+
+        arena.RollbackTo(mark);
+        Assert.Equal(mark.Nodes, arena.InternedTerms);
+        Assert.Equal(argument, arena.FVar(0));
+        Assert.Equal(application, arena.App(function, arena.FVar(0)));
+        Assert.NotEqual(application, arena.App(function, arena.BVar(1)));
+    }
+
+    [Fact]
     public void Node_is_twenty_bytes_and_contains_no_managed_references()
     {
         // The property the entire design rests on. An array of pointer-free structs is one
