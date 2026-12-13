@@ -481,9 +481,13 @@ the binaries start together on the same input. And both are bound to **one NUMA 
 `numactl --cpunodebind=N --membind=N`: unbound, the same pair of binaries differed by up to 25% in
 either direction depending on where the scheduler put them. The deterministic counters
 (substitution node visits, intern probe steps, call counts) back every claim where timings are
-close. The full Mathlib runs imitate the Arena's runner: 8 CPUs (`AllowedCPUs=16-23`), memory
-from one node, and a 16 GB cgroup limit (`MemoryMax=16G`), which .NET also reads as a 12 GB heap
-limit; the server collector then runs 8 heaps.
+close. The full Mathlib runs were meant to imitate the Arena's runner: 8 CPUs
+(`AllowedCPUs=16-23`), memory from one node, and a 16 GB cgroup limit (`MemoryMax=16G`), which
+.NET also reads as a 12 GB heap limit. Correction of 12 December 2026: `AllowedCPUs` on a user
+unit does nothing on this machine (the cpuset controller is not delegated to the user manager;
+`nproc` inside such a unit prints 64), so these two runs were not confined to 8 CPUs and the
+collector did not run 8 heaps. The memory limit and the node binding were in force, and the two
+runs were made the same way, so the comparison between them stands.
 
 ### Result
 

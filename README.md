@@ -174,9 +174,11 @@ At `2e000c7`, before the speed work, `mathlib` took 6,423 seconds here and `csli
 `navier-stokes-euler` exceeded their limits when the machine was at its busiest.
 
 **Libraries on eight threads.** At `ffe132f` with `--jobs 8`, on 12 December 2026 at a load
-average between 196 and 213. Every one is accepted with the same counts as on one thread. The
-seven smaller libraries ran one after another on 16 cores they shared with nothing else of ours;
-`mathlib` ran on 8 cores under a 16 GB limit, the shape of the Arena's runner.
+average between 196 and 213. Every one is accepted with the same counts as on one thread.
+`mathlib` ran under a 16 GB limit. None of these runs was confined to 8 processors: the
+restriction asked for (`AllowedCPUs` on a user unit) does not take effect on this machine, which
+was found afterwards, so the 8 checking threads and the garbage collector were free to use all
+64. These are therefore not measurements of the Arena's shape of 8 processors.
 
 | Library | Wall clock, 8 threads | Processor time | Peak memory |
 |---|---|---|---|
@@ -202,14 +204,15 @@ annotations ([docs/design.md](docs/design.md#5-the-driver) has the detail).
 
 **Mathlib** (revision `fc4f59e5`, the Arena's; 721,845 records). Accepted in every complete
 run on 11 December 2026 from `2e000c7` on: at `2e000c7` (6,423 seconds, 7.7 GiB); at `54b6de0`
-confined to 8 CPUs and 16 GB as the Arena's runner is (3,303 seconds, 6.2 GiB); at `8ee409a` alongside the seven other
+under a 16 GB limit (3,303 seconds, 6.2 GiB; the restriction to 8 CPUs asked for did not take
+effect, see above); at `8ee409a` alongside the seven other
 libraries (3,507 seconds, 5.8 GiB); at `1458ac9` on 8 pinned cores under a 16 GB limit, beside
 `8ee409a` in the same shape at the same time (2,765 seconds against 2,987, and 6.1 GiB against
 5.8); and at `b75b20b` alongside the seven other libraries (2,787 seconds, of which 152 were
 reading the file and 2,634 checking; 2,782 seconds of CPU; 5.8 GiB); and at `27e5565` alongside
 the seven other libraries at a load average near 150 (3,667 seconds, of which 268 were reading
-the file; 3,435 seconds of CPU; 6.3 GiB); and at `ffe132f` on 8 threads on 8 cores under a
-16 GB limit (599 seconds, of which 171 were reading the file; 2,327 seconds of CPU; 5.1 GiB).
+the file; 3,435 seconds of CPU; 6.3 GiB); and at `ffe132f` on 8 threads under a
+16 GB limit, not confined to 8 processors (599 seconds, of which 171 were reading the file; 2,327 seconds of CPU; 5.1 GiB).
 Each checked 714,712
 definitions, theorems and opaque constants, 4 axioms and 7,162 inductive declarations, with 0
 failures and 0 undecided. The slowest declaration, `AlgebraicGeometry.Proj.awayι_comp_map`, took
@@ -284,7 +287,8 @@ has not had an independent review.
   (both from 12 December 2026) have been tested by their author and read during merging, which
   found one fault, since repaired: a file that must be rejected could run without end on several
   threads. They have not had an independent review.
-- Nothing here was run on the Arena's runner or in its build environment.
+- Nothing here was run on the Arena's runner or in its build environment, and no run on several
+  threads has yet been confined to 8 processors, as that runner is.
 - Checking is single-threaded unless `--jobs N` is given, and the whole export is held in memory.
   With `--jobs` only the accepted verdict comes from the threads; anything else is checked again
   on one (docs/design.md, section 11). Reading the file is single-threaded either way.
