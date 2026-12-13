@@ -32,6 +32,17 @@ has level parameter, has level metavariable), the loose bound variable range (on
 loose de Bruijn index, zero when closed) and three 32-bit operands. Nodes live in fixed-size blocks,
 so the store grows without copying and the garbage collector never traces into it.
 
+A rollback takes out the blocks that lie wholly past its mark and keeps them in reserve for the
+nodes made next, with the arrays of free-variable bounds that went with them. It keeps as many as
+it took out, or three quarters of what it was allowed before if that is more: a run of
+declarations (below) fills a few blocks and the next run fills about as many, so the reserve
+settles at what the runs need and nothing is allocated after the first few; and after one
+declaration that filled hundreds of blocks the allowance falls by a quarter with each later
+rollback that takes blocks out, down to what those need. A block in reserve belongs to no term:
+a node is written before it can be read, and an array of bounds is cleared below the first node
+that needs it. Keeping one block, as was done until December 2026, had a Mathlib check allocate
+535 blocks of 5 MB and drop them again, garbage that waited for a full collection.
+
 Terms are hash-consed through open-addressed tables of node ids with linear probing and a 70% load
 factor. A table that reaches it doubles. Just before that point, a reader that knows the length
 of the input can reserve more space with `ExprArena.ExpectTerms`. Its first reservation uses the

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using Xunit;
 
@@ -733,5 +734,88 @@ public sealed class ExprArenaTests
 
         var (b, _, _) = Setup();
         Assert.Throws<ArgumentOutOfRangeException>(() => b.RollbackTo(ahead));
+    }
+
+    /// <summary>
+    /// A run of declarations fills a few blocks and the next fills about as many. All the
+    /// blocks a rollback takes out are kept for the nodes made next; keeping one, as was done
+    /// before, allocated the rest again after every rollback.
+    /// </summary>
+    [Fact]
+    public void Every_block_a_rollback_takes_out_is_there_for_the_nodes_made_next()
+    {
+        (ExprArena a, _, _) = Setup(blockShift: 8);
+        ExprArena.ArenaMark mark = a.Mark();
+        for (uint i = 0; i < 1_000; i++) _ = a.BVar(i);
+        long allocated = a.BlocksAllocated;
+        Assert.Equal(4, allocated);
+
+        a.RollbackTo(mark);
+        Assert.Equal(4L * 256 * 20, a.RetainedBytes.SpareBlockBytes);
+
+        for (int round = 0; round < 10; round++)
+        {
+            for (uint i = 0; i < 1_000; i++) Assert.Equal(i, a.BVarIndex(a.BVar(i + 1_000u * (uint)round)) - 1_000u * (uint)round);
+            Assert.Equal(0, a.RetainedBytes.SpareBlockBytes);
+            a.RollbackTo(mark);
+        }
+
+        Assert.Equal(allocated, a.BlocksAllocated);
+        Assert.Equal(40, a.BlocksReused);
+    }
+
+    /// <summary>
+    /// One declaration that fills many blocks must not leave them all in reserve for good: a
+    /// quarter of the allowance goes with each later rollback that takes blocks out, down to
+    /// what those rollbacks need, and none of them allocates meanwhile.
+    /// </summary>
+    [Fact]
+    public void Blocks_kept_after_one_large_rollback_are_given_up_as_smaller_ones_follow()
+    {
+        (ExprArena a, _, _) = Setup(blockShift: 8);
+        ExprArena.ArenaMark mark = a.Mark();
+        for (uint i = 0; i < 40 * 256; i++) _ = a.BVar(i);
+        a.RollbackTo(mark);
+        Assert.Equal(40L * 256 * 20, a.RetainedBytes.SpareBlockBytes);
+        long allocated = a.BlocksAllocated;
+
+        long[] kept = new long[12];
+        for (int round = 0; round < kept.Length; round++)
+        {
+            for (uint i = 0; i < 300; i++) _ = a.BVar(i);
+            a.RollbackTo(mark);
+            kept[round] = a.RetainedBytes.SpareBlockBytes / (256 * 20);
+        }
+
+        Assert.Equal([30, 23, 18, 14, 11, 9, 7, 6, 5, 4, 3, 3], kept);
+        Assert.Equal(allocated, a.BlocksAllocated);
+    }
+
+    /// <summary>
+    /// A block's array of free-variable bounds comes back from the reserve holding the bounds
+    /// of the nodes it last described. With several arrays in reserve each has to be cleared
+    /// below the node it is first needed for, or a closed term reads as holding a variable.
+    /// </summary>
+    [Fact]
+    public void Bounds_arrays_from_the_reserve_do_not_give_closed_terms_the_old_variables()
+    {
+        (ExprArena a, _, _) = Setup(blockShift: 8);
+        ExprArena.ArenaMark mark = a.Mark();
+        for (uint i = 0; i < 3 * 256; i++) Assert.Equal(i + 1, a.MaxFVarPlus1(a.FVar(i)));
+        a.RollbackTo(mark);
+
+        var closed = new List<ExprId>();
+        for (uint i = 0; i < 3 * 256; i++)
+        {
+            // One node with a variable in the middle of each block calls its array back in.
+            if (i % 256 == 128) Assert.Equal(1u, a.MaxFVarPlus1(a.FVar(0)));
+            else closed.Add(a.BVar(i));
+        }
+
+        foreach (ExprId term in closed)
+        {
+            Assert.Equal(0u, a.MaxFVarPlus1(term));
+            Assert.False(a.HasFVar(term));
+        }
     }
 }
