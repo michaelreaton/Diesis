@@ -1075,12 +1075,14 @@ disagreements, structures, built-ins, the sample theorem and its axioms. The lin
 run (steps, substitution visits, probe steps, cache hits, depths, memory, time) are sums or
 maxima over the threads and differ from the single-threaded run and between runs, because each
 thread has caches of its own, starts every round with them empty, and which thread takes which
-declaration depends on timing. On Mathlib with 8 threads the steps were 2.2% and the
-substitution visits 1.5% above the single-threaded run.
+declaration depends on timing. On Mathlib with 8 threads the steps were 49% and the
+substitution visits 17% above the single-threaded run: the single-threaded check keeps terms and
+memos across a run of declarations (section 2) and a thread does not. Before there were runs
+the two figures were 2.2% and 1.5%.
 
 **What still runs on one thread.** Reading the file; the admissions and the small rounds
-between them (15.3 of 355 seconds on Mathlib with 8 threads; the rounds on the threads
-before admissions took 53.5 seconds more, during which nothing is admitted); and any run with
+between them (19.1 of 598.8 seconds on Mathlib with 8 threads on 8 CPUs; the rounds on the
+threads before admissions took 100.4 seconds more, during which nothing is admitted); and any run with
 gate options, a memory limit, a ceiling
 (`DIESIS_FUEL`, `DIESIS_WORK` and the target ones), `DIESIS_LIMIT`, `DIESIS_STOP`, `DIESIS_TRACE`,
 `DIESIS_SHARING` or `DIESIS_CROSSCHECK`: each of those is defined by the single-threaded check,

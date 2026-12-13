@@ -706,6 +706,10 @@ Tried in this pass and dropped, each below the noise of the pairs or worse:
 
 ## 11 December 2026 — checking on several threads
 
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
+
 Base `334b12d`. Everything before this section made one thread do less. On all of Mathlib that
 thread spends 3,398 s checking declarations whose checks do not depend on each other's
 *results*, only on each other's *statements*, so this change checks them on several threads
@@ -766,6 +770,10 @@ Tried and dropped while building it:
 
 ### Reading the common records directly
 
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
+
 Reading is one thread's work and, once checking is spread over eight threads, a quarter of the
 wall time of Mathlib. Its 721,845 declarations are 107 million term records and 4.3 million
 name records, and all but about 1% of the lines of an export are of six kinds: an application
@@ -802,6 +810,10 @@ it: the hash-consing table and the index tables, at addresses memory cannot pred
 on other threads could save little, and was not built.
 
 ## 12 December 2026 — comparing arguments before unfolding
+
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
 
 Base `f384f9b`. Several threads divide the work; this change removes some of it, on one thread
 as on many.
@@ -909,6 +921,10 @@ Dropped with it:
 
 ### Sizing the term table from the file
 
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
+
 Base `58714df`. The hash-consing table doubled each time it was 70% full: sixteen times over
 Mathlib's 107 million terms, each time reading every term back and writing its slot again, and
 running near its fullest, where probes are longest, for much of the load. The reader knows the
@@ -931,6 +947,10 @@ Loading only, base against this change, one core each on NUMA node 0, started to
 The table ends at the same size, 1,024 MiB for Mathlib, so peak memory is unchanged.
 
 ## 12 December 2026 — where the four changes leave it
+
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
 
 Head `870c528`: several threads, the direct record readers, the early comparison of arguments
 and the sized term table, against the base `334b12d`.
@@ -997,6 +1017,10 @@ fastest checkers of the Arena use an order of magnitude fewer instructions than 
 or this one.
 
 ## 12 December 2026 — admissions that read only what was checked
+
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
 
 Head `9b3731f` had a fault on several threads, found after the results above were recorded.
 The first pass admitted
@@ -1152,6 +1176,10 @@ because the allowance is counted in steps and the steps changed ([design](design
 
 ## 12 December 2026 — where it stands after the projection change
 
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
+
 Head `11cb8eb`. All of Mathlib, started together at 12:02: the head on one, two, four and eight
 threads, the build before the projection change (`ffe132f`) on one thread and on eight, and the
 base `334b12d` on one thread. Each run has that many physical cores (one thread: one core) and
@@ -1209,6 +1237,10 @@ is not a measurement of either. The same holds for reachability on one thread ag
 base.
 
 ## 12 December 2026 — a binder keeps its variable
+
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
 
 Base `67966fb`, one checking thread. A separate pass, started from the question of what the
 fastest sound checker would do, not from the profile: it would never build a term it does not
@@ -1274,6 +1306,10 @@ run (57,938 checked, 0 failed, 604 recursors identical and 3 definitionally equa
 built-ins).
 
 ## 12 December 2026 — runs of declarations
+
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
 
 Base `2f9f427` (the binder variables above), one checking thread. Every declaration started
 with an arena holding only what was loaded and with empty memos, and ended by throwing away
@@ -1346,6 +1382,10 @@ the reader's `ApplyPlain` 3.4%, `CheckLevelParamsDeclared` 2.5%. Definitional eq
 binders 20.0%; weak head normal form 31.3%.
 
 ## 12 December 2026 — where it stands after binder variables and runs
+
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
 
 Head `3bb78fb`, against `67966fb` (the build `bin-z30`), the commit both changes start from.
 
@@ -1470,6 +1510,10 @@ how the work itself is done. In the order of what the evidence says each is wort
    whole type and value), reading the clock 0.7%.
 
 ## 12 December 2026 — the same two changes, measured again
+
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
 
 Head `6b4a63d` (the code of `3bb78fb`; the build `bin-z31`) beside `67966fb` (`bin-z30`) and
 the base `334b12d`, all of Mathlib. Started together at 16:20: on one thread two pairs of the
@@ -1731,3 +1775,109 @@ against eager substitution before using the new representation for equality.
 Keep suspended terms local to that operation until their identity and lifetime
 can be proved across a rollback. The tests above give no performance result
 for that design.
+
+## 12 December 2026 — the runs that were not pinned
+
+**What was wrong.** From "checking on several threads" to "the same two changes, measured
+again", every run was started as a systemd user unit with `AllowedCPUs=` naming its cores. On
+this machine that property does nothing for a user unit: the cpuset controller is not delegated
+to the user's units (their `cgroup.controllers` lists `cpu memory pids`), and `nproc` inside
+such a unit answers 64. So each of those processes could run on any of the machine's 64 CPUs,
+the runtime saw 64 processors, and the server collector was sized for them. `MemoryMax=16G` and
+the binding of memory to one NUMA node did apply. The sections concerned carry a note. The
+pairs of "instantiating the type of one projected field" and everything from "advancing the
+mark when freezing the arena" on were pinned with `taskset` and are not concerned.
+
+**What that leaves standing.**
+
+- Every verdict and every count of those sections: they do not depend on where a process runs.
+  So do the work counters on one thread (steps, substitution visits, probe steps), which are
+  the same in the pinned runs below.
+- The comparisons within a pair, as comparisons on this machine with all of its CPUs
+  available: both sides of a pair were started the same way.
+- Not standing: that a run had the cores its section names, and with it "cores exchanged",
+  which exchanged nothing; the times by number of threads as times on that many CPUs; every
+  ratio against the base given as the Arena's shape (8 CPUs), among them 7.0 times for
+  `11cb8eb` and 6.9, 5.8 and 7.7 times in "the same two changes, measured again"; and the peak
+  memory of one thread, about 5.2 GiB there, which was measured with the server collector on 64
+  processors. On one CPU the runtime uses the workstation collector and the peak is higher
+  (below).
+
+**Measured again, pinned.** `taskset -c` before the runtime starts, so that the runtime sees
+only those CPUs; each process's `Cpus_allowed_list` was read from `/proc` while it ran and was
+the list given, and `nproc` under the same mask was 1, 8 or 16. All of Mathlib, 16 GiB each,
+memory bound to the NUMA node of the CPUs. The base is `334b12d`; `6b4a63d` is the build before
+the three changes of the sections above (scratch boundary, packed slots, substitution); the
+head is `c320b64`. Started together at 19:01: the three builds on one CPU each (0, 1, 2), the
+base on 8–15, and the pair on eight threads on 16–23 and 24–31. When the pair had ended, the
+pair again with the CPUs exchanged, then the head on one thread on 16–23, then the head on
+sixteen threads on 16–31. The machine's one-minute load was 112 to 181 throughout, so the CPUs
+a run was confined to were shared with other work. All ten runs are accepted and every result
+line of each is the reference run's.
+
+| Build, checking threads | CPUs | Wall s | Read s | Check s | CPU s | Peak RSS KiB |
+|---|---|---:|---:|---:|---:|---:|
+| Base `334b12d`, 1 | 0 | 4,266.0 | 198.0 | 4,065.7 | 3,436.2 | 10,861,348 |
+| `6b4a63d`, 1 | 1 | 1,657.2 | 132.1 | 1,523.1 | 1,433.7 | 9,166,256 |
+| Head, 1 | 2 | 1,473.9 | 110.8 | 1,361.5 | 1,254.5 | 7,747,240 |
+| Base `334b12d`, 1 | 8–15 | 3,906.0 | 178.4 | 3,726.3 | 3,309.9 | 6,704,000 |
+| Head, 1 | 16–23 | 1,818.8 | 156.1 | 1,661.2 | 1,334.7 | 5,079,984 |
+| `6b4a63d`, 8 | 24–31 | 825.8 | 169.4 | 654.5 | 2,020.6 | 5,942,772 |
+| Head, 8 | 16–23 | 743.2 | 142.7 | 598.8 | 1,774.5 | 5,549,556 |
+| `6b4a63d`, 8, CPUs exchanged | 16–23 | 937.0 | 193.6 | 741.8 | 1,959.5 | 5,395,084 |
+| Head, 8, CPUs exchanged | 24–31 | 1,181.7 | 182.6 | 994.8 | 1,748.9 | 5,656,740 |
+| Head, 16 | 16–31 | 617.7 | 121.4 | 494.5 | 1,620.3 | 6,146,880 |
+
+**One CPU.** Against the base the head is 2.89 times as fast in wall time, 2.99 times in
+checking time and 2.74 times in CPU time; `6b4a63d` was 2.57 and 2.40 times in wall and CPU
+time. From `6b4a63d` to the head checking fell 10.6%, CPU 12.5% and peak memory 15.5%, close to
+what the pinned pairs of the section before found (8.9% and 11.1%). A process confined to one
+CPU has the workstation collector, and its peak is well above that of the same build on eight
+CPUs: 7.4 GiB against 4.8 GiB at the head, 10.4 GiB against 6.4 GiB at the base.
+
+**Eight CPUs, the Arena's shape.** The base takes 3,906 s. The head on eight threads took
+743 s in one run and 1,182 s in the other: 5.3 and 3.3 times as fast end to end. `6b4a63d`
+took 826 and 937 s: 4.7 and 4.2 times. The head on one checking thread took 1,819 s, 2.1
+times. The two runs of the head did the same work with the same CPU time (1,775 and 1,749 s),
+so the 440 s between them is time in which its eight CPUs were given to other work; the run of
+1,182 s had 874,296 involuntary context switches and used 1.6 CPUs on average while checking,
+the run of 743 s used 2.7. From `6b4a63d` to the head, CPU time fell 12.2% and 10.7%; wall
+time fell 10.0% in the first pair and rose 26.1% in the second, which says which side had the
+busier CPUs and nothing about the builds. What the machine leaves a run is the larger part of
+the spread, and the wall times on eight threads are to be read as a range. Eight threads on
+eight CPUs do not use eight CPUs: in the better run the checking part used a third of them.
+
+**Sixteen CPUs.** The head on sixteen threads took 618 s, 6.3 times as fast as the base on
+eight CPUs, with 3.0 CPUs used on average while checking.
+
+**Memory.** With eight threads the peak was 5.1 to 5.7 GiB, with sixteen 5.9 GiB, against
+4.8 GiB for the head on one thread and 6.4 GiB for the base, both on eight CPUs. The state of
+a thread does not multiply the total, and every run is far inside 16 GiB.
+
+**The seven smaller libraries**, pinned the same way and started when the runs above had
+ended: the base on 8–15, the head with `DIESIS_JOBS=8` on 16–23 and the head on one thread on
+24–31, each sequence one library after another, the three sequences side by side under one
+48 GiB limit. All twenty-one runs are accepted with the reference run's result lines. The
+one-minute load was 95 to 233 and the CPUs of each sequence were shared with other work: the
+head on one thread got 479.5 s of CPU in 1,111.2 s on cslib. So the wall times say little, and
+CPU time on one thread is the figure to compare.
+
+| Library | Base, 1 thread: wall s | CPU s | Head, 1 thread: wall s | CPU s | Head, 8 threads: wall s | CPU s | Peak RSS KiB, base / head 1 / head 8 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `Init` | 107.6 | 80.4 | 109.3 | 53.3 | 84.2 | 85.7 | 423,356 / 442,008 / 557,936 |
+| std | 244.1 | 137.6 | 243.8 | 87.0 | 211.3 | 130.6 | 618,908 / 608,140 / 665,676 |
+| cslib | 1,421.8 | 791.8 | 1,111.2 | 479.5 | 681.1 | 611.6 | 2,090,484 / 2,068,588 / 1,948,024 |
+| cedar | 201.5 | 172.7 | 241.2 | 139.4 | 108.2 | 170.7 | 909,524 / 930,292 / 1,063,696 |
+| con-leche | 190.2 | 156.6 | 128.6 | 101.4 | 125.9 | 152.6 | 890,300 / 793,800 / 942,512 |
+| navier-stokes-euler | 933.3 | 834.8 | 486.2 | 253.4 | 464.3 | 410.0 | 1,358,760 / 1,269,920 / 1,305,200 |
+| reachability | 56.3 | 52.4 | 73.0 | 46.2 | 26.7 | 54.5 | 720,932 / 653,956 / 1,640,084 |
+
+Over the seven, CPU time on one thread fell from 2,226.3 to 1,160.2 s, 1.92 times; wall time
+with eight threads was 1,701.7 s against the base's 3,154.8 s, on CPUs this busy.
+
+**The Arena's tests** on the head's build, confined to two CPUs, two at a time with 900 seconds
+each: the 238 tests and the 31 corner cases have the base's status test for test, on one thread
+and with `DIESIS_JOBS=4`.
+
+**Where that leaves the aim.** An order of magnitude in wall time has not been reached in any
+pinned shape: 2.9 times on one CPU, 3.3 to 5.3 times on eight, 6.3 times on sixteen.
