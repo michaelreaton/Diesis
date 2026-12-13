@@ -92,13 +92,15 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         {
             Burn();
 
-            if (_a.Kind(e) == ExprKind.LetE)
+            (ExprId head, List<ExprId> args) = Spine(e);
+
+            // A let is unfolded whether it is the whole term or the head of an application, as
+            // in Lean's whnf_core: `(let x := v; f) a` is `f[v/x] a`.
+            if (_a.Kind(head) == ExprKind.LetE)
             {
-                e = Subst.Instantiate1(_a, _a.LetBody(e), _a.LetValue(e));
+                e = Apply(Subst.Instantiate1(_a, _a.LetBody(head), _a.LetValue(head)), args);
                 continue;
             }
-
-            (ExprId head, List<ExprId> args) = Spine(e);
 
             if (_a.Kind(head) == ExprKind.Lam && args.Count > 0)
             {

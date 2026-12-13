@@ -11,7 +11,7 @@ that were planned and not built are listed once, at the end. Measured results ar
 | `src/Diesis.Core` | 9,480 | Term and level storage, substitution, the type checker, inductive types, recursors, the environment | A bug here can accept a false theorem |
 | `src/Diesis.Load` | 1,592 | Reader for `lean4export` NDJSON | Builds the terms the kernel checks. A reader bug can change what is checked, and the kernel re-checks everything it is handed except what a manifest admits (section 9.5) |
 | `src/Diesis.Cli` | 4,776 | The `diesis` executable: runs a file through the kernel, compares recursors, reports the verdict; the gate of section 9 | Decides the exit code, so it is trusted for the verdict on a file; the gate's fingerprints and manifest admission are trusted as section 9.6 says |
-| `src/Diesis.Ref` | 725 | A second, naive checker used to cross-check Core | Not trusted, and shares Core's inductive metadata |
+| `src/Diesis.Ref` | 727 | A second, naive checker used to cross-check Core | Not trusted, and shares Core's inductive metadata |
 | `tests/Diesis.Tests` | 11,432 | xUnit tests, 426 test methods | Not trusted |
 | `bench/Diesis.Bench` | 390 | BenchmarkDotNet microbenchmarks of the arena | Not trusted |
 

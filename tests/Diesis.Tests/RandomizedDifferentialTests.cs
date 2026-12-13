@@ -46,15 +46,6 @@ namespace Diesis.Tests;
 /// case of the default run needs 200,000 steps of the checkers as they were when this was
 /// written, so <c>DIESIS_DIFFERENTIAL_STEPS=2000000</c> stops a loop and nothing else.
 /// </para>
-/// <para>
-/// One shape is kept from the reference: an application whose head is a <c>let</c>. The
-/// reference's <c>Whnf</c> leaves it unreduced, which is the reference's fault and not the
-/// production checker's (see <see cref="DiffGen.LetOfFunctionType"/>). The generator makes no
-/// <c>let</c> that could come to head an application, and
-/// <see cref="A_let_at_the_head_of_an_application_behaves_as_the_beta_redex_it_abbreviates"/>
-/// covers the shape by its beta twin. <c>DIESIS_DIFFERENTIAL_LET_HEADS=1</c> lets the generator
-/// make it everywhere, which fails for as long as the reference has the fault.
-/// </para>
 /// </remarks>
 public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
 {
@@ -84,8 +75,6 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
             ? ulong.Parse(text.AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture)
             : ulong.Parse(text, NumberStyles.None, CultureInfo.InvariantCulture);
     }
-
-    private static bool LetHeads => ReadNumber("DIESIS_DIFFERENTIAL_LET_HEADS") is > 0;
 
     /// <summary>The steps each checker may take on a case, when a ceiling was asked for.</summary>
     private static long? StepCeiling
@@ -122,7 +111,7 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
     }
 
     private static DiffGen Generator(DiffRng rng, IEnumerable<PoolDecl>? pool)
-        => new(rng, FreeLevels, pool) { LetOfFunctionType = LetHeads };
+        => new(rng, FreeLevels, pool);
 
     private static Settings Read(int cases)
     {
@@ -258,10 +247,7 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
         public DiffWorld Build(int batch, out PoolDecl[] pool, int index)
         {
             var world = NewWorld();
-            var gen = new DiffGen(new DiffRng(DiffRng.Mix(seed, PreludeFamily, (ulong)batch)), [])
-            {
-                LetOfFunctionType = LetHeads,
-            };
+            var gen = new DiffGen(new DiffRng(DiffRng.Mix(seed, PreludeFamily, (ulong)batch)), []);
             for (int i = 0; i < PreludeDeclarations; i++)
             {
                 PlannedDecl decl = gen.PlanDecl($"g{i}", 3 + (i % 2), mutatePercent: 0);
@@ -671,12 +657,13 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
     /// <c>(fun x => f) v a</c> in its place.
     /// </summary>
     /// <remarks>
-    /// The beta form is put to both checkers as any well-typed term is. The let form is put to the
-    /// production checker alone, and its answers are held to the ones it gave for the beta form,
-    /// which the reference has just confirmed: the same type, and the same weak head normal form.
-    /// Where the two normal forms are not the identical term, the let form was not at the head
-    /// (it is under a binder, or is the major premise of a recursor that is stuck), and they must
-    /// have the same head and be equal.
+    /// The beta form is put to both checkers as any well-typed term is. The production checker's
+    /// answers about the let form are held to the ones it gave for the beta form, which the
+    /// reference has just confirmed: the same type, and the same weak head normal form. Where the
+    /// two normal forms are not the identical term, the let form was not at the head (it is under
+    /// a binder, or is the major premise of a recursor that is stuck), and they must have the same
+    /// head and be equal. The reference must then give the let form the beta form's type and hold
+    /// the two equal.
     /// </remarks>
     private static string? CheckLetHead(Run run, DiffWorld w, Tm letForm, Tm betaForm, Tm intended)
     {
@@ -712,10 +699,13 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
         if (!w.Tc.IsDefEq(l, p) || !w.Tc.IsDefEq(q, l))
             return "IsDefEq: the production checker denies that the let form is its normal form";
 
-        // For the record only: what the reference makes of the let form itself.
-        run.Count(Accepts(w.Ref.Infer, l, out _, out _) && w.Ref.IsDefEq(l, b)
-            ? "reference: holds the let form equal to the beta form"
-            : "reference: denies that the let form is the beta form (it leaves a let at the head of an application)");
+        // The reference is asked about the let form itself, as about any term.
+        if (!Accepts(w.Ref.Infer, l, out ExprId refLType, out string refWhy))
+            return $"Infer: the reference rejects the let form ({refWhy})";
+        if (!w.Ref.IsDefEq(refLType, bType))
+            return $"Infer: the reference gives the let form the type {Show(w, refLType)}, and the beta form has {Show(w, bType)}";
+        if (!w.Ref.IsDefEq(l, b) || !w.Ref.IsDefEq(b, l))
+            return "IsDefEq: the reference denies that the let form is the beta form";
         return null;
     }
 
@@ -1093,7 +1083,7 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
     }
 
     /// <summary>
-    /// The smallest case of the shape the reference is not asked about:
+    /// The smallest application headed by a <c>let</c>:
     /// <c>(let x : Nat := 0; fun y : Nat =&gt; y) 1</c> is <c>1</c>, as it is in Lean's kernel, whose
     /// <c>whnf_core</c> reduces the head of an application before anything else.
     /// </summary>
@@ -1110,9 +1100,11 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
         Assert.Equal(one, w.Tc.Whnf(term));
         Assert.True(w.Tc.IsDefEq(term, one));
 
-        // The reference's answers, for whoever reads the output: at the time of writing it
-        // returns the term unreduced and holds it unequal to 1.
-        output.WriteLine($"reference Whnf: {Show(w, w.Ref.Whnf(term))}; reference IsDefEq with 1: {w.Ref.IsDefEq(term, one)}");
+        // The reference too: until 13 December 2026 it returned the term unreduced and held it
+        // unequal to 1.
+        Assert.Equal(w.Compile(nat), w.Ref.Infer(term));
+        Assert.Equal(one, w.Ref.Whnf(term));
+        Assert.True(w.Ref.IsDefEq(term, one));
     }
 
     /// <summary>
@@ -1160,7 +1152,7 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
         for (int index = settings.First; index < settings.First + settings.Count; index++)
         {
             var rng = new DiffRng(DiffRng.Mix(settings.Seed, DeclarationFamily, (ulong)index));
-            var gen = new DiffGen(rng, []) { LetOfFunctionType = LetHeads };
+            var gen = new DiffGen(rng, []);
             var plan = new PlannedDecl[8 + rng.Next(5)];
             for (int i = 0; i < plan.Length; i++)
                 plan[i] = gen.PlanDecl($"g{i}", 2 + rng.Next(4), mutatePercent: 35);
