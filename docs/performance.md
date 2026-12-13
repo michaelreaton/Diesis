@@ -2329,3 +2329,54 @@ itself passes on the merged tree at twenty times its default count and on a seco
 fast as the base end to end, so an order of magnitude is reached in the better of two runs and
 not in the other; on one CPU it is 3.3 to 4.0 times. What is left on eight threads is the
 reading, on one thread, and the CPUs that stand idle while checking.
+
+## 13 December 2026 — sample term density twice before reserving the main table
+
+A fresh trace of `3bb100b` on the first 100,000 Mathlib declarations put 18.36% of samples
+in reading. Of those, 6.12% were in rehashing alone, 20.96% in splitting lines including
+refills and 40.26% in applying plain records including interning. The first 2,867 terms
+used 75.7 bytes per term. The entire file used 59.1 and the prefix 57.1. Extrapolating
+from the first sample put **both** estimates just below a table growth boundary.
+Mathlib consequently rebuilt the main index with almost 94 million entries in it.
+
+The reader now goes halfway in table doublings on the first estimate. On Mathlib that
+means reserving for 489,390 terms, then projecting 109,300,609 at 734,003 terms. The
+file had 107,036,513. The table still grows twice but the second rebuild is small.
+This is only a reservation. Every record still goes through the same reader and interner.
+
+The following are paired **loading** runs against `3bb100b`, started together on CPUs
+3 and 35, then exchanged. Those logical CPUs share a core. Each process had a 16 GiB
+limit and node 0 memory. `DIESIS_LIMIT=1` stopped checking after loading (exit 2).
+CPU includes user and system time. The sweep used a diagnostic build with the first
+reservation at different fractions of the logarithmic distance to the full estimate.
+The midpoint balances the two growth factors and needs only a square root. It had the
+lowest combined prefix CPU of the three fractions.
+
+| Input and policy | Wall s | CPU s | Wall s exchanged | CPU s exchanged | Probes M |
+|---|---:|---:|---:|---:|---:|
+| Prefix, re-estimate after each doubling of observed terms | 23.05 → 20.97 | 21.67 → 19.66 | 25.09 → 22.31 | 22.45 → 19.42 | 31.930 → 21.397 |
+| Prefix, quarter | 23.34 → 21.69 | 20.72 → 19.00 | 22.88 → 22.16 | 20.57 → 20.08 | 31.930 → 21.425 |
+| Prefix, half | 24.07 → 22.77 | 21.70 → 19.13 | 23.60 → 22.66 | 21.22 → 19.07 | 31.930 → 21.612 |
+| Prefix, three quarters | 25.24 → 21.66 | 22.39 → 18.77 | 25.82 → 21.88 | 22.37 → 19.83 | 31.930 → 23.070 |
+| Mathlib, half | 120.74 → 100.13 | 102.74 → 82.03 | 118.55 → 98.51 | 104.42 → 81.16 | 226.799 → 143.389 |
+
+Mathlib peak RSS fell from 5,095 and 5,098 MiB to 4,536 MiB both times.
+Re-estimating at every doubling corrected the density early too but first reserved the
+entire underestimated table. A sparse tail can also make that first allocation too large.
+
+Other discarded reader experiments, same prefix loading protocol and unchanged probes:
+
+| Change | Wall s | CPU s | Wall s exchanged | CPU s exchanged |
+|---|---:|---:|---:|---:|
+| Compress runs of consecutive expression ids in blocks of 1,024 | 26.78 → 26.72 | 19.69 → 19.81 | 29.52 → 27.63 | 23.17 → 20.69 |
+| Decode batches of 8,192 on a task while applying the preceding batch | 31.11 → 30.91 | 22.11 → 24.66 | 27.49 → 33.25 | 21.02 → 26.28 |
+| Direct application dispatch and scalar decimal reader | 24.82 → 23.67 | 20.50 → 19.05 | 26.71 → 26.88 | 21.95 → 20.73 |
+| Parse eight digits in a word | 31.37 → 31.33 | 23.79 → 23.19 | 30.49 → 30.07 | 23.55 → 21.96 |
+
+The compressed index saved 49 MiB but needed a separate representation for gaps.
+The custom decimal readers added parsing code for little wall gain. The batch test
+measured the extra CPU on one logical processor per process.
+
+Both new sizing tests passed in the 994-test suite. In scratch copies the alias test
+failed with the original full first reservation, and omitting offset 1 when rehashing
+made the changing-density test return id 137,664 for the first application instead of 1.

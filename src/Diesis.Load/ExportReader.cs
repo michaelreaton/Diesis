@@ -128,6 +128,8 @@ public sealed class ExportReader
         using var splitter = new LineSplitter(stream, _options.MaxLineBytes, () => _line);
         long bytesSinceProgress = 0;
         long bytesRead = 0;
+        int nextEstimate = bytesToRead > 0 ? _exprs.InternGrowthPoint - 1 : int.MaxValue;
+        bool firstEstimate = true;
         try
         {
             while (splitter.TryReadLine(out ReadOnlySpan<byte> line))
@@ -136,8 +138,20 @@ public sealed class ExportReader
                 if (line.Length == 0) continue;
                 bytesSinceProgress += line.Length;
                 bytesRead += line.Length;
-                if (bytesToRead > 0 && _exprs.InternedTerms >= _exprs.InternGrowthPoint - 1)
-                    _exprs.ExpectTerms(ProjectTerms(_exprs.InternedTerms, bytesRead + _line, bytesToRead));
+                if (_exprs.InternedTerms >= nextEstimate)
+                {
+                    int used = _exprs.InternedTerms;
+                    long projected = ProjectTerms(used, bytesRead + _line, bytesToRead);
+                    if (firstEstimate)
+                    {
+                        // Halfway in table doublings. The next sample is much larger, but
+                        // still early enough to rebuild cheaply if the density has changed.
+                        projected = (long)Math.Sqrt((double)used * projected);
+                        firstEstimate = false;
+                    }
+                    _exprs.ExpectTerms(projected);
+                    nextEstimate = _exprs.InternGrowthPoint - 1;
+                }
                 _options.ResourceBudget?.Check("load", _line);
                 if (bytesSinceProgress >= _options.ProgressIntervalBytes)
                 {
@@ -172,12 +186,11 @@ public sealed class ExportReader
     /// part read so far.
     /// </summary>
     /// <remarks>
-    /// Asked each time the term table is about to double, so that it grows once to about its
-    /// final size instead of doubling a dozen times (<see cref="ExprArena.ExpectTerms"/>). The
-    /// first answers rest on little of the file and may be well off; each later one rests on
-    /// more, and a wrong one costs only a table doubled later or slots left empty. Nothing
-    /// about what is read depends on it. An input whose length is not known, a pipe say, is
-    /// read with the table doubling as before.
+    /// Asked each time the term table is about to double. The first sample may cover just
+    /// the header and a few thousand terms, so the first reservation uses the geometric mean
+    /// of the observed and projected counts. Later reservations use the whole projection
+    /// (<see cref="ExprArena.ExpectTerms"/>). An error costs a later doubling or empty slots.
+    /// A stream of unknown length uses ordinary doubling throughout.
     /// </remarks>
     internal static long ProjectTerms(long termsSoFar, long bytesSoFar, long bytesInAll)
     {

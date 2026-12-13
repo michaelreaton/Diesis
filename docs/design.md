@@ -33,9 +33,17 @@ loose de Bruijn index, zero when closed) and three 32-bit operands. Nodes live i
 so the store grows without copying and the garbage collector never traces into it.
 
 Terms are hash-consed through open-addressed tables of node ids with linear probing and a 70% load
-factor. A table that reaches it doubles, except that the export reader, when it knows the length of
-its file, sizes the main table at that moment for the terms the whole file should hold, projected
-from those read so far (`ExprArena.ExpectTerms`); the size of a table changes no id and no answer.
+factor. A table that reaches it doubles. Just before that point, a reader that knows the length
+of the input can reserve more space with `ExprArena.ExpectTerms`. Its first reservation uses the
+geometric mean of the observed and projected term counts, halfway in doublings. At the next
+growth point it projects again from the larger sample and uses the whole estimate. Ordinary
+growth still handles underestimates and streams without a length.
+
+These estimates are local to one read. Only the main table's capacity changes, before checking,
+marks or forks. Every resize reinserts the same ids with the same keys. There is no estimate in
+the returned file, no new cache to invalidate on rollback or withdrawal and no change to the
+capacity limit, built-in validation, fingerprinting or admission order.
+
 The key uses the tag, binder info and the operands that determine the term. An application stores
 its non-application head in the third word, derived from its function child. A lambda or forall
 stores its binder name in that word, and a let stores its name in a side table. Binder names and

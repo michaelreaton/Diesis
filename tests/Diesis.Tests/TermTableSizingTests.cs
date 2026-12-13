@@ -186,6 +186,53 @@ public sealed class TermTableSizingTests
         return new ExportReader(new ExportReaderOptions { RequireSequentialIndices = false }).Read(stream);
     }
 
+    private static byte[] Applications(int count, int padded, bool repeat)
+    {
+        var text = new StringBuilder(ReaderTests.Header).Append('\n').Append("{\"bvar\":0,\"ie\":0}\n");
+        for (int i = 1; i < count; i++)
+        {
+            // The first part has fewer terms per byte. In the other direction a long
+            // tail of aliases adds bytes but no new terms at all.
+            if (!repeat && i < padded) text.Append(' ', 64);
+            int fn = repeat && i >= padded ? 0 : i - 1;
+            text.Append(System.Globalization.CultureInfo.InvariantCulture,
+                $"{{\"app\":{{\"arg\":0,\"fn\":{fn}}},\"ie\":{i}}}\n");
+        }
+
+        return Encoding.UTF8.GetBytes(text.ToString());
+    }
+
+    [Fact]
+    public void A_long_tail_of_aliases_does_not_reserve_the_whole_first_projection()
+    {
+        int distinct = Arena().InternGrowthPoint;
+        byte[] bytes = Applications(distinct * 16, distinct, repeat: true);
+        ExprArena terms = Read(bytes, bytes.Length).Exprs;
+
+        Assert.Equal(distinct, terms.Count);
+        Assert.True(terms.InternGrowthPoint < distinct * 8);
+        Assert.Equal(new ExprId(1), terms.App(terms.BVar(0), terms.BVar(0)));
+    }
+
+    [Fact]
+    public void Every_application_survives_both_estimates_when_the_file_gets_denser()
+    {
+        int sample = Arena().InternGrowthPoint;
+        int count = sample * 48;
+        byte[] bytes = Applications(count, sample, repeat: false);
+        ExprArena terms = Read(bytes, bytes.Length).Exprs;
+
+        Assert.Equal(2, terms.InternResizes);
+        ExprId leaf = terms.BVar(0);
+        ExprId previous = leaf;
+        for (int i = 1; i < count; i++)
+        {
+            previous = terms.App(previous, leaf);
+            Assert.Equal((uint)i, previous.Value);
+        }
+        Assert.Equal(count, terms.Count);
+    }
+
     public static TheoryData<double> StatedLengths => new()
     {
         1.0,        // the true length
