@@ -11,7 +11,7 @@ that were planned and not built are listed once, at the end. Measured results ar
 | `src/Diesis.Core` | 9,480 | Term and level storage, substitution, the type checker, inductive types, recursors, the environment | A bug here can accept a false theorem |
 | `src/Diesis.Load` | 1,592 | Reader for `lean4export` NDJSON | Builds the terms the kernel checks. A reader bug can change what is checked, and the kernel re-checks everything it is handed except what a manifest admits (section 9.5) |
 | `src/Diesis.Cli` | 4,776 | The `diesis` executable: runs a file through the kernel, compares recursors, reports the verdict; the gate of section 9 | Decides the exit code, so it is trusted for the verdict on a file; the gate's fingerprints and manifest admission are trusted as section 9.6 says |
-| `src/Diesis.Ref` | 757 | A second, naive checker used to cross-check Core | Not trusted, and shares Core's inductive metadata |
+| `src/Diesis.Ref` | 766 | A second, naive checker used to cross-check Core | Not trusted, and shares Core's inductive metadata |
 | `tests/Diesis.Tests` | 11,432 | xUnit tests, 426 test methods | Not trusted |
 | `bench/Diesis.Bench` | 390 | BenchmarkDotNet microbenchmarks of the arena | Not trusted |
 
@@ -804,13 +804,15 @@ It is run in three places:
   `Whnf` and `IsDefEq` answers from both checkers on small hand-built terms.
 - With `DIESIS_CROSSCHECK` set, after the whole file is checked the driver re-checks every admitted
   constant with it (type is a type, value has the declared type) and prints how many agreed, differed
-  or were stopped by its stack. This is off by default and is not part of CI. Each re-check gives
+  or were stopped by its stack. While it runs it prints a line every 1,000 constants, each
+  disagreement and each constant it could not finish as it happens, and the slowest re-checks with
+  the reference's steps. This is off by default and is not part of CI. Each re-check gives
   back the terms it made: `Recheck` takes an arena mark on entry and rolls back to it on exit,
   however it exits, and forgets the free variables it opened. The rollback discards only ids issued
   to the reference during that re-check, which no memo of Core's can hold, since Core is not called
   while it runs and no term leaves it. Re-checking a library therefore needs the memory of its
   largest constant rather than of all of them; until 13 December 2026 nothing was given back and
-  the reference phase stopped out of memory on every library tried.
+  the reference phase stopped out of memory on `Init` (37.7 GB) and `reachability` (about 18 GB).
 - With `DIESIS_TRACE` naming a failed declaration, the two terms Core failed to equate are put to it.
 
 ## 7. Recursion

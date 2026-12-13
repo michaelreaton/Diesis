@@ -105,6 +105,21 @@ public sealed class DriverExitStatusTests : IDisposable
         Assert.StartsWith("VERDICT   rejected", LastLine(output), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void The_cross_check_reports_what_it_re_checked_and_leaves_the_verdict_alone()
+    {
+        string path = WriteExport("valid.ndjson", Valid);
+        (int plainExit, string plain, _) = Run("--check-export", path);
+        (int exit, string output, _) = RunWith("DIESIS_CROSSCHECK", "1", "--check-export", path);
+
+        Assert.Equal(plainExit, exit);
+        Assert.Equal(LastLine(plain), LastLine(output));
+        Assert.Contains("Cross-check: re-checking 2 constants with the reference checker", output, StringComparison.Ordinal);
+        Assert.Contains("Cross-check agreed        2", output, StringComparison.Ordinal);
+        Assert.Contains("Cross-check differed      0", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("Cross-check", plain, StringComparison.Ordinal);
+    }
+
     // ---- usage ----------------------------------------------------------
 
     [Theory]

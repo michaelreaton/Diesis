@@ -2025,16 +2025,45 @@ public static class CheckExport
             int agreed = 0, disagreed = 0, refBudget = 0;
             var disagreements = new List<string>();
 
+            // The reference is far slower than the production checker, and a library takes it
+            // hours, so this phase reports as the check does: a heartbeat at a fixed number of
+            // constants, each disagreement and each constant the reference could not finish when
+            // it happens, and the slowest re-checks as they are found. A run stopped from outside
+            // then says how far it got.
+            const int CrossCheckHeartbeatEvery = 1_000;
+            int toRecheck = env.Constants.Count();
+            int rechecked = 0;
+            var slowRechecks = new SlowDeclarationReporter(Console.Out, capacity: 40);
+            Console.WriteLine($"Cross-check: re-checking {toRecheck:N0} constants with the reference checker");
+
             var swRef = Stopwatch.StartNew();
             foreach (ConstantInfo info in env.Constants)
             {
+                long startMs = swRef.ElapsedMilliseconds;
                 try { referee.Recheck(info); agreed++; }
-                catch (BudgetExceededException) { refBudget++; }
+                catch (BudgetExceededException ex)
+                {
+                    refBudget++;
+                    Console.WriteLine($"  cross-check stopped: {file.Names.Format(info.Name)} [{Truncate(ex.Message)}]");
+                }
                 catch (TypeCheckException ex)
                 {
                     disagreed++;
+                    string what = $"{file.Names.Format(info.Name)} [{Truncate(ex.Message)}]";
+                    Console.WriteLine($"  cross-check DIFFERED: {what}");
                     if (disagreements.Count < reportTop)
-                        disagreements.Add($"{file.Names.Format(info.Name)} [{Truncate(ex.Message)}]");
+                        disagreements.Add(what);
+                }
+
+                rechecked++;
+                long ms = swRef.ElapsedMilliseconds - startMs;
+                if (ms >= slowMs)
+                    slowRechecks.Report(ms, referee.Steps, file.Names.Format(info.Name), rechecked, toRecheck);
+                if (rechecked % CrossCheckHeartbeatEvery == 0)
+                {
+                    Console.WriteLine($"  cross-check {rechecked:N0} of {toRecheck:N0}: agreed {agreed:N0}, " +
+                                      $"differed {disagreed:N0}, stopped {refBudget:N0}, {swRef.Elapsed.TotalSeconds:F1}s");
+                    Console.Out.Flush();
                 }
             }
             swRef.Stop();

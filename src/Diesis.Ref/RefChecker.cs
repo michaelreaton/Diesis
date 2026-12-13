@@ -45,7 +45,14 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
     /// kernel (<see cref="TypeChecker.NoLimit"/>); a caller that wants a question cut short
     /// passes the number of steps it is willing to spend.
     /// </summary>
-    public void ResetFuel(long fuel = TypeChecker.NoLimit) => _fuel = fuel;
+    public void ResetFuel(long fuel = TypeChecker.NoLimit)
+    {
+        _fuel = fuel;
+        Steps = 0;
+    }
+
+    /// <summary>The steps taken since the step count was last started afresh.</summary>
+    public long Steps { get; private set; }
 
     private void Burn()
     {
@@ -53,12 +60,14 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         if (!System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
             throw new BudgetExceededException("The reference kernel ran out of stack space.");
 
+        Steps++;
         if (--_fuel < 0) throw new BudgetExceededException("The reference kernel reached the step ceiling it was given.");
     }
 
     /// <summary>Charged for each step of universe level work, against the same ceiling.</summary>
     private void BurnLevel()
     {
+        Steps++;
         if (--_fuel < 0) throw new BudgetExceededException("The reference kernel reached the step ceiling it was given.");
     }
 
