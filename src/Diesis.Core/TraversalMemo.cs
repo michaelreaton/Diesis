@@ -21,6 +21,8 @@ namespace Diesis;
 /// </remarks>
 public sealed class TraversalMemo
 {
+    private const int MinSlots = 16;
+
     private ulong[] _keys;
     private uint[] _values;
     private uint[] _stamps;
@@ -28,10 +30,20 @@ public sealed class TraversalMemo
     private int _count;
     private int _mask;
 
+    /// <summary>The most entries held at once since <see cref="EmptyAndTrim"/> was last called.</summary>
+    private int _peak;
+
+    /// <summary>The entries emptied out since <see cref="EmptyAndTrim"/> was last called.</summary>
+    private long _used;
+
+    /// <summary>The entries recorded in periods that did not need a table of this size, since
+    /// the last period that did.</summary>
+    private long _usedOversized;
+
     /// <param name="expectedEntries">Entries the table holds before it first grows.</param>
     public TraversalMemo(int expectedEntries = 0)
     {
-        int slots = 16;
+        int slots = MinSlots;
         while (slots < (long)expectedEntries * 2) slots <<= 1;
         _keys = new ulong[slots];
         _values = new uint[slots];
@@ -50,6 +62,8 @@ public sealed class TraversalMemo
     /// <summary>Forgets every entry, in constant time.</summary>
     public void Clear()
     {
+        if (_count > _peak) _peak = _count;
+        _used += _count;
         _count = 0;
         if (++_stamp == 0)
         {
@@ -57,6 +71,56 @@ public sealed class TraversalMemo
             Array.Clear(_stamps);
             _stamp = 1;
         }
+    }
+
+    /// <summary>
+    /// Forgets every entry, and gives the table up for the smallest one when it has been used
+    /// long enough without its size being needed.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// For the boundaries at which an owner lets go of what one unusually large traversal left
+    /// behind: emptying is constant time whatever the size, but a small traversal probing a
+    /// table of millions of slots touches memory no cache holds, and the table is memory held
+    /// for nothing.
+    /// </para>
+    /// <para>
+    /// A period, between two calls, in which the table at its fullest held a thirty-second of
+    /// its slots (a sixteenth of what it holds before growing) needed a table of this size,
+    /// and so does a table of no more than <paramref name="retainedSlots"/> slots whatever
+    /// its use. The entries recorded in the other periods are counted, and the table is given
+    /// up when they come to as many as it has slots: until then, keeping a table that is too
+    /// large has cost less than making it again would. So a table that runs of declarations
+    /// fill is kept through any number of single declarations between them, which hardly use
+    /// it; a table one declaration unlike the rest has grown goes after about as much use
+    /// again as it took to grow; and a boundary that follows another with no use between
+    /// changes nothing. Replacing a grown table at every boundary, to be regrown doubling by
+    /// doubling, was 1.4 GB of large arrays over Mathlib.
+    /// </para>
+    /// </remarks>
+    public void EmptyAndTrim(int retainedSlots)
+    {
+        Clear();
+        int peak = _peak;
+        long used = _used;
+        _peak = 0;
+        _used = 0;
+
+        if (_keys.Length <= retainedSlots || 32L * peak >= _keys.Length)
+        {
+            _usedOversized = 0;
+            return;
+        }
+
+        _usedOversized += used;
+        if (_usedOversized < _keys.Length) return;
+
+        _keys = new ulong[MinSlots];
+        _values = new uint[MinSlots];
+        _stamps = new uint[MinSlots];
+        _mask = MinSlots - 1;
+        _stamp = 1;
+        _usedOversized = 0;
     }
 
     public bool TryGetValue(ExprId node, int depth, out ExprId value)

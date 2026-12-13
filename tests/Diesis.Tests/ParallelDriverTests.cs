@@ -364,6 +364,29 @@ public sealed class ParallelDriverTests : IDisposable
     }
 
     /// <summary>
+    /// The program is built to run without the collector's dynamic adaptation, under which
+    /// the workers of a run on several threads were stopped many times as often, and with the
+    /// young generation's budget set, without which that costs a gigabyte and more of memory.
+    /// Both settings are written in the project file and reach the runtime through
+    /// configuration the build generates, so what is asked here is what the runtime of the
+    /// program's own process says it started with. (On a machine with one processor the
+    /// runtime does not use the server collector and reports the adaptation off whatever the
+    /// build says.)
+    /// </summary>
+    [Fact]
+    public void The_program_runs_with_the_collector_settings_of_its_project_file()
+    {
+        string path = WriteExport("valid.ndjson", [.. Prefix, YIsA, XIsY]);
+
+        (int Exit, string Out)? run = RunInItsOwnProcess("--check-export", path);
+
+        Assert.True(run is not null, $"The check did not end within {Patience.TotalMinutes:F0} minutes.");
+        (int exit, string output) = run.Value;
+        Assert.Equal(0, exit);
+        Assert.Contains("adapting: False, young budget: 32 MB a heap)", output, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The numbers of the line that says how many registered declarations were checked
     /// before an admission that could read them, and where.
     /// </summary>

@@ -45,7 +45,14 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
     /// kernel (<see cref="TypeChecker.NoLimit"/>); a caller that wants a question cut short
     /// passes the number of steps it is willing to spend.
     /// </summary>
-    public void ResetFuel(long fuel = TypeChecker.NoLimit) => _fuel = fuel;
+    public void ResetFuel(long fuel = TypeChecker.NoLimit)
+    {
+        _fuel = fuel;
+        Steps = 0;
+    }
+
+    /// <summary>The steps taken since the step count was last started afresh.</summary>
+    public long Steps { get; private set; }
 
     private void Burn()
     {
@@ -53,12 +60,14 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         if (!System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
             throw new BudgetExceededException("The reference kernel ran out of stack space.");
 
+        Steps++;
         if (--_fuel < 0) throw new BudgetExceededException("The reference kernel reached the step ceiling it was given.");
     }
 
     /// <summary>Charged for each step of universe level work, against the same ceiling.</summary>
     private void BurnLevel()
     {
+        Steps++;
         if (--_fuel < 0) throw new BudgetExceededException("The reference kernel reached the step ceiling it was given.");
     }
 
@@ -92,13 +101,15 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         {
             Burn();
 
-            if (_a.Kind(e) == ExprKind.LetE)
+            (ExprId head, List<ExprId> args) = Spine(e);
+
+            // A let is unfolded whether it is the whole term or the head of an application, as
+            // in Lean's whnf_core: `(let x := v; f) a` is `f[v/x] a`.
+            if (_a.Kind(head) == ExprKind.LetE)
             {
-                e = Subst.Instantiate1(_a, _a.LetBody(e), _a.LetValue(e));
+                e = Apply(Subst.Instantiate1(_a, _a.LetBody(head), _a.LetValue(head)), args);
                 continue;
             }
-
-            (ExprId head, List<ExprId> args) = Spine(e);
 
             if (_a.Kind(head) == ExprKind.Lam && args.Count > 0)
             {
@@ -713,13 +724,43 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
     }
 
     /// <summary>Re-checks a declaration the fast kernel already admitted.</summary>
+    /// <remarks>
+    /// <para>
+    /// Every term made while re-checking is given back when the re-check ends, however it ends:
+    /// the arena is rolled back to a mark taken on entry, and the free variables opened since are
+    /// forgotten, since their types are among the terms given back. Nothing else here holds a
+    /// term. Until 13 December 2026 nothing was given back, and re-checking a library grew the
+    /// arena without bound: 37.7 GB on <c>Init</c> before it stopped.
+    /// </para>
+    /// <para>
+    /// The rollback discards only the ids issued after the mark, and those were issued to this
+    /// checker alone: the fast kernel is not called while a re-check runs (only its tables of
+    /// constructors, recursors, structures and built-in names, which are keyed by name), and no
+    /// term leaves a re-check. So no memo of the fast kernel's can hold one of them, and when the
+    /// arena issues the same ids again the fast kernel has nothing stale about them. The mark
+    /// moves the terms of a run of declarations the fast kernel left open into the arena's main
+    /// table (<see cref="ExprArena.Mark"/>), which keeps them, and the arena's epoch changes, so
+    /// the fast kernel ends that run without a rollback of its own and empties its memos, as it
+    /// does after any other use of the arena from outside.
+    /// </para>
+    /// </remarks>
     public void Recheck(ConstantInfo info)
     {
         ArgumentNullException.ThrowIfNull(info);
         ResetFuel();
 
-        EnsureSort(info.Type);
-        if (info.Value is { } value && !IsDefEq(Infer(value), info.Type))
-            throw new TypeCheckException("The value does not have its declared type.");
+        ExprArena.ArenaMark mark = _a.Mark();
+        int fvars = _fvarTypes.Count;
+        try
+        {
+            EnsureSort(info.Type);
+            if (info.Value is { } value && !IsDefEq(Infer(value), info.Type))
+                throw new TypeCheckException("The value does not have its declared type.");
+        }
+        finally
+        {
+            _fvarTypes.RemoveRange(fvars, _fvarTypes.Count - fvars);
+            _a.RollbackTo(mark);
+        }
     }
 }

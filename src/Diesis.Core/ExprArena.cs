@@ -151,8 +151,12 @@ public sealed class ExprArena
     // whose zeroes took 428 MB until December 2026. Checking makes nodes with free variables,
     // and the block they land in gets its array then.
     private uint[]?[] _maxFVarBlocks;
-    private Node[]? _spareNodes;
-    private uint[]? _spareMaxFVar;
+
+    // Blocks a rollback released, kept for the nodes made next (see RollbackTo), and how many
+    // may be kept.
+    private readonly Stack<Node[]> _spareNodes = new();
+    private readonly Stack<uint[]> _spareMaxFVar = new();
+    private int _spareAllowance;
     private int _count;
     private readonly IResourceBudget? _resourceBudget;
     private int _resourceCheckCountdown;
@@ -447,29 +451,29 @@ public sealed class ExprArena
     }
 
     /// <summary>
-    /// Takes one node block from a fork that is finished with, and its array of free-variable
-    /// bounds if it has one to spare, as this arena's blocks in reserve; and ends the other
-    /// fork's use.
+    /// Takes the blocks a fork that is finished with holds in reserve, or failing that the first
+    /// block it wrote and that block's array of free-variable bounds, as this arena's blocks in
+    /// reserve; and ends the other fork's use.
     /// </summary>
     /// <remarks>
     /// A block in reserve holds whatever was last written to it, as it does after any
     /// rollback: a node is written before it can be read, and the array of bounds is cleared
-    /// below the first node that needs it. The block is taken out of the other fork, which
+    /// below the first node that needs it. Each block is taken out of the other fork, which
     /// keeps no reference to it and is frozen for good, so no block is ever written by two
     /// arenas.
     /// </remarks>
     private void TakeBlockOf(ExprArena spent)
     {
-        _spareNodes = spent._spareNodes;
-        _spareMaxFVar = spent._spareMaxFVar;
-        spent._spareNodes = null;
-        spent._spareMaxFVar = null;
+        while (spent._spareNodes.TryPop(out Node[]? nodes)) _spareNodes.Push(nodes);
+        while (spent._spareMaxFVar.TryPop(out uint[]? bounds)) _spareMaxFVar.Push(bounds);
+        _spareAllowance = spent._spareAllowance;
+        spent._spareAllowance = 0;
 
         // A fork that ended in the middle of a declaration has its block still in place.
-        for (int b = spent._forkBase >> _blockShift; _spareNodes is null && b < spent._blocks.Length; b++)
+        for (int b = spent._forkBase >> _blockShift; _spareNodes.Count == 0 && b < spent._blocks.Length; b++)
         {
-            _spareNodes = spent._blocks[b];
-            _spareMaxFVar ??= spent._maxFVarBlocks[b];
+            if (spent._blocks[b] is { } nodes) _spareNodes.Push(nodes);
+            if (_spareMaxFVar.Count == 0 && spent._maxFVarBlocks[b] is { } bounds) _spareMaxFVar.Push(bounds);
             spent._blocks[b] = null!;
             spent._maxFVarBlocks[b] = null;
         }
@@ -593,8 +597,8 @@ public sealed class ExprArena
                 levelSideTableBytes,
                 literalSideTableBytes,
                 (long)_rollbackMarks.Capacity * IntBytes,
-                (_spareNodes is null ? 0 : (long)_blockSize * NodeBytes)
-                    + (_spareMaxFVar is null ? 0 : (long)_blockSize * UIntBytes));
+                (long)_spareNodes.Count * _blockSize * NodeBytes
+                    + (long)_spareMaxFVar.Count * _blockSize * UIntBytes);
         }
     }
 
@@ -1516,11 +1520,22 @@ public sealed class ExprArena
         int oldCount = _count;
         _count = mark.Nodes;
 
-        // Release whole blocks that are now entirely past the mark. Most declarations do not
-        // fill one, so this is usually a no-op; the ones that do are exactly the ones worth
-        // giving back.
+        // Take out whole blocks that are now entirely past the mark, and keep them in reserve
+        // for the nodes made next. Most declarations do not fill a block, so this is usually a
+        // no-op.
+        //
+        // How many are kept: as many as this rollback took out, or three quarters of what was
+        // allowed before if that is more. A run of declarations fills a few blocks and the
+        // next run fills about as many, so what one rollback takes out the following period
+        // puts back in; keeping a single block, as was done before, had a Mathlib check
+        // allocate 535 blocks of 5 MB that it then dropped, garbage that waited for a full
+        // collection, where it now allocates none after the first few. And a declaration that
+        // fills hundreds of blocks does not leave them in reserve for good: with each later
+        // rollback that takes blocks out a quarter of the allowance goes, down to what those
+        // rollbacks need.
         int liveBlocks = (_count + _blockSize - 1) >> _blockShift;
         int hadBlocks = (oldCount + _blockSize - 1) >> _blockShift;
+        int released = 0;
         for (int b = liveBlocks; b < hadBlocks && b < _blocks.Length; b++)
         {
             Node[]? nodes = _blocks[b];
@@ -1529,8 +1544,16 @@ public sealed class ExprArena
 
             _blocks[b] = null!;
             _maxFVarBlocks[b] = null;
-            _spareNodes ??= nodes;
-            if (maxFVar is not null) _spareMaxFVar ??= maxFVar;
+            _spareNodes.Push(nodes);
+            if (maxFVar is not null) _spareMaxFVar.Push(maxFVar);
+            released++;
+        }
+
+        if (released > 0)
+        {
+            _spareAllowance = Math.Max(released, _spareAllowance - _spareAllowance / 4);
+            while (_spareNodes.Count > _spareAllowance) _spareNodes.Pop();
+            while (_spareMaxFVar.Count > _spareAllowance) _spareMaxFVar.Pop();
         }
 
         // Indices into this arena's own tables: for a fork, the mark counts from what it
@@ -1651,10 +1674,9 @@ public sealed class ExprArena
         // a block boundary and rolls back would reallocate a 1.3 MB array each time.
         if (_blocks[block] is null)
         {
-            if (_spareNodes is not null)
+            if (_spareNodes.TryPop(out Node[]? spare))
             {
-                _blocks[block] = _spareNodes;
-                _spareNodes = null;
+                _blocks[block] = spare;
                 BlocksReused++;
             }
             else
@@ -1672,10 +1694,9 @@ public sealed class ExprArena
         uint[]? maxFVars = _maxFVarBlocks[block];
         if (maxFVars is null && maxFVar != 0)
         {
-            if (_spareMaxFVar is not null)
+            if (_spareMaxFVar.TryPop(out uint[]? spareBounds))
             {
-                maxFVars = _spareMaxFVar;
-                _spareMaxFVar = null;
+                maxFVars = spareBounds;
                 Array.Clear(maxFVars, 0, (int)((uint)_count & _blockMask));
             }
             else

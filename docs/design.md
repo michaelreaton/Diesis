@@ -11,7 +11,7 @@ that were planned and not built are listed once, at the end. Measured results ar
 | `src/Diesis.Core` | 9,480 | Term and level storage, substitution, the type checker, inductive types, recursors, the environment | A bug here can accept a false theorem |
 | `src/Diesis.Load` | 1,592 | Reader for `lean4export` NDJSON | Builds the terms the kernel checks. A reader bug can change what is checked, and the kernel re-checks everything it is handed except what a manifest admits (section 9.5) |
 | `src/Diesis.Cli` | 4,776 | The `diesis` executable: runs a file through the kernel, compares recursors, reports the verdict; the gate of section 9 | Decides the exit code, so it is trusted for the verdict on a file; the gate's fingerprints and manifest admission are trusted as section 9.6 says |
-| `src/Diesis.Ref` | 725 | A second, naive checker used to cross-check Core | Not trusted, and shares Core's inductive metadata |
+| `src/Diesis.Ref` | 766 | A second, naive checker used to cross-check Core | Not trusted, and shares Core's inductive metadata |
 | `tests/Diesis.Tests` | 11,432 | xUnit tests, 426 test methods | Not trusted |
 | `bench/Diesis.Bench` | 390 | BenchmarkDotNet microbenchmarks of the arena | Not trusted |
 
@@ -32,10 +32,29 @@ has level parameter, has level metavariable), the loose bound variable range (on
 loose de Bruijn index, zero when closed) and three 32-bit operands. Nodes live in fixed-size blocks,
 so the store grows without copying and the garbage collector never traces into it.
 
+A rollback takes out the blocks that lie wholly past its mark and keeps them in reserve for the
+nodes made next, with the arrays of free-variable bounds that went with them. It keeps as many as
+it took out, or three quarters of what it was allowed before if that is more: a run of
+declarations (below) fills a few blocks and the next run fills about as many, so the reserve
+settles at what the runs need and nothing is allocated after the first few; and after one
+declaration that filled hundreds of blocks the allowance falls by a quarter with each later
+rollback that takes blocks out, down to what those need. A block in reserve belongs to no term:
+a node is written before it can be read, and an array of bounds is cleared below the first node
+that needs it. Keeping one block, as was done until December 2026, had a Mathlib check allocate
+535 blocks of 5 MB and drop them again, garbage that waited for a full collection.
+
 Terms are hash-consed through open-addressed tables of node ids with linear probing and a 70% load
-factor. A table that reaches it doubles, except that the export reader, when it knows the length of
-its file, sizes the main table at that moment for the terms the whole file should hold, projected
-from those read so far (`ExprArena.ExpectTerms`); the size of a table changes no id and no answer.
+factor. A table that reaches it doubles. Just before that point, a reader that knows the length
+of the input can reserve more space with `ExprArena.ExpectTerms`. Its first reservation uses the
+geometric mean of the observed and projected term counts, halfway in doublings. At the next
+growth point it projects again from the larger sample and uses the whole estimate. Ordinary
+growth still handles underestimates and streams without a length.
+
+These estimates are local to one read. Only the main table's capacity changes, before checking,
+marks or forks. Every resize reinserts the same ids with the same keys. There is no estimate in
+the returned file, no new cache to invalidate on rollback or withdrawal and no change to the
+capacity limit, built-in validation, fingerprinting or admission order.
+
 The key uses the tag, binder info and the operands that determine the term. An application stores
 its non-application head in the third word, derived from its function child. A lambda or forall
 stores its binder name in that word, and a let stores its name in a side table. Binder names and
@@ -327,7 +346,15 @@ arena, so arena `ExprId`s stay live while constant definitions may change on a l
   `declared`) and never reads `_env` or any constant declaration. Because `Withdraw` neither
   mutates nor reuses arena ids, entries remain valid across `Withdraw`; any exception invalidates
   the active slot, any arena rollback advances `_a.Epoch` (invalidating all slots), and
-  `TakeStorageOf` clears every slot and resets `Params = null, Epoch = -1`.
+  `TakeStorageOf` clears every slot and resets `Params = null, Epoch = -1`. The subterms visited
+  are in one table for all eight slots (`_levelCheckSeen`), each under the number its slot was
+  given when the list took it. A number is given out once: a slot that is taken by another list
+  gets a new one, and a slot made invalid is never looked up, so what was recorded under a
+  number can be found only while the slot that holds the number is valid for the same list and
+  the same epoch. `DiscardAllTermCaches` empties the table and starts the numbers again, after
+  making every slot invalid; so does running out of numbers. (Each slot had a table of its own
+  until December 2026. A slot's use varies from a handful of subterms to most of a run's, and a
+  table sized by one use was wrong for the next; the sum over the slots is steady.)
 - All call-scoped stacks and scratch buffers (`_matchStack`, `_matchSeen`, `_bidirArgBuf`,
   `_argStack`, `_envFrames`, `_envVals`, `_lEnvs`, `_lArgs`, `_iotaScratch`, `_fvarTypes`,
   `_revArgs`, `_levelCheckLevelStack`) are restored/cleared in `finally` before returning to the
@@ -560,6 +587,25 @@ given in section 2, and only the "not equal" answers stop answering. Substitutin
 substitution, as Lean's `instantiate_lparams` does, in a table emptied in constant time. A memo that reaches `DefaultCacheEntryLimit` entries is emptied and refilled. This is
 deterministic and does not change any answer.
 
+*What emptying does to a table.* A memo is emptied where it stands when that is cheap enough and
+replaced by an empty one when it is not; either way it holds nothing afterwards, and no answer
+depends on a capacity. Clearing a dictionary zeroes its whole bucket array, so a table one huge
+declaration grew must not be cleared for every small declaration after it; but a table replaced
+at the end of every run of declarations is regrown by the next run, doubling by doubling, and
+that was most of what checking allocated (6.5 GB of large arrays over Mathlib, of which a
+gigabyte or more was garbage waiting for a full collection at any moment). So the cost is
+counted (`TypeChecker.MayClearInPlace`): each entry emptied out of any of a checker's memos pays
+for sixteen bucket slots cleared; a table of more than 16,384 slots (131,072 in a worker that
+checks in runs) is cleared in place while that account covers it and replaced when it does not;
+a smaller one is always cleared in place, and an empty one is left alone. The slots cleared in
+large tables are thus never more than sixteen for each entry the memos have held. The tables
+emptied by stamp (`TraversalMemo`: universe substitution, the visited subterms of the
+universe-parameter check, the constants a term names) cost nothing to empty, and what is
+weighed for them is the use of a table that is too large: a period, between two of its owner's
+boundaries, that filled a thirty-second of the slots needed the table; the entries recorded in
+other periods are counted, and when they come to as many as the table has slots it is replaced
+by the smallest (`TraversalMemo.EmptyAndTrim`).
+
 ## 4. Inductive types
 
 `AddInductiveFamily` takes the declared types with their constructors and the names to give the
@@ -758,7 +804,15 @@ It is run in three places:
   `Whnf` and `IsDefEq` answers from both checkers on small hand-built terms.
 - With `DIESIS_CROSSCHECK` set, after the whole file is checked the driver re-checks every admitted
   constant with it (type is a type, value has the declared type) and prints how many agreed, differed
-  or were stopped by its stack. This is off by default and is not part of CI.
+  or were stopped by its stack. While it runs it prints a line every 1,000 constants, each
+  disagreement and each constant it could not finish as it happens, and the slowest re-checks with
+  the reference's steps. This is off by default and is not part of CI. Each re-check gives
+  back the terms it made: `Recheck` takes an arena mark on entry and rolls back to it on exit,
+  however it exits, and forgets the free variables it opened. The rollback discards only ids issued
+  to the reference during that re-check, which no memo of Core's can hold, since Core is not called
+  while it runs and no term leaves it. Re-checking a library therefore needs the memory of its
+  largest constant rather than of all of them; until 13 December 2026 nothing was given back and
+  the reference phase stopped out of memory on `Init` (37.7 GB) and `reachability` (about 18 GB).
 - With `DIESIS_TRACE` naming a failed declaration, the two terms Core failed to equate are put to it.
 
 ## 7. Recursion
@@ -1240,6 +1294,25 @@ gate options, a memory limit, a ceiling
 and the driver says so and uses it. `DIESIS_EARLY_ARGUMENT_STEPS` is not among them: every
 thread has the allowance the run was given. Each thread has the same stack as the single-threaded
 check, since the stack is the recursion bound (section 7).
+
+**The collector.** The driver runs the runtime's server collector, which has a heap and a
+collector thread for each processor the process may use, without background collection and
+without the collector's dynamic adaptation (`GarbageCollectionAdaptationMode` 0 in the
+driver's project file). Every collection stops all the threads of a round. The adaptation
+sizes the young generation from what survives in the small-object heap, and this program
+keeps its terms in pinned blocks and its tables in large arrays, so under it the young
+generation was that of a small program: a check of Mathlib on eight threads was stopped 80 to
+340 times, and without it about 11 times, for 1.2 to 1.6 GiB more peak memory. Much of that
+memory was the young generation itself, which the runtime lets grow to 200 MB a heap; the
+project file sets that budget to 32 MB a heap (`System.GC.Gen0MaxBudget`), which leaves about
+35 collections in the Mathlib check at the same speed and gives back roughly half of the
+memory (`docs/performance.md`, 13 December 2026). The budget is not a bound on what can be
+checked; reaching it starts a collection. The `Memory` line of the report says whether the
+collector adapts and what the budget is, as the runtime reports its own settings. On one
+processor the runtime uses its workstation collector whatever the project file says, and
+neither setting changed a run there. No verdict depends on the collector. A run given a
+memory limit (`DIESIS_MEMORY_LIMIT_BYTES`) stops when the process reaches it, and the process
+is larger than it was under the adaptation.
 
 The same scheme, a complete frozen environment with visibility cut at the declaration's own
 position and all mutable state private to the worker, is what nanoda (`Env.cutoff`), con-ron and

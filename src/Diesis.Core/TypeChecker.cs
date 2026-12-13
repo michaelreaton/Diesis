@@ -248,34 +248,74 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>
-    /// Empties a cache without inheriting the capacity a single huge declaration gave it.
+    /// Empties a cache, keeping its table unless clearing oversized tables has come to cost
+    /// more than a fixed multiple of everything the caches have held.
     /// </summary>
     /// <remarks>
-    /// <c>Dictionary.Clear</c> is O(capacity), not O(count): it zeroes the entire bucket and
-    /// entry arrays and keeps them. These caches are emptied once per declaration, so one proof
-    /// that grows a cache to millions of entries taxes every one of the remaining fifty-seven
-    /// thousand declarations with a multi-megabyte memset — work proportional to the largest
-    /// declaration seen, paid by every declaration after it.
-    ///
-    /// Above a threshold the dictionary is replaced instead, which drops the oversized arrays.
-    /// Below it, clearing is cheaper than allocating.
-    ///
-    /// This is what made a level-substitution cache measure 40% <i>slower</i> while cutting the
-    /// work it targeted by 91%: the saving was real and the per-declaration clear cost more.
+    /// <para>
+    /// <c>Dictionary.Clear</c> zeroes the whole bucket array, however few entries there are. So
+    /// a table that one huge declaration grew to millions of entries must not be cleared for
+    /// each small declaration after it: that is work proportional to the largest declaration
+    /// seen, paid by every later one, and it once made a cache measure 40% <i>slower</i> while
+    /// cutting the work it targeted by 91%. Such a table has to be replaced by an empty one.
+    /// </para>
+    /// <para>
+    /// But replacing every table that has grown is as wrong the other way. The caches are
+    /// emptied at the end of each run of declarations and the next run fills them to about
+    /// the same size; a replaced table is regrown doubling by doubling, each step a new array
+    /// that is garbage a moment later. Over Mathlib that was 6.5 GB of large arrays, most of
+    /// what the checking allocated, and at any moment a gigabyte or more of it was waiting for
+    /// a full collection. Nor can the entries a table has just held decide it: runs alternate
+    /// with single declarations (an inductive type, say) that use the caches a little, and a
+    /// table given up after each of those is regrown by the run that follows.
+    /// </para>
+    /// <para>
+    /// So the cost is counted instead. Every entry emptied out of any of this checker's caches
+    /// pays for sixteen bucket slots cleared; a table with more slots than
+    /// <see cref="CacheRetainedSlots"/> is cleared in place while that account covers it and
+    /// replaced when it does not, and a smaller one is always cleared in place. The slots
+    /// cleared in large tables are therefore never more than sixteen for each entry the caches
+    /// have held (a few nanoseconds against the tens an entry cost to make), whatever
+    /// the declarations are; in a library of similar runs no table is ever replaced; and after
+    /// a declaration far larger than the rest, the tables it grew are cleared a few times and
+    /// then given up. A cache that is already empty is left alone: it costs nothing to keep,
+    /// and that it is emptied twice in a row, at the end of one run and the start of the next,
+    /// says nothing about its size.
+    /// </para>
+    /// <para>
+    /// Whichever is done, the cache holds nothing afterwards; only its capacity differs, and
+    /// no answer depends on a capacity.
+    /// </para>
     /// </remarks>
-    private int CacheRetainedEntries => _isFork && ForkRunTerms > 0 ? 65_536 : 8_192;
+    private bool MayClearInPlace(int count, int capacity)
+    {
+        _cacheEntriesEmptied += count;
+        if (capacity <= CacheRetainedSlots) return true;
+        if (_cacheSlotsCleared + capacity > 16 * _cacheEntriesEmptied) return false;
+        _cacheSlotsCleared += capacity;
+        return true;
+    }
+
+    private long _cacheEntriesEmptied;
+    private long _cacheSlotsCleared;
+
+    private int CacheRetainedSlots => _isFork && ForkRunTerms > 0 ? 131_072 : 16_384;
 
     private void EmptyCache<TKey, TValue>(ref Dictionary<TKey, TValue> cache)
         where TKey : notnull
     {
-        if (cache.Count > CacheRetainedEntries) cache = new Dictionary<TKey, TValue>();
-        else cache.Clear();
+        int count = cache.Count;
+        if (count == 0) return;
+        if (MayClearInPlace(count, cache.EnsureCapacity(0))) cache.Clear();
+        else cache = new Dictionary<TKey, TValue>();
     }
 
     private void EmptySet<T>(ref HashSet<T> set)
     {
-        if (set.Count > CacheRetainedEntries) set = [];
-        else set.Clear();
+        int count = set.Count;
+        if (count == 0) return;
+        if (MayClearInPlace(count, set.EnsureCapacity(0))) set.Clear();
+        else set = [];
     }
 
     private long _maxWhnfCacheEntries;
@@ -1021,8 +1061,9 @@ public sealed partial class TypeChecker
     /// </remarks>
     private TraversalMemo _levelSubstMemo = new();
 
-    // A substitution into a very large value grows the memo; it is dropped at the end of the
-    // declaration rather than kept for the life of the process.
+    // A substitution into a very large value grows the memo. At the end of a run of declarations
+    // a table that the run did not fill a sixteenth of is given up, rather than kept for the life
+    // of the process (TraversalMemo.EmptyAndTrim); a smaller one than this is kept regardless.
     private const int LevelSubstMemoRetainedSlots = 1 << 15;
     private int _levelSubstDepth;
 
@@ -2241,7 +2282,7 @@ public sealed partial class TypeChecker
         EmptyCache(ref _inferOnlyCache);
         EmptyCache(ref _constLevelCache);
         EmptyCache(ref _scratchConstTypes);
-        if (_levelSubstMemo.Slots > LevelSubstMemoRetainedSlots) _levelSubstMemo = new TraversalMemo();
+        _levelSubstMemo.EmptyAndTrim(LevelSubstMemoRetainedSlots);
         _fvarTypes.Clear();
         EmptyCache(ref _scopedLocals);
         _scopeTop = 0;
@@ -2273,6 +2314,21 @@ public sealed partial class TypeChecker
     /// emptied by stamp: allocating them for every declaration was most of this walk's cost,
     /// 1.2% of the samples on the first 100,000 declarations of Mathlib and 1.8% on cedar.
     /// </para>
+    /// <para>
+    /// What has been visited is remembered for the last few lists of declared parameters, while
+    /// the arena has not rolled back: a subterm found clean under a list is clean under the
+    /// same list wherever it turns up again, and declarations share most of their subterms.
+    /// Each list remembered has a number of its own, issued when it takes a slot and never
+    /// issued twice, and all of them keep their visited subterms in one table under that
+    /// number (<see cref="_levelCheckSeen"/>). A list that loses its slot, or whose walk found
+    /// a fault, simply has no slot holding its number any more, so nothing recorded under it
+    /// can be found again; the table itself is emptied with the other memos, at which point
+    /// no slot is left valid and the numbers start again. One table for all the lists, where
+    /// each slot had its own before, because a slot's use varies from a handful of subterms to
+    /// most of a run's from one time to the next, and a table sized by one was wrong for the
+    /// next: regrowing them was 1.4 GB of large arrays over Mathlib. The sum over the lists is
+    /// the subterms the run's declarations hold, which is steady.
+    /// </para>
     /// </remarks>
     private const int LevelCheckCacheSlots = 8;
 
@@ -2280,9 +2336,18 @@ public sealed partial class TypeChecker
     {
         public NameId[]? Params;
         public int Epoch;
-        public TraversalMemo Seen;
+
+        /// <summary>The number under which this slot's list keeps its visited subterms.</summary>
+        public int Generation;
         public HashSet<int> SeenLevels;
     }
+
+    /// <summary>Subterms visited, keyed by the term and the number of the list they were
+    /// visited under.</summary>
+    private TraversalMemo _levelCheckSeen = new();
+
+    /// <summary>The last number issued to a list since <see cref="_levelCheckSeen"/> was emptied.</summary>
+    private int _levelCheckGeneration;
 
     private static LevelCheckSlot[] NewLevelCheckCache()
     {
@@ -2290,7 +2355,6 @@ public sealed partial class TypeChecker
         for (int i = 0; i < slots.Length; i++)
         {
             slots[i].Epoch = -1;
-            slots[i].Seen = new TraversalMemo();
             slots[i].SeenLevels = [];
         }
         return slots;
@@ -2303,6 +2367,11 @@ public sealed partial class TypeChecker
             _levelCheckCache[i].Params = null;
             _levelCheckCache[i].Epoch = -1;
         }
+
+        // No slot is valid now, so no number issued so far can be looked up again, and the
+        // table can be emptied and the numbers started over.
+        _levelCheckSeen.EmptyAndTrim(LevelSubstMemoRetainedSlots);
+        _levelCheckGeneration = 0;
     }
 
     internal void CheckLevelParamsDeclared(NameId[] declared, ExprId root)
@@ -2324,25 +2393,29 @@ public sealed partial class TypeChecker
         }
 
         bool reuse = slotIdx >= 0;
+        TraversalMemo seen = _levelCheckSeen;
         if (reuse)
         {
-            if (_levelCheckCache[slotIdx].Seen.TryGetValue(root, 0, out _))
+            if (seen.TryGetValue(root, _levelCheckCache[slotIdx].Generation, out _))
                 return;
         }
         else
         {
+            // Every number issued since the table was last emptied is in use or retired; when
+            // they run out the table is emptied, which retires them all.
+            if (_levelCheckGeneration == int.MaxValue) InvalidateLevelCheckCache();
+
             slotIdx = _levelCheckNextSlot;
             _levelCheckNextSlot = (slotIdx + 1) & (LevelCheckCacheSlots - 1);
             ref LevelCheckSlot slot = ref _levelCheckCache[slotIdx];
-            if (slot.Seen.Slots > LevelSubstMemoRetainedSlots) slot.Seen = new TraversalMemo();
-            slot.Seen.Clear();
+            slot.Generation = ++_levelCheckGeneration;
             if (slot.SeenLevels.Count > LevelSubstMemoRetainedSlots) slot.SeenLevels = [];
             else slot.SeenLevels.Clear();
             slot.Params = null;
             slot.Epoch = -1;
         }
 
-        TraversalMemo seen = _levelCheckCache[slotIdx].Seen;
+        int generation = _levelCheckCache[slotIdx].Generation;
         HashSet<int> seenLevels = _levelCheckCache[slotIdx].SeenLevels;
 
         if (_levelCheckStack.EnsureCapacity(0) > LevelSubstMemoRetainedSlots) _levelCheckStack = new Stack<ExprId>();
@@ -2357,8 +2430,8 @@ public sealed partial class TypeChecker
                 ExprId e = stack.Pop();
                 ref readonly Node node = ref _a[e];
                 if ((node.Flags & relevant) == 0) continue;
-                if (seen.TryGetValue(e, 0, out _)) continue;
-                seen.Set(e, 0, e);
+                if (seen.TryGetValue(e, generation, out _)) continue;
+                seen.Set(e, generation, e);
 
                 switch (node.Tag)
                 {
@@ -2393,8 +2466,8 @@ public sealed partial class TypeChecker
         }
         catch
         {
-            // Never retain partially checked subtrees from a failing declaration.
-            seen.Clear();
+            // Never retain partially checked subtrees from a failing declaration: the slot is
+            // made invalid, so the number they were recorded under is never looked up again.
             seenLevels.Clear();
             _levelCheckCache[slotIdx].Params = null;
             _levelCheckCache[slotIdx].Epoch = -1;

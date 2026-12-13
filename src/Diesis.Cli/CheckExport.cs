@@ -444,6 +444,24 @@ public static class CheckExport
         return exit;
     }
 
+    /// <summary>
+    /// Whether the collector's dynamic adaptation to application size is on, as the runtime
+    /// itself reports the settings it started with. The project turns it off; reported from
+    /// the running process so that a build which lost the setting says so.
+    /// </summary>
+    internal static bool CollectorAdapts() =>
+        GC.GetConfigurationVariables().TryGetValue("GCDynamicAdaptationMode", out object? mode)
+        && Convert.ToInt64(mode, CultureInfo.InvariantCulture) != 0;
+
+    /// <summary>
+    /// The most a heap may allocate in its young generation before a collection, in bytes, as
+    /// the runtime reports the setting it started with; the project sets it.
+    /// </summary>
+    internal static long CollectorYoungBudget() =>
+        GC.GetConfigurationVariables().TryGetValue("GCGen0MaxBudget", out object? budget)
+            ? Convert.ToInt64(budget, CultureInfo.InvariantCulture)
+            : 0;
+
     internal static string FormatSubstMemory(SubstRetention retained)
     {
         const double MiB = 1024.0 * 1024.0;
@@ -1839,7 +1857,8 @@ public static class CheckExport
         Console.WriteLine($"GC        {gc.HeapSizeBytes / (1024.0 * 1024):N1}   MB heap, " +
                           $"{gc.FragmentedBytes / (1024.0 * 1024):N1} MB fragmented");
         Console.WriteLine($"Memory    {System.Environment.WorkingSet / (1024 * 1024),7:N0}   MB working set" +
-                          $"  (server GC: {System.Runtime.GCSettings.IsServerGC})");
+                          $"  (server GC: {System.Runtime.GCSettings.IsServerGC}, adapting: {CollectorAdapts()}, " +
+                          $"young budget: {CollectorYoungBudget() / (1024 * 1024):N0} MB a heap)");
 
         // Total allocation, which is transient garbage rather than retained terms, and the
         // collections it caused.
@@ -2016,16 +2035,45 @@ public static class CheckExport
             int agreed = 0, disagreed = 0, refBudget = 0;
             var disagreements = new List<string>();
 
+            // The reference is far slower than the production checker, and a library takes it
+            // hours, so this phase reports as the check does: a heartbeat at a fixed number of
+            // constants, each disagreement and each constant the reference could not finish when
+            // it happens, and the slowest re-checks as they are found. A run stopped from outside
+            // then says how far it got.
+            const int CrossCheckHeartbeatEvery = 1_000;
+            int toRecheck = env.Constants.Count();
+            int rechecked = 0;
+            var slowRechecks = new SlowDeclarationReporter(Console.Out, capacity: 40);
+            Console.WriteLine($"Cross-check: re-checking {toRecheck:N0} constants with the reference checker");
+
             var swRef = Stopwatch.StartNew();
             foreach (ConstantInfo info in env.Constants)
             {
+                long startMs = swRef.ElapsedMilliseconds;
                 try { referee.Recheck(info); agreed++; }
-                catch (BudgetExceededException) { refBudget++; }
+                catch (BudgetExceededException ex)
+                {
+                    refBudget++;
+                    Console.WriteLine($"  cross-check stopped: {file.Names.Format(info.Name)} [{Truncate(ex.Message)}]");
+                }
                 catch (TypeCheckException ex)
                 {
                     disagreed++;
+                    string what = $"{file.Names.Format(info.Name)} [{Truncate(ex.Message)}]";
+                    Console.WriteLine($"  cross-check DIFFERED: {what}");
                     if (disagreements.Count < reportTop)
-                        disagreements.Add($"{file.Names.Format(info.Name)} [{Truncate(ex.Message)}]");
+                        disagreements.Add(what);
+                }
+
+                rechecked++;
+                long ms = swRef.ElapsedMilliseconds - startMs;
+                if (ms >= slowMs)
+                    slowRechecks.Report(ms, referee.Steps, file.Names.Format(info.Name), rechecked, toRecheck);
+                if (rechecked % CrossCheckHeartbeatEvery == 0)
+                {
+                    Console.WriteLine($"  cross-check {rechecked:N0} of {toRecheck:N0}: agreed {agreed:N0}, " +
+                                      $"differed {disagreed:N0}, stopped {refBudget:N0}, {swRef.Elapsed.TotalSeconds:F1}s");
+                    Console.Out.Flush();
                 }
             }
             swRef.Stop();

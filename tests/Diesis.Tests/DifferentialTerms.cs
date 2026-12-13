@@ -764,26 +764,6 @@ internal sealed class DiffGen
 
     public IReadOnlyList<PoolDecl> Pool => _pool;
 
-    /// <summary>
-    /// Whether a <c>let</c> may be made at a function type, or at a type variable's type, which a
-    /// caller may fill with one. Such a <c>let</c> comes to head an application:
-    /// <c>(let x := v; f) a</c>.
-    /// </summary>
-    /// <remarks>
-    /// Off unless asked for (<c>DIESIS_DIFFERENTIAL_LET_HEADS=1</c>), because the reference
-    /// checker cannot be asked about that shape: its <c>Whnf</c> reduces a <c>let</c> only when
-    /// the <c>let</c> is the whole term, so it leaves <c>(let x := v; f) a</c> as it is and then
-    /// holds it unequal to what it reduces to. Lean's kernel reduces it (<c>whnf_core</c>
-    /// normalises the head of an application, and a <c>let</c> there is unfolded), and so does
-    /// the production checker. The shape is not given up: <see cref="LetHeadPair"/> makes it
-    /// together with the same term written as a beta redex, and the production checker's
-    /// answers about the first are held to the reference's about the second. Once the reference
-    /// reduces a <c>let</c> at the head of an application this can be on always.
-    /// </remarks>
-    public bool LetOfFunctionType { get; init; }
-
-    private bool MayLet(Ty type) => LetOfFunctionType || type.Kind is not (TyKind.Arrow or TyKind.TVar);
-
     // ---- binders ---------------------------------------------------------
 
     private Tm Bind(Ty? local, Func<int, Tm> make)
@@ -1198,13 +1178,12 @@ internal sealed class DiffGen
             case 2:
             {
                 // Zeta.
-                if (!MayLet(goal)) return null;
                 Ty s = RandTy(1, true);
                 return Let(T(s), Gen(s, f / 2), s, _ => Gen(goal, f));
             }
             case 3:
                 // Zeta whose value is of the type wanted, so the body can use it many times.
-                return MayLet(goal) ? Let(T(goal), Gen(goal, f), goal, _ => Gen(goal, f / 2)) : null;
+                return Let(T(goal), Gen(goal, f), goal, _ => Gen(goal, f / 2));
             case 4:
             {
                 Ty s = RandTy(1, true);
@@ -1603,7 +1582,7 @@ internal sealed class DiffGen
         {
             case 0:
                 return Tm.Ap(Lam(T(type), null, x => x), term);
-            case 1 when MayLet(type):
+            case 1:
                 return Let(T(type), term, null, x => x);
             case 2:
                 return Tm.Ap(Tm.C("pid", l), T(type), term);
@@ -1733,7 +1712,7 @@ internal sealed class DiffGen
 
         return _rng.Next(3) switch
         {
-            0 when MayLet(goal) => Let(T(result), call, result, _ => Gen(goal, f)),
+            0 => Let(T(result), call, result, _ => Gen(goal, f)),
             1 => Tm.Ap(Lam(T(result), result, _ => Gen(goal, f)), call),
             _ => Tm.Ap(Tm.C("pconst", goal.Level, result.Level), T(goal), T(result), Gen(goal, f), call),
         };
@@ -1891,7 +1870,7 @@ internal sealed class DiffGen
     /// <summary>
     /// A <c>let</c> of function type applied to an argument, <c>(let x := v; f) a</c>, and the same
     /// term with the <c>let</c> written as a beta redex, <c>(fun x => f) v a</c>, both inside one
-    /// surrounding term, with the type of the whole. See <see cref="LetOfFunctionType"/>.
+    /// surrounding term, with the type of the whole.
     /// </summary>
     public (Tm LetForm, Tm BetaForm, Tm Type) LetHeadPair(int fuel)
     {

@@ -585,8 +585,7 @@ public sealed partial class TypeChecker
     /// </summary>
     internal void RequireDeclaredBefore(int order, ExprId root)
     {
-        if (_referenceSeen.Slots > LevelSubstMemoRetainedSlots) _referenceSeen = new TraversalMemo();
-        _referenceSeen.Clear();
+        _referenceSeen.EmptyAndTrim(LevelSubstMemoRetainedSlots);
         if (_referenceStack.EnsureCapacity(0) > LevelSubstMemoRetainedSlots) _referenceStack = new Stack<ExprId>();
         Stack<ExprId> stack = _referenceStack;
         stack.Clear();
@@ -695,8 +694,6 @@ public sealed partial class TypeChecker
         for (int i = 0; i < spent._levelCheckCache.Length; i++)
         {
             ref LevelCheckSlot slot = ref spent._levelCheckCache[i];
-            if (slot.Seen.Slots > LevelSubstMemoRetainedSlots) slot.Seen = new TraversalMemo();
-            else slot.Seen.Clear();
             if (slot.SeenLevels.Count > LevelSubstMemoRetainedSlots) slot.SeenLevels = [];
             else slot.SeenLevels.Clear();
             slot.Params = null;
@@ -706,8 +703,7 @@ public sealed partial class TypeChecker
         else spent._levelCheckStack.Clear();
         if (spent._levelCheckLevelStack.EnsureCapacity(0) > LevelSubstMemoRetainedSlots) spent._levelCheckLevelStack = new Stack<LevelId>();
         else spent._levelCheckLevelStack.Clear();
-        if (spent._referenceSeen.Slots > LevelSubstMemoRetainedSlots) spent._referenceSeen = new TraversalMemo();
-        else spent._referenceSeen.Clear();
+        spent._referenceSeen.EmptyAndTrim(LevelSubstMemoRetainedSlots);
         if (spent._referenceStack.EnsureCapacity(0) > LevelSubstMemoRetainedSlots) spent._referenceStack = new Stack<ExprId>();
         else spent._referenceStack.Clear();
         spent._revArgs.Clear();
@@ -739,6 +735,8 @@ public sealed partial class TypeChecker
         _levelSubstMemo = spent._levelSubstMemo; spent._levelSubstMemo = new TraversalMemo();
         _levelCheckCache = spent._levelCheckCache; spent._levelCheckCache = NewLevelCheckCache();
         _levelCheckNextSlot = 0;
+        _levelCheckSeen = spent._levelCheckSeen; spent._levelCheckSeen = new TraversalMemo();
+        _levelCheckGeneration = 0;
         _levelCheckStack = spent._levelCheckStack; spent._levelCheckStack = new Stack<ExprId>();
         _levelCheckLevelStack = spent._levelCheckLevelStack; spent._levelCheckLevelStack = new Stack<LevelId>();
         _referenceSeen = spent._referenceSeen; spent._referenceSeen = new TraversalMemo();
