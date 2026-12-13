@@ -203,7 +203,7 @@ literal type `String`, but only once the built-ins they stand for have been admi
 
 **Weak head normal form.** Head tests can read the head without walking the application spine.
 `WhnfCore` applies every rule except delta and numeral arithmetic, as
-Lean's `whnf_core` does: zeta; beta with the whole argument list substituted at once; projection
+Lean's `whnf_core` does: zeta; beta; projection
 at the head of an application; iota; projection of a constructor application; the quotient rule.
 With cheap projections, the term a projection projects is itself reduced only with `WhnfCore`.
 `Whnf` repeats `WhnfCore`, then computes `Nat` arithmetic when the head is one of the operations
@@ -216,6 +216,35 @@ many universe levels as it declares, as in Lean's `unfold_definition_core` and
 `inductive_reduce_rec`; otherwise the term stays as it is and inference rejects it. (Until
 10 December 2026 `Whnf` and the reference checker unfolded such a constant anyway, dropping or
 failing on the levels that did not fit, and iota did not look.)
+
+Weak head reduction and `UnfoldAndReduce` run on a Krivine-style closure machine
+(`TypeChecker.WhnfMachine.cs`) rather than rebuilding syntax trees at every beta, zeta,
+projection, iota, quotient or delta step. A closure pairs a term id with an index into a
+per-checker environment of delayed bound-variable bindings (`EnvFrame`/`EnvVal`) and an index
+into a delayed universe-parameter substitution (`LevelEnvEntry`), while pending application
+arguments sit on a flat closure stack (`_argStack`). Binder domains, discarded arguments,
+non-projected structure fields and intermediate spines are never traversed or interned unless
+demanded. When unfolding a universe-polymorphic constant to arguments, leading lambdas are
+stripped against the argument stack; if the remaining body mentions no universe parameter, no
+universe substitution is pushed at all, and otherwise the first unfold runs lazily while a
+repeated unfold populates `_constLevelCache`. Non-reducible application heads return without
+unwinding so materialisation preserves intra-body DAG sharing in a single `Subst.TraverseMap`
+traversal.
+
+*Why the closure machine is sound.* Every binding in `_envVals` records the `(Expr, Env, LEnv)`
+closure captured at the site that produced it; materialising a bound variable evaluates it in its
+own level environment rather than the callee's, preventing universe-parameter capture when caller
+and callee share parameter names, and lifts open values by the binder depth entered. In full
+(`delta = true`, `cheapProj = false`) reduction only, a binding reduced bare caches its WHNF
+arena id on its `EnvVal` slot (call-by-need thunk update), which cannot be read by `WhnfCore` and
+computes the same reduct as re-evaluating the binding. Bare arena subterms in projections, iota
+and quotients route through `Whnf`/`WhnfCore` so `_whnfCache` stays populated. Every machine
+stack is restored to its entry watermark in `finally` (including on budget exhaustion or early
+comparison abandonment), and `_unfoldedOnce` is cleared alongside `_constLevelCache` before any
+arena rollback, so no closure or id can outlive the call or survive a rollback. No reduction rule
+or rule order changes; `WhnfMachineTests` covers each failure mode (universe capture, binding
+order, lifting under binders, cached constructor/major unwinding, cheap projections, extra iota
+arguments and exception stack restoration).
 
 Iota follows Lean's `inductive_reduce_rec`. For a recursor with the K property, the major premise
 as written is first replaced by the constructor applied to the parameters taken from its type,

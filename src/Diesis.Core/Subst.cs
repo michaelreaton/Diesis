@@ -66,7 +66,7 @@ public static class Subst
     private const long ResourceCheckInterval = 256;
 
     /// <summary>Decides which subtrees a traversal can skip and how it rewrites leaves.</summary>
-    private interface INodeMap
+    internal interface INodeMap
     {
         /// <summary>True when the subtree is provably unchanged and need not be entered.</summary>
         /// <remarks>
@@ -531,6 +531,31 @@ public static class Subst
     [ThreadStatic] private static FrameStack?[]? _workPool;
     [ThreadStatic] private static TraversalMemo?[]? _memoPool;
     [ThreadStatic] private static int _nesting;
+
+    /// <summary>
+    /// Runs the shared iterative DAG traversal with a caller-provided node map, accounting its
+    /// visits and memo hits into this thread's instantiation counters.
+    /// </summary>
+    internal static ExprId TraverseMap<TMap>(
+        ExprArena a,
+        ExprId root,
+        TMap map,
+        bool memoizeImmediately)
+        where TMap : struct, INodeMap, allows ref struct
+    {
+        Counters c = Current;
+        long before = c.TraverseSteps;
+        long memoBefore = c.TraverseMemoHits;
+        ExprId r = Traverse(
+            a,
+            c,
+            root,
+            map,
+            memoizeAfterVisits: memoizeImmediately ? 0 : AdaptiveMemoVisitThreshold);
+        c.StepsInstantiate += c.TraverseSteps - before;
+        c.InstantiateMemoHits += c.TraverseMemoHits - memoBefore;
+        return r;
+    }
 
     private static ExprId Traverse<TMap>(
         ExprArena a,

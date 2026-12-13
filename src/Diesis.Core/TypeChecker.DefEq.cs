@@ -453,9 +453,13 @@ public sealed partial class TypeChecker
 
     private ExprId UnfoldAndReduce(ConstantInfo definition, ExprId e)
     {
-        using Spine spine = SpineOf(e);
-        ExprId value = InstantiateConstLevels(definition, spine.Head);
-        return WhnfCore(Rebuild(value, in spine, 0), cheapProj: true);
+        if (_a.Kind(e) != ExprKind.App)
+        {
+            ExprId value = InstantiateConstLevels(definition, e);
+            return WhnfCore(value, cheapProj: true);
+        }
+
+        return WhnfCoreUnfolded(definition, e);
     }
 
     /// <summary>A projection applied to arguments, when reducing it makes progress.</summary>

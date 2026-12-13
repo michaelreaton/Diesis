@@ -687,31 +687,13 @@ public sealed partial class TypeChecker
         {
             WhnfCacheMisses++;
             ExprId start = e;
-            while (true)
-            {
-                Burn();
-                // WhnfCore applies every rule but delta; this loop adds delta and repeats,
-                // since unfolding a definition can expose a redex for the others.
-                ExprId core = WhnfCore(e);
+            if (MayReduceWithoutDelta(start))
+                e = WhnfCore(start, cheapProj: false);
 
-                // Arithmetic on numerals belongs here and not in WhnfCore: it normalises
-                // its operands in full, which the comparison of two terms must be able to
-                // avoid.
-                if (TryNatOp(core, out ExprId computed))
-                {
-                    PrepareCacheInsert(ref _whnfCache, ref _maxWhnfCacheEntries);
-                    _whnfCache[start.Value] = computed;
-                    return computed;
-                }
-
-                if (!TryUnfoldHead(core, out ExprId unfolded))
-                {
-                    PrepareCacheInsert(ref _whnfCache, ref _maxWhnfCacheEntries);
-                    _whnfCache[start.Value] = core;
-                    return core;
-                }
-                e = unfolded;
-            }
+            ExprId result = WhnfMachineRun(e, delta: true, cheapProj: false, checkCacheInitially: e != start);
+            PrepareCacheInsert(ref _whnfCache, ref _maxWhnfCacheEntries);
+            _whnfCache[start.Value] = result;
+            return result;
         }
         finally { _whnfDepth--; }
     }
@@ -751,111 +733,32 @@ public sealed partial class TypeChecker
     {
         WhnfCoreCalls++;
 
+        if (!MayReduceWithoutDelta(e))
+        {
+            Burn();
+            return e;
+        }
+
         // Lean's m_whnf_core: consulted in either mode, filled only by the full one. A full
         // result reduces at least as far as a cheap one would, and both are reducts of the
         // same term, so answering a cheap call with it is as sound as any other reduction;
         // a cheap result is not stored, because a full call must not stop where it stopped.
-        // Only the shapes that can reduce are looked up, as in Lean, so the lookup is not
-        // paid on a constant, a sort, a binder or a variable.
-        ExprKind kind = _a.Kind(e);
-        bool cacheable = UseWhnfCoreCache && kind is ExprKind.App or ExprKind.LetE or ExprKind.Proj;
+        bool cacheable = UseWhnfCoreCache;
         if (cacheable && _whnfCoreCache.TryGetValue(e.Value, out ExprId known))
         {
             WhnfCoreCacheHits++;
             return known;
         }
 
-        ExprId start = e;
         if (cacheable) WhnfCoreCacheMisses++;
 
-        while (true)
+        ExprId result = WhnfMachineRun(e, delta: false, cheapProj: cheapProj, checkCacheInitially: false);
+        if (cacheable && !cheapProj && result != e)
         {
-            Burn();
-            bool progressed = false;
-
-            switch (_a.Kind(e))
-            {
-                case ExprKind.LetE:
-                    e = Subst.Instantiate1(_a, _a.LetBody(e), _a.LetValue(e));
-                    continue;
-
-                case ExprKind.App:
-                {
-                    // The rules here need the arguments only under a let, a lambda or a
-                    // projection; anything else goes straight on to the rules below. Most
-                    // applications are headed by a constant; with this and the same test in
-                    // TryQuot, 53% fewer argument lists are built on a Mathlib prefix.
-                    if (_a.Kind(_a.AppHead(e)) is not (ExprKind.LetE or ExprKind.Lam or ExprKind.Proj))
-                        break;
-
-                    using Spine spine = SpineOf(e);
-                    ExprId head = spine.Head;
-
-                    if (_a.Kind(head) == ExprKind.LetE)
-                    {
-                        head = Subst.Instantiate1(_a, _a.LetBody(head), _a.LetValue(head));
-                        e = Rebuild(head, in spine, 0);
-                        continue;
-                    }
-
-                    if (_a.Kind(head) == ExprKind.Lam && spine.Count > 0)
-                    {
-                        // All the arguments at once, not one at a time. Substituting singly walks
-                        // the body once per argument, and each walk rebuilds what the previous one
-                        // just produced — for a four-argument application that is four traversals
-                        // of nearly the same term. Traversal is the kernel's dominant cost at
-                        // roughly 32 billion node visits over the corpus, so this is the loop to
-                        // collapse.
-                        int i = 0;
-                        ExprId body = head;
-                        while (i < spine.Count && _a.Kind(body) == ExprKind.Lam)
-                        {
-                            body = _a.BindingBody(body);
-                            i++;
-                        }
-
-                        // Reversed: under `i` binders the innermost is bound variable 0, and it
-                        // was bound by the *last* lambda consumed, so the last argument is the
-                        // one that replaces index 0.
-                        _betaArgs.Clear();
-                        for (int j = i - 1; j >= 0; j--) _betaArgs.Add(spine[j]);
-
-                        head = Subst.Instantiate(_a, body, CollectionsMarshal.AsSpan(_betaArgs));
-
-                        e = Rebuild(head, in spine, i);
-                        progressed = true;
-                        break;
-                    }
-
-                    // A projection can sit at the head of a spine rather than standing alone.
-                    // Class methods are exactly this shape: unfolding `LE.le Nat inst a b`
-                    // gives `inst.1 a b`, and reducing only whole-term projections leaves that
-                    // stuck forever — so every instance method stayed opaque.
-                    if (_a.Kind(head) == ExprKind.Proj && TryProj(head, out ExprId field, cheapProj))
-                    {
-                        e = Rebuild(field, in spine, 0);
-                        progressed = true;
-                    }
-
-                    break;
-                }
-            }
-
-            if (progressed) continue;
-
-            // The remaining non-delta rules. Each inspects the head of the spine, so they run
-            // after beta rather than instead of it.
-            if (TryIota(e, out ExprId reduced)) { e = reduced; continue; }
-            if (TryProj(e, out ExprId projected, cheapProj)) { e = projected; continue; }
-            if (TryQuot(e, out ExprId quotient)) { e = quotient; continue; }
-
-            if (cacheable && !cheapProj && e != start)
-            {
-                PrepareCacheInsert(ref _whnfCoreCache, ref _maxWhnfCoreCacheEntries);
-                _whnfCoreCache[start.Value] = e;
-            }
-            return e;
+            PrepareCacheInsert(ref _whnfCoreCache, ref _maxWhnfCoreCacheEntries);
+            _whnfCoreCache[e.Value] = result;
         }
+        return result;
     }
 
     /// <summary>
@@ -1813,9 +1716,6 @@ public sealed partial class TypeChecker
     /// <inheritdoc cref="AllocEnsureSort"/>
     public long AllocHeight { get; private set; }
 
-    /// <summary>Reusable buffer for the reversed beta-reduction argument window.</summary>
-    private readonly List<ExprId> _betaArgs = [];
-
     /// <summary>
     /// Instantiates a term's outermost bound variables with the given locals, innermost last.
     /// </summary>
@@ -2321,6 +2221,7 @@ public sealed partial class TypeChecker
         if (_fvarTypes.Capacity > LocalContextTrimThreshold)
             _fvarTypes.Capacity = LocalContextRetentionLimit;
         Subst.TrimRetainedPools();
+        TrimMachineStacks();
         if (_spineTop == 0 && _spineStack.Length > SpineStackRetainedSlots)
             _spineStack = new ExprId[SpineStackRetainedSlots];
     }
