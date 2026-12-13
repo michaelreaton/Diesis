@@ -40,6 +40,9 @@ public sealed class LazyInferTests
 
         public void Def(string name, ExprId type, ExprId value, params NameId[] lps)
             => Tc.AddDeclaration(ConstantKind.Definition, N(name), lps, type, value);
+
+        public void Thm(string name, ExprId type, ExprId value, params NameId[] lps)
+            => Tc.AddDeclaration(ConstantKind.Theorem, N(name), lps, type, value);
     }
 
     /// <summary>
@@ -279,5 +282,77 @@ public sealed class LazyInferTests
 
         Assert.True(f.Tc.IsDefEq(f.C("p1"), f.C("p2")));
         Assert.False(f.Tc.IsDefEq(f.C("q1"), f.C("q2")));
+    }
+
+    /// <summary>
+    /// Polymorphic constant types and values stay lazy below <see cref="TypeChecker.PolyCacheThreshold"/>
+    /// and cache eagerly once reached; both modes must infer identical types, unfold identically and
+    /// reject universe-mismatched applications.
+    /// </summary>
+    [Fact]
+    public void Poly_cache_threshold_preserves_typing_and_unfolding_across_threshold_transition()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        NameId u = f.N("u");
+        LevelId lu = f.Levels.Param(u);
+        ExprId sortU = a.Sort(lu);
+
+        // id.{u} : (A : Sort u) -> A -> A := fun A x => x
+        ExprId idType = a.Forall(f.N("A"), sortU, f.Arrow(a.BVar(0), a.BVar(1)));
+        ExprId idVal = a.Lam(f.N("A"), sortU, a.Lam(f.N("x"), a.BVar(0), a.BVar(0)));
+        f.Def("id", idType, idVal, u);
+        f.Axiom("T0", f.Type0);
+        f.Axiom("x0", f.C("T0"));
+        LevelId l1 = f.Levels.Succ(LevelArena.Zero);
+        LevelId l2 = f.Levels.Succ(l1);
+        f.Axiom("T1", a.Sort(l2));
+
+        f.Tc.PolyCacheThreshold = 3;
+        ExprId id1 = a.Const(f.N("id"), [l1]);
+        ExprId id2 = a.Const(f.N("id"), [l2]);
+
+        // Repeatedly infer and reduce across the threshold (1..5): lazy below 3, cached from 4+.
+        for (int i = 0; i < 5; i++)
+        {
+            ExprId app = f.Ap(id1, f.C("T0"), f.C("x0"));
+            Assert.Equal(f.C("T0"), f.Tc.Infer(app));
+            Assert.Equal(f.C("x0"), f.Tc.Whnf(app));
+        }
+
+        // Wrong universe level on a polymorphic constant must still be rejected below and above threshold.
+        for (int i = 0; i < 4; i++)
+        {
+            ExprId bad = f.Ap(id2, f.C("T0"), f.C("x0"));
+            Assert.Throws<TypeCheckException>(() => f.Tc.Infer(bad));
+        }
+
+        // Distinct constant instances must never alias in the hit counter or cache.
+        Assert.Equal(f.C("T0"), f.Tc.Infer(f.Ap(id1, f.C("T0"), f.C("x0"))));
+        Assert.Throws<TypeCheckException>(() => f.Tc.Infer(f.Ap(id1, f.C("T1"), f.C("x0"))));
+    }
+
+    /// <summary>
+    /// The 8-slot universe parameter check cache must keep distinct parameter lists isolated so a
+    /// term validated under [u, v] is still rejected under [u].
+    /// </summary>
+    [Fact]
+    public void Level_param_ring_cache_isolates_alternating_parameter_lists()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        NameId u = f.N("u");
+        NameId v = f.N("v");
+        LevelId lu = f.Levels.Param(u);
+        LevelId lv = f.Levels.Param(v);
+        ExprId sortU = a.Sort(lu);
+        ExprId sortV = a.Sort(lv);
+        ExprId arrowUV = f.Arrow(sortU, sortV);
+
+        f.Tc.RunTerms = 10_000;
+        f.Axiom("a1", sortU, u);
+        f.Axiom("a2", arrowUV, u, v);
+        f.Axiom("a3", sortU, u);
+        Assert.Throws<TypeCheckException>(() => f.Axiom("badUV", arrowUV, u));
     }
 }

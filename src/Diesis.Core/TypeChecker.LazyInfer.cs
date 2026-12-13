@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Diesis;
 
@@ -39,11 +40,11 @@ public sealed partial class TypeChecker
     private HashSet<uint> _verifiedTerms = [];
 
     /// <summary>
-    /// Polymorphic constant heads whose type was walked lazily once without instantiating
-    /// <see cref="ConstantInfo.Type"/>. A second use populates <see cref="_constTypeCache"/> or
-    /// <see cref="_scratchConstTypes"/> so hot constants hit the cache with no level environment.
+    /// Lazy use count per polymorphic constant head in the current run. Instances seen fewer than
+    /// <see cref="PolyCacheThreshold"/> times stay lazy on the level environment stack; hotter
+    /// constants populate <see cref="_constTypeCache"/> or <see cref="_scratchConstTypes"/>.
     /// </summary>
-    private HashSet<uint> _constTypeSeenOnce = [];
+    private Dictionary<uint, byte> _constTypeHits = [];
 
     private void TrimLazyInferState()
     {
@@ -54,7 +55,19 @@ public sealed partial class TypeChecker
         if (_bidirArgTop == 0 && _bidirArgBuf.Length > LazyInferRetainedSlots)
             _bidirArgBuf = new ExprId[LazyInferRetainedSlots];
         EmptySet(ref _verifiedTerms);
-        EmptySet(ref _constTypeSeenOnce);
+        EmptyCache(ref _constTypeHits);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool ShouldStayLazyForConstType(ExprId head)
+    {
+        int threshold = PolyCacheThreshold;
+        if (threshold <= 0) return false;
+        if (threshold >= 255) return true;
+        ref byte hits = ref CollectionsMarshal.GetValueRefOrAddDefault(_constTypeHits, head.Value, out _);
+        if (hits >= threshold) return false;
+        hits++;
+        return true;
     }
 
     /// <summary>
@@ -781,14 +794,14 @@ public sealed partial class TypeChecker
         {
             rootType = cachedType;
         }
-        else if (!_constTypeSeenOnce.Add(head.Value))
-        {
-            rootType = ConstInstanceType(c, head);
-        }
-        else
+        else if (ShouldStayLazyForConstType(head))
         {
             rootType = c.Type;
             needLEnv = true;
+        }
+        else
+        {
+            rootType = ConstInstanceType(c, head);
         }
 
         // Check quickly that rootType has at least as many visible ForallE binders as arg has
@@ -949,7 +962,7 @@ public sealed partial class TypeChecker
             {
                 rootType = cachedType;
             }
-            else if (_a.Kind(c.Type) == ExprKind.ForallE && _constTypeSeenOnce.Add(head.Value))
+            else if (_a.Kind(c.Type) == ExprKind.ForallE && ShouldStayLazyForConstType(head))
             {
                 rootType = c.Type;
                 needLEnv = true;

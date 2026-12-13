@@ -692,10 +692,16 @@ public sealed partial class TypeChecker
         spent.DiscardAllTermCaches();
         spent.DropKeptCaches();
 
-        if (spent._levelCheckSeen.Slots > LevelSubstMemoRetainedSlots) spent._levelCheckSeen = new TraversalMemo();
-        else spent._levelCheckSeen.Clear();
-        if (spent._levelCheckSeenLevels.Count > LevelSubstMemoRetainedSlots) spent._levelCheckSeenLevels = [];
-        else spent._levelCheckSeenLevels.Clear();
+        for (int i = 0; i < spent._levelCheckCache.Length; i++)
+        {
+            ref LevelCheckSlot slot = ref spent._levelCheckCache[i];
+            if (slot.Seen.Slots > LevelSubstMemoRetainedSlots) slot.Seen = new TraversalMemo();
+            else slot.Seen.Clear();
+            if (slot.SeenLevels.Count > LevelSubstMemoRetainedSlots) slot.SeenLevels = [];
+            else slot.SeenLevels.Clear();
+            slot.Params = null;
+            slot.Epoch = -1;
+        }
         if (spent._levelCheckStack.EnsureCapacity(0) > LevelSubstMemoRetainedSlots) spent._levelCheckStack = new Stack<ExprId>();
         else spent._levelCheckStack.Clear();
         if (spent._levelCheckLevelStack.EnsureCapacity(0) > LevelSubstMemoRetainedSlots) spent._levelCheckLevelStack = new Stack<LevelId>();
@@ -721,18 +727,18 @@ public sealed partial class TypeChecker
         _keptEqualities = spent._keptEqualities; spent._keptEqualities = [];
 
         _argumentFailures = spent._argumentFailures; spent._argumentFailures = [];
-        _unfoldedOnce = spent._unfoldedOnce; spent._unfoldedOnce = [];
+        _unfoldHits = spent._unfoldHits; spent._unfoldHits = [];
         _projSeenOnce = spent._projSeenOnce; spent._projSeenOnce = [];
         _verifiedTerms = spent._verifiedTerms; spent._verifiedTerms = [];
-        _constTypeSeenOnce = spent._constTypeSeenOnce; spent._constTypeSeenOnce = [];
+        _constTypeHits = spent._constTypeHits; spent._constTypeHits = [];
 
         _fvarTypes = spent._fvarTypes; spent._fvarTypes = [];
         _revArgs = spent._revArgs; spent._revArgs = [];
         _spineStack = spent._spineStack; spent._spineStack = [];
 
         _levelSubstMemo = spent._levelSubstMemo; spent._levelSubstMemo = new TraversalMemo();
-        _levelCheckSeen = spent._levelCheckSeen; spent._levelCheckSeen = new TraversalMemo();
-        _levelCheckSeenLevels = spent._levelCheckSeenLevels; spent._levelCheckSeenLevels = [];
+        _levelCheckCache = spent._levelCheckCache; spent._levelCheckCache = NewLevelCheckCache();
+        _levelCheckNextSlot = 0;
         _levelCheckStack = spent._levelCheckStack; spent._levelCheckStack = new Stack<ExprId>();
         _levelCheckLevelStack = spent._levelCheckLevelStack; spent._levelCheckLevelStack = new Stack<LevelId>();
         _referenceSeen = spent._referenceSeen; spent._referenceSeen = new TraversalMemo();
@@ -749,8 +755,6 @@ public sealed partial class TypeChecker
 
         _keptEpoch = _a.Epoch;
         _keptTop = 0;
-        _validatedLevelParams = null;
-        _validatedLevelEpoch = -1;
 
         spent._spent = true;
         spent._forkedInFreeze = -1;
@@ -800,6 +804,7 @@ public sealed partial class TypeChecker
         UseInferOnly = parent.UseInferOnly;
         UseWhnfCoreCache = parent.UseWhnfCoreCache;
         UseConstLevelCache = parent.UseConstLevelCache;
+        PolyCacheThreshold = parent.PolyCacheThreshold;
         UseScopedLocals = parent.UseScopedLocals;
         ForkRunTerms = parent.ForkRunTerms;
     }

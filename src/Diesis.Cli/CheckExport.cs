@@ -483,7 +483,8 @@ public static class CheckExport
         long? EarlyArgumentSteps,
         long? RunTerms,
         long? ForkRunTerms = null,
-        long? ForkChunk = null);
+        long? ForkChunk = null,
+        long? PolyCacheThreshold = null);
 
     /// <summary>
     /// The terms a run of declarations may leave for its next declaration, unless
@@ -533,7 +534,8 @@ public static class CheckExport
             Read("DIESIS_EARLY_ARGUMENT_STEPS", 0, long.MaxValue),
             Read("DIESIS_RUN_TERMS", 0, int.MaxValue),
             Read("DIESIS_FORK_RUN_TERMS", 0, int.MaxValue),
-            Read("DIESIS_FORK_CHUNK", 1, int.MaxValue));
+            Read("DIESIS_FORK_CHUNK", 1, int.MaxValue),
+            Read("DIESIS_POLY_CACHE", 0, 255));
         return ok ? settings : null;
     }
 
@@ -1115,6 +1117,12 @@ public static class CheckExport
             Console.WriteLine(runValue == 0
                 ? "  every declaration starts with empty memos (DIESIS_RUN_TERMS)"
                 : $"  terms a run of declarations may keep set to {runValue:N0} (DIESIS_RUN_TERMS)");
+        }
+
+        if (limits.PolyCacheThreshold is long polyCacheValue)
+        {
+            tc.PolyCacheThreshold = (int)polyCacheValue;
+            Console.WriteLine($"  polymorphic instance cache threshold set to {polyCacheValue:N0} (DIESIS_POLY_CACHE)");
         }
 
         int forkChunk = DefaultForkChunk;

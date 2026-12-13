@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Diesis;
 
@@ -61,12 +62,11 @@ public sealed partial class TypeChecker
     private const int MachineStackRetainedSlots = 4_096;
 
     /// <summary>
-    /// Polymorphic constant instances unfolded lazily once in the current run. A second unfold
-    /// whose body still mentions universe parameters populates <see cref="_constLevelCache"/> so
-    /// hot definitions do not re-instantiate their universes on every unfold, while one-off
-    /// instances and definitions whose body after leading lambdas is monomorphic stay lazy.
+    /// Lazy unfold count per polymorphic constant instance in the current run. Instances unfolded
+    /// fewer than <see cref="PolyCacheThreshold"/> times stay lazy on the closure stack; hotter
+    /// definitions populate <see cref="_constLevelCache"/> so later unfolds run with <c>lenv = -1</c>.
     /// </summary>
-    private HashSet<uint> _unfoldedOnce = [];
+    private Dictionary<uint, byte> _unfoldHits = [];
 
     private Clos[] _argStack = new Clos[256];
     private int _argTop;
@@ -114,7 +114,7 @@ public sealed partial class TypeChecker
             _lArgs = new LevelId[MachineStackRetainedSlots];
         if (_iotaScratchTop == 0 && _iotaScratch.Length > MachineStackRetainedSlots)
             _iotaScratch = new Clos[MachineStackRetainedSlots];
-        EmptySet(ref _unfoldedOnce);
+        EmptyCache(ref _unfoldHits);
         EmptySet(ref _projSeenOnce);
     }
 
@@ -488,13 +488,27 @@ public sealed partial class TypeChecker
                 return;
             }
 
-            // Body mentions universe parameters. Run lazily on the first unfold so one-off
-            // instances never rebuild the full definition body; populate _constLevelCache on a
-            // second unfold so hot definitions hit the cache in O(1) with lenv = -1.
-            if (UseConstLevelCache && !_unfoldedOnce.Add(constNode.Value))
+            // Body mentions universe parameters. Run lazily for cold instances (including 0-arg
+            // instances such as projected structures); populate _constLevelCache once an instance
+            // reaches PolyCacheThreshold so hot definitions hit the cache in O(1) with lenv = -1.
+            if (UseConstLevelCache)
             {
-                cur = InstantiateConstLevels(c, constNode);
-                return;
+                int threshold = PolyCacheThreshold;
+                if (threshold <= 0)
+                {
+                    cur = InstantiateConstLevels(c, constNode);
+                    return;
+                }
+                if (threshold < 255)
+                {
+                    ref byte hits = ref CollectionsMarshal.GetValueRefOrAddDefault(_unfoldHits, constNode.Value, out _);
+                    if (hits >= threshold)
+                    {
+                        cur = InstantiateConstLevels(c, constNode);
+                        return;
+                    }
+                    hits++;
+                }
             }
 
             lenv = PushLevelEnv(c.LevelParams, _a.ConstLevels(constNode), -1);

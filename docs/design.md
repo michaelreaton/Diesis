@@ -257,17 +257,19 @@ arguments sit on a flat closure stack (`_argStack`). Binder domains, discarded a
 non-projected structure fields and intermediate spines are never traversed or interned unless
 demanded. When unfolding a universe-polymorphic constant to arguments, leading lambdas are
 stripped against the argument stack; if the remaining body mentions no universe parameter, no
-universe substitution is pushed at all, and otherwise the first unfold runs lazily while a
-repeated unfold populates `_constLevelCache`. Non-reducible application heads return without
+universe substitution is pushed at all; otherwise cold applied instances run lazily on the
+closure stack until they reach `PolyCacheThreshold` uses (measured across 0, 1, 2, 3, 7 and 255),
+at which point they populate `_constLevelCache` (and `_constTypeCache`/`_scratchConstTypes` in `LazyInfer`). Non-reducible application heads return without
 unwinding so materialisation preserves intra-body DAG sharing in a single `Subst.TraverseMap`
 traversal. First full projections of bare or `BVar`-bound structures reduce on the closure stack so
 sibling structure fields are never materialised; repeated projections route through `Whnf` /
 `WhnfEnvSlot` so shared instances populate `_whnfCache`. During lazy delta reduction, strictly
 higher-priority single-side unfolds chain directly inside `WhnfCoreUnfoldedChain` without
 materialising intermediate application spines whenever the other side cannot trigger a projection
-or numeral rule, preserving Lean's exact unfolding order. `CheckLevelParamsDeclared` retains its
-visited set across consecutive declarations that share the same declared universe parameter list
-and arena epoch, discarding the set immediately on any exception or rollback.
+or numeral rule, preserving Lean's exact unfolding order. `CheckLevelParamsDeclared` retains an
+8-slot cache keyed by `(declared level parameter list, arena epoch)` so alternating parameter
+lists reuse their visited sets without clearing, invalidating the active slot on any exception
+and all slots on rollback.
 
 *Why the closure machine is sound.* Every binding in `_envVals` records the `(Expr, Env, LEnv)`
 closure captured at the site that produced it; materialising a bound variable evaluates it in its
@@ -278,7 +280,7 @@ arena id on its `EnvVal` slot (call-by-need thunk update), which cannot be read 
 computes the same reduct as re-evaluating the binding. Bare arena subterms in projections, iota
 and quotients route through `Whnf`/`WhnfCore` so `_whnfCache` stays populated. Every machine
 stack is restored to its entry watermark in `finally` (including on budget exhaustion or early
-comparison abandonment), and `_unfoldedOnce` is cleared alongside `_constLevelCache` before any
+comparison abandonment), and `_unfoldHits`/`_constTypeHits` are cleared alongside `_constLevelCache` before any
 arena rollback, so no closure or id can outlive the call or survive a rollback. No reduction rule
 or rule order changes; `WhnfMachineTests` covers each failure mode (universe capture, binding
 order, lifting under binders, cached constructor/major unwinding, cheap projections, extra iota

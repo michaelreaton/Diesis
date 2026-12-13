@@ -928,6 +928,13 @@ public sealed partial class TypeChecker
     /// </remarks>
     public bool UseConstLevelCache { get; set; } = true;
 
+    /// <summary>
+    /// Number of lazy polymorphic uses of a constant instance before populating
+    /// <see cref="_constLevelCache"/> or <see cref="_constTypeCache"/>/<see cref="_scratchConstTypes"/>.
+    /// Zero caches on the first use; 3 keeps 1-, 2- and 3-off instances lazy and caches on the 4th.
+    /// </summary>
+    public int PolyCacheThreshold { get; set; } = 7;
+
     /// <inheritdoc cref="LevelInstantiationCalls"/>
     public long LevelInstantiationHits { get; private set; }
 
@@ -2243,8 +2250,7 @@ public sealed partial class TypeChecker
         Subst.TrimRetainedPools();
         TrimMachineStacks();
         TrimLazyInferState();
-        _validatedLevelParams = null;
-        _validatedLevelEpoch = -1;
+        InvalidateLevelCheckCache();
         if (_spineTop == 0 && _spineStack.Length > SpineStackRetainedSlots)
             _spineStack = new ExprId[SpineStackRetainedSlots];
     }
@@ -2268,26 +2274,76 @@ public sealed partial class TypeChecker
     /// 1.2% of the samples on the first 100,000 declarations of Mathlib and 1.8% on cedar.
     /// </para>
     /// </remarks>
+    private const int LevelCheckCacheSlots = 8;
+
+    private struct LevelCheckSlot
+    {
+        public NameId[]? Params;
+        public int Epoch;
+        public TraversalMemo Seen;
+        public HashSet<int> SeenLevels;
+    }
+
+    private static LevelCheckSlot[] NewLevelCheckCache()
+    {
+        var slots = new LevelCheckSlot[LevelCheckCacheSlots];
+        for (int i = 0; i < slots.Length; i++)
+        {
+            slots[i].Epoch = -1;
+            slots[i].Seen = new TraversalMemo();
+            slots[i].SeenLevels = [];
+        }
+        return slots;
+    }
+
+    private void InvalidateLevelCheckCache()
+    {
+        for (int i = 0; i < _levelCheckCache.Length; i++)
+        {
+            _levelCheckCache[i].Params = null;
+            _levelCheckCache[i].Epoch = -1;
+        }
+    }
+
     internal void CheckLevelParamsDeclared(NameId[] declared, ExprId root)
     {
         const ExprTraits relevant = ExprTraits.HasLevelParam | ExprTraits.HasLevelMVar | ExprTraits.HasMVar;
         if ((_a.Flags(root) & relevant) == 0) return;
 
-        bool reuse = _validatedLevelParams is { } prev
-            && _validatedLevelEpoch == _a.Epoch
-            && declared.AsSpan().SequenceEqual(prev);
-        if (!reuse)
+        int epoch = _a.Epoch;
+        int slotIdx = -1;
+        for (int i = 0; i < _levelCheckCache.Length; i++)
         {
-            if (_levelCheckSeen.Slots > LevelSubstMemoRetainedSlots) _levelCheckSeen = new TraversalMemo();
-            _levelCheckSeen.Clear();
-            if (_levelCheckSeenLevels.Count > LevelSubstMemoRetainedSlots) _levelCheckSeenLevels = [];
-            else _levelCheckSeenLevels.Clear();
-            _validatedLevelParams = null;
+            if (_levelCheckCache[i].Epoch == epoch
+                && _levelCheckCache[i].Params is { } prev
+                && declared.AsSpan().SequenceEqual(prev))
+            {
+                slotIdx = i;
+                break;
+            }
         }
-        else if (_levelCheckSeen.TryGetValue(root, 0, out _))
+
+        bool reuse = slotIdx >= 0;
+        if (reuse)
         {
-            return;
+            if (_levelCheckCache[slotIdx].Seen.TryGetValue(root, 0, out _))
+                return;
         }
+        else
+        {
+            slotIdx = _levelCheckNextSlot;
+            _levelCheckNextSlot = (slotIdx + 1) & (LevelCheckCacheSlots - 1);
+            ref LevelCheckSlot slot = ref _levelCheckCache[slotIdx];
+            if (slot.Seen.Slots > LevelSubstMemoRetainedSlots) slot.Seen = new TraversalMemo();
+            slot.Seen.Clear();
+            if (slot.SeenLevels.Count > LevelSubstMemoRetainedSlots) slot.SeenLevels = [];
+            else slot.SeenLevels.Clear();
+            slot.Params = null;
+            slot.Epoch = -1;
+        }
+
+        TraversalMemo seen = _levelCheckCache[slotIdx].Seen;
+        HashSet<int> seenLevels = _levelCheckCache[slotIdx].SeenLevels;
 
         if (_levelCheckStack.EnsureCapacity(0) > LevelSubstMemoRetainedSlots) _levelCheckStack = new Stack<ExprId>();
         Stack<ExprId> stack = _levelCheckStack;
@@ -2301,17 +2357,17 @@ public sealed partial class TypeChecker
                 ExprId e = stack.Pop();
                 ref readonly Node node = ref _a[e];
                 if ((node.Flags & relevant) == 0) continue;
-                if (_levelCheckSeen.TryGetValue(e, 0, out _)) continue;
-                _levelCheckSeen.Set(e, 0, e);
+                if (seen.TryGetValue(e, 0, out _)) continue;
+                seen.Set(e, 0, e);
 
                 switch (node.Tag)
                 {
                     case ExprKind.Sort:
-                        CheckLevelDeclared(declared, new LevelId((int)node.A), _levelCheckSeenLevels);
+                        CheckLevelDeclared(declared, new LevelId((int)node.A), seenLevels);
                         break;
                     case ExprKind.Const:
                         foreach (LevelId level in _a.ConstLevels(e))
-                            CheckLevelDeclared(declared, level, _levelCheckSeenLevels);
+                            CheckLevelDeclared(declared, level, seenLevels);
                         break;
                     case ExprKind.App:
                         stack.Push(new ExprId(node.A));
@@ -2338,26 +2394,24 @@ public sealed partial class TypeChecker
         catch
         {
             // Never retain partially checked subtrees from a failing declaration.
-            _levelCheckSeen.Clear();
-            _levelCheckSeenLevels.Clear();
-            _validatedLevelParams = null;
-            _validatedLevelEpoch = -1;
+            seen.Clear();
+            seenLevels.Clear();
+            _levelCheckCache[slotIdx].Params = null;
+            _levelCheckCache[slotIdx].Epoch = -1;
             throw;
         }
 
         if (!reuse)
         {
-            _validatedLevelParams = declared.Length == 0 ? [] : (NameId[])declared.Clone();
-            _validatedLevelEpoch = _a.Epoch;
+            _levelCheckCache[slotIdx].Params = declared.Length == 0 ? [] : (NameId[])declared.Clone();
+            _levelCheckCache[slotIdx].Epoch = epoch;
         }
     }
 
-    private TraversalMemo _levelCheckSeen = new();
-    private HashSet<int> _levelCheckSeenLevels = [];
+    private LevelCheckSlot[] _levelCheckCache = NewLevelCheckCache();
+    private int _levelCheckNextSlot;
     private Stack<ExprId> _levelCheckStack = new();
     private Stack<LevelId> _levelCheckLevelStack = new();
-    private NameId[]? _validatedLevelParams;
-    private int _validatedLevelEpoch = -1;
 
     private void CheckLevelDeclared(NameId[] declared, LevelId root, HashSet<int> seen)
     {
