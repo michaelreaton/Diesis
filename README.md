@@ -97,11 +97,11 @@ load average was between 20 and 250 during those days, so the times are upper bo
 Inputs are exports of Lean 4.36.0 libraries made with `lean4export` 3.1.0, built with the Lean
 Kernel Arena's own tooling and byte-identical to the exports the Arena publishes. The kernel
 measured is commit `27e5565`, on one thread, unless a line says otherwise; the pinned runs of
-12 and 13 December are of `2649334` and `024ca3c`, as each line says. The record of how the numbers moved
+12 and 13 December are of `2649334`, `024ca3c` and `2847a38`, as each line says. The record of how the numbers moved
 during the week, and why, is in [docs/performance.md](docs/performance.md) and
 [docs/findings.md](docs/findings.md).
 
-**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 994 passed, 0 failed, at `024ca3c`.
+**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 1,013 passed, 0 failed, at `2847a38`.
 Among them, seeded random terms are put to the kernel and to the reference checker, about 5,800
 cases in the normal run; the two also agreed on every case at 20 times that size.
 
@@ -127,7 +127,7 @@ Diesis did neither on any test. How the row was obtained:
 
 - The 270 small tests were run at `2e000c7` through the Arena's own harness (`lka.py`), which gives
   each test its own time limit, again at `8ee409a` and at `b75b20b` with a flat limit of 180
-  seconds, at `27e5565` with a flat limit of 600 seconds, and at `ffe132f`, `2649334` and `024ca3c` with a
+  seconds, at `27e5565` with a flat limit of 600 seconds, and at `ffe132f`, `2649334`, `024ca3c` and `2847a38` with a
   flat limit of 900 seconds, each once on one thread and once with `DIESIS_JOBS=4`; every test ended with the same
   status each time.
 - The two tests Diesis does not finish are `corner-cases/eta-struct-major-no-whnf` and
@@ -205,6 +205,15 @@ one thread on the same eight processors took 3,900; on sixteen with sixteen thre
 At `2649334`, before the closure machine and the lazy type checks, one processor took 1,414 to
 1,654 seconds in four runs. Reading the file, 85 to 306 seconds in these runs, is done on one
 thread in every shape.
+
+At `2847a38` (memo tables and node blocks kept between runs of declarations, and the collector
+settings below) every library and `mathlib` were checked again here, on one thread and on eight,
+and accepted with the same counts. The load average was above 580 during that check, so no time
+from it is quoted. The speed work's pinned pairs for those changes, on a host as loaded: `mathlib`
+on eight threads 364, 317, 348 and 280 seconds before and 329, 318, 323 and 272 after, and on one
+thread a peak memory of 5.2 GiB where it was 6.7. The driver now runs the .NET server collector
+without dynamic adaptation and with a young generation of 32 MB a heap; on eight threads the
+small libraries use more memory for it (`cslib` 2.1 to 2.4 GiB in the speed work's runs).
 
 Runs on several threads made before 12 December's correction were not confined: the restriction
 asked for (`AllowedCPUs` on a user unit) does not take effect on this machine, so their threads
@@ -310,9 +319,20 @@ has not had an independent review.
   can be turned off (`DIESIS_EARLY_ARGUMENT_STEPS=0`, `DIESIS_SCOPEDLOCALS=0`,
   `DIESIS_RUN_TERMS=0`); the closure machine and the lazy type checks cannot. Several measured
   numbers steer how much work is saved and bound nothing that can be checked: 131,072 steps of
-  early comparison per declaration, 1,048,576 terms kept by a run of declarations, and the ones
+  early comparison per declaration, 1,048,576 terms kept by a run of declarations, the ones
   behind `DIESIS_POLY_CACHE`, `DIESIS_FORK_CHUNK` and `DIESIS_FORK_RUN_TERMS`
-  ([docs/design.md](docs/design.md), section 5).
+  ([docs/design.md](docs/design.md), section 5), and the collector's young generation of 32 MB a
+  heap.
+- The reference checker has not re-checked a whole library. With `DIESIS_CROSSCHECK` it re-checks
+  every admitted constant after the run; on `init`, `std`, `con-leche` and `reachability` no
+  constant differed before the runs were stopped, and none of the runs finished: a single
+  constant can take the naive checker hours (`Char.ofNatAux` ran 7,968 seconds), since it has no
+  arithmetic on numerals. So the new reduction and inference code has the unit tests, the
+  randomized comparison on generated terms, the Arena tests and the libraries' unchanged
+  verdicts behind it, and no second kernel's verdict on a library.
+- One test, `SubstTests.Warm_two_argument_instantiation_has_no_argument_allocation`, failed about
+  once in ten full runs of the suite during the speed work and passed otherwise. The cause is not
+  confirmed and it is not repaired.
 - Nothing here was run on the Arena's runner or in its build environment.
 - Checking is single-threaded unless `--jobs N` is given, and the whole export is held in memory.
   With `--jobs` only the accepted verdict comes from the threads; anything else is checked again
