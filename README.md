@@ -96,12 +96,12 @@ Measured on 11 and 12 December 2026 on Linux x86-64 with .NET SDK 11.0.100, on a
 load average was between 20 and 250 during those days, so the times are upper bounds and not benchmarks.
 Inputs are exports of Lean 4.36.0 libraries made with `lean4export` 3.1.0, built with the Lean
 Kernel Arena's own tooling and byte-identical to the exports the Arena publishes. The kernel
-measured is commit `27e5565`, on one thread, unless a line says otherwise; the runs on several
-threads are of `ffe132f`. The record of how the numbers moved
+measured is commit `27e5565`, on one thread, unless a line says otherwise; the pinned runs of
+12 December are of `2649334`. The record of how the numbers moved
 during the week, and why, is in [docs/performance.md](docs/performance.md) and
 [docs/findings.md](docs/findings.md).
 
-**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 920 passed, 0 failed, at `ffe132f`.
+**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 953 passed, 0 failed, at `2649334`.
 
 **Lean Kernel Arena tests.** The [Arena](https://arena.lean-lang.org/) publishes 278 tests and
 each checker's result on them. All 278 were run here. The Diesis row is this local run. It is not
@@ -125,8 +125,8 @@ Diesis did neither on any test. How the row was obtained:
 
 - The 270 small tests were run at `2e000c7` through the Arena's own harness (`lka.py`), which gives
   each test its own time limit, again at `8ee409a` and at `b75b20b` with a flat limit of 180
-  seconds, at `27e5565` with a flat limit of 600 seconds, and at `ffe132f` with a flat limit of
-  900 seconds, once on one thread and once with `DIESIS_JOBS=4`; every test ended with the same
+  seconds, at `27e5565` with a flat limit of 600 seconds, and at `ffe132f` and `2649334` with a
+  flat limit of 900 seconds, each once on one thread and once with `DIESIS_JOBS=4`; every test ended with the same
   status each time.
 - The two tests Diesis does not finish are `corner-cases/eta-struct-major-no-whnf` and
   `corner-cases/eta-struct-major-and-no-whnf`, where either answer is right. Diesis reduces a
@@ -173,29 +173,37 @@ was unchanged: 11 to 14% less on six of them, 41% less on `navier-stokes-euler`,
 At `2e000c7`, before the speed work, `mathlib` took 6,423 seconds here and `cslib` and
 `navier-stokes-euler` exceeded their limits when the machine was at its busiest.
 
-**Libraries on eight threads.** At `ffe132f` with `--jobs 8`, on 12 December 2026 at a load
-average between 196 and 213. Every one is accepted with the same counts as on one thread.
-`mathlib` ran under a 16 GB limit. None of these runs was confined to 8 processors: the
-restriction asked for (`AllowedCPUs` on a user unit) does not take effect on this machine, which
-was found afterwards, so the 8 checking threads and the garbage collector were free to use all
-64. These are therefore not measurements of the Arena's shape of 8 processors.
+**Libraries at `2649334`, pinned.** On 12 December 2026, at a load average between 110 and 262.
+Each run was confined with `taskset` before the runtime started, to one processor for one thread
+and to eight for `--jobs 8`, and the confinement was read back from `/proc`; `mathlib` also ran
+under a 16 GB limit. Every run is accepted with the same counts as at `27e5565`. The processors
+were not ours alone, so the wall clock includes waiting for other work and the processor time is
+the steadier figure.
 
-| Library | Wall clock, 8 threads | Processor time | Peak memory |
+| Library | One thread, one processor: wall / CPU | Eight threads, eight processors: wall / CPU | Peak memory, one / eight |
 |---|---|---|---|
-| `reachability` | 24 s | 67 s | 1.5 GiB |
-| `init` | 29 s | 106 s | 0.5 GiB |
-| `std` | 53 s | 167 s | 0.7 GiB |
-| `con-leche` | 57 s | 188 s | 1.1 GiB |
-| `cedar` | 51 s | 200 s | 1.0 GiB |
-| `cslib` | 209 s | 782 s | 1.9 GiB |
-| `navier-stokes-euler` | 152 s | 529 s | 1.3 GiB |
-| `mathlib` | 599 s | 2,327 s | 5.1 GiB |
+| `reachability` | 66 s / 41 s | 50 s / 48 s | 0.9 / 1.7 GiB |
+| `init` | 95 s / 59 s | 25 s / 78 s | 0.6 / 0.5 GiB |
+| `std` | 169 s / 88 s | 174 s / 147 s | 0.7 / 0.7 GiB |
+| `con-leche` | 166 s / 94 s | 116 s / 151 s | 1.1 / 0.9 GiB |
+| `cedar` | 222 s / 122 s | 124 s / 162 s | 0.9 / 1.0 GiB |
+| `cslib` | 613 s / 417 s | 216 s / 527 s | 3.6 / 1.9 GiB |
+| `navier-stokes-euler` | 325 s / 206 s | 92 s / 339 s | 2.0 / 1.3 GiB |
+| `mathlib` | 1,654 s / 1,149 s | 729 s / 1,555 s | 7.4 / 5.1 GiB |
 
-Of the 599 seconds on `mathlib`, 171 were reading the file, which is done on one thread. In the
-speed work's own pairs the same build took between 485 and 607 seconds on 8 threads, where the
-kernel of `27e5565` took 3,802 seconds on one thread beside them
-([docs/performance.md](docs/performance.md)). `init` was run five more times on 16 threads and
-gave the same counts each time.
+Beside these, `init` at `27e5565` on one processor took 154 and 153 seconds (95 and 91 seconds of
+processor time), against 95 and 91 seconds (59 and 53) at `2649334` on the same two processors
+with the sides exchanged. The speed work's own pinned runs of `mathlib` on the same day
+([docs/performance.md](docs/performance.md), last section): `27e5565`'s kernel on one processor
+4,266 seconds (3,436 of processor time); `2649334` on one processor 1,474 seconds (1,255); on
+eight processors with eight threads 743 and 1,182 seconds, the slower one with its processors
+taken by other work; on sixteen with sixteen threads 618 seconds. Reading the file, 111 to 198
+seconds in these runs, is done on one thread in every shape.
+
+Runs on several threads made before 12 December's correction were not confined: the restriction
+asked for (`AllowedCPUs` on a user unit) does not take effect on this machine, so their threads
+and the garbage collector were free to use all 64 processors. Their verdicts and counts stand;
+their times are not quoted here.
 
 On `init`, of 607 recursors 604 are the exact term the export states; on `mathlib`, 7,246 of
 7,283. The others differ in one binder annotation inside a binder's type. The cause is in the
@@ -211,13 +219,13 @@ libraries (3,507 seconds, 5.8 GiB); at `1458ac9` on 8 pinned cores under a 16 GB
 5.8); and at `b75b20b` alongside the seven other libraries (2,787 seconds, of which 152 were
 reading the file and 2,634 checking; 2,782 seconds of CPU; 5.8 GiB); and at `27e5565` alongside
 the seven other libraries at a load average near 150 (3,667 seconds, of which 268 were reading
-the file; 3,435 seconds of CPU; 6.3 GiB); and at `ffe132f` on 8 threads under a
-16 GB limit, not confined to 8 processors (599 seconds, of which 171 were reading the file; 2,327 seconds of CPU; 5.1 GiB).
+the file; 3,435 seconds of CPU; 6.3 GiB); and at `2649334`, pinned, on one processor (1,654 seconds; 1,149 of CPU; 7.4 GiB) and on eight
+with eight threads (729 seconds, of which 192 were reading the file; 1,555 of CPU; 5.1 GiB), both
+under a 16 GB limit.
 Each checked 714,712
 definitions, theorems and opaque constants, 4 axioms and 7,162 inductive declarations, with 0
 failures and 0 undecided. The slowest declaration, `AlgebraicGeometry.Proj.awayι_comp_map`, took
-47 seconds at `b75b20b` and 104 at `27e5565` under the heavier load; at `ffe132f` no
-declaration took more than 15 seconds. Runs earlier in the same
+47 seconds at `b75b20b` and 104 at `27e5565` under the heavier load. Runs earlier in the same
 week were rejected: until `2e000c7` the checks on inductive types refused valid declarations whose
 indices sit behind a definition (43 root failures at `b34260c`).
 
@@ -277,18 +285,22 @@ has not had an independent review.
 
 **Not done or not measured.**
 
-- Speed. Every library fits the Arena's limit on this machine. On one thread at `27e5565` the
-  least room is on `mathlib` (3,667 of 4,120 seconds at a load average near 150; 2,787 at a load
-  near 40), and across the two runs Diesis took between 0.8 and 1.9 times the time Lean's kernel
-  takes on the Arena's runner, on a different and busier machine. On eight threads at `ffe132f`
-  `mathlib` took 599 seconds at a load near 200. Several checkers on the Arena check `mathlib` in
-  under ten minutes on its runner; Diesis has not been timed there or on a quiet machine.
-- Checking on several threads and the comparison of arguments ahead of Lean's order of rules
-  (both from 12 December 2026) have been tested by their author and read during merging, which
-  found one fault, since repaired: a file that must be rejected could run without end on several
-  threads. They have not had an independent review.
-- Nothing here was run on the Arena's runner or in its build environment, and no run on several
-  threads has yet been confined to 8 processors, as that runner is.
+- Speed. Every library fits the Arena's limit on this machine. Pinned to one processor, `mathlib`
+  at `2649334` took 1,654 seconds here and 1,474 in the speed work's run, where the kernel of
+  `27e5565` took 4,266; on eight processors with eight threads it took 729, 743 and 1,182 seconds.
+  Lean's kernel takes 3,029 seconds on the Arena's runner, and several checkers there check
+  `mathlib` in under ten minutes; Diesis has not been timed there or on a quiet machine.
+- The changes of 12 December 2026 have been tested by their authors and read during merging, and
+  have not had an independent review: checking on several threads; the comparison of arguments
+  ahead of Lean's order of rules; a binder entered again keeping its variable; and consecutive
+  declarations keeping their terms and memos for one another. Reading and testing during the
+  merges found two faults in the first, since repaired: a file that must be rejected could run
+  without end on several threads, and a lookup in a frozen term table could miss a term. Each of
+  the last three can be turned off (`DIESIS_EARLY_ARGUMENT_STEPS=0`, `DIESIS_SCOPEDLOCALS=0`,
+  `DIESIS_RUN_TERMS=0`), and two carry a measured number that steers work and bounds nothing that
+  can be checked: 131,072 steps of early comparison per declaration and 1,048,576 terms kept by a
+  run of declarations.
+- Nothing here was run on the Arena's runner or in its build environment.
 - Checking is single-threaded unless `--jobs N` is given, and the whole export is held in memory.
   With `--jobs` only the accepted verdict comes from the threads; anything else is checked again
   on one (docs/design.md, section 11). Reading the file is single-threaded either way.
