@@ -749,9 +749,12 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
     /// Admits the declarations one after another in one checker. Their terms are all built first,
     /// so that with runs of declarations on nothing comes between two declarations but what
     /// <paramref name="queryEvery"/> asks for: every so many declarations, questions put to the
-    /// checker from outside, which end the open run.
+    /// checker from outside, which end the open run; and, with <paramref name="recheck"/>, after
+    /// each declaration admitted, the reference re-checking it, which makes terms above the run's
+    /// and gives them back (<see cref="Ref.RefChecker.Recheck"/>), so that the next declaration
+    /// is checked in ids the reference has used.
     /// </summary>
-    private static bool[] AdmitInSequence(DiffWorld w, PlannedDecl[] plan, int queryEvery)
+    private static bool[] AdmitInSequence(DiffWorld w, PlannedDecl[] plan, int queryEvery, bool recheck = false)
     {
         var types = new ExprId[plan.Length];
         var values = new ExprId[plan.Length];
@@ -774,6 +777,16 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
             }
 
             admitted[i] = ProductionAdmits(w, plan[i], types[i], values[i]);
+
+            if (recheck && admitted[i])
+            {
+                int count = w.Arena.Count;
+                try { w.Ref.Recheck(w.Env.Get(w.Name(plan[i].Name))); }
+                catch (TypeCheckException) { }
+                if (w.Arena.Count != count)
+                    throw new InvalidOperationException(
+                        $"The reference's re-check of declaration {i} left {w.Arena.Count - count} terms in the arena.");
+            }
         }
 
         return admitted;
@@ -1141,7 +1154,9 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
     /// <see cref="TypeChecker.AddDeclaration"/>: the production checker's verdict is the
     /// reference's, and it is the same whether the declarations are checked in one checker that
     /// keeps what it learned across them (runs of declarations on), in one that keeps nothing,
-    /// in one whose runs are cut short by questions from outside, or each in a checker of its own.
+    /// in one whose runs are cut short by questions from outside, in one where the reference
+    /// re-checks each declaration as soon as it is admitted and gives back the terms it made, or
+    /// each in a checker of its own.
     /// </summary>
     [Fact]
     public void Declarations_are_admitted_or_rejected_alike_whatever_the_checker_remembers()
@@ -1190,6 +1205,9 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
         // One with runs on, cut short by questions from outside.
         bool[] interrupted = AdmitInSequence(NewWorld(runTerms: 1 << 20), plan, queryEvery: 3);
 
+        // One with runs on, and the reference re-checking each declaration once it is admitted.
+        bool[] rechecked = AdmitInSequence(NewWorld(runTerms: 1 << 20), plan, queryEvery: 0, recheck: true);
+
         // One that keeps nothing from one declaration to the next, with the reference asked
         // about each declaration in the environment it is about to be added to.
         var forgetting = NewWorld(runTerms: 0);
@@ -1224,7 +1242,7 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
         {
             PlannedDecl decl = plan[i];
             bool same = kept[i] == reference[i] && interrupted[i] == reference[i]
-                && forgot[i] == reference[i] && alone[i] == reference[i];
+                && rechecked[i] == reference[i] && forgot[i] == reference[i] && alone[i] == reference[i];
             string origin = decl.Mutation is null ? "as generated" : "mutated";
             if (same && (reference[i] || decl.Mutation is not null))
             {
@@ -1236,6 +1254,7 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
                 ? $"declaration {i} is well typed by construction and every checker rejects it"
                 : $"declaration {i}: the reference {Verdict(reference[i])} it; the production checker {Verdict(kept[i])} it "
                   + $"with runs of declarations kept, {Verdict(interrupted[i])} it with runs cut short, "
+                  + $"{Verdict(rechecked[i])} it with the reference re-checking in between, "
                   + $"{Verdict(forgot[i])} it keeping nothing, {Verdict(alone[i])} it in a checker of its own";
             run.Fail(index, what,
                 ("declaration", $"{decl.Kind} {decl.Name}.{{{string.Join(", ", decl.LevelParams)}}}"),
