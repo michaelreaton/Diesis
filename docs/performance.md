@@ -2480,3 +2480,70 @@ A further test exercises two reservations followed by freezing, reading an appli
 through the shared table and recycling the private slots for the next fork. It passed
 with the retained code. Dropping offset 2 during rehashing in a scratch build made the
 fork return private id 256 in place of shared id 2.
+
+## 13 December 2026 — the cross-check, with the reference's terms given back
+
+`DIESIS_CROSSCHECK` re-checks every admitted constant with the reference checker after the
+check. It had never finished a library: on `Init` the reference phase stopped out of memory at
+37.7 GB under a 48 GB limit, on `reachability` at about 18 GB under 24 GB. A counter added to a
+copy of the driver showed why. After 1,000 constants the arena held 7.67 M terms against 6.14 M
+loaded, and the reference's list of free variables 106,112 entries, never emptied. Then
+`Nat.gcd_rec` added 13.6 M terms and `Lean.Omega.IntList.dot_mod_gcd_left` alone 132.7 M in
+470 s, and none was ever given back. `RefChecker.Recheck` now marks the arena on entry and rolls
+back to the mark on exit, and forgets the free variables it opened (design, section 6).
+
+The runs below are of `024ca3c`'s production kernel with the reference changes applied, one
+checking thread (`DIESIS_JOBS=1`), one CPU of 17–20 each, memory on node 1, a 48 GB limit.
+The production part of each printed the same counts as the reference runs of the same inputs,
+and `Init` without `DIESIS_CROSSCHECK` the same lines and verdict, in 63 s and 472,624 kB peak.
+
+A copy that forced a full collection every minute measured what is live. After
+`_private.Init.Prelude.0.isValidChar_UInt32` (222 M terms, 7.7 GB of tables while it ran) the
+first full collection left 771 MB, so between constants the reference phase is back near the
+production run's memory. The resident size of a run is the high-water mark of its largest
+constant: the server collector keeps what it has once committed.
+
+Every library begins with constants of `Init`, though not in the same order:
+
+| Input | Constants | Agreed | Differed | Stopped | Unfinished when the run was stopped from outside | CPU s | Peak RSS GiB |
+|---|---:|---:|---:|---:|---|---:|---:|
+| `Init` | 59,979 | at least 1,550 | 0 | 1 | a constant after index 1,551, for 70 minutes | 11,207 | 35.8 |
+| `std` | 103,885 | at least 848 | 0 | 0 | a constant after index 848 | 1,655 | 20.1 |
+| `con-leche` | 38,246 | at least 979 | 0 | 0 | a constant after index 979 | 1,077 | 14.2 |
+| `reachability` | 4,846 | at least 1,620 | 0 | 0 | a constant after index 1,620 | 1,872 | 18.2 |
+
+A count of at least so many is the index of the last constant named as slow, the
+`isValidChar_UInt32` re-check, with no disagreement or stop printed after it; on `Init` the
+instrumented copy named the next two constants, and the run printed the stop of the second. A
+second `reachability` run, stopped in the same place, had 1,660 s and 15.1 GiB. CPU includes the
+production check (53 s on `Init`). The re-checks of ten seconds or more before the stop were
+`isValidChar_UInt32` in all four (360–429 s, 103 M steps); on `Init` and `reachability`
+`Nat.gcd_rec` (50 and 91 s, 132 and 278 M steps), `Int.add_mul_ediv_right` (11 s) and
+`dot_mod_gcd_left` (426 and 442 s, 1.16 and 1.24 G steps), and on `reachability` two more of
+`Lean.Omega` (11 and 32 s); on `std` and `con-leche` `Nat.bitwise._unary.eq_def` (16 and 13 s).
+`std`, `con-leche` and `reachability` were stopped from outside to keep node 1's memory for
+`Init`, each in a constant it had not finished.
+
+The one stopped is `Char.ofNatAux`, index 1,551 of `Init`. It ran for 7,968 s and 8.13 G steps
+until the arena's two intern tables together reached the largest array the runtime allows, and
+was counted as stopped, as such a constant always was: the arena's capacity exception is a budget
+exception, and the rollback after it gave the terms back. Its live terms grew with its steps
+throughout. The copy that forced collections, limited to 24 GB, ran out of memory in it after
+1,220 s, 2.82 G steps and 377 M terms (13.9 GB live). The reference has no arithmetic, a numeral
+meets an application one constructor at a time, and equating `2^k` with a product of two
+`2^(k/2)` took it 6,585, 25,961 and 103,113 steps and made 1,784, 6,632 and 25,544 terms for
+k = 8, 10 and 12, about 25 steps and 6 terms per unit of the number. That this is where
+`Char.ofNatAux`, typed through `isValidChar_UInt32` and so a bound by `UInt32.size`, spends its
+steps is likely and not traced.
+
+So the cross-check now runs: nothing accumulates from one constant to the next, and what it
+re-checked agreed. What stops it from covering a library is time, and the memory of single
+constants. Of `Init`'s first 1,551 constants the first 1,000 took 1.3 s; of the reference
+phase's 13,180 s of wall time, about 13,000 went to `Nat.gcd_rec`, `dot_mod_gcd_left`,
+`isValidChar_UInt32`, `Char.ofNatAux` and the unfinished constant after it. `cslib`, `cedar`,
+`navier-stokes-euler` and the Mathlib prefix were not run: they begin with the same constants,
+and two such runs at a time were what node 1's memory allowed.
+
+With lets at the head of an application now made by the generator everywhere, the randomized
+comparison passed at its default size, at `DIESIS_DIFFERENTIAL_SCALE=20`, and on seeds 12345,
+0xBEEF0001 and 987654321 (at scale 5), with no disagreement.
