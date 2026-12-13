@@ -346,7 +346,15 @@ arena, so arena `ExprId`s stay live while constant definitions may change on a l
   `declared`) and never reads `_env` or any constant declaration. Because `Withdraw` neither
   mutates nor reuses arena ids, entries remain valid across `Withdraw`; any exception invalidates
   the active slot, any arena rollback advances `_a.Epoch` (invalidating all slots), and
-  `TakeStorageOf` clears every slot and resets `Params = null, Epoch = -1`.
+  `TakeStorageOf` clears every slot and resets `Params = null, Epoch = -1`. The subterms visited
+  are in one table for all eight slots (`_levelCheckSeen`), each under the number its slot was
+  given when the list took it. A number is given out once: a slot that is taken by another list
+  gets a new one, and a slot made invalid is never looked up, so what was recorded under a
+  number can be found only while the slot that holds the number is valid for the same list and
+  the same epoch. `DiscardAllTermCaches` empties the table and starts the numbers again, after
+  making every slot invalid; so does running out of numbers. (Each slot had a table of its own
+  until December 2026. A slot's use varies from a handful of subterms to most of a run's, and a
+  table sized by one use was wrong for the next; the sum over the slots is steady.)
 - All call-scoped stacks and scratch buffers (`_matchStack`, `_matchSeen`, `_bidirArgBuf`,
   `_argStack`, `_envFrames`, `_envVals`, `_lEnvs`, `_lArgs`, `_iotaScratch`, `_fvarTypes`,
   `_revArgs`, `_levelCheckLevelStack`) are restored/cleared in `finally` before returning to the
@@ -590,7 +598,13 @@ counted (`TypeChecker.MayClearInPlace`): each entry emptied out of any of a chec
 for sixteen bucket slots cleared; a table of more than 16,384 slots (131,072 in a worker that
 checks in runs) is cleared in place while that account covers it and replaced when it does not;
 a smaller one is always cleared in place, and an empty one is left alone. The slots cleared in
-large tables are thus never more than sixteen for each entry the memos have held.
+large tables are thus never more than sixteen for each entry the memos have held. The tables
+emptied by stamp (`TraversalMemo`: universe substitution, the visited subterms of the
+universe-parameter check, the constants a term names) cost nothing to empty, and what is
+weighed for them is the use of a table that is too large: a period, between two of its owner's
+boundaries, that filled a thirty-second of the slots needed the table; the entries recorded in
+other periods are counted, and when they come to as many as the table has slots it is replaced
+by the smallest (`TraversalMemo.EmptyAndTrim`).
 
 ## 4. Inductive types
 

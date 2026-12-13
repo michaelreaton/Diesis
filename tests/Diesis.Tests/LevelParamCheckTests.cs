@@ -118,4 +118,69 @@ public sealed class LevelParamCheckTests
 
         Assert.Throws<TypeCheckException>(() => _tc.CheckLevelParamsDeclared([N("u")], invalid));
     }
+
+    /// <summary>
+    /// More lists than there are slots: the first list loses its slot to a later one. What it
+    /// had visited must not pass to the list that took the slot, nor be trusted when it
+    /// returns, and each later list is still held to its own parameters.
+    /// </summary>
+    [Fact]
+    public void A_list_that_takes_another_lists_slot_does_not_inherit_what_that_list_visited()
+    {
+        ExprId term = Nested(_levels.Param(N("u")));
+        _tc.CheckLevelParamsDeclared([N("u")], term);
+
+        var others = new NameId[9];
+        for (int i = 0; i < others.Length; i++)
+        {
+            others[i] = N("p" + i);
+            _tc.CheckLevelParamsDeclared([others[i]], Nested(_levels.Param(others[i])));
+        }
+
+        // Whichever of them now sits where [u] was, none may find u's term already visited.
+        foreach (NameId other in others)
+            Assert.Throws<TypeCheckException>(() => _tc.CheckLevelParamsDeclared([other], term));
+
+        Assert.Throws<TypeCheckException>(
+            () => _tc.CheckLevelParamsDeclared([N("u")], Nested(_levels.Param(others[0]))));
+        _tc.CheckLevelParamsDeclared([N("u")], term);
+    }
+
+    /// <summary>
+    /// Emptying the memos starts the numbering of the lists again. The first list after it
+    /// gets the number the first list before it had, so the table they share has to be empty.
+    /// </summary>
+    [Fact]
+    public void After_the_memos_are_emptied_no_list_finds_what_an_earlier_one_visited()
+    {
+        ExprId term = Nested(_levels.Param(N("u")));
+        _tc.CheckLevelParamsDeclared([N("u")], term);
+
+        System.Reflection.MethodInfo discard = typeof(TypeChecker).GetMethod(
+            "DiscardAllTermCaches", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("DiscardAllTermCaches method is missing.");
+        discard.Invoke(_tc, null);
+
+        Assert.Throws<TypeCheckException>(() => _tc.CheckLevelParamsDeclared([N("v")], term));
+        _tc.CheckLevelParamsDeclared([N("u")], term);
+    }
+
+    /// <summary>
+    /// Two lists that both hold a slot keep what they visited in the one table. A term one of
+    /// them has walked must still be walked for the other: the lookup that lets a remembered
+    /// list pass a whole term over has to ask under that list's own number, not under another
+    /// list's and not under the last one issued.
+    /// </summary>
+    [Fact]
+    public void Two_lists_remembered_at_once_do_not_find_each_others_terms()
+    {
+        ExprId underU = Nested(_levels.Param(N("u")));
+        ExprId underV = Nested(_levels.Param(N("v")));
+        _tc.CheckLevelParamsDeclared([N("u")], underU);
+        _tc.CheckLevelParamsDeclared([N("v")], underV);
+
+        // Both lists are remembered, so each check below begins with the lookup of the whole term.
+        Assert.Throws<TypeCheckException>(() => _tc.CheckLevelParamsDeclared([N("v")], underU));
+        Assert.Throws<TypeCheckException>(() => _tc.CheckLevelParamsDeclared([N("u")], underV));
+    }
 }
