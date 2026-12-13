@@ -54,8 +54,16 @@ public sealed partial class TypeChecker
     /// <summary>Whether this checker is a fork, which checks registered declarations only.</summary>
     private readonly bool _isFork;
 
-    /// <summary>For a fork, which freeze of the environment it was made in (<see cref="Env.Freezes"/>).</summary>
-    private readonly long _forkedInFreeze;
+    /// <summary>For a fork, which freeze of the environment it was made in (<see cref="Env.Freezes"/>),
+    /// or -1 once its empty storage has been given to a later fork.</summary>
+    private long _forkedInFreeze;
+
+    /// <summary>Whether a fork has given up its empty storage to a later fork and may no longer be used.</summary>
+    private bool _spent;
+
+    /// <summary>Order and trusted-builtin mask of the last accepted declaration checked by this fork.</summary>
+    private int _lastForkOrder = -1;
+    private uint _lastForkBuiltinsMask;
 
     /// <summary>
     /// The order of the declaration a fork is checking. A constant with this order or a
@@ -164,8 +172,22 @@ public sealed partial class TypeChecker
         if (changed) RefreshTrustedBuiltins();
     }
 
+    private uint BuiltinsMaskAsOf(int order)
+    {
+        uint mask = 0;
+        for (int b = 0; b < BuiltinCount; b++)
+            if (_validatedAt[b] <= order) mask |= 1u << b;
+        return mask;
+    }
+
     /// <summary>
-    /// Enters a declaration into the environment without checking it, for
+    /// Closes any open fork run and rolls back its scratch before the parent arena and environment
+    /// are thawed at the end of a parallel round.
+    /// </summary>
+    public void FinishFork()
+    {
+        if (_isFork && _runIdle) EndRun();
+    }
     /// <see cref="CheckRegistered"/> to check later, on any thread.
     /// </summary>
     /// <remarks>
@@ -399,7 +421,7 @@ public sealed partial class TypeChecker
     public void CheckRegistered(ConstantInfo info)
     {
         ArgumentNullException.ThrowIfNull(info);
-        if (_runIdle) EndRun();
+        if (!_isFork && _runIdle) EndRun();
         if (!ReferenceEquals(_env.Find(info.Name), info))
             throw new InvalidOperationException($"Constant #{info.Name.Value} is not registered in this environment.");
         if (_checkState is not { } state || info.Order >= state.Length || state[info.Order] != StateScheduled)
@@ -440,31 +462,115 @@ public sealed partial class TypeChecker
 
     private void CheckRegisteredAsOfItsPlace(ConstantInfo info)
     {
+        if (!_isFork)
+        {
+            ViewAsOf(info.Order);
+            ResetFuel(FuelPerDeclaration);
+            CheckNoDuplicateLevelParams(info.LevelParams);
+            CheckLevelParamsDeclared(info.LevelParams, info.Type);
+            if (info.Value is { } declaredValue)
+                CheckLevelParamsDeclared(info.LevelParams, declaredValue);
+
+            RequireDeclaredBefore(info.Order, info.Type);
+            if (info.Value is { } namedValue)
+                RequireDeclaredBefore(info.Order, namedValue);
+
+            ExprArena.ArenaMark mark = _a.Mark();
+            long aTotal = GC.GetAllocatedBytesForCurrentThread();
+            try
+            {
+                CheckTypeAndValue(info.Kind, info.Name, info.Type, info.Value);
+                RecordAcceptedWork(info.Name);
+            }
+            finally
+            {
+                long aR = GC.GetAllocatedBytesForCurrentThread();
+                DiscardAllTermCaches();
+                _a.RollbackTo(mark);
+                AllocRollback += GC.GetAllocatedBytesForCurrentThread() - aR;
+                AllocAddDeclaration += GC.GetAllocatedBytesForCurrentThread() - aTotal;
+            }
+            return;
+        }
+
+        uint builtinsMask = BuiltinsMaskAsOf(info.Order);
+        bool orderAdvances = info.Order > _lastForkOrder && builtinsMask == _lastForkBuiltinsMask;
+        bool canContinue = _runIdle && ForkRunTerms > 0 && RollbackScratchPerDeclaration
+            && orderAdvances && ArenaIsAsTheRunLeftIt();
+
+        if (!canContinue)
+        {
+            if (_runIdle) EndRun();
+            if (!orderAdvances && _lastForkOrder >= 0) DropKeptCaches();
+        }
+
         ViewAsOf(info.Order);
         ResetFuel(FuelPerDeclaration);
-        CheckNoDuplicateLevelParams(info.LevelParams);
-        CheckLevelParamsDeclared(info.LevelParams, info.Type);
-        if (info.Value is { } declaredValue)
-            CheckLevelParamsDeclared(info.LevelParams, declaredValue);
+        try
+        {
+            CheckNoDuplicateLevelParams(info.LevelParams);
+            CheckLevelParamsDeclared(info.LevelParams, info.Type);
+            if (info.Value is { } declaredValue)
+                CheckLevelParamsDeclared(info.LevelParams, declaredValue);
 
-        RequireDeclaredBefore(info.Order, info.Type);
-        if (info.Value is { } namedValue)
-            RequireDeclaredBefore(info.Order, namedValue);
+            RequireDeclaredBefore(info.Order, info.Type);
+            if (info.Value is { } namedValue)
+                RequireDeclaredBefore(info.Order, namedValue);
+        }
+        catch
+        {
+            if (_runIdle) EndRun();
+            throw;
+        }
 
-        ExprArena.ArenaMark mark = _a.Mark();
-        long aTotal = GC.GetAllocatedBytesForCurrentThread();
+        _absentRead = false;
+        ExprArena.ArenaMark forkMark;
+        if (canContinue)
+        {
+            _runIdle = false;
+            _inRun = true;
+            // Isolate negative definitional-equality entries and early-argument step budgets per
+            // declaration, matching InvalidateEnvironmentCaches on the single-threaded run path.
+            _declaration++;
+            EmptySet(ref _argumentFailures);
+            _earlyStepsSpent = 0;
+            DeclarationsContinuingARun++;
+            forkMark = _runMark;
+        }
+        else
+        {
+            bool mayKeep = ForkRunTerms > 0 && RollbackScratchPerDeclaration;
+            if (mayKeep) DiscardAllTermCaches();
+            forkMark = _a.Mark();
+            _inRun = mayKeep;
+            if (mayKeep) RunsOfDeclarations++;
+        }
+
+        bool keep = false;
+        long forkAllocTotal = GC.GetAllocatedBytesForCurrentThread();
         try
         {
             CheckTypeAndValue(info.Kind, info.Name, info.Type, info.Value);
             RecordAcceptedWork(info.Name);
+            _lastForkOrder = info.Order;
+            _lastForkBuiltinsMask = builtinsMask;
+            keep = _inRun && !_absentRead && _a.Count - forkMark.Nodes <= ForkRunTerms;
         }
         finally
         {
+            _inRun = false;
             long aR = GC.GetAllocatedBytesForCurrentThread();
-            DiscardAllTermCaches();
-            _a.RollbackTo(mark);
-            AllocRollback += GC.GetAllocatedBytesForCurrentThread() - aR;
-            AllocAddDeclaration += GC.GetAllocatedBytesForCurrentThread() - aTotal;
+            if (keep)
+            {
+                LeaveRunIdle(forkMark);
+            }
+            else
+            {
+                DiscardAllTermCaches();
+                _a.RollbackTo(forkMark);
+                AllocRollback += GC.GetAllocatedBytesForCurrentThread() - aR;
+            }
+            AllocAddDeclaration += GC.GetAllocatedBytesForCurrentThread() - forkAllocTotal;
         }
     }
 
@@ -554,7 +660,7 @@ public sealed partial class TypeChecker
     /// freezes the environment and the arena before the first fork and uses this checker
     /// again only after the last thread using a fork has ended.
     /// </remarks>
-    public TypeChecker Fork(ExprArena arena, CheckCancellation? cancellation = null)
+    public TypeChecker Fork(ExprArena arena, CheckCancellation? cancellation = null, TypeChecker? spent = null)
     {
         ArgumentNullException.ThrowIfNull(arena);
         if (_runIdle) EndRun();
@@ -566,7 +672,88 @@ public sealed partial class TypeChecker
                 "A checker with a resource budget cannot be forked: the budget is not shared between threads.");
         if (_openAdmissions != 0)
             throw new InvalidOperationException("A checker cannot be forked while an admission is open.");
-        return new TypeChecker(this, arena, cancellation);
+        if (spent is not null && (!spent._isFork || spent._spent))
+            throw new ArgumentException(
+                "Only a fork that has not already given up its storage can be reused.",
+                nameof(spent));
+        var fork = new TypeChecker(this, arena, cancellation);
+        if (spent is not null) fork.TakeStorageOf(spent);
+        return fork;
+    }
+
+    /// <summary>
+    /// Clears and takes the empty backing arrays and memo containers of a finished fork from an
+    /// earlier round so repeated rounds do not reallocate Gen 2 dictionaries, sets and stacks.
+    /// Zero cached answers cross rounds, and the spent fork is permanently disabled.
+    /// </summary>
+    private void TakeStorageOf(TypeChecker spent)
+    {
+        spent.FinishFork();
+        spent.DiscardAllTermCaches();
+        spent.DropKeptCaches();
+
+        if (spent._levelCheckSeen.Slots > LevelSubstMemoRetainedSlots) spent._levelCheckSeen = new TraversalMemo();
+        else spent._levelCheckSeen.Clear();
+        if (spent._levelCheckSeenLevels.Count > LevelSubstMemoRetainedSlots) spent._levelCheckSeenLevels = [];
+        else spent._levelCheckSeenLevels.Clear();
+        if (spent._levelCheckStack.EnsureCapacity(0) > LevelSubstMemoRetainedSlots) spent._levelCheckStack = new Stack<ExprId>();
+        else spent._levelCheckStack.Clear();
+        if (spent._levelCheckLevelStack.EnsureCapacity(0) > LevelSubstMemoRetainedSlots) spent._levelCheckLevelStack = new Stack<LevelId>();
+        else spent._levelCheckLevelStack.Clear();
+        if (spent._referenceSeen.Slots > LevelSubstMemoRetainedSlots) spent._referenceSeen = new TraversalMemo();
+        else spent._referenceSeen.Clear();
+        if (spent._referenceStack.EnsureCapacity(0) > LevelSubstMemoRetainedSlots) spent._referenceStack = new Stack<ExprId>();
+        else spent._referenceStack.Clear();
+        spent._revArgs.Clear();
+        if (spent._revArgs.Capacity > LocalContextTrimThreshold)
+            spent._revArgs.Capacity = LocalContextRetentionLimit;
+
+        _inferCache = spent._inferCache; spent._inferCache = [];
+        _whnfCache = spent._whnfCache; spent._whnfCache = [];
+        _whnfCoreCache = spent._whnfCoreCache; spent._whnfCoreCache = [];
+        _defEqCache = spent._defEqCache; spent._defEqCache = [];
+        _inferOnlyCache = spent._inferOnlyCache; spent._inferOnlyCache = [];
+        _constLevelCache = spent._constLevelCache; spent._constLevelCache = [];
+        _scratchConstTypes = spent._scratchConstTypes; spent._scratchConstTypes = [];
+        _scopedLocals = spent._scopedLocals; spent._scopedLocals = [];
+        _constTypeCache = spent._constTypeCache; spent._constTypeCache = [];
+        _keptTypes = spent._keptTypes; spent._keptTypes = [];
+        _keptEqualities = spent._keptEqualities; spent._keptEqualities = [];
+
+        _argumentFailures = spent._argumentFailures; spent._argumentFailures = [];
+        _unfoldedOnce = spent._unfoldedOnce; spent._unfoldedOnce = [];
+        _projSeenOnce = spent._projSeenOnce; spent._projSeenOnce = [];
+        _verifiedTerms = spent._verifiedTerms; spent._verifiedTerms = [];
+        _constTypeSeenOnce = spent._constTypeSeenOnce; spent._constTypeSeenOnce = [];
+
+        _fvarTypes = spent._fvarTypes; spent._fvarTypes = [];
+        _revArgs = spent._revArgs; spent._revArgs = [];
+        _spineStack = spent._spineStack; spent._spineStack = [];
+
+        _levelSubstMemo = spent._levelSubstMemo; spent._levelSubstMemo = new TraversalMemo();
+        _levelCheckSeen = spent._levelCheckSeen; spent._levelCheckSeen = new TraversalMemo();
+        _levelCheckSeenLevels = spent._levelCheckSeenLevels; spent._levelCheckSeenLevels = [];
+        _levelCheckStack = spent._levelCheckStack; spent._levelCheckStack = new Stack<ExprId>();
+        _levelCheckLevelStack = spent._levelCheckLevelStack; spent._levelCheckLevelStack = new Stack<LevelId>();
+        _referenceSeen = spent._referenceSeen; spent._referenceSeen = new TraversalMemo();
+        _referenceStack = spent._referenceStack; spent._referenceStack = new Stack<ExprId>();
+
+        _argStack = spent._argStack; spent._argStack = [];
+        _envFrames = spent._envFrames; spent._envFrames = [];
+        _envVals = spent._envVals; spent._envVals = [];
+        _lEnvs = spent._lEnvs; spent._lEnvs = [];
+        _lArgs = spent._lArgs; spent._lArgs = [];
+        _iotaScratch = spent._iotaScratch; spent._iotaScratch = [];
+        _matchStack = spent._matchStack; spent._matchStack = [];
+        _bidirArgBuf = spent._bidirArgBuf; spent._bidirArgBuf = [];
+
+        _keptEpoch = _a.Epoch;
+        _keptTop = 0;
+        _validatedLevelParams = null;
+        _validatedLevelEpoch = -1;
+
+        spent._spent = true;
+        spent._forkedInFreeze = -1;
     }
 
     private TypeChecker(TypeChecker parent, ExprArena arena, CheckCancellation? cancellation)
@@ -614,6 +801,7 @@ public sealed partial class TypeChecker
         UseWhnfCoreCache = parent.UseWhnfCoreCache;
         UseConstLevelCache = parent.UseConstLevelCache;
         UseScopedLocals = parent.UseScopedLocals;
+        ForkRunTerms = parent.ForkRunTerms;
     }
 
     /// <summary>

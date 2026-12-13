@@ -213,7 +213,7 @@ public sealed partial class TypeChecker
     private readonly LevelArena _lv;
     private readonly IResourceBudget? _resourceBudget;
 
-    private readonly List<ExprId> _fvarTypes = [];
+    private List<ExprId> _fvarTypes = [];
 
     private Dictionary<uint, ExprId> _inferCache = [];
     private Dictionary<uint, ExprId> _whnfCache = [];
@@ -263,11 +263,19 @@ public sealed partial class TypeChecker
     /// This is what made a level-substitution cache measure 40% <i>slower</i> while cutting the
     /// work it targeted by 91%: the saving was real and the per-declaration clear cost more.
     /// </remarks>
-    private static void EmptyCache<TKey, TValue>(ref Dictionary<TKey, TValue> cache)
+    private int CacheRetainedEntries => _isFork && ForkRunTerms > 0 ? 65_536 : 8_192;
+
+    private void EmptyCache<TKey, TValue>(ref Dictionary<TKey, TValue> cache)
         where TKey : notnull
     {
-        if (cache.Count > 8192) cache = new Dictionary<TKey, TValue>();
+        if (cache.Count > CacheRetainedEntries) cache = new Dictionary<TKey, TValue>();
         else cache.Clear();
+    }
+
+    private void EmptySet<T>(ref HashSet<T> set)
+    {
+        if (set.Count > CacheRetainedEntries) set = [];
+        else set.Clear();
     }
 
     private long _maxWhnfCacheEntries;
@@ -443,7 +451,7 @@ public sealed partial class TypeChecker
     {
         // No "not equal" found so far answers again, whatever else is kept.
         _declaration++;
-        _argumentFailures.Clear();
+        EmptySet(ref _argumentFailures);
         _earlyStepsSpent = 0;
 
         // A declaration in a run of declarations (see OpenRun) has read no absent constant if
@@ -1748,7 +1756,7 @@ public sealed partial class TypeChecker
         return Subst.Instantiate(_a, e, CollectionsMarshal.AsSpan(_revArgs));
     }
 
-    private readonly List<ExprId> _revArgs = [];
+    private List<ExprId> _revArgs = [];
     /// <summary>
     /// Two lambdas or two foralls: the whole telescope of binders of that kind at once, as
     /// Lean's <c>is_def_eq_binding</c>.
@@ -1976,6 +1984,13 @@ public sealed partial class TypeChecker
     /// </para>
     /// </remarks>
     public int RunTerms { get; set; }
+
+    /// <summary>
+    /// How many terms made while checking a run of consecutive strictly-ordered declarations on a
+    /// parallel worker fork may stay, with the memos about them, for the next declaration on that
+    /// fork. Zero disables fork runs.
+    /// </summary>
+    public int ForkRunTerms { get; set; }
 
     /// <summary>Runs of declarations opened (<see cref="RunTerms"/>).</summary>
     public long RunsOfDeclarations { get; private set; }
@@ -2213,7 +2228,7 @@ public sealed partial class TypeChecker
         EmptyCache(ref _whnfCache);
         EmptyCache(ref _whnfCoreCache);
         EmptyCache(ref _defEqCache);
-        _argumentFailures.Clear();
+        EmptySet(ref _argumentFailures);
         _earlyStepsSpent = 0;
         EmptyCache(ref _inferCache);
         EmptyCache(ref _inferOnlyCache);
@@ -2340,7 +2355,7 @@ public sealed partial class TypeChecker
     private TraversalMemo _levelCheckSeen = new();
     private HashSet<int> _levelCheckSeenLevels = [];
     private Stack<ExprId> _levelCheckStack = new();
-    private readonly Stack<LevelId> _levelCheckLevelStack = new();
+    private Stack<LevelId> _levelCheckLevelStack = new();
     private NameId[]? _validatedLevelParams;
     private int _validatedLevelEpoch = -1;
 

@@ -1215,4 +1215,191 @@ public sealed class ParallelCheckTests
         Assert.Equal(0, f.Tc.UncheckedCount);
         f.Tc.AddDeclaration(ConstantKind.Definition, f.N("last"), [], f.C("d199"), f.C("a"));
     }
+
+    // ---- fork runs and spent-fork storage reuse -------------------------
+
+    [Fact]
+    public void Fork_run_continues_in_strictly_increasing_order_and_rolls_back_on_FinishFork()
+    {
+        var f = new Fixture();
+        f.Tc.ForkRunTerms = 10_000;
+        ConstantInfo t = f.Axiom("T", f.Type0);
+        ConstantInfo a = f.Axiom("a", f.C("T"));
+        ConstantInfo id = f.Def("id", f.Arrow(f.C("T"), f.C("T")),
+            f.Arena.Lam(f.N("x"), f.C("T"), f.Arena.BVar(0)));
+        ConstantInfo d1 = f.Def("d1", f.C("T"), f.Arena.App(f.C("id"), f.C("a")));
+        ConstantInfo d2 = f.Def("d2", f.C("T"), f.Arena.App(f.C("id"), f.C("d1")));
+        ConstantInfo d3 = f.Def("d3", f.C("T"), f.Arena.App(f.C("id"), f.C("d2")));
+
+        f.Tc.ScheduleRest();
+        f.Arena.Freeze();
+        f.Env.Freeze();
+        ExprArena forkArena = f.Arena.Fork(f.Levels.Fork());
+        int baseCount = forkArena.Count;
+        TypeChecker fork = f.Tc.Fork(forkArena);
+
+        foreach (ConstantInfo info in (ConstantInfo[])[t, a, id, d1, d2, d3])
+            fork.CheckRegistered(info);
+
+        Assert.Equal(1, fork.RunsOfDeclarations);
+        Assert.Equal(5, fork.DeclarationsContinuingARun);
+        Assert.True(forkArena.Count > baseCount);
+
+        fork.FinishFork();
+        Assert.Equal(baseCount, forkArena.Count);
+    }
+
+    [Fact]
+    public void Fork_run_breaks_on_out_of_order_declaration_and_blocks_later_constant()
+    {
+        // `user` is after `Late`, so checking `user` establishes `mid == A` in both term memos and
+        // kept caches. `early` is before `Late`, so `mid` must stay stuck when `early` is checked
+        // afterwards on the same fork.
+        var f = new Fixture();
+        f.Tc.ForkRunTerms = 10_000;
+        f.Axiom("A", f.Type0);
+        f.Axiom("x", f.C("A"));
+        f.Def("mid", f.Type0, f.C("Late"));
+        ConstantInfo early = f.Def("early", f.C("mid"), f.C("x"));
+        f.Def("Late", f.Type0, f.C("A"));
+        ConstantInfo user = f.Def("user", f.C("mid"), f.C("x"));
+
+        TypeChecker fork = f.Fork();
+        fork.CheckRegistered(user);
+        Assert.Equal(1, fork.RunsOfDeclarations);
+
+        var ex = Assert.Throws<TypeCheckException>(() => fork.CheckRegistered(early));
+        Assert.Contains("does not have its declared type", ex.Message, StringComparison.Ordinal);
+        fork.FinishFork();
+    }
+
+    [Fact]
+    public void Fork_run_breaks_across_builtin_validation_boundary()
+    {
+        var f = new Fixture();
+        f.Tc.ForkRunTerms = 10_000;
+        TestBuiltins builtins = TestBuiltins.Reserve(f.Names, f.Arena, f.Tc);
+        ConstantInfo before = f.Axiom("T", f.Type0);
+        builtins.AddNat();
+        ConstantInfo after = f.Def("three", builtins.Nat, f.Arena.NatLit(3));
+
+        TypeChecker fork = f.Fork();
+        fork.CheckRegistered(before);
+        fork.CheckRegistered(after);
+        fork.FinishFork();
+
+        Assert.Equal(2, fork.RunsOfDeclarations);
+        Assert.Equal(0, fork.DeclarationsContinuingARun);
+    }
+
+    [Fact]
+    public void Fork_run_rolls_back_and_clears_caches_on_failed_declaration()
+    {
+        var f = new Fixture();
+        f.Tc.ForkRunTerms = 10_000;
+        f.Axiom("T", f.Type0);
+        f.Axiom("a", f.C("T"));
+        ConstantInfo id = f.Def("id", f.Arrow(f.C("T"), f.C("T")),
+            f.Arena.Lam(f.N("x"), f.C("T"), f.Arena.BVar(0)));
+        ConstantInfo d1 = f.Def("d1", f.C("T"), f.Arena.App(f.C("id"), f.C("a")));
+        ConstantInfo bad = f.Def("bad", f.C("T"), f.C("T"));
+        ConstantInfo d2 = f.Def("d2", f.C("T"), f.Arena.App(f.C("id"), f.C("d1")));
+
+        f.Tc.ScheduleRest();
+        f.Arena.Freeze();
+        f.Env.Freeze();
+        ExprArena forkArena = f.Arena.Fork(f.Levels.Fork());
+        int baseCount = forkArena.Count;
+        TypeChecker fork = f.Tc.Fork(forkArena);
+
+        fork.CheckRegistered(id);
+        fork.CheckRegistered(d1);
+        Assert.True(forkArena.Count > baseCount);
+
+        Assert.Throws<TypeCheckException>(() => fork.CheckRegistered(bad));
+        Assert.Equal(baseCount, forkArena.Count);
+
+        fork.CheckRegistered(d2);
+        Assert.Equal(2, fork.RunsOfDeclarations);
+        fork.FinishFork();
+        Assert.Equal(baseCount, forkArena.Count);
+    }
+
+    [Fact]
+    public void Fork_reuses_empty_storage_from_spent_fork_without_leaking_caches()
+    {
+        var f = new Fixture();
+        f.Tc.ForkRunTerms = 10_000;
+        f.Axiom("A", f.Type0);
+        f.Axiom("x", f.C("A"));
+        f.Def("mid", f.Type0, f.C("Late"));
+        ConstantInfo early = f.Def("early", f.C("mid"), f.C("x"));
+        f.Def("Late", f.Type0, f.C("A"));
+        ConstantInfo user = f.Def("user", f.C("mid"), f.C("x"));
+
+        f.Tc.ScheduleRest();
+        f.Arena.Freeze();
+        f.Env.Freeze();
+
+        ExprArena arena1 = f.Arena.Fork(f.Levels.Fork());
+        TypeChecker fork1 = f.Tc.Fork(arena1);
+        fork1.CheckRegistered(user);
+        // Deliberately omit fork1.FinishFork() to verify TakeStorageOf closes and clears everything.
+
+        f.Env.Thaw();
+        f.Arena.Thaw();
+        f.Arena.Freeze();
+        f.Env.Freeze();
+
+        ExprArena arena2 = f.Arena.Fork(f.Levels.Fork(), arena1);
+        TypeChecker fork2 = f.Tc.Fork(arena2, spent: fork1);
+
+        // Spent fork is permanently disabled and cannot be reused again; parent cannot be passed.
+        Assert.Throws<InvalidOperationException>(() => fork1.CheckRegistered(user));
+        Assert.Throws<ArgumentException>(() => f.Tc.Fork(f.Arena.Fork(f.Levels.Fork()), spent: fork1));
+        Assert.Throws<ArgumentException>(() => f.Tc.Fork(f.Arena.Fork(f.Levels.Fork()), spent: f.Tc));
+
+        // Zero cached equalities or reductions leaked from fork1: `early` is still rejected.
+        Assert.Throws<TypeCheckException>(() => fork2.CheckRegistered(early));
+        fork2.CheckRegistered(user);
+        fork2.FinishFork();
+    }
+
+    [Fact]
+    public void Fork_run_resets_early_argument_allowance_for_each_declaration()
+    {
+        var f = new Fixture();
+        f.Tc.ForkRunTerms = 10_000;
+        f.Tc.EarlyArgumentSteps = 2;
+        f.Axiom("T", f.Type0);
+        f.Axiom("a", f.C("T"));
+        f.Axiom("b", f.C("T"));
+        // `k x y = a`: ignores its second argument. Comparing `k a a` vs `k a b` tries arguments
+        // early, fails, and spends steps; the next declaration in the same fork run must still get
+        // a fresh allowance.
+        f.Def("k", f.Arrow(f.C("T"), f.Arrow(f.C("T"), f.C("T"))),
+            f.Arena.Lam(f.N("x"), f.C("T"), f.Arena.Lam(f.N("y"), f.C("T"), f.C("a"))));
+        f.Def("P", f.Arrow(f.C("T"), f.Type0),
+            f.Arena.Lam(f.N("x"), f.C("T"), f.C("T")));
+        ExprId kaa = f.Arena.App(f.Arena.App(f.C("k"), f.C("a")), f.C("a"));
+        ExprId kab = f.Arena.App(f.Arena.App(f.C("k"), f.C("a")), f.C("b"));
+        ExprId kba = f.Arena.App(f.Arena.App(f.C("k"), f.C("b")), f.C("a"));
+        ExprId kbb = f.Arena.App(f.Arena.App(f.C("k"), f.C("b")), f.C("b"));
+        f.Axiom("p1", f.Arena.App(f.C("P"), kaa));
+        f.Axiom("p2", f.Arena.App(f.C("P"), kba));
+        ConstantInfo d1 = f.Def("d1", f.Arena.App(f.C("P"), kab), f.C("p1"));
+        ConstantInfo d2 = f.Def("d2", f.Arena.App(f.C("P"), kbb), f.C("p2"));
+
+        TypeChecker fork = f.Fork();
+        fork.CheckRegistered(d1);
+        long checksAfterD1 = fork.SameHeadArgumentChecks;
+        fork.CheckRegistered(d2);
+        long checksAfterD2 = fork.SameHeadArgumentChecks;
+        fork.FinishFork();
+
+        Assert.Equal(1, fork.RunsOfDeclarations);
+        Assert.Equal(1, fork.DeclarationsContinuingARun);
+        Assert.True(checksAfterD1 >= 1);
+        Assert.True(checksAfterD2 > checksAfterD1);
+    }
 }

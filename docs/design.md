@@ -1066,9 +1066,36 @@ Previously freezing left the old boundary in place. A lookup could miss the move
 try to create it again.
 
 A fork copies nothing that grows with the file, so making one costs the same for Mathlib as
-for a small file; a run makes several thousand. The only thing a thread's fork takes from the
-thread's fork of the round before is the memory of one node block, which is written before it
-is read.
+for a small file; a run makes several thousand. Between rounds a thread's new fork takes only
+emptied backing storage from the thread's finished fork of the round before: its node block,
+its cleared scratch intern table (when not oversized), and its cleared empty memo dictionaries,
+sets and stacks (`ExprArena.Fork`, `TypeChecker.Fork`). Every cache is emptied before transfer
+and the spent fork is permanently disabled, so zero cached answers cross a round boundary.
+
+**Runs on worker forks.** Within a round, when `ForkRunTerms > 0` (the driver sets it via
+`DIESIS_FORK_RUN_TERMS`, defaulting to `RunTerms / jobs`), a worker fork keeps its scratch
+terms and term memos across consecutive accepted declarations on the same fork, just as the
+single-threaded checker does for runs of `AddDeclaration` (section 2), under four invariants:
+
+1. **Strictly increasing order and fixed built-ins.** A fork continues an open run only when
+   the next declaration has `info.Order > _lastForkOrder` and the exact same bitmask of trusted
+   built-ins (`BuiltinsMaskAsOf(info.Order) == _lastForkBuiltinsMask`). If either fails, the
+   open run is closed and kept caches are dropped before checking the declaration, so nothing
+   learned at a later order or with a later built-in can answer for an earlier declaration.
+2. **Untouched arena and no absent lookups.** Continuing requires `ArenaIsAsTheRunLeftIt()` and
+   that the previous declaration encountered no absent constant (`!_absentRead`), matching the
+   single-threaded run invariant. Any failure, budget stop or exception rolls back to the run
+   mark and empties all term caches.
+3. **Per-declaration negative-equality and step-budget isolation.** Each declaration continuing
+   a fork run increments `_declaration`, clears `_argumentFailures` and resets `_earlyStepsSpent`
+   so negative `IsDefEq` entries and early-argument step allowances never cross declarations.
+4. **Closure before thaw.** Every worker closes any open fork run (`FinishFork`) in a `finally`
+   block before the round ends and the shared arena and environment are thawed, and `TakeStorageOf`
+   closes and clears any spent fork before reusing its empty containers.
+
+Large rounds distribute declarations to workers in bounded contiguous chunks (`DIESIS_FORK_CHUNK`,
+tapering down toward 1 near the end of a round) so each worker receives local sequences of
+adjacent declarations from the file rather than strided singletons.
 
 The first thread checks a small round with the checker that admits. That checker has the whole
 environment in view and keeps types and equalities from one admission to the next; for a

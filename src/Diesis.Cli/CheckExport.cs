@@ -481,7 +481,9 @@ public static class CheckExport
         long? TargetFuel,
         long? TargetWork,
         long? EarlyArgumentSteps,
-        long? RunTerms);
+        long? RunTerms,
+        long? ForkRunTerms = null,
+        long? ForkChunk = null);
 
     /// <summary>
     /// The terms a run of declarations may leave for its next declaration, unless
@@ -490,6 +492,12 @@ public static class CheckExport
     /// docs/performance.md.
     /// </summary>
     internal const int DefaultRunTerms = 1 << 20;
+
+    /// <summary>
+    /// Maximum contiguous declarations one worker claims at a time from a large parallel round,
+    /// unless <c>DIESIS_FORK_CHUNK</c> says otherwise. Measured beside 1, 8, 16, 32 and 64.
+    /// </summary>
+    internal const int DefaultForkChunk = 16;
 
     /// <summary>
     /// Reads the numeric switches: <c>DIESIS_FUEL</c>, <c>DIESIS_WORK</c>, <c>DIESIS_CACHE</c>,
@@ -523,7 +531,9 @@ public static class CheckExport
             Read("DIESIS_TARGET_FUEL", 1, long.MaxValue),
             Read("DIESIS_TARGET_WORK", 1, long.MaxValue),
             Read("DIESIS_EARLY_ARGUMENT_STEPS", 0, long.MaxValue),
-            Read("DIESIS_RUN_TERMS", 0, int.MaxValue));
+            Read("DIESIS_RUN_TERMS", 0, int.MaxValue),
+            Read("DIESIS_FORK_RUN_TERMS", 0, int.MaxValue),
+            Read("DIESIS_FORK_CHUNK", 1, int.MaxValue));
         return ok ? settings : null;
     }
 
@@ -724,9 +734,16 @@ public static class CheckExport
         /// </summary>
         public ExprArena?[] Spent { get; }
 
+        /// <summary>
+        /// For each thread of a round, the checker fork from the round before: finished with,
+        /// and given to the next round's fork for its cleared empty memo and stack storage.
+        /// </summary>
+        public TypeChecker?[] SpentCheckers { get; }
+
         public RoundThreads(int helpers)
         {
             Spent = new ExprArena?[helpers + 1];
+            SpentCheckers = new TypeChecker?[helpers + 1];
             _threads = new System.Threading.Thread[helpers];
             _substCounters = new long[helpers][];
             for (int h = 0; h < helpers; h++)
@@ -859,6 +876,7 @@ public static class CheckExport
         int[] declarationOfOrder,
         RoundThreads threads,
         int jobs,
+        int maxChunk,
         long slowMs,
         SlowDeclarationReporter slowDeclarations,
         Stopwatch sw,
@@ -885,36 +903,45 @@ public static class CheckExport
         {
             threads.Run(worker =>
             {
+                TypeChecker? fork = null;
                 try
                 {
-                    // The thread's fork of the round before is finished with, and gives the
-                    // new one its node block.
+                    // The thread's forks of the round before are finished with, and give the
+                    // new ones their node block, cleared scratch table and empty memo storage.
                     ExprArena arena = file.Exprs.Fork(file.Levels.Fork(), threads.Spent[worker]);
                     threads.Spent[worker] = arena;
-                    TypeChecker fork = tc.Fork(arena, cancellation);
+                    fork = tc.Fork(arena, cancellation, threads.SpentCheckers[worker]);
+                    threads.SpentCheckers[worker] = fork;
                     arenas[worker] = arena;
                     forks[worker] = fork;
 
                     while (!cancellation.Requested)
                     {
-                        int i = System.Threading.Interlocked.Increment(ref next) - 1;
-                        if (i >= round.Count) break;
+                        int remaining = round.Count - System.Threading.Volatile.Read(ref next);
+                        if (remaining <= 0) break;
+                        int take = maxChunk <= 1 ? 1 : Math.Clamp(remaining / (jobs * 4), 1, maxChunk);
+                        int start = System.Threading.Interlocked.Add(ref next, take) - take;
+                        if (start >= round.Count) break;
+                        int end = Math.Min(start + take, round.Count);
 
-                        ConstantInfo info = round[i];
-                        long startMs = sw.ElapsedMilliseconds;
-                        fork.CheckRegistered(info);
-                        long ms = sw.ElapsedMilliseconds - startMs;
-                        progress.Count(sw, jobs);
-
-                        if (ms < slowMs) continue;
-                        lock (progress.Reporting)
+                        for (int i = start; i < end && !cancellation.Requested; i++)
                         {
-                            slowDeclarations.Report(
-                                ms,
-                                fork.TraverseStepsThisDeclaration,
-                                file.Names.Format(info.Name),
-                                declarationOfOrder[info.Order] + 1,
-                                file.Declarations.Count);
+                            ConstantInfo info = round[i];
+                            long startMs = sw.ElapsedMilliseconds;
+                            fork.CheckRegistered(info);
+                            long ms = sw.ElapsedMilliseconds - startMs;
+                            progress.Count(sw, jobs);
+
+                            if (ms < slowMs) continue;
+                            lock (progress.Reporting)
+                            {
+                                slowDeclarations.Report(
+                                    ms,
+                                    fork.TraverseStepsThisDeclaration,
+                                    file.Names.Format(info.Name),
+                                    declarationOfOrder[info.Order] + 1,
+                                    file.Declarations.Count);
+                            }
                         }
                     }
                 }
@@ -925,6 +952,10 @@ public static class CheckExport
                     // accepted by this check, and the single-threaded one says what it is.
                     System.Threading.Interlocked.Increment(ref failures);
                     cancellation.Request();
+                }
+                finally
+                {
+                    fork?.FinishFork();
                 }
             });
         }
@@ -1084,6 +1115,25 @@ public static class CheckExport
             Console.WriteLine(runValue == 0
                 ? "  every declaration starts with empty memos (DIESIS_RUN_TERMS)"
                 : $"  terms a run of declarations may keep set to {runValue:N0} (DIESIS_RUN_TERMS)");
+        }
+
+        int forkChunk = DefaultForkChunk;
+        if (jobs > 1)
+        {
+            tc.ForkRunTerms = limits.ForkRunTerms is long forkRunValue
+                ? (int)forkRunValue
+                : tc.RunTerms / jobs;
+            if (limits.ForkRunTerms is long explicitForkRun)
+            {
+                Console.WriteLine(explicitForkRun == 0
+                    ? "  worker forks start every declaration with empty memos (DIESIS_FORK_RUN_TERMS)"
+                    : $"  terms a worker fork run may keep set to {explicitForkRun:N0} (DIESIS_FORK_RUN_TERMS)");
+            }
+            if (limits.ForkChunk is long forkChunkValue)
+            {
+                forkChunk = (int)forkChunkValue;
+                Console.WriteLine($"  worker chunk size ceiling set to {forkChunk:N0} (DIESIS_FORK_CHUNK)");
+            }
         }
 
         // Tracing drills into the two terms a failure reported, and rollback discards exactly
@@ -1255,7 +1305,7 @@ public static class CheckExport
 
             roundThreads.Threads ??= new RoundThreads(jobs - 1);
             if (!CheckRoundOnThreads(
-                    file, env, tc, round, declarationOfOrder, roundThreads.Threads, jobs,
+                    file, env, tc, round, declarationOfOrder, roundThreads.Threads, jobs, forkChunk,
                     slowMs, slowDeclarations, sw, rounds))
                 throw new InvalidOperationException("A round of checks on several threads did not pass.");
             rounds.OnThreadsMs += sw.ElapsedMilliseconds - roundStartMs;

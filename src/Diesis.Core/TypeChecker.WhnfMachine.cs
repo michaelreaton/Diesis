@@ -114,10 +114,8 @@ public sealed partial class TypeChecker
             _lArgs = new LevelId[MachineStackRetainedSlots];
         if (_iotaScratchTop == 0 && _iotaScratch.Length > MachineStackRetainedSlots)
             _iotaScratch = new Clos[MachineStackRetainedSlots];
-        if (_unfoldedOnce.Count > 8192) _unfoldedOnce = [];
-        else _unfoldedOnce.Clear();
-        if (_projSeenOnce.Count > 8192) _projSeenOnce = [];
-        else _projSeenOnce.Clear();
+        EmptySet(ref _unfoldedOnce);
+        EmptySet(ref _projSeenOnce);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

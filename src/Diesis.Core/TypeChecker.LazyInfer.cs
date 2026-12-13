@@ -53,10 +53,8 @@ public sealed partial class TypeChecker
             _matchSeen = null;
         if (_bidirArgTop == 0 && _bidirArgBuf.Length > LazyInferRetainedSlots)
             _bidirArgBuf = new ExprId[LazyInferRetainedSlots];
-        if (_verifiedTerms.Count > 8192) _verifiedTerms = [];
-        else _verifiedTerms.Clear();
-        if (_constTypeSeenOnce.Count > 8192) _constTypeSeenOnce = [];
-        else _constTypeSeenOnce.Clear();
+        EmptySet(ref _verifiedTerms);
+        EmptySet(ref _constTypeSeenOnce);
     }
 
     /// <summary>
