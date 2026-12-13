@@ -2243,3 +2243,89 @@ identical to `y1`:
 - **Fixed 1-hop `BVar` unwrap (`f14`) and 1-argument-only `fieldClos` app caching (`f15`)**:
   replaced by unbounded `TryUnwrapBareArg` and arbitrary-arity `TryBuildBareApp` (`cedb69c`)
   so no arbitrary depth or arity limit exists in the kernel.
+
+## 13 December 2026 — the merged head, measured again by itself
+
+The two sections above are the measurements of the pass that built the closure machine. This
+one is a second measurement on the merged tree, `3bb100b` (the build `bin-z34`), beside
+`844594a` (`bin-z33`, the head before the merge: the code of `c320b64` and the correction to
+withdrawal) and the base `334b12d`. Pinned with `taskset` before the runtime starts, each
+process's CPU list read from `/proc`, 16 GiB each, memory bound to the node of the CPUs. All of
+Mathlib. Started together at 04:03: the three builds on one CPU each (2, 0, 1) and the pair on
+eight threads on 8–15 and 24–31, which are on different NUMA nodes; then the pair with the CPUs
+exchanged; then the base on 8–15 with its one checking thread, the pair on one CPU exchanged,
+and the merged head on sixteen threads on 16–31. The one-minute load was 61 to 165. All eleven
+runs are accepted and every result line of each is the reference run's.
+
+| Build, checking threads | CPUs | Wall s | Read s | Check s | CPU s | Peak RSS KiB |
+|---|---|---:|---:|---:|---:|---:|
+| Base `334b12d`, 1 | 2 | 4,025.0 | 159.2 | 3,863.8 | 3,432.5 | 11,555,944 |
+| `844594a`, 1 | 0 | 1,413.8 | 126.2 | 1,286.2 | 1,213.7 | 7,752,720 |
+| Merged, 1 | 1 | 1,010.6 | 117.6 | 892.0 | 893.0 | 6,242,760 |
+| `844594a`, 1, CPUs exchanged | 1 | 1,546.3 | 138.0 | 1,404.7 | 1,261.0 | 7,737,460 |
+| Merged, 1, CPUs exchanged | 0 | 1,202.3 | 139.1 | 1,061.7 | 922.5 | 6,220,264 |
+| Base `334b12d`, 1 | 8–15 | 3,900.0 | 230.5 | 3,668.1 | 3,283.2 | 6,661,888 |
+| `844594a`, 8 | 8–15 | 449.1 | 84.6 | 363.5 | 1,550.6 | 5,996,612 |
+| Merged, 8 | 24–31 | 450.5 | 86.2 | 363.0 | 985.8 | 5,430,724 |
+| `844594a`, 8, CPUs exchanged | 24–31 | 1,061.7 | 123.0 | 937.3 | 1,685.3 | 5,465,228 |
+| Merged, 8, CPUs exchanged | 8–15 | 384.2 | 92.8 | 289.9 | 1,007.1 | 5,517,416 |
+| Merged, 16 | 16–31 | 377.6 | 147.6 | 229.0 | 1,031.3 | 5,172,564 |
+
+**One CPU.** From `844594a` to the merged head CPU time fell 26.4% and 26.8%, wall time 28.5%
+and 22.2%, peak memory 19.5%. That is what the pass's own pairs found (27.5% and 26.7% of the
+CPU time). Against the base beside it the merged head is 4.0 and 3.3 times as fast in wall
+time and 3.8 and 3.7 times in CPU time.
+
+**Eight CPUs, the Arena's shape.** CPU time fell 36.4% and 40.2%. Wall time did not move in
+the first pair (449.1 and 450.5 s) and fell from 1,061.7 to 384.2 s in the second, where the
+build on 24–31 was the one that waited for its CPUs: the two runs of `844594a` did the same
+work in 1,551 and 1,685 s of CPU time and took 449 and 1,062 s. So of wall time on eight
+threads this says only that the merged head took 384 and 451 s where the base beside it took
+3,900 s: 10.2 and 8.7 times as fast end to end, and `844594a` 8.7 times in its better run.
+While checking, the merged head used 3.2 and 2.5 CPUs of its eight on average; reading, on one
+thread, was 93 and 86 s of the 384 and 451.
+
+**Sixteen CPUs.** 377.6 s, of which reading took 147.6 s on CPUs that were busy; checking took
+229.0 s with 3.9 CPUs in use on average.
+
+**Memory.** 5.2 and 5.3 GiB with eight threads, 4.9 GiB with sixteen, 5.9 GiB on one CPU
+(where the runtime uses the workstation collector) against 7.4 GiB before the merge.
+
+**The seven smaller libraries**, pinned: `844594a` and the merged head on one CPU each (0 and
+1), one library after another, and with `DIESIS_JOBS=8` on 16–23 and 24–31. All twenty-eight
+runs are accepted with the reference run's result lines. For part of the eight-thread sequence
+of `844594a` its CPUs were also used by test builds, so its wall times there are too high and
+CPU time is the figure to read.
+
+| Library | 1 CPU: CPU s, before → merged | Check s | Peak RSS KiB | 8 threads: CPU s, before → merged | Wall s |
+|---|---:|---:|---:|---:|---:|
+| `Init` | 61.7 → 53.6 | 66.7 → 51.1 | 598,076 → 451,356 | 86.4 → 51.8 | 42.1 → 30.4 |
+| std | 96.2 → 71.8 | 97.8 → 65.1 | 737,236 → 572,912 | 126.2 → 80.9 | 67.1 → 38.3 |
+| cslib | 425.8 → 301.5 | 440.4 → 297.6 | 3,696,900 → 2,582,948 | 550.4 → 343.2 | 305.8 → 180.9 |
+| cedar | 121.3 → 100.2 | 110.0 → 82.6 | 911,148 → 861,668 | 163.0 → 110.1 | 72.8 → 57.7 |
+| con-leche | 91.8 → 81.4 | 78.4 → 70.9 | 971,128 → 818,372 | 148.9 → 92.8 | 71.4 → 54.5 |
+| navier-stokes-euler | 207.1 → 178.6 | 185.1 → 154.5 | 2,109,636 → 1,977,740 | 368.1 → 228.4 | 200.4 → 145.9 |
+| reachability | 44.0 → 24.8 | 46.0 → 24.8 | 895,324 → 289,304 | 54.5 → 34.8 | 42.2 → 27.0 |
+
+Over the seven, CPU time fell 22.5% on one CPU (1,047.9 → 811.9 s) and 37.1% with eight
+threads (1,497.5 → 942.0 s). No library is slower.
+
+**The Arena's tests** on the merged build, confined to four CPUs, three at a time and then one
+at a time with `DIESIS_JOBS=4`, 900 seconds each: the 238 tests and the 31 corner cases have
+the base's status test for test.
+
+**Faults put into the new code.** Ten single faults, one at a time in a scratch copy of
+`cedb69c` with the comparison against the reference checker added: lifting left out where the
+machine and where the lazy check put an argument under binders, the recursive calls of a
+recursor never built, a universe environment not composed with the one around it, an
+argument's and a let value's environment dropped, the arguments of a constant application not
+checked, constants of different names taken for the same in the syntactic comparison, the
+wrong field projected, and a lambda's domain not compared with the expected one. The suite
+caught eight. The other two, the second and the eighth of that list, each have a test now
+(`LazyInferTests`) that fails under the fault. The comparison against the reference checker
+itself passes on the merged tree at twenty times its default count and on a second seed.
+
+**Where that leaves the aim.** In the Arena's shape the merged head is 8.7 to 10.2 times as
+fast as the base end to end, so an order of magnitude is reached in the better of two runs and
+not in the other; on one CPU it is 3.3 to 4.0 times. What is left on eight threads is the
+reading, on one thread, and the CPUs that stand idle while checking.
