@@ -347,6 +347,41 @@ public sealed class InductiveConformanceTests
         Assert.Equal(other, f.Tc.Infer(one));
     }
 
+    /// <summary>
+    /// The same for the type of a universe instance of a withdrawn constant when that type was
+    /// made after the open mark, which is where the instances met while checking usually are.
+    /// A family of the same name admitted next, with another type, has its own instance types.
+    /// </summary>
+    [Fact]
+    public void A_withdrawn_declaration_takes_the_instance_types_made_while_it_was_there()
+    {
+        var f = new Fixture();
+        NameId v = f.N("v");
+        LevelId param = f.Levels.Param(v);
+
+        // A declaration first, so that a mark has been opened and what is made from here on is
+        // above it.
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Other"), [], f.Type0, null);
+
+        ExprId family = f.Arena.Const(f.N("P"), [param]);
+        ExprId atOne = f.Arena.Const(f.N("P"), [f.Levels.Literal(1)]);
+
+        // P.{v} : Sort (v + 1), so P.{1} : Sort 2.
+        using (f.Tc.OpenAdmission())
+        {
+            f.Tc.AddInductive(new InductiveDecl(f.N("P"), [v], f.Arena.Sort(f.Levels.Succ(param)), 0, 0,
+                [new ConstructorDecl(f.Sub("P", "mk"), family)]), f.Sub("P", "rec"));
+            Assert.Equal(f.Arena.Sort(f.Levels.Literal(2)), f.Tc.Infer(atOne));
+        }
+
+        // P.{v} : Sort (v + 2), so P.{1} : Sort 3.
+        using InductiveAdmission admission = f.Tc.OpenAdmission();
+        f.Tc.AddInductive(new InductiveDecl(f.N("P"), [v], f.Arena.Sort(f.Levels.Succ(f.Levels.Succ(param))), 0, 0,
+            [new ConstructorDecl(f.Sub("P", "mk"), family)]), f.Sub("P", "rec"));
+        Assert.Equal(f.Arena.Sort(f.Levels.Literal(3)), f.Tc.Infer(atOne));
+        admission.Commit();
+    }
+
     // ---- check_uniform_ind_occs: every occurrence as written takes the parameters --------
 
     /// <summary>

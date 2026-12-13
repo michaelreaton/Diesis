@@ -650,6 +650,7 @@ public sealed partial class TypeChecker
         EmptyCache(ref _inferCache);
         EmptyCache(ref _inferOnlyCache);
         EmptyCache(ref _constLevelCache);
+        EmptyCache(ref _scratchConstTypes);
         DropKeptCaches();
     }
 
