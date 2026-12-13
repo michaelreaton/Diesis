@@ -5,10 +5,8 @@ namespace Diesis;
 
 /// <summary>Deterministic accounting for substitution traversal state retained by one thread.</summary>
 /// <remarks>
-/// Stack bytes are exact for the value-type backing arrays. Dictionary bytes are an estimate:
-/// the runtime keeps its private entry layout, so the reported value uses the dictionary's
-/// public capacity and the current key/value layout rather than reflection or runtime-specific
-/// implementation details.
+/// The work and result counts cover the two parts of each frame in the same backing array.
+/// The traversal memo reports the sizes of its own arrays.
 /// </remarks>
 public readonly record struct SubstRetention(
     long TrackedBytes,
@@ -62,8 +60,9 @@ public static class Subst
     private const int MemoRetentionLimit = 4_096;
     private const int MemoTrimThreshold = MemoRetentionLimit * 4;
 
-    private const int WorkItemBytes = 12;
-    private const int ResultItemBytes = 4;
+    // The two work words and two result words share each frame.
+    private const int WorkItemBytes = 2 * sizeof(uint);
+    private const int ResultItemBytes = 2 * sizeof(uint);
     private const long ResourceCheckInterval = 256;
 
     /// <summary>Decides which subtrees a traversal can skip and how it rewrites leaves.</summary>
@@ -218,9 +217,10 @@ public static class Subst
         // The second half is what makes it cheap. `!HasFVar` cannot tell which variables a
         // subterm holds, so a term mentioning any free variable was entered even when it
         // mentioned none of the targets — measured at 0.03% productive over the corpus, 6.9
-        // billion nodes walked for 2 million rewrites. Free variables are numbered in the order
-        // binders are entered, so a subtree whose largest id is below the smallest target cannot
-        // contain a target and is rejected without being entered.
+        // billion nodes walked for 2 million rewrites. A subtree whose largest id is below the
+        // smallest target cannot contain a target and is rejected without being entered; and
+        // free variables are numbered in the order binders are first entered, a binder after
+        // the ones around it, so that is what the terms from outside the targets' binders are.
         public bool Skip(ExprArena a, ExprId e, int depth)
             => !a.HasFVar(e) || a.MaxFVarPlus1(e) <= minFVar;
 
@@ -453,7 +453,7 @@ public static class Subst
     /// <inheritdoc cref="Instantiate1Calls"/>
     public static long TraverseCalls => Current.TraverseCalls;
 
-    /// <summary>Nodes popped across all traversals — the actual work, not the call count.</summary>
+    /// <summary>Visits and rebuilds across all traversals.</summary>
     public static long TraverseSteps => Current.TraverseSteps;
 
     /// <inheritdoc cref="Instantiate1Calls"/>
@@ -510,23 +510,25 @@ public static class Subst
         return r;
     }
 
-    private enum Stage : byte
+    // One pending rebuild. Parent and Depth are the work part of the frame. First and
+    // Second are its result slots, each zero until filled, then one plus the child id.
+    // Every valid id is below the arena's int-sized count, so even term zero is distinct
+    // from an empty slot. The last child is always in the running result.
+    private struct Frame
     {
-        Visit = 0,
-        Rebuild = 1,
+        public ExprId Parent;
+        public int Depth;
+        public uint First;
+        public uint Second;
     }
 
-    /// <summary>
-    /// Rebuilds a term under a node map, iteratively.
-    /// </summary>
-    /// <remarks>
-    /// Children are pushed so that they pop in source order, which puts their results on the
-    /// result stack in the same order; the rebuild step therefore pops them in reverse.
-    /// </remarks>
-    private const int PoolDepth = 8;
+    private sealed class FrameStack
+    {
+        public Frame[] Frames = new Frame[4];
+    }
 
-    [ThreadStatic] private static Stack<(ExprId Node, int Depth, Stage Stage)>?[]? _workPool;
-    [ThreadStatic] private static Stack<ExprId>?[]? _resultPool;
+    private const int PoolDepth = 8;
+    [ThreadStatic] private static FrameStack?[]? _workPool;
     [ThreadStatic] private static TraversalMemo?[]? _memoPool;
     [ThreadStatic] private static int _nesting;
 
@@ -538,15 +540,15 @@ public static class Subst
         long memoizeAfterVisits = NeverMemoize)
         where TMap : struct, INodeMap, allows ref struct
     {
-        // The two stacks are reused rather than allocated per call. This runs on every beta
+        // Reuse the frame stack across calls. This runs on every beta
         // reduction and every instantiation, and for a term of N nodes the work stack grows to
         // O(N) — reallocating its backing array on the way — so a single traversal of a large
         // term costs tens of kilobytes. Measured at roughly 10 KB per inference step, which is
         // where the bulk of the run's 49 GB was going.
         //
         // Indexed by nesting depth, because Traverse re-enters itself: `Instantiator` lifts the
-        // argument it substitutes, and `Lift` is another traversal. A single shared pair of
-        // stacks would be corrupted by the inner call. Beyond the pooled depth it falls back to
+        // argument it substitutes, and `Lift` is another traversal. A single shared
+        // stack would be corrupted by the inner call. Beyond the pooled depth it falls back to
         // allocating, so correctness does not depend on the bound being generous enough.
         // A root the map skips is its own result, as the first visit below would find; taking
         // that answer here spares the setup, which for a closed term is all of the cost. It is
@@ -563,27 +565,18 @@ public static class Subst
         if (MeasureSharing && _nesting == 0) _seen.Clear();
 
         int slot = PoolStacks ? _nesting : PoolDepth;
-        Stack<(ExprId Node, int Depth, Stage Stage)> work;
-        Stack<ExprId> results;
-        TraversalMemo? memo = null;
-
-        if (slot >= PoolDepth) c.TraverseFallbackCalls++;
-
-        if (slot < PoolDepth)
+        FrameStack stack;
+        if (slot >= PoolDepth)
         {
-            _workPool ??= new Stack<(ExprId Node, int Depth, Stage Stage)>[PoolDepth];
-            _resultPool ??= new Stack<ExprId>[PoolDepth];
-            work = _workPool[slot] ??= new Stack<(ExprId Node, int Depth, Stage Stage)>();
-            results = _resultPool[slot] ??= new Stack<ExprId>();
-            work.Clear();
-            results.Clear();
+            c.TraverseFallbackCalls++;
+            stack = new FrameStack();
         }
         else
         {
-            work = new Stack<(ExprId Node, int Depth, Stage Stage)>();
-            results = new Stack<ExprId>();
+            _workPool ??= new FrameStack[PoolDepth];
+            stack = _workPool[slot] ??= new FrameStack();
         }
-
+        TraversalMemo? memo = null;
         if (memoizeAfterVisits == 0)
             memo = AcquireMemo(slot);
 
@@ -595,8 +588,7 @@ public static class Subst
                 c,
                 root,
                 map,
-                work,
-                results,
+                stack,
                 memo,
                 memoizeAfterVisits,
                 slot);
@@ -615,156 +607,107 @@ public static class Subst
         Counters c,
         ExprId root,
         TMap map,
-        Stack<(ExprId Node, int Depth, Stage Stage)> work,
-        Stack<ExprId> results,
+        FrameStack stack,
         TraversalMemo? memo,
         long memoizeAfterVisits,
         int poolSlot)
         where TMap : struct, INodeMap, allows ref struct
     {
-        work.Push((root, 0, Stage.Visit));
+        ExprId n = root;
+        int depth = 0;
+        int top = 0;
+        Frame[] frames = stack.Frames;
         long visits = 0;
         IResourceBudget? resourceBudget = ResourceBudget;
         long resourceCountdown = ResourceCheckInterval;
+        bool measure = MeasureSharing;
 
-        while (work.Count > 0)
+        // Descend to the first child that still needs rewriting. A skipped node already
+        // has its answer in hand. Cache rewritten leaves too, since inserting an open
+        // argument under a binder can itself take a whole traversal to lift it.
+        while (true)
         {
-            // Nodes visited, not traversals started. 123 million calls says nothing about cost
-            // if the average call visits two nodes, and everything if it visits two hundred.
             c.TraverseSteps++;
-
-            (ExprId n, int depth, Stage stage) = work.Pop();
-
-            if (stage == Stage.Rebuild)
+            if (memo is null && ++visits >= memoizeAfterVisits)
+                memo = AcquireMemo(poolSlot);
+            if (resourceBudget is not null && --resourceCountdown <= 0)
             {
-                ExprId rebuilt;
-                switch (a.Kind(n))
-                {
-                    case ExprKind.App:
-                    {
-                        ExprId arg = results.Pop();
-                        ExprId fn = results.Pop();
-                        rebuilt = a.App(fn, arg);
-                        break;
-                    }
-                    case ExprKind.Lam:
-                    {
-                        ExprId body = results.Pop();
-                        ExprId dom = results.Pop();
-                        rebuilt = a.Lam(a.BinderName(n), dom, body, a.Binder(n));
-                        break;
-                    }
-                    case ExprKind.ForallE:
-                    {
-                        ExprId body = results.Pop();
-                        ExprId dom = results.Pop();
-                        rebuilt = a.Forall(a.BinderName(n), dom, body, a.Binder(n));
-                        break;
-                    }
-                    case ExprKind.LetE:
-                    {
-                        ExprId body = results.Pop();
-                        ExprId value = results.Pop();
-                        ExprId type = results.Pop();
-                        rebuilt = a.Let(a.BinderName(n), type, value, body);
-                        break;
-                    }
-                    case ExprKind.Proj:
-                    {
-                        ExprId inner = results.Pop();
-                        rebuilt = a.Proj(a.ProjStruct(n), a.ProjIndex(n), inner);
-                        break;
-                    }
-                    default:
-                        throw new InvalidOperationException($"Cannot rebuild kind {a.Kind(n)}.");
-                }
-
-                results.Push(rebuilt);
-                if (memo is not null)
-                    memo.Set(n, depth, rebuilt);
-                continue;
+                resourceCountdown = ResourceCheckInterval;
+                resourceBudget.Check("subst", c.TraverseSteps);
             }
+            if (measure && !_seen.Add((n.Value, depth))) c.RevisitedSteps++;
 
-            visits++;
-            if ((memo is null && visits >= memoizeAfterVisits)
-                || (resourceBudget is not null && --resourceCountdown <= 0))
-            {
-                if (memo is null && visits >= memoizeAfterVisits)
-                    memo = AcquireMemo(poolSlot);
-
-                if (resourceBudget is not null && resourceCountdown <= 0)
-                {
-                    resourceCountdown = ResourceCheckInterval;
-                    resourceBudget.Check("subst", c.TraverseSteps);
-                }
-            }
-
-            if (memo is not null && memo.TryGetValue(n, depth, out ExprId cached))
-            {
-                c.TraverseMemoHits++;
-                results.Push(cached);
-                continue;
-            }
-
-            // Sharing probe. Hash-consing makes terms DAGs, so a subterm referenced from several
-            // places has one id; pushing children unconditionally walks it once per reference and
-            // expands the DAG back into a tree. Counting revisits of the same (node, depth) says
-            // whether a per-traversal memo would pay, and by how much.
-            if (MeasureSharing && !_seen.Add((n.Value, depth))) c.RevisitedSteps++;
-
+            ExprId result;
             if (map.Skip(a, n, depth))
             {
-                results.Push(n);
-                if (memo is not null)
-                    memo.Set(n, depth, n);
-                continue;
+                result = n;
+            }
+            else if (memo is not null && memo.TryGetValue(n, depth, out result))
+            {
+                c.TraverseMemoHits++;
+            }
+            else if (map.TryMapLeaf(a, n, depth, out result))
+            {
+                memo?.Set(n, depth, result);
+            }
+            else
+            {
+                ref readonly Node node = ref a[n];
+                if (node.Tag is ExprKind.App or ExprKind.Lam or ExprKind.ForallE
+                    or ExprKind.LetE or ExprKind.Proj)
+                {
+                    if (top == frames.Length)
+                    {
+                        Array.Resize(ref frames, checked(top * 2));
+                        stack.Frames = frames;
+                    }
+
+                    // Initialise both result slots even on reuse after an exception.
+                    frames[top++] = new Frame { Parent = n, Depth = depth };
+                    n = new ExprId(node.Tag == ExprKind.Proj ? node.C : node.A);
+                    continue;
+                }
+
+                result = n;
             }
 
-            if (map.TryMapLeaf(a, n, depth, out ExprId mapped))
+            // Deliver the result up the stack until another child needs visiting.
+            // The parent fixes the depth, even after returning from under a binder.
+            while (true)
             {
-                results.Push(mapped);
-                if (memo is not null)
-                    memo.Set(n, depth, mapped);
-                continue;
-            }
-
-            switch (a.Kind(n))
-            {
-                case ExprKind.App:
-                    work.Push((n, depth, Stage.Rebuild));
-                    work.Push((a.AppArg(n), depth, Stage.Visit));
-                    work.Push((a.AppFn(n), depth, Stage.Visit));
+                if (top == 0) return result;
+                ref Frame f = ref frames[top - 1];
+                ExprId parent = f.Parent;
+                ref readonly Node p = ref a[parent];
+                if (f.First == 0 && p.Tag != ExprKind.Proj)
+                {
+                    f.First = checked(result.Value + 1);
+                    n = new ExprId(p.B);
+                    depth = p.Tag is ExprKind.Lam or ExprKind.ForallE ? f.Depth + 1 : f.Depth;
                     break;
-
-                case ExprKind.Lam:
-                case ExprKind.ForallE:
-                    work.Push((n, depth, Stage.Rebuild));
-                    work.Push((a.BindingBody(n), depth + 1, Stage.Visit));
-                    work.Push((a.BindingDomain(n), depth, Stage.Visit));
+                }
+                if (p.Tag == ExprKind.LetE && f.Second == 0)
+                {
+                    f.Second = checked(result.Value + 1);
+                    n = new ExprId(p.C);
+                    depth = f.Depth + 1;
                     break;
+                }
 
-                case ExprKind.LetE:
-                    work.Push((n, depth, Stage.Rebuild));
-                    work.Push((a.LetBody(n), depth + 1, Stage.Visit));
-                    work.Push((a.LetValue(n), depth, Stage.Visit));
-                    work.Push((a.LetType(n), depth, Stage.Visit));
-                    break;
-
-                case ExprKind.Proj:
-                    work.Push((n, depth, Stage.Rebuild));
-                    work.Push((a.ProjExpr(n), depth, Stage.Visit));
-                    break;
-
-                default:
-                    // Atoms the map declined to rewrite are unchanged.
-                    results.Push(n);
-                    if (memo is not null)
-                        memo.Set(n, depth, n);
-                    break;
+                c.TraverseSteps++;
+                top--;
+                result = p.Tag switch
+                {
+                    ExprKind.App => a.App(new(f.First - 1), result),
+                    ExprKind.Lam => a.Lam(a.BinderName(parent), new(f.First - 1), result, p.Binder),
+                    ExprKind.ForallE => a.Forall(a.BinderName(parent), new(f.First - 1), result, p.Binder),
+                    ExprKind.LetE => a.Let(a.BinderName(parent), new(f.First - 1), new(f.Second - 1), result),
+                    ExprKind.Proj => a.Proj(a.ProjStruct(parent), a.ProjIndex(parent), result),
+                    _ => throw new InvalidOperationException($"Cannot rebuild kind {p.Tag}.")
+                };
+                memo?.Set(parent, f.Depth, result);
             }
         }
-
-        return results.Pop();
     }
 
     private static TraversalMemo AcquireMemo(int slot)
@@ -784,15 +727,12 @@ public static class Subst
             return;
 
         bool hadState = (_workPool is not null && _workPool[slot] is not null)
-            || (_resultPool is not null && _resultPool[slot] is not null)
             || (_memoPool is not null && _memoPool[slot] is not null);
         if (!hadState)
             return;
 
         if (_workPool is not null)
             _workPool[slot] = null;
-        if (_resultPool is not null)
-            _resultPool[slot] = null;
         if (_memoPool is not null)
             _memoPool[slot] = null;
         Current.PoolReleases++;
@@ -813,15 +753,9 @@ public static class Subst
 
         bool trimmed = false;
 
-        if (_workPool?[slot] is { Capacity: > StackTrimThreshold })
+        if (_workPool?[slot] is { Frames.Length: > StackTrimThreshold } stack)
         {
-            _workPool[slot] = new Stack<(ExprId Node, int Depth, Stage Stage)>(StackRetentionLimit);
-            trimmed = true;
-        }
-
-        if (_resultPool?[slot] is { Capacity: > StackTrimThreshold })
-        {
-            _resultPool[slot] = new Stack<ExprId>(StackRetentionLimit);
+            stack.Frames = new Frame[StackRetentionLimit];
             trimmed = true;
         }
 
@@ -976,17 +910,16 @@ public static class Subst
 
         for (int slot = 0; slot < PoolDepth; slot++)
         {
-            Stack<(ExprId Node, int Depth, Stage Stage)>? work =
-                _workPool is null ? null : _workPool[slot];
-            Stack<ExprId>? results = _resultPool is null ? null : _resultPool[slot];
-            TraversalMemo? memo = _memoPool is null ? null : _memoPool[slot];
+            FrameStack? work = _workPool?[slot];
+            TraversalMemo? memo = _memoPool?[slot];
 
-            if (work is not null || results is not null || memo is not null)
+            if (work is not null || memo is not null)
                 pooledSlots++;
             if (work is not null)
-                workBytes += (long)work.Capacity * WorkItemBytes;
-            if (results is not null)
-                resultBytes += (long)results.Capacity * ResultItemBytes;
+            {
+                workBytes += (long)work.Frames.Length * WorkItemBytes;
+                resultBytes += (long)work.Frames.Length * ResultItemBytes;
+            }
             if (memo is not null)
                 memoBytes += memo.Bytes;
         }

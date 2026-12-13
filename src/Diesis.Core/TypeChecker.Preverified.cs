@@ -35,6 +35,7 @@ public sealed partial class TypeChecker
         uint? hintHeight)
     {
         ArgumentNullException.ThrowIfNull(levelParams);
+        if (_runIdle) EndRun();
         if (kind is not (ConstantKind.Definition or ConstantKind.Theorem or ConstantKind.Opaque or ConstantKind.Axiom))
             throw new ArgumentOutOfRangeException(nameof(kind), kind, "Only definitions, theorems, opaque constants and axioms can be admitted from a manifest.");
 

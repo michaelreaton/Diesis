@@ -710,6 +710,10 @@ Tried in this pass and dropped, each below the noise of the pairs or worse:
 
 ## 11 December 2026 — checking on several threads
 
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
+
 Base `334b12d`. Everything before this section made one thread do less. On all of Mathlib that
 thread spends 3,398 s checking declarations whose checks do not depend on each other's
 *results*, only on each other's *statements*, so this change checks them on several threads
@@ -770,6 +774,10 @@ Tried and dropped while building it:
 
 ### Reading the common records directly
 
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
+
 Reading is one thread's work and, once checking is spread over eight threads, a quarter of the
 wall time of Mathlib. Its 721,845 declarations are 107 million term records and 4.3 million
 name records, and all but about 1% of the lines of an export are of six kinds: an application
@@ -806,6 +814,10 @@ it: the hash-consing table and the index tables, at addresses memory cannot pred
 on other threads could save little, and was not built.
 
 ## 12 December 2026 — comparing arguments before unfolding
+
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
 
 Base `f384f9b`. Several threads divide the work; this change removes some of it, on one thread
 as on many.
@@ -913,6 +925,10 @@ Dropped with it:
 
 ### Sizing the term table from the file
 
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
+
 Base `58714df`. The hash-consing table doubled each time it was 70% full: sixteen times over
 Mathlib's 107 million terms, each time reading every term back and writing its slot again, and
 running near its fullest, where probes are longest, for much of the load. The reader knows the
@@ -935,6 +951,10 @@ Loading only, base against this change, one core each on NUMA node 0, started to
 The table ends at the same size, 1,024 MiB for Mathlib, so peak memory is unchanged.
 
 ## 12 December 2026 — where the four changes leave it
+
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
 
 Head `870c528`: several threads, the direct record readers, the early comparison of arguments
 and the sized term table, against the base `334b12d`.
@@ -1001,6 +1021,10 @@ fastest checkers of the Arena use an order of magnitude fewer instructions than 
 or this one.
 
 ## 12 December 2026 — admissions that read only what was checked
+
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
 
 Head `9b3731f` had a fault on several threads, found after the results above were recorded.
 The first pass admitted
@@ -1099,3 +1123,765 @@ What is left here: fewer and larger rounds. A theorem's statement could be check
 admission and its proof left for the last round, since an admission reads statements and
 almost never proofs; that takes most of what is checked early out of the rounds, and it needs
 the lookup to tell a statement from a proof. Not built and not measured.
+
+## 12 December 2026 — instantiating the type of one projected field
+
+Base `ffe132f`, one checking thread. A fresh `dotnet-trace` profile on the first 100,000
+declarations of Mathlib, excluding samples in the reader, put 45.1% of sampled time in
+`Subst.TraverseCore` including callees. Of that, 21.9 percentage points came from inference
+in `InferCore`, 17.2 from `WhnfCore` and 3.5 from `InferProj`. A separate build counted
+98,006,294 substitution visits for constructor parameters in `InferProj` and 7,856,362 for
+earlier fields. Each parameter went through the entire remaining constructor type, including
+fields after the projection and the constructor's conclusion.
+
+Outside `Prop`, the checker now walks to the selected domain and substitutes its universes
+and then its term arguments there alone ([design](design.md), section 3). A scratch build
+computed both types on the prefix and compared their term ids. All 230,929 comparisons
+agreed. In `Prop` the dependency checks still use the whole remaining constructor type.
+
+Each pair started together on two physical cores of one NUMA node, one core per process,
+memory bound to that node, 16 GiB per process. The core numbers are in base, candidate order.
+Check excludes reading. CPU is user plus system time for the whole process. Steps are fuel
+burned, excluding the separately reported universe level steps.
+
+| Input | Cores | Check s, base → after | CPU s, base → after | Steps, base → after | Peak RSS KiB, base → after |
+|---|---|---:|---:|---:|---:|
+| Mathlib prefix | 2, 5 | 188.3 → 188.3 | 209.80 → 207.97 | 190,716,471 → 187,768,180 | 855,524 → 858,052 |
+| Mathlib prefix | 5, 2 | 200.2 → 178.2 | 217.32 → 199.10 | 190,716,471 → 187,768,180 | 858,180 → 857,272 |
+| Mathlib prefix | 17, 24 | 199.0 → 189.6 | 221.00 → 211.44 | 190,716,471 → 187,768,180 | 856,216 → 859,564 |
+| Mathlib prefix | 24, 17 | 191.7 → 183.2 | 213.69 → 205.19 | 190,716,471 → 187,768,180 | 856,588 → 857,904 |
+| `Init` | 9, 13 | 70.5 → 72.9 | 84.59 → 86.13 | 55,617,187 → 55,312,675 | 443,268 → 439,092 |
+| `Init` | 13, 9 | 73.5 → 73.7 | 86.01 → 86.73 | 55,617,187 → 55,312,675 | 437,160 → 439,400 |
+| `Init` | 26, 30 | 75.8 → 76.6 | 89.19 → 90.40 | 55,617,187 → 55,312,675 | 437,712 → 436,336 |
+| `Init` | 30, 26 | 80.7 → 77.2 | 94.62 → 91.38 | 55,617,187 → 55,312,675 | 436,032 → 438,120 |
+
+Summing the four pairs on each input, prefix checking fell 5.1% and CPU fell 4.4%.
+Substitution visits fell from 920,462,991 to 818,667,583 and intern probe steps from
+635,506,799 to 589,832,999. The existing allowance depends on steps. Early argument
+comparisons changed from 1,935,723 to 1,935,734, with nine given up in both runs.
+On `Init` visits fell only from 349,627,205 to 347,417,552 and checking was unchanged
+in aggregate (300.5 → 300.4 seconds). All eight pairs agreed on the results.
+
+All of Mathlib on one thread, twice, each pair started together on two cores of NUMA node 0
+(cores 2 and 5, then exchanged), 16 GiB each. Both builds are accepted with the base's report
+both times, and each build's work counters are the same in its two runs.
+
+| Pair | Check s, base → after | CPU s, base → after | Peak RSS KiB, base → after |
+|---|---:|---:|---:|
+| Cores 2, 5 | 1,772.8 → 1,869.0 | 1,899.8 → 1,932.7 | 5,794,360 → 5,777,152 |
+| Cores 5, 2 | 1,919.3 → 1,757.9 | 1,949.1 → 1,776.5 | 5,792,724 → 5,704,076 |
+
+The two pairs point opposite ways, so they show which core was the faster and little else.
+The work is not in doubt: steps 1,575.7 M → 1,564.2 M, substitution visits 8,702.6 M →
+7,483.8 M (14.0% fewer), probe steps 5,367.6 M → 4,892.5 M (8.9% fewer). The comparisons of
+arguments made early went from 14,902,588 to 14,893,057 and the ones given up from 134 to 139,
+because the allowance is counted in steps and the steps changed ([design](design.md), section
+3). A third pair is in the next section.
+
+## 12 December 2026 — where it stands after the projection change
+
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
+
+Head `11cb8eb`. All of Mathlib, started together at 12:02: the head on one, two, four and eight
+threads, the build before the projection change (`ffe132f`) on one thread and on eight, and the
+base `334b12d` on one thread. Each run has that many physical cores (one thread: one core) and
+a 16 GiB cgroup; the runs on eight threads are on NUMA node 1 and the rest on node 0. The run
+on sixteen threads was started on node 1 when the two on eight had ended, beside the others.
+The machine's one-minute load was between 285 and 388 for the first ten minutes, above 197 for
+the first twenty and down to 57 by the end, so the short runs had the worst of it (the run on
+sixteen threads: 209 to 366). Every run is accepted and every line of
+its report about the file is the base's.
+
+| Build, threads | Wall s | Read s | Check s | CPU s | Peak RSS KiB | Wall against the base | Checking against the base |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Base `334b12d`, 1 | 4,074 | 208.6 | 3,864.7 | 3,987 | 6,670,648 | | |
+| `ffe132f`, 1 | 2,405 | 159.6 | 2,243.8 | 2,325 | 5,205,940 | 1.69× | 1.72× |
+| Head, 1 | 2,299 | 158.3 | 2,139.3 | 2,222 | 5,328,564 | 1.77× | 1.81× |
+| Head, 2 | 1,296 | 154.7 | 1,139.4 | 2,246 | 5,603,096 | 3.1× | 3.4× |
+| Head, 4 | 787 | 152.3 | 632.4 | 2,103 | 5,716,820 | 5.2× | 6.1× |
+| `ffe132f`, 8 | 623 | 153.0 | 468.1 | 2,202 | 5,814,052 | 6.5× | 8.3× |
+| Head, 8 (the Arena's shape) | 586 | 152.3 | 432.6 | 2,087 | 5,627,044 | 7.0× | 8.9× |
+| Head, 16 | 441 | 155.7 | 283.0 | 2,295 | 6,531,492 | 9.2× | 13.7× |
+
+The projection change is 4.7% of the checking on one thread in this pair (2,243.8 → 2,139.3 s,
+CPU 2,325 → 2,222 s) and 7.6% on eight (468.1 → 432.6 s, CPU 2,202 → 2,087 s). These are one
+pair each without the cores exchanged; with the two pairs above, the direction on one thread is
+two against one and the size is a few per cent. The slowest declaration took 80.6 s at the
+base and 8.7 to 8.8 s on one thread since.
+
+Against the tables above: the eight threads took 586 s here where the repair's four pairs gave
+485 to 607 s at a lower load, and the base took 4,074 s where it had taken 3,802 s. An order
+of magnitude end to end is still not reached on eight cores (7.0×) and is nearly reached on
+sixteen (9.2×); in checking alone it is 8.9× on eight and 13.7× on sixteen. Reading is 152 to
+160 s of every run of the head, a quarter of the wall time on eight threads and a third on
+sixteen. On eight threads the first pass, with its rounds, took 92.5 s (97.5 s before the
+projection change).
+
+**The seven smaller libraries** at the head: on one thread (one core each on node 0, started
+with the runs above, load 285 to 388) and on eight threads (eight cores of node 1, one after
+another, load 200 to 235). Reading plus checking; the base's column is its recorded run of the
+day before, so these are not pairs.
+
+| Library | Base, 1 thread, s | Head, 1 thread, s | Head, 8 threads, s | Peak RSS KiB, 1 → 8 threads |
+|---|---:|---:|---:|---:|
+| `Init` | 94.6 | 87.4 | 33.1 | 394,644 → 527,172 |
+| std | 155.6 | 142.3 | 50.0 | 522,156 → 666,828 |
+| cslib | 903.0 | 704.0 | 221.3 | 1,854,184 → 1,977,448 |
+| cedar | 181.5 | 171.3 | 62.2 | 837,452 → 956,380 |
+| con-leche | 198.3 | 178.0 | 71.2 | 840,948 → 1,192,088 |
+| navier-stokes-euler | 994.0 | 422.3 | 156.0 | 1,209,488 → 1,332,748 |
+| reachability | 61.3 | 68.6 | 38.7 | 613,700 → 1,623,360 |
+
+All fourteen runs are accepted with the base's results, line for line. The times on eight
+threads are above those recorded at `870c528` (24 to 172 s). The rounds of the repair are in
+them now and the load was higher, and the two sets were not run together, so the difference
+is not a measurement of either. The same holds for reachability on one thread against its
+base.
+
+## 12 December 2026 — a binder keeps its variable
+
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
+
+Base `67966fb`, one checking thread. A separate pass, started from the question of what the
+fastest sound checker would do, not from the profile: it would never build a term it does not
+have to look at, and would never compute the same judgment twice. The public checkers that
+retire a twentieth to a thirtieth of the instructions of Lean's own kernel on Mathlib do both:
+they reduce with closures instead of substituting, and they keep what they have computed for
+as long as the terms it is about exist. Diesis substitutes, and it forgot almost everything
+at the end of each declaration and, under a binder, at every entry. This section and the next
+are about the forgetting.
+
+**Where the substitution visits are.** A throwaway build counted the visits by the place that
+asked for the substitution, on the base, one thread:
+
+| Substitution for | `Init`, M visits | Mathlib prefix, M visits |
+|---|---:|---:|
+| Beta reduction in weak head normal form | 232.6 | 301.7 |
+| The result type of an application (inference) | 24.5 | 152.8 |
+| The domain an argument is checked against (inference) | 30.0 | 112.7 |
+| Opening the body of a `fun` (inference) | 37.7 | 83.7 |
+| Abstracting the type of a `fun`'s body | 4.9 | 49.9 |
+| Opening the two sides of a comparison of binders | 5.8 | 40.1 |
+| Opening the body and domains of a function type | 4.8 | 30.5 |
+| Opening and abstracting the domains of a `fun` | 4.3 | 25.0 |
+| `let` (reduction and inference) | 1.9 | 10.6 |
+| The field type of a projection | 0.1 | 2.8 |
+| Elsewhere (inductive checks, eta, recursor rules) | 0.8 | 8.9 |
+| All | 347.4 | 818.7 |
+
+On the prefix 28% of the visits open a binder or close one again, and the comparison
+of binders alone entered 1.11 million binders, 0.53 million of them at a depth and with a
+type it had entered before. Each entry made a new free variable, so the opened body was a term
+the checker had never seen, and so was everything in it: no memo could answer, and the work
+under the binder was done again in full.
+
+**The change.** A binder entered by inference (a `fun`, a function type) or by the comparison
+of two binders is given the variable it had the last time it was entered in the same place
+with the same type: under the same outer variable, with the same term as its domain
+([design](design.md), section 2, with the argument for why no two open binders share a
+variable and why a memo's answer holds for every later entry). The opened body is then the
+same term as before, and the memos of types, weak head normal forms and equalities answer for
+it. `DIESIS_SCOPEDLOCALS=0` gives the old behaviour.
+
+Each pair started together on two physical cores of NUMA node 1, one core for each process,
+memory bound to the node, 16 GiB each; core numbers in base, candidate order. Check excludes
+reading. CPU is user plus system time of the whole process. The one-minute load was 58 to 94.
+
+| Input | Cores | Check s, base → after | Read s | CPU s, base → after | Steps, base → after | Substitution visits, base → after | Peak RSS KiB, base → after |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Mathlib prefix | 24, 28 | 215.4 → 184.5 | 16.4, 16.3 | 234.5 → 203.8 | 187,768,180 → 171,041,925 | 818,667,583 → 699,725,188 | 748,752 → 750,596 |
+| Mathlib prefix | 28, 24 | 209.3 → 184.9 | 15.0, 12.3 | 227.5 → 200.7 | the same | the same | 870,972 → 867,472 |
+| `Init` | 17, 31 | 76.8 → 75.7 | 7.1, 7.3 | 86.7 → 86.0 | 55,312,675 → 53,855,252 | 347,417,552 → 337,742,967 | 396,484 → 395,560 |
+| `Init` | 31, 17 | 70.9 → 72.5 | 6.2, 6.2 | 79.9 → 81.6 | the same | the same | 396,776 → 395,680 |
+
+On the prefix checking fell 13.0% over the two pairs (424.7 → 369.4 s) and CPU 12.4%; steps
+fell 8.9%, substitution visits 14.5% and intern probe steps 10.2% (589.8 M → 529.9 M).
+1,925,208 binders were entered with the variable of an earlier entry. The early comparisons
+of arguments went from 1,935,734 to 1,468,520 and the ones given up from 9 to 3: the
+comparisons that are no longer made were of terms now found in a memo. On `Init` the work fell
+by 2.6 to 2.8% and the time did not move (147.7 → 148.2 s over the two pairs): 510,932 binders
+reused a variable, but `Init`'s visits are in beta reduction, which this does not touch. All
+eight runs are accepted with the base's results, and `Init` with the counts of the reference
+run (57,938 checked, 0 failed, 604 recursors identical and 3 definitionally equal, 24 of 24
+built-ins).
+
+## 12 December 2026 — runs of declarations
+
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
+
+Base `2f9f427` (the binder variables above), one checking thread. Every declaration started
+with an arena holding only what was loaded and with empty memos, and ended by throwing away
+every term its check had made. The types and equalities of closed loaded terms have been kept
+from one declaration to the next since `1d305ef`; everything about a term with a free variable,
+and every reduct, unfolded value and instantiated type that is not itself a loaded term, was
+made again by the next declaration that needed it. Consecutive declarations need the same
+ones: a lemma and the lemmas after it are about the same structures and unfold the same
+instances.
+
+**The change.** Consecutive accepted declarations form a run. The arena is marked when the run
+opens and rolled back when it ends, not after each declaration, and the memos live as long
+([design](design.md), section 2: why an answer found in one declaration holds in a later one,
+what ends a run, and what happens when the caller makes or looks up a term in between). A "not
+equal" still answers only in the declaration that found it. `DIESIS_RUN_TERMS=0` gives the old
+behaviour.
+
+**How many terms a run may keep.** A run ends at the first inductive type, structure or
+built-in after it began; with nothing else to end it, it would keep every term made between
+two of those. The bound is on memory. One build, the first 100,000 declarations of Mathlib and
+`Init`, every value started together on one core each of NUMA node 1 (load 45 to 67):
+
+| Terms a run may keep | Prefix: check s | Steps | Substitution visits | Runs | Peak RSS KiB | `Init`: check s | Steps | Peak RSS KiB |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 (no runs) | 155.1 | 171,041,925 | 699,725,188 | 0 | 876,348 | 68.9 | 53,855,252 | 396,496 |
+| 65,536 | 126.0 | 117,460,290 | 609,804,434 | 2,635 | 757,924 | | | |
+| 1,048,576 (kept) | 114.5 | 99,350,775 | 574,273,008 | 1,617 | 863,692 | 48.7 | 26,214,204 | 436,956 |
+| 16,777,216 | 111.7 | 98,715,827 | 572,593,163 | 1,609 | 894,136 | | | |
+| no bound | 115.2 | 98,715,827 | 572,593,163 | 1,609 | 823,524 | 51.0 | 25,028,335 | 520,752 |
+
+On the prefix no run reaches 16,777,216 terms, so the last two rows did the same work: 1,609
+runs, each ended by an inductive type, a structure or a built-in. The bound of 1,048,576 terms
+makes them 1,617. On `Init`
+with no bound the arena ended at 9.6 million terms against 7.2 million and the peak was 84 MB
+higher, for 4.5% fewer steps and no less time. 1,048,576 is kept: the work is within 1% of
+what no bound gives on the prefix, and a file with few inductive types cannot grow a run
+without end. The peak RSS on the prefix moves by more between two runs of one build (748,752
+and 870,972 KiB for the base in the pairs above) than between these rows.
+
+**The pair for the change with the one before it**, base `67966fb` (`bin-z30`) against this
+commit, started together on two physical cores of NUMA node 0, one core for each process,
+16 GiB each; core numbers in base, candidate order. The machine's one-minute load was 187 to
+259, and a process did not always have its core to itself: CPU is user plus system time.
+
+| Input | Cores | Check s, base → after | Read s | CPU s, base → after | Steps, base → after | Substitution visits, base → after | Peak RSS KiB, base → after |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Mathlib prefix | 5, 7 | 253.0 → 166.7 | 13.9, 17.5 | 250.3 → 173.2 | 187,768,180 → 99,350,775 | 818,667,583 → 574,273,008 | 822,252 → 808,976 |
+| Mathlib prefix | 7, 5 | 280.2 → 196.9 | 17.2, 20.1 | 274.7 → 200.4 | the same | the same | 818,936 → 814,060 |
+| `Init` | 1, 11 | 87.0 → 55.7 | 6.5, 6.7 | 92.2 → 61.1 | 55,312,675 → 26,214,204 | 347,417,552 → 229,005,527 | 401,960 → 433,956 |
+| `Init` | 11, 1 | 101.2 → 69.4 | 10.3, 8.8 | 99.9 → 72.3 | the same | the same | 398,744 → 435,956 |
+
+Over the two pairs checking fell 31.8% on the prefix (533.2 → 363.6 s) and 33.5% on `Init`
+(188.2 → 125.1 s); CPU 28.9% and 30.6%. The steps fell 47.1% and 52.6%, the substitution
+visits 29.9% and 34.1%, the intern probe steps 30.2% (589.8 M → 411.8 M) and 31.3% (201.9 M →
+138.7 M). Of this the runs alone, against the binder variables without them (the first and
+third rows of the table above, one batch): 155.1 → 114.5 s on the prefix and 68.9 → 48.7 s on
+`Init`. On the prefix 96,241 of the 97,880 declarations that are not inductive types were checked
+with the terms and memos of the ones before them, in 1,617 runs; universe levels were substituted into a constant's
+type or value 1,459,882 times where it was 3,346,480 (54.4 M steps against 101.8 M), the weak
+head normal form memo answered 81.0% of the time against 65.8%, and the proof-irrelevance test
+ran 2,163,614 times against 2,872,714. `Init` gained 36 MB of peak memory. All runs are
+accepted with the base's results, and `Init` with the counts of the reference run (57,938
+checked, 0 failed, 604 recursors identical and 3 definitionally equal, 24 of 24 built-ins).
+
+**Where the time is after it.** A sampled profile of this commit on the prefix, reading
+included: `Subst.TraverseCore` 39.0% by itself (it was 40.5% at the base, of more time),
+`InstantiateLevelsCore` 10.1% by itself and 19.1% with what it calls, `ExprArena.Mk` 5.7%,
+the reader's `ApplyPlain` 3.4%, `CheckLevelParamsDeclared` 2.5%. Definitional equality is
+48.9% inclusive, of which the early comparison of arguments 23.4% and the comparison of
+binders 20.0%; weak head normal form 31.3%.
+
+## 12 December 2026 — where it stands after binder variables and runs
+
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
+
+Head `3bb78fb`, against `67966fb` (the build `bin-z30`), the commit both changes start from.
+
+**All of Mathlib on one thread**, the two builds started together on two physical cores of
+NUMA node 0 (15 for the base, 4 for the head), memory bound to the node, 16 GiB each. One
+pair, the cores not exchanged; the machine's one-minute load was 126 to 288. Both are accepted
+and every result line of both is that of the reference run.
+
+| Build | Wall s | Read s | Check s | CPU s | Steps | Substitution visits | Probe steps | Peak RSS KiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `67966fb` | 2,660 | 140.9 | 2,518.1 | 2,154.4 | 1,564,200,244 | 7,483,801,020 | 4,892,530,670 | 5,193,608 |
+| `3bb78fb` | 1,885 | 143.0 | 1,740.7 | 1,602.4 | 954,304,198 | 5,388,265,037 | 3,550,500,056 | 5,309,596 |
+
+Checking fell 30.9% (1.45 times as fast), CPU 25.6%, wall time 29.1%, the steps 39.0%, the
+substitution visits 28.0% and the probe steps 27.4%; peak memory rose 2.2%. 708,773 of the
+714,716 declarations checked were checked with the terms and memos of the ones before them, in
+5,921 runs; 14,981,765 binders were entered with the variable of an earlier entry. Universe
+levels were substituted into a constant 12,968,880 times against 24,176,134 (533.0 M steps
+against 827.5 M), the proof-irrelevance test ran 19,282,805 times against 32,034,772, and the
+early comparisons of arguments were 9,297,590 against 14,893,057, with 64 given up against 139.
+The slowest declaration took 11.2 s against 9.9 s. Against the base `334b12d`, one thread was
+1.77 times as fast in wall time at `11cb8eb` (the table of the section before the last two);
+this pair makes it about 2.5 times, which is a product of two pairs and not a measurement.
+
+**The seven smaller libraries** at the head, one after another: on one thread (one core of
+node 0, load 126 to 289) and with `DIESIS_JOBS=8` (eight cores of node 0, load 137 to 288).
+All fourteen runs are accepted with the reference run's result lines. These are not pairs; the
+two pairs that were run follow the table. On eight threads a declaration is registered and
+checked in a round, not admitted one after another, so there are no runs there: eight threads
+have the binder variables and nothing else of this section.
+
+| Library | 1 thread: check s | CPU s | Steps | Peak RSS KiB | 8 threads: check s | Peak RSS KiB |
+|---|---:|---:|---:|---:|---:|---:|
+| `Init` | 55.8 | 60.3 | 26,214,204 | 434,740 | 49.0 | 522,812 |
+| std | 106.3 | 108.2 | 42,527,203 | 600,204 | 49.1 | 725,608 |
+| cslib | 622.0 | 596.9 | 330,675,622 | 2,141,852 | 172.4 | 1,969,444 |
+| cedar | 164.3 | 150.0 | 56,443,347 | 901,148 | 30.2 | 1,035,236 |
+| con-leche | 118.9 | 112.0 | 36,236,304 | 794,924 | 37.2 | 935,868 |
+| navier-stokes-euler | 309.2 | 272.7 | 130,046,179 | 1,252,588 | 88.6 | 1,362,212 |
+| reachability | 65.6 | 58.2 | 19,464,776 | 645,396 | 26.2 | 1,734,744 |
+
+Two of them as pairs on one thread, base → head, cores 5 and 7 of node 0 and then exchanged:
+
+| Library | Check s, base → after | CPU s, base → after | Steps, base → after | Peak RSS KiB, base → after |
+|---|---:|---:|---:|---:|
+| cedar | 198.5 → 156.4 | 187.0 → 147.2 | 107,765,710 → 56,443,347 | 854,692 → 902,704 |
+| cedar, cores exchanged | 193.1 → 137.4 | 182.7 → 140.6 | | 844,272 → 909,548 |
+| reachability | 91.4 → 88.0 | 59.1 → 61.6 | 20,169,774 → 19,464,776 | 646,812 → 624,516 |
+| reachability, cores exchanged | 92.5 → 97.4 | 59.6 → 62.1 | | 645,512 → 626,740 |
+
+reachability gains nothing and pays 4% more CPU: its time is in a few declarations of 6 to 23
+seconds, each a run by itself as far as its own work goes, and its probe steps rose from
+240.5 M to 262.6 M, since a heavy declaration now starts with the terms of the run in its
+table.
+
+**The Arena's tests**, 238 and the 31 corner cases, six at a time with 900 seconds each: the
+same status as the reference run test for test (152 accepted, 115 rejected, and the two that
+do not end, `corner-cases/eta-struct-major-no-whnf` and
+`corner-cases/eta-struct-major-and-no-whnf`).
+
+### Tried and dropped
+
+- **Either change without the other.** A first build with both behind switches, one batch on
+  one core each, not exchanged. `Init`: neither 75.6 s; binder variables alone 74.3 s; runs
+  alone 57.9 s; both 51.7 s. Mathlib prefix: binder variables alone 195.0 s (171.0 M steps);
+  runs alone 203.9 s (127.5 M steps, 779.5 M substitution visits); both 147.5 s (99.4 M steps,
+  574.5 M visits). On the prefix runs alone save steps and little time: without the binder
+  variables a term under a binder is new in each declaration, and the run's memos hold it
+  without ever answering for it. Both are kept, as two commits.
+
+- **Runs in the forks of a check on several threads.** A thread takes the declarations of its
+  round in increasing file order, so the argument for runs carries over (a run goes on only to
+  a declaration at a later place, and ends where the trusted built-ins change). Built with
+  three tests, and measured on the prefix with eight threads against the head, started
+  together on eight cores each and again with the cores exchanged. The work fell and the time
+  rose: steps 177.2 M → 126.6 M, checking 73.5 → 171.2 s and 79.5 → 140.0 s, CPU 216 → 1,729 s
+  and 233 → 645 s, peak RSS 989 → 1,538 MB and 910 → 1,567 MB. The run with runs allocated
+  6.9 GB against 3.1 GB, made 44 full collections against 22 and 534,529 voluntary context
+  switches against 9,053. Eight threads that each grow and drop memos of a million terms
+  spend their time waiting for one another in the allocator; that is the suspicion, not a
+  finding. Dropped, and the first thing to take up again: the steps say what is there.
+
+- **Keeping a constant's instantiated type and value for good once it is asked for a second
+  time**, so that later runs find them. A throwaway build counted, on the prefix at the head:
+  869,557 instantiations of types (28.6 M steps) for 362,264 distinct instances, and 644,452 of
+  values (25.4 M steps) for 185,439. An instance asked for a third time or later accounts for
+  8.6 M and 9.1 M of those steps, a third of the 54.4 M, and making the second-time ones
+  permanent would add 3.1 million terms to an arena of 15.2 million. That is 3 to 4% of the
+  time for a fifth more terms. Not built: most of the work is on instances that are asked for
+  once or twice, and no memo helps with those.
+
+### What is left
+
+One thread is about 2.5 times as fast as the base `334b12d` and an order of magnitude is
+still far off. What this pass did was stop the checker forgetting; what it did not touch is
+how the work itself is done. In the order of what the evidence says each is worth:
+
+1. *Reduction without substitution.* `Subst.TraverseCore` is 39% of the time at the head, and
+   beta reduction was 37% of the substitution visits on the prefix and 67% on `Init` at the
+   base. An abstract machine for weak head normal form (a term, an environment of delayed
+   arguments, a stack) visits only the part of a body that the head reaches, and reads back a
+   term only when one is stored or compared. The reducts it reads back are the ids
+   substitution gives, so memos, runs and binder variables keep working around it. This is
+   what the checkers that retire a twentieth of the instructions of Lean's kernel on Mathlib
+   do. An estimate, not a measurement: 20 to 35% of the time on one thread.
+2. *Universe levels carried, not substituted.* `InstantiateLevelsCore` is 19.1% of the time
+   with what it calls. The counts above show that it is not repetition: two thirds of the
+   steps are for instances seen once or twice. Carrying the universe arguments beside the term
+   and substituting only what reduction or comparison reaches is the same idea as the first
+   point, for levels. Estimate: 10 to 15%.
+3. *Runs on several threads*, once it is known where the time went in the experiment above.
+   The steps fell 29% on eight threads.
+4. *Typing an application without instantiating the domain.* The domains an argument is
+   checked against were 14% of the substitution visits at the base. Most arguments have
+   exactly the type the domain asks for: comparing the argument's type with the domain under
+   the arguments so far, node by node and by id wherever the domain is closed, builds nothing
+   and falls back to today's route on the first difference. Estimate: 3 to 6%.
+5. *Runs that outlive an inductive type.* 1,609 of the 1,617 runs on the prefix end at one. Its
+   recursor types must persist, and today that means above nothing that will be rolled back.
+   Not measured.
+6. The profile's small items: `CheckLevelParamsDeclared` 2.5% (a walk over every declaration's
+   whole type and value), reading the clock 0.7%.
+
+## 12 December 2026 — the same two changes, measured again
+
+*Correction: the runs of this section were not confined to the cores it names. The processes
+could use every CPU of the machine. See "the runs that were not pinned" at the end of this
+document for what that leaves standing.*
+
+Head `6b4a63d` (the code of `3bb78fb`; the build `bin-z31`) beside `67966fb` (`bin-z30`) and
+the base `334b12d`, all of Mathlib. Started together at 16:20: on one thread two pairs of the
+two builds on four cores of NUMA node 0, the builds on opposite sides in the second pair, and
+the base on a fifth core; on eight threads one pair on node 1. When that pair had ended, the
+same with the cores exchanged, and then the head on sixteen threads; the runs on one thread
+went on beside all of them. 16 GiB each. Every run is accepted and every line of its report
+about the file is the base's.
+
+The machine was more than busy: a one-minute load of 135 to 241, and the cores themselves
+shared with other work. A run on one thread got its core for about 63% of the time (2,123 s
+of CPU in 3,408 s), so the wall times are far above those of the sections before, and wall
+time is compared here only within a pair. CPU time is the steadier figure on one thread.
+
+| Build, threads | Wall s | Read s | Check s | CPU s | Peak RSS KiB |
+|---|---:|---:|---:|---:|---:|
+| Base `334b12d`, 1 | 5,822 | 265.1 | 5,555.3 | 3,903 | 6,882,952 |
+| `67966fb`, 1 | 3,408 | 146.4 | 3,257.2 | 2,123 | 5,235,696 |
+| `67966fb`, 1, the other pair | 3,437 | 128.8 | 3,305.8 | 2,125 | 5,229,812 |
+| Head, 1 | 2,483 | 177.3 | 2,303.3 | 1,574 | 5,249,908 |
+| Head, 1, the other pair | 2,482 | 154.8 | 2,325.2 | 1,593 | 5,303,524 |
+| `67966fb`, 8 | 1,088 | 178.5 | 907.1 | 2,160 | 5,825,484 |
+| Head, 8 | 844 | 139.3 | 702.8 | 2,520 | 5,867,096 |
+| `67966fb`, 8, cores exchanged | 1,176 | 204.3 | 969.1 | 4,287 | 6,243,328 |
+| Head, 8, cores exchanged | 1,004 | 199.4 | 798.0 | 2,563 | 5,999,880 |
+| Head, 16 | 758 | 169.9 | 584.9 | 3,852 | 6,440,132 |
+
+**One thread.** Checking fell 29.3% and 29.7% in the two pairs, wall time 27.1% and 27.8%, CPU
+25.9% and 25.0%. With the pair of the section before (30.9%, CPU 25.6%) that is three pairs,
+the builds on either side, that agree: a quarter of the CPU time, and somewhat more of the
+checking time. The work counters are the ones recorded there in every run (substitution visits
+7,483.8 M → 5,388.3 M, probe steps 4,892.5 M → 3,550.5 M; 5,921 runs, 708,773 declarations
+continuing one; early comparisons given up 139 → 64). Against the base `334b12d` beside it the
+head on one thread is 2.35 times as fast in wall time and 2.46 times in CPU time (`67966fb`:
+1.70 and 1.84 times). Peak memory is within 1.5% either way.
+
+**Eight threads**, where only the binder variables apply (4 runs of declarations, none
+continued): checking fell 22.5% in the first pair and 17.7% with the cores exchanged, wall
+time 22.4% and 14.6%; substitution visits 7,606 M → 6,331 M (16.8% fewer) and probe steps
+5,189 M → 4,517 M. The first pass took 133.4 and 138.2 s against 164.8 and 165.4 s. The CPU
+times of these four runs do not say anything: 2,160 and 4,287 s for the same build doing the
+same work, and the head's 2,520 s above the first of them with a sixth less work. Voluntary
+context switches went the same way (66,459 and 767,285 for `67966fb`; 548,416 and 300,559 for
+the head). Threads that wait for one another on a machine this loaded are counted as busy;
+what they wait for was not found out. Against the base beside them the head on eight threads
+is 6.9 times as fast end to end in the first pair and 5.8 times with the cores exchanged,
+`67966fb` 5.4 and 5.0 times, and the head on sixteen threads 7.7 times. The earlier table had
+7.0 times for `11cb8eb` on eight threads on a machine that left the short runs more of their
+cores, so these ratios are not to be set beside that one: the pairs are what was measured.
+
+The Arena's 269 tests on the head's build have the base's status test for test, on one thread
+and with `DIESIS_JOBS=4` (four and one at a time on four cores, 900 seconds each).
+
+## 12 December 2026 — advancing the mark when freezing the arena
+
+A regression test on `6b4a63d` looked up a freshly sealed application while the arena was
+frozen. The lookup missed and attempted a forbidden write. Advancing the scratch boundary
+when the entries move fixes that lookup and lets rollback find them in the main table.
+This is a correctness fix. One thread does not freeze its arena. The control on `Init`,
+base and fix started together on cores 8 and 13 and then exchanged, gave 68.1 → 67.7 and
+72.9 → 71.4 seconds checking, 69.69 → 67.72 and 69.96 → 69.90 seconds of process CPU.
+All four runs accepted, with 26.214 million steps and 229.006 million substitution visits.
+
+## 12 December 2026 — filtering collisions in the term tables
+
+The index in a slot does not need all 32 bits. Keeping the unused part of the hash in the
+same word lets most collisions pass without a random node read. The key still has to match
+in full ([design](design.md), section 2). Tests include two different bound variables with
+the same 32-bit hash. Four faults were injected separately. The tests caught ignoring an
+operand on a hit, losing the fork's scratch origin, copying a slot unchanged through growth
+and omitting the hash on sealing.
+
+One thread, both sides started together, explicit CPU affinity and memory on node 0, 16 GiB
+per process. CPU is user plus system for the whole process. The loading pairs used
+`DIESIS_LIMIT=1` and deliberately stopped after one declaration, so they give no verdict on
+Mathlib. The prefix pairs checked all 100,000 declarations. Neither path freezes the arena,
+so the preceding boundary fix has no effect here. The baseline was the build of `6b4a63d`.
+
+| Input | Cores | Read s | Check s | CPU s | Peak MiB |
+|---|---|---:|---:|---:|---:|
+| Full Mathlib, loading | 3, 4 | 157.5 → 140.4 | — | 106.25 → 92.22 | 5,099 → 5,099 |
+| Full Mathlib, loading | 4, 3 | 139.6 → 139.5 | — | 106.80 → 96.65 | 5,097 → 5,098 |
+| Mathlib prefix | 0, 1 | 29.4 → 24.4 | 265.9 → 178.4 | 160.66 → 153.19 | 941 → 941 |
+| Mathlib prefix | 1, 0 | 25.0 → 27.8 | 164.4 → 182.9 | 161.43 → 152.99 | 941 → 940 |
+
+The core mattered more than the change for wall time. Summed process CPU fell 11.4% in
+the loading runs and 4.9% in the prefix pairs. The probe counts were unchanged, 226.799 M
+in the loading runs and 411.811 M on the prefix. All four prefix checks accepted with
+99.351 M steps and 574.273 M substitution visits.
+
+## 12 December 2026 — one stack of unfinished parents in substitution
+
+The interpreter can run a child immediately and deliver its result to its parent. A
+parent is pushed once. It stores the depth to restore and any child results needed for
+rebuilding. This removes the queue of visits to siblings and the stack of results,
+including the writes and reads for children that need no work. Merely changing the
+backing storage of the old stacks had been tried before. The order and the number
+of visits and rebuilds are the same. A skipped node needs no memo access. A lifted
+argument can still take a whole traversal, so its result is memoised.
+
+Mathlib prefix, one thread, the preceding change to the intern slots on both sides.
+Both processes started together, memory on node 0. CPU includes loading.
+
+| Cores | Read s | Check s | CPU s | Peak MiB |
+|---|---:|---:|---:|---:|
+| 8, 13 | 28.2 → 29.3 | 189.7 → 175.0 | 163.00 → 152.51 | 942 → 959 |
+| 13, 8 | 26.4 → 32.2 | 213.7 → 193.0 | 165.82 → 155.45 | 940 → 959 |
+
+All four accepted with 99.351 M steps, 574.273 M visits and 411.811 M probes.
+Summed CPU fell 6.3%. The optional sharing diagnostic now counts a revisit even
+when the memo answers it. The tests caught all five separate faults tried here,
+swapping application children, using the wrong depth after a binder, reusing filled
+slots, failing to memoise the lifted argument and omitting the depth increment in
+a product body.
+
+### Other ways to avoid the traversal
+
+A fresh sample of the starting build put 45.68% of samples in substitution including
+callees, 41.40% in its own code. On the same denominator 26.27 points came through
+inference and 16.86 through weak head reduction. Level instantiation accounted for
+19.11% including callees. The goal was to interpret an open expression once and
+supply many substitutions, ideally evaluating only the parts demanded by inference
+or head reduction.
+
+These prototypes are **discarded**. The timed tests are separate changes against
+the starting build on the Mathlib prefix, one pinned core each on node 0, started
+together then exchanged. CPU includes loading. Each pair accepted. Work counters
+alone are given for two instrumentation runs that had no simultaneous control.
+
+| Prototype | Check s, first pair | CPU s | Check s, exchanged | CPU s |
+|---|---:|---:|---:|---:|
+| Compile a substitution program on second use | 187.7 → 163.5 | 160.54 → 156.00 | 172.0 → 160.1 | 157.24 → 153.70 |
+| Share level substitutions within a run | 171.4 → 184.6 | 155.09 → 162.13 | 198.2 → 186.3 | 156.85 → 165.72 |
+| Match open domains against actual types | 183.1 → 169.2 | 159.25 → 152.76 | 181.4 → 163.3 | 155.39 → 148.71 |
+| Keep a separate result stack, omit leaf memo | 231.0 → 153.5 | 157.54 → 147.94 | 187.1 → 209.5 | 155.05 → 144.38 |
+| One stack, omit leaf memo | 179.7 → 155.5 | 159.54 → 149.58 | 170.5 → 150.2 | 162.00 → 148.51 |
+
+- A program for a root stored one instruction per open node and binder depth,
+  referring to closed children by id and open ones by register. It expired at the next
+  rollback. Recorded visits fell from 574.273 M to 431.142 M, but replay counts one
+  instruction per node and omits compilation. The 2.5% CPU saving did not pay for
+  a second substitution implementation. In a separate instrumented run, by 14.5 M
+  nontrivial instantiations 204.2 M visits had gone to first uses of a body and 160.2 M
+  to fifth or later uses. A first-use interpreter matters even with a good compiler.
+- Sharing level substitutions keyed by the node and an interned sequence of parameter
+  and level pairs cut level steps from 54.427 M to 40.407 M and total steps from
+  99.351 M to 85.346 M. The larger tables cost time and space. Peak MiB went from
+  942 to 1,272 and 941 to 1,226. Delaying the substitution would avoid constructing
+  parts that reduction never inspects, even for an instance seen only once.
+- An application-only structural comparison used the spine as the substitution, falling
+  back to ordinary instantiation and comparison at the first mismatch. It cut visits
+  to 528.650 M and probes to 392.860 M. Saving 4.2% CPU came with 47 to 49 MiB
+  extra peak memory and another path that could accept an argument. A separate attempt
+  checked lambdas directly against products with identical domains. Visits fell to
+  519.985 M (abstraction 69.597 M → 11.977 M), probes to 376.414 M, but steps rose
+  to 99.604 M. Neither additional checking path is in the kernel.
+- Reusing binder variables by type and the number of live variables of that type
+  reduced steps to 95.137 M and visits to 566.392 M. It lost the ordering of ids
+  that lets abstraction skip subtrees, raising abstraction visits to 92.344 M.
+- Both traversals without a leaf memo increased visits to 590.290 M. A shared variable
+  below a binder can require lifting a large open argument for each occurrence.
+  Keeping these results in the single stack version restored 574.273 M visits.
+  Before the change to intern slots, that version took 190.2 → 169.0 and
+  175.2 → 159.6 s checking, 162.18 → 153.88 and 160.11 → 144.96 s CPU.
+
+### Rechecking runs in the workers
+
+The earlier eight-worker trial of runs reported 913% CPU for one process. Eight
+pinned CPUs cannot supply that. On this host the user service cgroup exposed
+`cpu memory pids` and lacked the cpuset controller. A profiling process started
+with only the unit's CPU setting had 64 server GC threads. The repeat used
+`taskset` before runtime startup and bound memory to the same NUMA node on both
+sides. The eight-worker processes then had eight server GC threads each, one per
+assigned CPU, verified in `/proc`. This was reason to rerun the earlier discarded
+build. In each pair the control was the starting build of this pass.
+
+| Workers | Prefix check s | Process CPU s | Steps M | Peak MiB | Voluntary context switches |
+|---|---:|---:|---:|---:|---:|
+| 3 | 178.1 → 154.3 | 208.30 → 196.80 | 174.46 → 112.07 | 854 → 1,029 | 3,824 → 3,573 |
+| 3, exchanged | 169.7 → 212.0 | 215.20 → 198.54 | 174.37 → 109.55 | 834 → 987 | 2,951 → 3,907 |
+| 8 | 149.0 → 181.2 | 245.54 → 254.54 | 177.25 → 124.68 | 872 → 1,313 | 7,362 → 16,178 |
+| 8, exchanged | 121.0 → 122.5 | 238.04 → 253.16 | 177.31 → 126.91 | 858 → 1,426 | 9,524 → 17,061 |
+
+The extreme slowdown disappeared. At eight workers allocation still rose from
+3.0 and 3.1 GB to 6.8 and 6.9 GB. Full collections rose from 23 and 22 to 47
+each time. Probes rose from 587.0 to 642.3 M and 588.6 to 654.6 M despite fewer
+steps. Runs alone lost CPU in both orders.
+
+A separate diagnostic used the same discarded worker binary on both sides,
+four workers on four CPUs each, on `Init`. GC thread affinity was disabled inside
+both CPU sets. The controls used four server GC threads and finished in 70.35
+and 68.13 s of process CPU. Forcing the runtime processor and GC heap counts
+to 64 reproduced a stall. The 64 GC threads alone accumulated 172.95 and 147.20
+CPU seconds before the diagnostics were stopped, measured from per-thread user
+and system ticks. In the first order, the checking threads stayed at 16.56 CPU
+seconds while the GC threads went from zero to 172.95. These are lower bounds
+for GC cost, with no verdict or completion time for the forced cases. Excess
+GC threads can account for such a stall. No thread-level trace of the earlier
+913% run is available to attribute its exact cost.
+
+A second prototype let a worker take consecutive groups, with the group size
+given by the integer square root of the average number of declarations per
+worker in that round. This aims to share more local definitions while keeping
+several groups available for load balancing. On eight cores per side, then
+exchanged, steps fell from 177.24 to 108.08 M and 177.09 to 108.40 M. Process
+CPU fell from 227.28 to 213.72 and 237.45 to 223.96 s. Checking took
+133.3 → 161.3 and 164.2 → 136.1 s, essentially unchanged in sum, and peak
+memory rose from 822 to 1,285 and 877 to 1,333 MiB. Dropped. To make this
+pay, the next experiment should reuse empty private memo storage across
+rounds and measure collection time and time spent waiting for the last worker.
+No cached answer could cross the round boundary.
+
+## 12 December 2026 — scratch boundary, packed slots and substitution together
+
+The starting build (`6b4a63d`) against `46fa74f`. Each row is a pair started
+together, the second row of each input with cores exchanged. CPU is process user
+plus system time, including loading. Each process had a 16 GiB memory limit. CPU
+affinity was set explicitly before starting the runtime. Memory was bound to
+node 0 for one thread and node 1 for eight. Steps, visits and probes are in
+millions. The several-thread counts vary with the assignment of work to forks.
+
+| Input | Threads | Cores, base / changed | Read s | Check s | CPU s | Steps | Substitution visits | Intern probes | Peak MiB |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| Init | 1 | 0 / 1 | 19.8 → 16.8 | 87.7 → 60.9 | 74.82 → 62.83 | 26.214 → 26.214 | 229.006 → 229.006 | 138.716 → 138.716 | 540 → 578 |
+| Init | 1 | 1 / 0 | 19.3 → 19.4 | 77.6 → 80.2 | 69.99 → 65.21 | 26.214 → 26.214 | 229.006 → 229.006 | 138.716 → 138.716 | 581 → 536 |
+| Prefix | 1 | 0 / 1 | 34.3 → 32.3 | 234.9 → 167.7 | 173.43 → 152.88 | 99.351 → 99.351 | 574.273 → 574.273 | 411.811 → 411.811 | 942 → 959 |
+| Prefix | 1 | 1 / 0 | 38.0 → 38.1 | 236.3 → 237.2 | 179.65 → 157.45 | 99.351 → 99.351 | 574.273 → 574.273 | 411.811 → 411.811 | 944 → 958 |
+| Mathlib | 1 | 3 / 4 | 172.8 → 201.3 | 1846.9 → 1705.2 | 1457.17 → 1291.63 | 954.304 → 954.304 | 5388.265 → 5388.265 | 3550.500 → 3550.500 | 8925 → 7610 |
+| Mathlib | 1 | 4 / 3 | 151.9 → 151.9 | 1806.7 → 1623.2 | 1392.21 → 1242.68 | 954.304 → 954.304 | 5388.265 → 5388.265 | 3550.500 → 3550.500 | 8954 → 7568 |
+| Init | 8 | 16–23 / 24–31 | 9.3 → 9.5 | 38.5 → 38.6 | 93.59 → 86.19 | 57.427 → 57.497 | 357.940 → 358.262 | 220.861 → 219.627 | 536 → 532 |
+| Init | 8 | 24–31 / 16–23 | 9.1 → 9.1 | 41.4 → 38.6 | 92.56 → 85.17 | 57.435 → 57.329 | 358.007 → 357.393 | 220.308 → 219.687 | 507 → 548 |
+| Prefix | 8 | 16–23 / 24–31 | 13.8 → 13.3 | 40.4 → 40.7 | 198.66 → 174.44 | 177.385 → 177.228 | 716.913 → 716.695 | 588.627 → 580.448 | 861 → 871 |
+| Prefix | 8 | 24–31 / 16–23 | 16.0 → 12.8 | 52.0 → 47.3 | 209.85 → 183.32 | 177.330 → 177.224 | 716.887 → 716.499 | 587.532 → 579.707 | 964 → 893 |
+| Mathlib | 8 | 16–23 / 24–31 | 167.5 → 143.8 | 1241.3 → 1323.2 | 1975.38 → 1780.34 | 1427.120 → 1426.313 | 6331.213 → 6329.018 | 4523.617 → 4485.579 | 5119 → 4977 |
+| Mathlib | 8 | 24–31 / 16–23 | 140.8 → 130.7 | 638.7 → 590.7 | 1726.67 → 1570.61 | 1426.788 → 1426.826 | 6329.859 → 6330.116 | 4519.403 → 4490.491 | 4987 → 4927 |
+
+On full Mathlib with one thread, summed checking time fell 8.9%, process CPU
+11.1% and reading plus checking 7.5%. Reading alone took longer in one pair
+and tied in the other. The one-thread process used workstation GC, with peak
+memory well above the earlier measurements using server GC. With eight workers,
+summed process CPU fell 9.5% and checking time rose 1.8%. Reading plus checking
+was effectively unchanged at 2,188.3 → 2,188.4 s. The machine was shared.
+Even with the same binary and eight pinned cores, checking took nearly twice as
+long in one pair as in the other. Neither configuration reached a 25% saving.
+
+All eight full Mathlib runs accepted with the reference counts, including
+714,712 checked, 0 failures, 0 budget refusals, 7,246 recursors identical
+and 37 by definitional equality. All seven smaller libraries matched the
+reference on one and eight threads. All 269 Arena statuses matched on one
+and four threads, including two timeouts. The suite passed all 953 tests.
+
+The next target is the work shared by inference and head reduction. In the
+starting profile even eliminating all the substitution samples reached through
+head reduction would save at most 16.86 points directly. A larger gain needs
+to avoid opening terms in inference too. One possible first step is to carry a
+function body, its universe arguments and the spine supplying its bound variables
+until the next product or lambda is demanded. Compare each materialised result
+against eager substitution before using the new representation for equality.
+Keep suspended terms local to that operation until their identity and lifetime
+can be proved across a rollback. The tests above give no performance result
+for that design.
+
+## 12 December 2026 — the runs that were not pinned
+
+**What was wrong.** From "checking on several threads" to "the same two changes, measured
+again", every run was started as a systemd user unit with `AllowedCPUs=` naming its cores. On
+this machine that property does nothing for a user unit: the cpuset controller is not delegated
+to the user's units (their `cgroup.controllers` lists `cpu memory pids`), and `nproc` inside
+such a unit answers 64. So each of those processes could run on any of the machine's 64 CPUs,
+the runtime saw 64 processors, and the server collector was sized for them. `MemoryMax=16G` and
+the binding of memory to one NUMA node did apply. The sections concerned carry a note. The
+pairs of "instantiating the type of one projected field" and everything from "advancing the
+mark when freezing the arena" on were pinned with `taskset` and are not concerned.
+
+**What that leaves standing.**
+
+- Every verdict and every count of those sections: they do not depend on where a process runs.
+  So do the work counters on one thread (steps, substitution visits, probe steps), which are
+  the same in the pinned runs below.
+- The comparisons within a pair, as comparisons on this machine with all of its CPUs
+  available: both sides of a pair were started the same way.
+- Not standing: that a run had the cores its section names, and with it "cores exchanged",
+  which exchanged nothing; the times by number of threads as times on that many CPUs; every
+  ratio against the base given as the Arena's shape (8 CPUs), among them 7.0 times for
+  `11cb8eb` and 6.9, 5.8 and 7.7 times in "the same two changes, measured again"; and the peak
+  memory of one thread, about 5.2 GiB there, which was measured with the server collector on 64
+  processors. On one CPU the runtime uses the workstation collector and the peak is higher
+  (below).
+
+**Measured again, pinned.** `taskset -c` before the runtime starts, so that the runtime sees
+only those CPUs; each process's `Cpus_allowed_list` was read from `/proc` while it ran and was
+the list given, and `nproc` under the same mask was 1, 8 or 16. All of Mathlib, 16 GiB each,
+memory bound to the NUMA node of the CPUs. The base is `334b12d`; `6b4a63d` is the build before
+the three changes of the sections above (scratch boundary, packed slots, substitution); the
+head is `c320b64`. Started together at 19:01: the three builds on one CPU each (0, 1, 2), the
+base on 8–15, and the pair on eight threads on 16–23 and 24–31. When the pair had ended, the
+pair again with the CPUs exchanged, then the head on one thread on 16–23, then the head on
+sixteen threads on 16–31. The machine's one-minute load was 112 to 181 throughout, so the CPUs
+a run was confined to were shared with other work. All ten runs are accepted and every result
+line of each is the reference run's.
+
+| Build, checking threads | CPUs | Wall s | Read s | Check s | CPU s | Peak RSS KiB |
+|---|---|---:|---:|---:|---:|---:|
+| Base `334b12d`, 1 | 0 | 4,266.0 | 198.0 | 4,065.7 | 3,436.2 | 10,861,348 |
+| `6b4a63d`, 1 | 1 | 1,657.2 | 132.1 | 1,523.1 | 1,433.7 | 9,166,256 |
+| Head, 1 | 2 | 1,473.9 | 110.8 | 1,361.5 | 1,254.5 | 7,747,240 |
+| Base `334b12d`, 1 | 8–15 | 3,906.0 | 178.4 | 3,726.3 | 3,309.9 | 6,704,000 |
+| Head, 1 | 16–23 | 1,818.8 | 156.1 | 1,661.2 | 1,334.7 | 5,079,984 |
+| `6b4a63d`, 8 | 24–31 | 825.8 | 169.4 | 654.5 | 2,020.6 | 5,942,772 |
+| Head, 8 | 16–23 | 743.2 | 142.7 | 598.8 | 1,774.5 | 5,549,556 |
+| `6b4a63d`, 8, CPUs exchanged | 16–23 | 937.0 | 193.6 | 741.8 | 1,959.5 | 5,395,084 |
+| Head, 8, CPUs exchanged | 24–31 | 1,181.7 | 182.6 | 994.8 | 1,748.9 | 5,656,740 |
+| Head, 16 | 16–31 | 617.7 | 121.4 | 494.5 | 1,620.3 | 6,146,880 |
+
+**One CPU.** Against the base the head is 2.89 times as fast in wall time, 2.99 times in
+checking time and 2.74 times in CPU time; `6b4a63d` was 2.57 and 2.40 times in wall and CPU
+time. From `6b4a63d` to the head checking fell 10.6%, CPU 12.5% and peak memory 15.5%, close to
+what the pinned pairs of the section before found (8.9% and 11.1%). A process confined to one
+CPU has the workstation collector, and its peak is well above that of the same build on eight
+CPUs: 7.4 GiB against 4.8 GiB at the head, 10.4 GiB against 6.4 GiB at the base.
+
+**Eight CPUs, the Arena's shape.** The base takes 3,906 s. The head on eight threads took
+743 s in one run and 1,182 s in the other: 5.3 and 3.3 times as fast end to end. `6b4a63d`
+took 826 and 937 s: 4.7 and 4.2 times. The head on one checking thread took 1,819 s, 2.1
+times. The two runs of the head did the same work with the same CPU time (1,775 and 1,749 s),
+so the 440 s between them is time in which its eight CPUs were given to other work; the run of
+1,182 s had 874,296 involuntary context switches and used 1.6 CPUs on average while checking,
+the run of 743 s used 2.7. From `6b4a63d` to the head, CPU time fell 12.2% and 10.7%; wall
+time fell 10.0% in the first pair and rose 26.1% in the second, which says which side had the
+busier CPUs and nothing about the builds. What the machine leaves a run is the larger part of
+the spread, and the wall times on eight threads are to be read as a range. Eight threads on
+eight CPUs do not use eight CPUs: in the better run the checking part used a third of them.
+
+**Sixteen CPUs.** The head on sixteen threads took 618 s, 6.3 times as fast as the base on
+eight CPUs, with 3.0 CPUs used on average while checking.
+
+**Memory.** With eight threads the peak was 5.1 to 5.7 GiB, with sixteen 5.9 GiB, against
+4.8 GiB for the head on one thread and 6.4 GiB for the base, both on eight CPUs. The state of
+a thread does not multiply the total, and every run is far inside 16 GiB.
+
+**The seven smaller libraries**, pinned the same way and started when the runs above had
+ended: the base on 8–15, the head with `DIESIS_JOBS=8` on 16–23 and the head on one thread on
+24–31, each sequence one library after another, the three sequences side by side under one
+48 GiB limit. All twenty-one runs are accepted with the reference run's result lines. The
+one-minute load was 95 to 233 and the CPUs of each sequence were shared with other work: the
+head on one thread got 479.5 s of CPU in 1,111.2 s on cslib. So the wall times say little, and
+CPU time on one thread is the figure to compare.
+
+| Library | Base, 1 thread: wall s | CPU s | Head, 1 thread: wall s | CPU s | Head, 8 threads: wall s | CPU s | Peak RSS KiB, base / head 1 / head 8 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `Init` | 107.6 | 80.4 | 109.3 | 53.3 | 84.2 | 85.7 | 423,356 / 442,008 / 557,936 |
+| std | 244.1 | 137.6 | 243.8 | 87.0 | 211.3 | 130.6 | 618,908 / 608,140 / 665,676 |
+| cslib | 1,421.8 | 791.8 | 1,111.2 | 479.5 | 681.1 | 611.6 | 2,090,484 / 2,068,588 / 1,948,024 |
+| cedar | 201.5 | 172.7 | 241.2 | 139.4 | 108.2 | 170.7 | 909,524 / 930,292 / 1,063,696 |
+| con-leche | 190.2 | 156.6 | 128.6 | 101.4 | 125.9 | 152.6 | 890,300 / 793,800 / 942,512 |
+| navier-stokes-euler | 933.3 | 834.8 | 486.2 | 253.4 | 464.3 | 410.0 | 1,358,760 / 1,269,920 / 1,305,200 |
+| reachability | 56.3 | 52.4 | 73.0 | 46.2 | 26.7 | 54.5 | 720,932 / 653,956 / 1,640,084 |
+
+Over the seven, CPU time on one thread fell from 2,226.3 to 1,160.2 s, 1.92 times; wall time
+with eight threads was 1,701.7 s against the base's 3,154.8 s, on CPUs this busy.
+
+**The Arena's tests** on the head's build, confined to two CPUs, two at a time with 900 seconds
+each: the 238 tests and the 31 corner cases have the base's status test for test, on one thread
+and with `DIESIS_JOBS=4`.
+
+**Where that leaves the aim.** An order of magnitude in wall time has not been reached in any
+pinned shape: 2.9 times on one CPU, 3.3 to 5.3 times on eight, 6.3 times on sixteen.

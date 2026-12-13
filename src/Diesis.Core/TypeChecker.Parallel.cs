@@ -113,7 +113,13 @@ public sealed partial class TypeChecker
     private ConstantInfo? FindConstant(NameId name)
     {
         ConstantInfo? c = _env.Find(name);
-        if (c is null || c.Order >= _visibleBelow) return null;
+        if (c is null || c.Order >= _visibleBelow)
+        {
+            // What was concluded from a constant's absence stops holding when it is declared,
+            // so a declaration that asked about one keeps none of its terms (see OpenRun).
+            _absentRead = true;
+            return null;
+        }
         if (_checkState is { } state && (uint)c.Order < (uint)state.Length && state[c.Order] > _readableState)
             throw new InvalidOperationException(
                 $"Constant #{name.Value} is registered and has not been checked, and a check was about to read it.");
@@ -178,6 +184,7 @@ public sealed partial class TypeChecker
         uint? hintHeight = null)
     {
         ArgumentNullException.ThrowIfNull(levelParams);
+        if (_runIdle) EndRun();
         if (kind is not (ConstantKind.Definition or ConstantKind.Theorem or ConstantKind.Opaque or ConstantKind.Axiom))
             throw new ArgumentOutOfRangeException(nameof(kind), kind,
                 "Only definitions, theorems, opaque constants and axioms can be registered for a later check.");
@@ -241,6 +248,7 @@ public sealed partial class TypeChecker
     {
         if (_isFork)
             throw new InvalidOperationException("A fork schedules nothing.");
+        if (_runIdle) EndRun();
 
         var found = new List<ConstantInfo>();
         if (_checkState is null || UncheckedCount == 0) return found;
@@ -317,6 +325,7 @@ public sealed partial class TypeChecker
     {
         if (_isFork)
             throw new InvalidOperationException("A fork schedules nothing.");
+        if (_runIdle) EndRun();
 
         var found = new List<ConstantInfo>();
         for (int i = _registeredScheduledUpTo; i < _registered.Count; i++)
@@ -343,6 +352,7 @@ public sealed partial class TypeChecker
     public void ConfirmChecked(IReadOnlyList<ConstantInfo> checkedByForks)
     {
         ArgumentNullException.ThrowIfNull(checkedByForks);
+        if (_runIdle) EndRun();
         if (_isFork || _a.IsFrozen || _env.IsFrozen)
             throw new InvalidOperationException(
                 "Checks are confirmed on the checker that registered, once no fork is in use.");
@@ -389,6 +399,7 @@ public sealed partial class TypeChecker
     public void CheckRegistered(ConstantInfo info)
     {
         ArgumentNullException.ThrowIfNull(info);
+        if (_runIdle) EndRun();
         if (!ReferenceEquals(_env.Find(info.Name), info))
             throw new InvalidOperationException($"Constant #{info.Name.Value} is not registered in this environment.");
         if (_checkState is not { } state || info.Order >= state.Length || state[info.Order] != StateScheduled)
@@ -546,6 +557,7 @@ public sealed partial class TypeChecker
     public TypeChecker Fork(ExprArena arena, CheckCancellation? cancellation = null)
     {
         ArgumentNullException.ThrowIfNull(arena);
+        if (_runIdle) EndRun();
         if (!arena.IsFork || !_a.IsFrozen || !_env.IsFrozen)
             throw new InvalidOperationException(
                 "A checker is forked onto a fork of its arena, with the arena and the environment frozen.");
@@ -601,6 +613,7 @@ public sealed partial class TypeChecker
         UseInferOnly = parent.UseInferOnly;
         UseWhnfCoreCache = parent.UseWhnfCoreCache;
         UseConstLevelCache = parent.UseConstLevelCache;
+        UseScopedLocals = parent.UseScopedLocals;
     }
 
     /// <summary>
@@ -630,6 +643,9 @@ public sealed partial class TypeChecker
         ConstTypeCacheHits += fork.ConstTypeCacheHits;
         KeptTypeHits += fork.KeptTypeHits;
         KeptEqualityHits += fork.KeptEqualityHits;
+        ScopedLocalReuses += fork.ScopedLocalReuses;
+        RunsOfDeclarations += fork.RunsOfDeclarations;
+        DeclarationsContinuingARun += fork.DeclarationsContinuingARun;
         InferOnlyCacheHits += fork.InferOnlyCacheHits;
         InferOnlyCacheMisses += fork.InferOnlyCacheMisses;
         AllocEnsureSort += fork.AllocEnsureSort;

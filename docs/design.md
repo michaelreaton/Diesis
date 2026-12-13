@@ -44,6 +44,20 @@ definitional equality does not look at it. Constant level lists and literals liv
 addressed by index. A parallel array, allocated where a node block needs it, holds one past each
 node's largest free variable id.
 
+A slot in a table of 2^k slots holds the offset of a term plus one in the low k bits and
+the high 32 − k bits of its hash above them. The main table starts at zero and scratch starts
+at its open mark (the fork's own block boundary on a fork). Each range is consecutive and
+has at most 2^k − 1 entries because a probe must have an empty slot to stop at. Thus every
+offset plus one fits and zero still means empty. Comparing the high bits rules out a
+collision without fetching a node. Even a match of the entire hash requires comparing every
+key field as before, so the set of hits and the sequence of ids are unchanged.
+
+Rehashing decodes each offset with the old mask and packs it with the new one. Sealing
+scratch and rebuilding the main table encode absolute ids. A deletion shifts whole slots
+within one table without changing their origin or mask. A rollback removes all entries in
+the discarded suffix before reusing its ids. Where the scratch origin moves, scratch has
+been emptied. No reference or separate table of hashes can outlive the term it describes.
+
 Flags, the loose range and the largest free variable are computed from the children when a node is
 built, so none of them needs a traversal later.
 
@@ -54,19 +68,118 @@ This is a complete decision procedure for level inequality. Lean's kernel uses a
 normal-form comparison, so Diesis can accept a universe equation that Lean rejects. We have not
 measured how often that happens in practice.
 
-**Locals.** The checker is locally nameless. Entering a binder allocates a fresh free variable whose
-type is stored in a per-declaration list. Free variable ids only grow within one declaration.
+**Locals.** The checker is locally nameless. Entering a binder opens its body with a free variable
+whose type is stored in a per-declaration list. Free variable ids only grow within one declaration.
 
-**Substitution.** `Subst` implements instantiation of one, two or many bound variables, lifting, and
-abstraction of free variables as one generic traversal with explicit work and result stacks. It does
-not recurse on the CLR stack. A subterm is skipped when its loose range (for instantiation) or its
-largest free variable (for abstraction) shows there is nothing to do. After 4,096 node visits a
-traversal starts memoising on (node, depth) so that shared subterms are visited once.
+Inference of a function or a function type and the comparison of two binders leave a binder before
+they return, and they give a binder the variable it had the last time it was entered *in the same
+place with the same type*. The place is the variable of the binder entered just outside it (none,
+for an outermost binder); the type is the binder's domain opened with the variables outside it, as
+a term id. A table from that pair to a variable id is kept for the declaration, next to the list of
+types. A proof term enters the same binders again and again: the two sides of an equation, the
+arguments of two applications of one lemma, a `fun` whose type is being inferred and then compared.
+With a new variable for every entry, each entry made the body a new term, and every memo of section
+3 missed on it and on everything in it. Now the body is the same term and the memos answer.
 
-**Scratch.** `AddDeclaration` marks the arena before checking and rolls back to the mark afterwards,
-on success and on failure. Every term created while checking a declaration is discarded, and the
-caches keyed by term id are emptied at the same point. Inductive declarations are not rolled back,
-because their recursor types must persist.
+This cannot make the checker accept more, for two reasons that are tested one fault each
+(`ScopedLocalTests`).
+
+- *Two binders that are open at once never have the same variable.* The open ones are nested, and a
+  variable's key holds the variable of the binder outside it. A variable is created only after the
+  one in its key exists, so its id is larger; along the chain of open binders the ids strictly
+  increase, and no id occurs twice. This holds whatever is entered or left in between. The
+  variables that the inductive checks and the built-in validations create are not in the table and
+  are given to nothing else.
+- *A memo's answer about a term with such a variable holds every time the variable is given out
+  again.* Every answer (a type, a weak head normal form, an equality) is a statement about terms
+  under the types of their free variables, of the variables in those types, and so on. A variable's
+  id fixes all of these: its key holds its type, and the types of the variables in that type were
+  fixed the same way when they were made. Nothing else about a binder reaches the checker: names
+  and binder annotations are not read by any rule. So the statement found during one entry is
+  exactly the statement the other entry would compute.
+
+The table is emptied together with the list of types and the memos, before the arena is rolled
+back, so no key outlives the term id it holds. Abstraction still skips a subterm whose largest
+variable is below the ones it abstracts; a binder's variable is still larger than those of the
+binders around it, which is why the key is the outer variable and not the depth.
+`DIESIS_SCOPEDLOCALS=0` gives every entry a new variable, as before.
+
+**Substitution.** Instantiation of one, two or many bound variables, lifting, and abstraction
+of free variables share one iterative traversal in `Subst`. It keeps a stack of unfinished
+parents. A frame holds the node id and depth at entry and the first two child results if
+already computed. A result is stored as its id plus one (always representable because ids are
+below an int-sized count). Zero is an empty slot. The last child needs no slot. It is in
+hand when the parent is rebuilt.
+
+The invariant on descent is that the frame has the results of exactly the preceding children
+in source order. The first child is the function, domain, let type or projected term. The
+second is the argument, binder body or let value. Only a let has a third child, its body.
+Only a binder body or let body adds one to the saved depth. Thus at each return the same
+map has been applied to each child at the same depth as in recursive substitution, and the
+same constructor is called with those children and the original annotations. A traversal
+starts with an empty stack. Each push overwrites the entire frame, including both empty
+result slots. An inner traversal to lift an argument has its own stack and memo, so it
+cannot disturb a suspended parent. This holds after an exception as well.
+
+A node whose loose range or largest free variable excludes every target needs no memo
+entry because the same test will always return that node. Other results, including lifted
+arguments, are memoised only once complete, by node and depth for this traversal alone.
+The memo starts empty by stamp, immediately for several arguments and after 4,096 visits
+otherwise. No frame or memo entry can be read by a subsequent substitution, even after
+rollback reuses a term id.
+
+**Scratch.** `AddDeclaration` marks the arena before checking and rolls back to the mark when the
+terms made above it are no longer wanted; the caches keyed by term id are emptied at the same
+point. Inductive declarations are not rolled back, because their recursor types must persist.
+
+**Runs of declarations.** The terms a declaration's check makes are wanted a little longer than
+the declaration: the proofs that follow it in the file are about the same objects. A *run* is a
+sequence of declarations admitted by `AddDeclaration` one after another, each accepted, with
+nothing else done to the checker or the arena in between. The first opens the mark. The others are
+checked above the same mark, so the terms made for the earlier ones are still in the arena, and
+the types, weak head normal forms, equalities, unfolded values and binder variables found for
+them are still in the memos. When the run ends the memos are emptied and the arena is rolled back
+to the mark. The driver turns runs on (`TypeChecker.RunTerms`, `DIESIS_RUN_TERMS`); a `TypeChecker`
+made without the setting rolls back after every declaration, as all of Diesis did before.
+
+*Why an answer found in one declaration holds in a later one.* Between the two the environment
+has only gained constants, and a constant's record never changes. An answer about terms depends
+on the environment through the records of the constants looked up while it was found, and through
+nothing else; if they were all present, it is the same answer in every larger environment. In an
+accepted declaration they are all present: every term that is reduced or compared has been
+inferred first, and inference fails on a constant that is not declared. What the checker knows
+about a declared name besides its record (that it is a recursor, a constructor, a structure) is
+fixed when the name is declared, and a name is declared once. Three things are added so that the
+argument does not rest on that alone. A declaration during which any lookup found a constant
+absent keeps nothing (every read of a constant by reduction, inference and comparison goes
+through one function, which records it). A run starts with empty memos, so nothing found outside
+its declarations is in them. And a "not equal" is not carried at all: it is stamped with the
+declaration it was found in and answers only there, as before. Binder variables (see Locals)
+carry over because their ids, and so their types, are kept with the terms.
+
+*What ends a run*, in each case before anything else is done: a declaration that fails or is
+declined, for any reason; a declaration whose name is reserved for a built-in, because admitting
+it changes which rules the checker applies; the run holding more terms than `RunTerms` (section
+8); and every other way into the checker: an inductive family, a quotient constant, an admission,
+a registration or check for several threads, a fork, the reserving of the built-ins, and `Infer`,
+`Whnf` and `IsDefEq` called from outside a declaration. So the memos of a run hold only what its
+own accepted declarations found, under one set of rules.
+
+*Terms made by someone else.* Between two declarations of a run the mark is open, and a term
+the caller made then would be above it and would go with the run; a term of the run the caller
+only looked up would be discarded under the caller's id. The checker continues a run only if the
+arena is exactly as the run left it: the same number of terms, no call since that made or looked
+up a term (the arena counts them), no rollback, the same open mark, not frozen. Otherwise the run
+ends without the rollback: its memos are emptied, and its terms stay, as the caller's terms would
+have stayed had there been no run.
+
+*What it changes.* No rule and no order of rules. What changes is which answers are already in
+the memos when a declaration starts, and through that the number of steps, and through the
+steps which comparisons of arguments are made early (section 3). That is the qualification that
+section 11 states for several threads, and it applies here in the same way: the rules are sound
+whichever route is taken, and they are not complete, so nothing proves that a check with the
+memos of its run finds exactly the equalities a check with empty memos finds. The eight libraries
+and the Arena's tests give the same results with runs and without.
 
 ## 3. The checker
 
@@ -116,7 +229,8 @@ of each recursive field. Lean instead instantiates a rule right-hand side stored
 recursor.
 
 **Definitional equality.** `IsDefEq` first compares ids, then consults a memo that holds positive
-and negative answers for the current declaration. Otherwise it applies these rules in the order of
+answers for the current run of declarations (section 2) and negative answers for the current
+declaration. Otherwise it applies these rules in the order of
 Lean 4.36's `is_def_eq_core` and `lazy_delta_reduction`, with one comparison made earlier than
 Lean makes it, described after the list:
 
@@ -207,9 +321,24 @@ same case, an equality that holds and that Lean's order does not find. We know o
 was met in the eight libraries or the Arena's tests.
 
 **Projections.** `InferProj` requires the value's type to reduce to the named structure applied to
-its parameters, instantiates the constructor type with those parameters, and substitutes earlier
-fields by projections of the same value. If the structure is a proposition, the projected field must
-be a proof, and so must any earlier field that a later field's type depends on.
+its parameters. It checks the sort of that type at the actual universe arguments. For a
+proposition it opens the instantiated constructor type one binder at a time. The projected
+field must be a proof, and so must any earlier field that a later field's type depends on.
+
+Otherwise it takes the selected field's domain directly from the constructor type. Admission
+requires a forall node for each parameter and field as written (section 4). Level and term
+substitution preserve those nodes, and weak head reduction leaves a forall alone. Walking
+past them therefore selects the same domain, and a missing binder still fails the check.
+Only that domain needs the constructor's universe substitution. It is done before inserting
+any terms from the caller, whose universe names may coincide with the constructor's.
+One simultaneous substitution then supplies the parameters in order followed
+by the earlier projections of this same value. In de Bruijn order the last of those arguments
+replaces index zero. Under a further binder the substitution lifts the arguments as usual.
+This gives exactly the type obtained by opening each binder in turn. No result is shared
+between projections beyond the existing inference caches. The argument list belongs to this
+call and the substituted type has the same lifetime as any other inferred type. The equality
+rules are unchanged. Doing less work can change when the existing allowance for comparing
+arguments early runs out, with the qualification about completeness above.
 
 **Numerals.** Natural number literals are `BigInteger` values from the .NET base library; no GMP or
 other native library is involved. `Nat.add`, `sub`, `mul`, `div`, `mod`, `pow`, `gcd`, `beq`,
@@ -300,8 +429,10 @@ type, and `Eq.refl` at its canonical type as its only constructor. The reduction
 **Caches.** The `Whnf`, `WhnfCore`, inference (checked and unchecked), definitional-equality and
 unfolding memos are dictionaries keyed by term id. The unfolding memo, Lean's `m_unfold`, holds a
 constant's value with its universe arguments substituted, keyed by the constant term. All are
-emptied at the end of each declaration, and the `Whnf`, `WhnfCore` and definitional-equality memos
-also when the environment grows. Substituting universe levels memoises shared subterms within one
+emptied when the arena is rolled back: at the end of a run of declarations (section 2), which
+without runs is the end of each declaration. When the environment grows outside a run the `Whnf`,
+`WhnfCore` and definitional-equality memos are emptied; inside a run they are kept, for the reason
+given in section 2, and only the "not equal" answers stop answering. Substituting universe levels memoises shared subterms within one
 substitution, as Lean's `instantiate_lparams` does, in a table emptied in constant time. A memo that reaches `DefaultCacheEntryLimit` entries is emptied and refilled. This is
 deterministic and does not change any answer.
 
@@ -475,6 +606,8 @@ and none is needed for a normal run.
 | `DIESIS_INFERONLY=0` | Inference inside reduction and equality checks arguments too | Lean's unchecked inference |
 | `DIESIS_WHNFCORECACHE=0` | Do not cache reduction without delta | Cached |
 | `DIESIS_CLCACHE=0` | Do not cache a constant's value at its universe arguments | Cached |
+| `DIESIS_RUN_TERMS` | Terms a run of consecutive declarations may keep, with the memos about them, for its next declaration (section 2). 0: every declaration starts with what was loaded and empty memos | 1,048,576 |
+| `DIESIS_SCOPEDLOCALS=0` | A new free variable every time a binder is entered (section 2, Locals) | The variable of the last entry in the same place with the same type |
 | `DIESIS_NOPOOL` | Set: allocate substitution stacks per call instead of pooling them | Pooled |
 
 The last four exist to measure what each of those mechanisms saves. The numeric ones refuse a
@@ -542,12 +675,13 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 | Declarations processed | all | `DIESIS_LIMIT` | The rest are "not reached": declined | Diagnostic |
 | Memo entries per cache | 4,000,000 | `DIESIS_CACHE` | Cache emptied and refilled. No effect on answers | Memory policy, not a limit on checking |
 | Steps a declaration spends comparing arguments ahead of Lean's order of rules without finding them equal | 131,072 | `DIESIS_EARLY_ARGUMENT_STEPS` | The comparison is given up and the declaration goes on in Lean's order alone | Not a limit on checking: it chooses between two routes to an answer (section 3). A measured value, not a rule's |
+| Terms a run of declarations keeps for its next declaration | 1,048,576 | `DIESIS_RUN_TERMS` | The run ends: memos emptied, arena rolled back, and the next declaration starts a new run. No effect on answers | Memory policy, not a limit on checking. A measured value: 65,536, 1,048,576, 16,777,216 and no bound side by side in [performance](performance.md) |
 | Reference checker steps | none | `ResetFuel(n)` | Counted separately in the cross-check | Caller's choice |
 
 A value of `DIESIS_FUEL`, `DIESIS_WORK`, `DIESIS_CACHE`, `DIESIS_LIMIT`, `DIESIS_TARGET_FUEL` or
 `DIESIS_TARGET_WORK` that is set and is not a whole number from 1 to the largest its type holds
-(2^31 − 1 for `DIESIS_CACHE` and `DIESIS_LIMIT`, 2^63 − 1 otherwise), or of `DIESIS_SLOW` or
-`DIESIS_EARLY_ARGUMENT_STEPS` that is not one from 0, is a usage error (exit 64): ignoring it would
+(2^31 − 1 for `DIESIS_CACHE` and `DIESIS_LIMIT`, 2^63 − 1 otherwise), or of `DIESIS_SLOW`,
+`DIESIS_EARLY_ARGUMENT_STEPS` or `DIESIS_RUN_TERMS` (to 2^31 − 1) that is not one from 0, is a usage error (exit 64): ignoring it would
 run without the setting the caller believes is in force.
 
 Removed on 10 December 2026, because no rule called for them and Lean's kernel has none: a default
@@ -855,6 +989,15 @@ on a fork of the arena (`ExprArena.Fork`, `LevelArena.Fork`):
   term past a mark or roll back below what it started with, because either would write a shared
   table.
 
+Freezing moves the outstanding scratch terms into the main intern table and advances the
+scratch boundary to the next id. This is done before sharing the table. Every term and its
+children keep their ids, so no memo changes meaning. Looking up an application may skip the
+main table when a child is scratch. After the move no such child remains, so a lookup can
+still find every moved application, even while writes are forbidden. A later rollback to
+an older mark removes moved entries from the main table before their ids can be reused.
+Previously freezing left the old boundary in place. A lookup could miss the moved term and
+try to create it again.
+
 A fork copies nothing that grows with the file, so making one costs the same for Mathlib as
 for a small file; a run makes several thousand. The only thing a thread's fork takes from the
 thread's fork of the round before is the memory of one node block, which is written before it
@@ -932,12 +1075,14 @@ disagreements, structures, built-ins, the sample theorem and its axioms. The lin
 run (steps, substitution visits, probe steps, cache hits, depths, memory, time) are sums or
 maxima over the threads and differ from the single-threaded run and between runs, because each
 thread has caches of its own, starts every round with them empty, and which thread takes which
-declaration depends on timing. On Mathlib with 8 threads the steps were 2.2% and the
-substitution visits 1.5% above the single-threaded run.
+declaration depends on timing. On Mathlib with 8 threads the steps were 49% and the
+substitution visits 17% above the single-threaded run: the single-threaded check keeps terms and
+memos across a run of declarations (section 2) and a thread does not. Before there were runs
+the two figures were 2.2% and 1.5%.
 
 **What still runs on one thread.** Reading the file; the admissions and the small rounds
-between them (15.3 of 355 seconds on Mathlib with 8 threads; the rounds on the threads
-before admissions took 53.5 seconds more, during which nothing is admitted); and any run with
+between them (19.1 of 598.8 seconds on Mathlib with 8 threads on 8 CPUs; the rounds on the
+threads before admissions took 100.4 seconds more, during which nothing is admitted); and any run with
 gate options, a memory limit, a ceiling
 (`DIESIS_FUEL`, `DIESIS_WORK` and the target ones), `DIESIS_LIMIT`, `DIESIS_STOP`, `DIESIS_TRACE`,
 `DIESIS_SHARING` or `DIESIS_CROSSCHECK`: each of those is defined by the single-threaded check,

@@ -607,6 +607,7 @@ public sealed partial class TypeChecker
     /// </remarks>
     public InductiveAdmission OpenAdmission()
     {
+        if (_runIdle) EndRun();
         _openAdmissions++;
         return new InductiveAdmission(this, _admitted.Count);
     }
@@ -1688,6 +1689,7 @@ public sealed partial class TypeChecker
     public bool RuleMatches(RecursorMeta derived, int rule, ExprId stated)
     {
         ArgumentNullException.ThrowIfNull(derived);
+        if (_runIdle) EndRun();
         ExprId mine = derived.RuleRightHandSides[rule];
         if (mine == stated)
         {

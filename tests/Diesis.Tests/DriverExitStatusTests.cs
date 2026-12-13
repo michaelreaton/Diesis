@@ -147,6 +147,9 @@ public sealed class DriverExitStatusTests : IDisposable
     [InlineData("DIESIS_TARGET_WORK", "0")]
     [InlineData("DIESIS_EARLY_ARGUMENT_STEPS", "few")]
     [InlineData("DIESIS_EARLY_ARGUMENT_STEPS", "-1")]
+    [InlineData("DIESIS_RUN_TERMS", "many")]
+    [InlineData("DIESIS_RUN_TERMS", "-1")]
+    [InlineData("DIESIS_RUN_TERMS", "99999999999")]
     public void A_numeric_switch_that_is_not_a_number_in_range_is_a_usage_error_not_ignored(string variable, string value)
     {
         (int exit, string output, string error) =
@@ -241,6 +244,25 @@ public sealed class DriverExitStatusTests : IDisposable
         Assert.Contains("compared first 0, found equal 0, given up 0", outputOff, StringComparison.Ordinal);
 
         // The same verdict on the same file by either order.
+        Assert.Equal(LastLine(output), LastLine(outputOff));
+        Assert.StartsWith("VERDICT   accepted", LastLine(outputOff), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Consecutive_declarations_are_checked_as_a_run_unless_the_caller_turns_that_off()
+    {
+        string path = WriteExport("run-of-declarations.ndjson", SameDefinitionTwice);
+
+        (int exit, string output, _) = Run(["--check-export", path]);
+        Assert.Equal(CheckExport.ExitAccepted, exit);
+        Assert.Contains("RUNS: 1 runs of declarations, 6 declarations checked", output, StringComparison.Ordinal);
+
+        (int exitOff, string outputOff, _) = RunWith("DIESIS_RUN_TERMS", "0", ["--check-export", path]);
+        Assert.Equal(CheckExport.ExitAccepted, exitOff);
+        Assert.Contains("every declaration starts with empty memos", outputOff, StringComparison.Ordinal);
+        Assert.Contains("RUNS: 0 runs of declarations, 0 declarations checked", outputOff, StringComparison.Ordinal);
+
+        // The same verdict on the same file either way.
         Assert.Equal(LastLine(output), LastLine(outputOff));
         Assert.StartsWith("VERDICT   accepted", LastLine(outputOff), StringComparison.Ordinal);
     }

@@ -158,15 +158,14 @@ public sealed class ExprArena
     private int _resourceCheckCountdown;
     private const int ResourceCheckInterval = 4096;
 
-    // Open-addressed intern table holding ExprId+1, with 0 meaning empty. Its size is a power of
-    // two, at most _maxInternSlots, and it always keeps at least one slot empty, which is what
-    // ends every probe.
+    // Open-addressed intern table. Each slot holds a node offset and part of its hash (Pack).
+    // The size is a power of two, at most _maxInternSlots. One slot always stays empty
+    // (zero), which ends every probe.
     //
     // Deliberately not a Dictionary<NodeKey, ExprId>. The key is already stored in the arena,
     // so storing it again in the table doubles the cost of every node. Measured at 20M nodes:
     // a keyed dictionary cost ~1040 MB against 400 MB of actual node data, making the index
-    // more expensive than the thing it indexes. Storing only the id and comparing against the
-    // arena node brings the table to 4 bytes per slot and improves locality besides.
+    // more expensive than the thing it indexes. The packed slot takes four bytes.
     private uint[] _internSlots;
     private int _internCount;
     private uint _internMask;
@@ -828,21 +827,22 @@ public sealed class ExprArena
         bool found = false;
         if (_scratchFrom < 0 || !HasSubtermFrom(tag, a, b, c, (uint)_scratchFrom))
         {
-            slot = Probe(_internSlots, _internMask, hash, tag, binder, a, b, keyC, out found);
+            slot = Probe(_internSlots, _internMask, 0, hash, tag, binder, a, b, keyC, out found);
             if (found)
             {
                 created = false;
-                return new ExprId(_internSlots[slot] - 1);
+                return new ExprId((_internSlots[slot] & _internMask) - 1);
             }
         }
 
         if (_scratchFrom >= 0)
         {
-            uint scratchSlot = Probe(_scratchSlots, _scratchMask, hash, tag, binder, a, b, keyC, out found);
+            uint scratchSlot = Probe(_scratchSlots, _scratchMask, (uint)_scratchFrom,
+                hash, tag, binder, a, b, keyC, out found);
             if (found)
             {
                 created = false;
-                return new ExprId(_scratchSlots[scratchSlot] - 1);
+                return new ExprId((uint)_scratchFrom + (_scratchSlots[scratchSlot] & _scratchMask) - 1);
             }
 
             created = true;
@@ -855,7 +855,7 @@ public sealed class ExprArena
                 throw InternTableFull();
 
             ExprId made = AppendNew(tag, binder, a, b, c);
-            _scratchSlots[scratchSlot] = made.Value + 1;
+            _scratchSlots[scratchSlot] = Pack(made.Value - (uint)_scratchFrom, hash, _scratchMask);
             _scratchUsed.Add(scratchSlot);
             _scratchCount++;
             if (InternNeedsGrowth(_scratchCount, _scratchSlots.Length, _maxInternSlots))
@@ -874,7 +874,7 @@ public sealed class ExprArena
             throw InternTableFull();
 
         ExprId id = AppendNew(tag, binder, a, b, c);
-        _internSlots[slot] = id.Value + 1;
+        _internSlots[slot] = Pack(id.Value, hash, _internMask);
         _internCount++;
 
         // Grow at 70% load; linear probing degrades sharply beyond that.
@@ -908,7 +908,7 @@ public sealed class ExprArena
     /// belongs in.
     /// </summary>
     private uint Probe(
-        uint[] slots, uint mask, uint hash, ExprKind tag, BinderInfo binder, uint a, uint b, uint keyC,
+        uint[] slots, uint mask, uint origin, uint hash, ExprKind tag, BinderInfo binder, uint a, uint b, uint keyC,
         out bool found)
     {
         uint i = hash & mask;
@@ -923,16 +923,27 @@ public sealed class ExprArena
             uint entry = slots[i];
             if (entry == 0) { found = false; return i; }
 
-            ref readonly Node n = ref At(entry - 1);
-            if (n.Tag == tag && n.Binder == binder && n.A == a && n.B == b && KeyC(tag, n.C) == keyC)
+            // Different high bits exclude a match without fetching a node at a random
+            // address. Equal bits prove nothing. Only the entire key can give a hit.
+            if (((entry ^ hash) & ~mask) == 0)
             {
-                found = true;
-                return i;
+                ref readonly Node n = ref At(origin + (entry & mask) - 1);
+                if (n.Tag == tag && n.Binder == binder && n.A == a && n.B == b && KeyC(tag, n.C) == keyC)
+                {
+                    found = true;
+                    return i;
+                }
             }
 
             i = (i + 1) & mask;
         }
     }
+
+    // A table of 2^k slots holds at most 2^k - 1 consecutive ids. They start at zero in
+    // the main table and at _scratchFrom in scratch (including on a fork). Thus offset + 1
+    // fits in the low k bits and is never zero. Use the other bits for the part of the
+    // hash that did not select the home slot. Changing the table size re-packs every entry.
+    private static uint Pack(uint offset, uint hash, uint mask) => (offset + 1) | (hash & ~mask);
 
     private static uint Hash(ExprKind tag, BinderInfo binder, uint a, uint b, uint c)
     {
@@ -975,9 +986,10 @@ public sealed class ExprArena
         for (uint id = 0; id < (uint)keep; id++)
         {
             ref readonly Node n = ref At(id);
-            uint j = HashOf(in n) & _internMask;
+            uint hash = HashOf(in n);
+            uint j = hash & _internMask;
             while (_internSlots[j] != 0) j = (j + 1) & _internMask;
-            _internSlots[j] = id + 1;
+            _internSlots[j] = Pack(id, hash, _internMask);
             _internCount++;
         }
     }
@@ -1044,7 +1056,7 @@ public sealed class ExprArena
     }
 
     /// <summary>The entries of a table, placed in a new one of the given size.</summary>
-    private uint[] Rehashed(uint[] old, int slots)
+    private uint[] Rehashed(uint[] old, int slots, uint origin = 0)
     {
         uint[] grown = LargePages.Allocate<uint>(slots);
         uint mask = (uint)slots - 1;
@@ -1053,10 +1065,11 @@ public sealed class ExprArena
             uint entry = old[i];
             if (entry == 0) continue;
 
-            ref readonly Node n = ref At(entry - 1);
-            uint j = HashOf(in n) & mask;
+            uint offset = (entry & ((uint)old.Length - 1)) - 1;
+            uint hash = HashOf(in At(origin + offset));
+            uint j = hash & mask;
             while (grown[j] != 0) j = (j + 1) & mask;
-            grown[j] = entry;
+            grown[j] = Pack(offset, hash, mask);
         }
 
         return grown;
@@ -1081,9 +1094,10 @@ public sealed class ExprArena
         for (uint id = (uint)_scratchFrom; id < (uint)_count; id++)
         {
             ref readonly Node n = ref At(id);
-            uint j = HashOf(in n) & _internMask;
+            uint hash = HashOf(in n);
+            uint j = hash & _internMask;
             while (_internSlots[j] != 0) j = (j + 1) & _internMask;
-            _internSlots[j] = id + 1;
+            _internSlots[j] = Pack(id, hash, _internMask);
             _internCount++;
             if (InternNeedsGrowth(_internCount, _internSlots.Length, _maxInternSlots))
                 GrowIntern();
@@ -1122,7 +1136,7 @@ public sealed class ExprArena
     /// <summary>Moves the scratch entries into a table of the given size.</summary>
     private void ResizeScratch(int slots)
     {
-        _scratchSlots = Rehashed(_scratchSlots, slots);
+        _scratchSlots = Rehashed(_scratchSlots, slots, (uint)_scratchFrom);
         _scratchMask = (uint)slots - 1;
         InternResizes++;
         _scratchUsed.Clear();
@@ -1385,6 +1399,9 @@ public sealed class ExprArena
     /// </summary>
     public bool IsScratch(ExprId id) => _scratchFrom >= 0 && id.Value >= (uint)_scratchFrom;
 
+    /// <summary>Where the open mark is: the first id that is scratch. Negative when no mark is open.</summary>
+    public int ScratchStart => _scratchFrom;
+
     public bool IsLive(ExprId id, int epoch)
     {
         if (id.Value >= (uint)_count) return false;
@@ -1459,7 +1476,7 @@ public sealed class ExprArena
             else
             {
                 for (uint id = (uint)mark.Nodes; id < (uint)_count; id++)
-                    if (RemoveEntry(_scratchSlots, _scratchMask, id)) _scratchCount--;
+                    if (RemoveEntry(_scratchSlots, _scratchMask, id, (uint)scratchFrom)) _scratchCount--;
                 ResizeScratch(_scratchSlots.Length);
             }
         }
@@ -1564,7 +1581,7 @@ public sealed class ExprArena
     /// equality is alpha-equality. Tombstones would avoid that but accumulate forever, and this
     /// runs once per scratch node.
     /// </remarks>
-    private void DeleteSlot(uint[] slots, uint mask, uint slot)
+    private void DeleteSlot(uint[] slots, uint mask, uint slot, uint origin)
     {
         slots[slot] = 0;
 
@@ -1576,7 +1593,7 @@ public sealed class ExprArena
             uint entry = slots[j];
             if (entry == 0) return;
 
-            ref readonly Node n = ref At(entry - 1);
+            ref readonly Node n = ref At(origin + (entry & mask) - 1);
             uint k = HashOf(in n) & mask;
 
             // Leave the entry alone when its home position lies cyclically in (i, j]: moving it
@@ -1592,18 +1609,18 @@ public sealed class ExprArena
 
     /// <summary>Deletes the entry for one node from one table; false when it holds none.</summary>
     /// <remarks>
-    /// The slot holds exactly id + 1, so it is found by reading slots alone. A content probe
+    /// The low bits identify the node within this table. A content probe
     /// would also read every node it passes, each at a random address.
     /// </remarks>
-    private bool RemoveEntry(uint[] slots, uint mask, uint id)
+    private bool RemoveEntry(uint[] slots, uint mask, uint id, uint origin = 0)
     {
         uint slot = HashOf(in At(id)) & mask;
         uint entry;
-        while ((entry = slots[slot]) != id + 1 && entry != 0)
+        while (((entry = slots[slot]) & mask) != id - origin + 1 && entry != 0)
             slot = (slot + 1) & mask;
         if (entry == 0) return false;
 
-        DeleteSlot(slots, mask, slot);
+        DeleteSlot(slots, mask, slot, origin);
         return true;
     }
 

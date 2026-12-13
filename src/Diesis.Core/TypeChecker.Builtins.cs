@@ -72,6 +72,7 @@ public sealed partial class TypeChecker
     public void ReserveBuiltins(BuiltinNames names)
     {
         ArgumentNullException.ThrowIfNull(names);
+        if (_runIdle) EndRun();
         if (_builtinNames is not null)
             throw new InvalidOperationException("The built-ins have been reserved already.");
         Reserve(names.Nat, Builtin.Nat);

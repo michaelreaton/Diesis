@@ -272,6 +272,42 @@ public sealed class SubstMemoTests
         Assert.Equal(expected, Subst.Instantiate(a, body, [arg0, unused]));
     }
 
+    [Fact]
+    public void Suspended_children_keep_their_own_depth_and_order()
+    {
+        (ExprArena a, NameTable names) = Setup();
+        ExprId zero = a.Sort(LevelArena.Zero);
+        Assert.Equal(0u, zero.Value);
+        ExprId pair = a.App(a.BVar(2), a.BVar(1));
+        ExprId nested = a.Lam(names.FromParts("x"), a.BVar(0),
+            a.Forall(names.FromParts("y"), pair,
+                a.Proj(names.FromParts("R"), 3, a.App(pair, a.BVar(3))), BinderInfo.Implicit),
+            BinderInfo.StrictImplicit);
+        ExprId root = a.Let(names.FromParts("z"), a.BVar(0), a.BVar(1), a.App(nested, pair));
+
+        // Both the first and the second child can legitimately return id zero.
+        ExprId[] args = [zero, a.BVar(1), a.BVar(0)];
+        Assert.Equal(InstantiateWithoutMemo(a, root, args), Subst.Instantiate(a, root, args));
+        ExprId[] other = [pair, zero, a.BVar(2)];
+        Assert.Equal(InstantiateWithoutMemo(a, root, other), Subst.Instantiate(a, root, other));
+        Assert.Equal(InstantiateWithoutMemo(a, root, args), Subst.Instantiate(a, root, args));
+    }
+
+    [Fact]
+    public void A_repeated_argument_under_a_binder_is_lifted_only_once()
+    {
+        (ExprArena a, NameTable names) = Setup();
+        ExprId sort = a.Sort(LevelArena.Zero);
+        ExprId v = a.BVar(1);
+        ExprId body = a.Lam(names.FromParts("x"), sort, a.App(v, v));
+        ExprId arg = a.App(a.BVar(0), v);
+        ExprId lifted = a.App(v, a.BVar(2));
+        long before = Subst.StepsLift;
+        ExprId result = Subst.Instantiate(a, body, [arg, sort]);
+        Assert.Equal(a.Lam(names.FromParts("x"), sort, a.App(lifted, lifted)), result);
+        Assert.Equal(4, Subst.StepsLift - before);
+    }
+
     private static ExprId InstantiateWithoutMemo(ExprArena a, ExprId node, ExprId[] args, int depth = 0)
     {
         if (a.LooseBVars(node) <= (uint)depth)
