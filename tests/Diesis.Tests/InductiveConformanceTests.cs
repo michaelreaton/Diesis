@@ -347,6 +347,44 @@ public sealed class InductiveConformanceTests
         Assert.Equal(other, f.Tc.Infer(one));
     }
 
+    /// <summary>
+    /// A term recorded in <c>_verifiedTerms</c> while an inductive family was provisionally admitted
+    /// must not stay verified after <c>Withdraw</c>: re-admitting the same name with an incompatible
+    /// parameter type must reject the now ill-typed application rather than skipping argument checks
+    /// via <c>InferOnly</c>.
+    /// </summary>
+    [Fact]
+    public void A_withdrawn_declaration_clears_verified_terms()
+    {
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("A"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a"), [], f.C("A"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("B"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("use"), [], f.Arrow(f.Type0, f.Type0), null);
+
+        ExprId ia = f.App(f.C("I"), f.C("a"));
+        ExprId useIa = f.App(f.C("use"), ia);
+
+        using (f.Tc.OpenAdmission())
+        {
+            f.Tc.AddInductive(new InductiveDecl(
+                f.N("I"), [], f.Arrow(f.C("A"), f.Type0), 1, 0,
+                [new ConstructorDecl(f.Sub("I", "mk"),
+                    f.Pi("x", f.C("A"), f.App(f.C("I"), f.V(0))))]), f.Sub("I", "rec"));
+            // Checking `use (I a)` checks `I a` bidirectionally against `Type`, recording `I a` in _verifiedTerms.
+            Assert.Equal(f.Type0, f.Tc.Infer(useIa));
+        }
+
+        // Re-admit `I : B -> Type`, so `I a` is now ill-typed (`a : A`, not `B`).
+        f.Tc.AddInductive(new InductiveDecl(
+            f.N("I"), [], f.Arrow(f.C("B"), f.Type0), 1, 0,
+            [new ConstructorDecl(f.Sub("I", "mk"),
+                f.Pi("x", f.C("B"), f.App(f.C("I"), f.V(0))))]), f.Sub("I", "rec"));
+
+        Assert.Throws<TypeCheckException>(() => f.Tc.Infer(ia));
+        Assert.Throws<TypeCheckException>(() => f.Tc.Infer(useIa));
+    }
+
     // ---- check_uniform_ind_occs: every occurrence as written takes the parameters --------
 
     /// <summary>

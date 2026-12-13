@@ -286,6 +286,33 @@ or rule order changes; `WhnfMachineTests` covers each failure mode (universe cap
 order, lifting under binders, cached constructor/major unwinding, cheap projections, extra iota
 arguments and exception stack restoration).
 
+*State lifetime across `Withdraw`, rollback and fork transfer.* An inductive admission that fails
+calls `Withdraw` to remove provisionally admitted constants from `_env` without rolling back the
+arena, so arena `ExprId`s stay live while constant definitions may change on a later admission:
+- `_verifiedTerms` holds `ExprId`s proven well-typed in the current environment; `Withdraw`,
+  `DiscardAllTermCaches` (before rollback) and `TakeStorageOf` (before fork transfer) all empty
+  it, so a term verified against a withdrawn constant can never take the `InferOnly` shortcut
+  after re-admission (`InductiveConformanceTests.A_withdrawn_declaration_clears_verified_terms`).
+- `_constTypeHits`, `_unfoldHits` and `_projSeenOnce` store only heuristic counters/flags
+  choosing between lazy closure evaluation and eager caching (both paths always read the current
+  `ConstantInfo` from `_env` and never return a cached type or reduct from the counter itself);
+  they are emptied in `Withdraw`, `DiscardAllTermCaches` and `TakeStorageOf`.
+- `_levelCheckCache` (8 slots keyed by `(declared level parameter list, arena epoch)`) records
+  purely syntactic arena-node checks (no `LevelMVar`, no `MVar`, every `LevelParam` in
+  `declared`) and never reads `_env` or any constant declaration. Because `Withdraw` neither
+  mutates nor reuses arena ids, entries remain valid across `Withdraw`; any exception invalidates
+  the active slot, any arena rollback advances `_a.Epoch` (invalidating all slots), and
+  `TakeStorageOf` clears every slot and resets `Params = null, Epoch = -1`.
+- All call-scoped stacks and scratch buffers (`_matchStack`, `_matchSeen`, `_bidirArgBuf`,
+  `_argStack`, `_envFrames`, `_envVals`, `_lEnvs`, `_lArgs`, `_iotaScratch`, `_fvarTypes`,
+  `_revArgs`, `_levelCheckLevelStack`) are restored/cleared in `finally` before returning to the
+  caller, so they are empty at every admission, rollback and fork-transfer boundary.
+- Parallel fork transfer (`ExprArena.TakeBlockOf` and `TypeChecker.TakeStorageOf`) runs only on a
+  spent fork (`_spent = true`, `_forkedInFreeze = -1`, `_scratchSlots = []`) after calling
+  `DiscardAllTermCaches`, `DropKeptCaches`, and clearing `_levelCheckCache` and `_scratchUsed`,
+  and resets `_lastForkOrder = -1`, `_lastForkBuiltinsMask = 0`, `_keptEpoch = _a.Epoch` and
+  `_keptTop = 0`; `Withdraw` never runs on a frozen fork.
+
 Iota follows Lean's `inductive_reduce_rec`. For a recursor with the K property, the major premise
 as written is first replaced by the constructor applied to the parameters taken from its type,
 after checking that the types agree, so a proof is never reduced to find this out. The major
