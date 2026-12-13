@@ -101,17 +101,17 @@ public sealed partial class TypeChecker
     {
         private readonly ReadOnlySpan<ExprId> _args = args;
 
-        public bool Skip(ExprArena a, ExprId e, int depth)
-            => a.LooseBVars(e) <= (uint)depth
-               && (lenv < 0 || (a.Flags(e) & ExprTraits.HasLevelParam) == 0);
+        public bool Skip(ExprArena a, ExprId e, in Node node, int depth)
+            => node.LooseBVars <= (uint)depth
+               && (lenv < 0 || (node.Flags & ExprTraits.HasLevelParam) == 0);
 
-        public bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result)
+        public bool TryMapLeaf(ExprArena a, ExprId e, in Node node, int depth, out ExprId result)
         {
-            switch (a.Kind(e))
+            switch (node.Tag)
             {
                 case ExprKind.BVar:
                 {
-                    uint idx = a.BVarIndex(e);
+                    uint idx = node.A;
                     if (idx < (uint)depth)
                     {
                         result = e;
@@ -129,16 +129,25 @@ public sealed partial class TypeChecker
                 }
 
                 case ExprKind.Sort when lenv >= 0:
-                    result = a.Sort(owner.EvalLevel(a.SortLevel(e), lenv));
+                {
+                    LevelId orig = new((int)node.A);
+                    LevelId mapped = owner.EvalLevel(orig, lenv);
+                    result = mapped == orig ? e : a.Sort(mapped);
                     return true;
+                }
 
                 case ExprKind.Const when lenv >= 0:
                 {
                     ReadOnlySpan<LevelId> us = a.ConstLevels(e);
                     Span<LevelId> mapped = us.Length <= 16 ? stackalloc LevelId[us.Length] : new LevelId[us.Length];
+                    bool changed = false;
                     for (int i = 0; i < us.Length; i++)
-                        mapped[i] = owner.EvalLevel(us[i], lenv);
-                    result = a.Const(a.ConstName(e), mapped);
+                    {
+                        LevelId m = owner.EvalLevel(us[i], lenv);
+                        mapped[i] = m;
+                        if (m != us[i]) changed = true;
+                    }
+                    result = changed ? a.Const(new NameId((int)node.A), mapped) : e;
                     return true;
                 }
 
@@ -208,12 +217,15 @@ public sealed partial class TypeChecker
                 int depth = frame.Depth;
                 byte mode = frame.Mode;
 
+                ref readonly Node n1 = ref _a[x1];
+                ref readonly Node n2 = ref _a[x2];
+
                 bool inert1 = mode == 1
-                    || (_a.LooseBVars(x1) <= (uint)depth
-                        && (lenv1 < 0 || (_a.Flags(x1) & ExprTraits.HasLevelParam) == 0));
+                    || (n1.LooseBVars <= (uint)depth
+                        && (lenv1 < 0 || (n1.Flags & ExprTraits.HasLevelParam) == 0));
                 bool inert2 = mode == 2
-                    || (_a.LooseBVars(x2) <= (uint)depth
-                        && (lenv2 < 0 || (_a.Flags(x2) & ExprTraits.HasLevelParam) == 0));
+                    || (n2.LooseBVars <= (uint)depth
+                        && (lenv2 < 0 || (n2.Flags & ExprTraits.HasLevelParam) == 0));
 
                 if (inert1 && inert2)
                 {
@@ -224,9 +236,9 @@ public sealed partial class TypeChecker
                 if (inert1) mode = 1;
                 else if (inert2) mode = 2;
 
-                if (mode != 1 && _a.Kind(x1) == ExprKind.BVar)
+                if (mode != 1 && n1.Tag == ExprKind.BVar)
                 {
-                    uint idx = _a.BVarIndex(x1);
+                    uint idx = n1.A;
                     if (idx >= (uint)depth)
                     {
                         uint rel = idx - (uint)depth;
@@ -246,11 +258,11 @@ public sealed partial class TypeChecker
                         uint shifted1 = idx - (uint)args1.Length;
                         if (mode == 2)
                         {
-                            if (_a.Kind(x2) != ExprKind.BVar || _a.BVarIndex(x2) != shifted1) return false;
+                            if (n2.Tag != ExprKind.BVar || n2.A != shifted1) return false;
                             continue;
                         }
-                        if (_a.Kind(x2) != ExprKind.BVar) return false;
-                        uint idx2 = _a.BVarIndex(x2);
+                        if (n2.Tag != ExprKind.BVar) return false;
+                        uint idx2 = n2.A;
                         if (idx2 < (uint)depth)
                         {
                             if (idx2 != shifted1) return false;
@@ -261,7 +273,8 @@ public sealed partial class TypeChecker
                         {
                             ExprId val2 = args2[args2.Length - 1 - (int)rel2];
                             if (depth > 0 && _a.LooseBVars(val2) > 0) return false;
-                            if (_a.Kind(val2) != ExprKind.BVar || _a.BVarIndex(val2) != shifted1) return false;
+                            ref readonly Node nv2 = ref _a[val2];
+                            if (nv2.Tag != ExprKind.BVar || nv2.A != shifted1) return false;
                             continue;
                         }
                         if (idx2 - (uint)args2.Length != shifted1) return false;
@@ -269,9 +282,9 @@ public sealed partial class TypeChecker
                     }
                 }
 
-                if (mode != 2 && _a.Kind(x2) == ExprKind.BVar)
+                if (mode != 2 && n2.Tag == ExprKind.BVar)
                 {
-                    uint idx = _a.BVarIndex(x2);
+                    uint idx = n2.A;
                     if (idx >= (uint)depth)
                     {
                         uint rel = idx - (uint)depth;
@@ -289,7 +302,7 @@ public sealed partial class TypeChecker
                         }
 
                         uint shifted2 = idx - (uint)args2.Length;
-                        if (_a.Kind(x1) != ExprKind.BVar || _a.BVarIndex(x1) != shifted2) return false;
+                        if (n1.Tag != ExprKind.BVar || n1.A != shifted2) return false;
                         continue;
                     }
                 }
@@ -301,22 +314,22 @@ public sealed partial class TypeChecker
                         continue;
                 }
 
-                ExprKind k1 = _a.Kind(x1);
-                if (k1 != _a.Kind(x2)) return false;
+                ExprKind k1 = n1.Tag;
+                if (k1 != n2.Tag) return false;
 
                 switch (k1)
                 {
                     case ExprKind.Sort:
                     {
-                        LevelId l1 = mode != 1 ? EvalLevel(_a.SortLevel(x1), lenv1) : _a.SortLevel(x1);
-                        LevelId l2 = mode != 2 ? EvalLevel(_a.SortLevel(x2), lenv2) : _a.SortLevel(x2);
+                        LevelId l1 = mode != 1 ? EvalLevel(new LevelId((int)n1.A), lenv1) : new LevelId((int)n1.A);
+                        LevelId l2 = mode != 2 ? EvalLevel(new LevelId((int)n2.A), lenv2) : new LevelId((int)n2.A);
                         if (l1 != l2) return false;
                         break;
                     }
 
                     case ExprKind.Const:
                     {
-                        if (_a.ConstName(x1) != _a.ConstName(x2)) return false;
+                        if (n1.A != n2.A) return false;
                         ReadOnlySpan<LevelId> us1 = _a.ConstLevels(x1);
                         ReadOnlySpan<LevelId> us2 = _a.ConstLevels(x2);
                         if (us1.Length != us2.Length) return false;
@@ -332,31 +345,40 @@ public sealed partial class TypeChecker
                     case ExprKind.App:
                     {
                         // O(1) head-mismatch rejection before pushing any argument frames.
-                        ExprId h1 = _a.AppHead(x1);
-                        ExprId h2 = _a.AppHead(x2);
-                        ExprKind hk1 = _a.Kind(h1);
-                        ExprKind hk2 = _a.Kind(h2);
-                        if (hk1 != ExprKind.BVar && hk2 != ExprKind.BVar)
+                        ExprId h1 = new(n1.C);
+                        ExprId h2 = new(n2.C);
+                        ref readonly Node nh1 = ref _a[h1];
+                        ref readonly Node nh2 = ref _a[h2];
+                        if (nh1.Tag != ExprKind.BVar && nh2.Tag != ExprKind.BVar)
                         {
-                            if (hk1 != hk2) return false;
-                            if (hk1 == ExprKind.Const && _a.ConstName(h1) != _a.ConstName(h2)) return false;
-                            if (hk1 == ExprKind.FVar && h1 != h2) return false;
+                            if (nh1.Tag != nh2.Tag) return false;
+                            if (nh1.Tag == ExprKind.Const && nh1.A != nh2.A) return false;
+                            if (nh1.Tag == ExprKind.FVar && h1 != h2) return false;
                         }
 
                         // Walk the left application spine in registers without pushing AppFn frames.
                         ExprId f1 = x1;
                         ExprId f2 = x2;
-                        do
+                        while (true)
                         {
-                            ExprId a1 = _a.AppArg(f1);
-                            ExprId a2 = _a.AppArg(f2);
-                            if (a1 != a2 || _a.LooseBVars(a1) > (uint)depth
-                                || (_a.Flags(a1) & ExprTraits.HasLevelParam) != 0)
+                            ref readonly Node nf1 = ref _a[f1];
+                            ref readonly Node nf2 = ref _a[f2];
+                            if (nf1.Tag != ExprKind.App || nf2.Tag != ExprKind.App) break;
+                            ExprId a1 = new(nf1.B);
+                            ExprId a2 = new(nf2.B);
+                            if (a1 != a2)
+                            {
                                 PushMatchFrame(ref top, new MatchFrame(a1, a2, depth, mode));
-                            f1 = _a.AppFn(f1);
-                            f2 = _a.AppFn(f2);
+                            }
+                            else
+                            {
+                                ref readonly Node na = ref _a[a1];
+                                if (na.LooseBVars > (uint)depth || (na.Flags & ExprTraits.HasLevelParam) != 0)
+                                    PushMatchFrame(ref top, new MatchFrame(a1, a2, depth, mode));
+                            }
+                            f1 = new(nf1.A);
+                            f2 = new(nf2.A);
                         }
-                        while (_a.Kind(f1) == ExprKind.App && _a.Kind(f2) == ExprKind.App);
 
                         PushMatchFrame(ref top, new MatchFrame(f1, f2, depth, mode));
                         break;
@@ -365,21 +387,21 @@ public sealed partial class TypeChecker
                     case ExprKind.Lam:
                     case ExprKind.ForallE:
                         // ExprArena hash-consing includes BinderInfo (not BinderName) in identity.
-                        if (_a.Binder(x1) != _a.Binder(x2)) return false;
-                        PushMatchFrame(ref top, new MatchFrame(_a.BindingBody(x1), _a.BindingBody(x2), depth + 1, mode));
-                        PushMatchFrame(ref top, new MatchFrame(_a.BindingDomain(x1), _a.BindingDomain(x2), depth, mode));
+                        if (n1.Binder != n2.Binder) return false;
+                        PushMatchFrame(ref top, new MatchFrame(new ExprId(n1.B), new ExprId(n2.B), depth + 1, mode));
+                        PushMatchFrame(ref top, new MatchFrame(new ExprId(n1.A), new ExprId(n2.A), depth, mode));
                         break;
 
                     case ExprKind.LetE:
-                        PushMatchFrame(ref top, new MatchFrame(_a.LetBody(x1), _a.LetBody(x2), depth + 1, mode));
-                        PushMatchFrame(ref top, new MatchFrame(_a.LetValue(x1), _a.LetValue(x2), depth, mode));
-                        PushMatchFrame(ref top, new MatchFrame(_a.LetType(x1), _a.LetType(x2), depth, mode));
+                        PushMatchFrame(ref top, new MatchFrame(new ExprId(n1.C), new ExprId(n2.C), depth + 1, mode));
+                        PushMatchFrame(ref top, new MatchFrame(new ExprId(n1.B), new ExprId(n2.B), depth, mode));
+                        PushMatchFrame(ref top, new MatchFrame(new ExprId(n1.A), new ExprId(n2.A), depth, mode));
                         break;
 
                     case ExprKind.Proj:
-                        if (_a.ProjStruct(x1) != _a.ProjStruct(x2) || _a.ProjIndex(x1) != _a.ProjIndex(x2))
+                        if (n1.A != n2.A || n1.B != n2.B)
                             return false;
-                        PushMatchFrame(ref top, new MatchFrame(_a.ProjExpr(x1), _a.ProjExpr(x2), depth, mode));
+                        PushMatchFrame(ref top, new MatchFrame(new ExprId(n1.C), new ExprId(n2.C), depth, mode));
                         break;
 
                     default:

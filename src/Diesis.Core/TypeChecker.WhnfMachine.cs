@@ -83,8 +83,18 @@ public sealed partial class TypeChecker
     private LevelId[] _lArgs = new LevelId[128];
     private int _lArgTop;
 
+    private const uint EnvValSeenOnceBit = 0x8000_0000u;
+
     private Clos[] _iotaScratch = new Clos[64];
     private int _iotaScratchTop;
+
+    /// <summary>
+    /// Bare terms projected once without caching their full WHNF in <see cref="_whnfCache"/>.
+    /// First projection reduces on the closure stack and extracts only the requested field without
+    /// materialising sibling fields; a second projection routes through <see cref="Whnf(ExprId)"/>
+    /// so shared structures populate <see cref="_whnfCache"/>. Cleared before every rollback.
+    /// </summary>
+    private HashSet<uint> _projSeenOnce = [];
 
     /// <summary>
     /// Trims oversized closure-machine buffers at declaration/run rollback boundaries so a single
@@ -106,6 +116,8 @@ public sealed partial class TypeChecker
             _iotaScratch = new Clos[MachineStackRetainedSlots];
         if (_unfoldedOnce.Count > 8192) _unfoldedOnce = [];
         else _unfoldedOnce.Clear();
+        if (_projSeenOnce.Count > 8192) _projSeenOnce = [];
+        else _projSeenOnce.Clear();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -292,13 +304,48 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>
-    /// Unfolds <paramref name="definition"/> at the head of an application <paramref name="e"/>
-    /// and reduces with <c>WhnfCore(..., cheapProj: true)</c> without eagerly instantiating the
-    /// definition's universe parameters or rebuilding the intermediate application spine.
+    /// Unfolds <paramref name="definition"/> at the head of <paramref name="e"/> and chains any
+    /// further strictly-higher-priority delta unfolds (relative to <paramref name="otherDef"/>)
+    /// directly inside the closure machine before materialising once.
     /// </summary>
-    private ExprId WhnfCoreUnfolded(ConstantInfo definition, ExprId e)
+    /// <remarks>
+    /// Chaining stops whenever the other side could take a projection or numeral step, or when
+    /// the unfolded head is not a delta candidate strictly higher in priority than
+    /// <paramref name="otherDef"/>, or could trigger numeral/offset comparison. Every chained step
+    /// is therefore the exact step <see cref="LazyDeltaReduction"/> would take next.
+    /// </remarks>
+    private ExprId WhnfCoreUnfoldedChain(
+        ConstantInfo definition,
+        ExprId e,
+        ConstantInfo? otherDef,
+        ExprId otherTerm,
+        bool allowChain = true)
     {
         WhnfCoreCalls++;
+
+        bool otherBlocks = !allowChain;
+        if (!otherBlocks && otherDef is null && _a.Kind(_a.AppHead(otherTerm)) == ExprKind.Proj)
+        {
+            otherBlocks = true;
+        }
+        else if (!otherBlocks && _nat is not null)
+        {
+            ExprKind ok = _a.Kind(otherTerm);
+            if (ok == ExprKind.Lit)
+            {
+                otherBlocks = true;
+            }
+            else
+            {
+                ExprId oh = _a.AppHead(otherTerm);
+                if (_a.Kind(oh) == ExprKind.Const)
+                {
+                    NameId on = _a.ConstName(oh);
+                    if (on == _nat.Zero || on == _nat.Succ || IsAcceleratedNatOp(on))
+                        otherBlocks = true;
+                }
+            }
+        }
 
         int savedArgTop = _argTop;
         int savedEnvFrameTop = _envFrameTop;
@@ -328,6 +375,50 @@ public sealed partial class TypeChecker
             UnfoldConstInMachine(definition, walk, savedArgTop, ref cur, ref env, ref lenv);
 
             ReduceClos(ref cur, ref env, ref lenv, savedArgTop, delta: false, cheapProj: true);
+
+            while (!otherBlocks)
+            {
+                if (_a.Kind(cur) == ExprKind.App)
+                {
+                    ExprId appHead = _a.AppHead(cur);
+                    if (_a.Kind(appHead) != ExprKind.Const) break;
+                    NameId ahn = _a.ConstName(appHead);
+                    if (_nat is not null && (ahn == _nat.Zero || ahn == _nat.Succ || IsAcceleratedNatOp(ahn)))
+                        break;
+                    ConstantInfo? ahDef = FindConstant(ahn);
+                    if (ahDef is null || !ahDef.IsDeltaCandidate
+                        || _a.ConstLevels(appHead).Length != ahDef.LevelParams.Length)
+                        break;
+                    if (otherDef is not null && CompareHints(ahDef, otherDef) >= 0)
+                        break;
+
+                    UnwindApp(cur, env, lenv, out cur);
+                    if (env >= 0 && _a.LooseBVars(cur) == 0) env = -1;
+                    if (lenv >= 0 && (_a.Flags(cur) & ExprTraits.HasLevelParam) == 0) lenv = -1;
+                    Burn();
+                    WhnfCoreCalls++;
+                    UnfoldConstInMachine(ahDef, cur, savedArgTop, ref cur, ref env, ref lenv);
+                    ReduceClos(ref cur, ref env, ref lenv, savedArgTop, delta: false, cheapProj: true);
+                    continue;
+                }
+
+                if (_a.Kind(cur) != ExprKind.Const) break;
+                NameId cname = _a.ConstName(cur);
+                if (_nat is not null && (cname == _nat.Zero || cname == _nat.Succ || IsAcceleratedNatOp(cname)))
+                    break;
+                ConstantInfo? nextDef = FindConstant(cname);
+                if (nextDef is null || !nextDef.IsDeltaCandidate
+                    || _a.ConstLevels(cur).Length != nextDef.LevelParams.Length)
+                    break;
+                if (otherDef is not null && CompareHints(nextDef, otherDef) >= 0)
+                    break;
+
+                Burn();
+                WhnfCoreCalls++;
+                UnfoldConstInMachine(nextDef, cur, savedArgTop, ref cur, ref env, ref lenv);
+                ReduceClos(ref cur, ref env, ref lenv, savedArgTop, delta: false, cheapProj: true);
+            }
+
             return MaterializeApp(new Clos(cur, env, lenv), savedArgTop);
         }
         finally
@@ -515,9 +606,10 @@ public sealed partial class TypeChecker
                     // let/lambda variable never re-reduce exponentially.
                     if (delta && !cheapProj)
                     {
-                        if (ev.WhnfPlus1 != 0)
+                        uint cachedWhnf = ev.WhnfPlus1 & ~EnvValSeenOnceBit;
+                        if (cachedWhnf != 0)
                         {
-                            cur = new ExprId(ev.WhnfPlus1 - 1);
+                            cur = new ExprId(cachedWhnf - 1);
                             env = -1;
                             lenv = -1;
                             if (_argTop == argBase) return;
@@ -645,7 +737,7 @@ public sealed partial class TypeChecker
 
     private ExprId WhnfEnvSlot(int slotIdx)
     {
-        uint cached = _envVals[slotIdx].WhnfPlus1;
+        uint cached = _envVals[slotIdx].WhnfPlus1 & ~EnvValSeenOnceBit;
         if (cached != 0) return new ExprId(cached - 1);
 
         ExprId res = WhnfFromClos(_envVals[slotIdx].Value);
@@ -683,26 +775,79 @@ public sealed partial class TypeChecker
         int innerEnv = env >= 0 && _a.LooseBVars(innerCur) == 0 ? -1 : env;
         int innerLEnv = lenv >= 0 && (_a.Flags(innerCur) & ExprTraits.HasLevelParam) == 0 ? -1 : lenv;
 
-        // Bare arena term: route through Whnf / WhnfCore so _whnfCache is both read and
-        // populated (critical for typeclass instances projected many times).
+        // Bare arena term: hit _whnfCache in O(1); on a first full projection reduce directly on
+        // the closure stack so sibling structure fields are never materialised; on a repeated
+        // projection route through Whnf so shared instances populate _whnfCache.
         if (innerEnv < 0 && innerLEnv < 0)
         {
-            ExprId reduced = cheapProj ? WhnfCore(innerCur, cheapProj: true) : Whnf(innerCur);
-            if (TryExpandStrLit(reduced, out ExprId asCtor))
-                reduced = Whnf(asCtor);
-            return TryExtractBareProjField(reduced, structName, fieldIndex, out fieldClos);
+            if (cheapProj)
+            {
+                ExprId reduced = WhnfCore(innerCur, cheapProj: true);
+                if (TryExpandStrLit(reduced, out ExprId asCtor))
+                    reduced = Whnf(asCtor);
+                return TryExtractBareProjField(reduced, structName, fieldIndex, out fieldClos);
+            }
+
+            if (_whnfCache.TryGetValue(innerCur.Value, out ExprId wHit))
+            {
+                WhnfCacheHits++;
+                if (TryExpandStrLit(wHit, out ExprId asCtor))
+                    wHit = Whnf(asCtor);
+                return TryExtractBareProjField(wHit, structName, fieldIndex, out fieldClos);
+            }
+
+            if (!_projSeenOnce.Add(innerCur.Value))
+            {
+                ExprId reduced = Whnf(innerCur);
+                if (TryExpandStrLit(reduced, out ExprId asCtor))
+                    reduced = Whnf(asCtor);
+                return TryExtractBareProjField(reduced, structName, fieldIndex, out fieldClos);
+            }
         }
 
-        // Full projection of a bound variable: reuse/populate call-by-need WHNF on the slot.
+        // Full projection of a bound variable: reuse cached WHNF if already computed; run lazily
+        // on the first projection without materialising sibling fields; populate call-by-need WHNF
+        // on a second projection.
         if (!cheapProj && innerEnv >= 0 && _a.Kind(innerCur) == ExprKind.BVar)
         {
             uint idx = _a.BVarIndex(innerCur);
             if (idx < (uint)_envFrames[innerEnv].TotalCount)
             {
-                ExprId reduced = WhnfEnvSlot(LookupEnvSlot(innerEnv, idx));
-                if (TryExpandStrLit(reduced, out ExprId asCtor))
-                    reduced = Whnf(asCtor);
-                return TryExtractBareProjField(reduced, structName, fieldIndex, out fieldClos);
+                int slot = LookupEnvSlot(innerEnv, idx);
+                uint raw = _envVals[slot].WhnfPlus1;
+                uint cached = raw & ~EnvValSeenOnceBit;
+                if (cached != 0)
+                {
+                    ExprId reduced = new(cached - 1);
+                    if (TryExpandStrLit(reduced, out ExprId asCtor))
+                        reduced = Whnf(asCtor);
+                    return TryExtractBareProjField(reduced, structName, fieldIndex, out fieldClos);
+                }
+
+                if (raw == 0)
+                {
+                    _envVals[slot].WhnfPlus1 = EnvValSeenOnceBit;
+                    ref readonly EnvVal ev = ref _envVals[slot];
+                    if (ev.MaterializedPlus1 != 0)
+                    {
+                        innerCur = new ExprId(ev.MaterializedPlus1 - 1);
+                        innerEnv = -1;
+                        innerLEnv = -1;
+                    }
+                    else
+                    {
+                        innerCur = ev.Value.Expr;
+                        innerEnv = ev.Value.Env;
+                        innerLEnv = ev.Value.LEnv;
+                    }
+                }
+                else
+                {
+                    ExprId reduced = WhnfEnvSlot(slot);
+                    if (TryExpandStrLit(reduced, out ExprId asCtor))
+                        reduced = Whnf(asCtor);
+                    return TryExtractBareProjField(reduced, structName, fieldIndex, out fieldClos);
+                }
             }
         }
 
@@ -1078,7 +1223,7 @@ public sealed partial class TypeChecker
             _a,
             e,
             new ClosureMaterializer(this, env, total, lenv),
-            memoizeImmediately: total > 1 || lenv >= 0);
+            memoizeImmediately: total > 1);
     }
 
     private ExprId MaterializeEnvSlot(int slotIdx)
@@ -1094,17 +1239,17 @@ public sealed partial class TypeChecker
     private readonly struct ClosureMaterializer(TypeChecker owner, int env, int envTotal, int lenv)
         : Subst.INodeMap
     {
-        public bool Skip(ExprArena a, ExprId e, int depth)
-            => a.LooseBVars(e) <= (uint)depth
-               && (lenv < 0 || (a.Flags(e) & ExprTraits.HasLevelParam) == 0);
+        public bool Skip(ExprArena a, ExprId e, in Node node, int depth)
+            => node.LooseBVars <= (uint)depth
+               && (lenv < 0 || (node.Flags & ExprTraits.HasLevelParam) == 0);
 
-        public bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result)
+        public bool TryMapLeaf(ExprArena a, ExprId e, in Node node, int depth, out ExprId result)
         {
-            switch (a.Kind(e))
+            switch (node.Tag)
             {
                 case ExprKind.BVar:
                 {
-                    uint idx = a.BVarIndex(e);
+                    uint idx = node.A;
                     if (idx < (uint)depth)
                     {
                         result = e;
@@ -1122,16 +1267,25 @@ public sealed partial class TypeChecker
                 }
 
                 case ExprKind.Sort when lenv >= 0:
-                    result = a.Sort(owner.EvalLevel(a.SortLevel(e), lenv));
+                {
+                    LevelId orig = new((int)node.A);
+                    LevelId mapped = owner.EvalLevel(orig, lenv);
+                    result = mapped == orig ? e : a.Sort(mapped);
                     return true;
+                }
 
                 case ExprKind.Const when lenv >= 0:
                 {
                     ReadOnlySpan<LevelId> us = a.ConstLevels(e);
                     Span<LevelId> mapped = us.Length <= 16 ? stackalloc LevelId[us.Length] : new LevelId[us.Length];
+                    bool changed = false;
                     for (int i = 0; i < us.Length; i++)
-                        mapped[i] = owner.EvalLevel(us[i], lenv);
-                    result = a.Const(a.ConstName(e), mapped);
+                    {
+                        LevelId m = owner.EvalLevel(us[i], lenv);
+                        mapped[i] = m;
+                        if (m != us[i]) changed = true;
+                    }
+                    result = changed ? a.Const(new NameId((int)node.A), mapped) : e;
                     return true;
                 }
 

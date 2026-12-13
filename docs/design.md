@@ -260,7 +260,14 @@ stripped against the argument stack; if the remaining body mentions no universe 
 universe substitution is pushed at all, and otherwise the first unfold runs lazily while a
 repeated unfold populates `_constLevelCache`. Non-reducible application heads return without
 unwinding so materialisation preserves intra-body DAG sharing in a single `Subst.TraverseMap`
-traversal.
+traversal. First full projections of bare or `BVar`-bound structures reduce on the closure stack so
+sibling structure fields are never materialised; repeated projections route through `Whnf` /
+`WhnfEnvSlot` so shared instances populate `_whnfCache`. During lazy delta reduction, strictly
+higher-priority single-side unfolds chain directly inside `WhnfCoreUnfoldedChain` without
+materialising intermediate application spines whenever the other side cannot trigger a projection
+or numeral rule, preserving Lean's exact unfolding order. `CheckLevelParamsDeclared` retains its
+visited set across consecutive declarations that share the same declared universe parameter list
+and arena epoch, discarding the set immediately on any exception or rollback.
 
 *Why the closure machine is sound.* Every binding in `_envVals` records the `(Expr, Env, LEnv)`
 closure captured at the site that produced it; materialising a bound variable evaluates it in its

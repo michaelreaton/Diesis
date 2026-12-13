@@ -393,23 +393,23 @@ public sealed partial class TypeChecker
             // `expensive =?= inst.1 a`: reducing the projection is nearly always the cheaper
             // way forward than unfolding the other side again and again.
             if (TryUnfoldProjApp(sn, out ExprId sNew)) sn = sNew;
-            else tn = UnfoldAndReduce(dt, tn);
+            else tn = WhnfCoreUnfoldedChain(dt, tn, null, sn);
         }
         else if (dt is null && ds is not null)
         {
             if (TryUnfoldProjApp(tn, out ExprId tNew)) tn = tNew;
-            else sn = UnfoldAndReduce(ds, sn);
+            else sn = WhnfCoreUnfoldedChain(ds, sn, null, tn);
         }
         else
         {
             int order = CompareHints(dt!, ds!);
             if (order < 0)
             {
-                tn = UnfoldAndReduce(dt!, tn);
+                tn = WhnfCoreUnfoldedChain(dt!, tn, ds!, sn);
             }
             else if (order > 0)
             {
-                sn = UnfoldAndReduce(ds!, sn);
+                sn = WhnfCoreUnfoldedChain(ds!, sn, dt!, tn);
             }
             else
             {
@@ -459,7 +459,7 @@ public sealed partial class TypeChecker
             return WhnfCore(value, cheapProj: true);
         }
 
-        return WhnfCoreUnfolded(definition, e);
+        return WhnfCoreUnfoldedChain(definition, e, null, default, allowChain: false);
     }
 
     /// <summary>A projection applied to arguments, when reducing it makes progress.</summary>

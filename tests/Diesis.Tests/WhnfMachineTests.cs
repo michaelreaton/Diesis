@@ -274,4 +274,63 @@ public sealed class WhnfMachineTests
         Assert.Equal(f.C("a"), f.Tc.Whnf(deep));
         Assert.Equal(f.C("b"), f.Tc.Whnf(a.App(id, f.C("b"))));
     }
+
+    /// <summary>
+    /// Chained strictly-higher-priority lazy delta unfolds must stop before skipping an equal
+    /// same-priority definition, and first vs repeated projections of bare and bound structures
+    /// must extract identical fields.
+    /// </summary>
+    [Fact]
+    public void Chained_lazy_delta_and_repeated_projections_preserve_exact_values()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Axiom("T", f.Type0);
+        f.Axiom("x", f.C("T"));
+        f.Axiom("y", f.C("T"));
+
+        NameId pair = f.N("Pair");
+        NameId mk = f.Sub("Pair", "mk");
+        f.Tc.AddInductive(
+            new InductiveDecl(pair, [], f.Type0, 0, 0,
+                [new ConstructorDecl(mk, f.Arrow(f.C("T"), f.Arrow(f.C("T"), f.C("Pair"))))]),
+            f.Sub("Pair", "rec"));
+
+        // d0 (Regular height 1), d1 (Abbrev -> d0), d2 (Abbrev -> d1)
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("d0"), [], f.Arrow(f.C("T"), f.C("T")),
+            a.Lam(f.N("v"), f.C("T"), a.BVar(0)), ReducibilityKind.Regular);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("d1"), [], f.Arrow(f.C("T"), f.C("T")),
+            a.Lam(f.N("v"), f.C("T"), a.App(f.C("d0"), a.BVar(0))), ReducibilityKind.Abbrev);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("d2"), [], f.Arrow(f.C("T"), f.C("T")),
+            a.Lam(f.N("v"), f.C("T"), a.App(f.C("d1"), a.BVar(0))), ReducibilityKind.Abbrev);
+
+        Assert.True(f.Tc.IsDefEq(a.App(f.C("d2"), f.C("x")), a.App(f.C("d0"), f.C("x"))));
+        Assert.False(f.Tc.IsDefEq(a.App(f.C("d2"), f.C("x")), a.App(f.C("d0"), f.C("y"))));
+
+        // Bare structure projected once (lazy stack), then again (cached WHNF), and BVar structure
+        // projected once then twice inside a lambda/let body.
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("p"), [], f.C("Pair"),
+            f.Ap(a.Const(mk, []), f.C("x"), f.C("y")), ReducibilityKind.Regular);
+        Assert.Equal(f.C("x"), f.Tc.Whnf(a.Proj(pair, 0, f.C("p"))));
+        Assert.Equal(f.C("y"), f.Tc.Whnf(a.Proj(pair, 1, f.C("p"))));
+        Assert.Equal(f.C("x"), f.Tc.Whnf(a.Proj(pair, 0, f.C("p"))));
+
+        // Inside a let binding (BVar slot): project the same BVar slot twice within one Whnf call
+        // (first via the major premise of Pair.rec, which sets SeenOnceBit, then in the minor
+        // premise, which hits WhnfEnvSlot).
+        NameId p2 = f.N("Pair2");
+        NameId mk2 = f.Sub("Pair2", "mk");
+        f.Tc.AddInductive(
+            new InductiveDecl(p2, [], f.Type0, 0, 0,
+                [new ConstructorDecl(mk2, f.Arrow(f.C("Pair"), f.Arrow(f.C("T"), f.C("Pair2"))))]),
+            f.Sub("Pair2", "rec"));
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("q2"), [], f.C("Pair2"),
+            f.Ap(a.Const(mk2, []), f.C("p"), f.C("y")), ReducibilityKind.Regular);
+
+        ExprId motive = a.Lam(f.N("_"), f.C("Pair"), f.C("T"));
+        ExprId minor = a.Lam(f.N("u"), f.C("T"), a.Lam(f.N("v"), f.C("T"), a.Proj(p2, 1, a.BVar(2))));
+        ExprId recCall = a.Let(f.N("q"), f.C("Pair2"), f.C("q2"),
+            f.Ap(a.Const(f.Sub("Pair", "rec"), [f.Levels.Literal(1)]), motive, minor, a.Proj(p2, 0, a.BVar(0))));
+        Assert.Equal(f.C("y"), f.Tc.Whnf(recCall));
+    }
 }

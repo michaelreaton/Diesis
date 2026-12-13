@@ -89,4 +89,33 @@ public sealed class LevelParamCheckTests
         // And after a walk abandoned by an exception, the next one starts afresh.
         _tc.CheckLevelParamsDeclared([N("u")], term);
     }
+
+    [Fact]
+    public void Failed_level_param_check_does_not_poison_recheck_with_same_parameters()
+    {
+        ExprId okChild = _a.Sort(_levels.Param(N("u")));
+        ExprId badChild = _a.Sort(_levels.Param(N("v")));
+        ExprId pair = _a.App(okChild, badChild);
+
+        // Warm the persistent level-check cache for `[u]` first.
+        _tc.CheckLevelParamsDeclared([N("u")], okChild);
+        Assert.Throws<TypeCheckException>(() => _tc.CheckLevelParamsDeclared([N("u")], pair));
+        // A second check with the same parameter list must still reject `pair`, not trust
+        // the root entry written before `badChild` threw.
+        Assert.Throws<TypeCheckException>(() => _tc.CheckLevelParamsDeclared([N("u")], pair));
+    }
+
+    [Fact]
+    public void Level_param_cache_does_not_outlive_arena_rollback()
+    {
+        ExprArena.ArenaMark mark = _a.Mark();
+        ExprId valid = _a.Sort(_levels.Param(N("u")));
+        _tc.CheckLevelParamsDeclared([N("u")], valid);
+
+        _a.RollbackTo(mark);
+        ExprId invalid = _a.Sort(_levels.Param(N("v")));
+        Assert.Equal(valid, invalid);
+
+        Assert.Throws<TypeCheckException>(() => _tc.CheckLevelParamsDeclared([N("u")], invalid));
+    }
 }

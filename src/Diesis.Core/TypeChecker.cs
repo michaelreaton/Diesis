@@ -2228,6 +2228,8 @@ public sealed partial class TypeChecker
         Subst.TrimRetainedPools();
         TrimMachineStacks();
         TrimLazyInferState();
+        _validatedLevelParams = null;
+        _validatedLevelEpoch = -1;
         if (_spineTop == 0 && _spineStack.Length > SpineStackRetainedSlots)
             _spineStack = new ExprId[SpineStackRetainedSlots];
     }
@@ -2254,52 +2256,84 @@ public sealed partial class TypeChecker
     internal void CheckLevelParamsDeclared(NameId[] declared, ExprId root)
     {
         const ExprTraits relevant = ExprTraits.HasLevelParam | ExprTraits.HasLevelMVar | ExprTraits.HasMVar;
+        if ((_a.Flags(root) & relevant) == 0) return;
 
-        if (_levelCheckSeen.Slots > LevelSubstMemoRetainedSlots) _levelCheckSeen = new TraversalMemo();
-        _levelCheckSeen.Clear();
-        if (_levelCheckSeenLevels.Count > LevelSubstMemoRetainedSlots) _levelCheckSeenLevels = [];
-        else _levelCheckSeenLevels.Clear();
+        bool reuse = _validatedLevelParams is { } prev
+            && _validatedLevelEpoch == _a.Epoch
+            && declared.AsSpan().SequenceEqual(prev);
+        if (!reuse)
+        {
+            if (_levelCheckSeen.Slots > LevelSubstMemoRetainedSlots) _levelCheckSeen = new TraversalMemo();
+            _levelCheckSeen.Clear();
+            if (_levelCheckSeenLevels.Count > LevelSubstMemoRetainedSlots) _levelCheckSeenLevels = [];
+            else _levelCheckSeenLevels.Clear();
+            _validatedLevelParams = null;
+        }
+        else if (_levelCheckSeen.TryGetValue(root, 0, out _))
+        {
+            return;
+        }
+
         if (_levelCheckStack.EnsureCapacity(0) > LevelSubstMemoRetainedSlots) _levelCheckStack = new Stack<ExprId>();
         Stack<ExprId> stack = _levelCheckStack;
         stack.Clear();
 
-        stack.Push(root);
-        while (stack.Count > 0)
+        try
         {
-            ExprId e = stack.Pop();
-            if ((_a.Flags(e) & relevant) == 0) continue;
-            if (_levelCheckSeen.TryGetValue(e, 0, out _)) continue;
-            _levelCheckSeen.Set(e, 0, e);
-
-            switch (_a.Kind(e))
+            stack.Push(root);
+            while (stack.Count > 0)
             {
-                case ExprKind.Sort:
-                    CheckLevelDeclared(declared, _a.SortLevel(e), _levelCheckSeenLevels);
-                    break;
-                case ExprKind.Const:
-                    foreach (LevelId level in _a.ConstLevels(e))
-                        CheckLevelDeclared(declared, level, _levelCheckSeenLevels);
-                    break;
-                case ExprKind.App:
-                    stack.Push(_a.AppFn(e));
-                    stack.Push(_a.AppArg(e));
-                    break;
-                case ExprKind.Lam:
-                case ExprKind.ForallE:
-                    stack.Push(_a.BindingDomain(e));
-                    stack.Push(_a.BindingBody(e));
-                    break;
-                case ExprKind.LetE:
-                    stack.Push(_a.LetType(e));
-                    stack.Push(_a.LetValue(e));
-                    stack.Push(_a.LetBody(e));
-                    break;
-                case ExprKind.Proj:
-                    stack.Push(_a.ProjExpr(e));
-                    break;
-                case ExprKind.MVar:
-                    throw new TypeCheckException("A metavariable reached the kernel.");
+                ExprId e = stack.Pop();
+                ref readonly Node node = ref _a[e];
+                if ((node.Flags & relevant) == 0) continue;
+                if (_levelCheckSeen.TryGetValue(e, 0, out _)) continue;
+                _levelCheckSeen.Set(e, 0, e);
+
+                switch (node.Tag)
+                {
+                    case ExprKind.Sort:
+                        CheckLevelDeclared(declared, new LevelId((int)node.A), _levelCheckSeenLevels);
+                        break;
+                    case ExprKind.Const:
+                        foreach (LevelId level in _a.ConstLevels(e))
+                            CheckLevelDeclared(declared, level, _levelCheckSeenLevels);
+                        break;
+                    case ExprKind.App:
+                        stack.Push(new ExprId(node.A));
+                        stack.Push(new ExprId(node.B));
+                        break;
+                    case ExprKind.Lam:
+                    case ExprKind.ForallE:
+                        stack.Push(new ExprId(node.A));
+                        stack.Push(new ExprId(node.B));
+                        break;
+                    case ExprKind.LetE:
+                        stack.Push(new ExprId(node.A));
+                        stack.Push(new ExprId(node.B));
+                        stack.Push(new ExprId(node.C));
+                        break;
+                    case ExprKind.Proj:
+                        stack.Push(new ExprId(node.C));
+                        break;
+                    case ExprKind.MVar:
+                        throw new TypeCheckException("A metavariable reached the kernel.");
+                }
             }
+        }
+        catch
+        {
+            // Never retain partially checked subtrees from a failing declaration.
+            _levelCheckSeen.Clear();
+            _levelCheckSeenLevels.Clear();
+            _validatedLevelParams = null;
+            _validatedLevelEpoch = -1;
+            throw;
+        }
+
+        if (!reuse)
+        {
+            _validatedLevelParams = declared.Length == 0 ? [] : (NameId[])declared.Clone();
+            _validatedLevelEpoch = _a.Epoch;
         }
     }
 
@@ -2307,6 +2341,8 @@ public sealed partial class TypeChecker
     private HashSet<int> _levelCheckSeenLevels = [];
     private Stack<ExprId> _levelCheckStack = new();
     private readonly Stack<LevelId> _levelCheckLevelStack = new();
+    private NameId[]? _validatedLevelParams;
+    private int _validatedLevelEpoch = -1;
 
     private void CheckLevelDeclared(NameId[] declared, LevelId root, HashSet<int> seen)
     {
