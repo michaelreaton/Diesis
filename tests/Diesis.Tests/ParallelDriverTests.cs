@@ -364,6 +364,27 @@ public sealed class ParallelDriverTests : IDisposable
     }
 
     /// <summary>
+    /// The program is built to run without the collector's dynamic adaptation, under which
+    /// the workers of a run on several threads were stopped many times as often. The setting
+    /// is written in the project file and reaches the runtime through configuration the build
+    /// generates, so what is asked here is what the runtime of the program's own process says
+    /// it started with. (On a machine with one processor the runtime does not use the server
+    /// collector and reports the adaptation off whatever the build says.)
+    /// </summary>
+    [Fact]
+    public void The_program_runs_without_the_collectors_dynamic_adaptation()
+    {
+        string path = WriteExport("valid.ndjson", [.. Prefix, YIsA, XIsY]);
+
+        (int Exit, string Out)? run = RunInItsOwnProcess("--check-export", path);
+
+        Assert.True(run is not null, $"The check did not end within {Patience.TotalMinutes:F0} minutes.");
+        (int exit, string output) = run.Value;
+        Assert.Equal(0, exit);
+        Assert.Contains("adapting: False)", output, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The numbers of the line that says how many registered declarations were checked
     /// before an admission that could read them, and where.
     /// </summary>

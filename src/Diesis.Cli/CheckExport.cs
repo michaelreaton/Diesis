@@ -444,6 +444,15 @@ public static class CheckExport
         return exit;
     }
 
+    /// <summary>
+    /// Whether the collector's dynamic adaptation to application size is on, as the runtime
+    /// itself reports the settings it started with. The project turns it off; reported from
+    /// the running process so that a build which lost the setting says so.
+    /// </summary>
+    internal static bool CollectorAdapts() =>
+        GC.GetConfigurationVariables().TryGetValue("GCDynamicAdaptationMode", out object? mode)
+        && Convert.ToInt64(mode, CultureInfo.InvariantCulture) != 0;
+
     internal static string FormatSubstMemory(SubstRetention retained)
     {
         const double MiB = 1024.0 * 1024.0;
@@ -1839,7 +1848,7 @@ public static class CheckExport
         Console.WriteLine($"GC        {gc.HeapSizeBytes / (1024.0 * 1024):N1}   MB heap, " +
                           $"{gc.FragmentedBytes / (1024.0 * 1024):N1} MB fragmented");
         Console.WriteLine($"Memory    {System.Environment.WorkingSet / (1024 * 1024),7:N0}   MB working set" +
-                          $"  (server GC: {System.Runtime.GCSettings.IsServerGC})");
+                          $"  (server GC: {System.Runtime.GCSettings.IsServerGC}, adapting: {CollectorAdapts()})");
 
         // Total allocation, which is transient garbage rather than retained terms, and the
         // collections it caused.
