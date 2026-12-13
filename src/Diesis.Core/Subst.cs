@@ -66,7 +66,7 @@ public static class Subst
     private const long ResourceCheckInterval = 256;
 
     /// <summary>Decides which subtrees a traversal can skip and how it rewrites leaves.</summary>
-    private interface INodeMap
+    internal interface INodeMap
     {
         /// <summary>True when the subtree is provably unchanged and need not be entered.</summary>
         /// <remarks>
@@ -76,10 +76,10 @@ public static class Subst
         /// whole subtree can be returned untouched. Without the depth the test can only recognise
         /// closed terms, which is a far smaller set.
         /// </remarks>
-        bool Skip(ExprArena a, ExprId e, int depth);
+        bool Skip(ExprArena a, ExprId e, in Node node, int depth);
 
         /// <summary>Rewrites a leaf. Returns false to fall through to structural traversal.</summary>
-        bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result);
+        bool TryMapLeaf(ExprArena a, ExprId e, in Node node, int depth, out ExprId result);
     }
 
     /// <summary>Replaces loose bvars 0..n-1 with the given arguments.</summary>
@@ -95,13 +95,13 @@ public static class Subst
         // LooseBVars is one past the largest loose index, so `<= depth` means every loose
         // variable in the subtree has index < depth — the `index < depth` branch below, which
         // returns the node unchanged. Nothing in the subtree can move.
-        public bool Skip(ExprArena a, ExprId e, int depth) => a.LooseBVars(e) <= (uint)depth;
+        public bool Skip(ExprArena a, ExprId e, in Node node, int depth) => node.LooseBVars <= (uint)depth;
 
-        public bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result)
+        public bool TryMapLeaf(ExprArena a, ExprId e, in Node node, int depth, out ExprId result)
         {
-            if (a.Kind(e) != ExprKind.BVar) { result = default; return false; }
+            if (node.Tag != ExprKind.BVar) { result = default; return false; }
 
-            uint index = a.BVarIndex(e);
+            uint index = node.A;
             if (index < (uint)depth)
             {
                 // Bound by a binder the traversal has entered; untouched.
@@ -128,14 +128,14 @@ public static class Subst
     /// <summary>Replaces one loose bound variable without allocating an argument array.</summary>
     private readonly struct SingleInstantiator(ExprId arg, Counters counters) : INodeMap
     {
-        public bool Skip(ExprArena a, ExprId e, int depth)
-            => a.LooseBVars(e) <= (uint)depth;
+        public bool Skip(ExprArena a, ExprId e, in Node node, int depth)
+            => node.LooseBVars <= (uint)depth;
 
-        public bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result)
+        public bool TryMapLeaf(ExprArena a, ExprId e, in Node node, int depth, out ExprId result)
         {
-            if (a.Kind(e) != ExprKind.BVar) { result = default; return false; }
+            if (node.Tag != ExprKind.BVar) { result = default; return false; }
 
-            uint index = a.BVarIndex(e);
+            uint index = node.A;
             if (index < (uint)depth)
             {
                 counters.InstantiateInert++;
@@ -159,14 +159,14 @@ public static class Subst
     /// <summary>Replaces the two outermost bound variables without scratch storage.</summary>
     private readonly struct PairInstantiator(ExprId first, ExprId second, Counters counters) : INodeMap
     {
-        public bool Skip(ExprArena a, ExprId e, int depth)
-            => a.LooseBVars(e) <= (uint)depth;
+        public bool Skip(ExprArena a, ExprId e, in Node node, int depth)
+            => node.LooseBVars <= (uint)depth;
 
-        public bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result)
+        public bool TryMapLeaf(ExprArena a, ExprId e, in Node node, int depth, out ExprId result)
         {
-            if (a.Kind(e) != ExprKind.BVar) { result = default; return false; }
+            if (node.Tag != ExprKind.BVar) { result = default; return false; }
 
-            uint index = a.BVarIndex(e);
+            uint index = node.A;
             if (index < (uint)depth)
             {
                 counters.InstantiateInert++;
@@ -195,12 +195,12 @@ public static class Subst
     {
         // Same reasoning as Instantiator: a loose index below depth takes the `index < depth`
         // branch and is returned as-is, so a subtree with no index at or above depth is inert.
-        public bool Skip(ExprArena a, ExprId e, int depth) => amount == 0 || a.LooseBVars(e) <= (uint)depth;
+        public bool Skip(ExprArena a, ExprId e, in Node node, int depth) => amount == 0 || node.LooseBVars <= (uint)depth;
 
-        public bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result)
+        public bool TryMapLeaf(ExprArena a, ExprId e, in Node node, int depth, out ExprId result)
         {
-            if (a.Kind(e) != ExprKind.BVar) { result = default; return false; }
-            uint index = a.BVarIndex(e);
+            if (node.Tag != ExprKind.BVar) { result = default; return false; }
+            uint index = node.A;
             result = index < (uint)depth ? e : a.BVar(index + (uint)amount);
             return true;
         }
@@ -221,14 +221,14 @@ public static class Subst
         // smallest target cannot contain a target and is rejected without being entered; and
         // free variables are numbered in the order binders are first entered, a binder after
         // the ones around it, so that is what the terms from outside the targets' binders are.
-        public bool Skip(ExprArena a, ExprId e, int depth)
-            => !a.HasFVar(e) || a.MaxFVarPlus1(e) <= minFVar;
+        public bool Skip(ExprArena a, ExprId e, in Node node, int depth)
+            => (node.Flags & ExprTraits.HasFVar) == 0 || a.MaxFVarPlus1(e) <= minFVar;
 
-        public bool TryMapLeaf(ExprArena a, ExprId e, int depth, out ExprId result)
+        public bool TryMapLeaf(ExprArena a, ExprId e, in Node node, int depth, out ExprId result)
         {
-            if (a.Kind(e) != ExprKind.FVar) { result = default; return false; }
+            if (node.Tag != ExprKind.FVar) { result = default; return false; }
 
-            uint id = a.FVarId(e);
+            uint id = node.A;
             counters.AbstractFVarsSeen++;
             for (int i = 0; i < _fvars.Length; i++)
             {
@@ -532,6 +532,31 @@ public static class Subst
     [ThreadStatic] private static TraversalMemo?[]? _memoPool;
     [ThreadStatic] private static int _nesting;
 
+    /// <summary>
+    /// Runs the shared iterative DAG traversal with a caller-provided node map, accounting its
+    /// visits and memo hits into this thread's instantiation counters.
+    /// </summary>
+    internal static ExprId TraverseMap<TMap>(
+        ExprArena a,
+        ExprId root,
+        TMap map,
+        bool memoizeImmediately)
+        where TMap : struct, INodeMap, allows ref struct
+    {
+        Counters c = Current;
+        long before = c.TraverseSteps;
+        long memoBefore = c.TraverseMemoHits;
+        ExprId r = Traverse(
+            a,
+            c,
+            root,
+            map,
+            memoizeAfterVisits: memoizeImmediately ? 0 : AdaptiveMemoVisitThreshold);
+        c.StepsInstantiate += c.TraverseSteps - before;
+        c.InstantiateMemoHits += c.TraverseMemoHits - memoBefore;
+        return r;
+    }
+
     private static ExprId Traverse<TMap>(
         ExprArena a,
         Counters c,
@@ -553,7 +578,8 @@ public static class Subst
         // A root the map skips is its own result, as the first visit below would find; taking
         // that answer here spares the setup, which for a closed term is all of the cost. It is
         // still one call and one node visited, so every count and ceiling reads as before.
-        if (map.Skip(a, root, 0))
+        ref readonly Node rootNode = ref a[root];
+        if (map.Skip(a, root, in rootNode, 0))
         {
             c.TraverseCalls++;
             c.TraverseSteps++;
@@ -638,7 +664,8 @@ public static class Subst
             if (measure && !_seen.Add((n.Value, depth))) c.RevisitedSteps++;
 
             ExprId result;
-            if (map.Skip(a, n, depth))
+            ref readonly Node node = ref a[n];
+            if (map.Skip(a, n, in node, depth))
             {
                 result = n;
             }
@@ -646,14 +673,14 @@ public static class Subst
             {
                 c.TraverseMemoHits++;
             }
-            else if (map.TryMapLeaf(a, n, depth, out result))
+            else if (map.TryMapLeaf(a, n, in node, depth, out result))
             {
                 memo?.Set(n, depth, result);
             }
             else
             {
-                ref readonly Node node = ref a[n];
-                if (node.Tag is ExprKind.App or ExprKind.Lam or ExprKind.ForallE
+                ExprKind tag = node.Tag;
+                if (tag is ExprKind.App or ExprKind.Lam or ExprKind.ForallE
                     or ExprKind.LetE or ExprKind.Proj)
                 {
                     if (top == frames.Length)
@@ -664,7 +691,7 @@ public static class Subst
 
                     // Initialise both result slots even on reuse after an exception.
                     frames[top++] = new Frame { Parent = n, Depth = depth };
-                    n = new ExprId(node.Tag == ExprKind.Proj ? node.C : node.A);
+                    n = new ExprId(tag == ExprKind.Proj ? node.C : node.A);
                     continue;
                 }
 
@@ -679,14 +706,15 @@ public static class Subst
                 ref Frame f = ref frames[top - 1];
                 ExprId parent = f.Parent;
                 ref readonly Node p = ref a[parent];
-                if (f.First == 0 && p.Tag != ExprKind.Proj)
+                ExprKind pTag = p.Tag;
+                if (f.First == 0 && pTag != ExprKind.Proj)
                 {
                     f.First = checked(result.Value + 1);
                     n = new ExprId(p.B);
-                    depth = p.Tag is ExprKind.Lam or ExprKind.ForallE ? f.Depth + 1 : f.Depth;
+                    depth = pTag is ExprKind.Lam or ExprKind.ForallE ? f.Depth + 1 : f.Depth;
                     break;
                 }
-                if (p.Tag == ExprKind.LetE && f.Second == 0)
+                if (pTag == ExprKind.LetE && f.Second == 0)
                 {
                     f.Second = checked(result.Value + 1);
                     n = new ExprId(p.C);
@@ -696,14 +724,25 @@ public static class Subst
 
                 c.TraverseSteps++;
                 top--;
-                result = p.Tag switch
+                uint firstVal = f.First - 1;
+                result = pTag switch
                 {
-                    ExprKind.App => a.App(new(f.First - 1), result),
-                    ExprKind.Lam => a.Lam(a.BinderName(parent), new(f.First - 1), result, p.Binder),
-                    ExprKind.ForallE => a.Forall(a.BinderName(parent), new(f.First - 1), result, p.Binder),
-                    ExprKind.LetE => a.Let(a.BinderName(parent), new(f.First - 1), new(f.Second - 1), result),
-                    ExprKind.Proj => a.Proj(a.ProjStruct(parent), a.ProjIndex(parent), result),
-                    _ => throw new InvalidOperationException($"Cannot rebuild kind {p.Tag}.")
+                    ExprKind.App => firstVal == p.A && result.Value == p.B
+                        ? parent
+                        : a.App(new(firstVal), result),
+                    ExprKind.Lam => firstVal == p.A && result.Value == p.B
+                        ? parent
+                        : a.Lam(new NameId((int)p.C), new(firstVal), result, p.Binder),
+                    ExprKind.ForallE => firstVal == p.A && result.Value == p.B
+                        ? parent
+                        : a.Forall(new NameId((int)p.C), new(firstVal), result, p.Binder),
+                    ExprKind.LetE => firstVal == p.A && f.Second - 1 == p.B && result.Value == p.C
+                        ? parent
+                        : a.Let(a.BinderName(parent), new(firstVal), new(f.Second - 1), result),
+                    ExprKind.Proj => result.Value == p.C
+                        ? parent
+                        : a.Proj(new NameId((int)p.A), p.B, result),
+                    _ => throw new InvalidOperationException($"Cannot rebuild kind {pTag}.")
                 };
                 memo?.Set(parent, f.Depth, result);
             }

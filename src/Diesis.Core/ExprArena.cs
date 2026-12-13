@@ -185,7 +185,7 @@ public sealed class ExprArena
     private int _scratchFrom = -1;
 
     // The scratch slots in use, so that emptying the table touches only those.
-    private readonly List<uint> _scratchUsed = [];
+    private List<uint> _scratchUsed = [];
 
     // The let binders with a name in _binderNames, oldest first, so that a rollback removes the
     // names of the ones it discards without reading every discarded node.
@@ -475,8 +475,18 @@ public sealed class ExprArena
         }
 
         // Whatever the other fork had made went with its block: it holds no term of its own
-        // any more, and makes none.
-        spent.EmptyScratch(release: true);
+        // any more, and makes none. Clear its scratch table in place and take the empty backing
+        // array when it is not oversized, avoiding per-round LOH/Gen2 table reallocations.
+        spent.EmptyScratch(release: false);
+        if (spent._scratchSlots.Length >= MinInternSlots && spent._scratchSlots.Length <= 1 << 20)
+        {
+            _scratchSlots = spent._scratchSlots;
+            _scratchMask = spent._scratchMask;
+            _scratchUsed = spent._scratchUsed;
+        }
+        spent._scratchSlots = [];
+        spent._scratchMask = 0;
+        spent._scratchUsed = [];
         spent._count = spent._forkBase;
         spent._scratchFrom = spent._forkBase;
         spent._frozen = true;
@@ -837,6 +847,7 @@ public sealed class ExprArena
 
         if (_scratchFrom >= 0)
         {
+            if (_scratchSlots.Length == 0) RequireWritable();
             uint scratchSlot = Probe(_scratchSlots, _scratchMask, (uint)_scratchFrom,
                 hash, tag, binder, a, b, keyC, out found);
             if (found)
