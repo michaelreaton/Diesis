@@ -426,4 +426,64 @@ public sealed class LazyInferTests
         Assert.Equal(f.Arrow(f.C("A"), f.C("B")), f.Tc.Infer(lam2));
         Assert.Throws<TypeCheckException>(() => f.Tc.Infer(a.App(f.C("takeB"), lam2)));
     }
+
+    /// <summary>
+    /// The expected domain of an argument is compared with the argument's type before either is
+    /// built, with the callee's universe arguments still to be put in. Two constants of different
+    /// names are never the same term there, whatever their universe arguments come to.
+    /// </summary>
+    [Fact]
+    public void A_lazily_instantiated_domain_is_not_matched_by_another_constant_at_the_same_levels()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        NameId u = f.N("u");
+        LevelId lu = f.Levels.Param(u);
+        LevelId one = f.Levels.Literal(1);
+        ExprId sortU1 = a.Sort(f.Levels.Succ(lu));
+
+        // A.{u} B.{u} : Sort (u + 1), a.{u} : A.{u}, b.{u} : B.{u}, f.{u} : A.{u} -> A.{u}
+        f.Axiom("A", sortU1, u);
+        f.Axiom("B", sortU1, u);
+        f.Axiom("a", f.C("A", lu), u);
+        f.Axiom("b", f.C("B", lu), u);
+        f.Axiom("f", f.Arrow(f.C("A", lu), f.C("A", lu)), u);
+
+        ExprId good = a.App(f.C("f", one), f.C("a", one));
+        ExprId bad = a.App(f.C("f", one), f.C("b", one));
+
+        Assert.Equal(f.C("A", one), f.Tc.Infer(good));
+        Assert.Throws<TypeCheckException>(() => f.Tc.Infer(bad));
+        Assert.Throws<TypeCheckException>(() => f.Def("bad", f.C("A", one), bad));
+        f.Def("good", f.C("A", one), good);
+    }
+
+    /// <summary>
+    /// An argument with a loose bound variable, put into the rest of a function type under that
+    /// type's own binders, is lifted over them. <c>g #0 : (y : A) -> P #1 y</c>, and not
+    /// <c>(y : A) -> P y y</c>, which is the type of <c>h</c>: were it that, the two proofs would
+    /// be equal by proof irrelevance.
+    /// </summary>
+    [Fact]
+    public void A_loose_argument_put_into_the_rest_of_a_function_type_is_lifted()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        ExprId A = f.C("A");
+
+        f.Axiom("A", f.Type0);
+        f.Axiom("P", f.Arrow(A, f.Arrow(A, f.Prop)));
+        // g : (x : A) -> (y : A) -> P x y,   h : (y : A) -> P y y
+        f.Axiom("g", a.Forall(f.N("x"), A, a.Forall(f.N("y"), A, f.Ap(f.C("P"), a.BVar(1), a.BVar(0)))));
+        f.Axiom("h", a.Forall(f.N("y"), A, f.Ap(f.C("P"), a.BVar(0), a.BVar(0))));
+
+        ExprId open = a.App(f.C("g"), a.BVar(0));
+        Assert.False(f.Tc.IsDefEq(open, f.C("h")));
+        Assert.False(f.Tc.IsDefEq(f.C("h"), open));
+
+        // The same under a binder that closes the variable, where the checker opens it itself.
+        ExprId closed = a.Lam(f.N("x"), A, open);
+        ExprId other = a.Lam(f.N("x"), A, f.C("h"));
+        Assert.False(f.Tc.IsDefEq(closed, other));
+    }
 }
