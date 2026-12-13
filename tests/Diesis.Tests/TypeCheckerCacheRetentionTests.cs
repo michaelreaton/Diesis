@@ -245,4 +245,71 @@ public sealed class TypeCheckerCacheRetentionTests
                 reason: "cache test budget");
         }
     }
+
+    /// <summary>
+    /// The memos are emptied at the end of every run of declarations and filled again by the
+    /// next. A table that was replaced each time was regrown each time, doubling by doubling;
+    /// it is emptied where it stands, whether the boundary comes once or twice, and a single
+    /// small declaration between two runs does not cost the next run its table.
+    /// </summary>
+    [Fact]
+    public void A_filled_memo_table_is_emptied_in_place_and_not_regrown_by_the_next_run()
+    {
+        var fixture = new Fixture();
+        List<ExprId> terms = MakeSorts(fixture, 40_000);
+        foreach (ExprId term in terms) _ = fixture.Checker.Whnf(term);
+        CacheRetention full = fixture.Checker.RetainedBytes;
+        Assert.Equal(40_000, full.WhnfEntries);
+
+        DiscardScratch(fixture.Checker);
+        CacheRetention emptied = fixture.Checker.RetainedBytes;
+        Assert.Equal(0, emptied.WhnfEntries);
+        Assert.Equal(full.WhnfCapacity, emptied.WhnfCapacity);
+
+        DiscardScratch(fixture.Checker);
+        Assert.Equal(full.WhnfCapacity, fixture.Checker.RetainedBytes.WhnfCapacity);
+
+        _ = fixture.Checker.Whnf(terms[0]);
+        Assert.Equal(1, fixture.Checker.RetainedBytes.WhnfEntries);
+        DiscardScratch(fixture.Checker);
+        Assert.Equal(0, fixture.Checker.RetainedBytes.WhnfEntries);
+        Assert.Equal(full.WhnfCapacity, fixture.Checker.RetainedBytes.WhnfCapacity);
+
+        foreach (ExprId term in terms) _ = fixture.Checker.Whnf(term);
+        Assert.Equal(40_000, fixture.Checker.RetainedBytes.WhnfEntries);
+        Assert.Equal(full.WhnfCapacity, fixture.Checker.RetainedBytes.WhnfCapacity);
+    }
+
+    /// <summary>
+    /// The other side of the same rule: a table one huge declaration grew is not cleared for
+    /// every small declaration after it. Each entry the caches have held pays for sixteen
+    /// slots cleared, and when that is spent the table is replaced by an empty one.
+    /// </summary>
+    [Fact]
+    public void A_memo_table_far_larger_than_later_use_is_given_up_once_its_clearing_is_not_paid_for()
+    {
+        var fixture = new Fixture();
+        List<ExprId> terms = MakeSorts(fixture, 200_000);
+        foreach (ExprId term in terms) _ = fixture.Checker.Whnf(term);
+        CacheRetention full = fixture.Checker.RetainedBytes;
+        long held = full.WhnfEntries + full.WhnfCoreEntries + full.InferEntries + full.InferOnlyEntries
+            + full.DefEqEntries + full.ConstLevelEntries;
+        DiscardScratch(fixture.Checker);
+        Assert.Equal(full.WhnfCapacity, fixture.Checker.RetainedBytes.WhnfCapacity);
+
+        int periods = 0;
+        while (fixture.Checker.RetainedBytes.WhnfCapacity == full.WhnfCapacity)
+        {
+            periods++;
+            Assert.True(
+                periods * full.WhnfCapacity <= 16 * (held + periods),
+                $"Cleared {periods} times at {full.WhnfCapacity} slots for {held + periods} entries held.");
+            _ = fixture.Checker.Whnf(terms[periods]);
+            DiscardScratch(fixture.Checker);
+            Assert.Equal(0, fixture.Checker.RetainedBytes.WhnfEntries);
+        }
+
+        Assert.True(periods > 1);
+        Assert.True(fixture.Checker.RetainedBytes.WhnfCapacity < 16_384);
+    }
 }

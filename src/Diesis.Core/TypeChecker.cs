@@ -248,34 +248,74 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>
-    /// Empties a cache without inheriting the capacity a single huge declaration gave it.
+    /// Empties a cache, keeping its table unless clearing oversized tables has come to cost
+    /// more than a fixed multiple of everything the caches have held.
     /// </summary>
     /// <remarks>
-    /// <c>Dictionary.Clear</c> is O(capacity), not O(count): it zeroes the entire bucket and
-    /// entry arrays and keeps them. These caches are emptied once per declaration, so one proof
-    /// that grows a cache to millions of entries taxes every one of the remaining fifty-seven
-    /// thousand declarations with a multi-megabyte memset — work proportional to the largest
-    /// declaration seen, paid by every declaration after it.
-    ///
-    /// Above a threshold the dictionary is replaced instead, which drops the oversized arrays.
-    /// Below it, clearing is cheaper than allocating.
-    ///
-    /// This is what made a level-substitution cache measure 40% <i>slower</i> while cutting the
-    /// work it targeted by 91%: the saving was real and the per-declaration clear cost more.
+    /// <para>
+    /// <c>Dictionary.Clear</c> zeroes the whole bucket array, however few entries there are. So
+    /// a table that one huge declaration grew to millions of entries must not be cleared for
+    /// each small declaration after it: that is work proportional to the largest declaration
+    /// seen, paid by every later one, and it once made a cache measure 40% <i>slower</i> while
+    /// cutting the work it targeted by 91%. Such a table has to be replaced by an empty one.
+    /// </para>
+    /// <para>
+    /// But replacing every table that has grown is as wrong the other way. The caches are
+    /// emptied at the end of each run of declarations and the next run fills them to about
+    /// the same size; a replaced table is regrown doubling by doubling, each step a new array
+    /// that is garbage a moment later. Over Mathlib that was 6.5 GB of large arrays, most of
+    /// what the checking allocated, and at any moment a gigabyte or more of it was waiting for
+    /// a full collection. Nor can the entries a table has just held decide it: runs alternate
+    /// with single declarations (an inductive type, say) that use the caches a little, and a
+    /// table given up after each of those is regrown by the run that follows.
+    /// </para>
+    /// <para>
+    /// So the cost is counted instead. Every entry emptied out of any of this checker's caches
+    /// pays for sixteen bucket slots cleared; a table with more slots than
+    /// <see cref="CacheRetainedSlots"/> is cleared in place while that account covers it and
+    /// replaced when it does not, and a smaller one is always cleared in place. The slots
+    /// cleared in large tables are therefore never more than sixteen for each entry the caches
+    /// have held (a few nanoseconds against the tens an entry cost to make), whatever
+    /// the declarations are; in a library of similar runs no table is ever replaced; and after
+    /// a declaration far larger than the rest, the tables it grew are cleared a few times and
+    /// then given up. A cache that is already empty is left alone: it costs nothing to keep,
+    /// and that it is emptied twice in a row, at the end of one run and the start of the next,
+    /// says nothing about its size.
+    /// </para>
+    /// <para>
+    /// Whichever is done, the cache holds nothing afterwards; only its capacity differs, and
+    /// no answer depends on a capacity.
+    /// </para>
     /// </remarks>
-    private int CacheRetainedEntries => _isFork && ForkRunTerms > 0 ? 65_536 : 8_192;
+    private bool MayClearInPlace(int count, int capacity)
+    {
+        _cacheEntriesEmptied += count;
+        if (capacity <= CacheRetainedSlots) return true;
+        if (_cacheSlotsCleared + capacity > 16 * _cacheEntriesEmptied) return false;
+        _cacheSlotsCleared += capacity;
+        return true;
+    }
+
+    private long _cacheEntriesEmptied;
+    private long _cacheSlotsCleared;
+
+    private int CacheRetainedSlots => _isFork && ForkRunTerms > 0 ? 131_072 : 16_384;
 
     private void EmptyCache<TKey, TValue>(ref Dictionary<TKey, TValue> cache)
         where TKey : notnull
     {
-        if (cache.Count > CacheRetainedEntries) cache = new Dictionary<TKey, TValue>();
-        else cache.Clear();
+        int count = cache.Count;
+        if (count == 0) return;
+        if (MayClearInPlace(count, cache.EnsureCapacity(0))) cache.Clear();
+        else cache = new Dictionary<TKey, TValue>();
     }
 
     private void EmptySet<T>(ref HashSet<T> set)
     {
-        if (set.Count > CacheRetainedEntries) set = [];
-        else set.Clear();
+        int count = set.Count;
+        if (count == 0) return;
+        if (MayClearInPlace(count, set.EnsureCapacity(0))) set.Clear();
+        else set = [];
     }
 
     private long _maxWhnfCacheEntries;

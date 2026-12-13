@@ -568,6 +568,19 @@ given in section 2, and only the "not equal" answers stop answering. Substitutin
 substitution, as Lean's `instantiate_lparams` does, in a table emptied in constant time. A memo that reaches `DefaultCacheEntryLimit` entries is emptied and refilled. This is
 deterministic and does not change any answer.
 
+*What emptying does to a table.* A memo is emptied where it stands when that is cheap enough and
+replaced by an empty one when it is not; either way it holds nothing afterwards, and no answer
+depends on a capacity. Clearing a dictionary zeroes its whole bucket array, so a table one huge
+declaration grew must not be cleared for every small declaration after it; but a table replaced
+at the end of every run of declarations is regrown by the next run, doubling by doubling, and
+that was most of what checking allocated (6.5 GB of large arrays over Mathlib, of which a
+gigabyte or more was garbage waiting for a full collection at any moment). So the cost is
+counted (`TypeChecker.MayClearInPlace`): each entry emptied out of any of a checker's memos pays
+for sixteen bucket slots cleared; a table of more than 16,384 slots (131,072 in a worker that
+checks in runs) is cleared in place while that account covers it and replaced when it does not;
+a smaller one is always cleared in place, and an empty one is left alone. The slots cleared in
+large tables are thus never more than sixteen for each entry the memos have held.
+
 ## 4. Inductive types
 
 `AddInductiveFamily` takes the declared types with their constructors and the names to give the
