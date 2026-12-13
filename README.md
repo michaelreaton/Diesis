@@ -101,7 +101,9 @@ measured is commit `27e5565`, on one thread, unless a line says otherwise; the p
 during the week, and why, is in [docs/performance.md](docs/performance.md) and
 [docs/findings.md](docs/findings.md).
 
-**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 953 passed, 0 failed, at `2649334`.
+**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 954 passed, 0 failed, at `844594a`; the
+library and Arena runs below are of `2649334`, which differs from it in one line that only a
+withdrawn inductive declaration reaches.
 
 **Lean Kernel Arena tests.** The [Arena](https://arena.lean-lang.org/) publishes 278 tests and
 each checker's result on them. All 278 were run here. The Diesis row is this local run. It is not

@@ -746,3 +746,11 @@ withdrawn one's types. No verdict depended on it, because a withdrawal follows a
 declaration and a file with a failed declaration is never accepted; a caller that went on using
 the checker after the failure could have been misled. Withdrawal now empties the kept tables with
 the others. One unit test fails before the change and passes after it.
+
+That repair was incomplete. One table was left out: the types of universe instances made since the
+open mark. An inductive admission does not roll the term table back, so a family admitted next
+under the same name with another type was answered with the withdrawn family's instance type
+(`Sort 2` where `Sort 3` is right, in the test). Found on 13 December 2026 during a review of
+other work, and repaired the same day: withdrawal empties that table too. A second unit test fails
+before that change and passes after it. The reach is the same as above: no file's verdict rested
+on it.
