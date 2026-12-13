@@ -1926,3 +1926,170 @@ highest-priority follow-up.
   probes against `reachability`): neither resolved `path_reachable._proof_1` on its own;
   the blowup also involves `WhnfFromClos` / `TryIotaClos` prefix materialisation on open
   recursive calls and was left for a dedicated follow-up.
+
+## 13 December 2026 — soundness audit and closure-sharing regression repair
+
+Measured on 13 December 2026 on the same two-socket Xeon Gold 6130 host, strictly pinned
+with `taskset -c` and `numactl --membind` (verified via `/proc/<pid>/status`) inside
+`systemd-run --user -p MemoryMax=16G` units on CPUs `8–15` (node 0) and `24–31` (node 1).
+Base is `c320b64` (`/tmp/leansharp-work/bin-z32`); final code commit is `cedb69c` on top of
+`27c1ba7` / `88e1614`.
+
+### The repair commits
+
+1. **`cfcd1b6` — Clear verified terms and closure heuristics in Withdraw.**
+   Empties `_verifiedTerms`, `_constTypeHits`, `_unfoldHits` and `_projSeenOnce` in
+   `Withdraw` (`TypeChecker.Inductive.cs`) so a term verified against a provisionally
+   admitted inductive constant cannot take the `InferOnly` shortcut if the name is
+   re-admitted with an incompatible type. Adds
+   `InductiveConformanceTests.A_withdrawn_declaration_clears_verified_terms` (fails before
+   the fix, passes after) and documents the `Withdraw`, rollback and fork-transfer lifetime
+   of every state field added since `c320b64` in `docs/design.md`. (978/978 unit tests, 0
+   warnings, no suppressions.)
+
+2. **`dfb98da` — Cache exact inferred type in CheckLamAgainstClosure.**
+   `CheckLamAgainstClosure` previously recorded checked lambdas only in `_verifiedTerms`,
+   forcing `InferOnly` re-instantiation on DAG-shared lambdas and doubling substitution
+   visits on `good/perf/app-lam` (121.7 M → 243.4 M). When `rawForall` is already bare and
+   inert (no loose `BVar`s from `prevArgs` and no level parameters from `lenv`), all binder
+   domains match syntactically under `MatchesUnderSubst`, and `CheckBodyAgainstClosure`
+   confirms the body's inferred type matches `curForall` syntactically, `rawForall` is
+   cached directly in `_inferCache` (and in `_keptTypes` only when `!_a.HasFVar(rawForall)`).
+   Adds 2 tests in `LazyInferTests` catching all 3 injected faults.
+   - `good/perf/app-lam` vs `c320b64` (1 thread, CPUs 8/9 & 9/8): visits 243.42 M
+     (`88e1614`) → 121.71 M (`c320b64` 121.73 M), probes 228.77 M → 114.39 M (parity),
+     steps 16,785 (`c320b64` 17,335), user CPU 23.08 vs 22.71 s and 23.67 vs 22.53 s.
+   - `Init` 1 thread: steps 33.226 M → 32.71 M, visits 186.2 M → 184.3 M, probes 107.3 M →
+     106.0 M, accepted with exact `y1/init.out` counts (980/980 unit tests).
+
+3. **`cedb69c` — Preserve closure sharing and memoise closed recursors and projections.**
+   Repairs five sharing and memoisation losses in `TypeChecker.WhnfMachine.cs`:
+   - Keep closure environment on `BVar` lookup whenever `ev.Value.Env >= 0` so materialising
+     a closure into a recursor prefix never replaces an outer-environment closure with a
+     flattened `MaterializedPlus1` copy that discards call-by-need `WhnfPlus1` sharing
+     (`good/perf/gf3-matrix-product` allocation 6.0 → 3.7 GB, BigInteger `add` 9,379 →
+     4,693, `mul` 24,212 → 14,059).
+   - Route closed projected fields, closed iota results, bare `BVar` projections already in
+     `_whnfCache`/`_projSeenOnce`, and repeated applied projections (`TryBuildBareApp` with
+     arbitrary-depth `TryUnwrapBareArg`, no arity cap) through `Whnf`, restricting applied
+     routing to `App | Proj | LetE` (never `Const`, preserving accelerated `Nat` arithmetic).
+   - Consult `_whnfCache`/`_whnfCoreCache` on closed recursor sub-applications during spine
+     unwinding and route exact-arity closed recursor sub-applications through
+     `Whnf`/`WhnfCore` (returning immediately if stuck or if no trailing arguments remain,
+     continuing when a cached reduct makes progress with trailing arguments).
+   - Skip `recPrefix` materialisation and recursive call construction in `TryIotaClos` when
+     `MinorUsesAnyIh` confirms the minor peels `numFields + numRecs` lambdas and never
+     references any IH binder (scanning all subterms including binder domains and let types
+     with an unbounded `HashSet<(uint, uint)>` visited set), keeping the `InferOnly(field)`
+     inductive-head guard intact.
+   - Restore `_envFrameTop`, `_envValTop`, `_lEnvTop`, `_lArgTop` in `WhnfFromClos` and
+     trim/clear `_bvarScanStack`/`_bvarScanVisited` in `TrimMachineStacks`.
+   Adds 4 tests in `WhnfMachineTests` catching all 5 injected faults (stuck-recursor loop,
+   `Const` Peano blowup, ignored binder domain in `MentionsBVarRange`, skipped
+   `InferOnly(field)` guard, and `ev.Value.Env < 0` sharing loss). Clean Release
+   `-warnaserror` build, 984/984 unit tests, no warning suppressions.
+
+### Arena performance tests and `reachability` (`c320b64` → `cedb69c`)
+
+Simultaneous pinned pairs in both core orders on node 0 (CPUs `8–15`, four pairs per batch):
+
+| Test | Exit | CPU s (Order A: base → after) | CPU s (Order B: base → after) | CPU Δ | Check s (A / B: base → after) | Steps M (base → after) | Visits M (base → after) | Probes M (base → after) | Peak MiB (base → after) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `good/tutorial/038_twoBool` | 0→0 | 0.33 → 0.38 | 0.38 → 0.35 | +2.8% | 0.3→0.2 / 0.1→0.3 | 0.000 → 0.000 | 0.000 → 0.000 | 0.000 → 0.000 | 39 → 39 |
+| `good/perf/discarded-argument-match` | 0→0 | 0.64 → 0.74 | 0.65 → 0.66 | +8.5% | 0.8→0.7 / 0.5→0.9 | 0.071 → 0.090 | 0.285 → 0.308 | 0.353 → 0.262 | 42 → 42 |
+| `good/perf/let-ladder` | 0→0 | 5.48 → 5.70 | 6.35 → 5.86 | −2.3% | 10.8→14.2 / 12.3→14.3 | 0.007 → 0.007 | 20.029 → 20.020 | 16.036 → 16.042 | 389 → 388 |
+| `good/perf/magma-list-deep-n21` | 0→0 | 7.15 → 3.77 | 7.12 → 3.26 | −50.7% | 16.4→4.9 / 15.4→5.6 | 2.033 → 1.369 | 32.901 → 0.776 | 28.603 → 1.361 | 204 → 63 |
+| `good/perf/grind-ring-5` | 0→0 | 7.60 → 6.46 | 6.74 → 7.46 | −2.9% | 12.0→10.8 / 17.4→22.0 | 1.259 → 3.148 | 15.810 → 3.808 | 14.619 → 3.372 | 164 → 79 |
+| `bad/perf/proj-applied-struct-bad` | 1→1 | 18.82 → 13.17 | 18.90 → 12.25 | −32.6% | 44.8→29.2 / 44.4→25.1 | 8.394 → 4.198 | 14.176 → 0.013 | 49.812 → 2.696 | 874 → 1,332 |
+| `bad/perf/unfold-before-literal-bad` | 1→1 | 17.72 → 15.29 | 17.51 → 15.23 | −13.4% | 48.8→36.6 / 33.0→37.9 | 8.392 → 4.196 | 14.165 → 0.007 | 47.337 → 2.210 | 872 → 1,346 |
+| `good/perf/gf3-matrix-product` | 0→0 | 21.70 → 21.00 | 20.44 → 21.18 | +0.1% | 45.6→36.6 / 43.7→41.4 | 0.209 → 0.150 | 1.029 → 0.298 | 1.374 → 0.615 | 3,585 → 3,611 |
+| `good/perf/app-lam` | 0→0 | 30.45 → 31.92 | 30.57 → 30.72 | +2.7% | 82.8→77.7 / 84.8→74.7 | 0.017 → 0.017 | 121.734 → 121.705 | 114.390 → 114.387 | 1,684 → 1,688 |
+| `good/perf/ite-taken-branch` | 0→0 | 39.06 → 16.51 | 39.40 → 15.72 | −58.9% | 110.6→37.1 / 87.5→35.9 | 15.244 → 12.917 | 262.994 → 31.528 | 239.258 → 33.419 | 904 → 303 |
+| `good/perf/unfold-before-literal` | 0→0 | 51.22 → 29.50 | 47.56 → 22.95 | −46.9% | 115.6→65.4 / 103.6→48.8 | 25.170 → 12.585 | 42.480 → 0.008 | 143.924 → 6.612 | 1,514 → 1,703 |
+| `good/perf/unfold-before-literal-fallback` | 0→0 | 50.87 → 29.92 | 50.70 → 23.99 | −46.9% | 117.5→67.2 / 102.3→56.1 | 25.171 → 12.585 | 42.480 → 0.008 | 143.294 → 6.642 | 1,506 → 1,702 |
+| `bad/perf/proj-applied-struct-arg-bad` | 1→1 | 46.82 → 25.65 | 47.64 → 25.21 | −46.2% | 102.5→50.7 / 100.9→46.9 | 25.172 → 12.587 | 42.491 → 0.015 | 145.150 → 8.216 | 1,532 → 1,850 |
+| `good/perf/magma-list-deep-n36` | 0→0 | 68.49 → 11.69 | 61.29 → 11.53 | −82.1% | 151.0→21.5 / 99.4→18.7 | 29.094 → 17.267 | 431.998 → 2.922 | 362.258 → 8.019 | 1,571 → 144 |
+| `lib/reachability` | 0→0 | 43.74 → 28.55 | 41.56 → 26.46 | −35.5% | 104.1→64.8 / 91.7→45.0 | 19.465 → 36.014 | 244.708 → 80.470 | 262.562 → 63.560 | 876 → 282 |
+
+**`Init` steps and what a fuel step (`Burn()`) counts.**
+- `Init` 1-thread steps rose from 26.214 M (`c320b64`) to 33.226 M (`88e1614`) for the same
+  root causes fixed in `dfb98da` (→ 32.71 M) and `cedb69c` (→ **25.565 M**, below `c320b64`):
+  dead-IH `recPrefix` materialisation, uncached closed projected fields/`brecOn` calls, and
+  uncached DAG-shared lambda types.
+- On `grind-ring-5` (1.259 → 3.148 M), `reachability` (19.465 → 36.014 M) and
+  `discarded-argument-match` (0.071 → 0.090 M), fuel burned is higher than `c320b64` even
+  though real work dropped sharply (`grind-ring-5` visits −75.9%, probes −76.9%, RSS −52%,
+  CPU −2.9%; `reachability` visits −67.1%, probes −75.8%, RSS −68%, CPU −35.5%;
+  `discarded-argument-match` probes −25.8%). At `c320b64`, `WhnfCore` burned once per outer
+  loop iteration; under the closure machine, `ReduceClos` burns once on entry plus once on
+  each reduction rule (`LetE`, `Lam`, `Proj`, `Iota`, `Quot`, `Delta`), and nested
+  `Whnf`/`ReduceClos` calls on projected fields and recursors burn again on entry. Fuel
+  accounting was kept strict rather than weakened, so computation-heavy open-closure proofs
+  consume ~1.3–2.5× more fuel per CPU second while polymorphic Mathlib declarations consume
+  ~2.2× less (because `InstantiateLevelsCore` node visits dropped >90%).
+
+### Final paired results (`c320b64` → `cedb69c`)
+
+| Input | Threads | Cores, base / after | Read s | Check s | CPU s | Steps M | Visits M | Probes M | Level M | Peak MiB |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `Init` | 1 | 8 / 9 | 19.7 → 19.4 | 66.5 → 57.9 | 57.59 → 51.48 | 26.214 → 25.565 | 229.006 → 110.366 | 138.716 → 69.938 | 3.382 → 0.735 | 579 → 494 |
+| `Init` | 1 | 9 / 8 | 16.4 → 19.6 | 70.3 → 60.3 | 60.57 → 52.37 | 26.214 → 25.565 | 229.006 → 110.366 | 138.716 → 69.938 | 3.382 → 0.735 | 583 → 438 |
+| Prefix | 1 | 10 / 11 | 31.9 → 31.0 | 178.7 → 132.9 | 140.84 → 111.27 | 99.351 → 45.667 | 574.273 → 373.690 | 411.811 → 236.159 | 54.427 → 4.966 | 957 → 847 |
+| Prefix | 1 | 11 / 10 | 32.7 → 32.7 | 195.3 → 146.9 | 146.62 → 114.31 | 99.351 → 45.667 | 574.273 → 373.690 | 411.811 → 236.159 | 54.427 → 4.966 | 955 → 848 |
+| Mathlib | 1 | 8 / 9 | 178.6 → 178.4 | 1,605.1 → 1,133.6 | 1,221.82 → 885.53 | 954.304 → 427.273 | 5,388.265 → 3,439.035 | 3,550.500 → 2,091.959 | 533.045 → 45.946 | 7,582 → 6,003 |
+| Mathlib | 1 | 9 / 8 | 129.1 → 129.2 | 1,271.8 → 923.3 | 1,172.75 → 860.15 | 954.304 → 427.273 | 5,388.265 → 3,439.035 | 3,550.500 → 2,091.959 | 533.045 → 45.946 | 7,574 → 6,118 |
+| Mathlib | 8 | 8–15 / 24–31 | 119.6 → 119.4 | 395.1 → 728.0 | 1,457.99 → 1,047.49 | 1,426.972 → 469.575 | 6,331.931 → 3,619.438 | 4,486.766 → 2,237.595 | 832.890 → 50.515 | 5,431 → 5,172 |
+| Mathlib | 8 | 24–31 / 8–15 | 119.5 → 88.9 | 1,111.0 → 194.5 | 1,577.39 → 954.13 | 1,426.686 → 471.718 | 6,329.327 → 3,628.849 | 4,484.876 → 2,295.828 | 832.840 → 50.717 | 5,301 → 5,576 |
+
+Summed over both core orders:
+- **`Init` (1 thread)**: CPU 118.16 → 103.85 s (**−12.1%**), check 136.8 → 118.2 s
+  (**−13.6%**), steps 26.214 → 25.565 M (**−2.5%**), visits −51.8%, probes −49.6%,
+  level steps −78.3%, allocation 1.5 → 0.9 GB (−40.0%), peak RSS 581 → 466 MiB (−19.8%).
+- **Prefix (1 thread)**: CPU 287.46 → 225.58 s (**−21.5%**), check 374.0 → 279.8 s
+  (**−25.2%**), steps 99.351 → 45.667 M (**−54.0%**), visits −34.9%, probes −42.7%,
+  level steps −90.9%, allocation 3.1 → 2.1 GB (−32.3%), peak RSS 956 → 848 MiB (−11.3%).
+- **Mathlib (1 thread)**: CPU 2,394.57 → 1,745.68 s (**−27.1%**, improving further on
+  `88e1614`'s −25.6%), check 2,876.9 → 2,056.9 s (**−28.5%**), steps 954.304 → 427.273 M
+  (**−55.2%**), visits 5,388.265 → 3,439.035 M (**−36.2%**), probes 3,550.500 →
+  2,091.959 M (**−41.1%**), level steps 533.045 → 45.946 M (**−91.4%**), allocation
+  31.1 → 19.2 GB (**−38.3%**), peak RSS 7,578 → 6,061 MiB (**−20.0%**).
+- **Mathlib (8 threads, `DIESIS_JOBS=8`, cross-NUMA swapped)**: CPU 3,035.38 → 2,001.62 s
+  (**−34.1%**; 194.5 s checking / 283.4 s total wall on the less-contended node 0), check
+  1,506.1 → 922.5 s (**−38.7%**), steps 1,426.8 → 470.6 M (**−67.0%**), visits 6,330.6 →
+  3,624.1 M (**−42.8%**), probes 4,485.8 → 2,266.7 M (**−49.5%**), level steps 832.9 →
+  50.6 M (**−93.9%**), allocation 21.1 → 12.7 GB (**−39.8%**), Gen2 collections 32/29 →
+  29/28, 705,661–705,714 of 714,716 declarations inside worker runs across 5,531–5,584
+  runs.
+
+All eight full Mathlib runs accepted with result lines identical to `y1/mathlib.out`. All
+269 Arena tests matched `y1` test for test on one thread and with `DIESIS_JOBS=4`
+(`269 tests, 0 differences. Status counts {0: 152, 1: 115, 124: 2}`).
+
+**The seven smaller libraries** on `cedb69c` (one thread on CPUs `8–14` in parallel, and
+`DIESIS_JOBS=8` on CPUs `24–31` sequentially), all 14 runs `exit 0` with result lines
+identical to `y1`:
+
+| Library | 1 thread: check s (`y1`) | CPU s | Steps M | Peak RSS MiB | 8 threads: check s | CPU s | Peak RSS MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `init` | 50.5 (81.4) | 52.46 | 25.565 | 438 | 35.8 | 58.38 | 533 |
+| `std` | 73.7 (135.9) | 74.14 | 37.318 | 563 | 43.5 | 82.39 | 661 |
+| `cslib` | 399.3 (804.2) | 320.33 | 146.813 | 2,471 | 172.1 | 368.17 | 1,952 |
+| `cedar` | 113.5 (149.5) | 98.45 | 50.084 | 839 | 60.8 | 119.59 | 1,070 |
+| `con-leche` | 97.3 (169.5) | 82.62 | 37.431 | 954 | 47.6 | 95.14 | 946 |
+| `navier-stokes-euler` | 206.1 (931.9) | 185.15 | 68.344 | 1,932 | 145.4 | 246.19 | 1,348 |
+| `reachability` | 36.8 (59.4) | 28.66 | 36.014 | 283 | 39.6 | 35.21 | 331 |
+
+### Tried and dropped (repair pass)
+
+- **Unconditional applied `BVar`/projected-field `Whnf` routing including `ExprKind.Const`**
+  (`f2`/`f3`): unfolding a `Const` head (such as `Nat.add` projected from an instance)
+  before checking its arguments prevented `TryNatOpClos` from seeing the arguments and
+  expanded numeral arithmetic to Peano recursion. Restricted to `App | Proj | LetE` and
+  locked with `Projected_nat_op_does_not_unfold_before_accelerated_arithmetic`.
+- **Outer-only `env < 0` recursor caching (`f6`)**: checking `_whnfCache` only when the
+  enclosing `env < 0` missed closed recursor sub-applications appearing inside open outer
+  applications (e.g. odd recursion levels in `unfold-before-literal`). Replaced by checking
+  `_a.LooseBVars(cur) == 0` on the sub-application itself.
+- **Fixed 1-hop `BVar` unwrap (`f14`) and 1-argument-only `fieldClos` app caching (`f15`)**:
+  replaced by unbounded `TryUnwrapBareArg` and arbitrary-arity `TryBuildBareApp` (`cedb69c`)
+  so no arbitrary depth or arity limit exists in the kernel.
