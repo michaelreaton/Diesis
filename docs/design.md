@@ -703,33 +703,46 @@ interned value identities without quoting values back to syntax terms.
 
 *Why no cached value or verdict can be stale, wrongly shared, or unsound:*
 
-1. **Monotonic session continuation.** A `ValueStore` session continues across consecutive
-   declarations only when `order > _lastOrder`, the validated built-in bitmask is identical, the
-   prior declaration succeeded with no absent-constant lookup (`!_absentRead`), and both
-   `ValueCount` and `EvalOpenExactCount` are below `SessionValueBudget`. Any failure, budget
-   stop, withdrawal, inductive admission, built-in change, or non-monotonic order resets the
-   session via an O(1) epoch bump (`_store.ResetSession`), invalidating every interned value and
-   memo table.
-2. **Declaration visibility and universe-parameter guards.** Every checked-mode expression memo
-   (closed `_checkedExprSlots`, open `_inferCheckOpenSlots` / `_inferCheckOpenSupSlots`, and
-   lambda-checking `_lamCheckSlots`) records both `MaxConstOrder` (the maximum `ConstantInfo.Order`
-   read while checking the subtree) and `UParamSetId` (the interned set of universe parameters
-   declared when the entry was recorded). A lookup hits only when `MaxConstOrder < _visibleBelow`
-   and `UParamSetIsSubset(cached, current)` holds, so a polymorphic declaration can never satisfy
-   a declaration missing one of its universe parameters, and a later constant can never leak to
-   an earlier declaration order in a fork. Unchecked-mode memos (`_inferOnlySlots`,
-   `_inferOnlyOpenSlots`, `_inferOnlyOpenSupSlots`) are stored in separate tables and never answer
-   checked-mode queries.
-3. **Support-agreeing open-environment sharing.** Tier-2 open caches (`_evalOpenSlots`,
-   `_inferCheckOpenSupSlots`, `_inferOnlyOpenSupSlots`) reuse a result computed under environment
-   `envB` for `envA` only when `EnvsAgreeOnSupport(envA, envB, supportMask)` proves that every
-   loose de Bruijn variable bit in `supportMask` maps to the exact same `ValId` in both
-   environments (and rejects cross-environment reuse whenever `SupportWideBit` is set).
+1. **Monotonic session continuation, rollback and withdrawal tracking.** A `ValueStore` session
+   continues across consecutive declarations only when `order > _lastOrder`, the validated built-in
+   bitmask is identical (`BuiltinsMaskAsOf` checks `_validatedAt[b] != int.MaxValue && _validatedAt[b] <= order`),
+   `_env.Withdrawals` is unchanged, the main arena's rollback epoch `_a.Epoch` is unchanged, the
+   prior declaration succeeded with no absent-constant lookup (`!_absentRead`), and `ValueCount`,
+   `EvalOpenExactCount`, and `InferCheckOpenExactCount` are all below `SessionValueBudget`. Any
+   failure, budget stop, withdrawal, inductive admission, built-in validation, arena rollback, or
+   non-monotonic order resets the session via an O(1) epoch bump (`_store.ResetSession`),
+   invalidating every interned value and memo table.
+2. **Declaration visibility, dense-table gating, and unbounded universe-parameter sets.** Every
+   reference to a constant or projection structure goes through `FindConstant`/`RequireConstant`
+   (raising the exact `"Unknown constant #..."` error before projection-target checking). Every
+   dense `NameId`-indexed metadata table shared with `TypeChecker` (`_ctorDense`, `_recDense`,
+   `_structDense`, quotient constants, and `ValueChecker`'s fixed direct-mapped `_notProofSlots` /
+   `_proofArgMaskSlots`) is explicitly visibility-gated through `FindConstant` before returning an
+   entry (`FindVisibleConstructor`, `FindVisibleRecursor`, `TryVisibleStructureConstructor`,
+   `TryVisibleEtaStructureConstructor`, `VisibleQuotPositions`, `IsVisibleQuotMk`,
+   `ProofArgumentMaskOf`, `ConstStaticallyNotProof`), so a declaration checked on a worker fork can
+   never read metadata from a later constant. Every checked-mode expression memo (closed
+   `_checkedExprSlots`, exact growable open `_inferCheckOpenExactSlots`, support-agreeing open
+   `_inferCheckOpenSupSlots`, and `_lamCheckSlots`) records both `MaxConstOrder` and `UParamSetId`
+   (interned in an unbounded `Dictionary<UParamSetKey, uint>` with no fixed set-count cap). A
+   lookup hits only when `MaxConstOrder < _visibleBelow` and `UParamSetIsSubset(cached, current)`
+   holds. Unchecked-mode memos (`_inferOnlySlots`, `_inferOnlyOpenSlots`, `_inferOnlyOpenSupSlots`)
+   are stored in separate tables and never answer checked-mode queries.
+3. **Support-agreeing open-environment sharing, wide binders, and sparse frames.** Tier-2 open
+   caches (`_evalOpenSlots`, `_inferCheckOpenSupSlots`, `_inferOnlyOpenSupSlots`) reuse a result
+   computed under environment `envB` for `envA` only when `EnvsAgreeOnSupport(envA, envB, supportMask)`
+   proves that every loose de Bruijn variable bit in `supportMask` maps to the exact same `ValId`
+   in both environments. For expressions with `LooseBVars > 31` (where `ExprArena.SupportMask` sets
+   `SupportWideBit`), `ValueChecker` computes exact arbitrary-width loose-variable bitsets on
+   demand (`_wideSupport`, cleared on session reset) and trims environments with `TrimEnvWide`,
+   normalizing open `Eval`/`Infer` environments so DAG sharing is preserved past 31 binders. When
+   fewer than half of a trimmed frame's slots are live, `ValueStore.EnvFrameSparse`
+   (`EnvNode.SparseBit`) stores sorted `(index, valId)` pairs instead of dense `DummyVal` padding.
 4. **Negative equality and eager-reduce isolation.** Negative definitional-equality entries
-   (`_defEqNegSlots`) are never written while `_eagerReduce` is active, under an early-argument
-   step deadline, after an absent-constant read, or when either side is a `Lam`. Per-declaration
-   argument-comparison failures (`_argFailSlots`) are stamped with `_declEpoch` and cleared on
-   every declaration.
+   (`_defEqNegSlots`) and per-declaration argument-comparison failures (`_argFailSlots`) are both
+   stamped with `_declEpoch` (bumped on every declaration and cleared on wrap), and `_defEqNegSlots`
+   is never populated while `_eagerReduce` is active, under an early-argument step deadline, after
+   an absent-constant read, or when either side is a `Lam`.
 5. **Conservative static non-proof classification and Prop-major recursors.** `StaticallyNotProof`
    skips proof-irrelevance type checks only for `Sort` terms (of any universe including `Prop`,
    since a proposition has type `Sort 1` and is never a proof), fully applied
@@ -740,8 +753,36 @@ interned value identities without quoting values back to syntax terms.
    `MajorPosition` is marked as a proof argument (such as `And.rec`), preserving official Lean's
    rejection of Prop-major structure eta (`corner-cases/eta-struct-major-and`).
 6. **Withdrawal and environment invalidation.** `TypeChecker.Withdraw` calls
-   `_valueChecker?.InvalidateEnvironmentCaches()`, clearing `_notProofState`, `_proofArgMaskKnown`
-   and marking the value session dirty so no withdrawn constant or inductive metadata survives.
+   `_valueChecker?.InvalidateEnvironmentCaches()`, bumping `_envCacheEpoch` (invalidating
+   `_notProofSlots` and `_proofArgMaskSlots` in O(1)) and marking the value session dirty so no
+   withdrawn constant or inductive metadata survives; cross-round worker forks also observe
+   `_env.Withdrawals != _lastWithdrawals` in `PrepareSession`.
+7. **Closed `Bool.true` reflection offload.** In `IsDefEqBody`, both orientations of
+   `decide p = Bool.true` (`t = Bool.true` or `s = Bool.true`) stay inside `ValueStore` for small
+   closed proofs; if a single closed reduction reaches `SessionValueBudget`, `Burn` raises the
+   private `ClosedBoolOffload` signal and `TryDefEqBoolTrue` reads the closed value back into
+   scratch arena nodes under an `ArenaMark` and runs `TypeChecker.TryWhnfClosedIsConst` (the
+   stack-bounded `WhnfMachineRun` with synchronized fuel, traversal steps, early deadline,
+   visibility, and built-in state), calling `DiscardAllTermCaches` and `_a.RollbackTo(mark)` in
+   `finally`. Because no readback `ExprId` enters `ValueStore` and every scratch node above `mark`
+   is rolled back, `_lastArenaEpoch` stays valid and deep ground reflection proofs (`reachability`,
+   `std`) run in bounded memory without bloating the append-only value store.
+8. **Cache sizing, buffer sizing, ceilings, and capacity bounds.** Fixed direct-mapped caches in
+   `ValueStore` (~2.7 MiB/worker: `_evalOpenSlots`, `_checkedExprSlots`, `_inferOnlySlots`,
+   `_inferCheckOpenSupSlots`, `_inferOnlyOpenSlots`, `_inferOnlyOpenSupSlots`, `_lamCheckSlots`,
+   `_defEqPosSlots`, `_defEqNegSlots`, `_argFailSlots`, `_instForallSlots`, `_constValSlots`,
+   `_constTypeSlots`, `_subFastSlots`, `_recRuleSlots`, `_lvlSubstSlots`, `_lvlListSubstSlots`,
+   `_monoConstSlots`, `_identLevelListSlots`, `_envPushSlots`) and `ValueChecker` (~112 KiB/worker:
+   `_notProofSlots`, `_proofArgMaskSlots`) are pure bounded caches whose eviction only costs time
+   and never alters a verdict (`ValueCheckerTests.Overflowing_session_budget_uparam_table_and_direct_mapped_caches_preserves_verdicts`).
+   `SessionValueBudget` is derived from `RunTerms / 8` on one thread and `ForkRunTerms / 4` on
+   worker forks (total across workers invariant to thread count); growable `ValueStore` pools start
+   below the 85 KiB LOH threshold, trim independently back to SOH sizes after spikes (requesting
+   one-shot LOH compaction on the next natural Gen2 GC via `GCSettings.LargeObjectHeapCompactionMode`),
+   and trim eagerly on budget overrun and in `FinishFork`. Genuine ceilings (`FuelPerDeclaration`,
+   `MaxTraverseStepsPerDeclaration`) and table capacities (`ValueStore`, `ExprArena`, `LevelArena`
+   including the `ForkBit`-split id space) always decline cleanly with `BudgetExceededException`
+   (never as invalid and never crashing).
 
 *What emptying does to a table.* A memo is emptied where it stands when that is cheap enough and
 replaced by an empty one when it is not; either way it holds nothing afterwards, and no answer
@@ -1008,13 +1049,15 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 | Second argument of `Nat.pow` and `Nat.shiftLeft` | 2^32 - 1 | none | Declined | Lean's rule |
 | Bytes in one record | 2,147,483,590 | none | Exit 75, no verdict | Real: largest .NET byte array |
 | Live term nodes | 1,073,741,823 (2^30 − 1) | none | Declined (exit 2): while a declaration is checked, that declaration, and the arena is left intact; while the file is loaded, the file. Not exit 75, because no amount of memory lets the same run finish. The growth rule and both refusals are unit-tested on a small table; the bound itself has not been reached on a real file | Real: the intern table is one array addressed by a power-of-two mask, and 2^30 is the largest power of two that is a legal .NET array length; one slot must stay empty |
+| Live level nodes (base or fork) | 2^30 − 1 (1,073,741,823) per side | none | Declined (`BudgetExceededException`), never an overflow or invalid verdict | Real: bit 31 is reserved for `LevelId.ForkBit` so fork-owned levels stay disjoint from base levels, and `MaxBuckets` is 2^30 |
+| Live value nodes / environments / spine entries per session | 2^30 − 1 (`ValueStore.MaxNodeCapacity`, `Array.MaxLength`) | none | Declined (`BudgetExceededException`), leaving the arena and environment intact; never an overflow or invalid verdict | Real: .NET maximum array / power-of-two table length; tested directly with `TestMaxNodeCapacity` |
 | Reduction, inference and universe level steps per declaration | none | `DIESIS_FUEL` | Declined | Caller's choice. Unset means none. Level steps are counted apart (the report's "universe level steps") and charged against the same ceiling. Each `ReduceClos` entry and each reduction rule (`LetE` block, `Lam` beta block, `Proj`, `Iota`, `Quot`, `Delta`), each `WhnfCoreUnfoldedChain` step, each `InferCore`/`Check*` entry, each `IsDefEqCore` entry, and each `InstantiateLevelsCore` node visit burns one step |
-| Substitution node visits per declaration | none | `DIESIS_WORK` | Declined | Caller's choice. Unset means none |
+| Substitution / value-evaluation node visits per declaration | none | `DIESIS_WORK` | Declined | Caller's choice. Unset means none. Enforced by both `Subst.Traverse` (classic kernel) and `ValueChecker.Eval` / `Infer` (value kernel) |
 | Steps or node visits for one named declaration | none | `DIESIS_TARGET_FUEL`, `DIESIS_TARGET_WORK` with `DIESIS_STOP` | Declined | Diagnostic |
 | Process memory | none | `DIESIS_MEMORY_LIMIT_BYTES` | Exit 75, no verdict | Caller's choice |
 | Declarations processed | all | `DIESIS_LIMIT` | The rest are "not reached": declined | Diagnostic |
 | Memo entries per cache | 4,000,000 | `DIESIS_CACHE` | Cache emptied and refilled. No effect on answers | Memory policy, not a limit on checking |
-| Value-store session retention budget | 524,288 (1 thread) / 393,216 (fork default; 131,072 in multi-threaded CLI) | none | Between declarations, starts a fresh value session via epoch bump. Never interrupts a declaration; no effect on answers | Memory / L3-cache policy, not a limit on checking |
+| Value-store session retention budget | `RunTerms / 8` (1 thread: 131,072 when `DIESIS_RUN_TERMS=1048576`) / `ForkRunTerms / 4` (worker fork: 32,768 when `ForkRunTerms=131072`) | derived from `DIESIS_RUN_TERMS` (or `ValueSessionBudget` property) | Between declarations, starts a fresh value session via epoch bump and trims oversized growable arrays back to SOH sizes. Inside a declaration, exceeding it triggers closed `Bool.true` offload only; never interrupts checking; no effect on answers | Memory / L3-cache policy derived from `DIESIS_RUN_TERMS`, not a limit on checking; tested with `ValueSessionBudget = 1` |
 | Steps a declaration spends comparing arguments ahead of Lean's order of rules without finding them equal | 131,072 | `DIESIS_EARLY_ARGUMENT_STEPS` | The comparison is given up and the declaration goes on in Lean's order alone | Not a limit on checking: it chooses between two routes to an answer (section 3). A measured value, not a rule's |
 | Terms a run of declarations keeps for its next declaration | 1,048,576 | `DIESIS_RUN_TERMS` | The run ends: memos emptied, arena rolled back, and the next declaration starts a new run. No effect on answers | Memory policy, not a limit on checking. A measured value: 65,536, 1,048,576, 16,777,216 and no bound side by side in [performance](performance.md) |
 | Reference checker steps | none | `ResetFuel(n)` | Counted separately in the cross-check | Caller's choice |
@@ -1365,13 +1408,15 @@ the worker starts a fresh value session.
 
 **Single-pass sequential scan and parallel chunk decoding.** On one thread, `ExportReader`
 scans canonical plain records (`app`, `forallE`, `lam`, `const`, `bvar`, `sort`, `proj`, `in`)
-directly in place from the read buffer without double-scanning for newlines, falling back to
-`Utf8JsonReader` with zero side effects on any non-canonical layout or buffer boundary. On
-several threads (`DecodeAhead = true`, `DecodeWorkers = min(jobs, 6)`), raw 2 MiB file chunks
-are decoded concurrently by worker threads into per-chunk record buffers containing only parsed
-integers and byte slices (touching no shared tables) and applied in strict file order by the
-owning thread via ordered completion handoff, preserving identical arena contents, error codes,
-and line numbers.
+directly in place from the streaming read buffer (`ReadChunkBytes`, default 2 MiB; lines longer
+than the buffer grow it up to `MaxLineBytes`, and `FastReaderTests.Small_read_chunk_buffer_matches_default_buffer_on_sequential_and_parallel_readers`
+verifies identical output at 64-byte chunks) without double-scanning for newlines, falling back to
+`Utf8JsonReader` with zero side effects on any non-canonical layout or buffer boundary. On several
+threads (`DecodeAhead = true`, `DecodeWorkers = max(1, jobs - 1)` so one thread enters records
+while the remaining threads decode), raw file chunks are decoded concurrently by worker threads
+into per-chunk record buffers containing only parsed integers and byte slices (touching no shared
+tables) and applied in strict file order by the owning thread via ordered completion handoff,
+preserving identical arena contents, error codes, and line numbers.
 
 **Runs on worker forks.** Within a round, when `ForkRunTerms > 0` (the driver sets it via
 `DIESIS_FORK_RUN_TERMS`, defaulting to `RunTerms / jobs`), a worker fork keeps its scratch

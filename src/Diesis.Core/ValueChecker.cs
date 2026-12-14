@@ -514,8 +514,12 @@ internal sealed partial class ValueChecker
     private ConstantInfo RequireConstant(NameId name)
         => FindConstant(name) ?? throw new TypeCheckException($"Unknown constant #{name.Value}.");
 
+    internal ValueStore StoreForTesting => _store;
+
+    internal void SetVisibilityForTesting(int visibleBelow) => _visibleBelow = visibleBelow;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private ConstructorMeta? FindVisibleConstructor(NameId ctorName)
+    internal ConstructorMeta? FindVisibleConstructor(NameId ctorName)
     {
         if (FindConstant(ctorName) is null) return null;
         ConstructorMeta? meta = _owner.FindConstructor(ctorName);
@@ -524,7 +528,7 @@ internal sealed partial class ValueChecker
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private RecursorMeta? FindVisibleRecursor(NameId recName)
+    internal RecursorMeta? FindVisibleRecursor(NameId recName)
     {
         if (FindConstant(recName) is null) return null;
         RecursorMeta? meta = _owner.FindRecursor(recName);
@@ -533,7 +537,7 @@ internal sealed partial class ValueChecker
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryVisibleStructureConstructor(NameId inductiveName, out NameId ctorName)
+    internal bool TryVisibleStructureConstructor(NameId inductiveName, out NameId ctorName)
     {
         if (FindConstant(inductiveName) is null
             || !_owner.TryStructureConstructor(inductiveName, out ctorName)
@@ -546,7 +550,7 @@ internal sealed partial class ValueChecker
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryVisibleEtaStructureConstructor(NameId inductiveName, out NameId ctorName)
+    internal bool TryVisibleEtaStructureConstructor(NameId inductiveName, out NameId ctorName)
     {
         if (FindConstant(inductiveName) is null
             || !_owner.TryEtaStructureConstructor(inductiveName, out ctorName)
@@ -559,7 +563,7 @@ internal sealed partial class ValueChecker
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private (int Major, int Function) VisibleQuotPositions(NameId name)
+    internal (int Major, int Function) VisibleQuotPositions(NameId name)
     {
         (int major, int fun) = _owner.QuotPositions(name);
         if (major < 0 || FindConstant(name) is null) return (-1, -1);
@@ -567,7 +571,7 @@ internal sealed partial class ValueChecker
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool IsVisibleQuotMk(NameId name)
+    internal bool IsVisibleQuotMk(NameId name)
         => _owner.IsQuotMk(name) && FindConstant(name) is not null;
 
     // ---- universe parameter checking & set admission ---------------------
@@ -734,7 +738,7 @@ internal sealed partial class ValueChecker
 
     // ---- proof-argument mask & statically-not-proof ----------------------
 
-    private ulong ProofArgumentMaskOf(NameId name)
+    internal ulong ProofArgumentMaskOf(NameId name)
     {
         ConstantInfo? c = FindConstant(name);
         if (c is null) return 0;
@@ -856,7 +860,7 @@ internal sealed partial class ValueChecker
             && _lv.Kind(_a.SortLevel(cur)) == LevelKind.Succ;
     }
 
-    private bool ConstStaticallyNotProof(NameId name, int argCount)
+    internal bool ConstStaticallyNotProof(NameId name, int argCount)
     {
         ConstantInfo? c = FindConstant(name);
         if (c is null) return false;

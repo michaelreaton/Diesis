@@ -492,6 +492,14 @@ public sealed class ValueCheckerTests
             f.N("LaterS.rec"));
 
         Assert.True(f.Tc.TryStructureConstructor(f.N("LaterS"), out _));
+        var vc = new ValueChecker(f.Tc, f.Env, f.Arena, f.Levels);
+        vc.SetVisibilityForTesting(int.MaxValue);
+        Assert.True(vc.TryVisibleStructureConstructor(f.N("LaterS"), out _));
+        Assert.True(vc.TryVisibleEtaStructureConstructor(f.N("LaterS"), out _));
+        vc.SetVisibilityForTesting(early.Order);
+        Assert.False(vc.TryVisibleStructureConstructor(f.N("LaterS"), out _));
+        Assert.False(vc.TryVisibleEtaStructureConstructor(f.N("LaterS"), out _));
+
         f.Tc.ScheduleRest();
         f.Arena.Freeze();
         f.Env.Freeze();
@@ -515,6 +523,12 @@ public sealed class ValueCheckerTests
             f.N("Box.rec"));
 
         Assert.NotNull(f.Tc.FindConstructor(f.N("Box.mk")));
+        var vc = new ValueChecker(f.Tc, f.Env, f.Arena, f.Levels);
+        vc.SetVisibilityForTesting(int.MaxValue);
+        Assert.NotNull(vc.FindVisibleConstructor(f.N("Box.mk")));
+        vc.SetVisibilityForTesting(early.Order);
+        Assert.Null(vc.FindVisibleConstructor(f.N("Box.mk")));
+
         f.Tc.ScheduleRest();
         f.Arena.Freeze();
         f.Env.Freeze();
@@ -543,6 +557,12 @@ public sealed class ValueCheckerTests
             f.N("Unit2.rec"));
 
         Assert.NotNull(f.Tc.FindRecursor(f.N("Unit2.rec")));
+        var vc = new ValueChecker(f.Tc, f.Env, f.Arena, f.Levels);
+        vc.SetVisibilityForTesting(int.MaxValue);
+        Assert.NotNull(vc.FindVisibleRecursor(f.N("Unit2.rec")));
+        vc.SetVisibilityForTesting(early.Order);
+        Assert.Null(vc.FindVisibleRecursor(f.N("Unit2.rec")));
+
         f.Tc.ScheduleRest();
         f.Arena.Freeze();
         f.Env.Freeze();
@@ -574,6 +594,38 @@ public sealed class ValueCheckerTests
         ExprId quotType = f.Arena.Forall(f.N("a"), sortU,
             f.Arena.Forall(f.N("r"), f.Arrow(f.Arena.BVar(0), f.Arrow(f.Arena.BVar(1), f.Prop)), sortU));
         f.Tc.AddQuot(qNames, QuotConstant.Type, f.N("Quot"), [u], quotType);
+        ExprId mkType = f.Arena.Forall(f.N("a"), sortU,
+            f.Arena.Forall(f.N("r"), f.Arrow(f.Arena.BVar(0), f.Arrow(f.Arena.BVar(1), f.Prop)),
+                f.Arrow(f.Arena.BVar(1),
+                    f.Arena.App(f.Arena.App(f.C("Quot", lu), f.Arena.BVar(2)), f.Arena.BVar(1)))));
+        f.Tc.AddQuot(qNames, QuotConstant.Mk, f.N("Quot.mk"), [u], mkType);
+        NameId v = f.N("v");
+        LevelId lv = f.Levels.Param(v);
+        ExprId sortV = f.Arena.Sort(lv);
+        ExprId liftType = f.Arena.Forall(f.N("a"), sortU,
+            f.Arena.Forall(f.N("r"), f.Arrow(f.Arena.BVar(0), f.Arrow(f.Arena.BVar(1), f.Prop)),
+                f.Arena.Forall(f.N("b"), sortV,
+                    f.Arena.Forall(f.N("f"), f.Arrow(f.Arena.BVar(2), f.Arena.BVar(1)),
+                        f.Arena.Forall(f.N("h"),
+                            f.Arena.Forall(f.N("x"), f.Arena.BVar(3),
+                                f.Arena.Forall(f.N("y"), f.Arena.BVar(4),
+                                    f.Arrow(
+                                        f.Arena.App(f.Arena.App(f.Arena.BVar(4), f.Arena.BVar(1)), f.Arena.BVar(0)),
+                                        f.Arena.App(f.Arena.App(f.Arena.App(f.C("Eq", lv), f.Arena.BVar(4)),
+                                            f.Arena.App(f.Arena.BVar(3), f.Arena.BVar(2))),
+                                            f.Arena.App(f.Arena.BVar(3), f.Arena.BVar(1)))))),
+                            f.Arrow(
+                                f.Arena.App(f.Arena.App(f.C("Quot", lu), f.Arena.BVar(4)), f.Arena.BVar(3)),
+                                f.Arena.BVar(3)))))));
+        f.Tc.AddQuot(qNames, QuotConstant.Lift, f.N("Quot.lift"), [u, v], liftType);
+
+        var vc = new ValueChecker(f.Tc, f.Env, f.Arena, f.Levels);
+        vc.SetVisibilityForTesting(int.MaxValue);
+        Assert.True(vc.IsVisibleQuotMk(f.N("Quot.mk")));
+        Assert.NotEqual(-1, vc.VisibleQuotPositions(f.N("Quot.lift")).Major);
+        vc.SetVisibilityForTesting(early.Order);
+        Assert.False(vc.IsVisibleQuotMk(f.N("Quot.mk")));
+        Assert.Equal(-1, vc.VisibleQuotPositions(f.N("Quot.lift")).Major);
 
         f.Tc.ScheduleRest();
         f.Arena.Freeze();
@@ -601,6 +653,16 @@ public sealed class ValueCheckerTests
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("rk1"), [], f.Arena.App(f.C("R"), f.Arena.App(f.C("k"), f.C("p1"))), null);
         ConstantInfo later = f.Tc.Register(ConstantKind.Definition, f.N("later"), [],
             f.Arena.App(f.C("R"), f.Arena.App(f.C("k"), f.C("p2"))), f.C("rk1"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("LaterTy"), [], f.Type0, null);
+
+        // Directly verify _notProofSlots and _proofArgMaskSlots refuse later constants even when warm.
+        var vc = new ValueChecker(f.Tc, f.Env, f.Arena, f.Levels);
+        vc.SetVisibilityForTesting(int.MaxValue);
+        Assert.True(vc.ConstStaticallyNotProof(f.N("LaterTy"), 0));
+        Assert.NotEqual(0UL, vc.ProofArgumentMaskOf(f.N("k")));
+        vc.SetVisibilityForTesting(early.Order);
+        Assert.False(vc.ConstStaticallyNotProof(f.N("LaterTy"), 0));
+        Assert.Equal(0UL, vc.ProofArgumentMaskOf(f.N("k")));
 
         f.Tc.ScheduleRest();
         f.Arena.Freeze();
@@ -649,6 +711,30 @@ public sealed class ValueCheckerTests
 
         f.Tc.AddDeclaration(ConstantKind.Definition, f.N("d2"), [], f.C("T"), f.C("a"));
         Assert.Equal(runsBefore + 1, f.Tc.RunsOfDeclarations);
+
+        // Also test with strictly increasing declaration orders (as on a worker fork) so the
+        // session reset relies specifically on `!ok` marking `_sessionDirty = true`.
+        var vc = new ValueChecker(f.Tc, f.Env, f.Arena, f.Levels);
+        vc.CheckDeclaration(
+            ConstantKind.Definition, f.N("v1"), [], f.C("T"), f.C("a"),
+            order: 10, visibleBelow: int.MaxValue, builtinsMask: 0,
+            checkState: null, readableState: 0, cancellation: null, resourceBudget: null,
+            nat: null, str: null, natName: NameId.Anonymous, stringName: NameId.Anonymous);
+        Assert.Throws<TypeCheckException>(() =>
+            vc.CheckDeclaration(
+                ConstantKind.Definition, f.N("vbad"), [], f.C("T"), f.C("T"),
+                order: 11, visibleBelow: int.MaxValue, builtinsMask: 0,
+                checkState: null, readableState: 0, cancellation: null, resourceBudget: null,
+                nat: null, str: null, natName: NameId.Anonymous, stringName: NameId.Anonymous));
+        vc.CheckDeclaration(
+            ConstantKind.Definition, f.N("v2"), [], f.C("T"), f.C("a"),
+            order: 12, visibleBelow: int.MaxValue, builtinsMask: 0,
+            checkState: null, readableState: 0, cancellation: null, resourceBudget: null,
+            nat: null, str: null, natName: NameId.Anonymous, stringName: NameId.Anonymous);
+        // v1 started run 1; vbad continued run 1 before throwing and dirtied the session;
+        // v2 must start run 2 (not continue the dirtied run).
+        Assert.Equal(2, vc.RunsOfDeclarations);
+        Assert.Equal(1, vc.DeclarationsContinuingARun);
     }
 
     [Fact]
@@ -684,10 +770,12 @@ public sealed class ValueCheckerTests
     {
         var f = new Fixture();
         TestBuiltins builtins = TestBuiltins.Reserve(f.Names, f.Arena, f.Tc);
+        Assert.Equal(0u, f.Tc.BuiltinsMaskAsOf(int.MaxValue));
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("T"), [], f.Type0, null);
         long runsBefore = f.Tc.RunsOfDeclarations;
 
         builtins.AddNat();
+        Assert.NotEqual(0u, f.Tc.BuiltinsMaskAsOf(int.MaxValue));
         f.Tc.AddDeclaration(ConstantKind.Definition, f.N("three"), [], builtins.Nat, f.Arena.NatLit(3));
         Assert.True(f.Tc.RunsOfDeclarations > runsBefore);
     }
@@ -749,11 +837,23 @@ public sealed class ValueCheckerTests
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a"), [], f.C("A"), null);
         ExprId illTyped = f.Arena.App(f.C("f"), f.C("a"));
 
-        // Populate InferOnly cache for `f a` via a direct ValueStore/ValueChecker check or proof-irrelevance path,
-        // then verify CheckDeclaration still refuses `d : P := f a` with "wrong type".
-        Assert.True(f.Tc.IsDefEq(illTyped, f.C("p")));
+        // Warm a ValueChecker session, populate its InferOnly cache for `f a` with type `P`,
+        // then verify CheckDeclaration in the same session still refuses `d : P := f a` with "wrong type".
+        var vc = new ValueChecker(f.Tc, f.Env, f.Arena, f.Levels);
+        vc.CheckDeclaration(
+            ConstantKind.Definition, f.N("ok_warm"), [], f.C("P"), f.C("p"),
+            order: f.Env.NextOrder, visibleBelow: int.MaxValue, builtinsMask: 0,
+            checkState: null, readableState: 0, cancellation: null, resourceBudget: null,
+            nat: null, str: null, natName: NameId.Anonymous, stringName: NameId.Anonymous);
+        uint pVal = vc.StoreForTesting.MkConst(f.N("P"), ValueStore.EmptyLevelList);
+        vc.StoreForTesting.PutInferOnly(illTyped, pVal, maxConstOrder: 0);
+
         var ex = Assert.Throws<TypeCheckException>(() =>
-            f.Tc.AddDeclaration(ConstantKind.Definition, f.N("d"), [], f.C("P"), illTyped));
+            vc.CheckDeclaration(
+                ConstantKind.Definition, f.N("d"), [], f.C("P"), illTyped,
+                order: f.Env.NextOrder + 1, visibleBelow: int.MaxValue, builtinsMask: 0,
+                checkState: null, readableState: 0, cancellation: null, resourceBudget: null,
+                nat: null, str: null, natName: NameId.Anonymous, stringName: NameId.Anonymous));
         Assert.Contains("wrong type", ex.Message, StringComparison.Ordinal);
     }
 

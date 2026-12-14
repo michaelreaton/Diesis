@@ -172,7 +172,7 @@ public sealed partial class TypeChecker
         if (changed) RefreshTrustedBuiltins();
     }
 
-    private uint BuiltinsMaskAsOf(int order)
+    internal uint BuiltinsMaskAsOf(int order)
     {
         uint mask = 0;
         for (int b = 0; b < BuiltinCount; b++)
