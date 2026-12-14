@@ -3012,3 +3012,89 @@ without being emptied; the universe arguments of a batch dropped at every line; 
 direct readers refuse not kept for the general reader. With the decoding thread not waited
 for (stopped or not) the test run does not complete: that thread uses a queue the reader
 has disposed of and the test process ends with that error.
+
+### The head `43e56ed` against the base `2847a38`, and how far that is from ten times
+
+What was asked was ten times, on one thread and on eight. What was reached is about 1.09
+times on one processor and between 1.05 and 1.2 times on eight threads, with one of four
+eight-thread comparisons showing nothing in wall time.
+
+Mathlib, one processor, the two binaries started together on processors 10 and 12 of node 0
+and exchanged:
+
+| Binary | Processor | Wall s | Read s | Check s | Process CPU s | Steps | Peak MiB |
+|---|---|---:|---:|---:|---:|---:|---:|
+| base | 10 | 911.8 | 82.1 | 828.8 | 789.8 | 427,273,135 | 5,287 |
+| head | 12 | 834.5 | 86.8 | 746.6 | 717.5 | 365,857,615 | 5,236 |
+| head | 10 | 816.0 | 84.1 | 731.0 | 733.3 | 365,857,615 | 5,227 |
+| base | 12 | 873.7 | 79.9 | 793.0 | 798.0 | 427,273,135 | 5,290 |
+
+Wall time is 1.09 and 1.07 times shorter, process CPU 1.10 and 1.09 times, and the peak 51
+and 63 MiB lower. An earlier pair of the base against `1e3d387`, which has the same code on
+one thread, gave process CPU 751.0 → 690.0 s and 777.5 → 717.6 s.
+
+Mathlib, eight threads on eight processors of node 1 (`DIESIS_JOBS=8`, each pair in a unit
+with `MemoryMax=16G`), the two binaries started together on the even and the odd processors
+and exchanged; the pair was run twice because the machine was carrying a load average of
+140 during the first and about 75 during the second:
+
+| Pair | Binary | Processors | Wall s | Read s | Check s | Process CPU s | Peak MiB |
+|---|---|---|---:|---:|---:|---:|---:|
+| first | base | even | 456.5 | 98.2 | 356.7 | 1,014.8 | 5,675 |
+| first | head | odd | 379.4 | 94.3 | 283.2 | 925.8 | 5,572 |
+| first | head | even | 606.8 | 104.5 | 500.7 | 959.1 | 5,828 |
+| first | base | odd | 586.4 | 110.9 | 474.0 | 1,064.2 | 5,658 |
+| second | base | even | 345.9 | 91.9 | 253.0 | 1,039.4 | 5,642 |
+| second | head | odd | 329.1 | 82.0 | 243.5 | 973.2 | 5,739 |
+| second | head | even | 228.7 | 62.1 | 165.3 | 856.7 | 5,556 |
+| second | base | odd | 259.5 | 74.3 | 184.0 | 929.0 | 5,678 |
+
+Wall time is 1.20, 0.97, 1.05 and 1.13 times shorter in the four comparisons, process CPU
+1.10, 1.11, 1.07 and 1.08 times. The peak is 103 MiB lower, 170 higher, 97 higher and 122
+lower: no direction. All twelve runs of the two tables accepted Mathlib with the result
+lines of the reference. With the machine that busy a wall time on eight threads is mostly
+the other work's; the process CPU is the steadier figure.
+
+The seven smaller libraries on the head, one processor (14, node 0) and eight threads
+(processors 0 to 7), each accepted with result lines identical to the reference outputs:
+
+| Library | Wall s, one | CPU s, one | Peak MiB, one | Wall s, eight | CPU s, eight | Peak MiB, eight |
+|---|---:|---:|---:|---:|---:|---:|
+| Init | 60.4 | 51.5 | 421 | 16.6 | 48.0 | 609 |
+| Std | 79.4 | 66.9 | 612 | 29.2 | 72.5 | 859 |
+| Cslib | 296.7 | 262.0 | 2,070 | 88.1 | 282.2 | 2,293 |
+| Cedar | 107.1 | 93.5 | 867 | 37.0 | 101.6 | 1,279 |
+| con-leche | 93.7 | 76.5 | 802 | 40.4 | 83.8 | 1,242 |
+| navier-stokes-euler | 181.4 | 153.7 | 1,553 | 85.0 | 192.6 | 1,672 |
+| reachability | 26.7 | 25.4 | 231 | 20.5 | 31.5 | 413 |
+
+Also on the binary built at `43e56ed`: build with no warnings, 1,074 tests, no suppressions,
+and the 269 Arena tests with the reference statuses on one thread and with `DIESIS_JOBS=8`.
+
+**What stands between this and ten times.** The two changes kept take work away at the
+edges: comparisons of proofs that need not be made, and a part of reading that a second
+thread can do. Nine tenths of the time is untouched by both. The table at the head of this
+section says where it is: about half of a check builds terms by substitution and looks them
+up in the table of all terms, a sixth reads the machine's values back into terms, a tenth
+opens the bodies of binders with fresh variables, and a twentieth walks each declaration for
+its universe parameters. Nearly all of what is built is compared once and never read again.
+None of that is a slow loop that can be made fast where it stands; it is what a checker
+whose values are terms has to do. Mathlib is 427 million steps of the machine on the base
+and 366 million now, at about 1.8 microseconds of process CPU a step, and a step costs that
+because it ends in several lookups in a table of two gigabytes. Ten times needs both far
+fewer terms built and a step that does not touch that table:
+
+- Values that are not terms: closures over an environment compared with each other
+  directly, with a term built only when one is kept (a declaration's stored type, a memo
+  key). That removes the substitution, the read-back and the opening of binders, which are
+  three quarters of the check, and replaces them with work that stays in the cache.
+- Memos held in the node or beside it by index, not found by hashing.
+- Reading that enters records into a table laid out in file order, which needs no lookup
+  for a record the exporter has already made unique, and so can overlap with the checking.
+
+Each of the three replaces a structure the kernel's soundness argument is written against
+(section 2 to 4 of the design), so each is a rewrite of part of the trusted base with its
+own proof obligations and its own months of the cross-checks this record describes, not a
+change of the size made here. On eight threads the further bound is the order of the file:
+45 seconds of rounds before the admissions and the single-threaded part of reading do not
+shrink with more threads.
