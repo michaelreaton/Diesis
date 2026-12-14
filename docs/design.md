@@ -212,13 +212,44 @@ conservatively so `UsesBVar0(ExprId)` always answers in a single bit test on `No
 touching `_supportBlocks` and never falsely drops an argument shifted down from `BVar(>= 31)`.
 
 During export loading, when `ExportReaderOptions.InternLoadedNodes` is `false` (the CLI default
-unless `DIESIS_INTERN_LOAD=1` or a test term-table cap is set), the reader brackets loading with
-`BeginBulkLoad()` / `EndBulkLoad()`, appending expression nodes directly into the current node
-block (`AppendAppBulk`, `AppendBinderBulk`, `AppendConstBulk`) without probing or populating the
-main intern table (`_internOrigin` records the end of the non-interned prefix). Because
-`lean4export` already deduplicates expressions by export id, skipping load-time interning avoids
-millions of hash-table probes and resizes while keeping `SameLeaf` and `StructurallyEqual` exact
-across any duplicate loaded nodes. Terms created during checking are still interned as usual.
+when the value kernel is active, unless `DIESIS_INTERN_LOAD=1` or a test term-table cap is set),
+the reader brackets loading with `BeginBulkLoad()` / `EndBulkLoad()`, appending expression nodes
+directly into the current node block (`AppendAppBulk`, `AppendBinderBulk`, `AppendConstBulk`)
+without probing or populating the main intern table (`_internOrigin` records the end of the
+non-interned prefix). Because `lean4export` already deduplicates expressions by export id, skipping
+load-time interning avoids millions of hash-table probes and resizes while keeping `SameLeaf` and
+`StructurallyEqual` exact across any duplicate loaded nodes. Terms created during checking are
+still interned as usual.
+
+*Classic kernel under non-interning bulk load.* If the classic kernel (`DIESIS_VALUE_CHECKER=0`) is
+explicitly run with `DIESIS_INTERN_LOAD=0`, two syntactically identical expressions — either two
+duplicate loaded records or a loaded node and an identical node later constructed by `Subst` or
+`Whnf` — can hold distinct `ExprId` values. No cache or fast path of the classic kernel becomes
+unsound when distinct ids represent equal terms:
+- **Equality checks (`a == b`) are sufficient, never necessary, for equality** across every
+  semantic path: `IsDefEq` (`if (t == s) return true`), `SameDefinitionApplied` (uses
+  `_a.SameLeaf`, which compares constant name and level-list contents when ids differ),
+  `QuickIsDefEq` (compares literals by value via `LiteralsEqual`, never by id inequality),
+  `MatchesUnderSubst` and `MatchTwoClosures` (conservative fast paths that return `false` and fall
+  back to full `IsDefEq` on mismatch), `SameUpToBinderTypes` (recurses structurally when ids
+  differ), `TryFindAuxiliary` (falls back to `_a.StructurallyEqual` on non-matching ids), and
+  built-in validation (compares freshly-interned scratch forms or calls `IsDefEq` / structural
+  walks). No path treats `a != b` as proving semantic inequality.
+- **Id-keyed caches (`_whnfCache`, `_whnfCoreCache`, `_inferCache`, `_inferOnlyCache`,
+  `_defEqCache`, `_constLevelCache`, `_constTypeCache`, `_scratchConstTypes`)** map each id to a
+  property of the term that id denotes. Duplicate ids merely store independent, equally valid
+  entries; they can never return a result for a different term because distinct terms still never
+  share an id.
+- **Completeness / termination difference (why the CLI defaults `InternLoadedNodes = !useValueChecker`).**
+  While sound, running the classic kernel with `DIESIS_INTERN_LOAD=0` loses `t == s` sharing
+  between a loaded expression and an identical expression newly interned after unfolding. On
+  Arena's `perf/loop-unfolded-once`, unfolding a self-referential definition once produces a term
+  syntactically identical to the loaded term; with `InternLoadedNodes = true` (or in the value
+  kernel, where `ValueStore` hash-conses values dynamically), `t == s` fires immediately and the
+  file is accepted in ~2 s, whereas `DIESIS_VALUE_CHECKER=0 DIESIS_INTERN_LOAD=0` allocates a new
+  `ExprId` and times out unfolding the loop. The CLI therefore defaults `InternLoadedNodes` to
+  `true` when `DIESIS_VALUE_CHECKER=0` and to `false` when the value kernel is active, while
+  honoring an explicit `DIESIS_INTERN_LOAD=0` or `1` override.
 
 **Flat metadata arrays.** `Env`, `_ctorMeta`, `_recMeta` and `_structures` keep flat arrays
 indexed by `NameId.Value` (`_dense`, `_ctorDense`, `_recDense`, `_structDense`) alongside their

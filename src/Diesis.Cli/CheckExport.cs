@@ -1056,6 +1056,21 @@ public static class CheckExport
         }
 
         string traced = Environment.GetEnvironmentVariable("DIESIS_TRACE") ?? "";
+        var sharingProbe = new DeclarationSharingProbe(
+            Environment.GetEnvironmentVariable("DIESIS_SHARING") ?? "",
+            Console.Out);
+        bool useInferOnly = Environment.GetEnvironmentVariable("DIESIS_INFERONLY") != "0";
+        bool useWhnfCoreCache = Environment.GetEnvironmentVariable("DIESIS_WHNFCORECACHE") != "0";
+        bool useConstLevelCache = Environment.GetEnvironmentVariable("DIESIS_CLCACHE") != "0";
+        bool useScopedLocals = Environment.GetEnvironmentVariable("DIESIS_SCOPEDLOCALS") != "0";
+        bool useValueChecker = Environment.GetEnvironmentVariable("DIESIS_VALUE_CHECKER") != "0"
+            && traced.Length == 0
+            && !sharingProbe.MeasureGlobally
+            && sharingProbe.Target.Length == 0
+            && useInferOnly
+            && useWhnfCoreCache
+            && useConstLevelCache
+            && useScopedLocals;
 
         Console.WriteLine($"Reading {path} ...");
         var swRead = Stopwatch.StartNew();
@@ -1065,8 +1080,13 @@ public static class CheckExport
         {
             // The format asks only that an index be unused when defined and defined before use;
             // consecutive numbering is what exporters happen to do, not what the format requires.
+            // Bulk non-interning load is the default only when the value kernel is active (its
+            // ValueStore hash-conses values dynamically). The classic kernel relies on loaded
+            // nodes being present in ExprArena's intern table for O(1) unfolded-loop sharing
+            // (perf/loop-unfolded-once), so it defaults to interned loading unless overridden.
+            string? internEnv = Environment.GetEnvironmentVariable("DIESIS_INTERN_LOAD");
             bool internLoaded = TermTableSlotsForTesting is not null
-                || Environment.GetEnvironmentVariable("DIESIS_INTERN_LOAD") == "1";
+                || (internEnv is not null ? internEnv == "1" : !useValueChecker);
             file = ExportReader.ReadFile(
                 path,
                 new ExportReaderOptions
@@ -1198,41 +1218,30 @@ public static class CheckExport
             Console.WriteLine("  arguments that are proofs are compared like any other (DIESIS_PROOF_ARGUMENTS=0)");
         }
 
-        if (Environment.GetEnvironmentVariable("DIESIS_INFERONLY") == "0")
+        if (!useInferOnly)
         {
             tc.UseInferOnly = false;
             Console.WriteLine("  inference inside reduction checks arguments (DIESIS_INFERONLY=0)");
         }
 
-        if (Environment.GetEnvironmentVariable("DIESIS_WHNFCORECACHE") == "0")
+        if (!useWhnfCoreCache)
         {
             tc.UseWhnfCoreCache = false;
             Console.WriteLine("  reduction without delta not cached (DIESIS_WHNFCORECACHE=0)");
         }
 
-        if (Environment.GetEnvironmentVariable("DIESIS_CLCACHE") == "0")
+        if (!useConstLevelCache)
         {
             tc.UseConstLevelCache = false;
             Console.WriteLine("  unfolding cache disabled (DIESIS_CLCACHE=0)");
         }
 
-        if (Environment.GetEnvironmentVariable("DIESIS_SCOPEDLOCALS") == "0")
+        if (!useScopedLocals)
         {
             tc.UseScopedLocals = false;
             Console.WriteLine("  a new variable for every binder entered (DIESIS_SCOPEDLOCALS=0)");
         }
 
-        var sharingProbe = new DeclarationSharingProbe(
-            Environment.GetEnvironmentVariable("DIESIS_SHARING") ?? "",
-            Console.Out);
-        bool useValueChecker = Environment.GetEnvironmentVariable("DIESIS_VALUE_CHECKER") != "0"
-            && traced.Length == 0
-            && !sharingProbe.MeasureGlobally
-            && sharingProbe.Target.Length == 0
-            && tc.UseInferOnly
-            && tc.UseWhnfCoreCache
-            && tc.UseConstLevelCache
-            && tc.UseScopedLocals;
         tc.UseValueChecker = useValueChecker;
         if (useValueChecker)
         {
