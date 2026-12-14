@@ -882,6 +882,7 @@ public sealed partial class TypeChecker
         UseScopedLocals = parent.UseScopedLocals;
         ForkRunTerms = parent.ForkRunTerms;
         UseValueChecker = parent.UseValueChecker;
+        UseClosedBoolMachine = parent.UseClosedBoolMachine;
         ValueSessionBudget = parent.ForkRunTerms > 0
             ? Math.Max(1, parent.ForkRunTerms / 8)
             : (parent.ValueSessionBudget == 0 ? 0 : Math.Max(1, parent.ValueSessionBudget / 8));

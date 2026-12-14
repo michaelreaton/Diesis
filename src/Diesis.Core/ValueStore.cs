@@ -470,7 +470,7 @@ internal sealed class ValueStore
             || _inferCheckOpenExactSlots.Length > trimCap * 2;
     }
 
-    public void ResetSession(int maxRetainedValues = 131_072)
+    public void ResetSession(int maxRetainedValues = 131_072, bool compactNow = true)
     {
         _epoch++;
         if (_epoch == 0)
@@ -545,7 +545,7 @@ internal sealed class ValueStore
         if (releasedBytes > 0)
         {
             GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
-            if (releasedBytes >= 32L << 20)
+            if (compactNow && releasedBytes >= 32L << 20)
                 GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         }
 

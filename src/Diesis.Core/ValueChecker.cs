@@ -45,7 +45,9 @@ internal sealed partial class ValueChecker
     private readonly Dictionary<uint, uint> _copyValMemo = new();
     private readonly Dictionary<uint, uint> _copyEnvMemo = new();
     private readonly List<uint> _copyEnvPushStack = new();
+    private readonly Dictionary<uint, ExprId> _readbackMemo = new();
     private int _scratchDepth;
+    private int _scratchGen;
 
     // Session state
     private int _lastOrder = -1;
@@ -140,6 +142,7 @@ internal sealed partial class ValueChecker
     // Session retention policy (cache sizing derived from RunTerms/ForkRunTerms, not a checking limit)
     public int SessionValueBudget { get; set; } = DefaultSessionValueBudget;
     public const int DefaultSessionValueBudget = 131_072;
+    internal bool UseClosedBoolMachine { get; set; } = true;
 
     // L1-resident direct-mapped memo for EvalRev within a single InferApp Const-head telescope.
     private struct RevMemoSlot
@@ -255,6 +258,11 @@ internal sealed partial class ValueChecker
         {
             _copyEnvMemo.Clear();
             _copyEnvMemo.TrimExcess(256);
+        }
+        if (_readbackMemo.Count > 0)
+        {
+            _readbackMemo.Clear();
+            _readbackMemo.TrimExcess(256);
         }
         if (_wideSupport.Count > 0)
         {
@@ -389,6 +397,8 @@ internal sealed partial class ValueChecker
             _depth = 0;
             _currentLevelParams = [];
             _currentUParamSetId = 0;
+            if (_scratchPool.Count > 0)
+                _scratchPool.Clear();
 
             bool overBudget = _store.ValueCount >= SessionValueBudget
                 || _store.EvalOpenExactCount >= SessionValueBudget

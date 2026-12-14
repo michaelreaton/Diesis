@@ -29,14 +29,23 @@ internal sealed partial class ValueChecker
         bool usedCheapProj = false;
         bool isClosed = !_store.IsOpen(val);
         int switchSteps = ScratchSwitchSteps();
+        int startGen = _scratchGen;
         long startFuel = _fuelBurned;
         while (true)
         {
-            if (isClosed && (_fuelBurned - startFuel) >= switchSteps)
+            if (isClosed)
             {
-                cur = ReduceClosedInScratch(cur, includeDelta: false, cheapProj, out bool scratchCheapProj);
-                if (scratchCheapProj) usedCheapProj = true;
-                break;
+                if (_scratchGen != startGen)
+                {
+                    startGen = _scratchGen;
+                    startFuel = _fuelBurned;
+                }
+                else if ((_fuelBurned - startFuel) >= switchSteps)
+                {
+                    cur = ReduceClosedInScratch(cur, includeDelta: false, cheapProj, out bool scratchCheapProj);
+                    if (scratchCheapProj) usedCheapProj = true;
+                    break;
+                }
             }
 
             if (!TryWhnfCoreStep(cur, cheapProj, out uint next, ref usedCheapProj))
@@ -89,6 +98,7 @@ internal sealed partial class ValueChecker
         else
         {
             int switchSteps = ScratchSwitchSteps();
+            int startGen = _scratchGen;
             long startFuel = _fuelBurned;
             bool unusedCheap = false;
             while (true)
@@ -100,7 +110,12 @@ internal sealed partial class ValueChecker
                     break;
                 }
 
-                if ((_fuelBurned - startFuel) >= switchSteps)
+                if (_scratchGen != startGen)
+                {
+                    startGen = _scratchGen;
+                    startFuel = _fuelBurned;
+                }
+                else if ((_fuelBurned - startFuel) >= switchSteps)
                 {
                     cur = ReduceClosedInScratch(cur, includeDelta: true, cheapProj: false, out _);
                     break;
@@ -236,13 +251,14 @@ internal sealed partial class ValueChecker
             _depth = 0;
             ClearStoreValCaches();
 
-            int compactAt = Math.Max(131_072, Math.Max(_store.ValueCount, _store.EnvCount) * 4);
+            int compactAtVal = Math.Max(131_072, Math.Max(_store.ValueCount, _store.EnvCount) * 4);
+            int compactAtPool = Math.Max(262_144, Math.Max(_store.SpinePoolCount, _store.EnvPoolCount) * 4);
             while (true)
             {
-                if (_store.ValueCount >= compactAt
-                    || _store.EnvCount >= compactAt
-                    || _store.SpinePoolCount >= compactAt * 2
-                    || _store.EnvPoolCount >= compactAt * 2)
+                if (_store.ValueCount >= compactAtVal
+                    || _store.EnvCount >= compactAtVal
+                    || _store.SpinePoolCount >= compactAtPool
+                    || _store.EnvPoolCount >= compactAtPool)
                 {
                     ValueStore nextSpace = ReferenceEquals(_store, scratchA) ? scratchB : scratchA;
                     nextSpace.ResetForCompaction();
@@ -250,7 +266,8 @@ internal sealed partial class ValueChecker
                     _store.ResetForCompaction();
                     _store = nextSpace;
                     ClearStoreValCaches();
-                    compactAt = Math.Max(131_072, Math.Max(_store.ValueCount, _store.EnvCount) * 4);
+                    compactAtVal = Math.Max(131_072, Math.Max(_store.ValueCount, _store.EnvCount) * 4);
+                    compactAtPool = Math.Max(262_144, Math.Max(_store.SpinePoolCount, _store.EnvPoolCount) * 4);
                 }
 
                 if (includeDelta)
@@ -293,6 +310,7 @@ internal sealed partial class ValueChecker
         }
         finally
         {
+            _scratchGen++;
             _scratchDepth--;
             _store = mainStore;
             _depth = savedDepth;
@@ -314,7 +332,7 @@ internal sealed partial class ValueChecker
     {
         if (_scratchPool.TryPop(out ValueStore? store))
         {
-            store.ResetSession(maxRetainedValues: 4_096);
+            store.ResetForCompaction();
             return store;
         }
         return new ValueStore(initialCapacity: 2_048, maxValues: _maxValues, cacheShift: _scratchDepth == 0 ? 1 : 3);
@@ -324,7 +342,7 @@ internal sealed partial class ValueChecker
     {
         if (_scratchPool.Count < 4)
         {
-            store.ResetSession(maxRetainedValues: 4_096);
+            store.ResetForCompaction();
             _scratchPool.Push(store);
         }
     }

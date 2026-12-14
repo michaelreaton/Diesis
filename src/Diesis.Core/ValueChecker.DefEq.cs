@@ -62,6 +62,28 @@ internal sealed partial class ValueChecker
         if (SameDefinitionApplied(t, s) && ArgumentsEqualWithinSteps(t, s))
             return true;
 
+        // Closed ground Boolean reflection checks (`decide p = true` / `false`, both orientations):
+        // selected purely by the syntactic shape of the pair (never by store fill, session budget,
+        // thread count, or declaration order). A call-by-name Krivine closure stack avoids eagerly
+        // building discarded proof/type/instance arguments and reclaims intermediate frames in O(1).
+        if (UseClosedBoolMachine && _nat is not null)
+        {
+            if (!_store.IsOpen(t))
+            {
+                if (IsConstVal(s, _nat.BoolTrue))
+                    return TryDefEqClosedBool(t, s, _nat.BoolTrue);
+                if (IsConstVal(s, _nat.BoolFalse))
+                    return TryDefEqClosedBool(t, s, _nat.BoolFalse);
+            }
+            if (!_store.IsOpen(s))
+            {
+                if (IsConstVal(t, _nat.BoolTrue))
+                    return TryDefEqClosedBool(s, t, _nat.BoolTrue);
+                if (IsConstVal(t, _nat.BoolFalse))
+                    return TryDefEqClosedBool(s, t, _nat.BoolFalse);
+            }
+        }
+
         uint tn = WhnfCore(t, cheapProj: true);
         uint sn = WhnfCore(s, cheapProj: true);
 
@@ -780,6 +802,169 @@ internal sealed partial class ValueChecker
         catch (TypeCheckException) { return false; }
 
         return IsDefEq(xType, yType);
+    }
+
+    private bool TryDefEqClosedBool(uint term, uint constVal, NameId targetConst)
+    {
+        if (IsConstVal(term, targetConst)) return true;
+        NameId otherConst = targetConst == _nat!.BoolTrue ? _nat.BoolFalse : _nat.BoolTrue;
+        if (IsConstVal(term, otherConst)) return false;
+
+        uint cachedWhnf = _store.Memos[term].WhnfPlus1;
+        if (cachedWhnf != 0)
+            return IsConstVal(cachedWhnf - 1, targetConst);
+
+        if (TryReduceNatOp(term, out uint natRed))
+        {
+            if (!_absentRead) _store.Memos[term].WhnfPlus1 = natRed + 1;
+            return IsConstVal(natRed, targetConst);
+        }
+
+        if (TryWhnfClosedIsConst(term, targetConst, out bool matches))
+        {
+            if (matches && !_absentRead) _store.Memos[term].WhnfPlus1 = constVal + 1;
+            return matches;
+        }
+
+        return IsConstVal(Whnf(term), targetConst);
+    }
+
+    private bool TryWhnfClosedIsConst(uint t, NameId targetConst, out bool matches)
+    {
+        ExprArena.ArenaMark mark = _a.Mark();
+        bool epochMatched = _a.Epoch == _lastArenaEpoch;
+        _readbackMemo.Clear();
+        try
+        {
+            if (!TryReadbackClosed(t, _readbackMemo, out ExprId expr))
+            {
+                matches = false;
+                return false;
+            }
+
+            matches = _owner.TryWhnfClosedIsConst(
+                expr,
+                targetConst,
+                _visibleBelow,
+                ref _fuel,
+                ref _fuelBurned,
+                ref _traverseSteps,
+                _earlyDeadline,
+                ref _earlyStepsSpent,
+                _eagerReduce,
+                out bool absentRead,
+                out bool earlyAbandoned);
+            if (absentRead) _absentRead = true;
+            if (earlyAbandoned) throw EarlyAbandoned.Instance;
+            if (_traverseSteps > _maxTraverseSteps) ThrowTraverseCeiling();
+            return true;
+        }
+        finally
+        {
+            _readbackMemo.Clear();
+            _a.RollbackTo(mark);
+            if (epochMatched) _lastArenaEpoch = _a.Epoch;
+        }
+    }
+
+    private bool TryReadbackClosed(uint valId, Dictionary<uint, ExprId> memo, out ExprId result)
+    {
+        if (memo.TryGetValue(valId, out result)) return true;
+        Burn();
+
+        if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            throw new BudgetExceededException(
+                "The type checker ran out of stack space: the recursion is too deep for this thread.");
+
+        ValNode n = _store.Nodes[valId];
+        if (n.IsOpen)
+        {
+            result = default;
+            return false;
+        }
+
+        switch (n.Kind)
+        {
+            case ValKind.Sort:
+                result = _a.Sort(new LevelId((int)n.A));
+                break;
+
+            case ValKind.LitNatSmall:
+                result = _a.NatLit(((ulong)n.B << 32) | n.A);
+                break;
+
+            case ValKind.LitRef:
+            {
+                LiteralValue lit = _store.RefLiterals[(int)n.A];
+                result = lit.Kind == LiteralKind.Str
+                    ? _a.StrLit(lit.Str!)
+                    : _a.NatLit(lit.AsBigInteger());
+                break;
+            }
+
+            case ValKind.NeuConst:
+                result = _a.Const(new NameId((int)n.A), _store.LevelListSpan(n.B));
+                break;
+
+            case ValKind.NeuProj:
+            {
+                if (!TryReadbackClosed(n.C, memo, out ExprId target))
+                {
+                    result = default;
+                    return false;
+                }
+                result = _a.Proj(new NameId((int)n.A), n.B, target);
+                break;
+            }
+
+            case ValKind.NeuApp:
+            {
+                if (!TryReadbackClosed(n.A, memo, out ExprId cur))
+                {
+                    result = default;
+                    return false;
+                }
+                int start = (int)n.B;
+                int len = (int)n.C;
+                for (int i = 0; i < len; i++)
+                {
+                    uint argVal = _store.SpinePool[start + i];
+                    if (!TryReadbackClosed(argVal, memo, out ExprId argExpr))
+                    {
+                        result = default;
+                        return false;
+                    }
+                    cur = _a.App(cur, argExpr);
+                }
+                result = cur;
+                break;
+            }
+
+            case ValKind.ForallConst:
+            {
+                if (!TryReadbackClosed(n.A, memo, out ExprId dom)
+                    || !TryReadbackClosed(n.B, memo, out ExprId cod))
+                {
+                    result = default;
+                    return false;
+                }
+                result = _a.Forall(NameId.Anonymous, dom, Subst.Lift(_a, cod, 1), BinderInfo.Default);
+                break;
+            }
+
+            case ValKind.Lam:
+            case ValKind.Forall:
+            case ValKind.ForallLam:
+                result = ReadbackVal(valId, 0);
+                break;
+
+            default:
+                result = default;
+                return false;
+        }
+
+        memo[valId] = result;
+        return true;
     }
 
     /// <summary>

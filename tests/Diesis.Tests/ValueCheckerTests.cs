@@ -1002,10 +1002,13 @@ public sealed class ValueCheckerTests
         Assert.False(store.EnvsAgreeOnSupport(denseDiff, sparse, mask));
     }
 
-    [Fact]
-    public void Closed_bool_true_reflection_rolls_back_scratch_and_honors_ceilings()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Closed_bool_true_reflection_rolls_back_scratch_and_honors_ceilings(bool useClosedBoolMachine)
     {
         var f = new Fixture();
+        f.Tc.UseClosedBoolMachine = useClosedBoolMachine;
         var b = TestBuiltins.Reserve(f.Names, f.Arena, f.Tc).AddNat().AddBool();
 
         // Eq.{u} : {α : Sort u} → α → α → Prop
@@ -1058,6 +1061,11 @@ public sealed class ValueCheckerTests
         f.Tc.AddDeclaration(ConstantKind.Definition, iterName, [],
             b.Arrow(b.Nat, b.Arrow(boolType, boolType)), iterVal);
 
+        // Stuck Bool axiom: must never compare equal to Bool.true or Bool.false on either path.
+        NameId stuckBoolName = f.Names.FromParts("stuckBool");
+        f.Tc.AddDeclaration(ConstantKind.Axiom, stuckBoolName, [], boolType, null);
+        ExprId stuckBool = f.Arena.Const(stuckBoolName, []);
+
         ExprId even = f.Arena.NatLit(200);
         ExprId lhs = f.Arena.App(f.Arena.App(f.Arena.Const(iterName, []), even), bTrue);
         ExprId eqGoal = f.Arena.App(f.Arena.App(f.Arena.App(
@@ -1065,9 +1073,8 @@ public sealed class ValueCheckerTests
         ExprId reflProof = f.Arena.App(f.Arena.App(
             f.Arena.Const(reflName, [f.Levels.Literal(1)]), boolType), bTrue);
 
-        // Verify both orientations accept purely inside the value kernel with zero ExprArena
-        // scratch growth, independent of ValueSessionBudget, and for any irreducible target
-        // (Bool.true as well as Bool.false) across deep reductions that trigger scratch compaction.
+        // Verify both orientations accept with zero net ExprArena scratch growth, independent
+        // of ValueSessionBudget, on both the Krivine closed-Bool machine and pure ValueStore.
         foreach (int budget in new[] { 1, 1_000_000 })
         {
             f.Tc.ValueSessionBudget = budget;
@@ -1083,8 +1090,7 @@ public sealed class ValueCheckerTests
         }
 
         // Deep reduction past ClosedScratchSwitchSteps (iter 1500 Bool.true = Bool.true, and
-        // iter 1501 Bool.true = Bool.false) stays bounded in main ValueStore and accepts without
-        // touching ExprArena.
+        // iter 1501 Bool.true = Bool.false) stays bounded and leaves ExprArena rolled back.
         ExprId deepEven = f.Arena.App(f.Arena.App(f.Arena.Const(iterName, []), f.Arena.NatLit(1_500)), bTrue);
         ExprId deepEvenGoal = f.Arena.App(f.Arena.App(f.Arena.App(
             f.Arena.Const(eqName, [f.Levels.Literal(1)]), boolType), deepEven), bTrue);
@@ -1101,7 +1107,8 @@ public sealed class ValueCheckerTests
         f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("deep_odd_refl"), [], deepOddGoal, reflFalse);
         Assert.Equal(nodesBeforeDeepOdd, f.Arena.Count);
 
-        // False reflection (odd number of flips = Bool.false != Bool.true) must still be refused.
+        // False reflection (odd number of flips = Bool.false != Bool.true), opposite orientation,
+        // and stuck Bool axiom must all be refused on both paths.
         ExprId odd = f.Arena.NatLit(201);
         ExprId badLhs = f.Arena.App(f.Arena.App(f.Arena.Const(iterName, []), odd), bTrue);
         ExprId badGoal = f.Arena.App(f.Arena.App(f.Arena.App(
@@ -1109,16 +1116,67 @@ public sealed class ValueCheckerTests
         Assert.Throws<TypeCheckException>(() =>
             f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("bad_refl"), [], badGoal, reflProof));
 
-        // Fuel ceiling inside scratch compaction must decline as BudgetExceededException.
+        ExprId badRevGoal = f.Arena.App(f.Arena.App(f.Arena.App(
+            f.Arena.Const(eqName, [f.Levels.Literal(1)]), boolType), bTrue), badLhs);
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("bad_refl_rev"), [], badRevGoal, reflProof));
+
+        ExprId badFalseEqTrue = f.Arena.App(f.Arena.App(f.Arena.App(
+            f.Arena.Const(eqName, [f.Levels.Literal(1)]), boolType), bFalse), bTrue);
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("bad_false_eq_true"), [], badFalseEqTrue, reflProof));
+
+        ExprId badStuckTrue = f.Arena.App(f.Arena.App(f.Arena.App(
+            f.Arena.Const(eqName, [f.Levels.Literal(1)]), boolType), stuckBool), bTrue);
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("bad_stuck_true"), [], badStuckTrue, reflProof));
+
+        ExprId badStuckFalse = f.Arena.App(f.Arena.App(f.Arena.App(
+            f.Arena.Const(eqName, [f.Levels.Literal(1)]), boolType), stuckBool), bFalse);
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("bad_stuck_false"), [], badStuckFalse, reflFalse));
+
+        // Fuel ceiling must decline as BudgetExceededException on both paths.
         f.Tc.FuelPerDeclaration = 50;
         Assert.Throws<BudgetExceededException>(() =>
             f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("fuel_refl"), [], deepEvenGoal, reflProof));
         f.Tc.FuelPerDeclaration = TypeChecker.NoLimit;
 
-        // Work ceiling inside scratch compaction must decline as BudgetExceededException.
+        // Work ceiling must decline as BudgetExceededException on both paths.
         f.Tc.MaxTraverseStepsPerDeclaration = 50;
         Assert.Throws<BudgetExceededException>(() =>
             f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("work_refl"), [], deepEvenGoal, reflProof));
+        f.Tc.MaxTraverseStepsPerDeclaration = TypeChecker.NoLimit;
+
+        // Parallel visibility: a closed Bool reflection reaching a later constant (both directly
+        // and transitively through an earlier unchecked definition) must be refused on both paths
+        // when checked as of its declaration order, without caching the result.
+        NameId earlyWrapName = f.Names.FromParts("early_bool_wrap");
+        NameId earlyReflName = f.Names.FromParts("early_bool_refl");
+        NameId laterTrueName = f.Names.FromParts("later_true");
+        ExprId laterTrue = f.Arena.Const(laterTrueName, []);
+        ExprId earlyWrap = f.Arena.Const(earlyWrapName, []);
+        ExprId earlyGoal = f.Arena.App(f.Arena.App(f.Arena.App(
+            f.Arena.Const(eqName, [f.Levels.Literal(1)]), boolType), earlyWrap), bTrue);
+        f.Tc.Register(ConstantKind.Definition, earlyWrapName, [], boolType, laterTrue);
+        ConstantInfo earlyReflInfo = f.Tc.Register(ConstantKind.Theorem, earlyReflName, [], earlyGoal, reflProof);
+        f.Tc.Register(ConstantKind.Definition, laterTrueName, [], boolType, bTrue);
+
+        NameId directLateRefl = f.Names.FromParts("direct_late_bool_refl");
+        NameId evenLaterTrue = f.Names.FromParts("even_later_true");
+        ExprId directLateGoal = f.Arena.App(f.Arena.App(f.Arena.App(
+            f.Arena.Const(eqName, [f.Levels.Literal(1)]), boolType), f.Arena.Const(evenLaterTrue, [])), bTrue);
+        ConstantInfo directLateInfo = f.Tc.Register(ConstantKind.Theorem, directLateRefl, [], directLateGoal, reflProof);
+        f.Tc.Register(ConstantKind.Definition, evenLaterTrue, [], boolType, bTrue);
+
+        f.Tc.ScheduleRest();
+        f.Arena.Freeze();
+        f.Levels.Freeze();
+        f.Env.Freeze();
+        TypeChecker fork = f.Tc.Fork(f.Arena.Fork(f.Levels.Fork()));
+        Assert.Throws<TypeCheckException>(() => fork.CheckRegistered(earlyReflInfo));
+        var visEx = Assert.Throws<TypeCheckException>(() => fork.CheckRegistered(directLateInfo));
+        Assert.Contains("Unknown constant", visEx.Message);
     }
 
     [Fact]

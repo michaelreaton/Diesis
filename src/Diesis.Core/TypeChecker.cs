@@ -2084,16 +2084,102 @@ public sealed partial class TypeChecker
     /// </summary>
     internal int ValueStoreMaxValuesForTesting { get; set; }
 
+    /// <summary>
+    /// Whether closed ground Boolean comparisons (<c>t = Bool.true</c> / <c>Bool.false</c>)
+    /// dispatch to the call-by-name Krivine closure stack machine. Exposed internally so every
+    /// reflection test exercises both this path and the pure value-store scratch-compaction path.
+    /// </summary>
+    internal bool UseClosedBoolMachine { get; set; } = true;
+
     private ValueChecker GetValueChecker()
     {
         if (_valueChecker is null)
             _valueChecker = new ValueChecker(this, _env, _a, _lv, maxValues: ValueStoreMaxValuesForTesting)
             {
                 SessionValueBudget = ValueSessionBudget,
+                UseClosedBoolMachine = UseClosedBoolMachine,
             };
         else
+        {
             _valueChecker.SessionValueBudget = ValueSessionBudget;
+            _valueChecker.UseClosedBoolMachine = UseClosedBoolMachine;
+        }
         return _valueChecker;
+    }
+
+    /// <summary>
+    /// Evaluates a closed arena expression <paramref name="expr"/> to weak head normal form using
+    /// the call-by-name Krivine closure stack machine (<see cref="Whnf"/>) and reports whether its
+    /// WHNF is <paramref name="targetConst"/>. Discards all classic term caches before returning;
+    /// the caller owns the surrounding <see cref="ExprArena.ArenaMark"/> rollback.
+    /// </summary>
+    internal bool TryWhnfClosedIsConst(
+        ExprId expr,
+        NameId targetConst,
+        int visibleBelow,
+        ref long fuel,
+        ref long fuelBurned,
+        ref long traverseSteps,
+        long earlyDeadline,
+        ref long earlyStepsSpent,
+        bool eagerReduce,
+        out bool absentRead,
+        out bool earlyAbandoned)
+    {
+        long prevFuel = _fuel;
+        long prevFuelBurned = FuelBurned;
+        long prevTraverseBase = _traverseBase;
+        long prevEarlyDeadline = _earlyDeadline;
+        long prevEarlyStepsSpent = _earlyStepsSpent;
+        bool prevEagerReduce = _eagerReduce;
+        bool prevAbsentRead = _absentRead;
+        int prevVisibleBelow = _visibleBelow;
+        long substBefore = Subst.TraverseSteps;
+
+        _fuel = fuel;
+        _traverseBase = substBefore - traverseSteps;
+        _earlyDeadline = earlyDeadline == long.MaxValue
+            ? long.MaxValue
+            : prevFuelBurned + Math.Max(0, earlyDeadline - fuelBurned);
+        _earlyStepsSpent = earlyStepsSpent;
+        _eagerReduce = eagerReduce;
+        _absentRead = false;
+        _visibleBelow = visibleBelow;
+        earlyAbandoned = false;
+        _classicDepth++;
+
+        try
+        {
+            ExprId result = Whnf(expr);
+            return IsConstant(result, targetConst);
+        }
+        catch (EarlyComparisonAbandoned)
+        {
+            earlyAbandoned = true;
+            return false;
+        }
+        finally
+        {
+            _classicDepth--;
+            long deltaBurned = FuelBurned - prevFuelBurned;
+            long deltaSubst = Subst.TraverseSteps - substBefore;
+            fuel = _fuel;
+            fuelBurned += deltaBurned;
+            traverseSteps += deltaSubst + deltaBurned;
+            earlyStepsSpent = _earlyStepsSpent;
+            absentRead = _absentRead;
+
+            DiscardAllTermCaches();
+
+            _fuel = prevFuel;
+            FuelBurned = prevFuelBurned;
+            _traverseBase = prevTraverseBase;
+            _earlyDeadline = prevEarlyDeadline;
+            _earlyStepsSpent = prevEarlyStepsSpent;
+            _eagerReduce = prevEagerReduce;
+            _absentRead = prevAbsentRead;
+            _visibleBelow = prevVisibleBelow;
+        }
     }
 
     internal ExprId InstantiateLevelsForValueChecker(ExprId e, NameId[] ps, ReadOnlySpan<LevelId> args, ref long fuel)
