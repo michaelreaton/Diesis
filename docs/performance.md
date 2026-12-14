@@ -2901,3 +2901,68 @@ predicate is read from off by one in either direction, read from the telescope w
 bound in the domain, and the reverse; marks read past the 64th, on each of the two paths;
 the marks on outside the check of a declaration, and left on after one; the marks kept when a
 constant is withdrawn; a fork that does not take the switch; the switch not read.
+
+### Dropped: a round on the threads that takes every registered declaration
+
+On several threads the declarations an admission can read are checked in a round before it
+(`docs/design.md`, section 11): on Mathlib 470 rounds on the threads, 97,466 declarations,
+in which eight threads do the work of about three. The change tried: such a round takes
+every declaration registered so far, since all of them must be checked in the end and the
+admission waits for the round either way. Mathlib, eight threads on eight processors of node
+1, the two binaries started together on the even and the odd processors and then exchanged;
+all four runs accepted with the same counts.
+
+| | Wall s | Check s | Process CPU s | Steps | Rounds on the threads | In them s | Peak MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Rounds of what is read, even | 224.8 | 146.6 | 798.8 | 404,973,484 | 470 | 32.5 | 5,611 |
+| Rounds of everything, odd | 261.2 | 183.3 | 818.7 | 422,214,569 | 271 | 146.8 | 5,631 |
+| Rounds of everything, even | 215.1 | 139.5 | 803.5 | 423,053,255 | | | 5,202 |
+| Rounds of what is read, odd | 203.7 | 127.9 | 782.7 | 405,996,946 | | | 5,389 |
+
+Slower in both orders, by 16% and 6% of wall time, with 2.5% more CPU and 4% more steps.
+A round is a barrier: it ends when its last declaration does, and the other seven threads
+wait for that one. A round of everything is two thousand declarations with the long ones
+anywhere among them, so each of the 271 ends in such a wait, and each ends the workers' runs
+of declarations, which costs the memos. The rounds of what an admission reads are short for
+the same reason they are narrow, and the last round, which has no barrier inside it, is
+where eight threads are worth seven. Not kept.
+
+### The proof arguments on all of Mathlib, one processor
+
+The same pair as on the prefix: one binary at `1e3d387`, the switch off and on, started
+together on processors 10 and 12 of node 0 and exchanged. All four runs accepted with the
+reference result lines.
+
+| Switch | Processor | Wall s | Check s | Process CPU s | Steps | Peak MiB |
+|---|---|---:|---:|---:|---:|---:|
+| off | 10 | 709.6 | 637.7 | 701.4 | 427,273,135 | 5,282 |
+| on | 12 | 650.5 | 578.6 | 643.1 | 365,857,615 | 5,230 |
+| on | 10 | 677.2 | 599.5 | 649.7 | 365,857,615 | 5,235 |
+| off | 12 | 742.4 | 665.5 | 715.2 | 427,273,135 | 5,290 |
+
+Steps fall 14.4%, process CPU 8.3% and 9.2%, wall time 8.3% and 8.8%, and the peak is 52 to
+55 MiB lower. (These runs took 700 s where the base's reference run took 1,105 s: the host
+was less loaded this evening. Only runs made together are compared.)
+
+### Dropped: the universe parameters under a term kept in its node
+
+Every declaration's type and value are walked to check that they name only declared universe
+parameters. Timed directly on the prefix that walk is 3.8 s of a 76 s check, 5.0%: 18.6
+million node visits, 13.5 million of them first visits, since 89% of the file's terms hold a
+universe parameter. With the walk taken out altogether (not a checker; only to bound the
+gain) the check took 3.6% less (80.6 → 77.6 s and 77.4 → 74.7 s in a pair), because the walk
+also brings into the cache the nodes inference reads next.
+
+The change tried kept, in the twelve unused bits of a node's flags, the number of the set of
+parameter names under the node, worked out from the children's when the node is made, with
+a table of sets and of unions beside the levels; a declaration whose root set is among its
+declared names then needs no walk, and the walk stays for everything else. It passed the
+suite and its own twelve tests. Measured on the prefix against the head without it: check
+88.9 → 84.4 s (−5.1%) in one order and 64.0 → 64.8 s (+1.3%) in the other; process CPU 96.3 →
+94.8 s and 80.0 → 80.8 s. And twelve bits are not enough: the 4,095 numbers were used up
+within the first 100,000 declarations, because a declaration with *k* automatically named
+universes has subterms over many of the 2^k subsets. Mathlib's 739,167 declared lists use 611
+names in 2,680 distinct lists; a mask over the first eleven names seen would cover 82.6% of
+the lists and over the first fifteen 90.2%, at the price of more bits taken from the node.
+Not kept: at most 3.6% for a change to the node layout and to the levels in the trusted
+base, and under 2% as measured.
