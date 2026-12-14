@@ -800,6 +800,7 @@ public sealed partial class TypeChecker
         CacheEntryLimit = parent.CacheEntryLimit;
         EarlyArgumentSteps = parent.EarlyArgumentSteps;
         UseInferOnly = parent.UseInferOnly;
+        MaskProofArguments = parent.MaskProofArguments;
         UseWhnfCoreCache = parent.UseWhnfCoreCache;
         UseConstLevelCache = parent.UseConstLevelCache;
         PolyCacheThreshold = parent.PolyCacheThreshold;
@@ -861,6 +862,7 @@ public sealed partial class TypeChecker
         SameHeadArgumentChecks += fork.SameHeadArgumentChecks;
         SameHeadArgumentsEqual += fork.SameHeadArgumentsEqual;
         SameHeadArgumentsAbandoned += fork.SameHeadArgumentsAbandoned;
+        ProofArgumentsNotCompared += fork.ProofArgumentsNotCompared;
 
         NoteAcceptedWork(fork.MaxTraverseStepsAccepted, fork.MaxTraverseStepsAcceptedName);
         NoteAcceptedWork(fork.SecondTraverseStepsAccepted, fork.SecondTraverseStepsAcceptedName);

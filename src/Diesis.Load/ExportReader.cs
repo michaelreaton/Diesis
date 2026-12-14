@@ -4,8 +4,10 @@ using System.Buffers.Text;
 using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using Diesis;
 
 namespace Diesis.Load;
@@ -55,6 +57,14 @@ public sealed class ExportReaderOptions
     /// read the same file through the general reader alone and compare.
     /// </summary>
     internal bool ReadPlainRecords { get; init; } = true;
+
+    /// <summary>
+    /// Whether the lines are split and decoded on a second thread, ahead of the thread that
+    /// enters them into the tables (<c>ExportReader.DecodeLines</c>). The file that is read,
+    /// and the error for a file that cannot be, are the same either way. The driver sets it
+    /// for a check on several threads; a check on one thread reads on that thread alone.
+    /// </summary>
+    public bool DecodeAhead { get; init; }
 
     /// <summary>Format versions this reader has been validated against real output for.</summary>
     public static readonly string[] SupportedFormatVersions = ["3.1.0"];
@@ -125,40 +135,28 @@ public sealed class ExportReader
         // ProjectTerms.
         long bytesToRead = stream.CanSeek ? stream.Length - stream.Position : 0;
 
-        using var splitter = new LineSplitter(stream, _options.MaxLineBytes, () => _line);
-        long bytesSinceProgress = 0;
-        long bytesRead = 0;
-        int nextEstimate = bytesToRead > 0 ? _exprs.InternGrowthPoint - 1 : int.MaxValue;
-        bool firstEstimate = true;
+        var progress = new ReadProgress
+        {
+            BytesToRead = bytesToRead,
+            NextEstimate = bytesToRead > 0 ? _exprs.InternGrowthPoint - 1 : int.MaxValue,
+            FirstEstimate = true,
+        };
         try
         {
-            while (splitter.TryReadLine(out ReadOnlySpan<byte> line))
+            if (_options.DecodeAhead)
             {
-                _line++;
-                if (line.Length == 0) continue;
-                bytesSinceProgress += line.Length;
-                bytesRead += line.Length;
-                if (_exprs.InternedTerms >= nextEstimate)
+                ReadDecodedAhead(stream, ref progress);
+            }
+            else
+            {
+                using var splitter = new LineSplitter(stream, _options.MaxLineBytes, () => _line);
+                while (splitter.TryReadLine(out ReadOnlySpan<byte> line))
                 {
-                    int used = _exprs.InternedTerms;
-                    long projected = ProjectTerms(used, bytesRead + _line, bytesToRead);
-                    if (firstEstimate)
-                    {
-                        // Halfway in table doublings. The next sample is much larger, but
-                        // still early enough to rebuild cheaply if the density has changed.
-                        projected = (long)Math.Sqrt((double)used * projected);
-                        firstEstimate = false;
-                    }
-                    _exprs.ExpectTerms(projected);
-                    nextEstimate = _exprs.InternGrowthPoint - 1;
+                    _line++;
+                    if (line.Length == 0) continue;
+                    BeforeLine(line.Length, ref progress);
+                    ParseLine(line);
                 }
-                _options.ResourceBudget?.Check("load", _line);
-                if (bytesSinceProgress >= _options.ProgressIntervalBytes)
-                {
-                    bytesSinceProgress = 0;
-                    _options.ResourceBudget?.Check("load-bytes", bytesRead);
-                }
-                ParseLine(line);
             }
         }
         catch (ArenaCapacityException ex)
@@ -179,6 +177,276 @@ public sealed class ExportReader
         _exprTable = new();
 
         return new ExportFile(_metadata, _names, _levels, _exprs, _decls);
+    }
+
+    /// <summary>What the loop over the lines keeps between one line and the next.</summary>
+    private struct ReadProgress
+    {
+        public long BytesToRead;
+        public long BytesRead;
+        public long BytesSinceProgress;
+        public int NextEstimate;
+        public bool FirstEstimate;
+    }
+
+    /// <summary>
+    /// What is done for every line that is not empty before it is read: the term table is
+    /// sized from the part of the file read so far, and the budget is asked.
+    /// </summary>
+    private void BeforeLine(int length, ref ReadProgress progress)
+    {
+        progress.BytesSinceProgress += length;
+        progress.BytesRead += length;
+        if (_exprs.InternedTerms >= progress.NextEstimate)
+        {
+            int used = _exprs.InternedTerms;
+            long projected = ProjectTerms(used, progress.BytesRead + _line, progress.BytesToRead);
+            if (progress.FirstEstimate)
+            {
+                // Halfway in table doublings. The next sample is much larger, but
+                // still early enough to rebuild cheaply if the density has changed.
+                projected = (long)Math.Sqrt((double)used * projected);
+                progress.FirstEstimate = false;
+            }
+
+            _exprs.ExpectTerms(projected);
+            progress.NextEstimate = _exprs.InternGrowthPoint - 1;
+        }
+
+        _options.ResourceBudget?.Check("load", _line);
+        if (progress.BytesSinceProgress >= _options.ProgressIntervalBytes)
+        {
+            progress.BytesSinceProgress = 0;
+            _options.ResourceBudget?.Check("load-bytes", progress.BytesRead);
+        }
+    }
+
+    // ---- lines decoded on a second thread --------------------------------
+
+    /// <summary>
+    /// A run of consecutive lines as the decoding thread leaves them: for each its length,
+    /// and either the record <see cref="TryReadPlain"/> read from it or its bytes.
+    /// </summary>
+    private sealed class LineBatch
+    {
+        public const int Capacity = 4096;
+
+        public int Count;
+        public readonly int[] Lengths = new int[Capacity];
+
+        /// <summary>Kind <see cref="PlainKind.None"/> for a line that was not read directly.</summary>
+        public readonly PlainRecord[] Records = new PlainRecord[Capacity];
+
+        /// <summary>The text of a name's string component, or the bytes of a line that was
+        /// not read directly, or null.</summary>
+        public readonly object?[] Payloads = new object?[Capacity];
+
+        /// <summary>The universe arguments of the batch's constants, one after another.</summary>
+        public readonly List<int> Levels = [];
+
+        /// <summary>What stopped the decoding thread at the line after the last of this
+        /// batch, when something did.</summary>
+        public ExceptionDispatchInfo? Failure;
+
+        public void Empty()
+        {
+            Array.Clear(Payloads, 0, Count);
+            Count = 0;
+            Levels.Clear();
+            Failure = null;
+        }
+    }
+
+    /// <summary>How many batches exist: the decoding thread waits when all are filled.</summary>
+    private const int LineBatches = 8;
+
+    /// <summary>
+    /// Reads the stream with the lines split and decoded on a second thread.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Finding the lines and reading the numbers out of them is about two fifths of the time
+    /// it takes to read a library, and needs none of the tables: <see cref="TryReadPlain"/>
+    /// reads a line and nothing else. So a second thread does that, a batch of lines at a
+    /// time, and this thread does what it did before with what comes out: every line in file
+    /// order, each counted, sized and entered into the tables by the same code as on one
+    /// thread. The file read is therefore the same id for id.
+    /// </para>
+    /// <para>
+    /// Nothing is shared between the two threads but the batches, and a batch belongs to one
+    /// thread at a time. The decoding thread takes an empty one, fills it and hands it over;
+    /// this thread reads it, empties it and hands it back; both handovers go through a
+    /// blocking queue, which is the only synchronisation and orders every write to a batch
+    /// before every read of it. The stream and the splitter are the decoding thread's alone,
+    /// and the tables, the arena and the line count are this thread's alone. The queue is
+    /// first in, first out, and there is one decoding thread, so the batches arrive in file
+    /// order.
+    /// </para>
+    /// <para>
+    /// A fault on the decoding thread (the stream fails, a line is longer than a line may
+    /// be) is carried in the batch it interrupted and raised here after that batch's lines,
+    /// so it is reported exactly when reading on one thread would have met it: after an
+    /// earlier line that is itself refused, never before. However this method ends, the
+    /// decoding thread has ended first, and reads nothing more from the stream.
+    /// </para>
+    /// </remarks>
+    private void ReadDecodedAhead(Stream stream, ref ReadProgress progress)
+    {
+        using var stop = new CancellationTokenSource();
+        using var filled = new System.Collections.Concurrent.BlockingCollection<LineBatch>(LineBatches);
+        using var empty = new System.Collections.Concurrent.BlockingCollection<LineBatch>(LineBatches);
+        for (int i = 0; i < LineBatches; i++) empty.Add(new LineBatch());
+
+        bool plain = _options.ReadPlainRecords;
+        int maxLineBytes = _options.MaxLineBytes;
+        CancellationToken stopping = stop.Token;
+        var fault = new DecodeFault();
+        var decoder = new Thread(() => DecodeLines(stream, maxLineBytes, plain, empty, filled, fault, stopping))
+        {
+            IsBackground = true,
+            Name = "diesis-decode",
+        };
+        decoder.Start();
+        try
+        {
+            foreach (LineBatch batch in filled.GetConsumingEnumerable())
+            {
+                for (int i = 0; i < batch.Count; i++)
+                {
+                    _line++;
+                    int length = batch.Lengths[i];
+                    if (length == 0) continue;
+                    BeforeLine(length, ref progress);
+
+                    if (batch.Records[i].Kind == PlainKind.None)
+                        ParseLine((byte[])batch.Payloads[i]!);
+                    else
+                        ApplyDecoded(in batch.Records[i], batch.Levels, batch.Payloads[i] as string);
+                }
+
+                batch.Failure?.Throw();
+                batch.Empty();
+                empty.Add(batch);
+            }
+        }
+        finally
+        {
+            stop.Cancel();
+            decoder.Join();
+        }
+
+        fault.Failure?.Throw();
+    }
+
+    /// <summary>A line the decoding thread read directly, entered as <see cref="ParseLine"/>
+    /// enters one.</summary>
+    private void ApplyDecoded(in PlainRecord record, List<int> levels, string? text)
+    {
+        try
+        {
+            PlainRecords++;
+            ApplyPlain(in record, levels, text);
+        }
+        catch (JsonException ex)
+        {
+            throw Error(ExportErrorCode.MalformedJson, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// The decoding thread: splits the stream into lines and reads each as
+    /// <see cref="ParseLineCore"/> first does, into batches. It touches no state of the
+    /// reader: everything it uses is passed to it.
+    /// </summary>
+    private static void DecodeLines(
+        Stream stream,
+        int maxLineBytes,
+        bool plain,
+        System.Collections.Concurrent.BlockingCollection<LineBatch> empty,
+        System.Collections.Concurrent.BlockingCollection<LineBatch> filled,
+        DecodeFault fault,
+        CancellationToken stopping)
+    {
+        LineBatch? batch = null;
+        try
+        {
+            long lines = 0;
+            batch = empty.Take(stopping);
+            using var splitter = new LineSplitter(stream, maxLineBytes, () => lines);
+            while (splitter.TryReadLine(out ReadOnlySpan<byte> line))
+            {
+                lines++;
+                if (batch.Count == LineBatch.Capacity)
+                {
+                    // Handed over, and from here the other thread's: not this one's to touch.
+                    LineBatch full = batch;
+                    batch = null;
+                    filled.Add(full, stopping);
+                    batch = empty.Take(stopping);
+                }
+
+                int i = batch.Count;
+                batch.Lengths[i] = line.Length;
+                batch.Records[i] = default;
+                if (line.Length != 0)
+                {
+                    if (plain && TryReadPlain(line, batch.Levels, out batch.Records[i]))
+                    {
+                        if (batch.Records[i].Kind == PlainKind.NameStr)
+                            batch.Payloads[i] = Encoding.ASCII.GetString(
+                                line.Slice(batch.Records[i].B, batch.Records[i].C));
+                    }
+                    else
+                    {
+                        batch.Records[i] = default;
+                        batch.Payloads[i] = line.ToArray();
+                    }
+                }
+
+                batch.Count = i + 1;
+            }
+
+            LineBatch last = batch;
+            batch = null;
+            filled.Add(last, stopping);
+        }
+        catch (OperationCanceledException)
+        {
+            // The reading thread has stopped reading: it met a line it refuses, or a fault.
+        }
+        catch (Exception ex)
+        {
+            // Raised by the reading thread once it has entered the lines before this one: in
+            // the batch that was being filled, or, between two batches, after the last.
+            ExceptionDispatchInfo failure = ExceptionDispatchInfo.Capture(ex);
+            if (batch is null)
+            {
+                fault.Failure = failure;
+            }
+            else
+            {
+                batch.Failure = failure;
+                try
+                {
+                    filled.Add(batch, stopping);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Nobody is reading any more.
+                }
+            }
+        }
+        finally
+        {
+            filled.CompleteAdding();
+        }
+    }
+
+    /// <summary>A fault of the decoding thread that no batch carries. Written by that thread
+    /// and read by the reading thread only after it has joined it.</summary>
+    private sealed class DecodeFault
+    {
+        public ExceptionDispatchInfo? Failure;
     }
 
     /// <summary>

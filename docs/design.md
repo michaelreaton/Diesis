@@ -457,11 +457,52 @@ to the declaration's other work): see [performance.md](performance.md). Several 
 Lean Kernel Arena make the same comparison before reducing (nano-lean, sokonanoda and alien among
 them), each under a budget of steps of its own design.
 
+**Arguments that are proofs.** Wherever the arguments of two applications of one constant are
+compared (the early comparison, rule 5.3 and rule 9), a pair of differing arguments is not compared
+at all when the constant's own type says the argument is a proof. `TypeChecker.ProofArgumentMask`
+reads that from the type as it is written: position *k*, among the first 64, is marked when the
+domain of the *k*-th binder is `∀ xs, h ys` and `h ys` is a proposition by the type of `h` alone.
+`h` is a constant, or a variable bound by an earlier binder of the type or among the `xs`, and its
+type as written is exactly as many binders as there are `ys` followed by `Prop`. A function into
+a proposition is a proposition, so the `xs` do not matter. Nothing is unfolded or reduced to find
+a mark, and anything the test does not recognise is not marked: a domain that is a proposition
+only after unfolding, an argument past the binders that are written, an argument past the 64th.
+Those are compared as before, which for two proofs is rule 4.
+
+Why the unmarked arguments decide: take `c a₁ … aₙ` and `c b₁ … bₙ`, both well typed, the levels
+of the two heads equivalent, and every unmarked pair equal. Going from the left, when the
+arguments before position *k* are equal, the two instances of the *k*-th domain are equal; if
+*k* is marked they are one proposition, `aₖ` and `bₖ` are two proofs of it, and proof
+irrelevance makes them equal, so the induction goes on. This is the conclusion rule 4 would
+reach for the pair by inferring both types and comparing them, without the inference and the
+comparison. On Mathlib's first 100,000 declarations 134,673 pairs were left uncompared, and the
+steps of the check fell by 13.5% ([performance.md](performance.md)).
+
+The argument needs both applications to be well typed, so the marks are read only while a
+declaration's own type and value are checked (`CheckTypeAndValue`, on one thread and in a fork
+alike), where a term is compared only after it was inferred with every check, or is the type or
+the reduct of one that was. The public `IsDefEq`, the admission of an inductive type and the
+driver's comparison of recursors compare every argument. The marks of a constant are a function
+of its record and of the records of the constants its type names, and a record never changes
+while the constant is in the environment, so they are kept by constant for the life of the
+checker; when a constant is withdrawn (an admission that failed) all of them are dropped. Each
+checker and each fork has its own table, so nothing here is shared between threads; a fork takes
+the switch from its parent. `DIESIS_PROOF_ARGUMENTS=0` compares every argument, as before.
+rpylean keeps such marks (its author measured them at 24.4% of its instructions), and other
+checkers of the Lean Kernel Arena leave proof arguments out in the same place; nothing was copied
+from them. A mark for an argument
+the constant's value does not use is a different thing, is not sound without more care than a
+type gives, and is not made.
+
 The height that orders unfolding is the one the export states for a regular definition. A caller
 that states none, such as a unit test, gets one more than the greatest height among the constants
 the declaration's type and value mention. The differences from Lean's kernel that we know of are
-two. The memo also keeps negative answers, where Lean caches only positive ones and the argument
-failures of rule 5.3. And the early comparison of arguments described above: an answer can differ
+three. The memo also keeps negative answers, where Lean caches only positive ones and the argument
+failures of rule 5.3. Arguments that are proofs by the constant's type are found equal without
+rule 4: Lean compares the two inferred types, and since its comparison is not complete it could
+fail to find two such types equal that are both equal to the one domain; the proofs are equal
+all the same, and a file could then be accepted here that Lean's kernel, for want of finding
+that, rejects. We know of no such case. And the early comparison of arguments described above: an answer can differ
 from Lean's only where Lean's order would not have found an equality that holds, and the time a
 comparison takes can differ either way. Because the allowance is counted in steps, and the steps
 a comparison takes depend on the types and equalities a checker has kept from earlier
@@ -688,6 +729,9 @@ Recursors are named by the caller. The driver uses `<Type>.rec` for declared typ
 file order. The reader accepts `lean4export` format `3.1.0` only. It reads compact application
 records with three plain decimal indices directly from UTF-8. Records in other layouts go through
 `Utf8JsonReader`. Both paths resolve references and check the table index before defining it.
+A check on several threads splits the lines and reads those indices on a second thread, ahead of
+the thread that defines them ([section 11](#11-checking-on-several-threads)); what is defined, and
+what is refused, is the same.
 The reader rejects unknown properties, references to indices that are not yet defined, and
 declarations marked `unsafe` or `partial`. Table indices need not be consecutive.
 
@@ -770,6 +814,7 @@ and none is needed for a normal run.
 | `DIESIS_CACHE` | Entries per term memo before it is emptied and refilled; answers are unchanged | 4,000,000 |
 | `DIESIS_SLOW` | Name every declaration that took at least this many milliseconds | 1,000 |
 | `DIESIS_EARLY_ARGUMENT_STEPS` | Steps a declaration may spend comparing arguments ahead of Lean's order of rules without finding them equal (section 3). 0 makes no such comparison: the rules in Lean's order and nothing else | 131,072 |
+| `DIESIS_PROOF_ARGUMENTS=0` | Compare every pair of differing arguments, the ones that are proofs by their constant's type too (section 3) | Those are not compared |
 | `DIESIS_TRACE` | A declaration name: keep its intermediate terms and, if it fails, trace the two terms Core failed to equate (section 6) | Off |
 | `DIESIS_CROSSCHECK` | Set: re-check every admitted constant with the reference checker after the run (section 6) | Off |
 | `DIESIS_SHARING` | `1`: count substitution visits to an already visited node over the whole run; a declaration name: for that one. Slow | Off |
@@ -1285,8 +1330,34 @@ substitution visits 17% above the single-threaded run: the single-threaded check
 memos across a run of declarations (section 2) and a thread does not. Before there were runs
 the two figures were 2.2% and 1.5%.
 
-**What still runs on one thread.** Reading the file; the admissions and the small rounds
-between them (19.1 of 598.8 seconds on Mathlib with 8 threads on 8 CPUs; the rounds on the
+**Reading on two threads.** For a check on several threads the reader splits the file into
+lines and reads the numbers out of them on a second thread (`ExportReaderOptions.DecodeAhead`,
+`ExportReader.DecodeLines`), ahead of the thread that enters them into the tables. That part
+is about two fifths of the time reading takes and needs none of the tables: the direct readers
+of [section 5](#5-the-driver) read a line and nothing else. The entering thread does what it
+does on one thread with what comes out: every line in file order, counted, the term table
+sized, the budget asked, the record entered, all by the same code. So the file that is read is
+the same id for id, and a file that is refused is refused at the same line with the same error.
+
+Why nothing can race. The two threads share only batches of 4,096 decoded lines, and a batch
+belongs to one thread at a time: the decoding thread takes an empty one, fills it and hands it
+over; the entering thread reads it, empties it and hands it back. Both handovers go through a
+blocking queue, the only synchronisation there is, which orders every write to a batch before
+every read of it. The stream and the line splitter are the decoding thread's alone; the tables,
+the arena and the line count are the entering thread's alone. There are eight batches, so the
+decoding thread waits when it is that far ahead, and the queue is first in, first out with one
+thread at each end, so the batches arrive in file order. A fault on the decoding thread (the
+stream fails, a line is longer than a line may be) travels in the batch it interrupted and is
+raised by the entering thread after that batch's lines, which is when reading on one thread
+meets it: an earlier line that is itself refused is still what is reported. However the
+reader ends, it has first stopped the decoding thread and waited for it, so nothing reads the
+stream after the reader has returned. The check on one thread, which is the reference, reads
+on that thread alone, as before; a run with a memory limit is such a check, so lines read
+ahead are never outside a budget that is being accounted. The eight batches of 4,096 lines
+are the size of a buffer between two threads, not a bound on any file.
+
+**What still runs on one thread.** Entering the file's records into the tables; the admissions
+and the small rounds between them (19.1 of 598.8 seconds on Mathlib with 8 threads on 8 CPUs; the rounds on the
 threads before admissions took 100.4 seconds more, during which nothing is admitted); and any run with
 gate options, a memory limit, a ceiling
 (`DIESIS_FUEL`, `DIESIS_WORK` and the target ones), `DIESIS_LIMIT`, `DIESIS_STOP`, `DIESIS_TRACE`,

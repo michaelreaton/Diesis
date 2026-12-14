@@ -275,6 +275,10 @@ or theorem are compared before the other rules are tried, which Lean's kernel do
 fewer definitions. That comparison can only find two terms equal, by congruence; each declaration
 has an allowance of steps for the ones that do not, after which it is checked in Lean's order
 alone, and `DIESIS_EARLY_ARGUMENT_STEPS=0` turns the comparison off.
+A third difference came on 13 December 2026: where the arguments of two applications of one
+constant are compared, an argument that the constant's own type says is a proof is not compared,
+because the arguments before it already make the two proofs equal by proof irrelevance.
+`DIESIS_PROOF_ARGUMENTS=0` compares them as before.
 
 **Built-in constants are checked, where Lean's kernel trusts them by name.** Until 11 December
 2026 Diesis recognised `Nat.add` and the other accelerated operations, `Nat`, `String`,

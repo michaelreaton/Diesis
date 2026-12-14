@@ -497,12 +497,32 @@ public sealed partial class TypeChecker
         return h1 == ReducibilityKind.Abbrev ? -1 : 1;
     }
 
-    /// <summary>Compares arguments from the last to the first, heads not included.</summary>
+    /// <summary>
+    /// Compares arguments from the last to the first, heads not included. The callers have
+    /// found the two heads to be the same constant at equivalent universe levels, so an
+    /// argument that is a proof by the constant's own type is not compared
+    /// (<see cref="ProofArgumentMask"/>).
+    /// </summary>
     private bool IsDefEqArgs(ExprId t, ExprId s)
     {
+        ulong mask = 0;
+        int position = 0;
+        if (_proofArgumentsMasked)
+        {
+            ExprId head = SpineHead(t, out position);
+            mask = ProofArgumentMaskOf(head, _a.AppHead(s));
+        }
+
         while (_a.Kind(t) == ExprKind.App && _a.Kind(s) == ExprKind.App)
         {
-            if (!IsDefEq(_a.AppArg(t), _a.AppArg(s))) return false;
+            position--;
+            ExprId ta = _a.AppArg(t), sa = _a.AppArg(s);
+            if (ta != sa)
+            {
+                if ((uint)position < 64 && ((mask >> position) & 1) != 0) ProofArgumentsNotCompared++;
+                else if (!IsDefEq(ta, sa)) return false;
+            }
+
             t = _a.AppFn(t);
             s = _a.AppFn(s);
         }
@@ -520,9 +540,161 @@ public sealed partial class TypeChecker
         if (ts.Count != ss.Count) return false;
         if (!IsDefEq(ts.Head, ss.Head)) return false;
 
+        ulong mask = _proofArgumentsMasked ? ProofArgumentMaskOf(ts.Head, ss.Head) : 0;
         for (int i = 0; i < ts.Count; i++)
-            if (!IsDefEq(ts[i], ss[i])) return false;
+        {
+            if (ts[i] == ss[i]) continue;
+            if (i < 64 && ((mask >> i) & 1) != 0) ProofArgumentsNotCompared++;
+            else if (!IsDefEq(ts[i], ss[i])) return false;
+        }
+
         return true;
+    }
+
+    // ---- arguments that are proofs ---------------------------------------
+
+    /// <summary>
+    /// Whether an argument that is a proof by its constant's declared type is left out of a
+    /// comparison of two applications of that constant. On only while a declaration's own
+    /// type and value are checked (<see cref="CheckTypeAndValue"/>).
+    /// </summary>
+    private bool _proofArgumentsMasked;
+
+    /// <summary>
+    /// The switch for <see cref="ProofArgumentMask"/>. On by default; off, every argument is
+    /// compared, as before.
+    /// </summary>
+    public bool MaskProofArguments { get; set; } = true;
+
+    /// <summary>Pairs of differing arguments left uncompared because they are proofs.</summary>
+    public long ProofArgumentsNotCompared { get; private set; }
+
+    /// <summary>The masks found so far, by constant. Emptied when a constant is withdrawn.</summary>
+    private Dictionary<int, ulong> _proofArgumentMasks = [];
+
+    /// <summary>
+    /// The mask for two heads that are the same constant, and zero for any other pair.
+    /// </summary>
+    private ulong ProofArgumentMaskOf(ExprId head, ExprId otherHead)
+    {
+        if (_a.Kind(head) != ExprKind.Const || _a.Kind(otherHead) != ExprKind.Const) return 0;
+        NameId name = _a.ConstName(head);
+        if (name != _a.ConstName(otherHead)) return 0;
+
+        if (_proofArgumentMasks.TryGetValue(name.Value, out ulong known)) return known;
+
+        ConstantInfo? c = FindConstant(name);
+        if (c is null) return 0;
+
+        ulong mask = ProofArgumentMask(c.Type);
+        _proofArgumentMasks[name.Value] = mask;
+        return mask;
+    }
+
+    /// <summary>
+    /// Which of a constant's first 64 arguments are proofs whatever they are applied to: bit
+    /// <i>k</i> is set when the type's <i>k</i>-th binder, as written, has a domain that is
+    /// visibly a proposition (<see cref="IsVisiblyAProposition"/>).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Two applications <c>c a₁ … aₙ</c> and <c>c b₁ … bₙ</c> of one constant at equivalent
+    /// universe levels, both well typed, are compared without comparing the pairs at the
+    /// set positions. If every other pair is equal, so are these: going from the left, the
+    /// arguments before position <i>k</i> are equal (compared, or equal by this same
+    /// argument), so the two instances of the <i>k</i>-th domain are equal, and they are one
+    /// proposition; <c>aₖ</c> and <c>bₖ</c> are then two proofs of it, which proof
+    /// irrelevance makes equal. The conclusion is the one the proof-irrelevance rule gives
+    /// for each such pair, without inferring the two types and comparing them.
+    /// </para>
+    /// <para>
+    /// The test is syntactic and one-sided. A position is marked only when the domain as
+    /// written in the constant's checked type is a proposition under every instantiation;
+    /// anything else, and every position past the binders that are written, is compared as
+    /// before.
+    /// </para>
+    /// </remarks>
+    internal ulong ProofArgumentMask(ExprId type)
+    {
+        ulong mask = 0;
+        ExprId cur = type;
+        for (int k = 0; k < 64 && _a.Kind(cur) == ExprKind.ForallE; k++)
+        {
+            if (IsVisiblyAProposition(_a.BindingDomain(cur), type, k)) mask |= 1UL << k;
+            cur = _a.BindingBody(cur);
+        }
+
+        return mask;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="domain"/>, the domain of binder <paramref name="outerCount"/>
+    /// of the telescope <paramref name="telescope"/>, is <c>∀ xs, h ys</c> where <c>h ys</c>
+    /// is a proposition by the declared type of <c>h</c> alone: <c>h</c> is a constant or a
+    /// variable bound by an earlier binder (of the telescope or among <c>xs</c>), its type as
+    /// written is exactly as many binders as there are <c>ys</c> followed by <c>Prop</c>.
+    /// </summary>
+    private bool IsVisiblyAProposition(ExprId domain, ExprId telescope, int outerCount)
+    {
+        ExprId body = domain;
+        int inner = 0;
+        while (_a.Kind(body) == ExprKind.ForallE)
+        {
+            body = _a.BindingBody(body);
+            inner++;
+        }
+
+        ExprId head = SpineHead(body, out int argCount);
+        switch (_a.Kind(head))
+        {
+            case ExprKind.Const:
+            {
+                ConstantInfo? c = FindConstant(_a.ConstName(head));
+                return c is not null && _a.ConstLevels(head).Length == c.LevelParams.Length
+                       && EndsInPropAfter(c.Type, argCount);
+            }
+
+            case ExprKind.BVar:
+            {
+                long index = _a.BVarIndex(head);
+                ExprId binders;
+                long position;
+                if (index < inner)
+                {
+                    // Bound among xs: the binder `inner - 1 - index` of the domain itself.
+                    binders = domain;
+                    position = inner - 1 - index;
+                }
+                else
+                {
+                    // Bound by an earlier binder of the telescope.
+                    binders = telescope;
+                    position = outerCount - 1 - (index - inner);
+                    if (position < 0) return false;
+                }
+
+                for (long i = 0; i < position; i++) binders = _a.BindingBody(binders);
+                return EndsInPropAfter(_a.BindingDomain(binders), argCount);
+            }
+
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether a type as written is exactly <paramref name="binders"/> binders and then
+    /// <c>Sort 0</c>.
+    /// </summary>
+    private bool EndsInPropAfter(ExprId type, int binders)
+    {
+        for (int i = 0; i < binders; i++)
+        {
+            if (_a.Kind(type) != ExprKind.ForallE) return false;
+            type = _a.BindingBody(type);
+        }
+
+        return _a.Kind(type) == ExprKind.Sort && _lv.IsZero(_a.SortLevel(type));
     }
 
     // ---- numerals --------------------------------------------------------
