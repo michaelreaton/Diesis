@@ -97,11 +97,11 @@ load average was between 20 and 250 during those days, so the times are upper bo
 Inputs are exports of Lean 4.36.0 libraries made with `lean4export` 3.1.0, built with the Lean
 Kernel Arena's own tooling and byte-identical to the exports the Arena publishes. The kernel
 measured is commit `27e5565`, on one thread, unless a line says otherwise; the pinned runs of
-12 and 13 December are of `2649334`, `024ca3c` and `2847a38`, as each line says. The record of how the numbers moved
+12 to 14 December are of `2649334`, `024ca3c`, `2847a38` and `a82d078`, as each line says. The record of how the numbers moved
 during the week, and why, is in [docs/performance.md](docs/performance.md) and
 [docs/findings.md](docs/findings.md).
 
-**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 1,013 passed, 0 failed, at `2847a38`.
+**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 1,074 passed, 0 failed, at `a82d078`.
 Among them, seeded random terms are put to the kernel and to the reference checker, about 5,800
 cases in the normal run; the two also agreed on every case at 20 times that size.
 
@@ -127,7 +127,7 @@ Diesis did neither on any test. How the row was obtained:
 
 - The 270 small tests were run at `2e000c7` through the Arena's own harness (`lka.py`), which gives
   each test its own time limit, again at `8ee409a` and at `b75b20b` with a flat limit of 180
-  seconds, at `27e5565` with a flat limit of 600 seconds, and at `ffe132f`, `2649334`, `024ca3c` and `2847a38` with a
+  seconds, at `27e5565` with a flat limit of 600 seconds, and at `ffe132f`, `2649334`, `024ca3c`, `2847a38` and `a82d078` with a
   flat limit of 900 seconds, each once on one thread and once with `DIESIS_JOBS=4`; every test ended with the same
   status each time.
 - The two tests Diesis does not finish are `corner-cases/eta-struct-major-no-whnf` and
@@ -214,6 +214,19 @@ on eight threads 364, 317, 348 and 280 seconds before and 329, 318, 323 and 272 
 thread a peak memory of 5.2 GiB where it was 6.7. The driver now runs the .NET server collector
 without dynamic adaptation and with a young generation of 32 MB a heap; on eight threads the
 small libraries use more memory for it (`cslib` 2.1 to 2.4 GiB in the speed work's runs).
+
+At `a82d078` (arguments that are proofs left out of argument comparisons, and for a check on
+several threads the file's lines decoded on a second thread) every library and `mathlib` were
+checked again here on 14 December, on one thread and on eight, and accepted with the same counts;
+`init` and `cslib` also with `DIESIS_PROOF_ARGUMENTS=0`. `mathlib` was run as pairs of `2847a38`
+and `a82d078` started together on separate processors and then exchanged, with a load average of
+87 to 127. On one processor: 1,096 and 1,083 seconds (850 and 846 of processor time) before, 976
+and 1,020 (762 and 776) after, with a peak of 5.1 GiB either way. On eight processors with eight
+threads: 553 and 428 seconds (1,074 and 976) before, 540 and 391 (975 and 901) after, with a peak
+of 5.2 GiB before and 5.4 to 5.5 after. That is about a tenth less processor time. On `mathlib`
+1,076,029 pairs of differing arguments were left uncompared. The speed work's own pairs on the
+same day: eight threads 220 and 225 seconds before, 182 and 200 after; one processor 849 and 859
+before, 756 and 784 after.
 
 Runs on several threads made before 12 December's correction were not confined: the restriction
 asked for (`AllowedCPUs` on a user unit) does not take effect on this machine, so their threads
@@ -314,19 +327,26 @@ has not had an independent review.
   merging, and have not had an independent review: checking on several threads; the comparison of
   arguments ahead of Lean's order of rules; a binder entered again keeping its variable;
   consecutive declarations keeping their terms and memos for one another; weak head reduction on
-  a closure machine; and applications, lambdas and lets checked against the expected type without
-  building the instantiated type. The last two replace the core of reduction and inference; the
-  lazy type checks were read in full during merging and the closure machine was not. Reading and
+  a closure machine; applications, lambdas and lets checked against the expected type without
+  building the instantiated type; arguments that are proofs left out of argument comparisons;
+  and the file's lines decoded on a second thread for a check on several. The closure machine and
+  the lazy type checks replace the core of reduction and inference; the lazy type checks were
+  read in full during merging and the closure machine was not. Leaving proofs uncompared is a
+  new way of finding two terms equal: it is sound by proof irrelevance when both terms are well
+  typed, which is why it is on only while a declaration's own type and value are checked, and it
+  can accept a file that Lean's kernel rejects for failing to find two types equal; no such file
+  is known. Reading and
   testing found four faults in these changes, all repaired: a file that must be rejected could
   run without end on several threads; a lookup in a frozen term table could miss a term; and two
-  tables were not emptied when a failed inductive declaration is withdrawn. Three of the changes
+  tables were not emptied when a failed inductive declaration is withdrawn. Four of the changes
   can be turned off (`DIESIS_EARLY_ARGUMENT_STEPS=0`, `DIESIS_SCOPEDLOCALS=0`,
-  `DIESIS_RUN_TERMS=0`); the closure machine and the lazy type checks cannot. Several measured
+  `DIESIS_RUN_TERMS=0`, `DIESIS_PROOF_ARGUMENTS=0`), and a check on one thread reads the file on
+  that thread; the closure machine and the lazy type checks cannot. Several measured
   numbers steer how much work is saved and bound nothing that can be checked: 131,072 steps of
   early comparison per declaration, 1,048,576 terms kept by a run of declarations, the ones
   behind `DIESIS_POLY_CACHE`, `DIESIS_FORK_CHUNK` and `DIESIS_FORK_RUN_TERMS`
-  ([docs/design.md](docs/design.md), section 5), and the collector's young generation of 32 MB a
-  heap.
+  ([docs/design.md](docs/design.md), section 5), the collector's young generation of 32 MB a
+  heap, and the eight batches of 4,096 lines between the two reading threads.
 - The reference checker has not re-checked a whole library. With `DIESIS_CROSSCHECK` it re-checks
   every admitted constant after the run; on `init`, `std`, `con-leche` and `reachability` no
   constant differed before the runs were stopped, and none of the runs finished: a single
@@ -340,7 +360,9 @@ has not had an independent review.
 - Nothing here was run on the Arena's runner or in its build environment.
 - Checking is single-threaded unless `--jobs N` is given, and the whole export is held in memory.
   With `--jobs` only the accepted verdict comes from the threads; anything else is checked again
-  on one (docs/design.md, section 11). Reading the file is single-threaded either way.
+  on one (docs/design.md, section 11). With `--jobs` a second thread splits the file into lines
+  and reads the numbers out of them; entering the records into the tables is one thread's work
+  either way.
 - Windows and macOS: the code is portable and CI is configured for all three systems, but the
   results above are from Linux only.
 - `.olean` files are not read. There is no NuGet package and no library API promise.
