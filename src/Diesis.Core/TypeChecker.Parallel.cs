@@ -462,6 +462,49 @@ public sealed partial class TypeChecker
 
     private void CheckRegisteredAsOfItsPlace(ConstantInfo info)
     {
+        if (UseValueChecker)
+        {
+            if (_runIdle) EndRun();
+            ViewAsOf(info.Order);
+            ValueChecker vc = GetValueChecker();
+            long prevFuel = vc.FuelBurned;
+            long prevPi = vc.ProofIrrelevanceChecks;
+            long prevShc = vc.SameHeadArgumentChecks;
+            long prevShe = vc.SameHeadArgumentsEqual;
+            long prevSha = vc.SameHeadArgumentsAbandoned;
+            long prevPnc = vc.ProofArgumentsNotCompared;
+            long prevRuns = vc.RunsOfDeclarations;
+            long prevCont = vc.DeclarationsContinuingARun;
+            try
+            {
+                vc.CheckDeclaration(
+                    info.Kind, info.Name, info.LevelParams, info.Type, info.Value,
+                    order: info.Order,
+                    visibleBelow: info.Order,
+                    builtinsMask: BuiltinsMaskAsOf(info.Order),
+                    checkState: _checkState,
+                    readableState: _readableState,
+                    cancellation: _cancellation,
+                    resourceBudget: _resourceBudget,
+                    nat: _nat,
+                    str: _str,
+                    natName: NatName,
+                    stringName: StringName);
+            }
+            finally
+            {
+                FuelBurned += vc.FuelBurned - prevFuel;
+                ProofIrrelevanceChecks += vc.ProofIrrelevanceChecks - prevPi;
+                SameHeadArgumentChecks += vc.SameHeadArgumentChecks - prevShc;
+                SameHeadArgumentsEqual += vc.SameHeadArgumentsEqual - prevShe;
+                SameHeadArgumentsAbandoned += vc.SameHeadArgumentsAbandoned - prevSha;
+                ProofArgumentsNotCompared += vc.ProofArgumentsNotCompared - prevPnc;
+                RunsOfDeclarations += vc.RunsOfDeclarations - prevRuns;
+                DeclarationsContinuingARun += vc.DeclarationsContinuingARun - prevCont;
+            }
+            return;
+        }
+
         if (!_isFork)
         {
             ViewAsOf(info.Order);
@@ -754,6 +797,25 @@ public sealed partial class TypeChecker
         _keptEpoch = _a.Epoch;
         _keptTop = 0;
 
+        if (spent._valueChecker is { } spentVc)
+        {
+            spent._valueChecker = null;
+            if (_lv.ReusedForkLevelsFrom(spent._lv))
+            {
+                spentVc.RebindForNextRound(this, _a, _lv);
+                spentVc.SessionValueBudget = ValueSessionBudget;
+                _valueChecker = spentVc;
+            }
+            else
+            {
+                ValueStore reused = spentVc.DetachStore();
+                _valueChecker = new ValueChecker(this, _env, _a, _lv, reused)
+                {
+                    SessionValueBudget = ValueSessionBudget,
+                };
+            }
+        }
+
         spent._spent = true;
         spent._forkedInFreeze = -1;
     }
@@ -809,6 +871,8 @@ public sealed partial class TypeChecker
         PolyCacheThreshold = parent.PolyCacheThreshold;
         UseScopedLocals = parent.UseScopedLocals;
         ForkRunTerms = parent.ForkRunTerms;
+        UseValueChecker = parent.UseValueChecker;
+        ValueSessionBudget = Math.Min(parent.ValueSessionBudget, ValueChecker.DefaultForkSessionValueBudget);
     }
 
     /// <summary>

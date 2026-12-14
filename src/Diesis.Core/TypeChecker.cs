@@ -1898,6 +1898,29 @@ public sealed partial class TypeChecker
     /// The only way anything enters the environment. It re-checks from scratch and never
     /// trusts its caller, including the export reader.
     /// </remarks>
+    private ValueChecker? _valueChecker;
+
+    /// <summary>
+    /// Whether ordinary declarations (axioms, definitions, theorems, opaques) and registered
+    /// parallel checks run through the interned value kernel (<see cref="ValueChecker"/>).
+    /// </summary>
+    public bool UseValueChecker { get; set; }
+
+    /// <summary>
+    /// Session retention budget (in interned values) for <see cref="ValueChecker"/> before
+    /// resetting its session in O(1). A cache sizing policy, not a checking ceiling.
+    /// </summary>
+    public int ValueSessionBudget { get; set; } = ValueChecker.DefaultSessionValueBudget;
+
+    private ValueChecker GetValueChecker()
+    {
+        if (_valueChecker is null)
+            _valueChecker = new ValueChecker(this, _env, _a, _lv) { SessionValueBudget = ValueSessionBudget };
+        else
+            _valueChecker.SessionValueBudget = ValueSessionBudget;
+        return _valueChecker;
+    }
+
     public ConstantInfo AddDeclaration(
         ConstantKind kind,
         NameId name,
@@ -1912,6 +1935,56 @@ public sealed partial class TypeChecker
 
         if (_env.Contains(name))
             throw new TypeCheckException($"Constant #{name.Value} is already declared.");
+
+        if (UseValueChecker
+            && kind is ConstantKind.Axiom or ConstantKind.Definition or ConstantKind.Theorem or ConstantKind.Opaque
+            && !IsReservedName(name)
+            && RollbackScratchPerDeclaration)
+        {
+            if (_runIdle) EndRun();
+            ValueChecker vc = GetValueChecker();
+            long prevFuel = vc.FuelBurned;
+            long prevPi = vc.ProofIrrelevanceChecks;
+            long prevShc = vc.SameHeadArgumentChecks;
+            long prevShe = vc.SameHeadArgumentsEqual;
+            long prevSha = vc.SameHeadArgumentsAbandoned;
+            long prevPnc = vc.ProofArgumentsNotCompared;
+            long prevRuns = vc.RunsOfDeclarations;
+            long prevCont = vc.DeclarationsContinuingARun;
+            try
+            {
+                vc.CheckDeclaration(
+                    kind, name, levelParams, type, value,
+                    order: _env.NextOrder,
+                    visibleBelow: int.MaxValue,
+                    builtinsMask: BuiltinsMaskAsOf(int.MaxValue),
+                    checkState: _checkState,
+                    readableState: _readableState,
+                    cancellation: _cancellation,
+                    resourceBudget: _resourceBudget,
+                    nat: _nat,
+                    str: _str,
+                    natName: NatName,
+                    stringName: StringName);
+            }
+            finally
+            {
+                FuelBurned += vc.FuelBurned - prevFuel;
+                ProofIrrelevanceChecks += vc.ProofIrrelevanceChecks - prevPi;
+                SameHeadArgumentChecks += vc.SameHeadArgumentChecks - prevShc;
+                SameHeadArgumentsEqual += vc.SameHeadArgumentsEqual - prevShe;
+                SameHeadArgumentsAbandoned += vc.SameHeadArgumentsAbandoned - prevSha;
+                ProofArgumentsNotCompared += vc.ProofArgumentsNotCompared - prevPnc;
+                RunsOfDeclarations += vc.RunsOfDeclarations - prevRuns;
+                DeclarationsContinuingARun += vc.DeclarationsContinuingARun - prevCont;
+            }
+
+            uint vcHeight = HeightFor(kind, reducibility, type, value, hintHeight);
+            var vcInfo = new ConstantInfo(kind, name, levelParams, type, value, reducibility, vcHeight);
+            _env.Add(vcInfo);
+            InvalidateEnvironmentCaches();
+            return vcInfo;
+        }
 
         CheckNoDuplicateLevelParams(levelParams);
         CheckLevelParamsDeclared(levelParams, type);

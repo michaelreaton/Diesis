@@ -1,0 +1,972 @@
+using System;
+using System.Buffers;
+using System.Runtime.CompilerServices;
+
+namespace Diesis;
+
+internal sealed partial class ValueChecker
+{
+    // ---- environment trimming --------------------------------------------
+
+    private uint TrimEnv(uint envId, ExprId expr)
+    {
+        if (envId == ValueStore.EmptyEnv) return ValueStore.EmptyEnv;
+        uint loose = _a.LooseBVars(expr);
+        if (loose == 0) return ValueStore.EmptyEnv;
+
+        uint support = _a.SupportMask(expr);
+        if ((support & ExprArena.SupportWideBit) != 0 || loose > 31)
+            return envId;
+
+        return TrimEnvByMask(envId, (int)loose, support);
+    }
+
+    private uint TrimEnvForBinderBody(uint envId, ExprId bodyExpr)
+    {
+        if (envId == ValueStore.EmptyEnv) return ValueStore.EmptyEnv;
+        uint loose = _a.LooseBVars(bodyExpr);
+        if (loose <= 1) return ValueStore.EmptyEnv;
+
+        uint bodySupport = _a.SupportMask(bodyExpr);
+        uint envSupport = ((bodySupport & ~ExprArena.SupportWideBit) >> 1) | (bodySupport & ExprArena.SupportWideBit);
+        uint needed = loose - 1;
+        if ((envSupport & ExprArena.SupportWideBit) != 0 || needed > 31)
+            return envId;
+
+        return TrimEnvByMask(envId, (int)needed, envSupport);
+    }
+
+    private uint TrimEnvByMask(uint envId, int needed, uint mask)
+    {
+        Span<uint> slots = stackalloc uint[needed];
+        int lastUsed = -1;
+        uint cur = envId;
+        int idx = 0;
+        while (idx < needed)
+        {
+            ref readonly EnvNode n = ref _store.Envs[cur];
+            if (!n.IsFrame)
+            {
+                if (((mask >> idx) & 1u) != 0)
+                {
+                    slots[idx] = n.B;
+                    lastUsed = idx;
+                }
+                else
+                {
+                    slots[idx] = ValueStore.DummyVal;
+                }
+                idx++;
+                cur = n.A;
+            }
+            else
+            {
+                int avail = (int)n.B;
+                int start = (int)n.A;
+                int rem = needed - idx;
+                if (rem > avail)
+                    throw new TypeCheckException($"Loose bound variable #{idx + avail}.");
+                for (int k = 0; k < rem; k++)
+                {
+                    if (((mask >> (idx + k)) & 1u) != 0)
+                    {
+                        slots[idx + k] = _store.EnvPool[start + k];
+                        lastUsed = idx + k;
+                    }
+                    else
+                    {
+                        slots[idx + k] = ValueStore.DummyVal;
+                    }
+                }
+                break;
+            }
+        }
+
+        if (lastUsed < 0) return ValueStore.EmptyEnv;
+        return _store.EnvFrame(slots[..(lastUsed + 1)]);
+    }
+
+    /// <summary>
+    /// Materializes a reversed stack argument slice (<c>revEnv[revEnv.Length - 1 - k] == BVar(k)</c>)
+    /// into a trimmed <see cref="ValueStore.EnvFrame"/> containing only the slots <paramref name="expr"/> reads.
+    /// </summary>
+    private uint MaterializeRevEnv(ReadOnlySpan<uint> revEnv, ExprId expr)
+    {
+        int n = revEnv.Length;
+        if (n == 0) return ValueStore.EmptyEnv;
+        uint loose = _a.LooseBVars(expr);
+        if (loose == 0) return ValueStore.EmptyEnv;
+        if (loose > (uint)n)
+            throw new TypeCheckException($"Loose bound variable #{n}.");
+
+        uint support = _a.SupportMask(expr);
+        bool wide = (support & ExprArena.SupportWideBit) != 0 || loose > 31;
+        int count = (int)loose;
+        uint[]? rented = count <= 64 ? null : ArrayPool<uint>.Shared.Rent(count);
+        Span<uint> slots = rented is null ? stackalloc uint[count] : rented.AsSpan(0, count);
+        try
+        {
+            int lastUsed = -1;
+            for (int k = 0; k < count; k++)
+            {
+                if (wide || ((support >> k) & 1u) != 0)
+                {
+                    slots[k] = revEnv[n - 1 - k];
+                    lastUsed = k;
+                }
+                else
+                {
+                    slots[k] = ValueStore.DummyVal;
+                }
+            }
+            return lastUsed < 0 ? ValueStore.EmptyEnv : _store.EnvFrame(slots[..(lastUsed + 1)]);
+        }
+        finally
+        {
+            if (rented is not null) ArrayPool<uint>.Shared.Return(rented);
+        }
+    }
+
+    // ---- universe level evaluation ---------------------------------------
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private LevelId EvalLevel(LevelId level, uint subId)
+    {
+        if (subId == ValueStore.EmptySub || !_lv.HasParam(level))
+            return level;
+        return EvalLevelSlow(level, subId);
+    }
+
+    private LevelId EvalLevelSlow(LevelId level, uint subId)
+    {
+        if (_store.TryGetLevelSubst(subId, level, out LevelId cached))
+            return cached;
+
+        ref readonly LevelSubNode sub = ref _store.Subs[subId];
+        LevelId res = _lv.InstantiateParams(level, sub.Params, _store.LevelListSpan(sub.LevelListId));
+        _store.PutLevelSubst(subId, level, res);
+        return res;
+    }
+
+    private uint EvalConstLevelList(ExprId constExpr, uint subId)
+    {
+        uint srcListId = _a.ConstLevelsId(constExpr);
+        if (srcListId == 0) return ValueStore.EmptyLevelList;
+
+        if (subId == ValueStore.EmptySub)
+        {
+            if (_store.TryGetIdentLevelList(srcListId, out uint identCached))
+                return identCached;
+            uint identId = _store.InternLevelList(_a.ConstLevels(constExpr));
+            _store.PutIdentLevelList(srcListId, identId);
+            return identId;
+        }
+
+        if (_store.TryGetLevelListSubst(subId, srcListId, out uint cached))
+            return cached;
+
+        ReadOnlySpan<LevelId> src = _a.ConstLevels(constExpr);
+        int len = src.Length;
+        if (len == 1)
+        {
+            LevelId mapped = EvalLevel(src[0], subId);
+            ReadOnlySpan<LevelId> single = new ReadOnlySpan<LevelId>(in mapped);
+            uint dstId = _store.InternLevelList(single);
+            _store.PutLevelListSubst(subId, srcListId, dstId);
+            return dstId;
+        }
+        LevelId[]? rented = len <= 16 ? null : ArrayPool<LevelId>.Shared.Rent(len);
+        Span<LevelId> dst = rented is null ? stackalloc LevelId[len] : rented.AsSpan(0, len);
+        try
+        {
+            for (int i = 0; i < len; i++)
+                dst[i] = EvalLevel(src[i], subId);
+
+            uint dstId = _store.InternLevelList(dst);
+            _store.PutLevelListSubst(subId, srcListId, dstId);
+            return dstId;
+        }
+        finally
+        {
+            if (rented is not null) ArrayPool<LevelId>.Shared.Return(rented);
+        }
+    }
+
+    /// <summary>
+    /// Pure read-only structural pattern match: returns true only when
+    /// <c>EvalRev(pattern, revEnv, subId)</c> is provably the exact same <c>ValId</c> as
+    /// <paramref name="actualVal"/>, without allocating any values or probing any intern table.
+    /// </summary>
+    private bool MatchesValRev(uint actualVal, ExprId pattern, ReadOnlySpan<uint> revEnv, uint subId)
+    {
+        ref readonly Node pn = ref _a[pattern];
+        switch (pn.Tag)
+        {
+            case ExprKind.BVar:
+            {
+                uint idx = pn.A;
+                return idx < (uint)revEnv.Length && actualVal == revEnv[revEnv.Length - 1 - (int)idx];
+            }
+
+            case ExprKind.Sort:
+            {
+                ref readonly ValNode vn = ref _store.Nodes[actualVal];
+                if (vn.Kind != ValKind.Sort) return false;
+                LevelId mapped = EvalLevel(new LevelId((int)pn.A), subId);
+                return vn.A == (uint)mapped.Value;
+            }
+
+            case ExprKind.Const:
+            {
+                ref readonly ValNode vn = ref _store.Nodes[actualVal];
+                if (vn.Kind != ValKind.NeuConst || vn.A != pn.A) return false;
+                uint srcListId = pn.B;
+                if (srcListId == 0) return vn.B == ValueStore.EmptyLevelList;
+                ReadOnlySpan<LevelId> src = _a.ConstLevels(pattern);
+                ReadOnlySpan<LevelId> dst = _store.LevelListSpan(vn.B);
+                if (src.Length != dst.Length) return false;
+                if (subId == ValueStore.EmptySub)
+                {
+                    for (int i = 0; i < src.Length; i++)
+                        if (src[i] != dst[i]) return false;
+                    return true;
+                }
+                for (int i = 0; i < src.Length; i++)
+                    if (EvalLevel(src[i], subId) != dst[i]) return false;
+                return true;
+            }
+
+            case ExprKind.App:
+            {
+                ref readonly ValNode vn = ref _store.Nodes[actualVal];
+                if (vn.Kind != ValKind.NeuApp) return false;
+                int spineStart = (int)vn.B;
+                int pos = (int)vn.C;
+                ExprId walk = pattern;
+                while (true)
+                {
+                    ref readonly Node wn = ref _a[walk];
+                    if (wn.Tag != ExprKind.App) break;
+                    if (pos == 0) return false;
+                    pos--;
+                    if (!MatchesValRev(_store.SpinePool[spineStart + pos], new ExprId(wn.B), revEnv, subId))
+                        return false;
+                    walk = new ExprId(wn.A);
+                }
+                if (pos != 0) return false;
+                return MatchesValRev(vn.A, walk, revEnv, subId);
+            }
+
+            case ExprKind.Proj:
+            {
+                ref readonly ValNode vn = ref _store.Nodes[actualVal];
+                if (vn.Kind != ValKind.NeuProj || vn.A != pn.A || vn.B != pn.B) return false;
+                return MatchesValRev(vn.C, new ExprId(pn.C), revEnv, subId);
+            }
+
+            case ExprKind.ForallE:
+            {
+                ref readonly ValNode vn = ref _store.Nodes[actualVal];
+                if (vn.Kind != ValKind.ForallConst) return false;
+                ExprId bodyExpr = new ExprId(pn.B);
+                if (_a.LooseBVars(bodyExpr) != 0) return false;
+                return MatchesValRev(vn.A, new ExprId(pn.A), revEnv, subId)
+                    && MatchesValRev(vn.B, bodyExpr, ReadOnlySpan<uint>.Empty, subId);
+            }
+
+            default:
+                return false;
+        }
+    }
+
+    // ---- eager term evaluation into interned values ----------------------
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint NextRevEpoch()
+    {
+        uint ep = ++_revEpoch;
+        if (ep == 0)
+        {
+            Array.Clear(_revMemo);
+            ep = _revEpoch = 1;
+        }
+        return ep;
+    }
+
+    /// <summary>
+    /// Fast evaluation against a reversed stack argument slice (<c>revEnv[revEnv.Length - 1 - k] == BVar(k)</c>)
+    /// without allocating any <see cref="EnvNode"/> for leaves, applications, or projections,
+    /// using an L1-resident memo stamped by <paramref name="revEpoch"/> to preserve DAG sharing.
+    /// </summary>
+    private uint EvalRev(ExprId expr, ReadOnlySpan<uint> revEnv, uint subId, uint revEpoch)
+    {
+        ref readonly Node node = ref _a[expr];
+        if (node.LooseBVars == 0)
+            return Eval(expr, ValueStore.EmptyEnv, subId);
+
+        switch (node.Tag)
+        {
+            case ExprKind.BVar:
+            {
+                uint idx = node.A;
+                if (idx >= (uint)revEnv.Length)
+                    throw new TypeCheckException($"Loose bound variable #{idx}.");
+                return revEnv[revEnv.Length - 1 - (int)idx];
+            }
+
+            case ExprKind.App:
+            {
+                uint rLen = (uint)revEnv.Length;
+                int slot = unchecked((int)(((expr.Value * 0x9E3779B1u) ^ (rLen * 0x85EBCA77u)) & RevMemoMask));
+                ref RevMemoSlot ms = ref _revMemo[slot];
+                if (ms.Epoch == revEpoch && ms.ExprId == expr.Value && ms.Len == rLen)
+                    return ms.Val;
+
+                ExprId fnExpr = new ExprId(node.A);
+                uint res;
+                if (_a.Kind(fnExpr) != ExprKind.App)
+                {
+                    uint headVal = EvalRev(fnExpr, revEnv, subId, revEpoch);
+                    ExprId arg0Expr = new ExprId(node.B);
+                    if (_store.Nodes[headVal].Kind == ValKind.Lam)
+                    {
+                        Burn();
+                        ref readonly ValNode lam = ref _store.Nodes[headVal];
+                        ExprId bodyExpr = _a.BindingBody(new ExprId(lam.A));
+                        uint lamEnv = lam.B;
+                        uint lamSub = lam.C;
+                        uint arg0Val = _a.UsesBVar0(bodyExpr)
+                            ? EvalRev(arg0Expr, revEnv, subId, revEpoch)
+                            : ValueStore.DummyVal;
+                        res = Eval(bodyExpr, _store.EnvPush(lamEnv, arg0Val), lamSub);
+                    }
+                    else
+                    {
+                        uint arg0Val = EvalRev(arg0Expr, revEnv, subId, revEpoch);
+                        res = _store.MkApp1(headVal, arg0Val);
+                    }
+                }
+                else
+                {
+                    res = EvalRevAppMulti(expr, fnExpr, revEnv, subId, revEpoch);
+                }
+
+                ms = ref _revMemo[slot];
+                ms.Epoch = revEpoch;
+                ms.ExprId = expr.Value;
+                ms.Len = rLen;
+                ms.Val = res;
+                return res;
+            }
+
+            case ExprKind.Proj:
+            {
+                uint rLen = (uint)revEnv.Length;
+                int slot = unchecked((int)(((expr.Value * 0x9E3779B1u) ^ (rLen * 0x85EBCA77u)) & RevMemoMask));
+                ref RevMemoSlot ms = ref _revMemo[slot];
+                if (ms.Epoch == revEpoch && ms.ExprId == expr.Value && ms.Len == rLen)
+                    return ms.Val;
+
+                uint target = EvalRev(new ExprId(node.C), revEnv, subId, revEpoch);
+                uint res = _store.MkProj(new NameId((int)node.A), node.B, target);
+                ms = ref _revMemo[slot];
+                ms.Epoch = revEpoch;
+                ms.ExprId = expr.Value;
+                ms.Len = rLen;
+                ms.Val = res;
+                return res;
+            }
+
+            case ExprKind.ForallE:
+            {
+                ExprId bodyExpr = new ExprId(node.B);
+                if (_a.LooseBVars(bodyExpr) == 0)
+                {
+                    uint domVal = EvalRev(new ExprId(node.A), revEnv, subId, revEpoch);
+                    uint codVal = Eval(bodyExpr, ValueStore.EmptyEnv, subId);
+                    return _store.MkForallConst(domVal, codVal);
+                }
+                uint envId = MaterializeRevEnv(revEnv, expr);
+                return Eval(expr, envId, subId);
+            }
+
+            default:
+            {
+                uint envId = MaterializeRevEnv(revEnv, expr);
+                return Eval(expr, envId, subId);
+            }
+        }
+    }
+
+    private uint EvalRevAppMulti(ExprId expr, ExprId fnExpr, ReadOnlySpan<uint> revEnv, uint subId, uint revEpoch)
+    {
+        Span<ExprId> revBuf = stackalloc ExprId[32];
+        revBuf[31] = _a.AppArg(expr);
+        ref readonly Node fnNode = ref _a[fnExpr];
+        revBuf[30] = new ExprId(fnNode.B);
+        int start = 30;
+        ExprId cur = new ExprId(fnNode.A);
+        while (true)
+        {
+            ref readonly Node cn = ref _a[cur];
+            if (cn.Tag != ExprKind.App) break;
+            if (start == 0)
+            {
+                int count = 33;
+                ExprId walk = new ExprId(cn.A);
+                while (_a.Kind(walk) == ExprKind.App)
+                {
+                    count++;
+                    walk = _a.AppFn(walk);
+                }
+                return EvalRevAppLarge(expr, walk, count, revEnv, subId, revEpoch);
+            }
+            revBuf[--start] = new ExprId(cn.B);
+            cur = new ExprId(cn.A);
+        }
+
+        ReadOnlySpan<ExprId> argExprs = revBuf[start..];
+        int argCount = argExprs.Length;
+        Span<uint> argVals = stackalloc uint[argCount];
+
+        uint headVal = EvalRev(cur, revEnv, subId, revEpoch);
+        int pos = 0;
+        while (pos < argCount && _store.Nodes[headVal].Kind == ValKind.Lam)
+        {
+            ref readonly ValNode lam = ref _store.Nodes[headVal];
+            ExprId lamExpr = new ExprId(lam.A);
+            uint curEnv = lam.B;
+            uint lamSub = lam.C;
+            while (pos < argCount)
+            {
+                ref readonly Node ln = ref _a[lamExpr];
+                if (ln.Tag != ExprKind.Lam) break;
+                Burn();
+                ExprId bodyExpr = new ExprId(ln.B);
+                uint argVal = _a.UsesBVar0(bodyExpr)
+                    ? EvalRev(argExprs[pos], revEnv, subId, revEpoch)
+                    : ValueStore.DummyVal;
+                pos++;
+                curEnv = _store.EnvPush(curEnv, argVal);
+                lamExpr = bodyExpr;
+            }
+            headVal = Eval(lamExpr, curEnv, lamSub);
+        }
+
+        if (pos == argCount) return headVal;
+        int rem = argCount - pos;
+        if (rem == 1)
+            return _store.MkApp1(headVal, EvalRev(argExprs[pos], revEnv, subId, revEpoch));
+        if (rem == 2)
+            return _store.MkApp2(headVal,
+                EvalRev(argExprs[pos], revEnv, subId, revEpoch),
+                EvalRev(argExprs[pos + 1], revEnv, subId, revEpoch));
+        for (int i = 0; i < rem; i++)
+            argVals[i] = EvalRev(argExprs[pos + i], revEnv, subId, revEpoch);
+        return _store.MkApp(headVal, argVals[..rem]);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalRevAppLarge(ExprId expr, ExprId cur, int count, ReadOnlySpan<uint> revEnv, uint subId, uint revEpoch)
+    {
+        ExprId[] rentedExprs = ArrayPool<ExprId>.Shared.Rent(count);
+        uint[] rentedVals = ArrayPool<uint>.Shared.Rent(count);
+        try
+        {
+            Span<ExprId> argExprs = rentedExprs.AsSpan(0, count);
+            Span<uint> argVals = rentedVals.AsSpan(0, count);
+            ExprId walk = expr;
+            for (int i = count - 1; i >= 0; i--)
+            {
+                ref readonly Node wn = ref _a[walk];
+                argExprs[i] = new ExprId(wn.B);
+                walk = new ExprId(wn.A);
+            }
+
+            uint headVal = EvalRev(cur, revEnv, subId, revEpoch);
+            int pos = 0;
+            while (pos < count && _store.Nodes[headVal].Kind == ValKind.Lam)
+            {
+                ref readonly ValNode lam = ref _store.Nodes[headVal];
+                ExprId lamExpr = new ExprId(lam.A);
+                uint curEnv = lam.B;
+                uint lamSub = lam.C;
+                while (pos < count)
+                {
+                    ref readonly Node ln = ref _a[lamExpr];
+                    if (ln.Tag != ExprKind.Lam) break;
+                    Burn();
+                    ExprId bodyExpr = new ExprId(ln.B);
+                    uint argVal = _a.UsesBVar0(bodyExpr)
+                        ? EvalRev(argExprs[pos], revEnv, subId, revEpoch)
+                        : ValueStore.DummyVal;
+                    pos++;
+                    curEnv = _store.EnvPush(curEnv, argVal);
+                    lamExpr = bodyExpr;
+                }
+                headVal = Eval(lamExpr, curEnv, lamSub);
+            }
+
+            if (pos == count) return headVal;
+            int rem = count - pos;
+            for (int i = 0; i < rem; i++)
+                argVals[i] = EvalRev(argExprs[pos + i], revEnv, subId, revEpoch);
+            return _store.MkApp(headVal, argVals[..rem]);
+        }
+        finally
+        {
+            ArrayPool<ExprId>.Shared.Return(rentedExprs);
+            ArrayPool<uint>.Shared.Return(rentedVals);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint Eval(ExprId expr, uint envId, uint subId)
+    {
+        ref readonly Node node = ref _a[expr];
+        switch (node.Tag)
+        {
+            case ExprKind.BVar:
+                return _store.EnvLookup(envId, node.A);
+
+            case ExprKind.Sort:
+                return _store.MkSort(EvalLevel(new LevelId((int)node.A), subId));
+
+            case ExprKind.Const:
+            {
+                if (node.B == 0) return _store.MkConstMono(new NameId((int)node.A));
+                uint listId = EvalConstLevelList(expr, subId);
+                return _store.MkConst(new NameId((int)node.A), listId);
+            }
+
+            case ExprKind.Lit:
+                return _store.MkLiteral(_a.Literal(expr));
+
+            case ExprKind.MVar:
+                return _store.MkMVar(node.A);
+
+            case ExprKind.Lam:
+            {
+                uint trimmed = TrimEnv(envId, expr);
+                uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+                return _store.MkLam(expr, trimmed, effSub);
+            }
+
+            default:
+                return EvalCompound(expr, envId, subId);
+        }
+    }
+
+    private uint EvalCompound(ExprId expr, uint envId, uint subId)
+    {
+        if (++_evalDepth > 256)
+        {
+            if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            {
+                _evalDepth--;
+                if (_earlyDeadline != long.MaxValue) throw EarlyAbandoned.Instance;
+                throw new BudgetExceededException(
+                    "The type checker ran out of stack space: the recursion is too deep for this thread.");
+            }
+        }
+        try
+        {
+            while (true)
+            {
+                ref readonly Node node = ref _a[expr];
+                switch (node.Tag)
+                {
+                    case ExprKind.BVar:
+                        return _store.EnvLookup(envId, node.A);
+
+                    case ExprKind.Sort:
+                        return _store.MkSort(EvalLevel(new LevelId((int)node.A), subId));
+
+                    case ExprKind.Const:
+                    {
+                        if (node.B == 0) return _store.MkConstMono(new NameId((int)node.A));
+                        uint listId = EvalConstLevelList(expr, subId);
+                        return _store.MkConst(new NameId((int)node.A), listId);
+                    }
+
+                    case ExprKind.Lit:
+                        return _store.MkLiteral(_a.Literal(expr));
+
+                    case ExprKind.MVar:
+                        return _store.MkMVar(node.A);
+
+                    case ExprKind.Lam:
+                    {
+                        uint trimmed = TrimEnv(envId, expr);
+                        uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+                        return _store.MkLam(expr, trimmed, effSub);
+                    }
+
+                    case ExprKind.ForallE:
+                    {
+                        bool closed = node.LooseBVars == 0;
+                        uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+                        if (closed)
+                        {
+                            if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
+                        }
+                        else if (_store.TryGetEvalOpen(expr, envId, effSub, _a.SupportMask(expr), out uint cachedOpen))
+                        {
+                            return cachedOpen;
+                        }
+
+                        uint domVal = Eval(new ExprId(node.A), envId, subId);
+                        ExprId bodyExpr = new ExprId(node.B);
+                        uint result;
+                        if (!_a.UsesBVar0(bodyExpr))
+                        {
+                            uint codVal = Eval(bodyExpr, _store.EnvPush(envId, ValueStore.DummyVal), subId);
+                            result = _store.MkForallConst(domVal, codVal);
+                        }
+                        else
+                        {
+                            uint bodyEnv = TrimEnvForBinderBody(envId, bodyExpr);
+                            uint bodySub = (_a.Flags(bodyExpr) & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+                            result = _store.MkForall(domVal, bodyExpr, bodyEnv, bodySub);
+                        }
+
+                        if (closed) _store.PutEvalClosed(expr, effSub, result);
+                        else _store.PutEvalOpen(expr, envId, effSub, result);
+                        return result;
+                    }
+
+                    case ExprKind.LetE:
+                    {
+                        uint val = Eval(new ExprId(node.B), envId, subId);
+                        envId = _store.EnvPush(envId, val);
+                        expr = new ExprId(node.C);
+                        continue;
+                    }
+
+                    case ExprKind.Proj:
+                    {
+                        bool closed = node.LooseBVars == 0;
+                        uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+                        if (closed)
+                        {
+                            if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
+                        }
+                        else if (_store.TryGetEvalOpen(expr, envId, effSub, _a.SupportMask(expr), out uint cachedOpen))
+                        {
+                            return cachedOpen;
+                        }
+
+                        uint target = Eval(new ExprId(node.C), envId, subId);
+                        uint res = _store.MkProj(new NameId((int)node.A), node.B, target);
+                        if (closed) _store.PutEvalClosed(expr, effSub, res);
+                        else _store.PutEvalOpen(expr, envId, effSub, res);
+                        return res;
+                    }
+
+                    case ExprKind.App:
+                        return EvalApp(expr, envId, subId);
+
+                    default:
+                        throw new TypeCheckException($"Cannot evaluate expression kind {node.Tag}.");
+                }
+            }
+        }
+        finally
+        {
+            _evalDepth--;
+        }
+    }
+
+    private uint EvalApp(ExprId expr, uint envId, uint subId)
+    {
+        ref readonly Node rootNode = ref _a[expr];
+        bool closed = rootNode.LooseBVars == 0;
+        uint effSub = (rootNode.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+        if (closed)
+        {
+            if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
+        }
+        else if (_store.TryGetEvalOpen(expr, envId, effSub, _a.SupportMask(expr), out uint cachedOpen))
+        {
+            return cachedOpen;
+        }
+
+        ExprId fnExpr = new ExprId(rootNode.A);
+        uint result;
+        if (_a.Kind(fnExpr) != ExprKind.App)
+        {
+            uint headVal = Eval(fnExpr, envId, subId);
+            ExprId arg0Expr = new ExprId(rootNode.B);
+            if (_store.Nodes[headVal].Kind == ValKind.Lam)
+            {
+                Burn();
+                ref readonly ValNode lam = ref _store.Nodes[headVal];
+                ExprId bodyExpr = _a.BindingBody(new ExprId(lam.A));
+                uint lamEnv = lam.B;
+                uint lamSub = lam.C;
+                uint arg0Val = _a.UsesBVar0(bodyExpr) ? Eval(arg0Expr, envId, subId) : ValueStore.DummyVal;
+                result = Eval(bodyExpr, _store.EnvPush(lamEnv, arg0Val), lamSub);
+            }
+            else
+            {
+                uint arg0Val = Eval(arg0Expr, envId, subId);
+                result = _store.MkApp1(headVal, arg0Val);
+            }
+        }
+        else
+        {
+            result = EvalAppMulti(expr, fnExpr, envId, subId);
+        }
+
+        if (closed) _store.PutEvalClosed(expr, effSub, result);
+        else _store.PutEvalOpen(expr, envId, effSub, result);
+        return result;
+    }
+
+    private uint EvalAppMulti(ExprId expr, ExprId fnExpr, uint envId, uint subId)
+    {
+        Span<ExprId> revBuf = stackalloc ExprId[32];
+        revBuf[31] = _a.AppArg(expr);
+        ref readonly Node fnNode = ref _a[fnExpr];
+        revBuf[30] = new ExprId(fnNode.B);
+        int start = 30;
+        ExprId cur = new ExprId(fnNode.A);
+        while (true)
+        {
+            ref readonly Node cn = ref _a[cur];
+            if (cn.Tag != ExprKind.App) break;
+            if (start == 0)
+            {
+                int count = 33;
+                ExprId walk = new ExprId(cn.A);
+                while (_a.Kind(walk) == ExprKind.App)
+                {
+                    count++;
+                    walk = _a.AppFn(walk);
+                }
+                return EvalAppLarge(expr, walk, count, envId, subId);
+            }
+            revBuf[--start] = new ExprId(cn.B);
+            cur = new ExprId(cn.A);
+        }
+
+        ReadOnlySpan<ExprId> argExprs = revBuf[start..];
+        int argCount = argExprs.Length;
+        Span<uint> argVals = stackalloc uint[argCount];
+
+        uint headVal = Eval(cur, envId, subId);
+        int pos = 0;
+
+        while (pos < argCount && _store.Nodes[headVal].Kind == ValKind.Lam)
+        {
+            ref readonly ValNode lam = ref _store.Nodes[headVal];
+            ExprId lamExpr = new ExprId(lam.A);
+            uint curEnv = lam.B;
+            uint lamSub = lam.C;
+            while (pos < argCount)
+            {
+                ref readonly Node ln = ref _a[lamExpr];
+                if (ln.Tag != ExprKind.Lam) break;
+                Burn();
+                ExprId bodyExpr = new ExprId(ln.B);
+                uint argVal = _a.UsesBVar0(bodyExpr)
+                    ? Eval(argExprs[pos], envId, subId)
+                    : ValueStore.DummyVal;
+                pos++;
+                curEnv = _store.EnvPush(curEnv, argVal);
+                lamExpr = bodyExpr;
+            }
+            headVal = Eval(lamExpr, curEnv, lamSub);
+        }
+
+        if (pos == argCount) return headVal;
+        int rem = argCount - pos;
+        if (rem == 1) return _store.MkApp1(headVal, Eval(argExprs[pos], envId, subId));
+        if (rem == 2) return _store.MkApp2(headVal, Eval(argExprs[pos], envId, subId), Eval(argExprs[pos + 1], envId, subId));
+        for (int i = 0; i < rem; i++)
+            argVals[i] = Eval(argExprs[pos + i], envId, subId);
+        return _store.MkApp(headVal, argVals[..rem]);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalAppLarge(ExprId expr, ExprId cur, int count, uint envId, uint subId)
+    {
+        ExprId[] rentedExprs = ArrayPool<ExprId>.Shared.Rent(count);
+        uint[] rentedVals = ArrayPool<uint>.Shared.Rent(count);
+        try
+        {
+            Span<ExprId> argExprs = rentedExprs.AsSpan(0, count);
+            Span<uint> argVals = rentedVals.AsSpan(0, count);
+            ExprId walk = expr;
+            for (int i = count - 1; i >= 0; i--)
+            {
+                ref readonly Node wn = ref _a[walk];
+                argExprs[i] = new ExprId(wn.B);
+                walk = new ExprId(wn.A);
+            }
+
+            uint headVal = Eval(cur, envId, subId);
+            int pos = 0;
+
+            while (pos < count && _store.Nodes[headVal].Kind == ValKind.Lam)
+            {
+                ref readonly ValNode lam = ref _store.Nodes[headVal];
+                ExprId lamExpr = new ExprId(lam.A);
+                uint curEnv = lam.B;
+                uint lamSub = lam.C;
+                while (pos < count)
+                {
+                    ref readonly Node ln = ref _a[lamExpr];
+                    if (ln.Tag != ExprKind.Lam) break;
+                    Burn();
+                    ExprId bodyExpr = new ExprId(ln.B);
+                    uint argVal = _a.UsesBVar0(bodyExpr)
+                        ? Eval(argExprs[pos], envId, subId)
+                        : ValueStore.DummyVal;
+                    pos++;
+                    curEnv = _store.EnvPush(curEnv, argVal);
+                    lamExpr = bodyExpr;
+                }
+                headVal = Eval(lamExpr, curEnv, lamSub);
+            }
+
+            if (pos == count) return headVal;
+            int rem = count - pos;
+            for (int i = 0; i < rem; i++)
+                argVals[i] = Eval(argExprs[pos + i], envId, subId);
+            return _store.MkApp(headVal, argVals[..rem]);
+        }
+        finally
+        {
+            ArrayPool<ExprId>.Shared.Return(rentedExprs);
+            ArrayPool<uint>.Shared.Return(rentedVals);
+        }
+    }
+
+    // ---- value application & binder instantiation ------------------------
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint Apply1(uint fnVal, uint argVal)
+    {
+        ref readonly ValNode n = ref _store.Nodes[fnVal];
+        if (n.Kind == ValKind.Lam)
+        {
+            ExprId bodyExpr = _a.BindingBody(new ExprId(n.A));
+            uint lamEnv = n.B;
+            uint lamSub = n.C;
+            uint bound = _a.UsesBVar0(bodyExpr) ? argVal : ValueStore.DummyVal;
+            return Eval(bodyExpr, _store.EnvPush(lamEnv, bound), lamSub);
+        }
+
+        return _store.MkApp1(fnVal, argVal);
+    }
+
+    private uint ApplyMany(uint fnVal, ReadOnlySpan<uint> args)
+    {
+        if (args.Length == 0) return fnVal;
+
+        int pos = 0;
+        while (pos < args.Length && _store.Nodes[fnVal].Kind == ValKind.Lam)
+        {
+            ref readonly ValNode lam = ref _store.Nodes[fnVal];
+            ExprId lamExpr = new ExprId(lam.A);
+            uint curEnv = lam.B;
+            uint lamSub = lam.C;
+            while (pos < args.Length)
+            {
+                ref readonly Node ln = ref _a[lamExpr];
+                if (ln.Tag != ExprKind.Lam) break;
+                ExprId bodyExpr = new ExprId(ln.B);
+                uint bound = _a.UsesBVar0(bodyExpr) ? args[pos] : ValueStore.DummyVal;
+                pos++;
+                curEnv = _store.EnvPush(curEnv, bound);
+                lamExpr = bodyExpr;
+            }
+            fnVal = Eval(lamExpr, curEnv, lamSub);
+        }
+
+        if (pos == args.Length) return fnVal;
+        int rem = args.Length - pos;
+        if (rem == 1) return _store.MkApp1(fnVal, args[pos]);
+        if (rem == 2) return _store.MkApp2(fnVal, args[pos], args[pos + 1]);
+        return _store.MkApp(fnVal, args[pos..]);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint ForceLamDomain(uint lamValId)
+    {
+        uint cached = _store.Nodes[lamValId].D;
+        if (cached != 0) return cached - 1;
+        return ForceLamDomainSlow(lamValId);
+    }
+
+    private uint ForceLamDomainSlow(uint lamValId)
+    {
+        ref readonly ValNode lam = ref _store.Nodes[lamValId];
+        ExprId domExpr = _a.BindingDomain(new ExprId(lam.A));
+        uint lamEnv = lam.B;
+        uint lamSub = lam.C;
+        uint domVal = Eval(domExpr, lamEnv, lamSub);
+        _store.Nodes[lamValId].D = domVal + 1;
+        return domVal;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsForallKind(ValKind k)
+        => k is ValKind.Forall or ValKind.ForallConst or ValKind.ForallLam;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint ForallDomain(uint forallValId)
+    {
+        ref readonly ValNode n = ref _store.Nodes[forallValId];
+        return n.Kind == ValKind.ForallConst ? n.A : n.D;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool ForallUsesArg(uint forallValId)
+    {
+        ref readonly ValNode n = ref _store.Nodes[forallValId];
+        if (n.Kind == ValKind.ForallConst) return false;
+        return _a.UsesBVar0(new ExprId(n.A));
+    }
+
+    private uint InstForall(uint forallValId, uint argValId)
+    {
+        ref readonly ValNode n = ref _store.Nodes[forallValId];
+        if (n.Kind == ValKind.ForallConst)
+            return n.B;
+
+        if (_store.TryGetInstForall(forallValId, argValId, out uint cached))
+            return cached;
+
+        uint result;
+        switch (n.Kind)
+        {
+            case ValKind.Forall:
+            {
+                ExprId bodyExpr = new ExprId(n.A);
+                uint bodyEnv = n.B;
+                uint bodySub = n.C;
+                uint bound = _a.UsesBVar0(bodyExpr) ? argValId : ValueStore.DummyVal;
+                result = Eval(bodyExpr, _store.EnvPush(bodyEnv, bound), bodySub);
+                break;
+            }
+
+            case ValKind.ForallLam:
+            {
+                ExprId bodyExpr = new ExprId(n.A);
+                uint bodyEnv = n.B;
+                uint bodySub = n.C;
+                uint bound = _a.UsesBVar0(bodyExpr) ? argValId : ValueStore.DummyVal;
+                result = Infer(bodyExpr, _store.EnvPush(bodyEnv, bound), bodySub, checkMode: false);
+                break;
+            }
+
+            default:
+                throw new InvalidOperationException($"Expected a Forall value, found {n.Kind}.");
+        }
+
+        _store.PutInstForall(forallValId, argValId, result);
+        return result;
+    }
+}

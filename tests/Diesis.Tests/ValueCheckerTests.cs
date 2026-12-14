@@ -1,0 +1,477 @@
+using System;
+using System.Collections.Generic;
+using Xunit;
+
+namespace Diesis.Tests;
+
+/// <summary>
+/// Soundness, cache-boundary, sharing, and cross-round reuse tests for <see cref="ValueChecker"/>,
+/// <see cref="ValueStore"/>, flat environment/inductive metadata tables, and
+/// <see cref="LevelArena.ForkReusable"/>. Each soundness test is paired with a concrete fault
+/// (omitted universe-parameter subset check, omitted declaration-order visibility check,
+/// omitted open-environment support check, misclassified non-proof definition, Prop-major
+/// recursor short-circuit, stale withdrawal metadata, or parent/fork level overlap) under
+/// which it fails.
+/// </summary>
+public sealed class ValueCheckerTests
+{
+    private sealed class Fixture
+    {
+        public NameTable Names { get; } = new();
+        public LevelArena Levels { get; } = new();
+        public ExprArena Arena { get; }
+        public Env Env { get; } = new();
+        public TypeChecker Tc { get; }
+
+        public Fixture()
+        {
+            Arena = new ExprArena(Levels);
+            Tc = new TypeChecker(Env, Arena) { MotiveUniverse = Names.FromParts("u"), UseValueChecker = true };
+        }
+
+        public ExprId Prop => Arena.Sort(LevelArena.Zero);
+        public ExprId Type0 => Arena.Sort(Levels.Literal(1));
+        public NameId N(string s) => Names.FromParts(s);
+        public ExprId C(string s) => Arena.Const(N(s), ReadOnlySpan<LevelId>.Empty);
+        public ExprId C(string s, params LevelId[] ls) => Arena.Const(N(s), ls);
+        public ExprId Arrow(ExprId a, ExprId b) => Arena.Forall(N("_"), a, b);
+    }
+
+    // ---- universe-parameter subset guard --------------------------------
+
+    [Fact]
+    public void Closed_expression_memo_from_polymorphic_decl_cannot_leak_undeclared_universe_param()
+    {
+        var f = new Fixture();
+        NameId u = f.N("u");
+        LevelId lu = f.Levels.Param(u);
+        ExprId sortU = f.Arena.Sort(lu);
+        ExprId sortU1 = f.Arena.Sort(f.Levels.Succ(lu));
+        // A compound closed expression mentioning Param(u) whose type (Type 0 = Sort 1) does NOT mention u:
+        //   (fun _ : Sort (u+1) => Prop) (Sort u) : Type 0
+        ExprId polyExpr = f.Arena.App(
+            f.Arena.Lam(f.N("_"), sortU1, f.Prop),
+            sortU);
+
+        // Call ValueChecker directly (bypassing TypeChecker.AddDeclaration's outer pre-check) so
+        // this test exercises ValueChecker's own UParamSetIsSubset cache guard.
+        var vc = new ValueChecker(f.Tc, f.Env, f.Arena, f.Levels);
+
+        // Declaration 1 declares u and populates the ValueChecker session memo for polyExpr -> Type 0.
+        vc.CheckDeclaration(
+            ConstantKind.Definition, f.N("d1"), [u], f.Type0, polyExpr,
+            order: 0, visibleBelow: int.MaxValue, builtinsMask: 0,
+            checkState: null, readableState: 0, cancellation: null, resourceBudget: null,
+            nat: null, str: null, natName: NameId.Anonymous, stringName: NameId.Anonymous);
+
+        // Declaration 2 does NOT declare u, yet reuses the exact same ExprId polyExpr with declared type Type 0.
+        // Without UParamSetIsSubset guarding _checkedExprSlots, d2 hits d1's cached Type 0 and wrongly accepts.
+        var ex = Assert.Throws<TypeCheckException>(() =>
+            vc.CheckDeclaration(
+                ConstantKind.Definition, f.N("d2"), [], f.Type0, polyExpr,
+                order: 1, visibleBelow: int.MaxValue, builtinsMask: 0,
+                checkState: null, readableState: 0, cancellation: null, resourceBudget: null,
+                nat: null, str: null, natName: NameId.Anonymous, stringName: NameId.Anonymous));
+        Assert.Contains("undeclared universe parameter", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Open_expression_memo_from_polymorphic_decl_cannot_leak_undeclared_universe_param()
+    {
+        var f = new Fixture();
+        NameId u = f.N("u");
+        LevelId lu = f.Levels.Param(u);
+        ExprId sortU = f.Arena.Sort(lu);
+        ExprId sortU1 = f.Arena.Sort(f.Levels.Succ(lu));
+
+        // Open expression inside a binder referencing Param(u) whose type (Prop) does NOT mention u:
+        //   fun (x : Prop) => (fun (_ : Sort (u+1)) => x) (Sort u) : Prop -> Prop
+        ExprId openBody = f.Arena.App(
+            f.Arena.Lam(f.N("_"), sortU1, f.Arena.BVar(1)),
+            sortU);
+        ExprId d1Val = f.Arena.Lam(f.N("x"), f.Prop, openBody);
+        ExprId d1Type = f.Arrow(f.Prop, f.Prop);
+
+        var vc = new ValueChecker(f.Tc, f.Env, f.Arena, f.Levels);
+        vc.CheckDeclaration(
+            ConstantKind.Definition, f.N("d1"), [u], d1Type, d1Val,
+            order: 0, visibleBelow: int.MaxValue, builtinsMask: 0,
+            checkState: null, readableState: 0, cancellation: null, resourceBudget: null,
+            nat: null, str: null, natName: NameId.Anonymous, stringName: NameId.Anonymous);
+
+        // Declaration 2 lacks u and embeds the exact same openBody under an identical binder (x : Prop).
+        Assert.Throws<TypeCheckException>(() =>
+            vc.CheckDeclaration(
+                ConstantKind.Definition, f.N("d2"), [], d1Type, d1Val,
+                order: 1, visibleBelow: int.MaxValue, builtinsMask: 0,
+                checkState: null, readableState: 0, cancellation: null, resourceBudget: null,
+                nat: null, str: null, natName: NameId.Anonymous, stringName: NameId.Anonymous));
+    }
+
+    // ---- open-environment support guard ---------------------------------
+
+    [Fact]
+    public void Support_agreeing_open_eval_distinguishes_environments_differing_on_used_bvar()
+    {
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("A"), [], f.Type0, null);
+        // Inductive Eq {A : Type 0} (a : A) : A -> Prop
+        ExprId A = f.C("A");
+        ExprId eqType = f.Arena.Forall(f.N("a"), A, f.Arrow(A, f.Prop));
+        ExprId reflType = f.Arena.Forall(f.N("a"), A,
+            f.Arena.App(f.Arena.App(f.C("MyEq"), f.Arena.BVar(0)), f.Arena.BVar(0)));
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("MyEq"), [], eqType, 1, 1, [new ConstructorDecl(f.N("MyEq.refl"), reflType)]),
+            f.N("MyEq.rec"));
+
+        // Function id : A -> A -> A returning first argument (BVar 1)
+        ExprId fstExpr = f.Arena.App(
+            f.Arena.Lam(f.N("z"), A, f.Arena.BVar(2)), // reads outer BVar 1!
+            f.Arena.BVar(0));
+
+        // Valid: fun (x y : A) => MyEq.refl x : (x y : A) -> MyEq (fst x y) x
+        ExprId eqFstX = f.Arena.App(f.Arena.App(f.C("MyEq"), fstExpr), f.Arena.BVar(1));
+        ExprId okType = f.Arena.Forall(f.N("x"), A, f.Arena.Forall(f.N("y"), A, eqFstX));
+        ExprId okVal = f.Arena.Lam(f.N("x"), A, f.Arena.Lam(f.N("y"), A,
+            f.Arena.App(f.C("MyEq.refl"), f.Arena.BVar(1))));
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("ok"), [], okType, okVal);
+
+        // Invalid: fun (x y : A) => MyEq.refl y : (x y : A) -> MyEq (fst x y) y
+        // Here fstExpr is evaluated under a different environment where BVar 1 != BVar 0.
+        // If EnvsAgreeOnSupport ignored used BVars, fstExpr would conflate environments and mis-reduce.
+        ExprId badBody = f.Arena.App(
+            f.Arena.Lam(f.N("x2"), A,
+                f.Arena.App(f.Arena.App(f.C("MyEq"), fstExpr), f.Arena.BVar(2))),
+            f.Arena.BVar(0));
+        ExprId badType = f.Arena.Forall(f.N("x"), A, f.Arena.Forall(f.N("y"), A, badBody));
+        ExprId badVal = f.Arena.Lam(f.N("x"), A, f.Arena.Lam(f.N("y"), A,
+            f.Arena.App(f.C("MyEq.refl"), f.Arena.BVar(1))));
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("bad"), [], badType, badVal));
+    }
+
+    // ---- visibility order & cross-round worker reuse --------------------
+
+    [Fact]
+    public void Fork_value_session_does_not_leak_later_constant_to_earlier_order()
+    {
+        var f = new Fixture();
+        ConstantInfo a = f.Tc.Register(ConstantKind.Axiom, f.N("A"), [], f.Type0, null);
+        ConstantInfo dEarly = f.Tc.Register(ConstantKind.Definition, f.N("dEarly"), [], f.Type0, f.C("B"));
+        ConstantInfo b = f.Tc.Register(ConstantKind.Axiom, f.N("B"), [], f.Type0, null);
+        ConstantInfo dLate = f.Tc.Register(ConstantKind.Definition, f.N("dLate"), [], f.Type0, f.C("B"));
+
+        // Compound closed expression referencing B (order 2) so it is cached in _checkedExprSlots.
+        ExprId useB = f.Arena.App(f.Arena.Lam(f.N("x"), f.Type0, f.Arena.BVar(0)), f.C("B"));
+
+        f.Tc.ScheduleRest();
+        f.Arena.Freeze();
+        f.Env.Freeze();
+
+        LevelArena lvFork = f.Levels.ForkReusable();
+        ExprArena arFork = f.Arena.Fork(lvFork);
+        TypeChecker fork = f.Tc.Fork(arFork);
+        try
+        {
+            // Direct ValueChecker test (bypasses RequireDeclaredBefore pre-check) exercising
+            // both order > _lastOrder and MaxConstOrder < _visibleBelow.
+            var vc = new ValueChecker(fork, f.Env, arFork, lvFork);
+            vc.CheckDeclaration(
+                ConstantKind.Definition, f.N("dLate"), [], f.Type0, useB,
+                order: dLate.Order, visibleBelow: dLate.Order, builtinsMask: 0,
+                checkState: null, readableState: 0, cancellation: null, resourceBudget: null,
+                nat: null, str: null, natName: NameId.Anonymous, stringName: NameId.Anonymous);
+
+            Assert.Throws<TypeCheckException>(() =>
+                vc.CheckDeclaration(
+                    ConstantKind.Definition, f.N("dEarly"), [], f.Type0, useB,
+                    order: dEarly.Order, visibleBelow: dEarly.Order, builtinsMask: 0,
+                    checkState: null, readableState: 0, cancellation: null, resourceBudget: null,
+                    nat: null, str: null, natName: NameId.Anonymous, stringName: NameId.Anonymous));
+
+            // Also verify end-to-end through TypeChecker.Fork.CheckRegistered.
+            fork.CheckRegistered(dLate);
+            Assert.Throws<TypeCheckException>(() => fork.CheckRegistered(dEarly));
+        }
+        finally
+        {
+            fork.FinishFork();
+            f.Env.Thaw();
+            f.Arena.Thaw();
+        }
+    }
+
+    [Fact]
+    public void ForkReusable_preserves_session_when_disjoint_and_refuses_reuse_on_parent_overlap()
+    {
+        var f = new Fixture();
+        NameId u = f.N("u");
+        NameId v = f.N("v");
+        NameId w = f.N("w");
+        LevelId lu = f.Levels.Param(u);
+        LevelId lv = f.Levels.Param(v);
+
+        // Round 1: fork creates Succ(u) as a fork-local level (carrying ForkBit).
+        f.Levels.Freeze();
+        LevelArena round1 = f.Levels.ForkReusable();
+        LevelId forkSuccU = round1.Succ(lu);
+        Assert.NotEqual(0, forkSuccU.Value & (1 << 30));
+        Assert.True(round1.Equiv(forkSuccU, round1.Succ(lu)));
+        f.Levels.Thaw();
+
+        // Between rounds 1 and 2, parent adds an unrelated level Succ(v).
+        LevelId parentSuccV = f.Levels.Succ(lv);
+
+        // Round 2: parent added no overlapping key, so ForkReusable reuses round1's fork-local levels.
+        f.Levels.Freeze();
+        LevelArena round2 = f.Levels.ForkReusable(round1);
+        Assert.True(round2.ReusedForkLevelsFrom(round1));
+        Assert.Equal(forkSuccU, round2.Succ(lu));
+        Assert.True(round2.Equiv(forkSuccU, round2.Succ(lu)));
+        Assert.False(round2.Equiv(forkSuccU, parentSuccV));
+        // Fork also creates Param(w) locally.
+        LevelId forkParamW = round2.Param(w);
+        f.Levels.Thaw();
+
+        // Between rounds 2 and 3, parent adds Param(w), colliding with round2's fork-local Param(w).
+        LevelId parentParamW = f.Levels.Param(w);
+
+        // Round 3: ForkReusable MUST detect the overlap and decline reuse so Param(w) stays unique.
+        f.Levels.Freeze();
+        LevelArena round3 = f.Levels.ForkReusable(round2);
+        Assert.False(round3.ReusedForkLevelsFrom(round2));
+        Assert.Equal(parentParamW, round3.Param(w));
+        Assert.True(round3.Leq(parentParamW, round3.Param(w)));
+        Assert.True(round3.Equiv(parentParamW, round3.Param(w)));
+        f.Levels.Thaw();
+    }
+
+    [Fact]
+    public void RebindForNextRound_preserves_correct_checking_across_multiple_parallel_rounds()
+    {
+        var f = new Fixture();
+        ConstantInfo a = f.Tc.Register(ConstantKind.Axiom, f.N("A"), [], f.Type0, null);
+        ConstantInfo d1 = f.Tc.Register(ConstantKind.Definition, f.N("d1"), [], f.Type0, f.C("A"));
+        f.Tc.ScheduleRest();
+        f.Arena.Freeze();
+        f.Env.Freeze();
+
+        LevelArena lv1 = f.Levels.ForkReusable();
+        ExprArena ar1 = f.Arena.Fork(lv1);
+        TypeChecker fork1 = f.Tc.Fork(ar1);
+        fork1.CheckRegistered(a);
+        fork1.CheckRegistered(d1);
+        fork1.FinishFork();
+        f.Env.Thaw();
+        f.Arena.Thaw();
+        f.Tc.ConfirmChecked([a, d1]);
+
+        // Register a second round referencing d1 and an invalid declaration referencing itself.
+        ConstantInfo d2 = f.Tc.Register(ConstantKind.Definition, f.N("d2"), [], f.Type0, f.C("d1"));
+        ConstantInfo bad = f.Tc.Register(ConstantKind.Definition, f.N("bad"), [], f.Type0, f.C("bad"));
+        f.Tc.ScheduleRest();
+        f.Arena.Freeze();
+        f.Env.Freeze();
+
+        LevelArena lv2 = f.Levels.ForkReusable(lv1);
+        Assert.True(lv2.ReusedForkLevelsFrom(lv1));
+        ExprArena ar2 = f.Arena.Fork(lv2, ar1);
+        TypeChecker fork2 = f.Tc.Fork(ar2, null, fork1);
+        try
+        {
+            fork2.CheckRegistered(d2);
+            Assert.Throws<TypeCheckException>(() => fork2.CheckRegistered(bad));
+        }
+        finally
+        {
+            fork2.FinishFork();
+            f.Env.Thaw();
+            f.Arena.Thaw();
+        }
+    }
+
+    // ---- proof irrelevance & static non-proof classification ------------
+
+    [Fact]
+    public void Proof_irrelevance_still_applies_when_type_is_a_definition_unfolding_to_Prop()
+    {
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        // Alias : Prop := P — a Definition whose type is Prop (Sort 0).
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("Alias"), [], f.Prop, f.C("P"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p1"), [], f.C("Alias"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p2"), [], f.C("Alias"), null);
+
+        // MyEq on Alias: p1 and p2 must be definitionally equal by proof irrelevance.
+        ExprId alias = f.C("Alias");
+        ExprId eqType = f.Arena.Forall(f.N("a"), alias, f.Arrow(alias, f.Prop));
+        ExprId reflType = f.Arena.Forall(f.N("a"), alias,
+            f.Arena.App(f.Arena.App(f.C("EqA"), f.Arena.BVar(0)), f.Arena.BVar(0)));
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("EqA"), [], eqType, 1, 1, [new ConstructorDecl(f.N("EqA.refl"), reflType)]),
+            f.N("EqA.rec"));
+
+        ExprId thmType = f.Arena.App(f.Arena.App(f.C("EqA"), f.C("p1")), f.C("p2"));
+        ExprId thmVal = f.Arena.App(f.C("EqA.refl"), f.C("p1"));
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("proof_irrel_alias"), [], thmType, thmVal);
+    }
+
+    [Fact]
+    public void Prop_major_recursor_is_not_short_circuited_as_definition_with_masked_major()
+    {
+        // Mirrors the corner case where a Prop-eliminating structure's recursor (like And.rec)
+        // has its major premise in ProofArgumentMask. SameDefinitionApplied must NOT skip comparing
+        // the major premise of a recursor before WHNF/eta, or two distinct stuck recursor terms
+        // with incompatible bodies / non-eta-reduced majors would be conflated.
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Q"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("A"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a1"), [], f.C("A"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a2"), [], f.C("A"), null);
+
+        // Inductive MyAnd (p q : Prop) : Prop | intro : p -> q -> MyAnd p q (allows large elim into Type 0)
+        ExprId andType = f.Arrow(f.Prop, f.Arrow(f.Prop, f.Prop));
+        ExprId introType = f.Arena.Forall(f.N("p"), f.Prop,
+            f.Arena.Forall(f.N("q"), f.Prop,
+                f.Arrow(f.Arena.BVar(1), f.Arrow(f.Arena.BVar(1),
+                    f.Arena.App(f.Arena.App(f.C("MyAnd"), f.Arena.BVar(3)), f.Arena.BVar(2))))));
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("MyAnd"), [], andType, 2, 0, [new ConstructorDecl(f.N("MyAnd.intro"), introType)]),
+            f.N("MyAnd.rec"));
+
+        // Eq on A (Type 0)
+        ExprId eqAType = f.Arena.Forall(f.N("x"), f.C("A"), f.Arrow(f.C("A"), f.Prop));
+        ExprId reflAType = f.Arena.Forall(f.N("x"), f.C("A"),
+            f.Arena.App(f.Arena.App(f.C("EqA"), f.Arena.BVar(0)), f.Arena.BVar(0)));
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("EqA"), [], eqAType, 1, 1, [new ConstructorDecl(f.N("EqA.refl"), reflAType)]),
+            f.N("EqA.rec"));
+
+        // Construct: MyAnd.rec.{1} P Q (fun _ => A) g h  vs  MyAnd.rec.{1} P Q (fun _ => A) g (MyAnd.intro P Q h.1 h.2)
+        // Official Lean rejects this equality because structure eta is not performed on Prop majors.
+        // If SameDefinitionApplied fires on Prop-major recursors, ProofArgumentMask skips comparing
+        // `h` against `MyAnd.intro P Q h.1 h.2` and wrongly accepts!
+        ExprId andPQ = f.Arena.App(f.Arena.App(f.C("MyAnd"), f.C("P")), f.C("Q"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("h"), [], andPQ, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("g"), [], f.Arrow(f.C("P"), f.Arrow(f.C("Q"), f.C("A"))), null);
+
+        ExprId motive = f.Arena.Lam(f.N("_"), andPQ, f.C("A"));
+        ExprId h = f.C("h");
+        ExprId hEta = f.Arena.App(
+            f.Arena.App(
+                f.Arena.App(
+                    f.Arena.App(f.C("MyAnd.intro"), f.C("P")),
+                    f.C("Q")),
+                f.Arena.Proj(f.N("MyAnd"), 0, h)),
+            f.Arena.Proj(f.N("MyAnd"), 1, h));
+
+        ExprId recBase = f.Arena.App(
+            f.Arena.App(
+                f.Arena.App(
+                    f.Arena.App(f.C("MyAnd.rec", f.Levels.Literal(1)), f.C("P")),
+                    f.C("Q")),
+                motive),
+            f.C("g"));
+        ExprId lhs = f.Arena.App(recBase, h);
+        ExprId rhs = f.Arena.App(recBase, hEta);
+
+        ExprId etaStmt = f.Arena.App(f.Arena.App(f.C("EqA"), lhs), rhs);
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("and_major_eta_rejected"), [], etaStmt,
+                f.Arena.App(f.C("EqA.refl"), lhs)));
+    }
+
+    // ---- withdrawal invalidates flat metadata & value caches ------------
+
+    [Fact]
+    public void Failed_inductive_withdrawal_clears_flat_metadata_and_value_session()
+    {
+        var f = new Fixture();
+        // Open an admission (as CheckExport does around AddInductive + recursor verification),
+        // admit a valid structure so _env._dense, _ctorDense, _recDense, and _structDense are ALL
+        // populated, then roll back via CloseAdmission(mark, committed: false).
+        ExprId ctorType = f.C("TmpStruct");
+        using (f.Tc.OpenAdmission())
+        {
+            f.Tc.AddInductive(
+                new InductiveDecl(f.N("TmpStruct"), [], f.Type0, 0, 0, [new ConstructorDecl(f.N("TmpStruct.mk"), ctorType)]),
+                f.N("TmpStruct.rec"));
+            Assert.NotNull(f.Env.Find(f.N("TmpStruct")));
+            Assert.NotNull(f.Tc.FindConstructor(f.N("TmpStruct.mk")));
+            Assert.NotNull(f.Tc.FindRecursor(f.N("TmpStruct.rec")));
+            Assert.True(f.Tc.TryStructureConstructor(f.N("TmpStruct"), out _));
+            // Dispose without Commit() rolls back via Withdraw().
+        }
+
+        // Flat metadata arrays must have been cleared by Withdraw.
+        Assert.Null(f.Env.Find(f.N("TmpStruct")));
+        Assert.Null(f.Tc.FindConstructor(f.N("TmpStruct.mk")));
+        Assert.Null(f.Tc.FindRecursor(f.N("TmpStruct.rec")));
+        Assert.False(f.Tc.TryStructureConstructor(f.N("TmpStruct"), out _));
+
+        // Re-admitting the same name with a valid inductive must succeed cleanly without stale cache interference.
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("TmpStruct"), [], f.Type0, 0, 0, [new ConstructorDecl(f.N("TmpStruct.mk"), ctorType)]),
+            f.N("TmpStruct.rec"));
+
+        Assert.NotNull(f.Env.Find(f.N("TmpStruct")));
+        Assert.NotNull(f.Tc.FindConstructor(f.N("TmpStruct.mk")));
+        Assert.NotNull(f.Tc.FindRecursor(f.N("TmpStruct.rec")));
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("use_it"), [], f.C("TmpStruct"), f.C("TmpStruct.mk"));
+    }
+
+    // ---- equivalence between ValueChecker and legacy TypeChecker --------
+
+    [Fact]
+    public void ValueChecker_and_term_checker_agree_on_polymorphic_beta_and_iota_definitions()
+    {
+        static void RunSuite(bool useValueChecker)
+        {
+            var f = new Fixture();
+            f.Tc.UseValueChecker = useValueChecker;
+
+            // Inductive Nat : Type 0 | zero : Nat | succ : Nat -> Nat
+            f.Tc.AddInductive(
+                new InductiveDecl(f.N("Nat"), [], f.Type0, 0, 0,
+                [
+                    new ConstructorDecl(f.N("Nat.zero"), f.C("Nat")),
+                    new ConstructorDecl(f.N("Nat.succ"), f.Arrow(f.C("Nat"), f.C("Nat"))),
+                ]),
+                f.N("Nat.rec"));
+
+            // Polymorphic identity and nested multi-lambda application
+            NameId u = f.N("u");
+            LevelId lu = f.Levels.Param(u);
+            ExprId sortU = f.Arena.Sort(lu);
+            ExprId idType = f.Arena.Forall(f.N("A"), sortU, f.Arrow(f.Arena.BVar(0), f.Arena.BVar(1)));
+            ExprId idVal = f.Arena.Lam(f.N("A"), sortU, f.Arena.Lam(f.N("x"), f.Arena.BVar(0), f.Arena.BVar(0)));
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N("id"), [u], idType, idVal);
+
+            // Eq on Nat
+            ExprId nat = f.C("Nat");
+            ExprId eqType = f.Arena.Forall(f.N("a"), nat, f.Arrow(nat, f.Prop));
+            ExprId reflType = f.Arena.Forall(f.N("a"), nat,
+                f.Arena.App(f.Arena.App(f.C("EqN"), f.Arena.BVar(0)), f.Arena.BVar(0)));
+            f.Tc.AddInductive(
+                new InductiveDecl(f.N("EqN"), [], eqType, 1, 1, [new ConstructorDecl(f.N("EqN.refl"), reflType)]),
+                f.N("EqN.rec"));
+
+            // id.{1} Nat (Nat.succ Nat.zero) = Nat.succ Nat.zero
+            ExprId one = f.Arena.App(f.C("Nat.succ"), f.C("Nat.zero"));
+            ExprId appId = f.Arena.App(f.Arena.App(f.C("id", f.Levels.Literal(1)), nat), one);
+            ExprId eqStmt = f.Arena.App(f.Arena.App(f.C("EqN"), appId), one);
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("id_one"), [], eqStmt,
+                f.Arena.App(f.C("EqN.refl"), one));
+
+            // Negative case: Nat.zero != Nat.succ Nat.zero
+            ExprId badStmt = f.Arena.App(f.Arena.App(f.C("EqN"), f.C("Nat.zero")), one);
+            Assert.Throws<TypeCheckException>(() =>
+                f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("zero_eq_one"), [], badStmt,
+                    f.Arena.App(f.C("EqN.refl"), f.C("Nat.zero"))));
+        }
+
+        RunSuite(useValueChecker: false);
+        RunSuite(useValueChecker: true);
+    }
+}

@@ -1,0 +1,1166 @@
+using System;
+using System.Buffers;
+using System.Runtime.CompilerServices;
+
+namespace Diesis;
+
+internal sealed partial class ValueChecker
+{
+    // ---- syntax-directed type checking & inference -----------------------
+
+    private uint Infer(ExprId expr, uint envId, uint subId, bool checkMode)
+    {
+        ref readonly Node node = ref _a[expr];
+        ExprKind tag = node.Tag;
+        if (tag is ExprKind.BVar or ExprKind.Sort or ExprKind.Lit)
+            return InferCore(expr, envId, subId, checkMode);
+
+        Burn();
+        if (node.LooseBVars == 0 && subId == ValueStore.EmptySub)
+        {
+            if (checkMode)
+            {
+                if (_store.TryGetCheckedExpr(expr, out ValueStore.CheckedExprSlot cached)
+                    && cached.MaxConstOrder < _visibleBelow
+                    && UParamSetIsSubset(cached.UParamSetId, _currentUParamSetId))
+                {
+                    if (cached.MaxConstOrder > _subtreeMaxOrder)
+                        _subtreeMaxOrder = cached.MaxConstOrder;
+                    return cached.TypeVal;
+                }
+
+                int outerMax = _subtreeMaxOrder;
+                _subtreeMaxOrder = -1;
+                bool outerAbsent = _absentRead;
+                _absentRead = false;
+                uint result;
+                try
+                {
+                    result = InferCore(expr, envId, subId, checkMode: true);
+                }
+                finally
+                {
+                    if (_absentRead) outerAbsent = true;
+                }
+
+                int myMax = _subtreeMaxOrder;
+                _subtreeMaxOrder = Math.Max(outerMax, myMax);
+                bool hadAbsent = _absentRead;
+                _absentRead = outerAbsent;
+
+                if (!hadAbsent)
+                {
+                    uint upSet = (_a.Flags(expr) & ExprTraits.HasLevelParam) != 0 ? _currentUParamSetId : 0u;
+                    _store.PutCheckedExpr(expr, result, myMax, upSet);
+                }
+                return result;
+            }
+            else
+            {
+                if (_store.TryGetCheckedExpr(expr, out ValueStore.CheckedExprSlot checkedHit)
+                    && checkedHit.MaxConstOrder < _visibleBelow)
+                {
+                    if (checkedHit.MaxConstOrder > _subtreeMaxOrder)
+                        _subtreeMaxOrder = checkedHit.MaxConstOrder;
+                    return checkedHit.TypeVal;
+                }
+                if (_store.TryGetInferOnly(expr, _visibleBelow, out uint cached))
+                    return cached;
+
+                int outerMax = _subtreeMaxOrder;
+                _subtreeMaxOrder = -1;
+                bool outerAbsent = _absentRead;
+                _absentRead = false;
+                uint result;
+                try
+                {
+                    result = InferCore(expr, envId, subId, checkMode: false);
+                }
+                finally
+                {
+                    if (_absentRead) outerAbsent = true;
+                }
+
+                int myMax = _subtreeMaxOrder;
+                _subtreeMaxOrder = Math.Max(outerMax, myMax);
+                bool hadAbsent = _absentRead;
+                _absentRead = outerAbsent;
+
+                if (!hadAbsent)
+                    _store.PutInferOnly(expr, result, myMax);
+                return result;
+            }
+        }
+
+        // Open-expression or non-empty-sub DAG memo (session-scoped, visibility & uparam-checked).
+        if (tag is ExprKind.App or ExprKind.Lam or ExprKind.ForallE or ExprKind.LetE or ExprKind.Proj)
+        {
+            uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+            uint support = node.LooseBVars == 0 ? 0u : _a.SupportMask(expr);
+            if (checkMode)
+            {
+                if (_store.TryGetInferCheckOpen(expr, envId, effSub, support, out ValueStore.InferCheckOpenSlot cachedOpen)
+                    && cachedOpen.MaxConstOrder < _visibleBelow
+                    && UParamSetIsSubset(cachedOpen.UParamSetId, _currentUParamSetId))
+                {
+                    if (cachedOpen.MaxConstOrder > _subtreeMaxOrder)
+                        _subtreeMaxOrder = cachedOpen.MaxConstOrder;
+                    return cachedOpen.TypeVal;
+                }
+
+                int outerMax = _subtreeMaxOrder;
+                _subtreeMaxOrder = -1;
+                bool outerAbsent = _absentRead;
+                _absentRead = false;
+                uint res;
+                try
+                {
+                    res = InferCore(expr, envId, subId, checkMode: true);
+                }
+                finally
+                {
+                    if (_absentRead) outerAbsent = true;
+                }
+
+                int myMax = _subtreeMaxOrder;
+                _subtreeMaxOrder = Math.Max(outerMax, myMax);
+                bool hadAbsent = _absentRead;
+                _absentRead = outerAbsent;
+
+                if (!hadAbsent)
+                {
+                    uint upSet = (node.Flags & ExprTraits.HasLevelParam) != 0 && subId == ValueStore.EmptySub
+                        ? _currentUParamSetId
+                        : 0u;
+                    _store.PutInferCheckOpen(expr, envId, effSub, res, myMax, upSet);
+                }
+                return res;
+            }
+            else
+            {
+                if (_store.TryGetInferCheckOpen(expr, envId, effSub, support, out ValueStore.InferCheckOpenSlot checkedHit)
+                    && checkedHit.MaxConstOrder < _visibleBelow)
+                {
+                    if (checkedHit.MaxConstOrder > _subtreeMaxOrder)
+                        _subtreeMaxOrder = checkedHit.MaxConstOrder;
+                    return checkedHit.TypeVal;
+                }
+                if (_store.TryGetInferOnlyOpen(expr, envId, effSub, support, _visibleBelow, out uint cachedOpen))
+                    return cachedOpen;
+
+                int outerMax = _subtreeMaxOrder;
+                _subtreeMaxOrder = -1;
+                bool outerAbsent = _absentRead;
+                _absentRead = false;
+                uint res;
+                try
+                {
+                    res = InferCore(expr, envId, subId, checkMode: false);
+                }
+                finally
+                {
+                    if (_absentRead) outerAbsent = true;
+                }
+
+                int myMax = _subtreeMaxOrder;
+                _subtreeMaxOrder = Math.Max(outerMax, myMax);
+                bool hadAbsent = _absentRead;
+                _absentRead = outerAbsent;
+
+                if (!hadAbsent)
+                    _store.PutInferOnlyOpen(expr, envId, effSub, res, myMax);
+                return res;
+            }
+        }
+
+        return InferCore(expr, envId, subId, checkMode);
+    }
+
+    private uint InferCore(ExprId expr, uint envId, uint subId, bool checkMode)
+    {
+        ref readonly Node node = ref _a[expr];
+        switch (node.Tag)
+        {
+            case ExprKind.BVar:
+                return TypeOf(_store.EnvLookup(envId, node.A));
+
+            case ExprKind.Sort:
+            {
+                LevelId l = new LevelId((int)node.A);
+                if (checkMode && subId == ValueStore.EmptySub) CheckLevelDeclared(l);
+                return _store.MkSort(_lv.Succ(EvalLevel(l, subId)));
+            }
+
+            case ExprKind.Const:
+            {
+                ReadOnlySpan<LevelId> us = _a.ConstLevels(expr);
+                if (checkMode && subId == ValueStore.EmptySub)
+                {
+                    for (int i = 0; i < us.Length; i++) CheckLevelDeclared(us[i]);
+                }
+
+                ConstantInfo info = RequireConstant(new NameId((int)node.A));
+                if (us.Length != info.LevelParams.Length)
+                    throw new TypeCheckException(
+                        $"Constant #{info.Name.Value} expects {info.LevelParams.Length} universe level(s), got {us.Length}.");
+
+                uint listId = EvalConstLevelList(expr, subId);
+                return GetConstType(info, listId);
+            }
+
+            case ExprKind.Lit:
+            {
+                LiteralValue lit = _a.Literal(expr);
+                if (lit.Kind == LiteralKind.Nat)
+                {
+                    if (_natName.IsAnonymous || FindConstant(_natName) is null)
+                        throw new TypeCheckException("A numeral has a type only once Nat has been admitted as the built-in.");
+                    return NatConstVal();
+                }
+
+                if (_stringName.IsAnonymous || FindConstant(_stringName) is null)
+                    throw new TypeCheckException(
+                        "A string literal has a type only once Nat, Char.ofNat and String.ofList have been admitted as the built-ins.");
+                return StringConstVal();
+            }
+
+            case ExprKind.App:
+                return InferApp(expr, envId, subId, checkMode);
+
+            case ExprKind.Lam:
+                return InferLam(expr, envId, subId, checkMode);
+
+            case ExprKind.ForallE:
+                return InferForall(expr, envId, subId, checkMode);
+
+            case ExprKind.LetE:
+                return InferLet(expr, envId, subId, checkMode);
+
+            case ExprKind.Proj:
+                return InferProj(new NameId((int)node.A), node.B, new ExprId(node.C), envId, subId, checkMode);
+
+            default:
+                throw new TypeCheckException($"Cannot infer the type of kind {node.Tag}.");
+        }
+    }
+
+    private uint InferApp(ExprId expr, uint envId, uint subId, bool checkMode)
+    {
+        ref readonly Node rootNode = ref _a[expr];
+        bool rootClosed = rootNode.LooseBVars == 0 && subId == ValueStore.EmptySub;
+        int count = 1;
+        ExprId cur = new ExprId(rootNode.A);
+        uint prefixType = 0;
+        bool hasPrefixType = false;
+        while (true)
+        {
+            ref readonly Node cn = ref _a[cur];
+            if (cn.Tag != ExprKind.App) break;
+            if (!rootClosed)
+            {
+                if (cn.LooseBVars == 0 && subId == ValueStore.EmptySub)
+                    break;
+                if (TryLookupCachedInfer(cur, envId, subId, checkMode, out prefixType))
+                {
+                    hasPrefixType = true;
+                    break;
+                }
+            }
+            count++;
+            cur = new ExprId(cn.A);
+        }
+
+        if (count > 32)
+            return InferAppLarge(expr, cur, count, prefixType, hasPrefixType, envId, subId, checkMode);
+
+        Span<ExprId> args = stackalloc ExprId[count];
+        ExprId walk = expr;
+        for (int k = count - 1; k >= 0; k--)
+        {
+            ref readonly Node wn = ref _a[walk];
+            args[k] = new ExprId(wn.B);
+            walk = new ExprId(wn.A);
+        }
+
+        uint fnType;
+        int i = 0;
+
+        // Fast path: Const head -> peel leading ForallE binders directly on a stack array
+        // without calling GetConstType, Whnf, MkForall, EnvPush, or EnvFrame.
+        if (!hasPrefixType && _a.Kind(cur) == ExprKind.Const)
+        {
+            ref readonly Node cNode = ref _a[cur];
+            ReadOnlySpan<LevelId> us = _a.ConstLevels(cur);
+            if (checkMode && subId == ValueStore.EmptySub)
+            {
+                for (int u = 0; u < us.Length; u++) CheckLevelDeclared(us[u]);
+            }
+
+            ConstantInfo info = RequireConstant(new NameId((int)cNode.A));
+            if (us.Length != info.LevelParams.Length)
+                throw new TypeCheckException(
+                    $"Constant #{info.Name.Value} expects {info.LevelParams.Length} universe level(s), got {us.Length}.");
+
+            uint listId = EvalConstLevelList(cur, subId);
+            ExprId piExpr = info.Type;
+            ref readonly Node piRoot = ref _a[piExpr];
+
+            if (piRoot.Tag == ExprKind.ForallE)
+            {
+                uint piSub = (piRoot.Flags & ExprTraits.HasLevelParam) != 0
+                    ? _store.InternSubForConst(info.Name, info.LevelParams, listId)
+                    : ValueStore.EmptySub;
+                uint revEpoch = NextRevEpoch();
+                Span<uint> revEnv = stackalloc uint[count];
+                while (i < count)
+                {
+                    ref readonly Node pn = ref _a[piExpr];
+                    if (pn.Tag != ExprKind.ForallE) break;
+
+                    ExprId domExpr = new ExprId(pn.A);
+                    ExprId bodyExpr = new ExprId(pn.B);
+                    if (checkMode)
+                    {
+                        ExprId argExpr = args[i];
+                        ref readonly Node argNode = ref _a[argExpr];
+                        ExprKind argTag = argNode.Tag;
+                        if (argTag is ExprKind.Lam or ExprKind.LetE)
+                        {
+                            uint domVal = EvalRev(domExpr, revEnv[..i], piSub, revEpoch);
+                            CheckTerm(argExpr, envId, subId, domVal, "Argument type mismatch.", allowEagerReduce: true);
+                        }
+                        else
+                        {
+                            uint actualVal = argTag == ExprKind.BVar
+                                ? TypeOf(_store.EnvLookup(envId, argNode.A))
+                                : Infer(argExpr, envId, subId, checkMode: true);
+                            if (!MatchesValRev(actualVal, domExpr, revEnv[..i], piSub))
+                            {
+                                uint domVal = EvalRev(domExpr, revEnv[..i], piSub, revEpoch);
+                                if (actualVal != domVal)
+                                {
+                                    bool setEager = IsEagerReduceApp(argExpr);
+                                    bool equal;
+                                    if (setEager && !_eagerReduce)
+                                    {
+                                        _eagerReduce = true;
+                                        try { equal = IsDefEq(actualVal, domVal); }
+                                        finally { _eagerReduce = false; }
+                                    }
+                                    else
+                                    {
+                                        equal = IsDefEq(actualVal, domVal);
+                                    }
+                                    if (!equal)
+                                        throw new TypeCheckException("Argument type mismatch.");
+                                }
+                            }
+                        }
+                    }
+
+                    revEnv[i] = _a.LooseBVars(bodyExpr) != 0 && _a.UsesBVar0(bodyExpr)
+                        ? Eval(args[i], envId, subId)
+                        : ValueStore.DummyVal;
+                    piExpr = bodyExpr;
+                    i++;
+                }
+
+                fnType = EvalRev(piExpr, revEnv[..i], piSub, revEpoch);
+            }
+            else
+            {
+                fnType = GetConstType(info, listId);
+            }
+        }
+        else
+        {
+            fnType = hasPrefixType ? prefixType : Infer(cur, envId, subId, checkMode);
+        }
+
+        while (i < count)
+        {
+            fnType = Whnf(fnType);
+            if (!IsForallKind(_store.Nodes[fnType].Kind))
+                throw new TypeCheckException("Application of a non-function.");
+
+            uint domVal = ForallDomain(fnType);
+            if (checkMode)
+                CheckTerm(args[i], envId, subId, domVal, "Argument type mismatch.", allowEagerReduce: true);
+
+            if (!ForallUsesArg(fnType))
+            {
+                fnType = InstForall(fnType, ValueStore.DummyVal);
+            }
+            else
+            {
+                uint argVal = Eval(args[i], envId, subId);
+                fnType = InstForall(fnType, argVal);
+            }
+            i++;
+        }
+
+        return fnType;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint InferAppLarge(
+        ExprId expr,
+        ExprId cur,
+        int count,
+        uint prefixType,
+        bool hasPrefixType,
+        uint envId,
+        uint subId,
+        bool checkMode)
+    {
+        ExprId[] rentedArgs = ArrayPool<ExprId>.Shared.Rent(count);
+        try
+        {
+            Span<ExprId> args = rentedArgs.AsSpan(0, count);
+            ExprId walk = expr;
+            for (int k = count - 1; k >= 0; k--)
+            {
+                ref readonly Node wn = ref _a[walk];
+                args[k] = new ExprId(wn.B);
+                walk = new ExprId(wn.A);
+            }
+
+            uint fnType;
+            int i = 0;
+
+            if (!hasPrefixType && _a.Kind(cur) == ExprKind.Const)
+            {
+                ref readonly Node cNode = ref _a[cur];
+                ReadOnlySpan<LevelId> us = _a.ConstLevels(cur);
+                if (checkMode && subId == ValueStore.EmptySub)
+                {
+                    for (int u = 0; u < us.Length; u++) CheckLevelDeclared(us[u]);
+                }
+
+                ConstantInfo info = RequireConstant(new NameId((int)cNode.A));
+                if (us.Length != info.LevelParams.Length)
+                    throw new TypeCheckException(
+                        $"Constant #{info.Name.Value} expects {info.LevelParams.Length} universe level(s), got {us.Length}.");
+
+                uint listId = EvalConstLevelList(cur, subId);
+                ExprId piExpr = info.Type;
+                ref readonly Node piRoot = ref _a[piExpr];
+
+                if (piRoot.Tag == ExprKind.ForallE)
+                {
+                    uint piSub = (piRoot.Flags & ExprTraits.HasLevelParam) != 0
+                        ? _store.InternSubForConst(info.Name, info.LevelParams, listId)
+                        : ValueStore.EmptySub;
+                    uint revEpoch = NextRevEpoch();
+                    uint[] rentedRev = ArrayPool<uint>.Shared.Rent(count);
+                    try
+                    {
+                        Span<uint> revEnv = rentedRev.AsSpan(0, count);
+                        while (i < count)
+                        {
+                            ref readonly Node pn = ref _a[piExpr];
+                            if (pn.Tag != ExprKind.ForallE) break;
+
+                            ExprId domExpr = new ExprId(pn.A);
+                            ExprId bodyExpr = new ExprId(pn.B);
+                            if (checkMode)
+                            {
+                                ExprId argExpr = args[i];
+                                ref readonly Node argNode = ref _a[argExpr];
+                                ExprKind argTag = argNode.Tag;
+                                if (argTag is ExprKind.Lam or ExprKind.LetE)
+                                {
+                                    uint domVal = EvalRev(domExpr, revEnv[..i], piSub, revEpoch);
+                                    CheckTerm(argExpr, envId, subId, domVal, "Argument type mismatch.", allowEagerReduce: true);
+                                }
+                                else
+                                {
+                                    uint actualVal = argTag == ExprKind.BVar
+                                        ? TypeOf(_store.EnvLookup(envId, argNode.A))
+                                        : Infer(argExpr, envId, subId, checkMode: true);
+                                    if (!MatchesValRev(actualVal, domExpr, revEnv[..i], piSub))
+                                    {
+                                        uint domVal = EvalRev(domExpr, revEnv[..i], piSub, revEpoch);
+                                        if (actualVal != domVal)
+                                        {
+                                            bool setEager = IsEagerReduceApp(argExpr);
+                                            bool equal;
+                                            if (setEager && !_eagerReduce)
+                                            {
+                                                _eagerReduce = true;
+                                                try { equal = IsDefEq(actualVal, domVal); }
+                                                finally { _eagerReduce = false; }
+                                            }
+                                            else
+                                            {
+                                                equal = IsDefEq(actualVal, domVal);
+                                            }
+                                            if (!equal)
+                                                throw new TypeCheckException("Argument type mismatch.");
+                                        }
+                                    }
+                                }
+                            }
+
+                            revEnv[i] = _a.LooseBVars(bodyExpr) != 0 && _a.UsesBVar0(bodyExpr)
+                                ? Eval(args[i], envId, subId)
+                                : ValueStore.DummyVal;
+                            piExpr = bodyExpr;
+                            i++;
+                        }
+
+                        fnType = EvalRev(piExpr, revEnv[..i], piSub, revEpoch);
+                    }
+                    finally
+                    {
+                        ArrayPool<uint>.Shared.Return(rentedRev);
+                    }
+                }
+                else
+                {
+                    fnType = GetConstType(info, listId);
+                }
+            }
+            else
+            {
+                fnType = hasPrefixType ? prefixType : Infer(cur, envId, subId, checkMode);
+            }
+
+            while (i < count)
+            {
+                fnType = Whnf(fnType);
+                if (!IsForallKind(_store.Nodes[fnType].Kind))
+                    throw new TypeCheckException("Application of a non-function.");
+
+                uint domVal = ForallDomain(fnType);
+                if (checkMode)
+                    CheckTerm(args[i], envId, subId, domVal, "Argument type mismatch.", allowEagerReduce: true);
+
+                if (!ForallUsesArg(fnType))
+                    fnType = InstForall(fnType, ValueStore.DummyVal);
+                else
+                    fnType = InstForall(fnType, Eval(args[i], envId, subId));
+                i++;
+            }
+
+            return fnType;
+        }
+        finally
+        {
+            ArrayPool<ExprId>.Shared.Return(rentedArgs);
+        }
+    }
+
+    private bool TryLookupCachedInfer(ExprId expr, uint envId, uint subId, bool checkMode, out uint typeVal)
+    {
+        if (_a.IsClosed(expr) && subId == ValueStore.EmptySub)
+        {
+            if (checkMode)
+            {
+                if (_store.TryGetCheckedExpr(expr, out ValueStore.CheckedExprSlot cached)
+                    && cached.MaxConstOrder < _visibleBelow
+                    && UParamSetIsSubset(cached.UParamSetId, _currentUParamSetId))
+                {
+                    if (cached.MaxConstOrder > _subtreeMaxOrder)
+                        _subtreeMaxOrder = cached.MaxConstOrder;
+                    typeVal = cached.TypeVal;
+                    return true;
+                }
+                typeVal = 0;
+                return false;
+            }
+            else
+            {
+                if (_store.TryGetCheckedExpr(expr, out ValueStore.CheckedExprSlot checkedHit)
+                    && checkedHit.MaxConstOrder < _visibleBelow)
+                {
+                    if (checkedHit.MaxConstOrder > _subtreeMaxOrder)
+                        _subtreeMaxOrder = checkedHit.MaxConstOrder;
+                    typeVal = checkedHit.TypeVal;
+                    return true;
+                }
+                return _store.TryGetInferOnly(expr, _visibleBelow, out typeVal);
+            }
+        }
+
+        uint effSub = (_a.Flags(expr) & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+        uint support = _a.LooseBVars(expr) == 0 ? 0u : _a.SupportMask(expr);
+        if (checkMode)
+        {
+            if (_store.TryGetInferCheckOpen(expr, envId, effSub, support, out ValueStore.InferCheckOpenSlot openHit)
+                && openHit.MaxConstOrder < _visibleBelow
+                && UParamSetIsSubset(openHit.UParamSetId, _currentUParamSetId))
+            {
+                if (openHit.MaxConstOrder > _subtreeMaxOrder)
+                    _subtreeMaxOrder = openHit.MaxConstOrder;
+                typeVal = openHit.TypeVal;
+                return true;
+            }
+            typeVal = 0;
+            return false;
+        }
+
+        if (_store.TryGetInferCheckOpen(expr, envId, effSub, support, out ValueStore.InferCheckOpenSlot openChecked)
+            && openChecked.MaxConstOrder < _visibleBelow)
+        {
+            if (openChecked.MaxConstOrder > _subtreeMaxOrder)
+                _subtreeMaxOrder = openChecked.MaxConstOrder;
+            typeVal = openChecked.TypeVal;
+            return true;
+        }
+        return _store.TryGetInferOnlyOpen(expr, envId, effSub, support, _visibleBelow, out typeVal);
+    }
+
+    private uint InferLam(ExprId expr, uint envId, uint subId, bool checkMode)
+    {
+        ExprId domExpr = _a.BindingDomain(expr);
+        ExprId bodyExpr = _a.BindingBody(expr);
+        if (checkMode) EnsureSort(domExpr, envId, subId, checkMode: true);
+        uint domVal = Eval(domExpr, envId, subId);
+
+        if (checkMode)
+        {
+            uint loc = _store.GetOrCreateCanonicalLocal(_depth++, domVal);
+            uint bodyTy;
+            try
+            {
+                bodyTy = Infer(bodyExpr, _store.EnvPush(envId, loc), subId, checkMode: true);
+            }
+            finally
+            {
+                _depth--;
+            }
+
+            if (!_a.UsesBVar0(bodyExpr) || !_store.IsOpen(bodyTy))
+                return _store.MkForallConst(domVal, bodyTy);
+
+            uint bodyEnv = TrimEnvForBinderBody(envId, bodyExpr);
+            uint bodySub = (_a.Flags(bodyExpr) & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+            return _store.MkForallLam(domVal, bodyExpr, bodyEnv, bodySub);
+        }
+        else
+        {
+            if (!_a.UsesBVar0(bodyExpr))
+            {
+                uint bodyTy = Infer(bodyExpr, _store.EnvPush(envId, ValueStore.DummyVal), subId, checkMode: false);
+                return _store.MkForallConst(domVal, bodyTy);
+            }
+
+            uint bodyEnv = TrimEnvForBinderBody(envId, bodyExpr);
+            uint bodySub = (_a.Flags(bodyExpr) & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+            return _store.MkForallLam(domVal, bodyExpr, bodyEnv, bodySub);
+        }
+    }
+
+    private uint InferForall(ExprId expr, uint envId, uint subId, bool checkMode)
+    {
+        int count = 0;
+        ExprId cur = expr;
+        while (_a.Kind(cur) == ExprKind.ForallE)
+        {
+            count++;
+            cur = _a.BindingBody(cur);
+        }
+
+        LevelId[]? rented = count <= 32 ? null : ArrayPool<LevelId>.Shared.Rent(count);
+        Span<LevelId> domLevels = rented is null ? stackalloc LevelId[count] : rented.AsSpan(0, count);
+        uint savedDepth = _depth;
+        try
+        {
+            cur = expr;
+            for (int i = 0; i < count; i++)
+            {
+                ExprId domExpr = _a.BindingDomain(cur);
+                domLevels[i] = EnsureSort(domExpr, envId, subId, checkMode);
+                uint domVal = Eval(domExpr, envId, subId);
+                uint loc = _store.GetOrCreateCanonicalLocal(_depth++, domVal);
+                envId = _store.EnvPush(envId, loc);
+                cur = _a.BindingBody(cur);
+            }
+
+            LevelId bodyLevel = EnsureSort(cur, envId, subId, checkMode);
+            for (int i = count - 1; i >= 0; i--)
+                bodyLevel = _lv.IMax(domLevels[i], bodyLevel);
+            return _store.MkSort(bodyLevel);
+        }
+        finally
+        {
+            _depth = savedDepth;
+            if (rented is not null) ArrayPool<LevelId>.Shared.Return(rented);
+        }
+    }
+
+    private uint InferLet(ExprId expr, uint envId, uint subId, bool checkMode)
+    {
+        while (_a.Kind(expr) == ExprKind.LetE)
+        {
+            ExprId tyExpr = _a.LetType(expr);
+            ExprId valExpr = _a.LetValue(expr);
+            if (checkMode)
+            {
+                EnsureSort(tyExpr, envId, subId, checkMode: true);
+                uint tyVal = Eval(tyExpr, envId, subId);
+                CheckTerm(valExpr, envId, subId, tyVal, "A let binding's value does not match its declared type.");
+            }
+            uint valVal = Eval(valExpr, envId, subId);
+            envId = _store.EnvPush(envId, valVal);
+            expr = _a.LetBody(expr);
+        }
+
+        return Infer(expr, envId, subId, checkMode);
+    }
+
+    private void CheckTerm(
+        ExprId term,
+        uint envId,
+        uint subId,
+        uint expectedTypeVal,
+        string mismatchMessage,
+        bool allowEagerReduce = false)
+    {
+        if (_a.Kind(term) == ExprKind.Lam)
+        {
+            uint effSub = (_a.Flags(term) & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+            if (_store.TryGetLamCheck(term, envId, effSub, expectedTypeVal, out ValueStore.LamCheckSlot lamHit)
+                && lamHit.MaxConstOrder < _visibleBelow
+                && UParamSetIsSubset(lamHit.UParamSetId, _currentUParamSetId))
+            {
+                if (lamHit.MaxConstOrder > _subtreeMaxOrder)
+                    _subtreeMaxOrder = lamHit.MaxConstOrder;
+                return;
+            }
+
+            int outerMax = _subtreeMaxOrder;
+            _subtreeMaxOrder = -1;
+            bool outerAbsent = _absentRead;
+            _absentRead = false;
+            try
+            {
+                CheckTermCore(term, envId, subId, expectedTypeVal, mismatchMessage, allowEagerReduce);
+            }
+            finally
+            {
+                if (_absentRead) outerAbsent = true;
+            }
+
+            int myMax = _subtreeMaxOrder;
+            _subtreeMaxOrder = Math.Max(outerMax, myMax);
+            bool hadAbsent = _absentRead;
+            _absentRead = outerAbsent;
+
+            if (!hadAbsent)
+            {
+                uint upSet = (_a.Flags(term) & ExprTraits.HasLevelParam) != 0 && subId == ValueStore.EmptySub
+                    ? _currentUParamSetId
+                    : 0u;
+                _store.PutLamCheck(term, envId, effSub, expectedTypeVal, myMax, upSet);
+            }
+            return;
+        }
+
+        CheckTermCore(term, envId, subId, expectedTypeVal, mismatchMessage, allowEagerReduce);
+    }
+
+    private void CheckTermCore(
+        ExprId term,
+        uint envId,
+        uint subId,
+        uint expectedTypeVal,
+        string mismatchMessage,
+        bool allowEagerReduce)
+    {
+        uint savedDepth = _depth;
+        try
+        {
+            while (true)
+            {
+                ref readonly Node tn = ref _a[term];
+                ExprKind k = tn.Tag;
+                if (k == ExprKind.BVar)
+                {
+                    uint actualBVar = TypeOf(_store.EnvLookup(envId, tn.A));
+                    if (actualBVar != expectedTypeVal && !IsDefEq(actualBVar, expectedTypeVal))
+                        throw new TypeCheckException(mismatchMessage);
+                    return;
+                }
+
+                if (k == ExprKind.LetE)
+                {
+                    Burn();
+                    ExprId tyExpr = new ExprId(tn.A);
+                    ExprId valExpr = new ExprId(tn.B);
+                    EnsureSort(tyExpr, envId, subId, checkMode: true);
+                    uint tyVal = Eval(tyExpr, envId, subId);
+                    CheckTerm(valExpr, envId, subId, tyVal, "A let binding's value does not match its declared type.");
+                    uint valVal = Eval(valExpr, envId, subId);
+                    envId = _store.EnvPush(envId, valVal);
+                    term = new ExprId(tn.C);
+                    continue;
+                }
+
+                if (k == ExprKind.Lam)
+                {
+                    Burn();
+                    if (TryLookupCachedInfer(term, envId, subId, checkMode: true, out uint cachedLamType))
+                    {
+                        if (cachedLamType != expectedTypeVal && !IsDefEq(cachedLamType, expectedTypeVal))
+                            throw new TypeCheckException(mismatchMessage);
+                        return;
+                    }
+
+                    uint expW = Whnf(expectedTypeVal);
+                    if (IsForallKind(_store.Nodes[expW].Kind))
+                    {
+                        ExprId domExpr = new ExprId(tn.A);
+                        EnsureSort(domExpr, envId, subId, checkMode: true);
+                        uint domVal = Eval(domExpr, envId, subId);
+                        uint expDom = ForallDomain(expW);
+                        if (domVal != expDom && !IsDefEq(domVal, expDom))
+                            throw new TypeCheckException(mismatchMessage);
+
+                        uint loc = _store.GetOrCreateCanonicalLocal(_depth++, domVal);
+                        expectedTypeVal = InstForall(expW, loc);
+                        envId = _store.EnvPush(envId, loc);
+                        term = new ExprId(tn.B);
+                        allowEagerReduce = false;
+                        continue;
+                    }
+                }
+
+                uint actualVal = Infer(term, envId, subId, checkMode: true);
+                if (actualVal == expectedTypeVal) return;
+
+                bool setEager = allowEagerReduce && IsEagerReduceApp(term);
+                bool equal;
+                if (setEager && !_eagerReduce)
+                {
+                    _eagerReduce = true;
+                    try { equal = IsDefEq(actualVal, expectedTypeVal); }
+                    finally { _eagerReduce = false; }
+                }
+                else
+                {
+                    equal = IsDefEq(actualVal, expectedTypeVal);
+                }
+
+                if (!equal)
+                    throw new TypeCheckException(mismatchMessage);
+                return;
+            }
+        }
+        finally
+        {
+            _depth = savedDepth;
+        }
+    }
+
+    private bool IsEagerReduceApp(ExprId term)
+    {
+        NameId eager = _owner.EagerReduce;
+        if (eager.IsAnonymous || _a.Kind(term) != ExprKind.App) return false;
+        ExprId fn1 = _a.AppFn(term);
+        if (_a.Kind(fn1) != ExprKind.App) return false;
+        ExprId head = _a.AppFn(fn1);
+        return _a.Kind(head) == ExprKind.Const && _a.ConstName(head) == eager;
+    }
+
+    private LevelId EnsureSort(ExprId expr, uint envId, uint subId, bool checkMode)
+    {
+        uint ty = Whnf(Infer(expr, envId, subId, checkMode));
+        ref readonly ValNode n = ref _store.Nodes[ty];
+        if (n.Kind != ValKind.Sort)
+            throw new TypeCheckException("Expected a type.");
+        return new LevelId((int)n.A);
+    }
+
+    // ---- value-level TypeOf & projection typing --------------------------
+
+    private uint TypeOf(uint val)
+    {
+        uint cached = _store.Memos[val].TypePlus1;
+        if (cached != 0) return cached - 1;
+
+        uint res = TypeOfCore(val);
+        if (!_absentRead) _store.Memos[val].TypePlus1 = res + 1;
+        return res;
+    }
+
+    private uint TypeOfCore(uint val)
+    {
+        Burn();
+        ref readonly ValNode n = ref _store.Nodes[val];
+        switch (n.Kind)
+        {
+            case ValKind.NeuLocal:
+                return n.B;
+
+            case ValKind.Sort:
+                return _store.MkSort(_lv.Succ(new LevelId((int)n.A)));
+
+            case ValKind.LitNatSmall:
+                if (_natName.IsAnonymous || FindConstant(_natName) is null)
+                    throw new TypeCheckException("A numeral has a type only once Nat has been admitted as the built-in.");
+                return NatConstVal();
+
+            case ValKind.LitRef:
+            {
+                LiteralValue lit = _store.RefLiterals[(int)n.A];
+                if (lit.Kind == LiteralKind.Nat)
+                {
+                    if (_natName.IsAnonymous || FindConstant(_natName) is null)
+                        throw new TypeCheckException("A numeral has a type only once Nat has been admitted as the built-in.");
+                    return NatConstVal();
+                }
+                if (_stringName.IsAnonymous || FindConstant(_stringName) is null)
+                    throw new TypeCheckException(
+                        "A string literal has a type only once Nat, Char.ofNat and String.ofList have been admitted as the built-ins.");
+                return StringConstVal();
+            }
+
+            case ValKind.NeuConst:
+            {
+                ConstantInfo info = RequireConstant(new NameId((int)n.A));
+                if (_store.LevelListLen[n.B] != info.LevelParams.Length)
+                    throw new TypeCheckException(
+                        $"Constant #{info.Name.Value} expects {info.LevelParams.Length} universe level(s), got {_store.LevelListLen[n.B]}.");
+                return GetConstType(info, n.B);
+            }
+
+            case ValKind.Lam:
+            {
+                ExprId lamExpr = new ExprId(n.A);
+                uint lamEnv = n.B;
+                uint lamSub = n.C;
+                uint domVal = ForceLamDomain(val);
+                ExprId bodyExpr = _a.BindingBody(lamExpr);
+                if (!_a.UsesBVar0(bodyExpr))
+                {
+                    uint cod = Infer(bodyExpr, _store.EnvPush(lamEnv, ValueStore.DummyVal), lamSub, checkMode: false);
+                    return _store.MkForallConst(domVal, cod);
+                }
+
+                uint bodyEnv = TrimEnvForBinderBody(lamEnv, bodyExpr);
+                uint bodySub = (_a.Flags(bodyExpr) & ExprTraits.HasLevelParam) != 0 ? lamSub : ValueStore.EmptySub;
+                return _store.MkForallLam(domVal, bodyExpr, bodyEnv, bodySub);
+            }
+
+            case ValKind.ForallConst:
+            {
+                uint dom = n.A;
+                uint cod = n.B;
+                LevelId d = EnsureSortVal(dom);
+                LevelId c = EnsureSortVal(cod);
+                return _store.MkSort(_lv.IMax(d, c));
+            }
+
+            case ValKind.Forall:
+            case ValKind.ForallLam:
+            {
+                uint domVal = n.D;
+                LevelId d = EnsureSortVal(domVal);
+                uint loc = _store.GetOrCreateCanonicalLocal(_depth++, domVal);
+                LevelId c;
+                try
+                {
+                    c = EnsureSortVal(InstForall(val, loc));
+                }
+                finally
+                {
+                    _depth--;
+                }
+                return _store.MkSort(_lv.IMax(d, c));
+            }
+
+            case ValKind.NeuApp:
+            {
+                uint headType = TypeOf(n.A);
+                int spineStart = (int)n.B;
+                int spineLen = (int)n.C;
+                for (int i = 0; i < spineLen; i++)
+                {
+                    headType = Whnf(headType);
+                    if (!IsForallKind(_store.Nodes[headType].Kind))
+                        throw new TypeCheckException("Application of a non-function.");
+                    headType = InstForall(headType, _store.SpinePool[spineStart + i]);
+                }
+                return headType;
+            }
+
+            case ValKind.NeuProj:
+            {
+                NameId structName = new NameId((int)n.A);
+                uint fieldIdx = n.B;
+                uint target = n.C;
+                uint targetType = Whnf(TypeOf(target));
+                return ProjType(structName, fieldIdx, target, targetType);
+            }
+
+            default:
+                throw new TypeCheckException($"Cannot infer the type of value kind {n.Kind}.");
+        }
+    }
+
+    private LevelId EnsureSortVal(uint typeVal)
+    {
+        uint s = Whnf(TypeOf(typeVal));
+        ref readonly ValNode n = ref _store.Nodes[s];
+        if (n.Kind != ValKind.Sort)
+            throw new TypeCheckException("Expected a type.");
+        return new LevelId((int)n.A);
+    }
+
+    private bool IsPropVal(uint typeVal)
+    {
+        try
+        {
+            uint cur = typeVal;
+            uint savedDepth = _depth;
+            try
+            {
+                while (true)
+                {
+                    ref readonly ValNode n = ref _store.Nodes[cur];
+                    if (n.Kind == ValKind.ForallConst)
+                    {
+                        cur = n.B;
+                        continue;
+                    }
+                    if (n.Kind is ValKind.Forall or ValKind.ForallLam)
+                    {
+                        uint loc = _store.GetOrCreateCanonicalLocal(_depth++, n.D);
+                        cur = InstForall(cur, loc);
+                        continue;
+                    }
+                    break;
+                }
+
+                uint s = Whnf(TypeOf(cur));
+                ref readonly ValNode sn = ref _store.Nodes[s];
+                return sn.Kind == ValKind.Sort && _lv.IsZero(_lv.Normalize(new LevelId((int)sn.A), _levelStep));
+            }
+            finally
+            {
+                _depth = savedDepth;
+            }
+        }
+        catch (TypeCheckException)
+        {
+            return false;
+        }
+    }
+
+    private uint InferProj(NameId structName, uint fieldIdx, ExprId targetExpr, uint envId, uint subId, bool checkMode)
+    {
+        _ = FindConstant(structName);
+        uint targetType = Whnf(Infer(targetExpr, envId, subId, checkMode));
+        uint targetVal = Eval(targetExpr, envId, subId);
+        return ProjType(structName, fieldIdx, targetVal, targetType);
+    }
+
+    private uint ProjType(NameId structName, uint fieldIdx, uint targetVal, uint targetType)
+    {
+        ref readonly ValNode tn = ref _store.Nodes[targetType];
+        uint head;
+        int spineStart = 0;
+        int spineLen = 0;
+        if (tn.Kind == ValKind.NeuConst)
+        {
+            head = targetType;
+        }
+        else if (tn.Kind == ValKind.NeuApp)
+        {
+            head = tn.A;
+            spineStart = (int)tn.B;
+            spineLen = (int)tn.C;
+        }
+        else
+        {
+            throw new TypeCheckException($"projection expects a value of the structure it names (#{structName.Value})");
+        }
+
+        ref readonly ValNode hn = ref _store.Nodes[head];
+        if (hn.Kind != ValKind.NeuConst || new NameId((int)hn.A) != structName)
+            throw new TypeCheckException($"projection expects a value of the structure it names (#{structName.Value})");
+
+        if (!_owner.TryStructureConstructor(structName, out NameId ctorName))
+            throw new TypeCheckException($"#{structName.Value} is not a single-constructor type and has no projections");
+
+        ConstantInfo ctor = RequireConstant(ctorName);
+        ConstructorMeta meta = _owner.FindConstructor(ctorName)
+            ?? throw new TypeCheckException($"#{structName.Value} is not a single-constructor type and has no projections");
+
+        if (spineLen < (int)meta.NumParams)
+            throw new TypeCheckException("the structure type is not fully applied to its parameters");
+
+        uint structLevels = hn.B;
+        if (_store.LevelListLen[structLevels] != ctor.LevelParams.Length)
+            throw new TypeCheckException("structure universe argument count mismatch");
+
+        bool structIsProp = _lv.IsZero(_lv.Normalize(EnsureSortVal(targetType), _levelStep));
+        if (!structIsProp)
+        {
+            ExprId fieldBinder = ctor.Type;
+            uint pEnv = ValueStore.EmptyEnv;
+            for (int i = 0; i < meta.NumParams; i++)
+            {
+                if (_a.Kind(fieldBinder) != ExprKind.ForallE)
+                    throw new TypeCheckException("the constructor has fewer parameters than declared");
+                pEnv = _store.EnvPush(pEnv, _store.SpinePool[spineStart + i]);
+                fieldBinder = _a.BindingBody(fieldBinder);
+            }
+
+            for (uint j = 0; j < fieldIdx; j++)
+            {
+                if (_a.Kind(fieldBinder) != ExprKind.ForallE)
+                    throw new TypeCheckException($"the structure has no field {fieldIdx}");
+                pEnv = _store.EnvPush(pEnv, _store.MkProj(structName, j, targetVal));
+                fieldBinder = _a.BindingBody(fieldBinder);
+            }
+
+            if (_a.Kind(fieldBinder) != ExprKind.ForallE)
+                throw new TypeCheckException($"the structure has no field {fieldIdx}");
+
+            uint ctorSub = _store.InternSub(ctor.LevelParams, structLevels);
+            return Eval(_a.BindingDomain(fieldBinder), pEnv, ctorSub);
+        }
+
+        uint ctorType = GetConstType(ctor, structLevels);
+        for (int i = 0; i < meta.NumParams; i++)
+        {
+            uint w = Whnf(ctorType);
+            if (!IsForallKind(_store.Nodes[w].Kind))
+                throw new TypeCheckException("the constructor has fewer parameters than declared");
+            ctorType = InstForall(w, _store.SpinePool[spineStart + i]);
+        }
+
+        for (uint j = 0; j < fieldIdx; j++)
+        {
+            uint w = Whnf(ctorType);
+            if (!IsForallKind(_store.Nodes[w].Kind))
+                throw new TypeCheckException($"the structure has no field {fieldIdx}");
+
+            if (ForallUsesArg(w))
+            {
+                if (!_lv.IsZero(_lv.Normalize(EnsureSortVal(ForallDomain(w)), _levelStep)))
+                    throw new TypeCheckException(
+                        $"field {fieldIdx} of a proposition depends on field {j}, which is not a proof");
+                ctorType = InstForall(w, _store.MkProj(structName, j, targetVal));
+            }
+            else
+            {
+                ctorType = InstForall(w, ValueStore.DummyVal);
+            }
+        }
+
+        uint fieldPi = Whnf(ctorType);
+        if (!IsForallKind(_store.Nodes[fieldPi].Kind))
+            throw new TypeCheckException($"the structure has no field {fieldIdx}");
+
+        uint fieldType = ForallDomain(fieldPi);
+        if (!_lv.IsZero(_lv.Normalize(EnsureSortVal(fieldType), _levelStep)))
+            throw new TypeCheckException(
+                $"field {fieldIdx} of a proposition is not a proof and cannot be projected");
+
+        return fieldType;
+    }
+}

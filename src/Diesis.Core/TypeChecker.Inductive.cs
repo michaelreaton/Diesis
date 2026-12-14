@@ -705,6 +705,7 @@ public sealed partial class TypeChecker
         EmptyCache(ref _unfoldHits);
         EmptySet(ref _projSeenOnce);
         _proofArgumentMasks.Clear();
+        _valueChecker?.InvalidateEnvironmentCaches();
         DropKeptCaches();
     }
 

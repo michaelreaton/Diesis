@@ -760,10 +760,17 @@ public static class CheckExport
         /// </summary>
         public TypeChecker?[] SpentCheckers { get; }
 
+        /// <summary>
+        /// For each thread of a round, the forked level arena from the round before, so fork-local
+        /// derived levels (and the worker's warm ValueStore) remain valid across parallel rounds.
+        /// </summary>
+        public LevelArena?[] SpentLevels { get; }
+
         public RoundThreads(int helpers)
         {
             Spent = new ExprArena?[helpers + 1];
             SpentCheckers = new TypeChecker?[helpers + 1];
+            SpentLevels = new LevelArena?[helpers + 1];
             _threads = new System.Threading.Thread[helpers];
             _substCounters = new long[helpers][];
             for (int h = 0; h < helpers; h++)
@@ -927,8 +934,11 @@ public static class CheckExport
                 try
                 {
                     // The thread's forks of the round before are finished with, and give the
-                    // new ones their node block, cleared scratch table and empty memo storage.
-                    ExprArena arena = file.Exprs.Fork(file.Levels.Fork(), threads.Spent[worker]);
+                    // new ones their node block, cleared scratch table, reusable fork levels,
+                    // and warm value store.
+                    LevelArena levels = file.Levels.ForkReusable(threads.SpentLevels[worker]);
+                    threads.SpentLevels[worker] = levels;
+                    ExprArena arena = file.Exprs.Fork(levels, threads.Spent[worker]);
                     threads.Spent[worker] = arena;
                     fork = tc.Fork(arena, cancellation, threads.SpentCheckers[worker]);
                     threads.SpentCheckers[worker] = fork;
@@ -1215,6 +1225,21 @@ public static class CheckExport
         var sharingProbe = new DeclarationSharingProbe(
             Environment.GetEnvironmentVariable("DIESIS_SHARING") ?? "",
             Console.Out);
+        bool useValueChecker = Environment.GetEnvironmentVariable("DIESIS_VALUE_CHECKER") != "0"
+            && traced.Length == 0
+            && !sharingProbe.MeasureGlobally
+            && sharingProbe.Target.Length == 0
+            && limits.Work is null
+            && tc.UseInferOnly
+            && tc.UseWhnfCoreCache
+            && tc.UseConstLevelCache
+            && tc.UseScopedLocals;
+        if (useValueChecker)
+        {
+            tc.UseValueChecker = true;
+            if (tc.RunTerms == 0) tc.ValueSessionBudget = 0;
+            else if (jobs > 1) tc.ValueSessionBudget = 131_072;
+        }
         Subst.MeasureSharing = sharingProbe.MeasureGlobally;
         if (sharingProbe.MeasureGlobally)
         {
