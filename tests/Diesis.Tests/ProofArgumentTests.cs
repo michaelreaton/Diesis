@@ -17,8 +17,12 @@ namespace Diesis.Tests;
 /// check, keeping the marks of a constant that was withdrawn, or a fork that does not
 /// compare as its parent does.
 /// </remarks>
-public sealed class ProofArgumentTests
+public abstract class ProofArgumentTestsBase
 {
+    protected abstract bool UseValueChecker { get; }
+
+    private Fixture NewFixture() => new(UseValueChecker);
+
     private sealed class Fixture
     {
         private int _next;
@@ -40,10 +44,10 @@ public sealed class ProofArgumentTests
         public ExprId Pb { get; }
         public ExprId DToProp { get; }
 
-        public Fixture()
+        public Fixture(bool useValueChecker)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena) { MotiveUniverse = Names.FromParts("u") };
+            Tc = new TypeChecker(Env, Arena) { MotiveUniverse = Names.FromParts("u"), UseValueChecker = useValueChecker };
             Prop = Arena.Sort(LevelArena.Zero);
             Type0 = Arena.Sort(Levels.Literal(1));
 
@@ -107,7 +111,7 @@ public sealed class ProofArgumentTests
     [Fact]
     public void An_argument_whose_type_is_a_proposition_by_a_constants_type_is_marked()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         Assert.Equal(0b010UL, f.Tc.ProofArgumentMask(f.DataProofData));
 
         // R x y is a proposition; R x is a predicate, and is marked nowhere.
@@ -124,7 +128,7 @@ public sealed class ProofArgumentTests
     [Fact]
     public void A_type_that_is_not_visibly_a_proposition_is_not_marked()
     {
-        var f = new Fixture();
+        var f = NewFixture();
 
         // Data, and Prop itself, which is a type and no proposition.
         Assert.Equal(0UL, f.Tc.ProofArgumentMask(f.Pi(f.D, f.Pi(f.Prop, f.Pi(f.Type0, f.D)))));
@@ -145,7 +149,7 @@ public sealed class ProofArgumentTests
     [Fact]
     public void A_bound_predicate_is_read_from_the_binder_that_binds_it()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId toType = f.Pi(f.D, f.Type0);
 
         // (p : D → Prop) (x : D) (h : p x) → D
@@ -198,7 +202,7 @@ public sealed class ProofArgumentTests
     [InlineData(true)]
     public void Two_applications_that_differ_in_a_proof_are_equal_without_comparing_it(bool definition)
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId mk = Constant(f, definition);
 
         long before = f.Tc.ProofArgumentsNotCompared;
@@ -211,7 +215,7 @@ public sealed class ProofArgumentTests
     [InlineData(true)]
     public void The_arguments_either_side_of_a_proof_are_still_compared(bool definition)
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId mk = Constant(f, definition);
 
         Assert.False(f.AcceptedAsEqual(f.App(mk, f.A, f.Pa, f.B), f.App(mk, f.A, f.Qa, f.A)));
@@ -238,7 +242,7 @@ public sealed class ProofArgumentTests
     [Fact]
     public void Arguments_in_a_family_of_types_are_compared()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId t = f.Ax("T", f.Pi(f.D, f.Type0));
         ExprId u = f.Ax("u", f.App(t, f.A));
         ExprId v = f.Ax("v", f.App(t, f.A));
@@ -251,7 +255,7 @@ public sealed class ProofArgumentTests
     [Fact]
     public void A_proof_of_a_bound_predicate_is_not_compared_and_what_it_is_about_is()
     {
-        var f = new Fixture();
+        var f = NewFixture();
 
         // mkb : (p : D → Prop) (x : D) (h : p x) → D
         ExprId mk = f.Ax("mkb", f.Pi(f.DToProp, f.Pi(f.D, f.Pi(f.App(f.V(1), f.V(0)), f.D))));
@@ -266,7 +270,7 @@ public sealed class ProofArgumentTests
     [InlineData(true)]
     public void An_argument_past_the_sixty_fourth_is_compared(bool definition)
     {
-        var f = new Fixture();
+        var f = NewFixture();
 
         // wide : (h : S) (x₁ … x₆₄ : D) → D. Position 0 is a proof and position 64 is data.
         ExprId s = f.Ax("S", f.Prop);
@@ -306,7 +310,7 @@ public sealed class ProofArgumentTests
     [Fact]
     public void Switched_off_every_argument_is_compared_and_the_answers_are_the_same()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.MaskProofArguments = false;
         ExprId mk = f.Ax("mk", f.DataProofData);
 
@@ -321,7 +325,7 @@ public sealed class ProofArgumentTests
     [Fact]
     public void Outside_the_check_of_a_declaration_every_argument_is_compared()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId mk = f.Ax("mk", f.DataProofData);
 
         // Not well typed: data where the proof belongs. Nothing has checked these terms, so
@@ -343,7 +347,7 @@ public sealed class ProofArgumentTests
     [Fact]
     public void The_marks_of_a_withdrawn_constant_are_not_kept()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         NameId rec = f.Names.Str(f.N("I"), "rec");
         NameId ctor = f.Names.Str(f.N("I"), "mk");
         ExprId i = f.C("I");
@@ -392,7 +396,7 @@ public sealed class ProofArgumentTests
     [InlineData(false, 0)]
     public void A_fork_compares_as_the_checker_it_was_forked_from(bool masked, long notCompared)
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.MaskProofArguments = masked;
         ExprId mk = f.Ax("mk", f.DataProofData);
         ExprId given = f.Ax("given", f.App(f.C("Q"), f.App(mk, f.A, f.Pa, f.B)));
@@ -408,4 +412,14 @@ public sealed class ProofArgumentTests
         Assert.Equal(masked, fork.MaskProofArguments);
         Assert.Equal(notCompared, fork.ProofArgumentsNotCompared);
     }
+}
+
+public sealed class ProofArgumentTests : ProofArgumentTestsBase
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class ProofArgumentTests_TermKernel : ProofArgumentTestsBase
+{
+    protected override bool UseValueChecker => false;
 }

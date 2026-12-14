@@ -344,12 +344,13 @@ internal sealed class DiffWorld
     public TypeChecker Tc { get; }
     public RefChecker Ref { get; }
 
-    public DiffWorld(int runTerms = 0)
+    public DiffWorld(int runTerms = 0, bool useValueChecker = true)
     {
         Arena = new ExprArena(Levels);
-        Tc = new TypeChecker(Env, Arena);
+        Tc = new TypeChecker(Env, Arena) { UseValueChecker = useValueChecker };
         DeclareBase();
         Tc.RunTerms = runTerms;
+        if (useValueChecker && runTerms == 0) Tc.ValueSessionBudget = 0;
         Ref = new RefChecker(Env, Arena, Tc);
     }
 

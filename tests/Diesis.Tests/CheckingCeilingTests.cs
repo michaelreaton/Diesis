@@ -9,8 +9,12 @@ namespace Diesis.Tests;
 /// The kernel sets no ceiling on how long a declaration may take; a caller may ask for one, and
 /// a declaration that reaches it is declined. Both halves are checked here.
 /// </summary>
-public sealed class CheckingCeilingTests
+public abstract class CheckingCeilingTestsBase
 {
+    protected abstract bool UseValueChecker { get; }
+
+    private Fixture NewFixture(bool withNat = true) => new(UseValueChecker, withNat);
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -19,10 +23,10 @@ public sealed class CheckingCeilingTests
         public Env Env { get; } = new();
         public TypeChecker Tc { get; }
 
-        public Fixture(bool withNat = true)
+        public Fixture(bool useValueChecker, bool withNat = true)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena);
+            Tc = new TypeChecker(Env, Arena) { UseValueChecker = useValueChecker };
             Tc.MotiveUniverse = Names.FromParts("u");
             if (!withNat) return;
 
@@ -53,7 +57,7 @@ public sealed class CheckingCeilingTests
     [Fact]
     public void By_default_no_step_or_traversal_ceiling_is_set()
     {
-        var f = new Fixture(withNat: false);
+        var f = NewFixture(withNat: false);
 
         Assert.Equal(TypeChecker.NoLimit, f.Tc.FuelPerDeclaration);
         Assert.Equal(TypeChecker.NoLimit, f.Tc.MaxTraverseStepsPerDeclaration);
@@ -63,7 +67,7 @@ public sealed class CheckingCeilingTests
     [Fact]
     public void A_step_ceiling_the_caller_sets_declines_a_definition_that_needs_more()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.FuelPerDeclaration = 1;
 
         var ex = Assert.Throws<BudgetExceededException>(() => f.DefineIdentity("id"));
@@ -81,7 +85,7 @@ public sealed class CheckingCeilingTests
     {
         // Inductive families reset their count with ResetFuel(), which until 10 December 2026
         // used a fixed default and ignored the ceiling the caller had set.
-        var f = new Fixture(withNat: false);
+        var f = NewFixture(withNat: false);
         f.Tc.FuelPerDeclaration = 1;
 
         Assert.Throws<BudgetExceededException>(() => f.Tc.AddInductive(f.NatDecl(), f.Sub("Nat", "rec")));
@@ -95,7 +99,7 @@ public sealed class CheckingCeilingTests
     public void A_traversal_ceiling_the_caller_sets_declines_and_says_which_ceiling()
     {
         // fun n : Nat => succ (succ (succ n)): opening the binder substitutes through the body.
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         ExprId body = a.BVar(0);
         for (int i = 0; i < 3; i++) body = f.Succ(body);
@@ -119,7 +123,7 @@ public sealed class CheckingCeilingTests
     {
         // Until 10 December 2026 the reference checker expanded the whole numeral and refused
         // any above 4,096. It now exposes one constructor at a time, as Lean's kernel does.
-        var f = new Fixture();
+        var f = NewFixture();
         var reference = new RefChecker(f.Env, f.Arena, f.Tc);
 
         Assert.True(reference.IsDefEq(f.Arena.NatLit(Large), f.Succ(f.Arena.NatLit(Large - 1))));
@@ -130,7 +134,7 @@ public sealed class CheckingCeilingTests
     [Fact]
     public void The_reference_checker_compares_a_numeral_with_a_unary_chain_exactly()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         var reference = new RefChecker(f.Env, f.Arena, f.Tc);
 
         ExprId five = f.C(f.Sub("Nat", "zero"));
@@ -145,7 +149,7 @@ public sealed class CheckingCeilingTests
     public void The_reference_checker_eliminates_a_large_numeral()
     {
         // Nat.rec (motive := fun _ => Nat) 0 (fun n _ => n) 10^30 is the predecessor, 10^30 - 1.
-        var f = new Fixture();
+        var f = NewFixture();
         var reference = new RefChecker(f.Env, f.Arena, f.Tc);
         ExprArena a = f.Arena;
 
@@ -161,7 +165,7 @@ public sealed class CheckingCeilingTests
     [Fact]
     public void The_reference_checker_honours_a_step_ceiling_it_is_given()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         var reference = new RefChecker(f.Env, f.Arena, f.Tc);
 
         ExprId five = f.C(f.Sub("Nat", "zero"));
@@ -173,4 +177,14 @@ public sealed class CheckingCeilingTests
         reference.ResetFuel();
         Assert.True(reference.IsDefEq(f.Arena.NatLit(5), five));
     }
+}
+
+public sealed class CheckingCeilingTests : CheckingCeilingTestsBase
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class CheckingCeilingTests_TermKernel : CheckingCeilingTestsBase
+{
+    protected override bool UseValueChecker => false;
 }

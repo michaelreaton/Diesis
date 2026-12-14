@@ -15,8 +15,12 @@ namespace Diesis.Tests;
 /// reads as "one constructor" and means "the whole family is one type". On the full `Lean`
 /// environment that cost 594 declarations. These cases keep the per-member rule.
 /// </remarks>
-public sealed class MutualStructureTests
+public abstract class MutualStructureTestsBase
 {
+    protected abstract bool UseValueChecker { get; }
+
+    private Fixture NewFixture() => new(UseValueChecker);
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -25,10 +29,10 @@ public sealed class MutualStructureTests
         public Env Env { get; } = new();
         public TypeChecker Tc { get; }
 
-        public Fixture()
+        public Fixture(bool useValueChecker)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena);
+            Tc = new TypeChecker(Env, Arena) { UseValueChecker = useValueChecker };
             Tc.MotiveUniverse = Names.FromParts("u");
         }
 
@@ -74,7 +78,7 @@ public sealed class MutualStructureTests
     [Fact]
     public void Every_single_constructor_member_of_a_mutual_family_supports_projections()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Carrier("D");
 
         f.Family(
@@ -106,7 +110,7 @@ public sealed class MutualStructureTests
     [Fact]
     public void A_projection_on_a_mutual_family_member_can_be_typed()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Carrier("D");
 
         f.Family(
@@ -131,7 +135,7 @@ public sealed class MutualStructureTests
     [Fact]
     public void A_multi_constructor_member_is_not_registered_as_a_structure()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Carrier("D");
 
         f.Family(
@@ -152,7 +156,7 @@ public sealed class MutualStructureTests
     [Fact]
     public void An_indexed_member_is_not_registered_as_a_structure()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Carrier("D");
 
         f.Family(
@@ -163,4 +167,14 @@ public sealed class MutualStructureTests
         Assert.True(f.Tc.TryStructureConstructor(f.N("A"), out _));
         Assert.False(f.Tc.TryStructureConstructor(f.N("I"), out _));
     }
+}
+
+public sealed class MutualStructureTests : MutualStructureTestsBase
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class MutualStructureTests_TermKernel : MutualStructureTestsBase
+{
+    protected override bool UseValueChecker => false;
 }

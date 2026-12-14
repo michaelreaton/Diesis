@@ -474,4 +474,323 @@ public sealed class ValueCheckerTests
         RunSuite(useValueChecker: false);
         RunSuite(useValueChecker: true);
     }
+
+    // ---- dense-table visibility guards (CheckRegistered) ----------------
+
+    [Fact]
+    public void Dense_structure_table_blocks_later_structure_in_CheckRegistered()
+    {
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("T"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a"), [], f.C("T"), null);
+        // `early` is registered BEFORE `LaterS` is admitted as a structure (populating _structDense).
+        ConstantInfo early = f.Tc.Register(ConstantKind.Definition, f.N("early"), [], f.C("T"),
+            f.Arena.Proj(f.N("LaterS"), 0, f.C("a")));
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("LaterS"), [], f.Type0, 0, 0,
+            [new ConstructorDecl(f.N("LaterS.mk"), f.Arrow(f.C("T"), f.C("LaterS")))]),
+            f.N("LaterS.rec"));
+
+        Assert.True(f.Tc.TryStructureConstructor(f.N("LaterS"), out _));
+        f.Tc.ScheduleRest();
+        f.Arena.Freeze();
+        f.Env.Freeze();
+        TypeChecker fork = f.Tc.Fork(f.Arena.Fork(f.Levels.ForkReusable()));
+
+        var ex = Assert.Throws<TypeCheckException>(() => fork.CheckRegistered(early));
+        Assert.Contains("Unknown constant", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Dense_constructor_table_blocks_later_constructor_in_CheckRegistered()
+    {
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("T"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a"), [], f.C("T"), null);
+        ConstantInfo early = f.Tc.Register(ConstantKind.Definition, f.N("early"), [], f.C("T"),
+            f.Arena.Proj(f.N("Box"), 0, f.Arena.App(f.C("Box.mk"), f.C("a"))));
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("Box"), [], f.Type0, 0, 0,
+            [new ConstructorDecl(f.N("Box.mk"), f.Arrow(f.C("T"), f.C("Box")))]),
+            f.N("Box.rec"));
+
+        Assert.NotNull(f.Tc.FindConstructor(f.N("Box.mk")));
+        f.Tc.ScheduleRest();
+        f.Arena.Freeze();
+        f.Env.Freeze();
+        TypeChecker fork = f.Tc.Fork(f.Arena.Fork(f.Levels.ForkReusable()));
+
+        var ex = Assert.Throws<TypeCheckException>(() => fork.CheckRegistered(early));
+        Assert.Contains("Unknown constant", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Dense_recursor_table_blocks_later_recursor_in_CheckRegistered()
+    {
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("T"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a"), [], f.C("T"), null);
+        ExprId motive = f.Arena.Lam(f.N("_"), f.C("Unit2"), f.C("T"));
+        ExprId app = f.Arena.App(
+            f.Arena.App(
+                f.Arena.App(f.C("Unit2.rec", f.Levels.Literal(1)), motive),
+                f.C("a")),
+            f.C("Unit2.unit"));
+        ConstantInfo early = f.Tc.Register(ConstantKind.Definition, f.N("early"), [], f.C("T"), app);
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("Unit2"), [], f.Type0, 0, 0,
+            [new ConstructorDecl(f.N("Unit2.unit"), f.C("Unit2"))]),
+            f.N("Unit2.rec"));
+
+        Assert.NotNull(f.Tc.FindRecursor(f.N("Unit2.rec")));
+        f.Tc.ScheduleRest();
+        f.Arena.Freeze();
+        f.Env.Freeze();
+        TypeChecker fork = f.Tc.Fork(f.Arena.Fork(f.Levels.ForkReusable()));
+
+        var ex = Assert.Throws<TypeCheckException>(() => fork.CheckRegistered(early));
+        Assert.Contains("Unknown constant", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Dense_quot_metadata_blocks_later_quot_in_CheckRegistered()
+    {
+        var f = new Fixture();
+        NameId u = f.N("u");
+        LevelId lu = f.Levels.Param(u);
+        ExprId sortU = f.Arena.Sort(lu);
+        ExprId eqType = f.Arena.Forall(f.N("a"), sortU, f.Arena.Forall(f.N("x"), f.Arena.BVar(0), f.Arrow(f.Arena.BVar(1), f.Prop)));
+        ExprId reflType = f.Arena.Forall(f.N("a"), sortU, f.Arena.Forall(f.N("x"), f.Arena.BVar(0),
+            f.Arena.App(f.Arena.App(f.Arena.App(f.C("Eq", lu), f.Arena.BVar(1)), f.Arena.BVar(0)), f.Arena.BVar(0))));
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("Eq"), [u], eqType, 2, 1, [new ConstructorDecl(f.N("Eq.refl"), reflType)]),
+            f.N("Eq.rec"));
+
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("T"), [], f.Type0, null);
+        ConstantInfo early = f.Tc.Register(ConstantKind.Definition, f.N("early"), [], f.Type0,
+            f.C("Quot", f.Levels.Literal(1)));
+
+        var qNames = new QuotNames(f.N("Quot"), f.N("Quot.mk"), f.N("Quot.lift"), f.N("Quot.ind"), f.N("Eq"), f.N("Eq.refl"));
+        ExprId quotType = f.Arena.Forall(f.N("a"), sortU,
+            f.Arena.Forall(f.N("r"), f.Arrow(f.Arena.BVar(0), f.Arrow(f.Arena.BVar(1), f.Prop)), sortU));
+        f.Tc.AddQuot(qNames, QuotConstant.Type, f.N("Quot"), [u], quotType);
+
+        f.Tc.ScheduleRest();
+        f.Arena.Freeze();
+        f.Env.Freeze();
+        TypeChecker fork = f.Tc.Fork(f.Arena.Fork(f.Levels.ForkReusable()));
+
+        var ex = Assert.Throws<TypeCheckException>(() => fork.CheckRegistered(early));
+        Assert.Contains("Unknown constant", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Dense_not_proof_and_proof_mask_caches_do_not_leak_to_earlier_order()
+    {
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p1"), [], f.C("P"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p2"), [], f.C("P"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("T"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("R"), [], f.Arrow(f.C("T"), f.Type0), null);
+
+        // `early` precedes `k`, which takes a proof argument and returns T (non-proof).
+        ExprId earlyVal = f.Arena.App(f.C("k"), f.C("p1"));
+        ConstantInfo early = f.Tc.Register(ConstantKind.Definition, f.N("early"), [], f.C("T"), earlyVal);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("k"), [], f.Arrow(f.C("P"), f.C("T")), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("rk1"), [], f.Arena.App(f.C("R"), f.Arena.App(f.C("k"), f.C("p1"))), null);
+        ConstantInfo later = f.Tc.Register(ConstantKind.Definition, f.N("later"), [],
+            f.Arena.App(f.C("R"), f.Arena.App(f.C("k"), f.C("p2"))), f.C("rk1"));
+
+        f.Tc.ScheduleRest();
+        f.Arena.Freeze();
+        f.Env.Freeze();
+        TypeChecker fork = f.Tc.Fork(f.Arena.Fork(f.Levels.ForkReusable()));
+
+        // Check `later` first so _notProofState[k] and _proofArgMasks[k] are populated on this fork.
+        fork.CheckRegistered(later);
+        // Checking `early` afterwards must still treat `k` as invisible (not declared yet).
+        var ex = Assert.Throws<TypeCheckException>(() => fork.CheckRegistered(early));
+        Assert.Contains("Unknown constant", ex.Message, StringComparison.Ordinal);
+    }
+
+    // ---- value-kernel session, rollback, withdrawal & cache isolation ----
+
+    [Fact]
+    public void Value_session_does_not_carry_negative_defeq_across_declarations()
+    {
+        var store = new ValueStore();
+        uint a = store.MkConst(new NameId(1), ValueStore.EmptyLevelList);
+        uint b = store.MkConst(new NameId(2), ValueStore.EmptyLevelList);
+
+        store.PutDefEqNeg(a, b);
+        Assert.True(store.HasDefEqNeg(a, b));
+
+        // NextDeclaration bumps _declEpoch while keeping the same session _epoch:
+        // positive equalities survive, negative equalities MUST NOT survive.
+        store.PutDefEqPos(a, a);
+        store.NextDeclaration();
+        Assert.False(store.HasDefEqNeg(a, b));
+        Assert.True(store.HasDefEqPos(a, a));
+    }
+
+    [Fact]
+    public void Value_session_invalidates_after_refused_declaration()
+    {
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("T"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a"), [], f.C("T"), null);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("d1"), [], f.C("T"), f.C("a"));
+        long runsBefore = f.Tc.RunsOfDeclarations;
+
+        // Refused declaration must mark the value session dirty so the next declaration starts a fresh run.
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N("bad"), [], f.C("T"), f.C("T")));
+
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("d2"), [], f.C("T"), f.C("a"));
+        Assert.Equal(runsBefore + 1, f.Tc.RunsOfDeclarations);
+    }
+
+    [Fact]
+    public void Value_session_invalidates_on_arena_rollback_below_cached_expr()
+    {
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("T"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("U"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a"), [], f.C("T"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("b"), [], f.C("U"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("f"), [], f.Arrow(f.C("T"), f.C("T")), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("h"), [], f.Arrow(f.C("U"), f.C("U")), null);
+
+        ExprId t = f.C("T");
+        ExprId fc = f.C("f"), ac = f.C("a"), hc = f.C("h"), bc = f.C("b");
+        ExprArena.ArenaMark mark = f.Arena.Mark();
+        ExprId term = f.Arena.App(fc, ac); // f a : T
+
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("d1"), [], t, term);
+
+        // Roll back the arena and allocate `h b : U` at the exact same ExprId.
+        f.Arena.RollbackTo(mark);
+        ExprId other = f.Arena.App(hc, bc);
+        Assert.Equal(term, other);
+
+        // Without checking _a.Epoch == _lastArenaEpoch, ValueStore._checkedExprSlots would return T for `other`.
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N("bad"), [], t, other));
+    }
+
+    [Fact]
+    public void Value_session_invalidates_on_builtin_validation()
+    {
+        var f = new Fixture();
+        TestBuiltins builtins = TestBuiltins.Reserve(f.Names, f.Arena, f.Tc);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("T"), [], f.Type0, null);
+        long runsBefore = f.Tc.RunsOfDeclarations;
+
+        builtins.AddNat();
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("three"), [], builtins.Nat, f.Arena.NatLit(3));
+        Assert.True(f.Tc.RunsOfDeclarations > runsBefore);
+    }
+
+    [Fact]
+    public void Value_session_invalidates_across_rounds_after_withdrawal()
+    {
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("T"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a"), [], f.C("T"), null);
+        ConstantInfo d1 = f.Tc.Register(ConstantKind.Definition, f.N("d1"), [], f.C("T"), f.C("a"));
+
+        // Round 1: check d1 on fork1, populating its ValueChecker session.
+        f.Tc.ScheduleRest();
+        f.Arena.Freeze();
+        f.Env.Freeze();
+        LevelArena lv1 = f.Levels.ForkReusable();
+        ExprArena ar1 = f.Arena.Fork(lv1);
+        TypeChecker fork1 = f.Tc.Fork(ar1);
+        fork1.CheckRegistered(d1);
+        fork1.FinishFork();
+        f.Env.Thaw();
+        f.Arena.Thaw();
+        f.Tc.ConfirmChecked([d1]);
+
+        // Between rounds: open an admission, admit TmpStruct, then withdraw it (incrementing Env.Withdrawals).
+        using (f.Tc.OpenAdmission())
+        {
+            f.Tc.AddInductive(
+                new InductiveDecl(f.N("TmpStruct"), [], f.Type0, 0, 0,
+                [new ConstructorDecl(f.N("TmpStruct.mk"), f.C("TmpStruct"))]),
+                f.N("TmpStruct.rec"));
+        }
+        Assert.True(f.Env.Withdrawals > 0);
+
+        // Round 2: reuse fork1's storage/ValueChecker on fork2; withdrawal must reset its session.
+        ConstantInfo d2 = f.Tc.Register(ConstantKind.Definition, f.N("d2"), [], f.C("T"), f.C("a"));
+        f.Tc.ScheduleRest();
+        f.Arena.Freeze();
+        f.Env.Freeze();
+        LevelArena lv2 = f.Levels.ForkReusable(lv1);
+        ExprArena ar2 = f.Arena.Fork(lv2, ar1);
+        TypeChecker fork2 = f.Tc.Fork(ar2, spent: fork1);
+        fork2.CheckRegistered(d2);
+        fork2.FinishFork();
+
+        Assert.Equal(1, fork2.RunsOfDeclarations);
+        Assert.Equal(0, fork2.DeclarationsContinuingARun);
+    }
+
+    [Fact]
+    public void Value_infer_only_cache_does_not_satisfy_check_mode()
+    {
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p"), [], f.C("P"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("f"), [], f.Arrow(f.C("P"), f.C("P")), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("A"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a"), [], f.C("A"), null);
+        ExprId illTyped = f.Arena.App(f.C("f"), f.C("a"));
+
+        // Populate InferOnly cache for `f a` via a direct ValueStore/ValueChecker check or proof-irrelevance path,
+        // then verify CheckDeclaration still refuses `d : P := f a` with "wrong type".
+        Assert.True(f.Tc.IsDefEq(illTyped, f.C("p")));
+        var ex = Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N("d"), [], f.C("P"), illTyped));
+        Assert.Contains("wrong type", ex.Message, StringComparison.Ordinal);
+    }
+
+    // ---- store & level-arena capacity boundaries ------------------------
+
+    [Fact]
+    public void Full_value_store_declines_as_out_of_budget_not_invalid()
+    {
+        var f = new Fixture();
+        f.Tc.ValueStoreMaxValuesForTesting = 2; // room only for sentinel + 1 value
+        ExprId type = f.Arrow(f.Prop, f.Prop);
+        ExprId val = f.Arena.Lam(f.N("x"), f.Prop, f.Arena.BVar(0));
+
+        Assert.Throws<BudgetExceededException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N("id"), [], type, val));
+        Assert.False(f.Env.Contains(f.N("id")));
+    }
+
+    [Fact]
+    public void Full_level_arena_parent_and_fork_decline_as_out_of_budget_not_crash()
+    {
+        var parent = new LevelArena(maxLevels: 3); // Zero, 1, 2 fit; 3 must decline.
+        LevelId l1 = parent.Succ(LevelArena.Zero);
+        LevelId l2 = parent.Succ(l1);
+        Assert.Equal(3, parent.Count);
+
+        Assert.Throws<BudgetExceededException>(() => parent.Succ(l2));
+        Assert.Equal(3, parent.Count);
+        Assert.Equal(l2, parent.Succ(l1)); // existing interned level still succeeds
+
+        parent.Freeze();
+        LevelArena fork = parent.ForkReusable(spent: null, maxForkLevels: 2);
+        NameId u = new(10), v = new(11), w = new(12);
+        LevelId lu = fork.Param(u);
+        LevelId lv = fork.Param(v);
+        Assert.Throws<BudgetExceededException>(() => fork.Param(w));
+        Assert.Equal(lu, fork.Param(u));
+        Assert.Equal(lv, fork.Param(v));
+    }
 }

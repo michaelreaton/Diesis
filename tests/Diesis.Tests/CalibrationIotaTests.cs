@@ -20,8 +20,11 @@ namespace Diesis.Tests;
 /// almost never, so the two are never compared on the same input. These cases compare them
 /// directly.
 /// </remarks>
-public sealed class CalibrationIotaTests
+public abstract class CalibrationIotaTestsBase
 {
+    protected abstract bool UseValueChecker { get; }
+    private Fixture NewFixture() => new(UseValueChecker);
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -30,10 +33,10 @@ public sealed class CalibrationIotaTests
         public Env Env { get; } = new();
         public TypeChecker Tc { get; }
 
-        public Fixture()
+        public Fixture(bool useValueChecker)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena);
+            Tc = new TypeChecker(Env, Arena) { UseValueChecker = useValueChecker };
             Tc.MotiveUniverse = Names.FromParts("u");
         }
 
@@ -101,7 +104,7 @@ public sealed class CalibrationIotaTests
     [InlineData(2)]
     public void Iota_selects_the_minor_premise_of_the_constructor_it_was_given(int which)
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Result();
 
         // T has three fieldless constructors, so each minor premise is a distinct opaque value
@@ -138,7 +141,7 @@ public sealed class CalibrationIotaTests
     [Fact]
     public void Iota_does_not_fire_on_an_opaque_major_premise()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Result();
 
         f.Tc.AddInductive(
@@ -174,7 +177,7 @@ public sealed class CalibrationIotaTests
     [Fact]
     public void Iota_applies_the_minor_premise_to_the_constructors_fields()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Result();
 
         // `T.mk : R -> R -> T`, so the two fields are visible in the reduct and distinguishable
@@ -210,7 +213,7 @@ public sealed class CalibrationIotaTests
     [Fact]
     public void Iota_passes_the_recursive_call_to_the_minor_premise()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Result();
 
         f.Tc.AddInductive(
@@ -248,9 +251,9 @@ public sealed class CalibrationIotaTests
     // force it, which the corpus does not systematically do.
 
     /// <summary>A synthetic Nat, wired into the literal acceleration.</summary>
-    private static Fixture NatFixture()
+    private Fixture NatFixture()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Result();
 
         // Nat as Lean's core library declares it, which the kernel admits as the built-in. Only
@@ -342,3 +345,6 @@ public sealed class CalibrationIotaTests
         Assert.Equal(mz, reduced);
     }
 }
+
+public sealed class CalibrationIotaTests : CalibrationIotaTestsBase { protected override bool UseValueChecker => true; }
+public sealed class CalibrationIotaTestsClassic : CalibrationIotaTestsBase { protected override bool UseValueChecker => false; }

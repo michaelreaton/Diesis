@@ -154,6 +154,7 @@ public sealed partial class TypeChecker
         _validated[(int)b] = true;
         _validatedAt[(int)b] = _env.NextOrder;
         RefreshTrustedBuiltins();
+        _valueChecker?.InvalidateSession();
     }
 
     /// <summary>Called when a constant is withdrawn: a built-in that is withdrawn is no longer trusted.</summary>
@@ -164,6 +165,7 @@ public sealed partial class TypeChecker
             _validated[(int)b] = false;
             _validatedAt[(int)b] = int.MaxValue;
             RefreshTrustedBuiltins();
+            _valueChecker?.InvalidateSession();
         }
     }
 

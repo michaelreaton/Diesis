@@ -4,8 +4,12 @@ using Xunit;
 
 namespace Diesis.Tests;
 
-public sealed class InductiveTests
+public abstract class InductiveTestsBase
 {
+    protected abstract bool UseValueChecker { get; }
+
+    private Fixture NewFixture() => new(UseValueChecker);
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -14,10 +18,10 @@ public sealed class InductiveTests
         public Env Env { get; } = new();
         public TypeChecker Tc { get; }
 
-        public Fixture()
+        public Fixture(bool useValueChecker)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena);
+            Tc = new TypeChecker(Env, Arena) { UseValueChecker = useValueChecker };
             Tc.MotiveUniverse = Names.FromParts("u");
         }
 
@@ -47,7 +51,7 @@ public sealed class InductiveTests
     [Fact]
     public void Nat_is_admitted_with_its_constructors_and_recursor()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         RecursorMeta rec = f.AddNat();
 
         Assert.True(f.Env.Contains(f.N("Nat")));
@@ -75,7 +79,7 @@ public sealed class InductiveTests
     [Fact]
     public void Nats_recursor_has_the_expected_shape()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddNat();
         ExprArena a = f.Arena;
 
@@ -116,7 +120,7 @@ public sealed class InductiveTests
     [Fact]
     public void Iota_reduces_the_base_case()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddNat();
         ExprArena a = f.Arena;
 
@@ -141,7 +145,7 @@ public sealed class InductiveTests
     [Fact]
     public void Iota_reduces_the_recursive_case_and_supplies_the_induction_hypothesis()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddNat();
         ExprArena a = f.Arena;
 
@@ -186,7 +190,7 @@ public sealed class InductiveTests
     [Fact]
     public void A_projection_at_the_head_of_a_spine_reduces()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
 
         // structure Op where run : Nat -> Nat
@@ -236,7 +240,7 @@ public sealed class InductiveTests
     [Fact]
     public void Two_stuck_projections_are_equal_when_their_targets_are()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
 
         f.AddNat();
@@ -278,7 +282,7 @@ public sealed class InductiveTests
         //
         // Admitting this gives a fixed point of the identity and from there a proof of False.
         // The check that stops it is the single most important one in the kernel.
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId bad = f.C("Bad");
 
         var decl = new InductiveDecl(f.N("Bad"), [], f.Type0, 0, 0,
@@ -293,7 +297,7 @@ public sealed class InductiveTests
     [Fact]
     public void A_constructor_that_does_not_conclude_in_the_inductive_is_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Other"), [], f.Type0, null);
 
         var decl = new InductiveDecl(f.N("I"), [], f.Type0, 0, 0,
@@ -308,7 +312,7 @@ public sealed class InductiveTests
     [Fact]
     public void An_inductive_that_does_not_end_in_a_universe_is_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("A"), [], f.Type0, null);
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("x"), [], f.C("A"), null);
 
@@ -320,7 +324,7 @@ public sealed class InductiveTests
     [Fact]
     public void A_declared_telescope_longer_than_the_type_is_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         var decl = new InductiveDecl(f.N("I"), [], f.Type0, numParams: 2, numIndices: 0, []);
         var ex = Assert.Throws<InductiveException>(() => f.Tc.AddInductive(decl, f.Sub("I", "rec")));
         Assert.Equal(InductiveErrorCode.BadTelescope, ex.Code);
@@ -330,7 +334,7 @@ public sealed class InductiveTests
     public void A_constructor_field_above_the_declared_universe_is_rejected()
     {
         // A Type 0 inductive cannot store a Type 1.
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId i = f.C("I");
         var decl = new InductiveDecl(f.N("I"), [], f.Type0, 0, 0,
         [
@@ -348,7 +352,7 @@ public sealed class InductiveTests
     {
         // False has no constructors, so nothing can be extracted from a proof of it and
         // large elimination is safe. False.rec is what makes ex falso work at all types.
-        var f = new Fixture();
+        var f = NewFixture();
         var decl = new InductiveDecl(f.N("False"), [], f.Prop, 0, 0, []);
         f.Tc.AddInductive(decl, f.Sub("False", "rec"));
 
@@ -359,7 +363,7 @@ public sealed class InductiveTests
     public void A_single_constructor_proposition_with_proof_fields_eliminates_largely()
     {
         // And, in effect: one constructor, both fields proofs.
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p"), [], f.Prop, null);
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("q"), [], f.Prop, null);
 
@@ -378,7 +382,7 @@ public sealed class InductiveTests
     {
         // Or must not eliminate largely: doing so would let you read off which disjunct held,
         // and proof irrelevance says the two proofs are the same.
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p"), [], f.Prop, null);
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("q"), [], f.Prop, null);
 
@@ -399,7 +403,7 @@ public sealed class InductiveTests
         // Exists, in effect: one constructor, but a field that is data rather than a proof
         // and does not appear in the indices. Large elimination here would extract the
         // witness from a proof.
-        var f = new Fixture();
+        var f = NewFixture();
         var decl0 = new InductiveDecl(f.N("Nat"), [], f.Type0, 0, 0,
             [new ConstructorDecl(f.Sub("Nat", "zero"), f.C("Nat"))]);
         f.Tc.AddInductive(decl0, f.Sub("Nat", "rec"));
@@ -424,7 +428,7 @@ public sealed class InductiveTests
         // the sound one, and it is also what Lean's kernel checks.
         //
         // `Int.NonNeg` is the case in Lean core: `mk (n : Nat) : NonNeg (Int.ofNat n)`.
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddNat();
 
         ExprId nat = f.C("Nat");
@@ -448,7 +452,7 @@ public sealed class InductiveTests
         // At `v := 0` this is a proposition with two proofs, which proof irrelevance makes
         // equal. A recursor into every universe would tell them apart, so the family gets one
         // only when it can never be a proposition.
-        var f = new Fixture();
+        var f = NewFixture();
         NameId v = f.N("v");
         ExprId two = f.Arena.Const(f.N("Two"), [f.Levels.Param(v)]);
 
@@ -466,7 +470,7 @@ public sealed class InductiveTests
     public void A_family_that_is_never_a_proposition_eliminates_into_every_universe()
     {
         // inductive Two.{v} : Sort (v + 1) | a | b
-        var f = new Fixture();
+        var f = NewFixture();
         NameId v = f.N("v");
         ExprId two = f.Arena.Const(f.N("Two"), [f.Levels.Param(v)]);
 
@@ -493,7 +497,7 @@ public sealed class InductiveTests
         // 276), so a universe behind a definition is a universe. This test asserted the
         // opposite until Mathlib's `Presieve.ofArrows`, whose indices are behind definitions,
         // showed the rule to be stricter than Lean's.
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.AddDeclaration(ConstantKind.Definition, f.N("T"), [],
             f.Arena.Sort(f.Levels.Literal(2)), f.Type0);
 
@@ -506,7 +510,7 @@ public sealed class InductiveTests
     public void A_constructor_type_that_only_reduces_to_the_inductive_is_rejected()
     {
         // inductive I : Type | mk : (fun x => x) I
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId identity = f.Arena.Lam(f.N("x"), f.Type0, f.Arena.BVar(0));
 
         var decl = new InductiveDecl(f.N("I"), [], f.Type0, 0, 0,
@@ -522,7 +526,7 @@ public sealed class InductiveTests
     public void A_constructor_whose_index_mentions_the_inductive_is_rejected()
     {
         // inductive I : Type -> Type | mk : I (I Nat)
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddNat();
         ExprId inner = f.Arena.App(f.C("I"), f.C("Nat"));
 
@@ -539,7 +543,7 @@ public sealed class InductiveTests
     public void A_constructor_that_changes_a_parameter_is_rejected()
     {
         // inductive I (α : Type) : Type | mk : I Nat      -- for every α
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddNat();
 
         var decl = new InductiveDecl(f.N("I"), [], f.Arrow(f.Type0, f.Type0), 1, 0,
@@ -559,7 +563,7 @@ public sealed class InductiveTests
     [Fact]
     public void An_inductive_may_only_mention_universe_parameters_it_declares()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId sortV = f.Arena.Sort(f.Levels.Succ(f.Levels.Param(f.N("v"))));
 
         Assert.Throws<TypeCheckException>(() =>
@@ -575,7 +579,7 @@ public sealed class InductiveTests
         // The recursor is the kernel's to generate. If something already holds its name, the
         // family is rejected whole: admitting the type next to a foreign `I.rec` would leave
         // an eliminator in the environment that this family's check never saw.
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.Sub("I", "rec"), [], f.Type0, null);
 
         var decl = new InductiveDecl(f.N("I"), [], f.Type0, 0, 0, []);
@@ -587,7 +591,7 @@ public sealed class InductiveTests
     public void Projection_instantiates_parameters_and_earlier_fields_in_binder_order()
     {
         // Pack (α : Type) (F : α → α → Type) has fields x y : α and g : α → F x y.
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddNat();
         ExprArena a = f.Arena;
         NameId pack = f.N("Pack");
@@ -621,7 +625,7 @@ public sealed class InductiveTests
     {
         // Cell.{v} (α : Sort v) has one field α → Sort v. In Cell.{1} T.{v},
         // the v of T belongs to the caller and must survive.
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         NameId v = f.N("v"), cell = f.N("Cell");
         LevelId level = f.Levels.Param(v);
@@ -644,7 +648,7 @@ public sealed class InductiveTests
     public void A_proof_field_depending_on_an_earlier_data_field_cannot_be_projected_from_Prop()
     {
         // Ex : Prop has fields n : Nat and h : P n. Even h would expose n in its type.
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddNat();
         ExprArena a = f.Arena;
         ExprId nat = f.C("Nat");
@@ -665,7 +669,7 @@ public sealed class InductiveTests
         //
         // Any two proofs of `PBox Nat` are definitionally equal. If `p.1 : Nat` were allowed,
         // `(mk 0).1` and `(mk 1).1` would be equal too, and they reduce to 0 and 1.
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddNat();
         ExprArena a = f.Arena;
 
@@ -690,7 +694,7 @@ public sealed class InductiveTests
         // recursor applied to a value of a structure may rebuild the value from its
         // projections in order to compute. Doing that to `h` would produce `f h.1`, with a
         // witness projected out of a proof. The term stays as it is.
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddNat();
         ExprArena a = f.Arena;
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("q"), [], f.Prop, null);
@@ -718,7 +722,7 @@ public sealed class InductiveTests
     public void A_proof_can_be_projected_out_of_a_proof()
     {
         // inductive Both : Prop | mk : p -> q -> Both
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p"), [], f.Prop, null);
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("q"), [], f.Prop, null);
@@ -740,7 +744,7 @@ public sealed class InductiveTests
         // A structure whose universe is a parameter is a proposition at zero and only there.
         // The question has to be put to the type the projected value actually has, `S.{0} ..`
         // or `S.{1} ..`, and not to the declaration, where the answer is not yet settled.
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddNat();
         ExprArena a = f.Arena;
         NameId v = f.N("v");
@@ -787,7 +791,7 @@ public sealed class InductiveTests
     [Fact]
     public void Quot_is_admitted_at_its_own_type()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         NameId u = f.N("u");
         f.Tc.AddQuot(QuotNamesOf(f), QuotConstant.Type, f.N("Quot"), [u], QuotType(f, u));
         Assert.Equal(ConstantKind.Quot, f.Env.Get(f.N("Quot")).Kind);
@@ -798,7 +802,7 @@ public sealed class InductiveTests
     {
         // The quotient rule is written for one `Quot`. A file may state whatever type it
         // likes for a constant of that name, and stating it must not be enough.
-        var f = new Fixture();
+        var f = NewFixture();
         NameId u = f.N("u");
         ExprId sortU = f.Arena.Sort(f.Levels.Param(u));
 
@@ -811,7 +815,7 @@ public sealed class InductiveTests
     [Fact]
     public void A_quotient_constant_must_carry_its_fixed_name_and_come_in_order()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         NameId u = f.N("u");
 
         Assert.Throws<TypeCheckException>(() =>
@@ -830,4 +834,14 @@ public sealed class InductiveTests
         Assert.Throws<TypeCheckException>(() =>
             f.Tc.AddQuot(QuotNamesOf(f), QuotConstant.Mk, f.Sub("Quot", "mk"), [u], mkType));
     }
+}
+
+public sealed class InductiveTests : InductiveTestsBase
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class InductiveTests_TermKernel : InductiveTestsBase
+{
+    protected override bool UseValueChecker => false;
 }

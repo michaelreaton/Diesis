@@ -7,8 +7,12 @@ namespace Diesis.Tests;
 /// Inference without checking, as Lean's <c>infer_type</c>, inside definitional equality and
 /// reduction. The invariant: a type found without checking never stands in for a check.
 /// </summary>
-public sealed class InferOnlyTests
+public abstract class InferOnlyTestsBase
 {
+    protected abstract bool UseValueChecker { get; }
+
+    private Fixture NewFixture(bool inferOnly = true) => new(UseValueChecker, inferOnly);
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -16,10 +20,10 @@ public sealed class InferOnlyTests
         public ExprArena Arena { get; }
         public TypeChecker Tc { get; }
 
-        public Fixture(bool inferOnly = true)
+        public Fixture(bool useValueChecker, bool inferOnly = true)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(new Env(), Arena) { UseInferOnly = inferOnly };
+            Tc = new TypeChecker(new Env(), Arena) { UseInferOnly = inferOnly, UseValueChecker = useValueChecker };
         }
 
         public NameId N(string s) => Names.FromParts(s);
@@ -55,7 +59,7 @@ public sealed class InferOnlyTests
     [Fact]
     public void A_type_found_without_checking_does_not_stand_in_for_the_check()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId illTyped = f.IllTyped();
 
         // Lean's kernel answers the same: equality presumes well-typed input.
@@ -70,7 +74,7 @@ public sealed class InferOnlyTests
     [Fact]
     public void Types_found_without_checking_are_dropped_with_the_declarations_scratch()
     {
-        var f = new Fixture();
+        var f = new Fixture(useValueChecker: false);
         ExprArena a = f.Arena;
         f.Axiom("P", f.Prop);
         f.Axiom("p", f.C("P"));
@@ -92,7 +96,7 @@ public sealed class InferOnlyTests
     [InlineData(false)]
     public void Verdicts_do_not_depend_on_whether_equality_checks_while_it_infers(bool inferOnly)
     {
-        var f = new Fixture(inferOnly);
+        var f = NewFixture(inferOnly);
         ExprArena a = f.Arena;
         f.Axiom("P", f.Prop);
         f.Axiom("Q", f.Prop);
@@ -114,4 +118,14 @@ public sealed class InferOnlyTests
         Assert.True(f.Tc.IsDefEq(expanded, f.C("g")));
         Assert.True(f.Tc.IsDefEq(f.C("g"), expanded));
     }
+}
+
+public sealed class InferOnlyTests : InferOnlyTestsBase
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class InferOnlyTests_TermKernel : InferOnlyTestsBase
+{
+    protected override bool UseValueChecker => false;
 }

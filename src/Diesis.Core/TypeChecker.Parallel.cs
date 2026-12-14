@@ -176,7 +176,7 @@ public sealed partial class TypeChecker
     {
         uint mask = 0;
         for (int b = 0; b < BuiltinCount; b++)
-            if (_validatedAt[b] <= order) mask |= 1u << b;
+            if (_validatedAt[b] != int.MaxValue && _validatedAt[b] <= order) mask |= 1u << b;
         return mask;
     }
 

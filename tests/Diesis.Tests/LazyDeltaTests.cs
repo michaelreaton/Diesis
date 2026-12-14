@@ -19,8 +19,12 @@ namespace Diesis.Tests;
 /// tested: the same comparison with the hints swapped does start the long computation.
 /// </para>
 /// </remarks>
-public sealed class LazyDeltaTests
+public abstract class LazyDeltaTestsBase
 {
+    protected abstract bool UseValueChecker { get; }
+
+    private Fixture NewFixture() => new(UseValueChecker);
+
     /// <summary>Far more recursor steps than <see cref="SmallFuel"/> pays for.</summary>
     private const ulong Long = 10_000_000;
 
@@ -37,10 +41,10 @@ public sealed class LazyDeltaTests
         public Env Env { get; } = new();
         public TypeChecker Tc { get; }
 
-        public Fixture()
+        public Fixture(bool useValueChecker)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena);
+            Tc = new TypeChecker(Env, Arena) { UseValueChecker = useValueChecker };
             Tc.MotiveUniverse = Names.FromParts("u");
 
             // `Nat` and `Nat.add` as Lean's core library declares them, so that the kernel admits
@@ -108,7 +112,7 @@ public sealed class LazyDeltaTests
     [Fact]
     public void The_taller_definition_is_unfolded_first()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.DefineSpin(height: 1);
         f.DefineNatFn("wrap", n => f.App(f.C("spin"), n), height: 2);
 
@@ -127,7 +131,7 @@ public sealed class LazyDeltaTests
     [Fact]
     public void The_stated_height_orders_unfolding()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.DefineSpin(height: 5);
         f.DefineNatFn("wrap", n => f.App(f.C("spin"), n), height: 1);
 
@@ -141,7 +145,7 @@ public sealed class LazyDeltaTests
     [Fact]
     public void An_abbreviation_is_unfolded_before_a_regular_definition()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.DefineSpin(height: 100);
         f.DefineNatFn("wrap", n => f.App(f.C("spin"), n), ReducibilityKind.Abbrev);
 
@@ -156,7 +160,7 @@ public sealed class LazyDeltaTests
     [Fact]
     public void An_opaque_hint_is_unfolded_last()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.DefineNatFn("spin",
             n => f.Spin(f.C("Nat"), f.Levels.Literal(1), f.C(f.Sub("Nat", "zero")), n),
             ReducibilityKind.Opaque);
@@ -173,7 +177,7 @@ public sealed class LazyDeltaTests
     [Fact]
     public void Equal_heights_compare_arguments_first()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.DefineSpin(height: 1);
         f.DefineNatFn("id", n => n, height: 1);
 
@@ -189,7 +193,7 @@ public sealed class LazyDeltaTests
     [Fact]
     public void Equal_heights_unfold_both_when_the_arguments_differ()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.DefineNatFn("const0", _ => f.C(f.Sub("Nat", "zero")), height: 1);
         f.DefineNatFn("same", n => n, height: 1);
 
@@ -212,7 +216,7 @@ public sealed class LazyDeltaTests
     [Fact]
     public void Projections_compare_what_they_project_before_reducing()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId mk = f.C(f.Sub("S", "mk"));
         f.Tc.AddDeclaration(ConstantKind.Definition, f.N("mkS"), [], f.Arrow(f.C("Nat"), f.C("S")),
             f.Arena.Lam(f.N("n"), f.C("Nat"),
@@ -230,7 +234,7 @@ public sealed class LazyDeltaTests
     [Fact]
     public void A_projection_of_a_constructor_still_reduces()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId mk = f.C(f.Sub("S", "mk"));
 
         Assert.True(f.Tc.IsDefEq(f.Arena.Proj(f.N("S"), 0, f.App(mk, f.Lit(7))), f.Lit(7)));
@@ -245,7 +249,7 @@ public sealed class LazyDeltaTests
     [Fact]
     public void A_projection_does_not_reduce_on_a_constructor_of_another_structure()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.AddInductive(
             new InductiveDecl(f.N("T"), [], f.Type0, 0, 0,
             [new ConstructorDecl(f.Sub("T", "mk"), f.Arrow(f.C("Nat"), f.C("T")))]),
@@ -274,7 +278,7 @@ public sealed class LazyDeltaTests
     [Fact]
     public void Eager_mode_computes_arithmetic_on_open_terms()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         f.Tc.EagerReduce = f.N("eagerReduce");
 
@@ -305,10 +309,20 @@ public sealed class LazyDeltaTests
     [Fact]
     public void Arithmetic_on_closed_terms_is_computed_in_a_comparison()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId twoOfFive = f.Arena.App(f.Arena.Lam(f.N("_"), f.C("Nat"), f.Lit(2)), f.Lit(5));
 
         Assert.True(f.Tc.IsDefEq(f.App(f.C(f.Sub("Nat", "add")), f.Lit(2), twoOfFive), f.Lit(4)));
         Assert.False(f.Tc.IsDefEq(f.App(f.C(f.Sub("Nat", "add")), f.Lit(2), twoOfFive), f.Lit(5)));
     }
+}
+
+public sealed class LazyDeltaTests : LazyDeltaTestsBase
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class LazyDeltaTests_TermKernel : LazyDeltaTestsBase
+{
+    protected override bool UseValueChecker => false;
 }

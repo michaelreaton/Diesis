@@ -15,8 +15,12 @@ namespace Diesis.Tests;
 /// same pair twice, concluding anything from a comparison that was given up, or going on
 /// making early comparisons in a declaration that has spent its allowance for them.
 /// </remarks>
-public sealed class SameDefinitionArgumentsTests
+public abstract class SameDefinitionArgumentsTestsBase
 {
+    protected abstract bool UseValueChecker { get; }
+
+    private Fixture NewFixture() => new(UseValueChecker);
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -29,10 +33,10 @@ public sealed class SameDefinitionArgumentsTests
         public ExprId A { get; }
         public ExprId B { get; }
 
-        public Fixture()
+        public Fixture(bool useValueChecker)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena);
+            Tc = new TypeChecker(Env, Arena) { UseValueChecker = useValueChecker };
             Tc.MotiveUniverse = Names.FromParts("u");
 
             D = Ax("D", Arena.Sort(Levels.Literal(1)));
@@ -77,7 +81,7 @@ public sealed class SameDefinitionArgumentsTests
     [Fact]
     public void Equal_arguments_make_two_applications_equal_before_anything_is_unfolded()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId left = f.App(f.C("first"), f.A, f.App(f.C("same"), f.B));
         ExprId right = f.App(f.C("first"), f.A, f.B);
 
@@ -89,7 +93,7 @@ public sealed class SameDefinitionArgumentsTests
     [Fact]
     public void Unequal_arguments_conclude_nothing_and_the_usual_rules_still_find_the_terms_equal()
     {
-        var f = new Fixture();
+        var f = NewFixture();
 
         // The second arguments differ, and `first` ignores them.
         ExprId left = f.App(f.C("first"), f.A, f.A);
@@ -105,7 +109,7 @@ public sealed class SameDefinitionArgumentsTests
     [Fact]
     public void Applications_to_different_arguments_that_are_different_stay_different()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId left = f.App(f.C("same"), f.A);
         ExprId right = f.App(f.C("same"), f.B);
 
@@ -116,7 +120,7 @@ public sealed class SameDefinitionArgumentsTests
     [Fact]
     public void Two_proofs_of_different_statements_by_one_theorem_stay_different()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId p = f.Ax("P", f.Pi(f.D, f.Arena.Sort(LevelArena.Zero)));
         ExprId h = f.Ax("h", f.Pi(f.D, f.App(p, f.Arena.BVar(0))));
         f.Tc.AddDeclaration(
@@ -136,7 +140,7 @@ public sealed class SameDefinitionArgumentsTests
     [Fact]
     public void The_arguments_of_a_pair_are_compared_once()
     {
-        var f = new Fixture();
+        var f = NewFixture();
 
         // `always` is of ordinary reducibility, so lazy unfolding would compare the arguments
         // of this pair too, had the first comparison not been remembered. A second comparison
@@ -154,7 +158,7 @@ public sealed class SameDefinitionArgumentsTests
     [Fact]
     public void A_comparison_that_outlasts_the_allowance_is_given_up_and_the_usual_rules_decide()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.EarlyArgumentSteps = 1;
 
         // Equal, and the arguments are equal too, but finding that takes more than a step.
@@ -169,7 +173,7 @@ public sealed class SameDefinitionArgumentsTests
     [Fact]
     public void Giving_up_does_not_make_different_terms_equal_or_equal_terms_different()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.EarlyArgumentSteps = 1;
 
         ExprId sameA = f.App(f.C("same"), f.App(f.C("same"), f.A));
@@ -185,7 +189,7 @@ public sealed class SameDefinitionArgumentsTests
     [Fact]
     public void When_the_allowance_is_spent_no_more_early_comparisons_are_made_in_the_declaration()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.EarlyArgumentSteps = 1;
 
         Assert.True(f.Tc.IsDefEq(
@@ -207,7 +211,7 @@ public sealed class SameDefinitionArgumentsTests
     [Fact]
     public void A_comparison_that_ends_without_finding_the_arguments_equal_uses_the_allowance_too()
     {
-        var f = new Fixture();
+        var f = NewFixture();
 
         // Compared to the end and not equal: a and b are different.
         Assert.True(f.Tc.IsDefEq(f.App(f.C("first"), f.A, f.A), f.App(f.C("first"), f.A, f.B)));
@@ -225,7 +229,7 @@ public sealed class SameDefinitionArgumentsTests
     [Fact]
     public void A_comparison_that_finds_the_arguments_equal_uses_none_of_the_allowance()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.EarlyArgumentSteps = 1_000;
 
         Assert.True(f.Tc.IsDefEq(
@@ -245,7 +249,7 @@ public sealed class SameDefinitionArgumentsTests
     [Fact]
     public void The_next_declaration_has_the_whole_allowance_again()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.EarlyArgumentSteps = 1;
 
         Assert.True(f.Tc.IsDefEq(
@@ -266,7 +270,7 @@ public sealed class SameDefinitionArgumentsTests
     [Fact]
     public void A_declaration_admitted_with_its_scratch_kept_leaves_the_whole_allowance_too()
     {
-        var f = new Fixture();
+        var f = NewFixture();
 
         // Without the rollback only the admission itself empties the per-declaration memos.
         f.Tc.RollbackScratchPerDeclaration = false;
@@ -289,7 +293,7 @@ public sealed class SameDefinitionArgumentsTests
     [Fact]
     public void A_declaration_that_is_refused_leaves_the_whole_allowance_for_the_next()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.EarlyArgumentSteps = 1;
 
         Assert.True(f.Tc.IsDefEq(
@@ -312,7 +316,7 @@ public sealed class SameDefinitionArgumentsTests
     [Fact]
     public void An_allowance_of_nothing_makes_no_early_comparison_and_changes_no_answer()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.EarlyArgumentSteps = 0;
 
         Assert.True(f.Tc.IsDefEq(
@@ -332,7 +336,7 @@ public sealed class SameDefinitionArgumentsTests
     [InlineData(8)]
     public void A_comparison_given_up_with_others_running_inside_it_leaves_the_checker_as_it_was(long steps)
     {
-        var f = new Fixture();
+        var f = NewFixture();
 
         // Applications of `first` nested four deep on both sides, equal only after `same` is
         // unfolded at the bottom: comparisons of arguments start inside one another, and with
@@ -363,7 +367,7 @@ public sealed class SameDefinitionArgumentsTests
     [Fact]
     public void A_comparison_given_up_does_not_stop_lazy_unfolding_comparing_the_same_arguments()
     {
-        var f = new Fixture();
+        var f = NewFixture();
 
         // costly x := same (same (… x)), two thousand deep, at ordinary reducibility.
         const int depth = 2_000;
@@ -395,7 +399,7 @@ public sealed class SameDefinitionArgumentsTests
             {
                 try
                 {
-                    var f = new Fixture();
+                    var f = NewFixture();
 
                     // No number of steps ends the comparison: only the stack can.
                     f.Tc.EarlyArgumentSteps = long.MaxValue;
@@ -439,7 +443,7 @@ public sealed class SameDefinitionArgumentsTests
     [Fact]
     public void A_checking_thread_has_the_allowance_of_the_checker_it_was_forked_from()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.EarlyArgumentSteps = 77;
         f.Arena.Freeze();
         f.Env.Freeze();
@@ -452,7 +456,7 @@ public sealed class SameDefinitionArgumentsTests
     [Fact]
     public void Applications_to_different_numbers_of_arguments_are_not_paired()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId one = f.App(f.C("first"), f.A);
         ExprId two = f.App(f.C("first"), f.A, f.B);
 
@@ -464,7 +468,7 @@ public sealed class SameDefinitionArgumentsTests
     [Fact]
     public void A_head_that_cannot_be_unfolded_is_left_to_the_usual_order()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId g = f.Ax("g", f.Pi(f.D, f.D));
 
         long checkedBefore = f.Tc.SameHeadArgumentChecks;
@@ -476,7 +480,7 @@ public sealed class SameDefinitionArgumentsTests
     [Fact]
     public void The_same_definition_at_different_universe_levels_is_not_paired()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         NameId u = f.N("u");
         ExprId sortU = f.Arena.Sort(f.Levels.Param(u));
 
@@ -496,4 +500,14 @@ public sealed class SameDefinitionArgumentsTests
         Assert.True(f.Tc.IsDefEq(left, right));
         Assert.Equal(checkedBefore, f.Tc.SameHeadArgumentChecks);
     }
+}
+
+public sealed class SameDefinitionArgumentsTests : SameDefinitionArgumentsTestsBase
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class SameDefinitionArgumentsTests_TermKernel : SameDefinitionArgumentsTestsBase
+{
+    protected override bool UseValueChecker => false;
 }

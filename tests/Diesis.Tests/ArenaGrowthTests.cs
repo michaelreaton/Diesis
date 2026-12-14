@@ -152,12 +152,19 @@ public sealed class ArenaGrowthTests
 
     [Fact]
     public void A_declaration_that_meets_a_full_arena_is_out_of_budget_not_invalid()
+        => RunFullArenaDeclarationCheck(useValueChecker: true);
+
+    [Fact]
+    public void A_declaration_that_meets_a_full_arena_is_out_of_budget_not_invalid_term_kernel()
+        => RunFullArenaDeclarationCheck(useValueChecker: false);
+
+    private static void RunFullArenaDeclarationCheck(bool useValueChecker)
     {
         var levels = new LevelArena();
         var names = new NameTable();
         var arena = SmallArena(levels);
         var env = new Env();
-        var tc = new TypeChecker(env, arena);
+        var tc = new TypeChecker(env, arena) { UseValueChecker = useValueChecker };
         ExprId prop = arena.Sort(LevelArena.Zero);
         FillToCapacity(arena);
         int before = arena.Count;

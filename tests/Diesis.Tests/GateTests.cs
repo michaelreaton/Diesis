@@ -12,19 +12,27 @@ namespace Diesis.Tests;
 /// The gate's policy outcomes, each on a real Lean 4.36 export (<c>tests/fixtures/gate</c>) or
 /// an edited copy of it: what a target must be, what it states, which axioms it rests on.
 /// </summary>
-public sealed class GateTests : IDisposable
+public abstract class GateTestsBase : IDisposable
 {
+    protected abstract bool UseValueChecker { get; }
     private const string Standard = "propext,Quot.sound,Classical.choice";
 
     private readonly string _dir = Directory.CreateTempSubdirectory("diesis-gate-").FullName;
 
-    public void Dispose() => Directory.Delete(_dir, recursive: true);
+    public void Dispose()
+    {
+        Directory.Delete(_dir, recursive: true);
+        GC.SuppressFinalize(this);
+    }
 
     private string Json => Path.Combine(_dir, "report.json");
 
+    private (int Exit, string Out, string Err) RunCli(params string[] args)
+        => Cli.RunWithKernel(UseValueChecker, args);
+
     private (int Exit, string Out, JsonElement Report) Gate(string export, params string[] options)
     {
-        (int exit, string output, _) = Cli.Run(["--check-export", export, .. options, "--json", Json]);
+        (int exit, string output, _) = RunCli(["--check-export", export, .. options, "--json", Json]);
         return (exit, output, Cli.Json(Json));
     }
 
@@ -147,7 +155,7 @@ public sealed class GateTests : IDisposable
         string path = export.Write(_dir, "axiom-for-theorem.ndjson");
 
         // The kernel accepts the file: an axiom is a valid declaration.
-        (int plain, _, _) = Cli.Run("--check-export", path);
+        (int plain, _, _) = RunCli("--check-export", path);
         Assert.Equal(0, plain);
 
         (int exit, string output, JsonElement report) = Gate(path, "--target", "t_propext", "--allow-axioms", Standard);
@@ -199,7 +207,7 @@ public sealed class GateTests : IDisposable
         });
         string path = export.Write(_dir, "fake-propext.ndjson");
 
-        (int plain, _, _) = Cli.Run("--check-export", path);
+        (int plain, _, _) = RunCli("--check-export", path);
         Assert.Equal(0, plain);
 
         (int exit, string output, JsonElement report) = Gate(path, "--target", "t_fake", "--allow-axioms", Standard);
@@ -213,7 +221,7 @@ public sealed class GateTests : IDisposable
     [Fact]
     public void An_axiom_outside_the_standard_three_is_allowed_only_with_its_statement_pinned()
     {
-        (int usage, _, string error) = Cli.Run("--check-export", Fixture, "--target", "t_myax", "--allow-axioms", "myAx");
+        (int usage, _, string error) = RunCli("--check-export", Fixture, "--target", "t_myax", "--allow-axioms", "myAx");
         Assert.Equal(64, usage);
         Assert.Contains("must be pinned", error, StringComparison.Ordinal);
 
@@ -289,7 +297,7 @@ public sealed class GateTests : IDisposable
     [Fact]
     public void A_plain_check_has_no_gate_output()
     {
-        (int exit, string output, _) = Cli.Run("--check-export", Fixture);
+        (int exit, string output, _) = RunCli("--check-export", Fixture);
 
         Assert.Equal(0, exit);
         Assert.Equal("VERDICT   accepted: every declaration was checked", Cli.LastLine(output));
@@ -309,10 +317,20 @@ public sealed class GateTests : IDisposable
     [InlineData("--manifest", "m.json", "--manifest-sha256", "0000000000000000000000000000000000000000000000000000000000000000", "--write-manifest", "n.json")]
     public void A_malformed_gate_option_is_a_usage_error(params string[] options)
     {
-        (int exit, string output, string error) = Cli.Run(["--check-export", Fixture, .. options]);
+        (int exit, string output, string error) = RunCli(["--check-export", Fixture, .. options]);
 
         Assert.Equal(64, exit);
         Assert.Contains("usage:", error, StringComparison.Ordinal);
         Assert.DoesNotContain("VERDICT", output, StringComparison.Ordinal);
     }
+}
+
+public sealed class GateTests : GateTestsBase
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class GateTests_TermKernel : GateTestsBase
+{
+    protected override bool UseValueChecker => false;
 }

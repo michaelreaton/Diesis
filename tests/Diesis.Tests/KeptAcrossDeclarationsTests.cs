@@ -22,7 +22,7 @@ public sealed class KeptAcrossDeclarationsTests
         public Fixture()
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(new Env(), Arena);
+            Tc = new TypeChecker(new Env(), Arena) { UseValueChecker = false };
 
             // T U : Type, a : T, b : U, f g : T -> T with g := f, h : U -> U.
             Axiom("T", Type0);

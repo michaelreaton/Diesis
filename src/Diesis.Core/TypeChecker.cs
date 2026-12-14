@@ -1908,7 +1908,7 @@ public sealed partial class TypeChecker
     /// Whether ordinary declarations (axioms, definitions, theorems, opaques) and registered
     /// parallel checks run through the interned value kernel (<see cref="ValueChecker"/>).
     /// </summary>
-    public bool UseValueChecker { get; set; }
+    public bool UseValueChecker { get; set; } = true;
 
     /// <summary>
     /// Session retention budget (in interned values) for <see cref="ValueChecker"/> before
