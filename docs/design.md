@@ -686,12 +686,20 @@ substitution, as Lean's `instantiate_lparams` does, in a table emptied in consta
 deterministic and does not change any answer.
 
 **Interned value kernel (`ValueChecker` and `ValueStore`).** Ordinary declarations (`Axiom`,
-`Definition`, `Theorem`, `Opaque`) are checked by `ValueChecker` (enabled by default;
+`Definition`, `Theorem`, `Opaque`) and direct term entry points (`Whnf`, `Infer`, `IsDefEq`, via
+`ValueChecker.Direct.cs`) are checked by `ValueChecker` (enabled by default;
 `DIESIS_VALUE_CHECKER=0` keeps the term-based `TypeChecker` runnable beside it for
-declaration-by-declaration comparison). Inductive families, quotient constants, built-in
-validation, and ad-hoc API calls (`Infer`, `Whnf`, `IsDefEq`) continue to run on `TypeChecker`,
-which shares the environment, arena, level arena, and derived inductive/structure/recursor
-metadata with `ValueChecker`.
+declaration-by-declaration comparison). Inductive families, quotient constants, and built-in
+validation continue to run on `TypeChecker` (entering a `_classicDepth` re-entry guard so internal
+classic calls stay on the classic path), which shares the environment, arena, level arena, and
+derived inductive/structure/recursor metadata with `ValueChecker`. On direct term calls,
+`ValueChecker.Direct.cs` maps external free variables and loose bound variables into disjoint
+canonical local id subspaces (`ExternalFVarBit`, `LooseBVarBit`), disables proof-argument masking
+outside declarations (`_proofArgumentsMasked = false`), rejects level metavariables while allowing
+free level parameters, invalidates direct sessions on environment/local/epoch/built-in changes, and
+reads values back into `ExprArena` using a scoped readback binder map. Every dual-kernel test class
+is guarded by `ValueKernelClassGuard` (`DualKernelTestBase`), asserting that every value-kernel test
+class variant records non-zero `ValueChecker` operations and every classic variant records zero.
 
 Instead of rebuilding syntax terms during beta-reduction, level instantiation, inference, and
 definitional equality, `ValueChecker` evaluates syntax in an environment and pending universe
@@ -731,13 +739,18 @@ interned value identities without quoting values back to syntax terms.
 3. **Support-agreeing open-environment sharing, wide binders, and sparse frames.** Tier-2 open
    caches (`_evalOpenSlots`, `_inferCheckOpenSupSlots`, `_inferOnlyOpenSupSlots`) reuse a result
    computed under environment `envB` for `envA` only when `EnvsAgreeOnSupport(envA, envB, supportMask)`
-   proves that every loose de Bruijn variable bit in `supportMask` maps to the exact same `ValId`
-   in both environments. For expressions with `LooseBVars > 31` (where `ExprArena.SupportMask` sets
-   `SupportWideBit`), `ValueChecker` computes exact arbitrary-width loose-variable bitsets on
-   demand (`_wideSupport`, cleared on session reset) and trims environments with `TrimEnvWide`,
-   normalizing open `Eval`/`Infer` environments so DAG sharing is preserved past 31 binders. When
-   fewer than half of a trimmed frame's slots are live, `ValueStore.EnvFrameSparse`
-   (`EnvNode.SparseBit`) stores sorted `(index, valId)` pairs instead of dense `DummyVal` padding.
+   (or, for expressions with `LooseBVars > 31` where `SupportWideBit` is set, lazy
+   `EnvsAgreeOnWideSupport(envA, envB, GetWideSupport(expr))` on a Tier-2 hit) proves that every
+   loose de Bruijn variable used by the expression maps to the exact same `ValId` in both
+   environments. Checking wide-support agreement lazily on hits avoids eager `TrimEnvWide`
+   allocations on every open-expression memo probe, while `TrimEnvWide` is still used when building
+   closure environments (`Lam`/`Forall`) and `ValueStore.EnvFrameSparse` (`EnvNode.SparseBit`)
+   stores sorted `(index, valId)` pairs whenever fewer than half of a trimmed frame's slots are
+   live. Growable exact open tables (`_evalOpenExactSlots`, `_inferCheckOpenExactSlots`) rehash at
+   70% load factor. In `IsDefEqLam`, multi-binder lambda telescopes are peeled directly against their
+   syntax and environments without allocating intermediate `Lam` closures per binder, checking
+   binder domain agreement (`EnvsAgreeOnExprSupport` and universe-substitution equality) before
+   skipping domain comparison.
 4. **Negative equality and eager-reduce isolation.** Negative definitional-equality entries
    (`_defEqNegSlots`) and per-declaration argument-comparison failures (`_argFailSlots`) are both
    stamped with `_declEpoch` (bumped on every declaration and cleared on wrap), and `_defEqNegSlots`
@@ -757,16 +770,46 @@ interned value identities without quoting values back to syntax terms.
    `_notProofSlots` and `_proofArgMaskSlots` in O(1)) and marking the value session dirty so no
    withdrawn constant or inductive metadata survives; cross-round worker forks also observe
    `_env.Withdrawals != _lastWithdrawals` in `PrepareSession`.
-7. **Closed `Bool.true` reflection offload.** In `IsDefEqBody`, both orientations of
-   `decide p = Bool.true` (`t = Bool.true` or `s = Bool.true`) stay inside `ValueStore` for small
-   closed proofs; if a single closed reduction reaches `SessionValueBudget`, `Burn` raises the
-   private `ClosedBoolOffload` signal and `TryDefEqBoolTrue` reads the closed value back into
-   scratch arena nodes under an `ArenaMark` and runs `TypeChecker.TryWhnfClosedIsConst` (the
-   stack-bounded `WhnfMachineRun` with synchronized fuel, traversal steps, early deadline,
-   visibility, and built-in state), calling `DiscardAllTermCaches` and `_a.RollbackTo(mark)` in
-   `finally`. Because no readback `ExprId` enters `ValueStore` and every scratch node above `mark`
-   is rolled back, `_lastArenaEpoch` stays valid and deep ground reflection proofs (`reachability`,
-   `std`) run in bounded memory without bloating the append-only value store.
+7. **Closed ground reduction: syntactic Krivine dispatch for closed `Bool` comparisons and 2-space
+   scratch compaction for general closed reductions.** Two mechanisms keep closed reductions bounded
+   in memory without ever depending on session store fill, `SessionValueBudget`, thread count, or
+   declaration order:
+   - *Syntactic closed-`Bool` Krivine dispatch (`TryDefEqClosedBool` → `TypeChecker.TryWhnfClosedIsConst`).*
+     When validated `Bool` built-ins are active (`_nat is not null`) and `IsDefEqBody` compares a
+     closed term against `Bool.true` or `Bool.false` (either orientation), `TryDefEqClosedBool`
+     first handles 0-step syntactic identity/inequality (`Bool.true` vs `Bool.false`), cached WHNF,
+     and 1-step native `Nat` predicates (`TryReduceNatOp`), and otherwise reduces the closed term
+     on the call-by-name Krivine closure stack (`TypeChecker.TryWhnfClosedIsConst`). This is a
+     principled evaluation-strategy split: a call-by-value interned `ValueStore` eagerly evaluates
+     discarded proof/type/instance arguments (such as `Nat.mod_lt` inside `Fin.mk` in
+     `magma-list-deep-n36`) and appends every ephemeral spine to permanent arrays, whereas the
+     call-by-name closure stack leaves unused arguments unevaluated and reclaims intermediate frames
+     in O(1) stack rollback. Selection depends purely on the syntactic shape of the pair, never on
+     store size, budgets, thread count, or declaration order. Soundness is preserved because
+     validated `Bool` is a 2-constructor `Type 0` inductive (so `t = Bool.true`/`Bool.false` iff
+     `Whnf(t)` is that constructor), `TryWhnfClosedIsConst` increments `_classicDepth`, preserves
+     `_visibleBelow` (parallel visibility), synchronizes `_fuel`/`_fuelBurned`/`_traverseSteps`/
+     `ResourceBudget`, discards classic caches on exit, and rolls `ExprArena` back to its mark so
+     no scratch `ExprId` survives. `ValueCheckerTests.Closed_bool_true_reflection_rolls_back_scratch_and_honors_ceilings`
+     exercises both paths (`UseClosedBoolMachine = true` and `false`) on acceptances, rejections,
+     stuck axioms, ceilings, and transitive parallel visibility.
+   - *In-kernel 2-space copying scratch compaction (`ReduceClosedInScratch`).* For general closed
+     weak-head reductions in `Whnf` or `WhnfCore` (and when `UseClosedBoolMachine = false`), once
+     a closed reduction exceeds `ClosedScratchSwitchSteps` (1,024 steps at scratch depth 0;
+     depth-scaled `32,768 << min((d - 1) * 2, 8)` when nested), `ReduceClosedInScratch` copies the
+     closed root into a pooled pair of compact scratch `ValueStore` spaces and runs the exact same
+     reduction loop (`includeDelta` matching `Whnf` vs `WhnfCore`). Whenever the active scratch
+     space reaches `compactAtVal = max(131,072, max(ValueCount, EnvCount) * 4)` or
+     `compactAtPool = max(262,144, max(SpinePoolCount, EnvPoolCount) * 4)`, `CopyClosedValue`
+     copies the live root into the partner scratch space (collapsing sub-values to their cached
+     WHNF when `followWhnf` matches `includeDelta`, translating level lists via
+     `CopyLevelListBetween` and closure substitutions via `CopySubBetween`, and preserving
+     `WhnfPlus1`/`WhnfCorePlus1` memos only on self-fixed nodes) and reclaims dead intermediates
+     via `ResetForCompaction()`. Pooled scratch stores reset via O(1) `ResetForCompaction()` within
+     a declaration (avoiding LOH churn and mid-declaration `GC.Collect` pauses) and are released in
+     `CheckDeclaration`'s `finally`; exiting `ReduceClosedInScratch` bumps `_scratchGen` so
+     ancestor `Whnf` frames reset their local switch counter instead of cascading into empty
+     scratch stores.
 8. **Cache sizing, buffer sizing, ceilings, and capacity bounds.** Fixed direct-mapped caches in
    `ValueStore` (~2.7 MiB/worker: `_evalOpenSlots`, `_checkedExprSlots`, `_inferOnlySlots`,
    `_inferCheckOpenSupSlots`, `_inferOnlyOpenSlots`, `_inferOnlyOpenSupSlots`, `_lamCheckSlots`,
@@ -775,11 +818,12 @@ interned value identities without quoting values back to syntax terms.
    `_monoConstSlots`, `_identLevelListSlots`, `_envPushSlots`) and `ValueChecker` (~112 KiB/worker:
    `_notProofSlots`, `_proofArgMaskSlots`) are pure bounded caches whose eviction only costs time
    and never alters a verdict (`ValueCheckerTests.Overflowing_session_budget_uparam_table_and_direct_mapped_caches_preserves_verdicts`).
-   `SessionValueBudget` is derived from `RunTerms / 8` on one thread and `ForkRunTerms / 4` on
+   `SessionValueBudget` is derived from `RunTerms / 8` on one thread and `ForkRunTerms / 8` on
    worker forks (total across workers invariant to thread count); growable `ValueStore` pools start
-   below the 85 KiB LOH threshold, trim independently back to SOH sizes after spikes (requesting
-   one-shot LOH compaction on the next natural Gen2 GC via `GCSettings.LargeObjectHeapCompactionMode`),
-   and trim eagerly on budget overrun and in `FinishFork`. Genuine ceilings (`FuelPerDeclaration`,
+   below the 85 KiB LOH threshold, trim independently back to SOH sizes after spikes (triggering
+   one-shot LOH compaction immediately in `ResetSession` when a declaration spike releases 32 MiB
+   or more of large arrays, or on the next natural Gen2 GC otherwise), and trim eagerly on budget
+   overrun and in `FinishFork`. Genuine ceilings (`FuelPerDeclaration`,
    `MaxTraverseStepsPerDeclaration`) and table capacities (`ValueStore`, `ExprArena`, `LevelArena`
    including the `ForkBit`-split id space) always decline cleanly with `BudgetExceededException`
    (never as invalid and never crashing).
@@ -1057,7 +1101,7 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 | Process memory | none | `DIESIS_MEMORY_LIMIT_BYTES` | Exit 75, no verdict | Caller's choice |
 | Declarations processed | all | `DIESIS_LIMIT` | The rest are "not reached": declined | Diagnostic |
 | Memo entries per cache | 4,000,000 | `DIESIS_CACHE` | Cache emptied and refilled. No effect on answers | Memory policy, not a limit on checking |
-| Value-store session retention budget | `RunTerms / 8` (1 thread: 131,072 when `DIESIS_RUN_TERMS=1048576`) / `ForkRunTerms / 4` (worker fork: 32,768 when `ForkRunTerms=131072`) | derived from `DIESIS_RUN_TERMS` (or `ValueSessionBudget` property) | Between declarations, starts a fresh value session via epoch bump and trims oversized growable arrays back to SOH sizes. Inside a declaration, exceeding it triggers closed `Bool.true` offload only; never interrupts checking; no effect on answers | Memory / L3-cache policy derived from `DIESIS_RUN_TERMS`, not a limit on checking; tested with `ValueSessionBudget = 1` |
+| Value-store session retention budget | `RunTerms / 8` (1 thread: 131,072 when `DIESIS_RUN_TERMS=1048576`) / `ForkRunTerms / 8` (worker fork: 16,384 when `ForkRunTerms=131072`) | derived from `DIESIS_RUN_TERMS` (or `ValueSessionBudget` property) | Between declarations, starts a fresh value session via epoch bump and trims oversized growable arrays back to SOH sizes. Never triggers a kernel switch or interrupts checking; no effect on answers | Memory / L3-cache policy derived from `DIESIS_RUN_TERMS`, not a limit on checking; tested with `ValueSessionBudget = 1` |
 | Steps a declaration spends comparing arguments ahead of Lean's order of rules without finding them equal | 131,072 | `DIESIS_EARLY_ARGUMENT_STEPS` | The comparison is given up and the declaration goes on in Lean's order alone | Not a limit on checking: it chooses between two routes to an answer (section 3). A measured value, not a rule's |
 | Terms a run of declarations keeps for its next declaration | 1,048,576 | `DIESIS_RUN_TERMS` | The run ends: memos emptied, arena rolled back, and the next declaration starts a new run. No effect on answers | Memory policy, not a limit on checking. A measured value: 65,536, 1,048,576, 16,777,216 and no bound side by side in [performance](performance.md) |
 | Reference checker steps | none | `ResetFuel(n)` | Counted separately in the cross-check | Caller's choice |
@@ -1413,10 +1457,11 @@ than the buffer grow it up to `MaxLineBytes`, and `FastReaderTests.Small_read_ch
 verifies identical output at 64-byte chunks) without double-scanning for newlines, falling back to
 `Utf8JsonReader` with zero side effects on any non-canonical layout or buffer boundary. On several
 threads (`DecodeAhead = true`, `DecodeWorkers = max(1, jobs - 1)` so one thread enters records
-while the remaining threads decode), raw file chunks are decoded concurrently by worker threads
-into per-chunk record buffers containing only parsed integers and byte slices (touching no shared
-tables) and applied in strict file order by the owning thread via ordered completion handoff,
-preserving identical arena contents, error codes, and line numbers.
+while the remaining threads decode), raw file chunks (256 KiB per parallel chunk, bounded to
+`workerCount + 2` chunks in flight with initial `DecodedChunk(8192)` arrays) are decoded
+concurrently by worker threads into per-chunk record buffers containing only parsed integers and
+byte slices (touching no shared tables) and applied in strict file order by the owning thread via
+ordered completion handoff, preserving identical arena contents, error codes, and line numbers.
 
 **Runs on worker forks.** Within a round, when `ForkRunTerms > 0` (the driver sets it via
 `DIESIS_FORK_RUN_TERMS`, defaulting to `RunTerms / jobs`), a worker fork keeps its scratch
