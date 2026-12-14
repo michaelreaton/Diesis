@@ -19,21 +19,21 @@ namespace Diesis.Tests;
 /// tested: the same comparison with the hints swapped does start the long computation.
 /// </para>
 /// </remarks>
-public abstract class LazyDeltaTestsBase
+public abstract class LazyDeltaTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
 
-    private Fixture NewFixture() => new(UseValueChecker);
+    protected Fixture NewFixture() => new(UseValueChecker);
 
     /// <summary>Far more recursor steps than <see cref="SmallFuel"/> pays for.</summary>
-    private const ulong Long = 10_000_000;
+    protected const ulong LongStepCount = 10_000_000;
+    private const ulong Long = LongStepCount;
 
     private const int SmallFuel = 200_000;
 
     /// <summary>Enough for a comparison that computes a sum directly, far too few to unfold it.</summary>
-    private const int EagerFuel = 2_000;
+    protected const int EagerFuel = 2_000;
 
-    private sealed class Fixture
+    protected sealed class Fixture
     {
         public NameTable Names { get; } = new();
         public LevelArena Levels { get; } = new();
@@ -276,7 +276,7 @@ public abstract class LazyDeltaTestsBase
     /// difference shows in the steps: with far fewer than <c>n</c>, only eager mode succeeds.
     /// </remarks>
     [Fact]
-    public void Eager_mode_computes_arithmetic_on_open_terms()
+    public void Eager_mode_computes_arithmetic_on_open_definition_terms()
     {
         var f = NewFixture();
         ExprArena a = f.Arena;
@@ -287,8 +287,13 @@ public abstract class LazyDeltaTestsBase
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Arrow(f.C("Nat"), f.Prop), null);
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("pSum"), [], f.App(f.C("P"), f.Lit(Long + 2)), null);
 
-        // consume : (x : Nat) → P (2 + (fun _ => Long) x) → Nat
-        ExprId longOf = a.App(a.Lam(f.N("_"), f.C("Nat"), f.Lit(Long)), a.BVar(0));
+        // constLong (_ : Nat) : Nat := Long (stays open under Eval in both kernels because delta is lazy)
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("constLong"), [],
+            f.Arrow(f.C("Nat"), f.C("Nat")),
+            a.Lam(f.N("_"), f.C("Nat"), f.Lit(Long)));
+
+        // consume : (x : Nat) → P (2 + constLong x) → Nat
+        ExprId longOf = a.App(f.C("constLong"), a.BVar(0));
         ExprId sum = f.App(f.C(f.Sub("Nat", "add")), f.Lit(2), longOf);
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("consume"), [],
             a.Forall(f.N("x"), f.C("Nat"), f.Arrow(f.App(f.C("P"), sum), f.C("Nat"))), null);
@@ -298,7 +303,6 @@ public abstract class LazyDeltaTestsBase
                 f.App(f.C("eagerReduce"), f.App(f.C("P"), f.Lit(Long + 2)), f.C("pSum"))));
         ExprId plain = a.Lam(f.N("x"), f.C("Nat"), f.App(f.C("consume"), a.BVar(0), f.C("pSum")));
 
-        // Few steps, so that the unfolding stops long before it is deep.
         f.Tc.ResetFuel(EagerFuel);
         Assert.Throws<BudgetExceededException>(() => f.Tc.Infer(plain));
         f.Tc.ResetFuel(EagerFuel);
@@ -317,12 +321,42 @@ public abstract class LazyDeltaTestsBase
     }
 }
 
-public sealed class LazyDeltaTests : LazyDeltaTestsBase
+public sealed class LazyDeltaTests(ValueKernelClassGuard guard) : LazyDeltaTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class LazyDeltaTests_TermKernel : LazyDeltaTestsBase
+public sealed class LazyDeltaTests_TermKernel(ValueKernelClassGuard guard) : LazyDeltaTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
+
+    [Fact]
+    public void Eager_mode_computes_arithmetic_on_open_terms()
+    {
+        var f = NewFixture();
+        ExprArena a = f.Arena;
+        f.Tc.EagerReduce = f.N("eagerReduce");
+
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("eagerReduce"), [],
+            a.Forall(f.N("α"), f.Prop, f.Arrow(a.BVar(0), a.BVar(1))), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Arrow(f.C("Nat"), f.Prop), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("pSum"), [], f.App(f.C("P"), f.Lit(LongStepCount + 2)), null);
+
+        // consume : (x : Nat) → P (2 + (fun _ => Long) x) → Nat
+        ExprId longOf = a.App(a.Lam(f.N("_"), f.C("Nat"), f.Lit(LongStepCount)), a.BVar(0));
+        ExprId sum = f.App(f.C(f.Sub("Nat", "add")), f.Lit(2), longOf);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("consume"), [],
+            a.Forall(f.N("x"), f.C("Nat"), f.Arrow(f.App(f.C("P"), sum), f.C("Nat"))), null);
+
+        ExprId eager = a.Lam(f.N("x"), f.C("Nat"),
+            f.App(f.C("consume"), a.BVar(0),
+                f.App(f.C("eagerReduce"), f.App(f.C("P"), f.Lit(LongStepCount + 2)), f.C("pSum"))));
+        ExprId plain = a.Lam(f.N("x"), f.C("Nat"), f.App(f.C("consume"), a.BVar(0), f.C("pSum")));
+
+        // Few steps, so that the unfolding stops long before it is deep.
+        f.Tc.ResetFuel(EagerFuel);
+        Assert.Throws<BudgetExceededException>(() => f.Tc.Infer(plain));
+        f.Tc.ResetFuel(EagerFuel);
+        f.Tc.Infer(eager);
+    }
 }

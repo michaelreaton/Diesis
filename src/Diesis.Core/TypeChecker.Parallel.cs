@@ -476,6 +476,8 @@ public sealed partial class TypeChecker
             long prevPnc = vc.ProofArgumentsNotCompared;
             long prevRuns = vc.RunsOfDeclarations;
             long prevCont = vc.DeclarationsContinuingARun;
+            ValueCheckerDeclarationsChecked++;
+            if (!_isFork) RecordThreadValueCheckerOperations(1);
             try
             {
                 vc.CheckDeclaration(
@@ -524,6 +526,7 @@ public sealed partial class TypeChecker
 
             ExprArena.ArenaMark mark = _a.Mark();
             long aTotal = GC.GetAllocatedBytesForCurrentThread();
+            _classicDepth++;
             try
             {
                 CheckTypeAndValue(info.Kind, info.Name, info.Type, info.Value);
@@ -531,6 +534,7 @@ public sealed partial class TypeChecker
             }
             finally
             {
+                _classicDepth--;
                 long aR = GC.GetAllocatedBytesForCurrentThread();
                 DiscardAllTermCaches();
                 _a.RollbackTo(mark);
@@ -595,6 +599,7 @@ public sealed partial class TypeChecker
 
         bool keep = false;
         long forkAllocTotal = GC.GetAllocatedBytesForCurrentThread();
+        _classicDepth++;
         try
         {
             CheckTypeAndValue(info.Kind, info.Name, info.Type, info.Value);
@@ -605,6 +610,7 @@ public sealed partial class TypeChecker
         }
         finally
         {
+            _classicDepth--;
             _inRun = false;
             long aR = GC.GetAllocatedBytesForCurrentThread();
             if (keep)
@@ -933,6 +939,9 @@ public sealed partial class TypeChecker
         InferCacheMisses += fork.InferCacheMisses;
         ProofIrrelevanceChecks += fork.ProofIrrelevanceChecks;
         SameHeadArgumentChecks += fork.SameHeadArgumentChecks;
+        ValueCheckerDeclarationsChecked += fork.ValueCheckerDeclarationsChecked;
+        ValueCheckerDirectCalls += fork.ValueCheckerDirectCalls;
+        if (!_isFork) RecordThreadValueCheckerOperations(fork.ValueCheckerOperations);
         SameHeadArgumentsEqual += fork.SameHeadArgumentsEqual;
         SameHeadArgumentsAbandoned += fork.SameHeadArgumentsAbandoned;
         ProofArgumentsNotCompared += fork.ProofArgumentsNotCompared;

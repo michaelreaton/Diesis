@@ -8,9 +8,8 @@ namespace Diesis.Tests;
 /// <c>inductive.cpp</c> that it reproduces. A test here fails when Diesis is stricter than that
 /// rule as well as when it is laxer.
 /// </summary>
-public abstract class InductiveConformanceTestsBase
+public abstract class InductiveConformanceTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
 
     private Fixture NewFixture() => new(UseValueChecker);
 
@@ -653,12 +652,12 @@ public abstract class InductiveConformanceTestsBase
     }
 }
 
-public sealed class InductiveConformanceTests : InductiveConformanceTestsBase
+public sealed class InductiveConformanceTests(ValueKernelClassGuard guard) : InductiveConformanceTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class InductiveConformanceTests_TermKernel : InductiveConformanceTestsBase
+public sealed class InductiveConformanceTests_TermKernel(ValueKernelClassGuard guard) : InductiveConformanceTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
 }

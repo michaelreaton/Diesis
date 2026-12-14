@@ -4,9 +4,8 @@ using Xunit;
 
 namespace Diesis.Tests;
 
-public abstract class InductiveTestsBase
+public abstract class InductiveTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
 
     private Fixture NewFixture() => new(UseValueChecker);
 
@@ -836,12 +835,12 @@ public abstract class InductiveTestsBase
     }
 }
 
-public sealed class InductiveTests : InductiveTestsBase
+public sealed class InductiveTests(ValueKernelClassGuard guard) : InductiveTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class InductiveTests_TermKernel : InductiveTestsBase
+public sealed class InductiveTests_TermKernel(ValueKernelClassGuard guard) : InductiveTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
 }

@@ -12,17 +12,15 @@ namespace Diesis.Tests;
 /// The gate's policy outcomes, each on a real Lean 4.36 export (<c>tests/fixtures/gate</c>) or
 /// an edited copy of it: what a target must be, what it states, which axioms it rests on.
 /// </summary>
-public abstract class GateTestsBase : IDisposable
+public abstract class GateTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
     private const string Standard = "propext,Quot.sound,Classical.choice";
 
     private readonly string _dir = Directory.CreateTempSubdirectory("diesis-gate-").FullName;
 
-    public void Dispose()
+    protected override void DisposeCore()
     {
         Directory.Delete(_dir, recursive: true);
-        GC.SuppressFinalize(this);
     }
 
     private string Json => Path.Combine(_dir, "report.json");
@@ -325,12 +323,12 @@ public abstract class GateTestsBase : IDisposable
     }
 }
 
-public sealed class GateTests : GateTestsBase
+public sealed class GateTests(ValueKernelClassGuard guard) : GateTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class GateTests_TermKernel : GateTestsBase
+public sealed class GateTests_TermKernel(ValueKernelClassGuard guard) : GateTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
 }

@@ -17,9 +17,8 @@ namespace Diesis.Tests;
 /// check, keeping the marks of a constant that was withdrawn, or a fork that does not
 /// compare as its parent does.
 /// </remarks>
-public abstract class ProofArgumentTestsBase
+public abstract class ProofArgumentTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
 
     private Fixture NewFixture() => new(UseValueChecker);
 
@@ -414,12 +413,12 @@ public abstract class ProofArgumentTestsBase
     }
 }
 
-public sealed class ProofArgumentTests : ProofArgumentTestsBase
+public sealed class ProofArgumentTests(ValueKernelClassGuard guard) : ProofArgumentTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class ProofArgumentTests_TermKernel : ProofArgumentTestsBase
+public sealed class ProofArgumentTests_TermKernel(ValueKernelClassGuard guard) : ProofArgumentTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
 }

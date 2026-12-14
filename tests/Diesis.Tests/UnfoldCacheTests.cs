@@ -20,7 +20,7 @@ public sealed class UnfoldCacheTests
         public Fixture(bool unfoldCache = true)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena) { UseConstLevelCache = unfoldCache };
+            Tc = new TypeChecker(Env, Arena) { UseConstLevelCache = unfoldCache, UseValueChecker = false };
         }
 
         public NameId N(string s) => Names.FromParts(s);

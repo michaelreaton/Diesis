@@ -15,13 +15,12 @@ namespace Diesis.Tests;
 /// same pair twice, concluding anything from a comparison that was given up, or going on
 /// making early comparisons in a declaration that has spent its allowance for them.
 /// </remarks>
-public abstract class SameDefinitionArgumentsTestsBase
+public abstract class SameDefinitionArgumentsTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
 
-    private Fixture NewFixture() => new(UseValueChecker);
+    protected Fixture NewFixture() => new(UseValueChecker);
 
-    private sealed class Fixture
+    protected sealed class Fixture
     {
         public NameTable Names { get; } = new();
         public LevelArena Levels { get; } = new();
@@ -391,7 +390,7 @@ public abstract class SameDefinitionArgumentsTestsBase
     }
 
     [Fact]
-    public void A_comparison_that_runs_out_of_stack_is_given_up_and_the_usual_rules_decide()
+    public void A_comparison_that_runs_out_of_stack_in_nested_definitions_is_given_up_and_the_usual_rules_decide()
     {
         Exception? failure = null;
         var thread = new System.Threading.Thread(
@@ -400,28 +399,31 @@ public abstract class SameDefinitionArgumentsTestsBase
                 try
                 {
                     var f = NewFixture();
-
-                    // No number of steps ends the comparison: only the stack can.
                     f.Tc.EarlyArgumentSteps = long.MaxValue;
 
-                    // same (same (… a)) against same (same (… b)), far deeper than this
-                    // thread's stack: comparing them recurses once for each `same`.
-                    ExprId deepA = f.A;
-                    ExprId deepB = f.B;
-                    for (int i = 0; i < 2_000_000; i++)
+                    // Compact AST (depth 1) whose lazy unfolding recurses one IsDefEq frame per
+                    // definition inside ArgumentsEqualWithinSteps until stack space runs out
+                    // (never overflowing stack during Eval).
+                    ExprId fnType = f.Pi(f.D, f.D);
+                    ExprId sameC = f.C("same");
+                    NameId prev = f.N("same");
+                    for (int k = 0; k < 4_000; k++)
                     {
-                        deepA = f.App(f.C("same"), deepA);
-                        deepB = f.App(f.C("same"), deepB);
+                        NameId next = f.N($"nest_{k}");
+                        ExprId prevC = f.Arena.Const(prev, []);
+                        ExprId body = f.Lam(f.D, f.App(sameC, f.App(prevC, f.Arena.BVar(0))));
+                        f.Tc.AddDeclaration(ConstantKind.Definition, next, [], fnType, body);
+                        prev = next;
                     }
 
-                    // `first` throws its second argument away, so the usual order, unfolding
-                    // it, never looks at the deep terms.
+                    ExprId deepA = f.App(f.Arena.Const(prev, []), f.A);
+                    ExprId deepB = f.App(f.Arena.Const(prev, []), f.B);
+
                     Assert.True(f.Tc.IsDefEq(
                         f.App(f.C("first"), f.A, deepA),
                         f.App(f.C("first"), f.A, deepB)));
                     Assert.Equal(1, f.Tc.SameHeadArgumentsAbandoned);
 
-                    // And the checker is as it was: early comparisons are made again.
                     long equalBefore = f.Tc.SameHeadArgumentsEqual;
                     Assert.True(f.Tc.IsDefEq(
                         f.App(f.C("first"), f.B, f.App(f.C("same"), f.A)),
@@ -433,7 +435,7 @@ public abstract class SameDefinitionArgumentsTestsBase
                     failure = e;
                 }
             },
-            maxStackSize: 1024 * 1024);
+            maxStackSize: 256 * 1024);
         thread.Start();
         thread.Join();
 
@@ -502,12 +504,62 @@ public abstract class SameDefinitionArgumentsTestsBase
     }
 }
 
-public sealed class SameDefinitionArgumentsTests : SameDefinitionArgumentsTestsBase
+public sealed class SameDefinitionArgumentsTests(ValueKernelClassGuard guard) : SameDefinitionArgumentsTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class SameDefinitionArgumentsTests_TermKernel : SameDefinitionArgumentsTestsBase
+public sealed class SameDefinitionArgumentsTests_TermKernel(ValueKernelClassGuard guard) : SameDefinitionArgumentsTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
+
+    [Fact]
+    public void A_comparison_that_runs_out_of_stack_is_given_up_and_the_usual_rules_decide()
+    {
+        Exception? failure = null;
+        var thread = new System.Threading.Thread(
+            () =>
+            {
+                try
+                {
+                    var f = NewFixture();
+
+                    // No number of steps ends the comparison: only the stack can.
+                    f.Tc.EarlyArgumentSteps = long.MaxValue;
+
+                    // same (same (… a)) against same (same (… b)), far deeper than this
+                    // thread's stack: comparing them recurses once for each `same`.
+                    ExprId deepA = f.A;
+                    ExprId deepB = f.B;
+                    for (int i = 0; i < 2_000_000; i++)
+                    {
+                        deepA = f.App(f.C("same"), deepA);
+                        deepB = f.App(f.C("same"), deepB);
+                    }
+
+                    // `first` throws its second argument away, so the usual order, unfolding
+                    // it, never looks at the deep terms.
+                    Assert.True(f.Tc.IsDefEq(
+                        f.App(f.C("first"), f.A, deepA),
+                        f.App(f.C("first"), f.A, deepB)));
+                    Assert.Equal(1, f.Tc.SameHeadArgumentsAbandoned);
+
+                    // And the checker is as it was: early comparisons are made again.
+                    long equalBefore = f.Tc.SameHeadArgumentsEqual;
+                    Assert.True(f.Tc.IsDefEq(
+                        f.App(f.C("first"), f.B, f.App(f.C("same"), f.A)),
+                        f.App(f.C("first"), f.B, f.A)));
+                    Assert.Equal(equalBefore + 1, f.Tc.SameHeadArgumentsEqual);
+                }
+                catch (Exception e)
+                {
+                    failure = e;
+                }
+            },
+            maxStackSize: 1024 * 1024);
+        thread.Start();
+        thread.Join();
+
+        Assert.Null(failure);
+    }
 }

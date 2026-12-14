@@ -15,9 +15,8 @@ namespace Diesis.Tests;
 /// reads as "one constructor" and means "the whole family is one type". On the full `Lean`
 /// environment that cost 594 declarations. These cases keep the per-member rule.
 /// </remarks>
-public abstract class MutualStructureTestsBase
+public abstract class MutualStructureTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
 
     private Fixture NewFixture() => new(UseValueChecker);
 
@@ -169,12 +168,12 @@ public abstract class MutualStructureTestsBase
     }
 }
 
-public sealed class MutualStructureTests : MutualStructureTestsBase
+public sealed class MutualStructureTests(ValueKernelClassGuard guard) : MutualStructureTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class MutualStructureTests_TermKernel : MutualStructureTestsBase
+public sealed class MutualStructureTests_TermKernel(ValueKernelClassGuard guard) : MutualStructureTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
 }

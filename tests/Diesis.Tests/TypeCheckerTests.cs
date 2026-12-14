@@ -4,9 +4,8 @@ using Xunit;
 
 namespace Diesis.Tests;
 
-public abstract class TypeCheckerTestsBase
+public abstract class TypeCheckerTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
 
     private Fixture NewFixture() => new(UseValueChecker);
 
@@ -576,12 +575,12 @@ public abstract class TypeCheckerTestsBase
     }
 }
 
-public sealed class TypeCheckerTests : TypeCheckerTestsBase
+public sealed class TypeCheckerTests(ValueKernelClassGuard guard) : TypeCheckerTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class TypeCheckerTests_TermKernel : TypeCheckerTestsBase
+public sealed class TypeCheckerTests_TermKernel(ValueKernelClassGuard guard) : TypeCheckerTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
 }

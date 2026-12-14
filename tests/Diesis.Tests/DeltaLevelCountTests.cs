@@ -10,9 +10,8 @@ namespace Diesis.Tests;
 /// <c>length(const_levels(f)) == info.get_num_lparams()</c>). With any other number the term
 /// means nothing, and inference rejects it with the ordinary error.
 /// </summary>
-public abstract class DeltaLevelCountTestsBase
+public abstract class DeltaLevelCountTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
 
     private Fixture NewFixture() => new(UseValueChecker);
 
@@ -144,12 +143,12 @@ public abstract class DeltaLevelCountTestsBase
     }
 }
 
-public sealed class DeltaLevelCountTests : DeltaLevelCountTestsBase
+public sealed class DeltaLevelCountTests(ValueKernelClassGuard guard) : DeltaLevelCountTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class DeltaLevelCountTests_TermKernel : DeltaLevelCountTestsBase
+public sealed class DeltaLevelCountTests_TermKernel(ValueKernelClassGuard guard) : DeltaLevelCountTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
 }

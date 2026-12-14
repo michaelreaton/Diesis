@@ -13,9 +13,8 @@ namespace Diesis.Tests;
 /// The entry point writes to the process console, which is redirected for each run. The test
 /// assembly runs serially (see AssemblyInfo.cs), so no other test writes there meanwhile.
 /// </remarks>
-public abstract class DriverExitStatusTestsBase : IDisposable
+public abstract class DriverExitStatusTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
     private const string Header =
         """{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"abc","version":"4.36.0"}}}""";
 
@@ -42,12 +41,11 @@ public abstract class DriverExitStatusTestsBase : IDisposable
 
     private readonly string _dir = Directory.CreateTempSubdirectory("diesis-exit-").FullName;
 
-    public void Dispose()
+    protected override void DisposeCore()
     {
         CheckExport.BeforeDeclarationForTesting = null;
         CheckExport.TermTableSlotsForTesting = null;
         Directory.Delete(_dir, recursive: true);
-        GC.SuppressFinalize(this);
     }
 
     private string WriteExport(string name, params string[] lines)
@@ -431,12 +429,12 @@ public abstract class DriverExitStatusTestsBase : IDisposable
     }
 }
 
-public sealed class DriverExitStatusTests : DriverExitStatusTestsBase
+public sealed class DriverExitStatusTests(ValueKernelClassGuard guard) : DriverExitStatusTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class DriverExitStatusTests_TermKernel : DriverExitStatusTestsBase
+public sealed class DriverExitStatusTests_TermKernel(ValueKernelClassGuard guard) : DriverExitStatusTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
 }

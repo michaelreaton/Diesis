@@ -363,16 +363,20 @@ public static class CheckExport
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(jobs, 1);
         int exit = ExitInternalError;
+        long workerValueCheckerOps = 0;
         System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
         var worker = new System.Threading.Thread(
             () =>
             {
                 try
                 {
+                    LastRunValueCheckerOperations = 0;
                     exit = RunWithJobs(path, reportTop, resourceBudget, gate, jobs);
+                    workerValueCheckerOps = LastRunValueCheckerOperations;
                 }
                 catch (Exception ex)
                 {
+                    workerValueCheckerOps = LastRunValueCheckerOperations;
                     failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
                 }
             },
@@ -380,6 +384,7 @@ public static class CheckExport
 
         worker.Start();
         worker.Join();
+        _threadCliValueCheckerOps += workerValueCheckerOps;
         failure?.Throw();
 
         return exit;
@@ -2148,6 +2153,7 @@ public static class CheckExport
         }
 
         int unprocessed = file.Declarations.Count - processed;
+        LastRunValueCheckerOperations = tc.ValueCheckerOperations;
         int undecided = budget + (failed - rejected) + unprocessed;
         int exitCode = ExitCodeFor(rejected, undecided);
         Console.WriteLine();
@@ -2167,6 +2173,20 @@ public static class CheckExport
             return gate.Conclude(exitCode, verdictLine, checkedOk, assumed, failed, budget + (failed - rejected), unprocessed);
         Console.WriteLine(verdictLine);
         return exitCode;
+    }
+
+    [ThreadStatic]
+    private static long _threadCliValueCheckerOps;
+
+    internal static long ThreadValueCheckerOperations => _threadCliValueCheckerOps;
+
+    [ThreadStatic]
+    private static long _lastRunValueCheckerOps;
+
+    internal static long LastRunValueCheckerOperations
+    {
+        get => _lastRunValueCheckerOps;
+        private set => _lastRunValueCheckerOps = value;
     }
 
     private static bool MatchesTarget(string target, string declaration)

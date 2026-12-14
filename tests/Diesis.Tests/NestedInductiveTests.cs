@@ -13,9 +13,8 @@ namespace Diesis.Tests;
 /// enlarged family as it would a mutual one, and derives every recursor itself. Nothing here
 /// is taken from an export.
 /// </remarks>
-public abstract class NestedInductiveTestsBase
+public abstract class NestedInductiveTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
 
     private Fixture NewFixture() => new(UseValueChecker);
 
@@ -372,12 +371,12 @@ public abstract class NestedInductiveTestsBase
     }
 }
 
-public sealed class NestedInductiveTests : NestedInductiveTestsBase
+public sealed class NestedInductiveTests(ValueKernelClassGuard guard) : NestedInductiveTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class NestedInductiveTests_TermKernel : NestedInductiveTestsBase
+public sealed class NestedInductiveTests_TermKernel(ValueKernelClassGuard guard) : NestedInductiveTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
 }

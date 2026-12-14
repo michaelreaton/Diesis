@@ -245,6 +245,7 @@ internal sealed partial class ValueChecker
     {
         _store.ResetSession(SessionValueBudget);
         _scratchPool.Clear();
+        ClearDirectLocalMaps();
         if (_copyValMemo.Count > 0)
         {
             _copyValMemo.Clear();
@@ -318,6 +319,7 @@ internal sealed partial class ValueChecker
         CheckNoDuplicateLevelParams(levelParams);
         _currentLevelParams = levelParams;
         _currentUParamSetId = InternUParamSet(levelParams);
+        _checkDeclaredLevels = true;
 
         bool outerMask = _proofArgumentsMasked;
         _proofArgumentsMasked = _owner.MaskProofArguments;
@@ -423,6 +425,7 @@ internal sealed partial class ValueChecker
 
         bool canContinue = SessionValueBudget > 0
             && !_sessionDirty
+            && !_lastWasDirect
             && arenaEpochOk
             && order > _lastOrder
             && builtinsMask == _lastBuiltinsMask
@@ -434,6 +437,7 @@ internal sealed partial class ValueChecker
         {
             ResetSessionStore();
             _sessionDirty = false;
+            _lastWasDirect = false;
             _lastOrder = -1;
             _lastBuiltinsMask = builtinsMask;
             _lastArenaEpoch = _a.Epoch;
@@ -627,7 +631,7 @@ internal sealed partial class ValueChecker
         LevelTraits flags = _lv.Flags(level);
         if ((flags & LevelTraits.HasMVar) != 0)
             throw new TypeCheckException("A universe metavariable reached the kernel.");
-        if ((flags & LevelTraits.HasParam) == 0) return;
+        if (!_checkDeclaredLevels || (flags & LevelTraits.HasParam) == 0) return;
         CheckLevelDeclaredCore(level);
     }
 

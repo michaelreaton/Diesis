@@ -64,7 +64,7 @@ internal sealed class LeanCorePrelude
     }
 
     /// <summary>Reads the fixture and admits every declaration in it, built-ins reserved first.</summary>
-    public static LeanCorePrelude Load()
+    public static LeanCorePrelude Load(bool useValueChecker = true)
     {
         string path = Path.Combine(Path.GetTempPath(), $"diesis-prelude-{Guid.NewGuid():N}.ndjson");
         ExportFile file;
@@ -79,7 +79,7 @@ internal sealed class LeanCorePrelude
         }
 
         var env = new Env();
-        var tc = new TypeChecker(env, file.Exprs);
+        var tc = new TypeChecker(env, file.Exprs) { UseValueChecker = useValueChecker };
         tc.ReserveBuiltins(CheckExport.BuiltinNamesOf(file.Names));
         tc.EagerReduce = file.Names.FromParts("eagerReduce");
         var quot = new QuotNames(

@@ -16,9 +16,8 @@ namespace Diesis.Tests;
 ///
 /// Each group below states which of the six criteria it is built around.
 /// </remarks>
-public abstract class CalibrationDefEqTestsBase
+public abstract class CalibrationDefEqTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
     private Fixture NewFixture() => new(UseValueChecker);
 
     private sealed class Fixture
@@ -297,5 +296,5 @@ public abstract class CalibrationDefEqTestsBase
     }
 }
 
-public sealed class CalibrationDefEqTests : CalibrationDefEqTestsBase { protected override bool UseValueChecker => true; }
-public sealed class CalibrationDefEqTestsClassic : CalibrationDefEqTestsBase { protected override bool UseValueChecker => false; }
+public sealed class CalibrationDefEqTests(ValueKernelClassGuard guard) : CalibrationDefEqTestsBase(guard) { protected override bool UseValueChecker => true; }
+public sealed class CalibrationDefEqTestsClassic(ValueKernelClassGuard guard) : CalibrationDefEqTestsBase(guard) { protected override bool UseValueChecker => false; }

@@ -13,15 +13,13 @@ namespace Diesis.Tests;
 /// Admission from a manifest: what a full check vouched for is admitted without its check, and
 /// nothing else is, whatever the certificate does to look like the base.
 /// </summary>
-public abstract class ManifestTestsBase : IDisposable
+public abstract class ManifestTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
     private readonly string _dir = Directory.CreateTempSubdirectory("diesis-manifest-").FullName;
 
-    public void Dispose()
+    protected override void DisposeCore()
     {
         Directory.Delete(_dir, recursive: true);
-        GC.SuppressFinalize(this);
     }
 
     private string Manifest => Path.Combine(_dir, "base.manifest.json");
@@ -399,12 +397,12 @@ public abstract class ManifestTestsBase : IDisposable
     }
 }
 
-public sealed class ManifestTests : ManifestTestsBase
+public sealed class ManifestTests(ValueKernelClassGuard guard) : ManifestTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class ManifestTests_TermKernel : ManifestTestsBase
+public sealed class ManifestTests_TermKernel(ValueKernelClassGuard guard) : ManifestTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
 }

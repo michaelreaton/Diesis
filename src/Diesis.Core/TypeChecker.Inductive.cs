@@ -759,17 +759,22 @@ public sealed partial class TypeChecker
             throw new ArgumentException("a family needs one recursor name per member");
 
         // All or nothing: a declaration that fails any check leaves no constant behind.
-        using InductiveAdmission admission = OpenAdmission();
-        int firstAdmitted = _admitted.Count;
-        RecursorMeta[] result = members.Length == 1 && !HasNestedOccurrence(members[0])
-            ? [AddInductiveSingle(members[0], recursorNames[0])]
-            : AddInductiveFamilyCore(members, recursorNames, auxiliaryRecursorName);
+        _classicDepth++;
+        try
+        {
+            using InductiveAdmission admission = OpenAdmission();
+            int firstAdmitted = _admitted.Count;
+            RecursorMeta[] result = members.Length == 1 && !HasNestedOccurrence(members[0])
+                ? [AddInductiveSingle(members[0], recursorNames[0])]
+                : AddInductiveFamilyCore(members, recursorNames, auxiliaryRecursorName);
 
-        // A reserved name is admitted only as the built-in it is reserved for.
-        Builtin? builtin = _reservedNames.Count == 0 ? null : CheckReservedFamily(members, firstAdmitted);
-        admission.Commit();
-        if (builtin is { } admitted) MarkValidated(admitted);
-        return result;
+            // A reserved name is admitted only as the built-in it is reserved for.
+            Builtin? builtin = _reservedNames.Count == 0 ? null : CheckReservedFamily(members, firstAdmitted);
+            admission.Commit();
+            if (builtin is { } admitted) MarkValidated(admitted);
+            return result;
+        }
+        finally { _classicDepth--; }
     }
 
     private RecursorMeta[] AddInductiveFamilyCore(

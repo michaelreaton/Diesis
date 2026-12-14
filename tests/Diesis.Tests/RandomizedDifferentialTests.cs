@@ -47,9 +47,8 @@ namespace Diesis.Tests;
 /// written, so <c>DIESIS_DIFFERENTIAL_STEPS=2000000</c> stops a loop and nothing else.
 /// </para>
 /// </remarks>
-public abstract class RandomizedDifferentialTestsBase(ITestOutputHelper output)
+public abstract class RandomizedDifferentialTestsBase(ITestOutputHelper output, ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
     private const ulong DefaultSeed = 0x2026_1213_0D1E_5150UL;
     private const int BatchSize = 64;
     private const int PreludeDeclarations = 6;
@@ -1361,12 +1360,12 @@ public abstract class RandomizedDifferentialTestsBase(ITestOutputHelper output)
     }
 }
 
-public sealed class RandomizedDifferentialTests(ITestOutputHelper output) : RandomizedDifferentialTestsBase(output)
+public sealed class RandomizedDifferentialTests(ITestOutputHelper output, ValueKernelClassGuard guard) : RandomizedDifferentialTestsBase(output, guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class RandomizedDifferentialTests_TermKernel(ITestOutputHelper output) : RandomizedDifferentialTestsBase(output)
+public sealed class RandomizedDifferentialTests_TermKernel(ITestOutputHelper output, ValueKernelClassGuard guard) : RandomizedDifferentialTestsBase(output, guard)
 {
     protected override bool UseValueChecker => false;
 }

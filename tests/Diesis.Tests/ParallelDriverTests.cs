@@ -18,9 +18,8 @@ namespace Diesis.Tests;
 /// The entry point writes to the process console, which is redirected for each run. The test
 /// assembly runs serially (see AssemblyInfo.cs), so no other test writes there meanwhile.
 /// </remarks>
-public abstract class ParallelDriverTestsBase : IDisposable
+public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
     private const string Header =
         """{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"abc","version":"4.36.0"}}}""";
 
@@ -58,13 +57,12 @@ public abstract class ParallelDriverTestsBase : IDisposable
 
     private readonly string _dir = Directory.CreateTempSubdirectory("diesis-jobs-").FullName;
 
-    public void Dispose()
+    protected override void DisposeCore()
     {
         CheckExport.BeforeDeclarationForTesting = null;
         Environment.SetEnvironmentVariable("DIESIS_JOBS", null);
         Environment.SetEnvironmentVariable("DIESIS_FUEL", null);
         Directory.Delete(_dir, recursive: true);
-        GC.SuppressFinalize(this);
     }
 
     private string WriteExport(string name, params string[] lines)
@@ -586,12 +584,12 @@ public abstract class ParallelDriverTestsBase : IDisposable
     }
 }
 
-public sealed class ParallelDriverTests : ParallelDriverTestsBase
+public sealed class ParallelDriverTests(ValueKernelClassGuard guard) : ParallelDriverTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class ParallelDriverTests_TermKernel : ParallelDriverTestsBase
+public sealed class ParallelDriverTests_TermKernel(ValueKernelClassGuard guard) : ParallelDriverTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
 }

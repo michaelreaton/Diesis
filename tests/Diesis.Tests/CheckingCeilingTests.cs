@@ -9,9 +9,8 @@ namespace Diesis.Tests;
 /// The kernel sets no ceiling on how long a declaration may take; a caller may ask for one, and
 /// a declaration that reaches it is declined. Both halves are checked here.
 /// </summary>
-public abstract class CheckingCeilingTestsBase
+public abstract class CheckingCeilingTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
 
     private Fixture NewFixture(bool withNat = true) => new(UseValueChecker, withNat);
 
@@ -179,12 +178,12 @@ public abstract class CheckingCeilingTestsBase
     }
 }
 
-public sealed class CheckingCeilingTests : CheckingCeilingTestsBase
+public sealed class CheckingCeilingTests(ValueKernelClassGuard guard) : CheckingCeilingTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class CheckingCeilingTests_TermKernel : CheckingCeilingTestsBase
+public sealed class CheckingCeilingTests_TermKernel(ValueKernelClassGuard guard) : CheckingCeilingTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
 }

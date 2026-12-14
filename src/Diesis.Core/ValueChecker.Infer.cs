@@ -12,7 +12,7 @@ internal sealed partial class ValueChecker
     {
         ref readonly Node node = ref _a[expr];
         ExprKind tag = node.Tag;
-        if (tag is ExprKind.BVar or ExprKind.Sort or ExprKind.Lit)
+        if (tag is ExprKind.BVar or ExprKind.Sort or ExprKind.Lit or ExprKind.FVar)
             return InferCore(expr, envId, subId, checkMode);
 
         Burn();
@@ -193,6 +193,9 @@ internal sealed partial class ValueChecker
                 if (checkMode && subId == ValueStore.EmptySub) CheckLevelDeclared(l);
                 return _store.MkSort(_lv.Succ(EvalLevel(l, subId)));
             }
+
+            case ExprKind.FVar:
+                return InferExternalFVar(node.A);
 
             case ExprKind.MVar:
                 throw new TypeCheckException("A metavariable reached the kernel.");
@@ -948,6 +951,13 @@ internal sealed partial class ValueChecker
         switch (n.Kind)
         {
             case ValKind.NeuLocal:
+                if (n.B == ValueStore.DummyVal)
+                {
+                    if (_externalFVarByLocalId.TryGetValue(n.A, out uint fvarId))
+                        throw new TypeCheckException($"Free variable {fvarId} is not in the local context.");
+                    if (_looseBVarByLocalId.TryGetValue(n.A, out uint looseIdx))
+                        throw new TypeCheckException($"Loose bound variable #{looseIdx} reached inference; the term is not closed.");
+                }
                 return n.B;
 
             case ValKind.Sort:

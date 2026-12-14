@@ -15,9 +15,8 @@ namespace Diesis.Tests;
 /// numeral, and the recursion by the stack. See F-004 in <c>docs/findings.md</c> for the limits
 /// these replaced.
 /// </remarks>
-public abstract class NatSuccessorTestsBase
+public abstract class NatSuccessorTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
 
     private Fixture NewFixture() => new(UseValueChecker);
 
@@ -206,12 +205,12 @@ public abstract class NatSuccessorTestsBase
     }
 }
 
-public sealed class NatSuccessorTests : NatSuccessorTestsBase
+public sealed class NatSuccessorTests(ValueKernelClassGuard guard) : NatSuccessorTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class NatSuccessorTests_TermKernel : NatSuccessorTestsBase
+public sealed class NatSuccessorTests_TermKernel(ValueKernelClassGuard guard) : NatSuccessorTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
 }

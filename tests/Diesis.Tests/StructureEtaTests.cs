@@ -5,9 +5,8 @@ using Xunit;
 namespace Diesis.Tests;
 
 /// <summary>Calibration of the boundary between projections and definitional structure eta.</summary>
-public abstract class StructureEtaTestsBase
+public abstract class StructureEtaTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
 
     private Fixture NewFixture() => new(UseValueChecker);
 
@@ -264,12 +263,12 @@ public abstract class StructureEtaTestsBase
     }
 }
 
-public sealed class StructureEtaTests : StructureEtaTestsBase
+public sealed class StructureEtaTests(ValueKernelClassGuard guard) : StructureEtaTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class StructureEtaTests_TermKernel : StructureEtaTestsBase
+public sealed class StructureEtaTests_TermKernel(ValueKernelClassGuard guard) : StructureEtaTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
 }

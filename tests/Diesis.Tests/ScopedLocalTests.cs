@@ -23,7 +23,7 @@ public sealed class ScopedLocalTests
         public Fixture(bool scoped = true)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(new Env(), Arena) { UseScopedLocals = scoped };
+            Tc = new TypeChecker(new Env(), Arena) { UseScopedLocals = scoped, UseValueChecker = false };
 
             // T U : Type, a : T, b : U, f : T -> T, h : U -> U, F : T -> Type, G : U -> Type,
             // k : F a -> T; P Q : Prop, p : P.

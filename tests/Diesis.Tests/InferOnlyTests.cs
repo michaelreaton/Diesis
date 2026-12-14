@@ -7,9 +7,8 @@ namespace Diesis.Tests;
 /// Inference without checking, as Lean's <c>infer_type</c>, inside definitional equality and
 /// reduction. The invariant: a type found without checking never stands in for a check.
 /// </summary>
-public abstract class InferOnlyTestsBase
+public abstract class InferOnlyTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
 
     private Fixture NewFixture(bool inferOnly = true) => new(UseValueChecker, inferOnly);
 
@@ -120,12 +119,12 @@ public abstract class InferOnlyTestsBase
     }
 }
 
-public sealed class InferOnlyTests : InferOnlyTestsBase
+public sealed class InferOnlyTests(ValueKernelClassGuard guard) : InferOnlyTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class InferOnlyTests_TermKernel : InferOnlyTestsBase
+public sealed class InferOnlyTests_TermKernel(ValueKernelClassGuard guard) : InferOnlyTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
 }

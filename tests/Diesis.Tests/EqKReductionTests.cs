@@ -13,9 +13,8 @@ namespace Diesis.Tests;
 /// not literally written as <c>Eq.refl</c>. Building Eq from scratch here makes that one
 /// question testable in milliseconds instead of by re-checking three thousand declarations.
 /// </remarks>
-public abstract class EqKReductionTestsBase
+public abstract class EqKReductionTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
 
     private Fixture NewFixture() => new(UseValueChecker);
 
@@ -299,12 +298,12 @@ public abstract class EqKReductionTestsBase
     }
 }
 
-public sealed class EqKReductionTests : EqKReductionTestsBase
+public sealed class EqKReductionTests(ValueKernelClassGuard guard) : EqKReductionTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class EqKReductionTests_TermKernel : EqKReductionTestsBase
+public sealed class EqKReductionTests_TermKernel(ValueKernelClassGuard guard) : EqKReductionTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
 }

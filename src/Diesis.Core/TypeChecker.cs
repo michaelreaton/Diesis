@@ -718,12 +718,78 @@ public sealed partial class TypeChecker
         return false;
     }
 
+    internal int LocalCount => _fvarTypes.Count;
+
+    [ThreadStatic]
+    private static long _threadValueCheckerOps;
+
+    internal static long ThreadValueCheckerOperations => _threadValueCheckerOps;
+
+    internal static void RecordThreadValueCheckerOperations(long delta) => _threadValueCheckerOps += delta;
+
+    internal long EarlyStepsSpent
+    {
+        get => _earlyStepsSpent;
+        set => _earlyStepsSpent = value;
+    }
+
+    private int _classicDepth;
+
+    /// <summary>Declarations checked by <see cref="ValueChecker"/> on this checker.</summary>
+    public long ValueCheckerDeclarationsChecked { get; private set; }
+
+    /// <summary>Direct term-level <see cref="Whnf"/>, <see cref="Infer"/>, and <see cref="IsDefEq"/> calls handled by <see cref="ValueChecker"/>.</summary>
+    public long ValueCheckerDirectCalls { get; private set; }
+
+    /// <summary>Total operations executed by <see cref="ValueChecker"/> (declarations plus direct term calls).</summary>
+    public long ValueCheckerOperations => ValueCheckerDeclarationsChecked + ValueCheckerDirectCalls;
+
     // ---- weak head normal form -------------------------------------------
 
     /// <summary>Reduces to weak head normal form under beta, zeta and delta.</summary>
     public ExprId Whnf(ExprId e)
     {
         if (_runIdle) EndRun();
+        if (UseValueChecker && _classicDepth == 0)
+        {
+            ValueChecker vc = GetValueChecker();
+            long prevFuel = vc.FuelBurned;
+            long prevPi = vc.ProofIrrelevanceChecks;
+            long prevShc = vc.SameHeadArgumentChecks;
+            long prevShe = vc.SameHeadArgumentsEqual;
+            long prevSha = vc.SameHeadArgumentsAbandoned;
+            long prevPnc = vc.ProofArgumentsNotCompared;
+            ValueCheckerDirectCalls++;
+            if (!_isFork) _threadValueCheckerOps++;
+            try
+            {
+                return vc.DirectWhnf(
+                    e,
+                    visibleBelow: _visibleBelow,
+                    builtinsMask: BuiltinsMaskAsOf(_visibleBelow),
+                    checkState: _checkState,
+                    readableState: _readableState,
+                    cancellation: _cancellation,
+                    resourceBudget: _resourceBudget,
+                    nat: _nat,
+                    str: _str,
+                    natName: NatName,
+                    stringName: StringName,
+                    ref _fuel);
+            }
+            finally
+            {
+                _valueTraverseSteps = vc.TraverseStepsThisDeclaration;
+                _lastUsedValueChecker = true;
+                FuelBurned += vc.FuelBurned - prevFuel;
+                ProofIrrelevanceChecks += vc.ProofIrrelevanceChecks - prevPi;
+                SameHeadArgumentChecks += vc.SameHeadArgumentChecks - prevShc;
+                SameHeadArgumentsEqual += vc.SameHeadArgumentsEqual - prevShe;
+                SameHeadArgumentsAbandoned += vc.SameHeadArgumentsAbandoned - prevSha;
+                ProofArgumentsNotCompared += vc.ProofArgumentsNotCompared - prevPnc;
+            }
+        }
+
         if (_whnfCache.TryGetValue(e.Value, out ExprId cached))
         {
             WhnfCacheHits++;
@@ -734,6 +800,7 @@ public sealed partial class TypeChecker
         // major premise, TryProj reduces the structure, TryNatOp reduces the operands, and each
         // calls back in here. The nesting is bounded by the stack (see Burn), and counted only
         // to be reported.
+        _classicDepth++;
         _whnfDepth++;
         if (_whnfDepth > MaxWhnfDepthSeen) MaxWhnfDepthSeen = _whnfDepth;
 
@@ -749,7 +816,11 @@ public sealed partial class TypeChecker
             _whnfCache[start.Value] = result;
             return result;
         }
-        finally { _whnfDepth--; }
+        finally
+        {
+            _whnfDepth--;
+            _classicDepth--;
+        }
     }
 
     private int _whnfDepth;
@@ -1383,6 +1454,46 @@ public sealed partial class TypeChecker
     public ExprId Infer(ExprId e)
     {
         if (_runIdle) EndRun();
+        if (UseValueChecker && _classicDepth == 0)
+        {
+            ValueChecker vc = GetValueChecker();
+            long prevFuel = vc.FuelBurned;
+            long prevPi = vc.ProofIrrelevanceChecks;
+            long prevShc = vc.SameHeadArgumentChecks;
+            long prevShe = vc.SameHeadArgumentsEqual;
+            long prevSha = vc.SameHeadArgumentsAbandoned;
+            long prevPnc = vc.ProofArgumentsNotCompared;
+            ValueCheckerDirectCalls++;
+            if (!_isFork) _threadValueCheckerOps++;
+            try
+            {
+                return vc.DirectInfer(
+                    e,
+                    visibleBelow: _visibleBelow,
+                    builtinsMask: BuiltinsMaskAsOf(_visibleBelow),
+                    checkState: _checkState,
+                    readableState: _readableState,
+                    cancellation: _cancellation,
+                    resourceBudget: _resourceBudget,
+                    nat: _nat,
+                    str: _str,
+                    natName: NatName,
+                    stringName: StringName,
+                    ref _fuel);
+            }
+            finally
+            {
+                _valueTraverseSteps = vc.TraverseStepsThisDeclaration;
+                _lastUsedValueChecker = true;
+                FuelBurned += vc.FuelBurned - prevFuel;
+                ProofIrrelevanceChecks += vc.ProofIrrelevanceChecks - prevPi;
+                SameHeadArgumentChecks += vc.SameHeadArgumentChecks - prevShc;
+                SameHeadArgumentsEqual += vc.SameHeadArgumentsEqual - prevShe;
+                SameHeadArgumentsAbandoned += vc.SameHeadArgumentsAbandoned - prevSha;
+                ProofArgumentsNotCompared += vc.ProofArgumentsNotCompared - prevPnc;
+            }
+        }
+
         if (_inferCache.TryGetValue(e.Value, out ExprId cached))
         {
             InferCacheHits++;
@@ -1391,21 +1502,26 @@ public sealed partial class TypeChecker
 
         if (TryKeptType(e, out ExprId kept)) return kept;
 
-        if (UseInferOnly && _verifiedTerms.Contains(e.Value))
+        _classicDepth++;
+        try
         {
-            ExprId verified = InferOnly(e);
-            PrepareCacheInsert(ref _inferCache, ref _maxInferCacheEntries);
-            _inferCache[e.Value] = verified;
-            RememberKeptType(e, verified);
-            return verified;
-        }
+            if (UseInferOnly && _verifiedTerms.Contains(e.Value))
+            {
+                ExprId verified = InferOnly(e);
+                PrepareCacheInsert(ref _inferCache, ref _maxInferCacheEntries);
+                _inferCache[e.Value] = verified;
+                RememberKeptType(e, verified);
+                return verified;
+            }
 
-        InferCacheMisses++;
-        ExprId result = InferCore(e, inferOnly: false);
-        PrepareCacheInsert(ref _inferCache, ref _maxInferCacheEntries);
-        _inferCache[e.Value] = result;
-        RememberKeptType(e, result);
-        return result;
+            InferCacheMisses++;
+            ExprId result = InferCore(e, inferOnly: false);
+            PrepareCacheInsert(ref _inferCache, ref _maxInferCacheEntries);
+            _inferCache[e.Value] = result;
+            RememberKeptType(e, result);
+            return result;
+        }
+        finally { _classicDepth--; }
     }
 
     /// <summary>
@@ -1711,6 +1827,46 @@ public sealed partial class TypeChecker
     public bool IsDefEq(ExprId x, ExprId y)
     {
         if (_runIdle) EndRun();
+        if (UseValueChecker && _classicDepth == 0)
+        {
+            ValueChecker vc = GetValueChecker();
+            long prevFuel = vc.FuelBurned;
+            long prevPi = vc.ProofIrrelevanceChecks;
+            long prevShc = vc.SameHeadArgumentChecks;
+            long prevShe = vc.SameHeadArgumentsEqual;
+            long prevSha = vc.SameHeadArgumentsAbandoned;
+            long prevPnc = vc.ProofArgumentsNotCompared;
+            ValueCheckerDirectCalls++;
+            if (!_isFork) _threadValueCheckerOps++;
+            try
+            {
+                return vc.DirectIsDefEq(
+                    x,
+                    y,
+                    visibleBelow: _visibleBelow,
+                    builtinsMask: BuiltinsMaskAsOf(_visibleBelow),
+                    checkState: _checkState,
+                    readableState: _readableState,
+                    cancellation: _cancellation,
+                    resourceBudget: _resourceBudget,
+                    nat: _nat,
+                    str: _str,
+                    natName: NatName,
+                    stringName: StringName,
+                    ref _fuel);
+            }
+            finally
+            {
+                _valueTraverseSteps = vc.TraverseStepsThisDeclaration;
+                _lastUsedValueChecker = true;
+                FuelBurned += vc.FuelBurned - prevFuel;
+                ProofIrrelevanceChecks += vc.ProofIrrelevanceChecks - prevPi;
+                SameHeadArgumentChecks += vc.SameHeadArgumentChecks - prevShc;
+                SameHeadArgumentsEqual += vc.SameHeadArgumentsEqual - prevShe;
+                SameHeadArgumentsAbandoned += vc.SameHeadArgumentsAbandoned - prevSha;
+                ProofArgumentsNotCompared += vc.ProofArgumentsNotCompared - prevPnc;
+            }
+        }
 
         // Hash-consing makes this a complete test for structural alpha-equality, and it fires
         // constantly on real terms.
@@ -1736,7 +1892,13 @@ public sealed partial class TypeChecker
 
         DefEqCacheMisses++;
 
-        bool result = IsDefEqCore(x, y);
+        _classicDepth++;
+        bool result;
+        try
+        {
+            result = IsDefEqCore(x, y);
+        }
+        finally { _classicDepth--; }
         if (result || !_eagerReduce)
         {
             PrepareCacheInsert(ref _defEqCache, ref _maxDefEqCacheEntries);
@@ -1979,6 +2141,8 @@ public sealed partial class TypeChecker
             long prevPnc = vc.ProofArgumentsNotCompared;
             long prevRuns = vc.RunsOfDeclarations;
             long prevCont = vc.DeclarationsContinuingARun;
+            ValueCheckerDeclarationsChecked++;
+            if (!_isFork) _threadValueCheckerOps++;
             try
             {
                 vc.CheckDeclaration(
@@ -2032,6 +2196,7 @@ public sealed partial class TypeChecker
         ExprArena.ArenaMark mark = OpenRun(name);
         bool keep = false;
         long aTotal = GC.GetAllocatedBytesForCurrentThread();
+        _classicDepth++;
         try
         {
             CheckTypeAndValue(kind, name, type, value);
@@ -2062,6 +2227,7 @@ public sealed partial class TypeChecker
         }
         finally
         {
+            _classicDepth--;
             _inRun = false;
             // On every exit, including failure. Debris is not spread evenly across a library —
             // it is concentrated in the declarations that do not finish. Exempting failures to

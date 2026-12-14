@@ -48,6 +48,21 @@ public sealed partial class TypeChecker
     {
         ArgumentNullException.ThrowIfNull(names);
         ArgumentNullException.ThrowIfNull(levelParams);
+        _classicDepth++;
+        try
+        {
+            return AddQuotCore(names, which, name, levelParams, type);
+        }
+        finally { _classicDepth--; }
+    }
+
+    private ConstantInfo AddQuotCore(
+        QuotNames names,
+        QuotConstant which,
+        NameId name,
+        NameId[] levelParams,
+        ExprId type)
+    {
         if (_runIdle) EndRun();
         ResetFuel();
 

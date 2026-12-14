@@ -20,9 +20,8 @@ namespace Diesis.Tests;
 /// almost never, so the two are never compared on the same input. These cases compare them
 /// directly.
 /// </remarks>
-public abstract class CalibrationIotaTestsBase
+public abstract class CalibrationIotaTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
     private Fixture NewFixture() => new(UseValueChecker);
 
     private sealed class Fixture
@@ -346,5 +345,5 @@ public abstract class CalibrationIotaTestsBase
     }
 }
 
-public sealed class CalibrationIotaTests : CalibrationIotaTestsBase { protected override bool UseValueChecker => true; }
-public sealed class CalibrationIotaTestsClassic : CalibrationIotaTestsBase { protected override bool UseValueChecker => false; }
+public sealed class CalibrationIotaTests(ValueKernelClassGuard guard) : CalibrationIotaTestsBase(guard) { protected override bool UseValueChecker => true; }
+public sealed class CalibrationIotaTestsClassic(ValueKernelClassGuard guard) : CalibrationIotaTestsBase(guard) { protected override bool UseValueChecker => false; }

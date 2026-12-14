@@ -13,9 +13,8 @@ namespace Diesis.Tests;
 /// earlier one, a write reaching shared state, a built-in trusted too early, an admission
 /// that reads a declaration nobody has checked.
 /// </summary>
-public abstract class ParallelCheckTestsBase
+public abstract class ParallelCheckTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
 
     private Fixture NewFixture() => new(UseValueChecker);
 
@@ -1410,12 +1409,12 @@ public abstract class ParallelCheckTestsBase
     }
 }
 
-public sealed class ParallelCheckTests : ParallelCheckTestsBase
+public sealed class ParallelCheckTests(ValueKernelClassGuard guard) : ParallelCheckTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class ParallelCheckTests_TermKernel : ParallelCheckTestsBase
+public sealed class ParallelCheckTests_TermKernel(ValueKernelClassGuard guard) : ParallelCheckTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
 }

@@ -7,9 +7,8 @@ namespace Diesis.Tests;
 /// Soundness and invariant tests for lazy application typing, bidirectional closure checking,
 /// and lambda domain zero-reabstraction (<c>TypeChecker.LazyInfer.cs</c>).
 /// </summary>
-public abstract class LazyInferTestsBase
+public abstract class LazyInferTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
 
     private Fixture NewFixture() => new(UseValueChecker);
 
@@ -492,12 +491,12 @@ public abstract class LazyInferTestsBase
     }
 }
 
-public sealed class LazyInferTests : LazyInferTestsBase
+public sealed class LazyInferTests(ValueKernelClassGuard guard) : LazyInferTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class LazyInferTests_TermKernel : LazyInferTestsBase
+public sealed class LazyInferTests_TermKernel(ValueKernelClassGuard guard) : LazyInferTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
 }

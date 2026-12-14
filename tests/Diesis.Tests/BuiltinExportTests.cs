@@ -27,18 +27,16 @@ namespace Diesis.Tests;
 /// <c>tests/fixtures/lean-4.36-builtins.ndjson.gz</c> (see <see cref="LeanCorePrelude"/>).
 /// </para>
 /// </remarks>
-public abstract class BuiltinExportTestsBase : IDisposable
+public abstract class BuiltinExportTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
     private const string Header =
         """{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"abc","version":"4.36.0"}}}""";
 
     private readonly string _dir = Directory.CreateTempSubdirectory("diesis-builtins-").FullName;
 
-    public void Dispose()
+    protected override void DisposeCore()
     {
         Directory.Delete(_dir, recursive: true);
-        GC.SuppressFinalize(this);
     }
 
     private (int Exit, string Out) Check(string text)
@@ -387,12 +385,12 @@ public abstract class BuiltinExportTestsBase : IDisposable
     }
 }
 
-public sealed class BuiltinExportTests : BuiltinExportTestsBase
+public sealed class BuiltinExportTests(ValueKernelClassGuard guard) : BuiltinExportTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class BuiltinExportTests_TermKernel : BuiltinExportTestsBase
+public sealed class BuiltinExportTests_TermKernel(ValueKernelClassGuard guard) : BuiltinExportTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
 }

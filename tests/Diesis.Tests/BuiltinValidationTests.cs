@@ -13,9 +13,8 @@ namespace Diesis.Tests;
 /// kernel computes with a built-in only once it has been admitted that way. These cases go
 /// through the kernel's API; <see cref="BuiltinExportTests"/> runs whole files through the driver.
 /// </remarks>
-public abstract class BuiltinValidationTestsBase
+public abstract class BuiltinValidationTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
 
     private Fixture NewFixture() => new(UseValueChecker);
 
@@ -108,7 +107,7 @@ public abstract class BuiltinValidationTestsBase
     [Fact]
     public void Lean_s_own_declarations_make_every_built_in_trusted()
     {
-        LeanCorePrelude lean = LeanCorePrelude.Load();
+        LeanCorePrelude lean = LeanCorePrelude.Load(UseValueChecker);
 
         Assert.Equal((24, 24), lean.Tc.BuiltinCounts);
         Assert.Equal(lean.C("Nat"), lean.Tc.Infer(lean.Arena.NatLit(3UL)));
@@ -367,7 +366,7 @@ public abstract class BuiltinValidationTestsBase
         var names = new NameTable();
         var levels = new LevelArena();
         var arena = new ExprArena(levels);
-        var tc = new TypeChecker(new Env(), arena);
+        var tc = new TypeChecker(new Env(), arena) { UseValueChecker = UseValueChecker };
         tc.AddDeclaration(ConstantKind.Axiom, names.FromParts("Nat"), [], arena.Sort(levels.Literal(1)), null);
 
         Assert.Throws<InvalidOperationException>(() => TestBuiltins.Reserve(names, arena, tc));
@@ -383,12 +382,12 @@ public abstract class BuiltinValidationTestsBase
     }
 }
 
-public sealed class BuiltinValidationTests : BuiltinValidationTestsBase
+public sealed class BuiltinValidationTests(ValueKernelClassGuard guard) : BuiltinValidationTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
 }
 
-public sealed class BuiltinValidationTests_TermKernel : BuiltinValidationTestsBase
+public sealed class BuiltinValidationTests_TermKernel(ValueKernelClassGuard guard) : BuiltinValidationTestsBase(guard)
 {
     protected override bool UseValueChecker => false;
 }

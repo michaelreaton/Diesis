@@ -17,9 +17,8 @@ namespace Diesis.Tests;
 /// answer "does this proof depend on <c>sorryAx</c>", and a closure that under-reports answers
 /// "no" convincingly.
 /// </remarks>
-public abstract class CalibrationRulesTestsBase
+public abstract class CalibrationRulesTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    protected abstract bool UseValueChecker { get; }
     private Fixture NewFixture() => new(UseValueChecker);
 
     private sealed class Fixture
@@ -236,5 +235,5 @@ public abstract class CalibrationRulesTestsBase
     }
 }
 
-public sealed class CalibrationRulesTests : CalibrationRulesTestsBase { protected override bool UseValueChecker => true; }
-public sealed class CalibrationRulesTestsClassic : CalibrationRulesTestsBase { protected override bool UseValueChecker => false; }
+public sealed class CalibrationRulesTests(ValueKernelClassGuard guard) : CalibrationRulesTestsBase(guard) { protected override bool UseValueChecker => true; }
+public sealed class CalibrationRulesTestsClassic(ValueKernelClassGuard guard) : CalibrationRulesTestsBase(guard) { protected override bool UseValueChecker => false; }

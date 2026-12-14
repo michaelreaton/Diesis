@@ -16,7 +16,7 @@ public sealed class TypeCheckerCacheRetentionTests
         public Fixture(IResourceBudget? budget = null)
         {
             Arena = new ExprArena(Levels);
-            Checker = new TypeChecker(new Env(), Arena, budget);
+            Checker = new TypeChecker(new Env(), Arena, budget) { UseValueChecker = false };
         }
     }
 
