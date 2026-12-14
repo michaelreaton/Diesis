@@ -1086,10 +1086,10 @@ public sealed class ExportReader
         public long ChunkId;
         public bool IsEof;
         public int Count;
-        public int[] Lengths = new int[16384];
-        public PlainRecord[] Records = new PlainRecord[16384];
-        public object?[] Payloads = new object?[16384];
-        public readonly List<int> Levels = new(8192);
+        public int[] Lengths = new int[8192];
+        public PlainRecord[] Records = new PlainRecord[8192];
+        public object?[] Payloads = new object?[8192];
+        public readonly List<int> Levels = new(4096);
         public int LineLimitLength;
         public ExceptionDispatchInfo? Failure;
 
@@ -1122,7 +1122,7 @@ public sealed class ExportReader
     private void ReadDecodedParallel(Stream stream, int workers, ref ReadProgress progress)
     {
         int workerCount = Math.Max(2, workers);
-        int maxInFlight = workerCount * 2 + 2;
+        int maxInFlight = workerCount + 2;
 
         using var stop = new CancellationTokenSource();
         using var inFlight = new SemaphoreSlim(maxInFlight, maxInFlight);
@@ -1138,7 +1138,7 @@ public sealed class ExportReader
         int maxLineBytes = _options.MaxLineBytes;
         CancellationToken stopping = stop.Token;
 
-        int readChunkBytes = EffectiveReadChunkBytes();
+        int readChunkBytes = Math.Min(EffectiveReadChunkBytes(), 256 << 10);
         var readerThread = new Thread(() => ReadRawChunks(stream, maxLineBytes, readChunkBytes, inFlight, rawQueue, stopping))
         {
             IsBackground = true,

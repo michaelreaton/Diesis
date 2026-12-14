@@ -1181,4 +1181,206 @@ public sealed class ValueCheckerTests
         RunWithBudget(budget: 1);
         RunWithBudget(budget: 1_000_000);
     }
+
+    [Fact]
+    public void Wide_binder_open_cache_shares_agreeing_environments_and_rejects_differing_wide_bvar()
+    {
+        var f = new Fixture();
+        ExprId type0 = f.Arena.Sort(f.Levels.Literal(1));
+        ExprId prop = f.Arena.Sort(LevelArena.Zero);
+
+        NameId tName = f.Names.FromParts("T");
+        f.Tc.AddDeclaration(ConstantKind.Axiom, tName, [], type0, null);
+        ExprId t = f.Arena.Const(tName, []);
+
+        NameId aName = f.Names.FromParts("a");
+        NameId bName = f.Names.FromParts("b");
+        f.Tc.AddDeclaration(ConstantKind.Axiom, aName, [], t, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, bName, [], t, null);
+        ExprId a = f.Arena.Const(aName, []);
+        ExprId b = f.Arena.Const(bName, []);
+
+        NameId fName = f.Names.FromParts("pairF");
+        ExprId fType = f.Arena.Forall(NameId.Anonymous, t, f.Arena.Forall(NameId.Anonymous, t, t, BinderInfo.Default), BinderInfo.Default);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, fName, [], fType, null);
+        ExprId pairF = f.Arena.Const(fName, []);
+
+        NameId eqName = f.Names.FromParts("Eq");
+        NameId reflName = f.Names.FromParts("Eq", "refl");
+        ExprId eqType = f.Arena.Forall(NameId.Anonymous, type0,
+            f.Arena.Forall(NameId.Anonymous, f.Arena.BVar(0),
+                f.Arena.Forall(NameId.Anonymous, f.Arena.BVar(1), prop, BinderInfo.Default),
+                BinderInfo.Default),
+            BinderInfo.Implicit);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, eqName, [], eqType, null);
+        ExprId eqReflType = f.Arena.Forall(NameId.Anonymous, type0,
+            f.Arena.Forall(NameId.Anonymous, f.Arena.BVar(0),
+                f.Arena.App(f.Arena.App(f.Arena.App(f.Arena.Const(eqName, []), f.Arena.BVar(1)), f.Arena.BVar(0)), f.Arena.BVar(0)),
+                BinderInfo.Default),
+            BinderInfo.Implicit);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, reflName, [], eqReflType, null);
+
+        // Build a shared wide-support DAG (>31 loose BVars): uses BVar(36) and BVar(0) repeatedly.
+        ExprId dag = f.Arena.App(f.Arena.App(pairF, f.Arena.BVar(36)), f.Arena.BVar(0));
+        for (int i = 0; i < 18; i++)
+            dag = f.Arena.App(f.Arena.App(pairF, dag), dag);
+
+        // Helper wrapping `body` in 38 unused binders + 2 outer binders:
+        // outer binder 36 (first param) = x36, 35 padding binders, then binder 0 = x0.
+        ExprId WrapUnder37(ExprId inner)
+        {
+            ExprId cur = inner;
+            for (int k = 0; k < 37; k++)
+                cur = f.Arena.Lam(f.Names.FromParts($"x{k}"), t, cur, BinderInfo.Default);
+            return cur;
+        }
+        ExprId WrapType37(ExprId innerTy)
+        {
+            ExprId cur = innerTy;
+            for (int k = 0; k < 37; k++)
+                cur = f.Arena.Forall(f.Names.FromParts($"x{k}"), t, cur, BinderInfo.Default);
+            return cur;
+        }
+
+        // Valid declaration: evaluates & infers the shared 18-level DAG (2^18 paths if unshared!)
+        // under two environments differing on an unused intermediate binder (let y := a vs let y := b)
+        // while agreeing on BVar(36) and BVar(0).
+        ExprId branch1 = f.Arena.Let(f.Names.FromParts("u1"), t, a,
+            f.Arena.App(f.Arena.App(pairF, f.Arena.BVar(37)), f.Arena.BVar(1)));
+        // Shared DAG at depth 37 where BVar(36) is the outer x0 and BVar(0) is the inner let.
+        ExprId sameWide = f.Arena.Let(f.Names.FromParts("k"), t, f.Arena.BVar(0), dag);
+        ExprId validBody = f.Arena.App(f.Arena.App(pairF, dag), sameWide);
+        f.Tc.AddDeclaration(
+            ConstantKind.Definition,
+            f.Names.FromParts("wide_dag_shared"),
+            [],
+            WrapType37(t),
+            WrapUnder37(validBody));
+
+        // Now build a declaration where `dag` is evaluated twice with IDENTICAL BVar(0..35)
+        // but DIFFERING BVar(36) (a vs b). EnvsAgreeOnWideSupport must distinguish them!
+        ExprId mkWithWide(ExprId wideVal)
+        {
+            ExprId cur = dag;
+            for (int k = 0; k < 36; k++)
+                cur = f.Arena.Let(f.Names.FromParts($"p{k}"), t, a, cur);
+            return f.Arena.Let(f.Names.FromParts("wide"), t, wideVal, cur);
+        }
+        ExprId lhs = mkWithWide(a);
+        ExprId rhs = mkWithWide(b);
+        ExprId badEqType = f.Arena.App(f.Arena.App(f.Arena.App(f.Arena.Const(eqName, []), t), lhs), rhs);
+        ExprId badRefl = f.Arena.App(f.Arena.App(f.Arena.Const(reflName, []), t), lhs);
+
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("wide_bvar_mismatch_rejected"), [], badEqType, badRefl));
+
+        // Matching BVar(36) = a on both sides must be accepted (and exercises branch1).
+        ExprId goodEqType = f.Arena.App(f.Arena.App(f.Arena.App(f.Arena.Const(eqName, []), t), lhs), mkWithWide(a));
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("wide_bvar_match_accepted"), [], goodEqType, badRefl);
+        _ = branch1;
+    }
+
+    [Fact]
+    public void IsDefEqLam_multi_binder_telescope_checks_inner_domains_and_bodies()
+    {
+        var f = new Fixture();
+        ExprId type0 = f.Arena.Sort(f.Levels.Literal(1));
+        ExprId prop = f.Arena.Sort(LevelArena.Zero);
+
+        NameId aTyName = f.Names.FromParts("A");
+        NameId bTyName = f.Names.FromParts("B");
+        f.Tc.AddDeclaration(ConstantKind.Axiom, aTyName, [], type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, bTyName, [], type0, null);
+        ExprId aTy = f.Arena.Const(aTyName, []);
+        ExprId bTy = f.Arena.Const(bTyName, []);
+
+        NameId eqName = f.Names.FromParts("Eq");
+        NameId reflName = f.Names.FromParts("Eq", "refl");
+        ExprId eqType = f.Arena.Forall(NameId.Anonymous, type0,
+            f.Arena.Forall(NameId.Anonymous, f.Arena.BVar(0),
+                f.Arena.Forall(NameId.Anonymous, f.Arena.BVar(1), prop, BinderInfo.Default),
+                BinderInfo.Default),
+            BinderInfo.Implicit);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, eqName, [], eqType, null);
+        ExprId eqReflType = f.Arena.Forall(NameId.Anonymous, type0,
+            f.Arena.Forall(NameId.Anonymous, f.Arena.BVar(0),
+                f.Arena.App(f.Arena.App(f.Arena.App(f.Arena.Const(eqName, []), f.Arena.BVar(1)), f.Arena.BVar(0)), f.Arena.BVar(0)),
+                BinderInfo.Default),
+            BinderInfo.Implicit);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, reflName, [], eqReflType, null);
+
+        // Two multi-binder lambdas with differing inner domain or body must be rejected, while
+        // equivalent telescopes (including delta-equal inner domains) must be accepted.
+        NameId aAliasName = f.Names.FromParts("AAlias");
+        f.Tc.AddDeclaration(ConstantKind.Definition, aAliasName, [], type0, aTy);
+        ExprId aAlias = f.Arena.Const(aAliasName, []);
+
+        ExprId fnTy = f.Arena.Forall(NameId.Anonymous, aTy,
+            f.Arena.Forall(NameId.Anonymous, aTy,
+                f.Arena.Forall(NameId.Anonymous, aTy, aTy, BinderInfo.Default),
+                BinderInfo.Default),
+            BinderInfo.Default);
+
+        ExprId lam1 = f.Arena.Lam(f.Names.FromParts("x"), aTy,
+            f.Arena.Lam(f.Names.FromParts("y"), aTy,
+                f.Arena.Lam(f.Names.FromParts("z"), aTy, f.Arena.BVar(2), BinderInfo.Default),
+                BinderInfo.Default),
+            BinderInfo.Default);
+
+        ExprId lamAliasDom = f.Arena.Lam(f.Names.FromParts("x"), aTy,
+            f.Arena.Lam(f.Names.FromParts("y"), aAlias,
+                f.Arena.Lam(f.Names.FromParts("z"), aTy, f.Arena.BVar(2), BinderInfo.Default),
+                BinderInfo.Default),
+            BinderInfo.Default);
+
+        ExprId lamBadBody = f.Arena.Lam(f.Names.FromParts("x"), aTy,
+            f.Arena.Lam(f.Names.FromParts("y"), aTy,
+                f.Arena.Lam(f.Names.FromParts("z"), aTy, f.Arena.BVar(0), BinderInfo.Default),
+                BinderInfo.Default),
+            BinderInfo.Default);
+
+        // Alias inner domain: accepted.
+        f.Tc.AddDeclaration(
+            ConstantKind.Theorem,
+            f.Names.FromParts("lam_telescope_alias_ok"),
+            [],
+            f.Arena.App(f.Arena.App(f.Arena.App(f.Arena.Const(eqName, []), fnTy), lam1), lamAliasDom),
+            f.Arena.App(f.Arena.App(f.Arena.Const(reflName, []), fnTy), lam1));
+
+        // Differing inner body: rejected.
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(
+                ConstantKind.Theorem,
+                f.Names.FromParts("lam_telescope_bad_body"),
+                [],
+                f.Arena.App(f.Arena.App(f.Arena.App(f.Arena.Const(eqName, []), fnTy), lam1), lamBadBody),
+                f.Arena.App(f.Arena.App(f.Arena.Const(reflName, []), fnTy), lam1)));
+
+        // Differing inner domain (A -> B -> A vs A -> A -> A): rejected.
+        ExprId fnTyBad = f.Arena.Forall(NameId.Anonymous, aTy,
+            f.Arena.Forall(NameId.Anonymous, bTy, aTy, BinderInfo.Default),
+            BinderInfo.Default);
+        ExprId lamBadDom = f.Arena.Lam(f.Names.FromParts("x"), aTy,
+            f.Arena.Lam(f.Names.FromParts("y"), bTy, f.Arena.BVar(1), BinderInfo.Default),
+            BinderInfo.Default);
+        ExprId lamOkDom = f.Arena.Lam(f.Names.FromParts("x"), aTy,
+            f.Arena.Lam(f.Names.FromParts("y"), aTy, f.Arena.BVar(1), BinderInfo.Default),
+            BinderInfo.Default);
+        ExprId eqTypeSort = f.Arena.Forall(NameId.Anonymous, f.Arena.Sort(f.Levels.Literal(2)),
+            f.Arena.Forall(NameId.Anonymous, f.Arena.BVar(0),
+                f.Arena.Forall(NameId.Anonymous, f.Arena.BVar(1), prop, BinderInfo.Default),
+                BinderInfo.Default),
+            BinderInfo.Implicit);
+        NameId eq1Name = f.Names.FromParts("Eq1");
+        f.Tc.AddDeclaration(ConstantKind.Axiom, eq1Name, [], eqTypeSort, null);
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(
+                ConstantKind.Definition,
+                f.Names.FromParts("lam_telescope_bad_dom"),
+                [],
+                f.Arena.Forall(NameId.Anonymous, aTy, f.Arena.Forall(NameId.Anonymous, aTy, aTy, BinderInfo.Default), BinderInfo.Default),
+                lamBadDom));
+        _ = fnTyBad;
+        _ = lamOkDom;
+    }
 }

@@ -877,8 +877,8 @@ public sealed partial class TypeChecker
         ForkRunTerms = parent.ForkRunTerms;
         UseValueChecker = parent.UseValueChecker;
         ValueSessionBudget = parent.ForkRunTerms > 0
-            ? Math.Max(1, parent.ForkRunTerms / 4)
-            : (parent.ValueSessionBudget == 0 ? 0 : Math.Max(1, parent.ValueSessionBudget / 4));
+            ? Math.Max(1, parent.ForkRunTerms / 8)
+            : (parent.ValueSessionBudget == 0 ? 0 : Math.Max(1, parent.ValueSessionBudget / 8));
     }
 
     /// <summary>

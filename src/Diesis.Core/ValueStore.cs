@@ -497,49 +497,57 @@ internal sealed class ValueStore
 
         int baseCap = Math.Max(4_096, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(4_096, maxRetainedValues)));
         int trimCap = Math.Max(8_192, baseCap * 2);
-        bool releasedLarge = false;
+        long releasedBytes = 0;
 
-        // Trim spike-grown LOH arrays back to SOH sizes (< 85 KiB) and request a one-shot LOH
-        // compaction on the next natural Gen2 GC so spike holes do not accumulate in RSS.
+        // Trim spike-grown LOH arrays back to SOH sizes (< 85 KiB) and compact LOH when a large
+        // spike was dropped so dead LOH segments do not stack up across declarations.
         if (Nodes.Length > trimCap)
         {
+            releasedBytes += (long)Nodes.Length * 16 + (long)Memos.Length * 12 + (long)_valSlots.Length * 8;
             Nodes = new ValNode[2_048];
             Memos = new ValMemo[2_048];
             _valSlots = new Slot[4_096];
-            releasedLarge = true;
         }
-        if (SpinePool.Length > trimCap * 2) { SpinePool = new uint[4_096]; releasedLarge = true; }
+        if (SpinePool.Length > trimCap * 2) { releasedBytes += (long)SpinePool.Length * 4; SpinePool = new uint[4_096]; }
         if (Envs.Length > trimCap)
         {
+            releasedBytes += (long)Envs.Length * 16 + (long)_envFrameSlots.Length * 8;
             Envs = new EnvNode[2_048];
             _envFrameSlots = new Slot[2_048];
-            releasedLarge = true;
         }
-        if (EnvPool.Length > trimCap * 2) { EnvPool = new uint[4_096]; releasedLarge = true; }
-        if (LevelPool.Length > Math.Max(16_384, trimCap)) { LevelPool = new LevelId[2_048]; releasedLarge = true; }
+        if (EnvPool.Length > trimCap * 2) { releasedBytes += (long)EnvPool.Length * 4; EnvPool = new uint[4_096]; }
+        if (LevelPool.Length > Math.Max(16_384, trimCap)) { releasedBytes += (long)LevelPool.Length * 4; LevelPool = new LevelId[2_048]; }
         if (LevelListStart.Length > Math.Max(8_192, trimCap / 2))
         {
+            releasedBytes += (long)LevelListStart.Length * 12 + (long)_lvlListSlots.Length * 8;
             LevelListStart = new int[1_024];
             LevelListLen = new int[1_024];
             LevelListHash = new uint[1_024];
             _lvlListSlots = new Slot[2_048];
-            releasedLarge = true;
         }
         if (Subs.Length > Math.Max(4_096, trimCap / 4))
         {
+            releasedBytes += (long)Subs.Length * 24 + (long)_subSlots.Length * 8;
             Subs = new LevelSubNode[512];
             _subSlots = new Slot[1_024];
-            releasedLarge = true;
         }
-        if (_canonLocalSlots.Length > Math.Max(16_384, trimCap)) { _canonLocalSlots = new CanonLocalSlot[2_048]; releasedLarge = true; }
+        if (_canonLocalSlots.Length > Math.Max(16_384, trimCap))
+        {
+            releasedBytes += (long)_canonLocalSlots.Length * 16;
+            _canonLocalSlots = new CanonLocalSlot[2_048];
+        }
 
         int tableTrim = trimCap * 2;
-        if (_evalClosedSlots.Length > tableTrim) { _evalClosedSlots = new Key2ValSlot[4_096]; releasedLarge = true; }
-        if (_evalOpenExactSlots.Length > tableTrim) { _evalOpenExactSlots = new TripleKeySlot[2_048]; releasedLarge = true; }
-        if (_inferCheckOpenExactSlots.Length > tableTrim) { _inferCheckOpenExactSlots = new InferCheckOpenSlot[2_048]; releasedLarge = true; }
+        if (_evalClosedSlots.Length > tableTrim) { releasedBytes += (long)_evalClosedSlots.Length * 16; _evalClosedSlots = new Key2ValSlot[4_096]; }
+        if (_evalOpenExactSlots.Length > tableTrim) { releasedBytes += (long)_evalOpenExactSlots.Length * 20; _evalOpenExactSlots = new TripleKeySlot[2_048]; }
+        if (_inferCheckOpenExactSlots.Length > tableTrim) { releasedBytes += (long)_inferCheckOpenExactSlots.Length * 28; _inferCheckOpenExactSlots = new InferCheckOpenSlot[2_048]; }
 
-        if (releasedLarge)
+        if (releasedBytes > 0)
+        {
             GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+            if (releasedBytes >= 32L << 20)
+                GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        }
 
         InitSentinels();
     }
@@ -1610,6 +1618,60 @@ internal sealed class ValueStore
         return true;
     }
 
+    /// <summary>
+    /// Arbitrary-width counterpart to <see cref="EnvsAgreeOnSupport"/> for expressions with
+    /// <c>LooseBVars &gt; 31</c>. Walks shared <c>EnvPush</c> prefixes in lockstep and short-circuits
+    /// immediately on pointer equality (<c>curA == curB</c>), falling back to exact lookup only
+    /// when a frame boundary is reached.
+    /// </summary>
+    public bool EnvsAgreeOnWideSupport(uint envA, uint envB, ReadOnlySpan<ulong> bits)
+    {
+        if (envA == envB) return true;
+        int lastWord = bits.Length - 1;
+        while (lastWord >= 0 && bits[lastWord] == 0) lastWord--;
+        if (lastWord < 0) return true;
+        int maxBit = (lastWord << 6) + BitOperations.Log2(bits[lastWord]);
+
+        uint curA = envA;
+        uint curB = envB;
+        int idx = 0;
+        while (idx <= maxBit)
+        {
+            if (curA == curB) return true;
+            ref readonly EnvNode na = ref Envs[curA];
+            ref readonly EnvNode nb = ref Envs[curB];
+            if (!na.IsFrame && !nb.IsFrame)
+            {
+                if (((bits[idx >> 6] >> (idx & 63)) & 1UL) != 0 && na.B != nb.B)
+                    return false;
+                curA = na.A;
+                curB = nb.A;
+                idx++;
+                continue;
+            }
+
+            int startWord = idx >> 6;
+            for (int w = startWord; w <= lastWord; w++)
+            {
+                ulong word = bits[w];
+                if (w == startWord) word &= ~0UL << (idx & 63);
+                int bitBase = w << 6;
+                while (word != 0)
+                {
+                    int tz = BitOperations.TrailingZeroCount(word);
+                    uint b = (uint)(bitBase + tz - idx);
+                    if (!TryEnvLookup(curA, b, out uint va)
+                        || !TryEnvLookup(curB, b, out uint vb)
+                        || va != vb)
+                        return false;
+                    word &= word - 1;
+                }
+            }
+            return true;
+        }
+        return true;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint AllocEnv()
     {
@@ -2083,8 +2145,13 @@ internal sealed class ValueStore
     /// <c>(expr, envId, subId)</c> (zero lossy DAG evictions); Tier 2 direct-mapped
     /// support-agreeing table keyed on <c>(expr, subId)</c>.
     /// </summary>
+    /// <summary>
+    /// Returns 1 on exact or narrow-support hit, 2 when a wide-support candidate matched
+    /// <c>(expr, subId)</c> and needs <see cref="EnvsAgreeOnWideSupport"/> verification against
+    /// <paramref name="candidateEnvId"/>, and 0 on miss.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool TryGetEvalOpen(ExprId expr, uint envId, uint subId, uint supportMask, out uint val)
+    public int TryGetEvalOpenWide(ExprId expr, uint envId, uint subId, uint supportMask, out uint val, out uint candidateEnvId)
     {
         uint mask = (uint)_evalOpenExactSlots.Length - 1;
         uint slot = Hash3(expr.Value, envId, subId) & mask;
@@ -2096,20 +2163,37 @@ internal sealed class ValueStore
             if (exact.ExprId == expr.Value && exact.EnvId == envId && exact.SubId == subId)
             {
                 val = exact.Val;
-                return true;
+                candidateEnvId = 0;
+                return 1;
             }
             slot = (slot + 1) & mask;
         }
 
         ref readonly TripleKeySlot s = ref _evalOpenSlots[Hash2(expr.Value, subId) & EvalOpenMask];
-        if (s.Epoch == epoch && s.ExprId == expr.Value && s.SubId == subId
-            && (s.EnvId == envId || EnvsAgreeOnSupport(envId, s.EnvId, supportMask)))
+        if (s.Epoch == epoch && s.ExprId == expr.Value && s.SubId == subId)
         {
-            val = s.Val;
-            return true;
+            if (s.EnvId == envId)
+            {
+                val = s.Val;
+                candidateEnvId = 0;
+                return 1;
+            }
+            if ((supportMask & ExprArena.SupportWideBit) != 0)
+            {
+                val = s.Val;
+                candidateEnvId = s.EnvId;
+                return 2;
+            }
+            if (EnvsAgreeOnSupport(envId, s.EnvId, supportMask))
+            {
+                val = s.Val;
+                candidateEnvId = 0;
+                return 1;
+            }
         }
         val = 0;
-        return false;
+        candidateEnvId = 0;
+        return 0;
     }
 
     public void PutEvalOpen(ExprId expr, uint envId, uint subId, uint val)
@@ -2129,7 +2213,9 @@ internal sealed class ValueStore
                 exact.EnvId = envId;
                 exact.SubId = subId;
                 exact.Val = val;
-                if (NeedsGrowth(++_evalOpenExactCount, _evalOpenExactSlots.Length)) GrowEvalOpenExact();
+                if ((long)(++_evalOpenExactCount) * 10L >= (long)_evalOpenExactSlots.Length * 7L
+                    && _evalOpenExactSlots.Length <= Array.MaxLength / 2)
+                    GrowEvalOpenExact();
                 break;
             }
             if (exact.ExprId == expr.Value && exact.EnvId == envId && exact.SubId == subId)
@@ -2166,7 +2252,7 @@ internal sealed class ValueStore
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool TryGetInferCheckOpen(ExprId expr, uint envId, uint subId, uint supportMask, out InferCheckOpenSlot found)
+    public int TryGetInferCheckOpenWide(ExprId expr, uint envId, uint subId, uint supportMask, out InferCheckOpenSlot found)
     {
         uint epoch = _epoch;
         uint mask = (uint)_inferCheckOpenExactSlots.Length - 1;
@@ -2178,20 +2264,32 @@ internal sealed class ValueStore
             if (exact.ExprId == expr.Value && exact.EnvId == envId && exact.SubId == subId)
             {
                 found = exact;
-                return true;
+                return 1;
             }
             slot = (slot + 1) & mask;
         }
 
         ref readonly InferCheckOpenSlot sup = ref _inferCheckOpenSupSlots[Hash2(expr.Value, subId) & InferCheckOpenSupMask];
-        if (sup.Epoch == epoch && sup.ExprId == expr.Value && sup.SubId == subId
-            && (sup.EnvId == envId || EnvsAgreeOnSupport(envId, sup.EnvId, supportMask)))
+        if (sup.Epoch == epoch && sup.ExprId == expr.Value && sup.SubId == subId)
         {
-            found = sup;
-            return true;
+            if (sup.EnvId == envId)
+            {
+                found = sup;
+                return 1;
+            }
+            if ((supportMask & ExprArena.SupportWideBit) != 0)
+            {
+                found = sup;
+                return 2;
+            }
+            if (EnvsAgreeOnSupport(envId, sup.EnvId, supportMask))
+            {
+                found = sup;
+                return 1;
+            }
         }
         found = default;
-        return false;
+        return 0;
     }
 
     public void PutInferCheckOpen(ExprId expr, uint envId, uint subId, uint typeVal, int maxConstOrder, uint uparamSetId)
@@ -2213,7 +2311,8 @@ internal sealed class ValueStore
                 s.TypeVal = typeVal;
                 s.MaxConstOrder = maxConstOrder;
                 s.UParamSetId = uparamSetId;
-                if (NeedsGrowth(++_inferCheckOpenExactCount, _inferCheckOpenExactSlots.Length))
+                if ((long)(++_inferCheckOpenExactCount) * 10L >= (long)_inferCheckOpenExactSlots.Length * 7L
+                    && _inferCheckOpenExactSlots.Length <= Array.MaxLength / 2)
                     GrowInferCheckOpenExact();
                 break;
             }
@@ -2255,7 +2354,7 @@ internal sealed class ValueStore
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool TryGetInferOnlyOpen(ExprId expr, uint envId, uint subId, uint supportMask, int visibleBelow, out uint val)
+    public int TryGetInferOnlyOpenWide(ExprId expr, uint envId, uint subId, uint supportMask, int visibleBelow, out uint val, out uint candidateEnvId)
     {
         uint epoch = _epoch;
         ref readonly InferOnlyOpenSlot exact = ref _inferOnlyOpenSlots[Hash3(expr.Value, envId, subId) & InferOnlyOpenMask];
@@ -2263,19 +2362,36 @@ internal sealed class ValueStore
             && exact.MaxConstOrder < visibleBelow)
         {
             val = exact.TypeVal;
-            return true;
+            candidateEnvId = 0;
+            return 1;
         }
 
         ref readonly InferOnlyOpenSlot sup = ref _inferOnlyOpenSupSlots[Hash2(expr.Value, subId) & InferOnlyOpenSupMask];
         if (sup.Epoch == epoch && sup.ExprId == expr.Value && sup.SubId == subId
-            && sup.MaxConstOrder < visibleBelow
-            && (sup.EnvId == envId || EnvsAgreeOnSupport(envId, sup.EnvId, supportMask)))
+            && sup.MaxConstOrder < visibleBelow)
         {
-            val = sup.TypeVal;
-            return true;
+            if (sup.EnvId == envId)
+            {
+                val = sup.TypeVal;
+                candidateEnvId = 0;
+                return 1;
+            }
+            if ((supportMask & ExprArena.SupportWideBit) != 0)
+            {
+                val = sup.TypeVal;
+                candidateEnvId = sup.EnvId;
+                return 2;
+            }
+            if (EnvsAgreeOnSupport(envId, sup.EnvId, supportMask))
+            {
+                val = sup.TypeVal;
+                candidateEnvId = 0;
+                return 1;
+            }
         }
         val = 0;
-        return false;
+        candidateEnvId = 0;
+        return 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

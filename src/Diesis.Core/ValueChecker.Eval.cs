@@ -97,6 +97,52 @@ internal sealed partial class ValueChecker
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool EnvsAgreeOnExprSupport(ExprId expr, uint envA, uint envB)
+    {
+        if (envA == envB) return true;
+        uint loose = _a.LooseBVars(expr);
+        if (loose == 0) return true;
+        uint sup = _a.SupportMask(expr);
+        if ((sup & ExprArena.SupportWideBit) == 0)
+            return _store.EnvsAgreeOnSupport(envA, envB, sup);
+        return _store.EnvsAgreeOnWideSupport(envA, envB, GetWideSupport(expr));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryEvalOpen(ExprId expr, uint envId, uint subId, out uint val)
+    {
+        uint sup = _a.SupportMask(expr);
+        int status = _store.TryGetEvalOpenWide(expr, envId, subId, sup, out val, out uint candEnv);
+        if (status == 1) return true;
+        if (status == 2 && _store.EnvsAgreeOnWideSupport(envId, candEnv, GetWideSupport(expr)))
+            return true;
+        val = 0;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryInferCheckOpen(ExprId expr, uint envId, uint subId, uint support, out ValueStore.InferCheckOpenSlot found)
+    {
+        int status = _store.TryGetInferCheckOpenWide(expr, envId, subId, support, out found);
+        if (status == 1) return true;
+        if (status == 2 && _store.EnvsAgreeOnWideSupport(envId, found.EnvId, GetWideSupport(expr)))
+            return true;
+        found = default;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryInferOnlyOpen(ExprId expr, uint envId, uint subId, uint support, out uint typeVal)
+    {
+        int status = _store.TryGetInferOnlyOpenWide(expr, envId, subId, support, _visibleBelow, out typeVal, out uint candEnv);
+        if (status == 1) return true;
+        if (status == 2 && _store.EnvsAgreeOnWideSupport(envId, candEnv, GetWideSupport(expr)))
+            return true;
+        typeVal = 0;
+        return false;
+    }
+
     // ---- environment trimming --------------------------------------------
 
     private uint TrimEnv(uint envId, ExprId expr)
@@ -881,18 +927,13 @@ internal sealed partial class ValueChecker
                     {
                         bool closed = node.LooseBVars == 0;
                         uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-                        uint evalEnvKey = envId;
                         if (closed)
                         {
                             if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
                         }
-                        else
+                        else if (TryEvalOpen(expr, envId, effSub, out uint cachedOpen))
                         {
-                            uint sup = _a.SupportMask(expr);
-                            if ((sup & ExprArena.SupportWideBit) != 0 || node.LooseBVars > 31)
-                                evalEnvKey = TrimEnvWide(envId, expr, (int)node.LooseBVars, bitOffset: 0);
-                            if (_store.TryGetEvalOpen(expr, evalEnvKey, effSub, sup, out uint cachedOpen))
-                                return cachedOpen;
+                            return cachedOpen;
                         }
 
                         uint domVal = Eval(new ExprId(node.A), envId, subId);
@@ -911,15 +952,16 @@ internal sealed partial class ValueChecker
                         }
 
                         if (closed) _store.PutEvalClosed(expr, effSub, result);
-                        else _store.PutEvalOpen(expr, evalEnvKey, effSub, result);
+                        else _store.PutEvalOpen(expr, envId, effSub, result);
                         return result;
                     }
 
                     case ExprKind.LetE:
                     {
-                        uint val = Eval(new ExprId(node.B), envId, subId);
+                        ExprId bodyExpr = new ExprId(node.C);
+                        uint val = _a.UsesBVar0(bodyExpr) ? Eval(new ExprId(node.B), envId, subId) : ValueStore.DummyVal;
                         envId = _store.EnvPush(envId, val);
-                        expr = new ExprId(node.C);
+                        expr = bodyExpr;
                         continue;
                     }
 
@@ -927,24 +969,19 @@ internal sealed partial class ValueChecker
                     {
                         bool closed = node.LooseBVars == 0;
                         uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-                        uint evalEnvKey = envId;
                         if (closed)
                         {
                             if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
                         }
-                        else
+                        else if (TryEvalOpen(expr, envId, effSub, out uint cachedOpen))
                         {
-                            uint sup = _a.SupportMask(expr);
-                            if ((sup & ExprArena.SupportWideBit) != 0 || node.LooseBVars > 31)
-                                evalEnvKey = TrimEnvWide(envId, expr, (int)node.LooseBVars, bitOffset: 0);
-                            if (_store.TryGetEvalOpen(expr, evalEnvKey, effSub, sup, out uint cachedOpen))
-                                return cachedOpen;
+                            return cachedOpen;
                         }
 
                         uint target = Eval(new ExprId(node.C), envId, subId);
                         uint res = _store.MkProj(new NameId((int)node.A), node.B, target);
                         if (closed) _store.PutEvalClosed(expr, effSub, res);
-                        else _store.PutEvalOpen(expr, evalEnvKey, effSub, res);
+                        else _store.PutEvalOpen(expr, envId, effSub, res);
                         return res;
                     }
 
@@ -967,18 +1004,13 @@ internal sealed partial class ValueChecker
         ref readonly Node rootNode = ref _a[expr];
         bool closed = rootNode.LooseBVars == 0;
         uint effSub = (rootNode.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-        uint evalEnvKey = envId;
         if (closed)
         {
             if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
         }
-        else
+        else if (TryEvalOpen(expr, envId, effSub, out uint cachedOpen))
         {
-            uint sup = _a.SupportMask(expr);
-            if ((sup & ExprArena.SupportWideBit) != 0 || rootNode.LooseBVars > 31)
-                evalEnvKey = TrimEnvWide(envId, expr, (int)rootNode.LooseBVars, bitOffset: 0);
-            if (_store.TryGetEvalOpen(expr, evalEnvKey, effSub, sup, out uint cachedOpen))
-                return cachedOpen;
+            return cachedOpen;
         }
 
         ExprId fnExpr = new ExprId(rootNode.A);
@@ -1009,7 +1041,7 @@ internal sealed partial class ValueChecker
         }
 
         if (closed) _store.PutEvalClosed(expr, effSub, result);
-        else _store.PutEvalOpen(expr, evalEnvKey, effSub, result);
+        else _store.PutEvalOpen(expr, envId, effSub, result);
         return result;
     }
 

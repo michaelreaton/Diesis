@@ -147,16 +147,76 @@ internal sealed partial class ValueChecker
             while (true)
             {
                 if (t == s) return true;
-                uint dt = ForceLamDomain(t);
-                uint ds = ForceLamDomain(s);
-                if (dt != ds && !IsDefEq(dt, ds)) return false;
+                ref readonly ValNode nt = ref _store.Nodes[t];
+                ref readonly ValNode ns = ref _store.Nodes[s];
+                ExprId tExpr = new ExprId(nt.A);
+                uint tEnv = nt.B;
+                uint tSub = nt.C;
+                ExprId sExpr = new ExprId(ns.A);
+                uint sEnv = ns.B;
+                uint sSub = ns.C;
 
-                uint loc = _store.GetOrCreateCanonicalLocal(_depth++, dt);
-                t = Apply1(t, loc);
-                s = Apply1(s, loc);
+                bool first = true;
+                while (true)
+                {
+                    if (tExpr == sExpr && tSub == sSub && EnvsAgreeOnExprSupport(tExpr, tEnv, sEnv))
+                        return true;
 
+                    ref readonly Node tn = ref _a[tExpr];
+                    ref readonly Node sn = ref _a[sExpr];
+                    if (tn.Tag != ExprKind.Lam || sn.Tag != ExprKind.Lam)
+                        break;
+
+                    ExprId tBody = new ExprId(tn.B);
+                    ExprId sBody = new ExprId(sn.B);
+                    bool tUses = _a.UsesBVar0(tBody);
+                    bool sUses = _a.UsesBVar0(sBody);
+
+                    uint dt;
+                    if (first)
+                    {
+                        dt = ForceLamDomain(t);
+                        uint ds = ForceLamDomain(s);
+                        if (dt != ds && !IsDefEq(dt, ds)) return false;
+                        first = false;
+                    }
+                    else
+                    {
+                        ExprId tDom = new ExprId(tn.A);
+                        ExprId sDom = new ExprId(sn.A);
+                        if (tDom == sDom && tSub == sSub && EnvsAgreeOnExprSupport(tDom, tEnv, sEnv))
+                        {
+                            dt = (tUses || sUses) ? Eval(tDom, tEnv, tSub) : 0u;
+                        }
+                        else
+                        {
+                            dt = Eval(tDom, tEnv, tSub);
+                            uint ds = Eval(sDom, sEnv, sSub);
+                            if (dt != ds && !IsDefEq(dt, ds)) return false;
+                        }
+                    }
+
+                    if (!tUses && !sUses)
+                    {
+                        tEnv = _store.EnvPush(tEnv, ValueStore.DummyVal);
+                        sEnv = _store.EnvPush(sEnv, ValueStore.DummyVal);
+                    }
+                    else
+                    {
+                        uint loc = _store.GetOrCreateCanonicalLocal(_depth++, dt);
+                        tEnv = _store.EnvPush(tEnv, tUses ? loc : ValueStore.DummyVal);
+                        sEnv = _store.EnvPush(sEnv, sUses ? loc : ValueStore.DummyVal);
+                    }
+
+                    tExpr = tBody;
+                    sExpr = sBody;
+                }
+
+                t = Eval(tExpr, tEnv, tSub);
+                s = Eval(sExpr, sEnv, sSub);
+                if (t == s) return true;
                 if (_store.Nodes[t].Kind != ValKind.Lam || _store.Nodes[s].Kind != ValKind.Lam)
-                    return t == s || IsDefEq(t, s);
+                    return IsDefEq(t, s);
             }
         }
         finally
