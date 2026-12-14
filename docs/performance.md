@@ -3102,3 +3102,127 @@ own proof obligations and its own months of the cross-checks this record describ
 change of the size made here. On eight threads the further bound is the order of the file:
 45 seconds of rounds before the admissions and the single-threaded part of reading do not
 shrink with more threads.
+
+## 14 December 2026 — dropped: conversion on paired closures
+
+No speedup, and none of its code is in this tree. The experiment starts from `a82d078`
+and is kept on the local branch `zj-values` (commit `caa654b`, subject beginning
+`PROTOTYPE:`), where `DIESIS_VALUES=1` enters a conversion that compares two closures
+with delayed term and universe substitutions and the ordinary checker stays the default.
+It was an attempt at an order of magnitude; it was not validated on a full library and is
+not for merging. The figures below are that branch's own.
+
+Each row uses the same Mathlib prefix of 100,000 declarations, including reading
+the NDJSON. Both builds started together on different physical cores of the same
+node. The second pair exchanges the sets. Each cell gives **wall seconds / CPU
+seconds / peak MiB** from GNU time. The base in every row is the same local
+build. All the one-CPU experiments accepted the prefix. Only the last one is on
+the branch.
+
+| Experiment on one CPU | Base A | Experiment A | Base B | Experiment B |
+|---|---:|---:|---:|---:|
+| Declaration-local open inference | 105.85 / 103.46 / 735 | 213.62 / 208.86 / 782 | 107.83 / 102.50 / 731 | 214.53 / 202.51 / 739 |
+| Keep environments across the run | 107.84 / 104.69 / 736 | 192.73 / 187.46 / 801 | 106.70 / 99.78 / 738 | 207.74 / 193.42 / 795 |
+| Memoise structural comparisons on large DAGs | 136.79 / 108.60 / 737 | 184.13 / 146.87 / 791 | 149.72 / 110.42 / 738 | 209.59 / 149.15 / 794 |
+| Share readback of open applications | 150.25 / 109.89 / 736 | 169.45 / 130.93 / 794 | 148.74 / 105.43 / 739 | 179.79 / 129.70 / 797 |
+| Reduce in both environments during open inference | 149.39 / 111.27 / 734 | 212.84 / 162.32 / 793 | 127.32 / 103.53 / 733 | 176.97 / 146.48 / 789 |
+| Compare after cheap reduction with ordinary inference | 110.61 / 100.11 / 733 | 119.79 / 108.79 / 717 | 107.23 / 97.64 / 737 | 117.34 / 106.48 / 720 |
+| Compare at application type mismatches only | 104.90 / 96.67 / 735 | 109.01 / 99.46 / 724 | 104.20 / 96.62 / 738 | 107.82 / 100.97 / 721 |
+| Group beta steps and fall back at the root | 106.77 / 97.85 / 741 | 108.18 / 100.31 / 720 | 99.69 / 95.29 / 737 | 102.94 / 98.88 / 720 |
+| Cache level equality and also try non-theorems | 98.37 / 94.15 / 737 | 103.41 / 99.17 / 730 | 102.74 / 96.31 / 742 | 107.77 / 100.77 / 720 |
+| Compare binders and delay argument lookup | 108.39 / 96.59 / 736 | 116.17 / 104.99 / 722 | 114.25 / 99.36 / 737 | 116.25 / 102.89 / 717 |
+
+The last row ran on CPUs 10 and 12. With eight threads, the equivalent
+comparison ran on even and odd CPUs from 0 through 15 under a 16 GiB memory
+limit. All eight final outputs have the same result lines, including 97,877
+checked, three assumed, zero failures and zero declines.
+
+| Experiment on eight threads | Base A | Experiment A | Base B | Experiment B |
+|---|---:|---:|---:|---:|
+| Compare binders and delay argument lookup | 44.94 / 100.72 / 1,094 | 47.37 / 110.04 / 1,086 | 41.22 / 103.58 / 1,095 | 47.55 / 109.12 / 1,084 |
+
+Dividing the sum of base times by the sum of prototype times gives 0.94× CPU
+and 0.96× wall on one processor, 0.93× CPU and 0.91× wall on eight. The
+prototype regressed in both orders at both thread counts.
+
+### Where the extra work came from
+
+The first five rows tried opening whole declaration bodies in an environment,
+carrying a suspended type through inference and comparing two such types. The
+earlier open-body experiment of 12 December lost sharing. Here each inferred
+type was memoised by input expression and environment, and the second version
+also interned extensions of the input context by a scoped variable across a run.
+
+The first version still visited 686.5 million nodes in substitution against
+332.9 million at base. The second visited 594.2 million. Both spent about
+49 seconds on one declaration, `Rep.instMonoidalCategory._proof_14`. A sample
+during that check put 98.9% of self time in comparing closures. A shared pair
+was visited along every path to it. Memoising the pairs within one comparison
+removed that delay. The resulting trace still put 39.5% of checking samples
+in substitution requested by materialisation. The fourth version shared the
+quotation of an application under an input environment and brought the visits
+down to 317.9 million. This still paid for looking up input expressions,
+environments and output terms. Reducing on both sides during this inference
+cut visits to 300.3 million but raised machine steps to 120.7 million against
+39.5 million at base.
+
+The sixth version kept ordinary inference and ran a pair of evaluators after
+cheap reduction during equality. It took 91.2 million steps and 346.2 million
+visits. The seventh moved the comparison to the boundary where inference would
+otherwise have to build types after a syntactic mismatch. Grouping beta steps
+and giving up on the entire pair when a subcomparison needed readback took
+65.5 million steps down to 49.6 million. Repeated universe comparisons still
+took 26.2 million level steps. The ninth version memoised positive level
+equalities and permitted bidirectional checking of more constant applications.
+Level steps fell to 2.49 million, but more types had to be inferred again.
+The last version kept the level memo and restored the original selection of
+applications. It compares binder bodies under the same variable, consumes
+leading lambdas before deciding whether to push a universe substitution, and
+delays forcing arguments until they are needed.
+
+### Profile of the last version
+
+Separate sampled thread-time traces on CPU 8 gave these fractions of checking
+samples, excluding reading. Inclusive figures overlap.
+
+| Work | Base | Prototype |
+|---|---:|---:|
+| Substitution including callees | 45.86% | 37.62% |
+| Substitution for machine readback | 17.13% | 15.76% |
+| Substitution in checking lambdas | 10.44% | 10.02% |
+| Intern probing, self | 10.08% | 7.93% |
+| Comparing closures syntactically, self | 5.12% | 5.06% |
+| Walking declared level parameters, self | 4.17% | 4.32% |
+| Comparing head values, self | — | 6.15% |
+| Exposing heads, self | — | 4.31% |
+
+Substitution visits fell from 332.92 to 291.79 million and intern probes
+from 203.87 to 185.93 million. Machine steps rose from 39.52 to 62.94 million.
+Much of the same work is still done at two representations. A failed attempt
+can pay for the new evaluation, readback and the old equality procedure.
+The experiment does not establish a speed for a checker that interns values
+once and uses the same identities for inference, reduction and equality.
+
+Reading alone took 20.6 and 22.3 seconds of the one-processor base wall times
+in the last pair and 10.1 and 10.4 seconds on eight threads. Each exceeds
+one tenth of the corresponding total wall time on this prefix. Even eliminating
+all checking would leave the reader over that budget.
+
+### Checks on the prototype
+
+With the switch on and off, a separate instrumented driver emitted identical
+declaration indices, name ids and verdicts for all 100,000 records in the
+prefix, all 58,547 in Init and 5,729 reached in the 115 Arena rejection
+files. Init matched the reference with 57,938 checked and four assumed.
+On one thread all 269 Arena statuses and reported counts matched the reference.
+Of those, 152 accepted, 115 rejected and two reached the runner timeout in
+both runs. Those two have no checker verdict. The 115 rejections also matched
+in eight-thread mode, which retries unsuccessful runs on one thread.
+
+The Release build had no warnings, the suppression check passed and all 1,080
+tests passed. In scratch builds, omitting the left level id from the memo key,
+always projecting the first field and skipping binder bodies each caused the
+corresponding negative test in `ValueConversionTests` to accept an invalid term.
+Disabling the path failed all three tests with the switch on. These checks do
+not establish soundness or identical resource outcomes. The eight-library runs,
+full Mathlib and the complete eight-thread Arena suite remain untested.
