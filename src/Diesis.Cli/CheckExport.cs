@@ -1062,6 +1062,10 @@ public static class CheckExport
                     ResourceBudget = resourceBudget,
                     RequireSequentialIndices = false,
                     TermTableSlots = TermTableSlotsForTesting,
+
+                    // A check on several threads has threads to spare while the file is
+                    // read; the check on one thread, the reference, reads on that thread.
+                    DecodeAhead = jobs > 1,
                 });
         }
         catch (ExportFormatException ex)

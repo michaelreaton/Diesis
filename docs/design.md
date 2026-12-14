@@ -729,6 +729,9 @@ Recursors are named by the caller. The driver uses `<Type>.rec` for declared typ
 file order. The reader accepts `lean4export` format `3.1.0` only. It reads compact application
 records with three plain decimal indices directly from UTF-8. Records in other layouts go through
 `Utf8JsonReader`. Both paths resolve references and check the table index before defining it.
+A check on several threads splits the lines and reads those indices on a second thread, ahead of
+the thread that defines them ([section 11](#11-checking-on-several-threads)); what is defined, and
+what is refused, is the same.
 The reader rejects unknown properties, references to indices that are not yet defined, and
 declarations marked `unsafe` or `partial`. Table indices need not be consecutive.
 
@@ -1327,8 +1330,34 @@ substitution visits 17% above the single-threaded run: the single-threaded check
 memos across a run of declarations (section 2) and a thread does not. Before there were runs
 the two figures were 2.2% and 1.5%.
 
-**What still runs on one thread.** Reading the file; the admissions and the small rounds
-between them (19.1 of 598.8 seconds on Mathlib with 8 threads on 8 CPUs; the rounds on the
+**Reading on two threads.** For a check on several threads the reader splits the file into
+lines and reads the numbers out of them on a second thread (`ExportReaderOptions.DecodeAhead`,
+`ExportReader.DecodeLines`), ahead of the thread that enters them into the tables. That part
+is about two fifths of the time reading takes and needs none of the tables: the direct readers
+of [section 5](#5-the-driver) read a line and nothing else. The entering thread does what it
+does on one thread with what comes out: every line in file order, counted, the term table
+sized, the budget asked, the record entered, all by the same code. So the file that is read is
+the same id for id, and a file that is refused is refused at the same line with the same error.
+
+Why nothing can race. The two threads share only batches of 4,096 decoded lines, and a batch
+belongs to one thread at a time: the decoding thread takes an empty one, fills it and hands it
+over; the entering thread reads it, empties it and hands it back. Both handovers go through a
+blocking queue, the only synchronisation there is, which orders every write to a batch before
+every read of it. The stream and the line splitter are the decoding thread's alone; the tables,
+the arena and the line count are the entering thread's alone. There are eight batches, so the
+decoding thread waits when it is that far ahead, and the queue is first in, first out with one
+thread at each end, so the batches arrive in file order. A fault on the decoding thread (the
+stream fails, a line is longer than a line may be) travels in the batch it interrupted and is
+raised by the entering thread after that batch's lines, which is when reading on one thread
+meets it: an earlier line that is itself refused is still what is reported. However the
+reader ends, it has first stopped the decoding thread and waited for it, so nothing reads the
+stream after the reader has returned. The check on one thread, which is the reference, reads
+on that thread alone, as before; a run with a memory limit is such a check, so lines read
+ahead are never outside a budget that is being accounted. The eight batches of 4,096 lines
+are the size of a buffer between two threads, not a bound on any file.
+
+**What still runs on one thread.** Entering the file's records into the tables; the admissions
+and the small rounds between them (19.1 of 598.8 seconds on Mathlib with 8 threads on 8 CPUs; the rounds on the
 threads before admissions took 100.4 seconds more, during which nothing is admitted); and any run with
 gate options, a memory limit, a ceiling
 (`DIESIS_FUEL`, `DIESIS_WORK` and the target ones), `DIESIS_LIMIT`, `DIESIS_STOP`, `DIESIS_TRACE`,

@@ -2966,3 +2966,49 @@ names in 2,680 distinct lists; a mask over the first eleven names seen would cov
 the lists and over the first fifteen 90.2%, at the price of more bits taken from the node.
 Not kept: at most 3.6% for a change to the node layout and to the levels in the trusted
 base, and under 2% as measured.
+
+### The lines decoded on a second thread when the check is on several
+
+With eight threads the file is still read on one, and that was 68 to 77 of some 200 seconds
+of wall time on Mathlib. A trace of the reader gives the splitting of the file into lines and
+the reading of numbers out of them about two fifths of it; the rest is entering the records
+into the tables, which is in file order by its nature. For a check on several threads the
+reader now does the first part on a second thread, ahead of the thread that enters the
+records ([design, section 11](design.md#11-checking-on-several-threads)). A check on one
+thread reads as before.
+
+Mathlib, eight threads on eight processors of node 1, the head before the change (`86f0012`)
+and with it, started together and exchanged. All four runs accepted with the same result
+lines.
+
+| Binary | Processors | Wall s | Read s | Check s | Process CPU s | Peak MiB |
+|---|---|---:|---:|---:|---:|---:|
+| before | even | 200.8 | 72.5 | 127.5 | 814.1 | 5,617 |
+| decoded ahead | odd | 187.9 | 61.5 | 125.5 | 827.2 | 5,804 |
+| decoded ahead | even | 291.5 | 52.8 | 237.5 | 850.2 | 5,603 |
+| before | odd | 313.8 | 67.9 | 245.1 | 891.2 | 5,346 |
+
+Reading is 11.0 and 15.1 seconds shorter, 15% and 22%, and the wall time 6.4% and 7.1%.
+(The second two runs met a busier machine: their checks took twice as long, in both
+binaries alike.) Process CPU is 1.6% more in one order and 4.6% less in the other. The peak
+is 187 and 257 MiB higher. The two runs of the head before differ from each other by 271
+MiB, so this is not outside what two runs of one binary show, but it has the same sign in
+both orders and is reported as a cost of 3% to 5% until it is shown otherwise. On the first
+100,000 declarations the same pair gave 38.1 → 36.0 s and 37.7 → 34.3 s, with the peak 1,080
+→ 1,116 MiB and 1,080 → 1,088 MiB.
+
+It is less than two fifths of the reading because the thread that enters the records is
+then the slower of the two: 107 million terms looked up in a table that does not fit in any
+cache is where its time goes, and no second thread helps with that while the table has one
+writer.
+
+Checks on this change: build with no warnings; 1,074 tests pass; no suppressions; the 269
+Arena tests have the reference statuses both on one thread and with `DIESIS_JOBS=8`, which
+is where the change acts. Faults injected into a scratch copy, each caught by the tests of
+`ReaderDecodeAheadTests`: batches taken last in, first out; a fault of the decoding thread
+raised before the lines of its batch; that fault not raised; the text of a name taken one
+byte off; empty lines not counted; the last batch not handed over; a batch handed back
+without being emptied; the universe arguments of a batch dropped at every line; a line the
+direct readers refuse not kept for the general reader. With the decoding thread not waited
+for (stopped or not) the test run does not complete: that thread uses a queue the reader
+has disposed of and the test process ends with that error.
