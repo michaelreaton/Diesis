@@ -689,7 +689,7 @@ public sealed partial class TypeChecker
 
         ExprId Replace(ExprId t)
         {
-            if (t == target) return replacement;
+            if (_a.StructurallyEqual(t, target)) return replacement;
             if (!_a.HasFVar(t)) return t;
             if (done.TryGetValue(t, out ExprId cached)) return cached;
             ExprId result = _a.Kind(t) switch

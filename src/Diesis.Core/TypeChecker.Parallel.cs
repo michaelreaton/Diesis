@@ -771,8 +771,11 @@ public sealed partial class TypeChecker
         // Shared, and only read while forks are in use: each is written by admissions alone.
         _ctorMeta = parent._ctorMeta;
         _recMeta = parent._recMeta;
+        _ctorDense = parent._ctorDense;
+        _recDense = parent._recDense;
         _inductives = parent._inductives;
         _structures = parent._structures;
+        _structDense = parent._structDense;
         _reservedNames = parent._reservedNames;
         _builtinNames = parent._builtinNames;
         _validatedAt = parent._validatedAt;

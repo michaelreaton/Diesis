@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace Diesis;
 
@@ -115,7 +116,11 @@ public sealed class ConstantInfo
 /// </remarks>
 public sealed class Env
 {
-    private readonly Dictionary<int, ConstantInfo> _constants = new();
+    // Dense NameId-indexed array for O(1) lookup with zero hashing; sparse overflow
+    // dictionary handles negative or non-contiguous NameIds without padding huge gaps.
+    private ConstantInfo?[] _dense = new ConstantInfo?[1024];
+    private Dictionary<int, ConstantInfo>? _sparse;
+    private int _count;
     private readonly Dictionary<int, NameId[]> _axiomClosureCache = new();
     private int _nextOrder;
 
@@ -156,17 +161,34 @@ public sealed class Env
                 "The environment is frozen while other threads read it; no constant can be admitted or withdrawn.");
     }
 
-    public int Count => _constants.Count;
+    public int Count => _count;
 
-    public bool Contains(NameId name) => _constants.ContainsKey(name.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool Contains(NameId name) => Find(name) is not null;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ConstantInfo? Find(NameId name)
-        => _constants.TryGetValue(name.Value, out ConstantInfo? c) ? c : null;
+    {
+        uint id = (uint)name.Value;
+        ConstantInfo?[] dense = _dense;
+        if (id < (uint)dense.Length) return dense[id];
+        return _sparse is not null && _sparse.TryGetValue(name.Value, out ConstantInfo? c) ? c : null;
+    }
 
     public ConstantInfo Get(NameId name)
         => Find(name) ?? throw new InvalidOperationException($"Unknown constant #{name.Value}.");
 
-    public IEnumerable<ConstantInfo> Constants => _constants.Values;
+    public IEnumerable<ConstantInfo> Constants
+    {
+        get
+        {
+            ConstantInfo?[] dense = _dense;
+            for (int i = 0; i < dense.Length; i++)
+                if (dense[i] is { } c) yield return c;
+            if (_sparse is not null)
+                foreach (ConstantInfo c in _sparse.Values) yield return c;
+        }
+    }
 
     /// <summary>
     /// Admits a constant. The type checker calls this only after checking; nothing else
@@ -176,12 +198,49 @@ public sealed class Env
     {
         ArgumentNullException.ThrowIfNull(info);
         RequireWritable();
-        if (_constants.ContainsKey(info.Name.Value))
+        if (Find(info.Name) is not null)
             throw new InvalidOperationException($"Constant #{info.Name.Value} is already declared.");
         if (info.Order >= 0)
             throw new InvalidOperationException($"Constant #{info.Name.Value} was already admitted to an environment.");
         info.Order = _nextOrder++;
-        _constants.Add(info.Name.Value, info);
+        int raw = info.Name.Value;
+        if (raw >= 0)
+        {
+            if (raw < _dense.Length)
+            {
+                _dense[raw] = info;
+            }
+            else if (raw < (1 << 29) && raw < Math.Max(_dense.Length * 4, 65536))
+            {
+                int newLen = _dense.Length;
+                while (newLen <= raw) newLen <<= 1;
+                Array.Resize(ref _dense, newLen);
+                _dense[raw] = info;
+                if (_sparse is not null && _sparse.Count > 0)
+                {
+                    List<int>? promoted = null;
+                    foreach (var kv in _sparse)
+                    {
+                        if ((uint)kv.Key < (uint)newLen)
+                        {
+                            _dense[kv.Key] = kv.Value;
+                            (promoted ??= []).Add(kv.Key);
+                        }
+                    }
+                    if (promoted is not null)
+                        foreach (int k in promoted) _sparse.Remove(k);
+                }
+            }
+            else
+            {
+                (_sparse ??= []).Add(raw, info);
+            }
+        }
+        else
+        {
+            (_sparse ??= []).Add(raw, info);
+        }
+        _count++;
         // The axiom-closure cache is deliberately NOT invalidated here. A cached entry is only
         // ever stored when its walk reached no missing constant, and an environment that only
         // grows cannot change a constant's type or value — so a complete closure stays complete.
@@ -194,7 +253,21 @@ public sealed class Env
     internal void Withdraw(NameId name)
     {
         RequireWritable();
-        _constants.Remove(name.Value);
+        int raw = name.Value;
+        bool removed = false;
+        if ((uint)raw < (uint)_dense.Length)
+        {
+            if (_dense[raw] is not null)
+            {
+                _dense[raw] = null;
+                removed = true;
+            }
+        }
+        else if (_sparse is not null)
+        {
+            removed = _sparse.Remove(raw);
+        }
+        if (removed) _count--;
         _axiomClosureCache.Clear();
     }
 

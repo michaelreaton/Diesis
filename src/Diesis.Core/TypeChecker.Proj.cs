@@ -14,6 +14,9 @@ public sealed partial class TypeChecker
     /// typing and reduction without allowing the two registries to drift apart.
     /// </remarks>
     private readonly Dictionary<int, StructureInfo> _structures = [];
+    private DenseStructureEntry[] _structDense = new DenseStructureEntry[1024];
+
+    private readonly record struct DenseStructureEntry(bool Present, NameId Constructor, bool SupportsEta);
 
     private NameId _quotMk = NameId.Anonymous;
     private NameId _quotLift = NameId.Anonymous;
@@ -202,7 +205,20 @@ public sealed partial class TypeChecker
     }
 
     internal void RegisterStructure(NameId inductiveName, NameId ctorName, bool supportsEta)
-        => _structures[inductiveName.Value] = new StructureInfo(ctorName, supportsEta);
+    {
+        _structures[inductiveName.Value] = new StructureInfo(ctorName, supportsEta);
+        int raw = inductiveName.Value;
+        if (raw >= 0 && raw < (1 << 24))
+        {
+            if (raw >= _structDense.Length)
+            {
+                int next = _structDense.Length;
+                while (next <= raw) next <<= 1;
+                Array.Resize(ref _structDense, next);
+            }
+            _structDense[raw] = new DenseStructureEntry(true, ctorName, supportsEta);
+        }
+    }
 
     // ---- accessors for the reference kernel ------------------------------
     //
@@ -210,9 +226,23 @@ public sealed partial class TypeChecker
     // shares the metadata that was *derived from declarations* rather than chosen as a
     // strategy. Duplicating that would test the copy rather than the kernel.
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public bool TryStructureConstructor(NameId inductiveName, out NameId ctorName)
     {
-        if (_structures.TryGetValue(inductiveName.Value, out StructureInfo info))
+        int raw = inductiveName.Value;
+        DenseStructureEntry[] d = _structDense;
+        if ((uint)raw < (uint)d.Length)
+        {
+            DenseStructureEntry e = d[raw];
+            if (e.Present)
+            {
+                ctorName = e.Constructor;
+                return true;
+            }
+            ctorName = default;
+            return false;
+        }
+        if (_structures.TryGetValue(raw, out StructureInfo info))
         {
             ctorName = info.Constructor;
             return true;
@@ -222,9 +252,23 @@ public sealed partial class TypeChecker
         return false;
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public bool TryEtaStructureConstructor(NameId inductiveName, out NameId ctorName)
     {
-        if (_structures.TryGetValue(inductiveName.Value, out StructureInfo info) && info.SupportsEta)
+        int raw = inductiveName.Value;
+        DenseStructureEntry[] d = _structDense;
+        if ((uint)raw < (uint)d.Length)
+        {
+            DenseStructureEntry e = d[raw];
+            if (e.Present && e.SupportsEta)
+            {
+                ctorName = e.Constructor;
+                return true;
+            }
+            ctorName = default;
+            return false;
+        }
+        if (_structures.TryGetValue(raw, out StructureInfo info) && info.SupportsEta)
         {
             ctorName = info.Constructor;
             return true;

@@ -60,6 +60,14 @@ public enum ExprTraits : ushort
     HasMVar = 1 << 1,
     HasLevelParam = 1 << 2,
     HasLevelMVar = 1 << 3,
+
+    // Internal bits 4..15 stored inline in Node.Flags (never exposed by ExprArena.Flags):
+    // bits 4..14 record exact loose-bvar presence for BVar(0)..BVar(10) (with bit 4 also set
+    // conservatively when SupportWideBit is active); bit 15 (InlineSupportOverflow) is set iff
+    // any BVar(>= 11) occurs loose so SupportMask must read _supportBlocks.
+    PublicMask = HasFVar | HasMVar | HasLevelParam | HasLevelMVar,
+    InlineUsesBVar0 = 1 << 4,
+    InlineSupportOverflow = 1 << 15,
 }
 
 /// <summary>Index into an <see cref="ExprArena"/>.</summary>

@@ -51,6 +51,8 @@ public sealed class LevelArena
 
     private readonly record struct Key(LevelKind Kind, int A, int B);
 
+    private const int ForkBit = 1 << 30;
+
     private readonly List<LNode> _nodes = new();
     private readonly Dictionary<Key, LevelId> _intern = new();
     private readonly Dictionary<int, LevelId> _normalCache = new();
@@ -65,16 +67,26 @@ public sealed class LevelArena
     private readonly Dictionary<int, LevelId>? _baseNormalCache;
 
     /// <summary>
-    /// For a fork, how many levels it started with: the ids below this are in
-    /// <see cref="_baseNodes"/> and the others in <see cref="_nodes"/>, counted from here.
-    /// Zero otherwise, so that every level is in <see cref="_nodes"/> under its own id.
+    /// For a fork, how many levels the parent arena held when this fork was made. Parent ids
+    /// are below this (<c>&lt; _forkBase</c>). A single-round <see cref="Fork()"/> numbers its
+    /// own levels sequentially from <c>_forkBase</c>; a cross-round <see cref="ForkReusable"/>
+    /// tags fork-owned ids with <see cref="ForkBit"/> so they stay disjoint from parent levels
+    /// added between parallel rounds.
     /// </summary>
     private readonly int _forkBase;
+    private readonly bool _useForkBit;
+    private LevelArena? _reusedFrom;
+    private bool _spent;
 
     private LNode Node(int id)
     {
-        int own = id - _forkBase;
-        return own < 0 ? _baseNodes![id] : _nodes[own];
+        if (_baseNodes is not null)
+        {
+            if (_useForkBit)
+                return (id & ForkBit) != 0 ? _nodes[id & ~ForkBit] : _baseNodes[id];
+            return id < _forkBase ? _baseNodes[id] : _nodes[id - _forkBase];
+        }
+        return _nodes[id];
     }
 
     private bool _frozen;
@@ -94,12 +106,13 @@ public sealed class LevelArena
         _intern.Add(new Key(LevelKind.Zero, 0, 0), Zero);
     }
 
-    private LevelArena(LevelArena source, bool fork)
+    private LevelArena(LevelArena source, bool fork, bool useForkBit = false)
     {
         if (fork)
         {
             _baseNodes = source._nodes;
             _forkBase = source._nodes.Count;
+            _useForkBit = useForkBit;
             _baseIntern = source._intern;
             _baseNormalCache = source._normalCache;
         }
@@ -109,6 +122,20 @@ public sealed class LevelArena
             _intern = new Dictionary<Key, LevelId>(source._intern);
             _normalCache = new Dictionary<int, LevelId>(source._normalCache);
         }
+    }
+
+    private LevelArena(LevelArena source, LevelArena spent)
+    {
+        _baseNodes = source._nodes;
+        _forkBase = source._nodes.Count;
+        _useForkBit = true;
+        _baseIntern = source._intern;
+        _baseNormalCache = source._normalCache;
+        _nodes = spent._nodes;
+        _intern = spent._intern;
+        _normalCache = spent._normalCache;
+        spent._spent = true;
+        _reusedFrom = spent;
     }
 
     /// <summary>
@@ -142,23 +169,70 @@ public sealed class LevelArena
     /// An arena for one more checking thread (<see cref="ExprArena.Fork"/>): every level of
     /// this arena has the same id there, and the levels made in the fork are its own.
     /// </summary>
-    /// <remarks>
-    /// The fork copies nothing. It shares this arena's list of levels and its two lookup
-    /// tables, which it reads and never writes: a level or a normal form it does not find
-    /// there goes into a list and tables of its own, numbered on from this arena's count.
-    /// Making a fork therefore costs the same for a large arena as for a small one. What
-    /// makes the sharing safe is that this arena is frozen for as long as a fork is in use,
-    /// so what is shared is read by every thread and written by none. A fork made on another
-    /// thread after the freeze sees every write made before it.
-    /// </remarks>
     public LevelArena Fork()
     {
         if (!_frozen)
             throw new InvalidOperationException("Only a frozen level arena can be forked.");
         if (_baseIntern is not null)
             throw new InvalidOperationException("A forked level arena cannot be forked again.");
-        return new(this, fork: true);
+        return new(this, fork: true, useForkBit: false);
     }
+
+    /// <summary>
+    /// A fork whose own levels carry <see cref="ForkBit"/> so that a subsequent round can take
+    /// over <paramref name="spent"/>'s fork-local levels whenever none of the levels the parent
+    /// added between rounds duplicates a fork-local key. Preserves strict structural hash-consing
+    /// uniqueness across parent and fork ids so <c>ValueStore</c> can survive across rounds.
+    /// </summary>
+    public LevelArena ForkReusable(LevelArena? spent = null)
+    {
+        if (!_frozen)
+            throw new InvalidOperationException("Only a frozen level arena can be forked.");
+        if (_baseIntern is not null)
+            throw new InvalidOperationException("A forked level arena cannot be forked again.");
+        if (spent is not null)
+        {
+            if (spent._baseIntern is null || !spent._useForkBit || spent._spent
+                || !ReferenceEquals(spent._baseNodes, _nodes))
+            {
+                throw new ArgumentException("Only an unspent reusable fork of this level arena can be reused.", nameof(spent));
+            }
+            if (spent._nodes.Count >= ForkBit || HasParentOverlap(spent))
+            {
+                spent._spent = true;
+                return new(this, fork: true, useForkBit: true);
+            }
+            return new(this, spent);
+        }
+        return new(this, fork: true, useForkBit: true);
+    }
+
+    /// <summary>
+    /// Returns true if any level added to the parent since <paramref name="spent"/> was forked
+    /// has the same structural key as a fork-local level in <paramref name="spent"/>. When false,
+    /// parent and fork-local trees are strictly disjoint by induction on index, so hash-consing
+    /// uniqueness holds across the combined arena.
+    /// </summary>
+    private bool HasParentOverlap(LevelArena spent)
+    {
+        for (int i = spent._forkBase; i < _nodes.Count; i++)
+        {
+            LNode n = _nodes[i];
+            if (spent._intern.ContainsKey(new Key(n.Kind, n.A, n.B)))
+                return true;
+        }
+        return false;
+    }
+
+    internal bool IsCompatibleForkOf(LevelArena parent)
+    {
+        if (ReferenceEquals(this, parent)) return false;
+        if (_baseNodes is not null)
+            return ReferenceEquals(_baseNodes, parent._nodes) && _forkBase == parent._nodes.Count;
+        return Count == parent.Count;
+    }
+
+    internal bool ReusedForkLevelsFrom(LevelArena spent) => ReferenceEquals(_reusedFrom, spent);
 
     /// <summary>Whether this arena was made by <see cref="Fork"/>.</summary>
     public bool IsFork => _baseIntern is not null;
@@ -265,12 +339,14 @@ public sealed class LevelArena
     private LevelId Mk(LevelKind kind, int a, int b)
     {
         var key = new Key(kind, a, b);
-        if (_baseIntern is not null && _baseIntern.TryGetValue(key, out LevelId shared))
-            return shared;
         if (_intern.TryGetValue(key, out LevelId existing))
             return existing;
+        if (_baseIntern is not null && _baseIntern.TryGetValue(key, out LevelId shared))
+            return shared;
 
         RequireWritable();
+        if (_spent)
+            throw new InvalidOperationException("A spent forked level arena cannot be written to.");
 
         // Levels are built bottom-up, so a node's flags are the union of its children's,
         // already computed. No traversal is ever needed.
@@ -284,7 +360,9 @@ public sealed class LevelArena
             _ => throw new InvalidOperationException($"Unhandled level kind {kind}."),
         };
 
-        var id = new LevelId(Count);
+        var id = _baseIntern is not null
+            ? (_useForkBit ? new LevelId(ForkBit | _nodes.Count) : new LevelId(_forkBase + _nodes.Count))
+            : new LevelId(_nodes.Count);
         _nodes.Add(new LNode(kind, flags, a, b));
         _intern.Add(key, id);
         return id;
@@ -292,9 +370,28 @@ public sealed class LevelArena
 
     private int Check(LevelId l)
     {
-        if ((uint)l.Value >= (uint)Count)
-            throw new ArgumentOutOfRangeException(nameof(l), l.Value, "LevelId is not in this arena.");
-        return l.Value;
+        int v = l.Value;
+        if (_baseNodes is not null)
+        {
+            if (_useForkBit)
+            {
+                if ((v & ForkBit) != 0)
+                {
+                    if ((uint)(v & ~ForkBit) >= (uint)_nodes.Count)
+                        throw new ArgumentOutOfRangeException(nameof(l), v, "LevelId is not in this arena.");
+                    return v;
+                }
+                if ((uint)v >= (uint)_forkBase)
+                    throw new ArgumentOutOfRangeException(nameof(l), v, "LevelId is not in this arena.");
+                return v;
+            }
+            if ((uint)v >= (uint)(_forkBase + _nodes.Count))
+                throw new ArgumentOutOfRangeException(nameof(l), v, "LevelId is not in this arena.");
+            return v;
+        }
+        if ((uint)v >= (uint)_nodes.Count)
+            throw new ArgumentOutOfRangeException(nameof(l), v, "LevelId is not in this arena.");
+        return v;
     }
 
     // ---- normalization ---------------------------------------------------
