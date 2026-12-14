@@ -267,7 +267,7 @@ internal sealed partial class ValueChecker
         }
 
         NameId ctorName = new NameId((int)_store.Nodes[headVal].A);
-        ConstructorMeta? meta = _owner.FindConstructor(ctorName);
+        ConstructorMeta? meta = FindVisibleConstructor(ctorName);
         if (meta is null || meta.InductiveName != structName
             || (uint)spineLen != meta.NumParams + meta.NumFields || fieldIdx >= meta.NumFields)
         {
@@ -287,7 +287,7 @@ internal sealed partial class ValueChecker
         NameId recName = new NameId((int)hn.A);
         uint recLevelListId = hn.B;
 
-        RecursorMeta? rec = _owner.FindRecursor(recName);
+        RecursorMeta? rec = FindVisibleRecursor(recName);
         if (rec is null || spineLen < rec.Arity)
         {
             result = 0;
@@ -339,7 +339,7 @@ internal sealed partial class ValueChecker
         }
 
         NameId ctorName = new NameId((int)_store.Nodes[ctorHead].A);
-        ConstructorMeta? ctor = _owner.FindConstructor(ctorName);
+        ConstructorMeta? ctor = FindVisibleConstructor(ctorName);
         if (ctor is null || ctor.InductiveName != rec.InductiveName
             || (uint)ctorSpineLen != ctor.NumParams + ctor.NumFields)
         {
@@ -443,7 +443,7 @@ internal sealed partial class ValueChecker
         ref readonly ValNode n = ref _store.Nodes[val];
         uint head = n.Kind == ValKind.NeuApp ? n.A : val;
         ref readonly ValNode hn = ref _store.Nodes[head];
-        return hn.Kind == ValKind.NeuConst && _owner.FindConstructor(new NameId((int)hn.A)) is not null;
+        return hn.Kind == ValKind.NeuConst && FindVisibleConstructor(new NameId((int)hn.A)) is not null;
     }
 
     private bool TryCanonicalConstructor(RecursorMeta rec, uint major, out uint canonical)
@@ -493,8 +493,8 @@ internal sealed partial class ValueChecker
     private bool TryEtaExpandStructure(NameId inductiveName, uint val, out uint rebuilt)
     {
         rebuilt = 0;
-        if (!_owner.TryEtaStructureConstructor(inductiveName, out NameId ctorName)) return false;
-        ConstructorMeta? meta = _owner.FindConstructor(ctorName);
+        if (!TryVisibleEtaStructureConstructor(inductiveName, out NameId ctorName)) return false;
+        ConstructorMeta? meta = FindVisibleConstructor(ctorName);
         if (meta is null) return false;
 
         uint type;
@@ -550,14 +550,14 @@ internal sealed partial class ValueChecker
     {
         result = 0;
         NameId name = new NameId((int)_store.Nodes[headVal].A);
-        (int majorPos, int funPos) = _owner.QuotPositions(name);
+        (int majorPos, int funPos) = VisibleQuotPositions(name);
         if (majorPos < 0 || spineLen < majorPos + 1) return false;
 
         uint major = Whnf(_store.SpinePool[spineStart + majorPos]);
         ref readonly ValNode mn = ref _store.Nodes[major];
         if (mn.Kind != ValKind.NeuApp || mn.C != 3) return false;
         ref readonly ValNode mkHead = ref _store.Nodes[mn.A];
-        if (mkHead.Kind != ValKind.NeuConst || !_owner.IsQuotMk(new NameId((int)mkHead.A))) return false;
+        if (mkHead.Kind != ValKind.NeuConst || !IsVisibleQuotMk(new NameId((int)mkHead.A))) return false;
 
         uint fnVal = _store.SpinePool[spineStart + funPos];
         uint argVal = _store.SpinePool[mn.B + 2];

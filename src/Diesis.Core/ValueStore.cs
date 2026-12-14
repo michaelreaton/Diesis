@@ -117,6 +117,31 @@ internal sealed class ValueStore
     public const uint EmptySub = 0u;
     public const uint EmptyLevelList = 0u;
 
+    internal static int MaxTableSlots { get; } = 1 << BitOperations.Log2((uint)Array.MaxLength);
+    internal static int DefaultMaxValues { get; } = MaxTableSlots / 2;
+
+    private readonly int _maxValues;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool NeedsGrowth(int count, int slots)
+        => slots < MaxTableSlots && (long)count * 10 >= (long)slots * 7;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasRoom(int count, int slots) => count < slots - 1;
+
+    private static int NextPoolCapacity(int current, int required)
+    {
+        if (required > Array.MaxLength)
+            throw StoreFull("pool", Array.MaxLength);
+        long next = current == 0 ? 16L : (long)current * 2L;
+        while (next < required) next *= 2L;
+        if (next > Array.MaxLength) next = Array.MaxLength;
+        return (int)next;
+    }
+
+    private static BudgetExceededException StoreFull(string what, int limit)
+        => new($"The value store {what} reached its capacity of {limit:N0} entries and cannot grow further.");
+
     // L3-friendly power-of-two sizes for direct-mapped caches (exact tables grow dynamically from 16k/32k).
     private const int EvalOpenMask = (1 << 17) - 1;          // 131,072 slots (support-agreeing)
     private const int CheckedExprMask = (1 << 17) - 1;       // 131,072 slots
@@ -340,8 +365,9 @@ internal sealed class ValueStore
     private readonly CheckedExprSlot[] _checkedExprSlots = new CheckedExprSlot[CheckedExprMask + 1];
     private readonly InferOnlySlot[] _inferOnlySlots = new InferOnlySlot[InferOnlyMask + 1];
 
-    public ValueStore(int initialCapacity = 16_384)
+    public ValueStore(int initialCapacity = 16_384, int maxValues = 0)
     {
+        _maxValues = maxValues > 0 ? Math.Min(maxValues, DefaultMaxValues) : DefaultMaxValues;
         int cap = Math.Max(4096, (int)BitOperations.RoundUpToPowerOf2((uint)initialCapacity));
         Nodes = new ValNode[cap];
         Memos = new ValMemo[cap];
@@ -454,6 +480,7 @@ internal sealed class ValueStore
     private void ClearAllDeclTables()
     {
         Array.Clear(_argFailSlots);
+        Array.Clear(_defEqNegSlots);
     }
 
     private void ClearAllSessionTables()
@@ -595,6 +622,8 @@ internal sealed class ValueStore
             ref LamSlot s = ref _lamSlots[slot];
             if (s.Epoch != epoch)
             {
+                if (!HasRoom(_lamTableCount, _lamSlots.Length))
+                    throw StoreFull("lambda table", _lamSlots.Length);
                 uint id = AllocVal();
                 bool open = Envs[trimmedEnvId].IsOpen;
                 Nodes[id] = new ValNode
@@ -612,7 +641,7 @@ internal sealed class ValueStore
                 s.EnvId = trimmedEnvId;
                 s.SubId = subId;
                 s.ValId = id;
-                if (++_lamTableCount * 10 >= _lamSlots.Length * 7) GrowLamTable();
+                if (NeedsGrowth(++_lamTableCount, _lamSlots.Length)) GrowLamTable();
                 return id;
             }
             if (s.ExprId == lamExpr.Value && s.EnvId == trimmedEnvId && s.SubId == subId)
@@ -756,9 +785,11 @@ internal sealed class ValueStore
             ref Slot s = ref _valSlots[slot];
             if (s.Epoch != epoch)
             {
+                if (!HasRoom(_valTableCount, _valSlots.Length))
+                    throw StoreFull("value table", _valSlots.Length);
+                EnsureSpineCapacity(SpinePoolCount + 1);
                 uint id = AllocVal();
                 int start = SpinePoolCount;
-                if (start >= SpinePool.Length) Array.Resize(ref SpinePool, SpinePool.Length * 2);
                 SpinePool[start] = arg0;
                 SpinePoolCount = start + 1;
                 Nodes[id] = new ValNode
@@ -774,7 +805,7 @@ internal sealed class ValueStore
                 s.Epoch = epoch;
                 s.Hash = hash;
                 s.Id = id;
-                if (++_valTableCount * 10 >= _valSlots.Length * 7) GrowValTable();
+                if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
                 return id;
             }
 
@@ -818,9 +849,11 @@ internal sealed class ValueStore
             ref Slot s = ref _valSlots[slot];
             if (s.Epoch != epoch)
             {
+                if (!HasRoom(_valTableCount, _valSlots.Length))
+                    throw StoreFull("value table", _valSlots.Length);
+                EnsureSpineCapacity(SpinePoolCount + 2);
                 uint id = AllocVal();
                 int start = SpinePoolCount;
-                if (start + 2 > SpinePool.Length) Array.Resize(ref SpinePool, SpinePool.Length * 2);
                 SpinePool[start] = arg0;
                 SpinePool[start + 1] = arg1;
                 SpinePoolCount = start + 2;
@@ -837,7 +870,7 @@ internal sealed class ValueStore
                 s.Epoch = epoch;
                 s.Hash = hash;
                 s.Id = id;
-                if (++_valTableCount * 10 >= _valSlots.Length * 7) GrowValTable();
+                if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
                 return id;
             }
 
@@ -902,6 +935,9 @@ internal sealed class ValueStore
             ref Slot s = ref _valSlots[slot];
             if (s.Epoch != epoch)
             {
+                if (!HasRoom(_valTableCount, _valSlots.Length))
+                    throw StoreFull("value table", _valSlots.Length);
+                EnsureSpineCapacity(SpinePoolCount + args.Length);
                 uint id = AllocVal();
                 int start = AllocSpine(args);
                 Nodes[id] = new ValNode
@@ -917,7 +953,7 @@ internal sealed class ValueStore
                 s.Epoch = epoch;
                 s.Hash = hash;
                 s.Id = id;
-                if (++_valTableCount * 10 >= _valSlots.Length * 7) GrowValTable();
+                if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
                 return id;
             }
 
@@ -959,6 +995,8 @@ internal sealed class ValueStore
             ref Slot s = ref _valSlots[slot];
             if (s.Epoch != epoch)
             {
+                if (!HasRoom(_valTableCount, _valSlots.Length))
+                    throw StoreFull("value table", _valSlots.Length);
                 uint id = AllocVal();
                 Nodes[id] = new ValNode
                 {
@@ -973,7 +1011,7 @@ internal sealed class ValueStore
                 s.Epoch = epoch;
                 s.Hash = hash;
                 s.Id = id;
-                if (++_valTableCount * 10 >= _valSlots.Length * 7) GrowValTable();
+                if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
                 return id;
             }
 
@@ -994,29 +1032,37 @@ internal sealed class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint AllocVal()
     {
-        int id = ValueCount++;
+        int id = ValueCount;
+        if (id >= _maxValues)
+            throw StoreFull("nodes", _maxValues);
         if (id >= Nodes.Length)
         {
-            int next = Nodes.Length * 2;
+            int next = Math.Min(_maxValues, NextPoolCapacity(Nodes.Length, id + 1));
             Array.Resize(ref Nodes, next);
             Array.Resize(ref Memos, next);
         }
+        ValueCount = id + 1;
         return (uint)id;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void EnsureSpineCapacity(long required)
+    {
+        if (required > SpinePool.Length)
+        {
+            if (required > Array.MaxLength)
+                throw StoreFull("spine pool", Array.MaxLength);
+            Array.Resize(ref SpinePool, NextPoolCapacity(SpinePool.Length, (int)required));
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int AllocSpine(ReadOnlySpan<uint> args)
     {
         int start = SpinePoolCount;
-        int end = start + args.Length;
-        if (end > SpinePool.Length)
-        {
-            int next = SpinePool.Length * 2;
-            while (next < end) next *= 2;
-            Array.Resize(ref SpinePool, next);
-        }
+        EnsureSpineCapacity((long)start + args.Length);
         args.CopyTo(SpinePool.AsSpan(start, args.Length));
-        SpinePoolCount = end;
+        SpinePoolCount = start + args.Length;
         return start;
     }
 
@@ -1051,8 +1097,10 @@ internal sealed class ValueStore
             ref CanonLocalSlot s = ref _canonLocalSlots[slot];
             if (s.Epoch != epoch)
             {
-                uint localId = _nextLocalId++;
+                if (!HasRoom(_canonLocalCount, _canonLocalSlots.Length))
+                    throw StoreFull("canonical local table", _canonLocalSlots.Length);
                 uint valId = AllocVal();
+                uint localId = _nextLocalId++;
                 Nodes[valId] = new ValNode
                 {
                     Meta = (uint)ValKind.NeuLocal | ValNode.OpenBit,
@@ -1067,7 +1115,7 @@ internal sealed class ValueStore
                 s.Depth = depth;
                 s.TypeVal = typeValId;
                 s.LocalVal = valId;
-                if (++_canonLocalCount * 10 >= _canonLocalSlots.Length * 7) GrowCanonLocals();
+                if (NeedsGrowth(++_canonLocalCount, _canonLocalSlots.Length)) GrowCanonLocals();
                 return valId;
             }
 
@@ -1108,6 +1156,8 @@ internal sealed class ValueStore
             ref Key2ValSlot s = ref _envPushSlots[slot];
             if (s.Epoch != epoch)
             {
+                if (!HasRoom(_envPushCount, _envPushSlots.Length))
+                    throw StoreFull("environment push table", _envPushSlots.Length);
                 bool open = Envs[parentEnvId].IsOpen || Nodes[valId].IsOpen;
                 uint id = AllocEnv();
                 Envs[id] = new EnvNode
@@ -1121,7 +1171,7 @@ internal sealed class ValueStore
                 s.KeyA = parentEnvId;
                 s.KeyB = valId;
                 s.Val = id;
-                if (++_envPushCount * 10 >= _envPushSlots.Length * 7) GrowEnvPush();
+                if (NeedsGrowth(++_envPushCount, _envPushSlots.Length)) GrowEnvPush();
                 return id;
             }
             if (s.KeyA == parentEnvId && s.KeyB == valId)
@@ -1176,6 +1226,8 @@ internal sealed class ValueStore
             ref Slot s = ref _envFrameSlots[slot];
             if (s.Epoch != epoch)
             {
+                if (!HasRoom(_envFrameCount, _envFrameSlots.Length))
+                    throw StoreFull("environment frame table", _envFrameSlots.Length);
                 int start = AllocEnvPool(slots);
                 uint id = AllocEnv();
                 Envs[id] = new EnvNode
@@ -1188,7 +1240,7 @@ internal sealed class ValueStore
                 s.Epoch = epoch;
                 s.Hash = hash;
                 s.Id = id;
-                if (++_envFrameCount * 10 >= _envFrameSlots.Length * 7) GrowEnvFrame();
+                if (NeedsGrowth(++_envFrameCount, _envFrameSlots.Length)) GrowEnvFrame();
                 return id;
             }
 
@@ -1222,7 +1274,7 @@ internal sealed class ValueStore
             else
             {
                 if (bvarIdx >= n.B)
-                    throw new TypeCheckException($"Loose bound variable #{bvarIdx}.");
+                    throw new TypeCheckException($"Loose bound variable #{bvarIdx} reached inference; the term is not closed.");
                 return EnvPool[(int)(n.A + bvarIdx)];
             }
         }
@@ -1347,8 +1399,11 @@ internal sealed class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint AllocEnv()
     {
-        int id = EnvCount++;
-        if (id >= Envs.Length) Array.Resize(ref Envs, Envs.Length * 2);
+        int id = EnvCount;
+        if (id >= Array.MaxLength)
+            throw StoreFull("environments", Array.MaxLength);
+        if (id >= Envs.Length) Array.Resize(ref Envs, NextPoolCapacity(Envs.Length, id + 1));
+        EnvCount = id + 1;
         return (uint)id;
     }
 
@@ -1356,15 +1411,15 @@ internal sealed class ValueStore
     private int AllocEnvPool(ReadOnlySpan<uint> slots)
     {
         int start = EnvPoolCount;
-        int end = start + slots.Length;
-        if (end > EnvPool.Length)
+        long required = (long)start + slots.Length;
+        if (required > EnvPool.Length)
         {
-            int next = EnvPool.Length * 2;
-            while (next < end) next *= 2;
-            Array.Resize(ref EnvPool, next);
+            if (required > Array.MaxLength)
+                throw StoreFull("environment pool", Array.MaxLength);
+            Array.Resize(ref EnvPool, NextPoolCapacity(EnvPool.Length, (int)required));
         }
         slots.CopyTo(EnvPool.AsSpan(start, slots.Length));
-        EnvPoolCount = end;
+        EnvPoolCount = (int)required;
         return start;
     }
 
@@ -1413,25 +1468,31 @@ internal sealed class ValueStore
             ref Slot s = ref _lvlListSlots[slot];
             if (s.Epoch != epoch)
             {
+                if (!HasRoom(_lvlListTableCount, _lvlListSlots.Length))
+                    throw StoreFull("level list table", _lvlListSlots.Length);
                 int start = LevelPoolCount;
-                int end = start + levels.Length;
-                if (end > LevelPool.Length)
+                long requiredPool = (long)start + levels.Length;
+                if (requiredPool > LevelPool.Length)
                 {
-                    int next = LevelPool.Length * 2;
-                    while (next < end) next *= 2;
-                    Array.Resize(ref LevelPool, next);
+                    if (requiredPool > Array.MaxLength)
+                        throw StoreFull("level pool", Array.MaxLength);
+                    Array.Resize(ref LevelPool, NextPoolCapacity(LevelPool.Length, (int)requiredPool));
                 }
-                levels.CopyTo(LevelPool.AsSpan(start, levels.Length));
-                LevelPoolCount = end;
 
-                int id = LevelListCount++;
+                int id = LevelListCount;
+                if (id >= Array.MaxLength)
+                    throw StoreFull("level lists", Array.MaxLength);
                 if (id >= LevelListStart.Length)
                 {
-                    int next = LevelListStart.Length * 2;
+                    int next = NextPoolCapacity(LevelListStart.Length, id + 1);
                     Array.Resize(ref LevelListStart, next);
                     Array.Resize(ref LevelListLen, next);
                     Array.Resize(ref LevelListHash, next);
                 }
+
+                levels.CopyTo(LevelPool.AsSpan(start, levels.Length));
+                LevelPoolCount = (int)requiredPool;
+                LevelListCount = id + 1;
                 LevelListStart[id] = start;
                 LevelListLen[id] = levels.Length;
                 LevelListHash[id] = hash;
@@ -1439,7 +1500,7 @@ internal sealed class ValueStore
                 s.Epoch = epoch;
                 s.Hash = hash;
                 s.Id = (uint)id;
-                if (++_lvlListTableCount * 10 >= _lvlListSlots.Length * 7) GrowLevelLists();
+                if (NeedsGrowth(++_lvlListTableCount, _lvlListSlots.Length)) GrowLevelLists();
                 return (uint)id;
             }
 
@@ -1506,13 +1567,18 @@ internal sealed class ValueStore
             ref Slot s = ref _subSlots[slot];
             if (s.Epoch != epoch)
             {
-                int id = SubCount++;
-                if (id >= Subs.Length) Array.Resize(ref Subs, Subs.Length * 2);
+                if (!HasRoom(_subTableCount, _subSlots.Length))
+                    throw StoreFull("level substitution table", _subSlots.Length);
+                int id = SubCount;
+                if (id >= Array.MaxLength)
+                    throw StoreFull("level substitutions", Array.MaxLength);
+                if (id >= Subs.Length) Array.Resize(ref Subs, NextPoolCapacity(Subs.Length, id + 1));
+                SubCount = id + 1;
                 Subs[id] = new LevelSubNode(levelParams, levelListId, hash);
                 s.Epoch = epoch;
                 s.Hash = hash;
                 s.Id = (uint)id;
-                if (++_subTableCount * 10 >= _subSlots.Length * 7) GrowSubs();
+                if (NeedsGrowth(++_subTableCount, _subSlots.Length)) GrowSubs();
                 return (uint)id;
             }
 
@@ -1650,7 +1716,7 @@ internal sealed class ValueStore
     {
         OrderPair(a, b, out uint lo, out uint hi);
         ref readonly PairSlot s = ref _defEqNegSlots[Hash2(lo, hi) & DefEqNegMask];
-        bool hit = s.Epoch == _epoch && s.Lo == lo && s.Hi == hi;
+        bool hit = s.Epoch == _declEpoch && s.Lo == lo && s.Hi == hi;
         return hit;
     }
 
@@ -1659,7 +1725,7 @@ internal sealed class ValueStore
     {
         OrderPair(a, b, out uint lo, out uint hi);
         ref PairSlot s = ref _defEqNegSlots[Hash2(lo, hi) & DefEqNegMask];
-        s.Epoch = _epoch;
+        s.Epoch = _declEpoch;
         s.Lo = lo;
         s.Hi = hi;
     }
@@ -1763,11 +1829,13 @@ internal sealed class ValueStore
             ref Key2ValSlot s = ref _evalClosedSlots[slot];
             if (s.Epoch != epoch)
             {
+                if (!HasRoom(_evalClosedCount, _evalClosedSlots.Length))
+                    return;
                 s.Epoch = epoch;
                 s.KeyA = expr.Value;
                 s.KeyB = subId;
                 s.Val = val;
-                if (++_evalClosedCount * 10 >= _evalClosedSlots.Length * 7) GrowEvalClosed();
+                if (NeedsGrowth(++_evalClosedCount, _evalClosedSlots.Length)) GrowEvalClosed();
                 return;
             }
             if (s.KeyA == expr.Value && s.KeyB == subId)
@@ -1840,12 +1908,14 @@ internal sealed class ValueStore
             ref TripleKeySlot exact = ref _evalOpenExactSlots[slot];
             if (exact.Epoch != epoch)
             {
+                if (!HasRoom(_evalOpenExactCount, _evalOpenExactSlots.Length))
+                    break;
                 exact.Epoch = epoch;
                 exact.ExprId = expr.Value;
                 exact.EnvId = envId;
                 exact.SubId = subId;
                 exact.Val = val;
-                if (++_evalOpenExactCount * 10 >= _evalOpenExactSlots.Length * 7) GrowEvalOpenExact();
+                if (NeedsGrowth(++_evalOpenExactCount, _evalOpenExactSlots.Length)) GrowEvalOpenExact();
                 break;
             }
             if (exact.ExprId == expr.Value && exact.EnvId == envId && exact.SubId == subId)

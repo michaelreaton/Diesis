@@ -1229,14 +1229,13 @@ public static class CheckExport
             && traced.Length == 0
             && !sharingProbe.MeasureGlobally
             && sharingProbe.Target.Length == 0
-            && limits.Work is null
             && tc.UseInferOnly
             && tc.UseWhnfCoreCache
             && tc.UseConstLevelCache
             && tc.UseScopedLocals;
+        tc.UseValueChecker = useValueChecker;
         if (useValueChecker)
         {
-            tc.UseValueChecker = true;
             if (tc.RunTerms == 0) tc.ValueSessionBudget = 0;
             else if (jobs > 1) tc.ValueSessionBudget = 131_072;
         }

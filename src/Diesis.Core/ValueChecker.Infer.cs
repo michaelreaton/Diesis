@@ -191,6 +191,9 @@ internal sealed partial class ValueChecker
                 return _store.MkSort(_lv.Succ(EvalLevel(l, subId)));
             }
 
+            case ExprKind.MVar:
+                throw new TypeCheckException("A metavariable reached the kernel.");
+
             case ExprKind.Const:
             {
                 ReadOnlySpan<LevelId> us = _a.ConstLevels(expr);
@@ -202,7 +205,7 @@ internal sealed partial class ValueChecker
                 ConstantInfo info = RequireConstant(new NameId((int)node.A));
                 if (us.Length != info.LevelParams.Length)
                     throw new TypeCheckException(
-                        $"Constant #{info.Name.Value} expects {info.LevelParams.Length} universe level(s), got {us.Length}.");
+                        $"Constant #{info.Name.Value} takes {info.LevelParams.Length} universe parameters, given {us.Length}.");
 
                 uint listId = EvalConstLevelList(expr, subId);
                 return GetConstType(info, listId);
@@ -299,7 +302,7 @@ internal sealed partial class ValueChecker
             ConstantInfo info = RequireConstant(new NameId((int)cNode.A));
             if (us.Length != info.LevelParams.Length)
                 throw new TypeCheckException(
-                    $"Constant #{info.Name.Value} expects {info.LevelParams.Length} universe level(s), got {us.Length}.");
+                    $"Constant #{info.Name.Value} takes {info.LevelParams.Length} universe parameters, given {us.Length}.");
 
             uint listId = EvalConstLevelList(cur, subId);
             ExprId piExpr = info.Type;
@@ -327,7 +330,7 @@ internal sealed partial class ValueChecker
                         if (argTag is ExprKind.Lam or ExprKind.LetE)
                         {
                             uint domVal = EvalRev(domExpr, revEnv[..i], piSub, revEpoch);
-                            CheckTerm(argExpr, envId, subId, domVal, "Argument type mismatch.", allowEagerReduce: true);
+                            CheckTerm(argExpr, envId, subId, domVal, null, allowEagerReduce: true, argIndex: i);
                         }
                         else
                         {
@@ -352,7 +355,7 @@ internal sealed partial class ValueChecker
                                         equal = IsDefEq(actualVal, domVal);
                                     }
                                     if (!equal)
-                                        throw new TypeCheckException("Argument type mismatch.");
+                                        throw new TypeCheckException($"Argument {i} has the wrong type.");
                                 }
                             }
                         }
@@ -381,11 +384,12 @@ internal sealed partial class ValueChecker
         {
             fnType = Whnf(fnType);
             if (!IsForallKind(_store.Nodes[fnType].Kind))
-                throw new TypeCheckException("Application of a non-function.");
+                throw new TypeCheckException($"Applied a term of non-function type at argument {FullArgIndex(cur, i)}.");
 
             uint domVal = ForallDomain(fnType);
             if (checkMode)
-                CheckTerm(args[i], envId, subId, domVal, "Argument type mismatch.", allowEagerReduce: true);
+                CheckTerm(args[i], envId, subId, domVal, null, allowEagerReduce: true,
+                    argIndex: _a.Kind(cur) == ExprKind.App ? FullArgIndex(cur, i) : i);
 
             if (!ForallUsesArg(fnType))
             {
@@ -440,7 +444,7 @@ internal sealed partial class ValueChecker
                 ConstantInfo info = RequireConstant(new NameId((int)cNode.A));
                 if (us.Length != info.LevelParams.Length)
                     throw new TypeCheckException(
-                        $"Constant #{info.Name.Value} expects {info.LevelParams.Length} universe level(s), got {us.Length}.");
+                        $"Constant #{info.Name.Value} takes {info.LevelParams.Length} universe parameters, given {us.Length}.");
 
                 uint listId = EvalConstLevelList(cur, subId);
                 ExprId piExpr = info.Type;
@@ -471,7 +475,7 @@ internal sealed partial class ValueChecker
                                 if (argTag is ExprKind.Lam or ExprKind.LetE)
                                 {
                                     uint domVal = EvalRev(domExpr, revEnv[..i], piSub, revEpoch);
-                                    CheckTerm(argExpr, envId, subId, domVal, "Argument type mismatch.", allowEagerReduce: true);
+                                    CheckTerm(argExpr, envId, subId, domVal, null, allowEagerReduce: true, argIndex: i);
                                 }
                                 else
                                 {
@@ -496,7 +500,7 @@ internal sealed partial class ValueChecker
                                                 equal = IsDefEq(actualVal, domVal);
                                             }
                                             if (!equal)
-                                                throw new TypeCheckException("Argument type mismatch.");
+                                                throw new TypeCheckException($"Argument {i} has the wrong type.");
                                         }
                                     }
                                 }
@@ -530,11 +534,12 @@ internal sealed partial class ValueChecker
             {
                 fnType = Whnf(fnType);
                 if (!IsForallKind(_store.Nodes[fnType].Kind))
-                    throw new TypeCheckException("Application of a non-function.");
+                    throw new TypeCheckException($"Applied a term of non-function type at argument {FullArgIndex(cur, i)}.");
 
                 uint domVal = ForallDomain(fnType);
                 if (checkMode)
-                    CheckTerm(args[i], envId, subId, domVal, "Argument type mismatch.", allowEagerReduce: true);
+                    CheckTerm(args[i], envId, subId, domVal, null, allowEagerReduce: true,
+                        argIndex: _a.Kind(cur) == ExprKind.App ? FullArgIndex(cur, i) : i);
 
                 if (!ForallUsesArg(fnType))
                     fnType = InstForall(fnType, ValueStore.DummyVal);
@@ -710,13 +715,30 @@ internal sealed partial class ValueChecker
         return Infer(expr, envId, subId, checkMode);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int FullArgIndex(ExprId head, int suffixIndex)
+    {
+        int prefix = 0;
+        while (_a.Kind(head) == ExprKind.App)
+        {
+            prefix++;
+            head = _a.AppFn(head);
+        }
+        return prefix + suffixIndex;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowMismatch(string? mismatchMessage, int argIndex)
+        => throw new TypeCheckException(mismatchMessage ?? $"Argument {argIndex} has the wrong type.");
+
     private void CheckTerm(
         ExprId term,
         uint envId,
         uint subId,
         uint expectedTypeVal,
-        string mismatchMessage,
-        bool allowEagerReduce = false)
+        string? mismatchMessage,
+        bool allowEagerReduce = false,
+        int argIndex = -1)
     {
         if (_a.Kind(term) == ExprKind.Lam)
         {
@@ -736,7 +758,7 @@ internal sealed partial class ValueChecker
             _absentRead = false;
             try
             {
-                CheckTermCore(term, envId, subId, expectedTypeVal, mismatchMessage, allowEagerReduce);
+                CheckTermCore(term, envId, subId, expectedTypeVal, mismatchMessage, allowEagerReduce, argIndex);
             }
             finally
             {
@@ -758,7 +780,7 @@ internal sealed partial class ValueChecker
             return;
         }
 
-        CheckTermCore(term, envId, subId, expectedTypeVal, mismatchMessage, allowEagerReduce);
+        CheckTermCore(term, envId, subId, expectedTypeVal, mismatchMessage, allowEagerReduce, argIndex);
     }
 
     private void CheckTermCore(
@@ -766,8 +788,9 @@ internal sealed partial class ValueChecker
         uint envId,
         uint subId,
         uint expectedTypeVal,
-        string mismatchMessage,
-        bool allowEagerReduce)
+        string? mismatchMessage,
+        bool allowEagerReduce,
+        int argIndex)
     {
         uint savedDepth = _depth;
         try
@@ -780,7 +803,7 @@ internal sealed partial class ValueChecker
                 {
                     uint actualBVar = TypeOf(_store.EnvLookup(envId, tn.A));
                     if (actualBVar != expectedTypeVal && !IsDefEq(actualBVar, expectedTypeVal))
-                        throw new TypeCheckException(mismatchMessage);
+                        ThrowMismatch(mismatchMessage, argIndex);
                     return;
                 }
 
@@ -804,7 +827,7 @@ internal sealed partial class ValueChecker
                     if (TryLookupCachedInfer(term, envId, subId, checkMode: true, out uint cachedLamType))
                     {
                         if (cachedLamType != expectedTypeVal && !IsDefEq(cachedLamType, expectedTypeVal))
-                            throw new TypeCheckException(mismatchMessage);
+                            ThrowMismatch(mismatchMessage, argIndex);
                         return;
                     }
 
@@ -816,7 +839,7 @@ internal sealed partial class ValueChecker
                         uint domVal = Eval(domExpr, envId, subId);
                         uint expDom = ForallDomain(expW);
                         if (domVal != expDom && !IsDefEq(domVal, expDom))
-                            throw new TypeCheckException(mismatchMessage);
+                            ThrowMismatch(mismatchMessage, argIndex);
 
                         uint loc = _store.GetOrCreateCanonicalLocal(_depth++, domVal);
                         expectedTypeVal = InstForall(expW, loc);
@@ -844,7 +867,7 @@ internal sealed partial class ValueChecker
                 }
 
                 if (!equal)
-                    throw new TypeCheckException(mismatchMessage);
+                    ThrowMismatch(mismatchMessage, argIndex);
                 return;
             }
         }
@@ -922,7 +945,7 @@ internal sealed partial class ValueChecker
                 ConstantInfo info = RequireConstant(new NameId((int)n.A));
                 if (_store.LevelListLen[n.B] != info.LevelParams.Length)
                     throw new TypeCheckException(
-                        $"Constant #{info.Name.Value} expects {info.LevelParams.Length} universe level(s), got {_store.LevelListLen[n.B]}.");
+                        $"Constant #{info.Name.Value} takes {info.LevelParams.Length} universe parameters, given {_store.LevelListLen[n.B]}.");
                 return GetConstType(info, n.B);
             }
 
@@ -980,7 +1003,7 @@ internal sealed partial class ValueChecker
                 {
                     headType = Whnf(headType);
                     if (!IsForallKind(_store.Nodes[headType].Kind))
-                        throw new TypeCheckException("Application of a non-function.");
+                        throw new TypeCheckException($"Applied a term of non-function type at argument {i}.");
                     headType = InstForall(headType, _store.SpinePool[spineStart + i]);
                 }
                 return headType;
@@ -1051,7 +1074,7 @@ internal sealed partial class ValueChecker
 
     private uint InferProj(NameId structName, uint fieldIdx, ExprId targetExpr, uint envId, uint subId, bool checkMode)
     {
-        _ = FindConstant(structName);
+        RequireConstant(structName);
         uint targetType = Whnf(Infer(targetExpr, envId, subId, checkMode));
         uint targetVal = Eval(targetExpr, envId, subId);
         return ProjType(structName, fieldIdx, targetVal, targetType);
@@ -1059,6 +1082,7 @@ internal sealed partial class ValueChecker
 
     private uint ProjType(NameId structName, uint fieldIdx, uint targetVal, uint targetType)
     {
+        RequireConstant(structName);
         ref readonly ValNode tn = ref _store.Nodes[targetType];
         uint head;
         int spineStart = 0;
@@ -1082,11 +1106,11 @@ internal sealed partial class ValueChecker
         if (hn.Kind != ValKind.NeuConst || new NameId((int)hn.A) != structName)
             throw new TypeCheckException($"projection expects a value of the structure it names (#{structName.Value})");
 
-        if (!_owner.TryStructureConstructor(structName, out NameId ctorName))
+        if (!TryVisibleStructureConstructor(structName, out NameId ctorName))
             throw new TypeCheckException($"#{structName.Value} is not a single-constructor type and has no projections");
 
         ConstantInfo ctor = RequireConstant(ctorName);
-        ConstructorMeta meta = _owner.FindConstructor(ctorName)
+        ConstructorMeta meta = FindVisibleConstructor(ctorName)
             ?? throw new TypeCheckException($"#{structName.Value} is not a single-constructor type and has no projections");
 
         if (spineLen < (int)meta.NumParams)

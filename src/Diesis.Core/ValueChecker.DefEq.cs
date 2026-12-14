@@ -225,7 +225,7 @@ internal sealed partial class ValueChecker
                 return _store.LevelListLen[hn.B] == info.LevelParams.Length;
             if (info.Kind == ConstantKind.Recursor)
             {
-                RecursorMeta? rec = _owner.FindRecursor(info.Name);
+                RecursorMeta? rec = FindVisibleRecursor(info.Name);
                 if (rec is null) return false;
                 ulong pmask = ProofArgumentMaskOf(info.Name);
                 if ((uint)rec.MajorPosition < 64 && ((pmask >> rec.MajorPosition) & 1UL) != 0)
@@ -671,9 +671,9 @@ internal sealed partial class ValueChecker
         ref readonly ValNode nh = ref _store.Nodes[head];
         if (nh.Kind != ValKind.NeuConst) return false;
 
-        ConstructorMeta? meta = _owner.FindConstructor(new NameId((int)nh.A));
+        ConstructorMeta? meta = FindVisibleConstructor(new NameId((int)nh.A));
         if (meta is null || (uint)spineLen != meta.NumParams + meta.NumFields) return false;
-        if (!_owner.TryEtaStructureConstructor(meta.InductiveName, out NameId sole) || sole != meta.Name)
+        if (!TryVisibleEtaStructureConstructor(meta.InductiveName, out NameId sole) || sole != meta.Name)
             return false;
 
         try
@@ -713,8 +713,8 @@ internal sealed partial class ValueChecker
         ref readonly ValNode nh = ref _store.Nodes[head];
         if (nh.Kind != ValKind.NeuConst) return false;
 
-        if (!_owner.TryEtaStructureConstructor(new NameId((int)nh.A), out NameId sole)) return false;
-        ConstructorMeta? meta = _owner.FindConstructor(sole);
+        if (!TryVisibleEtaStructureConstructor(new NameId((int)nh.A), out NameId sole)) return false;
+        ConstructorMeta? meta = FindVisibleConstructor(sole);
         if (meta is null || meta.NumFields != 0) return false;
 
         uint yType;

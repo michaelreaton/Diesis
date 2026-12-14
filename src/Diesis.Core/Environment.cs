@@ -129,6 +129,7 @@ public sealed class Env
     /// one, every later constant this one or a greater.
     /// </summary>
     internal int NextOrder => _nextOrder;
+    internal long Withdrawals { get; private set; }
     private bool _frozen;
 
     /// <summary>
@@ -267,7 +268,11 @@ public sealed class Env
         {
             removed = _sparse.Remove(raw);
         }
-        if (removed) _count--;
+        if (removed)
+        {
+            _count--;
+            Withdrawals++;
+        }
         _axiomClosureCache.Clear();
     }
 

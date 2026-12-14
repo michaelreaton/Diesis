@@ -44,6 +44,8 @@ internal sealed partial class ValueChecker
     // Session state
     private int _lastOrder = -1;
     private uint _lastBuiltinsMask = uint.MaxValue;
+    private long _lastWithdrawals = -1;
+    private int _lastArenaEpoch = -1;
     private bool _absentRead;
     private bool _sessionDirty = true;
 
@@ -55,6 +57,8 @@ internal sealed partial class ValueChecker
     private IResourceBudget? _resourceBudget;
     private long _fuel;
     private long _fuelBurned;
+    private long _traverseSteps;
+    private long _maxTraverseSteps = TypeChecker.NoLimit;
     private long _earlyStepsSpent;
     private long _earlyDeadline = long.MaxValue;
     private bool _eagerReduce;
@@ -109,6 +113,7 @@ internal sealed partial class ValueChecker
 
     // Counters forwarded to owner for reporting
     public long FuelBurned => _fuelBurned;
+    public long TraverseStepsThisDeclaration => _traverseSteps;
     public long ProofIrrelevanceChecks { get; private set; }
     public long SameHeadArgumentChecks { get; private set; }
     public long SameHeadArgumentsEqual { get; private set; }
@@ -124,13 +129,19 @@ internal sealed partial class ValueChecker
         private EarlyAbandoned() : base("Early argument comparison abandoned.") { }
     }
 
-    public ValueChecker(TypeChecker owner, Env env, ExprArena arena, LevelArena levels, ValueStore? reuseStore = null)
+    public ValueChecker(
+        TypeChecker owner,
+        Env env,
+        ExprArena arena,
+        LevelArena levels,
+        ValueStore? reuseStore = null,
+        int maxValues = 0)
     {
         _owner = owner;
         _env = env;
         _a = arena;
         _lv = levels;
-        _store = reuseStore ?? new ValueStore();
+        _store = reuseStore ?? new ValueStore(maxValues: maxValues);
         _levelStep = Burn;
     }
 
@@ -189,7 +200,7 @@ internal sealed partial class ValueChecker
         NameId natName,
         NameId stringName)
     {
-        PrepareSession(order, builtinsMask, nat, str, natName, stringName);
+        PrepareSession(order, visibleBelow, builtinsMask, nat, str, natName, stringName);
 
         _visibleBelow = visibleBelow;
         _checkState = checkState;
@@ -197,6 +208,8 @@ internal sealed partial class ValueChecker
         _cancellation = cancellation;
         _resourceBudget = resourceBudget;
         _fuel = _owner.FuelPerDeclaration;
+        _traverseSteps = 0;
+        _maxTraverseSteps = _owner.MaxTraverseStepsPerDeclaration;
         _earlyStepsSpent = 0;
         _earlyDeadline = long.MaxValue;
         _eagerReduce = false;
@@ -213,6 +226,9 @@ internal sealed partial class ValueChecker
         bool ok = false;
         try
         {
+            if (!_a.HasInternRoom)
+                throw _a.CreateArenaCapacityException();
+
             LevelId typeLevel = EnsureSort(type, ValueStore.EmptyEnv, ValueStore.EmptySub, checkMode: true);
             if (kind == ConstantKind.Theorem && !_lv.IsZero(_lv.Normalize(typeLevel, _levelStep)))
                 throw new TypeCheckException($"The type of theorem #{name.Value} is not a proposition.");
@@ -230,6 +246,7 @@ internal sealed partial class ValueChecker
                     ref readonly Node vn = ref _a[curV];
                     ref readonly Node tn = ref _a[curT];
                     if (vn.Tag != ExprKind.Lam || tn.Tag != ExprKind.ForallE) break;
+                    CountTraverse();
 
                     ExprId lamDom = new ExprId(vn.A);
                     ExprId piDom = new ExprId(tn.A);
@@ -281,15 +298,30 @@ internal sealed partial class ValueChecker
             {
                 _lastOrder = order;
                 _lastBuiltinsMask = builtinsMask;
+                _lastArenaEpoch = _a.Epoch;
             }
         }
     }
 
     private void PrepareSession(
-        int order, uint builtinsMask, NatOps? nat, StringOps? str, NameId natName, NameId stringName)
+        int order, int visibleBelow, uint builtinsMask, NatOps? nat, StringOps? str, NameId natName, NameId stringName)
     {
+        long withdrawals = _env.Withdrawals;
+        if (withdrawals != _lastWithdrawals)
+        {
+            Array.Clear(_notProofState);
+            Array.Clear(_proofArgMaskKnown);
+            _sessionDirty = true;
+            _lastWithdrawals = withdrawals;
+        }
+
+        // On the main arena, any rollback may reuse ExprIds for new terms, so cached ExprId keys
+        // cannot survive a rollback. On a fork, the value checker only reads frozen parent nodes.
+        bool arenaEpochOk = visibleBelow != int.MaxValue || _a.Epoch == _lastArenaEpoch;
+
         bool canContinue = SessionValueBudget > 0
             && !_sessionDirty
+            && arenaEpochOk
             && order > _lastOrder
             && builtinsMask == _lastBuiltinsMask
             && _store.ValueCount < SessionValueBudget
@@ -310,6 +342,7 @@ internal sealed partial class ValueChecker
             _sessionDirty = false;
             _lastOrder = -1;
             _lastBuiltinsMask = builtinsMask;
+            _lastArenaEpoch = _a.Epoch;
             if (SessionValueBudget > 0) RunsOfDeclarations++;
         }
         else
@@ -325,6 +358,18 @@ internal sealed partial class ValueChecker
     }
 
     // ---- burn / stack / budget / cancellation ----------------------------
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void CountTraverse()
+    {
+        if (++_traverseSteps > _maxTraverseSteps)
+            ThrowTraverseCeiling();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ThrowTraverseCeiling()
+        => throw new BudgetExceededException(
+            $"The type checker reached the traversal ceiling set for this run, {_maxTraverseSteps:N0} nodes.");
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Burn()
@@ -347,6 +392,9 @@ internal sealed partial class ValueChecker
 
         if (_fuelBurned > _earlyDeadline)
             throw EarlyAbandoned.Instance;
+
+        if (++_traverseSteps > _maxTraverseSteps)
+            ThrowTraverseCeiling();
     }
 
     // ---- constant lookup & visibility ------------------------------------
@@ -372,6 +420,62 @@ internal sealed partial class ValueChecker
     private ConstantInfo RequireConstant(NameId name)
         => FindConstant(name) ?? throw new TypeCheckException($"Unknown constant #{name.Value}.");
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ConstructorMeta? FindVisibleConstructor(NameId ctorName)
+    {
+        if (FindConstant(ctorName) is null) return null;
+        ConstructorMeta? meta = _owner.FindConstructor(ctorName);
+        if (meta is null || FindConstant(meta.InductiveName) is null) return null;
+        return meta;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private RecursorMeta? FindVisibleRecursor(NameId recName)
+    {
+        if (FindConstant(recName) is null) return null;
+        RecursorMeta? meta = _owner.FindRecursor(recName);
+        if (meta is null || FindConstant(meta.InductiveName) is null) return null;
+        return meta;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryVisibleStructureConstructor(NameId inductiveName, out NameId ctorName)
+    {
+        if (FindConstant(inductiveName) is null
+            || !_owner.TryStructureConstructor(inductiveName, out ctorName)
+            || FindConstant(ctorName) is null)
+        {
+            ctorName = default;
+            return false;
+        }
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryVisibleEtaStructureConstructor(NameId inductiveName, out NameId ctorName)
+    {
+        if (FindConstant(inductiveName) is null
+            || !_owner.TryEtaStructureConstructor(inductiveName, out ctorName)
+            || FindConstant(ctorName) is null)
+        {
+            ctorName = default;
+            return false;
+        }
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private (int Major, int Function) VisibleQuotPositions(NameId name)
+    {
+        (int major, int fun) = _owner.QuotPositions(name);
+        if (major < 0 || FindConstant(name) is null) return (-1, -1);
+        return (major, fun);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool IsVisibleQuotMk(NameId name)
+        => _owner.IsQuotMk(name) && FindConstant(name) is not null;
+
     // ---- universe parameter checking & set admission ---------------------
 
     private static void CheckNoDuplicateLevelParams(NameId[] levelParams)
@@ -379,7 +483,7 @@ internal sealed partial class ValueChecker
         for (int i = 0; i < levelParams.Length; i++)
             for (int j = i + 1; j < levelParams.Length; j++)
                 if (levelParams[i] == levelParams[j])
-                    throw new TypeCheckException($"Duplicate universe parameter #{levelParams[i].Value}.");
+                    throw new TypeCheckException("Duplicate universe parameter.");
     }
 
     private uint InternUParamSet(NameId[] levelParams)
@@ -433,7 +537,7 @@ internal sealed partial class ValueChecker
     {
         LevelTraits flags = _lv.Flags(level);
         if ((flags & LevelTraits.HasMVar) != 0)
-            throw new TypeCheckException("Universe metavariables cannot appear in a declaration.");
+            throw new TypeCheckException("A universe metavariable reached the kernel.");
         if ((flags & LevelTraits.HasParam) == 0) return;
         CheckLevelDeclaredCore(level);
     }
@@ -460,10 +564,10 @@ internal sealed partial class ValueChecker
                     NameId[] declared = _currentLevelParams;
                     for (int i = 0; i < declared.Length; i++)
                         if (declared[i] == p) return;
-                    throw new TypeCheckException($"Undeclared universe parameter #{p.Value}.");
+                    throw new TypeCheckException($"Reference to undeclared universe parameter #{p.Value}.");
                 }
                 case LevelKind.MVar:
-                    throw new TypeCheckException("Universe metavariables cannot appear in a declaration.");
+                    throw new TypeCheckException("A universe metavariable reached the kernel.");
                 default:
                     return;
             }
@@ -547,12 +651,12 @@ internal sealed partial class ValueChecker
 
     private ulong ProofArgumentMaskOf(NameId name)
     {
+        ConstantInfo? c = FindConstant(name);
+        if (c is null) return 0;
+
         int raw = name.Value;
         if ((uint)raw < (uint)_proofArgMaskKnown.Length && _proofArgMaskKnown[raw] != 0)
             return _proofArgMasks[raw];
-
-        ConstantInfo? c = FindConstant(name);
-        if (c is null) return 0;
 
         ulong mask = _owner.ProofArgumentMask(c.Type);
         if (raw >= 0 && raw < (1 << 24))
@@ -676,6 +780,9 @@ internal sealed partial class ValueChecker
 
     private bool ConstStaticallyNotProof(NameId name, int argCount)
     {
+        ConstantInfo? c = FindConstant(name);
+        if (c is null) return false;
+
         int raw = name.Value;
         if ((uint)raw < (uint)_notProofState.Length)
         {
@@ -683,9 +790,6 @@ internal sealed partial class ValueChecker
             if (st == 1) return argCount <= _notProofArity[raw];
             if (st == 2) return false;
         }
-
-        ConstantInfo? c = FindConstant(name);
-        if (c is null) return false;
 
         bool notProof = ComputeConstStaticallyNotProof(c, out short maxArity);
         if (raw >= 0 && raw < (1 << 24))

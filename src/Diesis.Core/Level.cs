@@ -52,7 +52,9 @@ public sealed class LevelArena
     private readonly record struct Key(LevelKind Kind, int A, int B);
 
     private const int ForkBit = 1 << 30;
+    internal const int MaxLevelsPerSpace = ForkBit;
 
+    private readonly int _maxLevels;
     private readonly List<LNode> _nodes = new();
     private readonly Dictionary<Key, LevelId> _intern = new();
     private readonly Dictionary<int, LevelId> _normalCache = new();
@@ -100,14 +102,21 @@ public sealed class LevelArena
 
     public static readonly LevelId Zero = new(0);
 
-    public LevelArena()
+    public LevelArena() : this(MaxLevelsPerSpace) { }
+
+    internal LevelArena(int maxLevels)
     {
+        if (maxLevels is < 2 or > MaxLevelsPerSpace)
+            throw new ArgumentOutOfRangeException(nameof(maxLevels), maxLevels,
+                $"Level capacity must be in 2..{MaxLevelsPerSpace}.");
+        _maxLevels = maxLevels;
         _nodes.Add(new LNode(LevelKind.Zero, LevelTraits.None, 0, 0));
         _intern.Add(new Key(LevelKind.Zero, 0, 0), Zero);
     }
 
-    private LevelArena(LevelArena source, bool fork, bool useForkBit = false)
+    private LevelArena(LevelArena source, bool fork, bool useForkBit = false, int? maxLevels = null)
     {
+        _maxLevels = maxLevels ?? source._maxLevels;
         if (fork)
         {
             _baseNodes = source._nodes;
@@ -124,8 +133,9 @@ public sealed class LevelArena
         }
     }
 
-    private LevelArena(LevelArena source, LevelArena spent)
+    private LevelArena(LevelArena source, LevelArena spent, int? maxLevels = null)
     {
+        _maxLevels = maxLevels ?? source._maxLevels;
         _baseNodes = source._nodes;
         _forkBase = source._nodes.Count;
         _useForkBit = true;
@@ -185,6 +195,17 @@ public sealed class LevelArena
     /// uniqueness across parent and fork ids so <c>ValueStore</c> can survive across rounds.
     /// </summary>
     public LevelArena ForkReusable(LevelArena? spent = null)
+        => ForkReusableCore(spent, _maxLevels);
+
+    internal LevelArena ForkReusable(LevelArena? spent, int maxForkLevels)
+    {
+        if (maxForkLevels is < 1 or > MaxLevelsPerSpace)
+            throw new ArgumentOutOfRangeException(nameof(maxForkLevels), maxForkLevels,
+                $"Fork level capacity must be in 1..{MaxLevelsPerSpace}.");
+        return ForkReusableCore(spent, maxForkLevels);
+    }
+
+    private LevelArena ForkReusableCore(LevelArena? spent, int maxForkLevels)
     {
         if (!_frozen)
             throw new InvalidOperationException("Only a frozen level arena can be forked.");
@@ -197,14 +218,14 @@ public sealed class LevelArena
             {
                 throw new ArgumentException("Only an unspent reusable fork of this level arena can be reused.", nameof(spent));
             }
-            if (spent._nodes.Count >= ForkBit || HasParentOverlap(spent))
+            if (spent._nodes.Count >= maxForkLevels || HasParentOverlap(spent))
             {
                 spent._spent = true;
-                return new(this, fork: true, useForkBit: true);
+                return new(this, fork: true, useForkBit: true, maxLevels: maxForkLevels);
             }
-            return new(this, spent);
+            return new(this, spent, maxLevels: maxForkLevels);
         }
-        return new(this, fork: true, useForkBit: true);
+        return new(this, fork: true, useForkBit: true, maxLevels: maxForkLevels);
     }
 
     /// <summary>
@@ -347,6 +368,26 @@ public sealed class LevelArena
         RequireWritable();
         if (_spent)
             throw new InvalidOperationException("A spent forked level arena cannot be written to.");
+
+        if (_baseIntern is not null)
+        {
+            if (_useForkBit)
+            {
+                if (_nodes.Count >= _maxLevels)
+                    throw new BudgetExceededException(
+                        $"The forked level arena reached its capacity of {_maxLevels:N0} fork-local levels.");
+            }
+            else if (_nodes.Count >= _maxLevels || (long)_forkBase + _nodes.Count >= int.MaxValue)
+            {
+                throw new BudgetExceededException(
+                    $"The forked level arena reached its capacity of {_maxLevels:N0} levels.");
+            }
+        }
+        else if (_nodes.Count >= _maxLevels)
+        {
+            throw new BudgetExceededException(
+                $"The level arena reached its capacity of {_maxLevels:N0} levels.");
+        }
 
         // Levels are built bottom-up, so a node's flags are the union of its children's,
         // already computed. No traversal is ever needed.

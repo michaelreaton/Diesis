@@ -415,9 +415,13 @@ public sealed partial class TypeChecker
     {
         _fuel = fuel;
         _traverseBase = Subst.TraverseSteps;
+        _valueTraverseSteps = 0;
+        _lastUsedValueChecker = false;
     }
 
     private long _traverseBase;
+    private long _valueTraverseSteps;
+    private bool _lastUsedValueChecker;
 
     /// <summary>Traversal node-visits attributable to the declaration being checked.</summary>
     /// <remarks>
@@ -426,7 +430,7 @@ public sealed partial class TypeChecker
     /// orders of magnitude. This exposes the true figure so a work-aware limit can be set from
     /// the measured distribution rather than guessed at.
     /// </remarks>
-    public long TraverseStepsThisDeclaration => Subst.TraverseSteps - _traverseBase;
+    public long TraverseStepsThisDeclaration => _lastUsedValueChecker ? _valueTraverseSteps : Subst.TraverseSteps - _traverseBase;
 
     /// <summary>The most traversal work any single <i>accepted</i> declaration needed.</summary>
     public long MaxTraverseStepsAccepted { get; private set; }
@@ -1912,10 +1916,19 @@ public sealed partial class TypeChecker
     /// </summary>
     public int ValueSessionBudget { get; set; } = ValueChecker.DefaultSessionValueBudget;
 
+    /// <summary>
+    /// Optional value-store capacity bound for tests exercising out-of-budget store exhaustion.
+    /// Zero means <see cref="ValueStore.DefaultMaxValues"/>.
+    /// </summary>
+    internal int ValueStoreMaxValuesForTesting { get; set; }
+
     private ValueChecker GetValueChecker()
     {
         if (_valueChecker is null)
-            _valueChecker = new ValueChecker(this, _env, _a, _lv) { SessionValueBudget = ValueSessionBudget };
+            _valueChecker = new ValueChecker(this, _env, _a, _lv, maxValues: ValueStoreMaxValuesForTesting)
+            {
+                SessionValueBudget = ValueSessionBudget,
+            };
         else
             _valueChecker.SessionValueBudget = ValueSessionBudget;
         return _valueChecker;
@@ -1969,6 +1982,10 @@ public sealed partial class TypeChecker
             }
             finally
             {
+                _earlyStepsSpent = 0;
+                EmptySet(ref _argumentFailures);
+                _valueTraverseSteps = vc.TraverseStepsThisDeclaration;
+                _lastUsedValueChecker = true;
                 FuelBurned += vc.FuelBurned - prevFuel;
                 ProofIrrelevanceChecks += vc.ProofIrrelevanceChecks - prevPi;
                 SameHeadArgumentChecks += vc.SameHeadArgumentChecks - prevShc;
@@ -1983,6 +2000,7 @@ public sealed partial class TypeChecker
             var vcInfo = new ConstantInfo(kind, name, levelParams, type, value, reducibility, vcHeight);
             _env.Add(vcInfo);
             InvalidateEnvironmentCaches();
+            RecordAcceptedWork(name);
             return vcInfo;
         }
 

@@ -65,7 +65,7 @@ internal sealed partial class ValueChecker
                 int start = (int)n.A;
                 int rem = needed - idx;
                 if (rem > avail)
-                    throw new TypeCheckException($"Loose bound variable #{idx + avail}.");
+                    throw new TypeCheckException($"Loose bound variable #{idx + avail} reached inference; the term is not closed.");
                 for (int k = 0; k < rem; k++)
                 {
                     if (((mask >> (idx + k)) & 1u) != 0)
@@ -97,7 +97,7 @@ internal sealed partial class ValueChecker
         uint loose = _a.LooseBVars(expr);
         if (loose == 0) return ValueStore.EmptyEnv;
         if (loose > (uint)n)
-            throw new TypeCheckException($"Loose bound variable #{n}.");
+            throw new TypeCheckException($"Loose bound variable #{n} reached inference; the term is not closed.");
 
         uint support = _a.SupportMask(expr);
         bool wide = (support & ExprArena.SupportWideBit) != 0 || loose > 31;
@@ -300,6 +300,7 @@ internal sealed partial class ValueChecker
     /// </summary>
     private uint EvalRev(ExprId expr, ReadOnlySpan<uint> revEnv, uint subId, uint revEpoch)
     {
+        CountTraverse();
         ref readonly Node node = ref _a[expr];
         if (node.LooseBVars == 0)
             return Eval(expr, ValueStore.EmptyEnv, subId);
@@ -310,7 +311,7 @@ internal sealed partial class ValueChecker
             {
                 uint idx = node.A;
                 if (idx >= (uint)revEnv.Length)
-                    throw new TypeCheckException($"Loose bound variable #{idx}.");
+                    throw new TypeCheckException($"Loose bound variable #{idx} reached inference; the term is not closed.");
                 return revEnv[revEnv.Length - 1 - (int)idx];
             }
 
@@ -523,6 +524,7 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint Eval(ExprId expr, uint envId, uint subId)
     {
+        CountTraverse();
         ref readonly Node node = ref _a[expr];
         switch (node.Tag)
         {

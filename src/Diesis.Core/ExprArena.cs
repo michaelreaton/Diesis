@@ -1704,6 +1704,10 @@ public sealed class ExprArena
     /// </summary>
     internal static bool InternHasRoom(int count, int slots) => count < slots - 1;
 
+    internal bool HasInternRoom => InternHasRoom(_internCount + _scratchCount, _maxInternSlots);
+
+    internal ArenaCapacityException CreateArenaCapacityException() => InternTableFull();
+
     private ArenaCapacityException InternTableFull()
         => new(
             $"The term arena holds {_internCount:N0} distinct terms and its hash-consing table cannot grow past " +

@@ -493,6 +493,8 @@ public sealed partial class TypeChecker
             }
             finally
             {
+                _valueTraverseSteps = vc.TraverseStepsThisDeclaration;
+                _lastUsedValueChecker = true;
                 FuelBurned += vc.FuelBurned - prevFuel;
                 ProofIrrelevanceChecks += vc.ProofIrrelevanceChecks - prevPi;
                 SameHeadArgumentChecks += vc.SameHeadArgumentChecks - prevShc;
@@ -502,6 +504,7 @@ public sealed partial class TypeChecker
                 RunsOfDeclarations += vc.RunsOfDeclarations - prevRuns;
                 DeclarationsContinuingARun += vc.DeclarationsContinuingARun - prevCont;
             }
+            RecordAcceptedWork(info.Name);
             return;
         }
 
