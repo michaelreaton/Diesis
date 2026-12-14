@@ -461,6 +461,9 @@ internal sealed class DiffWorld
     private void Axiom(string name, Tm type)
         => Tc.AddDeclaration(ConstantKind.Axiom, Name(name), [], Compile(type), null);
 
+    private void Axiom(string name, string[] levelParams, Tm type)
+        => Tc.AddDeclaration(ConstantKind.Axiom, Name(name), NamesOf(levelParams), Compile(type), null);
+
     private void Define(string name, string[] levelParams, Tm type, Tm value)
         => Tc.AddDeclaration(ConstantKind.Definition, Name(name), NamesOf(levelParams), Compile(type), Compile(value));
 
@@ -516,6 +519,7 @@ internal sealed class DiffWorld
         Axiom("pa2", Tm.Ap(Tm.C("P"), Tm.C("a0")));
 
         Inductive("One", none, type, 0, 0, ("One.unit", Tm.C("One")));
+        Inductive("One2", none, type, 0, 0, ("One2.unit", Tm.C("One2")));
         Inductive("True", none, prop, 0, 0, ("True.intro", Tm.C("True")));
         Inductive("And", none, b.Arrow(prop, b.Arrow(prop, prop)), 2, 0,
             ("And.intro", b.Pi(prop, p => b.Pi(prop, q =>
@@ -626,6 +630,11 @@ internal sealed class DiffWorld
         Define("p0", none, PairOf(one, one, nat, a), Tm.Ap(Tm.C("Pair.mk", one, one), nat, a, Tm.N(3), Tm.C("a0")));
         Axiom("pr", PairOf(one, one, nat, a));
         Axiom("un", Tm.C("One"));
+        Axiom("un2", Tm.C("One2"));
+        Axiom("UTag", justU, type);
+        Axiom("UFn", justU, b.Arrow(nat, type));
+        Define("UDef", justU, b.Arrow(nat, type), b.Lam(nat, n => Tm.Ap(Tm.C("UFn", u), n)));
+        Inductive("UBox", justU, type, 0, 0, ("UBox.mk", b.Arrow(Tm.C("UTag", u), Tm.C("UBox", u))));
         Axiom("hEq", Tm.Ap(Tm.C("Eq", one), a, Tm.C("a0"), Tm.C("a1")));
         Tc.AddDeclaration(ConstantKind.Theorem, Name("twoIsTwo"), [],
             Compile(Tm.Ap(Tm.C("Eq", one), nat, Tm.C("d3"), Tm.N(2))),
@@ -1963,8 +1972,55 @@ internal sealed class DiffGen
     public (Tm Left, Tm Right, bool? Equal) RulePair()
     {
         bool applies = _rng.Chance(65);
-        switch (_rng.Next(9))
+        switch (_rng.Next(11))
         {
+            case 9:
+            {
+                // Inhabitants of two different types where at least one is a unit-like structure.
+                if (_rng.Chance(40))
+                {
+                    return _rng.Next(3) switch
+                    {
+                        0 => (Tm.C("un"), Tm.C("un2"), false),
+                        1 => (Tm.C("One.unit"), Tm.C("One2.unit"), false),
+                        _ => (Tm.C("un"), Tm.N(0), false),
+                    };
+                }
+                (Tm first, Tm second) = _rng.Next(4) switch
+                {
+                    0 => (Tm.C("One"), Tm.C("One2")),
+                    1 => (Tm.C("One2"), Tm.C("One")),
+                    2 => (Tm.C("One"), Tm.C("Nat")),
+                    _ => (Tm.C("One"), Tm.C("A")),
+                };
+                return (
+                    Lam(first, null, x => Lam(second, null, _ => x)),
+                    Lam(first, null, _ => Lam(second, null, y => y)),
+                    false);
+            }
+            case 10:
+            {
+                // Universe-polymorphic constants at equal or differing universe arguments:
+                // stuck constant, applied stuck head, regular definition, and projection.
+                Lv[] pool = _levelParams.Length >= 2
+                    ? [Lv.L0, Lv.L1, Lv.P(_levelParams[0]), Lv.P(_levelParams[1]), Lv.S(Lv.P(_levelParams[0])), Lv.M(Lv.P(_levelParams[0]), Lv.L1)]
+                    : [Lv.L0, Lv.L1, Lv.L2];
+                Lv l1 = _rng.Pick(pool);
+                Lv l2 = applies ? l1 : _rng.Pick(pool);
+                if (!applies && l1 == l2) l2 = Lv.S(l1);
+                bool? expected = l1 == l2 ? true : null;
+                Tm arg = NatExpr(_rng.Next(3), 1);
+                return _rng.Next(4) switch
+                {
+                    0 => (Tm.C("UTag", l1), Tm.C("UTag", l2), expected),
+                    1 => (Tm.Ap(Tm.C("UFn", l1), arg), Tm.Ap(Tm.C("UFn", l2), arg), expected),
+                    2 => (Tm.Ap(Tm.C("UDef", l1), arg), Tm.Ap(Tm.C("UDef", l2), arg), expected),
+                    _ => (
+                        Lam(Tm.C("UBox", l1), null, x => new Tm.Proj("UBox", 0, x)),
+                        Lam(Tm.C("UBox", l2), null, y => new Tm.Proj("UBox", 0, y)),
+                        expected),
+                };
+            }
             case 8:
             {
                 // Proofs of two propositions that are not the same one. Proof irrelevance is
@@ -2181,6 +2237,38 @@ internal sealed class DiffGen
                 // theorem, and what it states is not a proposition.
                 kind = ConstantKind.Theorem;
                 mutation = "declared a theorem, whatever its type is";
+            }
+            else if (_rng.Chance(14))
+            {
+                // Universe-polymorphic equality mismatch through a declaration: stuck constant,
+                // applied head, lazy-unfold same-definition, or projection.
+                Lv l1 = _levelParams.Length > 0 ? Lv.P(_levelParams[0]) : Lv.L0;
+                Lv l2 = _levelParams.Length > 1 && _rng.Chance(50) ? Lv.P(_levelParams[1]) : Lv.S(l1);
+                Tm type0 = new Tm.Sort(Lv.L1);
+                int which = _rng.Next(4);
+                if (which == 3)
+                {
+                    int bId = _next++;
+                    type = new Tm.Pi(bId, Tm.C("UBox", l1), Tm.C("UTag", l2));
+                    value = new Tm.Lam(bId, Tm.C("UBox", l1), new Tm.Proj("UBox", 0, new Tm.Var(bId)));
+                    kind = ConstantKind.Definition;
+                    reducibility = ReducibilityKind.Regular;
+                    mutation = $"projection of UBox.{{{l1.Render()}}} checked against UTag.{{{l2.Render()}}}";
+                }
+                else
+                {
+                    (Tm lhs, Tm rhs) = which switch
+                    {
+                        0 => (Tm.C("UTag", l1), Tm.C("UTag", l2)),
+                        1 => (Tm.Ap(Tm.C("UFn", l1), Tm.N(0)), Tm.Ap(Tm.C("UFn", l2), Tm.N(0))),
+                        _ => (Tm.Ap(Tm.C("UDef", l1), Tm.N(0)), Tm.Ap(Tm.C("UDef", l2), Tm.N(0))),
+                    };
+                    type = Tm.Ap(Tm.C("Eq", Lv.L2), type0, lhs, rhs);
+                    value = Tm.Ap(Tm.C("Eq.refl", Lv.L2), type0, lhs);
+                    kind = ConstantKind.Theorem;
+                    reducibility = ReducibilityKind.Opaque;
+                    mutation = $"universe argument mismatch {lhs.Render()} vs {rhs.Render()}";
+                }
             }
             else if (ordinary > 0 && _rng.Chance(30))
             {
