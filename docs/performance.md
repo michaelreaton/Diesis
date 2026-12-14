@@ -3382,3 +3382,273 @@ non-dependent binder domains in `InferApp`; and (3) diagnosing the 30–36 s
   `DIESIS_RUN_TERMS=0` (47.1 s CPU), `DIESIS_EARLY_ARGUMENT_STEPS=0` (31.1 s CPU).
 - Eight libraries: all 8 accepted with result lines identical to `corpus/y1/*.out`
   on both 1 CPU and 8 threads.
+
+## 14 December 2026 (continuation) — parity, wide-binder sharing, compact value store, and paired re-measurement
+
+### Correction to the previous section (`b282c01`)
+
+Independent simultaneous paired runs of `b282c01` (`bin-z45`) against the base
+`16235c9` (`bin-z43`, `z-final47.log`) measured smaller gains and larger memory
+regressions than the earlier section reported:
+
+- **Full Mathlib, 1 CPU**: `637.5 → 568.6 s` wall (`636.9 → 568.1 s` CPU,
+  `5,238 → 6,069 MiB`) and swapped `489.3 → 483.2 s` (`489.2 → 483.1 s` CPU,
+  `5,237 → 5,530 MiB`), i.e. **1.01–1.12×** rather than 1.15×.
+- **Full Mathlib, 8 threads**: `141.4 → 143.1 s` wall (`766.6 → 649.2 s` CPU,
+  `5,429 → 8,475 MiB`) and swapped `141.8 → 138.9 s` (`756.5 → 625.8 s` CPU,
+  `5,559 → 8,557 MiB`), with the check phase itself slower in wall time
+  (`100.6 → 121.9 s` and `101.2 → 118.0 s`) and **+3.0 GiB** peak RSS.
+- **Seven smaller libraries** (`b282c01` vs base): `con-leche` regressed
+  `72.0 → 97.8 s` CPU on 1 CPU (`804 → 2,551 MiB` 1T, `1,207 → 3,372 MiB` 8T)
+  and `reachability` blew up in peak RSS (`228 → 1,477 MiB` 1T,
+  `367 → 3,409 MiB` 8T).
+
+### Changes kept on top of `b282c01`
+
+1. **Visibility, ceilings, capacity, and message parity (`2027873`)**: gated
+   every dense metadata table and per-constant cache in `ValueChecker` behind
+   `FindConstant`, rejected absent/later projection structures up front in
+   `InferProj`, isolated negative `DefEq` entries per declaration via
+   `_declEpoch`, invalidated value sessions on `Env.Withdrawals` and
+   `ExprArena.Epoch`, enforced `DIESIS_WORK` (`MaxTraverseStepsPerDeclaration`)
+   and explicit capacity bounds (`BudgetExceededException` /
+   `ArenaCapacityException`) across `ValueStore`, `LevelArena` (`ForkBit`), and
+   `ValueChecker`, and aligned `TypeCheckException` messages with `TypeChecker`.
+2. **Default value kernel and dual-kernel test suite (`09dc3f1`)**: defaulted
+   `TypeChecker.UseValueChecker` to `true`, parameterized all verdict,
+   differential, built-in, gate, fingerprint, and manifest suites to run both
+   kernels in ordinary `dotnet test` (1,634 tests total), kept the 18
+   classic-internal tests on `UseValueChecker = false`, and fixed
+   `BuiltinsMaskAsOf(int.MaxValue)` to exclude unvalidated built-ins.
+3. **Classic kernel interned-load default and bulk-load audit (`7feed2d`)**:
+   defaulted `DIESIS_INTERN_LOAD` to `1` when `DIESIS_VALUE_CHECKER=0` (since
+   `perf/loop-unfolded-once` requires DAG sharing under classic `ExprArena`),
+   and documented bulk-load soundness in `docs/design.md`.
+4. **Wide-binder DAG sharing and lambda-argument inference (`7edc61c`)**:
+   computed exact wide-binder loose-bvar support (`_wideSupport`) for `bvar >= 11`
+   with sparse `EnvFrame` closures, inferred `Lam`/`LetE` arguments directly in
+   `InferApp` without redundant `CheckTerm(Lam)` re-traversals, replaced the
+   direct-mapped open-infer cache with an exact growable hash table
+   (`_inferCheckOpenExactSlots`), and reset `_depth = 0` on closed `Infer`
+   entries. This fixed both `colimitLimitToLimitColimit_surjective` (**35.8 s →
+   0.7 s**, 51× faster) and `ConLeche.Cached.reduceNatI._mutual.eq_def`
+   (**51.5 s → 8.4 s**).
+5. **Compact `ValueStore`, SOH trimming, and closed `Bool.true` offload
+   (`8ef1e5a`)**: shrank fixed per-worker direct-mapped caches from ~17.1 MiB to
+   ~2.7 MiB, replaced unbounded `NameId`/`LevelListId` arrays with fixed 4k–8k
+   hash caches, started and trimmed growable pools below the 85 KiB LOH
+   threshold with `GCSettings.LargeObjectHeapCompactionMode.CompactOnce` on
+   large spike trims (cutting Mathlib 8T LOH fragmentation from 1,334 MB to
+   4.4 MB), trimmed worker stores in `FinishFork()`, derived
+   `ValueSessionBudget` from `RunTerms / 8` (1T) and `ForkRunTerms / 4` (fork),
+   and symmetrically offloaded closed `Bool.true` reflection (both
+   `t = Bool.true` and `s = Bool.true` orientations) to
+   `TypeChecker.TryWhnfClosedIsConst` + immediate arena rollback only when a
+   closed `Bool.true` reduction exceeds `SessionValueBudget`.
+6. **Removal of guessed caps (`c2f73d8`)**: replaced `DecodeWorkers = min(jobs, 6)`
+   with `max(1, jobs - 1)`, replaced the 4,096-entry `_uparamSets` cap with an
+   unbounded `Dictionary<UParamSetKey, uint>`, replaced `1<<24` dense-table caps
+   on `_ctorDense`/`_recDense`/`_structDense` with sparse-density guards backed
+   by exact dictionaries, exposed `ExportReaderOptions.ReadChunkBytes` for
+   testing, and added overflow tests.
+7. **Strengthened visibility/session fault-injection tests and design docs
+   (`4ae2690`)**: exposed internal table-lookup helpers so every dense-table
+   and session-invalidation test catches its injected fault directly (13/13
+   caught in a scratch copy), and updated `docs/design.md`.
+
+### Full Mathlib paired results (`bin-z43` vs `bin-zk-final` = publish of `c2f73d8`)
+
+All pairs started simultaneously on pinned CPUs of one NUMA node under
+`MemoryMax=16G` (1 CPU: CPUs 18 vs 20 on Node 1; 8 threads: even vs odd CPUs
+`0..15` on Node 0; `/proc/<pid>/status` verified on every run), then repeated
+with the CPU sets exchanged. Every run accepted with result lines identical to
+`corpus/y1/mathlib.out` (0 diff lines).
+
+| Mode & order | Base wall / read / check / CPU s / peak MiB | Head wall / read / check / CPU s / peak MiB | Multiple (wall / check / CPU) |
+|---|---:|---:|---:|
+| 1 CPU, Order A (18 vs 20) | 805.87 / 118.5 / 686.4 / 717.22 / 5,232 | 670.12 / 73.6 / 595.4 / 603.14 / 4,415 | 1.20× / 1.15× / 1.19× (−817 MiB) |
+| 1 CPU, Order B (20 vs 18) | 733.87 / 99.8 / 633.1 / 687.75 / 5,238 | 614.37 / 63.5 / 549.3 / 580.89 / 4,382 | 1.19× / 1.15× / 1.18× (−856 MiB) |
+| **1 CPU, Combined** | **1,539.7 / 218.3 / 1,319.5 / 1,405.0** | **1,284.5 / 137.1 / 1,144.7 / 1,184.0** | **1.20× / 1.15× / 1.19× (−837 MiB)** |
+| 8 threads, Order A (even vs odd) | 220.31 / 58.4 / 160.9 / 824.56 / 5,560 | 164.87 / 35.7 / 127.8 / 658.21 / 5,373 | 1.34× / 1.26× / 1.25× (−187 MiB) |
+| 8 threads, Order B (odd vs even) | 181.11 / 50.7 / 129.5 / 810.92 / 5,407 | 139.85 / 26.1 / 112.3 / 645.14 / 5,312 | 1.30× / 1.15× / 1.26× (−95 MiB) |
+| **8 threads, Combined** | **401.4 / 109.1 / 290.4 / 1,635.5** | **304.7 / 61.8 / 240.1 / 1,303.3** | **1.32× / 1.21× / 1.25× (−141 MiB)** |
+
+On Mathlib, the continuation now beats the base in **wall time, check time,
+read time, CPU time, and peak RSS** on both 1 CPU and 8 threads (reversing the
+earlier 8-thread check-phase slowdown and +3.0 GiB memory regression). On 1
+CPU, `Subst.Traverse` steps fell 98.1% (3,034.7 M → 57.2 M) and intern probe
+steps fell 98.1% (1,767.3 M → 33.0 M). The slowest single declaration in all of
+Mathlib is `WeierstrassCurve.Affine.Point.sym2x_add_sub_eq_addSubMap_sym2x._proof_1_8`
+(1.9 s on 1 CPU vs 1.8 s base; 2.6 s / 1.8 s on 8 threads vs 2.3 s / 2.0 s
+base). Against the original 10× challenge, the achieved multiple is **1.20×** on
+1 CPU and **1.32×** on 8 threads.
+
+### Seven smaller libraries, paired (`bin-z43` vs `bin-zk-final`)
+
+Simultaneous pairs on pinned CPUs, both orders (1 CPU: CPUs 22 vs 24 on Node 1;
+8 threads: even vs odd CPUs `0..15` on Node 0). Every one of the 28 runs
+accepted with 0 diff lines against `corpus/y1/*.out`. Cells list `Order A / Order B`.
+
+#### One processor (1 CPU)
+
+| Library | Wall s, base → head (combined) | CPU s, base → head (combined) | Peak MiB, base → head (avg Δ) |
+|---|---:|---:|---:|
+| `init` | 64.1/49.0 → 50.7/42.6 (1.21×) | 51.1/46.6 → 43.8/39.5 (1.17×) | 422/421 → 354/356 (−67 MiB) |
+| `std` | 94.4/69.3 → 85.3/67.7 (1.07×) | 70.4/66.2 → 69.6/63.6 (1.03×) | 610/614 → 619/616 (+6 MiB) |
+| `cslib` | 295.3/246.2 → 263.3/205.3 (1.16×) | 266.9/242.8 → 226.0/201.9 (1.19×) | 2,063/2,068 → 1,814/1,765 (−276 MiB) |
+| `cedar` | 99.9/97.9 → 105.0/94.2 (0.99×) | 93.9/91.7 → 98.8/92.9 (0.97×) | 864/862 → 910/896 (+40 MiB) |
+| `con-leche` | 79.0/82.7 → 89.0/98.8 (0.86×) | 74.2/71.0 → 86.7/88.1 (0.83×) | 804/802 → 1,592/1,592 (+789 MiB) |
+| `navier-stokes-euler` | 172.2/157.7 → 169.9/168.3 (0.98×) | 158.6/141.8 → 158.9/152.9 (0.96×) | 1,551/1,549 → 1,336/1,331 (−217 MiB) |
+| `reachability` | 26.3/27.2 → 27.8/27.4 (0.97×) | 24.4/24.9 → 23.8/23.8 (1.03×) | 227/233 → 283/279 (+51 MiB) |
+
+#### Eight threads (`DIESIS_JOBS=8`)
+
+| Library | Wall s, base → head (combined) | CPU s, base → head (combined) | Peak MiB, base → head (avg Δ) |
+|---|---:|---:|---:|
+| `init` | 11.2/12.7 → 11.4/12.3 (1.01×) | 48.7/48.4 → 52.5/54.0 (0.91×) | 589/560 → 721/698 (+135 MiB) |
+| `std` | 16.1/17.5 → 15.4/16.9 (1.04×) | 69.3/73.1 → 73.2/74.1 (0.97×) | 931/867 → 1,042/1,031 (+137 MiB) |
+| `cslib` | 67.5/72.9 → 49.4/51.0 (1.40×) | 293.6/297.9 → 229.8/233.3 (1.28×) | 2,135/2,305 → 2,406/2,374 (+170 MiB) |
+| `cedar` | 24.0/31.7 → 26.0/29.1 (1.01×) | 98.5/103.5 → 107.3/107.7 (0.94×) | 1,288/1,253 → 1,280/1,374 (+57 MiB) |
+| `con-leche` | 23.1/25.7 → 25.6/33.7 (0.82×) | 83.3/84.4 → 107.7/106.8 (0.78×) | 1,261/1,233 → 2,110/2,185 (+900 MiB) |
+| `navier-stokes-euler` | 44.1/51.0 → 43.4/50.3 (1.01×) | 187.9/192.2 → 180.7/182.0 (1.05×) | 1,688/1,712 → 1,729/1,785 (+57 MiB) |
+| `reachability` | 16.9/18.2 → 15.0/16.3 (1.12×) | 31.2/32.0 → 26.3/27.6 (1.17×) | 407/398 → 471/498 (+82 MiB) |
+
+Memory drops compared to `b282c01` are large across the board (`reachability`
+8T `3,409 → 471–498 MiB`, 1T `1,477 → 279–283 MiB`; `con-leche` 8T
+`3,372 → 2,110–2,185 MiB`, 1T `2,551 → 1,592 MiB`; Mathlib 8T
+`8,557 → 5,312–5,373 MiB`, 1T `6,069 → 4,382–4,415 MiB`), and on 1 CPU Mathlib,
+`init`, `cslib`, and `navier-stokes-euler` all peak **below** the base.
+However, peak RSS still exceeds base on `con-leche` (+789 MiB 1T / +900 MiB 8T)
+and by +57 to +170 MiB on the remaining smaller libraries on 8 threads: on
+`con-leche`, `ConLeche.Cached.reduceNatI._mutual.eq_def` grows a single
+declaration's `ValueStore` working set inside one open-binder check (live GC
+heap at exit is lower than base — 608 vs 696 MB on 1T, 669 vs 979 MB on 8T —
+but the transient single-declaration peak sets Linux `VmHWM`), and on 8 threads
+eight concurrent worker `ValueStore` working sets plus Server GC heap segments
+add ~60–170 MiB on small exports whose loaded `ExprArena` is small.
+
+### Full 714,716-declaration Mathlib >2× slow-declaration audit
+
+Ran `bin-zk-audit` (`SlowDeclarationReporter` capacity raised to 1,000,000,
+`DIESIS_SLOW=100`, 8 threads simultaneous on Node 0) comparing `VC=1 IL=0`
+against `VC=0 IL=1` across all 714,716 declarations:
+
+- Overall: value kernel `159.64 s wall / 633.26 s CPU / 5,386 MiB` (470
+  declarations ≥ 100 ms) vs classic `218.65 s wall / 820.82 s CPU / 6,557 MiB`
+  (603 declarations ≥ 100 ms).
+- `CategoryTheory.Limits.colimitLimitToLimitColimit_surjective`: **35.8 s →
+  0.7 s** (1.17 M steps vs 0.85 M classic).
+- Remaining declarations ≥ 250 ms taking >2× classic: 73 total, of which the
+  vast majority are short inductive admissions (handled by classic `TypeChecker`)
+  or tiny declarations (112–6,000 steps) caught in a Server GC pause / core
+  preemption. Only 5 genuine >200k-step value-kernel declarations exceeded 2×
+  classic, all under 1.5 s: `goCache_Inv_of_Inv._mutual` (1.5 s vs 0.6 s, fewer
+  steps: 1.96 M vs 2.68 M), `exists_etale_completeOrthogonalIdempotents...`
+  (1.2 s vs 0.2 s, fewer steps: 0.74 M vs 1.16 M), `blastAdd.go_denote_eq._unary`
+  (0.8 s vs 0.1 s, fewer steps: 0.44 M vs 0.76 M),
+  `exists_etale_isIdempotentElem...` (0.8 s vs 0.2 s, fewer steps: 0.74 M vs
+  0.82 M), and `colimitLimitToLimitColimit_surjective` (0.7 s vs 0.1 s).
+
+### Dropped experiments (continuation pass)
+
+1. **`DIESIS_STRICT_SAME_HEAD=1` (dropping `NeuProj`/`Recursor` from
+   `SameDefinitionApplied`)**: `con-leche` regressed from 35.2 s to 43.2 s on
+   1 CPU and `colimitLimitToLimitColimit_surjective` was unchanged. Dropped.
+2. **Call-by-need `ValKind.Thunk` (deferred argument evaluation)**: broke
+   value-identity sharing across repeated references to the same argument;
+   `Init` regressed 1.77× (`35.7 → 63.3 s` CPU), `con-leche` doubled fuel
+   (`5.32 M → 11.32 M`), and `reachability` RSS grew (`1,344 → 1,677 MiB`).
+   Dropped.
+3. **`DIESIS_EARLY_ARGUMENT_STEPS=0` on `con-leche`**: left `reduceNatI` at
+   40.8 s / 45.4 M fuel / 2,845 MiB, proving early argument comparison was not
+   the cause. Kept default enabled.
+4. **Asymmetric and unconditional closed `Bool` offload (`zk-e1`/`zk-e8`)**:
+   checking only `s = Bool.true` missed Lean's `of_decide_eq_true` orientation
+   (`t = Bool.true`, leaving `reachability` at 1,629 MiB 1T / 3,827 MiB 8T);
+   offloading unconditionally (including `Bool.false` and small closed `Bool`
+   terms) caused 4× allocation churn (`Init` 1T `40.8 → 54.1 s` CPU,
+   `0.6 → 2.3 GB` allocated; `con-leche` 8T `107 → 124 s`, `4.0 → 8.5 GB`
+   allocated). Replaced by symmetric `Bool.true`-only offload triggered only
+   when an in-progress closed `Bool.true` reduction hits `SessionValueBudget`
+   (`reachability` dropped to 279–283 MiB 1T / 471–498 MiB 8T with `Init` back
+   at 0.4 GB allocated).
+5. **Shrinking `DIESIS_RUN_TERMS` to 64k with LOH-sized `trimCap` targets**:
+   increased `Init` 1T heap fragmentation from `16.6 → 184.9 MB` (`465 → 529
+   MiB` peak RSS) until growable pool initial/trimmed capacities were moved
+   below the 85 KiB LOH threshold with `CompactOnce` (`Init` 1T dropped to
+   `0.8 MB` fragmentation and `354–356 MiB` peak; 8T dropped from `185.2 →
+   0.1 MB` fragmentation).
+
+### Fresh profile of the final head (`bin-zk-head` on `s-ml100k`, CPU 2, Node 0)
+
+Sampled thread-time trace: reader 12.3 s of 99.0 s total (12.5%); checking
+self-time top frames: `EvalAppMulti` 10.35%, `EvalApp` 10.25%, `InferApp`
+8.97%, `EvalCompound` 4.98%, `Infer` 4.07%, `MatchesValRev` 3.81%, `MkAppFlat`
+3.70%, `TryLookupCachedInfer` 3.29%, `EvalRev` 3.06%, `InternSimple` 2.91%,
+`EvalRevAppMulti` 2.87%, `ApplySpineFromPool` 2.03%, `EvalConstLevelList`
+1.72%, `EnvFrame` 1.64%, `IsDefEqBody` 1.53%, `EnvsAgreeOnSupport` 1.48%,
+`TrimEnvWide` 1.46%, `Subst.TraverseCore` 1.14% (down from 23.8% at base),
+`InstForall` 1.10%, `PutEvalOpen` 1.05%, `IsDefEq` 0.87%, `TrimEnvByMask`
+0.83%, `EnvFrameSparse` 0.50%. About 58% of checking self-time is now
+DRAM-latency-bound value-spine construction and interning across the 2.2 GiB
+loaded `ExprArena` and `ValueStore`. Reaching 3×–10× end to end requires a
+compact binary / lazy-body input representation (removing eager 107 M-node
+NDJSON loading) and eliminating redundant argument evaluation for non-dependent
+binders in `InferApp` plus compact 16-byte arena nodes with topological LIFO
+checking order for L3 locality.
+
+### Verification (continuation pass)
+
+- `dotnet build -c Release -warnaserror -p:UseSharedCompilation=false -nodeReuse:false -m:1`:
+  0 warnings, 0 errors.
+- `dotnet test -c Release --no-build`: **1,634 / 1,634** passed across both
+  kernels; `DIESIS_DIFFERENTIAL_SCALE=20` across two independent seeds (default
+  seed + `0xDEADBEEF12345678`): **28 / 28** passed (14 classic + 14 value);
+  `scripts/check-no-suppressions.ps1`: 0 warning suppressions.
+- Scratch fault injection: **13 / 13** injected faults (all 5 dense metadata /
+  `InferProj` visibility gates, `_declEpoch` negative-DefEq isolation, `!ok`
+  refused-declaration session reset, `ExprArena.Epoch` rollback, `Env.Withdrawals`
+  cross-round reset, `InferOnly` cache separation, `_notProofSlots` visibility
+  gate, `UParamSetIsSubset` guard, and `BuiltinsMaskAsOf`) each failed its
+  targeted unit test.
+- Four-way matrix (`VC={0,1} × IL={0,1}`): all 4 combinations accepted `Init`
+  with 0 semantic diffs against `corpus/y1/init.out`; on Arena 269, `VC=0 IL=0`
+  timed out on `perf/loop-unfolded-once` (leading to `7feed2d` defaulting the
+  classic kernel to `IL=1`).
+- Arena 269 on 1 thread (`zk-final-1t`, 900 s): **269 / 269** identical
+  statuses (`{'correct': 238, 'either': 28, 'error': 2}`) and **0 semantic
+  output diffs** against `y1`.
+- Arena 269 on 4 threads (`zk-final-4t`, `DIESIS_JOBS=4`, 900 s): identical
+  Arena score (`{'correct': 238, 'either': 28, 'error': 2}`, with the two
+  non-terminating `eta-struct-major-*` corner cases hitting the 900 s runner
+  timeout, one at exit 124 and one at exit 137 after `timeout -k 10`) and
+  **0 semantic output diffs** against `y1` across all 269 files (after the
+  parallel-to-single-thread retry banner on rejected files).
+- Parallel determinism: 3 consecutive 8-thread runs on `Init` all produced
+  outputs identical to `y1/init.out`; rejected and declined files produced
+  identical exit codes and semantic reports on 1 thread and 8 threads.
+- Manifest & CLI gate parity: `Init` manifests written by the classic kernel
+  (`VC=0`) and the value kernel (`VC=1`) are byte-for-byte identical
+  (`3,923,026` bytes, SHA-256 `7c7b4d453e7e7a5a57768d64fac7715ed98110da609b85f27127a18e93b30b1f`),
+  and `--manifest --manifest-sha256 --all-theorems` round-trips cleanly.
+- `s-ml100k` paired sanity check (`bin-z43` vs `bin-zk-head`, both orders):
+  1 CPU `91.0/93.2 → 73.1/80.6 s` wall (**1.20×**), `89.5/89.0 → 72.9/77.7 s`
+  CPU (**1.19×**), peak `738/737 → 697/698 MiB` (**−40 MiB**, vs 860 MiB on
+  `b282c01`); 8 threads `28.4/26.2 → 22.0/21.9 s` wall (**1.24×**),
+  `98.5/100.7 → 79.9/80.0 s` CPU (**1.25×**), peak `1,098/1,090 → 1,149/1,213 MiB`
+  (vs `1,612/1,645 MiB` on `b282c01`).
+- CLI ceilings & switches on `Init`: `DIESIS_WORK=100` and `DIESIS_FUEL=100`
+  both decline cleanly (`exit 2`); `DIESIS_MEMORY_LIMIT_BYTES` exits `75`
+  cleanly; `DIESIS_RUN_TERMS=0`, `DIESIS_PROOF_ARGUMENTS=0`, and
+  `DIESIS_EARLY_ARGUMENT_STEPS=0` all accept with 0 diffs against `y1/init.out`.
+- `DIESIS_CROSSCHECK=1`: clean-finishing prefixes agreed on **1,342 / 1,342**
+  constants on `Init` (`DIESIS_LIMIT=1150`, 0 differed, 0 budget) and **325 /
+  325** constants on `s-ml100k` (`DIESIS_LIMIT=250`, 0 differed, 0 budget). Full
+  library runs checked all 57,938 declarations of `Init` and 97,877 of
+  `s-ml100k` with 0 failures; `RefChecker` agreed on 1,421 constants of `Init`
+  and 406 of `s-ml100k` with 0 disagreements before `RefChecker`'s un-memoized
+  evaluator hit OOM at 11.0–11.9 GB on `Lean.Omega.IntList.dot_mod_gcd_left`
+  (2.47 B naive steps) and `_private.Init.Prelude.0.isValidChar_UInt32`
+  (308.7 M naive steps) — confirmed to occur identically under `IL=1`.
+- All 8 libraries accepted with 0 diff lines against `corpus/y1/*.out` on both
+  1 CPU and 8 threads (both paired orders, 32 runs total).

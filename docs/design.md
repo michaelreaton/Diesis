@@ -230,7 +230,7 @@ unsound when distinct ids represent equal terms:
   semantic path: `IsDefEq` (`if (t == s) return true`), `SameDefinitionApplied` (uses
   `_a.SameLeaf`, which compares constant name and level-list contents when ids differ),
   `QuickIsDefEq` (compares literals by value via `LiteralsEqual`, never by id inequality),
-  `MatchesUnderSubst` and `MatchTwoClosures` (conservative fast paths that return `false` and fall
+  `MatchesUnderSubst` and `ClosuresEqual` (conservative fast paths that return `false` and fall
   back to full `IsDefEq` on mismatch), `SameUpToBinderTypes` (recurses structurally when ids
   differ), `TryFindAuxiliary` (falls back to `_a.StructurallyEqual` on non-matching ids), and
   built-in validation (compares freshly-interned scratch forms or calls `IsDefEq` / structural
@@ -1049,8 +1049,8 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 | Second argument of `Nat.pow` and `Nat.shiftLeft` | 2^32 - 1 | none | Declined | Lean's rule |
 | Bytes in one record | 2,147,483,590 | none | Exit 75, no verdict | Real: largest .NET byte array |
 | Live term nodes | 1,073,741,823 (2^30 − 1) | none | Declined (exit 2): while a declaration is checked, that declaration, and the arena is left intact; while the file is loaded, the file. Not exit 75, because no amount of memory lets the same run finish. The growth rule and both refusals are unit-tested on a small table; the bound itself has not been reached on a real file | Real: the intern table is one array addressed by a power-of-two mask, and 2^30 is the largest power of two that is a legal .NET array length; one slot must stay empty |
-| Live level nodes (base or fork) | 2^30 − 1 (1,073,741,823) per side | none | Declined (`BudgetExceededException`), never an overflow or invalid verdict | Real: bit 31 is reserved for `LevelId.ForkBit` so fork-owned levels stay disjoint from base levels, and `MaxBuckets` is 2^30 |
-| Live value nodes / environments / spine entries per session | 2^30 − 1 (`ValueStore.MaxNodeCapacity`, `Array.MaxLength`) | none | Declined (`BudgetExceededException`), leaving the arena and environment intact; never an overflow or invalid verdict | Real: .NET maximum array / power-of-two table length; tested directly with `TestMaxNodeCapacity` |
+| Live level nodes (base or fork) | 2^30 (`LevelArena.MaxLevelsPerSpace`) per side | none | Declined (`BudgetExceededException`), never an overflow or invalid verdict | Real: bit 30 is reserved for `LevelArena.ForkBit` so fork-owned levels stay disjoint from base levels, and `MaxLevelsPerSpace = ForkBit` |
+| Live value nodes / environments / spine entries per session | 2^29 (`ValueStore.DefaultMaxValues`, `MaxTableSlots / 2`) / `Array.MaxLength` | none | Declined (`BudgetExceededException`), leaving the arena and environment intact; never an overflow or invalid verdict | Real: .NET maximum array / power-of-two table length (`MaxTableSlots` = 2^30); tested directly with `ValueStoreMaxValuesForTesting` |
 | Reduction, inference and universe level steps per declaration | none | `DIESIS_FUEL` | Declined | Caller's choice. Unset means none. Level steps are counted apart (the report's "universe level steps") and charged against the same ceiling. Each `ReduceClos` entry and each reduction rule (`LetE` block, `Lam` beta block, `Proj`, `Iota`, `Quot`, `Delta`), each `WhnfCoreUnfoldedChain` step, each `InferCore`/`Check*` entry, each `IsDefEqCore` entry, and each `InstantiateLevelsCore` node visit burns one step |
 | Substitution / value-evaluation node visits per declaration | none | `DIESIS_WORK` | Declined | Caller's choice. Unset means none. Enforced by both `Subst.Traverse` (classic kernel) and `ValueChecker.Eval` / `Infer` (value kernel) |
 | Steps or node visits for one named declaration | none | `DIESIS_TARGET_FUEL`, `DIESIS_TARGET_WORK` with `DIESIS_STOP` | Declined | Diagnostic |
