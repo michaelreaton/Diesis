@@ -200,6 +200,32 @@ whichever route is taken, and they are not complete, so nothing proves that a ch
 memos of its run finds exactly the equalities a check with empty memos finds. The eight libraries
 and the Arena's tests give the same results with runs and without.
 
+**Inline loose-variable support mask and bulk loading.** Every term node carries 16 bits of
+flags (`Node.Flags`). The low four bits (`ExprTraits.PublicMask = 0x000F`) are the public traits
+(`HasFVar`, `HasMVar`, `HasLevelParam`, `HasLevelMVar`); `ExprArena.Flags(ExprId)` masks to
+those four bits so callers never observe internal bits. Bits 4 through 14 hold an 11-bit inline
+loose-`BVar` support mask (`BVar(0)..BVar(10)`), and bit 15 (`InlineSupportOverflow`) marks
+nodes whose loose variables reach index 11 or above and therefore spill into the lazily allocated
+32-bit `_supportBlocks` side array (where bit 31, `SupportWideBit`, is set conservatively for
+any `BVar(>= 31)`). Whenever `SupportWideBit` is set, bit 4 (`InlineUsesBVar0`) is also set
+conservatively so `UsesBVar0(ExprId)` always answers in a single bit test on `Node.Flags` without
+touching `_supportBlocks` and never falsely drops an argument shifted down from `BVar(>= 31)`.
+
+During export loading, when `ExportReaderOptions.InternLoadedNodes` is `false` (the CLI default
+unless `DIESIS_INTERN_LOAD=1` or a test term-table cap is set), the reader brackets loading with
+`BeginBulkLoad()` / `EndBulkLoad()`, appending expression nodes directly into the current node
+block (`AppendAppBulk`, `AppendBinderBulk`, `AppendConstBulk`) without probing or populating the
+main intern table (`_internOrigin` records the end of the non-interned prefix). Because
+`lean4export` already deduplicates expressions by export id, skipping load-time interning avoids
+millions of hash-table probes and resizes while keeping `SameLeaf` and `StructurallyEqual` exact
+across any duplicate loaded nodes. Terms created during checking are still interned as usual.
+
+**Flat metadata arrays.** `Env`, `_ctorMeta`, `_recMeta` and `_structures` keep flat arrays
+indexed by `NameId.Value` (`_dense`, `_ctorDense`, `_recDense`, `_structDense`) alongside their
+backing dictionaries for names beyond the dense range. Every write updates both; `Withdraw`
+clears every dense slot alongside its dictionary entry before releasing the admission. Worker
+forks share the frozen dense arrays read-only.
+
 ## 3. The checker
 
 **Admission.** `AddDeclaration` rejects a name that already exists, a repeated universe parameter,
@@ -628,6 +654,64 @@ given in section 2, and only the "not equal" answers stop answering. Substitutin
 substitution, as Lean's `instantiate_lparams` does, in a table emptied in constant time. A memo that reaches `DefaultCacheEntryLimit` entries is emptied and refilled. This is
 deterministic and does not change any answer.
 
+**Interned value kernel (`ValueChecker` and `ValueStore`).** Ordinary declarations (`Axiom`,
+`Definition`, `Theorem`, `Opaque`) are checked by `ValueChecker` (enabled by default;
+`DIESIS_VALUE_CHECKER=0` keeps the term-based `TypeChecker` runnable beside it for
+declaration-by-declaration comparison). Inductive families, quotient constants, built-in
+validation, and ad-hoc API calls (`Infer`, `Whnf`, `IsDefEq`) continue to run on `TypeChecker`,
+which shares the environment, arena, level arena, and derived inductive/structure/recursor
+metadata with `ValueChecker`.
+
+Instead of rebuilding syntax terms during beta-reduction, level instantiation, inference, and
+definitional equality, `ValueChecker` evaluates syntax in an environment and pending universe
+substitution into a session-scoped `ValueStore` of unmanaged 24-byte `ValNode` values with
+parallel 16-byte `ValMemo` slots (`WhnfCorePlus1`, `WhnfPlus1`, `TypePlus1`, `UnfoldPlus2`),
+support-trimmed `EnvFrame` closures, and canonical locals keyed by `(depth, typeValId)`.
+Evaluation, weak-head reduction, type inference, and definitional equality all share these same
+interned value identities without quoting values back to syntax terms.
+
+*Why no cached value or verdict can be stale, wrongly shared, or unsound:*
+
+1. **Monotonic session continuation.** A `ValueStore` session continues across consecutive
+   declarations only when `order > _lastOrder`, the validated built-in bitmask is identical, the
+   prior declaration succeeded with no absent-constant lookup (`!_absentRead`), and both
+   `ValueCount` and `EvalOpenExactCount` are below `SessionValueBudget`. Any failure, budget
+   stop, withdrawal, inductive admission, built-in change, or non-monotonic order resets the
+   session via an O(1) epoch bump (`_store.ResetSession`), invalidating every interned value and
+   memo table.
+2. **Declaration visibility and universe-parameter guards.** Every checked-mode expression memo
+   (closed `_checkedExprSlots`, open `_inferCheckOpenSlots` / `_inferCheckOpenSupSlots`, and
+   lambda-checking `_lamCheckSlots`) records both `MaxConstOrder` (the maximum `ConstantInfo.Order`
+   read while checking the subtree) and `UParamSetId` (the interned set of universe parameters
+   declared when the entry was recorded). A lookup hits only when `MaxConstOrder < _visibleBelow`
+   and `UParamSetIsSubset(cached, current)` holds, so a polymorphic declaration can never satisfy
+   a declaration missing one of its universe parameters, and a later constant can never leak to
+   an earlier declaration order in a fork. Unchecked-mode memos (`_inferOnlySlots`,
+   `_inferOnlyOpenSlots`, `_inferOnlyOpenSupSlots`) are stored in separate tables and never answer
+   checked-mode queries.
+3. **Support-agreeing open-environment sharing.** Tier-2 open caches (`_evalOpenSlots`,
+   `_inferCheckOpenSupSlots`, `_inferOnlyOpenSupSlots`) reuse a result computed under environment
+   `envB` for `envA` only when `EnvsAgreeOnSupport(envA, envB, supportMask)` proves that every
+   loose de Bruijn variable bit in `supportMask` maps to the exact same `ValId` in both
+   environments (and rejects cross-environment reuse whenever `SupportWideBit` is set).
+4. **Negative equality and eager-reduce isolation.** Negative definitional-equality entries
+   (`_defEqNegSlots`) are never written while `_eagerReduce` is active, under an early-argument
+   step deadline, after an absent-constant read, or when either side is a `Lam`. Per-declaration
+   argument-comparison failures (`_argFailSlots`) are stamped with `_declEpoch` and cleared on
+   every declaration.
+5. **Conservative static non-proof classification and Prop-major recursors.** `StaticallyNotProof`
+   skips proof-irrelevance type checks only for `Sort` terms (of any universe including `Prop`,
+   since a proposition has type `Sort 1` and is never a proof), fully applied
+   `ConstantKind.Inductive` families whose declared type ends in `Sort (Succ _)` (excluding
+   `Definition`s that could unfold to `Prop`), and `NeuLocal`s whose type value is statically
+   not `Prop`. `SameDefinitionApplied` before `WhnfCore` skips proof arguments via
+   `ProofArgumentMask` for definitions, projections, and recursors *except* recursors whose
+   `MajorPosition` is marked as a proof argument (such as `And.rec`), preserving official Lean's
+   rejection of Prop-major structure eta (`corner-cases/eta-struct-major-and`).
+6. **Withdrawal and environment invalidation.** `TypeChecker.Withdraw` calls
+   `_valueChecker?.InvalidateEnvironmentCaches()`, clearing `_notProofState`, `_proofArgMaskKnown`
+   and marking the value session dirty so no withdrawn constant or inductive metadata survives.
+
 *What emptying does to a table.* A memo is emptied where it stands when that is cheap enough and
 replaced by an empty one when it is not; either way it holds nothing afterwards, and no answer
 depends on a capacity. Clearing a dictionary zeroes its whole bucket array, so a table one huge
@@ -822,6 +906,8 @@ and none is needed for a normal run.
 | `DIESIS_WHNFCORECACHE=0` | Do not cache reduction without delta | Cached |
 | `DIESIS_CLCACHE=0` | Do not cache a constant's value at its universe arguments | Cached |
 | `DIESIS_RUN_TERMS` | Terms a run of consecutive declarations may keep, with the memos about them, for its next declaration (section 2). 0: every declaration starts with what was loaded and empty memos | 1,048,576 |
+| `DIESIS_VALUE_CHECKER=0` | Disable the interned value kernel (`ValueChecker`) and check all declarations with the term-based `TypeChecker` (section 3) | Enabled |
+| `DIESIS_INTERN_LOAD=1` | Intern every expression node into the main term table during export loading instead of bulk-loading (section 2) | Bulk-loaded |
 | `DIESIS_SCOPEDLOCALS=0` | A new free variable every time a binder is entered (section 2, Locals) | The variable of the last entry in the same place with the same type |
 | `DIESIS_NOPOOL` | Set: allocate substitution stacks per call instead of pooling them | Pooled |
 
@@ -897,6 +983,7 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 | Process memory | none | `DIESIS_MEMORY_LIMIT_BYTES` | Exit 75, no verdict | Caller's choice |
 | Declarations processed | all | `DIESIS_LIMIT` | The rest are "not reached": declined | Diagnostic |
 | Memo entries per cache | 4,000,000 | `DIESIS_CACHE` | Cache emptied and refilled. No effect on answers | Memory policy, not a limit on checking |
+| Value-store session retention budget | 524,288 (1 thread) / 393,216 (fork default; 131,072 in multi-threaded CLI) | none | Between declarations, starts a fresh value session via epoch bump. Never interrupts a declaration; no effect on answers | Memory / L3-cache policy, not a limit on checking |
 | Steps a declaration spends comparing arguments ahead of Lean's order of rules without finding them equal | 131,072 | `DIESIS_EARLY_ARGUMENT_STEPS` | The comparison is given up and the declaration goes on in Lean's order alone | Not a limit on checking: it chooses between two routes to an answer (section 3). A measured value, not a rule's |
 | Terms a run of declarations keeps for its next declaration | 1,048,576 | `DIESIS_RUN_TERMS` | The run ends: memos emptied, arena rolled back, and the next declaration starts a new run. No effect on answers | Memory policy, not a limit on checking. A measured value: 65,536, 1,048,576, 16,777,216 and no bound side by side in [performance](performance.md) |
 | Reference checker steps | none | `ResetFuel(n)` | Counted separately in the cross-check | Caller's choice |
@@ -1225,8 +1312,35 @@ A fork copies nothing that grows with the file, so making one costs the same for
 for a small file; a run makes several thousand. Between rounds a thread's new fork takes only
 emptied backing storage from the thread's finished fork of the round before: its node block,
 its cleared scratch intern table (when not oversized), and its cleared empty memo dictionaries,
-sets and stacks (`ExprArena.Fork`, `TypeChecker.Fork`). Every cache is emptied before transfer
-and the spent fork is permanently disabled, so zero cached answers cross a round boundary.
+sets and stacks (`ExprArena.Fork`, `TypeChecker.Fork`). Every term-checker cache is emptied
+before transfer and the spent fork is permanently disabled, so zero term-checker cached answers
+cross a round boundary.
+
+**Cross-round value-store reuse (`LevelArena.ForkReusable` and `RebindForNextRound`).** For
+`ValueChecker`, each worker's `ValueStore` is private to that worker thread and carries
+`LevelId`s created in its `LevelArena`. When the driver uses `LevelArena.ForkReusable(spent)`
+across rounds, fork-owned level ids are tagged with `ForkBit = 1 << 30`, keeping them disjoint
+from parent level ids (`0 .. _forkBase - 1`) added between rounds. Before transferring `spent`'s
+fork-local level tables to the new round's fork, `HasParentOverlap(spent)` scans every parent
+level added since `spent` was created (`[spent._forkBase .. _nodes.Count - 1]`) and verifies
+none has the same structural `Key(Kind, A, B)` as an entry in `spent._intern`. By induction on
+parent index, parent and fork-local level trees are then strictly pairwise structurally distinct,
+preserving hash-consing uniqueness so `LevelArena.LeqCore` (`l == r`) and `Substitute` stay exact.
+Only when `ReusedForkLevelsFrom(spent)` is true does `TypeChecker.Fork` call
+`spentVc.RebindForNextRound(this, _a, _lv)` to keep the worker's `ValueStore` warm across rounds
+(still guarded on every declaration by `order > _lastOrder`, unchanged `builtinsMask`, and
+`MaxConstOrder < _visibleBelow`); on any parent-level overlap, `ForkReusable` declines reuse and
+the worker starts a fresh value session.
+
+**Single-pass sequential scan and parallel chunk decoding.** On one thread, `ExportReader`
+scans canonical plain records (`app`, `forallE`, `lam`, `const`, `bvar`, `sort`, `proj`, `in`)
+directly in place from the read buffer without double-scanning for newlines, falling back to
+`Utf8JsonReader` with zero side effects on any non-canonical layout or buffer boundary. On
+several threads (`DecodeAhead = true`, `DecodeWorkers = min(jobs, 6)`), raw 2 MiB file chunks
+are decoded concurrently by worker threads into per-chunk record buffers containing only parsed
+integers and byte slices (touching no shared tables) and applied in strict file order by the
+owning thread via ordered completion handoff, preserving identical arena contents, error codes,
+and line numbers.
 
 **Runs on worker forks.** Within a round, when `ForkRunTerms > 0` (the driver sets it via
 `DIESIS_FORK_RUN_TERMS`, defaulting to `RunTerms / jobs`), a worker fork keeps its scratch
