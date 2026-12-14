@@ -1055,6 +1055,8 @@ public static class CheckExport
         {
             // The format asks only that an index be unused when defined and defined before use;
             // consecutive numbering is what exporters happen to do, not what the format requires.
+            bool internLoaded = TermTableSlotsForTesting is not null
+                || Environment.GetEnvironmentVariable("DIESIS_INTERN_LOAD") == "1";
             file = ExportReader.ReadFile(
                 path,
                 new ExportReaderOptions
@@ -1066,6 +1068,8 @@ public static class CheckExport
                     // A check on several threads has threads to spare while the file is
                     // read; the check on one thread, the reference, reads on that thread.
                     DecodeAhead = jobs > 1,
+                    DecodeWorkers = jobs > 1 ? Math.Min(jobs, 6) : 1,
+                    InternLoadedNodes = internLoaded,
                 });
         }
         catch (ExportFormatException ex)
@@ -1590,10 +1594,9 @@ public static class CheckExport
                                                  "is not the one the kernel derives";
                             }
 
-                            // Hash-consing makes structural identity an integer compare, and
-                            // binder names are excluded from node identity, so this *is* the
-                            // alpha-equality test.
-                            if (generated.Type == exported.Type) recursorsMatched++;
+                            // Exact alpha-equality including binder annotations and excluding
+                            // binder names, working whether or not loaded terms were interned.
+                            if (file.Exprs.StructurallyEqual(generated.Type, exported.Type)) recursorsMatched++;
                             else
                             {
                                 recursorsMismatched++;
@@ -2363,7 +2366,7 @@ public static class CheckExport
     /// </remarks>
     public static string? FirstDifference(ExprArena a, ExprId x, ExprId y, string path = "")
     {
-        if (x == y) return null;
+        if (a.SameLeaf(x, y)) return null;
 
         ExprKind kx = a.Kind(x), ky = a.Kind(y);
         if (kx != ky) return $"{path}: kind {kx} vs {ky}";
@@ -2403,7 +2406,7 @@ public static class CheckExport
     /// <summary>The two subterms at the place <see cref="FirstDifference"/> reports.</summary>
     private static (ExprId X, ExprId Y)? FirstDifferingPair(ExprArena a, ExprId x, ExprId y)
     {
-        if (x == y) return null;
+        if (a.SameLeaf(x, y)) return null;
 
         ExprKind kind = a.Kind(x);
         if (kind != a.Kind(y)) return (x, y);

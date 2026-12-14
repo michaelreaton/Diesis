@@ -1,9 +1,11 @@
 using System;
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
@@ -59,12 +61,26 @@ public sealed class ExportReaderOptions
     internal bool ReadPlainRecords { get; init; } = true;
 
     /// <summary>
-    /// Whether the lines are split and decoded on a second thread, ahead of the thread that
-    /// enters them into the tables (<c>ExportReader.DecodeLines</c>). The file that is read,
-    /// and the error for a file that cannot be, are the same either way. The driver sets it
-    /// for a check on several threads; a check on one thread reads on that thread alone.
+    /// Whether the lines are split and decoded on background threads ahead of the thread that
+    /// enters them into the tables. The file that is read, and the error for a file that cannot
+    /// be, are the same either way. The driver sets it for a check on several threads; a check
+    /// on one thread reads on that thread alone.
     /// </summary>
     public bool DecodeAhead { get; init; }
+
+    /// <summary>
+    /// Number of worker threads decoding raw byte chunks when <see cref="DecodeAhead"/> is true.
+    /// Values &lt;= 1 use the single-decoder pipeline; values &gt; 1 decode chunks in parallel and
+    /// re-order them before entering records into the tables.
+    /// </summary>
+    public int DecodeWorkers { get; init; } = 1;
+
+    /// <summary>
+    /// Whether expressions read from the export are entered into the arena's main hash-consing
+    /// table. Defaults to true. When false (and <see cref="TermTableSlots"/> is unset), terms
+    /// are bulk-appended without probing or allocating the main intern table.
+    /// </summary>
+    public bool InternLoadedNodes { get; init; } = true;
 
     /// <summary>Format versions this reader has been validated against real output for.</summary>
     public static readonly string[] SupportedFormatVersions = ["3.1.0"];
@@ -104,6 +120,8 @@ public sealed class ExportReader
     private IndexTable<NameId> _nameTable = new(NameId.Anonymous);
     private IndexTable<LevelId> _levelTable = new(LevelArena.Zero);
     private IndexTable<ExprId> _exprTable = new();
+    private int _exprIdentityCount;
+    private bool _exprIdentityLocked;
 
     private readonly List<ExportedDeclaration> _decls = [];
     private ExportMetadata? _metadata;
@@ -131,21 +149,31 @@ public sealed class ExportReader
     {
         ArgumentNullException.ThrowIfNull(stream);
 
+        bool bulkLoad = !_options.InternLoadedNodes && _options.TermTableSlots is null;
+        if (bulkLoad) _exprs.BeginBulkLoad();
+
         // Where the length of the input is known, the term table is sized from it: see
-        // ProjectTerms.
+        // ProjectTerms. In bulk-load mode the main intern table is not populated.
         long bytesToRead = stream.CanSeek ? stream.Length - stream.Position : 0;
 
         var progress = new ReadProgress
         {
             BytesToRead = bytesToRead,
-            NextEstimate = bytesToRead > 0 ? _exprs.InternGrowthPoint - 1 : int.MaxValue,
+            NextEstimate = (!bulkLoad && bytesToRead > 0) ? _exprs.InternGrowthPoint - 1 : int.MaxValue,
             FirstEstimate = true,
         };
         try
         {
             if (_options.DecodeAhead)
             {
-                ReadDecodedAhead(stream, ref progress);
+                if (_options.DecodeWorkers > 1)
+                    ReadDecodedParallel(stream, _options.DecodeWorkers, ref progress);
+                else
+                    ReadDecodedAhead(stream, ref progress);
+            }
+            else if (_options.ReadPlainRecords && bulkLoad && _options.ResourceBudget is null)
+            {
+                ReadSequentialFast(stream);
             }
             else
             {
@@ -165,6 +193,10 @@ public sealed class ExportReader
             // says nothing about whether it is valid, and more memory would not change that.
             throw Error(ExportErrorCode.TermTableFull, ex.Message);
         }
+        finally
+        {
+            if (bulkLoad && _exprs.IsBulkLoading) _exprs.EndBulkLoad();
+        }
 
         if (_metadata is null)
             throw Error(ExportErrorCode.BadHeader, "The file did not begin with a meta record.");
@@ -175,6 +207,8 @@ public sealed class ExportReader
         _nameTable = new(NameId.Anonymous);
         _levelTable = new(LevelArena.Zero);
         _exprTable = new();
+        _exprIdentityCount = 0;
+        _exprIdentityLocked = false;
 
         return new ExportFile(_metadata, _names, _levels, _exprs, _decls);
     }
@@ -449,6 +483,998 @@ public sealed class ExportReader
         public ExceptionDispatchInfo? Failure;
     }
 
+    // ---- parallel chunk decoding -----------------------------------------
+
+    private const int ParallelChunkBytes = 2 << 20; // 2 MiB raw byte chunks
+
+    /// <summary>
+    /// Fused single-threaded sequential scanner for bulk-load mode with no resource budget:
+    /// scans 2 MiB read buffers in place, decodes plain <c>app</c> lines directly into
+    /// <see cref="ExprArena.AppendAppBulk"/> with zero per-line slicing or try/catch, and falls
+    /// back to <see cref="ParseLine"/> for every other line or error case so all error codes and
+    /// line numbers match the general reader identically.
+    /// </summary>
+    private void ReadSequentialFast(Stream stream)
+    {
+        int maxLineBytes = _options.MaxLineBytes;
+        int initSize = Math.Min(ParallelChunkBytes, checked(maxLineBytes + 1));
+        byte[] buf = ArrayPool<byte>.Shared.Rent(initSize);
+        int start = 0;
+        int end = 0;
+        bool eof = false;
+
+        try
+        {
+            while (true)
+            {
+                ReadOnlySpan<byte> span = buf.AsSpan(start, end - start);
+                int nl = span.IndexOf((byte)'\n');
+                if (nl < 0)
+                {
+                    if (eof)
+                    {
+                        if (start >= end) break;
+                        nl = end - start;
+                    }
+                    else
+                    {
+                        if (start > 0)
+                        {
+                            Buffer.BlockCopy(buf, start, buf, 0, end - start);
+                            end -= start;
+                            start = 0;
+                        }
+
+                        if (end == buf.Length)
+                        {
+                            if (buf.Length > maxLineBytes)
+                                throw new ResourceLimitException(
+                                    "line-bytes",
+                                    _line + 1,
+                                    end,
+                                    maxLineBytes,
+                                    "a single NDJSON record is larger than the configured line limit");
+
+                            int next = (int)Math.Min((long)buf.Length * 2, (long)maxLineBytes + 1);
+                            byte[] bigger = ArrayPool<byte>.Shared.Rent(next);
+                            Buffer.BlockCopy(buf, 0, bigger, 0, end);
+                            ArrayPool<byte>.Shared.Return(buf);
+                            buf = bigger;
+                        }
+
+                        int read = stream.Read(buf, end, buf.Length - end);
+                        if (read == 0) eof = true;
+                        else end += read;
+                        continue;
+                    }
+                }
+
+                // Process all complete lines currently in buf[start..end].
+                int pos = start;
+                while (true)
+                {
+                    if (end - pos >= 128 && buf[pos] == (byte)'{' && buf[pos + 1] == (byte)'"'
+                        && TryConsumePlainLineInPlace(buf, ref pos, end, maxLineBytes))
+                    {
+                        if (pos >= end)
+                        {
+                            start = end;
+                            break;
+                        }
+                        continue;
+                    }
+
+                    ReadOnlySpan<byte> rem = buf.AsSpan(pos, end - pos);
+                    int nextNl = rem.IndexOf((byte)'\n');
+                    int lineLen;
+                    int nextPos;
+                    if (nextNl >= 0)
+                    {
+                        lineLen = nextNl;
+                        nextPos = pos + nextNl + 1;
+                    }
+                    else if (eof)
+                    {
+                        if (pos >= end) { start = end; break; }
+                        lineLen = end - pos;
+                        nextPos = end;
+                    }
+                    else
+                    {
+                        start = pos;
+                        break;
+                    }
+
+                    if (lineLen > 0 && buf[pos + lineLen - 1] == (byte)'\r')
+                        lineLen--;
+
+                    if (lineLen > maxLineBytes)
+                        throw new ResourceLimitException(
+                            "line-bytes",
+                            _line + 1,
+                            lineLen,
+                            maxLineBytes,
+                            "a single NDJSON record is larger than the configured line limit");
+
+                    _line++;
+                    if (lineLen != 0)
+                    {
+                        ReadOnlySpan<byte> line = buf.AsSpan(pos, lineLen);
+                        if (!TryConsumePlainAppFast(line))
+                        {
+                            _plainLevels.Clear();
+                            if (TryReadPlain(line, _plainLevels, out PlainRecord plain))
+                            {
+                                PlainRecords++;
+                                ApplyPlain(in plain, _plainLevels,
+                                    plain.Kind == PlainKind.NameStr
+                                        ? Encoding.ASCII.GetString(line.Slice(plain.B, plain.C))
+                                        : null);
+                            }
+                            else
+                            {
+                                ParseLine(line);
+                            }
+                        }
+                    }
+
+                    pos = nextPos;
+                    if (pos >= end)
+                    {
+                        start = end;
+                        break;
+                    }
+                }
+
+                if (eof && start >= end) break;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buf);
+        }
+    }
+
+    // Little-endian 8-byte constants for `{"app":{"arg":` (14 bytes).
+    private const ulong AppPrefixLo = 0x227B3A2270706122UL; // `"app":{"` at bytes 1..8
+    private const ulong AppPrefixHi = 0x3A22677261227B3AUL; // `:{"arg":` at bytes 6..13
+
+    /// <summary>
+    /// Single-pass in-place scanner for canonical <c>app</c>, <c>forallE</c>, <c>lam</c>, and
+    /// <c>const</c> lines directly from <paramref name="buf"/> without a prior newline scan.
+    /// Returns false with zero side effects on any non-canonical line, forward reference, or
+    /// boundary condition so the caller falls through to the general line splitter and parser.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryConsumePlainLineInPlace(byte[] buf, ref int pos, int end, int maxLineBytes)
+    {
+        int start = pos;
+        ReadOnlySpan<byte> span = buf.AsSpan(start, end - start);
+        switch (span[2])
+        {
+            case (byte)'a':
+            {
+                if (BinaryPrimitives.ReadUInt64LittleEndian(span.Slice(1, 8)) != AppPrefixLo
+                    || BinaryPrimitives.ReadUInt64LittleEndian(span.Slice(6, 8)) != AppPrefixHi)
+                    return false;
+
+                int p = 14;
+                if (!TryParsePlainIntAt(span, ref p, out int arg)) return false;
+                if (p + 6 >= span.Length
+                    || span[p] != (byte)',' || span[p + 1] != (byte)'"' || span[p + 2] != (byte)'f'
+                    || span[p + 3] != (byte)'n' || span[p + 4] != (byte)'"' || span[p + 5] != (byte)':')
+                    return false;
+                p += 6;
+                if (!TryParsePlainIntAt(span, ref p, out int fn)) return false;
+                if (p + 7 >= span.Length
+                    || span[p] != (byte)'}' || span[p + 1] != (byte)',' || span[p + 2] != (byte)'"'
+                    || span[p + 3] != (byte)'i' || span[p + 4] != (byte)'e' || span[p + 5] != (byte)'"'
+                    || span[p + 6] != (byte)':')
+                    return false;
+                p += 7;
+                if (!TryParsePlainIntAt(span, ref p, out int ie)) return false;
+                if (p + 1 >= span.Length || span[p] != (byte)'}' || span[p + 1] != (byte)'\n')
+                    return false;
+
+                int lineLen = p + 1;
+                if (lineLen > maxLineBytes) return false;
+
+                int idCount = _exprIdentityCount;
+                if (_exprIdentityLocked || ie != idCount || (uint)fn >= (uint)idCount || (uint)arg >= (uint)idCount)
+                    return false;
+
+                ExprId made = _exprs.AppendAppBulk(new ExprId((uint)fn), new ExprId((uint)arg));
+                if (made.Value != (uint)idCount) DefineExprSlow(ie, made);
+                else _exprIdentityCount = idCount + 1;
+
+                _line++;
+                PlainRecords++;
+                pos = start + p + 2;
+                return true;
+            }
+
+            case (byte)'f':
+                return TryConsumePlainForallInPlace(span, ref pos, start, maxLineBytes);
+
+            case (byte)'i' when span[3] == (byte)'e':
+                return TryConsumePlainIeInPlace(span, ref pos, start, maxLineBytes);
+
+            case (byte)'i' when span[3] == (byte)'n':
+                return TryConsumePlainNameInPlace(span, ref pos, start, maxLineBytes);
+
+            case (byte)'c':
+                return TryConsumePlainConstInPlace(span, ref pos, start, maxLineBytes);
+
+            case (byte)'b':
+                return TryConsumePlainBVarInPlace(span, ref pos, start, maxLineBytes);
+
+            default:
+                return false;
+        }
+    }
+
+    private bool TryConsumePlainForallInPlace(ReadOnlySpan<byte> span, ref int pos, int start, int maxLineBytes)
+    {
+        if (!span.StartsWith("{\"forallE\":{\"binderInfo\":\""u8)) return false;
+        int p = "{\"forallE\":{\"binderInfo\":\"".Length;
+        if (!TryParseBinderPayloadInPlace(span, ref p, out BinderInfo binder, out int body, out int name, out int type))
+            return false;
+        if (p + 6 >= span.Length
+            || span[p] != (byte)',' || span[p + 1] != (byte)'"' || span[p + 2] != (byte)'i'
+            || span[p + 3] != (byte)'e' || span[p + 4] != (byte)'"' || span[p + 5] != (byte)':')
+            return false;
+        p += 6;
+        if (!TryParsePlainIntAt(span, ref p, out int ie)) return false;
+        if (p + 1 >= span.Length || span[p] != (byte)'}' || span[p + 1] != (byte)'\n') return false;
+        if (p + 1 > maxLineBytes) return false;
+
+        int idCount = _exprIdentityCount;
+        if (_exprIdentityLocked || ie != idCount
+            || (uint)type >= (uint)idCount || (uint)body >= (uint)idCount
+            || !_nameTable.TryGet(name, out NameId nameId))
+            return false;
+
+        ExprId made = _exprs.AppendBinderBulk(ExprKind.ForallE, binder, nameId, new ExprId((uint)type), new ExprId((uint)body));
+        if (made.Value != (uint)idCount) DefineExprSlow(ie, made);
+        else _exprIdentityCount = idCount + 1;
+
+        _line++;
+        PlainRecords++;
+        pos = start + p + 2;
+        return true;
+    }
+
+    private bool TryConsumePlainIeInPlace(ReadOnlySpan<byte> span, ref int pos, int start, int maxLineBytes)
+    {
+        if (!span.StartsWith("{\"ie\":"u8)) return false;
+        int p = "{\"ie\":".Length;
+        if (!TryParsePlainIntAt(span, ref p, out int ie)) return false;
+        if (p + 4 >= span.Length || span[p] != (byte)',' || span[p + 1] != (byte)'"') return false;
+
+        switch (span[p + 2])
+        {
+            case (byte)'l' when span[p..].StartsWith(",\"lam\":{\"binderInfo\":\""u8):
+            {
+                p += ",\"lam\":{\"binderInfo\":\"".Length;
+                if (!TryParseBinderPayloadInPlace(span, ref p, out BinderInfo binder, out int body, out int name, out int type))
+                    return false;
+                if (p + 1 >= span.Length || span[p] != (byte)'}' || span[p + 1] != (byte)'\n') return false;
+                if (p + 1 > maxLineBytes) return false;
+
+                int idCount = _exprIdentityCount;
+                if (_exprIdentityLocked || ie != idCount
+                    || (uint)type >= (uint)idCount || (uint)body >= (uint)idCount
+                    || !_nameTable.TryGet(name, out NameId nameId))
+                    return false;
+
+                ExprId made = _exprs.AppendBinderBulk(ExprKind.Lam, binder, nameId, new ExprId((uint)type), new ExprId((uint)body));
+                if (made.Value != (uint)idCount) DefineExprSlow(ie, made);
+                else _exprIdentityCount = idCount + 1;
+
+                _line++;
+                PlainRecords++;
+                pos = start + p + 2;
+                return true;
+            }
+
+            case (byte)'s' when span[p..].StartsWith(",\"sort\":"u8):
+            {
+                p += ",\"sort\":".Length;
+                if (!TryParsePlainIntAt(span, ref p, out int lvlIdx)) return false;
+                if (p + 1 >= span.Length || span[p] != (byte)'}' || span[p + 1] != (byte)'\n') return false;
+                if (p + 1 > maxLineBytes) return false;
+
+                int idCount = _exprIdentityCount;
+                if (_exprIdentityLocked || ie != idCount || !_levelTable.TryGet(lvlIdx, out LevelId lvlId))
+                    return false;
+
+                ExprId made = _exprs.Sort(lvlId);
+                if (made.Value != (uint)idCount) DefineExprSlow(ie, made);
+                else _exprIdentityCount = idCount + 1;
+
+                _line++;
+                pos = start + p + 2;
+                return true;
+            }
+
+            case (byte)'p' when span[p..].StartsWith(",\"proj\":{\"idx\":"u8):
+            {
+                p += ",\"proj\":{\"idx\":".Length;
+                if (!TryParsePlainIntAt(span, ref p, out int idx)) return false;
+                if (p + 10 >= span.Length || !span[p..].StartsWith(",\"struct\":"u8)) return false;
+                p += 10;
+                if (!TryParsePlainIntAt(span, ref p, out int structExpr)) return false;
+                if (p + 12 >= span.Length || !span[p..].StartsWith(",\"typeName\":"u8)) return false;
+                p += 12;
+                if (!TryParsePlainIntAt(span, ref p, out int typeNameIdx)) return false;
+                if (p + 2 >= span.Length || span[p] != (byte)'}' || span[p + 1] != (byte)'}' || span[p + 2] != (byte)'\n')
+                    return false;
+                if (p + 2 > maxLineBytes) return false;
+
+                int idCount = _exprIdentityCount;
+                if (_exprIdentityLocked || ie != idCount
+                    || (uint)structExpr >= (uint)idCount
+                    || !_nameTable.TryGet(typeNameIdx, out NameId typeName))
+                    return false;
+
+                ExprId made = _exprs.Proj(typeName, (uint)idx, new ExprId((uint)structExpr));
+                if (made.Value != (uint)idCount) DefineExprSlow(ie, made);
+                else _exprIdentityCount = idCount + 1;
+
+                _line++;
+                pos = start + p + 3;
+                return true;
+            }
+
+            default:
+                return false;
+        }
+    }
+
+    private bool TryConsumePlainBVarInPlace(ReadOnlySpan<byte> span, ref int pos, int start, int maxLineBytes)
+    {
+        if (!span.StartsWith("{\"bvar\":"u8)) return false;
+        int p = "{\"bvar\":".Length;
+        if (!TryParsePlainIntAt(span, ref p, out int bvar)) return false;
+        if (p + 6 >= span.Length || !span[p..].StartsWith(",\"ie\":"u8)) return false;
+        p += 6;
+        if (!TryParsePlainIntAt(span, ref p, out int ie)) return false;
+        if (p + 1 >= span.Length || span[p] != (byte)'}' || span[p + 1] != (byte)'\n') return false;
+        if (p + 1 > maxLineBytes) return false;
+
+        int idCount = _exprIdentityCount;
+        if (_exprIdentityLocked || ie != idCount) return false;
+
+        ExprId made = _exprs.BVar((uint)bvar);
+        if (made.Value != (uint)idCount) DefineExprSlow(ie, made);
+        else _exprIdentityCount = idCount + 1;
+
+        _line++;
+        pos = start + p + 2;
+        return true;
+    }
+
+    private bool TryConsumePlainNameInPlace(ReadOnlySpan<byte> span, ref int pos, int start, int maxLineBytes)
+    {
+        if (!span.StartsWith("{\"in\":"u8)) return false;
+        int p = "{\"in\":".Length;
+        if (!TryParsePlainIntAt(span, ref p, out int index)) return false;
+        if (!_nameTable.IsSequentialNext(index)) return false;
+
+        if (span[p..].StartsWith(",\"str\":{\"pre\":"u8))
+        {
+            p += ",\"str\":{\"pre\":".Length;
+            if (!TryParsePlainIntAt(span, ref p, out int pre)) return false;
+            if (p + 8 >= span.Length || !span[p..].StartsWith(",\"str\":\""u8)) return false;
+            p += 8;
+            int strStart = p;
+            while (p < span.Length && span[p] is >= 0x20 and < 0x7F and not (byte)'"' and not (byte)'\\')
+                p++;
+            if (p + 3 >= span.Length || span[p] != (byte)'"' || span[p + 1] != (byte)'}'
+                || span[p + 2] != (byte)'}' || span[p + 3] != (byte)'\n')
+                return false;
+            if (p + 3 > maxLineBytes) return false;
+            if (!_nameTable.TryGet(pre, out NameId prefix)) return false;
+
+            string text = Encoding.ASCII.GetString(span.Slice(strStart, p - strStart));
+            _nameTable.Define(index, _names.Str(prefix, text));
+            _line++;
+            PlainRecords++;
+            pos = start + p + 4;
+            return true;
+        }
+
+        if (span[p..].StartsWith(",\"num\":{\"i\":"u8))
+        {
+            p += ",\"num\":{\"i\":".Length;
+            if (!TryParsePlainLong(span[p..], out long num, out int consumed)) return false;
+            p += consumed;
+            if (p + 7 >= span.Length || !span[p..].StartsWith(",\"pre\":"u8)) return false;
+            p += 7;
+            if (!TryParsePlainIntAt(span, ref p, out int pre)) return false;
+            if (p + 2 >= span.Length || span[p] != (byte)'}' || span[p + 1] != (byte)'}' || span[p + 2] != (byte)'\n')
+                return false;
+            if (p + 2 > maxLineBytes) return false;
+            if (!_nameTable.TryGet(pre, out NameId prefix)) return false;
+
+            _nameTable.Define(index, _names.Num(prefix, num));
+            _line++;
+            PlainRecords++;
+            pos = start + p + 3;
+            return true;
+        }
+
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryParseBinderPayloadInPlace(
+        ReadOnlySpan<byte> span, ref int p,
+        out BinderInfo binder, out int body, out int name, out int type)
+    {
+        binder = default; body = 0; name = 0; type = 0;
+        if (p + 15 >= span.Length) return false;
+        switch (span[p])
+        {
+            case (byte)'d' when span[p..].StartsWith("default\",\"body\":"u8):
+                binder = BinderInfo.Default; p += "default\",\"body\":".Length; break;
+            case (byte)'i' when span[p..].StartsWith("implicit\",\"body\":"u8):
+                binder = BinderInfo.Implicit; p += "implicit\",\"body\":".Length; break;
+            case (byte)'i' when span[p..].StartsWith("instImplicit\",\"body\":"u8):
+                binder = BinderInfo.InstImplicit; p += "instImplicit\",\"body\":".Length; break;
+            case (byte)'s' when span[p..].StartsWith("strictImplicit\",\"body\":"u8):
+                binder = BinderInfo.StrictImplicit; p += "strictImplicit\",\"body\":".Length; break;
+            default:
+                return false;
+        }
+        if (!TryParsePlainIntAt(span, ref p, out body)) return false;
+        if (p + 8 >= span.Length || !span[p..].StartsWith(",\"name\":"u8)) return false;
+        p += 8;
+        if (!TryParsePlainIntAt(span, ref p, out name)) return false;
+        if (p + 8 >= span.Length || !span[p..].StartsWith(",\"type\":"u8)) return false;
+        p += 8;
+        if (!TryParsePlainIntAt(span, ref p, out type)) return false;
+        if (p >= span.Length || span[p] != (byte)'}') return false;
+        p++;
+        return true;
+    }
+
+    private bool TryConsumePlainConstInPlace(ReadOnlySpan<byte> span, ref int pos, int start, int maxLineBytes)
+    {
+        if (!span.StartsWith("{\"const\":{\"name\":"u8)) return false;
+        int p = "{\"const\":{\"name\":".Length;
+        if (!TryParsePlainIntAt(span, ref p, out int nameIdx)) return false;
+        if (p + 7 >= span.Length || !span[p..].StartsWith(",\"us\":["u8)) return false;
+        p += 7;
+
+        Span<LevelId> lvlBuf = stackalloc LevelId[16];
+        int lvlCount = 0;
+        if (span[p] != (byte)']')
+        {
+            while (true)
+            {
+                if (lvlCount == 16 || !TryParsePlainIntAt(span, ref p, out int lvlIdx)
+                    || !_levelTable.TryGet(lvlIdx, out LevelId lvlId) || p >= span.Length)
+                    return false;
+                lvlBuf[lvlCount++] = lvlId;
+                if (span[p] != (byte)',') break;
+                p++;
+            }
+        }
+        if (p + 8 >= span.Length || !span[p..].StartsWith("]},\"ie\":"u8)) return false;
+        p += 8;
+        if (!TryParsePlainIntAt(span, ref p, out int ie)) return false;
+        if (p + 1 >= span.Length || span[p] != (byte)'}' || span[p + 1] != (byte)'\n') return false;
+        if (p + 1 > maxLineBytes) return false;
+
+        int idCount = _exprIdentityCount;
+        if (_exprIdentityLocked || ie != idCount || !_nameTable.TryGet(nameIdx, out NameId nameId))
+            return false;
+
+        ExprId made = _exprs.AppendConstBulk(nameId, lvlCount == 0 ? ReadOnlySpan<LevelId>.Empty : lvlBuf[..lvlCount]);
+        if (made.Value != (uint)idCount) DefineExprSlow(ie, made);
+        else _exprIdentityCount = idCount + 1;
+
+        _line++;
+        PlainRecords++;
+        pos = start + p + 2;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryConsumePlainAppFast(ReadOnlySpan<byte> line)
+    {
+        // Minimum valid plain app: `{"app":{"arg":0,"fn":0},"ie":0}` (31 bytes).
+        if (line.Length < 31 || line[0] != (byte)'{') return false;
+        if (BinaryPrimitives.ReadUInt64LittleEndian(line.Slice(1, 8)) != AppPrefixLo) return false;
+        if (BinaryPrimitives.ReadUInt64LittleEndian(line.Slice(6, 8)) != AppPrefixHi) return false;
+
+        int p = 14;
+        if (!TryParsePlainIntAt(line, ref p, out int arg)) return false;
+
+        // `,"fn":` (6 bytes)
+        if (p + 6 >= line.Length
+            || line[p] != (byte)',' || line[p + 1] != (byte)'"' || line[p + 2] != (byte)'f'
+            || line[p + 3] != (byte)'n' || line[p + 4] != (byte)'"' || line[p + 5] != (byte)':')
+            return false;
+        p += 6;
+        if (!TryParsePlainIntAt(line, ref p, out int fn)) return false;
+
+        // `},"ie":` (7 bytes)
+        if (p + 7 >= line.Length
+            || line[p] != (byte)'}' || line[p + 1] != (byte)',' || line[p + 2] != (byte)'"'
+            || line[p + 3] != (byte)'i' || line[p + 4] != (byte)'e' || line[p + 5] != (byte)'"'
+            || line[p + 6] != (byte)':')
+            return false;
+        p += 7;
+        if (!TryParsePlainIntAt(line, ref p, out int ie)) return false;
+        if (p != line.Length - 1 || line[p] != (byte)'}') return false;
+
+        int idCount = _exprIdentityCount;
+        if (_exprIdentityLocked || ie != idCount || (uint)fn >= (uint)idCount || (uint)arg >= (uint)idCount)
+            return false;
+
+        ExprId made = _exprs.AppendAppBulk(new ExprId((uint)fn), new ExprId((uint)arg));
+        if (made.Value != (uint)idCount)
+        {
+            DefineExprSlow(ie, made);
+        }
+        else
+        {
+            _exprIdentityCount = idCount + 1;
+        }
+        PlainRecords++;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryParsePlainIntAt(ReadOnlySpan<byte> line, ref int pos, out int value)
+    {
+        int len = line.Length;
+        int i = pos;
+        if (i >= len) { value = 0; return false; }
+        uint d0 = (uint)(line[i] - (byte)'0');
+        if (d0 > 9u) { value = 0; return false; }
+        i++;
+        if (d0 == 0u)
+        {
+            if (i < len && (uint)(line[i] - (byte)'0') <= 9u) { value = 0; return false; }
+            pos = i;
+            value = 0;
+            return true;
+        }
+
+        uint acc = d0;
+        while (i < len)
+        {
+            uint d = (uint)(line[i] - (byte)'0');
+            if (d > 9u) break;
+            if (acc > 214748364u || (acc == 214748364u && d > 7u)) { value = 0; return false; }
+            acc = acc * 10u + d;
+            i++;
+        }
+        pos = i;
+        value = (int)acc;
+        return true;
+    }
+
+    private sealed class RawChunk
+    {
+        public long ChunkId;
+        public byte[]? Buffer;
+        public int Length;
+        public bool IsEof;
+        public int LineLimitLength;
+        public ExceptionDispatchInfo? Failure;
+    }
+
+    private sealed class DecodedChunk
+    {
+        public long ChunkId;
+        public bool IsEof;
+        public int Count;
+        public int[] Lengths = new int[16384];
+        public PlainRecord[] Records = new PlainRecord[16384];
+        public object?[] Payloads = new object?[16384];
+        public readonly List<int> Levels = new(8192);
+        public int LineLimitLength;
+        public ExceptionDispatchInfo? Failure;
+
+        public void EnsureCapacity(int needed)
+        {
+            if (needed <= Lengths.Length) return;
+            int next = Lengths.Length * 2;
+            while (next < needed) next *= 2;
+            Array.Resize(ref Lengths, next);
+            Array.Resize(ref Records, next);
+            Array.Resize(ref Payloads, next);
+        }
+
+        public void Clear()
+        {
+            Array.Clear(Payloads, 0, Count);
+            Count = 0;
+            Levels.Clear();
+            IsEof = false;
+            LineLimitLength = 0;
+            Failure = null;
+        }
+    }
+
+    /// <summary>
+    /// Reads the stream in raw byte chunks split at newline boundaries, decodes lines in parallel
+    /// across <paramref name="workers"/> threads using <see cref="TryReadPlain"/>, and enters the
+    /// decoded batches into the tables in strict chunk/file order on the calling thread.
+    /// </summary>
+    private void ReadDecodedParallel(Stream stream, int workers, ref ReadProgress progress)
+    {
+        int workerCount = Math.Max(2, workers);
+        int maxInFlight = workerCount * 2 + 2;
+
+        using var stop = new CancellationTokenSource();
+        using var inFlight = new SemaphoreSlim(maxInFlight, maxInFlight);
+        using var rawQueue = new System.Collections.Concurrent.BlockingCollection<RawChunk>();
+        var emptyDecoded = new System.Collections.Concurrent.ConcurrentBag<DecodedChunk>();
+
+        var readyLock = new object();
+        var ready = new Dictionary<long, DecodedChunk>(maxInFlight);
+        bool workersDone = false;
+        int activeWorkers = workerCount;
+
+        bool plain = _options.ReadPlainRecords;
+        int maxLineBytes = _options.MaxLineBytes;
+        CancellationToken stopping = stop.Token;
+
+        var readerThread = new Thread(() => ReadRawChunks(stream, maxLineBytes, inFlight, rawQueue, stopping))
+        {
+            IsBackground = true,
+            Name = "diesis-chunk-read",
+        };
+
+        var workerThreads = new Thread[workerCount];
+        for (int w = 0; w < workerCount; w++)
+        {
+            workerThreads[w] = new Thread(() =>
+            {
+                try
+                {
+                    DecodeChunkWorker(maxLineBytes, plain, rawQueue, emptyDecoded, readyLock, ready, stopping);
+                }
+                finally
+                {
+                    lock (readyLock)
+                    {
+                        if (--activeWorkers == 0)
+                        {
+                            workersDone = true;
+                            Monitor.PulseAll(readyLock);
+                        }
+                    }
+                }
+            })
+            {
+                IsBackground = true,
+                Name = $"diesis-decode-{w}",
+            };
+        }
+
+        readerThread.Start();
+        for (int w = 0; w < workerCount; w++) workerThreads[w].Start();
+
+        try
+        {
+            long nextChunkId = 0;
+            while (true)
+            {
+                DecodedChunk chunk;
+                lock (readyLock)
+                {
+                    while (!ready.Remove(nextChunkId, out chunk!))
+                    {
+                        if (workersDone) return;
+                        Monitor.Wait(readyLock);
+                    }
+                }
+                nextChunkId++;
+
+                try
+                {
+                    bool skipBeforeLine = _options.ResourceBudget is null && progress.NextEstimate == int.MaxValue;
+                    PlainRecord[] records = chunk.Records;
+                    int[] lengths = chunk.Lengths;
+                    object?[] payloads = chunk.Payloads;
+                    List<int> chunkLevels = chunk.Levels;
+                    int chunkCount = chunk.Count;
+                    for (int i = 0; i < chunkCount; i++)
+                    {
+                        _line++;
+                        int length = lengths[i];
+                        if (length == 0) continue;
+                        if (!skipBeforeLine) BeforeLine(length, ref progress);
+
+                        ref readonly PlainRecord rec = ref records[i];
+                        if (rec.Kind == PlainKind.App)
+                        {
+                            int idCount = _exprIdentityCount;
+                            if (!_exprIdentityLocked && rec.Index == idCount
+                                && (uint)rec.A < (uint)idCount && (uint)rec.B < (uint)idCount)
+                            {
+                                ExprId made = _exprs.AppendAppBulk(new ExprId((uint)rec.A), new ExprId((uint)rec.B));
+                                if (made.Value != (uint)idCount) DefineExprSlow(rec.Index, made);
+                                else _exprIdentityCount = idCount + 1;
+                                PlainRecords++;
+                                continue;
+                            }
+                            PlainRecords++;
+                            ApplyPlain(in rec, chunkLevels, null);
+                        }
+                        else if (rec.Kind == PlainKind.None)
+                        {
+                            ParseLine((byte[])payloads[i]!);
+                        }
+                        else
+                        {
+                            PlainRecords++;
+                            ApplyPlain(in rec, chunkLevels, payloads[i] as string);
+                        }
+                    }
+
+                    if (chunk.LineLimitLength > 0)
+                    {
+                        throw new ResourceLimitException(
+                            "line-bytes",
+                            _line + 1,
+                            chunk.LineLimitLength,
+                            maxLineBytes,
+                            "a single NDJSON record is larger than the configured line limit");
+                    }
+
+                    chunk.Failure?.Throw();
+                    if (chunk.IsEof) break;
+                }
+                finally
+                {
+                    chunk.Clear();
+                    emptyDecoded.Add(chunk);
+                    inFlight.Release();
+                }
+            }
+        }
+        finally
+        {
+            stop.Cancel();
+            lock (readyLock) Monitor.PulseAll(readyLock);
+            readerThread.Join();
+            for (int w = 0; w < workerCount; w++) workerThreads[w].Join();
+            while (rawQueue.TryTake(out RawChunk? leftover))
+            {
+                if (leftover.Buffer is not null) ArrayPool<byte>.Shared.Return(leftover.Buffer);
+            }
+        }
+    }
+
+    private static void ReadRawChunks(
+        Stream stream,
+        int maxLineBytes,
+        SemaphoreSlim inFlight,
+        System.Collections.Concurrent.BlockingCollection<RawChunk> rawQueue,
+        CancellationToken stopping)
+    {
+        long chunkId = 0;
+        int chunkCap = Math.Min(ParallelChunkBytes, checked(maxLineBytes + 1));
+        byte[]? buf = ArrayPool<byte>.Shared.Rent(chunkCap);
+        int filled = 0;
+        try
+        {
+            while (!stopping.IsCancellationRequested)
+            {
+                int read = stream.Read(buf, filled, buf.Length - filled);
+                if (read == 0)
+                {
+                    inFlight.Wait(stopping);
+                    if (filled > 0)
+                    {
+                        byte[] finalBuf = buf;
+                        buf = null;
+                        rawQueue.Add(new RawChunk { ChunkId = chunkId++, Buffer = finalBuf, Length = filled, IsEof = true }, stopping);
+                    }
+                    else
+                    {
+                        rawQueue.Add(new RawChunk { ChunkId = chunkId++, IsEof = true }, stopping);
+                    }
+                    break;
+                }
+
+                filled += read;
+                int lastNl = Array.LastIndexOf(buf, (byte)'\n', filled - 1, filled);
+                if (lastNl >= 0)
+                {
+                    inFlight.Wait(stopping);
+                    int emitLen = lastNl + 1;
+                    int carry = filled - emitLen;
+                    byte[] nextBuf = ArrayPool<byte>.Shared.Rent(chunkCap);
+                    if (carry > 0) Buffer.BlockCopy(buf, emitLen, nextBuf, 0, carry);
+
+                    byte[] emitBuf = buf;
+                    buf = nextBuf;
+                    filled = carry;
+                    rawQueue.Add(new RawChunk { ChunkId = chunkId++, Buffer = emitBuf, Length = emitLen }, stopping);
+                }
+                else if (filled == buf.Length)
+                {
+                    if (buf.Length > maxLineBytes)
+                    {
+                        inFlight.Wait(stopping);
+                        rawQueue.Add(new RawChunk { ChunkId = chunkId++, LineLimitLength = filled }, stopping);
+                        break;
+                    }
+
+                    int nextSize = (int)Math.Min((long)buf.Length * 2, (long)maxLineBytes + 1);
+                    byte[] bigger = ArrayPool<byte>.Shared.Rent(nextSize);
+                    Buffer.BlockCopy(buf, 0, bigger, 0, filled);
+                    ArrayPool<byte>.Shared.Return(buf);
+                    buf = bigger;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                inFlight.Wait(stopping);
+                rawQueue.Add(new RawChunk { ChunkId = chunkId++, Failure = ExceptionDispatchInfo.Capture(ex) }, stopping);
+            }
+            catch (OperationCanceledException) { }
+        }
+        finally
+        {
+            if (buf is not null) ArrayPool<byte>.Shared.Return(buf);
+            rawQueue.CompleteAdding();
+        }
+    }
+
+    private static void DecodeChunkWorker(
+        int maxLineBytes,
+        bool plain,
+        System.Collections.Concurrent.BlockingCollection<RawChunk> rawQueue,
+        System.Collections.Concurrent.ConcurrentBag<DecodedChunk> emptyDecoded,
+        object readyLock,
+        Dictionary<long, DecodedChunk> ready,
+        CancellationToken stopping)
+    {
+        try
+        {
+            foreach (RawChunk raw in rawQueue.GetConsumingEnumerable(stopping))
+            {
+                DecodedChunk decoded = emptyDecoded.TryTake(out DecodedChunk? reused) ? reused : new DecodedChunk();
+                try
+                {
+                    decoded.ChunkId = raw.ChunkId;
+                    decoded.IsEof = raw.IsEof;
+                    decoded.LineLimitLength = raw.LineLimitLength;
+                    decoded.Failure = raw.Failure;
+
+                    if (raw.Buffer is not null && raw.Length > 0)
+                    {
+                        ReadOnlySpan<byte> data = raw.Buffer.AsSpan(0, raw.Length);
+                        int pos = 0;
+                        while (pos < data.Length)
+                        {
+                            // Single-pass fast path for canonical `app` lines (~82% of Mathlib) without IndexOf('\n').
+                            if (plain && data.Length - pos >= 64
+                                && data[pos] == (byte)'{' && data[pos + 1] == (byte)'"' && data[pos + 2] == (byte)'a')
+                            {
+                                ReadOnlySpan<byte> remApp = data[pos..];
+                                if (BinaryPrimitives.ReadUInt64LittleEndian(remApp.Slice(1, 8)) == AppPrefixLo
+                                    && BinaryPrimitives.ReadUInt64LittleEndian(remApp.Slice(6, 8)) == AppPrefixHi)
+                                {
+                                    int p = 14;
+                                    if (TryParsePlainIntAt(remApp, ref p, out int arg)
+                                        && p + 6 < remApp.Length
+                                        && remApp[p] == (byte)',' && remApp[p + 1] == (byte)'"' && remApp[p + 2] == (byte)'f'
+                                        && remApp[p + 3] == (byte)'n' && remApp[p + 4] == (byte)'"' && remApp[p + 5] == (byte)':'
+                                        && (p += 6) > 0
+                                        && TryParsePlainIntAt(remApp, ref p, out int fn)
+                                        && p + 7 < remApp.Length
+                                        && remApp[p] == (byte)'}' && remApp[p + 1] == (byte)',' && remApp[p + 2] == (byte)'"'
+                                        && remApp[p + 3] == (byte)'i' && remApp[p + 4] == (byte)'e' && remApp[p + 5] == (byte)'"'
+                                        && remApp[p + 6] == (byte)':'
+                                        && (p += 7) > 0
+                                        && TryParsePlainIntAt(remApp, ref p, out int ie)
+                                        && p + 1 < remApp.Length && remApp[p] == (byte)'}' && remApp[p + 1] == (byte)'\n'
+                                        && p + 1 <= maxLineBytes)
+                                    {
+                                        int idxFast = decoded.Count;
+                                        if (idxFast >= decoded.Lengths.Length) decoded.EnsureCapacity(idxFast + 1);
+                                        decoded.Lengths[idxFast] = p + 1;
+                                        decoded.Records[idxFast] = new PlainRecord
+                                        {
+                                            Kind = PlainKind.App,
+                                            Index = ie,
+                                            A = fn,
+                                            B = arg,
+                                        };
+                                        decoded.Payloads[idxFast] = null;
+                                        decoded.Count = idxFast + 1;
+                                        pos += p + 2;
+                                        continue;
+                                    }
+                                }
+                            }
+
+                            ReadOnlySpan<byte> rem = data[pos..];
+                            int nl = rem.IndexOf((byte)'\n');
+                            int lineLen;
+                            int nextPos;
+                            if (nl >= 0)
+                            {
+                                lineLen = nl;
+                                nextPos = pos + nl + 1;
+                            }
+                            else
+                            {
+                                lineLen = rem.Length;
+                                nextPos = data.Length;
+                            }
+
+                            if (lineLen > 0 && data[pos + lineLen - 1] == (byte)'\r')
+                                lineLen--;
+
+                            if (lineLen > maxLineBytes)
+                            {
+                                decoded.LineLimitLength = lineLen;
+                                break;
+                            }
+
+                            int idx = decoded.Count;
+                            if (idx >= decoded.Lengths.Length) decoded.EnsureCapacity(idx + 1);
+                            decoded.Lengths[idx] = lineLen;
+                            if (lineLen == 0)
+                            {
+                                decoded.Records[idx] = default;
+                                decoded.Payloads[idx] = null;
+                            }
+                            else
+                            {
+                                ReadOnlySpan<byte> line = data.Slice(pos, lineLen);
+                                if (plain && TryReadPlain(line, decoded.Levels, out decoded.Records[idx]))
+                                {
+                                    decoded.Payloads[idx] = decoded.Records[idx].Kind == PlainKind.NameStr
+                                        ? Encoding.ASCII.GetString(line.Slice(decoded.Records[idx].B, decoded.Records[idx].C))
+                                        : null;
+                                }
+                                else
+                                {
+                                    decoded.Records[idx] = default;
+                                    decoded.Payloads[idx] = line.ToArray();
+                                }
+                            }
+
+                            decoded.Count = idx + 1;
+                            pos = nextPos;
+                        }
+                    }
+                }
+                finally
+                {
+                    if (raw.Buffer is not null) ArrayPool<byte>.Shared.Return(raw.Buffer);
+                }
+
+                lock (readyLock)
+                {
+                    ready[decoded.ChunkId] = decoded;
+                    Monitor.PulseAll(readyLock);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
     /// <summary>
     /// How many terms a file will hold in all, if the rest of it holds them as densely as the
     /// part read so far.
@@ -596,13 +1622,30 @@ public sealed class ExportReader
         switch (line[2])
         {
             case (byte)'a':
-                if (!TryReadIndex(ref line, "{\"app\":{\"arg\":"u8, out record.B)
-                    || !TryReadIndex(ref line, ",\"fn\":"u8, out record.A)
-                    || !TryReadIndex(ref line, "},\"ie\":"u8, out record.Index)
-                    || !line.SequenceEqual("}"u8))
+            {
+                if (line.Length < 31
+                    || BinaryPrimitives.ReadUInt64LittleEndian(line.Slice(1, 8)) != AppPrefixLo
+                    || BinaryPrimitives.ReadUInt64LittleEndian(line.Slice(6, 8)) != AppPrefixHi)
                     return false;
+                int p = 14;
+                if (!TryParsePlainIntAt(line, ref p, out record.B)) return false;
+                if (p + 6 >= line.Length
+                    || line[p] != (byte)',' || line[p + 1] != (byte)'"' || line[p + 2] != (byte)'f'
+                    || line[p + 3] != (byte)'n' || line[p + 4] != (byte)'"' || line[p + 5] != (byte)':')
+                    return false;
+                p += 6;
+                if (!TryParsePlainIntAt(line, ref p, out record.A)) return false;
+                if (p + 7 >= line.Length
+                    || line[p] != (byte)'}' || line[p + 1] != (byte)',' || line[p + 2] != (byte)'"'
+                    || line[p + 3] != (byte)'i' || line[p + 4] != (byte)'e' || line[p + 5] != (byte)'"'
+                    || line[p + 6] != (byte)':')
+                    return false;
+                p += 7;
+                if (!TryParsePlainIntAt(line, ref p, out record.Index)) return false;
+                if (p != line.Length - 1 || line[p] != (byte)'}') return false;
                 record.Kind = PlainKind.App;
                 return true;
+            }
 
             case (byte)'f':
                 if (!TryReadBinder(ref line, "{\"forallE\":{\"binderInfo\":\""u8, ref record)
@@ -679,9 +1722,7 @@ public sealed class ExportReader
 
                 if (!line.StartsWith(",\"num\":{\"i\":"u8)) return false;
                 ReadOnlySpan<byte> digits = line[",\"num\":{\"i\":".Length..];
-                if (digits.IsEmpty || digits[0] is < (byte)'0' or > (byte)'9'
-                    || !Utf8Parser.TryParse(digits, out record.Num, out int consumed)
-                    || (digits[0] == (byte)'0' && consumed != 1))
+                if (!TryParsePlainLong(digits, out record.Num, out int consumed))
                     return false;
                 line = digits[consumed..];
                 if (!TryReadIndex(ref line, ",\"pre\":"u8, out record.A) || !line.SequenceEqual("}}"u8))
@@ -729,32 +1770,47 @@ public sealed class ExportReader
         switch (record.Kind)
         {
             case PlainKind.App:
-                DefineExpr(record.Index, _exprs.App(ResolveExpr(record.A), ResolveExpr(record.B)));
+                DefineExpr(record.Index, _exprs.AppendAppBulk(ResolveExpr(record.A), ResolveExpr(record.B)));
                 break;
 
             case PlainKind.Lam:
                 DefineExpr(record.Index,
-                    _exprs.Lam(ResolveName(record.A), ResolveExpr(record.B), ResolveExpr(record.C), record.Binder));
+                    _exprs.AppendBinderBulk(ExprKind.Lam, record.Binder, ResolveName(record.A), ResolveExpr(record.B), ResolveExpr(record.C)));
                 break;
 
             case PlainKind.Forall:
                 DefineExpr(record.Index,
-                    _exprs.Forall(ResolveName(record.A), ResolveExpr(record.B), ResolveExpr(record.C), record.Binder));
+                    _exprs.AppendBinderBulk(ExprKind.ForallE, record.Binder, ResolveName(record.A), ResolveExpr(record.B), ResolveExpr(record.C)));
                 break;
 
             case PlainKind.Const:
             {
                 // The universe arguments are looked up as they are read, before the name.
-                LevelId[] rented = ArrayPool<LevelId>.Shared.Rent(record.C);
-                try
+                int count = record.C;
+                if (count == 0)
                 {
-                    for (int i = 0; i < record.C; i++)
-                        rented[i] = ResolveLevel(levels[record.B + i]);
-                    DefineExpr(record.Index, _exprs.Const(ResolveName(record.A), rented.AsSpan(0, record.C)));
+                    DefineExpr(record.Index, _exprs.AppendConstBulk(ResolveName(record.A), ReadOnlySpan<LevelId>.Empty));
                 }
-                finally
+                else if (count <= 16)
                 {
-                    ArrayPool<LevelId>.Shared.Return(rented);
+                    Span<LevelId> stackLevels = stackalloc LevelId[count];
+                    for (int i = 0; i < count; i++)
+                        stackLevels[i] = ResolveLevel(levels[record.B + i]);
+                    DefineExpr(record.Index, _exprs.AppendConstBulk(ResolveName(record.A), stackLevels));
+                }
+                else
+                {
+                    LevelId[] rented = ArrayPool<LevelId>.Shared.Rent(count);
+                    try
+                    {
+                        for (int i = 0; i < count; i++)
+                            rented[i] = ResolveLevel(levels[record.B + i]);
+                        DefineExpr(record.Index, _exprs.AppendConstBulk(ResolveName(record.A), rented.AsSpan(0, count)));
+                    }
+                    finally
+                    {
+                        ArrayPool<LevelId>.Shared.Return(rented);
+                    }
                 }
 
                 break;
@@ -781,18 +1837,84 @@ public sealed class ExportReader
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool TryReadIndex(ref ReadOnlySpan<byte> line, ReadOnlySpan<byte> prefix, out int index)
     {
-        index = 0;
-        if (!line.StartsWith(prefix)) return false;
+        if (!line.StartsWith(prefix)) { index = 0; return false; }
 
         ReadOnlySpan<byte> digits = line[prefix.Length..];
-        if (digits.IsEmpty || digits[0] is < (byte)'0' or > (byte)'9'
-            || !Utf8Parser.TryParse(digits, out index, out int consumed)
-            || (digits[0] == (byte)'0' && consumed != 1))
+        if (!TryParsePlainInt(digits, out index, out int consumed))
             return false;
 
         line = digits[consumed..];
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryParsePlainInt(ReadOnlySpan<byte> digits, out int value, out int consumed)
+    {
+        if (digits.IsEmpty) { value = 0; consumed = 0; return false; }
+        uint d0 = (uint)(digits[0] - (byte)'0');
+        if (d0 > 9u) { value = 0; consumed = 0; return false; }
+        if (d0 == 0u)
+        {
+            if (digits.Length > 1 && (uint)(digits[1] - (byte)'0') <= 9u)
+            {
+                value = 0; consumed = 0; return false;
+            }
+            value = 0; consumed = 1; return true;
+        }
+
+        uint acc = d0;
+        int i = 1;
+        while (i < digits.Length)
+        {
+            uint d = (uint)(digits[i] - (byte)'0');
+            if (d > 9u) break;
+            if (acc > 214748364u || (acc == 214748364u && d > 7u))
+            {
+                value = 0; consumed = 0; return false;
+            }
+            acc = acc * 10u + d;
+            i++;
+        }
+
+        value = (int)acc;
+        consumed = i;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryParsePlainLong(ReadOnlySpan<byte> digits, out long value, out int consumed)
+    {
+        if (digits.IsEmpty) { value = 0; consumed = 0; return false; }
+        uint d0 = (uint)(digits[0] - (byte)'0');
+        if (d0 > 9u) { value = 0; consumed = 0; return false; }
+        if (d0 == 0u)
+        {
+            if (digits.Length > 1 && (uint)(digits[1] - (byte)'0') <= 9u)
+            {
+                value = 0; consumed = 0; return false;
+            }
+            value = 0; consumed = 1; return true;
+        }
+
+        ulong acc = d0;
+        int i = 1;
+        while (i < digits.Length)
+        {
+            uint d = (uint)(digits[i] - (byte)'0');
+            if (d > 9u) break;
+            if (acc > 922337203685477580UL || (acc == 922337203685477580UL && d > 7u))
+            {
+                value = 0; consumed = 0; return false;
+            }
+            acc = acc * 10UL + d;
+            i++;
+        }
+
+        value = (long)acc;
+        consumed = i;
         return true;
     }
 
@@ -1164,10 +2286,32 @@ public sealed class ExportReader
         DefineExpr(index, result.Value);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void DefineExpr(int index, ExprId result)
     {
-        CheckIndex(index, _exprTable, "expression");
-        _exprTable.Define(index, result);
+        if (!_exprIdentityLocked && index == _exprIdentityCount && result.Value == (uint)index)
+        {
+            _exprIdentityCount++;
+            return;
+        }
+        DefineExprSlow(index, result);
+    }
+
+    private void DefineExprSlow(int index, ExprId result)
+    {
+        if (index < 0)
+            throw Error(ExportErrorCode.IndexOutOfRange, $"Negative expression index {index}.");
+        if ((uint)index < (uint)_exprIdentityCount)
+            throw Error(ExportErrorCode.DuplicateIndex, $"The expression index {index} is already defined.");
+
+        _exprIdentityLocked = true;
+        int shifted = index - _exprIdentityCount;
+        if (_exprTable.IsDefined(shifted))
+            throw Error(ExportErrorCode.DuplicateIndex, $"The expression index {index} is already defined.");
+        if (_options.RequireSequentialIndices && shifted != _exprTable.DenseCount)
+            throw Error(ExportErrorCode.NonSequentialIndex,
+                $"Expected expression index {_exprIdentityCount + _exprTable.DenseCount}, found {index}.");
+        _exprTable.Define(shifted, result);
     }
 
     // ---- declarations ----------------------------------------------------
@@ -1699,9 +2843,12 @@ public sealed class ExportReader
         return value;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ExprId ResolveExpr(int index)
     {
-        if (!_exprTable.TryGet(index, out ExprId value))
+        if ((uint)index < (uint)_exprIdentityCount)
+            return new ExprId((uint)index);
+        if (index < _exprIdentityCount || !_exprTable.TryGet(index - _exprIdentityCount, out ExprId value))
             throw Error(ExportErrorCode.ForwardReference, $"Expression index {index} is not yet defined.");
         return value;
     }
@@ -1727,6 +2874,8 @@ public sealed class ExportReader
 
         /// <summary>The length of the consecutive run starting at zero.</summary>
         public int DenseCount => _dense.Count;
+
+        public bool IsSequentialNext(int index) => _sparse is null && index == _dense.Count;
 
         public bool IsDefined(int index)
             => (uint)index < (uint)_dense.Count || (_sparse is not null && _sparse.ContainsKey(index));
