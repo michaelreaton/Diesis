@@ -187,6 +187,7 @@ public sealed partial class TypeChecker
     public void FinishFork()
     {
         if (_isFork && _runIdle) EndRun();
+        _valueChecker?.TrimIfOversized();
     }
     /// <see cref="CheckRegistered"/> to check later, on any thread.
     /// </summary>
@@ -875,7 +876,9 @@ public sealed partial class TypeChecker
         UseScopedLocals = parent.UseScopedLocals;
         ForkRunTerms = parent.ForkRunTerms;
         UseValueChecker = parent.UseValueChecker;
-        ValueSessionBudget = Math.Min(parent.ValueSessionBudget, ValueChecker.DefaultForkSessionValueBudget);
+        ValueSessionBudget = parent.ForkRunTerms > 0
+            ? Math.Max(1, parent.ForkRunTerms / 4)
+            : (parent.ValueSessionBudget == 0 ? 0 : Math.Max(1, parent.ValueSessionBudget / 4));
     }
 
     /// <summary>

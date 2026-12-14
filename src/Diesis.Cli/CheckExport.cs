@@ -1244,10 +1244,7 @@ public static class CheckExport
 
         tc.UseValueChecker = useValueChecker;
         if (useValueChecker)
-        {
-            if (tc.RunTerms == 0) tc.ValueSessionBudget = 0;
-            else if (jobs > 1) tc.ValueSessionBudget = 131_072;
-        }
+            tc.ValueSessionBudget = tc.RunTerms > 0 ? Math.Max(1, tc.RunTerms / 8) : 0;
         Subst.MeasureSharing = sharingProbe.MeasureGlobally;
         if (sharingProbe.MeasureGlobally)
         {

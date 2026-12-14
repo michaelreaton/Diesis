@@ -71,12 +71,27 @@ internal sealed partial class ValueChecker
     private uint _currentUParamSetId;
     private readonly List<NameId[]> _uparamSets = [[]]; // id 0 = empty set
 
-    // Flat per-constant caches (rebuilt/invalidated on session reset or withdrawal)
-    // _notProofState: 0 = unknown, 1 = statically not proof (stores arity in _notProofArity), 2 = may be proof
-    private byte[] _notProofState = new byte[1024];
-    private short[] _notProofArity = new short[1024];
-    private ulong[] _proofArgMasks = new ulong[1024];
-    private byte[] _proofArgMaskKnown = new byte[1024];
+    // Fixed direct-mapped per-constant caches (O(1) epoch-invalidated on withdrawal/env change;
+    // gated by FindConstant visibility check before every lookup).
+    private struct NotProofSlot
+    {
+        public uint Epoch;
+        public int NameRaw;
+        public short MaxArity;
+        public byte State; // 1 = statically not proof, 2 = may be proof
+    }
+
+    private struct ProofArgMaskSlot
+    {
+        public uint Epoch;
+        public int NameRaw;
+        public ulong Mask;
+    }
+
+    private const int EnvConstCacheMask = (1 << 12) - 1; // 4,096 slots (~112 KiB total per worker)
+    private readonly NotProofSlot[] _notProofSlots = new NotProofSlot[EnvConstCacheMask + 1];
+    private readonly ProofArgMaskSlot[] _proofArgMaskSlots = new ProofArgMaskSlot[EnvConstCacheMask + 1];
+    private uint _envCacheEpoch = 1;
 
     // Snapshot of validated built-in ops as of the current declaration's order
     private NatOps? _nat;
@@ -93,10 +108,20 @@ internal sealed partial class ValueChecker
     private uint _natZeroValPlus1;
     private uint _natSuccValPlus1;
 
-    // Session retention policy (cache sizing, not a checking limit)
+    // Session retention policy (cache sizing derived from RunTerms/ForkRunTerms, not a checking limit)
     public int SessionValueBudget { get; set; } = DefaultSessionValueBudget;
-    public const int DefaultSessionValueBudget = 524_288;
-    public const int DefaultForkSessionValueBudget = 393_216;
+    public const int DefaultSessionValueBudget = 131_072;
+
+    // Reusable memo for closed readback into the stack-bounded arena closure machine, and
+    // threshold at which an in-progress closed `decide p = true` WHNF offloads to it.
+    private readonly Dictionary<uint, ExprId> _readbackMemo = new();
+    private int _closedBoolOffloadAt = int.MaxValue;
+
+    private sealed class ClosedBoolOffload : Exception
+    {
+        public static readonly ClosedBoolOffload Instance = new();
+        private ClosedBoolOffload() : base("Offload closed Bool reflection to stack-bounded WHNF.") { }
+    }
 
     // L1-resident direct-mapped memo for EvalRev within a single InferApp Const-head telescope.
     private struct RevMemoSlot
@@ -173,9 +198,51 @@ internal sealed partial class ValueChecker
 
     public void InvalidateEnvironmentCaches()
     {
-        Array.Clear(_notProofState);
-        Array.Clear(_proofArgMaskKnown);
+        BumpEnvCacheEpoch();
         _sessionDirty = true;
+    }
+
+    private void BumpEnvCacheEpoch()
+    {
+        if (++_envCacheEpoch == 0)
+        {
+            _envCacheEpoch = 1;
+            Array.Clear(_notProofSlots);
+            Array.Clear(_proofArgMaskSlots);
+        }
+    }
+
+    internal void TrimIfOversized()
+    {
+        if (_sessionDirty || _store.ExceedsRetention(SessionValueBudget))
+        {
+            ResetSessionStore();
+            _sessionDirty = true;
+        }
+    }
+
+    private void ResetSessionStore()
+    {
+        _store.ResetSession(SessionValueBudget);
+        if (_wideSupport.Count > 0)
+        {
+            _wideSupport.Clear();
+            _wideSupport.TrimExcess(256);
+        }
+        if (_readbackMemo.Count > 0)
+        {
+            _readbackMemo.Clear();
+            _readbackMemo.TrimExcess(256);
+        }
+        _uparamSets.Clear();
+        _uparamSets.Add([]);
+        _propValPlus1 = 0;
+        _natConstValPlus1 = 0;
+        _stringConstValPlus1 = 0;
+        _boolTrueValPlus1 = 0;
+        _boolFalseValPlus1 = 0;
+        _natZeroValPlus1 = 0;
+        _natSuccValPlus1 = 0;
     }
 
     /// <summary>
@@ -290,11 +357,14 @@ internal sealed partial class ValueChecker
             _currentLevelParams = [];
             _currentUParamSetId = 0;
 
-            if (!ok || _absentRead || _store.ValueCount >= SessionValueBudget
+            bool overBudget = _store.ValueCount >= SessionValueBudget
                 || _store.EvalOpenExactCount >= SessionValueBudget
-                || _store.InferCheckOpenExactCount >= SessionValueBudget)
+                || _store.InferCheckOpenExactCount >= SessionValueBudget;
+            if (!ok || _absentRead || overBudget)
             {
                 _sessionDirty = true;
+                if (overBudget || _store.ExceedsRetention(SessionValueBudget))
+                    ResetSessionStore();
             }
             else
             {
@@ -311,8 +381,7 @@ internal sealed partial class ValueChecker
         long withdrawals = _env.Withdrawals;
         if (withdrawals != _lastWithdrawals)
         {
-            Array.Clear(_notProofState);
-            Array.Clear(_proofArgMaskKnown);
+            BumpEnvCacheEpoch();
             _sessionDirty = true;
             _lastWithdrawals = withdrawals;
         }
@@ -332,17 +401,7 @@ internal sealed partial class ValueChecker
 
         if (!canContinue)
         {
-            _store.ResetSession(Math.Max(65_536, SessionValueBudget));
-            _wideSupport.Clear();
-            _uparamSets.Clear();
-            _uparamSets.Add([]);
-            _propValPlus1 = 0;
-            _natConstValPlus1 = 0;
-            _stringConstValPlus1 = 0;
-            _boolTrueValPlus1 = 0;
-            _boolFalseValPlus1 = 0;
-            _natZeroValPlus1 = 0;
-            _natSuccValPlus1 = 0;
+            ResetSessionStore();
             _sessionDirty = false;
             _lastOrder = -1;
             _lastBuiltinsMask = builtinsMask;
@@ -396,6 +455,9 @@ internal sealed partial class ValueChecker
 
         if (_fuelBurned > _earlyDeadline)
             throw EarlyAbandoned.Instance;
+
+        if (_store.ValueCount >= _closedBoolOffloadAt)
+            throw ClosedBoolOffload.Instance;
 
         if (++_traverseSteps > _maxTraverseSteps)
             ThrowTraverseCeiling();
@@ -659,22 +721,15 @@ internal sealed partial class ValueChecker
         if (c is null) return 0;
 
         int raw = name.Value;
-        if ((uint)raw < (uint)_proofArgMaskKnown.Length && _proofArgMaskKnown[raw] != 0)
-            return _proofArgMasks[raw];
+        uint slotIdx = ValueStore.Mix((uint)raw) & EnvConstCacheMask;
+        ref ProofArgMaskSlot s = ref _proofArgMaskSlots[slotIdx];
+        if (s.Epoch == _envCacheEpoch && s.NameRaw == raw)
+            return s.Mask;
 
         ulong mask = _owner.ProofArgumentMask(c.Type);
-        if (raw >= 0 && raw < (1 << 24))
-        {
-            if (raw >= _proofArgMaskKnown.Length)
-            {
-                int next = _proofArgMaskKnown.Length;
-                while (next <= raw) next <<= 1;
-                Array.Resize(ref _proofArgMaskKnown, next);
-                Array.Resize(ref _proofArgMasks, next);
-            }
-            _proofArgMasks[raw] = mask;
-            _proofArgMaskKnown[raw] = 1;
-        }
+        s.Epoch = _envCacheEpoch;
+        s.NameRaw = raw;
+        s.Mask = mask;
         return mask;
     }
 
@@ -788,26 +843,16 @@ internal sealed partial class ValueChecker
         if (c is null) return false;
 
         int raw = name.Value;
-        if ((uint)raw < (uint)_notProofState.Length)
-        {
-            byte st = _notProofState[raw];
-            if (st == 1) return argCount <= _notProofArity[raw];
-            if (st == 2) return false;
-        }
+        uint slotIdx = ValueStore.Mix((uint)raw) & EnvConstCacheMask;
+        ref NotProofSlot s = ref _notProofSlots[slotIdx];
+        if (s.Epoch == _envCacheEpoch && s.NameRaw == raw)
+            return s.State == 1 && argCount <= s.MaxArity;
 
         bool notProof = ComputeConstStaticallyNotProof(c, out short maxArity);
-        if (raw >= 0 && raw < (1 << 24))
-        {
-            if (raw >= _notProofState.Length)
-            {
-                int next = _notProofState.Length;
-                while (next <= raw) next <<= 1;
-                Array.Resize(ref _notProofState, next);
-                Array.Resize(ref _notProofArity, next);
-            }
-            _notProofState[raw] = notProof ? (byte)1 : (byte)2;
-            _notProofArity[raw] = maxArity;
-        }
+        s.Epoch = _envCacheEpoch;
+        s.NameRaw = raw;
+        s.State = notProof ? (byte)1 : (byte)2;
+        s.MaxArity = maxArity;
         return notProof && argCount <= maxArity;
     }
 

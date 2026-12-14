@@ -901,4 +901,100 @@ public sealed class ValueCheckerTests
         Assert.False(store.EnvsAgreeOnSupport(sparse, denseDiff, mask));
         Assert.False(store.EnvsAgreeOnSupport(denseDiff, sparse, mask));
     }
+
+    [Fact]
+    public void Closed_bool_true_reflection_rolls_back_scratch_and_honors_ceilings()
+    {
+        var f = new Fixture();
+        var b = TestBuiltins.Reserve(f.Names, f.Arena, f.Tc).AddNat().AddBool();
+
+        // Eq.{u} : {α : Sort u} → α → α → Prop
+        NameId uName = f.Names.FromParts("u");
+        LevelId u = f.Levels.Param(uName);
+        ExprId sortU = f.Arena.Sort(u);
+        ExprId prop = f.Arena.Sort(LevelArena.Zero);
+        NameId eqName = f.Names.FromParts("Eq");
+        NameId reflName = f.Names.FromParts("Eq", "refl");
+        NameId eqRecName = f.Names.FromParts("Eq", "rec");
+        ExprId eqType = f.Arena.Forall(f.N("α"), sortU,
+            f.Arena.Forall(f.N("a"), f.Arena.BVar(0),
+                f.Arena.Forall(f.N("b"), f.Arena.BVar(1), prop)));
+        ExprId reflType = f.Arena.Forall(f.N("α"), sortU,
+            f.Arena.Forall(f.N("a"), f.Arena.BVar(0),
+                f.Arena.App(f.Arena.App(f.Arena.App(f.Arena.Const(eqName, [u]), f.Arena.BVar(1)), f.Arena.BVar(0)), f.Arena.BVar(0))));
+        f.Tc.AddInductive(
+            new InductiveDecl(eqName, [uName], eqType, 2, 1, [new ConstructorDecl(reflName, reflType)]),
+            eqRecName);
+
+        // Define flip : Bool → Bool and iter : Nat → Bool → Bool (reduces via Nat.rec)
+        ExprId boolType = b.Bool;
+        ExprId bTrue = f.Arena.Const(b.Names.BoolTrue, []);
+        ExprId bFalse = f.Arena.Const(b.Names.BoolFalse, []);
+        NameId flipName = f.Names.FromParts("flip");
+        ExprId flipVal = f.Arena.Lam(f.N("x"), boolType,
+            f.Arena.App(
+                f.Arena.App(
+                    f.Arena.App(
+                        f.Arena.App(f.Arena.Const(b.BoolRec, [f.Levels.Literal(1)]),
+                            f.Arena.Lam(f.N("_"), boolType, boolType)),
+                        bTrue),
+                    bFalse),
+                f.Arena.BVar(0)));
+        f.Tc.AddDeclaration(ConstantKind.Definition, flipName, [], b.Arrow(boolType, boolType), flipVal);
+
+        NameId iterName = f.Names.FromParts("iter");
+        ExprId iterVal = f.Arena.Lam(f.N("n"), b.Nat,
+            f.Arena.Lam(f.N("x"), boolType,
+                f.Arena.App(
+                    f.Arena.App(
+                        f.Arena.App(
+                            f.Arena.App(f.Arena.Const(b.NatRec, [f.Levels.Literal(1)]),
+                                f.Arena.Lam(f.N("_"), b.Nat, boolType)),
+                            f.Arena.BVar(0)),
+                        f.Arena.Lam(f.N("_"), b.Nat,
+                            f.Arena.Lam(f.N("ih"), boolType,
+                                f.Arena.App(f.Arena.Const(flipName, []), f.Arena.BVar(0))))),
+                    f.Arena.BVar(1))));
+        f.Tc.AddDeclaration(ConstantKind.Definition, iterName, [],
+            b.Arrow(b.Nat, b.Arrow(boolType, boolType)), iterVal);
+
+        ExprId even = f.Arena.NatLit(200);
+        ExprId lhs = f.Arena.App(f.Arena.App(f.Arena.Const(iterName, []), even), bTrue);
+        ExprId eqGoal = f.Arena.App(f.Arena.App(f.Arena.App(
+            f.Arena.Const(eqName, [f.Levels.Literal(1)]), boolType), lhs), bTrue);
+        ExprId reflProof = f.Arena.App(f.Arena.App(
+            f.Arena.Const(reflName, [f.Levels.Literal(1)]), boolType), bTrue);
+
+        // Force the closed Bool.true offload path (ValueSessionBudget = 1) and verify both
+        // orientations accept and roll back arena scratch to the exact pre-check node count.
+        f.Tc.ValueSessionBudget = 1;
+        int nodesBefore = f.Arena.Count;
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("ok_refl"), [], eqGoal, reflProof);
+        Assert.Equal(nodesBefore, f.Arena.Count);
+
+        ExprId reflLhs = f.Arena.App(f.Arena.App(
+            f.Arena.Const(reflName, [f.Levels.Literal(1)]), boolType), lhs);
+        int nodesBeforeRev = f.Arena.Count;
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("ok_refl_rev"), [], eqGoal, reflLhs);
+        Assert.Equal(nodesBeforeRev, f.Arena.Count);
+
+        // False reflection (odd number of flips = Bool.false != Bool.true) must still be refused.
+        ExprId odd = f.Arena.NatLit(201);
+        ExprId badLhs = f.Arena.App(f.Arena.App(f.Arena.Const(iterName, []), odd), bTrue);
+        ExprId badGoal = f.Arena.App(f.Arena.App(f.Arena.App(
+            f.Arena.Const(eqName, [f.Levels.Literal(1)]), boolType), badLhs), bTrue);
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("bad_refl"), [], badGoal, reflProof));
+
+        // Fuel ceiling inside TryWhnfClosedBoolTrue must decline as BudgetExceededException.
+        f.Tc.FuelPerDeclaration = 50;
+        Assert.Throws<BudgetExceededException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("fuel_refl"), [], eqGoal, reflProof));
+        f.Tc.FuelPerDeclaration = TypeChecker.NoLimit;
+
+        // Work ceiling inside TryWhnfClosedBoolTrue must decline as BudgetExceededException.
+        f.Tc.MaxTraverseStepsPerDeclaration = 50;
+        Assert.Throws<BudgetExceededException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("work_refl"), [], eqGoal, reflProof));
+    }
 }

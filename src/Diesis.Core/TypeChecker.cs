@@ -1934,6 +1934,90 @@ public sealed partial class TypeChecker
         return _valueChecker;
     }
 
+    /// <summary>
+    /// Evaluates a closed arena expression <paramref name="expr"/> to weak head normal form using
+    /// the stack-bounded closure machine (<see cref="Whnf"/>) and reports whether its WHNF is
+    /// <paramref name="targetConst"/>. Discards all classic term caches before returning; the
+    /// caller owns the surrounding <see cref="ExprArena.ArenaMark"/> rollback.
+    /// </summary>
+    internal bool TryWhnfClosedIsConst(
+        ExprId expr,
+        NameId targetConst,
+        ref long fuel,
+        ref long fuelBurned,
+        ref long traverseSteps,
+        long earlyDeadline,
+        ref long earlyStepsSpent,
+        bool eagerReduce,
+        out bool absentRead,
+        out bool earlyAbandoned)
+    {
+        long prevFuel = _fuel;
+        long prevFuelBurned = FuelBurned;
+        long prevTraverseBase = _traverseBase;
+        long prevEarlyDeadline = _earlyDeadline;
+        long prevEarlyStepsSpent = _earlyStepsSpent;
+        bool prevEagerReduce = _eagerReduce;
+        bool prevAbsentRead = _absentRead;
+        long substBefore = Subst.TraverseSteps;
+
+        _fuel = fuel;
+        _traverseBase = substBefore - traverseSteps;
+        _earlyDeadline = earlyDeadline == long.MaxValue
+            ? long.MaxValue
+            : prevFuelBurned + Math.Max(0, earlyDeadline - fuelBurned);
+        _earlyStepsSpent = earlyStepsSpent;
+        _eagerReduce = eagerReduce;
+        _absentRead = false;
+        earlyAbandoned = false;
+
+        try
+        {
+            ExprId result = Whnf(expr);
+            return IsConstant(result, targetConst);
+        }
+        catch (EarlyComparisonAbandoned)
+        {
+            earlyAbandoned = true;
+            return false;
+        }
+        finally
+        {
+            long deltaBurned = FuelBurned - prevFuelBurned;
+            long deltaSubst = Subst.TraverseSteps - substBefore;
+            fuel = _fuel;
+            fuelBurned += deltaBurned;
+            traverseSteps += deltaSubst + deltaBurned;
+            earlyStepsSpent = _earlyStepsSpent;
+            absentRead = _absentRead;
+
+            DiscardAllTermCaches();
+
+            _fuel = prevFuel;
+            FuelBurned = prevFuelBurned;
+            _traverseBase = prevTraverseBase;
+            _earlyDeadline = prevEarlyDeadline;
+            _earlyStepsSpent = prevEarlyStepsSpent;
+            _eagerReduce = prevEagerReduce;
+            _absentRead = prevAbsentRead;
+        }
+    }
+
+    internal ExprId InstantiateLevelsForValueChecker(ExprId e, NameId[] ps, ReadOnlySpan<LevelId> args, ref long fuel)
+    {
+        long prevFuel = _fuel;
+        _fuel = fuel;
+        try
+        {
+            return InstantiateLevelsIn(e, ps, args);
+        }
+        finally
+        {
+            fuel = _fuel;
+            _fuel = prevFuel;
+        }
+    }
+
     public ConstantInfo AddDeclaration(
         ConstantKind kind,
         NameId name,

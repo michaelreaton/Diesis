@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime;
 using System.Runtime.CompilerServices;
 
 namespace Diesis;
@@ -144,23 +145,27 @@ internal sealed class ValueStore
     private static BudgetExceededException StoreFull(string what, int limit)
         => new($"The value store {what} reached its capacity of {limit:N0} entries and cannot grow further.");
 
-    // L3-friendly power-of-two sizes for direct-mapped caches (exact tables grow dynamically from 16k/32k).
-    private const int EvalOpenMask = (1 << 17) - 1;          // 131,072 slots (support-agreeing)
-    private const int CheckedExprMask = (1 << 17) - 1;       // 131,072 slots
-    private const int InferOnlyMask = (1 << 16) - 1;         //  65,536 slots
-    private const int InferCheckOpenSupMask = (1 << 16) - 1; //  65,536 slots (support-agreeing)
-    private const int InferOnlyOpenMask = (1 << 15) - 1;     //  32,768 slots (exact)
-    private const int InferOnlyOpenSupMask = (1 << 15) - 1;  //  32,768 slots (support-agreeing)
-    private const int LamCheckMask = (1 << 15) - 1;          //  32,768 slots
-    private const int DefEqPosMask = (1 << 17) - 1;          // 131,072 slots
-    private const int DefEqNegMask = (1 << 15) - 1;          //  32,768 slots
-    private const int ArgFailMask = (1 << 14) - 1;           //  16,384 slots
-    private const int InstForallMask = (1 << 16) - 1;        //  65,536 slots
-    private const int ConstCacheMask = (1 << 15) - 1;        //  32,768 slots
-    private const int SubFastMask = (1 << 14) - 1;           //  16,384 slots
-    private const int RecRuleMask = (1 << 12) - 1;           //   4,096 slots
-    private const int LevelSubstMask = (1 << 14) - 1;        //  16,384 slots
-    private const int LevelListSubstMask = (1 << 14) - 1;    //  16,384 slots
+    // Fixed power-of-two direct-mapped caches (~2.5 MiB total per worker; exceeding a cache
+    // size only evicts a slot and never changes any verdict).
+    private const int EvalOpenMask = (1 << 14) - 1;          // 16,384 slots (support-agreeing)
+    private const int CheckedExprMask = (1 << 14) - 1;       // 16,384 slots
+    private const int InferOnlyMask = (1 << 13) - 1;         //  8,192 slots
+    private const int InferCheckOpenSupMask = (1 << 13) - 1; //  8,192 slots (support-agreeing)
+    private const int InferOnlyOpenMask = (1 << 12) - 1;     //  4,096 slots (exact)
+    private const int InferOnlyOpenSupMask = (1 << 12) - 1;  //  4,096 slots (support-agreeing)
+    private const int LamCheckMask = (1 << 11) - 1;          //  2,048 slots
+    private const int DefEqPosMask = (1 << 15) - 1;          // 32,768 slots
+    private const int DefEqNegMask = (1 << 13) - 1;          //  8,192 slots
+    private const int ArgFailMask = (1 << 12) - 1;           //  4,096 slots
+    private const int InstForallMask = (1 << 13) - 1;        //  8,192 slots
+    private const int ConstCacheMask = (1 << 13) - 1;        //  8,192 slots
+    private const int SubFastMask = (1 << 11) - 1;           //  2,048 slots
+    private const int RecRuleMask = (1 << 10) - 1;           //  1,024 slots
+    private const int LevelSubstMask = (1 << 12) - 1;        //  4,096 slots
+    private const int LevelListSubstMask = (1 << 12) - 1;    //  4,096 slots
+    private const int MonoConstMask = (1 << 13) - 1;         //  8,192 slots
+    private const int IdentLevelListMask = (1 << 12) - 1;    //  4,096 slots
+    private const int EnvPushMask = (1 << 14) - 1;           // 16,384 slots (direct-mapped)
 
     // ---- value storage ---------------------------------------------------
 
@@ -287,18 +292,10 @@ internal sealed class ValueStore
         public int MaxConstOrder;
     }
 
-    private struct LamSlot
-    {
-        public uint Epoch;
-        public uint ExprId;
-        public uint EnvId;
-        public uint SubId;
-        public uint ValId;
-    }
-
     private struct MonoSlot
     {
         public uint Epoch;
+        public uint Key;
         public uint ValId;
     }
 
@@ -335,10 +332,6 @@ internal sealed class ValueStore
     }
 
     // Exact growable open-addressed epoch-stamped tables (zero lossy eviction cascades).
-    private Key2ValSlot[] _envPushSlots;
-    private int _envPushCount;
-    private LamSlot[] _lamSlots;
-    private int _lamTableCount;
     private Key2ValSlot[] _evalClosedSlots;
     private int _evalClosedCount;
     public int EvalOpenExactCount => _evalOpenExactCount;
@@ -348,8 +341,9 @@ internal sealed class ValueStore
     private InferCheckOpenSlot[] _inferCheckOpenExactSlots;
     private int _inferCheckOpenExactCount;
 
-    private MonoSlot[] _monoConstSlots = new MonoSlot[4096];
-    private MonoSlot[] _identLevelListSlots = new MonoSlot[1024];
+    private readonly Key2ValSlot[] _envPushSlots = new Key2ValSlot[EnvPushMask + 1];
+    private readonly MonoSlot[] _monoConstSlots = new MonoSlot[MonoConstMask + 1];
+    private readonly MonoSlot[] _identLevelListSlots = new MonoSlot[IdentLevelListMask + 1];
     private readonly Key2ValSlot[] _lvlSubstSlots = new Key2ValSlot[LevelSubstMask + 1];
     private readonly Key2ValSlot[] _lvlListSubstSlots = new Key2ValSlot[LevelListSubstMask + 1];
     private readonly Key2ValSlot[] _constValSlots = new Key2ValSlot[ConstCacheMask + 1];
@@ -368,32 +362,30 @@ internal sealed class ValueStore
     private readonly CheckedExprSlot[] _checkedExprSlots = new CheckedExprSlot[CheckedExprMask + 1];
     private readonly InferOnlySlot[] _inferOnlySlots = new InferOnlySlot[InferOnlyMask + 1];
 
-    public ValueStore(int initialCapacity = 16_384, int maxValues = 0)
+    public ValueStore(int initialCapacity = 2_048, int maxValues = 0)
     {
         _maxValues = maxValues > 0 ? Math.Min(maxValues, DefaultMaxValues) : DefaultMaxValues;
-        int cap = Math.Max(4096, (int)BitOperations.RoundUpToPowerOf2((uint)initialCapacity));
+        int cap = Math.Max(2_048, (int)BitOperations.RoundUpToPowerOf2((uint)initialCapacity));
         Nodes = new ValNode[cap];
         Memos = new ValMemo[cap];
         SpinePool = new uint[cap * 2];
 
-        Envs = new EnvNode[cap / 2];
-        EnvPool = new uint[cap];
+        Envs = new EnvNode[cap];
+        EnvPool = new uint[cap * 2];
 
-        LevelPool = new LevelId[4096];
-        LevelListStart = new int[2048];
-        LevelListLen = new int[2048];
-        LevelListHash = new uint[2048];
-        Subs = new LevelSubNode[1024];
+        LevelPool = new LevelId[2048];
+        LevelListStart = new int[1024];
+        LevelListLen = new int[1024];
+        LevelListHash = new uint[1024];
+        Subs = new LevelSubNode[512];
 
         _valSlots = new Slot[cap * 2];
-        _envFrameSlots = new Slot[cap / 2];
-        _lvlListSlots = new Slot[4096];
-        _subSlots = new Slot[2048];
-        _canonLocalSlots = new CanonLocalSlot[4096];
-        _envPushSlots = new Key2ValSlot[cap];
-        _lamSlots = new LamSlot[cap];
+        _envFrameSlots = new Slot[cap];
+        _lvlListSlots = new Slot[2048];
+        _subSlots = new Slot[1024];
+        _canonLocalSlots = new CanonLocalSlot[2048];
         _evalClosedSlots = new Key2ValSlot[cap * 2];
-        _evalOpenExactSlots = new TripleKeySlot[cap * 2];
+        _evalOpenExactSlots = new TripleKeySlot[cap];
         _inferCheckOpenExactSlots = new InferCheckOpenSlot[cap];
 
         InitSentinels();
@@ -424,7 +416,19 @@ internal sealed class ValueStore
         _nextLocalId = 0;
     }
 
-    public void ResetSession(int maxRetainedValues = 262_144)
+    public bool ExceedsRetention(int maxRetainedValues)
+    {
+        int baseCap = Math.Max(4_096, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(4_096, maxRetainedValues)));
+        int trimCap = Math.Max(8_192, baseCap * 2);
+        return Nodes.Length > trimCap
+            || SpinePool.Length > trimCap * 2
+            || Envs.Length > trimCap
+            || EnvPool.Length > trimCap * 2
+            || _evalOpenExactSlots.Length > trimCap * 2
+            || _inferCheckOpenExactSlots.Length > trimCap * 2;
+    }
+
+    public void ResetSession(int maxRetainedValues = 131_072)
     {
         _epoch++;
         if (_epoch == 0)
@@ -445,30 +449,55 @@ internal sealed class ValueStore
         _lvlListTableCount = 0;
         _subTableCount = 0;
         _canonLocalCount = 0;
-        _envPushCount = 0;
-        _lamTableCount = 0;
         _evalClosedCount = 0;
         _evalOpenExactCount = 0;
         _inferCheckOpenExactCount = 0;
 
-        int trimCap = Math.Max(131_072, maxRetainedValues * 2);
+        int baseCap = Math.Max(4_096, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(4_096, maxRetainedValues)));
+        int trimCap = Math.Max(8_192, baseCap * 2);
+        bool releasedLarge = false;
+
+        // Trim spike-grown LOH arrays back to SOH sizes (< 85 KiB) and request a one-shot LOH
+        // compaction on the next natural Gen2 GC so spike holes do not accumulate in RSS.
         if (Nodes.Length > trimCap)
         {
-            int target = Math.Max(65_536, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(16_384, maxRetainedValues / 2)));
-            Nodes = new ValNode[target];
-            Memos = new ValMemo[target];
-            _valSlots = new Slot[target * 2];
-            SpinePool = new uint[target * 2];
-            Envs = new EnvNode[target / 2];
-            EnvPool = new uint[target];
-            _envFrameSlots = new Slot[target / 2];
+            Nodes = new ValNode[2_048];
+            Memos = new ValMemo[2_048];
+            _valSlots = new Slot[4_096];
+            releasedLarge = true;
         }
-        int tableTrim = Math.Max(262_144, maxRetainedValues * 4);
-        if (_envPushSlots.Length > tableTrim) _envPushSlots = new Key2ValSlot[65_536];
-        if (_lamSlots.Length > tableTrim) _lamSlots = new LamSlot[65_536];
-        if (_evalClosedSlots.Length > tableTrim) _evalClosedSlots = new Key2ValSlot[65_536];
-        if (_evalOpenExactSlots.Length > tableTrim) _evalOpenExactSlots = new TripleKeySlot[65_536];
-        if (_inferCheckOpenExactSlots.Length > tableTrim) _inferCheckOpenExactSlots = new InferCheckOpenSlot[65_536];
+        if (SpinePool.Length > trimCap * 2) { SpinePool = new uint[4_096]; releasedLarge = true; }
+        if (Envs.Length > trimCap)
+        {
+            Envs = new EnvNode[2_048];
+            _envFrameSlots = new Slot[2_048];
+            releasedLarge = true;
+        }
+        if (EnvPool.Length > trimCap * 2) { EnvPool = new uint[4_096]; releasedLarge = true; }
+        if (LevelPool.Length > Math.Max(16_384, trimCap)) { LevelPool = new LevelId[2_048]; releasedLarge = true; }
+        if (LevelListStart.Length > Math.Max(8_192, trimCap / 2))
+        {
+            LevelListStart = new int[1_024];
+            LevelListLen = new int[1_024];
+            LevelListHash = new uint[1_024];
+            _lvlListSlots = new Slot[2_048];
+            releasedLarge = true;
+        }
+        if (Subs.Length > Math.Max(4_096, trimCap / 4))
+        {
+            Subs = new LevelSubNode[512];
+            _subSlots = new Slot[1_024];
+            releasedLarge = true;
+        }
+        if (_canonLocalSlots.Length > Math.Max(16_384, trimCap)) { _canonLocalSlots = new CanonLocalSlot[2_048]; releasedLarge = true; }
+
+        int tableTrim = trimCap * 2;
+        if (_evalClosedSlots.Length > tableTrim) { _evalClosedSlots = new Key2ValSlot[4_096]; releasedLarge = true; }
+        if (_evalOpenExactSlots.Length > tableTrim) { _evalOpenExactSlots = new TripleKeySlot[2_048]; releasedLarge = true; }
+        if (_inferCheckOpenExactSlots.Length > tableTrim) { _inferCheckOpenExactSlots = new InferCheckOpenSlot[2_048]; releasedLarge = true; }
+
+        if (releasedLarge)
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
 
         InitSentinels();
     }
@@ -497,7 +526,6 @@ internal sealed class ValueStore
         Array.Clear(_subSlots);
         Array.Clear(_canonLocalSlots);
         Array.Clear(_envPushSlots);
-        Array.Clear(_lamSlots);
         Array.Clear(_monoConstSlots);
         Array.Clear(_identLevelListSlots);
         Array.Clear(_lvlSubstSlots);
@@ -620,22 +648,23 @@ internal sealed class ValueStore
 
     public uint MkLam(ExprId lamExpr, uint trimmedEnvId, uint subId)
     {
-        uint mask = (uint)_lamSlots.Length - 1;
-        uint slot = Hash3(lamExpr.Value, trimmedEnvId, subId) & mask;
+        uint hash = Hash4((uint)ValKind.Lam, lamExpr.Value, trimmedEnvId, subId);
+        uint mask = (uint)_valSlots.Length - 1;
+        uint slot = hash & mask;
         uint epoch = _epoch;
         while (true)
         {
-            ref LamSlot s = ref _lamSlots[slot];
+            ref Slot s = ref _valSlots[slot];
             if (s.Epoch != epoch)
             {
-                if (!HasRoom(_lamTableCount, _lamSlots.Length))
-                    throw StoreFull("lambda table", _lamSlots.Length);
+                if (!HasRoom(_valTableCount, _valSlots.Length))
+                    throw StoreFull("value table", _valSlots.Length);
                 uint id = AllocVal();
                 bool open = Envs[trimmedEnvId].IsOpen;
                 Nodes[id] = new ValNode
                 {
                     Meta = (uint)ValKind.Lam | (open ? ValNode.OpenBit : 0u),
-                    Hash = 0,
+                    Hash = hash,
                     A = lamExpr.Value,
                     B = trimmedEnvId,
                     C = subId,
@@ -643,36 +672,19 @@ internal sealed class ValueStore
                 };
                 Memos[id] = default;
                 s.Epoch = epoch;
-                s.ExprId = lamExpr.Value;
-                s.EnvId = trimmedEnvId;
-                s.SubId = subId;
-                s.ValId = id;
-                if (NeedsGrowth(++_lamTableCount, _lamSlots.Length)) GrowLamTable();
+                s.Hash = hash;
+                s.Id = id;
+                if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
                 return id;
             }
-            if (s.ExprId == lamExpr.Value && s.EnvId == trimmedEnvId && s.SubId == subId)
+            if (s.Hash == hash)
             {
-                return s.ValId;
+                ref readonly ValNode n = ref Nodes[s.Id];
+                if (n.Kind == ValKind.Lam && n.A == lamExpr.Value && n.B == trimmedEnvId && n.C == subId)
+                    return s.Id;
             }
             slot = (slot + 1) & mask;
         }
-    }
-
-    private void GrowLamTable()
-    {
-        int newLen = _lamSlots.Length * 2;
-        var next = new LamSlot[newLen];
-        uint mask = (uint)newLen - 1;
-        uint epoch = _epoch;
-        LamSlot[] old = _lamSlots;
-        for (int i = 0; i < old.Length; i++)
-        {
-            if (old[i].Epoch != epoch) continue;
-            uint j = Hash3(old[i].ExprId, old[i].EnvId, old[i].SubId) & mask;
-            while (next[j].Epoch == epoch) j = (j + 1) & mask;
-            next[j] = old[i];
-        }
-        _lamSlots = next;
     }
 
     public uint MkForall(uint domValId, ExprId bodyExpr, uint trimmedBodyEnvId, uint subId)
@@ -705,11 +717,8 @@ internal sealed class ValueStore
     public uint MkConstMono(NameId name)
     {
         uint raw = (uint)name.Value;
-        if (raw < (uint)_monoConstSlots.Length)
-        {
-            ref readonly MonoSlot s = ref _monoConstSlots[raw];
-            if (s.Epoch == _epoch) return s.ValId;
-        }
+        ref readonly MonoSlot s = ref _monoConstSlots[Mix(raw) & MonoConstMask];
+        if (s.Epoch == _epoch && s.Key == raw) return s.ValId;
         return MkConstMonoSlow(name);
     }
 
@@ -717,45 +726,32 @@ internal sealed class ValueStore
     {
         uint id = InternSimple(ValKind.NeuConst, isOpen: false, (uint)name.Value, EmptyLevelList, 0, 0);
         uint raw = (uint)name.Value;
-        if (raw < (1u << 22))
-        {
-            if (raw >= (uint)_monoConstSlots.Length)
-            {
-                int next = _monoConstSlots.Length;
-                while ((uint)next <= raw) next <<= 1;
-                Array.Resize(ref _monoConstSlots, next);
-            }
-            _monoConstSlots[raw] = new MonoSlot { Epoch = _epoch, ValId = id };
-        }
+        _monoConstSlots[Mix(raw) & MonoConstMask] = new MonoSlot { Epoch = _epoch, Key = raw, ValId = id };
         return id;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetIdentLevelList(uint srcListId, out uint dstListId)
     {
-        if (srcListId < (uint)_identLevelListSlots.Length)
+        ref readonly MonoSlot s = ref _identLevelListSlots[Mix(srcListId) & IdentLevelListMask];
+        if (s.Epoch == _epoch && s.Key == srcListId)
         {
-            ref readonly MonoSlot s = ref _identLevelListSlots[srcListId];
-            if (s.Epoch == _epoch)
-            {
-                dstListId = s.ValId;
-                return true;
-            }
+            dstListId = s.ValId;
+            return true;
         }
         dstListId = 0;
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void PutIdentLevelList(uint srcListId, uint dstListId)
     {
-        if (srcListId >= (1u << 20)) return;
-        if (srcListId >= (uint)_identLevelListSlots.Length)
+        _identLevelListSlots[Mix(srcListId) & IdentLevelListMask] = new MonoSlot
         {
-            int next = _identLevelListSlots.Length;
-            while ((uint)next <= srcListId) next <<= 1;
-            Array.Resize(ref _identLevelListSlots, next);
-        }
-        _identLevelListSlots[srcListId] = new MonoSlot { Epoch = _epoch, ValId = dstListId };
+            Epoch = _epoch,
+            Key = srcListId,
+            ValId = dstListId,
+        };
     }
 
     public uint MkMVar(uint mvarId)
@@ -1154,55 +1150,25 @@ internal sealed class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public uint EnvPush(uint parentEnvId, uint valId)
     {
-        uint mask = (uint)_envPushSlots.Length - 1;
-        uint slot = Hash2(parentEnvId, valId) & mask;
         uint epoch = _epoch;
-        while (true)
-        {
-            ref Key2ValSlot s = ref _envPushSlots[slot];
-            if (s.Epoch != epoch)
-            {
-                if (!HasRoom(_envPushCount, _envPushSlots.Length))
-                    throw StoreFull("environment push table", _envPushSlots.Length);
-                bool open = Envs[parentEnvId].IsOpen || Nodes[valId].IsOpen;
-                uint id = AllocEnv();
-                Envs[id] = new EnvNode
-                {
-                    Meta = open ? EnvNode.OpenBit : 0u,
-                    Hash = 0,
-                    A = parentEnvId,
-                    B = valId,
-                };
-                s.Epoch = epoch;
-                s.KeyA = parentEnvId;
-                s.KeyB = valId;
-                s.Val = id;
-                if (NeedsGrowth(++_envPushCount, _envPushSlots.Length)) GrowEnvPush();
-                return id;
-            }
-            if (s.KeyA == parentEnvId && s.KeyB == valId)
-            {
-                return s.Val;
-            }
-            slot = (slot + 1) & mask;
-        }
-    }
+        ref Key2ValSlot s = ref _envPushSlots[Hash2(parentEnvId, valId) & EnvPushMask];
+        if (s.Epoch == epoch && s.KeyA == parentEnvId && s.KeyB == valId)
+            return s.Val;
 
-    private void GrowEnvPush()
-    {
-        int newLen = _envPushSlots.Length * 2;
-        var next = new Key2ValSlot[newLen];
-        uint mask = (uint)newLen - 1;
-        uint epoch = _epoch;
-        Key2ValSlot[] old = _envPushSlots;
-        for (int i = 0; i < old.Length; i++)
+        bool open = Envs[parentEnvId].IsOpen || Nodes[valId].IsOpen;
+        uint id = AllocEnv();
+        Envs[id] = new EnvNode
         {
-            if (old[i].Epoch != epoch) continue;
-            uint j = Hash2(old[i].KeyA, old[i].KeyB) & mask;
-            while (next[j].Epoch == epoch) j = (j + 1) & mask;
-            next[j] = old[i];
-        }
-        _envPushSlots = next;
+            Meta = open ? EnvNode.OpenBit : 0u,
+            Hash = 0,
+            A = parentEnvId,
+            B = valId,
+        };
+        s.Epoch = epoch;
+        s.KeyA = parentEnvId;
+        s.KeyB = valId;
+        s.Val = id;
+        return id;
     }
 
     public uint EnvFrame(ReadOnlySpan<uint> slots)
