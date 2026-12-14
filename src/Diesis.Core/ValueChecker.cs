@@ -38,8 +38,14 @@ internal sealed partial class ValueChecker
     private readonly Env _env;
     private ExprArena _a;
     private LevelArena _lv;
-    private readonly ValueStore _store;
+    private ValueStore _store;
+    private readonly int _maxValues;
     private readonly Action _levelStep;
+    private readonly Stack<ValueStore> _scratchPool = new();
+    private readonly Dictionary<uint, uint> _copyValMemo = new();
+    private readonly Dictionary<uint, uint> _copyEnvMemo = new();
+    private readonly List<uint> _copyEnvPushStack = new();
+    private int _scratchDepth;
 
     // Session state
     private int _lastOrder = -1;
@@ -135,17 +141,6 @@ internal sealed partial class ValueChecker
     public int SessionValueBudget { get; set; } = DefaultSessionValueBudget;
     public const int DefaultSessionValueBudget = 131_072;
 
-    // Reusable memo for closed readback into the stack-bounded arena closure machine, and
-    // threshold at which an in-progress closed `decide p = true` WHNF offloads to it.
-    private readonly Dictionary<uint, ExprId> _readbackMemo = new();
-    private int _closedBoolOffloadAt = int.MaxValue;
-
-    private sealed class ClosedBoolOffload : Exception
-    {
-        public static readonly ClosedBoolOffload Instance = new();
-        private ClosedBoolOffload() : base("Offload closed Bool reflection to stack-bounded WHNF.") { }
-    }
-
     // L1-resident direct-mapped memo for EvalRev within a single InferApp Const-head telescope.
     private struct RevMemoSlot
     {
@@ -190,6 +185,7 @@ internal sealed partial class ValueChecker
         _a = arena;
         _lv = levels;
         _store = reuseStore ?? new ValueStore(maxValues: maxValues);
+        _maxValues = maxValues;
         _levelStep = Burn;
     }
 
@@ -237,6 +233,7 @@ internal sealed partial class ValueChecker
 
     internal void TrimIfOversized()
     {
+        _scratchPool.Clear();
         if (_sessionDirty || _store.ExceedsRetention(SessionValueBudget))
         {
             ResetSessionStore();
@@ -247,15 +244,21 @@ internal sealed partial class ValueChecker
     private void ResetSessionStore()
     {
         _store.ResetSession(SessionValueBudget);
+        _scratchPool.Clear();
+        if (_copyValMemo.Count > 0)
+        {
+            _copyValMemo.Clear();
+            _copyValMemo.TrimExcess(256);
+        }
+        if (_copyEnvMemo.Count > 0)
+        {
+            _copyEnvMemo.Clear();
+            _copyEnvMemo.TrimExcess(256);
+        }
         if (_wideSupport.Count > 0)
         {
             _wideSupport.Clear();
             _wideSupport.TrimExcess(256);
-        }
-        if (_readbackMemo.Count > 0)
-        {
-            _readbackMemo.Clear();
-            _readbackMemo.TrimExcess(256);
         }
         _uparamSets.Clear();
         _uparamSets.Add([]);
@@ -483,9 +486,6 @@ internal sealed partial class ValueChecker
 
         if (_fuelBurned > _earlyDeadline)
             throw EarlyAbandoned.Instance;
-
-        if (_store.ValueCount >= _closedBoolOffloadAt)
-            throw ClosedBoolOffload.Instance;
 
         if (++_traverseSteps > _maxTraverseSteps)
             ThrowTraverseCeiling();

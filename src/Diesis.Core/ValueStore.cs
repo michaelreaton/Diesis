@@ -145,27 +145,27 @@ internal sealed class ValueStore
     private static BudgetExceededException StoreFull(string what, int limit)
         => new($"The value store {what} reached its capacity of {limit:N0} entries and cannot grow further.");
 
-    // Fixed power-of-two direct-mapped caches (~2.5 MiB total per worker; exceeding a cache
-    // size only evicts a slot and never changes any verdict).
-    private const int EvalOpenMask = (1 << 14) - 1;          // 16,384 slots (support-agreeing)
-    private const int CheckedExprMask = (1 << 14) - 1;       // 16,384 slots
-    private const int InferOnlyMask = (1 << 13) - 1;         //  8,192 slots
-    private const int InferCheckOpenSupMask = (1 << 13) - 1; //  8,192 slots (support-agreeing)
-    private const int InferOnlyOpenMask = (1 << 12) - 1;     //  4,096 slots (exact)
-    private const int InferOnlyOpenSupMask = (1 << 12) - 1;  //  4,096 slots (support-agreeing)
-    private const int LamCheckMask = (1 << 11) - 1;          //  2,048 slots
-    private const int DefEqPosMask = (1 << 15) - 1;          // 32,768 slots
-    private const int DefEqNegMask = (1 << 13) - 1;          //  8,192 slots
-    private const int ArgFailMask = (1 << 12) - 1;           //  4,096 slots
-    private const int InstForallMask = (1 << 13) - 1;        //  8,192 slots
-    private const int ConstCacheMask = (1 << 13) - 1;        //  8,192 slots
-    private const int SubFastMask = (1 << 11) - 1;           //  2,048 slots
-    private const int RecRuleMask = (1 << 10) - 1;           //  1,024 slots
-    private const int LevelSubstMask = (1 << 12) - 1;        //  4,096 slots
-    private const int LevelListSubstMask = (1 << 12) - 1;    //  4,096 slots
-    private const int MonoConstMask = (1 << 13) - 1;         //  8,192 slots
-    private const int IdentLevelListMask = (1 << 12) - 1;    //  4,096 slots
-    private const int EnvPushMask = (1 << 14) - 1;           // 16,384 slots (direct-mapped)
+    // Fixed power-of-two direct-mapped cache masks (compact scratch stores shift down by 3 bits
+    // to stay well inside SOH; exceeding a cache size only evicts a slot and never changes any verdict).
+    private readonly int EvalOpenMask;
+    private readonly int CheckedExprMask;
+    private readonly int InferOnlyMask;
+    private readonly int InferCheckOpenSupMask;
+    private readonly int InferOnlyOpenMask;
+    private readonly int InferOnlyOpenSupMask;
+    private readonly int LamCheckMask;
+    private readonly int DefEqPosMask;
+    private readonly int DefEqNegMask;
+    private readonly int ArgFailMask;
+    private readonly int InstForallMask;
+    private readonly int ConstCacheMask;
+    private readonly int SubFastMask;
+    private readonly int RecRuleMask;
+    private readonly int LevelSubstMask;
+    private readonly int LevelListSubstMask;
+    private readonly int MonoConstMask;
+    private readonly int IdentLevelListMask;
+    private readonly int EnvPushMask;
 
     // ---- value storage ---------------------------------------------------
 
@@ -341,30 +341,72 @@ internal sealed class ValueStore
     private InferCheckOpenSlot[] _inferCheckOpenExactSlots;
     private int _inferCheckOpenExactCount;
 
-    private readonly Key2ValSlot[] _envPushSlots = new Key2ValSlot[EnvPushMask + 1];
-    private readonly MonoSlot[] _monoConstSlots = new MonoSlot[MonoConstMask + 1];
-    private readonly MonoSlot[] _identLevelListSlots = new MonoSlot[IdentLevelListMask + 1];
-    private readonly Key2ValSlot[] _lvlSubstSlots = new Key2ValSlot[LevelSubstMask + 1];
-    private readonly Key2ValSlot[] _lvlListSubstSlots = new Key2ValSlot[LevelListSubstMask + 1];
-    private readonly Key2ValSlot[] _constValSlots = new Key2ValSlot[ConstCacheMask + 1];
-    private readonly Key2ValSlot[] _constTypeSlots = new Key2ValSlot[ConstCacheMask + 1];
-    private readonly Key2ValSlot[] _subFastSlots = new Key2ValSlot[SubFastMask + 1];
-    private readonly Key2ValSlot[] _instForallSlots = new Key2ValSlot[InstForallMask + 1];
-    private readonly TripleKeySlot[] _evalOpenSlots = new TripleKeySlot[EvalOpenMask + 1];
-    private readonly InferCheckOpenSlot[] _inferCheckOpenSupSlots = new InferCheckOpenSlot[InferCheckOpenSupMask + 1];
-    private readonly InferOnlyOpenSlot[] _inferOnlyOpenSlots = new InferOnlyOpenSlot[InferOnlyOpenMask + 1];
-    private readonly InferOnlyOpenSlot[] _inferOnlyOpenSupSlots = new InferOnlyOpenSlot[InferOnlyOpenSupMask + 1];
-    private readonly LamCheckSlot[] _lamCheckSlots = new LamCheckSlot[LamCheckMask + 1];
-    private readonly PairSlot[] _defEqPosSlots = new PairSlot[DefEqPosMask + 1];
-    private readonly PairSlot[] _defEqNegSlots = new PairSlot[DefEqNegMask + 1];
-    private readonly PairSlot[] _argFailSlots = new PairSlot[ArgFailMask + 1];
-    private readonly RecRuleSlot[] _recRuleSlots = new RecRuleSlot[RecRuleMask + 1];
-    private readonly CheckedExprSlot[] _checkedExprSlots = new CheckedExprSlot[CheckedExprMask + 1];
-    private readonly InferOnlySlot[] _inferOnlySlots = new InferOnlySlot[InferOnlyMask + 1];
+    private readonly Key2ValSlot[] _envPushSlots;
+    private readonly MonoSlot[] _monoConstSlots;
+    private readonly MonoSlot[] _identLevelListSlots;
+    private readonly Key2ValSlot[] _lvlSubstSlots;
+    private readonly Key2ValSlot[] _lvlListSubstSlots;
+    private readonly Key2ValSlot[] _constValSlots;
+    private readonly Key2ValSlot[] _constTypeSlots;
+    private readonly Key2ValSlot[] _subFastSlots;
+    private readonly Key2ValSlot[] _instForallSlots;
+    private readonly TripleKeySlot[] _evalOpenSlots;
+    private readonly InferCheckOpenSlot[] _inferCheckOpenSupSlots;
+    private readonly InferOnlyOpenSlot[] _inferOnlyOpenSlots;
+    private readonly InferOnlyOpenSlot[] _inferOnlyOpenSupSlots;
+    private readonly LamCheckSlot[] _lamCheckSlots;
+    private readonly PairSlot[] _defEqPosSlots;
+    private readonly PairSlot[] _defEqNegSlots;
+    private readonly PairSlot[] _argFailSlots;
+    private readonly RecRuleSlot[] _recRuleSlots;
+    private readonly CheckedExprSlot[] _checkedExprSlots;
+    private readonly InferOnlySlot[] _inferOnlySlots;
 
-    public ValueStore(int initialCapacity = 2_048, int maxValues = 0)
+    public ValueStore(int initialCapacity = 2_048, int maxValues = 0, int cacheShift = 0)
     {
         _maxValues = maxValues > 0 ? Math.Min(maxValues, DefaultMaxValues) : DefaultMaxValues;
+        int s = Math.Clamp(cacheShift, 0, 5);
+        EvalOpenMask = (1 << (14 - s)) - 1;
+        CheckedExprMask = (1 << (14 - s)) - 1;
+        InferOnlyMask = (1 << (13 - s)) - 1;
+        InferCheckOpenSupMask = (1 << (13 - s)) - 1;
+        InferOnlyOpenMask = (1 << (12 - s)) - 1;
+        InferOnlyOpenSupMask = (1 << (12 - s)) - 1;
+        LamCheckMask = (1 << (11 - s)) - 1;
+        DefEqPosMask = (1 << (15 - s)) - 1;
+        DefEqNegMask = (1 << (13 - s)) - 1;
+        ArgFailMask = (1 << (12 - s)) - 1;
+        InstForallMask = (1 << (13 - s)) - 1;
+        ConstCacheMask = (1 << (13 - s)) - 1;
+        SubFastMask = (1 << (11 - s)) - 1;
+        RecRuleMask = (1 << (10 - s)) - 1;
+        LevelSubstMask = (1 << (12 - s)) - 1;
+        LevelListSubstMask = (1 << (12 - s)) - 1;
+        MonoConstMask = (1 << (13 - s)) - 1;
+        IdentLevelListMask = (1 << (12 - s)) - 1;
+        EnvPushMask = (1 << (14 - s)) - 1;
+
+        _envPushSlots = new Key2ValSlot[EnvPushMask + 1];
+        _monoConstSlots = new MonoSlot[MonoConstMask + 1];
+        _identLevelListSlots = new MonoSlot[IdentLevelListMask + 1];
+        _lvlSubstSlots = new Key2ValSlot[LevelSubstMask + 1];
+        _lvlListSubstSlots = new Key2ValSlot[LevelListSubstMask + 1];
+        _constValSlots = new Key2ValSlot[ConstCacheMask + 1];
+        _constTypeSlots = new Key2ValSlot[ConstCacheMask + 1];
+        _subFastSlots = new Key2ValSlot[SubFastMask + 1];
+        _instForallSlots = new Key2ValSlot[InstForallMask + 1];
+        _evalOpenSlots = new TripleKeySlot[EvalOpenMask + 1];
+        _inferCheckOpenSupSlots = new InferCheckOpenSlot[InferCheckOpenSupMask + 1];
+        _inferOnlyOpenSlots = new InferOnlyOpenSlot[InferOnlyOpenMask + 1];
+        _inferOnlyOpenSupSlots = new InferOnlyOpenSlot[InferOnlyOpenSupMask + 1];
+        _lamCheckSlots = new LamCheckSlot[LamCheckMask + 1];
+        _defEqPosSlots = new PairSlot[DefEqPosMask + 1];
+        _defEqNegSlots = new PairSlot[DefEqNegMask + 1];
+        _argFailSlots = new PairSlot[ArgFailMask + 1];
+        _recRuleSlots = new RecRuleSlot[RecRuleMask + 1];
+        _checkedExprSlots = new CheckedExprSlot[CheckedExprMask + 1];
+        _inferOnlySlots = new InferOnlySlot[InferOnlyMask + 1];
+
         int cap = Math.Max(2_048, (int)BitOperations.RoundUpToPowerOf2((uint)initialCapacity));
         Nodes = new ValNode[cap];
         Memos = new ValMemo[cap];
@@ -498,6 +540,48 @@ internal sealed class ValueStore
 
         if (releasedLarge)
             GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+
+        InitSentinels();
+    }
+
+    /// <summary>
+    /// O(1) epoch reset for 2-space copying compaction: reclaims all logical entries without
+    /// discarding backing arrays mid-reduction (arrays are trimmed once when the scratch space
+    /// is returned after reduction finishes).
+    /// </summary>
+    public void ResetForCompaction()
+    {
+        _epoch++;
+        if (_epoch == 0)
+        {
+            _epoch = 1;
+            ClearAllSessionTables();
+        }
+        _declEpoch++;
+        if (_declEpoch == 0)
+        {
+            _declEpoch = 1;
+            ClearAllDeclTables();
+        }
+
+        ValueCount = 0;
+        SpinePoolCount = 0;
+        EnvCount = 0;
+        EnvPoolCount = 0;
+        LevelPoolCount = 0;
+        LevelListCount = 0;
+        SubCount = 0;
+        RefLiterals.Clear();
+        _nextLocalId = 0;
+
+        _valTableCount = 0;
+        _envFrameCount = 0;
+        _lvlListTableCount = 0;
+        _subTableCount = 0;
+        _canonLocalCount = 0;
+        _evalClosedCount = 0;
+        _evalOpenExactCount = 0;
+        _inferCheckOpenExactCount = 0;
 
         InitSentinels();
     }

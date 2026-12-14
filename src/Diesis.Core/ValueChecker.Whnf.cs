@@ -11,6 +11,15 @@ internal sealed partial class ValueChecker
 {
     // ---- weak head normal form -------------------------------------------
 
+    private const int ClosedScratchSwitchSteps = 1_024;
+    private const int NestedScratchSwitchSteps = 32_768;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int ScratchSwitchSteps()
+        => _scratchDepth == 0
+            ? ClosedScratchSwitchSteps
+            : NestedScratchSwitchSteps << Math.Min((_scratchDepth - 1) * 2, 8);
+
     private uint WhnfCore(uint val, bool cheapProj = false)
     {
         uint cached = _store.Memos[val].WhnfCorePlus1;
@@ -18,71 +27,25 @@ internal sealed partial class ValueChecker
 
         uint cur = val;
         bool usedCheapProj = false;
+        bool isClosed = !_store.IsOpen(val);
+        int switchSteps = ScratchSwitchSteps();
+        long startFuel = _fuelBurned;
         while (true)
         {
-            Burn();
-            ref readonly ValNode n = ref _store.Nodes[cur];
-            switch (n.Kind)
+            if (isClosed && (_fuelBurned - startFuel) >= switchSteps)
             {
-                case ValKind.NeuProj:
-                {
-                    NameId structName = new NameId((int)n.A);
-                    uint fieldIdx = n.B;
-                    uint target = n.C;
-                    uint targetRed = cheapProj ? WhnfCore(target, cheapProj: true) : Whnf(target);
-                    if (TryConstructorField(targetRed, structName, fieldIdx, out uint fieldVal))
-                    {
-                        cur = fieldVal;
-                        continue;
-                    }
-                    if (cheapProj) usedCheapProj = true;
-                    goto done;
-                }
-
-                case ValKind.NeuApp:
-                {
-                    uint head = n.A;
-                    int spineStart = (int)n.B;
-                    int spineLen = (int)n.C;
-                    ValKind hk = _store.Nodes[head].Kind;
-
-                    if (hk == ValKind.NeuProj)
-                    {
-                        uint headRed = WhnfCore(head, cheapProj);
-                        if (headRed != head)
-                        {
-                            cur = ApplySpineFromPool(headRed, spineStart, spineLen);
-                            continue;
-                        }
-                        if (cheapProj) usedCheapProj = true;
-                        goto done;
-                    }
-
-                    if (hk == ValKind.NeuConst)
-                    {
-                        if (TryReduceRec(head, spineStart, spineLen, out uint recRed))
-                        {
-                            cur = recRed;
-                            continue;
-                        }
-
-                        if (TryReduceQuot(head, spineStart, spineLen, out uint quotRed))
-                        {
-                            cur = quotRed;
-                            continue;
-                        }
-                    }
-
-                    goto done;
-                }
-
-                default:
-                    goto done;
+                cur = ReduceClosedInScratch(cur, includeDelta: false, cheapProj, out bool scratchCheapProj);
+                if (scratchCheapProj) usedCheapProj = true;
+                break;
             }
+
+            if (!TryWhnfCoreStep(cur, cheapProj, out uint next, ref usedCheapProj))
+                break;
+
+            cur = next;
         }
 
-    done:
-        if (!usedCheapProj)
+        if (!usedCheapProj && !_absentRead)
         {
             _store.Memos[val].WhnfCorePlus1 = cur + 1;
             _store.Memos[cur].WhnfCorePlus1 = cur + 1;
@@ -96,34 +59,535 @@ internal sealed partial class ValueChecker
         if (cached != 0) return cached - 1;
 
         uint cur = val;
-        while (true)
+        if (_store.IsOpen(val))
         {
-            cur = WhnfCore(cur, cheapProj: false);
-            uint curCached = _store.Memos[cur].WhnfPlus1;
-            if (curCached != 0)
+            while (true)
             {
-                cur = curCached - 1;
+                cur = WhnfCore(cur, cheapProj: false);
+                uint curCached = _store.Memos[cur].WhnfPlus1;
+                if (curCached != 0)
+                {
+                    cur = curCached - 1;
+                    break;
+                }
+
+                if (TryReduceNatOp(cur, out uint natRed))
+                {
+                    cur = natRed;
+                    continue;
+                }
+
+                if (TryUnfoldHead(cur, out uint unfolded))
+                {
+                    cur = unfolded;
+                    continue;
+                }
+
+                break;
+            }
+        }
+        else
+        {
+            int switchSteps = ScratchSwitchSteps();
+            long startFuel = _fuelBurned;
+            bool unusedCheap = false;
+            while (true)
+            {
+                uint curCached = _store.Memos[cur].WhnfPlus1;
+                if (curCached != 0)
+                {
+                    cur = curCached - 1;
+                    break;
+                }
+
+                if ((_fuelBurned - startFuel) >= switchSteps)
+                {
+                    cur = ReduceClosedInScratch(cur, includeDelta: true, cheapProj: false, out _);
+                    break;
+                }
+
+                if (TryWhnfCoreStep(cur, cheapProj: false, out uint coreNext, ref unusedCheap))
+                {
+                    cur = coreNext;
+                    continue;
+                }
+
+                if (TryReduceNatOp(cur, out uint natRed))
+                {
+                    cur = natRed;
+                    continue;
+                }
+
+                if (TryUnfoldHead(cur, out uint unfolded))
+                {
+                    cur = unfolded;
+                    continue;
+                }
+
+                break;
+            }
+        }
+
+        if (!_absentRead)
+        {
+            _store.Memos[val].WhnfPlus1 = cur + 1;
+            _store.Memos[cur].WhnfPlus1 = cur + 1;
+        }
+        return cur;
+    }
+
+    private bool TryWhnfCoreStep(uint cur, bool cheapProj, out uint next, ref bool usedCheapProj)
+    {
+        Burn();
+        ref readonly ValNode n = ref _store.Nodes[cur];
+        switch (n.Kind)
+        {
+            case ValKind.NeuProj:
+            {
+                NameId structName = new NameId((int)n.A);
+                uint fieldIdx = n.B;
+                uint target = n.C;
+                uint targetRed = cheapProj ? WhnfCore(target, cheapProj: true) : Whnf(target);
+                if (TryConstructorField(targetRed, structName, fieldIdx, out uint fieldVal))
+                {
+                    next = fieldVal;
+                    return true;
+                }
+                if (cheapProj) usedCheapProj = true;
+                next = cur;
+                return false;
+            }
+
+            case ValKind.NeuApp:
+            {
+                uint head = n.A;
+                int spineStart = (int)n.B;
+                int spineLen = (int)n.C;
+                ValKind hk = _store.Nodes[head].Kind;
+
+                if (hk == ValKind.NeuProj)
+                {
+                    uint headRed = WhnfCore(head, cheapProj);
+                    if (headRed != head)
+                    {
+                        next = ApplySpineFromPool(headRed, spineStart, spineLen);
+                        return true;
+                    }
+                    if (cheapProj) usedCheapProj = true;
+                    next = cur;
+                    return false;
+                }
+
+                if (hk == ValKind.NeuConst)
+                {
+                    if (TryReduceRec(head, spineStart, spineLen, out uint recRed))
+                    {
+                        next = recRed;
+                        return true;
+                    }
+
+                    if (TryReduceQuot(head, spineStart, spineLen, out uint quotRed))
+                    {
+                        next = quotRed;
+                        return true;
+                    }
+                }
+
+                next = cur;
+                return false;
+            }
+
+            default:
+                next = cur;
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Continues a long closed reduction entirely inside the value kernel using a pair of compact
+    /// scratch <see cref="ValueStore"/> spaces. Whenever the active scratch space reaches four
+    /// times its post-compaction live set (minimum 131,072 nodes), the single live root <c>sCur</c>
+    /// is copied into the other scratch space (collapsing already-reduced sub-values to their
+    /// cached WHNF) and dead intermediate values are reclaimed in O(1) via epoch bump.
+    /// Triggering depends solely on the closed term's own reduction step count (never on session
+    /// store size, retention budget, thread count, or declaration order).
+    /// </summary>
+    private uint ReduceClosedInScratch(uint rootVal, bool includeDelta, bool cheapProj, out bool usedCheapProj)
+    {
+        usedCheapProj = false;
+        ValueStore scratchA = RentScratchStore();
+        ValueStore scratchB = RentScratchStore();
+
+        ValueStore mainStore = _store;
+        uint savedDepth = _depth;
+        uint savedProp = _propValPlus1;
+        uint savedNat = _natConstValPlus1;
+        uint savedStr = _stringConstValPlus1;
+        uint savedTrue = _boolTrueValPlus1;
+        uint savedFalse = _boolFalseValPlus1;
+        uint savedZero = _natZeroValPlus1;
+        uint savedSucc = _natSuccValPlus1;
+
+        try
+        {
+            _scratchDepth++;
+            uint sCur = CopyClosedValue(mainStore, scratchA, rootVal, followWhnf: includeDelta);
+            _store = scratchA;
+            _depth = 0;
+            ClearStoreValCaches();
+
+            int compactAt = Math.Max(131_072, Math.Max(_store.ValueCount, _store.EnvCount) * 4);
+            while (true)
+            {
+                if (_store.ValueCount >= compactAt
+                    || _store.EnvCount >= compactAt
+                    || _store.SpinePoolCount >= compactAt * 2
+                    || _store.EnvPoolCount >= compactAt * 2)
+                {
+                    ValueStore nextSpace = ReferenceEquals(_store, scratchA) ? scratchB : scratchA;
+                    nextSpace.ResetForCompaction();
+                    sCur = CopyClosedValue(_store, nextSpace, sCur, followWhnf: includeDelta);
+                    _store.ResetForCompaction();
+                    _store = nextSpace;
+                    ClearStoreValCaches();
+                    compactAt = Math.Max(131_072, Math.Max(_store.ValueCount, _store.EnvCount) * 4);
+                }
+
+                if (includeDelta)
+                {
+                    uint curCached = _store.Memos[sCur].WhnfPlus1;
+                    if (curCached != 0)
+                    {
+                        sCur = curCached - 1;
+                        break;
+                    }
+                }
+
+                if (TryWhnfCoreStep(sCur, cheapProj, out uint coreNext, ref usedCheapProj))
+                {
+                    sCur = coreNext;
+                    continue;
+                }
+
+                if (!includeDelta)
+                    break;
+
+                if (TryReduceNatOp(sCur, out uint natRed))
+                {
+                    sCur = natRed;
+                    continue;
+                }
+
+                if (TryUnfoldHead(sCur, out uint unfolded))
+                {
+                    sCur = unfolded;
+                    continue;
+                }
+
                 break;
             }
 
-            if (TryReduceNatOp(cur, out uint natRed))
+            ValueStore finalSpace = _store;
+            _store = mainStore;
+            return CopyClosedValue(finalSpace, mainStore, sCur, followWhnf: includeDelta);
+        }
+        finally
+        {
+            _scratchDepth--;
+            _store = mainStore;
+            _depth = savedDepth;
+            _propValPlus1 = savedProp;
+            _natConstValPlus1 = savedNat;
+            _stringConstValPlus1 = savedStr;
+            _boolTrueValPlus1 = savedTrue;
+            _boolFalseValPlus1 = savedFalse;
+            _natZeroValPlus1 = savedZero;
+            _natSuccValPlus1 = savedSucc;
+            BumpRevEpoch();
+
+            ReturnScratchStore(scratchA);
+            ReturnScratchStore(scratchB);
+        }
+    }
+
+    private ValueStore RentScratchStore()
+    {
+        if (_scratchPool.TryPop(out ValueStore? store))
+        {
+            store.ResetSession(maxRetainedValues: 4_096);
+            return store;
+        }
+        return new ValueStore(initialCapacity: 2_048, maxValues: _maxValues, cacheShift: _scratchDepth == 0 ? 1 : 3);
+    }
+
+    private void ReturnScratchStore(ValueStore store)
+    {
+        if (_scratchPool.Count < 4)
+        {
+            store.ResetSession(maxRetainedValues: 4_096);
+            _scratchPool.Push(store);
+        }
+    }
+
+    private void ClearStoreValCaches()
+    {
+        _propValPlus1 = 0;
+        _natConstValPlus1 = 0;
+        _stringConstValPlus1 = 0;
+        _boolTrueValPlus1 = 0;
+        _boolFalseValPlus1 = 0;
+        _natZeroValPlus1 = 0;
+        _natSuccValPlus1 = 0;
+        BumpRevEpoch();
+    }
+
+    private void BumpRevEpoch()
+    {
+        if (++_revEpoch == 0)
+        {
+            _revEpoch = 1;
+            Array.Clear(_revMemo);
+        }
+    }
+
+    private uint CopyClosedValue(ValueStore src, ValueStore dst, uint rootVal, bool followWhnf)
+    {
+        _copyValMemo.Clear();
+        _copyEnvMemo.Clear();
+        _copyEnvPushStack.Clear();
+        try
+        {
+            return CopyClosedValCore(src, dst, rootVal, followWhnf);
+        }
+        finally
+        {
+            _copyValMemo.Clear();
+            _copyEnvMemo.Clear();
+            _copyEnvPushStack.Clear();
+        }
+    }
+
+    private uint CopyClosedValCore(ValueStore src, ValueStore dst, uint valId, bool followWhnf)
+    {
+        if (valId == ValueStore.DummyVal) return ValueStore.DummyVal;
+        if (_copyValMemo.TryGetValue(valId, out uint mapped)) return mapped;
+
+        if (followWhnf)
+        {
+            uint whnf = src.Memos[valId].WhnfPlus1;
+            if (whnf != 0 && whnf - 1 != valId)
             {
-                cur = natRed;
+                uint target = CopyClosedValCore(src, dst, whnf - 1, followWhnf: true);
+                _copyValMemo[valId] = target;
+                return target;
+            }
+        }
+        else
+        {
+            uint whnfCore = src.Memos[valId].WhnfCorePlus1;
+            if (whnfCore != 0 && whnfCore - 1 != valId)
+            {
+                uint target = CopyClosedValCore(src, dst, whnfCore - 1, followWhnf: false);
+                _copyValMemo[valId] = target;
+                return target;
+            }
+        }
+
+        if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            throw new BudgetExceededException(
+                "The type checker ran out of stack space: the recursion is too deep for this thread.");
+
+        ValNode n = src.Nodes[valId];
+        uint res;
+        switch (n.Kind)
+        {
+            case ValKind.Sort:
+                res = dst.MkSort(new LevelId((int)n.A));
+                break;
+
+            case ValKind.LitNatSmall:
+                res = dst.MkNatSmall(((ulong)n.B << 32) | n.A);
+                break;
+
+            case ValKind.LitRef:
+                res = dst.MkLiteral(src.RefLiterals[(int)n.A]);
+                break;
+
+            case ValKind.NeuConst:
+            {
+                NameId name = new NameId((int)n.A);
+                res = n.B == ValueStore.EmptyLevelList
+                    ? dst.MkConstMono(name)
+                    : dst.MkConst(name, CopyLevelListBetween(src, dst, n.B));
+                break;
+            }
+
+            case ValKind.NeuProj:
+                res = dst.MkProj(new NameId((int)n.A), n.B, CopyClosedValCore(src, dst, n.C, followWhnf));
+                break;
+
+            case ValKind.NeuApp:
+            {
+                uint head = CopyClosedValCore(src, dst, n.A, followWhnf);
+                int start = (int)n.B;
+                int len = (int)n.C;
+                if (len == 1)
+                {
+                    res = dst.MkApp1(head, CopyClosedValCore(src, dst, src.SpinePool[start], followWhnf));
+                }
+                else
+                {
+                    uint[]? rented = len <= 64 ? null : ArrayPool<uint>.Shared.Rent(len);
+                    Span<uint> args = rented is null ? stackalloc uint[len] : rented.AsSpan(0, len);
+                    try
+                    {
+                        for (int i = 0; i < len; i++)
+                            args[i] = CopyClosedValCore(src, dst, src.SpinePool[start + i], followWhnf);
+                        res = dst.MkApp(head, args);
+                    }
+                    finally
+                    {
+                        if (rented is not null) ArrayPool<uint>.Shared.Return(rented);
+                    }
+                }
+                break;
+            }
+
+            case ValKind.Lam:
+                res = dst.MkLam(
+                    new ExprId(n.A),
+                    CopyClosedEnvCore(src, dst, n.B, followWhnf),
+                    CopySubBetween(src, dst, n.C));
+                break;
+
+            case ValKind.Forall:
+                res = dst.MkForall(
+                    CopyClosedValCore(src, dst, n.D, followWhnf),
+                    new ExprId(n.A),
+                    CopyClosedEnvCore(src, dst, n.B, followWhnf),
+                    CopySubBetween(src, dst, n.C));
+                break;
+
+            case ValKind.ForallConst:
+                res = dst.MkForallConst(
+                    CopyClosedValCore(src, dst, n.A, followWhnf),
+                    CopyClosedValCore(src, dst, n.B, followWhnf));
+                break;
+
+            case ValKind.ForallLam:
+                res = dst.MkForallLam(
+                    CopyClosedValCore(src, dst, n.D, followWhnf),
+                    new ExprId(n.A),
+                    CopyClosedEnvCore(src, dst, n.B, followWhnf),
+                    CopySubBetween(src, dst, n.C));
+                break;
+
+            default:
+                throw new InvalidOperationException($"Unexpected value kind {n.Kind} during closed scratch compaction.");
+        }
+
+        ValMemo srcMemo = src.Memos[valId];
+        if (srcMemo.WhnfPlus1 == valId + 1) dst.Memos[res].WhnfPlus1 = res + 1;
+        if (srcMemo.WhnfCorePlus1 == valId + 1) dst.Memos[res].WhnfCorePlus1 = res + 1;
+        if (srcMemo.UnfoldPlus2 == 1) dst.Memos[res].UnfoldPlus2 = 1;
+
+        _copyValMemo[valId] = res;
+        return res;
+    }
+
+    private uint CopyClosedEnvCore(ValueStore src, ValueStore dst, uint envId, bool followWhnf)
+    {
+        if (envId == ValueStore.EmptyEnv) return ValueStore.EmptyEnv;
+        if (_copyEnvMemo.TryGetValue(envId, out uint mapped)) return mapped;
+
+        int stackBase = _copyEnvPushStack.Count;
+        uint cur = envId;
+        uint baseDst;
+        while (true)
+        {
+            if (cur == ValueStore.EmptyEnv)
+            {
+                baseDst = ValueStore.EmptyEnv;
+                break;
+            }
+            if (_copyEnvMemo.TryGetValue(cur, out uint hit))
+            {
+                baseDst = hit;
+                break;
+            }
+
+            EnvNode en = src.Envs[cur];
+            if (!en.IsFrame)
+            {
+                _copyEnvPushStack.Add(cur);
+                cur = en.A;
                 continue;
             }
 
-            if (TryUnfoldHead(cur, out uint unfolded))
+            int start = (int)en.A;
+            if (!en.IsSparse)
             {
-                cur = unfolded;
-                continue;
+                int len = (int)en.B;
+                uint[]? rented = len <= 64 ? null : ArrayPool<uint>.Shared.Rent(len);
+                Span<uint> buf = rented is null ? stackalloc uint[len] : rented.AsSpan(0, len);
+                try
+                {
+                    for (int i = 0; i < len; i++)
+                        buf[i] = CopyClosedValCore(src, dst, src.EnvPool[start + i], followWhnf);
+                    baseDst = dst.EnvFrame(buf);
+                }
+                finally
+                {
+                    if (rented is not null) ArrayPool<uint>.Shared.Return(rented);
+                }
+            }
+            else
+            {
+                int pairs = (int)en.B;
+                int len = pairs * 2;
+                uint[]? rented = len <= 64 ? null : ArrayPool<uint>.Shared.Rent(len);
+                Span<uint> buf = rented is null ? stackalloc uint[len] : rented.AsSpan(0, len);
+                try
+                {
+                    for (int i = 0; i < pairs; i++)
+                    {
+                        buf[i * 2] = src.EnvPool[start + i * 2];
+                        buf[i * 2 + 1] = CopyClosedValCore(src, dst, src.EnvPool[start + i * 2 + 1], followWhnf);
+                    }
+                    baseDst = dst.EnvFrameSparse(buf);
+                }
+                finally
+                {
+                    if (rented is not null) ArrayPool<uint>.Shared.Return(rented);
+                }
             }
 
+            _copyEnvMemo[cur] = baseDst;
             break;
         }
 
-        _store.Memos[val].WhnfPlus1 = cur + 1;
-        _store.Memos[cur].WhnfPlus1 = cur + 1;
-        return cur;
+        uint acc = baseDst;
+        for (int i = _copyEnvPushStack.Count - 1; i >= stackBase; i--)
+        {
+            uint pushId = _copyEnvPushStack[i];
+            uint valCopy = CopyClosedValCore(src, dst, src.Envs[pushId].B, followWhnf);
+            acc = dst.EnvPush(acc, valCopy);
+            _copyEnvMemo[pushId] = acc;
+        }
+        _copyEnvPushStack.RemoveRange(stackBase, _copyEnvPushStack.Count - stackBase);
+        return acc;
+    }
+
+    private static uint CopyLevelListBetween(ValueStore src, ValueStore dst, uint listId)
+        => listId == ValueStore.EmptyLevelList
+            ? ValueStore.EmptyLevelList
+            : dst.InternLevelList(src.LevelListSpan(listId));
+
+    private static uint CopySubBetween(ValueStore src, ValueStore dst, uint subId)
+    {
+        if (subId == ValueStore.EmptySub) return ValueStore.EmptySub;
+        LevelSubNode sub = src.Subs[subId];
+        return dst.InternSub(sub.Params, CopyLevelListBetween(src, dst, sub.LevelListId));
     }
 
     /// <summary>Copies a spine slice out of <see cref="ValueStore.SpinePool"/> before applying,

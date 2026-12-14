@@ -62,23 +62,6 @@ internal sealed partial class ValueChecker
         if (SameDefinitionApplied(t, s) && ArgumentsEqualWithinSteps(t, s))
             return true;
 
-        // Proofs by reflection end in `decide p = true` (or `true = decide p` when checking
-        // `Eq.refl true` against `decide p = true`). Small closed reductions stay in the value
-        // store for DAG sharing; if a single closed reduction reaches SessionValueBudget, it
-        // offloads to the stack-bounded arena closure machine so long ground reflection proofs
-        // never bloat the append-only value store.
-        if (_nat is not null)
-        {
-            if ((!_store.IsOpen(t) || _eagerReduce) && IsConstVal(s, _nat.BoolTrue))
-            {
-                if (TryDefEqBoolTrue(t, s)) return true;
-            }
-            else if ((!_store.IsOpen(s) || _eagerReduce) && IsConstVal(t, _nat.BoolTrue))
-            {
-                if (TryDefEqBoolTrue(s, t)) return true;
-            }
-        }
-
         uint tn = WhnfCore(t, cheapProj: true);
         uint sn = WhnfCore(s, cheapProj: true);
 
@@ -413,11 +396,13 @@ internal sealed partial class ValueChecker
         if (dt is not null && ds is null)
         {
             if (TryUnfoldProjApp(sn, out uint sNew)) sn = sNew;
+            else if (!_store.IsOpen(tn) && IsIrreducibleWhnf(sn)) tn = Whnf(tn);
             else tn = UnfoldAndCheapWhnf(tn);
         }
         else if (dt is null && ds is not null)
         {
             if (TryUnfoldProjApp(tn, out uint tNew)) tn = tNew;
+            else if (!_store.IsOpen(sn) && IsIrreducibleWhnf(tn)) sn = Whnf(sn);
             else sn = UnfoldAndCheapWhnf(sn);
         }
         else
@@ -737,259 +722,39 @@ internal sealed partial class ValueChecker
         return IsDefEq(xType, yType);
     }
 
-    private bool TryDefEqBoolTrue(uint term, uint constVal)
+    /// <summary>
+    /// True when <paramref name="val"/> is already in weak-head normal form and cannot reduce
+    /// further under delta, projection, recursor, quotient, or native Nat rules. When one side of
+    /// <see cref="LazyDeltaReductionStep"/> is irreducible and the other side is a closed delta
+    /// candidate, reducing the closed side directly via <see cref="Whnf"/> executes the exact same
+    /// reductions while enabling scratch compaction on long closed computations.
+    /// </summary>
+    private bool IsIrreducibleWhnf(uint val)
     {
-        if (IsConstVal(term, _nat!.BoolTrue)) return true;
-        uint cachedWhnf = _store.Memos[term].WhnfPlus1;
-        if (cachedWhnf != 0)
-            return IsConstVal(cachedWhnf - 1, _nat.BoolTrue);
-        if (IsConstVal(term, _nat.BoolFalse))
-            return false;
-
-        if (!_store.IsOpen(term))
-        {
-            int budget = SessionValueBudget > 0 ? SessionValueBudget : 4_096;
-            if (_store.ValueCount >= budget)
-            {
-                if (TryWhnfClosedIsConst(term, _nat.BoolTrue, out bool matches))
-                {
-                    if (matches && !_absentRead) _store.Memos[term].WhnfPlus1 = constVal + 1;
-                    return matches;
-                }
-            }
-            else if (_closedBoolOffloadAt == int.MaxValue)
-            {
-                _closedBoolOffloadAt = budget;
-                try
-                {
-                    return IsConstVal(Whnf(term), _nat.BoolTrue);
-                }
-                catch (ClosedBoolOffload)
-                {
-                    _closedBoolOffloadAt = int.MaxValue;
-                    if (TryWhnfClosedIsConst(term, _nat.BoolTrue, out bool matches))
-                    {
-                        if (matches && !_absentRead) _store.Memos[term].WhnfPlus1 = constVal + 1;
-                        return matches;
-                    }
-                }
-                finally
-                {
-                    _closedBoolOffloadAt = int.MaxValue;
-                }
-            }
-        }
-        return IsConstVal(Whnf(term), _nat.BoolTrue);
-    }
-
-    private bool TryWhnfClosedIsConst(uint t, NameId targetConst, out bool matches)
-    {
-        ExprArena.ArenaMark mark = _a.Mark();
-        bool epochMatched = _a.Epoch == _lastArenaEpoch;
-        _readbackMemo.Clear();
-        try
-        {
-            if (!TryReadbackClosed(t, _readbackMemo, out ExprId expr))
-            {
-                matches = false;
-                return false;
-            }
-
-            matches = _owner.TryWhnfClosedIsConst(
-                expr,
-                targetConst,
-                ref _fuel,
-                ref _fuelBurned,
-                ref _traverseSteps,
-                _earlyDeadline,
-                ref _earlyStepsSpent,
-                _eagerReduce,
-                out bool absentRead,
-                out bool earlyAbandoned);
-            if (absentRead) _absentRead = true;
-            if (earlyAbandoned) throw EarlyAbandoned.Instance;
-            if (_traverseSteps > _maxTraverseSteps) ThrowTraverseCeiling();
-            return true;
-        }
-        finally
-        {
-            _readbackMemo.Clear();
-            _a.RollbackTo(mark);
-            if (epochMatched) _lastArenaEpoch = _a.Epoch;
-        }
-    }
-
-    private bool TryReadbackClosed(uint valId, Dictionary<uint, ExprId> memo, out ExprId result)
-    {
-        if (memo.TryGetValue(valId, out result)) return true;
-        Burn();
-
-        ValNode n = _store.Nodes[valId];
-        if (n.IsOpen)
-        {
-            result = default;
-            return false;
-        }
-
+        ref readonly ValNode n = ref _store.Nodes[val];
         switch (n.Kind)
         {
             case ValKind.Sort:
-                result = _a.Sort(new LevelId((int)n.A));
-                break;
-
             case ValKind.LitNatSmall:
-                result = _a.NatLit(((ulong)n.B << 32) | n.A);
-                break;
-
             case ValKind.LitRef:
-            {
-                LiteralValue lit = _store.RefLiterals[(int)n.A];
-                result = lit.Kind == LiteralKind.Nat
-                    ? (lit.IsBig ? _a.NatLit(lit.AsBigInteger()) : _a.NatLit(lit.Small))
-                    : _a.StrLit(lit.Str!);
-                break;
-            }
-
+            case ValKind.Lam:
+            case ValKind.Forall:
+            case ValKind.ForallConst:
+            case ValKind.ForallLam:
+            case ValKind.NeuLocal:
             case ValKind.NeuConst:
-                result = _a.Const(new NameId((int)n.A), _store.LevelListSpan(n.B));
-                break;
-
-            case ValKind.NeuProj:
-            {
-                if (!TryReadbackClosed(n.C, memo, out ExprId target))
-                {
-                    result = default;
-                    return false;
-                }
-                result = _a.Proj(new NameId((int)n.A), n.B, target);
-                break;
-            }
+                return true;
 
             case ValKind.NeuApp:
             {
-                if (!TryReadbackClosed(n.A, memo, out ExprId cur))
-                {
-                    result = default;
-                    return false;
-                }
-                int start = (int)n.B;
-                int len = (int)n.C;
-                for (int i = 0; i < len; i++)
-                {
-                    uint argVal = _store.SpinePool[start + i];
-                    if (!TryReadbackClosed(argVal, memo, out ExprId argExpr))
-                    {
-                        result = default;
-                        return false;
-                    }
-                    cur = _a.App(cur, argExpr);
-                }
-                result = cur;
-                break;
-            }
-
-            case ValKind.ForallConst:
-            {
-                if (!TryReadbackClosed(n.A, memo, out ExprId dom)
-                    || !TryReadbackClosed(n.B, memo, out ExprId cod))
-                {
-                    result = default;
-                    return false;
-                }
-                result = _a.Forall(NameId.Anonymous, dom, Subst.Lift(_a, cod, 1), BinderInfo.Default);
-                break;
-            }
-
-            case ValKind.Lam:
-            {
-                ExprId lamExpr = new ExprId(n.A);
-                uint envId = n.B;
-                uint subId = n.C;
-                if (subId != ValueStore.EmptySub)
-                {
-                    LevelSubNode sub = _store.Subs[subId];
-                    lamExpr = _owner.InstantiateLevelsForValueChecker(
-                        lamExpr, sub.Params, _store.LevelListSpan(sub.LevelListId), ref _fuel);
-                }
-                uint loose = _a.LooseBVars(lamExpr);
-                if (envId != ValueStore.EmptyEnv && loose > 0)
-                {
-                    var args = new ExprId[loose];
-                    for (uint k = 0; k < loose; k++)
-                    {
-                        if (_store.TryEnvLookup(envId, k, out uint v) && v != ValueStore.DummyVal)
-                        {
-                            if (!TryReadbackClosed(v, memo, out args[k]))
-                            {
-                                result = default;
-                                return false;
-                            }
-                        }
-                        else
-                        {
-                            args[k] = _a.BVar(k);
-                        }
-                    }
-                    long sb = Subst.TraverseSteps;
-                    lamExpr = Subst.Instantiate(_a, lamExpr, args);
-                    _traverseSteps += Subst.TraverseSteps - sb;
-                    if (_traverseSteps > _maxTraverseSteps) ThrowTraverseCeiling();
-                }
-                result = lamExpr;
-                break;
-            }
-
-            case ValKind.Forall:
-            {
-                if (!TryReadbackClosed(n.D, memo, out ExprId domExpr))
-                {
-                    result = default;
-                    return false;
-                }
-                ExprId bodyExpr = new ExprId(n.A);
-                uint envId = n.B;
-                uint subId = n.C;
-                if (subId != ValueStore.EmptySub)
-                {
-                    LevelSubNode sub = _store.Subs[subId];
-                    bodyExpr = _owner.InstantiateLevelsForValueChecker(
-                        bodyExpr, sub.Params, _store.LevelListSpan(sub.LevelListId), ref _fuel);
-                }
-                uint loose = _a.LooseBVars(bodyExpr);
-                if (envId != ValueStore.EmptyEnv && loose > 1)
-                {
-                    var args = new ExprId[loose];
-                    args[0] = _a.BVar(0);
-                    for (uint k = 1; k < loose; k++)
-                    {
-                        if (_store.TryEnvLookup(envId, k - 1, out uint v) && v != ValueStore.DummyVal)
-                        {
-                            if (!TryReadbackClosed(v, memo, out args[k]))
-                            {
-                                result = default;
-                                return false;
-                            }
-                        }
-                        else
-                        {
-                            args[k] = _a.BVar(k);
-                        }
-                    }
-                    long sb = Subst.TraverseSteps;
-                    bodyExpr = Subst.Instantiate(_a, bodyExpr, args);
-                    _traverseSteps += Subst.TraverseSteps - sb;
-                    if (_traverseSteps > _maxTraverseSteps) ThrowTraverseCeiling();
-                }
-                result = _a.Forall(NameId.Anonymous, domExpr, bodyExpr, BinderInfo.Default);
-                break;
+                ref readonly ValNode hn = ref _store.Nodes[n.A];
+                if (hn.Kind != ValKind.NeuConst) return false;
+                ConstantInfo? info = FindConstant(new NameId((int)hn.A));
+                return info is not null && info.Kind is ConstantKind.Constructor or ConstantKind.Axiom or ConstantKind.Inductive;
             }
 
             default:
-                result = default;
                 return false;
         }
-
-        memo[valId] = result;
-        return true;
     }
 }

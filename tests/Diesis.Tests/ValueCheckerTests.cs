@@ -1065,18 +1065,41 @@ public sealed class ValueCheckerTests
         ExprId reflProof = f.Arena.App(f.Arena.App(
             f.Arena.Const(reflName, [f.Levels.Literal(1)]), boolType), bTrue);
 
-        // Force the closed Bool.true offload path (ValueSessionBudget = 1) and verify both
-        // orientations accept and roll back arena scratch to the exact pre-check node count.
-        f.Tc.ValueSessionBudget = 1;
-        int nodesBefore = f.Arena.Count;
-        f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("ok_refl"), [], eqGoal, reflProof);
-        Assert.Equal(nodesBefore, f.Arena.Count);
+        // Verify both orientations accept purely inside the value kernel with zero ExprArena
+        // scratch growth, independent of ValueSessionBudget, and for any irreducible target
+        // (Bool.true as well as Bool.false) across deep reductions that trigger scratch compaction.
+        foreach (int budget in new[] { 1, 1_000_000 })
+        {
+            f.Tc.ValueSessionBudget = budget;
+            int nodesBefore = f.Arena.Count;
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts($"ok_refl_{budget}"), [], eqGoal, reflProof);
+            Assert.Equal(nodesBefore, f.Arena.Count);
 
-        ExprId reflLhs = f.Arena.App(f.Arena.App(
-            f.Arena.Const(reflName, [f.Levels.Literal(1)]), boolType), lhs);
-        int nodesBeforeRev = f.Arena.Count;
-        f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("ok_refl_rev"), [], eqGoal, reflLhs);
-        Assert.Equal(nodesBeforeRev, f.Arena.Count);
+            ExprId reflLhs = f.Arena.App(f.Arena.App(
+                f.Arena.Const(reflName, [f.Levels.Literal(1)]), boolType), lhs);
+            int nodesBeforeRev = f.Arena.Count;
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts($"ok_refl_rev_{budget}"), [], eqGoal, reflLhs);
+            Assert.Equal(nodesBeforeRev, f.Arena.Count);
+        }
+
+        // Deep reduction past ClosedScratchSwitchSteps (iter 1500 Bool.true = Bool.true, and
+        // iter 1501 Bool.true = Bool.false) stays bounded in main ValueStore and accepts without
+        // touching ExprArena.
+        ExprId deepEven = f.Arena.App(f.Arena.App(f.Arena.Const(iterName, []), f.Arena.NatLit(1_500)), bTrue);
+        ExprId deepEvenGoal = f.Arena.App(f.Arena.App(f.Arena.App(
+            f.Arena.Const(eqName, [f.Levels.Literal(1)]), boolType), deepEven), bTrue);
+        int nodesBeforeDeep = f.Arena.Count;
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("deep_even_refl"), [], deepEvenGoal, reflProof);
+        Assert.Equal(nodesBeforeDeep, f.Arena.Count);
+
+        ExprId deepOdd = f.Arena.App(f.Arena.App(f.Arena.Const(iterName, []), f.Arena.NatLit(1_501)), bTrue);
+        ExprId deepOddGoal = f.Arena.App(f.Arena.App(f.Arena.App(
+            f.Arena.Const(eqName, [f.Levels.Literal(1)]), boolType), deepOdd), bFalse);
+        ExprId reflFalse = f.Arena.App(f.Arena.App(
+            f.Arena.Const(reflName, [f.Levels.Literal(1)]), boolType), bFalse);
+        int nodesBeforeDeepOdd = f.Arena.Count;
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("deep_odd_refl"), [], deepOddGoal, reflFalse);
+        Assert.Equal(nodesBeforeDeepOdd, f.Arena.Count);
 
         // False reflection (odd number of flips = Bool.false != Bool.true) must still be refused.
         ExprId odd = f.Arena.NatLit(201);
@@ -1086,16 +1109,16 @@ public sealed class ValueCheckerTests
         Assert.Throws<TypeCheckException>(() =>
             f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("bad_refl"), [], badGoal, reflProof));
 
-        // Fuel ceiling inside TryWhnfClosedBoolTrue must decline as BudgetExceededException.
+        // Fuel ceiling inside scratch compaction must decline as BudgetExceededException.
         f.Tc.FuelPerDeclaration = 50;
         Assert.Throws<BudgetExceededException>(() =>
-            f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("fuel_refl"), [], eqGoal, reflProof));
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("fuel_refl"), [], deepEvenGoal, reflProof));
         f.Tc.FuelPerDeclaration = TypeChecker.NoLimit;
 
-        // Work ceiling inside TryWhnfClosedBoolTrue must decline as BudgetExceededException.
+        // Work ceiling inside scratch compaction must decline as BudgetExceededException.
         f.Tc.MaxTraverseStepsPerDeclaration = 50;
         Assert.Throws<BudgetExceededException>(() =>
-            f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("work_refl"), [], eqGoal, reflProof));
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("work_refl"), [], deepEvenGoal, reflProof));
     }
 
     [Fact]
