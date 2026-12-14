@@ -101,7 +101,8 @@ measured is commit `27e5565`, on one thread, unless a line says otherwise; the p
 during the week, and why, is in [docs/performance.md](docs/performance.md) and
 [docs/findings.md](docs/findings.md).
 
-**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 1,074 passed, 0 failed, at `a82d078`.
+**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 1,075 passed, 0 failed: the 1,074 of `a82d078`
+and one added on 14 December for the unit-like rule.
 Among them, seeded random terms are put to the kernel and to the reference checker, about 5,800
 cases in the normal run; the two also agreed on every case at 20 times that size.
 

@@ -128,6 +128,50 @@ public sealed class StructureEtaTests
         Assert.True(reference.IsDefEq(left, right));
     }
 
+    /// <summary>
+    /// The unit-like rule makes two terms equal only when they inhabit the same fieldless
+    /// structure: the rule compares the two types, and without that comparison an inhabitant
+    /// of one unit type would equal anything that has a type at all.
+    /// </summary>
+    [Fact]
+    public void Inhabitants_of_two_different_unit_like_types_are_not_equal_in_either_kernel()
+    {
+        var f = new Fixture();
+        foreach (string name in new[] { "UnitA", "UnitB" })
+        {
+            f.Tc.AddInductive(
+                new InductiveDecl(f.N(name), [], f.Type0, 0, 0,
+                    [new ConstructorDecl(f.Sub(name, "mk"), f.C(name))]),
+                f.Sub(name, "rec"));
+        }
+
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("D"), [], f.Type0, null);
+        ExprId a = f.Axiom("a", f.C("UnitA"));
+        ExprId b = f.Axiom("b", f.C("UnitB"));
+        ExprId d = f.Axiom("d", f.C("D"));
+        ExprId mkA = f.C(f.Sub("UnitA", "mk"));
+        ExprId mkB = f.C(f.Sub("UnitB", "mk"));
+
+        Assert.True(f.Tc.TryEtaStructureConstructor(f.N("UnitA"), out _));
+        Assert.True(f.Tc.TryEtaStructureConstructor(f.N("UnitB"), out _));
+
+        var reference = new RefChecker(f.Env, f.Arena, f.Tc);
+        reference.ResetFuel();
+
+        // The rule itself still holds within one type, a variable against the constructor.
+        Assert.True(f.Tc.IsDefEq(a, mkA));
+        Assert.True(reference.IsDefEq(a, mkA));
+
+        (ExprId, ExprId)[] different = [(a, b), (a, mkB), (mkA, b), (mkA, mkB), (a, d), (mkA, d)];
+        foreach ((ExprId left, ExprId right) in different)
+        {
+            Assert.False(f.Tc.IsDefEq(left, right));
+            Assert.False(f.Tc.IsDefEq(right, left));
+            Assert.False(reference.IsDefEq(left, right));
+            Assert.False(reference.IsDefEq(right, left));
+        }
+    }
+
     [Fact]
     public void Mutual_recursive_singletons_keep_projections_without_eta()
     {
