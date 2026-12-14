@@ -1097,8 +1097,9 @@ public static class CheckExport
 
                     // A check on several threads has threads to spare while the file is
                     // read; the check on one thread, the reference, reads on that thread.
+                    // One thread enters records into the tables; the remaining (jobs - 1) decode chunks.
                     DecodeAhead = jobs > 1,
-                    DecodeWorkers = jobs > 1 ? Math.Min(jobs, 6) : 1,
+                    DecodeWorkers = jobs > 1 ? Math.Max(1, jobs - 1) : 1,
                     InternLoadedNodes = internLoaded,
                 });
         }

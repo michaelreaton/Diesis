@@ -216,4 +216,32 @@ public sealed class FastReaderTests
         Assert.Equal(expectedCode, exSeq.Code);
         Assert.Equal(expectedCode, exPar.Code);
     }
+
+    [Fact]
+    public void Small_read_chunk_buffer_matches_default_buffer_on_sequential_and_parallel_readers()
+    {
+        // Exercise 64-byte initial chunks across hundreds of line boundaries and lines longer
+        // than the initial chunk size (buffer doubling) on both sequential and parallel readers.
+        string text = BuildSampleExport(extraApps: 2_000);
+        byte[] bytes = Encoding.UTF8.GetBytes(text);
+
+        ExportFile reference = new ExportReader(
+            new ExportReaderOptions { ReadPlainRecords = false, DecodeAhead = false, InternLoadedNodes = true })
+            .Read(new MemoryStream(bytes));
+
+        ExportFile seqTiny = new ExportReader(
+            new ExportReaderOptions { ReadPlainRecords = true, DecodeAhead = false, InternLoadedNodes = false, ReadChunkBytes = 64 })
+            .Read(new MemoryStream(bytes));
+
+        ExportFile parTiny = new ExportReader(
+            new ExportReaderOptions { ReadPlainRecords = true, DecodeAhead = true, DecodeWorkers = 3, InternLoadedNodes = false, ReadChunkBytes = 64 })
+            .Read(new MemoryStream(bytes));
+
+        Assert.Equal(reference.Names.Count, seqTiny.Names.Count);
+        Assert.Equal(reference.Names.Count, parTiny.Names.Count);
+        Assert.Equal(reference.Exprs.Count, seqTiny.Exprs.Count);
+        Assert.Equal(reference.Exprs.Count, parTiny.Exprs.Count);
+        Assert.Equal(reference.Declarations.Count, seqTiny.Declarations.Count);
+        Assert.Equal(reference.Declarations.Count, parTiny.Declarations.Count);
+    }
 }

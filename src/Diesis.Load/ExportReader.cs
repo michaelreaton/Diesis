@@ -82,6 +82,19 @@ public sealed class ExportReaderOptions
     /// </summary>
     public bool InternLoadedNodes { get; init; } = true;
 
+    /// <summary>
+    /// Default streaming read buffer size in bytes for the sequential fast scanner and parallel
+    /// chunk decoder. Pure I/O chunk size: lines longer than this grow their buffer up to
+    /// <see cref="MaxLineBytes"/>, and changing it never changes the parsed file.
+    /// </summary>
+    internal const int DefaultReadChunkBytes = 2 << 20;
+
+    /// <summary>
+    /// Streaming read buffer size in bytes (internal override for tests exercising small buffers
+    /// and cross-chunk line boundaries).
+    /// </summary>
+    internal int ReadChunkBytes { get; init; } = DefaultReadChunkBytes;
+
     /// <summary>Format versions this reader has been validated against real output for.</summary>
     public static readonly string[] SupportedFormatVersions = ["3.1.0"];
 }
@@ -485,11 +498,11 @@ public sealed class ExportReader
 
     // ---- parallel chunk decoding -----------------------------------------
 
-    private const int ParallelChunkBytes = 2 << 20; // 2 MiB raw byte chunks
+    private int EffectiveReadChunkBytes() => Math.Max(64, _options.ReadChunkBytes);
 
     /// <summary>
     /// Fused single-threaded sequential scanner for bulk-load mode with no resource budget:
-    /// scans 2 MiB read buffers in place, decodes plain <c>app</c> lines directly into
+    /// scans read buffers in place, decodes plain <c>app</c> lines directly into
     /// <see cref="ExprArena.AppendAppBulk"/> with zero per-line slicing or try/catch, and falls
     /// back to <see cref="ParseLine"/> for every other line or error case so all error codes and
     /// line numbers match the general reader identically.
@@ -497,7 +510,7 @@ public sealed class ExportReader
     private void ReadSequentialFast(Stream stream)
     {
         int maxLineBytes = _options.MaxLineBytes;
-        int initSize = Math.Min(ParallelChunkBytes, checked(maxLineBytes + 1));
+        int initSize = Math.Min(EffectiveReadChunkBytes(), checked(maxLineBytes + 1));
         byte[] buf = ArrayPool<byte>.Shared.Rent(initSize);
         int start = 0;
         int end = 0;
@@ -1125,7 +1138,8 @@ public sealed class ExportReader
         int maxLineBytes = _options.MaxLineBytes;
         CancellationToken stopping = stop.Token;
 
-        var readerThread = new Thread(() => ReadRawChunks(stream, maxLineBytes, inFlight, rawQueue, stopping))
+        int readChunkBytes = EffectiveReadChunkBytes();
+        var readerThread = new Thread(() => ReadRawChunks(stream, maxLineBytes, readChunkBytes, inFlight, rawQueue, stopping))
         {
             IsBackground = true,
             Name = "diesis-chunk-read",
@@ -1256,12 +1270,13 @@ public sealed class ExportReader
     private static void ReadRawChunks(
         Stream stream,
         int maxLineBytes,
+        int readChunkBytes,
         SemaphoreSlim inFlight,
         System.Collections.Concurrent.BlockingCollection<RawChunk> rawQueue,
         CancellationToken stopping)
     {
         long chunkId = 0;
-        int chunkCap = Math.Min(ParallelChunkBytes, checked(maxLineBytes + 1));
+        int chunkCap = Math.Min(readChunkBytes, checked(maxLineBytes + 1));
         byte[]? buf = ArrayPool<byte>.Shared.Rent(chunkCap);
         int filled = 0;
         try

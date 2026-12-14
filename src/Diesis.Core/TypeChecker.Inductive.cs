@@ -14,7 +14,7 @@ public sealed partial class TypeChecker
     {
         _ctorMeta[name.Value] = meta;
         int raw = name.Value;
-        if (raw >= 0 && raw < (1 << 24))
+        if (raw >= 0 && raw < (1 << 29) && raw < Math.Max(_ctorDense.Length * 4, 65536))
         {
             if (raw >= _ctorDense.Length)
             {
@@ -30,7 +30,7 @@ public sealed partial class TypeChecker
     {
         _recMeta[name.Value] = meta;
         int raw = name.Value;
-        if (raw >= 0 && raw < (1 << 24))
+        if (raw >= 0 && raw < (1 << 29) && raw < Math.Max(_recDense.Length * 4, 65536))
         {
             if (raw >= _recDense.Length)
             {

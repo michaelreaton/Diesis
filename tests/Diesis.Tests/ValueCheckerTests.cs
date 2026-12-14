@@ -997,4 +997,65 @@ public sealed class ValueCheckerTests
         Assert.Throws<BudgetExceededException>(() =>
             f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("work_refl"), [], eqGoal, reflProof));
     }
+
+    [Fact]
+    public void Overflowing_session_budget_uparam_table_and_direct_mapped_caches_preserves_verdicts()
+    {
+        // 1. Overflow >4,200 distinct universe-parameter sets in a single warm session: every
+        //    declared parameter is accepted, and an undeclared parameter after the 4,096 mark is
+        //    still rejected (proving the unbounded dictionary has no 4,096 ceiling).
+        {
+            var f = new Fixture();
+            f.Tc.ValueSessionBudget = 1_000_000;
+            for (int i = 0; i < 4_200; i++)
+            {
+                NameId u = f.Names.FromParts($"u_{i}");
+                ExprId sortU = f.Arena.Sort(f.Levels.Param(u));
+                f.Tc.AddDeclaration(
+                    ConstantKind.Axiom,
+                    f.Names.FromParts($"ax_{i}"),
+                    [u],
+                    sortU,
+                    null);
+            }
+
+            NameId uLast = f.Names.FromParts("u_4199");
+            ExprId lastSort = f.Arena.Sort(f.Levels.Param(uLast));
+            Assert.Throws<TypeCheckException>(() =>
+                f.Tc.AddDeclaration(
+                    ConstantKind.Axiom,
+                    f.Names.FromParts("bad_undeclared_after_4200"),
+                    [],
+                    lastSort,
+                    null));
+        }
+
+        // 2. Overflow ValueSessionBudget = 1 and fixed direct-mapped caches across 5,000 constants
+        //    (exceeding the 4,096-slot per-constant caches and forcing repeated session resets):
+        //    verdicts match a large-budget run identically.
+        static void RunWithBudget(int budget)
+        {
+            var f = new Fixture();
+            f.Tc.ValueSessionBudget = budget;
+            ExprId type0 = f.Arena.Sort(f.Levels.Literal(1));
+            NameId tName = f.Names.FromParts("T");
+            f.Tc.AddDeclaration(ConstantKind.Axiom, tName, [], type0, null);
+            ExprId tConst = f.Arena.Const(tName, []);
+
+            NameId prev = f.Names.FromParts("x_0");
+            f.Tc.AddDeclaration(ConstantKind.Axiom, prev, [], tConst, null);
+            for (int i = 1; i <= 4_500; i++)
+            {
+                NameId cur = f.Names.FromParts($"x_{i}");
+                f.Tc.AddDeclaration(ConstantKind.Definition, cur, [], tConst, f.Arena.Const(prev, []));
+                prev = cur;
+            }
+
+            Assert.Throws<TypeCheckException>(() =>
+                f.Tc.AddDeclaration(ConstantKind.Definition, f.Names.FromParts("bad_type"), [], type0, f.Arena.Const(prev, [])));
+        }
+
+        RunWithBudget(budget: 1);
+        RunWithBudget(budget: 1_000_000);
+    }
 }

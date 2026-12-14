@@ -67,9 +67,32 @@ internal sealed partial class ValueChecker
     private int _subtreeMaxOrder = -1;
 
     // Declared universe parameters for the declaration currently being checked.
+    // Interned in an unbounded dictionary (cleared on session reset) so any number of distinct
+    // parameter lists in a session are tracked without a fixed ceiling.
+    private readonly struct UParamSetKey(NameId[] items, int hash) : IEquatable<UParamSetKey>
+    {
+        public readonly NameId[] Items = items;
+        private readonly int _hash = hash;
+
+        public static UParamSetKey From(NameId[] items)
+        {
+            uint h = 0x9E3779B9u ^ (uint)items.Length;
+            for (int i = 0; i < items.Length; i++)
+                h = ValueStore.Mix(h ^ (uint)items[i].Value);
+            return new UParamSetKey(items, (int)h);
+        }
+
+        public bool Equals(UParamSetKey other)
+            => _hash == other._hash && Items.AsSpan().SequenceEqual(other.Items);
+
+        public override bool Equals(object? obj) => obj is UParamSetKey other && Equals(other);
+        public override int GetHashCode() => _hash;
+    }
+
     private NameId[] _currentLevelParams = [];
     private uint _currentUParamSetId;
     private readonly List<NameId[]> _uparamSets = [[]]; // id 0 = empty set
+    private readonly Dictionary<UParamSetKey, uint> _uparamSetIndex = new();
 
     // Fixed direct-mapped per-constant caches (O(1) epoch-invalidated on withdrawal/env change;
     // gated by FindConstant visibility check before every lookup).
@@ -236,6 +259,11 @@ internal sealed partial class ValueChecker
         }
         _uparamSets.Clear();
         _uparamSets.Add([]);
+        if (_uparamSetIndex.Count > 0)
+        {
+            _uparamSetIndex.Clear();
+            _uparamSetIndex.TrimExcess(64);
+        }
         _propValPlus1 = 0;
         _natConstValPlus1 = 0;
         _stringConstValPlus1 = 0;
@@ -556,31 +584,22 @@ internal sealed partial class ValueChecker
     {
         if (levelParams.Length == 0) return 0;
 
-        // Small sets (typically 1..4 params): linear scan of distinct sets seen in the session.
-        int count = _uparamSets.Count;
-        for (int i = 1; i < count; i++)
-        {
-            NameId[] existing = _uparamSets[i];
-            if (existing.Length != levelParams.Length) continue;
-            bool eq = true;
-            for (int k = 0; k < levelParams.Length; k++)
-            {
-                if (existing[k] != levelParams[k]) { eq = false; break; }
-            }
-            if (eq) return (uint)i;
-        }
+        UParamSetKey key = UParamSetKey.From(levelParams);
+        if (_uparamSetIndex.TryGetValue(key, out uint existingId))
+            return existingId;
 
-        if (count >= 4096) return uint.MaxValue; // Uncached set sentinel: never hits subset check
         var copy = (NameId[])levelParams.Clone();
+        uint id = (uint)_uparamSets.Count;
         _uparamSets.Add(copy);
-        return (uint)count;
+        _uparamSetIndex.Add(new UParamSetKey(copy, key.GetHashCode()), id);
+        return id;
     }
 
     private bool UParamSetIsSubset(uint subSetId, uint superSetId)
     {
         if (subSetId == 0) return true;
-        if (subSetId == superSetId && subSetId != uint.MaxValue) return true;
-        if (subSetId == uint.MaxValue || superSetId == 0 || superSetId == uint.MaxValue) return false;
+        if (subSetId == superSetId) return true;
+        if (superSetId == 0) return false;
 
         NameId[] sub = _uparamSets[(int)subSetId];
         NameId[] sup = _uparamSets[(int)superSetId];
