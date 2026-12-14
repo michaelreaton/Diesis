@@ -2830,3 +2830,74 @@ and in every other run: `SubstTests.Warm_two_argument_instantiation_has_no_argum
 (7,128 bytes allocated where none is expected). It exercises code these commits do not touch.
 `Subst.MeasureSharing` is a switch for the whole process that the driver tests turn on while
 this one may be measuring on another thread; that is the likely cause and was not confirmed.
+
+## 13 December 2026 — an order of magnitude asked for; where the time is, and proofs not compared
+
+The owner asked for ten times the speed of `2847a38` on one thread and on eight. This section
+and the ones after it record what was reached, change by change. The base figures are the ones
+above: all of Mathlib on one processor in 1,105 s wall and 959 s CPU, and on eight threads in
+272 to 329 s wall and 975 to 1,008 s CPU.
+
+### Where a check of Mathlib's first 100,000 declarations spends its time
+
+Sampled with `dotnet-trace` at `2847a38` on one processor (`s-ml100k.ndjson`; 96.6 s of
+samples in the check, 14.7 s in the reader). Shares of the check:
+
+| Where | Share |
+|---|---:|
+| Substitution, self time (`Subst.TraverseCore`) | 28.1% |
+| Interning what it builds (`ExprArena.Probe`, `Mk`, `AppendNew`) | 16.1% |
+| Comparing a term with a type not yet built (`ClosuresEqual`) | 4.8% |
+| The reduction machine, self time (`ReduceClos`) | 3.7% |
+| The level-parameter walk over each declaration (`CheckLevelParamsDeclared`) | 3.6% |
+| Dictionaries | 2.5% |
+| `InferApp`, self time | 2.3% |
+| `FindConstant` | 2.1% |
+
+Substitution with everything under it is 48% of the check. By what asked for it: reading a
+reduced term back out of the machine 18.4% (`Materialize` 10.9%, `MaterializeApp` 7.6%);
+opening the body of a lambda that is checked against a type 9.9%, of which 7.2% is the one
+body of a declaration's own value; `InferApp` 7.3%; `InferCore` 3.9%; an application checked
+against a domain 5.6%. Over all of Mathlib the base makes 3.44 thousand million substitution
+visits and 2.0 thousand million probe steps for 61.7 million inferences: 55 visits an
+inference, and 32 for every term the file holds. A visit costs about 125 ns here, which is the
+price of two or three reads that no cache holds (the node, the memo, the intern slot), not of
+the instructions. Reading the file is 82 to 100 s of the 959.
+
+So no one thing is a multiple of the whole. Half of the check is building terms that are
+compared and thrown away, and the checkers that are several times faster do not build them:
+they compare under an environment, or keep values as closures. That is a different checker
+from this one, not a change to it; what follows are the changes that this one admits.
+
+### Arguments that are proofs are not compared
+
+`docs/design.md`, section 3. Where the arguments of two applications of one constant are
+compared, a differing pair is skipped when the constant's type says the argument is a proof.
+One binary (`2847a38` with the change), the switch off and on (`DIESIS_PROOF_ARGUMENTS=0`
+against unset), each pair started together on two processors of node 0 and then exchanged;
+every run accepted.
+
+| Input | Processors | Steps | Check s | Process CPU s | Peak MiB |
+|---|---|---:|---:|---:|---:|
+| Init | 10 → 12 | 25,565,374 → 25,295,810 | 44.6 → 41.7 | 50.6 → 43.8 | 417 → 417 |
+| Init | 12 → 10 | the same | 43.8 → 46.5 | 50.2 → 54.4 | 417 → 419 |
+| Mathlib, first 100,000 | 6 → 8 | 45,667,088 → 39,516,986 | 90.6 → 81.6 | 100.8 → 92.8 | 750 → 736 |
+| Mathlib, first 100,000 | 8 → 6 | the same | 105.0 → 97.4 | 101.3 → 95.8 | 753 → 736 |
+
+On the prefix the steps fall 13.5%, the substitution visits 10.9% (373.7 to 332.9 million),
+the probe steps 9.7%, the proof-irrelevance checks 19.1% (2,281,033 to 1,844,491) and the
+early comparisons of arguments 29.9% (1,150,947 to 806,654, none given up where two were);
+134,673 pairs are left uncompared. The check takes 7 to 10% less time and the process 5 to
+8% less CPU. Init has little of this: 6,774 pairs, 1.1% of the steps, and times within the
+noise of the host (the two orders disagree in sign).
+
+Checks for this change: the suite, 1,029 tests, with no warning and no suppression; the
+Arena's 269 statuses equal to the reference run's (`y1`), its two timeouts included; Init
+accepted with the reference's result lines. Faults put into a scratch copy, each caught by at
+least one test of `ProofArgumentTests`: every position marked; the position off by one where
+two applications of a definition are compared, and where two others are; any sort taken for
+`Prop`; the binders of the head not counted, or too few accepted; the binder a bound
+predicate is read from off by one in either direction, read from the telescope when it is
+bound in the domain, and the reverse; marks read past the 64th, on each of the two paths;
+the marks on outside the check of a declaration, and left on after one; the marks kept when a
+constant is withdrawn; a fork that does not take the switch; the switch not read.

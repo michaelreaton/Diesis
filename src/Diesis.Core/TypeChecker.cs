@@ -2134,25 +2134,33 @@ public sealed partial class TypeChecker
     /// </summary>
     private void CheckTypeAndValue(ConstantKind kind, NameId name, ExprId type, ExprId? value)
     {
-        // The declared type must itself be a type.
-        long a0 = GC.GetAllocatedBytesForCurrentThread();
-        LevelId typeLevel = EnsureSort(type);
-        // A theorem states a proposition. Without this a "theorem" could be data, and
-        // everything that treats theorems as irrelevant would be treating data that way.
-        if (kind == ConstantKind.Theorem && !_lv.IsZero(_lv.Normalize(typeLevel, _levelStep)))
-            throw new TypeCheckException($"The type of theorem #{name.Value} is not a proposition.");
-        long a1 = GC.GetAllocatedBytesForCurrentThread();
-        AllocEnsureSort += a1 - a0;
+        // Here every term that is compared has been inferred with all checks first, which is
+        // what leaving proofs uncompared rests on (see ProofArgumentMask).
+        bool outer = _proofArgumentsMasked;
+        _proofArgumentsMasked = MaskProofArguments;
+        try
+        {
+            // The declared type must itself be a type.
+            long a0 = GC.GetAllocatedBytesForCurrentThread();
+            LevelId typeLevel = EnsureSort(type);
+            // A theorem states a proposition. Without this a "theorem" could be data, and
+            // everything that treats theorems as irrelevant would be treating data that way.
+            if (kind == ConstantKind.Theorem && !_lv.IsZero(_lv.Normalize(typeLevel, _levelStep)))
+                throw new TypeCheckException($"The type of theorem #{name.Value} is not a proposition.");
+            long a1 = GC.GetAllocatedBytesForCurrentThread();
+            AllocEnsureSort += a1 - a0;
 
-        if (value is { } v)
-        {
-            CheckTermAgainstBareType(v, type, $"The value of #{name.Value} does not have its declared type.");
-            AllocInfer += GC.GetAllocatedBytesForCurrentThread() - a1;
+            if (value is { } v)
+            {
+                CheckTermAgainstBareType(v, type, $"The value of #{name.Value} does not have its declared type.");
+                AllocInfer += GC.GetAllocatedBytesForCurrentThread() - a1;
+            }
+            else if (kind is ConstantKind.Definition or ConstantKind.Theorem)
+            {
+                throw new TypeCheckException($"#{name.Value} is a {kind} but has no value.");
+            }
         }
-        else if (kind is ConstantKind.Definition or ConstantKind.Theorem)
-        {
-            throw new TypeCheckException($"#{name.Value} is a {kind} but has no value.");
-        }
+        finally { _proofArgumentsMasked = outer; }
     }
 
     /// <inheritdoc cref="AllocEnsureSort"/>

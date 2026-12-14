@@ -1174,6 +1174,12 @@ public static class CheckExport
             Console.WriteLine("  substitution stacks not pooled");
         }
 
+        if (Environment.GetEnvironmentVariable("DIESIS_PROOF_ARGUMENTS") == "0")
+        {
+            tc.MaskProofArguments = false;
+            Console.WriteLine("  arguments that are proofs are compared like any other (DIESIS_PROOF_ARGUMENTS=0)");
+        }
+
         if (Environment.GetEnvironmentVariable("DIESIS_INFERONLY") == "0")
         {
             tc.UseInferOnly = false;
@@ -1939,6 +1945,7 @@ public static class CheckExport
                           $"proof-irrelevance checks {tc.ProofIrrelevanceChecks:N0}");
         Console.WriteLine($"  DEFEQ: arguments of the same definition compared first {tc.SameHeadArgumentChecks:N0}, " +
                           $"found equal {tc.SameHeadArgumentsEqual:N0}, given up {tc.SameHeadArgumentsAbandoned:N0}");
+        Console.WriteLine($"  DEFEQ: differing arguments not compared because they are proofs {tc.ProofArgumentsNotCompared:N0}");
         long oT = tc.InferOnlyCacheHits + tc.InferOnlyCacheMisses;
         Console.WriteLine($"  CACHE: infer-only {tc.InferOnlyCacheHits:N0}/{oT:N0} " +
                           $"({(oT == 0 ? 0 : 100.0 * tc.InferOnlyCacheHits / oT):F1}% hit)");
