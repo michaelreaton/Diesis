@@ -290,7 +290,9 @@ internal sealed partial class ValueChecker
             _currentLevelParams = [];
             _currentUParamSetId = 0;
 
-            if (!ok || _absentRead || _store.ValueCount >= SessionValueBudget || _store.EvalOpenExactCount >= SessionValueBudget)
+            if (!ok || _absentRead || _store.ValueCount >= SessionValueBudget
+                || _store.EvalOpenExactCount >= SessionValueBudget
+                || _store.InferCheckOpenExactCount >= SessionValueBudget)
             {
                 _sessionDirty = true;
             }
@@ -325,11 +327,13 @@ internal sealed partial class ValueChecker
             && order > _lastOrder
             && builtinsMask == _lastBuiltinsMask
             && _store.ValueCount < SessionValueBudget
-            && _store.EvalOpenExactCount < SessionValueBudget;
+            && _store.EvalOpenExactCount < SessionValueBudget
+            && _store.InferCheckOpenExactCount < SessionValueBudget;
 
         if (!canContinue)
         {
             _store.ResetSession(Math.Max(65_536, SessionValueBudget));
+            _wideSupport.Clear();
             _uparamSets.Clear();
             _uparamSets.Add([]);
             _propValPlus1 = 0;

@@ -1,11 +1,102 @@
 using System;
 using System.Buffers;
+using System.Collections.Generic;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 
 namespace Diesis;
 
 internal sealed partial class ValueChecker
 {
+    // Exact arbitrary-width loose-BVar bitsets for expressions with LooseBVars > 31
+    // (where ExprArena.SupportMask sets SupportWideBit). Cleared whenever the session resets.
+    private readonly Dictionary<uint, ulong[]> _wideSupport = new();
+
+    private ulong[] GetWideSupport(ExprId expr)
+    {
+        if (_wideSupport.TryGetValue(expr.Value, out ulong[]? cached))
+            return cached;
+
+        ref readonly Node node = ref _a[expr];
+        uint loose = node.LooseBVars;
+        if (loose == 0)
+        {
+            ulong[] empty = [];
+            _wideSupport[expr.Value] = empty;
+            return empty;
+        }
+
+        int words = (int)((loose + 63u) >> 6);
+        ulong[] bits = new ulong[words];
+        switch (node.Tag)
+        {
+            case ExprKind.BVar:
+                bits[node.A >> 6] |= 1UL << (int)(node.A & 63u);
+                break;
+
+            case ExprKind.App:
+                OrChildSupport(bits, new ExprId(node.A), shift: 0);
+                OrChildSupport(bits, new ExprId(node.B), shift: 0);
+                break;
+
+            case ExprKind.Lam:
+            case ExprKind.ForallE:
+                OrChildSupport(bits, new ExprId(node.A), shift: 0);
+                OrChildSupport(bits, new ExprId(node.B), shift: 1);
+                break;
+
+            case ExprKind.LetE:
+                OrChildSupport(bits, new ExprId(node.A), shift: 0);
+                OrChildSupport(bits, new ExprId(node.B), shift: 0);
+                OrChildSupport(bits, new ExprId(node.C), shift: 1);
+                break;
+
+            case ExprKind.Proj:
+                OrChildSupport(bits, new ExprId(node.C), shift: 0);
+                break;
+        }
+
+        _wideSupport[expr.Value] = bits;
+        return bits;
+    }
+
+    private void OrChildSupport(ulong[] dst, ExprId child, int shift)
+    {
+        uint loose = _a.LooseBVars(child);
+        if (loose <= (uint)shift) return;
+        uint sm = _a.SupportMask(child);
+        if ((sm & ExprArena.SupportWideBit) == 0 && loose <= 31)
+        {
+            ulong m = shift == 0 ? (ulong)sm : ((ulong)sm >> shift);
+            if (m != 0 && dst.Length > 0) dst[0] |= m;
+            return;
+        }
+
+        ulong[] src = GetWideSupport(child);
+        if (shift == 0)
+        {
+            int n = Math.Min(dst.Length, src.Length);
+            for (int i = 0; i < n; i++) dst[i] |= src[i];
+        }
+        else
+        {
+            for (int i = 0; i < src.Length; i++)
+            {
+                ulong w = src[i];
+                if (w == 0) continue;
+                int bitBase = i << 6;
+                while (w != 0)
+                {
+                    int tz = BitOperations.TrailingZeroCount(w);
+                    int b = bitBase + tz - shift;
+                    if (b >= 0 && (b >> 6) < dst.Length)
+                        dst[b >> 6] |= 1UL << (b & 63);
+                    w &= w - 1;
+                }
+            }
+        }
+    }
+
     // ---- environment trimming --------------------------------------------
 
     private uint TrimEnv(uint envId, ExprId expr)
@@ -16,7 +107,7 @@ internal sealed partial class ValueChecker
 
         uint support = _a.SupportMask(expr);
         if ((support & ExprArena.SupportWideBit) != 0 || loose > 31)
-            return envId;
+            return TrimEnvWide(envId, expr, (int)loose, bitOffset: 0);
 
         return TrimEnvByMask(envId, (int)loose, support);
     }
@@ -31,7 +122,7 @@ internal sealed partial class ValueChecker
         uint envSupport = ((bodySupport & ~ExprArena.SupportWideBit) >> 1) | (bodySupport & ExprArena.SupportWideBit);
         uint needed = loose - 1;
         if ((envSupport & ExprArena.SupportWideBit) != 0 || needed > 31)
-            return envId;
+            return TrimEnvWide(envId, bodyExpr, (int)needed, bitOffset: 1);
 
         return TrimEnvByMask(envId, (int)needed, envSupport);
     }
@@ -40,6 +131,7 @@ internal sealed partial class ValueChecker
     {
         Span<uint> slots = stackalloc uint[needed];
         int lastUsed = -1;
+        int usedCount = 0;
         uint cur = envId;
         int idx = 0;
         while (idx < needed)
@@ -51,6 +143,7 @@ internal sealed partial class ValueChecker
                 {
                     slots[idx] = n.B;
                     lastUsed = idx;
+                    usedCount++;
                 }
                 else
                 {
@@ -59,7 +152,7 @@ internal sealed partial class ValueChecker
                 idx++;
                 cur = n.A;
             }
-            else
+            else if (!n.IsSparse)
             {
                 int avail = (int)n.B;
                 int start = (int)n.A;
@@ -72,6 +165,27 @@ internal sealed partial class ValueChecker
                     {
                         slots[idx + k] = _store.EnvPool[start + k];
                         lastUsed = idx + k;
+                        usedCount++;
+                    }
+                    else
+                    {
+                        slots[idx + k] = ValueStore.DummyVal;
+                    }
+                }
+                break;
+            }
+            else
+            {
+                int rem = needed - idx;
+                for (int k = 0; k < rem; k++)
+                {
+                    if (((mask >> (idx + k)) & 1u) != 0)
+                    {
+                        if (!_store.TryLookupSparseFrame(in n, (uint)k, out uint v))
+                            throw new TypeCheckException($"Loose bound variable #{idx + k} reached inference; the term is not closed.");
+                        slots[idx + k] = v;
+                        lastUsed = idx + k;
+                        usedCount++;
                     }
                     else
                     {
@@ -83,7 +197,142 @@ internal sealed partial class ValueChecker
         }
 
         if (lastUsed < 0) return ValueStore.EmptyEnv;
+        if (lastUsed >= 8 && usedCount * 2 < lastUsed + 1)
+        {
+            Span<uint> pairs = stackalloc uint[usedCount * 2];
+            int p = 0;
+            for (int k = 0; k <= lastUsed; k++)
+            {
+                if (((mask >> k) & 1u) != 0)
+                {
+                    pairs[p++] = (uint)k;
+                    pairs[p++] = slots[k];
+                }
+            }
+            return _store.EnvFrameSparse(pairs);
+        }
         return _store.EnvFrame(slots[..(lastUsed + 1)]);
+    }
+
+    private uint TrimEnvWide(uint envId, ExprId expr, int needed, int bitOffset)
+    {
+        ulong[] bits = GetWideSupport(expr);
+        int usedCount = 0;
+        int lastUsed = -1;
+        for (int i = 0; i < bits.Length; i++)
+        {
+            ulong w = bits[i];
+            if (w == 0) continue;
+            int bitBase = i << 6;
+            while (w != 0)
+            {
+                int tz = BitOperations.TrailingZeroCount(w);
+                int idx = bitBase + tz - bitOffset;
+                if (idx >= 0 && idx < needed)
+                {
+                    usedCount++;
+                    if (idx > lastUsed) lastUsed = idx;
+                }
+                w &= w - 1;
+            }
+        }
+
+        if (lastUsed < 0) return ValueStore.EmptyEnv;
+
+        bool useSparse = usedCount * 2 < lastUsed + 1;
+        int bufLen = useSparse ? usedCount * 2 : lastUsed + 1;
+        uint[]? rented = bufLen <= 128 ? null : ArrayPool<uint>.Shared.Rent(bufLen);
+        Span<uint> buf = rented is null ? stackalloc uint[bufLen] : rented.AsSpan(0, bufLen);
+        try
+        {
+            int writePos = 0;
+            uint cur = envId;
+            int idx = 0;
+            int limit = lastUsed + 1;
+            while (idx < limit)
+            {
+                ref readonly EnvNode n = ref _store.Envs[cur];
+                if (!n.IsFrame)
+                {
+                    int b = idx + bitOffset;
+                    bool used = (b >> 6) < bits.Length && ((bits[b >> 6] >> (b & 63)) & 1UL) != 0;
+                    if (useSparse)
+                    {
+                        if (used)
+                        {
+                            buf[writePos++] = (uint)idx;
+                            buf[writePos++] = n.B;
+                        }
+                    }
+                    else
+                    {
+                        buf[idx] = used ? n.B : ValueStore.DummyVal;
+                    }
+                    idx++;
+                    cur = n.A;
+                }
+                else if (!n.IsSparse)
+                {
+                    int avail = (int)n.B;
+                    int start = (int)n.A;
+                    int rem = limit - idx;
+                    if (rem > avail)
+                        throw new TypeCheckException($"Loose bound variable #{idx + avail} reached inference; the term is not closed.");
+                    for (int k = 0; k < rem; k++)
+                    {
+                        int b = idx + k + bitOffset;
+                        bool used = (b >> 6) < bits.Length && ((bits[b >> 6] >> (b & 63)) & 1UL) != 0;
+                        if (useSparse)
+                        {
+                            if (used)
+                            {
+                                buf[writePos++] = (uint)(idx + k);
+                                buf[writePos++] = _store.EnvPool[start + k];
+                            }
+                        }
+                        else
+                        {
+                            buf[idx + k] = used ? _store.EnvPool[start + k] : ValueStore.DummyVal;
+                        }
+                    }
+                    break;
+                }
+                else
+                {
+                    int rem = limit - idx;
+                    for (int k = 0; k < rem; k++)
+                    {
+                        int b = idx + k + bitOffset;
+                        bool used = (b >> 6) < bits.Length && ((bits[b >> 6] >> (b & 63)) & 1UL) != 0;
+                        if (used)
+                        {
+                            if (!_store.TryLookupSparseFrame(in n, (uint)k, out uint v))
+                                throw new TypeCheckException($"Loose bound variable #{idx + k} reached inference; the term is not closed.");
+                            if (useSparse)
+                            {
+                                buf[writePos++] = (uint)(idx + k);
+                                buf[writePos++] = v;
+                            }
+                            else
+                            {
+                                buf[idx + k] = v;
+                            }
+                        }
+                        else if (!useSparse)
+                        {
+                            buf[idx + k] = ValueStore.DummyVal;
+                        }
+                    }
+                    break;
+                }
+            }
+
+            return useSparse ? _store.EnvFrameSparse(buf[..writePos]) : _store.EnvFrame(buf);
+        }
+        finally
+        {
+            if (rented is not null) ArrayPool<uint>.Shared.Return(rented);
+        }
     }
 
     /// <summary>
@@ -101,25 +350,49 @@ internal sealed partial class ValueChecker
 
         uint support = _a.SupportMask(expr);
         bool wide = (support & ExprArena.SupportWideBit) != 0 || loose > 31;
+        ulong[]? wideBits = wide ? GetWideSupport(expr) : null;
         int count = (int)loose;
-        uint[]? rented = count <= 64 ? null : ArrayPool<uint>.Shared.Rent(count);
-        Span<uint> slots = rented is null ? stackalloc uint[count] : rented.AsSpan(0, count);
+        int usedCount = 0;
+        int lastUsed = -1;
+        for (int k = 0; k < count; k++)
+        {
+            bool used = wide
+                ? ((k >> 6) < wideBits!.Length && ((wideBits[k >> 6] >> (k & 63)) & 1UL) != 0)
+                : (((support >> k) & 1u) != 0);
+            if (used)
+            {
+                usedCount++;
+                lastUsed = k;
+            }
+        }
+        if (lastUsed < 0) return ValueStore.EmptyEnv;
+
+        bool useSparse = lastUsed >= 8 && usedCount * 2 < lastUsed + 1;
+        int bufLen = useSparse ? usedCount * 2 : lastUsed + 1;
+        uint[]? rented = bufLen <= 128 ? null : ArrayPool<uint>.Shared.Rent(bufLen);
+        Span<uint> buf = rented is null ? stackalloc uint[bufLen] : rented.AsSpan(0, bufLen);
         try
         {
-            int lastUsed = -1;
-            for (int k = 0; k < count; k++)
+            int p = 0;
+            for (int k = 0; k <= lastUsed; k++)
             {
-                if (wide || ((support >> k) & 1u) != 0)
+                bool used = wide
+                    ? ((k >> 6) < wideBits!.Length && ((wideBits[k >> 6] >> (k & 63)) & 1UL) != 0)
+                    : (((support >> k) & 1u) != 0);
+                if (useSparse)
                 {
-                    slots[k] = revEnv[n - 1 - k];
-                    lastUsed = k;
+                    if (used)
+                    {
+                        buf[p++] = (uint)k;
+                        buf[p++] = revEnv[n - 1 - k];
+                    }
                 }
                 else
                 {
-                    slots[k] = ValueStore.DummyVal;
+                    buf[k] = used ? revEnv[n - 1 - k] : ValueStore.DummyVal;
                 }
             }
-            return lastUsed < 0 ? ValueStore.EmptyEnv : _store.EnvFrame(slots[..(lastUsed + 1)]);
+            return useSparse ? _store.EnvFrameSparse(buf[..p]) : _store.EnvFrame(buf);
         }
         finally
         {
@@ -608,13 +881,18 @@ internal sealed partial class ValueChecker
                     {
                         bool closed = node.LooseBVars == 0;
                         uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+                        uint evalEnvKey = envId;
                         if (closed)
                         {
                             if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
                         }
-                        else if (_store.TryGetEvalOpen(expr, envId, effSub, _a.SupportMask(expr), out uint cachedOpen))
+                        else
                         {
-                            return cachedOpen;
+                            uint sup = _a.SupportMask(expr);
+                            if ((sup & ExprArena.SupportWideBit) != 0 || node.LooseBVars > 31)
+                                evalEnvKey = TrimEnvWide(envId, expr, (int)node.LooseBVars, bitOffset: 0);
+                            if (_store.TryGetEvalOpen(expr, evalEnvKey, effSub, sup, out uint cachedOpen))
+                                return cachedOpen;
                         }
 
                         uint domVal = Eval(new ExprId(node.A), envId, subId);
@@ -633,7 +911,7 @@ internal sealed partial class ValueChecker
                         }
 
                         if (closed) _store.PutEvalClosed(expr, effSub, result);
-                        else _store.PutEvalOpen(expr, envId, effSub, result);
+                        else _store.PutEvalOpen(expr, evalEnvKey, effSub, result);
                         return result;
                     }
 
@@ -649,19 +927,24 @@ internal sealed partial class ValueChecker
                     {
                         bool closed = node.LooseBVars == 0;
                         uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+                        uint evalEnvKey = envId;
                         if (closed)
                         {
                             if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
                         }
-                        else if (_store.TryGetEvalOpen(expr, envId, effSub, _a.SupportMask(expr), out uint cachedOpen))
+                        else
                         {
-                            return cachedOpen;
+                            uint sup = _a.SupportMask(expr);
+                            if ((sup & ExprArena.SupportWideBit) != 0 || node.LooseBVars > 31)
+                                evalEnvKey = TrimEnvWide(envId, expr, (int)node.LooseBVars, bitOffset: 0);
+                            if (_store.TryGetEvalOpen(expr, evalEnvKey, effSub, sup, out uint cachedOpen))
+                                return cachedOpen;
                         }
 
                         uint target = Eval(new ExprId(node.C), envId, subId);
                         uint res = _store.MkProj(new NameId((int)node.A), node.B, target);
                         if (closed) _store.PutEvalClosed(expr, effSub, res);
-                        else _store.PutEvalOpen(expr, envId, effSub, res);
+                        else _store.PutEvalOpen(expr, evalEnvKey, effSub, res);
                         return res;
                     }
 
@@ -684,13 +967,18 @@ internal sealed partial class ValueChecker
         ref readonly Node rootNode = ref _a[expr];
         bool closed = rootNode.LooseBVars == 0;
         uint effSub = (rootNode.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+        uint evalEnvKey = envId;
         if (closed)
         {
             if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
         }
-        else if (_store.TryGetEvalOpen(expr, envId, effSub, _a.SupportMask(expr), out uint cachedOpen))
+        else
         {
-            return cachedOpen;
+            uint sup = _a.SupportMask(expr);
+            if ((sup & ExprArena.SupportWideBit) != 0 || rootNode.LooseBVars > 31)
+                evalEnvKey = TrimEnvWide(envId, expr, (int)rootNode.LooseBVars, bitOffset: 0);
+            if (_store.TryGetEvalOpen(expr, evalEnvKey, effSub, sup, out uint cachedOpen))
+                return cachedOpen;
         }
 
         ExprId fnExpr = new ExprId(rootNode.A);
@@ -721,7 +1009,7 @@ internal sealed partial class ValueChecker
         }
 
         if (closed) _store.PutEvalClosed(expr, effSub, result);
-        else _store.PutEvalOpen(expr, envId, effSub, result);
+        else _store.PutEvalOpen(expr, evalEnvKey, effSub, result);
         return result;
     }
 

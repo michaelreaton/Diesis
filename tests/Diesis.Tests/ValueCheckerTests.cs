@@ -793,4 +793,112 @@ public sealed class ValueCheckerTests
         Assert.Equal(lu, fork.Param(u));
         Assert.Equal(lv, fork.Param(v));
     }
+
+    // ---- wide binder scopes, sparse env frames, and shared lambda DAGs ---
+
+    [Fact]
+    public void Wide_binder_scope_preserves_DAG_sharing_beyond_31_binders()
+    {
+        // Reproduces the CategoryTheory.Limits.colimitLimitToLimitColimit_surjective and
+        // ConLeche.Model.genNodeCalls pathology: a shared DAG inside >31 outer binders.
+        // Without arbitrary-width loose-BVar support, every inner let/lam loses support-agreeing
+        // sharing and re-evaluates/re-infers the 2^18 DAG exponentially.
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("T"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("comb"), [], f.Arrow(f.C("T"), f.Arrow(f.C("T"), f.C("T"))), null);
+
+        const int outerBinders = 40;
+        const int dagDepth = 18;
+
+        // Build a binary DAG of depth 18 whose leaf is BVar(outerBinders - 1) (index 39, > 31).
+        ExprId cur = f.Arena.BVar(outerBinders - 1);
+        for (int i = 0; i < dagDepth; i++)
+            cur = f.Arena.App(f.Arena.App(f.C("comb"), cur), cur);
+
+        // Wrap in two different inner let bindings that `cur` does not reference, so the
+        // environment differs at BVar(0) while agreeing on BVar(40) (= original BVar(39)).
+        ExprId shifted = f.Arena.BVar(outerBinders);
+        for (int i = 0; i < dagDepth; i++)
+            shifted = f.Arena.App(f.Arena.App(f.C("comb"), shifted), shifted);
+
+        ExprId body = f.Arena.App(
+            f.Arena.App(f.C("comb"),
+                f.Arena.Let(f.N("u1"), f.C("T"), f.Arena.BVar(0), shifted)),
+            f.Arena.Let(f.N("u2"), f.C("T"), f.Arena.BVar(1), shifted));
+
+        ExprId type = f.C("T");
+        ExprId val = body;
+        for (int i = 0; i < outerBinders; i++)
+        {
+            type = f.Arena.Forall(f.N($"x{i}"), f.C("T"), type);
+            val = f.Arena.Lam(f.N($"x{i}"), f.C("T"), val);
+        }
+
+        // With wide support, total work is O(dagDepth + outerBinders), far below 2^18.
+        f.Tc.FuelPerDeclaration = 50_000;
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("wideDag"), [], type, val);
+        Assert.True(f.Env.Contains(f.N("wideDag")));
+    }
+
+    [Fact]
+    public void Shared_lambda_argument_DAG_under_distinct_defeq_expected_types_stays_linear()
+    {
+        // Reproduces the ConLeche.Cached.reduceNatI._mutual.eq_def pathology: a shared DAG
+        // of lambda arguments checked against two distinct-ValId-but-DefEq expected types
+        // (`T -> T` vs `aliasT -> aliasT`). Pushing expectedTypeVal into every Lam re-checks
+        // the shared DAG exponentially; inferring Lam arguments caches each node once.
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("T"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("aliasT"), [], f.Type0, f.C("T"));
+        ExprId fnT = f.Arrow(f.C("T"), f.C("T"));
+        ExprId fnA = f.Arrow(f.C("aliasT"), f.C("aliasT"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("useT"), [], f.Arrow(fnT, f.Arrow(fnT, f.C("T"))), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("useA"), [], f.Arrow(fnA, f.Arrow(fnA, f.C("T"))), null);
+
+        // Build a depth-18 DAG of lambdas `fun x : T => useT L L` (alternating useT and useA).
+        ExprId lam = f.Arena.Lam(f.N("x"), f.C("T"), f.Arena.BVar(0));
+        for (int i = 0; i < 18; i++)
+        {
+            ExprId head = (i & 1) == 0 ? f.C("useT") : f.C("useA");
+            lam = f.Arena.Lam(f.N("x"), f.C("T"), f.Arena.App(f.Arena.App(head, lam), lam));
+        }
+
+        f.Tc.FuelPerDeclaration = 50_000;
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("lamDag"), [], fnT, lam);
+        Assert.True(f.Env.Contains(f.N("lamDag")));
+    }
+
+    [Fact]
+    public void Sparse_environment_frame_lookup_and_support_agreement_are_exact()
+    {
+        var store = new ValueStore();
+        uint v0 = store.MkConst(new NameId(10), ValueStore.EmptyLevelList);
+        uint v1 = store.MkConst(new NameId(20), ValueStore.EmptyLevelList);
+        uint v2 = store.MkConst(new NameId(30), ValueStore.EmptyLevelList);
+
+        uint sparse = store.EnvFrameSparse([2u, v0, 15u, v1, 200u, v2]);
+        Assert.Equal(v0, store.EnvLookup(sparse, 2u));
+        Assert.Equal(v1, store.EnvLookup(sparse, 15u));
+        Assert.Equal(v2, store.EnvLookup(sparse, 200u));
+        Assert.Throws<TypeCheckException>(() => store.EnvLookup(sparse, 3u));
+
+        // Interning identical pairs returns the exact same EnvId.
+        uint sparse2 = store.EnvFrameSparse([2u, v0, 15u, v1, 200u, v2]);
+        Assert.Equal(sparse, sparse2);
+
+        // Dense frame agreeing on bits 2 and 15 (and differing elsewhere) agrees on mask (1<<2)|(1<<15).
+        uint[] denseSlots = new uint[16];
+        denseSlots[2] = v0;
+        denseSlots[15] = v1;
+        uint dense = store.EnvFrame(denseSlots);
+        uint mask = (1u << 2) | (1u << 15);
+        Assert.True(store.EnvsAgreeOnSupport(sparse, dense, mask));
+        Assert.True(store.EnvsAgreeOnSupport(dense, sparse, mask));
+
+        // Differing at bit 15 must report false.
+        denseSlots[15] = v2;
+        uint denseDiff = store.EnvFrame(denseSlots);
+        Assert.False(store.EnvsAgreeOnSupport(sparse, denseDiff, mask));
+        Assert.False(store.EnvsAgreeOnSupport(denseDiff, sparse, mask));
+    }
 }
