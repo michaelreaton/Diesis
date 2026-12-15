@@ -31,6 +31,14 @@ Declarations marked `unsafe` or `partial` make the file ill-formed. The rules, t
 they are applied and the places where they differ from Lean's own kernel are described in
 [docs/design.md](docs/design.md).
 
+Since 15 December 2026 there are two implementations of typing, equality and reduction in the
+kernel. Definitions, theorems, opaque constants and axioms are checked by the newer one, which
+works on interned values and closures (`ValueChecker`, the default). Inductive types, quotients
+and the built-ins are admitted by the older one, which works on terms (`TypeChecker`); the
+newer one also hands it comparisons of a closed term with `Bool.true` or `Bool.false`.
+`DIESIS_VALUE_CHECKER=0` checks everything with the older one. Both follow the same rules in
+the same order, and the tests run on both.
+
 ## Build and run
 
 Requires the .NET 11 SDK (pinned in `global.json`). No other dependencies.
@@ -97,12 +105,13 @@ load average was between 20 and 250 during those days, so the times are upper bo
 Inputs are exports of Lean 4.36.0 libraries made with `lean4export` 3.1.0, built with the Lean
 Kernel Arena's own tooling and byte-identical to the exports the Arena publishes. The kernel
 measured is commit `27e5565`, on one thread, unless a line says otherwise; the pinned runs of
-12 to 14 December are of `2649334`, `024ca3c`, `2847a38` and `a82d078`, as each line says. The record of how the numbers moved
+12 to 15 December are of `2649334`, `024ca3c`, `2847a38`, `a82d078` and `43bb722`, as each line says.
+Every result before `43bb722` is of the older implementation alone. The record of how the numbers moved
 during the week, and why, is in [docs/performance.md](docs/performance.md) and
 [docs/findings.md](docs/findings.md).
 
-**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 1,075 passed, 0 failed: the 1,074 of `a82d078`
-and one added on 14 December for the unit-like rule.
+**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 1,779 passed, 0 failed, at the merge of
+`43bb722`. Most test classes run twice, once on each implementation.
 Among them, seeded random terms are put to the kernel and to the reference checker, about 5,800
 cases in the normal run; the two also agreed on every case at 20 times that size.
 
@@ -129,8 +138,8 @@ Diesis did neither on any test. How the row was obtained:
 - The 270 small tests were run at `2e000c7` through the Arena's own harness (`lka.py`), which gives
   each test its own time limit, again at `8ee409a` and at `b75b20b` with a flat limit of 180
   seconds, at `27e5565` with a flat limit of 600 seconds, and at `ffe132f`, `2649334`, `024ca3c`, `2847a38` and `a82d078` with a
-  flat limit of 900 seconds, each once on one thread and once with `DIESIS_JOBS=4`; every test ended with the same
-  status each time.
+  flat limit of 900 seconds, each once on one thread and once with `DIESIS_JOBS=4`, and at `43bb722` a third time
+  with `DIESIS_VALUE_CHECKER=0`; every test ended with the same status each time.
 - The two tests Diesis does not finish are `corner-cases/eta-struct-major-no-whnf` and
   `corner-cases/eta-struct-major-and-no-whnf`, where either answer is right. Diesis reduces a
   recursor's major premise to weak head normal form before trying structure eta on it, as Lean
@@ -229,6 +238,22 @@ of 5.2 GiB before and 5.4 to 5.5 after. That is about a tenth less processor tim
 same day: eight threads 220 and 225 seconds before, 182 and 200 after; one processor 849 and 859
 before, 756 and 784 after.
 
+At `43bb722` (the value kernel as the default, a single-pass reader that decodes on the spare
+threads of a check on several, and the corrections its reviews asked for) every library and
+`mathlib` were checked again here on 15 December, on one thread and on eight, and accepted with
+the same counts; `mathlib` and `init` on one thread and `cslib` on eight also with
+`DIESIS_VALUE_CHECKER=0`. `mathlib` was run as pairs of `a82d078` and `43bb722` started together
+on separate processors and then exchanged, with a load average of 51 to 81. On one processor: 834
+and 786 seconds (700 and 685 of processor time) before, 663 and 609 (557 and 546) after, with a
+peak of 5.1 GiB before and 4.1 after. On eight processors with eight threads: 186 and 198 seconds
+(831 and 830) before, 144 and 147 (616 and 614) after, with a peak of 5.5 to 5.7 GiB before and
+5.0 to 5.2 after. That is a quarter less processor time on one processor and a third less on
+eight threads. Two things are worse. `con-leche` is slower and larger on the value kernel: on
+eight threads 40 seconds and 1.8 GiB against 28 and 1.2 at `a82d078`, on one processor 79 seconds
+of processor time and 1.05 GiB against 76 and 0.79. And with `DIESIS_VALUE_CHECKER=0` the same
+binary took 847 seconds (720) and 6.3 GiB for `mathlib` on one processor, more memory than
+`a82d078` used.
+
 Runs on several threads made before 12 December's correction were not confined: the restriction
 asked for (`AllowedCPUs` on a user unit) does not take effect on this machine, so their threads
 and the garbage collector were free to use all 64 processors. Their verdicts and counts stand;
@@ -320,9 +345,10 @@ has not had an independent review.
 **Not done or not measured.**
 
 - Speed. Every library fits the Arena's limit on this machine. Pinned to one processor, `mathlib`
-  at `024ca3c` took 1,440 seconds here and 1,011 and 1,202 in the speed work's runs, where the
-  kernel of `27e5565` took 4,025; on eight processors with eight threads it took 465, 450 and 384
-  seconds. Lean's kernel takes 3,029 seconds on the Arena's runner, and several checkers there
+  at `43bb722` took 663 and 609 seconds here, where the kernel of `27e5565` took 4,025 in the
+  speed work's run; on eight processors with eight threads it took 144 and 147 seconds. These
+  runs were on a loaded machine and at different loads, so the ratio is rough: about six times
+  on one processor. Lean's kernel takes 3,029 seconds on the Arena's runner, and several checkers there
   check `mathlib` in under ten minutes; Diesis has not been timed there or on a quiet machine.
 - The changes of 12 and 13 December 2026 have been tested by their authors and read during
   merging, and have not had an independent review: checking on several threads; the comparison of
@@ -348,22 +374,37 @@ has not had an independent review.
   behind `DIESIS_POLY_CACHE`, `DIESIS_FORK_CHUNK` and `DIESIS_FORK_RUN_TERMS`
   ([docs/design.md](docs/design.md), section 5), the collector's young generation of 32 MB a
   heap, and the eight batches of 4,096 lines between the two reading threads.
+- The value kernel is new code under every verdict on a definition or theorem: about 8,900 lines
+  written by language models on 14 and 15 December 2026, then corrected. It was reviewed by other models,
+  not by a person. Those reviews found a wrong acceptance in it that a file could reach (a
+  stated recursor rule naming the wrong variable matched the derived one after a closed Boolean
+  comparison; no Arena test or library reaches it), a refusal that could depend on the number of
+  threads, and an internal error in the parallel decoder; all three are corrected with tests
+  that fail without the correction. The equality rules (`ValueChecker.DefEq.cs`) were read in
+  full during merging and the rest was not. What the reviews found and left is listed at the
+  end of [docs/performance.md](docs/performance.md): among them, the value kernel runs out of
+  stack on a comparison nested deeply enough where the older kernel decides it, the diagnostic
+  switches select the older kernel without saying so, and several test classes run their
+  value-kernel cases on the older kernel or on easier inputs. The older kernel cannot be
+  removed: the value kernel depends on it for inductive types, quotients, built-ins and closed
+  Boolean comparisons.
 - The reference checker has not re-checked a whole library. With `DIESIS_CROSSCHECK` it re-checks
   every admitted constant after the run; on `init`, `std`, `con-leche` and `reachability` no
   constant differed before the runs were stopped, and none of the runs finished: a single
   constant can take the naive checker hours (`Char.ofNatAux` ran 7,968 seconds), since it has no
   arithmetic on numerals. So the new reduction and inference code has the unit tests, the
   randomized comparison on generated terms, the Arena tests and the libraries' unchanged
-  verdicts behind it, and no second kernel's verdict on a library.
+  verdicts behind it, and no independent kernel's verdict on a library. The two implementations
+  inside Diesis do agree on every library, `mathlib` included, but they share the reader, the
+  environment and the admission of inductive types.
 - One test, `SubstTests.Warm_two_argument_instantiation_has_no_argument_allocation`, failed about
   once in ten full runs of the suite during the speed work and passed otherwise. The cause is not
   confirmed and it is not repaired.
 - Nothing here was run on the Arena's runner or in its build environment.
 - Checking is single-threaded unless `--jobs N` is given, and the whole export is held in memory.
   With `--jobs` only the accepted verdict comes from the threads; anything else is checked again
-  on one (docs/design.md, section 11). With `--jobs` a second thread splits the file into lines
-  and reads the numbers out of them; entering the records into the tables is one thread's work
-  either way.
+  on one (docs/design.md, section 11). With `--jobs N` the other N - 1 threads decode the file in
+  pieces; entering the records into the tables is one thread's work either way.
 - Windows and macOS: the code is portable and CI is configured for all three systems, but the
   results above are from Linux only.
 - `.olean` files are not read. There is no NuGet package and no library API promise.
