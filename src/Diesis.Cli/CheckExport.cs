@@ -363,16 +363,20 @@ public static class CheckExport
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(jobs, 1);
         int exit = ExitInternalError;
+        long workerValueCheckerOps = 0;
         System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
         var worker = new System.Threading.Thread(
             () =>
             {
                 try
                 {
+                    LastRunValueCheckerOperations = 0;
                     exit = RunWithJobs(path, reportTop, resourceBudget, gate, jobs);
+                    workerValueCheckerOps = LastRunValueCheckerOperations;
                 }
                 catch (Exception ex)
                 {
+                    workerValueCheckerOps = LastRunValueCheckerOperations;
                     failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
                 }
             },
@@ -380,6 +384,7 @@ public static class CheckExport
 
         worker.Start();
         worker.Join();
+        _threadCliValueCheckerOps += workerValueCheckerOps;
         failure?.Throw();
 
         return exit;
@@ -760,10 +765,17 @@ public static class CheckExport
         /// </summary>
         public TypeChecker?[] SpentCheckers { get; }
 
+        /// <summary>
+        /// For each thread of a round, the forked level arena from the round before, so fork-local
+        /// derived levels (and the worker's warm ValueStore) remain valid across parallel rounds.
+        /// </summary>
+        public LevelArena?[] SpentLevels { get; }
+
         public RoundThreads(int helpers)
         {
             Spent = new ExprArena?[helpers + 1];
             SpentCheckers = new TypeChecker?[helpers + 1];
+            SpentLevels = new LevelArena?[helpers + 1];
             _threads = new System.Threading.Thread[helpers];
             _substCounters = new long[helpers][];
             for (int h = 0; h < helpers; h++)
@@ -927,8 +939,11 @@ public static class CheckExport
                 try
                 {
                     // The thread's forks of the round before are finished with, and give the
-                    // new ones their node block, cleared scratch table and empty memo storage.
-                    ExprArena arena = file.Exprs.Fork(file.Levels.Fork(), threads.Spent[worker]);
+                    // new ones their node block, cleared scratch table, reusable fork levels,
+                    // and warm value store.
+                    LevelArena levels = file.Levels.ForkReusable(threads.SpentLevels[worker]);
+                    threads.SpentLevels[worker] = levels;
+                    ExprArena arena = file.Exprs.Fork(levels, threads.Spent[worker]);
                     threads.Spent[worker] = arena;
                     fork = tc.Fork(arena, cancellation, threads.SpentCheckers[worker]);
                     threads.SpentCheckers[worker] = fork;
@@ -1046,6 +1061,21 @@ public static class CheckExport
         }
 
         string traced = Environment.GetEnvironmentVariable("DIESIS_TRACE") ?? "";
+        var sharingProbe = new DeclarationSharingProbe(
+            Environment.GetEnvironmentVariable("DIESIS_SHARING") ?? "",
+            Console.Out);
+        bool useInferOnly = Environment.GetEnvironmentVariable("DIESIS_INFERONLY") != "0";
+        bool useWhnfCoreCache = Environment.GetEnvironmentVariable("DIESIS_WHNFCORECACHE") != "0";
+        bool useConstLevelCache = Environment.GetEnvironmentVariable("DIESIS_CLCACHE") != "0";
+        bool useScopedLocals = Environment.GetEnvironmentVariable("DIESIS_SCOPEDLOCALS") != "0";
+        bool useValueChecker = Environment.GetEnvironmentVariable("DIESIS_VALUE_CHECKER") != "0"
+            && traced.Length == 0
+            && !sharingProbe.MeasureGlobally
+            && sharingProbe.Target.Length == 0
+            && useInferOnly
+            && useWhnfCoreCache
+            && useConstLevelCache
+            && useScopedLocals;
 
         Console.WriteLine($"Reading {path} ...");
         var swRead = Stopwatch.StartNew();
@@ -1055,6 +1085,13 @@ public static class CheckExport
         {
             // The format asks only that an index be unused when defined and defined before use;
             // consecutive numbering is what exporters happen to do, not what the format requires.
+            // Bulk non-interning load is the default only when the value kernel is active (its
+            // ValueStore hash-conses values dynamically). The classic kernel relies on loaded
+            // nodes being present in ExprArena's intern table for O(1) unfolded-loop sharing
+            // (perf/loop-unfolded-once), so it defaults to interned loading unless overridden.
+            string? internEnv = Environment.GetEnvironmentVariable("DIESIS_INTERN_LOAD");
+            bool internLoaded = TermTableSlotsForTesting is not null
+                || (internEnv is not null ? internEnv == "1" : !useValueChecker);
             file = ExportReader.ReadFile(
                 path,
                 new ExportReaderOptions
@@ -1065,7 +1102,10 @@ public static class CheckExport
 
                     // A check on several threads has threads to spare while the file is
                     // read; the check on one thread, the reference, reads on that thread.
+                    // One thread enters records into the tables; the remaining (jobs - 1) decode chunks.
                     DecodeAhead = jobs > 1,
+                    DecodeWorkers = jobs > 1 ? Math.Max(1, jobs - 1) : 1,
+                    InternLoadedNodes = internLoaded,
                 });
         }
         catch (ExportFormatException ex)
@@ -1184,33 +1224,33 @@ public static class CheckExport
             Console.WriteLine("  arguments that are proofs are compared like any other (DIESIS_PROOF_ARGUMENTS=0)");
         }
 
-        if (Environment.GetEnvironmentVariable("DIESIS_INFERONLY") == "0")
+        if (!useInferOnly)
         {
             tc.UseInferOnly = false;
             Console.WriteLine("  inference inside reduction checks arguments (DIESIS_INFERONLY=0)");
         }
 
-        if (Environment.GetEnvironmentVariable("DIESIS_WHNFCORECACHE") == "0")
+        if (!useWhnfCoreCache)
         {
             tc.UseWhnfCoreCache = false;
             Console.WriteLine("  reduction without delta not cached (DIESIS_WHNFCORECACHE=0)");
         }
 
-        if (Environment.GetEnvironmentVariable("DIESIS_CLCACHE") == "0")
+        if (!useConstLevelCache)
         {
             tc.UseConstLevelCache = false;
             Console.WriteLine("  unfolding cache disabled (DIESIS_CLCACHE=0)");
         }
 
-        if (Environment.GetEnvironmentVariable("DIESIS_SCOPEDLOCALS") == "0")
+        if (!useScopedLocals)
         {
             tc.UseScopedLocals = false;
             Console.WriteLine("  a new variable for every binder entered (DIESIS_SCOPEDLOCALS=0)");
         }
 
-        var sharingProbe = new DeclarationSharingProbe(
-            Environment.GetEnvironmentVariable("DIESIS_SHARING") ?? "",
-            Console.Out);
+        tc.UseValueChecker = useValueChecker;
+        if (useValueChecker)
+            tc.ValueSessionBudget = tc.RunTerms > 0 ? Math.Max(1, tc.RunTerms / 8) : 0;
         Subst.MeasureSharing = sharingProbe.MeasureGlobally;
         if (sharingProbe.MeasureGlobally)
         {
@@ -1590,10 +1630,9 @@ public static class CheckExport
                                                  "is not the one the kernel derives";
                             }
 
-                            // Hash-consing makes structural identity an integer compare, and
-                            // binder names are excluded from node identity, so this *is* the
-                            // alpha-equality test.
-                            if (generated.Type == exported.Type) recursorsMatched++;
+                            // Exact alpha-equality including binder annotations and excluding
+                            // binder names, working whether or not loaded terms were interned.
+                            if (file.Exprs.StructurallyEqual(generated.Type, exported.Type)) recursorsMatched++;
                             else
                             {
                                 recursorsMismatched++;
@@ -2114,6 +2153,7 @@ public static class CheckExport
         }
 
         int unprocessed = file.Declarations.Count - processed;
+        LastRunValueCheckerOperations = tc.ValueCheckerOperations;
         int undecided = budget + (failed - rejected) + unprocessed;
         int exitCode = ExitCodeFor(rejected, undecided);
         Console.WriteLine();
@@ -2133,6 +2173,20 @@ public static class CheckExport
             return gate.Conclude(exitCode, verdictLine, checkedOk, assumed, failed, budget + (failed - rejected), unprocessed);
         Console.WriteLine(verdictLine);
         return exitCode;
+    }
+
+    [ThreadStatic]
+    private static long _threadCliValueCheckerOps;
+
+    internal static long ThreadValueCheckerOperations => _threadCliValueCheckerOps;
+
+    [ThreadStatic]
+    private static long _lastRunValueCheckerOps;
+
+    internal static long LastRunValueCheckerOperations
+    {
+        get => _lastRunValueCheckerOps;
+        private set => _lastRunValueCheckerOps = value;
     }
 
     private static bool MatchesTarget(string target, string declaration)
@@ -2363,7 +2417,7 @@ public static class CheckExport
     /// </remarks>
     public static string? FirstDifference(ExprArena a, ExprId x, ExprId y, string path = "")
     {
-        if (x == y) return null;
+        if (a.SameLeaf(x, y)) return null;
 
         ExprKind kx = a.Kind(x), ky = a.Kind(y);
         if (kx != ky) return $"{path}: kind {kx} vs {ky}";
@@ -2403,7 +2457,7 @@ public static class CheckExport
     /// <summary>The two subterms at the place <see cref="FirstDifference"/> reports.</summary>
     private static (ExprId X, ExprId Y)? FirstDifferingPair(ExprArena a, ExprId x, ExprId y)
     {
-        if (x == y) return null;
+        if (a.SameLeaf(x, y)) return null;
 
         ExprKind kind = a.Kind(x);
         if (kind != a.Kind(y)) return (x, y);

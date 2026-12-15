@@ -4,8 +4,11 @@ using Xunit;
 
 namespace Diesis.Tests;
 
-public sealed class TypeCheckerTests
+public abstract class TypeCheckerTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
+
+    private Fixture NewFixture() => new(UseValueChecker);
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -14,10 +17,10 @@ public sealed class TypeCheckerTests
         public Env Env { get; } = new();
         public TypeChecker Tc { get; }
 
-        public Fixture()
+        public Fixture(bool useValueChecker)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena);
+            Tc = new TypeChecker(Env, Arena) { UseValueChecker = useValueChecker };
         }
 
         public NameId N(string s) => Names.FromParts(s);
@@ -41,21 +44,21 @@ public sealed class TypeCheckerTests
     [Fact]
     public void Default_traversal_ceiling_is_none()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         Assert.Equal(TypeChecker.NoLimit, f.Tc.MaxTraverseStepsPerDeclaration);
     }
 
     [Fact]
     public void Default_step_ceiling_is_none()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         Assert.Equal(TypeChecker.NoLimit, f.Tc.FuelPerDeclaration);
     }
 
     [Fact]
     public void A_universe_inhabits_the_next_universe()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         Assert.True(f.Tc.IsDefEq(f.Tc.Infer(f.Prop), f.Type0));
         Assert.True(f.Tc.IsDefEq(f.Tc.Infer(f.Type0), f.Type1));
     }
@@ -65,7 +68,7 @@ public sealed class TypeCheckerTests
     {
         // The single most important thing a kernel must refuse. Type : Type is inconsistent
         // by Girard's paradox.
-        var f = new Fixture();
+        var f = NewFixture();
         Assert.False(f.Tc.IsDefEq(f.Tc.Infer(f.Type0), f.Type0));
 
         Assert.Throws<TypeCheckException>(() =>
@@ -75,7 +78,7 @@ public sealed class TypeCheckerTests
     [Fact]
     public void The_polymorphic_identity_gets_the_expected_type()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
 
         // fun (a : Type 0) (x : a) => x
@@ -95,7 +98,7 @@ public sealed class TypeCheckerTests
     {
         // Impredicativity: the domain can be arbitrarily large and the result is still a
         // proposition. This is what imax exists for.
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
 
         f.Axiom("p", f.Prop);   // p : Prop, so p is a proposition
@@ -114,7 +117,7 @@ public sealed class TypeCheckerTests
     [Fact]
     public void Application_checks_its_argument()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
 
         f.Axiom("A", f.Prop);
@@ -133,7 +136,7 @@ public sealed class TypeCheckerTests
     [Fact]
     public void Application_checks_a_visible_dependent_telescope_as_a_batch()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
 
         // choose : (A : Type) -> A -> A
@@ -159,7 +162,7 @@ public sealed class TypeCheckerTests
     [Fact]
     public void Application_resumes_after_reducing_between_telescope_segments()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
 
         // staged : (A : Type) -> (let B := A; B -> B)
@@ -182,7 +185,7 @@ public sealed class TypeCheckerTests
     [Fact]
     public void Applying_a_non_function_is_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("A", f.Prop);
         f.Axiom("ha", f.C("A"));
         Assert.Throws<TypeCheckException>(() => f.Tc.Infer(f.Arena.App(f.C("ha"), f.C("ha"))));
@@ -191,14 +194,14 @@ public sealed class TypeCheckerTests
     [Fact]
     public void A_loose_bound_variable_is_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         Assert.Throws<TypeCheckException>(() => f.Tc.Infer(f.Arena.BVar(0)));
     }
 
     [Fact]
     public void An_unknown_constant_is_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         Assert.Throws<TypeCheckException>(() => f.Tc.Infer(f.C("nope")));
     }
 
@@ -207,7 +210,7 @@ public sealed class TypeCheckerTests
     [Fact]
     public void Whnf_performs_beta_reduction()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         f.Axiom("A", f.Prop);
         f.Axiom("ha", f.C("A"));
@@ -219,7 +222,7 @@ public sealed class TypeCheckerTests
     [Fact]
     public void Whnf_performs_zeta_reduction()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         f.Axiom("A", f.Prop);
         f.Axiom("ha", f.C("A"));
@@ -229,9 +232,74 @@ public sealed class TypeCheckerTests
     }
 
     [Fact]
+    public void Whnf_preserves_a_free_variable_after_zeta_reduction()
+    {
+        var f = NewFixture();
+        ExprId x = f.Arena.FVar(7);
+        ExprId let = f.Arena.Let(f.N("v"), f.Type0, f.Prop, x);
+
+        Assert.Equal(x, f.Tc.Whnf(let));
+    }
+
+    [Fact]
+    public void Whnf_keeps_free_variable_ids_distinct_across_the_high_bit()
+    {
+        var f = NewFixture();
+        ExprId x = f.Arena.FVar(7);
+        ExprId y = f.Arena.FVar(0x8000_0007u);
+        ExprId term = f.Arena.App(x, y);
+
+        Assert.Equal(term, f.Tc.Whnf(term));
+        Assert.Equal(x, f.Tc.Whnf(x));
+        Assert.Equal(y, f.Tc.Whnf(y));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_cached_closed_boolean_must_match_the_requested_constructor(bool actual)
+    {
+        var f = NewFixture();
+        f.Tc.MotiveUniverse = f.N("u");
+        var b = TestBuiltins.Reserve(f.Names, f.Arena, f.Tc).AddNat().AddBool();
+        ExprId yes = f.Arena.Const(b.Names.BoolTrue, []);
+        ExprId no = f.Arena.Const(b.Names.BoolFalse, []);
+        f.Def("computed", b.Bool, actual ? yes : no);
+        f.Axiom("P", b.Arrow(b.Bool, f.Prop));
+        ExprId P(ExprId arg) => f.Arena.App(f.C("P"), arg);
+
+        // Checking the lambda domain reduces computed to its constructor.
+        // The body still has type P computed. Its cached normal form must
+        // not justify an implication to P of the opposite constructor.
+        ExprId proof = f.Arena.Lam(f.N("x"), P(f.C("computed")), f.Arena.BVar(0));
+        ExprId domain = P(actual ? yes : no);
+        ExprId opposite = P(actual ? no : yes);
+        Assert.Throws<TypeCheckException>(() => f.Thm("bad", b.Arrow(domain, opposite), proof));
+        f.Thm("good", b.Arrow(domain, domain), proof);
+    }
+
+    [Fact]
+    public void Unfolding_a_constant_body_uses_the_current_universe_substitution()
+    {
+        var f = NewFixture();
+        NameId u = f.N("u");
+        NameId tag = f.N("tag");
+        NameId alias = f.N("alias");
+        f.Tc.AddDeclaration(ConstantKind.Axiom, tag, [u], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Definition, alias, [u], f.Type0,
+            f.Arena.Const(tag, [f.Levels.Param(u)]));
+
+        ExprId low = f.Arena.Const(alias, [LevelArena.Zero]);
+        ExprId high = f.Arena.Const(alias, [f.Levels.Literal(1)]);
+        Assert.Equal(f.Arena.Const(tag, [LevelArena.Zero]), f.Tc.Whnf(low));
+        Assert.Equal(f.Arena.Const(tag, [f.Levels.Literal(1)]), f.Tc.Whnf(high));
+        Assert.False(f.Tc.IsDefEq(low, high));
+    }
+
+    [Fact]
     public void Whnf_performs_delta_reduction_but_not_through_opaque_constants()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("A", f.Prop);
         f.Axiom("ha", f.C("A"));
 
@@ -248,7 +316,7 @@ public sealed class TypeCheckerTests
     {
         // The hint only orders unfolding between two definitions. What makes a constant
         // impossible to unfold is being declared opaque, not carrying the hint.
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("A", f.Prop);
         f.Axiom("ha", f.C("A"));
 
@@ -261,7 +329,7 @@ public sealed class TypeCheckerTests
     [Fact]
     public void A_theorem_must_state_a_proposition()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("T", f.Type0);
         f.Axiom("t", f.C("T"));
 
@@ -271,7 +339,7 @@ public sealed class TypeCheckerTests
     [Fact]
     public void A_declaration_may_only_mention_universe_parameters_it_declares()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId sortU = f.Arena.Sort(f.Levels.Param(f.N("u")));
 
         Assert.Throws<TypeCheckException>(() => f.Axiom("A", sortU));
@@ -283,7 +351,7 @@ public sealed class TypeCheckerTests
     [Fact]
     public void Beta_and_delta_equal_terms_are_definitionally_equal()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         f.Axiom("A", f.Prop);
         f.Axiom("ha", f.C("A"));
@@ -298,7 +366,7 @@ public sealed class TypeCheckerTests
     [Fact]
     public void Distinct_axioms_are_not_definitionally_equal()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("A", f.Prop);
         f.Axiom("B", f.Prop);
         Assert.False(f.Tc.IsDefEq(f.C("A"), f.C("B")));
@@ -307,7 +375,7 @@ public sealed class TypeCheckerTests
     [Fact]
     public void Eta_makes_a_function_equal_to_its_expansion()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         f.Axiom("A", f.Prop);
         f.Axiom("g", a.Forall(f.N("_"), f.C("A"), f.C("A")));
@@ -323,7 +391,7 @@ public sealed class TypeCheckerTests
     {
         // Definitional proof irrelevance. Note the contrast with the Type case below: this
         // is exactly why large elimination from Prop has to be restricted.
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("P", f.Prop);
         f.Axiom("p1", f.C("P"));
         f.Axiom("p2", f.C("P"));
@@ -334,7 +402,7 @@ public sealed class TypeCheckerTests
     [Fact]
     public void Distinct_inhabitants_of_a_type_are_not_equal()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("T", f.Type0);
         f.Axiom("t1", f.C("T"));
         f.Axiom("t2", f.C("T"));
@@ -345,7 +413,7 @@ public sealed class TypeCheckerTests
     [Fact]
     public void Universe_polymorphic_constants_instantiate_their_levels()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         NameId u = f.N("u");
         LevelId lu = f.Levels.Param(u);
@@ -371,7 +439,7 @@ public sealed class TypeCheckerTests
     [Fact]
     public void A_theorem_whose_value_has_the_wrong_type_is_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("A", f.Prop);
         f.Axiom("B", f.Prop);
         f.Axiom("hb", f.C("B"));
@@ -383,7 +451,7 @@ public sealed class TypeCheckerTests
     [Fact]
     public void A_definition_without_a_value_is_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("A", f.Prop);
         Assert.Throws<TypeCheckException>(() =>
             f.Tc.AddDeclaration(ConstantKind.Definition, f.N("d"), [], f.C("A"), null));
@@ -392,7 +460,7 @@ public sealed class TypeCheckerTests
     [Fact]
     public void Redeclaring_a_constant_is_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("A", f.Prop);
         Assert.Throws<TypeCheckException>(() => f.Axiom("A", f.Prop));
     }
@@ -400,7 +468,7 @@ public sealed class TypeCheckerTests
     [Fact]
     public void Duplicate_universe_parameters_are_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         NameId u = f.N("u");
         Assert.Throws<TypeCheckException>(() =>
             f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("x"), [u, u], f.Prop, null));
@@ -413,7 +481,7 @@ public sealed class TypeCheckerTests
     {
         // A checker that cannot answer "what does this proof actually assume" has no business
         // being trusted. The urgent case is not Classical.choice, it is sorryAx.
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
 
         f.Axiom("A", f.Prop);
@@ -433,7 +501,7 @@ public sealed class TypeCheckerTests
     [Fact]
     public void A_theorem_proved_from_definitions_alone_has_an_empty_axiom_closure()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
 
         // id : Type 0 -> Type 0, proved without assumptions.
@@ -446,7 +514,7 @@ public sealed class TypeCheckerTests
     [Fact]
     public void The_axiom_closure_reaches_through_definitions()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
 
         f.Axiom("A", f.Prop);
@@ -468,7 +536,7 @@ public sealed class TypeCheckerTests
     public void Definition_heights_increase_with_dependency_depth()
     {
         // Lazy delta unfolds the taller constant first, so the heights have to be right.
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("A", f.Prop);
         f.Axiom("ha", f.C("A"));
 
@@ -487,7 +555,7 @@ public sealed class TypeCheckerTests
         // Equality takes the telescope at once, so each domain must be compared under the
         // variables of the binders outside it, and a domain equal only by unfolding must
         // still be unfolded.
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         f.Axiom("A", f.Type0);
         ExprId pType = a.Forall(f.N("x"), f.C("A"), f.Type0);
@@ -526,7 +594,7 @@ public sealed class TypeCheckerTests
         // Lazy delta reads a height only when both constants are regular definitions; anything
         // else counts as opaque there. So nothing else has one computed, and a definition above
         // a theorem is as tall as Lean's get_max_height makes it, which counts definitions only.
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("A", f.Prop);
         f.Axiom("ha", f.C("A"));
         ConstantInfo l1 = f.Def("l1", f.C("A"), f.C("ha"));
@@ -546,7 +614,7 @@ public sealed class TypeCheckerTests
     public void A_small_development_checks_end_to_end()
     {
         // Modus ponens, built and verified from nothing but the kernel.
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
 
         f.Axiom("P", f.Prop);
@@ -570,4 +638,14 @@ public sealed class TypeCheckerTests
         Assert.True(f.Env.Contains(f.N("r")));
         Assert.Equal(6, f.Env.AxiomClosure(a, f.N("r")).Length);   // P Q R pq qr hp
     }
+}
+
+public sealed class TypeCheckerTests(ValueKernelClassGuard guard) : TypeCheckerTestsBase(guard)
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class TypeCheckerTests_TermKernel(ValueKernelClassGuard guard) : TypeCheckerTestsBase(guard)
+{
+    protected override bool UseValueChecker => false;
 }

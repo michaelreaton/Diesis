@@ -17,8 +17,10 @@ namespace Diesis.Tests;
 /// answer "does this proof depend on <c>sorryAx</c>", and a closure that under-reports answers
 /// "no" convincingly.
 /// </remarks>
-public sealed class CalibrationRulesTests
+public abstract class CalibrationRulesTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
+    private Fixture NewFixture() => new(UseValueChecker);
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -27,10 +29,10 @@ public sealed class CalibrationRulesTests
         public Env Env { get; } = new();
         public TypeChecker Tc { get; }
 
-        public Fixture()
+        public Fixture(bool useValueChecker)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena);
+            Tc = new TypeChecker(Env, Arena) { UseValueChecker = useValueChecker };
             Tc.MotiveUniverse = Names.FromParts("u");
         }
 
@@ -87,7 +89,7 @@ public sealed class CalibrationRulesTests
     public void K_applies_only_to_a_fieldless_single_constructor_proposition(
         int universe, int ctors, int fields, bool expectK)
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Carrier("D");
 
         ExprId sort = universe == 0 ? f.Prop : f.Type(universe);
@@ -125,7 +127,7 @@ public sealed class CalibrationRulesTests
     [Fact]
     public void K_does_not_apply_to_a_proposition_whose_field_is_an_index()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Carrier("D");
 
         ExprId concl = f.Arena.App(f.C("T"), f.Arena.BVar(0));
@@ -149,7 +151,7 @@ public sealed class CalibrationRulesTests
     [Fact]
     public void The_closure_follows_an_axioms_type_not_just_its_name()
     {
-        var f = new Fixture();
+        var f = NewFixture();
 
         // A : Prop and B : Prop are axioms. `imp : A -> B` is an axiom whose TYPE mentions both.
         // Assuming `imp` assumes A and B as well, so a closure reporting only `imp` understates
@@ -173,7 +175,7 @@ public sealed class CalibrationRulesTests
     [InlineData(12)]
     public void The_closure_is_transitive_through_definitions(int chain)
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Carrier("D");
         f.Axiom("deep", f.C("D"));
 
@@ -199,7 +201,7 @@ public sealed class CalibrationRulesTests
     [Fact]
     public void A_declaration_resting_on_nothing_assumed_has_an_empty_closure()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Carrier("D");
 
         // Present in the environment but unreachable from `pure`.
@@ -219,7 +221,7 @@ public sealed class CalibrationRulesTests
     [Fact]
     public void The_closure_unions_every_branch_of_a_term()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Carrier("D");
         f.Axiom("left", f.Arrow(f.C("D"), f.C("D")));
         f.Axiom("right", f.C("D"));
@@ -232,3 +234,6 @@ public sealed class CalibrationRulesTests
         Assert.Equal(["left", "right"], f.Closure("both"));
     }
 }
+
+public sealed class CalibrationRulesTests(ValueKernelClassGuard guard) : CalibrationRulesTestsBase(guard) { protected override bool UseValueChecker => true; }
+public sealed class CalibrationRulesTestsClassic(ValueKernelClassGuard guard) : CalibrationRulesTestsBase(guard) { protected override bool UseValueChecker => false; }

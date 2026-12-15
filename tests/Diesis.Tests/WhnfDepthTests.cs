@@ -27,7 +27,7 @@ public sealed class WhnfDepthTests
         public Fixture()
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena);
+            Tc = new TypeChecker(Env, Arena) { UseValueChecker = false };
             Tc.MotiveUniverse = Names.FromParts("u");
         }
 

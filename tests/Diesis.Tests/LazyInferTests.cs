@@ -7,8 +7,11 @@ namespace Diesis.Tests;
 /// Soundness and invariant tests for lazy application typing, bidirectional closure checking,
 /// and lambda domain zero-reabstraction (<c>TypeChecker.LazyInfer.cs</c>).
 /// </summary>
-public sealed class LazyInferTests
+public abstract class LazyInferTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
+
+    private Fixture NewFixture() => new(UseValueChecker);
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -17,10 +20,10 @@ public sealed class LazyInferTests
         public Env Env { get; } = new();
         public TypeChecker Tc { get; }
 
-        public Fixture()
+        public Fixture(bool useValueChecker)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena) { MotiveUniverse = Names.FromParts("u") };
+            Tc = new TypeChecker(Env, Arena) { MotiveUniverse = Names.FromParts("u"), UseValueChecker = useValueChecker };
         }
 
         public NameId N(string s) => Names.FromParts(s);
@@ -52,7 +55,7 @@ public sealed class LazyInferTests
     [Fact]
     public void Polymorphic_application_type_does_not_capture_caller_universe_parameters()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         NameId u = f.N("u");
         NameId v = f.N("v");
@@ -86,7 +89,7 @@ public sealed class LazyInferTests
     [Fact]
     public void Closure_matching_rejects_mismatched_levels_and_dependent_arguments()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         NameId u = f.N("u");
         LevelId lu = f.Levels.Param(u);
@@ -156,7 +159,7 @@ public sealed class LazyInferTests
     [Fact]
     public void Bidirectional_checking_handles_deeply_shared_application_dags()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         f.Axiom("P", f.Prop);
         f.Axiom("p0", f.C("P"));
@@ -177,7 +180,7 @@ public sealed class LazyInferTests
     [Fact]
     public void Dependent_lambda_telescope_preserves_exact_domain_binders()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         f.Axiom("T", f.Type0);
         f.Axiom("F", f.Arrow(f.C("T"), f.Type0));
@@ -203,7 +206,7 @@ public sealed class LazyInferTests
     [Fact]
     public void Application_with_unknown_or_wrong_arity_constant_head_is_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         NameId u = f.N("u");
         f.Axiom("id", a.Forall(f.N("A"), a.Sort(f.Levels.Param(u)), f.Arrow(a.BVar(0), a.BVar(1))), u);
@@ -221,7 +224,7 @@ public sealed class LazyInferTests
     [Fact]
     public void Bidirectional_lambda_and_let_checking_reject_domain_and_body_mismatches()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         f.Axiom("A", f.Type0);
         f.Axiom("B", f.Type0);
@@ -270,7 +273,7 @@ public sealed class LazyInferTests
     [Fact]
     public void Visibly_prop_fast_path_accepts_quantified_props_and_rejects_type0()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         f.Axiom("A", f.Type0);
         f.Axiom("P", f.Arrow(f.C("A"), f.Prop));
@@ -292,7 +295,7 @@ public sealed class LazyInferTests
     [Fact]
     public void Poly_cache_threshold_preserves_typing_and_unfolding_across_threshold_transition()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         NameId u = f.N("u");
         LevelId lu = f.Levels.Param(u);
@@ -339,7 +342,7 @@ public sealed class LazyInferTests
     [Fact]
     public void Level_param_ring_cache_isolates_alternating_parameter_lists()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         NameId u = f.N("u");
         NameId v = f.N("v");
@@ -364,7 +367,7 @@ public sealed class LazyInferTests
     [Fact]
     public void CheckLamAgainstClosure_caches_exact_type_for_shared_lambdas()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         f.Axiom("A", f.Type0);
         f.Axiom("B", f.Type0);
@@ -393,7 +396,7 @@ public sealed class LazyInferTests
     [Fact]
     public void CheckLamAgainstClosure_does_not_cache_non_inert_or_defeq_only_expected_type()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         f.Axiom("A", f.Type0);
         f.Axiom("B", f.Type0);
@@ -435,7 +438,7 @@ public sealed class LazyInferTests
     [Fact]
     public void A_lazily_instantiated_domain_is_not_matched_by_another_constant_at_the_same_levels()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         NameId u = f.N("u");
         LevelId lu = f.Levels.Param(u);
@@ -467,7 +470,7 @@ public sealed class LazyInferTests
     [Fact]
     public void A_loose_argument_put_into_the_rest_of_a_function_type_is_lifted()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         ExprId A = f.C("A");
 
@@ -486,4 +489,14 @@ public sealed class LazyInferTests
         ExprId other = a.Lam(f.N("x"), A, f.C("h"));
         Assert.False(f.Tc.IsDefEq(closed, other));
     }
+}
+
+public sealed class LazyInferTests(ValueKernelClassGuard guard) : LazyInferTestsBase(guard)
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class LazyInferTests_TermKernel(ValueKernelClassGuard guard) : LazyInferTestsBase(guard)
+{
+    protected override bool UseValueChecker => false;
 }

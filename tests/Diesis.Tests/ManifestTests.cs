@@ -13,19 +13,25 @@ namespace Diesis.Tests;
 /// Admission from a manifest: what a full check vouched for is admitted without its check, and
 /// nothing else is, whatever the certificate does to look like the base.
 /// </summary>
-public sealed class ManifestTests : IDisposable
+public abstract class ManifestTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("diesis-manifest-").FullName;
 
-    public void Dispose() => Directory.Delete(_dir, recursive: true);
+    protected override void DisposeCore()
+    {
+        Directory.Delete(_dir, recursive: true);
+    }
 
     private string Manifest => Path.Combine(_dir, "base.manifest.json");
     private string Json => Path.Combine(_dir, "report.json");
 
     /// <summary>Checks <paramref name="basePath"/> in full and writes its manifest; returns the manifest's SHA-256.</summary>
+    private (int Exit, string Out, string Err) RunCli(params string[] args)
+        => Cli.RunWithKernel(UseValueChecker, args);
+
     private string WriteManifest(string basePath)
     {
-        (int exit, string output, _) = Cli.Run("--check-export", basePath, "--write-manifest", Manifest);
+        (int exit, string output, _) = RunCli("--check-export", basePath, "--write-manifest", Manifest);
         Assert.Equal(0, exit);
         Assert.Contains("manifest written to", output, StringComparison.Ordinal);
         return Sha(Manifest);
@@ -35,7 +41,7 @@ public sealed class ManifestTests : IDisposable
 
     private (int Exit, string Out, JsonElement Report) WithManifest(string certificate, string sha, params string[] options)
     {
-        (int exit, string output, _) = Cli.Run(["--check-export", certificate, "--manifest", Manifest, "--manifest-sha256", sha, "--json", Json, .. options]);
+        (int exit, string output, _) = Cli.RunWithKernel(UseValueChecker, ["--check-export", certificate, "--manifest", Manifest, "--manifest-sha256", sha, "--json", Json, .. options]);
         return (exit, output, File.Exists(Json) ? Cli.Json(Json) : default);
     }
 
@@ -140,7 +146,7 @@ public sealed class ManifestTests : IDisposable
         choice["value"] = propext["value"]!.GetValue<int>();
         export.SetDeclaration("t_choice", "thm", choice);
 
-        (int exit, string output, _) = Cli.Run("--check-export", export.Write(_dir, "bad.ndjson"), "--write-manifest", Manifest);
+        (int exit, string output, _) = RunCli("--check-export", export.Write(_dir, "bad.ndjson"), "--write-manifest", Manifest);
 
         Assert.Equal(1, exit);
         Assert.False(File.Exists(Manifest));
@@ -273,7 +279,7 @@ public sealed class ManifestTests : IDisposable
         string prelude = Path.Combine(_dir, "prelude.ndjson");
         File.WriteAllText(prelude, LeanCorePrelude.Text());
 
-        (int fullExit, string full, _) = Cli.Run("--check-export", prelude, "--write-manifest", Manifest);
+        (int fullExit, string full, _) = RunCli("--check-export", prelude, "--write-manifest", Manifest);
         Assert.Equal(0, fullExit);
         string trusted = BuiltinsLine(full);
         Assert.DoesNotContain(" 0   of", trusted, StringComparison.Ordinal);
@@ -389,4 +395,14 @@ public sealed class ManifestTests : IDisposable
         Assert.Equal(entries.OrderBy(e => e, StringComparer.Ordinal), entries);
         Assert.Equal(entries.Count, entries.Distinct().Count());
     }
+}
+
+public sealed class ManifestTests(ValueKernelClassGuard guard) : ManifestTestsBase(guard)
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class ManifestTests_TermKernel(ValueKernelClassGuard guard) : ManifestTestsBase(guard)
+{
+    protected override bool UseValueChecker => false;
 }

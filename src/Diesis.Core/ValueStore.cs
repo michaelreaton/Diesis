@@ -1,0 +1,2510 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using System.Runtime;
+using System.Runtime.CompilerServices;
+
+namespace Diesis;
+
+internal enum ValKind : byte
+{
+    Dummy = 0,
+    Sort = 1,
+    LitNatSmall = 2,
+    LitRef = 3,
+    Lam = 4,
+    Forall = 5,
+    ForallConst = 6,
+    ForallLam = 7,
+    NeuLocal = 8,
+    NeuConst = 9,
+    NeuMVar = 10,
+    NeuApp = 11,
+    NeuProj = 12,
+}
+
+/// <summary>
+/// Unmanaged 20-byte hash-consed semantic value node. Zero managed references, so the GC
+/// never traces the value store.
+/// </summary>
+/// <remarks>
+/// Field layout by <see cref="ValKind"/>:
+/// - Dummy: A=0, B=0, C=0, D=0
+/// - Sort: A=LevelId
+/// - LitNatSmall: A=low32(ulong), B=high32(ulong)
+/// - LitRef: A=index into LiteralValues side list (BigInteger Nat or String)
+/// - Lam: A=lamExprId, B=trimmedEnvId, C=subId, D=forcedDomValIdPlus1 (mutable cache, not in key)
+/// - Forall: A=bodyExprId, B=trimmedBodyEnvId, C=subId, D=domValId
+/// - ForallConst: A=domValId, B=codValId
+/// - ForallLam: A=bodyExprId, B=trimmedBodyEnvId, C=subId, D=domValId
+/// - NeuLocal: A=localId, B=typeValId
+/// - NeuConst: A=nameId, B=valLevelListId
+/// - NeuMVar: A=mvarId
+/// - NeuApp: A=headValId, B=spineStart, C=spineLen
+/// - NeuProj: A=structNameId, B=projIndex, C=targetValId
+/// </remarks>
+internal struct ValNode
+{
+    public const uint KindMask = 0x0Fu;
+    public const uint OpenBit = 0x10u;
+
+    public uint Meta;
+    public uint A;
+    public uint B;
+    public uint C;
+    public uint D;
+
+    public readonly ValKind Kind => (ValKind)(Meta & KindMask);
+    public readonly bool IsOpen => (Meta & OpenBit) != 0;
+}
+
+/// <summary>
+/// Parallel 16-byte per-value memo slots for O(1) array-indexed lookup with zero hashing.
+/// </summary>
+internal struct ValMemo
+{
+    public uint WhnfCorePlus1;
+    public uint WhnfPlus1;
+    public uint TypePlus1;
+    public uint UnfoldPlus2; // 0 = unknown, 1 = not delta-reducible, >=2 = (unfolded ValId) + 2
+}
+
+/// <summary>
+/// Unmanaged 12-byte closure environment node.
+/// </summary>
+internal struct EnvNode
+{
+    public const uint FrameBit = 1u;
+    public const uint OpenBit = 2u;
+    public const uint SparseBit = 4u;
+
+    public uint Meta; // bit 0: IsFrame, bit 1: IsOpen, bit 2: IsSparse (pairs of (idx, valId) in EnvPool)
+    public uint A; // Push: ParentEnvId | Dense Frame: Start in EnvPool | Sparse Frame: Start in EnvPool
+    public uint B; // Push: ValId       | Dense Frame: Length           | Sparse Frame: PairCount
+
+    public readonly bool IsFrame => (Meta & FrameBit) != 0;
+    public readonly bool IsOpen => (Meta & OpenBit) != 0;
+    public readonly bool IsSparse => (Meta & SparseBit) != 0;
+}
+
+internal readonly struct LevelSubNode(NameId[] levelParams, uint levelListId)
+{
+    public readonly NameId[] Params = levelParams;
+    public readonly uint LevelListId = levelListId;
+}
+
+/// <summary>
+/// Session-scoped interned store for semantic values, environments, universe substitutions,
+/// canonical locals, and L3-friendly direct-mapped epoch-stamped caches.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Interning tables (<c>_valSlots</c>, <c>_envFrameSlots</c>, <c>_lvlListSlots</c>,
+/// <c>_subSlots</c>, <c>_canonLocalSlots</c>) are exact open-addressed tables. Memo caches
+/// (evaluation, inference, DefEq, Forall instantiation, constant types/values, env push) are
+/// fixed-size direct-mapped tables with exact key verification and O(1) epoch invalidation:
+/// every lookup is one cache line with zero probing loops and zero table growth.
+/// </para>
+/// <para>
+/// Single-threaded: each checking thread (or worker fork) owns its own <see cref="ValueStore"/>.
+/// Nothing in a store is shared between threads.
+/// </para>
+/// </remarks>
+internal sealed class ValueStore
+{
+    public const uint DummyVal = 0u;
+    public const uint EmptyEnv = 0u;
+    public const uint EmptySub = 0u;
+    public const uint EmptyLevelList = 0u;
+
+    internal static int MaxTableSlots { get; } = 1 << BitOperations.Log2((uint)Array.MaxLength);
+    internal static int DefaultMaxValues { get; } = MaxTableSlots / 2;
+
+    private readonly int _maxValues;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool NeedsGrowth(int count, int slots)
+        => slots < MaxTableSlots && (long)count * 10 >= (long)slots * 7;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasRoom(int count, int slots) => count < slots - 1;
+
+    private static int NextPoolCapacity(int current, int required)
+    {
+        if (required > Array.MaxLength)
+            throw StoreFull("pool", Array.MaxLength);
+        long next = current == 0 ? 16L : (long)current * 2L;
+        while (next < required) next *= 2L;
+        if (next > Array.MaxLength) next = Array.MaxLength;
+        return (int)next;
+    }
+
+    private static BudgetExceededException StoreFull(string what, int limit)
+        => new($"The value store {what} reached its capacity of {limit:N0} entries and cannot grow further.");
+
+    // Fixed power-of-two direct-mapped cache masks (compact scratch stores shift down by 3 bits
+    // to stay well inside SOH; exceeding a cache size only evicts a slot and never changes any verdict).
+    private readonly int EvalOpenMask;
+    private readonly int CheckedExprMask;
+    private readonly int InferOnlyMask;
+    private readonly int InferCheckOpenSupMask;
+    private readonly int InferOnlyOpenMask;
+    private readonly int InferOnlyOpenSupMask;
+    private readonly int LamCheckMask;
+    private readonly int DefEqPosMask;
+    private readonly int DefEqNegMask;
+    private readonly int ArgFailMask;
+    private readonly int InstForallMask;
+    private readonly int ConstCacheMask;
+    private readonly int SubFastMask;
+    private readonly int RecRuleMask;
+    private readonly int LevelSubstMask;
+    private readonly int LevelListSubstMask;
+    private readonly int EvalConstMask;
+    private readonly int IdentLevelListMask;
+    private readonly int EnvPushMask;
+
+    // ---- value storage ---------------------------------------------------
+
+    public ValNode[] Nodes;
+    public ValMemo[] Memos;
+    public int ValueCount;
+
+    public uint[] SpinePool;
+    public int SpinePoolCount;
+
+    // ---- environment storage ---------------------------------------------
+
+    public EnvNode[] Envs;
+    public int EnvCount;
+
+    public uint[] EnvPool;
+    public int EnvPoolCount;
+
+    // ---- level-list & level-substitution storage -------------------------
+
+    public LevelId[] LevelPool;
+    public int LevelPoolCount;
+    public int[] LevelListStart;
+    public int[] LevelListLen;
+    public int LevelListCount;
+
+    public LevelSubNode[] Subs;
+    public int SubCount;
+
+    // ---- non-small literals (BigInteger Nat or String) -------------------
+
+    public readonly List<LiteralValue> RefLiterals = new(64);
+    private readonly Dictionary<RefLiteralKey, uint> _refLitIntern = new(64);
+    private readonly record struct RefLiteralKey(LiteralKind Kind, BigInteger Big, string? Str);
+
+    // ---- epoch stamps ----------------------------------------------------
+
+    private uint _epoch = 1;
+    private uint _declEpoch = 1;
+
+    // ---- exact interning tables ------------------------------------------
+
+    private struct Slot
+    {
+        public uint Epoch;
+        public uint Hash;
+        public uint Id;
+    }
+
+    // Id zero is the dummy and is never interned. Both reset paths clear this table
+    // before any id can be reused, so only the other tables need an epoch field.
+    private struct ValueSlot
+    {
+        public uint Hash;
+        public uint Id;
+    }
+
+    private ValueSlot[] _valSlots;
+    private int _valTableCount;
+
+    private Slot[] _envFrameSlots;
+    private int _envFrameCount;
+
+    private Slot[] _lvlListSlots;
+    private int _lvlListTableCount;
+
+    private Slot[] _subSlots;
+    private int _subTableCount;
+
+    private struct CanonLocalSlot
+    {
+        public uint Epoch;
+        public uint Index;
+        public uint TypeKey;
+        public uint LocalVal;
+    }
+
+    private CanonLocalSlot[] _canonLocalSlots;
+    private int _canonLocalCount;
+    private uint _nextLocalId;
+
+    // ---- fixed-size direct-mapped caches ---------------------------------
+
+    private struct Key2ValSlot
+    {
+        public uint Epoch;
+        public uint KeyA;
+        public uint KeyB;
+        public uint Val;
+    }
+
+    private struct TripleKeySlot
+    {
+        public uint Epoch;
+        public uint ExprId;
+        public uint EnvId;
+        public uint SubId;
+        public uint Val;
+    }
+
+    private struct PairSlot
+    {
+        public uint Epoch;
+        public uint Lo;
+        public uint Hi;
+    }
+
+    private struct RecRuleSlot
+    {
+        public uint Epoch;
+        public int RecName;
+        public int RuleIdx;
+        public uint LevelListId;
+        public uint Val;
+    }
+
+    public struct CheckedExprSlot
+    {
+        public uint Epoch;
+        public uint ExprId;
+        public uint TypeVal;
+        public int MaxConstOrder;
+        public uint UParamSetId;
+    }
+
+    private struct InferOnlySlot
+    {
+        public uint Epoch;
+        public uint ExprId;
+        public uint TypeVal;
+        public int MaxConstOrder;
+    }
+
+    private struct MonoSlot
+    {
+        public uint Epoch;
+        public uint Key;
+        public uint ValId;
+    }
+
+    public struct InferCheckOpenSlot
+    {
+        public uint Epoch;
+        public uint ExprId;
+        public uint EnvId;
+        public uint SubId;
+        public uint TypeVal;
+        public int MaxConstOrder;
+        public uint UParamSetId;
+    }
+
+    private struct InferOnlyOpenSlot
+    {
+        public uint Epoch;
+        public uint ExprId;
+        public uint EnvId;
+        public uint SubId;
+        public uint TypeVal;
+        public int MaxConstOrder;
+    }
+
+    public struct LamCheckSlot
+    {
+        public uint Epoch;
+        public uint ExprId;
+        public uint EnvId;
+        public uint SubId;
+        public uint ExpectedVal;
+        public int MaxConstOrder;
+        public uint UParamSetId;
+    }
+
+    // Exact growable open-addressed epoch-stamped tables (zero lossy eviction cascades).
+    private Key2ValSlot[] _evalClosedSlots;
+    private int _evalClosedCount;
+    public int EvalOpenExactCount => _evalOpenExactCount;
+    private TripleKeySlot[] _evalOpenExactSlots;
+    private int _evalOpenExactCount;
+    public int InferCheckOpenExactCount => _inferCheckOpenExactCount;
+    private InferCheckOpenSlot[] _inferCheckOpenExactSlots;
+    private int _inferCheckOpenExactCount;
+
+    private readonly Key2ValSlot[] _envPushSlots;
+    private readonly Key2ValSlot[] _evalConstSlots;
+    private readonly MonoSlot[] _identLevelListSlots;
+    private readonly Key2ValSlot[] _lvlSubstSlots;
+    private readonly Key2ValSlot[] _lvlListSubstSlots;
+    private readonly Key2ValSlot[] _constValSlots;
+    private readonly Key2ValSlot[] _constTypeSlots;
+    private readonly Key2ValSlot[] _subFastSlots;
+    private readonly Key2ValSlot[] _instForallSlots;
+    private readonly TripleKeySlot[] _evalOpenSlots;
+    private readonly InferCheckOpenSlot[] _inferCheckOpenSupSlots;
+    private readonly InferOnlyOpenSlot[] _inferOnlyOpenSlots;
+    private readonly InferOnlyOpenSlot[] _inferOnlyOpenSupSlots;
+    private readonly LamCheckSlot[] _lamCheckSlots;
+    private readonly PairSlot[] _defEqPosSlots;
+    private readonly PairSlot[] _defEqNegSlots;
+    private readonly PairSlot[] _argFailSlots;
+    private readonly RecRuleSlot[] _recRuleSlots;
+    private readonly CheckedExprSlot[] _checkedExprSlots;
+    private readonly InferOnlySlot[] _inferOnlySlots;
+
+    public ValueStore(int initialCapacity = 2_048, int maxValues = 0, int cacheShift = 0)
+    {
+        _maxValues = maxValues > 0 ? Math.Min(maxValues, DefaultMaxValues) : DefaultMaxValues;
+        int s = Math.Clamp(cacheShift, 0, 5);
+        EvalOpenMask = (1 << (14 - s)) - 1;
+        CheckedExprMask = (1 << (14 - s)) - 1;
+        InferOnlyMask = (1 << (13 - s)) - 1;
+        InferCheckOpenSupMask = (1 << (13 - s)) - 1;
+        InferOnlyOpenMask = (1 << (12 - s)) - 1;
+        InferOnlyOpenSupMask = (1 << (12 - s)) - 1;
+        LamCheckMask = (1 << (11 - s)) - 1;
+        DefEqPosMask = (1 << (15 - s)) - 1;
+        DefEqNegMask = (1 << (13 - s)) - 1;
+        ArgFailMask = (1 << (12 - s)) - 1;
+        InstForallMask = (1 << (13 - s)) - 1;
+        ConstCacheMask = (1 << (13 - s)) - 1;
+        SubFastMask = (1 << (11 - s)) - 1;
+        RecRuleMask = (1 << (10 - s)) - 1;
+        LevelSubstMask = (1 << (12 - s)) - 1;
+        LevelListSubstMask = (1 << (12 - s)) - 1;
+        EvalConstMask = (1 << (12 - s)) - 1;
+        IdentLevelListMask = (1 << (12 - s)) - 1;
+        EnvPushMask = (1 << (14 - s)) - 1;
+
+        _envPushSlots = new Key2ValSlot[EnvPushMask + 1];
+        _evalConstSlots = new Key2ValSlot[EvalConstMask + 1];
+        _identLevelListSlots = new MonoSlot[IdentLevelListMask + 1];
+        _lvlSubstSlots = new Key2ValSlot[LevelSubstMask + 1];
+        _lvlListSubstSlots = new Key2ValSlot[LevelListSubstMask + 1];
+        _constValSlots = new Key2ValSlot[ConstCacheMask + 1];
+        _constTypeSlots = new Key2ValSlot[ConstCacheMask + 1];
+        _subFastSlots = new Key2ValSlot[SubFastMask + 1];
+        _instForallSlots = new Key2ValSlot[InstForallMask + 1];
+        _evalOpenSlots = new TripleKeySlot[EvalOpenMask + 1];
+        _inferCheckOpenSupSlots = new InferCheckOpenSlot[InferCheckOpenSupMask + 1];
+        _inferOnlyOpenSlots = new InferOnlyOpenSlot[InferOnlyOpenMask + 1];
+        _inferOnlyOpenSupSlots = new InferOnlyOpenSlot[InferOnlyOpenSupMask + 1];
+        _lamCheckSlots = new LamCheckSlot[LamCheckMask + 1];
+        _defEqPosSlots = new PairSlot[DefEqPosMask + 1];
+        _defEqNegSlots = new PairSlot[DefEqNegMask + 1];
+        _argFailSlots = new PairSlot[ArgFailMask + 1];
+        _recRuleSlots = new RecRuleSlot[RecRuleMask + 1];
+        _checkedExprSlots = new CheckedExprSlot[CheckedExprMask + 1];
+        _inferOnlySlots = new InferOnlySlot[InferOnlyMask + 1];
+
+        int cap = Math.Max(2_048, (int)BitOperations.RoundUpToPowerOf2((uint)initialCapacity));
+        Nodes = new ValNode[cap];
+        Memos = new ValMemo[cap];
+        SpinePool = new uint[cap * 2];
+
+        Envs = new EnvNode[cap];
+        EnvPool = new uint[cap * 2];
+
+        LevelPool = new LevelId[2048];
+        LevelListStart = new int[1024];
+        LevelListLen = new int[1024];
+        Subs = new LevelSubNode[512];
+
+        _valSlots = new ValueSlot[cap * 2];
+        _envFrameSlots = new Slot[cap];
+        _lvlListSlots = new Slot[2048];
+        _subSlots = new Slot[1024];
+        _canonLocalSlots = new CanonLocalSlot[2048];
+        _evalClosedSlots = new Key2ValSlot[cap * 2];
+        _evalOpenExactSlots = new TripleKeySlot[cap];
+        _inferCheckOpenExactSlots = new InferCheckOpenSlot[cap];
+
+        InitSentinels();
+    }
+
+    private void InitSentinels()
+    {
+        Nodes[0] = new ValNode { Meta = (uint)ValKind.Dummy };
+        Memos[0] = default;
+        ValueCount = 1;
+        SpinePoolCount = 0;
+
+        Envs[0] = new EnvNode { Meta = EnvNode.FrameBit, A = 0, B = 0 };
+        EnvCount = 1;
+        EnvPoolCount = 0;
+
+        LevelListStart[0] = 0;
+        LevelListLen[0] = 0;
+        LevelListCount = 1;
+        LevelPoolCount = 0;
+
+        Subs[0] = new LevelSubNode([], EmptyLevelList);
+        SubCount = 1;
+
+        RefLiterals.Clear();
+        _refLitIntern.Clear();
+        _nextLocalId = 0;
+    }
+
+    public bool ExceedsRetention(int maxRetainedValues)
+    {
+        int baseCap = Math.Max(4_096, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(4_096, maxRetainedValues)));
+        int trimCap = Math.Max(8_192, baseCap * 2);
+        return Nodes.Length > trimCap
+            || SpinePool.Length > trimCap * 2
+            || Envs.Length > trimCap
+            || EnvPool.Length > trimCap * 2
+            || _evalOpenExactSlots.Length > trimCap * 2
+            || _inferCheckOpenExactSlots.Length > trimCap * 2;
+    }
+
+    public void ResetSession(int maxRetainedValues = 131_072, bool compactNow = true)
+    {
+        _epoch++;
+        if (_epoch == 0)
+        {
+            _epoch = 1;
+            ClearAllSessionTables();
+        }
+
+        _declEpoch++;
+        if (_declEpoch == 0)
+        {
+            _declEpoch = 1;
+            ClearAllDeclTables();
+        }
+
+        if (_valTableCount != 0) Array.Clear(_valSlots);
+        _valTableCount = 0;
+        _envFrameCount = 0;
+        _lvlListTableCount = 0;
+        _subTableCount = 0;
+        _canonLocalCount = 0;
+        _evalClosedCount = 0;
+        _evalOpenExactCount = 0;
+        _inferCheckOpenExactCount = 0;
+
+        int baseCap = Math.Max(4_096, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(4_096, maxRetainedValues)));
+        int trimCap = Math.Max(8_192, baseCap * 2);
+        long releasedBytes = 0;
+
+        // Trim spike-grown LOH arrays back to SOH sizes (< 85 KiB) and compact LOH when a large
+        // spike was dropped so dead LOH segments do not stack up across declarations.
+        if (Nodes.Length > trimCap)
+        {
+            releasedBytes += (long)Nodes.Length * 16 + (long)Memos.Length * 12 + (long)_valSlots.Length * 8;
+            Nodes = new ValNode[2_048];
+            Memos = new ValMemo[2_048];
+            _valSlots = new ValueSlot[4_096];
+        }
+        if (SpinePool.Length > trimCap * 2) { releasedBytes += (long)SpinePool.Length * 4; SpinePool = new uint[4_096]; }
+        if (Envs.Length > trimCap)
+        {
+            releasedBytes += (long)Envs.Length * 16 + (long)_envFrameSlots.Length * 8;
+            Envs = new EnvNode[2_048];
+            _envFrameSlots = new Slot[2_048];
+        }
+        if (EnvPool.Length > trimCap * 2) { releasedBytes += (long)EnvPool.Length * 4; EnvPool = new uint[4_096]; }
+        if (LevelPool.Length > Math.Max(16_384, trimCap)) { releasedBytes += (long)LevelPool.Length * 4; LevelPool = new LevelId[2_048]; }
+        if (LevelListStart.Length > Math.Max(8_192, trimCap / 2))
+        {
+            releasedBytes += (long)LevelListStart.Length * 12 + (long)_lvlListSlots.Length * 8;
+            LevelListStart = new int[1_024];
+            LevelListLen = new int[1_024];
+            _lvlListSlots = new Slot[2_048];
+        }
+        if (Subs.Length > Math.Max(4_096, trimCap / 4))
+        {
+            releasedBytes += (long)Subs.Length * 24 + (long)_subSlots.Length * 8;
+            Subs = new LevelSubNode[512];
+            _subSlots = new Slot[1_024];
+        }
+        if (_canonLocalSlots.Length > Math.Max(16_384, trimCap))
+        {
+            releasedBytes += (long)_canonLocalSlots.Length * 16;
+            _canonLocalSlots = new CanonLocalSlot[2_048];
+        }
+
+        int tableTrim = trimCap * 2;
+        if (_evalClosedSlots.Length > tableTrim) { releasedBytes += (long)_evalClosedSlots.Length * 16; _evalClosedSlots = new Key2ValSlot[4_096]; }
+        if (_evalOpenExactSlots.Length > tableTrim) { releasedBytes += (long)_evalOpenExactSlots.Length * 20; _evalOpenExactSlots = new TripleKeySlot[2_048]; }
+        if (_inferCheckOpenExactSlots.Length > tableTrim) { releasedBytes += (long)_inferCheckOpenExactSlots.Length * 28; _inferCheckOpenExactSlots = new InferCheckOpenSlot[2_048]; }
+
+        if (releasedBytes > 0)
+        {
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+            if (compactNow && releasedBytes >= 32L << 20)
+                GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        }
+
+        InitSentinels();
+    }
+
+    /// <summary>
+    /// Resets epochs and clears the value slots for 2-space copying compaction without
+    /// discarding backing arrays mid-reduction (arrays are trimmed once when the scratch space
+    /// is returned after reduction finishes).
+    /// </summary>
+    public void ResetForCompaction()
+    {
+        _epoch++;
+        if (_epoch == 0)
+        {
+            _epoch = 1;
+            ClearAllSessionTables();
+        }
+        _declEpoch++;
+        if (_declEpoch == 0)
+        {
+            _declEpoch = 1;
+            ClearAllDeclTables();
+        }
+
+        ValueCount = 0;
+        SpinePoolCount = 0;
+        EnvCount = 0;
+        EnvPoolCount = 0;
+        LevelPoolCount = 0;
+        LevelListCount = 0;
+        SubCount = 0;
+        RefLiterals.Clear();
+        _nextLocalId = 0;
+
+        if (_valTableCount != 0) Array.Clear(_valSlots);
+        _valTableCount = 0;
+        _envFrameCount = 0;
+        _lvlListTableCount = 0;
+        _subTableCount = 0;
+        _canonLocalCount = 0;
+        _evalClosedCount = 0;
+        _evalOpenExactCount = 0;
+        _inferCheckOpenExactCount = 0;
+
+        InitSentinels();
+    }
+
+    public void NextDeclaration()
+    {
+        _declEpoch++;
+        if (_declEpoch == 0)
+        {
+            _declEpoch = 1;
+            ClearAllDeclTables();
+        }
+    }
+
+    private void ClearAllDeclTables()
+    {
+        Array.Clear(_argFailSlots);
+        Array.Clear(_defEqNegSlots);
+    }
+
+    private void ClearAllSessionTables()
+    {
+        Array.Clear(_envFrameSlots);
+        Array.Clear(_lvlListSlots);
+        Array.Clear(_subSlots);
+        Array.Clear(_canonLocalSlots);
+        Array.Clear(_envPushSlots);
+        Array.Clear(_evalConstSlots);
+        Array.Clear(_identLevelListSlots);
+        Array.Clear(_lvlSubstSlots);
+        Array.Clear(_lvlListSubstSlots);
+        Array.Clear(_constValSlots);
+        Array.Clear(_constTypeSlots);
+        Array.Clear(_subFastSlots);
+        Array.Clear(_instForallSlots);
+        Array.Clear(_evalClosedSlots);
+        Array.Clear(_evalOpenExactSlots);
+        Array.Clear(_evalOpenSlots);
+        Array.Clear(_inferCheckOpenExactSlots);
+        Array.Clear(_inferCheckOpenSupSlots);
+        Array.Clear(_inferOnlyOpenSlots);
+        Array.Clear(_inferOnlyOpenSupSlots);
+        Array.Clear(_lamCheckSlots);
+        Array.Clear(_defEqPosSlots);
+        Array.Clear(_defEqNegSlots);
+        Array.Clear(_recRuleSlots);
+        Array.Clear(_checkedExprSlots);
+        Array.Clear(_inferOnlySlots);
+    }
+
+    // ---- hash helpers ----------------------------------------------------
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint Mix(uint h)
+    {
+        unchecked
+        {
+            h ^= h >> 16;
+            h *= 0x85EBCA6Bu;
+            h ^= h >> 13;
+            h *= 0xC2B2AE35u;
+            h ^= h >> 16;
+            return h == 0 ? 1u : h;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint Hash2(uint a, uint b)
+    {
+        unchecked
+        {
+            uint h = (a * 0x9E3779B1u) ^ (b * 0x85EBCA77u);
+            h ^= h >> 15;
+            h *= 0x2C1B3C6Du;
+            return h ^ (h >> 12);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint Hash3(uint a, uint b, uint c)
+    {
+        unchecked
+        {
+            uint h = (a * 0x9E3779B1u) ^ (b * 0x85EBCA77u) ^ (c * 0xC2B2AE3Du);
+            h ^= h >> 15;
+            h *= 0x2C1B3C6Du;
+            return h ^ (h >> 12);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint Hash4(uint a, uint b, uint c, uint d)
+    {
+        unchecked
+        {
+            uint h = (a * 0x9E3779B1u) ^ (b * 0x85EBCA77u) ^ (c * 0xC2B2AE3Du) ^ (d * 0x27D4EB2Fu);
+            h ^= h >> 15;
+            h *= 0x2C1B3C6Du;
+            h ^= h >> 12;
+            return h == 0 ? 1u : h;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint Hash5(uint a, uint b, uint c, uint d, uint e)
+    {
+        unchecked
+        {
+            uint h = (a * 0x9E3779B1u) ^ (b * 0x85EBCA77u) ^ (c * 0xC2B2AE3Du) ^ (d * 0x27D4EB2Fu) ^ (e * 0x165667B1u);
+            h ^= h >> 15;
+            h *= 0x2C1B3C6Du;
+            h ^= h >> 12;
+            return h == 0 ? 1u : h;
+        }
+    }
+
+    // ---- value constructors (interned) -----------------------------------
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsOpen(uint valId) => Nodes[valId].IsOpen;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ValKind Kind(uint valId) => Nodes[valId].Kind;
+
+    public uint MkSort(LevelId level)
+        => InternSimple(ValKind.Sort, isOpen: false, (uint)level.Value, 0, 0, 0);
+
+    public uint MkNatSmall(ulong n)
+        => InternSimple(ValKind.LitNatSmall, isOpen: false, (uint)n, (uint)(n >> 32), 0, 0);
+
+    public uint MkLiteral(LiteralValue lit)
+    {
+        if (lit.Kind == LiteralKind.Nat && !lit.IsBig)
+            return MkNatSmall(lit.Small);
+
+        var key = lit.Kind == LiteralKind.Nat
+            ? new RefLiteralKey(LiteralKind.Nat, lit.AsBigInteger(), null)
+            : new RefLiteralKey(LiteralKind.Str, default, lit.Str);
+        if (!_refLitIntern.TryGetValue(key, out uint idx))
+        {
+            idx = (uint)RefLiterals.Count;
+            RefLiterals.Add(lit);
+            _refLitIntern.Add(key, idx);
+        }
+        return InternSimple(ValKind.LitRef, isOpen: false, idx, 0, 0, 0);
+    }
+
+    /// <summary>The function <paramref name="lamExpr"/> closed over an environment.</summary>
+    /// <remarks>
+    /// <paramref name="namesVariable"/> says whether the term names a free variable or a
+    /// metavariable. Such a function is open though it has captured nothing: its body becomes
+    /// a value over that variable when it is applied. It is a property of the term, so every
+    /// call for one term passes the same.
+    /// </remarks>
+    public uint MkLam(ExprId lamExpr, uint trimmedEnvId, uint subId, bool namesVariable)
+    {
+        uint hash = Hash4((uint)ValKind.Lam, lamExpr.Value, trimmedEnvId, subId);
+        uint mask = (uint)_valSlots.Length - 1;
+        uint slot = hash & mask;
+        while (true)
+        {
+            ref ValueSlot s = ref _valSlots[slot];
+            if (s.Id == 0)
+            {
+                if (!HasRoom(_valTableCount, _valSlots.Length))
+                    throw StoreFull("value table", _valSlots.Length);
+                uint id = AllocVal();
+                bool open = namesVariable || Envs[trimmedEnvId].IsOpen;
+                Nodes[id] = new ValNode
+                {
+                    Meta = (uint)ValKind.Lam | (open ? ValNode.OpenBit : 0u),
+                    A = lamExpr.Value,
+                    B = trimmedEnvId,
+                    C = subId,
+                    D = 0,
+                };
+                Memos[id] = default;
+                s.Hash = hash;
+                s.Id = id;
+                if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
+                return id;
+            }
+            if (s.Hash == hash)
+            {
+                ref readonly ValNode n = ref Nodes[s.Id];
+                if (n.Kind == ValKind.Lam && n.A == lamExpr.Value && n.B == trimmedEnvId && n.C == subId)
+                    return s.Id;
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    public uint MkForall(uint domValId, ExprId bodyExpr, uint trimmedBodyEnvId, uint subId, bool namesVariable)
+    {
+        bool open = namesVariable || Nodes[domValId].IsOpen || Envs[trimmedBodyEnvId].IsOpen;
+        return InternSimple(ValKind.Forall, open, bodyExpr.Value, trimmedBodyEnvId, subId, domValId);
+    }
+
+    public uint MkForallConst(uint domValId, uint codValId)
+    {
+        bool open = Nodes[domValId].IsOpen || Nodes[codValId].IsOpen;
+        return InternSimple(ValKind.ForallConst, open, domValId, codValId, 0, 0);
+    }
+
+    public uint MkForallLam(uint domValId, ExprId bodyExpr, uint trimmedBodyEnvId, uint subId, bool namesVariable)
+    {
+        bool open = namesVariable || Nodes[domValId].IsOpen || Envs[trimmedBodyEnvId].IsOpen;
+        return InternSimple(ValKind.ForallLam, open, bodyExpr.Value, trimmedBodyEnvId, subId, domValId);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public uint MkConst(NameId name, uint valLevelListId)
+    {
+        if (valLevelListId == EmptyLevelList)
+            return MkConstMono(name);
+        return InternSimple(ValKind.NeuConst, isOpen: false, (uint)name.Value, valLevelListId, 0, 0);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public uint MkConstMono(NameId name)
+        => InternSimple(ValKind.NeuConst, isOpen: false, (uint)name.Value, EmptyLevelList, 0, 0);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetEvalConst(ExprId expr, uint subId, out uint value)
+    {
+        ref readonly Key2ValSlot slot = ref _evalConstSlots[Hash2(expr.Value, subId) & EvalConstMask];
+        value = slot.Val;
+        return slot.Epoch == _epoch && slot.KeyA == expr.Value && slot.KeyB == subId;
+    }
+
+    public uint PutEvalConst(ExprId expr, uint subId, uint value)
+    {
+        _evalConstSlots[Hash2(expr.Value, subId) & EvalConstMask] = new Key2ValSlot
+        {
+            Epoch = _epoch, KeyA = expr.Value, KeyB = subId, Val = value,
+        };
+        return value;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetIdentLevelList(uint srcListId, out uint dstListId)
+    {
+        ref readonly MonoSlot s = ref _identLevelListSlots[Mix(srcListId) & IdentLevelListMask];
+        if (s.Epoch == _epoch && s.Key == srcListId)
+        {
+            dstListId = s.ValId;
+            return true;
+        }
+        dstListId = 0;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void PutIdentLevelList(uint srcListId, uint dstListId)
+    {
+        _identLevelListSlots[Mix(srcListId) & IdentLevelListMask] = new MonoSlot
+        {
+            Epoch = _epoch,
+            Key = srcListId,
+            ValId = dstListId,
+        };
+    }
+
+    public uint MkMVar(uint mvarId)
+        => InternSimple(ValKind.NeuMVar, isOpen: true, mvarId, 0, 0, 0);
+
+    public uint MkProj(NameId structName, uint projIndex, uint targetValId)
+        => InternSimple(ValKind.NeuProj, Nodes[targetValId].IsOpen, (uint)structName.Value, projIndex, targetValId, 0);
+
+    public uint MkApp1(uint headValId, uint arg0)
+    {
+        if (Nodes[headValId].Kind == ValKind.NeuApp)
+        {
+            Span<uint> one = stackalloc uint[1];
+            one[0] = arg0;
+            return MkApp(headValId, one);
+        }
+
+        bool open = Nodes[headValId].IsOpen || Nodes[arg0].IsOpen;
+        uint hash;
+        unchecked
+        {
+            uint h = ((uint)ValKind.NeuApp * 0x9E3779B1u) ^ (headValId * 0x85EBCA77u) ^ 0xC2B2AE3Du;
+            h = (h ^ arg0) * 0x9E3779B1u;
+            hash = Mix(h);
+        }
+
+        uint mask = (uint)_valSlots.Length - 1;
+        uint slot = hash & mask;
+        while (true)
+        {
+            ref ValueSlot s = ref _valSlots[slot];
+            if (s.Id == 0)
+            {
+                if (!HasRoom(_valTableCount, _valSlots.Length))
+                    throw StoreFull("value table", _valSlots.Length);
+                EnsureSpineCapacity(SpinePoolCount + 1);
+                uint id = AllocVal();
+                int start = SpinePoolCount;
+                SpinePool[start] = arg0;
+                SpinePoolCount = start + 1;
+                Nodes[id] = new ValNode
+                {
+                    Meta = (uint)ValKind.NeuApp | (open ? ValNode.OpenBit : 0u),
+                    A = headValId,
+                    B = (uint)start,
+                    C = 1u,
+                    D = 0,
+                };
+                Memos[id] = default;
+                s.Hash = hash;
+                s.Id = id;
+                if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
+                return id;
+            }
+
+            if (s.Hash == hash)
+            {
+                ref readonly ValNode n = ref Nodes[s.Id];
+                if (n.Kind == ValKind.NeuApp && n.A == headValId && n.C == 1u && SpinePool[n.B] == arg0)
+                    return s.Id;
+            }
+
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    public uint MkApp2(uint headValId, uint arg0, uint arg1)
+    {
+        if (Nodes[headValId].Kind == ValKind.NeuApp)
+        {
+            Span<uint> two = stackalloc uint[2];
+            two[0] = arg0;
+            two[1] = arg1;
+            return MkApp(headValId, two);
+        }
+
+        bool open = Nodes[headValId].IsOpen || Nodes[arg0].IsOpen || Nodes[arg1].IsOpen;
+        uint hash;
+        unchecked
+        {
+            uint h = ((uint)ValKind.NeuApp * 0x9E3779B1u) ^ (headValId * 0x85EBCA77u) ^ (2u * 0xC2B2AE3Du);
+            h = (h ^ arg0) * 0x9E3779B1u;
+            h = (h ^ arg1) * 0x9E3779B1u;
+            hash = Mix(h);
+        }
+
+        uint mask = (uint)_valSlots.Length - 1;
+        uint slot = hash & mask;
+        while (true)
+        {
+            ref ValueSlot s = ref _valSlots[slot];
+            if (s.Id == 0)
+            {
+                if (!HasRoom(_valTableCount, _valSlots.Length))
+                    throw StoreFull("value table", _valSlots.Length);
+                EnsureSpineCapacity(SpinePoolCount + 2);
+                uint id = AllocVal();
+                int start = SpinePoolCount;
+                SpinePool[start] = arg0;
+                SpinePool[start + 1] = arg1;
+                SpinePoolCount = start + 2;
+                Nodes[id] = new ValNode
+                {
+                    Meta = (uint)ValKind.NeuApp | (open ? ValNode.OpenBit : 0u),
+                    A = headValId,
+                    B = (uint)start,
+                    C = 2u,
+                    D = 0,
+                };
+                Memos[id] = default;
+                s.Hash = hash;
+                s.Id = id;
+                if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
+                return id;
+            }
+
+            if (s.Hash == hash)
+            {
+                ref readonly ValNode n = ref Nodes[s.Id];
+                if (n.Kind == ValKind.NeuApp && n.A == headValId && n.C == 2u
+                    && SpinePool[n.B] == arg0 && SpinePool[n.B + 1] == arg1)
+                    return s.Id;
+            }
+
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    public uint MkApp(uint headValId, ReadOnlySpan<uint> args)
+    {
+        if (args.Length == 0) return headValId;
+
+        if (Nodes[headValId].Kind == ValKind.NeuApp)
+        {
+            ref readonly ValNode hn = ref Nodes[headValId];
+            int total = (int)hn.C + args.Length;
+            uint[]? rented = total <= 32 ? null : System.Buffers.ArrayPool<uint>.Shared.Rent(total);
+            Span<uint> combined = rented is null ? stackalloc uint[total] : rented.AsSpan(0, total);
+            SpinePool.AsSpan((int)hn.B, (int)hn.C).CopyTo(combined);
+            args.CopyTo(combined[(int)hn.C..]);
+            try
+            {
+                return MkAppFlat(hn.A, combined);
+            }
+            finally
+            {
+                if (rented is not null) System.Buffers.ArrayPool<uint>.Shared.Return(rented);
+            }
+        }
+
+        return MkAppFlat(headValId, args);
+    }
+
+    private uint MkAppFlat(uint headValId, ReadOnlySpan<uint> args)
+    {
+        uint h;
+        bool open = Nodes[headValId].IsOpen;
+        unchecked
+        {
+            h = ((uint)ValKind.NeuApp * 0x9E3779B1u) ^ (headValId * 0x85EBCA77u) ^ ((uint)args.Length * 0xC2B2AE3Du);
+            for (int i = 0; i < args.Length; i++)
+            {
+                uint a = args[i];
+                h = (h ^ a) * 0x9E3779B1u;
+                if (Nodes[a].IsOpen) open = true;
+            }
+        }
+        uint hash = Mix(h);
+
+        uint mask = (uint)_valSlots.Length - 1;
+        uint slot = hash & mask;
+        while (true)
+        {
+            ref ValueSlot s = ref _valSlots[slot];
+            if (s.Id == 0)
+            {
+                if (!HasRoom(_valTableCount, _valSlots.Length))
+                    throw StoreFull("value table", _valSlots.Length);
+                EnsureSpineCapacity(SpinePoolCount + args.Length);
+                uint id = AllocVal();
+                int start = AllocSpine(args);
+                Nodes[id] = new ValNode
+                {
+                    Meta = (uint)ValKind.NeuApp | (open ? ValNode.OpenBit : 0u),
+                    A = headValId,
+                    B = (uint)start,
+                    C = (uint)args.Length,
+                    D = 0,
+                };
+                Memos[id] = default;
+                s.Hash = hash;
+                s.Id = id;
+                if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
+                return id;
+            }
+
+            if (s.Hash == hash)
+            {
+                ref readonly ValNode n = ref Nodes[s.Id];
+                if (n.Kind == ValKind.NeuApp && n.A == headValId && n.C == (uint)args.Length)
+                {
+                    int b = (int)n.B;
+                    if (args.Length == 1)
+                    {
+                        if (SpinePool[b] == args[0]) return s.Id;
+                    }
+                    else if (args.Length == 2)
+                    {
+                        if (SpinePool[b] == args[0] && SpinePool[b + 1] == args[1]) return s.Id;
+                    }
+                    else if (SpinePool.AsSpan(b, args.Length).SequenceEqual(args))
+                    {
+                        return s.Id;
+                    }
+                }
+            }
+
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    private uint InternSimple(ValKind kind, bool isOpen, uint a, uint b, uint c, uint d)
+    {
+        uint keyD = kind == ValKind.Lam ? 0u : d;
+        uint hash = Hash5((uint)kind, a, b, c, keyD);
+        uint mask = (uint)_valSlots.Length - 1;
+        uint slot = hash & mask;
+
+        while (true)
+        {
+            ref ValueSlot s = ref _valSlots[slot];
+            if (s.Id == 0)
+            {
+                if (!HasRoom(_valTableCount, _valSlots.Length))
+                    throw StoreFull("value table", _valSlots.Length);
+                uint id = AllocVal();
+                Nodes[id] = new ValNode
+                {
+                    Meta = (uint)kind | (isOpen ? ValNode.OpenBit : 0u),
+                    A = a,
+                    B = b,
+                    C = c,
+                    D = d,
+                };
+                Memos[id] = default;
+                s.Hash = hash;
+                s.Id = id;
+                if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
+                return id;
+            }
+
+            if (s.Hash == hash)
+            {
+                ref readonly ValNode n = ref Nodes[s.Id];
+                if (n.Kind == kind && n.A == a && n.B == b && n.C == c
+                    && (kind == ValKind.Lam || n.D == keyD))
+                {
+                    return s.Id;
+                }
+            }
+
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint AllocVal()
+    {
+        int id = ValueCount;
+        if (id >= _maxValues)
+            throw StoreFull("nodes", _maxValues);
+        if (id >= Nodes.Length)
+        {
+            int next = Math.Min(_maxValues, NextPoolCapacity(Nodes.Length, id + 1));
+            Array.Resize(ref Nodes, next);
+            Array.Resize(ref Memos, next);
+        }
+        ValueCount = id + 1;
+        return (uint)id;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void EnsureSpineCapacity(long required)
+    {
+        if (required > SpinePool.Length)
+        {
+            if (required > Array.MaxLength)
+                throw StoreFull("spine pool", Array.MaxLength);
+            Array.Resize(ref SpinePool, NextPoolCapacity(SpinePool.Length, (int)required));
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int AllocSpine(ReadOnlySpan<uint> args)
+    {
+        int start = SpinePoolCount;
+        EnsureSpineCapacity((long)start + args.Length);
+        args.CopyTo(SpinePool.AsSpan(start, args.Length));
+        SpinePoolCount = start + args.Length;
+        return start;
+    }
+
+    private void GrowValTable()
+    {
+        int newLen = _valSlots.Length * 2;
+        var next = new ValueSlot[newLen];
+        uint mask = (uint)newLen - 1;
+        ValueSlot[] old = _valSlots;
+        for (int i = 0; i < old.Length; i++)
+        {
+            if (old[i].Id == 0) continue;
+            uint j = old[i].Hash & mask;
+            while (next[j].Id != 0) j = (j + 1) & mask;
+            next[j] = old[i];
+        }
+        _valSlots = next;
+    }
+
+    // ---- canonical locals ------------------------------------------------
+
+    // The two high bits are outside the value id range (DefaultMaxValues <= 2^29).
+    // Tag the type key so all 32 bits of the index remain available to the caller.
+    public uint GetOrCreateCanonicalLocal(uint depth, uint typeValId)
+        => InternLocal(depth, typeValId, typeValId);
+
+    public uint GetOrCreateLooseBVar(uint index)
+        => InternLocal(index, DummyVal, 0x4000_0000u | DummyVal);
+
+    public uint GetOrCreateExternalFVar(uint id, uint typeValId)
+        => InternLocal(id, typeValId, 0x8000_0000u | typeValId);
+
+    private uint InternLocal(uint index, uint typeValId, uint typeKey)
+    {
+        uint hash = Hash4(0x4C4F4341u, index, typeKey, 0);
+        uint mask = (uint)_canonLocalSlots.Length - 1;
+        uint slot = hash & mask;
+        uint epoch = _epoch;
+
+        while (true)
+        {
+            ref CanonLocalSlot s = ref _canonLocalSlots[slot];
+            if (s.Epoch != epoch)
+            {
+                if (!HasRoom(_canonLocalCount, _canonLocalSlots.Length))
+                    throw StoreFull("canonical local table", _canonLocalSlots.Length);
+                uint valId = AllocVal();
+                uint localId = _nextLocalId++;
+                Nodes[valId] = new ValNode
+                {
+                    Meta = (uint)ValKind.NeuLocal | ValNode.OpenBit,
+                    A = localId,
+                    B = typeValId,
+                    C = 0,
+                    D = 0,
+                };
+                Memos[valId] = new ValMemo { TypePlus1 = typeValId + 1 };
+                s.Epoch = epoch;
+                s.Index = index;
+                s.TypeKey = typeKey;
+                s.LocalVal = valId;
+                if (NeedsGrowth(++_canonLocalCount, _canonLocalSlots.Length)) GrowCanonLocals();
+                return valId;
+            }
+
+            if (s.Index == index && s.TypeKey == typeKey)
+                return s.LocalVal;
+
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    private void GrowCanonLocals()
+    {
+        int newLen = _canonLocalSlots.Length * 2;
+        var next = new CanonLocalSlot[newLen];
+        uint mask = (uint)newLen - 1;
+        uint epoch = _epoch;
+        CanonLocalSlot[] old = _canonLocalSlots;
+        for (int i = 0; i < old.Length; i++)
+        {
+            if (old[i].Epoch != epoch) continue;
+            uint j = Hash4(0x4C4F4341u, old[i].Index, old[i].TypeKey, 0) & mask;
+            while (next[j].Epoch == epoch) j = (j + 1) & mask;
+            next[j] = old[i];
+        }
+        _canonLocalSlots = next;
+    }
+
+    // ---- environments (direct-mapped Push & exact trimmed Frame) ---------
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public uint EnvPush(uint parentEnvId, uint valId)
+    {
+        uint epoch = _epoch;
+        ref Key2ValSlot s = ref _envPushSlots[Hash2(parentEnvId, valId) & EnvPushMask];
+        if (s.Epoch == epoch && s.KeyA == parentEnvId && s.KeyB == valId)
+            return s.Val;
+
+        bool open = Envs[parentEnvId].IsOpen || Nodes[valId].IsOpen;
+        uint id = AllocEnv();
+        Envs[id] = new EnvNode
+        {
+            Meta = open ? EnvNode.OpenBit : 0u,
+            A = parentEnvId,
+            B = valId,
+        };
+        s.Epoch = epoch;
+        s.KeyA = parentEnvId;
+        s.KeyB = valId;
+        s.Val = id;
+        return id;
+    }
+
+    public uint EnvFrame(ReadOnlySpan<uint> slots)
+    {
+        if (slots.Length == 0) return EmptyEnv;
+
+        uint h;
+        bool open = false;
+        unchecked
+        {
+            h = (uint)slots.Length * 0x9E3779B1u;
+            for (int i = 0; i < slots.Length; i++)
+            {
+                uint v = slots[i];
+                h = (h ^ v) * 0x85EBCA77u;
+                if (Nodes[v].IsOpen) open = true;
+            }
+        }
+        uint hash = Mix(h);
+
+        uint mask = (uint)_envFrameSlots.Length - 1;
+        uint slot = hash & mask;
+        uint epoch = _epoch;
+
+        while (true)
+        {
+            ref Slot s = ref _envFrameSlots[slot];
+            if (s.Epoch != epoch)
+            {
+                if (!HasRoom(_envFrameCount, _envFrameSlots.Length))
+                    throw StoreFull("environment frame table", _envFrameSlots.Length);
+                int start = AllocEnvPool(slots);
+                uint id = AllocEnv();
+                Envs[id] = new EnvNode
+                {
+                    Meta = EnvNode.FrameBit | (open ? EnvNode.OpenBit : 0u),
+                    A = (uint)start,
+                    B = (uint)slots.Length,
+                };
+                s.Epoch = epoch;
+                s.Hash = hash;
+                s.Id = id;
+                if (NeedsGrowth(++_envFrameCount, _envFrameSlots.Length)) GrowEnvFrame();
+                return id;
+            }
+
+            if (s.Hash == hash)
+            {
+                ref readonly EnvNode n = ref Envs[s.Id];
+                if (n.IsFrame && !n.IsSparse && n.B == (uint)slots.Length
+                    && EnvPool.AsSpan((int)n.A, (int)n.B).SequenceEqual(slots))
+                {
+                    return s.Id;
+                }
+            }
+
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    /// <summary>
+    /// Interns a sparse environment frame storing strictly ascending <c>(bvarIdx, valId)</c> pairs
+    /// in <see cref="EnvPool"/>. Used when only a small fraction of slots below a high binder index
+    /// are referenced, avoiding dense <c>DummyVal</c> padding for wide binder scopes.
+    /// </summary>
+    public uint EnvFrameSparse(ReadOnlySpan<uint> pairs)
+    {
+        int pairCount = pairs.Length >> 1;
+        if (pairCount == 0) return EmptyEnv;
+
+        uint h;
+        bool open = false;
+        unchecked
+        {
+            h = 0x53504152u ^ ((uint)pairCount * 0x9E3779B1u);
+            for (int i = 0; i < pairs.Length; i += 2)
+            {
+                uint idx = pairs[i];
+                uint v = pairs[i + 1];
+                h = (h ^ idx) * 0x85EBCA77u;
+                h = (h ^ v) * 0xC2B2AE3Du;
+                if (Nodes[v].IsOpen) open = true;
+            }
+        }
+        uint hash = Mix(h);
+
+        uint mask = (uint)_envFrameSlots.Length - 1;
+        uint slot = hash & mask;
+        uint epoch = _epoch;
+
+        while (true)
+        {
+            ref Slot s = ref _envFrameSlots[slot];
+            if (s.Epoch != epoch)
+            {
+                if (!HasRoom(_envFrameCount, _envFrameSlots.Length))
+                    throw StoreFull("environment frame table", _envFrameSlots.Length);
+                int start = AllocEnvPool(pairs);
+                uint id = AllocEnv();
+                Envs[id] = new EnvNode
+                {
+                    Meta = EnvNode.FrameBit | EnvNode.SparseBit | (open ? EnvNode.OpenBit : 0u),
+                    A = (uint)start,
+                    B = (uint)pairCount,
+                };
+                s.Epoch = epoch;
+                s.Hash = hash;
+                s.Id = id;
+                if (NeedsGrowth(++_envFrameCount, _envFrameSlots.Length)) GrowEnvFrame();
+                return id;
+            }
+
+            if (s.Hash == hash)
+            {
+                ref readonly EnvNode n = ref Envs[s.Id];
+                if (n.IsFrame && n.IsSparse && n.B == (uint)pairCount
+                    && EnvPool.AsSpan((int)n.A, pairs.Length).SequenceEqual(pairs))
+                {
+                    return s.Id;
+                }
+            }
+
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryLookupSparseFrame(in EnvNode n, uint bvarIdx, out uint val)
+    {
+        int start = (int)n.A;
+        int count = (int)n.B;
+        if (count <= 8)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                uint k = EnvPool[start + (i << 1)];
+                if (k == bvarIdx) { val = EnvPool[start + (i << 1) + 1]; return true; }
+                if (k > bvarIdx) break;
+            }
+            val = 0;
+            return false;
+        }
+
+        int lo = 0, hi = count - 1;
+        while (lo <= hi)
+        {
+            int mid = (lo + hi) >> 1;
+            uint k = EnvPool[start + (mid << 1)];
+            if (k == bvarIdx) { val = EnvPool[start + (mid << 1) + 1]; return true; }
+            if (k < bvarIdx) lo = mid + 1;
+            else hi = mid - 1;
+        }
+        val = 0;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryEnvLookup(uint envId, uint bvarIdx, out uint val)
+    {
+        uint cur = envId;
+        while (true)
+        {
+            ref readonly EnvNode n = ref Envs[cur];
+            if (!n.IsFrame)
+            {
+                if (bvarIdx == 0) { val = n.B; return true; }
+                bvarIdx--;
+                cur = n.A;
+            }
+            else if (!n.IsSparse)
+            {
+                if (bvarIdx >= n.B) { val = 0; return false; }
+                val = EnvPool[(int)(n.A + bvarIdx)];
+                return true;
+            }
+            else
+            {
+                return TryLookupSparseFrame(in n, bvarIdx, out val);
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public uint EnvLookup(uint envId, uint bvarIdx)
+    {
+        uint cur = envId;
+        while (true)
+        {
+            ref readonly EnvNode n = ref Envs[cur];
+            if (!n.IsFrame)
+            {
+                if (bvarIdx == 0) return n.B;
+                bvarIdx--;
+                cur = n.A;
+            }
+            else if (!n.IsSparse)
+            {
+                if (bvarIdx >= n.B)
+                    throw new TypeCheckException($"Loose bound variable #{bvarIdx} reached inference; the term is not closed.");
+                return EnvPool[(int)(n.A + bvarIdx)];
+            }
+            else
+            {
+                if (TryLookupSparseFrame(in n, bvarIdx, out uint v)) return v;
+                throw new TypeCheckException($"Loose bound variable #{bvarIdx} reached inference; the term is not closed.");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Returns true only when <paramref name="envA"/> and <paramref name="envB"/> bind every
+    /// loose de Bruijn index in <paramref name="supportMask"/> to the exact same <c>ValId</c>.
+    /// Conservative when <see cref="ExprArena.SupportWideBit"/> is set.
+    /// </summary>
+    public bool EnvsAgreeOnSupport(uint envA, uint envB, uint supportMask)
+    {
+        if (envA == envB) return true;
+        if (supportMask == 0u) return true;
+        if ((supportMask & ExprArena.SupportWideBit) != 0) return false;
+
+        int maxBit = BitOperations.Log2(supportMask);
+        uint curA = envA;
+        uint curB = envB;
+        int idx = 0;
+
+        while (idx <= maxBit)
+        {
+            if (curA == curB) return true;
+
+            ref readonly EnvNode na = ref Envs[curA];
+            ref readonly EnvNode nb = ref Envs[curB];
+
+            if (na.IsSparse || nb.IsSparse)
+                return EnvsAgreeOnSupportSparse(curA, curB, supportMask >> idx);
+
+            if (!na.IsFrame && !nb.IsFrame)
+            {
+                if (((supportMask >> idx) & 1u) != 0 && na.B != nb.B)
+                    return false;
+                curA = na.A;
+                curB = nb.A;
+                idx++;
+            }
+            else if (na.IsFrame && nb.IsFrame)
+            {
+                int rem = maxBit - idx + 1;
+                if (na.B < (uint)rem || nb.B < (uint)rem) return false;
+                int startA = (int)na.A;
+                int startB = (int)nb.A;
+                for (int k = 0; k < rem; k++)
+                {
+                    if (((supportMask >> (idx + k)) & 1u) != 0
+                        && EnvPool[startA + k] != EnvPool[startB + k])
+                        return false;
+                }
+                return true;
+            }
+            else if (!na.IsFrame)
+            {
+                int rem = maxBit - idx + 1;
+                if (nb.B < (uint)rem) return false;
+                int startB = (int)nb.A;
+                int k = 0;
+                while (idx + k <= maxBit)
+                {
+                    ref readonly EnvNode ca = ref Envs[curA];
+                    if (!ca.IsFrame)
+                    {
+                        if (((supportMask >> (idx + k)) & 1u) != 0
+                            && ca.B != EnvPool[startB + k])
+                            return false;
+                        curA = ca.A;
+                        k++;
+                    }
+                    else if (ca.IsSparse)
+                    {
+                        return EnvsAgreeOnSupportSparse(curA, curB, supportMask >> idx, offsetB: k);
+                    }
+                    else
+                    {
+                        int left = maxBit - (idx + k) + 1;
+                        if (ca.B < (uint)left) return false;
+                        int startA = (int)ca.A;
+                        for (int j = 0; j < left; j++)
+                        {
+                            if (((supportMask >> (idx + k + j)) & 1u) != 0
+                                && EnvPool[startA + j] != EnvPool[startB + k + j])
+                                return false;
+                        }
+                        return true;
+                    }
+                }
+                return true;
+            }
+            else
+            {
+                int rem = maxBit - idx + 1;
+                if (na.B < (uint)rem) return false;
+                int startA = (int)na.A;
+                int k = 0;
+                while (idx + k <= maxBit)
+                {
+                    ref readonly EnvNode cb = ref Envs[curB];
+                    if (!cb.IsFrame)
+                    {
+                        if (((supportMask >> (idx + k)) & 1u) != 0
+                            && EnvPool[startA + k] != cb.B)
+                            return false;
+                        curB = cb.A;
+                        k++;
+                    }
+                    else if (cb.IsSparse)
+                    {
+                        return EnvsAgreeOnSupportSparse(curB, curA, supportMask >> idx, offsetB: k);
+                    }
+                    else
+                    {
+                        int left = maxBit - (idx + k) + 1;
+                        if (cb.B < (uint)left) return false;
+                        int startB = (int)cb.A;
+                        for (int j = 0; j < left; j++)
+                        {
+                            if (((supportMask >> (idx + k + j)) & 1u) != 0
+                                && EnvPool[startA + k + j] != EnvPool[startB + j])
+                                return false;
+                        }
+                        return true;
+                    }
+                }
+                return true;
+            }
+        }
+
+        return true;
+    }
+
+    private bool EnvsAgreeOnSupportSparse(uint envA, uint envB, uint shiftedMask, int offsetB = 0)
+    {
+        uint rem = shiftedMask >> offsetB;
+        int bit = 0;
+        while (rem != 0)
+        {
+            int tz = BitOperations.TrailingZeroCount(rem);
+            int idxA = bit + tz;
+            int idxB = idxA + offsetB;
+            if (!TryEnvLookup(envA, (uint)idxA, out uint va)
+                || !TryEnvLookup(envB, (uint)idxB, out uint vb)
+                || va != vb)
+                return false;
+            bit = idxA + 1;
+            rem >>= tz + 1;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Arbitrary-width counterpart to <see cref="EnvsAgreeOnSupport"/> for expressions with
+    /// <c>LooseBVars &gt; 31</c>. Walks shared <c>EnvPush</c> prefixes in lockstep and short-circuits
+    /// immediately on pointer equality (<c>curA == curB</c>), falling back to exact lookup only
+    /// when a frame boundary is reached.
+    /// </summary>
+    public bool EnvsAgreeOnWideSupport(uint envA, uint envB, ReadOnlySpan<ulong> bits)
+    {
+        if (envA == envB) return true;
+        int lastWord = bits.Length - 1;
+        while (lastWord >= 0 && bits[lastWord] == 0) lastWord--;
+        if (lastWord < 0) return true;
+        int maxBit = (lastWord << 6) + BitOperations.Log2(bits[lastWord]);
+
+        uint curA = envA;
+        uint curB = envB;
+        int idx = 0;
+        while (idx <= maxBit)
+        {
+            if (curA == curB) return true;
+            ref readonly EnvNode na = ref Envs[curA];
+            ref readonly EnvNode nb = ref Envs[curB];
+            if (!na.IsFrame && !nb.IsFrame)
+            {
+                if (((bits[idx >> 6] >> (idx & 63)) & 1UL) != 0 && na.B != nb.B)
+                    return false;
+                curA = na.A;
+                curB = nb.A;
+                idx++;
+                continue;
+            }
+
+            int startWord = idx >> 6;
+            for (int w = startWord; w <= lastWord; w++)
+            {
+                ulong word = bits[w];
+                if (w == startWord) word &= ~0UL << (idx & 63);
+                int bitBase = w << 6;
+                while (word != 0)
+                {
+                    int tz = BitOperations.TrailingZeroCount(word);
+                    uint b = (uint)(bitBase + tz - idx);
+                    if (!TryEnvLookup(curA, b, out uint va)
+                        || !TryEnvLookup(curB, b, out uint vb)
+                        || va != vb)
+                        return false;
+                    word &= word - 1;
+                }
+            }
+            return true;
+        }
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint AllocEnv()
+    {
+        int id = EnvCount;
+        if (id >= Array.MaxLength)
+            throw StoreFull("environments", Array.MaxLength);
+        if (id >= Envs.Length) Array.Resize(ref Envs, NextPoolCapacity(Envs.Length, id + 1));
+        EnvCount = id + 1;
+        return (uint)id;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int AllocEnvPool(ReadOnlySpan<uint> slots)
+    {
+        int start = EnvPoolCount;
+        long required = (long)start + slots.Length;
+        if (required > EnvPool.Length)
+        {
+            if (required > Array.MaxLength)
+                throw StoreFull("environment pool", Array.MaxLength);
+            Array.Resize(ref EnvPool, NextPoolCapacity(EnvPool.Length, (int)required));
+        }
+        slots.CopyTo(EnvPool.AsSpan(start, slots.Length));
+        EnvPoolCount = (int)required;
+        return start;
+    }
+
+    private void GrowEnvFrame()
+    {
+        int newLen = _envFrameSlots.Length * 2;
+        var next = new Slot[newLen];
+        uint mask = (uint)newLen - 1;
+        uint epoch = _epoch;
+        Slot[] old = _envFrameSlots;
+        for (int i = 0; i < old.Length; i++)
+        {
+            if (old[i].Epoch != epoch) continue;
+            uint j = old[i].Hash & mask;
+            while (next[j].Epoch == epoch) j = (j + 1) & mask;
+            next[j] = old[i];
+        }
+        _envFrameSlots = next;
+    }
+
+    // ---- level lists & substitutions -------------------------------------
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ReadOnlySpan<LevelId> LevelListSpan(uint listId)
+        => LevelPool.AsSpan(LevelListStart[listId], LevelListLen[listId]);
+
+    public uint InternLevelList(ReadOnlySpan<LevelId> levels)
+    {
+        if (levels.Length == 0) return EmptyLevelList;
+
+        uint h;
+        unchecked
+        {
+            h = (uint)levels.Length * 0x9E3779B1u;
+            for (int i = 0; i < levels.Length; i++)
+                h = (h ^ (uint)levels[i].Value) * 0x85EBCA77u;
+        }
+        uint hash = Mix(h);
+
+        uint mask = (uint)_lvlListSlots.Length - 1;
+        uint slot = hash & mask;
+        uint epoch = _epoch;
+
+        while (true)
+        {
+            ref Slot s = ref _lvlListSlots[slot];
+            if (s.Epoch != epoch)
+            {
+                if (!HasRoom(_lvlListTableCount, _lvlListSlots.Length))
+                    throw StoreFull("level list table", _lvlListSlots.Length);
+                int start = LevelPoolCount;
+                long requiredPool = (long)start + levels.Length;
+                if (requiredPool > LevelPool.Length)
+                {
+                    if (requiredPool > Array.MaxLength)
+                        throw StoreFull("level pool", Array.MaxLength);
+                    Array.Resize(ref LevelPool, NextPoolCapacity(LevelPool.Length, (int)requiredPool));
+                }
+
+                int id = LevelListCount;
+                if (id >= Array.MaxLength)
+                    throw StoreFull("level lists", Array.MaxLength);
+                if (id >= LevelListStart.Length)
+                {
+                    int next = NextPoolCapacity(LevelListStart.Length, id + 1);
+                    Array.Resize(ref LevelListStart, next);
+                    Array.Resize(ref LevelListLen, next);
+                }
+
+                levels.CopyTo(LevelPool.AsSpan(start, levels.Length));
+                LevelPoolCount = (int)requiredPool;
+                LevelListCount = id + 1;
+                LevelListStart[id] = start;
+                LevelListLen[id] = levels.Length;
+
+                s.Epoch = epoch;
+                s.Hash = hash;
+                s.Id = (uint)id;
+                if (NeedsGrowth(++_lvlListTableCount, _lvlListSlots.Length)) GrowLevelLists();
+                return (uint)id;
+            }
+
+            if (s.Hash == hash && LevelListLen[s.Id] == levels.Length
+                && LevelPool.AsSpan(LevelListStart[s.Id], levels.Length).SequenceEqual(levels))
+                return s.Id;
+
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    private void GrowLevelLists()
+    {
+        int newLen = _lvlListSlots.Length * 2;
+        var next = new Slot[newLen];
+        uint mask = (uint)newLen - 1;
+        uint epoch = _epoch;
+        Slot[] old = _lvlListSlots;
+        for (int i = 0; i < old.Length; i++)
+        {
+            if (old[i].Epoch != epoch) continue;
+            uint j = old[i].Hash & mask;
+            while (next[j].Epoch == epoch) j = (j + 1) & mask;
+            next[j] = old[i];
+        }
+        _lvlListSlots = next;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public uint InternSubForConst(NameId constName, NameId[] levelParams, uint levelListId)
+    {
+        if (levelParams.Length == 0) return EmptySub;
+        ref Key2ValSlot s = ref _subFastSlots[Hash2((uint)constName.Value, levelListId) & SubFastMask];
+        uint epoch = _epoch;
+        if (s.Epoch == epoch && s.KeyA == (uint)constName.Value && s.KeyB == levelListId)
+            return s.Val;
+        uint subId = InternSub(levelParams, levelListId);
+        s.Epoch = epoch;
+        s.KeyA = (uint)constName.Value;
+        s.KeyB = levelListId;
+        s.Val = subId;
+        return subId;
+    }
+
+    public uint InternSub(NameId[] levelParams, uint levelListId)
+    {
+        if (levelParams.Length == 0) return EmptySub;
+
+        uint h;
+        unchecked
+        {
+            h = (levelListId * 0x9E3779B1u) ^ ((uint)levelParams.Length * 0x85EBCA77u);
+            for (int i = 0; i < levelParams.Length; i++)
+                h = (h ^ (uint)levelParams[i].Value) * 0xC2B2AE3Du;
+        }
+        uint hash = Mix(h);
+
+        uint mask = (uint)_subSlots.Length - 1;
+        uint slot = hash & mask;
+        uint epoch = _epoch;
+
+        while (true)
+        {
+            ref Slot s = ref _subSlots[slot];
+            if (s.Epoch != epoch)
+            {
+                if (!HasRoom(_subTableCount, _subSlots.Length))
+                    throw StoreFull("level substitution table", _subSlots.Length);
+                int id = SubCount;
+                if (id >= Array.MaxLength)
+                    throw StoreFull("level substitutions", Array.MaxLength);
+                if (id >= Subs.Length) Array.Resize(ref Subs, NextPoolCapacity(Subs.Length, id + 1));
+                SubCount = id + 1;
+                Subs[id] = new LevelSubNode(levelParams, levelListId);
+                s.Epoch = epoch;
+                s.Hash = hash;
+                s.Id = (uint)id;
+                if (NeedsGrowth(++_subTableCount, _subSlots.Length)) GrowSubs();
+                return (uint)id;
+            }
+
+            if (s.Hash == hash)
+            {
+                ref readonly LevelSubNode existing = ref Subs[s.Id];
+                if (existing.LevelListId == levelListId
+                    && (ReferenceEquals(existing.Params, levelParams)
+                        || existing.Params.AsSpan().SequenceEqual(levelParams)))
+                    return s.Id;
+            }
+
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    private void GrowSubs()
+    {
+        int newLen = _subSlots.Length * 2;
+        var next = new Slot[newLen];
+        uint mask = (uint)newLen - 1;
+        uint epoch = _epoch;
+        Slot[] old = _subSlots;
+        for (int i = 0; i < old.Length; i++)
+        {
+            if (old[i].Epoch != epoch) continue;
+            uint j = old[i].Hash & mask;
+            while (next[j].Epoch == epoch) j = (j + 1) & mask;
+            next[j] = old[i];
+        }
+        _subSlots = next;
+    }
+
+    // ---- direct-mapped memos (1 probe, exact key check) ------------------
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetLevelSubst(uint subId, LevelId src, out LevelId dst)
+    {
+        ref readonly Key2ValSlot s = ref _lvlSubstSlots[Hash2(subId, (uint)src.Value) & LevelSubstMask];
+        if (s.Epoch == _epoch && s.KeyA == subId && s.KeyB == (uint)src.Value)
+        {
+            dst = new LevelId((int)s.Val);
+            return true;
+        }
+        dst = default;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void PutLevelSubst(uint subId, LevelId src, LevelId dst)
+    {
+        ref Key2ValSlot s = ref _lvlSubstSlots[Hash2(subId, (uint)src.Value) & LevelSubstMask];
+        s.Epoch = _epoch;
+        s.KeyA = subId;
+        s.KeyB = (uint)src.Value;
+        s.Val = (uint)dst.Value;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetLevelListSubst(uint subId, uint srcListId, out uint dstListId)
+    {
+        ref readonly Key2ValSlot s = ref _lvlListSubstSlots[Hash2(subId, srcListId) & LevelListSubstMask];
+        if (s.Epoch == _epoch && s.KeyA == subId && s.KeyB == srcListId)
+        {
+            dstListId = s.Val;
+            return true;
+        }
+        dstListId = 0;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void PutLevelListSubst(uint subId, uint srcListId, uint dstListId)
+    {
+        ref Key2ValSlot s = ref _lvlListSubstSlots[Hash2(subId, srcListId) & LevelListSubstMask];
+        s.Epoch = _epoch;
+        s.KeyA = subId;
+        s.KeyB = srcListId;
+        s.Val = dstListId;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetInstForall(uint forallValId, uint argValId, out uint resultValId)
+    {
+        ref readonly Key2ValSlot s = ref _instForallSlots[Hash2(forallValId, argValId) & InstForallMask];
+        if (s.Epoch == _epoch && s.KeyA == forallValId && s.KeyB == argValId)
+        {
+            resultValId = s.Val;
+            return true;
+        }
+        resultValId = 0;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void PutInstForall(uint forallValId, uint argValId, uint resultValId)
+    {
+        ref Key2ValSlot s = ref _instForallSlots[Hash2(forallValId, argValId) & InstForallMask];
+        s.Epoch = _epoch;
+        s.KeyA = forallValId;
+        s.KeyB = argValId;
+        s.Val = resultValId;
+    }
+
+    // ---- DefEq & argument-failure caches ---------------------------------
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void OrderPair(uint a, uint b, out uint lo, out uint hi)
+    {
+        if (a <= b) { lo = a; hi = b; }
+        else { lo = b; hi = a; }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool HasDefEqPos(uint a, uint b)
+    {
+        OrderPair(a, b, out uint lo, out uint hi);
+        ref readonly PairSlot s = ref _defEqPosSlots[Hash2(lo, hi) & DefEqPosMask];
+        bool hit = s.Epoch == _epoch && s.Lo == lo && s.Hi == hi;
+        return hit;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void PutDefEqPos(uint a, uint b)
+    {
+        OrderPair(a, b, out uint lo, out uint hi);
+        ref PairSlot s = ref _defEqPosSlots[Hash2(lo, hi) & DefEqPosMask];
+        s.Epoch = _epoch;
+        s.Lo = lo;
+        s.Hi = hi;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool HasDefEqNeg(uint a, uint b)
+    {
+        OrderPair(a, b, out uint lo, out uint hi);
+        ref readonly PairSlot s = ref _defEqNegSlots[Hash2(lo, hi) & DefEqNegMask];
+        bool hit = s.Epoch == _declEpoch && s.Lo == lo && s.Hi == hi;
+        return hit;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void PutDefEqNeg(uint a, uint b)
+    {
+        OrderPair(a, b, out uint lo, out uint hi);
+        ref PairSlot s = ref _defEqNegSlots[Hash2(lo, hi) & DefEqNegMask];
+        s.Epoch = _declEpoch;
+        s.Lo = lo;
+        s.Hi = hi;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool HasArgFail(uint a, uint b)
+    {
+        OrderPair(a, b, out uint lo, out uint hi);
+        ref readonly PairSlot s = ref _argFailSlots[Hash2(lo, hi) & ArgFailMask];
+        return s.Epoch == _declEpoch && s.Lo == lo && s.Hi == hi;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void PutArgFail(uint a, uint b)
+    {
+        OrderPair(a, b, out uint lo, out uint hi);
+        ref PairSlot s = ref _argFailSlots[Hash2(lo, hi) & ArgFailMask];
+        s.Epoch = _declEpoch;
+        s.Lo = lo;
+        s.Hi = hi;
+    }
+
+    // ---- constant value / type / recursor / eval / infer memos -----------
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetConstValue(NameId name, uint levelListId, out uint val)
+    {
+        ref readonly Key2ValSlot s = ref _constValSlots[Hash2((uint)name.Value, levelListId) & ConstCacheMask];
+        if (s.Epoch == _epoch && s.KeyA == (uint)name.Value && s.KeyB == levelListId)
+        {
+            val = s.Val;
+            return true;
+        }
+        val = 0;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void PutConstValue(NameId name, uint levelListId, uint val)
+    {
+        ref Key2ValSlot s = ref _constValSlots[Hash2((uint)name.Value, levelListId) & ConstCacheMask];
+        s.Epoch = _epoch;
+        s.KeyA = (uint)name.Value;
+        s.KeyB = levelListId;
+        s.Val = val;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetConstType(NameId name, uint levelListId, out uint val)
+    {
+        ref readonly Key2ValSlot s = ref _constTypeSlots[Hash2((uint)name.Value, levelListId) & ConstCacheMask];
+        if (s.Epoch == _epoch && s.KeyA == (uint)name.Value && s.KeyB == levelListId)
+        {
+            val = s.Val;
+            return true;
+        }
+        val = 0;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void PutConstType(NameId name, uint levelListId, uint val)
+    {
+        ref Key2ValSlot s = ref _constTypeSlots[Hash2((uint)name.Value, levelListId) & ConstCacheMask];
+        s.Epoch = _epoch;
+        s.KeyA = (uint)name.Value;
+        s.KeyB = levelListId;
+        s.Val = val;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetEvalClosed(ExprId expr, uint subId, out uint val)
+    {
+        uint mask = (uint)_evalClosedSlots.Length - 1;
+        uint slot = Hash2(expr.Value, subId) & mask;
+        uint epoch = _epoch;
+        while (true)
+        {
+            ref readonly Key2ValSlot s = ref _evalClosedSlots[slot];
+            if (s.Epoch != epoch)
+            {
+                val = 0;
+                return false;
+            }
+            if (s.KeyA == expr.Value && s.KeyB == subId)
+            {
+                val = s.Val;
+                return true;
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    public void PutEvalClosed(ExprId expr, uint subId, uint val)
+    {
+        uint mask = (uint)_evalClosedSlots.Length - 1;
+        uint slot = Hash2(expr.Value, subId) & mask;
+        uint epoch = _epoch;
+        while (true)
+        {
+            ref Key2ValSlot s = ref _evalClosedSlots[slot];
+            if (s.Epoch != epoch)
+            {
+                if (!HasRoom(_evalClosedCount, _evalClosedSlots.Length))
+                    return;
+                s.Epoch = epoch;
+                s.KeyA = expr.Value;
+                s.KeyB = subId;
+                s.Val = val;
+                if (NeedsGrowth(++_evalClosedCount, _evalClosedSlots.Length)) GrowEvalClosed();
+                return;
+            }
+            if (s.KeyA == expr.Value && s.KeyB == subId)
+            {
+                s.Val = val;
+                return;
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    private void GrowEvalClosed()
+    {
+        int newLen = _evalClosedSlots.Length * 2;
+        var next = new Key2ValSlot[newLen];
+        uint mask = (uint)newLen - 1;
+        uint epoch = _epoch;
+        Key2ValSlot[] old = _evalClosedSlots;
+        for (int i = 0; i < old.Length; i++)
+        {
+            if (old[i].Epoch != epoch) continue;
+            uint j = Hash2(old[i].KeyA, old[i].KeyB) & mask;
+            while (next[j].Epoch == epoch) j = (j + 1) & mask;
+            next[j] = old[i];
+        }
+        _evalClosedSlots = next;
+    }
+
+    /// <summary>
+    /// 2-tier open-eval lookup: Tier 1 exact growable open-addressed table keyed on
+    /// <c>(expr, envId, subId)</c> (zero lossy DAG evictions); Tier 2 direct-mapped
+    /// support-agreeing table keyed on <c>(expr, subId)</c>.
+    /// </summary>
+    /// <summary>
+    /// Returns 1 on exact or narrow-support hit, 2 when a wide-support candidate matched
+    /// <c>(expr, subId)</c> and needs <see cref="EnvsAgreeOnWideSupport"/> verification against
+    /// <paramref name="candidateEnvId"/>, and 0 on miss.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int TryGetEvalOpenWide(ExprId expr, uint envId, uint subId, uint supportMask, out uint val, out uint candidateEnvId)
+    {
+        uint mask = (uint)_evalOpenExactSlots.Length - 1;
+        uint slot = Hash3(expr.Value, envId, subId) & mask;
+        uint epoch = _epoch;
+        while (true)
+        {
+            ref readonly TripleKeySlot exact = ref _evalOpenExactSlots[slot];
+            if (exact.Epoch != epoch) break;
+            if (exact.ExprId == expr.Value && exact.EnvId == envId && exact.SubId == subId)
+            {
+                val = exact.Val;
+                candidateEnvId = 0;
+                return 1;
+            }
+            slot = (slot + 1) & mask;
+        }
+
+        ref readonly TripleKeySlot s = ref _evalOpenSlots[Hash2(expr.Value, subId) & EvalOpenMask];
+        if (s.Epoch == epoch && s.ExprId == expr.Value && s.SubId == subId)
+        {
+            if (s.EnvId == envId)
+            {
+                val = s.Val;
+                candidateEnvId = 0;
+                return 1;
+            }
+            if ((supportMask & ExprArena.SupportWideBit) != 0)
+            {
+                val = s.Val;
+                candidateEnvId = s.EnvId;
+                return 2;
+            }
+            if (EnvsAgreeOnSupport(envId, s.EnvId, supportMask))
+            {
+                val = s.Val;
+                candidateEnvId = 0;
+                return 1;
+            }
+        }
+        val = 0;
+        candidateEnvId = 0;
+        return 0;
+    }
+
+    public void PutEvalOpen(ExprId expr, uint envId, uint subId, uint val)
+    {
+        uint epoch = _epoch;
+        uint mask = (uint)_evalOpenExactSlots.Length - 1;
+        uint slot = Hash3(expr.Value, envId, subId) & mask;
+        while (true)
+        {
+            ref TripleKeySlot exact = ref _evalOpenExactSlots[slot];
+            if (exact.Epoch != epoch)
+            {
+                if (!HasRoom(_evalOpenExactCount, _evalOpenExactSlots.Length))
+                    break;
+                exact.Epoch = epoch;
+                exact.ExprId = expr.Value;
+                exact.EnvId = envId;
+                exact.SubId = subId;
+                exact.Val = val;
+                if ((long)(++_evalOpenExactCount) * 10L >= (long)_evalOpenExactSlots.Length * 7L
+                    && _evalOpenExactSlots.Length <= Array.MaxLength / 2)
+                    GrowEvalOpenExact();
+                break;
+            }
+            if (exact.ExprId == expr.Value && exact.EnvId == envId && exact.SubId == subId)
+            {
+                exact.Val = val;
+                break;
+            }
+            slot = (slot + 1) & mask;
+        }
+
+        ref TripleKeySlot s = ref _evalOpenSlots[Hash2(expr.Value, subId) & EvalOpenMask];
+        s.Epoch = epoch;
+        s.ExprId = expr.Value;
+        s.EnvId = envId;
+        s.SubId = subId;
+        s.Val = val;
+    }
+
+    private void GrowEvalOpenExact()
+    {
+        int newLen = _evalOpenExactSlots.Length * 2;
+        var next = new TripleKeySlot[newLen];
+        uint mask = (uint)newLen - 1;
+        uint epoch = _epoch;
+        TripleKeySlot[] old = _evalOpenExactSlots;
+        for (int i = 0; i < old.Length; i++)
+        {
+            if (old[i].Epoch != epoch) continue;
+            uint j = Hash3(old[i].ExprId, old[i].EnvId, old[i].SubId) & mask;
+            while (next[j].Epoch == epoch) j = (j + 1) & mask;
+            next[j] = old[i];
+        }
+        _evalOpenExactSlots = next;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int TryGetInferCheckOpenWide(ExprId expr, uint envId, uint subId, uint supportMask, out InferCheckOpenSlot found)
+    {
+        uint epoch = _epoch;
+        uint mask = (uint)_inferCheckOpenExactSlots.Length - 1;
+        uint slot = Hash3(expr.Value, envId, subId) & mask;
+        while (true)
+        {
+            ref readonly InferCheckOpenSlot exact = ref _inferCheckOpenExactSlots[slot];
+            if (exact.Epoch != epoch) break;
+            if (exact.ExprId == expr.Value && exact.EnvId == envId && exact.SubId == subId)
+            {
+                found = exact;
+                return 1;
+            }
+            slot = (slot + 1) & mask;
+        }
+
+        ref readonly InferCheckOpenSlot sup = ref _inferCheckOpenSupSlots[Hash2(expr.Value, subId) & InferCheckOpenSupMask];
+        if (sup.Epoch == epoch && sup.ExprId == expr.Value && sup.SubId == subId)
+        {
+            if (sup.EnvId == envId)
+            {
+                found = sup;
+                return 1;
+            }
+            if ((supportMask & ExprArena.SupportWideBit) != 0)
+            {
+                found = sup;
+                return 2;
+            }
+            if (EnvsAgreeOnSupport(envId, sup.EnvId, supportMask))
+            {
+                found = sup;
+                return 1;
+            }
+        }
+        found = default;
+        return 0;
+    }
+
+    public void PutInferCheckOpen(ExprId expr, uint envId, uint subId, uint typeVal, int maxConstOrder, uint uparamSetId)
+    {
+        uint epoch = _epoch;
+        uint mask = (uint)_inferCheckOpenExactSlots.Length - 1;
+        uint slot = Hash3(expr.Value, envId, subId) & mask;
+        while (true)
+        {
+            ref InferCheckOpenSlot s = ref _inferCheckOpenExactSlots[slot];
+            if (s.Epoch != epoch)
+            {
+                if (!HasRoom(_inferCheckOpenExactCount, _inferCheckOpenExactSlots.Length))
+                    break;
+                s.Epoch = epoch;
+                s.ExprId = expr.Value;
+                s.EnvId = envId;
+                s.SubId = subId;
+                s.TypeVal = typeVal;
+                s.MaxConstOrder = maxConstOrder;
+                s.UParamSetId = uparamSetId;
+                if ((long)(++_inferCheckOpenExactCount) * 10L >= (long)_inferCheckOpenExactSlots.Length * 7L
+                    && _inferCheckOpenExactSlots.Length <= Array.MaxLength / 2)
+                    GrowInferCheckOpenExact();
+                break;
+            }
+            if (s.ExprId == expr.Value && s.EnvId == envId && s.SubId == subId)
+            {
+                s.TypeVal = typeVal;
+                s.MaxConstOrder = maxConstOrder;
+                s.UParamSetId = uparamSetId;
+                break;
+            }
+            slot = (slot + 1) & mask;
+        }
+
+        ref InferCheckOpenSlot sup = ref _inferCheckOpenSupSlots[Hash2(expr.Value, subId) & InferCheckOpenSupMask];
+        sup.Epoch = epoch;
+        sup.ExprId = expr.Value;
+        sup.EnvId = envId;
+        sup.SubId = subId;
+        sup.TypeVal = typeVal;
+        sup.MaxConstOrder = maxConstOrder;
+        sup.UParamSetId = uparamSetId;
+    }
+
+    private void GrowInferCheckOpenExact()
+    {
+        int newLen = _inferCheckOpenExactSlots.Length * 2;
+        var next = new InferCheckOpenSlot[newLen];
+        uint mask = (uint)newLen - 1;
+        uint epoch = _epoch;
+        InferCheckOpenSlot[] old = _inferCheckOpenExactSlots;
+        for (int i = 0; i < old.Length; i++)
+        {
+            if (old[i].Epoch != epoch) continue;
+            uint j = Hash3(old[i].ExprId, old[i].EnvId, old[i].SubId) & mask;
+            while (next[j].Epoch == epoch) j = (j + 1) & mask;
+            next[j] = old[i];
+        }
+        _inferCheckOpenExactSlots = next;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int TryGetInferOnlyOpenWide(ExprId expr, uint envId, uint subId, uint supportMask, int visibleBelow, out uint val, out uint candidateEnvId)
+    {
+        uint epoch = _epoch;
+        ref readonly InferOnlyOpenSlot exact = ref _inferOnlyOpenSlots[Hash3(expr.Value, envId, subId) & InferOnlyOpenMask];
+        if (exact.Epoch == epoch && exact.ExprId == expr.Value && exact.EnvId == envId && exact.SubId == subId
+            && exact.MaxConstOrder < visibleBelow)
+        {
+            val = exact.TypeVal;
+            candidateEnvId = 0;
+            return 1;
+        }
+
+        ref readonly InferOnlyOpenSlot sup = ref _inferOnlyOpenSupSlots[Hash2(expr.Value, subId) & InferOnlyOpenSupMask];
+        if (sup.Epoch == epoch && sup.ExprId == expr.Value && sup.SubId == subId
+            && sup.MaxConstOrder < visibleBelow)
+        {
+            if (sup.EnvId == envId)
+            {
+                val = sup.TypeVal;
+                candidateEnvId = 0;
+                return 1;
+            }
+            if ((supportMask & ExprArena.SupportWideBit) != 0)
+            {
+                val = sup.TypeVal;
+                candidateEnvId = sup.EnvId;
+                return 2;
+            }
+            if (EnvsAgreeOnSupport(envId, sup.EnvId, supportMask))
+            {
+                val = sup.TypeVal;
+                candidateEnvId = 0;
+                return 1;
+            }
+        }
+        val = 0;
+        candidateEnvId = 0;
+        return 0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void PutInferOnlyOpen(ExprId expr, uint envId, uint subId, uint typeVal, int maxConstOrder)
+    {
+        uint epoch = _epoch;
+        ref InferOnlyOpenSlot s = ref _inferOnlyOpenSlots[Hash3(expr.Value, envId, subId) & InferOnlyOpenMask];
+        s.Epoch = epoch;
+        s.ExprId = expr.Value;
+        s.EnvId = envId;
+        s.SubId = subId;
+        s.TypeVal = typeVal;
+        s.MaxConstOrder = maxConstOrder;
+
+        ref InferOnlyOpenSlot sup = ref _inferOnlyOpenSupSlots[Hash2(expr.Value, subId) & InferOnlyOpenSupMask];
+        sup = s;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetLamCheck(ExprId expr, uint envId, uint subId, uint expectedVal, out LamCheckSlot found)
+    {
+        ref readonly LamCheckSlot s = ref _lamCheckSlots[Hash4(expr.Value, envId, subId, expectedVal) & LamCheckMask];
+        if (s.Epoch == _epoch && s.ExprId == expr.Value && s.EnvId == envId
+            && s.SubId == subId && s.ExpectedVal == expectedVal)
+        {
+            found = s;
+            return true;
+        }
+        found = default;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void PutLamCheck(ExprId expr, uint envId, uint subId, uint expectedVal, int maxConstOrder, uint uparamSetId)
+    {
+        ref LamCheckSlot s = ref _lamCheckSlots[Hash4(expr.Value, envId, subId, expectedVal) & LamCheckMask];
+        s.Epoch = _epoch;
+        s.ExprId = expr.Value;
+        s.EnvId = envId;
+        s.SubId = subId;
+        s.ExpectedVal = expectedVal;
+        s.MaxConstOrder = maxConstOrder;
+        s.UParamSetId = uparamSetId;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetRecRule(NameId recName, int ruleIdx, uint levelListId, out uint val)
+    {
+        ref readonly RecRuleSlot s = ref _recRuleSlots[Hash3((uint)recName.Value, (uint)ruleIdx, levelListId) & RecRuleMask];
+        if (s.Epoch == _epoch && s.RecName == recName.Value && s.RuleIdx == ruleIdx && s.LevelListId == levelListId)
+        {
+            val = s.Val;
+            return true;
+        }
+        val = 0;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void PutRecRule(NameId recName, int ruleIdx, uint levelListId, uint val)
+    {
+        ref RecRuleSlot s = ref _recRuleSlots[Hash3((uint)recName.Value, (uint)ruleIdx, levelListId) & RecRuleMask];
+        s.Epoch = _epoch;
+        s.RecName = recName.Value;
+        s.RuleIdx = ruleIdx;
+        s.LevelListId = levelListId;
+        s.Val = val;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetCheckedExpr(ExprId expr, out CheckedExprSlot found)
+    {
+        ref readonly CheckedExprSlot s = ref _checkedExprSlots[Mix(expr.Value) & CheckedExprMask];
+        if (s.Epoch == _epoch && s.ExprId == expr.Value)
+        {
+            found = s;
+            return true;
+        }
+        found = default;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void PutCheckedExpr(ExprId expr, uint typeVal, int maxConstOrder, uint uparamSetId)
+    {
+        ref CheckedExprSlot s = ref _checkedExprSlots[Mix(expr.Value) & CheckedExprMask];
+        s.Epoch = _epoch;
+        s.ExprId = expr.Value;
+        s.TypeVal = typeVal;
+        s.MaxConstOrder = maxConstOrder;
+        s.UParamSetId = uparamSetId;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetInferOnly(ExprId expr, int visibleBelow, out uint typeVal)
+    {
+        ref readonly InferOnlySlot s = ref _inferOnlySlots[Mix(expr.Value ^ 0xA5A5A5A5u) & InferOnlyMask];
+        if (s.Epoch == _epoch && s.ExprId == expr.Value && s.MaxConstOrder < visibleBelow)
+        {
+            typeVal = s.TypeVal;
+            return true;
+        }
+        typeVal = 0;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void PutInferOnly(ExprId expr, uint typeVal, int maxConstOrder)
+    {
+        ref InferOnlySlot s = ref _inferOnlySlots[Mix(expr.Value ^ 0xA5A5A5A5u) & InferOnlyMask];
+        s.Epoch = _epoch;
+        s.ExprId = expr.Value;
+        s.TypeVal = typeVal;
+        s.MaxConstOrder = maxConstOrder;
+    }
+}

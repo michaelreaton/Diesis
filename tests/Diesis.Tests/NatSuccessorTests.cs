@@ -15,8 +15,11 @@ namespace Diesis.Tests;
 /// numeral, and the recursion by the stack. See F-004 in <c>docs/findings.md</c> for the limits
 /// these replaced.
 /// </remarks>
-public sealed class NatSuccessorTests
+public abstract class NatSuccessorTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
+
+    private Fixture NewFixture() => new(UseValueChecker);
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -25,10 +28,10 @@ public sealed class NatSuccessorTests
         public Env Env { get; } = new();
         public TypeChecker Tc { get; }
 
-        public Fixture()
+        public Fixture(bool useValueChecker)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena);
+            Tc = new TypeChecker(Env, Arena) { UseValueChecker = useValueChecker };
             Tc.MotiveUniverse = Names.FromParts("u");
 
             // `Nat` and `Nat.add` as Lean's core library declares them, so that the kernel admits
@@ -74,7 +77,7 @@ public sealed class NatSuccessorTests
     [Fact]
     public void A_long_successor_run_folds_into_a_literal()
     {
-        var f = new Fixture();
+        var f = NewFixture();
 
         Assert.Equal(f.Arena.NatLit(201UL), f.Tc.Whnf(f.Add(f.Unary(200), f.Unary(1))));
     }
@@ -83,7 +86,7 @@ public sealed class NatSuccessorTests
     [Fact]
     public void Successor_of_a_numeral_folds_in_whnf()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId succ = f.C(f.Sub("Nat", "succ"));
 
         Assert.Equal(f.Arena.NatLit(5UL), f.Tc.Whnf(f.Arena.App(succ, f.Arena.NatLit(4UL))));
@@ -95,7 +98,7 @@ public sealed class NatSuccessorTests
     [Fact]
     public void Successor_of_an_opaque_term_stays_a_successor()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId succX = f.Arena.App(f.C(f.Sub("Nat", "succ")), f.C("x"));
 
         Assert.Equal(succX, f.Tc.Whnf(succX));
@@ -105,7 +108,7 @@ public sealed class NatSuccessorTests
     [Fact]
     public void Two_identical_runs_compare_equal()
     {
-        var f = new Fixture();
+        var f = NewFixture();
 
         Assert.True(f.Tc.IsDefEq(
             f.Add(f.Unary(200), f.Unary(1)),
@@ -116,7 +119,7 @@ public sealed class NatSuccessorTests
     [Fact]
     public void A_short_successor_run_folds()
     {
-        var f = new Fixture();
+        var f = NewFixture();
 
         Assert.Equal(f.Arena.NatLit(21UL), f.Tc.Whnf(f.Add(f.Unary(20), f.Unary(1))));
     }
@@ -130,7 +133,7 @@ public sealed class NatSuccessorTests
     [Fact]
     public void A_numeral_above_two_to_the_64_meets_its_successor_form()
     {
-        var f = new Fixture();
+        var f = NewFixture();
 
         BigInteger v = BigInteger.Parse("27670116110564327423", CultureInfo.InvariantCulture);
         ExprId big = f.Arena.NatLit(v);
@@ -144,7 +147,7 @@ public sealed class NatSuccessorTests
     [Fact]
     public void Offsets_compare_successors_and_literals()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId succ = f.C(f.Sub("Nat", "succ"));
         ExprId x = f.C("x");
 
@@ -171,7 +174,7 @@ public sealed class NatSuccessorTests
     [Fact]
     public void Different_literal_tails_on_an_opaque_sum_are_unequal()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId x = f.C("x");
 
         Assert.False(OnTheDriverStack(() => f.Tc.IsDefEq(
@@ -200,4 +203,14 @@ public sealed class NatSuccessorTests
         failure?.Throw();
         return result;
     }
+}
+
+public sealed class NatSuccessorTests(ValueKernelClassGuard guard) : NatSuccessorTestsBase(guard)
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class NatSuccessorTests_TermKernel(ValueKernelClassGuard guard) : NatSuccessorTestsBase(guard)
+{
+    protected override bool UseValueChecker => false;
 }

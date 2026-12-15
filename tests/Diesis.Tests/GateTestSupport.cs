@@ -150,6 +150,14 @@ internal static class Cli
         }
     }
 
+    public static (int Exit, string Out, string Err) RunWithKernel(bool useValueChecker, params string[] args)
+    {
+        string? previous = Environment.GetEnvironmentVariable("DIESIS_VALUE_CHECKER");
+        Environment.SetEnvironmentVariable("DIESIS_VALUE_CHECKER", useValueChecker ? "1" : "0");
+        try { return Run(args); }
+        finally { Environment.SetEnvironmentVariable("DIESIS_VALUE_CHECKER", previous); }
+    }
+
     public static string LastLine(string text) => text.TrimEnd('\n').Split('\n')[^1];
 
     public static JsonElement Json(string path)

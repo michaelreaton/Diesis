@@ -5,8 +5,11 @@ using Xunit;
 namespace Diesis.Tests;
 
 /// <summary>Calibration of the boundary between projections and definitional structure eta.</summary>
-public sealed class StructureEtaTests
+public abstract class StructureEtaTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
+
+    private Fixture NewFixture() => new(UseValueChecker);
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -15,10 +18,10 @@ public sealed class StructureEtaTests
         public Env Env { get; } = new();
         public TypeChecker Tc { get; }
 
-        public Fixture()
+        public Fixture(bool useValueChecker)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena) { MotiveUniverse = Names.FromParts("u") };
+            Tc = new TypeChecker(Env, Arena) { MotiveUniverse = Names.FromParts("u"), UseValueChecker = useValueChecker };
         }
 
         public NameId N(string name) => Names.FromParts(name);
@@ -38,7 +41,7 @@ public sealed class StructureEtaTests
     [Fact]
     public void Nonrecursive_singleton_inductive_has_definitional_eta()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("D"), [], f.Type0, null);
         ExprId box = f.C("Box");
         NameId mkName = f.Sub("Box", "mk");
@@ -73,7 +76,7 @@ public sealed class StructureEtaTests
     [Fact]
     public void Recursive_singleton_inductive_keeps_projections_without_eta()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId node = f.C("Node");
         NameId mkName = f.Sub("Node", "mk");
         f.Tc.AddInductive(
@@ -111,7 +114,7 @@ public sealed class StructureEtaTests
     [Fact]
     public void Nonrecursive_fieldless_singleton_has_unit_like_eta_in_both_kernels()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.AddInductive(
             new InductiveDecl(f.N("UnitLike"), [], f.Type0, 0, 0,
                 [new ConstructorDecl(f.Sub("UnitLike", "mk"), f.C("UnitLike"))]),
@@ -136,7 +139,7 @@ public sealed class StructureEtaTests
     [Fact]
     public void Inhabitants_of_two_different_unit_like_types_are_not_equal_in_either_kernel()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         foreach (string name in new[] { "UnitA", "UnitB" })
         {
             f.Tc.AddInductive(
@@ -175,7 +178,7 @@ public sealed class StructureEtaTests
     [Fact]
     public void Mutual_recursive_singletons_keep_projections_without_eta()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.AddInductiveFamily(
         [
             new InductiveDecl(f.N("A"), [], f.Type0, 0, 0,
@@ -201,7 +204,7 @@ public sealed class StructureEtaTests
     [Fact]
     public void Every_member_of_a_recursive_mutual_block_is_eta_disabled()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.AddInductiveFamily(
         [
             new InductiveDecl(f.N("A"), [], f.Type0, 0, 0,
@@ -225,7 +228,7 @@ public sealed class StructureEtaTests
     [Fact]
     public void Nonrecursive_mutual_members_preserve_eta()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("D"), [], f.Type0, null);
         f.Tc.AddInductiveFamily(
         [
@@ -251,7 +254,7 @@ public sealed class StructureEtaTests
     [Fact]
     public void Field_carrying_member_of_recursive_mutual_block_is_eta_disabled()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("D"), [], f.Type0, null);
         f.Tc.AddInductiveFamily(
         [
@@ -278,7 +281,7 @@ public sealed class StructureEtaTests
     [Fact]
     public void Mutual_recursion_disables_eta_for_each_recursive_member()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.AddInductiveFamily(
         [
             new InductiveDecl(f.N("A"), [], f.Type0, 0, 0,
@@ -302,4 +305,14 @@ public sealed class StructureEtaTests
         reference.ResetFuel();
         Assert.False(reference.IsDefEq(rebuilt, value));
     }
+}
+
+public sealed class StructureEtaTests(ValueKernelClassGuard guard) : StructureEtaTestsBase(guard)
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class StructureEtaTests_TermKernel(ValueKernelClassGuard guard) : StructureEtaTestsBase(guard)
+{
+    protected override bool UseValueChecker => false;
 }

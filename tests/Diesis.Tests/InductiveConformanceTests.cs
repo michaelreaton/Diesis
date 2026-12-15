@@ -8,8 +8,11 @@ namespace Diesis.Tests;
 /// <c>inductive.cpp</c> that it reproduces. A test here fails when Diesis is stricter than that
 /// rule as well as when it is laxer.
 /// </summary>
-public sealed class InductiveConformanceTests
+public abstract class InductiveConformanceTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
+
+    private Fixture NewFixture() => new(UseValueChecker);
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -18,10 +21,10 @@ public sealed class InductiveConformanceTests
         public Env Env { get; } = new();
         public TypeChecker Tc { get; }
 
-        public Fixture()
+        public Fixture(bool useValueChecker)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena) { MotiveUniverse = Names.FromParts("u") };
+            Tc = new TypeChecker(Env, Arena) { MotiveUniverse = Names.FromParts("u"), UseValueChecker = useValueChecker };
         }
 
         public NameId N(string s) => Names.FromParts(s);
@@ -87,7 +90,7 @@ public sealed class InductiveConformanceTests
     [Fact]
     public void Indices_behind_a_definition_are_counted_after_reduction()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.DefinePresieve();
 
         // Parameters X ι Y f, as bound variables seen from inside all four.
@@ -136,7 +139,7 @@ public sealed class InductiveConformanceTests
     [Fact]
     public void A_later_member_of_a_family_may_hide_its_parameters_and_indices()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Define("Fam", f.Type1, f.Arrow(f.Type0, f.Arrow(f.Type0, f.Type0)));
 
         RecursorMeta[] recursors = f.Tc.AddInductiveFamily(
@@ -160,7 +163,7 @@ public sealed class InductiveConformanceTests
     [Fact]
     public void A_wrong_index_count_is_still_rejected_after_reduction()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.DefineSet();
 
         // inductive I (α : Type) : Set α, declared with no indices: Set α has one.
@@ -177,7 +180,7 @@ public sealed class InductiveConformanceTests
     [Fact]
     public void Parameters_of_the_first_type_must_be_written_out()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.DefineSet();
 
         // inductive I : Set Nat, declared with one parameter and no indices.
@@ -200,7 +203,7 @@ public sealed class InductiveConformanceTests
     [Fact]
     public void A_constructor_type_cannot_mention_another_constructor()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddNat();
         ExprId i = f.C("I");
         ExprId field = f.App(f.Lam("x", i, f.C("Nat")), f.C(f.Sub("I", "a")));
@@ -218,7 +221,7 @@ public sealed class InductiveConformanceTests
     [Fact]
     public void A_constructor_in_a_family_cannot_mention_a_constructor_of_another_member()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddNat();
         ExprId field = f.App(f.Lam("x", f.C("A"), f.C("Nat")), f.C(f.Sub("A", "mk")));
 
@@ -244,7 +247,7 @@ public sealed class InductiveConformanceTests
     [Fact]
     public void A_rejected_inductive_leaves_nothing_behind()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId bad = f.C("Bad");
 
         // inductive Bad | ok : Bad | mk : (Bad → Bad) → Bad      -- not positive
@@ -272,7 +275,7 @@ public sealed class InductiveConformanceTests
     [Fact]
     public void A_rejected_family_leaves_nothing_behind()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId a = f.C("A");
         ExprId b = f.C("B");
 
@@ -296,7 +299,7 @@ public sealed class InductiveConformanceTests
     [Fact]
     public void An_admission_that_is_not_committed_is_withdrawn()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         using (f.Tc.OpenAdmission())
         {
             f.AddNat();
@@ -325,7 +328,7 @@ public sealed class InductiveConformanceTests
     [Fact]
     public void A_withdrawn_declaration_takes_the_types_kept_about_it()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId zero = f.C(f.Sub("Nat", "zero"));
         ExprId one = f.App(f.C(f.Sub("Nat", "succ")), zero);
 
@@ -355,7 +358,7 @@ public sealed class InductiveConformanceTests
     [Fact]
     public void A_withdrawn_declaration_takes_the_instance_types_made_while_it_was_there()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         NameId v = f.N("v");
         LevelId param = f.Levels.Param(v);
 
@@ -391,7 +394,7 @@ public sealed class InductiveConformanceTests
     [Fact]
     public void A_withdrawn_declaration_clears_verified_terms()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("A"), [], f.Type0, null);
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a"), [], f.C("A"), null);
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("B"), [], f.Type0, null);
@@ -434,7 +437,7 @@ public sealed class InductiveConformanceTests
     [Fact]
     public void An_occurrence_with_other_parameters_is_rejected_even_where_reduction_erases_it()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddNat();
         ExprId field = f.App(f.Lam("_", f.Type0, f.C("Nat")), f.App(f.C("I"), f.C("Nat")));
 
@@ -450,7 +453,7 @@ public sealed class InductiveConformanceTests
     [Fact]
     public void An_occurrence_at_other_universe_arguments_is_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddNat();
         NameId u = f.N("v");
         LevelId uLevel = f.Levels.Param(u);
@@ -475,7 +478,7 @@ public sealed class InductiveConformanceTests
     [Fact]
     public void A_nested_occurrence_with_other_parameters_is_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddNat();
 
         // inductive Box (α : Type) : Type | mk : Box α          (stores nothing)
@@ -509,7 +512,7 @@ public sealed class InductiveConformanceTests
     [Fact]
     public void The_stated_computation_rules_must_be_the_derived_ones()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddNat();
         RecursorMeta rec = f.Tc.FindRecursor(f.Sub("Nat", "rec"))!;
         ExprArena a = f.Arena;
@@ -568,7 +571,7 @@ public sealed class InductiveConformanceTests
     [Fact]
     public void The_recursor_is_written_as_Lean_writes_it()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         TestBuiltins.Reserve(f.Names, f.Arena, f.Tc);
         f.DefineSet();
 
@@ -613,7 +616,7 @@ public sealed class InductiveConformanceTests
     [Fact]
     public void The_motive_of_an_empty_type_is_explicit()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.AddInductive(new InductiveDecl(f.N("Empty"), [], f.Type0, 0, 0, []), f.Sub("Empty", "rec"));
         Assert.Equal(BinderInfo.Default, f.Arena.Binder(f.Env.Get(f.Sub("Empty", "rec")).Type));
     }
@@ -634,7 +637,7 @@ public sealed class InductiveConformanceTests
     [Fact]
     public void A_structure_whose_field_mentions_it_only_in_an_erased_position_has_no_eta()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddNat();
         ExprId s = f.C("S");
         ExprId field = f.App(f.Lam("_", f.Type0, f.C("Nat")), s);
@@ -647,4 +650,14 @@ public sealed class InductiveConformanceTests
         Assert.Empty(rec.RecursiveFields[0]);
         Assert.False(f.Tc.TryEtaStructureConstructor(f.N("S"), out _));
     }
+}
+
+public sealed class InductiveConformanceTests(ValueKernelClassGuard guard) : InductiveConformanceTestsBase(guard)
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class InductiveConformanceTests_TermKernel(ValueKernelClassGuard guard) : InductiveConformanceTestsBase(guard)
+{
+    protected override bool UseValueChecker => false;
 }

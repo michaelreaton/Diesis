@@ -27,33 +27,24 @@ namespace Diesis.Tests;
 /// <c>tests/fixtures/lean-4.36-builtins.ndjson.gz</c> (see <see cref="LeanCorePrelude"/>).
 /// </para>
 /// </remarks>
-public sealed class BuiltinExportTests : IDisposable
+public abstract class BuiltinExportTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
     private const string Header =
         """{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"abc","version":"4.36.0"}}}""";
 
     private readonly string _dir = Directory.CreateTempSubdirectory("diesis-builtins-").FullName;
 
-    public void Dispose() => Directory.Delete(_dir, recursive: true);
+    protected override void DisposeCore()
+    {
+        Directory.Delete(_dir, recursive: true);
+    }
 
     private (int Exit, string Out) Check(string text)
     {
         string path = Path.Combine(_dir, "export.ndjson");
         File.WriteAllText(path, text);
-
-        TextWriter stdout = Console.Out, stderr = Console.Error;
-        var output = new StringWriter { NewLine = "\n" };
-        Console.SetOut(output);
-        Console.SetError(new StringWriter());
-        try
-        {
-            return (Program.Main(["--check-export", path]), output.ToString());
-        }
-        finally
-        {
-            Console.SetOut(stdout);
-            Console.SetError(stderr);
-        }
+        (int exit, string output, _) = Cli.RunWithKernel(UseValueChecker, "--check-export", path);
+        return (exit, output);
     }
 
     private static string Lines(params string[] lines) => string.Join('\n', lines) + "\n";
@@ -392,4 +383,14 @@ public sealed class BuiltinExportTests : IDisposable
         public int Pi(string binder, int type, int body)
             => Expr($$$"""{"forallE":{"binderInfo":"default","body":{{{body}}},"name":{{{Name(binder)}}},"type":{{{type}}}}}""");
     }
+}
+
+public sealed class BuiltinExportTests(ValueKernelClassGuard guard) : BuiltinExportTestsBase(guard)
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class BuiltinExportTests_TermKernel(ValueKernelClassGuard guard) : BuiltinExportTestsBase(guard)
+{
+    protected override bool UseValueChecker => false;
 }

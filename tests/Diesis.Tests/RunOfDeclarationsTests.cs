@@ -22,7 +22,7 @@ public sealed class RunOfDeclarationsTests
         public Fixture(int runTerms = 1 << 20, IResourceBudget? budget = null)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(new Env(), Arena, budget);
+            Tc = new TypeChecker(new Env(), Arena, budget) { UseValueChecker = false };
 
             // T U : Type, a a2 : T, b : U, f : T -> T, h : U -> U. The name c is declared by
             // no one yet.
@@ -366,7 +366,7 @@ public sealed class RunOfDeclarationsTests
         var names = new NameTable();
         var levels = new LevelArena();
         var arena = new ExprArena(levels);
-        var tc = new TypeChecker(new Env(), arena) { MotiveUniverse = names.FromParts("u") };
+        var tc = new TypeChecker(new Env(), arena) { MotiveUniverse = names.FromParts("u"), UseValueChecker = false };
         TestBuiltins builtins = TestBuiltins.Reserve(names, arena, tc).AddNat();
         ExprId natToNat = builtins.Arrow(builtins.Nat, builtins.Nat);
         ExprId identity = arena.Lam(names.FromParts("x"), builtins.Nat, arena.BVar(0));

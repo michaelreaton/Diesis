@@ -13,8 +13,11 @@ namespace Diesis.Tests;
 /// enlarged family as it would a mutual one, and derives every recursor itself. Nothing here
 /// is taken from an export.
 /// </remarks>
-public sealed class NestedInductiveTests
+public abstract class NestedInductiveTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
+
+    private Fixture NewFixture() => new(UseValueChecker);
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -23,10 +26,10 @@ public sealed class NestedInductiveTests
         public Env Env { get; } = new();
         public TypeChecker Tc { get; }
 
-        public Fixture()
+        public Fixture(bool useValueChecker)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena);
+            Tc = new TypeChecker(Env, Arena) { UseValueChecker = useValueChecker };
             Tc.MotiveUniverse = Names.FromParts("u");
         }
 
@@ -85,7 +88,7 @@ public sealed class NestedInductiveTests
     [Fact]
     public void A_nested_occurrence_becomes_a_member_of_the_family_with_its_own_recursor()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddList();
         RecursorMeta[] recursors = f.AddTree();
 
@@ -121,7 +124,7 @@ public sealed class NestedInductiveTests
         //   nil               => zero
         //   cons t ts iht ihs => succ ihs
         // so the answer is succ (succ zero).
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddNat();
         f.AddList();
         f.AddTree();
@@ -162,7 +165,7 @@ public sealed class NestedInductiveTests
     [Fact]
     public void Nested_iota_crosses_between_the_recursors_in_both_checkers()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddList();
         f.AddTree();
         ExprArena a = f.Arena;
@@ -204,7 +207,7 @@ public sealed class NestedInductiveTests
         //
         // `Fn Bad` holds a function out of `Bad`. The occurrence looks harmless where it is
         // written and is only seen to be negative in the container's own constructor.
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddNat();
         ExprArena a = f.Arena;
 
@@ -228,7 +231,7 @@ public sealed class NestedInductiveTests
     [Fact]
     public void A_nested_family_is_rejected_when_its_extra_recursors_cannot_be_named()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddList();
 
         var tree = new InductiveDecl(f.N("Tree"), [], f.Type0, 0, 0,
@@ -244,7 +247,7 @@ public sealed class NestedInductiveTests
     {
         // The extra recursors are the kernel's to generate, like the main one. A constant
         // already sitting under `Tree.rec_1` is not replaced and is not accepted in its place.
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddList();
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.Sub("Tree", "rec_1"), [], f.Type0, null);
 
@@ -259,7 +262,7 @@ public sealed class NestedInductiveTests
         // `List A` and `List (List A)` are different types with the same constructors, so
         // each gets its own motive, and the second brings nothing new in: its elements are
         // `List A`, which is already a member.
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddList();
         ExprId listA = f.App(f.C("List"), f.C("A"));
         ExprId listListA = f.App(f.C("List"), listA);
@@ -294,7 +297,7 @@ public sealed class NestedInductiveTests
     [Fact]
     public void A_container_in_an_equal_universe_written_differently_is_accepted()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         LevelArena lv = f.Levels;
 
@@ -340,7 +343,7 @@ public sealed class NestedInductiveTests
     [Fact]
     public void A_container_in_a_different_universe_is_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprArena a = f.Arena;
         LevelArena lv = f.Levels;
 
@@ -366,4 +369,14 @@ public sealed class NestedInductiveTests
 
         Assert.Equal(InductiveErrorCode.BadElimination, ex.Code);
     }
+}
+
+public sealed class NestedInductiveTests(ValueKernelClassGuard guard) : NestedInductiveTestsBase(guard)
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class NestedInductiveTests_TermKernel(ValueKernelClassGuard guard) : NestedInductiveTestsBase(guard)
+{
+    protected override bool UseValueChecker => false;
 }

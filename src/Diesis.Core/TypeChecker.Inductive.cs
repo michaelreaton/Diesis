@@ -7,12 +7,85 @@ public sealed partial class TypeChecker
 {
     private readonly Dictionary<int, ConstructorMeta> _ctorMeta = [];
     private readonly Dictionary<int, RecursorMeta> _recMeta = [];
+    private ConstructorMeta?[] _ctorDense = new ConstructorMeta?[1024];
+    private RecursorMeta?[] _recDense = new RecursorMeta?[1024];
 
+    /// <summary>
+    /// Whether a table of the given length holds this name, as it is or once grown: a name
+    /// within four times the table's length, or below 65,536, and below 2^29. Any other name
+    /// is in the dictionary alone, and is not below the table's length.
+    /// </summary>
+    /// <remarks>
+    /// Four times the length is computed in 64 bits. In 32 it wraps at a length of 2^29, the
+    /// longest a table gets, the reach falls back to 65,536, and a name the table already
+    /// covers would be entered in the dictionary and not in the table that lookups read.
+    /// </remarks>
+    internal static bool DenseTableTakes(int raw, int length)
+        => raw >= 0 && raw < (1 << 29) && raw < Math.Max((long)length * 4, 65536);
+
+    private void SetCtorMeta(NameId name, ConstructorMeta meta)
+    {
+        _ctorMeta[name.Value] = meta;
+        int raw = name.Value;
+        if (DenseTableTakes(raw, _ctorDense.Length))
+        {
+            if (raw >= _ctorDense.Length)
+            {
+                int before = _ctorDense.Length;
+                int next = before;
+                while (next <= raw) next <<= 1;
+                Array.Resize(ref _ctorDense, next);
+
+                // A name the table was too short for when it was set is in the dictionary
+                // alone, and a lookup below the table's length reads the table alone: every
+                // such name the table now reaches is entered here.
+                foreach (KeyValuePair<int, ConstructorMeta> entry in _ctorMeta)
+                    if (entry.Key >= before && entry.Key < next) _ctorDense[entry.Key] = entry.Value;
+            }
+            _ctorDense[raw] = meta;
+        }
+    }
+
+    private void SetRecMeta(NameId name, RecursorMeta meta)
+    {
+        _recMeta[name.Value] = meta;
+        int raw = name.Value;
+        if (DenseTableTakes(raw, _recDense.Length))
+        {
+            if (raw >= _recDense.Length)
+            {
+                int before = _recDense.Length;
+                int next = before;
+                while (next <= raw) next <<= 1;
+                Array.Resize(ref _recDense, next);
+
+                // A name the table was too short for when it was set is in the dictionary
+                // alone, and a lookup below the table's length reads the table alone: every
+                // such name the table now reaches is entered here.
+                foreach (KeyValuePair<int, RecursorMeta> entry in _recMeta)
+                    if (entry.Key >= before && entry.Key < next) _recDense[entry.Key] = entry.Value;
+            }
+            _recDense[raw] = meta;
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public ConstructorMeta? FindConstructor(NameId n)
-        => _ctorMeta.TryGetValue(n.Value, out ConstructorMeta? m) ? m : null;
+    {
+        int raw = n.Value;
+        ConstructorMeta?[] d = _ctorDense;
+        if ((uint)raw < (uint)d.Length) return d[raw];
+        return _ctorMeta.TryGetValue(raw, out ConstructorMeta? m) ? m : null;
+    }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public RecursorMeta? FindRecursor(NameId n)
-        => _recMeta.TryGetValue(n.Value, out RecursorMeta? m) ? m : null;
+    {
+        int raw = n.Value;
+        RecursorMeta?[] d = _recDense;
+        if ((uint)raw < (uint)d.Length) return d[raw];
+        return _recMeta.TryGetValue(raw, out RecursorMeta? m) ? m : null;
+    }
 
     // ---- telescopes ------------------------------------------------------
 
@@ -254,7 +327,7 @@ public sealed partial class TypeChecker
         ExprId head = args.Head;
         if (_a.Kind(head) != ExprKind.Const
             || !members.TryGetValue(_a.ConstName(head).Value, out int target)
-            || head != memberConstants[target]
+            || !_a.SameLeaf(head, memberConstants[target])
             || args.Count != parameters.Count + memberIndexCounts[target])
             return -1;
 
@@ -595,8 +668,9 @@ public sealed partial class TypeChecker
     private int _openAdmissions;
 
     /// <summary>
-    /// Opens an admission: every inductive declaration admitted until it is disposed is
-    /// withdrawn again unless <see cref="InductiveAdmission.Commit"/> was called.
+    /// Opens an admission: every declaration admitted until it is disposed is withdrawn again
+    /// unless <see cref="InductiveAdmission.Commit"/> was called. A declaration cannot be
+    /// registered for a later check, nor a quotient constant admitted, while one is open.
     /// </summary>
     /// <remarks>
     /// Lean adds an inductive declaration to a copy of the environment and keeps the copy only
@@ -619,11 +693,32 @@ public sealed partial class TypeChecker
         if (_openAdmissions == 0) _admitted.Clear();
     }
 
-    /// <summary>Admits one constant of an inductive declaration.</summary>
+    /// <summary>Admits one constant while an admission is open, to be withdrawn with it if it is not kept.</summary>
     private void Admit(ConstantInfo info)
     {
         _env.Add(info);
         _admitted.Add(info.Name);
+        InvalidateEnvironmentCaches();
+    }
+
+    /// <summary>
+    /// Admits a constant that is not part of an inductive declaration. While an admission is
+    /// open it is withdrawn with the rest if the admission is not committed.
+    /// </summary>
+    /// <remarks>
+    /// It was checked against an environment that held what the open admission had admitted,
+    /// and may name it. Left behind by a withdrawal it would go on being read as checked,
+    /// while the names it uses are free to be declared again as something else.
+    /// </remarks>
+    private void AdmitOrdinary(ConstantInfo info)
+    {
+        if (_openAdmissions != 0)
+        {
+            Admit(info);
+            return;
+        }
+
+        _env.Add(info);
         InvalidateEnvironmentCaches();
     }
 
@@ -635,13 +730,21 @@ public sealed partial class TypeChecker
             NameId name = _admitted[i];
             _env.Withdraw(name);
             _ctorMeta.Remove(name.Value);
+            if ((uint)name.Value < (uint)_ctorDense.Length) _ctorDense[name.Value] = null;
             _recMeta.Remove(name.Value);
+            if ((uint)name.Value < (uint)_recDense.Length) _recDense[name.Value] = null;
             _inductives.Remove(name.Value);
             _structures.Remove(name.Value);
+            if ((uint)name.Value < (uint)_structDense.Length) _structDense[name.Value] = default;
             ForgetBuiltin(name);
         }
 
         _admitted.RemoveRange(mark, _admitted.Count - mark);
+
+        // The walk for what an admission reads skips a term it has been over, on the ground
+        // that every registered constant under it was scheduled then. A name withdrawn here
+        // can be registered again, under a term walked while it was something else.
+        if (_coneWalked is not null) Array.Clear(_coneWalked);
 
         // Every memo may hold an answer that relied on a withdrawn constant, the ones kept from
         // one declaration to the next included: they rest on the environment only growing, and
@@ -656,6 +759,7 @@ public sealed partial class TypeChecker
         EmptyCache(ref _unfoldHits);
         EmptySet(ref _projSeenOnce);
         _proofArgumentMasks.Clear();
+        _valueChecker?.InvalidateEnvironmentCaches();
         DropKeptCaches();
     }
 
@@ -709,17 +813,22 @@ public sealed partial class TypeChecker
             throw new ArgumentException("a family needs one recursor name per member");
 
         // All or nothing: a declaration that fails any check leaves no constant behind.
-        using InductiveAdmission admission = OpenAdmission();
-        int firstAdmitted = _admitted.Count;
-        RecursorMeta[] result = members.Length == 1 && !HasNestedOccurrence(members[0])
-            ? [AddInductiveSingle(members[0], recursorNames[0])]
-            : AddInductiveFamilyCore(members, recursorNames, auxiliaryRecursorName);
+        _classicDepth++;
+        try
+        {
+            using InductiveAdmission admission = OpenAdmission();
+            int firstAdmitted = _admitted.Count;
+            RecursorMeta[] result = members.Length == 1 && !HasNestedOccurrence(members[0])
+                ? [AddInductiveSingle(members[0], recursorNames[0])]
+                : AddInductiveFamilyCore(members, recursorNames, auxiliaryRecursorName);
 
-        // A reserved name is admitted only as the built-in it is reserved for.
-        Builtin? builtin = _reservedNames.Count == 0 ? null : CheckReservedFamily(members, firstAdmitted);
-        admission.Commit();
-        if (builtin is { } admitted) MarkValidated(admitted);
-        return result;
+            // A reserved name is admitted only as the built-in it is reserved for.
+            Builtin? builtin = _reservedNames.Count == 0 ? null : CheckReservedFamily(members, firstAdmitted);
+            admission.Commit();
+            if (builtin is { } admitted) MarkValidated(admitted);
+            return result;
+        }
+        finally { _classicDepth--; }
     }
 
     private RecursorMeta[] AddInductiveFamilyCore(
@@ -734,9 +843,13 @@ public sealed partial class TypeChecker
         CheckNoDuplicateLevelParams(levelParams);
         foreach (InductiveDecl member in members)
         {
+            RefuseFreeVariables(member.Type, null);
             CheckLevelParamsDeclared(levelParams, member.Type);
             foreach (ConstructorDecl ctorDecl in member.Ctors)
+            {
+                RefuseFreeVariables(ctorDecl.Type, null);
                 CheckLevelParamsDeclared(levelParams, ctorDecl.Type);
+            }
         }
         CheckFamilyNamesAreNew(members, recursorNames);
 
@@ -892,7 +1005,7 @@ public sealed partial class TypeChecker
         foreach ((ConstantInfo info, ConstructorMeta meta) in pendingConstructors)
         {
             Admit(info);
-            _ctorMeta[info.Name.Value] = meta;
+            SetCtorMeta(info.Name, meta);
         }
 
         // A family of more than one type eliminates into every universe only when it is
@@ -1017,7 +1130,7 @@ public sealed partial class TypeChecker
             };
             Admit(new ConstantInfo(ConstantKind.Recursor, allRecursorNames[i], recLevels,
                 recType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, recType)));
-            _recMeta[allRecursorNames[i].Value] = rec;
+            SetRecMeta(allRecursorNames[i], rec);
             result[i] = rec;
         }
 
@@ -1259,7 +1372,7 @@ public sealed partial class TypeChecker
                             "the parameters of a nested occurrence may not mention a constructor's own arguments");
 
                 ExprId key = Apply(args.Head, in args, 0, np);
-                if (!context.Auxiliary.ContainsKey(key.Value))
+                if (!TryFindAuxiliary(context, key, out _))
                     AddAuxiliaryMembers(context, container, in args);
                 continue;
             }
@@ -1319,7 +1432,7 @@ public sealed partial class TypeChecker
         {
             FamilyMember member = context.Members[target];
             typeParameters = context.Parameters.Count;
-            if (head != member.Head || args.Count != typeParameters + member.Indices.Count) return -1;
+            if (!_a.SameLeaf(head, member.Head) || args.Count != typeParameters + member.Indices.Count) return -1;
             for (int i = 0; i < typeParameters; i++)
                 if (args[i] != context.Parameters[i].FVar) return -1;
         }
@@ -1329,7 +1442,7 @@ public sealed partial class TypeChecker
                 || args.Count != container.NumParams + container.NumIndices)
                 return -1;
             typeParameters = (int)container.NumParams;
-            if (!context.Auxiliary.TryGetValue(Apply(head, in args, 0, typeParameters).Value, out target))
+            if (!TryFindAuxiliary(context, Apply(head, in args, 0, typeParameters), out target))
                 return -1;
         }
 
@@ -1397,9 +1510,13 @@ public sealed partial class TypeChecker
         int nIndices = (int)decl.NumIndices;
 
         CheckNoDuplicateLevelParams(decl.LevelParams);
+        RefuseFreeVariables(decl.Type, null);
         CheckLevelParamsDeclared(decl.LevelParams, decl.Type);
         foreach (ConstructorDecl ctorDecl in decl.Ctors)
+        {
+            RefuseFreeVariables(ctorDecl.Type, null);
             CheckLevelParamsDeclared(decl.LevelParams, ctorDecl.Type);
+        }
         CheckFamilyNamesAreNew([decl], [recursorName]);
 
         var indLevels = new LevelId[decl.LevelParams.Length];
@@ -1498,7 +1615,7 @@ public sealed partial class TypeChecker
             ConstructorDecl ctor = decl.Ctors[ci];
             Admit(new ConstantInfo(ConstantKind.Constructor, ctor.Name, decl.LevelParams,
                 ctor.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, ctor.Type)));
-            _ctorMeta[ctor.Name.Value] = ctorMetas[ci];
+            SetCtorMeta(ctor.Name, ctorMetas[ci]);
         }
 
         // ---- eliminating universe ----
@@ -1626,7 +1743,7 @@ public sealed partial class TypeChecker
 
         Admit(new ConstantInfo(ConstantKind.Recursor, recursorName, recLevelParams,
             recType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, recType)));
-        _recMeta[recursorName.Value] = recMeta;
+        SetRecMeta(recursorName, recMeta);
 
         return recMeta;
     }
@@ -1697,7 +1814,7 @@ public sealed partial class TypeChecker
         ArgumentNullException.ThrowIfNull(derived);
         if (_runIdle) EndRun();
         ExprId mine = derived.RuleRightHandSides[rule];
-        if (mine == stated)
+        if (_a.StructurallyEqual(mine, stated))
         {
             RulesIdentical++;
             return true;
@@ -1750,11 +1867,28 @@ public sealed partial class TypeChecker
                     pending.Push((_a.ProjExpr(l), _a.ProjExpr(r)));
                     break;
                 default:
-                    return false;
+                    if (!_a.SameLeaf(l, r)) return false;
+                    break;
             }
         }
 
         return true;
+    }
+
+    private bool TryFindAuxiliary(FamilyContext context, ExprId key, out int target)
+    {
+        if (context.Auxiliary.TryGetValue(key.Value, out target))
+            return true;
+        foreach (var kv in context.Auxiliary)
+        {
+            if (_a.StructurallyEqual(new ExprId(kv.Key), key))
+            {
+                target = kv.Value;
+                return true;
+            }
+        }
+        target = -1;
+        return false;
     }
 
     /// <summary>The type of the induction hypothesis accompanying a recursive field.</summary>

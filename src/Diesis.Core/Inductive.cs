@@ -104,8 +104,8 @@ public sealed class RecursorMeta(
 
     /// <summary>
     /// The right-hand side of each of this recursor's computation rules, in the order of
-    /// <see cref="CtorNames"/>, as Lean states them. Derived by the kernel and used only to
-    /// compare with the rules an export states.
+    /// <see cref="CtorNames"/>, as Lean states them. Derived by the kernel. The value kernel
+    /// reduces with them, and the driver compares them with the rules an export states.
     /// </summary>
     public ExprId[] RuleRightHandSides { get; init; } = [];
 

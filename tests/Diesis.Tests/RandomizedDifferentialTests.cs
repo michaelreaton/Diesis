@@ -47,7 +47,7 @@ namespace Diesis.Tests;
 /// written, so <c>DIESIS_DIFFERENTIAL_STEPS=2000000</c> stops a loop and nothing else.
 /// </para>
 /// </remarks>
-public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
+public abstract class RandomizedDifferentialTestsBase(ITestOutputHelper output, ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
     private const ulong DefaultSeed = 0x2026_1213_0D1E_5150UL;
     private const int BatchSize = 64;
@@ -80,12 +80,14 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
     private static long? StepCeiling
         => ReadNumber("DIESIS_DIFFERENTIAL_STEPS") is { } steps ? checked((long)steps) : null;
 
-    private static DiffWorld NewWorld(int runTerms = 0)
+    private static DiffWorld NewWorld(int runTerms, bool useValueChecker)
     {
-        var world = new DiffWorld(runTerms);
+        var world = new DiffWorld(runTerms, useValueChecker);
         StartCounting(world);
         return world;
     }
+
+    private DiffWorld NewWorld(int runTerms = 0) => NewWorld(runTerms, UseValueChecker);
 
     /// <summary>Starts both checkers' step counts afresh, when a ceiling was asked for.</summary>
     private static void StartCounting(DiffWorld world)
@@ -217,7 +219,7 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
 
     // ---- checkers shared by a batch of cases ------------------------------
 
-    private sealed class Worlds(ulong seed, Run run)
+    private sealed class Worlds(ulong seed, Run run, bool useValueChecker)
     {
         private DiffWorld? _world;
         private PoolDecl[] _pool = [];
@@ -246,7 +248,7 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
         /// </summary>
         public DiffWorld Build(int batch, out PoolDecl[] pool, int index)
         {
-            var world = NewWorld();
+            var world = NewWorld(0, useValueChecker);
             var gen = new DiffGen(new DiffRng(DiffRng.Mix(seed, PreludeFamily, (ulong)batch)), []);
             for (int i = 0; i < PreludeDeclarations; i++)
             {
@@ -260,7 +262,7 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
                     + $"the production checker {Verdict(production)} it and the reference {Verdict(reference)} it",
                     ("type", decl.Type.Render()), ("value", decl.Value.Render()));
                 pool = [];
-                return NewWorld();
+                return NewWorld(0, useValueChecker);
             }
 
             pool = [.. gen.Pool];
@@ -915,7 +917,7 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
     {
         Settings settings = Read(cases: 1600);
         var run = new Run(nameof(Well_typed_terms_get_the_same_type_and_the_same_weak_head_normal_form), settings);
-        var worlds = new Worlds(settings.Seed, run);
+        var worlds = new Worlds(settings.Seed, run, UseValueChecker);
 
         for (int index = settings.First; index < settings.First + settings.Count; index++)
         {
@@ -980,7 +982,7 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
     {
         Settings settings = Read(cases: 1700);
         var run = new Run(nameof(Mutated_terms_are_accepted_or_rejected_by_both_checkers_alike), settings);
-        var worlds = new Worlds(settings.Seed, run);
+        var worlds = new Worlds(settings.Seed, run, UseValueChecker);
         DiffMutation[] kinds = Enum.GetValues<DiffMutation>();
 
         for (int index = settings.First; index < settings.First + settings.Count; index++)
@@ -1033,7 +1035,7 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
     {
         Settings settings = Read(cases: 2000);
         var run = new Run(nameof(Definitional_equality_is_decided_by_both_checkers_alike), settings);
-        var worlds = new Worlds(settings.Seed, run);
+        var worlds = new Worlds(settings.Seed, run, UseValueChecker);
 
         for (int index = settings.First; index < settings.First + settings.Count; index++)
         {
@@ -1130,7 +1132,7 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
     {
         Settings settings = Read(cases: 500);
         var run = new Run(nameof(A_let_at_the_head_of_an_application_behaves_as_the_beta_redex_it_abbreviates), settings);
-        var worlds = new Worlds(settings.Seed, run);
+        var worlds = new Worlds(settings.Seed, run, UseValueChecker);
 
         for (int index = settings.First; index < settings.First + settings.Count; index++)
         {
@@ -1195,7 +1197,7 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
             "unmutated declarations are admitted");
     }
 
-    private static void CheckSequence(Run run, int index, PlannedDecl[] plan)
+    private void CheckSequence(Run run, int index, PlannedDecl[] plan)
     {
         // One checker with runs of declarations on and nothing in between.
         var keeping = NewWorld(runTerms: 1 << 20);
@@ -1356,4 +1358,14 @@ public sealed class RandomizedDifferentialTests(ITestOutputHelper output)
                 break;
         }
     }
+}
+
+public sealed class RandomizedDifferentialTests(ITestOutputHelper output, ValueKernelClassGuard guard) : RandomizedDifferentialTestsBase(output, guard)
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class RandomizedDifferentialTests_TermKernel(ITestOutputHelper output, ValueKernelClassGuard guard) : RandomizedDifferentialTestsBase(output, guard)
+{
+    protected override bool UseValueChecker => false;
 }

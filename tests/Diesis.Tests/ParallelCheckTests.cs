@@ -13,8 +13,11 @@ namespace Diesis.Tests;
 /// earlier one, a write reaching shared state, a built-in trusted too early, an admission
 /// that reads a declaration nobody has checked.
 /// </summary>
-public sealed class ParallelCheckTests
+public abstract class ParallelCheckTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
+
+    private Fixture NewFixture() => new(UseValueChecker);
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -23,10 +26,10 @@ public sealed class ParallelCheckTests
         public Env Env { get; } = new();
         public TypeChecker Tc { get; }
 
-        public Fixture()
+        public Fixture(bool useValueChecker)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena) { MotiveUniverse = Names.FromParts("u") };
+            Tc = new TypeChecker(Env, Arena) { MotiveUniverse = Names.FromParts("u"), UseValueChecker = useValueChecker };
         }
 
         public ExprId Type0 => Arena.Sort(Levels.Literal(1));
@@ -75,7 +78,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_fork_accepts_registered_declarations_that_are_valid()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ConstantInfo t = f.Axiom("T", f.Type0);
         ConstantInfo a = f.Axiom("a", f.C("T"));
         ConstantInfo id = f.Def("id", f.Arrow(f.C("T"), f.C("T")),
@@ -90,7 +93,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_fork_rejects_a_registered_declaration_that_is_not_valid()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("T", f.Type0);
         ConstantInfo bad = f.Def("bad", f.C("T"), f.C("T"));
 
@@ -101,7 +104,7 @@ public sealed class ParallelCheckTests
     public void A_declaration_that_names_itself_is_refused()
     {
         // The environment holds `loop` when its own check runs. In file order it does not.
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("T", f.Type0);
         ConstantInfo loop = f.Def("loop", f.C("T"), f.C("loop"));
 
@@ -112,7 +115,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_declaration_that_names_a_later_one_is_refused()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("T", f.Type0);
         f.Axiom("a", f.C("T"));
         ConstantInfo early = f.Def("early", f.C("T"), f.C("late"));
@@ -127,7 +130,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_type_that_names_a_later_declaration_is_refused()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ConstantInfo early = f.Axiom("early", f.C("Later"));
         f.Axiom("Later", f.Type0);
 
@@ -137,7 +140,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_projection_of_a_later_structure_is_refused()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("T", f.Type0);
         f.Axiom("a", f.C("T"));
         ConstantInfo early = f.Def("early", f.C("T"), f.Arena.Proj(f.N("S"), 0, f.C("a")));
@@ -152,7 +155,7 @@ public sealed class ParallelCheckTests
     {
         // The fork checks `user` first and keeps what it learned about `late` across
         // declarations. `early` comes before `late` in the file and still may not name it.
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("T", f.Type0);
         f.Axiom("a", f.C("T"));
         ConstantInfo early = f.Def("early", f.C("T"), f.C("late"));
@@ -172,7 +175,7 @@ public sealed class ParallelCheckTests
         // `mid` is itself not valid: it names `Late`, which comes after it. The check of `user`
         // names only `mid` and `x`, and must still not see `Late`: with it, `mid` would unfold
         // to `A` and `user` would pass; without it, as in file order, `mid` is stuck.
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("A", f.Type0);
         f.Axiom("x", f.C("A"));
         f.Def("mid", f.Type0, f.C("Late"));
@@ -186,7 +189,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void The_same_declarations_in_file_order_pass_once_nothing_is_named_early()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ConstantInfo a = f.Axiom("A", f.Type0);
         ConstantInfo x = f.Axiom("x", f.C("A"));
         ConstantInfo late = f.Def("Late", f.Type0, f.C("A"));
@@ -201,7 +204,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_theorem_whose_type_is_not_a_proposition_is_refused_in_a_fork_too()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("T", f.Type0);
         f.Axiom("a", f.C("T"));
         ConstantInfo thm = f.Tc.Register(ConstantKind.Theorem, f.N("thm"), [], f.C("T"), f.C("a"));
@@ -213,7 +216,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_universe_parameter_that_is_not_declared_is_refused_in_a_fork_too()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         NameId u = f.N("u");
         ConstantInfo bad = f.Tc.Register(
             ConstantKind.Axiom, f.N("bad"), [], f.Arena.Sort(f.Levels.Param(u)), null);
@@ -226,7 +229,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_registered_declaration_is_checked_only_once_it_was_scheduled()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ConstantInfo t = f.Axiom("T", f.Type0);
 
         Assert.Throws<InvalidOperationException>(() => f.Tc.CheckRegistered(t));
@@ -238,7 +241,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void The_checker_that_registered_checks_a_scheduled_declaration_once()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ConstantInfo t = f.Axiom("T", f.Type0);
         ConstantInfo a = f.Axiom("a", f.C("T"));
 
@@ -257,7 +260,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_name_cannot_be_registered_twice_or_after_it_was_admitted()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.CheckHere(f.Axiom("T", f.Type0));
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a"), [], f.C("T"), null);
 
@@ -268,7 +271,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_built_in_cannot_be_registered_unchecked()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         TestBuiltins builtins = TestBuiltins.Reserve(f.Names, f.Arena, f.Tc);
 
         Assert.Throws<InvalidOperationException>(() => f.Tc.Register(
@@ -279,9 +282,9 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_fork_checks_a_constant_of_its_own_environment_only()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("T", f.Type0);
-        var other = new Fixture();
+        var other = NewFixture();
         ConstantInfo foreign = other.Axiom("T", other.Type0);
 
         Assert.Throws<InvalidOperationException>(() => f.Fork().CheckRegistered(foreign));
@@ -290,7 +293,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_checker_is_forked_only_onto_a_fork_of_its_frozen_arena()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("T", f.Type0);
 
         // Not frozen.
@@ -316,7 +319,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_fork_trusts_a_built_in_only_for_declarations_after_it()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         TestBuiltins builtins = TestBuiltins.Reserve(f.Names, f.Arena, f.Tc);
         ConstantInfo before = f.Axiom("T", f.Type0);
         builtins.AddNat();
@@ -339,7 +342,7 @@ public sealed class ParallelCheckTests
     public void A_numeral_before_Nat_is_refused_as_it_is_in_file_order()
     {
         // Both placed before `Nat`: one names it, the other does not name anything.
-        var f = new Fixture();
+        var f = NewFixture();
         TestBuiltins builtins = TestBuiltins.Reserve(f.Names, f.Arena, f.Tc);
         f.Axiom("T", f.Type0);
         ConstantInfo names = f.Def("early", builtins.Nat, f.Arena.NatLit(3));
@@ -356,7 +359,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_fork_stops_when_a_stop_was_requested()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ConstantInfo t = f.Axiom("T", f.Type0);
         var cancellation = new CheckCancellation();
         TypeChecker fork = f.Fork(cancellation);
@@ -372,7 +375,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_frozen_environment_admits_and_withdraws_nothing()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Axiom("T", f.Type0);
         f.Env.Freeze();
 
@@ -387,7 +390,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void Constants_are_ordered_as_they_were_admitted()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ConstantInfo t = f.CheckHere(f.Axiom("T", f.Type0));
         ConstantInfo a = f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a"), [], f.C("T"), null);
         ConstantInfo b = f.Axiom("b", f.C("T"));
@@ -403,7 +406,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_frozen_arena_finds_its_terms_and_makes_none()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId t = f.C("T");
         ExprId tt = f.Arrow(t, t);
         f.Arena.Freeze();
@@ -420,7 +423,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_fork_has_every_term_of_its_arena_under_the_same_id_and_its_own_besides()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId t = f.C("T");
         ExprId tt = f.Arrow(t, t);
         int count = f.Arena.Count;
@@ -449,7 +452,7 @@ public sealed class ParallelCheckTests
     public void Terms_kept_since_a_mark_are_in_the_forks_after_a_freeze()
     {
         // An inductive type's terms are made after the last declaration's mark and kept.
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId t = f.C("T");
         ExprArena.ArenaMark mark = f.Arena.Mark();
         f.Arena.RollbackTo(mark);
@@ -464,7 +467,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_fork_rolls_back_its_own_terms_and_never_the_shared_ones()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId t = f.C("T");
         ExprArena.ArenaMark shared = f.Arena.Mark();
         f.Arena.RollbackTo(shared);
@@ -487,7 +490,7 @@ public sealed class ParallelCheckTests
     public void A_fork_cannot_keep_terms_past_a_mark()
     {
         // Keeping them means entering them in the main table, which is shared.
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId t = f.C("T");
         f.Arena.Freeze();
         ExprArena fork = f.Arena.Fork(f.Levels.Fork());
@@ -500,7 +503,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_fork_is_not_frozen_or_forked_again()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.C("T");
         f.Arena.Freeze();
         ExprArena fork = f.Arena.Fork(f.Levels.Fork());
@@ -528,7 +531,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_fork_takes_the_block_of_one_its_thread_has_finished_with()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId t = f.C("T");
         f.Arena.Freeze();
         ExprArena first = f.Arena.Fork(f.Levels.Fork());
@@ -569,7 +572,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_fork_that_ended_in_the_middle_of_a_declaration_gives_its_block_too()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId t = f.C("T");
         f.Arena.Freeze();
         ExprArena first = f.Arena.Fork(f.Levels.Fork());
@@ -596,7 +599,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_frozen_level_arena_finds_its_levels_and_makes_none()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         LevelId one = f.Levels.Literal(1);
         LevelId u = f.Levels.Param(f.N("u"));
         LevelId max = f.Levels.Max(one, u);
@@ -629,7 +632,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_level_fork_has_every_level_under_the_same_id_and_its_own_besides()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         LevelId one = f.Levels.Literal(1);
         LevelId u = f.Levels.Param(f.N("u"));
         LevelId max = f.Levels.Max(one, u);
@@ -676,7 +679,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_fork_finds_the_universe_lists_and_literals_it_started_with_and_keeps_its_own()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         LevelId one = f.Levels.Literal(1);
         LevelId u = f.Levels.Param(f.N("u"));
         ExprId poly = f.Arena.Const(f.N("c"), [u, one]);
@@ -740,7 +743,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void Substitution_work_counted_on_another_thread_is_added_by_the_one_that_reports()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId t = f.C("T");
         ExprId body = f.Arena.App(f.Arena.BVar(0), f.Arena.BVar(0));
         long[]? captured = null;
@@ -779,7 +782,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void An_inductive_type_is_not_admitted_against_a_declaration_nobody_checked()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ConstantInfo loop = RegisterLoop(f);
         var family = new InductiveDecl(f.N("I"), [], f.C("loop"), 0, 0, []);
         NameId rec = f.Names.FromParts("I", "rec");
@@ -803,7 +806,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_quotient_constant_is_not_admitted_against_a_declaration_nobody_checked()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         RegisterLoop(f);
         var names = new QuotNames(
             Quot: f.N("Quot"),
@@ -822,7 +825,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_built_in_is_not_admitted_against_a_declaration_nobody_checked()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         TestBuiltins builtins = TestBuiltins.Reserve(f.Names, f.Arena, f.Tc);
         RegisterLoop(f);
 
@@ -836,7 +839,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void An_admission_reads_a_registered_declaration_once_it_was_checked()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ConstantInfo t = f.Axiom("T", f.Type0);
         ConstantInfo a = f.Axiom("a", f.C("T"));
 
@@ -861,7 +864,7 @@ public sealed class ParallelCheckTests
     {
         // The refusal comes in the middle of a check. What that check had made is undone as
         // for any other failure, and the same admission passes afterwards.
-        var f = new Fixture();
+        var f = NewFixture();
         ConstantInfo t = f.Axiom("T", f.Type0);
         int terms = f.Arena.Count;
         ExprId type = f.Arrow(f.C("T"), f.C("T"));
@@ -885,7 +888,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void What_a_term_can_read_is_scheduled_once_and_in_file_order()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ConstantInfo t = f.Axiom("T", f.Type0);
         ConstantInfo a = f.Axiom("a", f.C("T"));
         ConstantInfo d0 = f.Def("d0", f.Type0, f.C("T"));
@@ -912,10 +915,38 @@ public sealed class ParallelCheckTests
         Assert.Equal(6, f.Tc.UncheckedCount);
     }
 
+    /// <summary>
+    /// The walk skips a term it has been over, because every registered constant under it was
+    /// scheduled then. A withdrawal frees a name to be registered again under such a term:
+    /// were the term still skipped, the declaration would be left pending, and the next check
+    /// to read it would be refused as reading something unchecked.
+    /// </summary>
+    [Fact]
+    public void A_name_registered_again_after_a_withdrawal_is_scheduled_through_a_term_walked_before()
+    {
+        var f = NewFixture();
+
+        // Something is left pending throughout, or there would be nothing to walk for.
+        ConstantInfo unread = f.Axiom("unread", f.Type0);
+
+        using (f.Tc.OpenAdmission())
+        {
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("T"), [], f.Type0, null);
+            Assert.Empty(f.Tc.ScheduleCone([f.C("T")]));
+        }
+
+        Assert.Null(f.Env.Find(f.N("T")));
+        ConstantInfo t = f.Axiom("T", f.Type0);
+        Assert.Equal([t], f.Tc.ScheduleCone([f.C("T")]));
+        f.Tc.CheckRegistered(t);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a"), [], f.C("T"), null);
+        Assert.Equal([unread], f.Tc.ScheduleRest());
+    }
+
     [Fact]
     public void Scheduling_follows_types_binders_lets_and_the_structures_of_projections()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ConstantInfo t = f.Axiom("T", f.Type0);
         ConstantInfo inType = f.Axiom("inType", f.Type0);
         ConstantInfo inDomain = f.Axiom("inDomain", f.Type0);
@@ -949,7 +980,7 @@ public sealed class ParallelCheckTests
         // The terms of a file are all read before anything is registered, and the walk keeps
         // a record of the ones it has been over. A term newer than that record is walked all
         // the same.
-        var f = new Fixture();
+        var f = NewFixture();
         ConstantInfo t = f.Axiom("T", f.Type0);
         ExprId late = f.Arrow(f.C("T"), f.C("late"));
         ConstantInfo l = f.Axiom("late", f.Type0);
@@ -961,7 +992,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_fork_schedules_and_confirms_nothing()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ConstantInfo t = f.Axiom("T", f.Type0);
         TypeChecker fork = f.Fork();
 
@@ -976,7 +1007,7 @@ public sealed class ParallelCheckTests
         // `early` names `X` before `X` is declared, so `early` is not valid. The walk went
         // over the term `X` then, when it named nothing, and does not go over it again: `g`,
         // which is valid, is scheduled without `X`.
-        var f = new Fixture();
+        var f = NewFixture();
         ConstantInfo early = f.Def("early", f.Type0, f.C("X"));
         Assert.Equal([early], f.Tc.ScheduleCone([f.C("early")]));
         ConstantInfo x = f.Axiom("X", f.Type0);
@@ -996,7 +1027,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void A_fork_may_read_a_scheduled_declaration_and_the_checker_that_admits_may_not()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ConstantInfo t = f.Axiom("T", f.Type0);
         ConstantInfo a = f.Axiom("a", f.C("T"));
         Assert.Equal([t, a], f.Tc.ScheduleRest());
@@ -1018,7 +1049,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void Checks_are_confirmed_for_scheduled_declarations_once_the_forks_are_done()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ConstantInfo t = f.Axiom("T", f.Type0);
         ConstantInfo a = f.Axiom("a", f.C("T"));
         Assert.Equal([t], f.Tc.ScheduleCone([f.C("T")]));
@@ -1033,7 +1064,9 @@ public sealed class ParallelCheckTests
 
         // Not for a declaration that was never scheduled, nor for one of another checker.
         Assert.Throws<InvalidOperationException>(() => f.Tc.ConfirmChecked([a]));
-        Assert.Throws<InvalidOperationException>(() => f.Tc.ConfirmChecked([new Fixture().Axiom("T", f.Type0)]));
+        var other = NewFixture();
+        ConstantInfo ofAnother = other.Axiom("T", other.Type0);
+        Assert.Throws<InvalidOperationException>(() => f.Tc.ConfirmChecked([ofAnother]));
         Assert.Equal(2, f.Tc.UncheckedCount);
 
         f.Tc.ConfirmChecked([t]);
@@ -1049,7 +1082,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void The_checker_that_admits_checks_a_declaration_as_of_its_place_and_sees_everything_after()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         TestBuiltins builtins = TestBuiltins.Reserve(f.Names, f.Arena, f.Tc);
         ConstantInfo t = f.Axiom("T", f.Type0);
         ConstantInfo silent = f.Def("silent", f.C("T"), f.Arena.NatLit(3));
@@ -1082,7 +1115,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void The_checker_that_admits_checks_nothing_while_forks_are_in_use()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ConstantInfo t = f.Axiom("T", f.Type0);
         f.Fork();
 
@@ -1095,7 +1128,7 @@ public sealed class ParallelCheckTests
     {
         // Register, check on forks, admit an inductive type that reads what was checked,
         // register more that names the type, check on new forks.
-        var f = new Fixture();
+        var f = NewFixture();
         ConstantInfo t = f.Axiom("T", f.Type0);
         ConstantInfo a = f.Axiom("a", f.C("T"));
         ConstantInfo unread = f.Def("unread", f.C("T"), f.C("a"));
@@ -1145,7 +1178,7 @@ public sealed class ParallelCheckTests
     public void Forks_on_several_threads_check_every_declaration_once_and_agree()
     {
         // A chain in which every definition unfolds through all the ones before it.
-        var f = new Fixture();
+        var f = NewFixture();
         var registered = new List<ConstantInfo>
         {
             f.Axiom("T", f.Type0),
@@ -1221,7 +1254,8 @@ public sealed class ParallelCheckTests
     [Fact]
     public void Fork_run_continues_in_strictly_increasing_order_and_rolls_back_on_FinishFork()
     {
-        var f = new Fixture();
+        var f = NewFixture();
+        f.Tc.UseValueChecker = false;
         f.Tc.ForkRunTerms = 10_000;
         ConstantInfo t = f.Axiom("T", f.Type0);
         ConstantInfo a = f.Axiom("a", f.C("T"));
@@ -1255,7 +1289,7 @@ public sealed class ParallelCheckTests
         // `user` is after `Late`, so checking `user` establishes `mid == A` in both term memos and
         // kept caches. `early` is before `Late`, so `mid` must stay stuck when `early` is checked
         // afterwards on the same fork.
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.ForkRunTerms = 10_000;
         f.Axiom("A", f.Type0);
         f.Axiom("x", f.C("A"));
@@ -1276,7 +1310,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void Fork_run_breaks_across_builtin_validation_boundary()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.ForkRunTerms = 10_000;
         TestBuiltins builtins = TestBuiltins.Reserve(f.Names, f.Arena, f.Tc);
         ConstantInfo before = f.Axiom("T", f.Type0);
@@ -1295,7 +1329,8 @@ public sealed class ParallelCheckTests
     [Fact]
     public void Fork_run_rolls_back_and_clears_caches_on_failed_declaration()
     {
-        var f = new Fixture();
+        var f = NewFixture();
+        f.Tc.UseValueChecker = false;
         f.Tc.ForkRunTerms = 10_000;
         f.Axiom("T", f.Type0);
         f.Axiom("a", f.C("T"));
@@ -1328,7 +1363,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void Fork_reuses_empty_storage_from_spent_fork_without_leaking_caches()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.ForkRunTerms = 10_000;
         f.Axiom("A", f.Type0);
         f.Axiom("x", f.C("A"));
@@ -1368,7 +1403,7 @@ public sealed class ParallelCheckTests
     [Fact]
     public void Fork_run_resets_early_argument_allowance_for_each_declaration()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.ForkRunTerms = 10_000;
         f.Tc.EarlyArgumentSteps = 2;
         f.Axiom("T", f.Type0);
@@ -1402,4 +1437,14 @@ public sealed class ParallelCheckTests
         Assert.True(checksAfterD1 >= 1);
         Assert.True(checksAfterD2 > checksAfterD1);
     }
+}
+
+public sealed class ParallelCheckTests(ValueKernelClassGuard guard) : ParallelCheckTestsBase(guard)
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class ParallelCheckTests_TermKernel(ValueKernelClassGuard guard) : ParallelCheckTestsBase(guard)
+{
+    protected override bool UseValueChecker => false;
 }

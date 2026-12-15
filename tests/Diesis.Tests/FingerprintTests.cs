@@ -13,16 +13,26 @@ namespace Diesis.Tests;
 /// Declaration and statement fingerprints: equal for the same declarations however an export
 /// numbers them, different for every change the kernel's answer can depend on.
 /// </summary>
-public sealed class FingerprintTests : IDisposable
+public abstract class FingerprintTestsBase : IDisposable
 {
+    protected abstract bool InternLoadedNodes { get; }
+
     private readonly string _dir = Directory.CreateTempSubdirectory("diesis-fp-").FullName;
 
-    public void Dispose() => Directory.Delete(_dir, recursive: true);
+    public void Dispose()
+    {
+        Directory.Delete(_dir, recursive: true);
+        GC.SuppressFinalize(this);
+    }
 
     /// <summary>Every name's declaration fingerprint and every declaration's statement fingerprint, in file order.</summary>
-    private static (Dictionary<string, Fingerprint> Declaration, Dictionary<string, Fingerprint> Statement) Fingerprints(string path)
+    private (Dictionary<string, Fingerprint> Declaration, Dictionary<string, Fingerprint> Statement) Fingerprints(string path)
     {
-        ExportFile file = ExportReader.ReadFile(path, new ExportReaderOptions { RequireSequentialIndices = false });
+        ExportFile file = ExportReader.ReadFile(path, new ExportReaderOptions
+        {
+            RequireSequentialIndices = false,
+            InternLoadedNodes = InternLoadedNodes,
+        });
         var fp = new Fingerprinter(file);
         var declaration = new Dictionary<string, Fingerprint>(StringComparer.Ordinal);
         var statement = new Dictionary<string, Fingerprint>(StringComparer.Ordinal);
@@ -60,8 +70,9 @@ public sealed class FingerprintTests : IDisposable
     private (Dictionary<string, Fingerprint> Declaration, Dictionary<string, Fingerprint> Statement) Fingerprints(ExportText export)
         => Fingerprints(export.Write(_dir, Guid.NewGuid().ToString("N") + ".ndjson"));
 
-    private static readonly (Dictionary<string, Fingerprint> Declaration, Dictionary<string, Fingerprint> Statement) A =
-        Fingerprints(ExportText.FixturePath("gate-a.ndjson"));
+    private (Dictionary<string, Fingerprint> Declaration, Dictionary<string, Fingerprint> Statement) A =>
+        _a ??= Fingerprints(ExportText.FixturePath("gate-a.ndjson"));
+    private (Dictionary<string, Fingerprint> Declaration, Dictionary<string, Fingerprint> Statement)? _a;
 
     /// <summary>
     /// The two fixtures are lean4export's closures of the same six theorems asked for in opposite
@@ -250,7 +261,11 @@ public sealed class FingerprintTests : IDisposable
     [Fact]
     public void A_reference_to_a_name_not_yet_declared_never_matches_a_resolved_one()
     {
-        ExportFile file = ExportReader.ReadFile(StringFile("1"), new ExportReaderOptions { RequireSequentialIndices = false });
+        ExportFile file = ExportReader.ReadFile(StringFile("1"), new ExportReaderOptions
+        {
+            RequireSequentialIndices = false,
+            InternLoadedNodes = InternLoadedNodes,
+        });
         var fp = new Fingerprinter(file);
         ExportedDeclaration s = file.Declarations.Single(d => file.Names.Format(d.Name) == "s");
         Fingerprint unresolved = fp.OfDeclaration(s);
@@ -259,4 +274,14 @@ public sealed class FingerprintTests : IDisposable
 
         Assert.NotEqual(unresolved, fp.OfDeclaration(s));
     }
+}
+
+public sealed class FingerprintTests : FingerprintTestsBase
+{
+    protected override bool InternLoadedNodes => false;
+}
+
+public sealed class FingerprintTests_InternedLoad : FingerprintTestsBase
+{
+    protected override bool InternLoadedNodes => true;
 }

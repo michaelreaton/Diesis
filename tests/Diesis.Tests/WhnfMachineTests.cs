@@ -24,7 +24,7 @@ public sealed class WhnfMachineTests
         public Fixture()
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena) { MotiveUniverse = Names.FromParts("u") };
+            Tc = new TypeChecker(Env, Arena) { MotiveUniverse = Names.FromParts("u"), UseValueChecker = false };
         }
 
         public NameId N(string s) => Names.FromParts(s);
@@ -407,7 +407,7 @@ public sealed class WhnfMachineTests
     [Fact]
     public void Projected_nat_op_does_not_unfold_before_accelerated_arithmetic()
     {
-        LeanCorePrelude prelude = LeanCorePrelude.Load();
+        LeanCorePrelude prelude = LeanCorePrelude.Load(useValueChecker: false);
         TypeChecker tc = prelude.Tc;
         ExprArena a = prelude.Arena;
 

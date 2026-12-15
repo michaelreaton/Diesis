@@ -16,8 +16,10 @@ namespace Diesis.Tests;
 ///
 /// Each group below states which of the six criteria it is built around.
 /// </remarks>
-public sealed class CalibrationDefEqTests
+public abstract class CalibrationDefEqTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
+    private Fixture NewFixture() => new(UseValueChecker);
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -26,10 +28,10 @@ public sealed class CalibrationDefEqTests
         public Env Env { get; } = new();
         public TypeChecker Tc { get; }
 
-        public Fixture()
+        public Fixture(bool useValueChecker)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena);
+            Tc = new TypeChecker(Env, Arena) { UseValueChecker = useValueChecker };
             Tc.MotiveUniverse = Names.FromParts("u");
         }
 
@@ -90,7 +92,7 @@ public sealed class CalibrationDefEqTests
     [MemberData(nameof(SingletonSorts))]
     public void Irrelevance_follows_the_sort_not_the_shape(int universe, bool interchangeable)
     {
-        var f = new Fixture();
+        var f = NewFixture();
 
         // Two constructors, so the field type genuinely has distinguishable inhabitants. The
         // second draft of this case used a fieldless singleton here and still failed: all its
@@ -138,7 +140,7 @@ public sealed class CalibrationDefEqTests
     [InlineData(3)]
     public void A_fieldless_single_constructor_type_has_one_inhabitant_in_every_sort(int universe)
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId sort = universe == 0 ? f.Prop : f.Type(universe);
         f.Singleton("S", sort);
 
@@ -157,7 +159,7 @@ public sealed class CalibrationDefEqTests
     [Fact]
     public void Proofs_of_different_propositions_are_not_interchangeable()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Singleton("P", f.Prop);
         f.Singleton("Q", f.Prop);
 
@@ -185,7 +187,7 @@ public sealed class CalibrationDefEqTests
     [InlineData(2, 5)]
     public void Imax_collapses_exactly_when_its_right_argument_is_zero(int u, int v)
     {
-        var f = new Fixture();
+        var f = NewFixture();
         LevelId lu = f.Levels.Literal(u);
         LevelId lv = f.Levels.Literal(v);
         LevelId imax = f.Levels.IMax(lu, lv);
@@ -215,7 +217,7 @@ public sealed class CalibrationDefEqTests
     [Fact]
     public void Imax_over_a_parameter_does_not_collapse()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         LevelId u = f.Levels.Param(f.N("u"));
         LevelId imax = f.Levels.Normalize(f.Levels.IMax(f.Levels.Literal(3), u));
 
@@ -249,7 +251,7 @@ public sealed class CalibrationDefEqTests
     [MemberData(nameof(StringsByCodePoint))]
     public void String_literals_round_trip_by_code_point(string value, int codePoints)
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId lit = f.Arena.StrLit(value);
 
         Assert.Equal(value, f.Arena.Literal(lit).Str);
@@ -281,7 +283,7 @@ public sealed class CalibrationDefEqTests
     [InlineData("340282366920938463463374607431768211456")]
     public void Numerals_round_trip_across_the_word_boundary(string decimalValue)
     {
-        var f = new Fixture();
+        var f = NewFixture();
         var value = System.Numerics.BigInteger.Parse(decimalValue, CultureInfo.InvariantCulture);
 
         ExprId lit = f.Arena.NatLit(value);
@@ -293,3 +295,6 @@ public sealed class CalibrationDefEqTests
         Assert.NotEqual(lit, f.Arena.NatLit(value + 1));
     }
 }
+
+public sealed class CalibrationDefEqTests(ValueKernelClassGuard guard) : CalibrationDefEqTestsBase(guard) { protected override bool UseValueChecker => true; }
+public sealed class CalibrationDefEqTestsClassic(ValueKernelClassGuard guard) : CalibrationDefEqTestsBase(guard) { protected override bool UseValueChecker => false; }

@@ -13,8 +13,11 @@ namespace Diesis.Tests;
 /// kernel computes with a built-in only once it has been admitted that way. These cases go
 /// through the kernel's API; <see cref="BuiltinExportTests"/> runs whole files through the driver.
 /// </remarks>
-public sealed class BuiltinValidationTests
+public abstract class BuiltinValidationTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
+
+    private Fixture NewFixture() => new(UseValueChecker);
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -24,10 +27,10 @@ public sealed class BuiltinValidationTests
         public TypeChecker Tc { get; }
         public TestBuiltins B { get; }
 
-        public Fixture()
+        public Fixture(bool useValueChecker)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena);
+            Tc = new TypeChecker(Env, Arena) { UseValueChecker = useValueChecker };
             Tc.MotiveUniverse = Names.FromParts("u");
             B = TestBuiltins.Reserve(Names, Arena, Tc);
         }
@@ -76,7 +79,7 @@ public sealed class BuiltinValidationTests
     [Fact]
     public void A_numeral_has_a_type_only_once_Nat_is_admitted()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         Assert.False(f.NumeralsHaveAType());
         Assert.Throws<TypeCheckException>(() => f.Tc.Infer(f.Arena.StrLit("x")));
 
@@ -92,7 +95,7 @@ public sealed class BuiltinValidationTests
     [Fact]
     public void The_reference_checker_gives_a_numeral_no_type_until_Nat_is_admitted()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         var reference = new RefChecker(f.Env, f.Arena, f.Tc);
         Assert.ThrowsAny<Exception>(() => reference.Infer(f.Arena.NatLit(3UL)));
 
@@ -104,7 +107,7 @@ public sealed class BuiltinValidationTests
     [Fact]
     public void Lean_s_own_declarations_make_every_built_in_trusted()
     {
-        LeanCorePrelude lean = LeanCorePrelude.Load();
+        LeanCorePrelude lean = LeanCorePrelude.Load(UseValueChecker);
 
         Assert.Equal((24, 24), lean.Tc.BuiltinCounts);
         Assert.Equal(lean.C("Nat"), lean.Tc.Infer(lean.Arena.NatLit(3UL)));
@@ -124,7 +127,7 @@ public sealed class BuiltinValidationTests
     [MemberData(nameof(NatShapes))]
     public void A_Nat_that_is_not_Lean_s_is_rejected(string shape)
     {
-        var f = new Fixture();
+        var f = NewFixture();
         NameId nat = f.B.Names.Nat, zero = f.B.Names.NatZero, succ = f.B.Names.NatSucc;
         ExprId self = f.C(nat);
         ExprId arrow = f.B.Arrow(self, self);
@@ -190,7 +193,7 @@ public sealed class BuiltinValidationTests
     [Fact]
     public void Another_type_cannot_declare_a_constructor_named_Nat_zero()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         NameId other = f.N("Other");
 
         AssertNotTheBuiltin(() => f.Inductive(other, f.Type0, (f.B.Names.NatZero, f.C(other))));
@@ -201,7 +204,7 @@ public sealed class BuiltinValidationTests
     [Fact]
     public void A_Bool_with_its_constructors_swapped_is_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         NameId boolean = f.B.Names.Bool;
 
         AssertNotTheBuiltin(() => f.Inductive(boolean, f.Type0,
@@ -216,7 +219,7 @@ public sealed class BuiltinValidationTests
     [Fact]
     public void A_withdrawn_Nat_is_no_longer_trusted()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         using (f.Tc.OpenAdmission())
         {
             f.B.AddNat();
@@ -236,7 +239,7 @@ public sealed class BuiltinValidationTests
     [InlineData(ConstantKind.Opaque)]
     public void An_operation_that_is_not_a_definition_is_rejected(ConstantKind kind)
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.B.AddNat();
         ExprId add = f.B.AddValue;
 
@@ -249,7 +252,7 @@ public sealed class BuiltinValidationTests
     [Fact]
     public void An_operation_declared_before_Nat_is_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         NameId nat = f.N("N");
         f.Inductive(nat, f.Type0, (f.N("N", "zero"), f.C(nat)), (f.N("N", "succ"), f.B.Arrow(f.C(nat), f.C(nat))));
         ExprId binary = f.B.Arrow(f.C(nat), f.B.Arrow(f.C(nat), f.C(nat)));
@@ -261,7 +264,7 @@ public sealed class BuiltinValidationTests
     [Fact]
     public void An_operation_declared_before_the_one_its_equations_use_is_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.B.AddNat();
 
         // A multiplication that is right, by an addition of its own. Nat.mul's equations are
@@ -279,7 +282,7 @@ public sealed class BuiltinValidationTests
     [Fact]
     public void An_operation_with_a_universe_parameter_is_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.B.AddNat();
 
         AssertNotTheBuiltin(() => f.Tc.AddDeclaration(ConstantKind.Definition, f.B.Names.NatAdd, [f.N("v")],
@@ -293,7 +296,7 @@ public sealed class BuiltinValidationTests
     [Fact]
     public void A_built_in_declared_twice_keeps_its_first_declaration()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.B.AddNat().AddAdd();
 
         Assert.ThrowsAny<Exception>(() => f.Tc.AddDeclaration(ConstantKind.Definition, f.B.Names.NatAdd, [],
@@ -312,7 +315,7 @@ public sealed class BuiltinValidationTests
     [Fact]
     public void Names_that_only_look_like_a_built_in_are_ordinary_constants()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.B.AddNat();
         NameId oneComponent = f.Names.Str(NameId.Anonymous, "Nat.add");
         NameId nested = f.N("Foo", "Nat", "add");
@@ -336,7 +339,7 @@ public sealed class BuiltinValidationTests
     [Fact]
     public void An_annotation_that_is_not_the_identity_is_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         NameId u = f.N("u");
         ExprId sortU = f.Arena.Sort(f.Levels.Param(u));
 
@@ -363,7 +366,7 @@ public sealed class BuiltinValidationTests
         var names = new NameTable();
         var levels = new LevelArena();
         var arena = new ExprArena(levels);
-        var tc = new TypeChecker(new Env(), arena);
+        var tc = new TypeChecker(new Env(), arena) { UseValueChecker = UseValueChecker };
         tc.AddDeclaration(ConstantKind.Axiom, names.FromParts("Nat"), [], arena.Sort(levels.Literal(1)), null);
 
         Assert.Throws<InvalidOperationException>(() => TestBuiltins.Reserve(names, arena, tc));
@@ -373,8 +376,18 @@ public sealed class BuiltinValidationTests
     [Fact]
     public void The_built_ins_are_reserved_once()
     {
-        var f = new Fixture();
+        var f = NewFixture();
 
         Assert.Throws<InvalidOperationException>(() => f.Tc.ReserveBuiltins(f.B.Names));
     }
+}
+
+public sealed class BuiltinValidationTests(ValueKernelClassGuard guard) : BuiltinValidationTestsBase(guard)
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class BuiltinValidationTests_TermKernel(ValueKernelClassGuard guard) : BuiltinValidationTestsBase(guard)
+{
+    protected override bool UseValueChecker => false;
 }

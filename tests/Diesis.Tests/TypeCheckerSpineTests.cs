@@ -16,7 +16,7 @@ public sealed class TypeCheckerSpineTests
         public Fixture()
         {
             Arena = new ExprArena(Levels);
-            Checker = new TypeChecker(new Env(), Arena);
+            Checker = new TypeChecker(new Env(), Arena) { UseValueChecker = false };
         }
 
         public NameId N(string text) => Names.FromParts(text);

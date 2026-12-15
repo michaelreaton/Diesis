@@ -20,7 +20,7 @@ public sealed class UnfoldCacheTests
         public Fixture(bool unfoldCache = true)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena) { UseConstLevelCache = unfoldCache };
+            Tc = new TypeChecker(Env, Arena) { UseConstLevelCache = unfoldCache, UseValueChecker = false };
         }
 
         public NameId N(string s) => Names.FromParts(s);
@@ -134,6 +134,7 @@ public sealed class UnfoldCacheTests
     public void A_kept_constant_type_does_not_outlive_a_rollback_below_it()
     {
         var f = new Fixture();
+        f.Tc.UseValueChecker = false;
         ExprArena a = f.Arena;
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("c"), [f.N("u")], a.Sort(f.Levels.Param(f.N("u"))), null);
 

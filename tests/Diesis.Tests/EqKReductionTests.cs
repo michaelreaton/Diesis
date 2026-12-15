@@ -13,8 +13,11 @@ namespace Diesis.Tests;
 /// not literally written as <c>Eq.refl</c>. Building Eq from scratch here makes that one
 /// question testable in milliseconds instead of by re-checking three thousand declarations.
 /// </remarks>
-public sealed class EqKReductionTests
+public abstract class EqKReductionTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
+
+    private Fixture NewFixture() => new(UseValueChecker);
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -23,10 +26,10 @@ public sealed class EqKReductionTests
         public Env Env { get; } = new();
         public TypeChecker Tc { get; }
 
-        public Fixture()
+        public Fixture(bool useValueChecker)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena);
+            Tc = new TypeChecker(Env, Arena) { UseValueChecker = useValueChecker };
         }
 
         public NameId N(string s) => Names.FromParts(s);
@@ -66,7 +69,7 @@ public sealed class EqKReductionTests
     [Fact]
     public void Eq_is_a_subsingleton_and_its_recursor_is_K_like()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         RecursorMeta rec = AddEq(f);
 
         Assert.True(rec.IsK, "Eq has one field-free constructor in Prop, so its recursor is K-like");
@@ -79,7 +82,7 @@ public sealed class EqKReductionTests
     [Fact]
     public void The_eliminator_reduces_on_a_literal_refl()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         AddEq(f);
         ExprArena a = f.Arena;
 
@@ -119,7 +122,7 @@ public sealed class EqKReductionTests
     [Fact]
     public void The_eliminator_reduces_on_an_opaque_proof()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         AddEq(f);
         ExprArena a = f.Arena;
 
@@ -160,7 +163,7 @@ public sealed class EqKReductionTests
     [Fact]
     public void Cast_along_a_reflexive_equation_is_the_identity()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         AddEq(f);
         ExprArena a = f.Arena;
 
@@ -215,7 +218,7 @@ public sealed class EqKReductionTests
         // K is only sound when the type forces the two sides equal. A proof of `x = y` for
         // genuinely distinct x and y must not be treated as reflexivity, or the eliminator
         // would compute a value at the wrong index.
-        var f = new Fixture();
+        var f = NewFixture();
         AddEq(f);
         ExprArena a = f.Arena;
 
@@ -256,7 +259,7 @@ public sealed class EqKReductionTests
     [Fact]
     public void K_is_applied_before_the_major_premise_is_normalised()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         AddEq(f);
         ExprArena a = f.Arena;
 
@@ -293,4 +296,14 @@ public sealed class EqKReductionTests
         f.Tc.ResetFuel(200_000);
         Assert.Equal(f.C("m"), f.Tc.Whnf(applied));
     }
+}
+
+public sealed class EqKReductionTests(ValueKernelClassGuard guard) : EqKReductionTestsBase(guard)
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class EqKReductionTests_TermKernel(ValueKernelClassGuard guard) : EqKReductionTestsBase(guard)
+{
+    protected override bool UseValueChecker => false;
 }

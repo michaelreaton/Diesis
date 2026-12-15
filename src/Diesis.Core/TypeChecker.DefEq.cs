@@ -153,7 +153,7 @@ public sealed partial class TypeChecker
     private bool SameDefinitionApplied(ExprId t, ExprId s)
     {
         if (_a.Kind(t) != ExprKind.App || _a.Kind(s) != ExprKind.App) return false;
-        if (_a.AppHead(t) != _a.AppHead(s)) return false;
+        if (!_a.SameLeaf(_a.AppHead(t), _a.AppHead(s))) return false;
         if (DeltaTarget(t) is null) return false;
 
         while (_a.Kind(t) == ExprKind.App && _a.Kind(s) == ExprKind.App)

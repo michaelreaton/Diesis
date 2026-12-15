@@ -54,12 +54,18 @@ public sealed partial class TypeChecker
     /// <summary>Whether this checker is a fork, which checks registered declarations only.</summary>
     private readonly bool _isFork;
 
+    /// <summary>Whether this checker is a fork: it reads a frozen environment and arena.</summary>
+    internal bool IsFork => _isFork;
+
     /// <summary>For a fork, which freeze of the environment it was made in (<see cref="Env.Freezes"/>),
     /// or -1 once its empty storage has been given to a later fork.</summary>
     private long _forkedInFreeze;
 
     /// <summary>Whether a fork has given up its empty storage to a later fork and may no longer be used.</summary>
     private bool _spent;
+
+    /// <summary>For a fork, the checker it was forked from.</summary>
+    private readonly TypeChecker? _forkOf;
 
     /// <summary>Order and trusted-builtin mask of the last accepted declaration checked by this fork.</summary>
     private int _lastForkOrder = -1;
@@ -172,11 +178,11 @@ public sealed partial class TypeChecker
         if (changed) RefreshTrustedBuiltins();
     }
 
-    private uint BuiltinsMaskAsOf(int order)
+    internal uint BuiltinsMaskAsOf(int order)
     {
         uint mask = 0;
         for (int b = 0; b < BuiltinCount; b++)
-            if (_validatedAt[b] <= order) mask |= 1u << b;
+            if (_validatedAt[b] != int.MaxValue && _validatedAt[b] <= order) mask |= 1u << b;
         return mask;
     }
 
@@ -187,6 +193,7 @@ public sealed partial class TypeChecker
     public void FinishFork()
     {
         if (_isFork && _runIdle) EndRun();
+        _valueChecker?.TrimIfOversized();
     }
     /// <see cref="CheckRegistered"/> to check later, on any thread.
     /// </summary>
@@ -212,8 +219,14 @@ public sealed partial class TypeChecker
                 "Only definitions, theorems, opaque constants and axioms can be registered for a later check.");
         if (IsReservedName(name))
             throw new InvalidOperationException($"Name #{name.Value} is a built-in's and must be checked as it is admitted.");
+        if (_openAdmissions != 0)
+            throw new InvalidOperationException("A declaration is registered for a later check only between admissions.");
         if (_env.Contains(name))
             throw new TypeCheckException($"Constant #{name.Value} is already declared.");
+
+        // Refused here and not at its check: from here on another thread's check may read the
+        // declaration, and unfold it, before its own check has run.
+        RefuseFreeVariables(type, value);
 
         uint height = HeightFor(kind, reducibility, type, value, hintHeight);
         var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
@@ -221,7 +234,8 @@ public sealed partial class TypeChecker
         InvalidateEnvironmentCaches();
 
         // The terms of the file are all older than this, and none of them is ever rolled
-        // back: the walk for what an admission reads remembers the ones it has been over.
+        // back: the walk for what an admission reads remembers the ones it has been over,
+        // until a withdrawal from the environment makes it forget them.
         _coneWalked ??= new ulong[((long)_a.Count + 63) / 64];
 
         if (_checkState is null || info.Order >= _checkState.Length)
@@ -240,7 +254,7 @@ public sealed partial class TypeChecker
     private int _registeredScheduledUpTo;
 
     /// <summary>For each term of the file, by id, whether <see cref="ScheduleCone"/> has
-    /// been over it.</summary>
+    /// been over it since the last withdrawal from the environment.</summary>
     private ulong[]? _coneWalked;
 
     /// <summary>
@@ -263,7 +277,8 @@ public sealed partial class TypeChecker
     /// A term of the file is walked once in the whole run. When it was walked, every
     /// registered constant under it was scheduled, and it is checked before the caller goes
     /// on; a constant that was not yet declared then can only be named by a declaration that
-    /// is not valid.
+    /// is not valid. A withdrawal from the environment frees names to be registered again,
+    /// so after one every term is walked afresh.
     /// </para>
     /// </remarks>
     public List<ConstantInfo> ScheduleCone(ReadOnlySpan<ExprId> roots)
@@ -462,6 +477,54 @@ public sealed partial class TypeChecker
 
     private void CheckRegisteredAsOfItsPlace(ConstantInfo info)
     {
+        if (UseValueChecker)
+        {
+            if (_runIdle) EndRun();
+            ViewAsOf(info.Order);
+            ValueChecker vc = GetValueChecker();
+            long prevFuel = vc.FuelBurned;
+            long prevPi = vc.ProofIrrelevanceChecks;
+            long prevShc = vc.SameHeadArgumentChecks;
+            long prevShe = vc.SameHeadArgumentsEqual;
+            long prevSha = vc.SameHeadArgumentsAbandoned;
+            long prevPnc = vc.ProofArgumentsNotCompared;
+            long prevRuns = vc.RunsOfDeclarations;
+            long prevCont = vc.DeclarationsContinuingARun;
+            ValueCheckerDeclarationsChecked++;
+            if (!_isFork) RecordThreadValueCheckerOperations(1);
+            try
+            {
+                vc.CheckDeclaration(
+                    info.Kind, info.Name, info.LevelParams, info.Type, info.Value,
+                    order: info.Order,
+                    visibleBelow: info.Order,
+                    builtinsMask: BuiltinsMaskAsOf(info.Order),
+                    checkState: _checkState,
+                    readableState: _readableState,
+                    cancellation: _cancellation,
+                    resourceBudget: _resourceBudget,
+                    nat: _nat,
+                    str: _str,
+                    natName: NatName,
+                    stringName: StringName);
+            }
+            finally
+            {
+                _valueTraverseSteps = vc.TraverseStepsThisDeclaration;
+                _lastUsedValueChecker = true;
+                FuelBurned += vc.FuelBurned - prevFuel;
+                ProofIrrelevanceChecks += vc.ProofIrrelevanceChecks - prevPi;
+                SameHeadArgumentChecks += vc.SameHeadArgumentChecks - prevShc;
+                SameHeadArgumentsEqual += vc.SameHeadArgumentsEqual - prevShe;
+                SameHeadArgumentsAbandoned += vc.SameHeadArgumentsAbandoned - prevSha;
+                ProofArgumentsNotCompared += vc.ProofArgumentsNotCompared - prevPnc;
+                RunsOfDeclarations += vc.RunsOfDeclarations - prevRuns;
+                DeclarationsContinuingARun += vc.DeclarationsContinuingARun - prevCont;
+            }
+            RecordAcceptedWork(info.Name);
+            return;
+        }
+
         if (!_isFork)
         {
             ViewAsOf(info.Order);
@@ -477,6 +540,7 @@ public sealed partial class TypeChecker
 
             ExprArena.ArenaMark mark = _a.Mark();
             long aTotal = GC.GetAllocatedBytesForCurrentThread();
+            _classicDepth++;
             try
             {
                 CheckTypeAndValue(info.Kind, info.Name, info.Type, info.Value);
@@ -484,6 +548,7 @@ public sealed partial class TypeChecker
             }
             finally
             {
+                _classicDepth--;
                 long aR = GC.GetAllocatedBytesForCurrentThread();
                 DiscardAllTermCaches();
                 _a.RollbackTo(mark);
@@ -548,6 +613,7 @@ public sealed partial class TypeChecker
 
         bool keep = false;
         long forkAllocTotal = GC.GetAllocatedBytesForCurrentThread();
+        _classicDepth++;
         try
         {
             CheckTypeAndValue(info.Kind, info.Name, info.Type, info.Value);
@@ -558,6 +624,7 @@ public sealed partial class TypeChecker
         }
         finally
         {
+            _classicDepth--;
             _inRun = false;
             long aR = GC.GetAllocatedBytesForCurrentThread();
             if (keep)
@@ -671,9 +738,12 @@ public sealed partial class TypeChecker
                 "A checker with a resource budget cannot be forked: the budget is not shared between threads.");
         if (_openAdmissions != 0)
             throw new InvalidOperationException("A checker cannot be forked while an admission is open.");
-        if (spent is not null && (!spent._isFork || spent._spent))
+        // What is taken from a spent fork is not only empty storage: its value checker comes
+        // with the environment it was made for and with what a session found there. A fork of
+        // another checker would go on answering from that other environment.
+        if (spent is not null && (!spent._isFork || spent._spent || !ReferenceEquals(spent._forkOf, this)))
             throw new ArgumentException(
-                "Only a fork that has not already given up its storage can be reused.",
+                "Only a fork of this checker that has not already given up its storage can be reused.",
                 nameof(spent));
         var fork = new TypeChecker(this, arena, cancellation);
         if (spent is not null) fork.TakeStorageOf(spent);
@@ -754,12 +824,32 @@ public sealed partial class TypeChecker
         _keptEpoch = _a.Epoch;
         _keptTop = 0;
 
+        if (spent._valueChecker is { } spentVc)
+        {
+            spent._valueChecker = null;
+            if (_lv.ReusedForkLevelsFrom(spent._lv))
+            {
+                spentVc.RebindForNextRound(this, _a, _lv);
+                spentVc.SessionValueBudget = ValueSessionBudget;
+                _valueChecker = spentVc;
+            }
+            else
+            {
+                ValueStore reused = spentVc.DetachStore();
+                _valueChecker = new ValueChecker(this, _env, _a, _lv, reused)
+                {
+                    SessionValueBudget = ValueSessionBudget,
+                };
+            }
+        }
+
         spent._spent = true;
         spent._forkedInFreeze = -1;
     }
 
     private TypeChecker(TypeChecker parent, ExprArena arena, CheckCancellation? cancellation)
     {
+        _forkOf = parent;
         _env = parent._env;
         _a = arena;
         _lv = arena.Levels;
@@ -771,8 +861,11 @@ public sealed partial class TypeChecker
         // Shared, and only read while forks are in use: each is written by admissions alone.
         _ctorMeta = parent._ctorMeta;
         _recMeta = parent._recMeta;
+        _ctorDense = parent._ctorDense;
+        _recDense = parent._recDense;
         _inductives = parent._inductives;
         _structures = parent._structures;
+        _structDense = parent._structDense;
         _reservedNames = parent._reservedNames;
         _builtinNames = parent._builtinNames;
         _validatedAt = parent._validatedAt;
@@ -806,6 +899,11 @@ public sealed partial class TypeChecker
         PolyCacheThreshold = parent.PolyCacheThreshold;
         UseScopedLocals = parent.UseScopedLocals;
         ForkRunTerms = parent.ForkRunTerms;
+        UseValueChecker = parent.UseValueChecker;
+        UseClosedBoolMachine = parent.UseClosedBoolMachine;
+        ValueSessionBudget = parent.ForkRunTerms > 0
+            ? Math.Max(1, parent.ForkRunTerms / 8)
+            : (parent.ValueSessionBudget == 0 ? 0 : Math.Max(1, parent.ValueSessionBudget / 8));
     }
 
     /// <summary>
@@ -860,6 +958,9 @@ public sealed partial class TypeChecker
         InferCacheMisses += fork.InferCacheMisses;
         ProofIrrelevanceChecks += fork.ProofIrrelevanceChecks;
         SameHeadArgumentChecks += fork.SameHeadArgumentChecks;
+        ValueCheckerDeclarationsChecked += fork.ValueCheckerDeclarationsChecked;
+        ValueCheckerDirectCalls += fork.ValueCheckerDirectCalls;
+        if (!_isFork) RecordThreadValueCheckerOperations(fork.ValueCheckerOperations);
         SameHeadArgumentsEqual += fork.SameHeadArgumentsEqual;
         SameHeadArgumentsAbandoned += fork.SameHeadArgumentsAbandoned;
         ProofArgumentsNotCompared += fork.ProofArgumentsNotCompared;

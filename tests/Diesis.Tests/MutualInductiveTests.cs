@@ -4,8 +4,11 @@ using Xunit;
 
 namespace Diesis.Tests;
 
-public sealed class MutualInductiveTests
+public abstract class MutualInductiveTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
+
+    private Fixture NewFixture() => new(UseValueChecker);
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -14,10 +17,10 @@ public sealed class MutualInductiveTests
         public Env Env { get; } = new();
         public TypeChecker Tc { get; }
 
-        public Fixture()
+        public Fixture(bool useValueChecker)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena) { MotiveUniverse = Names.FromParts("u") };
+            Tc = new TypeChecker(Env, Arena) { MotiveUniverse = Names.FromParts("u"), UseValueChecker = useValueChecker };
         }
 
         public NameId N(string name) => Names.FromParts(name);
@@ -53,7 +56,7 @@ public sealed class MutualInductiveTests
     [Fact]
     public void Even_odd_generates_shared_motives_and_global_minors()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         RecursorMeta[] recursors = f.AddEvenOdd();
 
         Assert.Equal(2, recursors.Length);
@@ -76,7 +79,7 @@ public sealed class MutualInductiveTests
     [Fact]
     public void Cross_member_iota_uses_the_target_members_recursor()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddEvenOdd();
         ExprArena a = f.Arena;
         ExprId even = f.C("Even");
@@ -110,7 +113,7 @@ public sealed class MutualInductiveTests
     [Fact]
     public void Reference_iota_matches_optimized_cross_member_reduction()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.AddEvenOdd();
         ExprArena a = f.Arena;
         ExprId even = f.C("Even");
@@ -142,7 +145,7 @@ public sealed class MutualInductiveTests
     [Fact]
     public void Contravariant_mutual_member_is_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         var ex = Assert.Throws<InductiveException>(() => f.Tc.AddInductiveFamily(
         [
             new InductiveDecl(f.N("A"), [], f.Type0, 0, 0,
@@ -155,7 +158,7 @@ public sealed class MutualInductiveTests
     [Fact]
     public void Constructor_must_conclude_in_its_declared_member()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         var ex = Assert.Throws<InductiveException>(() => f.Tc.AddInductiveFamily(
         [
             new InductiveDecl(f.N("A"), [], f.Type0, 0, 0,
@@ -168,7 +171,7 @@ public sealed class MutualInductiveTests
     [Fact]
     public void Mutual_members_must_share_parameter_count()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         var ex = Assert.Throws<InductiveException>(() => f.Tc.AddInductiveFamily(
         [
             new InductiveDecl(f.N("A"), [], f.Type0, 0, 0, []),
@@ -181,7 +184,7 @@ public sealed class MutualInductiveTests
     [Fact]
     public void Mutual_members_must_share_parameter_domains()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId aType = f.Arena.Forall(f.N("x"), f.Type0, f.Type0);
         ExprId bType = f.Arena.Forall(f.N("x"), f.Arena.Sort(f.Levels.Literal(2)), f.Type0);
         var ex = Assert.Throws<InductiveException>(() => f.Tc.AddInductiveFamily(
@@ -195,7 +198,7 @@ public sealed class MutualInductiveTests
     [Fact]
     public void Mutual_members_must_share_level_parameter_ordering()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         var ex = Assert.Throws<InductiveException>(() => f.Tc.AddInductiveFamily(
         [
             new InductiveDecl(f.N("A"), [f.N("u")], f.Type0, 0, 0, []),
@@ -207,7 +210,7 @@ public sealed class MutualInductiveTests
     [Fact]
     public void Dependent_index_domains_are_rebased_to_the_shared_parameters()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Bool"), [], f.Type0, null);
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("true"), [], f.C("Bool"), null);
 
@@ -230,7 +233,7 @@ public sealed class MutualInductiveTests
     [Fact]
     public void Mutual_members_with_mixed_result_universes_are_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         var ex = Assert.Throws<InductiveException>(() => f.Tc.AddInductiveFamily(
         [
             new InductiveDecl(f.N("A"), [], f.Arena.Sort(LevelArena.Zero), 0, 0, []),
@@ -242,7 +245,7 @@ public sealed class MutualInductiveTests
     [Fact]
     public void Nested_mutual_occurrence_is_rejected()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Box"), [],
             f.Arena.Forall(f.N("x"), f.Type0, f.Type0), null);
         ExprId boxedA = f.Arena.App(f.C("Box"), f.C("A"));
@@ -254,4 +257,14 @@ public sealed class MutualInductiveTests
         ], [f.Sub("A", "rec"), f.Sub("B", "rec")]));
         Assert.Equal(InductiveErrorCode.NotStrictlyPositive, ex.Code);
     }
+}
+
+public sealed class MutualInductiveTests(ValueKernelClassGuard guard) : MutualInductiveTestsBase(guard)
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class MutualInductiveTests_TermKernel(ValueKernelClassGuard guard) : MutualInductiveTestsBase(guard)
+{
+    protected override bool UseValueChecker => false;
 }

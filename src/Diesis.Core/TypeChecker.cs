@@ -415,9 +415,13 @@ public sealed partial class TypeChecker
     {
         _fuel = fuel;
         _traverseBase = Subst.TraverseSteps;
+        _valueTraverseSteps = 0;
+        _lastUsedValueChecker = false;
     }
 
     private long _traverseBase;
+    private long _valueTraverseSteps;
+    private bool _lastUsedValueChecker;
 
     /// <summary>Traversal node-visits attributable to the declaration being checked.</summary>
     /// <remarks>
@@ -426,7 +430,7 @@ public sealed partial class TypeChecker
     /// orders of magnitude. This exposes the true figure so a work-aware limit can be set from
     /// the measured distribution rather than guessed at.
     /// </remarks>
-    public long TraverseStepsThisDeclaration => Subst.TraverseSteps - _traverseBase;
+    public long TraverseStepsThisDeclaration => _lastUsedValueChecker ? _valueTraverseSteps : Subst.TraverseSteps - _traverseBase;
 
     /// <summary>The most traversal work any single <i>accepted</i> declaration needed.</summary>
     public long MaxTraverseStepsAccepted { get; private set; }
@@ -714,12 +718,78 @@ public sealed partial class TypeChecker
         return false;
     }
 
+    internal int LocalCount => _fvarTypes.Count;
+
+    [ThreadStatic]
+    private static long _threadValueCheckerOps;
+
+    internal static long ThreadValueCheckerOperations => _threadValueCheckerOps;
+
+    internal static void RecordThreadValueCheckerOperations(long delta) => _threadValueCheckerOps += delta;
+
+    internal long EarlyStepsSpent
+    {
+        get => _earlyStepsSpent;
+        set => _earlyStepsSpent = value;
+    }
+
+    private int _classicDepth;
+
+    /// <summary>Declarations checked by <see cref="ValueChecker"/> on this checker.</summary>
+    public long ValueCheckerDeclarationsChecked { get; private set; }
+
+    /// <summary>Direct term-level <see cref="Whnf"/>, <see cref="Infer"/>, and <see cref="IsDefEq"/> calls handled by <see cref="ValueChecker"/>.</summary>
+    public long ValueCheckerDirectCalls { get; private set; }
+
+    /// <summary>Total operations executed by <see cref="ValueChecker"/> (declarations plus direct term calls).</summary>
+    public long ValueCheckerOperations => ValueCheckerDeclarationsChecked + ValueCheckerDirectCalls;
+
     // ---- weak head normal form -------------------------------------------
 
     /// <summary>Reduces to weak head normal form under beta, zeta and delta.</summary>
     public ExprId Whnf(ExprId e)
     {
         if (_runIdle) EndRun();
+        if (UseValueChecker && _classicDepth == 0)
+        {
+            ValueChecker vc = GetValueChecker();
+            long prevFuel = vc.FuelBurned;
+            long prevPi = vc.ProofIrrelevanceChecks;
+            long prevShc = vc.SameHeadArgumentChecks;
+            long prevShe = vc.SameHeadArgumentsEqual;
+            long prevSha = vc.SameHeadArgumentsAbandoned;
+            long prevPnc = vc.ProofArgumentsNotCompared;
+            ValueCheckerDirectCalls++;
+            if (!_isFork) _threadValueCheckerOps++;
+            try
+            {
+                return vc.DirectWhnf(
+                    e,
+                    visibleBelow: _visibleBelow,
+                    builtinsMask: BuiltinsMaskAsOf(_visibleBelow),
+                    checkState: _checkState,
+                    readableState: _readableState,
+                    cancellation: _cancellation,
+                    resourceBudget: _resourceBudget,
+                    nat: _nat,
+                    str: _str,
+                    natName: NatName,
+                    stringName: StringName,
+                    ref _fuel);
+            }
+            finally
+            {
+                _valueTraverseSteps = vc.TraverseStepsThisDeclaration;
+                _lastUsedValueChecker = true;
+                FuelBurned += vc.FuelBurned - prevFuel;
+                ProofIrrelevanceChecks += vc.ProofIrrelevanceChecks - prevPi;
+                SameHeadArgumentChecks += vc.SameHeadArgumentChecks - prevShc;
+                SameHeadArgumentsEqual += vc.SameHeadArgumentsEqual - prevShe;
+                SameHeadArgumentsAbandoned += vc.SameHeadArgumentsAbandoned - prevSha;
+                ProofArgumentsNotCompared += vc.ProofArgumentsNotCompared - prevPnc;
+            }
+        }
+
         if (_whnfCache.TryGetValue(e.Value, out ExprId cached))
         {
             WhnfCacheHits++;
@@ -730,6 +800,7 @@ public sealed partial class TypeChecker
         // major premise, TryProj reduces the structure, TryNatOp reduces the operands, and each
         // calls back in here. The nesting is bounded by the stack (see Burn), and counted only
         // to be reported.
+        _classicDepth++;
         _whnfDepth++;
         if (_whnfDepth > MaxWhnfDepthSeen) MaxWhnfDepthSeen = _whnfDepth;
 
@@ -745,7 +816,11 @@ public sealed partial class TypeChecker
             _whnfCache[start.Value] = result;
             return result;
         }
-        finally { _whnfDepth--; }
+        finally
+        {
+            _whnfDepth--;
+            _classicDepth--;
+        }
     }
 
     private int _whnfDepth;
@@ -1379,6 +1454,46 @@ public sealed partial class TypeChecker
     public ExprId Infer(ExprId e)
     {
         if (_runIdle) EndRun();
+        if (UseValueChecker && _classicDepth == 0)
+        {
+            ValueChecker vc = GetValueChecker();
+            long prevFuel = vc.FuelBurned;
+            long prevPi = vc.ProofIrrelevanceChecks;
+            long prevShc = vc.SameHeadArgumentChecks;
+            long prevShe = vc.SameHeadArgumentsEqual;
+            long prevSha = vc.SameHeadArgumentsAbandoned;
+            long prevPnc = vc.ProofArgumentsNotCompared;
+            ValueCheckerDirectCalls++;
+            if (!_isFork) _threadValueCheckerOps++;
+            try
+            {
+                return vc.DirectInfer(
+                    e,
+                    visibleBelow: _visibleBelow,
+                    builtinsMask: BuiltinsMaskAsOf(_visibleBelow),
+                    checkState: _checkState,
+                    readableState: _readableState,
+                    cancellation: _cancellation,
+                    resourceBudget: _resourceBudget,
+                    nat: _nat,
+                    str: _str,
+                    natName: NatName,
+                    stringName: StringName,
+                    ref _fuel);
+            }
+            finally
+            {
+                _valueTraverseSteps = vc.TraverseStepsThisDeclaration;
+                _lastUsedValueChecker = true;
+                FuelBurned += vc.FuelBurned - prevFuel;
+                ProofIrrelevanceChecks += vc.ProofIrrelevanceChecks - prevPi;
+                SameHeadArgumentChecks += vc.SameHeadArgumentChecks - prevShc;
+                SameHeadArgumentsEqual += vc.SameHeadArgumentsEqual - prevShe;
+                SameHeadArgumentsAbandoned += vc.SameHeadArgumentsAbandoned - prevSha;
+                ProofArgumentsNotCompared += vc.ProofArgumentsNotCompared - prevPnc;
+            }
+        }
+
         if (_inferCache.TryGetValue(e.Value, out ExprId cached))
         {
             InferCacheHits++;
@@ -1387,21 +1502,26 @@ public sealed partial class TypeChecker
 
         if (TryKeptType(e, out ExprId kept)) return kept;
 
-        if (UseInferOnly && _verifiedTerms.Contains(e.Value))
+        _classicDepth++;
+        try
         {
-            ExprId verified = InferOnly(e);
-            PrepareCacheInsert(ref _inferCache, ref _maxInferCacheEntries);
-            _inferCache[e.Value] = verified;
-            RememberKeptType(e, verified);
-            return verified;
-        }
+            if (UseInferOnly && _verifiedTerms.Contains(e.Value))
+            {
+                ExprId verified = InferOnly(e);
+                PrepareCacheInsert(ref _inferCache, ref _maxInferCacheEntries);
+                _inferCache[e.Value] = verified;
+                RememberKeptType(e, verified);
+                return verified;
+            }
 
-        InferCacheMisses++;
-        ExprId result = InferCore(e, inferOnly: false);
-        PrepareCacheInsert(ref _inferCache, ref _maxInferCacheEntries);
-        _inferCache[e.Value] = result;
-        RememberKeptType(e, result);
-        return result;
+            InferCacheMisses++;
+            ExprId result = InferCore(e, inferOnly: false);
+            PrepareCacheInsert(ref _inferCache, ref _maxInferCacheEntries);
+            _inferCache[e.Value] = result;
+            RememberKeptType(e, result);
+            return result;
+        }
+        finally { _classicDepth--; }
     }
 
     /// <summary>
@@ -1707,6 +1827,46 @@ public sealed partial class TypeChecker
     public bool IsDefEq(ExprId x, ExprId y)
     {
         if (_runIdle) EndRun();
+        if (UseValueChecker && _classicDepth == 0)
+        {
+            ValueChecker vc = GetValueChecker();
+            long prevFuel = vc.FuelBurned;
+            long prevPi = vc.ProofIrrelevanceChecks;
+            long prevShc = vc.SameHeadArgumentChecks;
+            long prevShe = vc.SameHeadArgumentsEqual;
+            long prevSha = vc.SameHeadArgumentsAbandoned;
+            long prevPnc = vc.ProofArgumentsNotCompared;
+            ValueCheckerDirectCalls++;
+            if (!_isFork) _threadValueCheckerOps++;
+            try
+            {
+                return vc.DirectIsDefEq(
+                    x,
+                    y,
+                    visibleBelow: _visibleBelow,
+                    builtinsMask: BuiltinsMaskAsOf(_visibleBelow),
+                    checkState: _checkState,
+                    readableState: _readableState,
+                    cancellation: _cancellation,
+                    resourceBudget: _resourceBudget,
+                    nat: _nat,
+                    str: _str,
+                    natName: NatName,
+                    stringName: StringName,
+                    ref _fuel);
+            }
+            finally
+            {
+                _valueTraverseSteps = vc.TraverseStepsThisDeclaration;
+                _lastUsedValueChecker = true;
+                FuelBurned += vc.FuelBurned - prevFuel;
+                ProofIrrelevanceChecks += vc.ProofIrrelevanceChecks - prevPi;
+                SameHeadArgumentChecks += vc.SameHeadArgumentChecks - prevShc;
+                SameHeadArgumentsEqual += vc.SameHeadArgumentsEqual - prevShe;
+                SameHeadArgumentsAbandoned += vc.SameHeadArgumentsAbandoned - prevSha;
+                ProofArgumentsNotCompared += vc.ProofArgumentsNotCompared - prevPnc;
+            }
+        }
 
         // Hash-consing makes this a complete test for structural alpha-equality, and it fires
         // constantly on real terms.
@@ -1732,7 +1892,13 @@ public sealed partial class TypeChecker
 
         DefEqCacheMisses++;
 
-        bool result = IsDefEqCore(x, y);
+        _classicDepth++;
+        bool result;
+        try
+        {
+            result = IsDefEqCore(x, y);
+        }
+        finally { _classicDepth--; }
         if (result || !_eagerReduce)
         {
             PrepareCacheInsert(ref _defEqCache, ref _maxDefEqCacheEntries);
@@ -1898,7 +2064,175 @@ public sealed partial class TypeChecker
     /// The only way anything enters the environment. It re-checks from scratch and never
     /// trusts its caller, including the export reader.
     /// </remarks>
+    private ValueChecker? _valueChecker;
+
+    /// <summary>
+    /// Whether ordinary declarations (axioms, definitions, theorems, opaques) and registered
+    /// parallel checks run through the interned value kernel (<see cref="ValueChecker"/>).
+    /// </summary>
+    public bool UseValueChecker { get; set; } = true;
+
+    /// <summary>
+    /// Session retention budget (in interned values) for <see cref="ValueChecker"/> before
+    /// resetting its session in O(1). A cache sizing policy, not a checking ceiling.
+    /// </summary>
+    public int ValueSessionBudget { get; set; } = ValueChecker.DefaultSessionValueBudget;
+
+    /// <summary>
+    /// Optional value-store capacity bound for tests exercising out-of-budget store exhaustion.
+    /// Zero means <see cref="ValueStore.DefaultMaxValues"/>.
+    /// </summary>
+    internal int ValueStoreMaxValuesForTesting { get; set; }
+
+    /// <summary>
+    /// Whether closed ground Boolean comparisons (<c>t = Bool.true</c> / <c>Bool.false</c>)
+    /// dispatch to the call-by-name Krivine closure stack machine. Exposed internally so every
+    /// reflection test exercises both this path and the pure value-store scratch-compaction path.
+    /// </summary>
+    internal bool UseClosedBoolMachine { get; set; } = true;
+
+    private ValueChecker GetValueChecker()
+    {
+        if (_valueChecker is null)
+            _valueChecker = new ValueChecker(this, _env, _a, _lv, maxValues: ValueStoreMaxValuesForTesting)
+            {
+                SessionValueBudget = ValueSessionBudget,
+                UseClosedBoolMachine = UseClosedBoolMachine,
+            };
+        else
+        {
+            _valueChecker.SessionValueBudget = ValueSessionBudget;
+            _valueChecker.UseClosedBoolMachine = UseClosedBoolMachine;
+        }
+        return _valueChecker;
+    }
+
+    /// <summary>
+    /// Evaluates a closed arena expression <paramref name="expr"/> to weak head normal form using
+    /// the call-by-name Krivine closure stack machine (<see cref="Whnf"/>) and reports whether its
+    /// WHNF is <paramref name="targetConst"/>. Discards all classic term caches before returning;
+    /// the caller owns the surrounding <see cref="ExprArena.ArenaMark"/> rollback.
+    /// </summary>
+    internal bool TryWhnfClosedIsConst(
+        ExprId expr,
+        NameId targetConst,
+        int visibleBelow,
+        ref long fuel,
+        ref long fuelBurned,
+        ref long traverseSteps,
+        long earlyDeadline,
+        ref long earlyStepsSpent,
+        bool eagerReduce,
+        out bool absentRead,
+        out bool earlyAbandoned)
+    {
+        long prevFuel = _fuel;
+        long prevFuelBurned = FuelBurned;
+        long prevTraverseBase = _traverseBase;
+        long prevEarlyDeadline = _earlyDeadline;
+        long prevEarlyStepsSpent = _earlyStepsSpent;
+        bool prevEagerReduce = _eagerReduce;
+        bool prevAbsentRead = _absentRead;
+        int prevVisibleBelow = _visibleBelow;
+        int localsAtEntry = _fvarTypes.Count;
+        uint scopeAtEntry = _scopeTop;
+        long substBefore = Subst.TraverseSteps;
+
+        _fuel = fuel;
+        _traverseBase = substBefore - traverseSteps;
+        _earlyDeadline = earlyDeadline == long.MaxValue
+            ? long.MaxValue
+            : prevFuelBurned + Math.Max(0, earlyDeadline - fuelBurned);
+        _earlyStepsSpent = earlyStepsSpent;
+        _eagerReduce = eagerReduce;
+        _absentRead = false;
+        _visibleBelow = visibleBelow;
+        earlyAbandoned = false;
+        _classicDepth++;
+
+        try
+        {
+            ExprId result = Whnf(expr);
+            return IsConstant(result, targetConst);
+        }
+        catch (EarlyComparisonAbandoned)
+        {
+            earlyAbandoned = true;
+            return false;
+        }
+        finally
+        {
+            _classicDepth--;
+            long deltaBurned = FuelBurned - prevFuelBurned;
+            long deltaSubst = Subst.TraverseSteps - substBefore;
+            fuel = _fuel;
+            fuelBurned += deltaBurned;
+            traverseSteps += deltaSubst + deltaBurned;
+            earlyStepsSpent = _earlyStepsSpent;
+            absentRead = _absentRead;
+
+            // The caller rolls the arena back to its mark, so every memo that can name a term
+            // made here goes. The local context does not: this call is made in the middle of
+            // work that holds terms over the variables already in it (the comparison of a
+            // stated recursor rule opens binders and compares their types through here), and
+            // emptying it would hand their ids to the next binders opened, making two
+            // different variables one. Only what this call added is taken back.
+            DiscardTermCachesKeepingLocals();
+            RestoreLocalContext(localsAtEntry, scopeAtEntry);
+
+            _fuel = prevFuel;
+            FuelBurned = prevFuelBurned;
+            _traverseBase = prevTraverseBase;
+            _earlyDeadline = prevEarlyDeadline;
+            _earlyStepsSpent = prevEarlyStepsSpent;
+            _eagerReduce = prevEagerReduce;
+            _absentRead = prevAbsentRead;
+            _visibleBelow = prevVisibleBelow;
+        }
+    }
+
+    internal ExprId InstantiateLevelsForValueChecker(ExprId e, NameId[] ps, ReadOnlySpan<LevelId> args, ref long fuel)
+    {
+        long prevFuel = _fuel;
+        _fuel = fuel;
+        try
+        {
+            return InstantiateLevelsIn(e, ps, args);
+        }
+        finally
+        {
+            fuel = _fuel;
+            _fuel = prevFuel;
+        }
+    }
+
+    /// <summary>Checks a definition, a theorem, an opaque constant or an axiom and admits it.</summary>
+    /// <remarks>
+    /// No other kind is declared this way. An inductive type, a constructor and a recursor
+    /// exist only as parts of a family that <see cref="AddInductiveFamily"/> has checked, and
+    /// a quotient constant only at the type <see cref="AddQuot"/> requires of it: a bare
+    /// constant of one of those kinds would be an assumption that no report of axioms names.
+    /// </remarks>
     public ConstantInfo AddDeclaration(
+        ConstantKind kind,
+        NameId name,
+        NameId[] levelParams,
+        ExprId type,
+        ExprId? value,
+        ReducibilityKind reducibility = ReducibilityKind.Regular,
+        uint? hintHeight = null)
+    {
+        if (kind is not (ConstantKind.Definition or ConstantKind.Theorem or ConstantKind.Opaque or ConstantKind.Axiom))
+            throw new ArgumentOutOfRangeException(nameof(kind), kind,
+                "Only definitions, theorems, opaque constants and axioms are declared this way.");
+        return AddChecked(kind, name, levelParams, type, value, reducibility, hintHeight);
+    }
+
+    /// <summary>
+    /// What <see cref="AddDeclaration"/> does, for the kinds it takes and for a quotient
+    /// constant whose type <see cref="AddQuot"/> has compared with the one it must have.
+    /// </summary>
+    private ConstantInfo AddChecked(
         ConstantKind kind,
         NameId name,
         NameId[] levelParams,
@@ -1912,6 +2246,63 @@ public sealed partial class TypeChecker
 
         if (_env.Contains(name))
             throw new TypeCheckException($"Constant #{name.Value} is already declared.");
+        RefuseFreeVariables(type, value);
+
+        if (UseValueChecker
+            && kind is ConstantKind.Axiom or ConstantKind.Definition or ConstantKind.Theorem or ConstantKind.Opaque
+            && !IsReservedName(name)
+            && RollbackScratchPerDeclaration)
+        {
+            if (_runIdle) EndRun();
+            ValueChecker vc = GetValueChecker();
+            long prevFuel = vc.FuelBurned;
+            long prevPi = vc.ProofIrrelevanceChecks;
+            long prevShc = vc.SameHeadArgumentChecks;
+            long prevShe = vc.SameHeadArgumentsEqual;
+            long prevSha = vc.SameHeadArgumentsAbandoned;
+            long prevPnc = vc.ProofArgumentsNotCompared;
+            long prevRuns = vc.RunsOfDeclarations;
+            long prevCont = vc.DeclarationsContinuingARun;
+            ValueCheckerDeclarationsChecked++;
+            if (!_isFork) _threadValueCheckerOps++;
+            try
+            {
+                vc.CheckDeclaration(
+                    kind, name, levelParams, type, value,
+                    order: _env.NextOrder,
+                    visibleBelow: int.MaxValue,
+                    builtinsMask: BuiltinsMaskAsOf(int.MaxValue),
+                    checkState: _checkState,
+                    readableState: _readableState,
+                    cancellation: _cancellation,
+                    resourceBudget: _resourceBudget,
+                    nat: _nat,
+                    str: _str,
+                    natName: NatName,
+                    stringName: StringName);
+            }
+            finally
+            {
+                _earlyStepsSpent = 0;
+                EmptySet(ref _argumentFailures);
+                _valueTraverseSteps = vc.TraverseStepsThisDeclaration;
+                _lastUsedValueChecker = true;
+                FuelBurned += vc.FuelBurned - prevFuel;
+                ProofIrrelevanceChecks += vc.ProofIrrelevanceChecks - prevPi;
+                SameHeadArgumentChecks += vc.SameHeadArgumentChecks - prevShc;
+                SameHeadArgumentsEqual += vc.SameHeadArgumentsEqual - prevShe;
+                SameHeadArgumentsAbandoned += vc.SameHeadArgumentsAbandoned - prevSha;
+                ProofArgumentsNotCompared += vc.ProofArgumentsNotCompared - prevPnc;
+                RunsOfDeclarations += vc.RunsOfDeclarations - prevRuns;
+                DeclarationsContinuingARun += vc.DeclarationsContinuingARun - prevCont;
+            }
+
+            uint vcHeight = HeightFor(kind, reducibility, type, value, hintHeight);
+            var vcInfo = new ConstantInfo(kind, name, levelParams, type, value, reducibility, vcHeight);
+            AdmitOrdinary(vcInfo);
+            RecordAcceptedWork(name);
+            return vcInfo;
+        }
 
         CheckNoDuplicateLevelParams(levelParams);
         CheckLevelParamsDeclared(levelParams, type);
@@ -1926,6 +2317,7 @@ public sealed partial class TypeChecker
         ExprArena.ArenaMark mark = OpenRun(name);
         bool keep = false;
         long aTotal = GC.GetAllocatedBytesForCurrentThread();
+        _classicDepth++;
         try
         {
             CheckTypeAndValue(kind, name, type, value);
@@ -1946,8 +2338,7 @@ public sealed partial class TypeChecker
             AllocHeight += GC.GetAllocatedBytesForCurrentThread() - a3;
             long a4 = GC.GetAllocatedBytesForCurrentThread();
             var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
-            _env.Add(info);
-            InvalidateEnvironmentCaches();
+            AdmitOrdinary(info);
             if (builtin is { } admitted) MarkValidated(admitted);
             RecordAcceptedWork(name);
             AllocTail += GC.GetAllocatedBytesForCurrentThread() - a4;
@@ -1956,6 +2347,7 @@ public sealed partial class TypeChecker
         }
         finally
         {
+            _classicDepth--;
             _inRun = false;
             // On every exit, including failure. Debris is not spread evenly across a library —
             // it is concentrated in the declarations that do not finish. Exempting failures to
@@ -2152,10 +2544,12 @@ public sealed partial class TypeChecker
 
             if (value is { } v)
             {
+                if (kind == ConstantKind.Axiom)
+                    throw new TypeCheckException($"Axiom #{name.Value} has a value.");
                 CheckTermAgainstBareType(v, type, $"The value of #{name.Value} does not have its declared type.");
                 AllocInfer += GC.GetAllocatedBytesForCurrentThread() - a1;
             }
-            else if (kind is ConstantKind.Definition or ConstantKind.Theorem)
+            else if (kind is ConstantKind.Definition or ConstantKind.Theorem or ConstantKind.Opaque)
             {
                 throw new TypeCheckException($"#{name.Value} is a {kind} but has no value.");
             }
@@ -2281,6 +2675,59 @@ public sealed partial class TypeChecker
     /// </remarks>
     private void DiscardAllTermCaches()
     {
+        DiscardTermCachesKeepingLocals();
+        if (_fvarTypes.Count > 0) LocalContextGeneration++;
+        _fvarTypes.Clear();
+        EmptyCache(ref _scopedLocals);
+        _scopeTop = 0;
+        if (_fvarTypes.Capacity > LocalContextTrimThreshold)
+            _fvarTypes.Capacity = LocalContextRetentionLimit;
+    }
+
+    /// <summary>
+    /// How many times a local context that held variables has been emptied. Between two
+    /// moments with the same number, a free variable's id names the same variable with the
+    /// same type; across a change it may name another.
+    /// </summary>
+    internal long LocalContextGeneration { get; private set; }
+
+    /// <summary>
+    /// Takes the local context back to <paramref name="count"/> variables and the scope it had
+    /// then, forgetting the variables entered since and nothing older.
+    /// </summary>
+    /// <remarks>
+    /// For a call that ran inside someone else's open binders and whose own terms are about to
+    /// be rolled back: the variables it entered have types among those terms, so they cannot
+    /// stay, and the ones that were there before are still in use, so they cannot go. The ids
+    /// given back were known only to the terms and memos of that call, which are gone too.
+    /// </remarks>
+    private void RestoreLocalContext(int count, uint scopeTop)
+    {
+        if (_fvarTypes.Count > count)
+        {
+            _fvarTypes.RemoveRange(count, _fvarTypes.Count - count);
+            if (count == 0)
+            {
+                EmptyCache(ref _scopedLocals);
+            }
+            else
+            {
+                List<ulong>? dropped = null;
+                foreach (KeyValuePair<ulong, uint> entry in _scopedLocals)
+                    if (entry.Value >= (uint)count) (dropped ??= []).Add(entry.Key);
+                if (dropped is not null)
+                    foreach (ulong key in dropped) _scopedLocals.Remove(key);
+            }
+        }
+
+        _scopeTop = scopeTop;
+    }
+
+    /// <summary>
+    /// Empties every memo keyed by a term and leaves the local context as it is.
+    /// </summary>
+    private void DiscardTermCachesKeepingLocals()
+    {
         EmptyCache(ref _whnfCache);
         EmptyCache(ref _whnfCoreCache);
         EmptyCache(ref _defEqCache);
@@ -2291,11 +2738,6 @@ public sealed partial class TypeChecker
         EmptyCache(ref _constLevelCache);
         EmptyCache(ref _scratchConstTypes);
         _levelSubstMemo.EmptyAndTrim(LevelSubstMemoRetainedSlots);
-        _fvarTypes.Clear();
-        EmptyCache(ref _scopedLocals);
-        _scopeTop = 0;
-        if (_fvarTypes.Capacity > LocalContextTrimThreshold)
-            _fvarTypes.Capacity = LocalContextRetentionLimit;
         Subst.TrimRetainedPools();
         TrimMachineStacks();
         TrimLazyInferState();
@@ -2525,6 +2967,22 @@ public sealed partial class TypeChecker
                     throw new TypeCheckException("A universe metavariable reached the kernel.");
             }
         }
+    }
+
+    /// <summary>Refuses a declaration whose type or value names a free variable.</summary>
+    /// <remarks>
+    /// A free variable is a local of some check in progress, and means nothing in a constant:
+    /// the checker would type it from whatever its local context holds at that moment, which
+    /// the checks before left there, and a later unfolding would carry it into a term it was
+    /// never bound in. The reader cannot produce one, so this stops a caller of the library.
+    /// The flag asked is derived from the children when each node is made, so the test is one
+    /// read whatever the size of the term. A metavariable needs no test here: the walk for
+    /// undeclared universe parameters and inference each refuse one.
+    /// </remarks>
+    private void RefuseFreeVariables(ExprId type, ExprId? value)
+    {
+        if (_a.HasFVar(type) || (value is { } v && _a.HasFVar(v)))
+            throw new TypeCheckException("A free variable reached the kernel in a declaration.");
     }
 
     private static void CheckNoDuplicateLevelParams(NameId[] levelParams)

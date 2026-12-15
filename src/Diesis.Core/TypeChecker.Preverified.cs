@@ -47,6 +47,7 @@ public sealed partial class TypeChecker
         if (_env.Contains(name))
             throw new TypeCheckException($"Constant #{name.Value} is already declared.");
 
+        RefuseFreeVariables(type, value);
         CheckNoDuplicateLevelParams(levelParams);
         CheckLevelParamsDeclared(levelParams, type);
         if (value is { } declaredValue)
@@ -62,8 +63,7 @@ public sealed partial class TypeChecker
 
         uint height = HeightFor(kind, reducibility, type, value, hintHeight);
         var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
-        _env.Add(info);
-        InvalidateEnvironmentCaches();
+        AdmitOrdinary(info);
         return info;
     }
 

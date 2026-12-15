@@ -13,7 +13,7 @@ namespace Diesis.Tests;
 /// The entry point writes to the process console, which is redirected for each run. The test
 /// assembly runs serially (see AssemblyInfo.cs), so no other test writes there meanwhile.
 /// </remarks>
-public sealed class DriverExitStatusTests : IDisposable
+public abstract class DriverExitStatusTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
     private const string Header =
         """{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"abc","version":"4.36.0"}}}""";
@@ -41,7 +41,7 @@ public sealed class DriverExitStatusTests : IDisposable
 
     private readonly string _dir = Directory.CreateTempSubdirectory("diesis-exit-").FullName;
 
-    public void Dispose()
+    protected override void DisposeCore()
     {
         CheckExport.BeforeDeclarationForTesting = null;
         CheckExport.TermTableSlotsForTesting = null;
@@ -55,24 +55,8 @@ public sealed class DriverExitStatusTests : IDisposable
         return path;
     }
 
-    private static (int Exit, string Out, string Err) Run(params string[] args)
-    {
-        TextWriter stdout = Console.Out, stderr = Console.Error;
-        var output = new StringWriter { NewLine = "\n" };
-        var error = new StringWriter { NewLine = "\n" };
-        Console.SetOut(output);
-        Console.SetError(error);
-        try
-        {
-            int exit = Program.Main(args);
-            return (exit, output.ToString(), error.ToString());
-        }
-        finally
-        {
-            Console.SetOut(stdout);
-            Console.SetError(stderr);
-        }
-    }
+    private (int Exit, string Out, string Err) Run(params string[] args)
+        => Cli.RunWithKernel(UseValueChecker, args);
 
     private static string LastLine(string text)
     {
@@ -139,7 +123,7 @@ public sealed class DriverExitStatusTests : IDisposable
 
     // ---- ceilings the caller sets ---------------------------------------
 
-    private static (int Exit, string Out, string Err) RunWith(string variable, string value, params string[] args)
+    private (int Exit, string Out, string Err) RunWith(string variable, string value, params string[] args)
     {
         string? previous = Environment.GetEnvironmentVariable(variable);
         Environment.SetEnvironmentVariable(variable, value);
@@ -443,4 +427,14 @@ public sealed class DriverExitStatusTests : IDisposable
         Assert.Equal(1, exit);
         Assert.Contains("the export is not well formed", output, StringComparison.Ordinal);
     }
+}
+
+public sealed class DriverExitStatusTests(ValueKernelClassGuard guard) : DriverExitStatusTestsBase(guard)
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class DriverExitStatusTests_TermKernel(ValueKernelClassGuard guard) : DriverExitStatusTestsBase(guard)
+{
+    protected override bool UseValueChecker => false;
 }

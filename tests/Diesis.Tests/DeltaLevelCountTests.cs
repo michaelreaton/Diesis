@@ -10,8 +10,11 @@ namespace Diesis.Tests;
 /// <c>length(const_levels(f)) == info.get_num_lparams()</c>). With any other number the term
 /// means nothing, and inference rejects it with the ordinary error.
 /// </summary>
-public sealed class DeltaLevelCountTests
+public abstract class DeltaLevelCountTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
+
+    private Fixture NewFixture() => new(UseValueChecker);
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -20,10 +23,10 @@ public sealed class DeltaLevelCountTests
         public Env Env { get; } = new();
         public TypeChecker Tc { get; }
 
-        public Fixture()
+        public Fixture(bool useValueChecker)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(Env, Arena);
+            Tc = new TypeChecker(Env, Arena) { UseValueChecker = useValueChecker };
             Tc.MotiveUniverse = Names.FromParts("u");
 
             NameId u = N("u");
@@ -76,7 +79,7 @@ public sealed class DeltaLevelCountTests
     [MemberData(nameof(WrongCounts))]
     public void A_constant_with_the_wrong_number_of_levels_is_not_unfolded(string name, int count)
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId term = f.C(name, new LevelId[count]);
 
         Assert.Equal(term, f.Tc.Whnf(term));
@@ -86,7 +89,7 @@ public sealed class DeltaLevelCountTests
     [MemberData(nameof(WrongCounts))]
     public void Inference_rejects_it_with_the_ordinary_error(string name, int count)
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId term = f.C(name, new LevelId[count]);
 
         var ex = Assert.Throws<TypeCheckException>(() => f.Tc.Infer(term));
@@ -97,7 +100,7 @@ public sealed class DeltaLevelCountTests
     [MemberData(nameof(WrongCounts))]
     public void The_reference_checker_does_not_unfold_it_either(string name, int count)
     {
-        var f = new Fixture();
+        var f = NewFixture();
         var reference = new RefChecker(f.Env, f.Arena, f.Tc);
         ExprId term = f.C(name, new LevelId[count]);
 
@@ -107,7 +110,7 @@ public sealed class DeltaLevelCountTests
     [Fact]
     public void With_the_right_number_of_levels_both_constants_unfold()
     {
-        var f = new Fixture();
+        var f = NewFixture();
 
         Assert.Equal(f.C("T"), f.Tc.Whnf(f.C("k", LevelArena.Zero)));
         Assert.Equal(f.Arena.Sort(f.Levels.Literal(1)), f.Tc.Whnf(f.C("s", LevelArena.Zero)));
@@ -121,7 +124,7 @@ public sealed class DeltaLevelCountTests
     [InlineData(2)]
     public void A_recursor_with_the_wrong_number_of_levels_does_not_reduce(int count)
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId term = f.RecOnZero(new LevelId[count]);
 
         Assert.Equal(term, f.Tc.Whnf(term));
@@ -132,10 +135,20 @@ public sealed class DeltaLevelCountTests
     [Fact]
     public void A_recursor_with_the_right_number_of_levels_reduces()
     {
-        var f = new Fixture();
+        var f = NewFixture();
         ExprId term = f.RecOnZero(f.Levels.Literal(1));
 
         Assert.Equal(f.C("t"), f.Tc.Whnf(term));
         Assert.Equal(f.C("t"), new RefChecker(f.Env, f.Arena, f.Tc).Whnf(term));
     }
+}
+
+public sealed class DeltaLevelCountTests(ValueKernelClassGuard guard) : DeltaLevelCountTestsBase(guard)
+{
+    protected override bool UseValueChecker => true;
+}
+
+public sealed class DeltaLevelCountTests_TermKernel(ValueKernelClassGuard guard) : DeltaLevelCountTestsBase(guard)
+{
+    protected override bool UseValueChecker => false;
 }

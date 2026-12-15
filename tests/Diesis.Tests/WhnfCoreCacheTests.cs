@@ -20,7 +20,7 @@ public sealed class WhnfCoreCacheTests
         public Fixture(bool cache = true)
         {
             Arena = new ExprArena(Levels);
-            Tc = new TypeChecker(new Env(), Arena) { UseWhnfCoreCache = cache };
+            Tc = new TypeChecker(new Env(), Arena) { UseWhnfCoreCache = cache, UseValueChecker = false };
             Tc.MotiveUniverse = Names.FromParts("u");
 
             Tc.AddInductive(
