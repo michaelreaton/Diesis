@@ -109,6 +109,36 @@ public sealed class FastReaderTests
         Assert.False(a.UsesBVar0(lam1));
     }
 
+    /// <summary>
+    /// The bulk constructor for binders writes the tag it is given with flags worked out as a
+    /// binder's. Given the tag of a free variable it made a free variable that did not carry
+    /// the flag of one, which the refusal of free variables in declarations reads.
+    /// </summary>
+    [Theory]
+    [InlineData(ExprKind.FVar, true)]
+    [InlineData(ExprKind.FVar, false)]
+    [InlineData(ExprKind.App, true)]
+    [InlineData(ExprKind.LetE, true)]
+    [InlineData(ExprKind.BVar, false)]
+    public void Bulk_binder_constructor_makes_only_functions_and_function_types(ExprKind tag, bool bulk)
+    {
+        var a = new ExprArena(new LevelArena());
+        if (bulk) a.BeginBulkLoad();
+        ExprId prop = a.Sort(LevelArena.Zero);
+        int before = a.Count;
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            a.AppendBinderBulk(tag, BinderInfo.Default, NameId.Anonymous, prop, prop));
+        Assert.Equal(before, a.Count);
+
+        ExprId lam = a.AppendBinderBulk(ExprKind.Lam, BinderInfo.Default, NameId.Anonymous, prop, prop);
+        ExprId pi = a.AppendBinderBulk(ExprKind.ForallE, BinderInfo.Default, NameId.Anonymous, prop, prop);
+        if (bulk) a.EndBulkLoad();
+        Assert.Equal(ExprKind.Lam, a.Kind(lam));
+        Assert.Equal(ExprKind.ForallE, a.Kind(pi));
+        Assert.False(a.HasFVar(lam));
+    }
+
     [Fact]
     public void Bulk_rollback_invalidates_cached_append_pointers_before_reentering_a_block()
     {

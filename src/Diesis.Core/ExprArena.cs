@@ -956,6 +956,11 @@ public sealed class ExprArena
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ExprId AppendBinderBulk(ExprKind tag, BinderInfo binder, NameId name, ExprId domId, ExprId bodyId)
     {
+        // The node is written with the tag given and with flags worked out as a binder's. Any
+        // other tag would make a term whose flags are not its own: a free variable, say, that
+        // nothing takes for one.
+        if (tag is not (ExprKind.Lam or ExprKind.ForallE))
+            throw new ArgumentOutOfRangeException(nameof(tag), tag, "Only a function or a function type is made here.");
         uint a = domId.Value;
         uint b = bodyId.Value;
         if (!_bulkLoading || _frozen || a >= (uint)_count || b >= (uint)_count)
