@@ -158,7 +158,7 @@ public sealed partial class TypeChecker
         if (type != expected && !IsDefEq(type, expected))
             throw new TypeCheckException("a quotient constant is declared at a type other than its own");
 
-        ConstantInfo info = AddDeclaration(ConstantKind.Quot, name, levelParams, type, null);
+        ConstantInfo info = AddChecked(ConstantKind.Quot, name, levelParams, type, null);
         switch (which)
         {
             case QuotConstant.Mk: _quotMk = name; break;

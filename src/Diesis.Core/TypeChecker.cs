@@ -2206,7 +2206,33 @@ public sealed partial class TypeChecker
         }
     }
 
+    /// <summary>Checks a definition, a theorem, an opaque constant or an axiom and admits it.</summary>
+    /// <remarks>
+    /// No other kind is declared this way. An inductive type, a constructor and a recursor
+    /// exist only as parts of a family that <see cref="AddInductiveFamily"/> has checked, and
+    /// a quotient constant only at the type <see cref="AddQuot"/> requires of it: a bare
+    /// constant of one of those kinds would be an assumption that no report of axioms names.
+    /// </remarks>
     public ConstantInfo AddDeclaration(
+        ConstantKind kind,
+        NameId name,
+        NameId[] levelParams,
+        ExprId type,
+        ExprId? value,
+        ReducibilityKind reducibility = ReducibilityKind.Regular,
+        uint? hintHeight = null)
+    {
+        if (kind is not (ConstantKind.Definition or ConstantKind.Theorem or ConstantKind.Opaque or ConstantKind.Axiom))
+            throw new ArgumentOutOfRangeException(nameof(kind), kind,
+                "Only definitions, theorems, opaque constants and axioms are declared this way.");
+        return AddChecked(kind, name, levelParams, type, value, reducibility, hintHeight);
+    }
+
+    /// <summary>
+    /// What <see cref="AddDeclaration"/> does, for the kinds it takes and for a quotient
+    /// constant whose type <see cref="AddQuot"/> has compared with the one it must have.
+    /// </summary>
+    private ConstantInfo AddChecked(
         ConstantKind kind,
         NameId name,
         NameId[] levelParams,
