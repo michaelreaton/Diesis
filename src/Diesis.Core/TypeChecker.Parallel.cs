@@ -64,6 +64,9 @@ public sealed partial class TypeChecker
     /// <summary>Whether a fork has given up its empty storage to a later fork and may no longer be used.</summary>
     private bool _spent;
 
+    /// <summary>For a fork, the checker it was forked from.</summary>
+    private readonly TypeChecker? _forkOf;
+
     /// <summary>Order and trusted-builtin mask of the last accepted declaration checked by this fork.</summary>
     private int _lastForkOrder = -1;
     private uint _lastForkBuiltinsMask;
@@ -728,9 +731,12 @@ public sealed partial class TypeChecker
                 "A checker with a resource budget cannot be forked: the budget is not shared between threads.");
         if (_openAdmissions != 0)
             throw new InvalidOperationException("A checker cannot be forked while an admission is open.");
-        if (spent is not null && (!spent._isFork || spent._spent))
+        // What is taken from a spent fork is not only empty storage: its value checker comes
+        // with the environment it was made for and with what a session found there. A fork of
+        // another checker would go on answering from that other environment.
+        if (spent is not null && (!spent._isFork || spent._spent || !ReferenceEquals(spent._forkOf, this)))
             throw new ArgumentException(
-                "Only a fork that has not already given up its storage can be reused.",
+                "Only a fork of this checker that has not already given up its storage can be reused.",
                 nameof(spent));
         var fork = new TypeChecker(this, arena, cancellation);
         if (spent is not null) fork.TakeStorageOf(spent);
@@ -836,6 +842,7 @@ public sealed partial class TypeChecker
 
     private TypeChecker(TypeChecker parent, ExprArena arena, CheckCancellation? cancellation)
     {
+        _forkOf = parent;
         _env = parent._env;
         _a = arena;
         _lv = arena.Levels;

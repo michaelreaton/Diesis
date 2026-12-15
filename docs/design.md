@@ -1586,7 +1586,11 @@ emptied backing storage from the thread's finished fork of the round before: its
 its cleared scratch intern table (when not oversized), and its cleared empty memo dictionaries,
 sets and stacks (`ExprArena.Fork`, `TypeChecker.Fork`). Every term-checker cache is emptied
 before transfer and the spent fork is permanently disabled, so zero term-checker cached answers
-cross a round boundary.
+cross a round boundary. The spent fork must be a fork of the same checker (`TypeChecker.Fork`
+refuses any other with an `ArgumentException`): the value checker that goes with the storage is
+bound to the environment it was made for, and a fork of a checker over another environment that
+took it accepted a theorem a fresh fork refused (found by review, 15 December 2026;
+`ForkReuseTests`). The driver has one checker and was not affected.
 
 **Cross-round value-store reuse (`LevelArena.ForkReusable` and `RebindForNextRound`).** For
 `ValueChecker`, each worker's `ValueStore` is private to that worker thread and carries
