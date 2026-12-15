@@ -3947,3 +3947,54 @@ is the 100k Mathlib prefix unless indicated.
 | v8:con-leche | 147.15 / 101.68 / 1174.0 | 134.19 / 89.90 / 1112.0 | 137.30 / 96.54 / 1167.6 | 131.55 / 91.20 / 1121.5 | 1.070 / 1.095 |
 | v9 | 113.44 / 90.37 / 678.9 | 130.16 / 84.57 / 673.0 | 137.51 / 88.56 / 676.8 | 110.76 / 83.18 / 675.1 | 1.042 / 1.067 |
 | v10 | 102.24 / 80.62 / 673.0 | 117.16 / 82.32 / 673.0 | 109.53 / 83.80 / 676.4 | 97.79 / 82.75 / 679.1 | 0.985 / 0.996 |
+
+### Pack the overflow masks in completed term blocks
+
+Across the two eight-thread Mathlib runs against `9b0151f`, trial 8 took
+385.11 / 661.39 / 5,647.3 against 449.12 / 724.05 / 5,452.3, and 523.98 /
+706.64 / 5,477.8 against 507.16 / 766.43 / 5,622.0. The CPU gain was
+1.090× but peak RSS across the two orders rose 25.3 MiB. These runs used
+the even and odd logical CPUs in 32–47, swapped. The second pair shared
+some CPUs with build work.
+
+A counting build on the 100k prefix found 6,811,859 nonzero words in
+60,817,408 bytes of overflow arrays for 15,152,731 terms. That suggested
+saving almost half the space with a bitmap and an offset per 32 nodes.
+Only completed bulk blocks change format, only if the result is shorter.
+The dense array becomes a spare for the next block. Nothing grows with
+the number of workers here. On CPUs 16/52, paired against trial 8, the
+100k runs took 121.43 / 78.19 / 679.1 → 122.45 / 78.24 / 649.2 and
+125.15 / 77.55 / 669.6 → 115.58 / 77.00 / 649.3. That is 1.036× wall,
+1.003× CPU. I kept the change for the reduction in memory.
+
+While checking the reuse of completed blocks I found an existing failure
+in the public bulk API. After an explicit rollback across a block boundary,
+ordinary constructors could bring the current position back to that
+boundary. A fast append then wrote to the detached array. Reading back
+the term threw `NullReferenceException` on both `9b0151f` and trial 8.
+The regression test now passes because the rollback clears the cached
+bulk pointers. The exporter path never takes that explicit rollback.
+
+### Where the remaining work went
+
+The same sampled-thread-time profile on the 100k prefix, on CPU 49 with
+the packed reader, put 12.2% of main-thread sample time in the reader.
+Of the remaining samples, self time was 12.22% in `EvalApp`, 9.20% in
+`InferApp`, 8.99% in `Eval`, 4.22% in `MkAppFlat`, 4.04% in
+`MatchesValRev`, 4.03% in `Infer`, 3.59% in `TryLookupCachedInfer`,
+3.13% in `EvalCompound`, 1.71% in `EvalAppMulti` and 1.44% in
+`Subst.TraverseCore`. Inlining moved attribution between methods.
+
+A counter build recorded the syntax roots at application evaluation
+misses, multi-argument reverse evaluation and application inference.
+It followed the complete syntax spine for the count even where inference
+could stop at a cached prefix. Of 30.98 million visits to loaded roots,
+only 4.42 million were distinct. The full spines contained 110.79 million
+argument occurrences, including 60.66 million bound variables and
+39.75 million applications. Of those root visits, 29.15 million had
+a constant head. A simulated direct-mapped table indexed by the low 12
+bits of the root id would have hit 20.99 million times, covering 73.59
+million argument positions. With 14 bits that rose to 23.05 million hits
+covering 80.68 million positions. These counts measure repeated syntax,
+including visits with different substitutions. They cannot justify reuse
+of any value or inference result.

@@ -221,6 +221,38 @@ load-time interning avoids millions of hash-table probes and resizes while keepi
 `StructurallyEqual` exact across any duplicate loaded nodes. Terms created during checking are
 still interned as usual.
 
+**Packed support on completed blocks.** Only overflow nodes read the
+side array. During bulk loading the first append to a new block seals the
+preceding block. If storing just its nonzero words and a directory takes
+less space, the arena replaces the full array with that shorter array.
+All block sizes are multiples of 32. Each directory entry holds a bitmap
+for 32 consecutive nodes and the starting index of their data. Packing
+emits complete masks in node order. The population count of the bits
+strictly below a marked position is therefore the exact offset of its
+mask within the group. This preserves bit 31 as well as every low bit.
+The original inline flags and the checks for agreeing environments are
+unchanged. A block with no side storage keeps its null array.
+
+Only the loading thread packs blocks. The packed array is complete before
+the directory reference changes, and only the old dense buffer returns
+to the spare stack. A fast bulk append checks its block number before
+writing through the cached pointers. A boundary always refreshes them.
+Freezing is forbidden during loading. A fork reads the frozen parent
+prefix and starts appending on a new block of its own. Neither fork
+rollback nor spent-fork recycling can reach a shared block. Ordinary
+marks cannot be taken during loading. An explicit earlier position in a
+bulk block expands the surviving partial block back to dense form, drops
+shorter arrays instead of recycling them and invalidates bulk pointers
+if loading is still active.
+
+`Packed_support_preserves_every_mask_across_groups_blocks_and_forks`
+checks every bit position, sparse and dense blocks, the wide bit, terms
+derived from earlier blocks and reads through a fork.
+`Packed_support_expands_a_cut_block_and_never_recycles_short_arrays`
+checks regrowth after an explicit cut both during and after loading.
+`Bulk_rollback_invalidates_cached_append_pointers_before_reentering_a_block`
+covers the fast append after an explicit cut has detached its target block.
+
 *Classic kernel under non-interning bulk load.* If the classic kernel (`DIESIS_VALUE_CHECKER=0`) is
 explicitly run with `DIESIS_INTERN_LOAD=0`, two syntactically identical expressions — either two
 duplicate loaded records or a loaded node and an identical node later constructed by `Subst` or

@@ -109,6 +109,94 @@ public sealed class FastReaderTests
         Assert.False(a.UsesBVar0(lam1));
     }
 
+    [Fact]
+    public void Bulk_rollback_invalidates_cached_append_pointers_before_reentering_a_block()
+    {
+        var a = new ExprArena(new LevelArena(), blockShift: 8);
+        a.BeginBulkLoad();
+        ExprId x = a.BVar(0);
+        ExprId y = a.BVar(17);
+        while (a.Count < 256) a.BVar(0);
+        ExprId first = a.AppendAppBulk(x, y);
+        Assert.Equal(256u, first.Value);
+
+        a.RollbackTo(new ExprArena.ArenaMark(200, 0, 1, 0));
+        while (a.Count < 256) a.BVar(0);
+        ExprId second = a.AppendAppBulk(y, x);
+        a.EndBulkLoad();
+
+        Assert.Equal(first, second);
+        Assert.Equal(y, a.AppFn(second));
+        Assert.Equal(x, a.AppArg(second));
+        Assert.Equal((1u << 17) | 1u, a.SupportMask(second));
+    }
+
+    [Fact]
+    public void Packed_support_preserves_every_mask_across_groups_blocks_and_forks()
+    {
+        var levels = new LevelArena();
+        var a = new ExprArena(levels, blockShift: 8);
+        var expected = new uint[3 * 256];
+        a.BeginBulkLoad();
+        for (int i = 0; i < expected.Length; i++)
+        {
+            // Sparse, then dense, then sparse. Include bits 0 and 31 of each
+            // directory word, empty groups, and distinct masks at adjacent ranks.
+            int pos = i & 255;
+            bool wide = i / 256 == 1 || (pos / 32 != 4 && (pos & 31) is 0 or 1 or 17 or 31);
+            int variable = wide ? 11 + i % 23 : i % 11;
+            expected[i] = 1u << Math.Min(31, variable);
+            Assert.Equal((uint)i, a.BVar((uint)variable).Value);
+        }
+        ExprId app = a.AppendAppBulk(new ExprId(31), new ExprId(512));
+        uint combined = expected[31] | expected[512];
+        ExprId lam = a.AppendBinderBulk(ExprKind.Lam, BinderInfo.Default, default,
+            new ExprId(255), app);
+        a.EndBulkLoad();
+
+        Assert.True(a.SupportBlockBytes < 4 * 256 * sizeof(uint));
+        Assert.Equal(combined, a.SupportMask(app));
+        Assert.Equal(expected[255] | (combined >> 1), a.SupportMask(lam));
+        a.Freeze();
+        ExprArena fork = a.Fork(levels.Fork());
+        for (int i = 0; i < expected.Length; i++)
+        {
+            var id = new ExprId((uint)i);
+            Assert.Equal(expected[i], a.SupportMask(id));
+            Assert.Equal(expected[i], fork.SupportMask(id));
+            Assert.Equal((expected[i] & (1u | ExprArena.SupportWideBit)) != 0, fork.UsesBVar0(id));
+        }
+        var mark = fork.Mark();
+        Assert.Equal(combined, fork.SupportMask(fork.App(new ExprId(31), new ExprId(512))));
+        fork.RollbackTo(mark);
+        Assert.Equal(expected[512], fork.SupportMask(new ExprId(512)));
+        a.Thaw();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Packed_support_expands_a_cut_block_and_never_recycles_short_arrays(bool duringLoad)
+    {
+        var a = new ExprArena(new LevelArena(), blockShift: 8);
+        a.BeginBulkLoad();
+        for (int i = 0; i < 3 * 256; i++)
+            a.BVar(i % 32 == 31 ? 20u : 0u);
+        if (!duringLoad) a.EndBulkLoad();
+
+        // Even an explicit position inside the bulk prefix must leave a
+        // writable tail and full-sized spares for all later appends.
+        a.RollbackTo(new ExprArena.ArenaMark(200, 0, 1, 0));
+        Assert.Equal(1u << 20, a.SupportMask(new ExprId(191)));
+        for (uint i = 0; i < 600; i++)
+        {
+            ExprId id = a.BVar(32 + i);
+            Assert.Equal(ExprArena.SupportWideBit, a.SupportMask(id));
+        }
+        if (duringLoad) a.EndBulkLoad();
+        Assert.Equal(1u << 20, a.SupportMask(new ExprId(191)));
+    }
+
     // ---- single-pass sequential & parallel chunk reader equivalence -----
 
     private static string BuildSampleExport(int extraApps)

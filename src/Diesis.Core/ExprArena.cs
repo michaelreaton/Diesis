@@ -881,10 +881,10 @@ public sealed class ExprArena
         get
         {
             int blocks = (_count + _blockSize - 1) >> _blockShift;
-            int active = 0;
+            long words = (long)_spareSupport.Count * _blockSize;
             for (int i = 0; i < blocks; i++)
-                if (_supportBlocks[i] is not null) active++;
-            return (long)(active + _spareSupport.Count) * _blockSize * sizeof(uint);
+                words += _supportBlocks[i]?.Length ?? 0;
+            return words * sizeof(uint);
         }
     }
 
@@ -1555,7 +1555,62 @@ public sealed class ExprArena
         if ((f & (ushort)ExprTraits.InlineSupportOverflow) == 0)
             return (uint)(f >> 4);
         uint[]? block = _supportBlocks[raw >> _blockShift];
-        return block is null ? 0u : block[raw & _blockMask];
+        uint offset = raw & _blockMask;
+        if (block is null) return 0u;
+        return block.Length == _blockSize ? block[offset] : PackedSupportAt(block, offset);
+    }
+
+    // For each group of 32 consecutive nodes store a bitmap and the start of
+    // its nonzero masks. The caller already knows this node overflowed.
+    private static uint PackedSupportAt(uint[] packed, uint offset)
+    {
+        uint group = (offset >> 5) * 2;
+        uint below = (1u << (int)(offset & 31)) - 1;
+        int rank = BitOperations.PopCount(packed[group] & below);
+        return packed[packed[group + 1] + (uint)rank];
+    }
+
+    // During bulk load, only the current block can still be appended to.
+    // Keep the dense layout if the directory would cancel out the saving.
+    private void PackSupportBlock(int block)
+    {
+        if (_supportBlocks[block] is not { } dense || dense.Length != _blockSize) return;
+        int directory = (_blockSize >> 5) * 2;
+        int length = directory;
+        foreach (uint mask in dense)
+            if (mask != 0) length++;
+        if (length >= _blockSize) return;
+
+        var packed = new uint[length];
+        int next = directory;
+        for (int i = 0; i < _blockSize; i += 32)
+        {
+            int group = (i >> 5) * 2;
+            packed[group + 1] = (uint)next;
+            uint bits = 0;
+            for (int j = 0; j < 32; j++)
+            {
+                uint mask = dense[i + j];
+                if (mask == 0) continue;
+                bits |= 1u << j;
+                packed[next++] = mask;
+            }
+            packed[group] = bits;
+        }
+        _supportBlocks[block] = packed;
+        _spareSupport.Push(dense);
+    }
+
+    // Marks taken through Mark() never cut a bulk load. A caller can also
+    // supply an explicit ArenaMark, in which case the tail becomes writable.
+    private void UnpackSupportTail(int block, int count)
+    {
+        if (_supportBlocks[block] is not { } packed || packed.Length == _blockSize) return;
+        var dense = new uint[_blockSize];
+        for (int i = 0; i < count; i++)
+            if ((_blocks[block][i].Flags & ExprTraits.InlineSupportOverflow) != 0)
+                dense[i] = PackedSupportAt(packed, (uint)i);
+        _supportBlocks[block] = dense;
     }
 
     private (ExprTraits Flags, uint Loose) Derive(ExprKind tag, uint a, uint b, ref uint c)
@@ -1908,6 +1963,14 @@ public sealed class ExprArena
         // rollbacks need.
         int liveBlocks = (_count + _blockSize - 1) >> _blockShift;
         int hadBlocks = (oldCount + _blockSize - 1) >> _blockShift;
+        int tail = _count & (int)_blockMask;
+        if (tail != 0 && _count > _forkBase) UnpackSupportTail(liveBlocks - 1, tail);
+        if (_bulkLoading)
+        {
+            _bulkCurBlock = -1;
+            _bulkCurNodes = null;
+            _bulkCurSupport = null;
+        }
         int released = 0;
         for (int b = liveBlocks; b < hadBlocks && b < _blocks.Length; b++)
         {
@@ -1921,7 +1984,7 @@ public sealed class ExprArena
             _supportBlocks[b] = null;
             _spareNodes.Push(nodes);
             if (maxFVar is not null) _spareMaxFVar.Push(maxFVar);
-            if (support is not null) _spareSupport.Push(support);
+            if (support?.Length == _blockSize) _spareSupport.Push(support);
             released++;
         }
 
@@ -2052,6 +2115,7 @@ public sealed class ExprArena
         // a block boundary and rolls back would reallocate a 1.3 MB array each time.
         if (_blocks[block] is null)
         {
+            if (_bulkLoading && block > 0) PackSupportBlock(block - 1);
             if (_spareNodes.TryPop(out Node[]? spare))
             {
                 _blocks[block] = spare;
