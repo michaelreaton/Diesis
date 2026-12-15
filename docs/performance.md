@@ -3998,3 +3998,16 @@ million argument positions. With 14 bits that rose to 23.05 million hits
 covering 80.68 million positions. These counts measure repeated syntax,
 including visits with different substitutions. They cannot justify reuse
 of any value or inference result.
+
+### A cached Boolean still needs a comparison
+
+A fault replacing the cached-normal-form check in `TryDefEqClosedBool`
+with unconditional success escaped the original 1,669-test default
+suite. The separate fault campaign caught it in two of fourteen
+differential tests at scale 20. The new dual-kernel test declares a closed Boolean definition and a predicate
+`P : Bool → Prop`. Checking the identity lambda's domain compares the
+definition with its actual constructor and caches that normal form.
+Checking the body against the opposite constructor must then fail.
+With the fault, both value-kernel instances incorrectly accepted the
+theorem, one in each direction. Both classic instances still passed.
+All four pass on the unmodified comparison. This is test coverage only.

@@ -254,6 +254,30 @@ public abstract class TypeCheckerTestsBase(ValueKernelClassGuard guard) : DualKe
         Assert.Equal(y, f.Tc.Whnf(y));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_cached_closed_boolean_must_match_the_requested_constructor(bool actual)
+    {
+        var f = NewFixture();
+        f.Tc.MotiveUniverse = f.N("u");
+        var b = TestBuiltins.Reserve(f.Names, f.Arena, f.Tc).AddNat().AddBool();
+        ExprId yes = f.Arena.Const(b.Names.BoolTrue, []);
+        ExprId no = f.Arena.Const(b.Names.BoolFalse, []);
+        f.Def("computed", b.Bool, actual ? yes : no);
+        f.Axiom("P", b.Arrow(b.Bool, f.Prop));
+        ExprId P(ExprId arg) => f.Arena.App(f.C("P"), arg);
+
+        // Checking the lambda domain reduces computed to its constructor.
+        // The body still has type P computed. Its cached normal form must
+        // not justify an implication to P of the opposite constructor.
+        ExprId proof = f.Arena.Lam(f.N("x"), P(f.C("computed")), f.Arena.BVar(0));
+        ExprId domain = P(actual ? yes : no);
+        ExprId opposite = P(actual ? no : yes);
+        Assert.Throws<TypeCheckException>(() => f.Thm("bad", b.Arrow(domain, opposite), proof));
+        f.Thm("good", b.Arrow(domain, domain), proof);
+    }
+
     [Fact]
     public void Unfolding_a_constant_body_uses_the_current_universe_substitution()
     {

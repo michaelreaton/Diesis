@@ -881,6 +881,12 @@ short by one.
      no scratch `ExprId` survives. `ValueCheckerTests.Closed_bool_true_reflection_rolls_back_scratch_and_honors_ceilings`
      exercises both paths (`UseClosedBoolMachine = true` and `false`) on acceptances, rejections,
      stuck axioms, ceilings, and transitive parallel visibility.
+     A cached weak-head normal form must still be the requested constructor.
+     `A_cached_closed_boolean_must_match_the_requested_constructor` checks the
+     domain of an identity lambda against a predicate of one constructor,
+     then checks the body against the predicate of the other constructor
+     in the same declaration. Returning true on any cached normal form
+     accepts this invalid implication in both directions.
    - *In-kernel 2-space copying scratch compaction (`ReduceClosedInScratch`).* For general closed
      weak-head reductions in `Whnf` or `WhnfCore` (and when `UseClosedBoolMachine = false`), once
      a closed reduction exceeds `ClosedScratchSwitchSteps` (1,024 steps at scratch depth 0;
