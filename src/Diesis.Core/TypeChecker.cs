@@ -2544,6 +2544,8 @@ public sealed partial class TypeChecker
 
             if (value is { } v)
             {
+                if (kind == ConstantKind.Axiom)
+                    throw new TypeCheckException($"Axiom #{name.Value} has a value.");
                 CheckTermAgainstBareType(v, type, $"The value of #{name.Value} does not have its declared type.");
                 AllocInfer += GC.GetAllocatedBytesForCurrentThread() - a1;
             }

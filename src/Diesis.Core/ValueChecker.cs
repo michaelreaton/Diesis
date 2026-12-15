@@ -349,6 +349,9 @@ internal sealed partial class ValueChecker
 
             if (value is { } v)
             {
+                if (kind == ConstantKind.Axiom)
+                    throw new TypeCheckException($"Axiom #{name.Value} has a value.");
+
                 // Jointly peel leading Lam/ForallE binders. Because EnsureSort(type) already
                 // verified every ForallE domain in type, a Lam domain equal to the corresponding
                 // Pi domain needs neither re-checking nor a DefEq comparison.
