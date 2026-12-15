@@ -4163,3 +4163,183 @@ copying a decoded slice to the stack. The experiment would have to count
 the additional prefix references and show that the reader and checker
 together save time and memory. The failed decoded-cache trial is evidence
 against assuming a speedup from reuse counts alone.
+
+## 15 December 2026 — review of the value kernel and what its corrections cost
+
+No change in this section is for speed. The value kernel (`acb112e` to
+`8203ec5`, 25 commits) was reviewed before it stayed on this branch, and
+the review's findings were corrected in 26 commits (`de3034d` to
+`c6b3aae`). This section records what the corrections cost and what was
+checked on the last of them.
+
+### What the review found
+
+Four independent reviews read `8203ec5`, one part each: equality and
+reduction; typing and admission; the value store and evaluation; the term
+arena, the loader, the reader and the tests. Three found a defect that
+had to be corrected:
+
+- A closed Boolean comparison handed to the old machine emptied the old
+  kernel's local context on its way out. The comparison of a stated
+  recursor rule with the derived one keeps variables open across such
+  comparisons; the next binder then got the id of an earlier one, and a
+  rule whose body names the wrong variable matched (`de3034d`). This is
+  the one wrong acceptance the review found that a file can reach. No
+  file of the Arena or of the eight libraries reaches it: their statuses
+  and counts are the same before and after.
+- An application copied into a scratch store had its head replaced by
+  the weak head normal form remembered for it, and an application of a
+  function is reduced by no rule. A valid theorem was refused when an
+  earlier declaration of the same session had unfolded the head, so the
+  verdict could follow the thread count (`9d6a6d4`).
+- The parallel decoder ended in an internal error when the start of a
+  line carried over from one chunk did not fit the next buffer
+  (`43b24dd`).
+
+The others were lesser: a direct session outliving the local context it
+was made under (`2540529`), a scratch store read back through the
+session's variable maps (`b02150d`), names left in the dictionary when a
+metadata table grew past them (`748bf28`), a value session kept across a
+rollback by a checker that is not a fork (`c26cea2`), and a function
+over a free variable counted as closed (`846e517`).
+
+The corrections were then re-checked by a reviewer of another kind,
+round after round, each round reading the commits of the one before.
+Those rounds found nothing more that a file can reach. What they found
+is in the library's public methods, called in ways the driver does not
+call them: a declaration naming a free variable (`ce9e20d`, `af4dd20`),
+a spent fork reused under another checker (`1d0810a`), a table reach
+computed in 32 bits (`568970c`), an `opaque` constant without a value
+(`93a420e`), an inductive type, constructor, recursor or quotient
+constant declared bare through `AddDeclaration` (`7ab6e6d`), a bulk
+binder made with another tag (`9e8ae81`), a declaration left behind by
+an admission that was withdrawn (`16499f1`), a quotient discriminator
+outside the four (`8814036`), an axiom with a value (`dc2ad01`), and the
+walk for what an admission reads not forgetting its terms at a
+withdrawal (`5752a56`). Each has a test that fails without it; section 3
+and section 11 of `docs/design.md` say what each rule is.
+
+### Dropped
+
+- A second refusal of free variables inside `AddQuotCore`. With it taken
+  out no test failed, because `AddChecked` refuses first. Removed; the
+  tests stay as pins.
+- A refusal of metavariables beside the refusal of free variables. Every
+  way in already refused them. Removed.
+
+### Cost
+
+Paired and run at once, under `MemoryMax=16G`: eight threads each on the
+even and the odd CPUs of node 0, one CPU each on CPUs 18 and 20, the two
+binaries exchanged between order A and order B. Wall / CPU in seconds,
+then peak resident memory in GiB where it was recorded.
+The host was under other load throughout, which moves both columns of a
+row together.
+
+Mathlib, `8203ec5` (`bin-z58`) against `846e517` (`bin-z69`), the first
+ten corrections:
+
+| | `8203ec5` A | `846e517` A | `8203ec5` B | `846e517` B | CPU × |
+|---|---:|---:|---:|---:|---:|
+| 8 threads | 171.8 / 646.8 | 154.4 / 651.5 | 147.6 / 648.0 | 163.6 / 646.5 | 1.002 |
+| 1 CPU | 718.1 / 624.7 | 748.1 / 632.7 | 834.4 / 636.4 | 863.0 / 646.1 | 1.014 |
+
+Mathlib, `8203ec5` (`bin-z58`) against `2726841` (`bin-z87`), all but
+the last correction:
+
+| | `8203ec5` A | `2726841` A | `8203ec5` B | `2726841` B | CPU × |
+|---|---:|---:|---:|---:|---:|
+| 8 threads | 131.5 / 618.6 / 5.05 | 131.0 / 631.2 / 4.86 | 122.4 / 615.8 / 4.88 | 120.4 / 599.3 / 5.04 | 0.997 |
+| 1 CPU | 586.0 / 549.3 / 4.12 | 594.0 / 559.6 / 4.13 | 501.5 / 471.9 / 4.12 | 507.2 / 474.4 / 4.13 | 1.013 |
+
+At eight threads the difference is inside the spread of the two orders,
+and the peak memory follows the set of CPUs and not the binary. On one
+CPU the corrected kernel used 1.4% and 1.3% more CPU time; the pair
+further down shows that this is within what the method resolves. The
+seven smaller libraries at `846e517` summed to 1,432.9
+against 1,420.0 CPU seconds on one CPU (+0.9%) and 1,605.9 against
+1,595.2 at eight threads (+0.7%), both orders added. Which correction
+the time goes to was not measured; the ones on a path every declaration
+takes are the free-variable refusals, two reads of a flag each term
+already carries, and the open-value flag of `846e517`.
+
+The last correction, `5752a56`, runs only when a declaration is
+withdrawn after one was registered, which no accepted file does.
+
+Mathlib, `2726841` (`bin-z87`) against `c6b3aae` (`bin-z92`), which
+differ by that correction alone:
+
+| | `2726841` A | `c6b3aae` A | `2726841` B | `c6b3aae` B | CPU × |
+|---|---:|---:|---:|---:|---:|
+| 8 threads | 130.2 / 516.1 / 5.15 | 127.2 / 528.5 / 5.16 | 106.7 / 553.2 / 4.92 | 104.4 / 546.6 / 5.17 | 1.005 |
+| 1 CPU | 448.1 / 433.0 / 4.02 | 460.8 / 446.1 / 4.05 | 496.2 / 489.3 / 4.11 | 506.3 / 496.1 / 4.14 | 1.022 |
+
+On an accepted file these two run the same code: `Withdraw` is not
+reached, and with one thread there is no record to clear. The one-CPU
+row therefore shows what this way of measuring cannot resolve: 3.0% in
+one order and 1.4% in the other, more than the 1.3% and 1.4% measured
+above for the corrections. The cost of the corrections on one CPU is
+therefore not told apart from nothing by these pairs; it is not more
+than a few per cent. In all six one-CPU pairs the binary of the later
+commit was the slower one, and why was not found.
+
+### Checks on the final code
+
+`c6b3aae` is the last commit that changes code or tests; the one that
+adds this section changes notes only.
+
+- `dotnet build -c Release -warnaserror`: 0 warnings, 0 errors. All
+  1,777 tests pass, the 14 randomized differential tests pass at scale
+  20, and `scripts/check-no-suppressions.ps1` finds no suppression.
+- The 269 Arena tests on one thread, on four threads and on one thread
+  with the old kernel selected (`z28a`, `z28p`, `z28c`): every status is
+  the reference's (`y1`), test for test, in all three runs.
+- The seven smaller libraries on one CPU and at eight threads: all exit
+  0 with the reference's result lines.
+- Mathlib: four runs of `c6b3aae`, two at eight threads and two on one
+  CPU, all under `MemoryMax=16G`, each accepted with the reference's
+  result lines, 714,712 checked, 4 assumed and 0 failed among them. The
+  peak at eight threads was 5.16 and 5.17 GiB.
+- Each correction's tests were run in a scratch build with the
+  correction taken out, one correction at a time, and failed there:
+  nine faults for `de3034d` to `ac04709`, eleven for `ce9e20d`,
+  `1d0810a` and `568970c`, four for `93a420e`, `7ab6e6d` and `af4dd20`,
+  seven for `9e8ae81` to `dc2ad01`, and one for `5752a56`; the test of
+  `846e517` ends in an internal error without it. The independent
+  re-checks repeated this for the corrections they read.
+- The last re-check, of `5752a56` and `c6b3aae`, found nothing in them
+  that had to be corrected.
+
+### Left open
+
+Found by the reviews and not changed. None was shown to make a file's
+verdict wrong. The first five are the value kernel's and its tests';
+the rest are in public methods of the library, called as the driver does
+not call them.
+
+- The value kernel runs out of stack on a comparison nested deeply
+  enough, where the old kernel decides it. The test of that shape runs
+  the value kernel at a depth of 4,000.
+- A read of an environment slot that was trimmed gives a placeholder
+  value and no error.
+- A value session's reset forces a blocking collection of the oldest
+  generation.
+- The diagnostic switches select the old kernel without saying so.
+- Several test classes run their value-kernel cases on the old kernel or
+  on easier inputs.
+- A line that ends in CR LF and is exactly `MaxLineBytes` long is
+  refused by all three reader modes.
+- `TypeChecker.Fork` does not check that the arena it is given is a fork
+  of its own.
+- Two checkers made over one environment are not kept apart, and
+  `Env.Add` is public (`docs/design.md`, section 4).
+- A fork kept after its checker has thawed can register a declaration
+  the checker then reads as checked.
+- An admission disposed while its environment is frozen throws after it
+  is marked closed, and what it admitted stays.
+- The walk for what an admission reads can skip a term whose id was
+  handed out again by a rollback, and a declaration registered under the
+  anonymous name is never scheduled. Both end in a refused read.
+- In bulk loading an application or binder over a free variable keeps
+  the flag but reports no highest variable, and a variable numbered
+  `uint.MaxValue` wraps the count. The reader supplies no free variable.

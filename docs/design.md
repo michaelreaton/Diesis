@@ -1097,9 +1097,10 @@ All of this is said of one checker and its environment. A checker takes it that 
 adds to its environment or withdraws from it. Two checkers made over one environment are not
 kept apart: one can check a declaration against what the other has admitted inside an open
 admission, and keep it after the other has withdrawn that (found by review, 15 December 2026;
-not changed). The same holds of `Env.Add`, which is public and checks nothing. The driver makes
-a new environment for the one checker it makes, and the forks of a checker read an environment
-that is frozen.
+not changed). The same holds of `Env.Add`, which is public and checks nothing of a constant's
+type or value: it refuses a name already declared, a constant already in an environment and an
+environment that is frozen. The driver makes a new environment for the one checker it makes,
+and the forks of a checker read an environment that is frozen.
 
 **Recursors.** The kernel derives every recursor type: parameters, one motive per member, one minor
 premise per constructor with an induction hypothesis for each recursive field, then indices and the
@@ -1587,8 +1588,9 @@ The lookup is what makes the property hold; the walk is what makes the lookup ne
 valid file. The walk goes over each term of the file once in the whole run, so it can miss a
 constant in one case: the term named it before it was declared. The declaration that term
 belongs to is then not valid, and the file is not accepted either way. A withdrawal from the
-environment frees names to be declared again, so it makes the walk forget which terms it has
-been over; until 15 December 2026 it did not, and a name registered again after a withdrawal,
+environment frees names to be declared again, so the end of an admission that is not kept
+makes the walk forget which terms it has been over, whether or not anything had been admitted
+in it; until 15 December 2026 it did not, and a name registered again after a withdrawal,
 under a term walked before it, was left pending and refused when read (found by review;
 `ParallelCheckTests`). The driver ends its attempt on several threads at the first failed
 admission, so no file reached this.
