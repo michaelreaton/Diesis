@@ -110,9 +110,12 @@ public sealed class ConstantInfo
 /// The set of admitted constants.
 /// </summary>
 /// <remarks>
-/// Nothing is ever replaced. The only removal is the kernel withdrawing the constants of an
-/// inductive declaration that failed a check after some of them were admitted, before anything
-/// else can have used them. Checking is single-threaded.
+/// Nothing is ever replaced. The only removal is a checker withdrawing what it admitted while
+/// an admission was open that was not kept: the constants of an inductive declaration that
+/// failed a check after some of them were admitted, and anything else declared inside that
+/// admission. One checker adds to an environment and withdraws from it, and only while no
+/// other thread reads it; two checkers made over one environment are not kept apart, and
+/// what one withdraws the other may already have used.
 /// </remarks>
 public sealed class Env
 {
@@ -248,8 +251,8 @@ public sealed class Env
     }
 
     /// <summary>
-    /// Withdraws a constant of an inductive declaration that has failed. Only the kernel calls
-    /// this, and only for constants it admitted within the same failed admission.
+    /// Withdraws a constant admitted inside an admission that was not kept. Only the kernel
+    /// calls this, and only for constants it admitted within that same admission.
     /// </summary>
     internal void Withdraw(NameId name)
     {

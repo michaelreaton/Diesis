@@ -693,7 +693,7 @@ public sealed partial class TypeChecker
         if (_openAdmissions == 0) _admitted.Clear();
     }
 
-    /// <summary>Admits one constant of an inductive declaration.</summary>
+    /// <summary>Admits one constant while an admission is open, to be withdrawn with it if it is not kept.</summary>
     private void Admit(ConstantInfo info)
     {
         _env.Add(info);

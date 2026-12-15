@@ -331,8 +331,9 @@ kind. An inductive type, a constructor and a recursor enter the environment only
 family `AddInductiveFamily` has checked, and a quotient constant only through `AddQuot`. Until the
 same day the public method took those kinds too and admitted a bare constant of any type under
 them (found by the same review; `DeclarationKindTests`). `AddQuot` takes one of the four quotient
-constants; a number that is none of them was read as `Quot.ind` for its name and type and as none
-for what it rests on, and is now refused (`DeclarationKindTests`).
+constants; a number that is none of them was read as `Quot.ind` for its name and type, and for
+what it rests on was held to `Quot` being the quotient constant but not to `Quot.mk` being it.
+It is now refused (`DeclarationKindTests`).
 
 A declaration names no free variable. One whose type or value does is refused on every way into
 the environment. `AddDeclaration`, `Register`, admission from a manifest and an inductive family,
@@ -1091,6 +1092,14 @@ Withdrawal empties the memo tables, those kept from one declaration to the next 
 the record of which terms the walk for what an admission reads has been over (section 11). It is
 the only removal from the environment, and it happens only while one thread uses the checker: the
 environment is frozen while several check (section 11).
+
+All of this is said of one checker and its environment. A checker takes it that nothing else
+adds to its environment or withdraws from it. Two checkers made over one environment are not
+kept apart: one can check a declaration against what the other has admitted inside an open
+admission, and keep it after the other has withdrawn that (found by review, 15 December 2026;
+not changed). The same holds of `Env.Add`, which is public and checks nothing. The driver makes
+a new environment for the one checker it makes, and the forks of a checker read an environment
+that is frozen.
 
 **Recursors.** The kernel derives every recursor type: parameters, one motive per member, one minor
 premise per constructor with an induction hypothesis for each recursive field, then indices and the

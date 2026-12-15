@@ -56,9 +56,10 @@ public sealed class DeclarationKindTests
 
     /// <summary>
     /// There are four quotient constants. A number that is none of them was taken for
-    /// <c>Quot.ind</c> where its name and type were chosen and for none where what it rests on
-    /// was required: with <c>Quot.mk</c> declared as an axiom of the right type and not as
-    /// the quotient constant, <c>Quot.ind</c> is refused, and under the number 255 was admitted.
+    /// <c>Quot.ind</c> where its name and type were chosen, and where what it rests on was
+    /// required it was held to <c>Quot</c> but not to <c>Quot.mk</c>: with <c>Quot.mk</c>
+    /// declared as an axiom of the right type and not as the quotient constant,
+    /// <c>Quot.ind</c> is refused, and under the number 255 was admitted.
     /// </summary>
     [Theory]
     [InlineData(true)]
