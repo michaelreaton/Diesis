@@ -63,8 +63,7 @@ public sealed partial class TypeChecker
 
         uint height = HeightFor(kind, reducibility, type, value, hintHeight);
         var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
-        _env.Add(info);
-        InvalidateEnvironmentCaches();
+        AdmitOrdinary(info);
         return info;
     }
 

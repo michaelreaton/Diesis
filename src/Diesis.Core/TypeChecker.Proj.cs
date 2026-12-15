@@ -63,6 +63,8 @@ public sealed partial class TypeChecker
         NameId[] levelParams,
         ExprId type)
     {
+        if (_openAdmissions != 0)
+            throw new InvalidOperationException("A quotient constant is not admitted while an admission is open.");
         if (_runIdle) EndRun();
         ResetFuel();
 

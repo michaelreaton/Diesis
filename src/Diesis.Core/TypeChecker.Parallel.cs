@@ -219,6 +219,8 @@ public sealed partial class TypeChecker
                 "Only definitions, theorems, opaque constants and axioms can be registered for a later check.");
         if (IsReservedName(name))
             throw new InvalidOperationException($"Name #{name.Value} is a built-in's and must be checked as it is admitted.");
+        if (_openAdmissions != 0)
+            throw new InvalidOperationException("A declaration is registered for a later check only between admissions.");
         if (_env.Contains(name))
             throw new TypeCheckException($"Constant #{name.Value} is already declared.");
 

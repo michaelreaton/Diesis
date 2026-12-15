@@ -668,8 +668,9 @@ public sealed partial class TypeChecker
     private int _openAdmissions;
 
     /// <summary>
-    /// Opens an admission: every inductive declaration admitted until it is disposed is
-    /// withdrawn again unless <see cref="InductiveAdmission.Commit"/> was called.
+    /// Opens an admission: every declaration admitted until it is disposed is withdrawn again
+    /// unless <see cref="InductiveAdmission.Commit"/> was called. A declaration cannot be
+    /// registered for a later check, nor a quotient constant admitted, while one is open.
     /// </summary>
     /// <remarks>
     /// Lean adds an inductive declaration to a copy of the environment and keeps the copy only
@@ -697,6 +698,27 @@ public sealed partial class TypeChecker
     {
         _env.Add(info);
         _admitted.Add(info.Name);
+        InvalidateEnvironmentCaches();
+    }
+
+    /// <summary>
+    /// Admits a constant that is not part of an inductive declaration. While an admission is
+    /// open it is withdrawn with the rest if the admission is not committed.
+    /// </summary>
+    /// <remarks>
+    /// It was checked against an environment that held what the open admission had admitted,
+    /// and may name it. Left behind by a withdrawal it would go on being read as checked,
+    /// while the names it uses are free to be declared again as something else.
+    /// </remarks>
+    private void AdmitOrdinary(ConstantInfo info)
+    {
+        if (_openAdmissions != 0)
+        {
+            Admit(info);
+            return;
+        }
+
+        _env.Add(info);
         InvalidateEnvironmentCaches();
     }
 

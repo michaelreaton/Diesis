@@ -2299,8 +2299,7 @@ public sealed partial class TypeChecker
 
             uint vcHeight = HeightFor(kind, reducibility, type, value, hintHeight);
             var vcInfo = new ConstantInfo(kind, name, levelParams, type, value, reducibility, vcHeight);
-            _env.Add(vcInfo);
-            InvalidateEnvironmentCaches();
+            AdmitOrdinary(vcInfo);
             RecordAcceptedWork(name);
             return vcInfo;
         }
@@ -2339,8 +2338,7 @@ public sealed partial class TypeChecker
             AllocHeight += GC.GetAllocatedBytesForCurrentThread() - a3;
             long a4 = GC.GetAllocatedBytesForCurrentThread();
             var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
-            _env.Add(info);
-            InvalidateEnvironmentCaches();
+            AdmitOrdinary(info);
             if (builtin is { } admitted) MarkValidated(admitted);
             RecordAcceptedWork(name);
             AllocTail += GC.GetAllocatedBytesForCurrentThread() - a4;
