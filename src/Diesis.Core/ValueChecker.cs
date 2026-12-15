@@ -43,6 +43,7 @@ internal sealed partial class ValueChecker
     private readonly Action _levelStep;
     private readonly Stack<ValueStore> _scratchPool = new();
     private readonly Dictionary<uint, uint> _copyValMemo = new();
+    private readonly Dictionary<uint, uint> _copyHeadMemo = new();
     private readonly Dictionary<uint, uint> _copyEnvMemo = new();
     private readonly List<uint> _copyEnvPushStack = new();
     private readonly Dictionary<uint, ExprId> _readbackMemo = new();
@@ -253,6 +254,11 @@ internal sealed partial class ValueChecker
         {
             _copyValMemo.Clear();
             _copyValMemo.TrimExcess(256);
+        }
+        if (_copyHeadMemo.Count > 0)
+        {
+            _copyHeadMemo.Clear();
+            _copyHeadMemo.TrimExcess(256);
         }
         if (_copyEnvMemo.Count > 0)
         {

@@ -371,6 +371,7 @@ internal sealed partial class ValueChecker
     private uint CopyClosedValue(ValueStore src, ValueStore dst, uint rootVal, bool followWhnf)
     {
         _copyValMemo.Clear();
+        _copyHeadMemo.Clear();
         _copyEnvMemo.Clear();
         _copyEnvPushStack.Clear();
         try
@@ -380,17 +381,38 @@ internal sealed partial class ValueChecker
         finally
         {
             _copyValMemo.Clear();
+            _copyHeadMemo.Clear();
             _copyEnvMemo.Clear();
             _copyEnvPushStack.Clear();
         }
     }
 
-    private uint CopyClosedValCore(ValueStore src, ValueStore dst, uint valId, bool followWhnf)
+    /// <summary>
+    /// Copies a closed value from one store to another, replacing each value met on the way
+    /// by the reduct the source store remembers for it.
+    /// </summary>
+    /// <remarks>
+    /// The head of an application (<paramref name="asHead"/>) is the one place a value is not
+    /// replaced by its reduct, only copied. An application is built without reducing it, and
+    /// no rule looks at an application whose head is a function or another application: with
+    /// the head <c>f</c> replaced by the function it unfolds to, <c>f a</c> became a redex
+    /// that stayed one for good, was remembered as the weak head normal form of the term
+    /// reduced, and a valid declaration was refused or not according to whether an earlier
+    /// declaration of the session had unfolded <c>f</c>. Copied as it is, the head is reduced
+    /// by the rules that reduce it everywhere else. The two kinds of copy of one value differ,
+    /// so each has its own memo.
+    /// </remarks>
+    private uint CopyClosedValCore(ValueStore src, ValueStore dst, uint valId, bool followWhnf, bool asHead = false)
     {
         if (valId == ValueStore.DummyVal) return ValueStore.DummyVal;
-        if (_copyValMemo.TryGetValue(valId, out uint mapped)) return mapped;
+        Dictionary<uint, uint> memo = asHead ? _copyHeadMemo : _copyValMemo;
+        if (memo.TryGetValue(valId, out uint mapped)) return mapped;
 
-        if (followWhnf)
+        if (asHead)
+        {
+            // Copied as it is, and reduced where it stands by the rules for a head.
+        }
+        else if (followWhnf)
         {
             uint whnf = src.Memos[valId].WhnfPlus1;
             if (whnf != 0 && whnf - 1 != valId)
@@ -446,7 +468,7 @@ internal sealed partial class ValueChecker
 
             case ValKind.NeuApp:
             {
-                uint head = CopyClosedValCore(src, dst, n.A, followWhnf);
+                uint head = CopyClosedValCore(src, dst, n.A, followWhnf, asHead: true);
                 int start = (int)n.B;
                 int len = (int)n.C;
                 if (len == 1)
@@ -509,7 +531,7 @@ internal sealed partial class ValueChecker
         if (srcMemo.WhnfCorePlus1 == valId + 1) dst.Memos[res].WhnfCorePlus1 = res + 1;
         if (srcMemo.UnfoldPlus2 == 1) dst.Memos[res].UnfoldPlus2 = 1;
 
-        _copyValMemo[valId] = res;
+        memo[valId] = res;
         return res;
     }
 
