@@ -1307,7 +1307,15 @@ public sealed class ExportReader
                     inFlight.Wait(stopping);
                     int emitLen = lastNl + 1;
                     int carry = filled - emitLen;
-                    byte[] nextBuf = ArrayPool<byte>.Shared.Rent(chunkCap);
+
+                    // The start of the next line, carried over, is longer than a chunk when
+                    // the line before it grew the buffer and this one is long too. The next
+                    // buffer holds it and leaves room to read into, by the rule that grows a
+                    // buffer a line has filled.
+                    int nextCap = carry < chunkCap
+                        ? chunkCap
+                        : (int)Math.Min((long)carry * 2, (long)maxLineBytes + 1);
+                    byte[] nextBuf = ArrayPool<byte>.Shared.Rent(nextCap);
                     if (carry > 0) Buffer.BlockCopy(buf, emitLen, nextBuf, 0, carry);
 
                     byte[] emitBuf = buf;

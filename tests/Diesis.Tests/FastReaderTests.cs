@@ -232,6 +232,50 @@ public sealed class FastReaderTests
         return sb.ToString();
     }
 
+    /// <summary>
+    /// Two lines in a row, each longer than a chunk, are read on several threads as on one.
+    /// </summary>
+    /// <remarks>
+    /// The first long line grows the reading thread's buffer. What follows its end in that
+    /// buffer is the start of the second line, and it is carried into the next buffer; that
+    /// buffer was once always one chunk long, so a carried start longer than a chunk did not
+    /// fit, the copy threw, and a file that one thread accepts ended in an internal error on
+    /// three or more.
+    /// </remarks>
+    [Theory]
+    [InlineData(64, 130, 200)]
+    [InlineData(64, 130, 64)]
+    [InlineData(64, 1000, 5000)]
+    [InlineData(256 << 10, 520 << 10, 600 << 10)]
+    public void Parallel_chunk_decoder_reads_two_long_lines_in_a_row(int chunk, int first, int second)
+    {
+        var sb = new StringBuilder();
+        sb.Append(ReaderTests.Header).Append('\n');
+        sb.Append("{\"in\":1,\"str\":{\"pre\":0,\"str\":\"").Append('a', first).Append("\"}}\n");
+        sb.Append("{\"in\":2,\"str\":{\"pre\":0,\"str\":\"").Append('b', second).Append("\"}}\n");
+        sb.Append("{\"in\":3,\"str\":{\"pre\":0,\"str\":\"c\"}}\n");
+        byte[] bytes = Encoding.UTF8.GetBytes(sb.ToString());
+
+        ExportFile sequential = new ExportReader(
+            new ExportReaderOptions { InternLoadedNodes = false, DecodeAhead = false, ReadChunkBytes = chunk })
+            .Read(new MemoryStream(bytes));
+        ExportFile parallel = new ExportReader(
+            new ExportReaderOptions { InternLoadedNodes = false, DecodeAhead = true, DecodeWorkers = 2, ReadChunkBytes = chunk })
+            .Read(new MemoryStream(bytes));
+
+        Assert.Equal(sequential.Names.Count, parallel.Names.Count);
+        bool secondSeen = false;
+        string secondName = new('b', second);
+        for (int i = 0; i < sequential.Names.Count; i++)
+        {
+            string name = parallel.Names.Format(new NameId(i));
+            Assert.Equal(sequential.Names.Format(new NameId(i)), name);
+            secondSeen |= name == secondName;
+        }
+
+        Assert.True(secondSeen, "the second long name was not read");
+    }
+
     [Fact]
     public void Sequential_fast_path_and_parallel_chunk_decoder_match_general_json_reader()
     {
