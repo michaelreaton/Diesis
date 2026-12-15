@@ -915,6 +915,34 @@ public abstract class ParallelCheckTestsBase(ValueKernelClassGuard guard) : Dual
         Assert.Equal(6, f.Tc.UncheckedCount);
     }
 
+    /// <summary>
+    /// The walk skips a term it has been over, because every registered constant under it was
+    /// scheduled then. A withdrawal frees a name to be registered again under such a term:
+    /// were the term still skipped, the declaration would be left pending, and the next check
+    /// to read it would be refused as reading something unchecked.
+    /// </summary>
+    [Fact]
+    public void A_name_registered_again_after_a_withdrawal_is_scheduled_through_a_term_walked_before()
+    {
+        var f = NewFixture();
+
+        // Something is left pending throughout, or there would be nothing to walk for.
+        ConstantInfo unread = f.Axiom("unread", f.Type0);
+
+        using (f.Tc.OpenAdmission())
+        {
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("T"), [], f.Type0, null);
+            Assert.Empty(f.Tc.ScheduleCone([f.C("T")]));
+        }
+
+        Assert.Null(f.Env.Find(f.N("T")));
+        ConstantInfo t = f.Axiom("T", f.Type0);
+        Assert.Equal([t], f.Tc.ScheduleCone([f.C("T")]));
+        f.Tc.CheckRegistered(t);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a"), [], f.C("T"), null);
+        Assert.Equal([unread], f.Tc.ScheduleRest());
+    }
+
     [Fact]
     public void Scheduling_follows_types_binders_lets_and_the_structures_of_projections()
     {

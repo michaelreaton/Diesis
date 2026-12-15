@@ -741,6 +741,11 @@ public sealed partial class TypeChecker
 
         _admitted.RemoveRange(mark, _admitted.Count - mark);
 
+        // The walk for what an admission reads skips a term it has been over, on the ground
+        // that every registered constant under it was scheduled then. A name withdrawn here
+        // can be registered again, under a term walked while it was something else.
+        if (_coneWalked is not null) Array.Clear(_coneWalked);
+
         // Every memo may hold an answer that relied on a withdrawn constant, the ones kept from
         // one declaration to the next included: they rest on the environment only growing, and
         // here it shrinks.

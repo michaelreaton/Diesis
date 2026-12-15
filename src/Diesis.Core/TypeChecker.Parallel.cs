@@ -234,7 +234,8 @@ public sealed partial class TypeChecker
         InvalidateEnvironmentCaches();
 
         // The terms of the file are all older than this, and none of them is ever rolled
-        // back: the walk for what an admission reads remembers the ones it has been over.
+        // back: the walk for what an admission reads remembers the ones it has been over,
+        // until a withdrawal from the environment makes it forget them.
         _coneWalked ??= new ulong[((long)_a.Count + 63) / 64];
 
         if (_checkState is null || info.Order >= _checkState.Length)
@@ -253,7 +254,7 @@ public sealed partial class TypeChecker
     private int _registeredScheduledUpTo;
 
     /// <summary>For each term of the file, by id, whether <see cref="ScheduleCone"/> has
-    /// been over it.</summary>
+    /// been over it since the last withdrawal from the environment.</summary>
     private ulong[]? _coneWalked;
 
     /// <summary>
@@ -276,7 +277,8 @@ public sealed partial class TypeChecker
     /// A term of the file is walked once in the whole run. When it was walked, every
     /// registered constant under it was scheduled, and it is checked before the caller goes
     /// on; a constant that was not yet declared then can only be named by a declaration that
-    /// is not valid.
+    /// is not valid. A withdrawal from the environment frees names to be registered again,
+    /// so after one every term is walked afresh.
     /// </para>
     /// </remarks>
     public List<ConstantInfo> ScheduleCone(ReadOnlySpan<ExprId> roots)

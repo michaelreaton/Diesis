@@ -1087,7 +1087,8 @@ since it was checked against what the admission had admitted and may name it. Un
 an admission by a constructor that was then withdrawn stayed behind as checked (found by review;
 `OpenAdmissionTests`; the driver admits only the family inside its admissions). While an
 admission is open nothing is registered for a later check and no quotient constant is admitted.
-Withdrawal empties the memo tables, those kept from one declaration to the next included. It is
+Withdrawal empties the memo tables, those kept from one declaration to the next included, and
+the record of which terms the walk for what an admission reads has been over (section 11). It is
 the only removal from the environment, and it happens only while one thread uses the checker: the
 environment is frozen while several check (section 11).
 
@@ -1576,7 +1577,12 @@ been checked, and this is held in two places:
 The lookup is what makes the property hold; the walk is what makes the lookup never refuse on a
 valid file. The walk goes over each term of the file once in the whole run, so it can miss a
 constant in one case: the term named it before it was declared. The declaration that term
-belongs to is then not valid, and the file is not accepted either way.
+belongs to is then not valid, and the file is not accepted either way. A withdrawal from the
+environment frees names to be declared again, so it makes the walk forget which terms it has
+been over; until 15 December 2026 it did not, and a name registered again after a withdrawal,
+under a term walked before it, was left pending and refused when read (found by review;
+`ParallelCheckTests`). The driver ends its attempt on several threads at the first failed
+admission, so no file reached this.
 
 A scheduled declaration is checked against the ones scheduled with it, which other threads may
 still be checking, and one of which may be invalid. Nothing is concluded from that, since one
