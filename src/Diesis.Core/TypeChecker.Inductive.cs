@@ -10,11 +10,24 @@ public sealed partial class TypeChecker
     private ConstructorMeta?[] _ctorDense = new ConstructorMeta?[1024];
     private RecursorMeta?[] _recDense = new RecursorMeta?[1024];
 
+    /// <summary>
+    /// Whether a table of the given length holds this name, as it is or once grown: a name
+    /// within four times the table's length, or below 65,536, and below 2^29. Any other name
+    /// is in the dictionary alone, and is not below the table's length.
+    /// </summary>
+    /// <remarks>
+    /// Four times the length is computed in 64 bits. In 32 it wraps at a length of 2^29, the
+    /// longest a table gets, the reach falls back to 65,536, and a name the table already
+    /// covers would be entered in the dictionary and not in the table that lookups read.
+    /// </remarks>
+    internal static bool DenseTableTakes(int raw, int length)
+        => raw >= 0 && raw < (1 << 29) && raw < Math.Max((long)length * 4, 65536);
+
     private void SetCtorMeta(NameId name, ConstructorMeta meta)
     {
         _ctorMeta[name.Value] = meta;
         int raw = name.Value;
-        if (raw >= 0 && raw < (1 << 29) && raw < Math.Max(_ctorDense.Length * 4, 65536))
+        if (DenseTableTakes(raw, _ctorDense.Length))
         {
             if (raw >= _ctorDense.Length)
             {
@@ -37,7 +50,7 @@ public sealed partial class TypeChecker
     {
         _recMeta[name.Value] = meta;
         int raw = name.Value;
-        if (raw >= 0 && raw < (1 << 29) && raw < Math.Max(_recDense.Length * 4, 65536))
+        if (DenseTableTakes(raw, _recDense.Length))
         {
             if (raw >= _recDense.Length)
             {

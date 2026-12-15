@@ -73,4 +73,29 @@ public sealed class DenseMetadataTableTests
         Assert.Null(tc.FindConstructor(new NameId(100_002)));
         Assert.Null(tc.FindRecursor(new NameId(100_001)));
     }
+
+    /// <summary>
+    /// A lookup below a table's length reads the table alone, so a table must take every name
+    /// below its length, at every length it can have. Four times the longest length does not
+    /// fit in 32 bits.
+    /// </summary>
+    [Fact]
+    public void A_table_takes_every_name_below_its_length_at_every_length()
+    {
+        for (int length = 1024; length > 0 && length <= 1 << 29; length <<= 1)
+        {
+            Assert.True(TypeChecker.DenseTableTakes(0, length), $"name 0, length {length}");
+            Assert.True(TypeChecker.DenseTableTakes(70_000 < length ? 70_000 : length - 1, length), $"length {length}");
+            Assert.True(TypeChecker.DenseTableTakes(length - 1, length), $"last name, length {length}");
+        }
+
+        // What a table does not take: a name at or past 2^29, a negative one, and one beyond
+        // both 65,536 and four times the length.
+        Assert.False(TypeChecker.DenseTableTakes(1 << 29, 1 << 29));
+        Assert.False(TypeChecker.DenseTableTakes(-1, 1024));
+        Assert.True(TypeChecker.DenseTableTakes(65_535, 1024));
+        Assert.False(TypeChecker.DenseTableTakes(65_536, 1024));
+        Assert.True(TypeChecker.DenseTableTakes(131_071, 32_768));
+        Assert.False(TypeChecker.DenseTableTakes(131_072, 32_768));
+    }
 }

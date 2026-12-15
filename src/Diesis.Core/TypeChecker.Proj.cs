@@ -223,7 +223,7 @@ public sealed partial class TypeChecker
     {
         _structures[inductiveName.Value] = new StructureInfo(ctorName, supportsEta);
         int raw = inductiveName.Value;
-        if (raw >= 0 && raw < (1 << 29) && raw < Math.Max(_structDense.Length * 4, 65536))
+        if (DenseTableTakes(raw, _structDense.Length))
         {
             if (raw >= _structDense.Length)
             {

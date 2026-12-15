@@ -294,8 +294,11 @@ length reads the array alone, so the array must hold every such name the diction
 write enters the dictionary and, when the name is within reach, the array; a name out of reach
 when it is written is in the dictionary alone, and when the array later grows past it the
 growth enters it (`Env` on promotion; `SetCtorMeta`, `SetRecMeta` and `RegisterStructure` by
-entering the dictionary's names in the range the array now reaches). Until 15 December 2026 the
-three metadata tables did not, and a family admitted at a high name lost its constructor,
+entering the dictionary's names in the range the array now reaches). Within reach is a name below
+2^29 that is below 65,536 or below four times the array's length (`DenseTableTakes`); four times
+the length is computed in 64 bits, since in 32 it wraps at the longest length an array gets, 2^29,
+and a name the array covers would then have been entered in the dictionary alone. Until
+15 December 2026 the three metadata tables did not enter such names on growth, and a family admitted at a high name lost its constructor,
 recursor and projections once a later, lower name had grown the array past it
 (`DenseMetadataTableTests`). `Withdraw`
 clears every dense slot alongside its dictionary entry before releasing the admission. Worker
