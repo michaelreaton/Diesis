@@ -253,8 +253,12 @@ checks regrowth after an explicit cut both during and after loading.
 `Bulk_rollback_invalidates_cached_append_pointers_before_reentering_a_block`
 covers the fast append after an explicit cut has detached its target block.
 
-*Classic kernel under non-interning bulk load.* If the classic kernel (`DIESIS_VALUE_CHECKER=0`) is
-explicitly run with `DIESIS_INTERN_LOAD=0`, two syntactically identical expressions — either two
+*Classic kernel under non-interning bulk load.* The classic kernel reads terms that were loaded
+without interning in two cases. One is the default: with the value kernel on, the file is loaded
+without interning, and every inductive type, constructor, recursor, quotient constant and
+built-in validation is still admitted by the classic kernel. The other is the classic kernel
+(`DIESIS_VALUE_CHECKER=0`) run explicitly with `DIESIS_INTERN_LOAD=0`. In both, two
+syntactically identical expressions — either two
 duplicate loaded records or a loaded node and an identical node later constructed by `Subst` or
 `Whnf` — can hold distinct `ExprId` values. No cache or fast path of the classic kernel becomes
 unsound when distinct ids represent equal terms:
@@ -285,7 +289,15 @@ unsound when distinct ids represent equal terms:
 
 **Flat metadata arrays.** `Env`, `_ctorMeta`, `_recMeta` and `_structures` keep flat arrays
 indexed by `NameId.Value` (`_dense`, `_ctorDense`, `_recDense`, `_structDense`) alongside their
-backing dictionaries for names beyond the dense range. Every write updates both; `Withdraw`
+backing dictionaries for names beyond the dense range. A lookup of a name below an array's
+length reads the array alone, so the array must hold every such name the dictionary holds. A
+write enters the dictionary and, when the name is within reach, the array; a name out of reach
+when it is written is in the dictionary alone, and when the array later grows past it the
+growth enters it (`Env` on promotion; `SetCtorMeta`, `SetRecMeta` and `RegisterStructure` by
+entering the dictionary's names in the range the array now reaches). Until 15 December 2026 the
+three metadata tables did not, and a family admitted at a high name lost its constructor,
+recursor and projections once a later, lower name had grown the array past it
+(`DenseMetadataTableTests`). `Withdraw`
 clears every dense slot alongside its dictionary entry before releasing the admission. Worker
 forks share the frozen dense arrays read-only.
 
@@ -747,7 +759,13 @@ universe arguments and checks declared parameters.
 The expression id remains valid while the arena prefix is unchanged, and
 the level lists and substitutions are immutable for the lifetime of the store
 session. Direct calls and main-arena rollbacks use the session guards below.
-Worker forks only evaluate loaded syntax and retain disjoint fork level ids.
+Worker forks cache only ids of loaded syntax, which is in the frozen arena they were forked
+from, and retain disjoint fork level ids; the terms a fork makes itself are the read-back
+closed Booleans, which are rolled back at once and never cached. Whether a session may cross a
+rollback of its arena is therefore asked of the checker (`TypeChecker.IsFork`) and not of the
+check: the checker that admits also checks registered declarations as of their place, between
+rounds, on the arena that rolls back, and starts a new session after any rollback
+(`RegisteredCheckSessionTests`).
 A scratch-space copy evaluates in its own store. Session reset and scratch
 compaction both advance the epoch and clear all entries on wrap. The table
 has the same number of buckets as the level-list substitution cache, using
@@ -877,8 +895,19 @@ short by one.
      validated `Bool` is a 2-constructor `Type 0` inductive (so `t = Bool.true`/`Bool.false` iff
      `Whnf(t)` is that constructor), `TryWhnfClosedIsConst` increments `_classicDepth`, preserves
      `_visibleBelow` (parallel visibility), synchronizes `_fuel`/`_fuelBurned`/`_traverseSteps`/
-     `ResourceBudget`, discards classic caches on exit, and rolls `ExprArena` back to its mark so
-     no scratch `ExprId` survives. `ValueCheckerTests.Closed_bool_true_reflection_rolls_back_scratch_and_honors_ceilings`
+     `ResourceBudget`, discards the classic term memos on exit, and rolls `ExprArena` back to its mark so
+     no scratch `ExprId` survives. The classic local context is not part of what is discarded.
+     The call is made in the middle of work that holds terms over the variables already in it:
+     `RuleMatches` opens a stated recursor rule's binders one by one, compares each binder type
+     through the public `IsDefEq`, and compares the bodies as terms over the variables opened
+     so far. Emptying the context there gave the next binder the id of an earlier one, and a
+     rule naming the wrong variable matched (found by review, 15 December 2026). The call now
+     takes back only the variables it entered itself (`RestoreLocalContext`), whose types are
+     among the terms rolled back, and `RecursorRuleLocalContextTests` fails under either fault:
+     the context emptied, or the call's own variables left in it. A session of direct calls
+     also ends when the local context it was made under has been emptied
+     (`TypeChecker.LocalContextGeneration`), since a term over a free variable keeps its id
+     when the variable's id is given to another variable. `ValueCheckerTests.Closed_bool_true_reflection_rolls_back_scratch_and_honors_ceilings`
      exercises both paths (`UseClosedBoolMachine = true` and `false`) on acceptances, rejections,
      stuck axioms, ceilings, and transitive parallel visibility.
      A cached weak-head normal form must still be the requested constructor.
@@ -896,14 +925,21 @@ short by one.
      space reaches `compactAtVal = max(131,072, max(ValueCount, EnvCount) * 4)` or
      `compactAtPool = max(262,144, max(SpinePoolCount, EnvPoolCount) * 4)`, `CopyClosedValue`
      copies the live root into the partner scratch space (collapsing sub-values to their cached
-     WHNF when `followWhnf` matches `includeDelta`, translating level lists via
+     WHNF when `followWhnf` matches `includeDelta`, except the head of an application, which is
+     copied as it is: an application is built without reducing it, and no rule reduces one whose
+     head is a function, so a head replaced by the function it had been unfolded to left a redex
+     that was remembered as a normal form, and a valid theorem was refused or not according to
+     what the session had unfolded before (`ClosedScratchReductionTests`); translating level lists via
      `CopyLevelListBetween` and closure substitutions via `CopySubBetween`, and preserving
      `WhnfPlus1`/`WhnfCorePlus1` memos only on self-fixed nodes) and reclaims dead intermediates
      via `ResetForCompaction()`. Pooled scratch stores reuse the backing arrays within
      a declaration (avoiding LOH churn and mid-declaration `GC.Collect` pauses) and are released in
      `CheckDeclaration`'s `finally`; exiting `ReduceClosedInScratch` bumps `_scratchGen` so
      ancestor `Whnf` frames reset their local switch counter instead of cascading into empty
-     scratch stores.
+     scratch stores. A scratch store numbers its locals from zero and holds closed values only,
+     so a local met while reading back inside one is a binder the readback entered; the maps
+     from the session store's local ids to a direct call's free and loose variables are not
+     asked there (`A_function_read_back_in_a_scratch_store_keeps_its_bound_variable`).
 8. **Cache sizing, buffer sizing, ceilings, and capacity bounds.** Fixed direct-mapped caches in
    `ValueStore` (~2.7 MiB/worker: `_evalOpenSlots`, `_checkedExprSlots`, `_inferOnlySlots`,
    `_inferCheckOpenSupSlots`, `_inferOnlyOpenSlots`, `_inferOnlyOpenSupSlots`, `_lamCheckSlots`,
