@@ -388,7 +388,7 @@ internal sealed partial class ValueChecker
                 CheckTerm(curV, envId, ValueStore.EmptySub, remTypeVal,
                     $"The value of #{name.Value} does not have its declared type.");
             }
-            else if (kind is ConstantKind.Definition or ConstantKind.Theorem)
+            else if (kind is ConstantKind.Definition or ConstantKind.Theorem or ConstantKind.Opaque)
             {
                 throw new TypeCheckException($"#{name.Value} is a {kind} but has no value.");
             }

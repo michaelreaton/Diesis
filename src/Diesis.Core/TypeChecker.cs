@@ -2523,7 +2523,7 @@ public sealed partial class TypeChecker
                 CheckTermAgainstBareType(v, type, $"The value of #{name.Value} does not have its declared type.");
                 AllocInfer += GC.GetAllocatedBytesForCurrentThread() - a1;
             }
-            else if (kind is ConstantKind.Definition or ConstantKind.Theorem)
+            else if (kind is ConstantKind.Definition or ConstantKind.Theorem or ConstantKind.Opaque)
             {
                 throw new TypeCheckException($"#{name.Value} is a {kind} but has no value.");
             }
