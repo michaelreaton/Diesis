@@ -2134,6 +2134,8 @@ public sealed partial class TypeChecker
         bool prevEagerReduce = _eagerReduce;
         bool prevAbsentRead = _absentRead;
         int prevVisibleBelow = _visibleBelow;
+        int localsAtEntry = _fvarTypes.Count;
+        uint scopeAtEntry = _scopeTop;
         long substBefore = Subst.TraverseSteps;
 
         _fuel = fuel;
@@ -2169,7 +2171,14 @@ public sealed partial class TypeChecker
             earlyStepsSpent = _earlyStepsSpent;
             absentRead = _absentRead;
 
-            DiscardAllTermCaches();
+            // The caller rolls the arena back to its mark, so every memo that can name a term
+            // made here goes. The local context does not: this call is made in the middle of
+            // work that holds terms over the variables already in it (the comparison of a
+            // stated recursor rule opens binders and compares their types through here), and
+            // emptying it would hand their ids to the next binders opened, making two
+            // different variables one. Only what this call added is taken back.
+            DiscardTermCachesKeepingLocals();
+            RestoreLocalContext(localsAtEntry, scopeAtEntry);
 
             _fuel = prevFuel;
             FuelBurned = prevFuelBurned;
@@ -2639,6 +2648,59 @@ public sealed partial class TypeChecker
     /// </remarks>
     private void DiscardAllTermCaches()
     {
+        DiscardTermCachesKeepingLocals();
+        if (_fvarTypes.Count > 0) LocalContextGeneration++;
+        _fvarTypes.Clear();
+        EmptyCache(ref _scopedLocals);
+        _scopeTop = 0;
+        if (_fvarTypes.Capacity > LocalContextTrimThreshold)
+            _fvarTypes.Capacity = LocalContextRetentionLimit;
+    }
+
+    /// <summary>
+    /// How many times a local context that held variables has been emptied. Between two
+    /// moments with the same number, a free variable's id names the same variable with the
+    /// same type; across a change it may name another.
+    /// </summary>
+    internal long LocalContextGeneration { get; private set; }
+
+    /// <summary>
+    /// Takes the local context back to <paramref name="count"/> variables and the scope it had
+    /// then, forgetting the variables entered since and nothing older.
+    /// </summary>
+    /// <remarks>
+    /// For a call that ran inside someone else's open binders and whose own terms are about to
+    /// be rolled back: the variables it entered have types among those terms, so they cannot
+    /// stay, and the ones that were there before are still in use, so they cannot go. The ids
+    /// given back were known only to the terms and memos of that call, which are gone too.
+    /// </remarks>
+    private void RestoreLocalContext(int count, uint scopeTop)
+    {
+        if (_fvarTypes.Count > count)
+        {
+            _fvarTypes.RemoveRange(count, _fvarTypes.Count - count);
+            if (count == 0)
+            {
+                EmptyCache(ref _scopedLocals);
+            }
+            else
+            {
+                List<ulong>? dropped = null;
+                foreach (KeyValuePair<ulong, uint> entry in _scopedLocals)
+                    if (entry.Value >= (uint)count) (dropped ??= []).Add(entry.Key);
+                if (dropped is not null)
+                    foreach (ulong key in dropped) _scopedLocals.Remove(key);
+            }
+        }
+
+        _scopeTop = scopeTop;
+    }
+
+    /// <summary>
+    /// Empties every memo keyed by a term and leaves the local context as it is.
+    /// </summary>
+    private void DiscardTermCachesKeepingLocals()
+    {
         EmptyCache(ref _whnfCache);
         EmptyCache(ref _whnfCoreCache);
         EmptyCache(ref _defEqCache);
@@ -2649,11 +2711,6 @@ public sealed partial class TypeChecker
         EmptyCache(ref _constLevelCache);
         EmptyCache(ref _scratchConstTypes);
         _levelSubstMemo.EmptyAndTrim(LevelSubstMemoRetainedSlots);
-        _fvarTypes.Clear();
-        EmptyCache(ref _scopedLocals);
-        _scopeTop = 0;
-        if (_fvarTypes.Capacity > LocalContextTrimThreshold)
-            _fvarTypes.Capacity = LocalContextRetentionLimit;
         Subst.TrimRetainedPools();
         TrimMachineStacks();
         TrimLazyInferState();
