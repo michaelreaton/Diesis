@@ -18,9 +18,16 @@ public sealed partial class TypeChecker
         {
             if (raw >= _ctorDense.Length)
             {
-                int next = _ctorDense.Length;
+                int before = _ctorDense.Length;
+                int next = before;
                 while (next <= raw) next <<= 1;
                 Array.Resize(ref _ctorDense, next);
+
+                // A name the table was too short for when it was set is in the dictionary
+                // alone, and a lookup below the table's length reads the table alone: every
+                // such name the table now reaches is entered here.
+                foreach (KeyValuePair<int, ConstructorMeta> entry in _ctorMeta)
+                    if (entry.Key >= before && entry.Key < next) _ctorDense[entry.Key] = entry.Value;
             }
             _ctorDense[raw] = meta;
         }
@@ -34,9 +41,16 @@ public sealed partial class TypeChecker
         {
             if (raw >= _recDense.Length)
             {
-                int next = _recDense.Length;
+                int before = _recDense.Length;
+                int next = before;
                 while (next <= raw) next <<= 1;
                 Array.Resize(ref _recDense, next);
+
+                // A name the table was too short for when it was set is in the dictionary
+                // alone, and a lookup below the table's length reads the table alone: every
+                // such name the table now reaches is entered here.
+                foreach (KeyValuePair<int, RecursorMeta> entry in _recMeta)
+                    if (entry.Key >= before && entry.Key < next) _recDense[entry.Key] = entry.Value;
             }
             _recDense[raw] = meta;
         }

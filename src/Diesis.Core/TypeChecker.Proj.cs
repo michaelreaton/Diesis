@@ -227,9 +227,17 @@ public sealed partial class TypeChecker
         {
             if (raw >= _structDense.Length)
             {
-                int next = _structDense.Length;
+                int before = _structDense.Length;
+                int next = before;
                 while (next <= raw) next <<= 1;
                 Array.Resize(ref _structDense, next);
+
+                // A structure the table was too short for when it was registered is in the
+                // dictionary alone, and a lookup below the table's length reads the table
+                // alone: every such structure the table now reaches is entered here.
+                foreach (KeyValuePair<int, StructureInfo> entry in _structures)
+                    if (entry.Key >= before && entry.Key < next)
+                        _structDense[entry.Key] = new DenseStructureEntry(true, entry.Value.Constructor, entry.Value.SupportsEta);
             }
             _structDense[raw] = new DenseStructureEntry(true, ctorName, supportsEta);
         }
