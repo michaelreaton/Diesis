@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using Xunit;
 
 namespace Diesis.Tests;
@@ -226,5 +227,47 @@ public sealed class RecursorRuleLocalContextTests
         }
 
         Assert.NotNull(again.Rec);
+    }
+
+    /// <summary>
+    /// What the value kernel learned about a term over a free variable is not used once the
+    /// local context has been emptied and the variable's id given to another variable.
+    /// </summary>
+    [Fact]
+    public void What_was_found_under_one_local_context_is_not_used_under_the_next()
+    {
+        LeanCorePrelude p = LeanCorePrelude.Load(useValueChecker: true);
+        ExprArena a = p.Arena;
+        TypeChecker tc = p.Tc;
+        ExprId nat = p.C("Nat");
+
+        DiscardAllTermCaches(tc);
+        ExprId x = PushLocal(tc, nat);
+        ExprId succX = a.App(p.C("Nat", "succ"), x);
+        long directBefore = tc.ValueCheckerDirectCalls;
+        Assert.Equal(nat, tc.Infer(succX));
+        Assert.Equal(nat, tc.Infer(succX));
+        Assert.True(tc.ValueCheckerDirectCalls > directBefore, "the value kernel inferred nothing");
+
+        DiscardAllTermCaches(tc);
+        ExprId y = PushLocal(tc, p.C("Bool"));
+        Assert.Equal(x, y);
+        Assert.Throws<TypeCheckException>(() => tc.Infer(succX));
+    }
+
+    private static void DiscardAllTermCaches(TypeChecker tc)
+    {
+        MethodInfo method = typeof(TypeChecker).GetMethod(
+            "DiscardAllTermCaches", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("DiscardAllTermCaches method is missing.");
+        method.Invoke(tc, null);
+    }
+
+    private static ExprId PushLocal(TypeChecker tc, ExprId type)
+    {
+        MethodInfo method = typeof(TypeChecker).GetMethod(
+            "PushLocal", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("PushLocal method is missing.");
+        return (ExprId)method.Invoke(tc, [type])!;
     }
 }

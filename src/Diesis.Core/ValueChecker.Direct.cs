@@ -11,6 +11,7 @@ internal sealed partial class ValueChecker
     private bool _lastWasDirect;
     private int _lastEnvCount = -1;
     private int _lastLocalCount = -1;
+    private long _lastLocalGeneration = -1;
 
     // Session-scoped maps from ValueStore NeuLocal.A (unique monotonic localId) back to
     // external FVar ids and loose input BVar indices, plus the active readback binder map.
@@ -47,12 +48,14 @@ internal sealed partial class ValueChecker
 
         int envCount = _env.Count;
         int localCount = _owner.LocalCount;
+        long localGeneration = _owner.LocalContextGeneration;
         bool canContinue = SessionValueBudget > 0
             && !_sessionDirty
             && _lastWasDirect
             && _a.Epoch == _lastArenaEpoch
             && envCount == _lastEnvCount
             && localCount == _lastLocalCount
+            && localGeneration == _lastLocalGeneration
             && builtinsMask == _lastBuiltinsMask
             && _store.ValueCount < SessionValueBudget
             && _store.EvalOpenExactCount < SessionValueBudget
@@ -66,6 +69,7 @@ internal sealed partial class ValueChecker
             _lastOrder = -1;
             _lastEnvCount = envCount;
             _lastLocalCount = localCount;
+            _lastLocalGeneration = localGeneration;
             _lastBuiltinsMask = builtinsMask;
             _lastArenaEpoch = _a.Epoch;
         }
@@ -290,6 +294,7 @@ internal sealed partial class ValueChecker
             _lastArenaEpoch = _a.Epoch;
             _lastEnvCount = _env.Count;
             _lastLocalCount = _owner.LocalCount;
+            _lastLocalGeneration = _owner.LocalContextGeneration;
         }
     }
 
