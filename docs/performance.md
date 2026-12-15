@@ -4004,10 +4004,162 @@ of any value or inference result.
 A fault replacing the cached-normal-form check in `TryDefEqClosedBool`
 with unconditional success escaped the original 1,669-test default
 suite. The separate fault campaign caught it in two of fourteen
-differential tests at scale 20. The new dual-kernel test declares a closed Boolean definition and a predicate
+differential tests at scale 20. The new dual-kernel test declares a
+closed Boolean definition and a predicate
 `P : Bool → Prop`. Checking the identity lambda's domain compares the
 definition with its actual constructor and caches that normal form.
 Checking the body against the opposite constructor must then fail.
 With the fault, both value-kernel instances incorrectly accepted the
 theorem, one in each direction. Both classic instances still passed.
 All four pass on the unmodified comparison. This is test coverage only.
+
+### Does a decoded application cache pay?
+
+I tried sharing decoded syntax spines between the two multi-argument
+evaluation paths. This worker-local table used 4,096 entries holding the
+expression id, arena epoch, head, start and the same 32 argument slots
+as the existing stack buffer. Longer spines kept the full fallback.
+The experiment cached bulk syntax only and copied the argument ids to
+the stack before recursion could overwrite the slot. It saved no work
+on value formation or checking. Against the packed version on the 100k
+prefix (49/51) it took 126.46 / 80.00 / 659.6 against 110.04 / 76.20 /
+645.9, then 105.86 / 80.58 / 653.9 against 114.89 / 78.61 / 649.2.
+That is 0.968× wall and 0.964× CPU, with a higher peak in both orders.
+Dropped.
+
+### Full-library pairs
+
+The production code in these pairs is `9864119`. I compiled the Release
+core into a copy of the baseline CLI distribution. The subsequent changes
+to the measured sources were comments, tests and documentation. The first
+pair in each row comes from the separate baseline run on this host,
+the old binary (code of `16235c9`) against the value binary (`9b0151f`).
+The second pair is the same value binary against the new core. Each
+cell gives wall seconds / CPU seconds / peak RSS MiB. A and B exchange
+processors within each comparison. Multiples on A use **both** orders,
+wall first and CPU second. The total over the old checker is the product
+of the two measured ratios. It is an estimate across runs, since the
+old and new binaries did not race each other directly.
+
+For the first pair, Mathlib ran on 18/20, the smaller libraries on 17/19,
+and eight-thread checks on evens/odds in 0–15. For the second pair,
+Mathlib ran on 16/52, smaller libraries on 48/50 and eight-thread checks
+on evens/odds in 32–47. Affinities were recorded in the process that
+executes the runtime. CPU time includes system time. Large changes in
+machine load make comparisons across pairs particularly unreliable.
+
+#### One processor
+
+| Library | Order | Old | Value vs old | Value vs new | New | New vs value × | New vs old × |
+|---|---|---:|---:|---:|---:|---:|---:|
+| mathlib | A | 1045.58 / 773.04 / 5228.9 | 885.64 / 643.82 / 4446.7 | 1022.20 / 671.93 / 4452.4 | 967.88 / 620.30 / 4216.8 | 1.094 / 1.078 | 1.309 / 1.292 |
+| mathlib | B | 1084.72 / 780.57 / 5236.2 | 895.64 / 652.20 / 4460.8 | 1002.27 / 658.47 / 4459.8 | 882.05 / 613.67 / 4219.5 |  |  |
+| init | A | 62.36 / 45.76 / 421.2 | 67.91 / 49.36 / 345.1 | 67.81 / 44.84 / 346.7 | 58.92 / 40.21 / 328.4 | 1.060 / 1.036 | 1.065 / 1.051 |
+| init | B | 57.67 / 51.83 / 424.2 | 51.55 / 46.89 / 345.4 | 62.08 / 42.30 / 345.4 | 63.65 / 43.88 / 328.8 |  |  |
+| std | A | 95.23 / 71.84 / 612.5 | 90.34 / 66.99 / 523.3 | 108.88 / 68.40 / 523.7 | 96.11 / 61.42 / 513.0 | 1.100 / 1.091 | 1.157 / 1.179 |
+| std | B | 99.39 / 75.19 / 617.0 | 94.64 / 69.08 / 522.5 | 111.54 / 70.35 / 523.0 | 104.28 / 65.74 / 516.9 |  |  |
+| cslib | A | 358.44 / 276.61 / 2065.6 | 316.19 / 229.21 / 1760.0 | 354.79 / 239.32 / 1755.8 | 337.50 / 225.39 / 1664.4 | 1.023 / 1.066 | 1.186 / 1.281 |
+| cslib | B | 390.34 / 280.77 / 2065.9 | 330.23 / 234.50 / 1768.4 | 352.91 / 237.74 / 1755.7 | 353.97 / 222.25 / 1664.8 |  |  |
+| cedar | A | 118.76 / 94.55 / 852.5 | 126.93 / 99.81 / 854.4 | 159.72 / 104.81 / 852.1 | 135.77 / 94.27 / 756.3 | 1.065 / 1.083 | 1.044 / 1.043 |
+| cedar | B | 147.88 / 99.91 / 866.8 | 145.00 / 102.20 / 813.1 | 141.78 / 100.63 / 815.1 | 147.38 / 95.39 / 754.4 |  |  |
+| con-leche | A | 96.36 / 78.25 / 804.3 | 117.60 / 92.11 / 1170.6 | 160.08 / 99.49 / 1158.2 | 135.22 / 91.42 / 1077.7 | 1.100 / 1.069 | 0.934 / 0.926 |
+| con-leche | B | 131.73 / 86.92 / 812.0 | 150.81 / 98.65 / 1157.2 | 142.86 / 95.89 / 1171.5 | 140.26 / 91.30 / 1075.3 |  |  |
+| navier-stokes-euler | A | 212.80 / 157.63 / 1550.3 | 229.04 / 160.61 / 1187.0 | 279.46 / 172.22 / 1190.3 | 246.50 / 156.28 / 1095.0 | 1.126 / 1.077 | 1.053 / 1.065 |
+| navier-stokes-euler | B | 225.61 / 168.44 / 1556.2 | 239.64 / 169.19 / 1189.5 | 238.46 / 164.50 / 1189.8 | 213.63 / 156.39 / 1097.8 |  |  |
+| reachability | A | 32.37 / 26.29 / 228.9 | 29.08 / 22.99 / 291.3 | 35.16 / 24.18 / 291.3 | 40.59 / 26.17 / 292.1 | 1.077 / 1.025 | 1.211 / 1.155 |
+| reachability | B | 37.22 / 26.31 / 228.2 | 32.77 / 23.72 / 291.3 | 43.48 / 26.85 / 286.3 | 32.46 / 23.60 / 293.7 |  |  |
+
+#### Eight threads
+
+| Library | Order | Old | Value vs old | Value vs new | New | New vs value × | New vs old × |
+|---|---|---:|---:|---:|---:|---:|---:|
+| mathlib | A | 335.93 / 897.56 / 5585.6 | 253.21 / 720.91 / 5293.7 | 310.86 / 740.22 / 5646.8 | 287.60 / 692.70 / 5343.5 | 1.048 / 1.075 | 1.359 / 1.349 |
+| mathlib | B | 240.27 / 890.50 / 5648.2 | 190.83 / 703.10 / 5557.9 | 239.93 / 721.21 / 5627.3 | 238.17 / 667.36 / 5135.6 |  |  |
+| init | A | 14.69 / 49.20 / 561.1 | 15.65 / 61.07 / 575.2 | 21.43 / 50.91 / 561.2 | 19.15 / 51.13 / 514.9 | 1.014 / 1.073 | 0.842 / 0.941 |
+| init | B | 17.38 / 45.75 / 562.5 | 22.99 / 47.24 / 627.6 | 25.14 / 53.33 / 573.0 | 26.77 / 46.03 / 503.4 |  |  |
+| std | A | 23.29 / 79.66 / 888.4 | 20.99 / 83.68 / 894.7 | 33.66 / 80.74 / 913.5 | 30.43 / 73.24 / 847.5 | 1.064 / 1.132 | 1.046 / 1.092 |
+| std | B | 29.17 / 69.96 / 917.5 | 32.38 / 71.33 / 932.7 | 34.81 / 81.97 / 862.6 | 33.90 / 70.55 / 824.7 |  |  |
+| cslib | A | 82.42 / 294.72 / 2318.1 | 66.78 / 247.88 / 2558.7 | 103.91 / 255.80 / 2424.1 | 90.73 / 241.09 / 2238.8 | 1.042 / 1.042 | 1.326 / 1.280 |
+| cslib | B | 78.26 / 304.67 / 2290.5 | 59.52 / 240.14 / 2487.8 | 88.91 / 247.04 / 2539.9 | 94.32 / 241.41 / 2283.5 |  |  |
+| cedar | A | 53.12 / 92.74 / 1254.5 | 40.23 / 107.41 / 1347.0 | 63.68 / 124.07 / 1298.9 | 63.65 / 113.16 / 1320.0 | 1.020 / 1.091 | 1.262 / 0.992 |
+| cedar | B | 33.04 / 109.09 / 1306.4 | 29.38 / 114.54 / 1348.5 | 43.52 / 113.09 / 1408.5 | 41.47 / 104.25 / 1319.5 |  |  |
+| con-leche | A | 41.39 / 79.72 / 1227.6 | 61.12 / 103.81 / 2046.8 | 62.21 / 114.73 / 2052.2 | 56.90 / 104.55 / 1972.9 | 1.048 / 1.090 | 0.762 / 0.859 |
+| con-leche | B | 32.06 / 85.64 / 1246.0 | 39.93 / 105.95 / 1991.6 | 45.23 / 114.13 / 1994.6 | 45.64 / 105.49 / 1793.3 |  |  |
+| navier-stokes-euler | A | 99.71 / 189.40 / 1705.3 | 95.94 / 189.81 / 1670.9 | 131.19 / 203.49 / 1626.7 | 108.94 / 187.70 / 1557.4 | 1.107 / 1.084 | 1.147 / 1.111 |
+| navier-stokes-euler | B | 61.67 / 205.45 / 1674.0 | 59.90 / 195.36 / 1622.4 | 78.56 / 201.13 / 1627.7 | 80.51 / 185.66 / 1505.8 |  |  |
+| reachability | A | 22.24 / 27.62 / 404.8 | 18.73 / 27.10 / 470.7 | 27.57 / 28.76 / 455.1 | 29.49 / 27.28 / 457.2 | 0.973 / 1.026 | 1.097 / 1.101 |
+| reachability | B | 18.78 / 33.61 / 349.5 | 17.66 / 29.96 / 449.0 | 20.51 / 32.28 / 439.3 | 19.93 / 32.20 / 440.7 |  |  |
+
+#### Memory and variation across orders
+
+Maximum RSS across the libraries fell by 240.3 MiB on one processor
+and 303.3 MiB at eight threads. The smaller files did not uniformly
+improve. In particular, peak RSS for reachability rose 2.4 MiB on one
+processor and 2.1 MiB at eight in the first two orders. Cedar at eight
+rose 21.1 MiB in A and fell 89.0 MiB in B. I repeated these comparisons
+on CPUs 26/28 and the evens/odds in 0–15, keeping the first results
+above. In these repeats all the peaks were lower for the new build.
+There is no demonstrated guarantee that every small file or individual
+run stays below the baseline. The new fixed per-worker state is smaller
+and packing shrinks the shared prefix.
+
+| Repeat | Value A | New A | Value B | New B | Wall × / CPU × |
+|---|---:|---:|---:|---:|---:|
+| 1 thread, reachability | 33.69 / 24.64 / 291.3 | 36.53 / 24.56 / 291.2 | 33.04 / 24.33 / 292.5 | 33.73 / 24.13 / 292.2 | 0.950 / 1.006 |
+| 8 threads, cedar | 37.14 / 116.60 / 1392.6 | 31.05 / 108.82 / 1260.7 | 39.91 / 119.73 / 1326.4 | 43.48 / 110.84 / 1272.0 | 1.034 / 1.076 |
+| 8 threads, reachability | 20.26 / 25.57 / 452.7 | 20.71 / 30.96 / 445.5 | 19.83 / 31.41 / 457.9 | 19.46 / 29.02 / 452.0 | 0.998 / 0.950 |
+
+Con-leche still loses to the original checker. For example, on one
+processor `ConLeche.Cached.reduceNatI._mutual.eq_def` still costs
+23,050,558 fuel steps in each new run versus 18,631,890 with the
+original checker. The representation and allocation changes do not
+eliminate eager evaluation of arguments in this reduction. The old
+closed-Boolean machine remains in the default trusted path.
+
+#### Scope of the checks
+
+Each production stage passed the Release build with warnings as errors,
+the default tests, the suppression check, Init and the 269 local Arena
+status and result comparisons. For the final code, both one worker and
+eight jobs reproduced the reference's 152 zero exits, 115 nonzero exits
+with code 1 and two timeouts. The comparison includes causes, examples,
+first failures, declaration and inductive counts and verdicts. The
+historical reference has different diagnostic stack locations on 95
+files. I removed the stack suffix for that comparison. Against
+`9b0151f` the single-worker comparison also passed with the suffixes
+included. Parallel retries repeat an exporter header in 113 files.
+The two timeouts remain unresolved. The eight-job Arena run exercises
+the worker path on three CPUs. The eight-thread library pairs each have
+eight CPUs per process.
+
+Both orders at both thread counts accepted all eight libraries with the
+same result lines as the reference, including 714,712 checked, four
+assumed, zero failed and zero declined on Mathlib. Performance counters
+such as fuel, depth, scratch allocations and cache hits vary by schedule
+and between checkers. The comparisons concern proof results and counts.
+The final ordinary suite passed all 1,687 tests. The packed code also
+passed all 14 randomized differential tests at scale 20. Fault injections in scratch
+builds exercised the local namespaces, high bit, type key and let body,
+constant keys and epoch, effective substitution, both slot clears,
+bitmap rank, directory offsets, the wide bit, rollback expansion, recycling,
+aliasing of a recycled array, and the cached Boolean comparison.
+
+#### What would have to change for a larger gain
+
+The paired Mathlib gain over the value kernel is 1.094× wall / 1.078×
+CPU on one processor and 1.048× / 1.075× at eight threads. Chaining
+the baseline comparisons gives 1.309× / 1.292× and 1.359× / 1.349×
+over the old checker. This misses the 10× target by a wide margin.
+In the eight-thread runs even the time spent reading alone (49.6 seconds
+in B) exceeds a tenth of the entire value-kernel run. No change confined
+to the checker can recover that time.
+
+I would next test a representation in which an application stores the
+head and a shared slice of arguments once, with explicit references
+to intermediate prefixes where inference needs them. The reader could
+build that layout as the export arrives. Evaluation and comparison could
+then consume the same argument storage without a second syntax cache or
+copying a decoded slice to the stack. The experiment would have to count
+the additional prefix references and show that the reader and checker
+together save time and memory. The failed decoded-cache trial is evidence
+against assuming a speedup from reuse counts alone.
