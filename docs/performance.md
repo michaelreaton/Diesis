@@ -3817,3 +3817,51 @@ concentrated inside `ConLeche.Cached.reduceNatI._mutual.eq_def` (declaration
   header on the 113 rejected files re-run on 1 thread).
 - All 8 libraries accepted with 0 diff lines against `corpus/y1/*.out` on both
   1 CPU and 8 threads (both paired orders, 32 pairs = 64 runs total).
+
+## 14 December 2026 — open terms and the cost of constructing values
+
+I started at `9b0151f`. All the trials here use the original NDJSON input,
+without a preprocessed export or a result cache. Times include reading. Each
+comparison starts two processes together on the same NUMA node, then swaps
+their CPU sets. The runner uses `taskset` before starting .NET, records
+`Cpus_allowed_list` from the process that execs .NET and binds memory to
+the node. Each run has a 16 GiB cgroup ceiling. Tables give **wall seconds /
+user plus system seconds / peak RSS MiB**. Multiples divide sums over both
+orders. Other workloads on this host were substantial. Small wall differences
+often changed direction on swapping processors.
+
+### Direct calls on open terms
+
+On the unmodified value kernel, weak-head reduction of a let with free variable
+7 as its body threw `Cannot evaluate expression kind FVar`. Weak-head reduction
+of an application of free variable 7 to free variable 0x80000007 returned a
+different term because both keys had been formed by setting bit 31. The
+corresponding two classic tests passed. These are direct API cases with open
+terms. Exported declarations may not contain free variables.
+
+The fix preserves the full index in the local table and dispatches a free
+variable reached after zeta like one reached at the root. Init on CPUs 37/38
+and swapped, against `9b0151f`, took 57.50 / 44.64 / 348.8 → 67.04 / 45.04 /
+347.3 and 60.93 / 43.92 / 346.1 → 61.60 / 48.15 / 345.6. Both runs checked
+57,938 definitions, theorems, opaques and quotient constants and assumed
+four axioms. This change is for correctness. Its pair was slower (0.92× wall,
+0.95× CPU).
+
+### Where applications cost time
+
+A sampled-thread-time trace of the first 100,000 Mathlib declarations on
+CPU 16 attributed 12.6% of main-thread sample time to reading. Among checking
+samples, self time was 9.67% in `EvalAppMulti`, 9.63% in `EvalApp`, 9.50%
+in `InferApp`, 4.97% in `EvalCompound`, 3.66% in `MatchesValRev`, 3.55% in
+`MkAppFlat`, 3.52% in `Infer` and 1.31% in `Subst.TraverseCore`. Sampling
+attributes inlined work to its caller. It cannot establish how much of that
+time is spent waiting on memory.
+
+A separate counter build counted 39.50 million open evaluation probes and
+27.78 million open checked-inference probes. The single candidate for the
+expression and substitution held 8.35 of 9.40 million exact evaluation hits
+and 3.81 of 3.89 million exact inference hits. There were 14.66 million
+prefix probes in 6.04 million application inferences. There were also 29.88
+million constant visits in `Eval` and 34.07 million calls to `InternSimple`.
+The two application-inference paths already check whether the result
+depends on the argument before evaluating it.

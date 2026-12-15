@@ -7,13 +7,6 @@ namespace Diesis;
 
 internal sealed partial class ValueChecker
 {
-    // Disjoint subspaces of ValNode.A for ValKind.Local:
-    //   0x0000_0000 .. 0x3FFF_FFFF : canonical bound locals (depth d)
-    //   0x4000_0000 .. 0x7FFF_FFFF : loose input BVars in direct Whnf/IsDefEq (index i)
-    //   0x8000_0000 .. 0xFFFF_FFFF : external FVars from TypeChecker._fvarTypes (fvar id)
-    internal const uint LooseBVarBit = 0x4000_0000u;
-    internal const uint ExternalFVarBit = 0x8000_0000u;
-
     private bool _checkDeclaredLevels = true;
     private bool _lastWasDirect;
     private int _lastEnvCount = -1;
@@ -115,7 +108,7 @@ internal sealed partial class ValueChecker
         {
             for (int i = 0; i < n; i++)
             {
-                uint loc = _store.GetOrCreateCanonicalLocal(LooseBVarBit | (uint)i, ValueStore.DummyVal);
+                uint loc = _store.GetOrCreateLooseBVar((uint)i);
                 _looseBVarByLocalId[_store.Nodes[loc].A] = (uint)i;
                 slots[i] = loc;
             }
@@ -132,7 +125,7 @@ internal sealed partial class ValueChecker
         uint tyVal = _owner.TryLocalType(fvarId, out ExprId tyExpr)
             ? Eval(tyExpr, ValueStore.EmptyEnv, ValueStore.EmptySub)
             : ValueStore.DummyVal;
-        uint loc = _store.GetOrCreateCanonicalLocal(ExternalFVarBit | fvarId, tyVal);
+        uint loc = _store.GetOrCreateExternalFVar(fvarId, tyVal);
         _externalFVarByLocalId[_store.Nodes[loc].A] = fvarId;
         return loc;
     }

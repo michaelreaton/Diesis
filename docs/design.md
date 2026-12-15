@@ -693,13 +693,26 @@ declaration-by-declaration comparison). Inductive families, quotient constants, 
 validation continue to run on `TypeChecker` (entering a `_classicDepth` re-entry guard so internal
 classic calls stay on the classic path), which shares the environment, arena, level arena, and
 derived inductive/structure/recursor metadata with `ValueChecker`. On direct term calls,
-`ValueChecker.Direct.cs` maps external free variables and loose bound variables into disjoint
-canonical local id subspaces (`ExternalFVarBit`, `LooseBVarBit`), disables proof-argument masking
+`ValueChecker.Direct.cs` assigns separate keys to external free variables, loose bound
+variables and entered binders. It disables proof-argument masking
 outside declarations (`_proofArgumentsMasked = false`), rejects level metavariables while allowing
 free level parameters, invalidates direct sessions on environment/local/epoch/built-in changes, and
 reads values back into `ExprArena` using a scoped readback binder map. Every dual-kernel test class
 is guarded by `ValueKernelClassGuard` (`DualKernelTestBase`), asserting that every value-kernel test
 class variant records non-zero `ValueChecker` operations and every classic variant records zero.
+
+**Direct local identity.** The session-local table compares both the full unsigned index
+and a type key. The index is the caller's free-variable id, a loose de Bruijn index or the
+depth of an entered binder. Two high bits in the type key distinguish the three namespaces.
+Value ids are below `ValueStore.DefaultMaxValues` (at most 2^29), so those bits are always
+available even for a local with an unknown type (id zero). The stored local and its type
+memo receive the untagged type. A resize hashes the same pair and keeps only entries in the
+active session. Each worker owns its table and readback maps. Session reset invalidates the
+table and clears the maps before a local id can be reused. The evaluator handles a free
+variable reached through a let body by the same lookup as a free variable at the root.
+`Local_keys_keep_the_full_index_type_and_namespace_across_growth` exercises table growth and
+the namespace and type distinctions. `Whnf_keeps_free_variable_ids_distinct_across_the_high_bit`
+and `Whnf_preserves_a_free_variable_after_zeta_reduction` cover both direct kernels.
 
 Instead of rebuilding syntax terms during beta-reduction, level instantiation, inference, and
 definitional equality, `ValueChecker` evaluates syntax in an environment and pending universe

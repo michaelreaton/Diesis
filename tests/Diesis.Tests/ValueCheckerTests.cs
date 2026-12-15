@@ -37,6 +37,33 @@ public sealed class ValueCheckerTests
         public ExprId Arrow(ExprId a, ExprId b) => Arena.Forall(N("_"), a, b);
     }
 
+    [Fact]
+    public void Local_keys_keep_the_full_index_type_and_namespace_across_growth()
+    {
+        var store = new ValueStore();
+        uint type = store.MkSort(LevelArena.Zero);
+        uint bound = store.GetOrCreateCanonicalLocal(7, type);
+        uint loose = store.GetOrCreateLooseBVar(7);
+        uint external = store.GetOrCreateExternalFVar(7, type);
+        uint unknown = store.GetOrCreateExternalFVar(7, ValueStore.DummyVal);
+
+        Assert.NotEqual(bound, external);
+        Assert.NotEqual(loose, unknown);
+        Assert.NotEqual(loose, store.GetOrCreateCanonicalLocal(7, ValueStore.DummyVal));
+        Assert.NotEqual(external, unknown);
+        Assert.NotEqual(external, store.GetOrCreateExternalFVar(0x8000_0007u, type));
+        Assert.Equal(type, store.Nodes[external].B);
+        Assert.Equal(type + 1, store.Memos[external].TypePlus1);
+
+        for (uint i = 0; i < 4096; i++)
+            store.GetOrCreateCanonicalLocal(i, type);
+
+        Assert.Equal(bound, store.GetOrCreateCanonicalLocal(7, type));
+        Assert.Equal(loose, store.GetOrCreateLooseBVar(7));
+        Assert.Equal(external, store.GetOrCreateExternalFVar(7, type));
+        Assert.Equal(unknown, store.GetOrCreateExternalFVar(7, ValueStore.DummyVal));
+    }
+
     // ---- universe-parameter subset guard --------------------------------
 
     [Fact]

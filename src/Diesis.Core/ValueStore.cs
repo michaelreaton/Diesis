@@ -231,8 +231,8 @@ internal sealed class ValueStore
     private struct CanonLocalSlot
     {
         public uint Epoch;
-        public uint Depth;
-        public uint TypeVal;
+        public uint Index;
+        public uint TypeKey;
         public uint LocalVal;
     }
 
@@ -1179,9 +1179,20 @@ internal sealed class ValueStore
 
     // ---- canonical locals ------------------------------------------------
 
+    // The two high bits are outside the value id range (DefaultMaxValues <= 2^29).
+    // Tag the type key so all 32 bits of the index remain available to the caller.
     public uint GetOrCreateCanonicalLocal(uint depth, uint typeValId)
+        => InternLocal(depth, typeValId, typeValId);
+
+    public uint GetOrCreateLooseBVar(uint index)
+        => InternLocal(index, DummyVal, 0x4000_0000u | DummyVal);
+
+    public uint GetOrCreateExternalFVar(uint id, uint typeValId)
+        => InternLocal(id, typeValId, 0x8000_0000u | typeValId);
+
+    private uint InternLocal(uint index, uint typeValId, uint typeKey)
     {
-        uint hash = Hash4(0x4C4F4341u, depth, typeValId, 0);
+        uint hash = Hash4(0x4C4F4341u, index, typeKey, 0);
         uint mask = (uint)_canonLocalSlots.Length - 1;
         uint slot = hash & mask;
         uint epoch = _epoch;
@@ -1206,14 +1217,14 @@ internal sealed class ValueStore
                 };
                 Memos[valId] = new ValMemo { TypePlus1 = typeValId + 1 };
                 s.Epoch = epoch;
-                s.Depth = depth;
-                s.TypeVal = typeValId;
+                s.Index = index;
+                s.TypeKey = typeKey;
                 s.LocalVal = valId;
                 if (NeedsGrowth(++_canonLocalCount, _canonLocalSlots.Length)) GrowCanonLocals();
                 return valId;
             }
 
-            if (s.Depth == depth && s.TypeVal == typeValId)
+            if (s.Index == index && s.TypeKey == typeKey)
                 return s.LocalVal;
 
             slot = (slot + 1) & mask;
@@ -1230,7 +1241,7 @@ internal sealed class ValueStore
         for (int i = 0; i < old.Length; i++)
         {
             if (old[i].Epoch != epoch) continue;
-            uint j = Hash4(0x4C4F4341u, old[i].Depth, old[i].TypeVal, 0) & mask;
+            uint j = Hash4(0x4C4F4341u, old[i].Index, old[i].TypeKey, 0) & mask;
             while (next[j].Epoch == epoch) j = (j + 1) & mask;
             next[j] = old[i];
         }

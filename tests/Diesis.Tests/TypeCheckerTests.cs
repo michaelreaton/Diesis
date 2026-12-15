@@ -232,6 +232,29 @@ public abstract class TypeCheckerTestsBase(ValueKernelClassGuard guard) : DualKe
     }
 
     [Fact]
+    public void Whnf_preserves_a_free_variable_after_zeta_reduction()
+    {
+        var f = NewFixture();
+        ExprId x = f.Arena.FVar(7);
+        ExprId let = f.Arena.Let(f.N("v"), f.Type0, f.Prop, x);
+
+        Assert.Equal(x, f.Tc.Whnf(let));
+    }
+
+    [Fact]
+    public void Whnf_keeps_free_variable_ids_distinct_across_the_high_bit()
+    {
+        var f = NewFixture();
+        ExprId x = f.Arena.FVar(7);
+        ExprId y = f.Arena.FVar(0x8000_0007u);
+        ExprId term = f.Arena.App(x, y);
+
+        Assert.Equal(term, f.Tc.Whnf(term));
+        Assert.Equal(x, f.Tc.Whnf(x));
+        Assert.Equal(y, f.Tc.Whnf(y));
+    }
+
+    [Fact]
     public void Whnf_performs_delta_reduction_but_not_through_opaque_constants()
     {
         var f = NewFixture();

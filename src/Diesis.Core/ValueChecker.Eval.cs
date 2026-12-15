@@ -916,6 +916,9 @@ internal sealed partial class ValueChecker
                     case ExprKind.Lit:
                         return _store.MkLiteral(_a.Literal(expr));
 
+                    case ExprKind.FVar:
+                        return EvalExternalFVar(node.A);
+
                     case ExprKind.MVar:
                         return _store.MkMVar(node.A);
 
