@@ -294,13 +294,15 @@ length reads the array alone, so the array must hold every such name the diction
 write enters the dictionary and, when the name is within reach, the array; a name out of reach
 when it is written is in the dictionary alone, and when the array later grows past it the
 growth enters it (`Env` on promotion; `SetCtorMeta`, `SetRecMeta` and `RegisterStructure` by
-entering the dictionary's names in the range the array now reaches). Within reach is a name below
-2^29 that is below 65,536 or below four times the array's length (`DenseTableTakes`); four times
-the length is computed in 64 bits, since in 32 it wraps at the longest length an array gets, 2^29,
-and a name the array covers would then have been entered in the dictionary alone. Until
-15 December 2026 the three metadata tables did not enter such names on growth, and a family admitted at a high name lost its constructor,
-recursor and projections once a later, lower name had grown the array past it
-(`DenseMetadataTableTests`). `Withdraw`
+entering the dictionary's names in the range the array now reaches). For the three metadata
+tables, within reach is a name below 2^29 that is below 65,536 or below four times the array's
+length (`DenseTableTakes`); four times the length is computed in 64 bits, since in 32 it wraps at
+the longest length an array gets, 2^29, and a name the array covers would then have been entered
+in the dictionary alone. `Env` keeps a name its array covers in the array only and tests the name
+against the length first, so its own 32-bit product is never reached at that length. Until
+15 December 2026 the three metadata tables did not enter such names on growth, and a family
+admitted at a high name lost its constructor, recursor and projections once a later, lower name
+had grown the array past it (`DenseMetadataTableTests`). `Withdraw`
 clears every dense slot alongside its dictionary entry before releasing the admission. Worker
 forks share the frozen dense arrays read-only.
 
@@ -309,14 +311,25 @@ forks share the frozen dense arrays read-only.
 **Admission.** `AddDeclaration` rejects a name that already exists, a repeated universe parameter,
 and a universe parameter used in the type or value that the declaration does not list. It requires
 the type to be a type and, for a theorem, a proposition. When there is a value, it infers the
-value's type in full and requires it to be definitionally equal to the declared type. Definitions
-and theorems must have a value. Axioms have none. An `opaque` constant has its value checked and is
-never unfolded afterwards.
+value's type in full and requires it to be definitionally equal to the declared type. Definitions,
+theorems and `opaque` constants must have a value. Axioms have none. An `opaque` constant has its
+value checked and is never unfolded afterwards. Until 15 December 2026 neither kernel asked an
+`opaque` constant for its value, and one without was admitted at any type as an assumption no
+report of axioms names (found by review; the reader gives every one a value;
+`DeclarationKindTests`).
+
+`AddDeclaration` takes a definition, a theorem, an `opaque` constant or an axiom, and no other
+kind. An inductive type, a constructor and a recursor enter the environment only as parts of a
+family `AddInductiveFamily` has checked, and a quotient constant only through `AddQuot`. Until the
+same day the public method took those kinds too and admitted a bare constant of any type under
+them (found by the same review; `DeclarationKindTests`).
 
 A declaration names no free variable. One whose type or value does is refused on every way into
-the environment. `AddDeclaration`, the later check of a registered declaration, admission from a
-manifest and an inductive family, for its type and every constructor, refuse it before any term
-of the declaration is typed (`RefuseFreeVariables`, one read of the flag each term carries). A
+the environment. `AddDeclaration`, `Register`, admission from a manifest and an inductive family,
+for its type and every constructor, refuse it before any term of the declaration is typed
+(`RefuseFreeVariables`, one read of the flag each term carries). `Register` refuses it and not
+the later check, because a registered declaration can be read and unfolded by the check of
+another, on any thread, before its own check has run. A
 quotient constant is typed and compared with the type it must have first, and is refused when it
 reaches `AddDeclaration`, before it is admitted. A metavariable was refused already, by the walk
 for undeclared universe parameters and by inference. A free variable is a local of some check in
@@ -777,7 +790,8 @@ The expression id remains valid while the arena prefix is unchanged, and
 the level lists and substitutions are immutable for the lifetime of the store
 session. Direct calls and main-arena rollbacks use the session guards below.
 Worker forks cache only ids of the parent's syntax, which is in the frozen arena they were forked
-from: what the reader loaded and the recursor rules the parent's admissions derived. They retain
+from: what the reader loaded and the recursor types and rules the parent's admissions derived.
+They retain
 disjoint fork level ids; the terms a fork makes itself are the read-back
 closed Booleans, which are rolled back at once and never cached. Whether a session may cross a
 rollback of its arena is therefore asked of the checker (`TypeChecker.IsFork`) and not of the
@@ -970,8 +984,8 @@ short by one.
      local's number as the variable's among the session's own
      (`A_function_over_a_free_variable_is_not_reduced_as_a_closed_term`).
      `EvalExternalFVar` refuses to make a local in a scratch store. A constant cannot bring a
-     variable in by being unfolded there, since no declaration that names one is admitted
-     (**Admission** above).
+     variable in by being unfolded there, since no declaration that names one is admitted or
+     registered (**Admission** above).
 8. **Cache sizing, buffer sizing, ceilings, and capacity bounds.** Fixed direct-mapped caches in
    `ValueStore` (~2.7 MiB/worker: `_evalOpenSlots`, `_checkedExprSlots`, `_inferOnlySlots`,
    `_inferCheckOpenSupSlots`, `_inferOnlyOpenSlots`, `_inferOnlyOpenSupSlots`, `_lamCheckSlots`,

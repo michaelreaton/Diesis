@@ -62,7 +62,8 @@ public sealed class ForkReuseTests
         ExprArena secondArena = arena.Fork(levels.ForkReusable(firstLevels), firstArena);
         Assert.Throws<ArgumentException>(() => second.Fork(secondArena, spent: ofFirst));
 
-        // Refused, the spent fork is as it was: its own checker can still take its storage.
+        // The second checker forks onto the same arena without the other's storage, and its
+        // fork answers from its own environment.
         TypeChecker onItsOwn = second.Fork(secondArena);
         Assert.Throws<TypeCheckException>(() => onItsOwn.CheckRegistered(doesNot));
         onItsOwn.FinishFork();
