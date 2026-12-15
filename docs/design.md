@@ -313,12 +313,14 @@ value's type in full and requires it to be definitionally equal to the declared 
 and theorems must have a value. Axioms have none. An `opaque` constant has its value checked and is
 never unfolded afterwards.
 
-A declaration names no free variable. One whose type or value does is refused before anything
-else is looked at, on every way into the environment: `AddDeclaration`, which a quotient constant
-also goes through, the later check of a registered declaration, admission from a manifest, and
-the type and every constructor of an inductive family (`RefuseFreeVariables`, one read of the
-flag each term carries). A metavariable was refused already, by the walk for undeclared universe
-parameters and by inference. A free variable is a local of some check in progress, and the
+A declaration names no free variable. One whose type or value does is refused on every way into
+the environment. `AddDeclaration`, the later check of a registered declaration, admission from a
+manifest and an inductive family, for its type and every constructor, refuse it before any term
+of the declaration is typed (`RefuseFreeVariables`, one read of the flag each term carries). A
+quotient constant is typed and compared with the type it must have first, and is refused when it
+reaches `AddDeclaration`, before it is admitted. A metavariable was refused already, by the walk
+for undeclared universe parameters and by inference. A free variable is a local of some check in
+progress, and the
 checker keeps its local context from one call to the next; until 15 December 2026 a declaration
 naming one was typed from whatever the checks before had left there, and a theorem whose proof was
 a leftover variable of the stated type was accepted in both kernels (found by review). The reader
