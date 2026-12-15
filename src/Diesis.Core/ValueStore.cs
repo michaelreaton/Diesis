@@ -24,7 +24,7 @@ internal enum ValKind : byte
 }
 
 /// <summary>
-/// Unmanaged 24-byte hash-consed semantic value node. Zero managed references, so the GC
+/// Unmanaged 20-byte hash-consed semantic value node. Zero managed references, so the GC
 /// never traces the value store.
 /// </summary>
 /// <remarks>
@@ -49,7 +49,6 @@ internal struct ValNode
     public const uint OpenBit = 0x10u;
 
     public uint Meta;
-    public uint Hash;
     public uint A;
     public uint B;
     public uint C;
@@ -71,7 +70,7 @@ internal struct ValMemo
 }
 
 /// <summary>
-/// Unmanaged 16-byte closure environment node.
+/// Unmanaged 12-byte closure environment node.
 /// </summary>
 internal struct EnvNode
 {
@@ -80,7 +79,6 @@ internal struct EnvNode
     public const uint SparseBit = 4u;
 
     public uint Meta; // bit 0: IsFrame, bit 1: IsOpen, bit 2: IsSparse (pairs of (idx, valId) in EnvPool)
-    public uint Hash;
     public uint A; // Push: ParentEnvId | Dense Frame: Start in EnvPool | Sparse Frame: Start in EnvPool
     public uint B; // Push: ValId       | Dense Frame: Length           | Sparse Frame: PairCount
 
@@ -89,11 +87,10 @@ internal struct EnvNode
     public readonly bool IsSparse => (Meta & SparseBit) != 0;
 }
 
-internal readonly struct LevelSubNode(NameId[] levelParams, uint levelListId, uint hash)
+internal readonly struct LevelSubNode(NameId[] levelParams, uint levelListId)
 {
     public readonly NameId[] Params = levelParams;
     public readonly uint LevelListId = levelListId;
-    public readonly uint Hash = hash;
 }
 
 /// <summary>
@@ -190,7 +187,6 @@ internal sealed class ValueStore
     public int LevelPoolCount;
     public int[] LevelListStart;
     public int[] LevelListLen;
-    public uint[] LevelListHash;
     public int LevelListCount;
 
     public LevelSubNode[] Subs;
@@ -216,7 +212,15 @@ internal sealed class ValueStore
         public uint Id;
     }
 
-    private Slot[] _valSlots;
+    // Id zero is the dummy and is never interned. Both reset paths clear this table
+    // before any id can be reused, so only the other tables need an epoch field.
+    private struct ValueSlot
+    {
+        public uint Hash;
+        public uint Id;
+    }
+
+    private ValueSlot[] _valSlots;
     private int _valTableCount;
 
     private Slot[] _envFrameSlots;
@@ -418,10 +422,9 @@ internal sealed class ValueStore
         LevelPool = new LevelId[2048];
         LevelListStart = new int[1024];
         LevelListLen = new int[1024];
-        LevelListHash = new uint[1024];
         Subs = new LevelSubNode[512];
 
-        _valSlots = new Slot[cap * 2];
+        _valSlots = new ValueSlot[cap * 2];
         _envFrameSlots = new Slot[cap];
         _lvlListSlots = new Slot[2048];
         _subSlots = new Slot[1024];
@@ -435,22 +438,21 @@ internal sealed class ValueStore
 
     private void InitSentinels()
     {
-        Nodes[0] = new ValNode { Meta = (uint)ValKind.Dummy, Hash = 0x9E3779B9u };
+        Nodes[0] = new ValNode { Meta = (uint)ValKind.Dummy };
         Memos[0] = default;
         ValueCount = 1;
         SpinePoolCount = 0;
 
-        Envs[0] = new EnvNode { Meta = EnvNode.FrameBit, Hash = 0x85EBCA6Bu, A = 0, B = 0 };
+        Envs[0] = new EnvNode { Meta = EnvNode.FrameBit, A = 0, B = 0 };
         EnvCount = 1;
         EnvPoolCount = 0;
 
         LevelListStart[0] = 0;
         LevelListLen[0] = 0;
-        LevelListHash[0] = 0xC2B2AE35u;
         LevelListCount = 1;
         LevelPoolCount = 0;
 
-        Subs[0] = new LevelSubNode([], EmptyLevelList, 0x27D4EB2Fu);
+        Subs[0] = new LevelSubNode([], EmptyLevelList);
         SubCount = 1;
 
         RefLiterals.Clear();
@@ -486,6 +488,7 @@ internal sealed class ValueStore
             ClearAllDeclTables();
         }
 
+        if (_valTableCount != 0) Array.Clear(_valSlots);
         _valTableCount = 0;
         _envFrameCount = 0;
         _lvlListTableCount = 0;
@@ -506,7 +509,7 @@ internal sealed class ValueStore
             releasedBytes += (long)Nodes.Length * 16 + (long)Memos.Length * 12 + (long)_valSlots.Length * 8;
             Nodes = new ValNode[2_048];
             Memos = new ValMemo[2_048];
-            _valSlots = new Slot[4_096];
+            _valSlots = new ValueSlot[4_096];
         }
         if (SpinePool.Length > trimCap * 2) { releasedBytes += (long)SpinePool.Length * 4; SpinePool = new uint[4_096]; }
         if (Envs.Length > trimCap)
@@ -522,7 +525,6 @@ internal sealed class ValueStore
             releasedBytes += (long)LevelListStart.Length * 12 + (long)_lvlListSlots.Length * 8;
             LevelListStart = new int[1_024];
             LevelListLen = new int[1_024];
-            LevelListHash = new uint[1_024];
             _lvlListSlots = new Slot[2_048];
         }
         if (Subs.Length > Math.Max(4_096, trimCap / 4))
@@ -553,7 +555,7 @@ internal sealed class ValueStore
     }
 
     /// <summary>
-    /// O(1) epoch reset for 2-space copying compaction: reclaims all logical entries without
+    /// Resets epochs and clears the value slots for 2-space copying compaction without
     /// discarding backing arrays mid-reduction (arrays are trimmed once when the scratch space
     /// is returned after reduction finishes).
     /// </summary>
@@ -582,6 +584,7 @@ internal sealed class ValueStore
         RefLiterals.Clear();
         _nextLocalId = 0;
 
+        if (_valTableCount != 0) Array.Clear(_valSlots);
         _valTableCount = 0;
         _envFrameCount = 0;
         _lvlListTableCount = 0;
@@ -612,7 +615,6 @@ internal sealed class ValueStore
 
     private void ClearAllSessionTables()
     {
-        Array.Clear(_valSlots);
         Array.Clear(_envFrameSlots);
         Array.Clear(_lvlListSlots);
         Array.Clear(_subSlots);
@@ -743,11 +745,10 @@ internal sealed class ValueStore
         uint hash = Hash4((uint)ValKind.Lam, lamExpr.Value, trimmedEnvId, subId);
         uint mask = (uint)_valSlots.Length - 1;
         uint slot = hash & mask;
-        uint epoch = _epoch;
         while (true)
         {
-            ref Slot s = ref _valSlots[slot];
-            if (s.Epoch != epoch)
+            ref ValueSlot s = ref _valSlots[slot];
+            if (s.Id == 0)
             {
                 if (!HasRoom(_valTableCount, _valSlots.Length))
                     throw StoreFull("value table", _valSlots.Length);
@@ -756,14 +757,12 @@ internal sealed class ValueStore
                 Nodes[id] = new ValNode
                 {
                     Meta = (uint)ValKind.Lam | (open ? ValNode.OpenBit : 0u),
-                    Hash = hash,
                     A = lamExpr.Value,
                     B = trimmedEnvId,
                     C = subId,
                     D = 0,
                 };
                 Memos[id] = default;
-                s.Epoch = epoch;
                 s.Hash = hash;
                 s.Id = id;
                 if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
@@ -876,11 +875,10 @@ internal sealed class ValueStore
 
         uint mask = (uint)_valSlots.Length - 1;
         uint slot = hash & mask;
-        uint epoch = _epoch;
         while (true)
         {
-            ref Slot s = ref _valSlots[slot];
-            if (s.Epoch != epoch)
+            ref ValueSlot s = ref _valSlots[slot];
+            if (s.Id == 0)
             {
                 if (!HasRoom(_valTableCount, _valSlots.Length))
                     throw StoreFull("value table", _valSlots.Length);
@@ -892,14 +890,12 @@ internal sealed class ValueStore
                 Nodes[id] = new ValNode
                 {
                     Meta = (uint)ValKind.NeuApp | (open ? ValNode.OpenBit : 0u),
-                    Hash = hash,
                     A = headValId,
                     B = (uint)start,
                     C = 1u,
                     D = 0,
                 };
                 Memos[id] = default;
-                s.Epoch = epoch;
                 s.Hash = hash;
                 s.Id = id;
                 if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
@@ -939,11 +935,10 @@ internal sealed class ValueStore
 
         uint mask = (uint)_valSlots.Length - 1;
         uint slot = hash & mask;
-        uint epoch = _epoch;
         while (true)
         {
-            ref Slot s = ref _valSlots[slot];
-            if (s.Epoch != epoch)
+            ref ValueSlot s = ref _valSlots[slot];
+            if (s.Id == 0)
             {
                 if (!HasRoom(_valTableCount, _valSlots.Length))
                     throw StoreFull("value table", _valSlots.Length);
@@ -956,14 +951,12 @@ internal sealed class ValueStore
                 Nodes[id] = new ValNode
                 {
                     Meta = (uint)ValKind.NeuApp | (open ? ValNode.OpenBit : 0u),
-                    Hash = hash,
                     A = headValId,
                     B = (uint)start,
                     C = 2u,
                     D = 0,
                 };
                 Memos[id] = default;
-                s.Epoch = epoch;
                 s.Hash = hash;
                 s.Id = id;
                 if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
@@ -1025,11 +1018,10 @@ internal sealed class ValueStore
 
         uint mask = (uint)_valSlots.Length - 1;
         uint slot = hash & mask;
-        uint epoch = _epoch;
         while (true)
         {
-            ref Slot s = ref _valSlots[slot];
-            if (s.Epoch != epoch)
+            ref ValueSlot s = ref _valSlots[slot];
+            if (s.Id == 0)
             {
                 if (!HasRoom(_valTableCount, _valSlots.Length))
                     throw StoreFull("value table", _valSlots.Length);
@@ -1039,14 +1031,12 @@ internal sealed class ValueStore
                 Nodes[id] = new ValNode
                 {
                     Meta = (uint)ValKind.NeuApp | (open ? ValNode.OpenBit : 0u),
-                    Hash = hash,
                     A = headValId,
                     B = (uint)start,
                     C = (uint)args.Length,
                     D = 0,
                 };
                 Memos[id] = default;
-                s.Epoch = epoch;
                 s.Hash = hash;
                 s.Id = id;
                 if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
@@ -1084,12 +1074,11 @@ internal sealed class ValueStore
         uint hash = Hash5((uint)kind, a, b, c, keyD);
         uint mask = (uint)_valSlots.Length - 1;
         uint slot = hash & mask;
-        uint epoch = _epoch;
 
         while (true)
         {
-            ref Slot s = ref _valSlots[slot];
-            if (s.Epoch != epoch)
+            ref ValueSlot s = ref _valSlots[slot];
+            if (s.Id == 0)
             {
                 if (!HasRoom(_valTableCount, _valSlots.Length))
                     throw StoreFull("value table", _valSlots.Length);
@@ -1097,14 +1086,12 @@ internal sealed class ValueStore
                 Nodes[id] = new ValNode
                 {
                     Meta = (uint)kind | (isOpen ? ValNode.OpenBit : 0u),
-                    Hash = hash,
                     A = a,
                     B = b,
                     C = c,
                     D = d,
                 };
                 Memos[id] = default;
-                s.Epoch = epoch;
                 s.Hash = hash;
                 s.Id = id;
                 if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
@@ -1165,15 +1152,14 @@ internal sealed class ValueStore
     private void GrowValTable()
     {
         int newLen = _valSlots.Length * 2;
-        var next = new Slot[newLen];
+        var next = new ValueSlot[newLen];
         uint mask = (uint)newLen - 1;
-        uint epoch = _epoch;
-        Slot[] old = _valSlots;
+        ValueSlot[] old = _valSlots;
         for (int i = 0; i < old.Length; i++)
         {
-            if (old[i].Epoch != epoch) continue;
+            if (old[i].Id == 0) continue;
             uint j = old[i].Hash & mask;
-            while (next[j].Epoch == epoch) j = (j + 1) & mask;
+            while (next[j].Id != 0) j = (j + 1) & mask;
             next[j] = old[i];
         }
         _valSlots = next;
@@ -1211,7 +1197,6 @@ internal sealed class ValueStore
                 Nodes[valId] = new ValNode
                 {
                     Meta = (uint)ValKind.NeuLocal | ValNode.OpenBit,
-                    Hash = Hash4((uint)ValKind.NeuLocal, localId, typeValId, 0),
                     A = localId,
                     B = typeValId,
                     C = 0,
@@ -1265,7 +1250,6 @@ internal sealed class ValueStore
         Envs[id] = new EnvNode
         {
             Meta = open ? EnvNode.OpenBit : 0u,
-            Hash = 0,
             A = parentEnvId,
             B = valId,
         };
@@ -1310,7 +1294,6 @@ internal sealed class ValueStore
                 Envs[id] = new EnvNode
                 {
                     Meta = EnvNode.FrameBit | (open ? EnvNode.OpenBit : 0u),
-                    Hash = hash,
                     A = (uint)start,
                     B = (uint)slots.Length,
                 };
@@ -1377,7 +1360,6 @@ internal sealed class ValueStore
                 Envs[id] = new EnvNode
                 {
                     Meta = EnvNode.FrameBit | EnvNode.SparseBit | (open ? EnvNode.OpenBit : 0u),
-                    Hash = hash,
                     A = (uint)start,
                     B = (uint)pairCount,
                 };
@@ -1776,7 +1758,6 @@ internal sealed class ValueStore
                     int next = NextPoolCapacity(LevelListStart.Length, id + 1);
                     Array.Resize(ref LevelListStart, next);
                     Array.Resize(ref LevelListLen, next);
-                    Array.Resize(ref LevelListHash, next);
                 }
 
                 levels.CopyTo(LevelPool.AsSpan(start, levels.Length));
@@ -1784,7 +1765,6 @@ internal sealed class ValueStore
                 LevelListCount = id + 1;
                 LevelListStart[id] = start;
                 LevelListLen[id] = levels.Length;
-                LevelListHash[id] = hash;
 
                 s.Epoch = epoch;
                 s.Hash = hash;
@@ -1863,7 +1843,7 @@ internal sealed class ValueStore
                     throw StoreFull("level substitutions", Array.MaxLength);
                 if (id >= Subs.Length) Array.Resize(ref Subs, NextPoolCapacity(Subs.Length, id + 1));
                 SubCount = id + 1;
-                Subs[id] = new LevelSubNode(levelParams, levelListId, hash);
+                Subs[id] = new LevelSubNode(levelParams, levelListId);
                 s.Epoch = epoch;
                 s.Hash = hash;
                 s.Id = (uint)id;

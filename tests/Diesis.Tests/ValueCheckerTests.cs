@@ -92,6 +92,34 @@ public sealed class ValueCheckerTests
         Assert.False(store.TryGetEvalConst(expr, sub, out _));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Value_slots_forget_all_ids_when_the_store_is_reused(bool compact)
+    {
+        var store = new ValueStore();
+        uint head = store.MkConstMono(new NameId(1));
+        uint arg = store.MkNatSmall(42);
+        uint app = store.MkApp1(head, arg);
+        for (uint i = 0; i < 4096; i++)
+            store.MkNatSmall(i);
+        Assert.Equal(app, store.MkApp1(head, arg));
+
+        if (compact) store.ResetForCompaction();
+        else store.ResetSession();
+
+        // The arrays still contain the previous nodes. A stale lookup would return
+        // an id without allocating its slot in this session.
+        Assert.Equal(1, store.ValueCount);
+        uint newHead = store.MkConstMono(new NameId(1));
+        Assert.Equal(2, store.ValueCount);
+        uint newArg = store.MkNatSmall(42);
+        uint newApp = store.MkApp1(newHead, newArg);
+        Assert.Equal(4, store.ValueCount);
+        Assert.Equal(newApp, store.MkApp(newHead, [newArg]));
+        Assert.NotEqual(newApp, store.MkApp1(newHead, store.MkNatSmall(43)));
+    }
+
     // ---- universe-parameter subset guard --------------------------------
 
     [Fact]

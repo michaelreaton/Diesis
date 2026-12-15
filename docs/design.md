@@ -741,11 +741,29 @@ and `Whnf_preserves_a_free_variable_after_zeta_reduction` cover both direct kern
 
 Instead of rebuilding syntax terms during beta-reduction, level instantiation, inference, and
 definitional equality, `ValueChecker` evaluates syntax in an environment and pending universe
-substitution into a session-scoped `ValueStore` of unmanaged 24-byte `ValNode` values with
+substitution into a session-scoped `ValueStore` of unmanaged 20-byte `ValNode` values with
 parallel 16-byte `ValMemo` slots (`WhnfCorePlus1`, `WhnfPlus1`, `TypePlus1`, `UnfoldPlus2`),
 support-trimmed `EnvFrame` closures, and canonical locals keyed by `(depth, typeValId)`.
 Evaluation, weak-head reduction, type inference, and definitional equality all share these same
 interned value identities without quoting values back to syntax terms.
+
+**Interning and reset.** Values and 12-byte environment nodes keep their
+payloads. The hash lives in the probe table alone. Substitutions and level
+lists also dispense with their redundant hash copies. A value slot contains
+a 32-bit hash and a 32-bit id. Zero is the dummy value, reserved at
+initialization and never interned. A matching hash still requires the same
+complete key comparison, including every argument for an application.
+Growth reinserts every occupied slot without changing ids. Within a store
+only its owning worker writes or reads these arrays.
+
+Both session reset and scratch compaction clear a nonempty value table
+before any ids can be reused. Each insertion increments the table count,
+and only a reset zeros it. Clearing now takes time proportional to the slot
+array length. The remaining epoch-stamped tables retain their separate
+invalidation on reset and wrap. In
+`Value_slots_forget_all_ids_when_the_store_is_reused`, removing either
+clear returns a stale id after growth and leaves the new store's count
+short by one.
 
 *Why no cached value or verdict can be stale, wrongly shared, or unsound:*
 
@@ -756,7 +774,7 @@ interned value identities without quoting values back to syntax terms.
    prior declaration succeeded with no absent-constant lookup (`!_absentRead`), and `ValueCount`,
    `EvalOpenExactCount`, and `InferCheckOpenExactCount` are all below `SessionValueBudget`. Any
    failure, budget stop, withdrawal, inductive admission, built-in validation, arena rollback, or
-   non-monotonic order resets the session via an O(1) epoch bump (`_store.ResetSession`),
+   non-monotonic order resets the session via `_store.ResetSession`,
    invalidating every interned value and memo table.
 2. **Declaration visibility, dense-table gating, and unbounded universe-parameter sets.** Every
    reference to a constant or projection structure goes through `FindConstant`/`RequireConstant`
@@ -843,7 +861,7 @@ interned value identities without quoting values back to syntax terms.
      WHNF when `followWhnf` matches `includeDelta`, translating level lists via
      `CopyLevelListBetween` and closure substitutions via `CopySubBetween`, and preserving
      `WhnfPlus1`/`WhnfCorePlus1` memos only on self-fixed nodes) and reclaims dead intermediates
-     via `ResetForCompaction()`. Pooled scratch stores reset via O(1) `ResetForCompaction()` within
+     via `ResetForCompaction()`. Pooled scratch stores reuse the backing arrays within
      a declaration (avoiding LOH churn and mid-declaration `GC.Collect` pauses) and are released in
      `CheckDeclaration`'s `finally`; exiting `ReduceClosedInScratch` bumps `_scratchGen` so
      ancestor `Whnf` frames reset their local switch counter instead of cascading into empty
@@ -1139,7 +1157,7 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 | Process memory | none | `DIESIS_MEMORY_LIMIT_BYTES` | Exit 75, no verdict | Caller's choice |
 | Declarations processed | all | `DIESIS_LIMIT` | The rest are "not reached": declined | Diagnostic |
 | Memo entries per cache | 4,000,000 | `DIESIS_CACHE` | Cache emptied and refilled. No effect on answers | Memory policy, not a limit on checking |
-| Value-store session retention budget | `RunTerms / 8` (1 thread: 131,072 when `DIESIS_RUN_TERMS=1048576`) / `ForkRunTerms / 8` (worker fork: 16,384 when `ForkRunTerms=131072`) | derived from `DIESIS_RUN_TERMS` (or `ValueSessionBudget` property) | Between declarations, starts a fresh value session via epoch bump and trims oversized growable arrays back to SOH sizes. Never triggers a kernel switch or interrupts checking; no effect on answers | Memory / L3-cache policy derived from `DIESIS_RUN_TERMS`, not a limit on checking; tested with `ValueSessionBudget = 1` |
+| Value-store session retention budget | `RunTerms / 8` (1 thread: 131,072 when `DIESIS_RUN_TERMS=1048576`) / `ForkRunTerms / 8` (worker fork: 16,384 when `ForkRunTerms=131072`) | derived from `DIESIS_RUN_TERMS` (or `ValueSessionBudget` property) | Between declarations, clears the value slots, advances epochs and trims oversized growable arrays back to SOH sizes. Never triggers a kernel switch or interrupts checking; no effect on answers | Memory / L3-cache policy derived from `DIESIS_RUN_TERMS`, not a limit on checking; tested with `ValueSessionBudget = 1` |
 | Steps a declaration spends comparing arguments ahead of Lean's order of rules without finding them equal | 131,072 | `DIESIS_EARLY_ARGUMENT_STEPS` | The comparison is given up and the declaration goes on in Lean's order alone | Not a limit on checking: it chooses between two routes to an answer (section 3). A measured value, not a rule's |
 | Terms a run of declarations keeps for its next declaration | 1,048,576 | `DIESIS_RUN_TERMS` | The run ends: memos emptied, arena rolled back, and the next declaration starts a new run. No effect on answers | Memory policy, not a limit on checking. A measured value: 65,536, 1,048,576, 16,777,216 and no bound side by side in [performance](performance.md) |
 | Reference checker steps | none | `ResetFuel(n)` | Counted separately in the cross-check | Caller's choice |

@@ -223,7 +223,7 @@ internal sealed partial class ValueChecker
     /// scratch <see cref="ValueStore"/> spaces. Whenever the active scratch space reaches four
     /// times its post-compaction live set (minimum 131,072 nodes), the single live root <c>sCur</c>
     /// is copied into the other scratch space (collapsing already-reduced sub-values to their
-    /// cached WHNF) and dead intermediate values are reclaimed in O(1) via epoch bump.
+    /// cached WHNF) and a reset reclaims the old store by clearing value slots and advancing epochs.
     /// Triggering depends solely on the closed term's own reduction step count (never on session
     /// store size, retention budget, thread count, or declaration order).
     /// </summary>

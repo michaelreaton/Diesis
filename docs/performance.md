@@ -3922,3 +3922,28 @@ smaller machine code and new constant cache together took 317.91 / 220.70 /
 1,770.6 against 373.23 / 233.16 / 1,767.1 and, swapped, 346.73 / 211.71 /
 1,757.8 against 329.59 / 234.74 / 1,770.4. That is 1.057× wall and 1.082×
 CPU over `9b0151f`. This comparison includes all three changes.
+
+### Store the hash once and shrink the value slots
+
+Removing hash fields from nodes reduces a value from 24 to 20 bytes and
+an environment from 16 to 12. Removing the epoch from the value probe
+table reduces a slot from 12 to 8 bytes. It also introduces an array clear
+at session boundaries and scratch resets. The paired Init runs against
+the previous change (34/36) took 63.19 / 48.05 / 340.6 → 55.26 / 43.61 /
+341.1 and 59.11 / 44.18 / 347.7 → 59.58 / 43.59 / 339.6 (1.065× wall,
+1.058× CPU).
+
+Trial 8 includes the first four changes against `9b0151f` on CPUs 34/36.
+Trial 9 combines just the fix, trial 3 and collecting the syntax spine
+during the existing inference prefix probes. Trial 10 adds that same
+collection to trial 8 and measures it directly against trial 8. Trials
+9–10 used 37/38 under concurrent load. The marginal comparison lost
+both wall and CPU time, so I dropped the one-pass collection. The input
+is the 100k Mathlib prefix unless indicated.
+
+| Trial | Base A | Trial A | Base B | Trial B | Wall × / CPU × |
+|---|---:|---:|---:|---:|---:|
+| v8 | 126.30 / 88.36 / 675.6 | 117.05 / 82.35 / 672.7 | 135.93 / 89.05 / 685.0 | 128.94 / 81.78 / 673.5 | 1.066 / 1.081 |
+| v8:con-leche | 147.15 / 101.68 / 1174.0 | 134.19 / 89.90 / 1112.0 | 137.30 / 96.54 / 1167.6 | 131.55 / 91.20 / 1121.5 | 1.070 / 1.095 |
+| v9 | 113.44 / 90.37 / 678.9 | 130.16 / 84.57 / 673.0 | 137.51 / 88.56 / 676.8 | 110.76 / 83.18 / 675.1 | 1.042 / 1.067 |
+| v10 | 102.24 / 80.62 / 673.0 | 117.16 / 82.32 / 673.0 | 109.53 / 83.80 / 676.4 | 97.79 / 82.75 / 679.1 | 0.985 / 0.996 |

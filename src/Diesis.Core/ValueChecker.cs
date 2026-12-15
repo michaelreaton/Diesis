@@ -21,7 +21,7 @@ namespace Diesis;
 /// 1. A session continues across declarations only when declaration order strictly increases
 ///    and the validated built-in bitmask is unchanged. Any failure, absent constant lookup,
 ///    withdrawal, built-in validation, backwards order, or session budget overrun resets the
-///    store in O(1) via epoch bump.
+///    store by clearing its value slots and advancing its epochs.
 /// 2. Canonical locals are keyed by <c>(depth, typeValId)</c> where <c>_depth</c> strictly
 ///    increments on every binder entry and is restored in <c>finally</c>, so two live binders
 ///    never collide while independent branches share identical local values.
