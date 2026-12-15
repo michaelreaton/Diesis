@@ -216,7 +216,11 @@ when the value kernel is active, unless `DIESIS_INTERN_LOAD=1` or a test term-ta
 the reader brackets loading with `BeginBulkLoad()` / `EndBulkLoad()`, appending expression nodes
 directly into the current node block (`AppendAppBulk`, `AppendBinderBulk`, `AppendConstBulk`)
 without probing or populating the main intern table (`_internOrigin` records the end of the
-non-interned prefix). Because `lean4export` already deduplicates expressions by export id, skipping
+non-interned prefix). `AppendBinderBulk` writes the tag it is given with flags worked out as a
+binder's, so it takes the tag of a function or a function type and no other: given a free
+variable's it made one that did not carry a free variable's flag (found by review,
+15 December 2026; `FastReaderTests`). Because `lean4export` already deduplicates expressions by
+export id, skipping
 load-time interning avoids millions of hash-table probes and resizes while keeping `SameLeaf` and
 `StructurallyEqual` exact across any duplicate loaded nodes. Terms created during checking are
 still interned as usual.
@@ -290,11 +294,13 @@ unsound when distinct ids represent equal terms:
 **Flat metadata arrays.** `Env`, `_ctorMeta`, `_recMeta` and `_structures` keep flat arrays
 indexed by `NameId.Value` (`_dense`, `_ctorDense`, `_recDense`, `_structDense`) alongside their
 backing dictionaries for names beyond the dense range. A lookup of a name below an array's
-length reads the array alone, so the array must hold every such name the dictionary holds. A
-write enters the dictionary and, when the name is within reach, the array; a name out of reach
-when it is written is in the dictionary alone, and when the array later grows past it the
-growth enters it (`Env` on promotion; `SetCtorMeta`, `SetRecMeta` and `RegisterStructure` by
-entering the dictionary's names in the range the array now reaches). For the three metadata
+length reads the array alone, so the array must hold every such name that was entered. In the
+three metadata tables a write enters the dictionary and, when the name is within reach, the
+array as well; in `Env` a name within reach is in the array only and any other in the dictionary
+only. A name out of reach when it is written is in the dictionary alone, and when the array
+later grows past it the growth enters it (`Env` by moving it over; `SetCtorMeta`, `SetRecMeta`
+and `RegisterStructure` by entering the dictionary's names in the range the array now reaches).
+For the three metadata
 tables, within reach is a name below 2^29 that is below 65,536 or below four times the array's
 length (`DenseTableTakes`); four times the length is computed in 64 bits, since in 32 it wraps at
 the longest length an array gets, 2^29, and a name the array covers would then have been entered
@@ -316,13 +322,17 @@ theorems and `opaque` constants must have a value. Axioms have none. An `opaque`
 value checked and is never unfolded afterwards. Until 15 December 2026 neither kernel asked an
 `opaque` constant for its value, and one without was admitted at any type as an assumption no
 report of axioms names (found by review; the reader gives every one a value;
-`DeclarationKindTests`).
+`OpaqueValueTests`). An axiom offered with a value is refused; until the same day only admission
+from a manifest refused it, and the full check of either kernel checked the value and admitted
+the axiom (`AxiomValueTests`).
 
 `AddDeclaration` takes a definition, a theorem, an `opaque` constant or an axiom, and no other
 kind. An inductive type, a constructor and a recursor enter the environment only as parts of a
 family `AddInductiveFamily` has checked, and a quotient constant only through `AddQuot`. Until the
 same day the public method took those kinds too and admitted a bare constant of any type under
-them (found by the same review; `DeclarationKindTests`).
+them (found by the same review; `DeclarationKindTests`). `AddQuot` takes one of the four quotient
+constants; a number that is none of them was read as `Quot.ind` for its name and type and as none
+for what it rests on, and is now refused (`DeclarationKindTests`).
 
 A declaration names no free variable. One whose type or value does is refused on every way into
 the environment. `AddDeclaration`, `Register`, admission from a manifest and an inductive family,
@@ -331,7 +341,8 @@ for its type and every constructor, refuse it before any term of the declaration
 the later check, because a registered declaration can be read and unfolded by the check of
 another, on any thread, before its own check has run. A
 quotient constant is typed and compared with the type it must have first, and is refused when it
-reaches `AddDeclaration`, before it is admitted. A metavariable was refused already, by the walk
+reaches `AddChecked`, the body of `AddDeclaration`, before it is admitted. A metavariable was
+refused already, by the walk
 for undeclared universe parameters and by inference. A free variable is a local of some check in
 progress, and the
 checker keeps its local context from one call to the next; until 15 December 2026 a declaration
@@ -1069,7 +1080,14 @@ constructor types mention them. The constructors are admitted together after all
 constructor type can mention a constructor (`declare_constructors`). A declaration is admitted all
 or nothing: what the kernel admits while checking it is withdrawn, with everything recorded about
 it, when a later check fails. `OpenAdmission` extends that to a caller's own checks; the driver uses
-it. Withdrawal empties the memo tables, those kept from one declaration to the next included. It is
+it. Everything admitted while an admission is open goes with it when it is not kept: a
+definition, theorem, opaque constant or axiom too, whether checked or taken from a manifest,
+since it was checked against what the admission had admitted and may name it. Until
+15 December 2026 only the constants of inductive declarations went, and a theorem proved inside
+an admission by a constructor that was then withdrawn stayed behind as checked (found by review;
+`OpenAdmissionTests`; the driver admits only the family inside its admissions). While an
+admission is open nothing is registered for a later check and no quotient constant is admitted.
+Withdrawal empties the memo tables, those kept from one declaration to the next included. It is
 the only removal from the environment, and it happens only while one thread uses the checker: the
 environment is frozen while several check (section 11).
 
