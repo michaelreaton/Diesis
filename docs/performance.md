@@ -3906,3 +3906,19 @@ kept here. Trial 5 is evaluated further below.
 5. Cache evaluated constants by syntax and substitution (34/36).
 6. Extend trial 3 to more environment, fuel and memo routines (44/46).
    No improvement over trial 3 in the combined CPU ratio. Dropped.
+
+### Cache the result of evaluating a constant
+
+A direct-mapped cache of evaluated constants replaces the cache of
+monomorphic names. On a hit it avoids both the level-list substitution
+lookup and construction of the constant value. It saves 32 KiB of fixed
+storage per ordinary worker. Trial 5 alone reduced CPU only modestly and
+lost wall time. The paired comparison against the previous change on Init
+(34/36) was 56.88 / 43.97 / 348.6 → 56.89 / 40.90 / 345.7 and 56.99 /
+45.94 / 340.6 → 57.24 / 45.68 / 347.6, or 0.998× wall and 1.038× CPU.
+
+On the first 250,000 Mathlib declarations (32/33), the open-term fix,
+smaller machine code and new constant cache together took 317.91 / 220.70 /
+1,770.6 against 373.23 / 233.16 / 1,767.1 and, swapped, 346.73 / 211.71 /
+1,757.8 against 329.59 / 234.74 / 1,770.4. That is 1.057× wall and 1.082×
+CPU over `9b0151f`. This comparison includes all three changes.

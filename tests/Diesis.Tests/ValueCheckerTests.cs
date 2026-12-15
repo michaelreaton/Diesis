@@ -64,6 +64,34 @@ public sealed class ValueCheckerTests
         Assert.Equal(unknown, store.GetOrCreateExternalFVar(7, ValueStore.DummyVal));
     }
 
+    [Fact]
+    public void Constant_evaluation_cache_checks_both_keys_and_session_on_a_collision()
+    {
+        var store = new ValueStore();
+        var expr = new ExprId(1);
+        var other = new ExprId(1105);
+        const uint sub = 1;
+        const uint differentSub = 3316;
+        uint value = store.MkConstMono(new NameId(1));
+
+        // The three pairs hash to bucket 2913 even at the full cache size.
+        store.PutEvalConst(expr, sub, value);
+        Assert.True(store.TryGetEvalConst(expr, sub, out uint hit));
+        Assert.Equal(value, hit);
+        Assert.False(store.TryGetEvalConst(other, sub, out _));
+        Assert.False(store.TryGetEvalConst(expr, differentSub, out _));
+
+        store.PutEvalConst(other, sub, value);
+        Assert.False(store.TryGetEvalConst(expr, sub, out _));
+        store.PutEvalConst(expr, differentSub, value);
+        Assert.False(store.TryGetEvalConst(other, sub, out _));
+        store.ResetSession();
+        Assert.False(store.TryGetEvalConst(expr, differentSub, out _));
+        store.PutEvalConst(expr, sub, store.MkConstMono(new NameId(2)));
+        store.ResetForCompaction();
+        Assert.False(store.TryGetEvalConst(expr, sub, out _));
+    }
+
     // ---- universe-parameter subset guard --------------------------------
 
     [Fact]

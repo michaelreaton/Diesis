@@ -467,6 +467,17 @@ internal sealed partial class ValueChecker
         return res;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint EvalConst(ExprId expr, in Node node, uint subId)
+    {
+        uint sub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+        if (_store.TryGetEvalConst(expr, sub, out uint value)) return value;
+        return EvalConstSlow(expr, new NameId((int)node.A), sub);
+    }
+
+    private uint EvalConstSlow(ExprId expr, NameId name, uint sub)
+        => _store.PutEvalConst(expr, sub, _store.MkConst(name, EvalConstLevelList(expr, sub)));
+
     private uint EvalConstLevelList(ExprId constExpr, uint subId)
     {
         uint srcListId = _a.ConstLevelsId(constExpr);
@@ -854,9 +865,7 @@ internal sealed partial class ValueChecker
 
             case ExprKind.Const:
             {
-                if (node.B == 0) return _store.MkConstMono(new NameId((int)node.A));
-                uint listId = EvalConstLevelList(expr, subId);
-                return _store.MkConst(new NameId((int)node.A), listId);
+                return EvalConst(expr, in node, subId);
             }
 
             case ExprKind.Lit:
@@ -907,9 +916,7 @@ internal sealed partial class ValueChecker
 
                     case ExprKind.Const:
                     {
-                        if (node.B == 0) return _store.MkConstMono(new NameId((int)node.A));
-                        uint listId = EvalConstLevelList(expr, subId);
-                        return _store.MkConst(new NameId((int)node.A), listId);
+                        return EvalConst(expr, in node, subId);
                     }
 
                     case ExprKind.Lit:

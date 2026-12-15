@@ -701,6 +701,31 @@ reads values back into `ExprArena` using a scoped readback binder map. Every dua
 is guarded by `ValueKernelClassGuard` (`DualKernelTestBase`), asserting that every value-kernel test
 class variant records non-zero `ValueChecker` operations and every classic variant records zero.
 
+**Constant evaluation.** A constant expression has no loose term variables.
+Its value is its name paired with the result of applying its pending universe
+substitution to the level list stored in that expression. The worker-local
+`_evalConstSlots` table stores exactly that result, keyed by the full expression
+id and substitution id in the current store epoch. When the constant has no
+level parameters, substitution is the identity and the second key is zero.
+A bucket match alone never suffices. The ordinary evaluator and the let-body
+loop use the same lookup. Neither inference nor declaration visibility is
+cached here. Checking still requires the constant, verifies the number of
+universe arguments and checks declared parameters.
+
+The expression id remains valid while the arena prefix is unchanged, and
+the level lists and substitutions are immutable for the lifetime of the store
+session. Direct calls and main-arena rollbacks use the session guards below.
+Worker forks only evaluate loaded syntax and retain disjoint fork level ids.
+A scratch-space copy evaluates in its own store. Session reset and scratch
+compaction both advance the epoch and clear all entries on wrap. The table
+has the same number of buckets as the level-list substitution cache, using
+64 KiB in a normal worker instead of the former 96 KiB monomorphic table.
+Collisions replace an entry and cost a new evaluation.
+`Constant_evaluation_cache_checks_both_keys_and_session_on_a_collision`
+checks selected colliding keys and both reset paths.
+`Unfolding_a_constant_body_uses_the_current_universe_substitution` fails
+if evaluation ignores the incoming substitution even when the keys match.
+
 **Direct local identity.** The session-local table compares both the full unsigned index
 and a type key. The index is the caller's free-variable id, a loose de Bruijn index or the
 depth of an entered binder. Two high bits in the type key distinguish the three namespaces.
@@ -828,7 +853,7 @@ interned value identities without quoting values back to syntax terms.
    `_inferCheckOpenSupSlots`, `_inferOnlyOpenSlots`, `_inferOnlyOpenSupSlots`, `_lamCheckSlots`,
    `_defEqPosSlots`, `_defEqNegSlots`, `_argFailSlots`, `_instForallSlots`, `_constValSlots`,
    `_constTypeSlots`, `_subFastSlots`, `_recRuleSlots`, `_lvlSubstSlots`, `_lvlListSubstSlots`,
-   `_monoConstSlots`, `_identLevelListSlots`, `_envPushSlots`) and `ValueChecker` (~112 KiB/worker:
+   `_evalConstSlots`, `_identLevelListSlots`, `_envPushSlots`) and `ValueChecker` (~112 KiB/worker:
    `_notProofSlots`, `_proofArgMaskSlots`) are pure bounded caches whose eviction only costs time
    and never alters a verdict (`ValueCheckerTests.Overflowing_session_budget_uparam_table_and_direct_mapped_caches_preserves_verdicts`).
    `SessionValueBudget` is derived from `RunTerms / 8` on one thread and `ForkRunTerms / 8` on

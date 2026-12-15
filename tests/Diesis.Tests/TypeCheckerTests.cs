@@ -255,6 +255,24 @@ public abstract class TypeCheckerTestsBase(ValueKernelClassGuard guard) : DualKe
     }
 
     [Fact]
+    public void Unfolding_a_constant_body_uses_the_current_universe_substitution()
+    {
+        var f = NewFixture();
+        NameId u = f.N("u");
+        NameId tag = f.N("tag");
+        NameId alias = f.N("alias");
+        f.Tc.AddDeclaration(ConstantKind.Axiom, tag, [u], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Definition, alias, [u], f.Type0,
+            f.Arena.Const(tag, [f.Levels.Param(u)]));
+
+        ExprId low = f.Arena.Const(alias, [LevelArena.Zero]);
+        ExprId high = f.Arena.Const(alias, [f.Levels.Literal(1)]);
+        Assert.Equal(f.Arena.Const(tag, [LevelArena.Zero]), f.Tc.Whnf(low));
+        Assert.Equal(f.Arena.Const(tag, [f.Levels.Literal(1)]), f.Tc.Whnf(high));
+        Assert.False(f.Tc.IsDefEq(low, high));
+    }
+
+    [Fact]
     public void Whnf_performs_delta_reduction_but_not_through_opaque_constants()
     {
         var f = NewFixture();

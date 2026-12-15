@@ -163,7 +163,7 @@ internal sealed class ValueStore
     private readonly int RecRuleMask;
     private readonly int LevelSubstMask;
     private readonly int LevelListSubstMask;
-    private readonly int MonoConstMask;
+    private readonly int EvalConstMask;
     private readonly int IdentLevelListMask;
     private readonly int EnvPushMask;
 
@@ -342,7 +342,7 @@ internal sealed class ValueStore
     private int _inferCheckOpenExactCount;
 
     private readonly Key2ValSlot[] _envPushSlots;
-    private readonly MonoSlot[] _monoConstSlots;
+    private readonly Key2ValSlot[] _evalConstSlots;
     private readonly MonoSlot[] _identLevelListSlots;
     private readonly Key2ValSlot[] _lvlSubstSlots;
     private readonly Key2ValSlot[] _lvlListSubstSlots;
@@ -382,12 +382,12 @@ internal sealed class ValueStore
         RecRuleMask = (1 << (10 - s)) - 1;
         LevelSubstMask = (1 << (12 - s)) - 1;
         LevelListSubstMask = (1 << (12 - s)) - 1;
-        MonoConstMask = (1 << (13 - s)) - 1;
+        EvalConstMask = (1 << (12 - s)) - 1;
         IdentLevelListMask = (1 << (12 - s)) - 1;
         EnvPushMask = (1 << (14 - s)) - 1;
 
         _envPushSlots = new Key2ValSlot[EnvPushMask + 1];
-        _monoConstSlots = new MonoSlot[MonoConstMask + 1];
+        _evalConstSlots = new Key2ValSlot[EvalConstMask + 1];
         _identLevelListSlots = new MonoSlot[IdentLevelListMask + 1];
         _lvlSubstSlots = new Key2ValSlot[LevelSubstMask + 1];
         _lvlListSubstSlots = new Key2ValSlot[LevelListSubstMask + 1];
@@ -618,7 +618,7 @@ internal sealed class ValueStore
         Array.Clear(_subSlots);
         Array.Clear(_canonLocalSlots);
         Array.Clear(_envPushSlots);
-        Array.Clear(_monoConstSlots);
+        Array.Clear(_evalConstSlots);
         Array.Clear(_identLevelListSlots);
         Array.Clear(_lvlSubstSlots);
         Array.Clear(_lvlListSubstSlots);
@@ -807,19 +807,23 @@ internal sealed class ValueStore
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public uint MkConstMono(NameId name)
+        => InternSimple(ValKind.NeuConst, isOpen: false, (uint)name.Value, EmptyLevelList, 0, 0);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetEvalConst(ExprId expr, uint subId, out uint value)
     {
-        uint raw = (uint)name.Value;
-        ref readonly MonoSlot s = ref _monoConstSlots[Mix(raw) & MonoConstMask];
-        if (s.Epoch == _epoch && s.Key == raw) return s.ValId;
-        return MkConstMonoSlow(name);
+        ref readonly Key2ValSlot slot = ref _evalConstSlots[Hash2(expr.Value, subId) & EvalConstMask];
+        value = slot.Val;
+        return slot.Epoch == _epoch && slot.KeyA == expr.Value && slot.KeyB == subId;
     }
 
-    private uint MkConstMonoSlow(NameId name)
+    public uint PutEvalConst(ExprId expr, uint subId, uint value)
     {
-        uint id = InternSimple(ValKind.NeuConst, isOpen: false, (uint)name.Value, EmptyLevelList, 0, 0);
-        uint raw = (uint)name.Value;
-        _monoConstSlots[Mix(raw) & MonoConstMask] = new MonoSlot { Epoch = _epoch, Key = raw, ValId = id };
-        return id;
+        _evalConstSlots[Hash2(expr.Value, subId) & EvalConstMask] = new Key2ValSlot
+        {
+            Epoch = _epoch, KeyA = expr.Value, KeyB = subId, Val = value,
+        };
+        return value;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
