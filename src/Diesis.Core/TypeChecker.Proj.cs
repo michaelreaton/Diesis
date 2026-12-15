@@ -48,6 +48,8 @@ public sealed partial class TypeChecker
     {
         ArgumentNullException.ThrowIfNull(names);
         ArgumentNullException.ThrowIfNull(levelParams);
+        if (which is not (QuotConstant.Type or QuotConstant.Mk or QuotConstant.Lift or QuotConstant.Ind))
+            throw new ArgumentOutOfRangeException(nameof(which), which, "There are four quotient constants.");
         _classicDepth++;
         try
         {
