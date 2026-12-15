@@ -774,12 +774,15 @@ universe arguments and checks declared parameters.
 The expression id remains valid while the arena prefix is unchanged, and
 the level lists and substitutions are immutable for the lifetime of the store
 session. Direct calls and main-arena rollbacks use the session guards below.
-Worker forks cache only ids of loaded syntax, which is in the frozen arena they were forked
-from, and retain disjoint fork level ids; the terms a fork makes itself are the read-back
+Worker forks cache only ids of the parent's syntax, which is in the frozen arena they were forked
+from: what the reader loaded and the recursor rules the parent's admissions derived. They retain
+disjoint fork level ids; the terms a fork makes itself are the read-back
 closed Booleans, which are rolled back at once and never cached. Whether a session may cross a
 rollback of its arena is therefore asked of the checker (`TypeChecker.IsFork`) and not of the
 check: the checker that admits also checks registered declarations as of their place, between
-rounds, on the arena that rolls back, and starts a new session after any rollback
+rounds, on the arena that rolls back, and starts a new session after any rollback but one, its own
+of a closed Boolean handed to the old machine, which removes only the terms read back for that
+call and moves the epoch the session remembers along with the arena's (`TryWhnfClosedIsConst`)
 (`RegisteredCheckSessionTests`).
 A scratch-space copy evaluates in its own store. Session reset and scratch
 compaction both advance the epoch and clear all entries on wrap. The table
