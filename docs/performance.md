@@ -3865,3 +3865,44 @@ prefix probes in 6.04 million application inferences. There were also 29.88
 million constant visits in `Eval` and 34.07 million calls to `InternSimple`.
 The two application-inference paths already check whether the result
 depends on the argument before evaluating it.
+
+### Smaller generated code for application evaluation
+
+I removed three `AggressiveInlining` attributes, on `Eval`, `MkApp1` and
+`MkApp2`. All three contain substantial dispatch or probing loops. Under
+the .NET 11 JIT, `EvalAppMulti` went from 17,389 to 2,073 bytes of generated
+code and `InferApp` from 10,974 to 6,595 (both Tier0-FullOpts, disassembly
+during an Init prefix). The methods, cache paths, checks and evaluation
+order are unchanged. On the 100k prefix the two binaries charged the same
+45,001,861 fuel steps.
+
+The following experiments were isolated against `9b0151f` on the 100k
+prefix. Trials 1 through 6 changed only the aspect listed. The cells in
+each order are the simultaneous pair. The smaller trial 3 is the change
+kept here. Trial 5 is evaluated further below.
+
+| Trial | Base A | Trial A | Base B | Trial B | Wall × / CPU × |
+|---|---:|---:|---:|---:|---:|
+| 1 | 106.51 / 91.68 / 675.3 | 106.53 / 91.84 / 678.4 | 116.19 / 91.26 / 676.9 | 114.89 / 88.28 / 679.1 | 1.006 / 1.016 |
+| 2 | 111.04 / 91.70 / 677.4 | 108.76 / 93.39 / 674.0 | 105.46 / 93.65 / 678.9 | 105.25 / 92.79 / 670.4 | 1.012 / 0.996 |
+| 3 | 130.90 / 89.74 / 677.9 | 109.53 / 85.57 / 676.8 | 121.35 / 88.86 / 682.1 | 136.72 / 85.78 / 673.0 | 1.024 / 1.042 |
+| 4 | 105.30 / 91.18 / 676.6 | 110.72 / 89.51 / 672.5 | 135.07 / 89.45 / 676.8 | 113.33 / 89.36 / 670.8 | 1.073 / 1.010 |
+| 5 | 109.05 / 89.17 / 678.2 | 107.97 / 86.77 / 672.3 | 130.07 / 87.87 / 673.4 | 140.72 / 86.50 / 682.7 | 0.962 / 1.022 |
+| 6 | 105.04 / 88.18 / 684.4 | 101.75 / 87.63 / 678.7 | 100.44 / 90.58 / 679.7 | 100.00 / 84.90 / 675.2 | 1.018 / 1.036 |
+
+1. Probe the open direct-mapped table by expression before the exact
+   table (34/36). Little benefit, and the changed replacement pattern
+   raised both peaks. Dropped.
+2. Remove duplicate hashes from values, environments, level lists and
+   substitutions (44/46). Lower peak with essentially flat CPU. Used
+   later as part of a smaller intern table.
+3. Let the JIT choose whether to inline the three methods (32/33).
+4. Evaluate the body of an applied lambda with an empty captured
+   environment directly over the supplied argument span using `EvalRev`
+   (37/38). Only 1% CPU improvement, with a change from session-wide
+   memoization to a local memo and different fuel counts. Dropped. The
+   first Init pair for the free-variable fix overlapped the very end of
+   order B on these processors.
+5. Cache evaluated constants by syntax and substitution (34/36).
+6. Extend trial 3 to more environment, fuel and memo routines (44/46).
+   No improvement over trial 3 in the combined CPU ratio. Dropped.

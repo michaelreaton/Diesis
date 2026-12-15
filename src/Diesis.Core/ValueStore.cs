@@ -852,7 +852,6 @@ internal sealed class ValueStore
     public uint MkProj(NameId structName, uint projIndex, uint targetValId)
         => InternSimple(ValKind.NeuProj, Nodes[targetValId].IsOpen, (uint)structName.Value, projIndex, targetValId, 0);
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public uint MkApp1(uint headValId, uint arg0)
     {
         if (Nodes[headValId].Kind == ValKind.NeuApp)
@@ -914,7 +913,6 @@ internal sealed class ValueStore
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public uint MkApp2(uint headValId, uint arg0, uint arg1)
     {
         if (Nodes[headValId].Kind == ValKind.NeuApp)

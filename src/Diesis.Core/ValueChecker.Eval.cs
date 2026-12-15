@@ -840,7 +840,6 @@ internal sealed partial class ValueChecker
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint Eval(ExprId expr, uint envId, uint subId)
     {
         CountTraverse();
