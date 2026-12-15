@@ -936,10 +936,23 @@ short by one.
      a declaration (avoiding LOH churn and mid-declaration `GC.Collect` pauses) and are released in
      `CheckDeclaration`'s `finally`; exiting `ReduceClosedInScratch` bumps `_scratchGen` so
      ancestor `Whnf` frames reset their local switch counter instead of cascading into empty
-     scratch stores. A scratch store numbers its locals from zero and holds closed values only,
-     so a local met while reading back inside one is a binder the readback entered; the maps
-     from the session store's local ids to a direct call's free and loose variables are not
-     asked there (`A_function_read_back_in_a_scratch_store_keeps_its_bound_variable`).
+     scratch stores. A scratch store numbers its locals from zero, and none of its locals
+     stands for a caller's variable, so a local met while reading back inside one is a binder
+     the readback entered; the maps from the session store's local ids to a direct call's free
+     and loose variables are not asked there
+     (`A_function_read_back_in_a_scratch_store_keeps_its_bound_variable`). That no scratch
+     local stands for a caller's variable rests on what counts as closed: a function or a
+     function type is open when the environment it captured is, and also when its term names
+     a free variable or a metavariable (`ValueStore.MkLam`, `MkForall`, `MkForallLam`), since
+     its body becomes a value over that variable when it is applied. Before 15 December 2026
+     only the environment was asked, a count-down whose step named a free variable moved into
+     a scratch store, and the direct call ended in an internal error or recorded a scratch
+     local's number as the variable's among the session's own
+     (`A_function_over_a_free_variable_is_not_reduced_as_a_closed_term`).
+     `EvalExternalFVar` refuses to make a local in a scratch store. One way to reach it
+     remains: a declaration whose own value names a free variable, which neither kernel
+     refuses at admission (the reader cannot produce one); unfolding it in a scratch store is
+     now an internal error and not a wrong answer.
 8. **Cache sizing, buffer sizing, ceilings, and capacity bounds.** Fixed direct-mapped caches in
    `ValueStore` (~2.7 MiB/worker: `_evalOpenSlots`, `_checkedExprSlots`, `_inferOnlySlots`,
    `_inferCheckOpenSupSlots`, `_inferOnlyOpenSlots`, `_inferOnlyOpenSupSlots`, `_lamCheckSlots`,

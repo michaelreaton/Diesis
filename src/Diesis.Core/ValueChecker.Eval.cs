@@ -881,7 +881,7 @@ internal sealed partial class ValueChecker
             {
                 uint trimmed = TrimEnv(envId, expr);
                 uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-                return _store.MkLam(expr, trimmed, effSub);
+                return _store.MkLam(expr, trimmed, effSub, (node.Flags & NamesVariable) != 0);
             }
 
             default:
@@ -932,7 +932,7 @@ internal sealed partial class ValueChecker
                     {
                         uint trimmed = TrimEnv(envId, expr);
                         uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-                        return _store.MkLam(expr, trimmed, effSub);
+                        return _store.MkLam(expr, trimmed, effSub, (node.Flags & NamesVariable) != 0);
                     }
 
                     case ExprKind.ForallE:
@@ -960,7 +960,7 @@ internal sealed partial class ValueChecker
                         {
                             uint bodyEnv = TrimEnvForBinderBody(envId, bodyExpr);
                             uint bodySub = (_a.Flags(bodyExpr) & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-                            result = _store.MkForall(domVal, bodyExpr, bodyEnv, bodySub);
+                            result = _store.MkForall(domVal, bodyExpr, bodyEnv, bodySub, (_a.Flags(bodyExpr) & NamesVariable) != 0);
                         }
 
                         if (closed) _store.PutEvalClosed(expr, effSub, result);

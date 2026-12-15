@@ -124,8 +124,21 @@ internal sealed partial class ValueChecker
         }
     }
 
+    /// <summary>
+    /// The traits of a term that names a free variable or a metavariable. A function or a
+    /// function type made from such a term is an open value (see <see cref="ValueStore.MkLam"/>).
+    /// </summary>
+    private const ExprTraits NamesVariable = ExprTraits.HasFVar | ExprTraits.HasMVar;
+
     private uint EvalExternalFVar(uint fvarId)
     {
+        // Only a closed value is reduced in a scratch store, and a closed value has no term
+        // that names a free variable in it. A local made here would be numbered by the scratch
+        // store and recorded among the session store's.
+        if (_scratchDepth > 0)
+            throw new InvalidOperationException(
+                $"Free variable {fvarId} was evaluated inside a scratch store, which holds closed values only.");
+
         uint tyVal = _owner.TryLocalType(fvarId, out ExprId tyExpr)
             ? Eval(tyExpr, ValueStore.EmptyEnv, ValueStore.EmptySub)
             : ValueStore.DummyVal;
@@ -328,8 +341,9 @@ internal sealed partial class ValueChecker
 
             case ValKind.NeuLocal:
                 // The two maps are keyed by the local ids of the session's own store. A
-                // scratch store numbers its locals from zero again and holds closed values
-                // only, so a local met there is a binder this readback entered, whatever
+                // scratch store numbers its locals from zero again, and no local of one
+                // stands for a caller's variable (EvalExternalFVar refuses to make one
+                // there), so a local met there is a binder this readback entered, whatever
                 // the maps say of its number.
                 if (_scratchDepth == 0)
                 {

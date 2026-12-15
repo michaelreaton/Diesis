@@ -497,7 +497,8 @@ internal sealed partial class ValueChecker
                 res = dst.MkLam(
                     new ExprId(n.A),
                     CopyClosedEnvCore(src, dst, n.B, followWhnf),
-                    CopySubBetween(src, dst, n.C));
+                    CopySubBetween(src, dst, n.C),
+                    namesVariable: n.IsOpen);
                 break;
 
             case ValKind.Forall:
@@ -505,7 +506,8 @@ internal sealed partial class ValueChecker
                     CopyClosedValCore(src, dst, n.D, followWhnf),
                     new ExprId(n.A),
                     CopyClosedEnvCore(src, dst, n.B, followWhnf),
-                    CopySubBetween(src, dst, n.C));
+                    CopySubBetween(src, dst, n.C),
+                    namesVariable: n.IsOpen);
                 break;
 
             case ValKind.ForallConst:
@@ -519,7 +521,8 @@ internal sealed partial class ValueChecker
                     CopyClosedValCore(src, dst, n.D, followWhnf),
                     new ExprId(n.A),
                     CopyClosedEnvCore(src, dst, n.B, followWhnf),
-                    CopySubBetween(src, dst, n.C));
+                    CopySubBetween(src, dst, n.C),
+                    namesVariable: n.IsOpen);
                 break;
 
             default:

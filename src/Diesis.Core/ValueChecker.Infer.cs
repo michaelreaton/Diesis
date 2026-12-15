@@ -672,7 +672,7 @@ internal sealed partial class ValueChecker
 
             uint bodyEnv = TrimEnvForBinderBody(envId, bodyExpr);
             uint bodySub = (_a.Flags(bodyExpr) & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-            return _store.MkForallLam(domVal, bodyExpr, bodyEnv, bodySub);
+            return _store.MkForallLam(domVal, bodyExpr, bodyEnv, bodySub, (_a.Flags(bodyExpr) & NamesVariable) != 0);
         }
         else
         {
@@ -684,7 +684,7 @@ internal sealed partial class ValueChecker
 
             uint bodyEnv = TrimEnvForBinderBody(envId, bodyExpr);
             uint bodySub = (_a.Flags(bodyExpr) & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-            return _store.MkForallLam(domVal, bodyExpr, bodyEnv, bodySub);
+            return _store.MkForallLam(domVal, bodyExpr, bodyEnv, bodySub, (_a.Flags(bodyExpr) & NamesVariable) != 0);
         }
     }
 
@@ -1007,7 +1007,7 @@ internal sealed partial class ValueChecker
 
                 uint bodyEnv = TrimEnvForBinderBody(lamEnv, bodyExpr);
                 uint bodySub = (_a.Flags(bodyExpr) & ExprTraits.HasLevelParam) != 0 ? lamSub : ValueStore.EmptySub;
-                return _store.MkForallLam(domVal, bodyExpr, bodyEnv, bodySub);
+                return _store.MkForallLam(domVal, bodyExpr, bodyEnv, bodySub, (_a.Flags(bodyExpr) & NamesVariable) != 0);
             }
 
             case ValKind.ForallConst:

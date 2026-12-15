@@ -740,7 +740,14 @@ internal sealed class ValueStore
         return InternSimple(ValKind.LitRef, isOpen: false, idx, 0, 0, 0);
     }
 
-    public uint MkLam(ExprId lamExpr, uint trimmedEnvId, uint subId)
+    /// <summary>The function <paramref name="lamExpr"/> closed over an environment.</summary>
+    /// <remarks>
+    /// <paramref name="namesVariable"/> says whether the term names a free variable or a
+    /// metavariable. Such a function is open though it has captured nothing: its body becomes
+    /// a value over that variable when it is applied. It is a property of the term, so every
+    /// call for one term passes the same.
+    /// </remarks>
+    public uint MkLam(ExprId lamExpr, uint trimmedEnvId, uint subId, bool namesVariable)
     {
         uint hash = Hash4((uint)ValKind.Lam, lamExpr.Value, trimmedEnvId, subId);
         uint mask = (uint)_valSlots.Length - 1;
@@ -753,7 +760,7 @@ internal sealed class ValueStore
                 if (!HasRoom(_valTableCount, _valSlots.Length))
                     throw StoreFull("value table", _valSlots.Length);
                 uint id = AllocVal();
-                bool open = Envs[trimmedEnvId].IsOpen;
+                bool open = namesVariable || Envs[trimmedEnvId].IsOpen;
                 Nodes[id] = new ValNode
                 {
                     Meta = (uint)ValKind.Lam | (open ? ValNode.OpenBit : 0u),
@@ -778,9 +785,9 @@ internal sealed class ValueStore
         }
     }
 
-    public uint MkForall(uint domValId, ExprId bodyExpr, uint trimmedBodyEnvId, uint subId)
+    public uint MkForall(uint domValId, ExprId bodyExpr, uint trimmedBodyEnvId, uint subId, bool namesVariable)
     {
-        bool open = Nodes[domValId].IsOpen || Envs[trimmedBodyEnvId].IsOpen;
+        bool open = namesVariable || Nodes[domValId].IsOpen || Envs[trimmedBodyEnvId].IsOpen;
         return InternSimple(ValKind.Forall, open, bodyExpr.Value, trimmedBodyEnvId, subId, domValId);
     }
 
@@ -790,9 +797,9 @@ internal sealed class ValueStore
         return InternSimple(ValKind.ForallConst, open, domValId, codValId, 0, 0);
     }
 
-    public uint MkForallLam(uint domValId, ExprId bodyExpr, uint trimmedBodyEnvId, uint subId)
+    public uint MkForallLam(uint domValId, ExprId bodyExpr, uint trimmedBodyEnvId, uint subId, bool namesVariable)
     {
-        bool open = Nodes[domValId].IsOpen || Envs[trimmedBodyEnvId].IsOpen;
+        bool open = namesVariable || Nodes[domValId].IsOpen || Envs[trimmedBodyEnvId].IsOpen;
         return InternSimple(ValKind.ForallLam, open, bodyExpr.Value, trimmedBodyEnvId, subId, domValId);
     }
 

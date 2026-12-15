@@ -206,6 +206,54 @@ public sealed class ClosedScratchReductionTests
             Assert.Equal(0, f.Tc.ValueCheckerDirectCalls);
     }
 
+    /// <summary>
+    /// A function whose body names a free variable is not a closed value, though the
+    /// environment it captured is empty.
+    /// </summary>
+    /// <remarks>
+    /// The count-down's step is <c>fun _ ih => keep ih v</c> for a free variable <c>v</c>.
+    /// Taken for closed, the count-down moved into a scratch store, where the step's body was
+    /// evaluated and <c>v</c> became a local of that store: the reduction ended in an internal
+    /// error when the value in hand at a copy held that local, and otherwise the local's number
+    /// was recorded as <c>v</c>'s among the session's own, so that a bound variable with that
+    /// number in the session's store was afterwards read back as <c>v</c>.
+    /// </remarks>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_function_over_a_free_variable_is_not_reduced_as_a_closed_term(bool useValueChecker)
+    {
+        var f = new Fixture(useValueChecker);
+        ExprArena a = f.Arena;
+        TestBuiltins b = f.B;
+
+        // def keep : Nat → Nat → Nat := fun x y => x
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("keep"), [], b.BinaryNat,
+            a.Lam(f.N("x"), b.Nat, a.Lam(f.N("y"), b.Nat, a.BVar(1))));
+
+        DiscardAllTermCaches(f.Tc);
+        ExprId v = PushLocal(f.Tc, b.Nat);
+        ExprId identity = a.Lam(f.N("x"), b.Nat, a.BVar(0));
+        ExprId identityAgain = a.Lam(f.N("z"), b.Nat, a.BVar(0));
+
+        long directBefore = f.Tc.ValueCheckerDirectCalls;
+        Assert.Equal(identity, f.Tc.Whnf(identity));
+
+        // Nat.rec (motive := fun _ => Nat) 1 (fun _ ih => keep ih v) 3000
+        ExprId step = a.Lam(f.N("_"), b.Nat, a.Lam(f.N("ih"), b.Nat,
+            a.App(a.App(f.C("keep"), a.BVar(0)), v)));
+        ExprId countDown = a.App(a.App(a.App(a.App(a.Const(b.NatRec, [f.One]),
+            a.Lam(f.N("_"), b.Nat, b.Nat)), a.NatLit(1)), step), a.NatLit(3000));
+        Assert.Equal(a.NatLit(1), f.Tc.Whnf(countDown));
+
+        Assert.Equal(identityAgain, f.Tc.Whnf(identityAgain));
+        Assert.Equal(identity, f.Tc.Whnf(identity));
+        if (useValueChecker)
+            Assert.Equal(directBefore + 4, f.Tc.ValueCheckerDirectCalls);
+        else
+            Assert.Equal(0, f.Tc.ValueCheckerDirectCalls);
+    }
+
     private static void DiscardAllTermCaches(TypeChecker tc)
     {
         MethodInfo method = typeof(TypeChecker).GetMethod(
