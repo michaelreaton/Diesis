@@ -2220,6 +2220,7 @@ public sealed partial class TypeChecker
 
         if (_env.Contains(name))
             throw new TypeCheckException($"Constant #{name.Value} is already declared.");
+        RefuseFreeVariables(type, value);
 
         if (UseValueChecker
             && kind is ConstantKind.Axiom or ConstantKind.Definition or ConstantKind.Theorem or ConstantKind.Opaque
@@ -2940,6 +2941,22 @@ public sealed partial class TypeChecker
                     throw new TypeCheckException("A universe metavariable reached the kernel.");
             }
         }
+    }
+
+    /// <summary>Refuses a declaration whose type or value names a free variable.</summary>
+    /// <remarks>
+    /// A free variable is a local of some check in progress, and means nothing in a constant:
+    /// the checker would type it from whatever its local context holds at that moment, which
+    /// the checks before left there, and a later unfolding would carry it into a term it was
+    /// never bound in. The reader cannot produce one, so this stops a caller of the library.
+    /// The flag asked is derived from the children when each node is made, so the test is one
+    /// read whatever the size of the term. A metavariable needs no test here: the walk for
+    /// undeclared universe parameters and inference each refuse one.
+    /// </remarks>
+    private void RefuseFreeVariables(ExprId type, ExprId? value)
+    {
+        if (_a.HasFVar(type) || (value is { } v && _a.HasFVar(v)))
+            throw new TypeCheckException("A free variable reached the kernel in a declaration.");
     }
 
     private static void CheckNoDuplicateLevelParams(NameId[] levelParams)

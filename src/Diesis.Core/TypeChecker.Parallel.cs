@@ -466,6 +466,7 @@ public sealed partial class TypeChecker
 
     private void CheckRegisteredAsOfItsPlace(ConstantInfo info)
     {
+        RefuseFreeVariables(info.Type, info.Value);
         if (UseValueChecker)
         {
             if (_runIdle) EndRun();

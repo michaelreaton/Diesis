@@ -47,6 +47,7 @@ public sealed partial class TypeChecker
         if (_env.Contains(name))
             throw new TypeCheckException($"Constant #{name.Value} is already declared.");
 
+        RefuseFreeVariables(type, value);
         CheckNoDuplicateLevelParams(levelParams);
         CheckLevelParamsDeclared(levelParams, type);
         if (value is { } declaredValue)

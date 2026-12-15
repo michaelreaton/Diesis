@@ -803,9 +803,13 @@ public sealed partial class TypeChecker
         CheckNoDuplicateLevelParams(levelParams);
         foreach (InductiveDecl member in members)
         {
+            RefuseFreeVariables(member.Type, null);
             CheckLevelParamsDeclared(levelParams, member.Type);
             foreach (ConstructorDecl ctorDecl in member.Ctors)
+            {
+                RefuseFreeVariables(ctorDecl.Type, null);
                 CheckLevelParamsDeclared(levelParams, ctorDecl.Type);
+            }
         }
         CheckFamilyNamesAreNew(members, recursorNames);
 
@@ -1466,9 +1470,13 @@ public sealed partial class TypeChecker
         int nIndices = (int)decl.NumIndices;
 
         CheckNoDuplicateLevelParams(decl.LevelParams);
+        RefuseFreeVariables(decl.Type, null);
         CheckLevelParamsDeclared(decl.LevelParams, decl.Type);
         foreach (ConstructorDecl ctorDecl in decl.Ctors)
+        {
+            RefuseFreeVariables(ctorDecl.Type, null);
             CheckLevelParamsDeclared(decl.LevelParams, ctorDecl.Type);
+        }
         CheckFamilyNamesAreNew([decl], [recursorName]);
 
         var indLevels = new LevelId[decl.LevelParams.Length];

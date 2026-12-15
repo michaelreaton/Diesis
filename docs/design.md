@@ -310,6 +310,18 @@ value's type in full and requires it to be definitionally equal to the declared 
 and theorems must have a value. Axioms have none. An `opaque` constant has its value checked and is
 never unfolded afterwards.
 
+A declaration names no free variable. One whose type or value does is refused before anything
+else is looked at, on every way into the environment: `AddDeclaration`, which a quotient constant
+also goes through, the later check of a registered declaration, admission from a manifest, and
+the type and every constructor of an inductive family (`RefuseFreeVariables`, one read of the
+flag each term carries). A metavariable was refused already, by the walk for undeclared universe
+parameters and by inference. A free variable is a local of some check in progress, and the
+checker keeps its local context from one call to the next; until 15 December 2026 a declaration
+naming one was typed from whatever the checks before had left there, and a theorem whose proof was
+a leftover variable of the stated type was accepted in both kernels (found by review). The reader
+cannot produce such a term, so no file was ever checked wrongly this way; a caller of the library
+could. `ClosedDeclarationTests` offers one on each way in.
+
 **Inference.** Checking a declaration infers its type and value in full: every application checks
 every argument against its binder domain. Inside definitional equality and reduction, where Lean
 calls `infer_type`, types are inferred without those checks, as Lean does there: proof
@@ -949,10 +961,9 @@ short by one.
      a scratch store, and the direct call ended in an internal error or recorded a scratch
      local's number as the variable's among the session's own
      (`A_function_over_a_free_variable_is_not_reduced_as_a_closed_term`).
-     `EvalExternalFVar` refuses to make a local in a scratch store. One way to reach it
-     remains: a declaration whose own value names a free variable, which neither kernel
-     refuses at admission (the reader cannot produce one); unfolding it in a scratch store is
-     now an internal error and not a wrong answer.
+     `EvalExternalFVar` refuses to make a local in a scratch store. A constant cannot bring a
+     variable in by being unfolded there, since no declaration that names one is admitted
+     (**Admission** above).
 8. **Cache sizing, buffer sizing, ceilings, and capacity bounds.** Fixed direct-mapped caches in
    `ValueStore` (~2.7 MiB/worker: `_evalOpenSlots`, `_checkedExprSlots`, `_inferOnlySlots`,
    `_inferCheckOpenSupSlots`, `_inferOnlyOpenSlots`, `_inferOnlyOpenSupSlots`, `_lamCheckSlots`,
