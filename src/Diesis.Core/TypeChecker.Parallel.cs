@@ -222,6 +222,10 @@ public sealed partial class TypeChecker
         if (_env.Contains(name))
             throw new TypeCheckException($"Constant #{name.Value} is already declared.");
 
+        // Refused here and not at its check: from here on another thread's check may read the
+        // declaration, and unfold it, before its own check has run.
+        RefuseFreeVariables(type, value);
+
         uint height = HeightFor(kind, reducibility, type, value, hintHeight);
         var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, height);
         _env.Add(info);
@@ -469,7 +473,6 @@ public sealed partial class TypeChecker
 
     private void CheckRegisteredAsOfItsPlace(ConstantInfo info)
     {
-        RefuseFreeVariables(info.Type, info.Value);
         if (UseValueChecker)
         {
             if (_runIdle) EndRun();

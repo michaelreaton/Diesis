@@ -6,7 +6,7 @@ namespace Diesis.Tests;
 
 /// <summary>
 /// A declaration that names a free variable is refused wherever it is offered: checked at
-/// once, registered and checked later, taken from a manifest, as an inductive family or as a
+/// once, registered for a later check, taken from a manifest, as an inductive family or as a
 /// quotient constant. So is one that names a metavariable, which was refused before this rule
 /// and is tested here beside it.
 /// </summary>
@@ -123,14 +123,21 @@ public sealed class ClosedDeclarationTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void A_registered_theorem_proved_by_a_variable_fails_its_check(bool useValueChecker)
+    public void A_declaration_that_names_a_variable_is_not_registered(bool useValueChecker)
     {
+        // Refused at registration and not at its later check: once registered and scheduled,
+        // a declaration can be read, and unfolded, by the check of another on any thread.
         var w = new World(useValueChecker);
         ExprId proof = w.Local(w.C("Claim"));
-        ConstantInfo oops = w.Tc.Register(ConstantKind.Theorem, w.N("oops"), [], w.C("Claim"), proof);
-        Assert.Equal([oops], w.Tc.ScheduleRest());
+        Assert.Throws<TypeCheckException>(() =>
+            w.Tc.Register(ConstantKind.Theorem, w.N("oops"), [], w.C("Claim"), proof));
+        Assert.Null(w.Env.Find(w.N("oops")));
 
-        Assert.Throws<TypeCheckException>(() => w.Tc.CheckRegistered(oops));
+        ExprId p = w.Local(w.Prop);
+        Assert.Throws<TypeCheckException>(() =>
+            w.Tc.Register(ConstantKind.Axiom, w.N("given"), [], p, null));
+        Assert.Null(w.Env.Find(w.N("given")));
+        Assert.Empty(w.Tc.ScheduleRest());
     }
 
     [Theory]

@@ -1036,7 +1036,9 @@ public abstract class ParallelCheckTestsBase(ValueKernelClassGuard guard) : Dual
 
         // Not for a declaration that was never scheduled, nor for one of another checker.
         Assert.Throws<InvalidOperationException>(() => f.Tc.ConfirmChecked([a]));
-        Assert.Throws<InvalidOperationException>(() => f.Tc.ConfirmChecked([NewFixture().Axiom("T", f.Type0)]));
+        var other = NewFixture();
+        ConstantInfo ofAnother = other.Axiom("T", other.Type0);
+        Assert.Throws<InvalidOperationException>(() => f.Tc.ConfirmChecked([ofAnother]));
         Assert.Equal(2, f.Tc.UncheckedCount);
 
         f.Tc.ConfirmChecked([t]);
