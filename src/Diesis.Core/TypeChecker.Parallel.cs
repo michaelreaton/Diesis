@@ -54,6 +54,9 @@ public sealed partial class TypeChecker
     /// <summary>Whether this checker is a fork, which checks registered declarations only.</summary>
     private readonly bool _isFork;
 
+    /// <summary>Whether this checker is a fork: it reads a frozen environment and arena.</summary>
+    internal bool IsFork => _isFork;
+
     /// <summary>For a fork, which freeze of the environment it was made in (<see cref="Env.Freezes"/>),
     /// or -1 once its empty storage has been given to a later fork.</summary>
     private long _forkedInFreeze;

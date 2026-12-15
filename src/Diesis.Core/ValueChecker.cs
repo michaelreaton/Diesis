@@ -437,7 +437,9 @@ internal sealed partial class ValueChecker
 
         // On the main arena, any rollback may reuse ExprIds for new terms, so cached ExprId keys
         // cannot survive a rollback. On a fork, the value checker only reads frozen parent nodes.
-        bool arenaEpochOk = visibleBelow != int.MaxValue || _a.Epoch == _lastArenaEpoch;
+        // A check as of an earlier place is not by that a check on a fork: the checker that
+        // admits makes such checks too, between rounds, on the main arena.
+        bool arenaEpochOk = _owner.IsFork || _a.Epoch == _lastArenaEpoch;
 
         bool canContinue = SessionValueBudget > 0
             && !_sessionDirty
