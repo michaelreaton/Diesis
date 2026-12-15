@@ -327,10 +327,18 @@ internal sealed partial class ValueChecker
                 return _a.MVar(n.A);
 
             case ValKind.NeuLocal:
-                if (_externalFVarByLocalId.TryGetValue(n.A, out uint fvarId))
-                    return _a.FVar(fvarId);
-                if (_looseBVarByLocalId.TryGetValue(n.A, out uint looseIdx))
-                    return _a.BVar(looseIdx + readbackDepth);
+                // The two maps are keyed by the local ids of the session's own store. A
+                // scratch store numbers its locals from zero again and holds closed values
+                // only, so a local met there is a binder this readback entered, whatever
+                // the maps say of its number.
+                if (_scratchDepth == 0)
+                {
+                    if (_externalFVarByLocalId.TryGetValue(n.A, out uint fvarId))
+                        return _a.FVar(fvarId);
+                    if (_looseBVarByLocalId.TryGetValue(n.A, out uint looseIdx))
+                        return _a.BVar(looseIdx + readbackDepth);
+                }
+
                 if (_readbackLocalDepth.TryGetValue(n.A, out uint boundDepth) && boundDepth < readbackDepth)
                     return _a.BVar(readbackDepth - 1 - boundDepth);
                 throw new InvalidOperationException($"Unbound canonical local id {n.A} at readback depth {readbackDepth}.");

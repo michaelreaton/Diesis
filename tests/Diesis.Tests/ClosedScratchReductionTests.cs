@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using Xunit;
 
 namespace Diesis.Tests;
@@ -135,5 +136,89 @@ public sealed class ClosedScratchReductionTests
     public void A_long_reduction_is_accepted_whatever_the_session_budget(int sessionBudget)
     {
         Assert.Null(CheckCountDown(useValueChecker: true, unfoldFirst: true, count: 3000, sessionBudget));
+    }
+
+    /// <summary>
+    /// A function read back inside a scratch store keeps its bound variable, when the session
+    /// has free variables of its own.
+    /// </summary>
+    /// <remarks>
+    /// <c>step</c> reduces by the K rule of <c>Eq.rec</c>, which asks whether
+    /// <c>ap (fun x => x)</c> is <c>Bool.true</c>; that is a closed Boolean, read back to a
+    /// term for the old kernel's machine. Reached at the bottom of a long count-down it is
+    /// read back from a scratch store, whose locals are numbered from zero again. The readback
+    /// once looked a local up among the session's free variables first, by number alone, so
+    /// <c>fun x => x</c> went to the machine as <c>fun x => v</c> for a free variable
+    /// <c>v</c> of the session, the K rule did not apply, and the reduction stopped on a term
+    /// that was not in weak head normal form.
+    /// </remarks>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_function_read_back_in_a_scratch_store_keeps_its_bound_variable(bool useValueChecker)
+    {
+        var f = new Fixture(useValueChecker);
+        ExprArena a = f.Arena;
+        TestBuiltins b = f.B;
+        ExprId boolToBool = b.Arrow(b.Bool, b.Bool);
+        ExprId tt = a.Const(b.Names.BoolTrue, []);
+        ExprId identity = a.Lam(f.N("x"), b.Bool, a.BVar(0));
+
+        // def ap : (Bool → Bool) → Bool := fun h => h Bool.true
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("ap"), [], b.Arrow(boolToBool, b.Bool),
+            a.Lam(f.N("h"), boolToBool, a.App(a.BVar(0), tt)));
+        ExprId apIdentity = a.App(f.C("ap"), identity);
+        // axiom hK : Bool.true = ap (fun x => x)
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("hK"), [], f.Eq(b.Bool, tt, apIdentity), null);
+        // def step : Nat → Nat := fun n => Eq.rec (motive := fun _ _ => Nat) n hK
+        ExprId motive = a.Lam(f.N("b"), b.Bool, a.Lam(f.N("h"), f.Eq(b.Bool, tt, a.BVar(0)), b.Nat));
+        ExprId stepBody = a.App(a.App(a.App(a.App(a.App(a.App(
+            a.Const(f.EqRecName, [f.One, f.One]), b.Bool), tt), motive), a.BVar(0)), apIdentity), f.C("hK"));
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("step"), [], b.Arrow(b.Nat, b.Nat),
+            a.Lam(f.N("n"), b.Nat, stepBody));
+        // def g : Nat → Nat := fun n => Nat.rec (step 1) (fun _ ih => ih) n
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("g"), [], b.Arrow(b.Nat, b.Nat),
+            f.CountDownTo(a.App(f.C("step"), a.NatLit(1))));
+        // axiom k : Nat → Nat → Nat
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("k"), [], b.BinaryNat, null);
+
+        // A first comparison over free variables, so that the session knows them by number.
+        DiscardAllTermCaches(f.Tc);
+        ExprId K(ExprId x, ExprId y) => a.App(a.App(f.C("k"), x), y);
+        ExprId five = a.NatLit(5), six = a.NatLit(6);
+        ExprId left = five, right = six;
+        for (int i = 0; i < 6; i++)
+        {
+            ExprId local = PushLocal(f.Tc, b.Nat);
+            left = K(local, left);
+            right = K(local, right);
+        }
+
+        long directBefore = f.Tc.ValueCheckerDirectCalls;
+        Assert.False(f.Tc.IsDefEq(left, right));
+
+        // The same session then reduces the count-down: the bottom of it is reached in a
+        // scratch store.
+        Assert.Equal(a.NatLit(1), f.Tc.Whnf(a.App(f.C("g"), a.NatLit(3000))));
+        if (useValueChecker)
+            Assert.Equal(directBefore + 2, f.Tc.ValueCheckerDirectCalls);
+        else
+            Assert.Equal(0, f.Tc.ValueCheckerDirectCalls);
+    }
+
+    private static void DiscardAllTermCaches(TypeChecker tc)
+    {
+        MethodInfo method = typeof(TypeChecker).GetMethod(
+            "DiscardAllTermCaches", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("DiscardAllTermCaches method is missing.");
+        method.Invoke(tc, null);
+    }
+
+    private static ExprId PushLocal(TypeChecker tc, ExprId type)
+    {
+        MethodInfo method = typeof(TypeChecker).GetMethod(
+            "PushLocal", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("PushLocal method is missing.");
+        return (ExprId)method.Invoke(tc, [type])!;
     }
 }
