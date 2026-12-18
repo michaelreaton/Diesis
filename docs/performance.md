@@ -6555,3 +6555,117 @@ These intervals covered 2,624,500 of 438,293,218 steps (0.60%) and
 were no false predictions in this run. I left out the extra tables.
 The coverage was small even before paying for the lookups or proving
 that an intermediate pair could safely supply an equality verdict.
+
+### Where can the checker avoid a lookup?
+
+At `c8a9757` I ran three diagnostics on full Mathlib with eight
+workers. All three made predictions and let the original checker
+compute every answer.
+
+**Partial applications.** When the checker walks an application
+toward its head, it can reuse the checked type of a prefix. I kept
+an exact set of expression ids passed to the open checked-type cache
+for insertion, clearing it on every store reset and compaction.
+
+| Prefix probes | Lookups | Hits |
+| --- | ---: | ---: |
+| Checking, id absent from the set | 123,841,515 | 0 |
+| Checking, id present | 673,347 | 460,527 |
+| Inference without checking | 1,073,226 | 331 |
+
+I tried a bitset in front of just the first two cases. Each worker
+used one 64-bit word per slot in its open inference support table,
+64 KiB in the main store. Insertion sets the bit for the low bits of
+the expression id. The store clears the bits together on reset or
+compaction. Collisions only send extra requests to the usual cache,
+which still checks the expression, substitution, environment,
+visibility and universe parameters. The walk still stops at a closed
+prefix with no universe substitution.
+
+**Nested applications.** In the same run I counted incoming child
+edges in the contiguous loaded expression array. I looked at ordinary
+evaluation of a constant-headed application as an argument to another
+constant-headed application on the stack path. I required one edge
+to the child and one to each intervening partial application, equal
+narrow variable masks for child and parent, and the same flag for
+universe parameters. Of 30,301,138 such child lookups, 29,727,027
+missed. That still leaves 574,111 hits. Counting edges misses other
+entry points such as a separate request from inference or a use in
+the final partial block. I kept memoization at these children.
+
+**Complex result types.** On the short constant path in `InferApp`,
+10,066,294 result expressions were constant applications with at
+least one argument other than a variable, constant or sort.
+Instantiating these results accounted for 213,272,668 of 391,196,974
+calls to `EvalRev` and 47,669,342 of 83,646,461 reverse application
+misses. I tried the earlier reverse evaluation cache only at the
+root of these results. Each store keyed entries by epoch, expression,
+effective universe substitution and every variable in the narrow
+support mask, with no references to the caller's stack buffer.
+
+Of 10,045,055 eligible lookups, 3,508,212 predicted a value. All
+matched the eventual id. Together they covered 56,485,354 calls and
+13,180,467 reverse application misses. These are counts inside the
+original evaluations. A hit also omits any entries that the original
+evaluation would have added to other caches.
+
+I timed both the partial application filter and the result cache
+against the same Release build. Each pair ran concurrently under
+a shared 16 GiB limit without swap, with eight CPUs per process.
+The result cache started on CPUs 16–31 and the filter on 0–15.
+I switched even and odd CPUs in the second pair, then exchanged
+the two CPU sets for a repeat of each experiment. The experiments
+overlapped. CPU seconds include user and system time.
+
+| Trial | Load | CPU s | Elapsed s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Result | 44.83 | 417.80 → 412.99 | 106.78 → 106.50 | 6,460,208 → 6,420,236 | 437.88 → 438.11 |
+| Result | 86.57 | 431.96 → 407.53 | 93.76 → 96.45 | 6,371,760 → 6,354,160 | 437.98 → 438.09 |
+| Result repeat | 52.49 | 433.52 → 428.95 | 86.85 → 87.00 | 6,368,372 → 6,355,332 | 438.28 → 438.25 |
+| Result repeat | 60.10 | 442.72 → 454.09 | 88.81 → 89.86 | 6,386,580 → 6,423,840 | 438.31 → 438.15 |
+| Filter | 49.65 | 429.46 → 425.77 | 89.06 → 88.65 | 6,338,300 → 6,398,604 | 438.10 → 438.22 |
+| Filter | 82.18 | 438.77 → 418.83 | 88.81 → 85.58 | 6,361,004 → 6,436,224 | 438.18 → 438.12 |
+| Filter repeat | 52.49 | 430.70 → 403.26 | 97.10 → 91.37 | 6,378,256 → 6,363,304 | 438.16 → 438.11 |
+| Filter repeat | 61.14 | 406.82 → 410.56 | 94.20 → 95.56 | 6,378,804 → 6,446,176 | 438.08 → 438.25 |
+
+The result cache took longer in three pairs. The filter finished
+sooner in three pairs. For each trial, both CPU and elapsed time
+increased in the last pair. I left both changes out. All 19 full
+runs, including the three diagnostics, accepted the file and
+matched the archived counts. Hardware instruction counters were
+unavailable.
+
+### Do gaps between bound variables hide repeated checks?
+
+For example, the same function applied to variables 1 and 7 can
+be applied instead to variables 0 and 3 in a different context.
+The indices no longer differ by a uniform shift. I tested how
+often this generalization helped predict the result of a checked
+inference cache miss on an open application without universe
+substitution. Direct and scratch calls were excluded.
+
+Within each checker session I assigned one template id to all
+bound variables and used the original expression id for a closed
+subtree. For open constant applications with narrow support, I
+interned the pair of child templates and the positions of each
+child's variables in the parent's ordered set of variables. This
+preserves argument order and repeated occurrences. The diagnostic
+matched the template and the exact list of captured value ids,
+checking the earlier entry's visibility and universe requirements.
+It recorded the latest eligible result with no absent read.
+
+Of 45,570,204 candidate misses, 32,175,031 qualified. The diagnostic
+visited 140,971,516 distinct expression ids summed over sessions
+and looked up 120,524,324 captures. I classified predictions by the
+latest matching entry and counted nested work only at the outermost
+prediction. Every predicted type id matched the result in this run.
+
+| Relationship to earlier expression | Predictions | Outermost | Steps | Ordinary misses | Reverse misses |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Same expression id | 194,771 | 144,678 | 235,644 | 19,253 | 132,850 |
+| Different id, same spacing | 13,654,058 | 6,011,919 | 19,040,921 | 2,452,565 | 19,562,296 |
+| Different spacing | 103,655 | 64,883 | 352,573 | 50,326 | 222,775 |
+
+The last row covered 0.08% of 438,012,234 steps. This classification
+does not rule out an older match with the same spacing. I left out
+the more general index.
