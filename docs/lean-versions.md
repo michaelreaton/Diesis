@@ -135,3 +135,25 @@ rejection cases. Add its explicit build selection and pin, introducing rule diff
 only where witnessed. Add a real header and replay cases, update the CI and packaging
 version lists, and run the checks above. Changing the Arena default is a separate
 migration once its corpus and runner have moved.
+
+## NuGet tools
+
+The [NuGet packages](nuget.md) install separate commands for each Lean profile.
+The tool version is the Diesis release version in the CLI project. Keep the package
+ID and command for each supported toolchain stable. Use a fresh directory to
+build and install all three locally, or name one profile as the second argument.
+
+```bash
+bash scripts/pack-nuget.sh local-feed
+```
+
+Linux CI exercises the local feed. Publication requires a separate manual run of
+**Publish NuGet tools** from a verified commit on `main`. Supply its full SHA,
+the profile or `all`, and the NuGet username that owns the trusted policy. The policy
+must match this repository, workflow filename `publish-nuget.yml`, environment
+`nuget` and the selected package IDs. Only the upload job requests a short-lived
+credential. It downloads and checks the digests of the packages tested in the build job.
+
+NuGet versions are immutable. If one upload fails, verify the versions already
+listed and dispatch only the missing profiles. To roll back a consumer, reinstall
+the previous tool version and restore its matching manifest and digest.
