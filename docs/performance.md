@@ -5108,3 +5108,63 @@ even and odd cores in 0–15, with eight workers per process. At loads
 91.21. CPU seconds rose in both pairs, 506.51 → 515.26 and 457.11 →
 464.68. I dropped all four changes. These tests measured kernel steps
 and times. Hardware instruction counts were unavailable for this batch.
+
+### Rechecking the five disagreements
+
+I repeated the earlier diagnostic grouping of values, adding projections
+of the same field from targets in the same group. A separate table in
+each store tracked the groups and reset with it. The predictions did
+not change the checker's decisions. On full Mathlib the 6,039,070
+outermost predictions accounted for 4,315,088 of the 117,843,567 application
+misses inside equality checks, out of 171,693,359 counted across ordinary
+declarations. They used 25,365,195 of 470,792,152 steps. Five predictions
+again disagreed with the checker. All five pairs were projections of field
+index 1 of `CategoryTheory.Comma`, two during speculative same-head
+checks and three outside them. The file passed. This identifies where
+the internal comparisons differed, without establishing that either
+comparison could replace the other.
+
+### Work under implicit arguments
+
+I counted misses in `EvalApp` during evaluation of arguments of
+constant-headed applications in `EvalNeutral`. The instrumentation
+followed the visible constant's syntactic forall binders, with the
+existing proof argument mask identifying proofs. Within each category
+I counted only the outermost argument on a path. One miss can belong
+to more than one category. Calls that take the large-spine fallback
+do not start a measurement.
+
+On full Mathlib with eight workers, the diagnostic counted 171,751,249
+application misses across ordinary declarations. Of these, 61,699,875
+were under implicit arguments, including 49,037,143 under instance
+arguments. Proof arguments accounted for 9,522,247. The largest
+individual instance counts were 2,702,710 for `OfNat.ofNat`,
+1,950,826 for `HSMul.hSMul` and 1,788,373 for `Quiver.Hom`.
+Inference must still establish the type of every supplied argument.
+
+I also counted all nested misses below each constant application,
+including those under explicit arguments. These counts overlap even
+within a single head. For `ite` I counted 1,102,502 across 204,223
+applications. That places a small ceiling on the number of these
+misses that selecting a single branch early could save, as in
+[Lean.jl's evaluator](https://github.com/tani/Lean.jl/blob/3b04e6eb00129ae84e9868561b979ae11b3081d8/src/evaluate.jl).
+
+A second replay recorded each result with its source expression id
+and effective universe substitution. Each value store had separate
+tables cleared at reset. I marked an id as pre-existing if it was below
+the store's value count before evaluation of the missed application.
+The rows overlap. Each column within a row is disjoint.
+
+| Application misses | New id during evaluation | Existing id, first observed for this expression | Seen with this expression, new substitution | Seen with both |
+| --- | ---: | ---: | ---: | ---: |
+| All | 95,182,704 | 58,268,599 | 5,359,573 | 12,945,191 |
+| Under implicit arguments | 24,268,894 | 27,350,431 | 3,605,804 | 6,471,595 |
+| Under instance arguments | 20,967,566 | 21,426,991 | 2,936,623 | 3,702,846 |
+| Under proof arguments | 7,932,552 | 1,169,309 | 148,900 | 270,450 |
+
+Of 49,034,026 misses under instance arguments, 57.2% returned a value
+that already existed. Only 7.6% had returned that value before from
+the same expression and substitution in this store. Even then the
+environments might differ. These figures measure duplicate construction
+and give no authority to reuse a result before establishing that the
+inputs agree.
