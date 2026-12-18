@@ -2086,7 +2086,7 @@ highest-priority follow-up.
 Measured on 13 December 2026 on the same two-socket Xeon Gold 6130 host, strictly pinned
 with `taskset -c` and `numactl --membind` (verified via `/proc/<pid>/status`) inside
 `systemd-run --user -p MemoryMax=16G` units on CPUs `8–15` (node 0) and `24–31` (node 1).
-Base is `c320b64` (`/tmp/leansharp-work/bin-z32`); final code commit is `cedb69c` on top of
+The baseline was `c320b64` (build `bin-z32`). The final code commit was `cedb69c` on top of
 `27c1ba7` / `88e1614`.
 
 ### The repair commits
