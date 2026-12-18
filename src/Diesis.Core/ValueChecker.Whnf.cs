@@ -808,6 +808,18 @@ internal sealed partial class ValueChecker
             return false;
         }
 
+        if (rec.ConstantMinorArity != 0)
+        {
+            ValNode minor = _store.Nodes[_store.SpinePool[spineStart + rec.MajorPosition - 1]];
+            if (minor.Kind == ValKind.Lam
+                && rec.TryConstantMinor(_a, new ExprId(minor.A), out ExprId body))
+            {
+                uint value = Eval(body, ValueStore.EmptyEnv, minor.C);
+                result = ApplyMany(value, _store.SpinePool.AsSpan(spineStart + rec.Arity, spineLen - rec.Arity));
+                return true;
+            }
+        }
+
         uint major = _store.SpinePool[spineStart + rec.MajorPosition];
         if (rec.IsK && TryCanonicalConstructor(rec, major, out uint canonical))
             major = canonical;

@@ -95,6 +95,27 @@ public sealed class RecursorMeta(
     public bool IsK { get; } = isK;
 
     /// <summary>
+    /// Number of fields for a nonrecursive, unindexed structure admitting elimination
+    /// into every sort. Zero disables the constant-minor rule, including for K.
+    /// </summary>
+    public int ConstantMinorArity { get; internal init; }
+
+    // Eta would supply projections for these binders. When beta discards them all,
+    // neither the projections nor the head of the major are needed. A body with
+    // outer bound variables also takes the ordinary path, so no shifting is needed.
+    internal bool TryConstantMinor(ExprArena arena, ExprId minor, out ExprId body)
+    {
+        body = minor;
+        if (ConstantMinorArity == 0) return false;
+        for (int i = 0; i < ConstantMinorArity; i++)
+        {
+            if (arena.Kind(body) != ExprKind.Lam) return false;
+            body = arena.BindingBody(body);
+        }
+        return arena.LooseBVars(body) == 0;
+    }
+
+    /// <summary>
     /// Number of leading arguments on the eliminated type former that are parameters rather than
     /// indices. For the members declared by name this equals <see cref="NumParams"/>. For the
     /// member that stands for a nested occurrence such as <c>List Tree</c> it is the container's

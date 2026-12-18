@@ -1175,6 +1175,17 @@ public sealed partial class TypeChecker
             || _a.ConstLevels(recHead).Length != recInfo.LevelParams.Length)
             return false;
 
+        if (rec.ConstantMinorArity != 0)
+        {
+            Clos minor = _argStack[outerArgTop - rec.MajorPosition];
+            if (rec.TryConstantMinor(_a, minor.Expr, out ExprId body))
+            {
+                _argTop = outerArgTop - rec.Arity;
+                next = new Clos(body, -1, minor.LEnv);
+                return true;
+            }
+        }
+
         Clos majorClos = _argStack[outerArgTop - 1 - rec.MajorPosition];
         if (rec.IsK)
         {

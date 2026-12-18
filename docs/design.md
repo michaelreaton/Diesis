@@ -511,7 +511,23 @@ arena, so arena `ExprId`s stay live while constant definitions may change on a l
   and resets `_lastForkOrder = -1`, `_lastForkBuiltinsMask = 0`, `_keptEpoch = _a.Epoch` and
   `_keptTop = 0`; `Withdraw` never runs on a frozen fork.
 
-Iota follows Lean's `inductive_reduce_rec`. For a recursor with the K property, the major premise
+Iota differs from Lean 4.36's `inductive_reduce_rec` in one evaluation-order choice.
+For a single nonrecursive, unindexed structure with at least one field, the kernel can
+reduce a constant branch before reducing the major premise. Admission records the field count
+in `ConstantMinorArity` only when the recursor eliminates into every sort. If the structure can
+live in `Prop`, the absence of indices then means all its fields are proofs. This excludes
+an existential hiding a data witness. Mutual, nested, recursive and indexed families and
+fieldless constructors keep their ordinary rules.
+
+The branch must start with a lambda for each field. Its remaining body must have no loose
+bound variables, so substituting the projections of the major premise would leave that body
+unchanged. This gives exactly structure eta followed by iota and beta, without computing
+projections or inspecting a potentially nonterminating proof. The body retains the branch's
+universe substitution and receives any arguments after the major premise. Typing still checks
+every argument, including the major. The field count belongs to the derived recursor and is
+withdrawn with it. No new memo table or mutable worker state is involved.
+
+For a recursor with the K property, the major premise
 as written is first replaced by the constructor applied to the parameters taken from its type,
 after checking that the types agree, so a proof is never reduced to find this out. The major
 premise is then reduced with `Whnf`. A `Nat` literal is rewritten one constructor deep and used as
@@ -1323,10 +1339,11 @@ largest need seen in partial Mathlib and `Lean` runs), 1,048,576 steps per unive
 (complete `imax` splitting always ends, since each split removes an `imax`, and is now bounded by
 the stack like the rest), and the reference checker's 20,000,000 steps and its refusal to expand a
 numeral above 4,096 (it now exposes one constructor at a time). Without them a file whose check does
-not end runs until it is stopped. On the Arena tests (see the README's measured results) that changes three
+not end runs until it is stopped. On the Arena tests (see the README's measured results) that changed three
 results from declined to the time limit: `corner-cases/eta-struct-major-no-whnf` and
 `corner-cases/eta-struct-major-and-no-whnf`, which Lean's kernel does not finish either and on which
-Diesis held a steady 51 MB resident for ten minutes, and `perf/magma-list-deep-n36`, which Diesis
+Diesis held a steady 51 MB resident for ten minutes before the constant-branch rule above,
+and `perf/magma-list-deep-n36`, which Diesis
 now accepts by itself after 892,128,063 steps and 281 seconds (1.3 GB peak), more than the 180
 seconds of the local run and less than the Arena's 360 for that test. On `Init` the result, the
 step and node counts and the time are unchanged.

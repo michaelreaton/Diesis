@@ -4347,3 +4347,22 @@ not call them.
 - In bulk loading an application or binder over a free variable keeps
   the flag but reports no highest variable, and a variable numbered
   `uint.MaxValue` wraps the count. The reader supplies no free variable.
+
+## 17 December 2026 — constant structure branches
+
+In `a89c049`, a structure recursor can return the body of a constant minor premise
+before reducing the major premise. The admission and binder checks are described in
+[the checker design](design.md#3-the-checker). This changes termination on
+`corner-cases/eta-struct-major-no-whnf` and `corner-cases/eta-struct-major-and-no-whnf`.
+The previous implementation timed out after 900 seconds on each. Both now accept
+locally in 0.84 and 0.83 seconds respectively. These are tests where the Arena allows
+either verdict. No timeout or special handling of an input was added.
+
+With eight workers and the individual timeouts in Arena revision `83450d67`, the local
+harness recorded 240 correct answers on the small tests with a required verdict and
+30 completed corner cases. Mathlib took 117.8 seconds elapsed on eight pinned CPUs
+with a 16 GiB memory limit. The unit peaked at 5.2 GiB and the checker reported 714,712
+checked, four axioms and no failures. Hardware instruction counts were unavailable.
+The new reduction tests failed on the previous code with both checkers, for majors
+in both `Prop` and `Type`. The full suite passed, including the tests for rejected
+projections and for proof fields used by a branch.

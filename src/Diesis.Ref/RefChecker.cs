@@ -172,6 +172,22 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         if (_env.Find(rec.Name) is not { } recInfo || _a.ConstLevels(head).Length != recInfo.LevelParams.Length)
             return false;
 
+        if (rec.ConstantMinorArity > 0)
+        {
+            ExprId minor = args[rec.MajorPosition - 1];
+            int remaining = rec.ConstantMinorArity;
+            while (remaining > 0 && _a.Kind(minor) == ExprKind.Lam)
+            {
+                minor = _a.BindingBody(minor);
+                remaining--;
+            }
+            if (remaining == 0 && _a.LooseBVars(minor) == 0)
+            {
+                result = Apply(minor, args, rec.Arity);
+                return true;
+            }
+        }
+
         ExprId major = Whnf(args[rec.MajorPosition]);
 
         // No literal acceleration: a numeral is expanded to constructors instead.
