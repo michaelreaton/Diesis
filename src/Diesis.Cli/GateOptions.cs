@@ -42,6 +42,8 @@ public sealed class GateOptions
     /// </summary>
     public List<(string Name, Fingerprint? Statement)>? AllowedAxioms { get; private set; }
 
+    public long? MemoryLimitBytes { get; private set; }
+
     public string? JsonPath { get; private set; }
 
     /// <summary>Set once the JSON report for this run has been written.</summary>
@@ -53,10 +55,13 @@ public sealed class GateOptions
     /// <summary>Whether any option asks for more than a plain check.</summary>
     public bool HasPolicy => Targets.Count > 0 || AllTheorems || AllowedAxioms is not null;
 
+    internal bool RequiresGate => HasPolicy || JsonPath is not null || ManifestPath is not null || WriteManifestPath is not null;
+
     public const string Usage =
         "       diesis --check-export <export.ndjson> [--target NAME]... [--all-theorems]\n" +
         "              [--expect-kind NAME=KIND]... [--expect-statement NAME=SHA256]...\n" +
         "              [--allow-axioms NAME[=SHA256][,NAME[=SHA256]]...] [--json PATH]\n" +
+        "              [--memory-limit BYTES]\n" +
         "              [--write-manifest PATH | --manifest PATH --manifest-sha256 SHA256]";
 
     /// <summary>Parses the options; on a usage error writes it and returns null.</summary>
@@ -121,6 +126,11 @@ public sealed class GateOptions
                     }
                     break;
                 }
+                case "--memory-limit":
+                    if (o.MemoryLimitBytes is not null || !ResourceGuard.TryParseBytes(value, out long bytes))
+                        return Fail(error, "--memory-limit needs one positive byte count");
+                    o.MemoryLimitBytes = bytes;
+                    break;
                 case "--json":
                     o.JsonPath = value;
                     break;

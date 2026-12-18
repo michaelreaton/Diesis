@@ -110,26 +110,34 @@ public static class ResourceGuard
     private static readonly object JobLock = new();
     private static IntPtr _jobHandle;
 
+    internal static bool TryParseBytes(string text, out long bytes) =>
+        long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out bytes) && bytes > 0;
+
     /// <summary>Interprets the requested ceiling without reading or changing machine state.</summary>
     /// <param name="requestedText">The raw value of the environment variable, or null.</param>
     /// <param name="currentBytes">Memory the process already uses.</param>
     public static ResourcePlan CalculatePlan(string? requestedText, long currentBytes)
-    {
-        if (string.IsNullOrWhiteSpace(requestedText))
-            return new ResourcePlan(0, currentBytes, true, "no memory ceiling was requested");
+        => CalculatePlan(requestedText, currentBytes, null);
 
-        if (!long.TryParse(requestedText, NumberStyles.None, CultureInfo.InvariantCulture, out long requested)
-            || requested <= 0)
-        {
+    internal static ResourcePlan CalculatePlan(string? requestedText, long currentBytes, long? commandLimit)
+    {
+        // A command line can tighten a configured limit, never relax or mask it.
+        long requested = 0;
+        if (!string.IsNullOrWhiteSpace(requestedText) && !TryParseBytes(requestedText, out requested))
             return new ResourcePlan(0, currentBytes, false,
                 $"{MemoryLimitEnvironmentVariable} must be a positive byte count");
+
+        string source = MemoryLimitEnvironmentVariable;
+        if (commandLimit is long bytes && (requested == 0 || bytes < requested))
+        {
+            requested = bytes;
+            source = "--memory-limit";
         }
 
+        if (requested == 0)
+            return new ResourcePlan(0, currentBytes, true, "no memory ceiling was requested");
         if (requested <= currentBytes)
-        {
-            return new ResourcePlan(requested, currentBytes, false,
-                $"{MemoryLimitEnvironmentVariable} is below current process memory");
-        }
+            return new ResourcePlan(requested, currentBytes, false, $"{source} is below current process memory");
 
         return new ResourcePlan(requested, currentBytes, true, "the requested memory ceiling is in force");
     }
@@ -138,17 +146,17 @@ public static class ResourceGuard
     /// Returns the budget for one export operation: null when no ceiling was requested, and a
     /// sampling budget, after installing whatever hard boundary the host offers, when one was.
     /// </summary>
-    internal static bool TryEnter(TextWriter error, out IResourceBudget? budget)
+    internal static bool TryEnter(TextWriter error, out IResourceBudget? budget, long? commandLimit = null)
     {
         ArgumentNullException.ThrowIfNull(error);
         budget = null;
 
         string? requested = Environment.GetEnvironmentVariable(MemoryLimitEnvironmentVariable);
-        if (string.IsNullOrWhiteSpace(requested))
+        if (string.IsNullOrWhiteSpace(requested) && commandLimit is null)
             return true;
 
         Func<long> readProcessBytes = CreateProcessMemorySampler();
-        ResourcePlan plan = CalculatePlan(requested, readProcessBytes());
+        ResourcePlan plan = CalculatePlan(requested, readProcessBytes(), commandLimit);
         if (!plan.Allowed)
         {
             error.WriteLine(

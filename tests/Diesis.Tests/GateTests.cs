@@ -333,10 +333,25 @@ public abstract class GateTestsBase(ValueKernelClassGuard guard) : DualKernelTes
         Assert.False(plain.GetProperty("policyJudged").GetBoolean());
     }
 
+    [Fact]
+    public void A_memory_stop_identifies_the_build_without_judging_the_policy()
+    {
+        (int exit, _, JsonElement report) = Gate(Fixture, "--memory-limit", "1", "--target", "t_none");
+        Assert.Equal(75, exit);
+        Assert.Equal("resource-limit", report.GetProperty("reason").GetString());
+        Assert.Equal(KernelIdentity.Value, report.GetProperty("kernel").GetString());
+        Assert.False(report.GetProperty("policyJudged").GetBoolean());
+    }
+
     // ---- usage --------------------------------------------------------------------------------
 
     [Theory]
     [InlineData("--no-such-option", "x")]
+    [InlineData("--memory-limit", "0")]
+    [InlineData("--memory-limit", "-1")]
+    [InlineData("--memory-limit", " ")]
+    [InlineData("--memory-limit", "9223372036854775808")]
+    [InlineData("--memory-limit", "1", "--memory-limit", "2")]
     [InlineData("--target")]
     [InlineData("--expect-kind", "t_none=lemma")]
     [InlineData("--expect-statement", "t_none=abc")]

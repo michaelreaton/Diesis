@@ -62,28 +62,37 @@ public static class Program
 
                 jobs = parsed;
             }
-        }
 
-        if (args.Length == 2 && args[0] == "--check-export")
-            return RunGuarded(args[1], budget => CheckExport.Run(args[1], reportTop: 10, resourceBudget: budget, jobs: jobs));
-
-        if (args.Length > 2 && args[0] == "--check-export")
-        {
-            // Gate options: targets, an axiom policy, a JSON report, a manifest. A plain check
-            // takes none and is unchanged.
-            if (GateOptions.Parse(args.AsSpan(2), Console.Error) is not { } gate)
+            GateOptions? gate = null;
+            long? memoryLimit = null;
+            if (args.Length > 2)
             {
-                Console.Error.WriteLine(GateOptions.Usage);
-                return CheckExport.ExitUsage;
+                gate = GateOptions.Parse(args.AsSpan(2), Console.Error);
+                if (gate is null)
+                {
+                    Console.Error.WriteLine(GateOptions.Usage);
+                    return CheckExport.ExitUsage;
+                }
+                memoryLimit = gate.MemoryLimitBytes;
+                // A memory ceiling alone must not turn on fingerprinting or the gate.
+                if (!gate.RequiresGate) gate = null;
             }
-            int exit = RunGuarded(args[1], budget => CheckExport.Run(args[1], reportTop: 10, resourceBudget: budget, gate: gate, jobs: jobs));
-            if (gate.JsonPath is not null && !gate.ReportWritten)
+
+            int exit = RunGuarded(args[1], () =>
+            {
+                // Compute the identity before memory pressure can prevent hashing the build.
+                if (gate?.JsonPath is not null) _ = KernelIdentity.Value;
+                return CheckExport.RunCli(args[1], gate, jobs, memoryLimit);
+            });
+            if (gate?.JsonPath is not null && !gate.ReportWritten)
                 Gate.WriteBareReport(gate, exit, $"the run ended with exit status {exit} before the gate judged it; the output says why");
             return exit;
         }
 
         if (args.Length > 2 && args[0] == "--show")
-            return RunGuarded(args[1], budget => ShowConstant.Run(args[1], args[2..], budget));
+            return RunGuarded(args[1], () => ResourceGuard.TryEnter(Console.Error, out IResourceBudget? budget)
+                ? ShowConstant.Run(args[1], args[2..], budget)
+                : ResourceGuard.ResourceLimitExitCode);
 
         Console.Error.WriteLine("usage: diesis --check-export <export.ndjson> [--jobs N|auto]");
         Console.Error.WriteLine(GateOptions.Usage);
@@ -91,17 +100,11 @@ public static class Program
         return CheckExport.ExitUsage;
     }
 
-    private static int RunGuarded(string path, Func<IResourceBudget?, int> body)
+    private static int RunGuarded(string path, Func<int> body)
     {
-        if (!ResourceGuard.TryEnter(Console.Error, out IResourceBudget? budget))
-            return ResourceGuard.ResourceLimitExitCode;
-
         try
         {
-            // CheckExport.Run owns the single large reduction stack. The show commands do not
-            // recurse through terms, so wrapping either path in another stack-sized thread only
-            // reserves virtual address space and adds a context switch.
-            return body(budget);
+            return body();
         }
         catch (ResourceLimitException ex)
         {

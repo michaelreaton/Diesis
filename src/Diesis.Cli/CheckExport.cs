@@ -362,6 +362,20 @@ public static class CheckExport
         string path, int reportTop, IResourceBudget? resourceBudget = null, GateOptions? gate = null, int jobs = 1)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(jobs, 1);
+        return RunOnWorker(() => RunWithJobs(path, reportTop, resourceBudget, gate, jobs));
+    }
+
+    internal static int RunCli(string path, GateOptions? gate, int jobs, long? memoryLimit)
+    {
+        // Reserve the worker stack before sizing RLIMIT_AS from the process footprint.
+        // The stack's untouched virtual pages are not resident memory.
+        return RunOnWorker(() => ResourceGuard.TryEnter(Console.Error, out IResourceBudget? budget, memoryLimit)
+            ? RunWithJobs(path, 10, budget, gate, jobs)
+            : ResourceGuard.ResourceLimitExitCode);
+    }
+
+    private static int RunOnWorker(Func<int> check)
+    {
         int exit = ExitInternalError;
         long workerValueCheckerOps = 0;
         System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
@@ -371,7 +385,7 @@ public static class CheckExport
                 try
                 {
                     LastRunValueCheckerOperations = 0;
-                    exit = RunWithJobs(path, reportTop, resourceBudget, gate, jobs);
+                    exit = check();
                     workerValueCheckerOps = LastRunValueCheckerOperations;
                 }
                 catch (Exception ex)
