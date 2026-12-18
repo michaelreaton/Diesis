@@ -188,6 +188,8 @@ internal sealed class Gate
         Console.WriteLine("Gate");
         Console.WriteLine($"  fingerprints {Fingerprinter.Scheme}: {_fingerprints!.RecordedCount:N0} names, " +
                           $"{_fingerprintTime.Elapsed.TotalSeconds:F1}s");
+        if (_options.StatementScheme == "v2")
+            Console.WriteLine("  statement scheme v2 (universe parameters by position)");
         if (_manifest is not null)
             Console.WriteLine($"  manifest: {AdmittedFromManifest:N0} declarations admitted without checking, " +
                               $"{checkedCount + assumed:N0} checked");
@@ -270,7 +272,9 @@ internal sealed class Gate
                 if (expected != ExpectedKind.Any && !Matches(expected, info.Kind))
                     why.Add($"is {Article(kind)} {kind}, not {Article(KindText(expected))} {KindText(expected)}");
 
-                Fingerprint statement = _fingerprints.OfStatement(info.LevelParams, info.Type);
+                Fingerprint statement = _options.StatementScheme == "v2"
+                    ? _fingerprints.OfPositionalStatement(info.LevelParams, info.Type)
+                    : _fingerprints.OfStatement(info.LevelParams, info.Type);
                 if (expectedStatement is { } want && want != statement)
                     why.Add($"states {statement.ToHex()}, not the expected {want.ToHex()}");
 
@@ -438,6 +442,7 @@ internal sealed class Gate
         w.WriteStartObject();
         WriteHeader(w, exit, judged && _options.HasPolicy, completed: true);
         w.WriteString("fingerprintScheme", Fingerprinter.Scheme);
+        w.WriteString("statementScheme", _options.StatementScheme);
         w.WriteStartObject("export");
         w.WriteString("path", _exportPath);
         w.WriteString("sha256", exportSha);

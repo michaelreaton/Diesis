@@ -42,6 +42,7 @@ public sealed class GateOptions
     /// </summary>
     public List<(string Name, Fingerprint? Statement)>? AllowedAxioms { get; private set; }
 
+    public string StatementScheme { get; private set; } = "v1";
     public long? MemoryLimitBytes { get; private set; }
 
     public string? JsonPath { get; private set; }
@@ -61,7 +62,7 @@ public sealed class GateOptions
         "       diesis --check-export <export.ndjson> [--target NAME]... [--all-theorems]\n" +
         "              [--expect-kind NAME=KIND]... [--expect-statement NAME=SHA256]...\n" +
         "              [--allow-axioms NAME[=SHA256][,NAME[=SHA256]]...] [--json PATH]\n" +
-        "              [--memory-limit BYTES]\n" +
+        "              [--statement-scheme v1|v2] [--memory-limit BYTES]\n" +
         "              [--write-manifest PATH | --manifest PATH --manifest-sha256 SHA256]";
 
     /// <summary>Parses the options; on a usage error writes it and returns null.</summary>
@@ -126,6 +127,11 @@ public sealed class GateOptions
                     }
                     break;
                 }
+                case "--statement-scheme":
+                    if (value is not ("v1" or "v2"))
+                        return Fail(error, "--statement-scheme needs v1 or v2");
+                    o.StatementScheme = value;
+                    break;
                 case "--memory-limit":
                     if (o.MemoryLimitBytes is not null || !ResourceGuard.TryParseBytes(value, out long bytes))
                         return Fail(error, "--memory-limit needs one positive byte count");
