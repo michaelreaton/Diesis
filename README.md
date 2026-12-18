@@ -110,21 +110,20 @@ Every result before `43bb722` is of the older implementation alone. The record o
 during the week, and why, is in [docs/performance.md](docs/performance.md) and
 [docs/findings.md](docs/findings.md).
 
-**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 1,779 passed, 0 failed, at the merge of
-`43bb722`. Most test classes run twice, once on each implementation.
+**Unit tests.** `dotnet test tests/Diesis.Tests -c Release`: 1,787 passed, 0 failed, at
+`a89c049`. Most test classes run twice, once on each implementation.
 Among them, seeded random terms are put to the kernel and to the reference checker, about 5,800
 cases in the normal run; the two also agreed on every case at 20 times that size.
 
-**Lean Kernel Arena tests.** The [Arena](https://arena.lean-lang.org/) publishes 278 tests and
-each checker's result on them. All 278 were run here. The Diesis row is this local run. It is not
-an entry on the Arena: Diesis has not been submitted there, and the Arena's runner is a different
-machine. The other rows are the Arena's published results of 10 December 2026 for six of the 41
-checker entries it listed that day: Lean's own kernel and the independent checkers named under
-"Relation to other checkers".
+**Lean Kernel Arena tests.** The [Arena](https://arena.lean-lang.org/) publishes a verdict
+per checker and test. The comparison below uses its [17 December 2026 results](https://arena.lean-lang.org/results.json)
+at Arena revision `83450d67`. The Diesis row is local. The other rows are six of the 47 entries
+measured by the Arena itself. Of 278 tests, 98 require rejection, 150 require acceptance and
+30 allow either verdict.
 
 | Checker | Correct | Wrong | Declined | Timed out | Tests where either answer is right |
 |---|---|---|---|---|---|
-| **Diesis** (local run) | 248 | 0 | 0 | 2 | 28 |
+| **Diesis** (local run) | 248 | 0 | 0 | 0 | 30 |
 | Lean's kernel (`official`) | 248 | 0 | 0 | 2 | 28 |
 | `tenet` | 248 | 0 | 0 | 0 | 30 |
 | `nanoda` | 244 | 0 | 4 | 2 | 28 |
@@ -133,28 +132,22 @@ checker entries it listed that day: Lean's own kernel and the independent checke
 | `con-leche` | 239 | 0 | 9 | 0 | 30 |
 
 "Wrong" means accepting a file that must be rejected or rejecting one that must be accepted.
-Diesis did neither on any test. How the row was obtained:
+Diesis did neither on any test. The local run combines the following checks.
 
-- The 270 small tests were run at `2e000c7` through the Arena's own harness (`lka.py`), which gives
-  each test its own time limit, again at `8ee409a` and at `b75b20b` with a flat limit of 180
-  seconds, at `27e5565` with a flat limit of 600 seconds, and at `ffe132f`, `2649334`, `024ca3c`, `2847a38` and `a82d078` with a
-  flat limit of 900 seconds, each once on one thread and once with `DIESIS_JOBS=4`, and at `43bb722` a third time
-  with `DIESIS_VALUE_CHECKER=0`; every test ended with the same status each time.
-- The two tests Diesis does not finish are `corner-cases/eta-struct-major-no-whnf` and
-  `corner-cases/eta-struct-major-and-no-whnf`, where either answer is right. Diesis reduces a
-  recursor's major premise to weak head normal form before trying structure eta on it, as Lean
-  4.36's kernel does, and that reduction does not end on these files. Lean's kernel times out on
-  both on the Arena. Run for ten minutes each, Diesis kept one core busy at a steady 51 MB, so its
-  memory does not grow.
-- On the tests it finished, its answer is the one Lean's kernel gives except on two where either
-  answer is right, `corner-cases/imax-nested-absorption` and `corner-cases/imax-right-successor`:
-  Diesis accepts them and Lean's kernel rejects them, because Diesis decides universe-level
-  inequality completely (see Known gaps).
-- Two small tests came close to their limits under the harness at `2e000c7` and have not been run
-  under it since. `perf/grind-field-kernel-cancel` (limit 120 seconds) took 110 and 82 seconds;
-  Lean's kernel takes 31 on the Arena. `perf/prop-struct-projections` (limit 40 seconds) once
-  produced no output for 40 seconds, and in 11 reruns took between 0.7 and 7.5 seconds; the stall
-  is not explained.
+- At `a89c049` on 17 December, all 270 small tests ran under the Arena harness with
+  `--jobs 8` and each test's own time limit. All 240 required answers were correct and all
+  30 corner cases finished. The inputs matched the Arena's SHA-256 hashes.
+- Earlier builds timed out on `corner-cases/eta-struct-major-no-whnf` and
+  `corner-cases/eta-struct-major-and-no-whnf`. Both now accept in under a second here.
+  A constant branch of a structure recursor can ignore a major premise that has no weak
+  head normal form. The [reduction rule](docs/design.md#3-the-checker) explains when this
+  is permitted. Lean 4.36 times out on both.
+- Diesis accepts `corner-cases/imax-nested-absorption` and `corner-cases/imax-right-successor`
+  where Lean 4.36 rejects them. Both outcomes are allowed (see Universe levels below).
+- All eight libraries passed at `43bb722`. At `a89c049` the same harness also accepted
+  `init`, `std`, `reachability`, `cedar`, `cslib`, `con-leche` and `mathlib`. The Mathlib run on
+  eight pinned CPUs took 118 seconds under a 16 GiB limit (5.2 GiB peak for the run).
+  The Arena ranks Mathlib by instruction count. This local elapsed time cannot give a rank.
 
 **Libraries.** Every one is accepted with 0 failures and 0 undecided declarations, and every
 exported recursor is identical or definitionally equal to the one Diesis derives. The eight were
@@ -314,7 +307,9 @@ or theorem are compared before the other rules are tried, which Lean's kernel do
 fewer definitions. That comparison can only find two terms equal, by congruence; each declaration
 has an allowance of steps for the ones that do not, after which it is checked in Lean's order
 alone, and `DIESIS_EARLY_ARGUMENT_STEPS=0` turns the comparison off.
-A third difference came on 13 December 2026: where the arguments of two applications of one
+For a structure recursor whose branch ignores all fields, Diesis can also avoid reducing its
+major premise (see the Arena results above).
+Another difference came on 13 December 2026: where the arguments of two applications of one
 constant are compared, an argument that the constant's own type says is a proof is not compared,
 because the arguments before it already make the two proofs equal by proof irrelevance.
 `DIESIS_PROOF_ARGUMENTS=0` compares them as before.
@@ -348,8 +343,7 @@ has not had an independent review.
   at `43bb722` took 663 and 609 seconds here, where the kernel of `27e5565` took 4,025 in the
   speed work's run; on eight processors with eight threads it took 144 and 147 seconds. These
   runs were on a loaded machine and at different loads, so the ratio is rough: about six times
-  on one processor. Lean's kernel takes 3,029 seconds on the Arena's runner, and several checkers there
-  check `mathlib` in under ten minutes; Diesis has not been timed there or on a quiet machine.
+  on one processor. The Arena's machine and scoring method differ from this local setup.
 - The changes of 12 and 13 December 2026 have been tested by their authors and read during
   merging, and have not had an independent review: checking on several threads; the comparison of
   arguments ahead of Lean's order of rules; a binder entered again keeping its variable;
@@ -416,10 +410,9 @@ has not had an independent review.
 - **`lean4checker`** re-runs Lean's own kernel on compiled files. It guards against tampering
   with those files and is not a second implementation.
 - **`nanoda`, `lean4lean`, `con-ron`, `con-leche`** are independent checkers that ship with the Lean
-  4.36 toolchain. Each has a published result on the Arena; they are in the table above. `nanoda`,
-  `con-ron` and `con-leche` check Mathlib there in under ten minutes.
+  4.36 toolchain. The table above includes their published Arena results.
 - **Tenet** is an independent Lean kernel on .NET, also in C#. It checks Mathlib, reads `.olean`
-  files, and gives a right answer on every Arena test compared above. Diesis shares no code
+  files, and completes all 278 Arena tests with no wrong answer. Diesis shares no code
   with it. Anyone who needs a .NET checker for Lean today should use Tenet.
 
 ## How this was written
