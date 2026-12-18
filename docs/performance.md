@@ -5022,3 +5022,18 @@ Diesis results at Arena revision `c0f29fcd`. The eight libraries passed
 under a 16 GiB limit with no swap, peaking at 4.7 GiB. All three Lean
 profiles passed 1,873 tests each with read-only source files, zero
 build warnings and a clean suppression check.
+
+### Compare individual arguments of an expected inductive type
+
+In a separate trial against `eee3643`, I tried to avoid building the
+whole expected domain in application inference. After an exact match
+failed, the trial required the same inductive head, universe arguments
+and spine length. It compared the arguments in order and evaluated
+only the ones that failed the structural match. An inconclusive result
+fell through to the usual domain comparison.
+
+With eight workers on the 100k prefix, steps fell from 47.53 to 46.75
+million and from 47.55 to 46.85 million. Elapsed seconds were 19.70
+to 19.82 and 19.82 to 19.64 with cores exchanged. On full Mathlib this
+used 1,152,152,975,084 instructions, compared with 1,139,105,590,160
+and 1,148,573,783,422 for the reference. I dropped the change.
