@@ -227,6 +227,7 @@ public sealed class ExportReader
         _exprIdentityCount = 0;
         _exprIdentityLocked = false;
 
+        if (bulkLoad) _exprs.CompactLoadedBlocks();
         return new ExportFile(_metadata, _names, _levels, _exprs, _decls);
     }
 

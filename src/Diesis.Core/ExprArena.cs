@@ -120,10 +120,9 @@ public sealed class ArenaCapacityException(string message, long currentBytes, lo
 /// </summary>
 /// <remarks>
 /// <para>
-/// Chunked rather than one array because Mathlib's expression table reaches ~10^8 entries,
-/// about 2 GB of nodes. A single array that size needs gcAllowVeryLargeObjects and one
-/// enormous large-object-heap allocation; chunking costs a shift and a mask per access and
-/// removes the requirement entirely, while allowing growth without copying.
+/// Blocks let the arena grow without copying and without requiring a single large array.
+/// After a successful bulk read the complete blocks can move to a single read-only array
+/// to save a directory lookup on every access. Growth still uses ordinary blocks.
 /// </para>
 /// <para>
 /// Hash-consing makes physical equality — an integer compare — a complete test for
@@ -143,6 +142,9 @@ public sealed class ExprArena
     private readonly int _blockSize;
     private readonly uint _blockMask;
 
+    // Whole blocks only. Entries below _loaded.Length are always live, even in forks.
+    // Their node directory slots are null, but their side tables keep the same numbering.
+    private Node[] _loaded = [];
     private Node[][] _blocks;
 
     // One array per node block, holding each node's largest free variable plus one, or null
@@ -346,6 +348,7 @@ public sealed class ExprArena
     private ExprArena(ExprArena parent, LevelArena levels)
     {
         _levels = levels;
+        _loaded = parent._loaded;
         _maxInternSlots = parent._maxInternSlots;
         _blockShift = parent._blockShift;
         _blockSize = parent._blockSize;
@@ -630,13 +633,22 @@ public sealed class ExprArena
     /// </summary>
     public ref readonly Node this[ExprId id]
     {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get
         {
-            uint v = id.Value;
-            if (v >= (uint)_count)
-                throw new ArgumentOutOfRangeException(nameof(id), v, "ExprId is not in this arena.");
-            return ref _blocks[v >> _blockShift][v & _blockMask];
+            Node[] loaded = _loaded;
+            if (id.Value < (uint)loaded.Length) return ref loaded[id.Value];
+            return ref LookupBlock(id);
         }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ref readonly Node LookupBlock(ExprId id)
+    {
+        uint v = id.Value;
+        if (v >= (uint)_count)
+            throw new ArgumentOutOfRangeException(nameof(id), v, "ExprId is not in this arena.");
+        return ref _blocks[v >> _blockShift][v & _blockMask];
     }
 
     // ---- accessors -------------------------------------------------------
@@ -875,6 +887,47 @@ public sealed class ExprArena
         _internOrigin = (uint)_count;
     }
 
+    // Called only after the reader has finished and dropped its temporary index tables.
+    // A partial last block must stay writable. Never charge a budgeted run for a second
+    // copy, and keep the original blocks if the runtime cannot fit the contiguous array.
+    internal bool CompactLoadedBlocks()
+    {
+        RequireWritable();
+        RequireOwnMainTable();
+        int length = _count & ~(int)_blockMask;
+        if (_resourceBudget is not null || _bulkLoading || _internOrigin != (uint)_count
+            || _loaded.Length != 0 || length == 0 || length > Array.MaxLength)
+            return false;
+        long available = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes - GC.GetTotalMemory(false);
+        if ((long)length * NodeBytes > available) return false;
+
+        Node[] loaded;
+        try { loaded = LargePages.Allocate<Node>(length); }
+        catch (OutOfMemoryException) { return false; }
+
+        int blocks = length >> _blockShift;
+        for (int b = 0; b < blocks; b++)
+            Array.Copy(_blocks[b], 0, loaded, b << _blockShift, _blockSize);
+        _loaded = loaded;
+        Array.Clear(_blocks, 0, blocks);
+        return true;
+    }
+
+    // Only an explicit mark can cut the loaded prefix. Prepare the surviving blocks
+    // before changing the arena, so even an allocation failure leaves the prefix intact.
+    private void RestoreLoadedBlocks(int keep)
+    {
+        int surviving = (int)(((long)keep + _blockMask) >> _blockShift);
+        var restored = (Node[][])_blocks.Clone();
+        for (int b = 0; b < surviving; b++)
+        {
+            restored[b] = LargePages.Allocate<Node>(_blockSize);
+            Array.Copy(_loaded, b << _blockShift, restored[b], 0, _blockSize);
+        }
+        _blocks = restored;
+        BlocksAllocated += surviving;
+    }
+
     /// <summary>Bytes retained by the parallel loose-bvar support-mask blocks.</summary>
     public long SupportBlockBytes
     {
@@ -912,7 +965,7 @@ public sealed class ExprArena
         uint v = e.Value;
         if (v >= (uint)_count)
             throw new ArgumentOutOfRangeException(nameof(e), v, "ExprId is not in this arena.");
-        ref readonly Node n = ref _blocks[v >> _blockShift][v & _blockMask];
+        ref readonly Node n = ref this[e];
         ushort f = (ushort)n.Flags;
         if ((f & (ushort)ExprTraits.InlineSupportOverflow) == 0)
             return (uint)(f >> 4);
@@ -1555,7 +1608,7 @@ public sealed class ExprArena
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint SupportAt(uint raw)
     {
-        ref readonly Node n = ref _blocks[raw >> _blockShift][raw & _blockMask];
+        ref readonly Node n = ref this[new ExprId(raw)];
         ushort f = (ushort)n.Flags;
         if ((f & (ushort)ExprTraits.InlineSupportOverflow) == 0)
             return (uint)(f >> 4);
@@ -1697,7 +1750,7 @@ public sealed class ExprArena
     {
         if (raw >= (uint)_count)
             throw new ArgumentOutOfRangeException(nameof(raw), raw, "Child ExprId is not in this arena.");
-        return ref _blocks[raw >> _blockShift][raw & _blockMask];
+        return ref this[new ExprId(raw)];
     }
 
     private uint MaxFVarAt(uint raw)
@@ -1709,8 +1762,9 @@ public sealed class ExprArena
     private int ActiveBlockCount()
     {
         int blocks = (_count + _blockSize - 1) >> _blockShift;
-        int active = 0;
-        for (int i = 0; i < blocks; i++)
+        int loaded = _loaded.Length >> _blockShift;
+        int active = loaded;
+        for (int i = loaded; i < blocks; i++)
             if (_blocks[i] is not null) active++;
         return active;
     }
@@ -1886,6 +1940,8 @@ public sealed class ExprArena
             throw new ArgumentOutOfRangeException(nameof(mark),
                 "A forked arena cannot roll back into the arena it was forked from.");
 
+        if (mark.Nodes < _loaded.Length) RestoreLoadedBlocks(mark.Nodes);
+
         // Intern entries first, while the nodes they describe can still be read. Hash-consing
         // guarantees each node owns exactly one slot: a term structurally equal to an earlier
         // one was never appended in the first place.
@@ -1952,6 +2008,7 @@ public sealed class ExprArena
 
         int oldCount = _count;
         _count = mark.Nodes;
+        if (_count < _loaded.Length) _loaded = [];
 
         // Take out whole blocks that are now entirely past the mark, and keep them in reserve
         // for the nodes made next. Most declarations do not fill a block, so this is usually a
@@ -1982,11 +2039,10 @@ public sealed class ExprArena
             Node[]? nodes = _blocks[b];
             uint[]? maxFVar = _maxFVarBlocks[b];
             uint[]? support = _supportBlocks[b];
-            if (nodes is null) continue;
-
             _blocks[b] = null!;
             _maxFVarBlocks[b] = null;
             _supportBlocks[b] = null;
+            if (nodes is null) continue; // Discarded part of the contiguous prefix.
             _spareNodes.Push(nodes);
             if (maxFVar is not null) _spareMaxFVar.Push(maxFVar);
             if (support?.Length == _blockSize) _spareSupport.Push(support);

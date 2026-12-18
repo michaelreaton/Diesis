@@ -6376,3 +6376,93 @@ between the intervals does not establish an elapsed or instruction
 saving. I left out this shared state. Using it to decide equality would
 require proofs of context and lifetime isolation, including invalidation
 on withdrawal, and tests of the effects on resource limits.
+
+### Reducing expression lookups on full Mathlib
+
+At `ccfa0b7`, an instrumented run with eight workers counted
+8,008,478,620 indexer calls on loaded nodes after bulk loading and
+444,614,738 on other nodes. The public support-mask method separately
+read 678,731,275 loaded and 2,851,780 other nodes. These are calls
+in the source. The JIT can combine accesses.
+
+I tried three ways to remove calls.
+
+* **Binder.** In the short constant application loop, keep the reference
+  to the next forall node and forward a bound variable from the type
+  check into the substitution, still charging its traversal. A counting
+  run saw 156,925,913 argument checks, including 101,401,290 dependent
+  arguments and 50,055,037 opportunities to forward a variable. The
+  modified checker made 7,656,548,984 indexer calls on loaded nodes.
+* **Signature.** Add a worker-local decoded signature to the binder trial.
+  It matched by declaration object and arena epoch. The shapes included
+  a variable, a sort and a unary constant applied to a variable. The
+  counting run saw 33,995,481 checks in the last category.
+* **References.** Pass the node by reference through evaluation, inference
+  and support queries. The count for loaded nodes fell to 6,518,818,322
+  indexer calls and 78,127,541 separate support reads. Neither CPU nor
+  elapsed time improved consistently. I left out all three changes.
+
+I also tried shortening the lookup itself. **Inline** forced the
+existing block lookup into callers with a separate throw helper.
+**Fixed shift** specialized the lookup for blocks of 2^18 nodes,
+the reader's layout. **Overlay** added a contiguous copy of every
+loaded node and kept the original blocks. This diagnostic did not
+support cutting the prefix on rollback. **Compact** copied whole
+blocks only, dropped the original references and restored blocks on
+a cut. **Final** checks reported heap headroom before copying and
+restores only the blocks a cut retains.
+
+Each row compares concurrent Release builds on the same input,
+each with eight workers, with a shared 16 GiB limit and no swap.
+I exchanged even and odd CPUs for the second row of each pair.
+Binder, Inline and Fixed shift used CPUs 0–15, the others 16–31.
+Some trials overlapped on disjoint CPUs. Load is the one-minute
+average at launch. CPU includes system time. Each run includes
+loading and accepted all 714,712 declarations with all 24 built-ins.
+
+| Trial | Load | CPU s | Elapsed s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Binder | 42.43 | 465.86 → 474.56 | 97.87 → 97.93 | 5,037,852 → 4,985,636 | 438.16 → 438.03 |
+| Binder | 53.56 | 534.14 → 521.88 | 111.44 → 110.52 | 5,039,088 → 5,034,668 | 438.30 → 437.83 |
+| Signature | 54.96 | 504.00 → 505.42 | 104.44 → 105.54 | 4,969,764 → 5,055,120 | 438.17 → 437.85 |
+| Signature | 62.63 | 509.61 → 514.67 | 110.79 → 109.44 | 5,004,656 → 5,038,432 | 437.99 → 438.09 |
+| References | 69.13 | 472.25 → 475.78 | 106.46 → 104.37 | 4,989,732 → 5,020,184 | 437.92 → 438.09 |
+| References | 62.57 | 465.37 → 451.80 | 94.03 → 95.02 | 4,975,256 → 4,977,236 | 438.31 → 438.02 |
+| Inline | 64.95 | 530.19 → 533.09 | 109.37 → 112.52 | 4,964,116 → 4,989,596 | 437.95 → 438.02 |
+| Inline | 84.00 | 519.55 → 501.93 | 103.65 → 101.10 | 5,017,088 → 4,982,448 | 438.12 → 438.07 |
+| Fixed shift | 48.29 | 525.60 → 522.85 | 112.60 → 110.55 | 4,970,244 → 5,046,520 | 437.90 → 438.05 |
+| Fixed shift | 78.12 | 519.71 → 502.50 | 102.26 → 97.80 | 4,989,836 → 5,032,508 | 438.39 → 438.28 |
+| Overlay | 84.16 | 512.23 → 487.32 | 106.33 → 105.35 | 4,950,896 → 7,046,008 | 438.21 → 437.84 |
+| Overlay | 91.45 | 512.21 → 489.74 | 112.46 → 112.23 | 4,971,224 → 7,073,560 | 438.03 → 437.85 |
+| Compact | 43.79 | 458.25 → 428.77 | 101.09 → 93.09 | 4,989,432 → 6,359,456 | 437.89 → 438.06 |
+| Compact | 56.05 | 484.12 → 448.39 | 111.00 → 107.44 | 4,952,048 → 6,271,144 | 437.73 → 437.94 |
+| Final | 48.45 | 423.04 → 420.41 | 82.35 → 81.27 | 5,030,640 → 6,401,448 | 438.50 → 438.27 |
+| Final | 44.58 | 476.72 → 442.41 | 89.04 → 86.37 | 5,022,944 → 6,366,488 | 438.03 → 438.28 |
+| Final repeat | 43.63 | 492.06 → 429.17 | 108.14 → 102.64 | 5,006,144 → 6,382,596 | 438.24 → 438.15 |
+| Final repeat | 52.60 | 412.34 → 388.14 | 91.75 → 91.05 | 4,991,688 → 6,373,480 | 438.26 → 438.25 |
+
+I kept the final layout. Median paired reductions across the four
+final comparisons were 6.5% CPU and 2.2% elapsed. The individual CPU
+reductions ranged from 0.6% to 12.8%. Peak RSS rose by about 1.3 GiB
+during the run. The complete blocks briefly exist in two copies during
+the copy. The original arrays become collectible before checking.
+The layout keeps the original blocks for budgeted loads.
+
+I compared x64 full-optimization JIT listings with tiering disabled
+on Init Prelude. At the first lookup in `ValueChecker.Eval`, from the
+load of the arena reference up to the read of the tag, the old path
+takes 28 instructions including the call and return. The contiguous
+path takes seven. The generated body of `InferApp` grew from 4,795
+bytes to 5,331, compared with 6,202 for forced inlining of ordinary
+block indexing. These are counts from specific listings. They cannot
+establish a total instruction saving or an Arena rank. Hardware
+counters were unavailable.
+
+The three Linux Release builds each passed 1,889 tests. In a separate
+build I left the contiguous array attached across rollback. The four
+cases that cut it caught a discarded id still resolving. The case at
+its end continued to pass. On the default profile I verified all 278
+input hashes at Arena revision `f4fb1316` and replayed them under a
+16 GiB limit without swap. All exit codes and declaration, recursor
+and built-in counts matched, including the 30 corner cases and all
+eight libraries.

@@ -227,6 +227,90 @@ public sealed class FastReaderTests
         Assert.Equal(1u << 20, a.SupportMask(new ExprId(191)));
     }
 
+    [Fact]
+    public void Compact_blocks_keep_ids_masks_and_accounting_across_forks()
+    {
+        var levels = new LevelArena();
+        var a = new ExprArena(levels, blockShift: 8);
+        a.BeginBulkLoad();
+        for (uint i = 0; i < 513; i++)
+            a.BVar(i % 32 == 31 ? 20u : i % 11);
+        Assert.False(a.CompactLoadedBlocks());
+        a.EndBulkLoad();
+
+        ArenaRetention before = a.RetainedBytes;
+        Assert.True(a.CompactLoadedBlocks());
+        Assert.False(a.CompactLoadedBlocks());
+        Assert.Equal(before, a.RetainedBytes);
+        Assert.Equal(3 * 256, a.AllocatedNodes);
+        Assert.Throws<ArgumentOutOfRangeException>(() => a.Kind(new ExprId(513)));
+        a.Freeze();
+        Assert.Throws<InvalidOperationException>(() => a.CompactLoadedBlocks());
+        var fork = a.Fork(levels.Fork());
+        for (uint i = 0; i < 513; i++)
+        {
+            uint variable = i % 32 == 31 ? 20u : i % 11;
+            var id = new ExprId(i);
+            Assert.Equal(variable, a.BVarIndex(id));
+            Assert.Equal(variable, fork.BVarIndex(id));
+            Assert.Equal(1u << (int)variable, fork.SupportMask(id));
+        }
+        var mark = fork.Mark();
+        var app = fork.App(new ExprId(31), new ExprId(256));
+        Assert.Equal((1u << 20) | (1u << (256 % 11)), fork.SupportMask(app));
+        fork.RollbackTo(mark);
+        Assert.Throws<ArgumentOutOfRangeException>(() => fork.Kind(app));
+        Assert.Throws<ArgumentOutOfRangeException>(() => fork.RollbackTo(mark with { Nodes = 256 }));
+        a.Thaw();
+        ExprId tail = a.App(new ExprId(511), new ExprId(512));
+        Assert.Equal(513u, tail.Value);
+        Assert.Equal((1u << 20) | (1u << (512 % 11)), a.SupportMask(tail));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(200)]
+    [InlineData(256)]
+    [InlineData(456)]
+    [InlineData(768)]
+    public void Compact_blocks_release_discarded_ids_and_allow_regrowth(int keep)
+    {
+        var a = new ExprArena(new LevelArena(), blockShift: 8);
+        a.BeginBulkLoad();
+        for (int i = 0; i < 769; i++)
+            a.BVar(i % 32 == 31 ? 20u : 0u);
+        a.EndBulkLoad();
+        Assert.True(a.CompactLoadedBlocks());
+        a.RollbackTo(new ExprArena.ArenaMark(keep, 0, 1, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => a.Kind(new ExprId((uint)keep)));
+        Assert.Equal((keep + 255) / 256 * 256, a.AllocatedNodes);
+        for (uint i = (uint)keep; i < 800; i++)
+        {
+            ExprId id = a.BVar(32 + i);
+            Assert.Equal(i, id.Value);
+            Assert.Equal(32 + i, a.BVarIndex(id));
+            Assert.Equal(ExprArena.SupportWideBit, a.SupportMask(id));
+        }
+        for (uint i = 0; i < keep; i++)
+            Assert.Equal(i % 32 == 31 ? 1u << 20 : 1u, a.SupportMask(new ExprId(i)));
+    }
+
+    private sealed class Budget : IResourceBudget
+    {
+        public void Check(string phase, long progress) { }
+    }
+
+    [Fact]
+    public void Budgeted_load_keeps_ordinary_blocks()
+    {
+        var a = new ExprArena(new LevelArena(), blockShift: 8, resourceBudget: new Budget());
+        a.BeginBulkLoad();
+        for (int i = 0; i < 512; i++) a.BVar((uint)i);
+        a.EndBulkLoad();
+        Assert.False(a.CompactLoadedBlocks());
+        Assert.Equal(511u, a.BVarIndex(new ExprId(511)));
+    }
+
     // ---- single-pass sequential & parallel chunk reader equivalence -----
 
     private static string BuildSampleExport(int extraApps)

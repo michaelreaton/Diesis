@@ -29,7 +29,7 @@ is marked AOT-compatible.
 **Terms.** An `ExprId` is a 32-bit index into an `ExprArena`. A node is a 20-byte struct with no
 managed references: a kind tag, binder info, four trait flags (has free variable, has metavariable,
 has level parameter, has level metavariable), the loose bound variable range (one past the largest
-loose de Bruijn index, zero when closed) and three 32-bit operands. Nodes live in fixed-size blocks,
+loose de Bruijn index, zero when closed) and three 32-bit operands. The arena appends nodes in fixed-size blocks,
 so the store grows without copying and the garbage collector never traces into it.
 
 A rollback takes out the blocks that lie wholly past its mark and keeps them in reserve for the
@@ -233,6 +233,32 @@ export id, skipping
 load-time interning avoids millions of hash-table probes and resizes while keeping `SameLeaf` and
 `StructurallyEqual` exact across any duplicate loaded nodes. Terms created during checking are
 still interned as usual.
+
+**Contiguous storage after a bulk read.** After a successful bulk
+read the reader drops its index tables and calls
+`ExprArena.CompactLoadedBlocks`. The arena copies whole blocks in id
+order into one array and clears their node directory entries. Each id
+still indexes the same 20 bytes. A partial last block stays writable.
+The support and free-variable directories retain their original block
+numbers. Retained storage counts the complete blocks once. The copy
+temporarily costs another 20 bytes per node moved. Budgeted loads keep
+the original layout. So do loads where the array would exceed the
+runtime array length or reported heap headroom, or allocation fails.
+Reported headroom is an estimate and cannot guarantee process memory.
+
+The array length never exceeds the live node count. Checking an id
+against that length suffices on the fast path. All other reads still
+check the count before indexing a block. Compaction happens before
+publication. A fork shares the frozen array and starts writing at or
+past its end. Recycling a spent fork takes only private blocks.
+Ordinary marks and fork rollbacks cannot cut the prefix. An explicit
+earlier position in the parent first restores ordinary blocks for
+the surviving nodes. Rollback detaches the array as it reduces the
+count, drops discarded side tables and expands a packed support tail
+as usual. Reusing a discarded id therefore reads the new node. No
+checker verdict or environment entry is stored in the array.
+`FastReaderTests` exercises these boundaries, including regrowth from
+zero, cuts at and between block boundaries, and a budgeted load.
 
 **Packed support on completed blocks.** Only overflow nodes read the
 side array. During bulk loading the first append to a new block seals the
