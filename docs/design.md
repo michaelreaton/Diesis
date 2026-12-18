@@ -579,6 +579,14 @@ Lean makes it, described after the list:
 12. A string literal against `String.ofList` applied to a list: the literal is expanded.
 13. Two terms of a structure type whose constructor has no fields are equal.
 
+The [4.37 builds](lean-versions.md) move rule 4 before rule 3. In rule 11 they also
+allow a partial constructor. After comparing the two function types, the checker opens
+each remaining binder of the constructor type and applies both sides to the same fresh
+local. It compares all fields of the resulting structure, including the newly supplied
+ones. Looking for binders on the other side could miss a field behind a type alias.
+Both kernels also reject loose bound variables in inductive and constructor types
+before processing nested inductives, on every build.
+
 An application argument written `eagerReduce _ _` has its type compared in eager mode, as in Lean:
 rules 2 and 5.2 then apply to terms with free variables too. A negative answer found in eager mode
 is not memoised.
@@ -1147,8 +1155,10 @@ Recursors are named by the caller. The driver uses `<Type>.rec` for declared typ
 ## 5. The driver
 
 `diesis --check-export <file>` reads the whole file into memory and then checks declarations in
-file order. The reader accepts `lean4export` format `3.1.0` only. It reads compact application
-records with three plain decimal indices directly from UTF-8. Records in other layouts go through
+file order. The reader accepts `lean4export` format `3.1.0` only. The checking driver also
+requires a single leading header matching the [build profile](lean-versions.md).
+The diagnostic `--show` can inspect other toolchains without checking declarations.
+It decodes compact application records with three plain decimal indices directly from UTF-8. Records in other layouts go through
 `Utf8JsonReader`. Both paths resolve references and check the table index before defining it.
 A check on several threads splits the lines and reads those indices on a second thread, ahead of
 the thread that defines them ([section 11](#11-checking-on-several-threads)); what is defined, and
@@ -1539,7 +1549,7 @@ declaration does not depend on it beyond which constants exist, which the refere
 - The kernel looks up no constant by name other than those listed. A change that adds one must
   add it to the literal rule and change the scheme name.
 - The manifest is the one the caller pinned, and it was written by a run of this kernel build. The
-  build is identified by its informational version and the SHA-256 of `Diesis.Core.dll`,
+  build is identified by its Lean profile, its informational version and the SHA-256 of `Diesis.Core.dll`,
   `Diesis.Load.dll` and `diesis.dll` (or of the executable when compiled ahead of time). A fix to
   the kernel therefore invalidates every manifest written before it. Release builds use
   the exact SDK in `global.json` and normalize checkout paths in compiler debug records.
