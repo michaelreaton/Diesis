@@ -5222,3 +5222,91 @@ same conditions as the instance trial.
 
 In the second pair the elapsed difference was 0.03 seconds and CPU
 time increased. I left all four variants out of the kernel.
+
+### Predicting and forwarding application results
+
+At `b3cf341` I measured how often the previous result for a function
+would predict the next one. The diagnostic consulted separate tables
+per value store after the normal application cache missed. It recorded
+the candidate on entry and compared it to the actual result on return.
+It cleared both tables at store resets. No prediction decided equality
+or supplied a type.
+
+Of 171,694,231 application misses on full Mathlib, 158,339,148 had a
+constant head. One table kept the last application result per constant
+name. Another added the value of the lowest numbered loose variable
+read by the expression, using zero for closed expressions and wide
+support masks. The counts include all eight workers. The last column
+counts misses inside each successful prediction, including the miss
+itself and counting overlapping subtrees only once.
+
+| Candidate | Available | Correct value id | Misses covered |
+| --- | ---: | ---: | ---: |
+| Last result for the function | 150,789,833 | 28,922,714 | 33,409,277 |
+| Function and local | 92,422,609 | 44,241,828 | 47,545,526 |
+| Either correct | | 48,030,514 | 51,721,429 |
+
+I then tried returning the predicted application only after matching
+the exact head value including its universe levels, the argument count
+and each argument value. The check used the current environment for
+variables, evaluated constants and required a cache hit for other
+arguments. I also tried two candidates per set with the most recent
+first. Each trial still inferred the types of all arguments. The timing
+trials used fixed tables with collision replacement, so the diagnostic
+counts above measure the opportunity before conflicts and validation.
+
+A separate trial forwarded a recently evaluated argument to the next
+use from a 1,024-entry direct-mapped buffer. A hit required the same
+expression, environment, substitution and store epoch. I tested both
+scalar comparisons and a single 128-bit SIMD comparison of that key.
+Another trial fused hashing with argument evaluation for constant
+applications with at least three arguments in the stack buffer. It
+waited until an intern miss to inspect whether the arguments contained
+locals.
+
+On the first 100,000 declarations each pair used eight workers per
+process, with even and odd CPUs exchanged for the second pair. The
+function-and-local, two-way, SIMD and fused trials ran on 0–15, the
+others on 16–31. Each pair shared a 16 GiB limit with no swap.
+
+| Trial | Elapsed s, first | Elapsed s, swapped | CPU s, first | CPU s, swapped |
+| --- | ---: | ---: | ---: | ---: |
+| Last result for the function | 16.78 → 15.85 | 15.99 → 15.73 | 65.42 → 59.81 | 67.00 → 61.00 |
+| Function and local | 20.60 → 21.80 | 19.34 → 19.19 | 75.70 → 81.22 | 74.51 → 75.42 |
+| Two ways per set | 20.23 → 22.09 | 19.89 → 19.77 | 71.51 → 77.69 | 69.52 → 77.84 |
+| Exact result forwarding | 17.97 → 17.50 | 17.49 → 17.15 | 67.24 → 66.57 | 65.08 → 63.72 |
+| Forward applications only | 18.13 → 18.18 | 15.81 → 15.83 | 62.31 → 62.13 | 58.34 → 55.71 |
+| SIMD tag comparison | 21.07 → 21.64 | 19.51 → 19.57 | 69.88 → 71.47 | 68.64 → 71.38 |
+| Compute hash during evaluation | 17.16 → 18.08 | 18.58 → 17.72 | 66.03 → 68.51 | 72.34 → 73.38 |
+
+On full Mathlib the two most promising prefix results did not carry
+over consistently. Each trial used two pairs on CPUs 16–31.
+I discarded one earlier swapped pair for the function predictor and
+both earlier prefix pairs for forwarding because they ran on the
+same CPUs at the same time.
+The tables show the replacements.
+
+| Trial | Load | Elapsed s | CPU s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Last result for the function | 34.31 | 86.71 → 92.16 | 461.04 → 508.02 | 4,970,288 → 4,989,916 |
+| Last result for the function | 60.58 | 98.78 → 99.19 | 515.22 → 521.42 | 4,982,536 → 5,012,852 |
+| Exact result forwarding | 69.02 | 96.76 → 96.43 | 476.15 → 484.64 | 5,005,368 → 5,020,640 |
+| Exact result forwarding | 58.94 | 99.69 → 97.16 | 516.07 → 509.38 | 5,026,312 → 4,987,364 |
+
+The forwarding trial saved 0.33 and 2.53 seconds on the full file.
+CPU time rose in the first pair and fell in the second. A separate
+instrumented replay saw 60,062,842 hits in 606,348,488 argument reads.
+Only 207,905,725 reads were applications. Restricting the lookup to
+those reads avoided probing for bound variables, constants and other
+arguments, but did not improve elapsed time in either prefix pair.
+
+I also counted the memory cleared by resetting the value intern table.
+Across 6,649 resets on full Mathlib, including 48 compaction resets,
+`_valSlots` clears accounted for 8,383,201,280 bytes. That is only
+8.4 billion iterations even at one iteration per byte. It does not
+explain the gap of hundreds of billions of retired instructions to the
+Arena leader.
+
+I left all of these trials out. Hardware instruction counts were
+unavailable for this batch, and no full-file timing gain exceeded
+the spread between the corresponding reference runs.
