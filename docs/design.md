@@ -1728,14 +1728,28 @@ Only when `ReusedForkLevelsFrom(spent)` is true does `TypeChecker.Fork` call
 `MaxConstOrder < _visibleBelow`); on any parent-level overlap, `ForkReusable` declines reuse and
 the worker starts a fresh value session.
 
-**Single-pass sequential scan and parallel chunk decoding.** On one thread, `ExportReader`
-scans canonical plain records (`app`, `forallE`, `lam`, `const`, `bvar`, `sort`, `proj`, `in`)
-directly in place from the streaming read buffer (`ReadChunkBytes`, default 2 MiB; lines longer
-than the buffer grow it up to `MaxLineBytes`, and `FastReaderTests.Small_read_chunk_buffer_matches_default_buffer_on_sequential_and_parallel_readers`
-verifies identical output at 64-byte chunks) without double-scanning for newlines, falling back to
-`Utf8JsonReader` with zero side effects on any non-canonical layout or buffer boundary. On several
-threads (`DecodeAhead = true`, `DecodeWorkers = max(1, jobs - 1)` so one thread enters records
-while the remaining threads decode), raw file chunks (256 KiB per parallel chunk, bounded to
+**Single-pass sequential scan and parallel chunk decoding.** The CLI uses the single-pass
+reader for a bulk load without a resource budget when 256-bit vectors are hardware
+accelerated, even with several checking threads. This avoids writing an intermediate
+decoded record for each line. It saves instructions but can increase elapsed time.
+The single-thread reference also uses this reader on scalar machines. It scans canonical
+plain records in place in the streaming read buffer. The default buffer is 2 MiB. Lines
+longer than the buffer grow it up to `MaxLineBytes`.
+
+The in-place reader and parallel decoders share `TryScanApp`. For the exact writer's
+application prefix, the first digit is at byte 14. With 64 bytes available the scanner
+can classify the next 48 bytes without a partial load. Three nonnegative Int32 indices,
+even at ten digits each, and the intervening and closing punctuation fit in 45 bytes.
+Only bytes between ASCII 0 and 9 qualify as digits. After validating the width and
+leading digit, the scanner combines up to eight digits in a word, including a separate
+hundred-millions digit for a nine-digit number. A mask zeroes every byte preceding a
+short field. Wider fields use the scalar overflow check. The scanner still matches each
+delimiter and the final newline exactly. Bytes read ahead from the next record cannot
+change where a decimal field ends. A failed scan consumes nothing. The ordinary line
+splitter and parser handle other layouts and buffer boundaries. The owner still checks
+the line length, index order and references.
+
+When decoding ahead with more than one decoder, raw file chunks (256 KiB per parallel chunk, bounded to
 `workerCount + 2` chunks in flight with initial `DecodedChunk(8192)` arrays) are decoded
 concurrently by worker threads into per-chunk record buffers containing only parsed integers and
 byte slices (touching no shared tables) and applied in strict file order by the owning thread via
@@ -1857,7 +1871,7 @@ substitution visits 17% above the single-threaded run: the single-threaded check
 memos across a run of declarations (section 2) and a thread does not. Before there were runs
 the two figures were 2.2% and 1.5%.
 
-**Reading on two threads.** For a check on several threads the reader splits the file into
+**Reading on two threads.** With decoding ahead and one decoder the reader splits the file into
 lines and reads the numbers out of them on a second thread (`ExportReaderOptions.DecodeAhead`,
 `ExportReader.DecodeLines`), ahead of the thread that enters them into the tables. That part
 is about two fifths of the time reading takes and needs none of the tables: the direct readers

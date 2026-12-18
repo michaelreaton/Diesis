@@ -4482,3 +4482,215 @@ last declaration unclaimed failed all four range tests.
   With the new worker settings, disabling tiering looked promising on the prefix
   (151.6 versus 163.4 billion) but cost 1,342 versus 1,265 billion on full Mathlib.
   The release configuration is unchanged.
+
+## 18 December 2026 — open applications
+
+On the first 100,000 declarations on one worker at `07936e0`, I counted
+6,041,966 calls of `InferApp` and 18,368,407 misses in `EvalApp`. Of those
+misses 18,160,384 were open expressions, including 10,247,954 with a
+nonempty universe substitution. Unfolding 2,780,823 definitions accounted
+for 4,847,833 application misses. The most expensive single definition,
+`Semiring.toNonAssocSemiring`, accounted for 96,351, only 0.52% of all
+misses. On the fast constant application path, 2,843,044 of 18,086,548
+argument types failed the initial structural match. Checking the mismatches
+outside the eager-reduction override accounted for 9,089,174 misses.
+These categories overlap. An eight-worker sampled-thread-time trace put
+17.94% of all samples below `ValueChecker.IsDefEq` and 37.56% anywhere
+inside a value checker or store, including inlined work. Other samples
+include waiting threads.
+
+### Trials on the same prefix
+
+I compared each variant to `07936e0` on the same host. Instruction counts
+include startup, runtime compilation and input. With eight workers on
+CPUs 0–7, three unmodified runs took 175.2, 171.7 and 182.4 billion
+instructions. Small differences in this test do not establish a gain.
+
+| Experiment | Billions of instructions |
+| --- | ---: |
+| CRC32C for fixed-size value store keys | 186.1 |
+| Keep just the recent environment for open evaluation | 187.7 |
+| Stop probing inferred types of open application prefixes | 175.0 |
+| Recognize a universe substitution that maps every parameter to itself | 171.8 |
+| Return evaluated constant applications from inference when it already has every argument | 166.9 |
+| Keep exact open evaluation results after a second visit | 170.6 |
+| Recent environment only with CRC32C and a mixed substitution id | 189.1 |
+| Second visit with CRC32C and a mixed substitution id | 182.2 |
+
+The CRC32C and substitution experiments were suggested by
+[Lean.jl's value store](https://github.com/tani/Lean.jl/blob/3b04e6eb00129ae84e9868561b979ae11b3081d8/src/values.jl)
+and [its evaluator](https://github.com/tani/Lean.jl/blob/3b04e6eb00129ae84e9868561b979ae11b3081d8/src/evaluate.jl).
+I also tried much larger caches. On four workers I multiplied the normal
+direct-mapped capacities and worker session budget by 16 and the main
+session budget by 64. Fuel fell from 46.6 to 44.0 million, but elapsed
+seconds in two simultaneous pairs with CPUs exchanged rose from 17.33
+to 20.45 and from 16.64 to 19.03. Peak RSS rose from about 0.95 to
+2.6 GiB. The larger caches stayed out.
+
+On one thread with the larger tables and a 256-fold increase in the main
+session budget, the checker started 53 runs of declarations instead of 210.
+Fuel fell from 45.00 to 40.38 million. The pairs took 70.48 → 73.02 and
+72.88 → 73.65 seconds. Peak RSS rose from 654 to 1,735 MiB.
+
+### Full-file checks
+
+I reran the unmodified code on the complete Mathlib file, then the second-visit
+evaluation cache, then the baseline as NativeAOT with `OptimizationPreference=Speed`.
+All used eight workers, CPUs 0–7 and the same instruction-count procedure as
+above. Only the default instruction set built with NativeAOT. Selecting
+`IlcInstructionSet=native` failed in the SDK with `NotSupportedException: Vector256`.
+
+| Version | Instructions | CPU s | Elapsed s | Peak RSS MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Base | 1,245,727,062,303 | 473.63 | 85.00 | 4,845 |
+| Second-visit evaluation cache | 1,248,777,273,827 | 526.19 | 101.39 | 4,680 |
+| NativeAOT | 1,371,771,086,215 | 524.91 | 95.04 | 4,632 |
+
+### Delaying the arguments of neutral applications
+
+In a separate copy, I delayed open applications used as arguments. The first
+version missed two argument slices in the recursive recursor path. It rejected
+`Nat.succ_pred` and many declarations depending on it. With every path forcing
+its arguments as needed, the prefix was accepted, but fuel went from 47.5
+to 64.5 million. Delayed arguments meant some applications that used to
+intern to the same value now needed comparison. Two eight-worker timing
+pairs took 16.07 → 18.49 and 15.97 → 16.85 seconds. Dropped.
+
+### Other full runs
+
+The same eight-worker test with the adaptive policy applied to both
+inference and evaluation used 1,247,119,273,660 instructions. Combining
+inference and evaluation for some constant applications used
+1,233,959,607,215. The latter needed extra state to distinguish a
+checked type from a checked type with an evaluated argument list.
+Neither prefix result carried over as a convincing full-file gain.
+
+| Constant-headed application evaluation | Instructions | CPU s | Elapsed s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Base first | 1,245,727,062,303 | 473.63 | 85.00 | 4,961,140 |
+| Specialized first | 1,226,268,676,249 | 463.02 | 89.92 | 5,047,644 |
+| Specialized second | 1,237,010,623,654 | 450.21 | 79.93 | 5,039,048 |
+| Base second | 1,260,931,516,314 | 423.36 | 77.72 | 5,022,740 |
+
+A constant always evaluates to a neutral value before unfolding. This
+lets evaluation collect the arguments once, then overwrite each argument
+id with its value in the same stack buffer. The prototype used separate
+cases for one and two arguments. The larger path repeated the visit to
+the head on overflow of its stack buffer. Those measurements are for
+the prototype only. Combining this idea with storing a bound-variable
+index in the otherwise unused binder byte gave mixed results on 100k
+(14.33 → 15.57 and 17.12 → 16.27 seconds). I dropped that representation.
+
+A single-worker count on the prefix recorded 57,922,221 variable lookups,
+with 293,264,487 links followed through the persistent environment. There
+were 17,646,689 reads ending in a frame. Only 43,774,165 of the links were
+in walks whose environment ids were contiguous.
+
+The variable lookup cache keyed by environment and de Bruijn index, with
+the worker's session epoch, took 1,229,195,949,279 instructions. The two
+timing pairs on the prefix took 18.11 → 18.39 and 15.26 → 15.74 seconds.
+An earlier timing pair accidentally invoked the large-cache wrapper and
+was discarded. The second prototype of neutral application evaluation
+used a single loop for all arities and waited to visit the head until it
+knew the arguments would fit in the buffer. It took 1,221,069,115,989
+instructions. Moving the loop into the existing multi-argument evaluator
+took 19.69 → 21.28 and 16.35 → 17.04 seconds on the prefix.
+
+I also tried using the same universe parameter at each position in each
+ordinary declaration, as in the [Leck checker](https://github.com/Goldbach-Proofs/leck/blob/091210930832fdd5ee3df20ffb74b290037abb38/kernel/src/check/infer.rs).
+The experiment checked the original names and duplicates before admitting
+any result. Fuel on the prefix fell from 47.50 and 47.49 million to 45.91
+and 45.80 million. Elapsed times were 17.86 → 18.17 and 21.62 → 21.66 seconds.
+I left this out.
+
+A counter trial on the same prefix found a previously visited intermediate
+application with identical expression, environment, substitution and mode
+in 758,808 of 6,041,966 application inferences. Those prefixes covered
+2,028,266 of 21,058,635 argument positions. These observations alone
+would not establish visibility or valid universe parameters for reuse.
+
+### Scanning application records
+
+I measured an in-place reader against the default of seven decoders and
+one owner with eight checking threads in both cases. Two simultaneous
+pairs on the full file swapped the even and odd CPUs in 16–31, with
+a shared 16 GiB cgroup limit and swap disabled.
+
+| Load at start | Base → new read s | Base → new elapsed s | Base → new CPU s | Base → new peak KiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 40.83 | 19.9 → 29.0 | 89.28 → 103.69 | 498.65 → 514.46 | 5,007,980 → 5,018,904 |
+| 45.81 | 16.3 → 20.5 | 87.41 → 87.92 | 516.48 → 463.03 | 4,856,964 → 4,995,908 |
+
+In both pairs reading took longer. The first prototype, with vector
+decoding on parallel workers, used 1,239,369,929,081 instructions on
+the full file. That is within the observed variation of the base.
+
+The first word-based prototype shifted short numbers instead of masking
+the preceding bytes. It rejected the file at line 22. Restoring the
+fault in the shared scanner made the new width test read the indices
+(0, 0, 0) as (11, 0, 13). The fixed scanner matched an independent
+decimal and layout check on 568,280 cases both with and without
+hardware acceleration. These included corrupting each individual byte
+of four example buffers to each of the 256 possible byte values.
+
+In a second pair I measured just reading, with one decoder in each
+process, on the same sets of CPUs. A separate program read and printed
+the counts of declarations and terms. It issued no verdict. Both readers
+loaded 721,845 declarations and 107,037,712 terms. Times changed from
+29.07 to 24.60 seconds (load 54.73) and from 31.83 to 28.73 (load 50.46).
+This isolates the faster parsing from the cost of doing more work on the
+critical path when seven decoder threads are available.
+
+The previous reader with decoding ahead disabled and eight checking
+threads used 1,211,909,807,351 instructions in 103.10 seconds. The first
+in-place vector version used 1,195,810,723,373 and 1,190,934,304,631
+instructions in 86.21 and 101.78 seconds. For comparison, the old reader
+and checker on one worker throughout used 1,192,620,668,491 instructions
+in 434.48 seconds. Reducing checking concurrency has little to offer here.
+
+I kept the shared scanner and in-place loading for vector-capable bulk
+checks. Here are the full-file instruction counts on CPUs 0–7, including
+the reference measurements above. CPU seconds include system time.
+
+| Version | Instructions | CPU s | Elapsed s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Base first | 1,245,727,062,303 | 473.63 | 85.00 | 4,961,140 |
+| Shared scanner first | 1,207,075,371,458 | 482.61 | 95.88 | 4,988,336 |
+| Base second | 1,260,931,516,314 | 423.36 | 77.72 | 5,022,740 |
+| Shared scanner second | 1,194,176,127,890 | 472.59 | 105.19 | 4,997,884 |
+
+The two comparisons save 3.1% and 5.3% of instructions. The choice trades
+elapsed time for fewer retired instructions. A separate measurement of
+reading alone gives a similar difference. With parallel decoding the
+reader went from 144.70 to 123.98 billion instructions. With a single
+decoder it went from 114.45 to 95.96 billion. Switching from the old
+parallel reader to the new in-place one saves 48.74 billion in this test.
+
+All 278 archived exports matched the SHA-256 sums of Arena revision
+`62ad0696`. The exit codes, verdicts and counts of the shared scanner
+build agreed with both published and archived reports for all 270
+small inputs and eight libraries. All 30 corner cases completed. Under
+a 16 GiB cgroup limit with swap disabled the library suite peaked at
+4.8 GiB. Mathlib checked 714,712 declarations with four axioms and no
+failures. Init checked 57,938, matched 604 recursors exactly and three
+by definitional equality, and admitted all 24 built-ins.
+
+Each of the three profiles passed all 1,857 tests with warnings treated
+as errors. The suppression check passed.
+
+### Other argument trials on the prefix
+
+- Collecting argument ids while looking for already checked prefixes and
+  carrying bound-variable values over from inference gave 18.64 → 17.67 and
+  18.10 → 18.21 seconds. No consistent improvement.
+- Omitting open evaluation memoization for applications seen just once as
+  operands in the bulk loader gave 15.48 → 15.79 and 16.31 → 17.38 seconds.
+  Rejected.
+- Checking a lambda argument against the expected domain directly gave
+  23.79 → 20.19 and 24.38 → 23.37 seconds. This is a change in the order
+  of checking and would need separate evidence before adoption.
+- For a projection whose target unfolded immediately to a fully applied
+  constructor, I evaluated just the selected field. On the prefix the two
+  pairs took 21.81 → 21.58 and 16.47 → 16.33 seconds. On the full file the
+  experiment took 1,213,980,235,893 instructions. Its interaction with other
+  reductions of the target needs investigation.

@@ -7,6 +7,7 @@ using System.IO;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using System.Runtime.Intrinsics;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -66,8 +67,8 @@ public sealed class ExportReaderOptions
     /// <summary>
     /// Whether the lines are split and decoded on background threads ahead of the thread that
     /// enters them into the tables. The file that is read, and the error for a file that cannot
-    /// be, are the same either way. The driver sets it for a check on several threads; a check
-    /// on one thread reads on that thread alone.
+    /// be, are the same either way. The CLI can use spare checking threads for decoding
+    /// when the vectorized bulk reader is unavailable. A single worker reads on its own.
     /// </summary>
     public bool DecodeAhead { get; init; }
 
@@ -651,6 +652,61 @@ public sealed class ExportReader
         }
     }
 
+    // Three signed Int32 indices occupy at most 30 decimal digits. Starting at
+    // the first digit, their two separators and the closing "}\n" fit in 48 bytes.
+    // Bit i marks a non-digit at offset i. The subtraction wraps for bytes below '0'.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong NonDigits(ReadOnlySpan<byte> fields)
+    {
+        if (!Vector256.IsHardwareAccelerated) return 0;
+        var first = Vector256.Create(fields[..32]) - Vector256.Create((byte)'0');
+        var last = Vector128.Create(fields.Slice(32, 16)) - Vector128.Create((byte)'0');
+        uint low = Vector256.GreaterThan(first, Vector256.Create((byte)9)).ExtractMostSignificantBits();
+        uint high = Vector128.GreaterThan(last, Vector128.Create((byte)9)).ExtractMostSignificantBits();
+        return low | ((ulong)high << 32);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryReadAppIndex(ReadOnlySpan<byte> line, ulong nonDigits, ref int pos, out int value)
+    {
+        int count = BitOperations.TrailingZeroCount(nonDigits >> (pos - 14));
+        // Ten digits need an overflow check. Let the scalar parser handle that,
+        // empty fields, invalid leading zeroes and machines without vector support.
+        if (!Vector256.IsHardwareAccelerated || (uint)(count - 1) >= 9 || (line[pos] == '0' && count != 1))
+            return TryParsePlainIntAt(line, ref pos, out value);
+
+        // The prefix supplies the bytes before short numbers. Keep only the
+        // validated digits, right-aligned in decimal order. Each pair gives
+        // at most 99 and each group at most 9999, so lanes cannot carry.
+        int end = pos + count;
+        ulong word = BinaryPrimitives.ReadUInt64LittleEndian(line[(end - 8)..]);
+        int padding = 8 - Math.Min(count, 8);
+        ulong digits = word & (0x0F0F0F0F0F0F0F0FUL << (padding * 8));
+        ulong pairs = (digits * 10 + (digits >> 8)) & 0x00FF00FF00FF00FFUL;
+        ulong groups = (pairs * 100 + (pairs >> 16)) & 0x0000FFFF0000FFFFUL;
+        value = (int)(groups & 0xFFFF) * 10_000 + (int)(groups >> 32);
+        if (count == 9) value += (line[pos] - '0') * 100_000_000;
+        pos = end;
+        return true;
+    }
+
+    // Consume just the canonical record. The caller still checks the line limit,
+    // index order and references, or falls back to the full parser without advancing.
+    internal static bool TryScanApp(ReadOnlySpan<byte> line, out int arg, out int fn, out int ie, out int length)
+    {
+        arg = fn = ie = length = 0;
+        if (line.Length < 64 || !line.StartsWith("{\"app\":{\"arg\":"u8)) return false;
+        int pos = 14;
+        ulong nonDigits = NonDigits(line[pos..]);
+        if (!TryReadAppIndex(line, nonDigits, ref pos, out arg) || !line[pos..].StartsWith(",\"fn\":"u8)) return false;
+        pos += 6;
+        if (!TryReadAppIndex(line, nonDigits, ref pos, out fn) || !line[pos..].StartsWith("},\"ie\":"u8)) return false;
+        pos += 7;
+        if (!TryReadAppIndex(line, nonDigits, ref pos, out ie) || !line[pos..].StartsWith("}\n"u8)) return false;
+        length = pos + 1;
+        return true;
+    }
+
     // Little-endian 8-byte constants for `{"app":{"arg":` (14 bytes).
     private const ulong AppPrefixLo = 0x227B3A2270706122UL; // `"app":{"` at bytes 1..8
     private const ulong AppPrefixHi = 0x3A22677261227B3AUL; // `:{"arg":` at bytes 6..13
@@ -670,30 +726,8 @@ public sealed class ExportReader
         {
             case (byte)'a':
             {
-                if (BinaryPrimitives.ReadUInt64LittleEndian(span.Slice(1, 8)) != AppPrefixLo
-                    || BinaryPrimitives.ReadUInt64LittleEndian(span.Slice(6, 8)) != AppPrefixHi)
-                    return false;
-
-                int p = 14;
-                if (!TryParsePlainIntAt(span, ref p, out int arg)) return false;
-                if (p + 6 >= span.Length
-                    || span[p] != (byte)',' || span[p + 1] != (byte)'"' || span[p + 2] != (byte)'f'
-                    || span[p + 3] != (byte)'n' || span[p + 4] != (byte)'"' || span[p + 5] != (byte)':')
-                    return false;
-                p += 6;
-                if (!TryParsePlainIntAt(span, ref p, out int fn)) return false;
-                if (p + 7 >= span.Length
-                    || span[p] != (byte)'}' || span[p + 1] != (byte)',' || span[p + 2] != (byte)'"'
-                    || span[p + 3] != (byte)'i' || span[p + 4] != (byte)'e' || span[p + 5] != (byte)'"'
-                    || span[p + 6] != (byte)':')
-                    return false;
-                p += 7;
-                if (!TryParsePlainIntAt(span, ref p, out int ie)) return false;
-                if (p + 1 >= span.Length || span[p] != (byte)'}' || span[p + 1] != (byte)'\n')
-                    return false;
-
-                int lineLen = p + 1;
-                if (lineLen > maxLineBytes) return false;
+                if (!TryScanApp(span, out int arg, out int fn, out int ie, out int lineLen)
+                    || lineLen > maxLineBytes) return false;
 
                 int idCount = _exprIdentityCount;
                 if (_exprIdentityLocked || ie != idCount || (uint)fn >= (uint)idCount || (uint)arg >= (uint)idCount)
@@ -705,7 +739,7 @@ public sealed class ExportReader
 
                 _line++;
                 PlainRecords++;
-                pos = start + p + 2;
+                pos = start + lineLen + 1;
                 return true;
             }
 
@@ -1393,41 +1427,23 @@ public sealed class ExportReader
                             if (plain && data.Length - pos >= 64
                                 && data[pos] == (byte)'{' && data[pos + 1] == (byte)'"' && data[pos + 2] == (byte)'a')
                             {
-                                ReadOnlySpan<byte> remApp = data[pos..];
-                                if (BinaryPrimitives.ReadUInt64LittleEndian(remApp.Slice(1, 8)) == AppPrefixLo
-                                    && BinaryPrimitives.ReadUInt64LittleEndian(remApp.Slice(6, 8)) == AppPrefixHi)
+                                if (TryScanApp(data[pos..], out int arg, out int fn, out int ie, out int appLength)
+                                    && appLength <= maxLineBytes)
                                 {
-                                    int p = 14;
-                                    if (TryParsePlainIntAt(remApp, ref p, out int arg)
-                                        && p + 6 < remApp.Length
-                                        && remApp[p] == (byte)',' && remApp[p + 1] == (byte)'"' && remApp[p + 2] == (byte)'f'
-                                        && remApp[p + 3] == (byte)'n' && remApp[p + 4] == (byte)'"' && remApp[p + 5] == (byte)':'
-                                        && (p += 6) > 0
-                                        && TryParsePlainIntAt(remApp, ref p, out int fn)
-                                        && p + 7 < remApp.Length
-                                        && remApp[p] == (byte)'}' && remApp[p + 1] == (byte)',' && remApp[p + 2] == (byte)'"'
-                                        && remApp[p + 3] == (byte)'i' && remApp[p + 4] == (byte)'e' && remApp[p + 5] == (byte)'"'
-                                        && remApp[p + 6] == (byte)':'
-                                        && (p += 7) > 0
-                                        && TryParsePlainIntAt(remApp, ref p, out int ie)
-                                        && p + 1 < remApp.Length && remApp[p] == (byte)'}' && remApp[p + 1] == (byte)'\n'
-                                        && p + 1 <= maxLineBytes)
+                                    int idxFast = decoded.Count;
+                                    if (idxFast >= decoded.Lengths.Length) decoded.EnsureCapacity(idxFast + 1);
+                                    decoded.Lengths[idxFast] = appLength;
+                                    decoded.Records[idxFast] = new PlainRecord
                                     {
-                                        int idxFast = decoded.Count;
-                                        if (idxFast >= decoded.Lengths.Length) decoded.EnsureCapacity(idxFast + 1);
-                                        decoded.Lengths[idxFast] = p + 1;
-                                        decoded.Records[idxFast] = new PlainRecord
-                                        {
-                                            Kind = PlainKind.App,
-                                            Index = ie,
-                                            A = fn,
-                                            B = arg,
-                                        };
-                                        decoded.Payloads[idxFast] = null;
-                                        decoded.Count = idxFast + 1;
-                                        pos += p + 2;
-                                        continue;
-                                    }
+                                        Kind = PlainKind.App,
+                                        Index = ie,
+                                        A = fn,
+                                        B = arg,
+                                    };
+                                    decoded.Payloads[idxFast] = null;
+                                    decoded.Count = idxFast + 1;
+                                    pos += appLength + 1;
+                                    continue;
                                 }
                             }
 

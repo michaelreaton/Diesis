@@ -442,8 +442,9 @@ has not had an independent review.
 - Nothing here was run on the Arena's runner or in its build environment.
 - Checking is single-threaded unless `--jobs N` is given, and the whole export is held in memory.
   With `--jobs` only the accepted verdict comes from the threads; anything else is checked again
-  on one (docs/design.md, section 11). With `--jobs N` the other N - 1 threads decode the file in
-  pieces; entering the records into the tables is one thread's work either way.
+  on one (docs/design.md, section 11). With hardware-accelerated 256-bit vectors the default
+  bulk reader scans and enters records on one thread. Other parallel checks can use spare
+  threads for decoding. One thread enters all records in file order.
 - Windows and macOS: the code is portable and CI is configured for all three systems, but the
   results above are from Linux only.
 - `.olean` files are not read. The NuGet packages provide command-line tools. Library APIs may change.

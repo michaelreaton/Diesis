@@ -1129,10 +1129,11 @@ public static class CheckExport
                     RequireSequentialIndices = false,
                     TermTableSlots = TermTableSlotsForTesting,
 
-                    // A check on several threads has threads to spare while the file is
-                    // read; the check on one thread, the reference, reads on that thread.
-                    // One thread enters records into the tables; the remaining (jobs - 1) decode chunks.
-                    DecodeAhead = jobs > 1,
+                    // The vector scanner can enter bulk records directly without
+                    // building a queue of decoded copies. Keep parallel decoding
+                    // where we need the general reader or the scalar scanner.
+                    DecodeAhead = jobs > 1 && (internLoaded || resourceBudget is not null
+                        || !System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated),
                     DecodeWorkers = jobs > 1 ? Math.Max(1, jobs - 1) : 1,
                     InternLoadedNodes = internLoaded,
                 });

@@ -307,6 +307,65 @@ public sealed class FastReaderTests
     }
 
     [Fact]
+    public void Inline_applications_preserve_each_decimal_width_and_stop_before_the_next_record()
+    {
+        int[] indices = [0, 3, 98, 105, 4567, 65536, 123456, 7890123, 98765432, 123456789, 999999999, int.MaxValue];
+        foreach (int arg in indices)
+        foreach (int fn in indices)
+        foreach (int ie in indices)
+        {
+            string line = "{\"app\":{\"arg\":" + arg + ",\"fn\":" + fn + "},\"ie\":" + ie + "}";
+            byte[] buffer = Encoding.ASCII.GetBytes(line + "\n" + new string('9', 64));
+            Assert.True(ExportReader.TryScanApp(buffer, out int a, out int f, out int id, out int length));
+            Assert.Equal((arg, fn, ie, line.Length), (a, f, id, length));
+        }
+    }
+
+    [Fact]
+    public void Inline_applications_require_exact_delimiters_decimal_digits_and_newline()
+    {
+        const string line = "{\"app\":{\"arg\":123456789,\"fn\":98765432},\"ie\":2147483647}\n";
+        byte[] bytes = Encoding.ASCII.GetBytes(line.PadRight(64));
+        Assert.True(ExportReader.TryScanApp(bytes, out _, out _, out _, out _));
+        for (int i = 0; i < line.Length; i++)
+        {
+            byte original = bytes[i];
+            // Include high bytes with the same low nibble as a valid digit.
+            foreach (byte invalid in new byte[] { 0, (byte)' ', (byte)'/', (byte)':', (byte)(original | 128) })
+            {
+                if (invalid == original) continue;
+                bytes[i] = invalid;
+                Assert.False(ExportReader.TryScanApp(bytes, out _, out _, out _, out _));
+            }
+            bytes[i] = original;
+        }
+    }
+
+    [Theory]
+    [InlineData("00")]
+    [InlineData("01")]
+    [InlineData("02147483647")]
+    [InlineData("2147483648")]
+    [InlineData("4294967296")]
+    [InlineData("99999999999999999999")]
+    [InlineData("-1")]
+    [InlineData("")]
+    public void Invalid_indices_never_reach_the_inline_application_consumer(string bad)
+    {
+        const string valid = "123456789";
+        foreach (string line in new[]
+        {
+            "{\"app\":{\"arg\":" + bad + ",\"fn\":" + valid + "},\"ie\":" + valid + "}\n",
+            "{\"app\":{\"arg\":" + valid + ",\"fn\":" + bad + "},\"ie\":" + valid + "}\n",
+            "{\"app\":{\"arg\":" + valid + ",\"fn\":" + valid + "},\"ie\":" + bad + "}\n",
+        })
+        {
+            byte[] bytes = Encoding.ASCII.GetBytes(line.PadRight(64));
+            Assert.False(ExportReader.TryScanApp(bytes, out _, out _, out _, out _));
+        }
+    }
+
+    [Fact]
     public void Sequential_fast_path_and_parallel_chunk_decoder_match_general_json_reader()
     {
         // > 2 MiB so ReadDecodedParallel exercises multiple chunks across worker threads.
