@@ -6082,3 +6082,66 @@ elapsed time, less than the 3.0% spread between its reference runs.
 Neither layout consistently reduced peak RSS. I could not measure
 retired instructions. I kept the existing representation, which
 keeps immutable forall domains independent of the unfolding cache.
+
+### How many fields does a proof read?
+
+On full Mathlib at `fc52b85`, I counted distinct field selections per
+constructor value within each value store, at session resets and
+scratch compactions. Of 6,316,884 values with a successful projection,
+5,609,350 supplied just one distinct field. Altogether 8,305,973
+projections selected 7,215,592 distinct fields out of 18,990,604.
+
+I also recorded the call tree for ordinary application evaluation
+and replayed it off the checking path. The completed sessions covered
+171,102,342 of 171,601,078 misses. Removing parameter and unselected
+field subtrees of projected constructors on the constant fast path
+left 17,957,060 misses unreachable. Following each surviving cache
+hit back to the most recent miss returning that value reduced this to
+16,467,389. Retaining every argument when another call to `Whnf`
+also returned the constructor left 16,389,248 (9.58%). This estimates
+the opportunity. Different expressions can produce the same value,
+and the trace does not model all uses outside ordinary evaluation.
+The checker still performed every evaluation.
+
+I tried recognizing definitions of the form `fun x₀ … xₙ => xᵢ.field`
+at the point where reduction already unfolds them. The trial read
+the source argument directly, built a projection and applied any
+trailing arguments. It kept partial applications and opaque constants
+on the normal path. A second trial combined this with the earlier
+field selection through let bindings. Each worker remembered the
+decoded selector and the syntax of the requested field, checking the
+visible declaration or constructor and the arena epoch on reuse.
+The combined trial accepted con-leche in 18.63 seconds on eight CPUs.
+
+I separately counted 256,900,266 requests to intern applications.
+Only 6,887,323 extended an existing application. The prefix supplied
+26,655,182 of 897,259,479 argument positions. I tried an incremental
+CRC32C hash as in
+[Lean.jl](https://github.com/tani/Lean.jl/blob/3b04e6eb00129ae84e9868561b979ae11b3081d8/src/evaluate.jl).
+The trial hashed just the added arguments, compared both ranges
+exactly and copied them only on insertion.
+The trial also checked whether a value mentions locals only when
+inserting it. The next section measures that change separately.
+
+Each pair shared a 16 GiB limit with no swap. Each process used eight
+workers, swapping even and odd physical CPUs for the second pair.
+The combined trial and its repeat used CPUs 16–31. The other trials
+used 0–15. Some pairs overlapped on disjoint CPU sets.
+
+| Trial | Load | CPU s | Elapsed s | Peak RSS KiB | Read s | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Selector | 50.33 | 497.94 → 477.43 | 100.04 → 100.08 | 5,002,348 → 5,054,900 | 23.0 → 24.8 | 438.37 → 437.79 |
+| Selector | 52.86 | 500.46 → 490.83 | 96.66 → 96.45 | 4,986,684 → 5,032,304 | 21.8 → 22.6 | 438.18 → 438.07 |
+| Combined | 51.17 | 477.64 → 464.88 | 101.90 → 100.10 | 5,019,860 → 5,043,124 | 27.6 → 27.5 | 438.26 → 437.86 |
+| Combined | 52.96 | 509.29 → 475.97 | 102.82 → 97.98 | 5,013,188 → 5,046,088 | 24.1 → 23.9 | 438.03 → 437.77 |
+| Combined repeat | 44.69 | 469.60 → 455.51 | 97.40 → 94.17 | 4,998,696 → 5,051,052 | 27.9 → 26.5 | 438.04 → 437.82 |
+| Combined repeat | 46.74 | 460.28 → 462.42 | 86.96 → 88.26 | 5,077,724 → 5,017,088 | 19.2 → 19.4 | 438.20 → 438.04 |
+| CRC32C | 53.15 | 465.53 → 464.46 | 91.96 → 92.37 | 4,999,412 → 5,014,916 | 22.1 → 23.7 | 438.18 → 438.13 |
+| CRC32C | 49.98 | 455.43 → 458.02 | 87.05 → 87.99 | 5,031,160 → 5,036,956 | 19.5 → 20.1 | 438.27 → 438.41 |
+
+The combined trial cut ordinary application misses from 171,601,078
+to 156,593,154 in separate instrumented runs. It finished sooner in
+three of four pairs. Both elapsed and CPU time increased in the last
+pair. I left out the two new caches given that reversal and the
+absence of retired instruction counts. The selector alone made
+little difference to elapsed time. CRC32C took longer in both pairs.
