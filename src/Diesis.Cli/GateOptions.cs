@@ -140,6 +140,8 @@ public sealed class GateOptions
             }
         }
 
+        if (o.AllowedAxioms is not null && !o.AllTheorems && o.Targets.Count == 0)
+            return Fail(error, "--allow-axioms needs --target, --expect-kind, --expect-statement or --all-theorems");
         if (o.ManifestPath is not null && o.WriteManifestPath is not null)
             return Fail(error, "--manifest and --write-manifest cannot be combined: a manifest lists only what its own run checked");
         if (o.ManifestSha256 is not null && o.ManifestPath is null)

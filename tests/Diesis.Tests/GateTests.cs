@@ -262,6 +262,8 @@ public abstract class GateTestsBase(ValueKernelClassGuard guard) : DualKernelTes
         (int exit, string output, JsonElement report) = Gate(path, "--target", "t_choice", "--allow-axioms", Standard);
 
         Assert.Equal(1, exit);
+        Assert.Equal("kernel-rejected", report.GetProperty("reason").GetString());
+        Assert.Equal(KernelIdentity.Value, report.GetProperty("kernel").GetString());
         Assert.StartsWith("VERDICT   rejected", Cli.LastLine(output), StringComparison.Ordinal);
         Assert.Equal("rejected", report.GetProperty("verdict").GetString());
         Assert.False(report.GetProperty("policyJudged").GetBoolean());
@@ -286,6 +288,8 @@ public abstract class GateTestsBase(ValueKernelClassGuard guard) : DualKernelTes
         (int exit, string output, JsonElement report) = Gate(path, "--target", "t_propext", "--allow-axioms", Standard);
 
         Assert.Equal(1, exit);
+        Assert.Equal("malformed-export", report.GetProperty("reason").GetString());
+        Assert.Equal(KernelIdentity.Value, report.GetProperty("kernel").GetString());
         Assert.Contains("REJECTED  the export is not well formed", output, StringComparison.Ordinal);
         Assert.Equal("rejected", report.GetProperty("verdict").GetString());
         Assert.Equal(1, report.GetProperty("exitCode").GetInt32());
@@ -300,6 +304,33 @@ public abstract class GateTestsBase(ValueKernelClassGuard guard) : DualKernelTes
         Assert.Equal(0, exit);
         Assert.Equal("VERDICT   accepted: every declaration was checked", Cli.LastLine(output));
         Assert.DoesNotContain("Gate", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_axiom_allow_list_needs_a_target_selector()
+    {
+        (int exit, _, string error) = RunCli("--check-export", Fixture, "--allow-axioms", Standard);
+        Assert.Equal(64, exit);
+        Assert.Contains("--target", error, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void An_empty_theorem_selection_cannot_certify_an_export(bool headerOnly)
+    {
+        string path = Path.Combine(_dir, "prefix.ndjson");
+        var lines = File.ReadLines(Fixture).TakeWhile(l => !l.StartsWith("{\"thm\"", StringComparison.Ordinal));
+        File.WriteAllLines(path, headerOnly ? lines.Take(1) : lines);
+        (int exit, string output, JsonElement report) = Gate(path, "--all-theorems", "--allow-axioms", Standard);
+        Assert.Equal(3, exit);
+        Assert.Empty(report.GetProperty("targets").EnumerateArray());
+        Assert.Contains("no theorems", output, StringComparison.Ordinal);
+        Assert.Equal("policy-refused", report.GetProperty("reason").GetString());
+        Assert.Equal(3, Gate(path, "--all-theorems").Exit);
+        (int plainExit, _, JsonElement plain) = Gate(path);
+        Assert.Equal(0, plainExit);
+        Assert.False(plain.GetProperty("policyJudged").GetBoolean());
     }
 
     // ---- usage --------------------------------------------------------------------------------

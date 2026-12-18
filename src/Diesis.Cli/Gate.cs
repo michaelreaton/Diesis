@@ -239,9 +239,17 @@ internal sealed class Gate
                 else names.Add((text, null));
             }
             if (_options.AllTheorems)
+            {
+                bool foundTheorem = false;
                 foreach (ExportedDeclaration d in file.Declarations)
-                    if (d is ExportedTheorem thm && seen.Add(thm.Name.Value))
+                {
+                    if (d is not ExportedTheorem thm) continue;
+                    foundTheorem = true;
+                    if (seen.Add(thm.Name.Value))
                         names.Add((LeanName.Format(file.Names, thm.Name), thm.Name));
+                }
+                if (!foundTheorem) failures.Add("--all-theorems found no theorems in the export");
+            }
 
             foreach ((string text, NameId? maybeId) in names)
             {
@@ -401,6 +409,24 @@ internal sealed class Gate
         _ => "error",
     };
 
+    // Exit 1 and exit 3 each cover two outcomes. Only a completed check can
+    // reject a declaration or refuse a target after judging its policy.
+    private static void WriteHeader(Utf8JsonWriter w, int exit, bool judged, bool completed)
+    {
+        w.WriteString("schema", ReportSchema);
+        w.WriteString("verdict", VerdictText(exit));
+        w.WriteNumber("exitCode", exit);
+        w.WriteString("reason", exit switch
+        {
+            CheckExport.ExitRejected => completed ? "kernel-rejected" : "malformed-export",
+            CheckExport.ExitRefused => judged ? "policy-refused" : "manifest-refused",
+            CheckExport.ExitUsage => "usage",
+            _ => VerdictText(exit),
+        });
+        w.WriteBoolean("policyJudged", judged);
+        w.WriteString("kernel", KernelIdentity.Value);
+    }
+
     private void WriteJson(
         string path, int exit, ExportFile file, string exportSha,
         int checkedCount, int assumed, int failed, int declined, int notReached,
@@ -410,11 +436,7 @@ internal sealed class Gate
         using FileStream stream = File.Create(path);
         using var w = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true });
         w.WriteStartObject();
-        w.WriteString("schema", ReportSchema);
-        w.WriteString("verdict", VerdictText(exit));
-        w.WriteNumber("exitCode", exit);
-        w.WriteBoolean("policyJudged", judged);
-        w.WriteString("kernel", KernelIdentity.Value);
+        WriteHeader(w, exit, judged && _options.HasPolicy, completed: true);
         w.WriteString("fingerprintScheme", Fingerprinter.Scheme);
         w.WriteStartObject("export");
         w.WriteString("path", _exportPath);
@@ -511,10 +533,7 @@ internal sealed class Gate
         using (var w = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
         {
             w.WriteStartObject();
-            w.WriteString("schema", ReportSchema);
-            w.WriteString("verdict", VerdictText(exit));
-            w.WriteNumber("exitCode", exit);
-            w.WriteBoolean("policyJudged", false);
+            WriteHeader(w, exit, judged: false, completed: false);
             w.WriteStartArray("failures");
             w.WriteStringValue(reason);
             w.WriteEndArray();
