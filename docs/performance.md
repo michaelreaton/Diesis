@@ -5401,3 +5401,61 @@ on CPUs 16–31 and the second on 0–15, swapping CPUs for each repeat.
 
 Both trials accepted the prefix. Neither reduced elapsed time in
 both pairs, so I left them out.
+
+### How much can earlier argument comparisons save?
+
+On full Mathlib I grouped the domain checks in the constant application
+path of `InferApp` that uses a stack buffer. The counts start after the
+argument's type has been inferred. They include instantiating the domain
+when the initial structural comparison fails, then comparing the types.
+An ordinary miss is a miss in `EvalApp`. A reverse miss is an open
+application evaluated on a miss in `EvalRev`, where the arguments
+supply the bound variables directly.
+
+| Outcome or expected domain | Checks | Fuel | Ordinary misses | Reverse misses |
+| --- | ---: | ---: | ---: | ---: |
+| Initial structural match | 132,213,008 | 0 | 0 | 0 |
+| Same value after instantiation | 2,669,820 | 228,981 | 487,709 | 2,043,583 |
+| Bound variable | 1,551,173 | 42,873,840 | 14,521,154 | 65,332 |
+| Forall | 2,363,619 | 28,069,623 | 16,347,240 | 130,586 |
+| Constant application, same head value | 4,960,210 | 106,907,992 | 39,093,468 | 12,920,917 |
+| Other constant application | 7,934,597 | 39,421,645 | 12,182,346 | 6,695,425 |
+| Application of a bound variable | 227,211 | 4,942,610 | 3,326,749 | 283,605 |
+| Other | 5,000,921 | 23,199,594 | 26,923 | 125 |
+| Total | 156,920,559 | 245,644,285 | 85,985,589 | 22,139,573 |
+
+A second instrumented run tried two extra matches after a structural
+miss. It looked for a cached positive equality at a bound variable.
+It also matched a variable supplying a partial application against
+the head and leading arguments of a longer application. Both probes
+were diagnostic only. The checker still evaluated and compared the
+types normally.
+
+| Match | Cases | Fuel | Ordinary misses | Reverse misses |
+| --- | ---: | ---: | ---: | ---: |
+| Cached equality only | 2,882,848 | 875,482 | 1,739 | 2,863,754 |
+| Partial application only | 19,587 | 0 | 14 | 24,196 |
+| Both | 1,071 | 2,201 | 52 | 1,700 |
+| Neither | 21,808,122 | 244,775,799 | 86,007,530 | 19,256,255 |
+
+Together these probes covered just 1,805 ordinary misses and under
+0.4% of the fuel spent checking those domains. They reached about
+13% of the reverse misses there. Most reverse misses occurred
+elsewhere. In the first run, instantiating the resulting type after
+the arguments took 61,650,470 of the 83,644,879 reverse misses across
+the file. I left the structural comparison unchanged.
+
+I also tried reusing the argument buffer in `EvalRevAppMulti` for
+the values in that order. A second version additionally read bound
+variables directly from the argument span and dispatched constants
+directly to `EvalConst`, preserving the traversal count in both cases.
+Each trial used two pairs on the 100,000 declaration prefix with eight
+workers on even and odd CPUs in 16–31, a shared 16 GiB limit and no
+swap. The second pair exchanged CPUs.
+
+| Trial | Elapsed s, first | Elapsed s, swapped | CPU s, first | CPU s, swapped |
+| --- | ---: | ---: | ---: | ---: |
+| Reuse the buffer | 16.56 → 17.16 | 16.35 → 16.31 | 67.50 → 68.89 | 64.99 → 65.99 |
+| Also read variables and constants directly | 16.77 → 16.82 | 15.14 → 15.73 | 59.56 → 58.75 | 63.40 → 64.30 |
+
+All runs accepted the prefix. I dropped both changes.
