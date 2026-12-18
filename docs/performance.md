@@ -5379,3 +5379,25 @@ selector and with explicit projections. Both tests failed under each
 of four separate faults in the prototype. The faults selected the
 wrong row, selected the wrong column, read the wrong local and
 unfolded an opaque constant.
+
+### Reusing the insertion position after a cache miss
+
+I tried carrying the first empty slot and table mask from a failed
+open evaluation or checked inference lookup to the write. Nested
+calls can grow the table or occupy the slot. If the mask changed,
+the write recomputed the hash. Otherwise it resumed probing at
+the saved slot, checking occupancy and all key fields as usual.
+
+In a separate trial I dispatched applications directly from `Eval`
+and entered the stack-checked evaluation path only after a cache
+miss. Both trials used the 100,000 declaration prefix with eight
+workers, a shared 16 GiB per pair and no swap. The first trial ran
+on CPUs 16–31 and the second on 0–15, swapping CPUs for each repeat.
+
+| Trial | Elapsed s, first | Elapsed s, swapped | CPU s, first | CPU s, swapped |
+| --- | ---: | ---: | ---: | ---: |
+| Saved slot | 16.56 → 17.00 | 16.94 → 16.44 | 66.28 → 70.20 | 71.90 → 66.27 |
+| Direct application lookup | 17.37 → 17.50 | 15.03 → 15.22 | 67.65 → 63.60 | 61.27 → 61.07 |
+
+Both trials accepted the prefix. Neither reduced elapsed time in
+both pairs, so I left them out.
