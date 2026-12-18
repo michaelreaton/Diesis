@@ -73,6 +73,93 @@ public abstract class StructureEtaTestsBase(ValueKernelClassGuard guard) : DualK
         Assert.Equal(f.Tc.Whnf(recursorApp), reference.Whnf(recursorApp));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Constant_structure_minor_does_not_force_the_major(bool proof)
+    {
+        var f = NewFixture();
+        ExprArena a = f.Arena;
+        TestBuiltins.Reserve(f.Names, a, f.Tc).AddNat();
+        ExprId prop = a.Sort(LevelArena.Zero);
+        ExprId field = f.Axiom("D", proof ? prop : f.Type0);
+        ExprId pair = f.C("Pair");
+        NameId recName = f.Sub("Pair", "rec");
+        f.Tc.AddInductive(new InductiveDecl(f.N("Pair"), [], proof ? prop : f.Type0, 0, 0,
+            [new ConstructorDecl(f.Sub("Pair", "mk"), f.Arrow(field, f.Arrow(field, pair)))]), recName);
+        ExprId seed = f.Axiom("seed", pair);
+        ExprId nat = f.C("Nat");
+        LevelId one = f.Levels.Literal(1);
+        ExprId Lam(ExprId type, ExprId body) => a.Lam(f.N("_"), type, body);
+        ExprId App(ExprId fn, params ExprId[] args)
+        {
+            foreach (ExprId arg in args) fn = a.App(fn, arg);
+            return fn;
+        }
+
+        // The major has a type immediately, but exposing its head costs a million iota steps.
+        ExprId slow = App(a.Const(f.Sub("Nat", "rec"), [proof ? LevelArena.Zero : one]),
+            Lam(nat, pair), seed, Lam(nat, Lam(pair, a.BVar(0))), a.NatLit(1_000_000UL));
+        ExprId id = Lam(nat, a.BVar(0));
+        ExprId rec = a.Const(recName, [one]);
+        ExprId term = App(rec, Lam(pair, f.Arrow(nat, nat)), Lam(field, Lam(field, id)), slow, a.NatLit(7));
+        f.Tc.ResetFuel(200_000);
+        Assert.Equal(nat, f.Tc.Infer(term));
+        Assert.Equal(a.NatLit(7), f.Tc.Whnf(term));
+        Assert.True(f.Tc.TryIota(term, out ExprId reduct));
+        Assert.Equal(a.App(id, a.NatLit(7)), reduct);
+        var reference = new RefChecker(f.Env, a, f.Tc);
+        reference.ResetFuel();
+        Assert.Equal(a.NatLit(7), reference.Whnf(term));
+
+        // Reduction may discard a well-typed major. Admission must still check its type.
+        ExprId bad = App(rec, Lam(pair, nat), Lam(field, Lam(field, a.NatLit(7))), a.NatLit(0));
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N("bad"), [], nat, bad));
+    }
+
+    [Fact]
+    public void A_proof_hiding_data_cannot_use_the_constant_minor_rule()
+    {
+        var f = NewFixture();
+        ExprArena a = f.Arena;
+        ExprId prop = a.Sort(LevelArena.Zero);
+        ExprId data = f.Axiom("D", f.Type0);
+        ExprId hidden = f.C("Hidden");
+        NameId recName = f.Sub("Hidden", "rec");
+        f.Tc.AddInductive(new InductiveDecl(f.N("Hidden"), [], prop, 0, 0,
+            [new ConstructorDecl(f.Sub("Hidden", "mk"), f.Arrow(data, hidden))]), recName);
+        ExprId h = f.Axiom("h", hidden);
+        ExprId p = f.Axiom("P", prop);
+        ExprId proof = f.Axiom("p", p);
+        ExprId motive = a.Lam(f.N("_"), hidden, p);
+        ExprId minor = a.Lam(f.N("_"), data, proof);
+        ExprId term = a.App(a.App(a.App(f.C(recName), motive), minor), h);
+        Assert.Equal(p, f.Tc.Whnf(f.Tc.Infer(term)));
+        Assert.False(f.Tc.TryIota(term, out _));
+        Assert.Equal(term, f.Tc.Whnf(term));
+    }
+
+    [Fact]
+    public void A_minor_using_a_field_under_a_binder_keeps_the_field()
+    {
+        var f = NewFixture();
+        ExprArena a = f.Arena;
+        ExprId data = f.Axiom("D", f.Type0);
+        ExprId box = f.C("Box");
+        NameId recName = f.Sub("Box", "rec");
+        f.Tc.AddInductive(new InductiveDecl(f.N("Box"), [], f.Type0, 0, 0,
+            [new ConstructorDecl(f.Sub("Box", "mk"), f.Arrow(data, box))]), recName);
+        ExprId x = f.Axiom("x", box);
+        ExprId y = f.Axiom("y", data);
+        ExprId rec = a.Const(recName, [f.Levels.Literal(1)]);
+        ExprId motive = a.Lam(f.N("_"), box, f.Arrow(data, data));
+        ExprId minor = a.Lam(f.N("d"), data, a.Lam(f.N("_"), data, a.BVar(1)));
+        ExprId term = a.App(a.App(a.App(a.App(rec, motive), minor), x), y);
+        Assert.Equal(data, f.Tc.Whnf(f.Tc.Infer(term)));
+        Assert.Equal(a.Proj(f.N("Box"), 0, x), f.Tc.Whnf(term));
+    }
+
     [Fact]
     public void Recursive_singleton_inductive_keeps_projections_without_eta()
     {

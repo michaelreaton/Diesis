@@ -418,6 +418,13 @@ public sealed partial class TypeChecker
         if (FindConstant(rec.Name) is not { } recInfo || _a.ConstLevels(head).Length != recInfo.LevelParams.Length)
             return false;
 
+        if (rec.ConstantMinorArity != 0
+            && rec.TryConstantMinor(_a, args[rec.MajorPosition - 1], out ExprId bodyResult))
+        {
+            result = Apply(bodyResult, in args, rec.Arity, args.Count - rec.Arity);
+            return true;
+        }
+
         ExprId major = args[rec.MajorPosition];
 
         // K first, and on the major premise as it stands. For a type such as Eq there is one
@@ -1738,6 +1745,10 @@ public sealed partial class TypeChecker
                  && decl.Ctors.Length == 1
                  && ctorFieldBinders[0].Count == 0)
         {
+            // For a possible proposition without indices, large elimination guarantees
+            // that every field is a proof. In particular this excludes Exists.
+            ConstantMinorArity = largeElim && !isRec && nIndices == 0 && decl.Ctors.Length == 1
+                ? ctorFieldBinders[0].Count : 0,
             RuleRightHandSides = rules,
         };
 
