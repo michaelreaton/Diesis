@@ -1187,11 +1187,17 @@ Recursors are named by the caller. The driver uses `<Type>.rec` for declared typ
 file order. The reader accepts `lean4export` format `3.1.0` only. The checking driver also
 requires a single leading header matching the [build profile](lean-versions.md).
 The diagnostic `--show` can inspect other toolchains without checking declarations.
-It decodes compact application records with three plain decimal indices directly from UTF-8. Records in other layouts go through
-`Utf8JsonReader`. Both paths resolve references and check the table index before defining it.
-A check on several threads splits the lines and reads those indices on a second thread, ahead of
-the thread that defines them ([section 11](#11-checking-on-several-threads)); what is defined, and
-what is refused, is the same.
+The reader decodes common records in the writer's exact layout directly from UTF-8.
+These include applications, names, binders and constants. When decoding ahead,
+workers can extract indices without reading the tables. The thread that owns the tables
+resolves references in file order ([section 11](#11-checking-on-several-threads)).
+
+Only that thread decodes declarations. It recognizes a compact theorem or safe definition
+with one entry in `all`. A definition must have an `abbrev` hint or a regular height
+that fits a nonnegative Int32. It counts the level parameters and checks that each name
+exists before allocating the array. It resolves the member of `all` independently of
+`name`, just as the general reader does. It appends a declaration only after matching the
+whole line and resolving every reference. Other layouts go through `Utf8JsonReader`.
 The reader rejects unknown properties, references to indices that are not yet defined, and
 declarations marked `unsafe` or `partial`. Table indices need not be consecutive.
 
@@ -1902,8 +1908,8 @@ the two figures were 2.2% and 1.5%.
 **Reading on two threads.** With decoding ahead and one decoder the reader splits the file into
 lines and reads the numbers out of them on a second thread (`ExportReaderOptions.DecodeAhead`,
 `ExportReader.DecodeLines`), ahead of the thread that enters them into the tables. That part
-is about two fifths of the time reading takes and needs none of the tables: the direct readers
-of [section 5](#5-the-driver) read a line and nothing else. The entering thread does what it
+is about two fifths of the time reading takes and needs none of the tables. The decoder
+leaves declaration lines intact for the entering thread. The entering thread does what it
 does on one thread with what comes out: every line in file order, counted, the term table
 sized, the budget asked, the record entered, all by the same code. So the file that is read is
 the same id for id, and a file that is refused is refused at the same line with the same error.

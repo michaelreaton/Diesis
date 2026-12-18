@@ -4971,3 +4971,54 @@ and reported counts matched that revision's exports and Diesis reports.
 All eight libraries passed under a 16 GiB limit with swap disabled.
 Each Lean profile passed all 1,871 tests. The four test classes changed
 in this series also passed separately with read-only source files.
+
+### Read the writer's common theorem and definition records directly
+
+On the full Mathlib export the general JSON parser handled a large
+part of the input that remained after scanning applications. I added
+a direct reader for the layouts described in [design §5](design.md#5-the-driver).
+A counting build parsed every recognized declaration again with the
+general reader and compared every field. All 524,565 theorems and
+181,921 definitions matched. The same comparison on three example
+records with sparse indices, truncations, single-byte substitutions,
+insertions and deletions gave 388 matching declarations, 411 matching
+errors and 155,977 fallbacks. No fallback appended a declaration.
+
+I measured the reader in isolation, including startup. Both builds
+loaded 721,845 declarations and 107,037,712 terms without checking
+them. On CPUs 0–7 the reference took 90.50 and 91.88 billion
+instructions. Collecting parameter indices in a scratch list took
+80.88 billion. Counting and rescanning them took 81.31 billion.
+The version kept checks that the names exist before allocating
+the final array. It took 80.42 and 80.67 billion, 11.7% fewer on
+average than the reference.
+
+Two simultaneous reader pairs swapped even and odd CPUs in 16–31,
+with a shared 16 GiB memory limit and no swap. At loads 66 and 72,
+elapsed seconds went from 28.36 to 27.15 and 22.65 to 21.80. CPU
+seconds went from 31.88 to 29.36 and 27.25 to 23.98.
+
+Here are the full checks on eight workers on CPUs 0–7, in run order.
+
+| Build | Retired instructions | CPU s | Elapsed s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Reference | 1,139,105,590,160 | 516.73 | 104.19 | 4,980,544 |
+| Direct | 1,135,750,819,951 | 543.31 | 123.63 | 4,962,300 |
+| Direct | 1,132,357,862,611 | 472.02 | 97.29 | 5,027,908 |
+| Reference | 1,148,573,783,422 | 462.23 | 98.30 | 4,978,020 |
+
+The full-run means differ by 0.86%, about the spread between reference
+runs. The evidence for the saving comes from the isolated reader.
+Full-run elapsed times are inconclusive.
+
+I also tried decoding all three application indices together with AVX2
+when they fit in eight digits each. That covered 85,855,325 of 91,561,354
+applications. Isolated read times fell from 29.54 to 26.35 and 26.62
+to 23.99 seconds, but the instruction totals of 91.76 and 91.23 billion
+were within the reference spread. I left this variant out.
+
+All 278 input hashes, verdicts and reported counts matched the published
+Diesis results at Arena revision `c0f29fcd`. The eight libraries passed
+under a 16 GiB limit with no swap, peaking at 4.7 GiB. All three Lean
+profiles passed 1,873 tests each with read-only source files, zero
+build warnings and a clean suppression check.

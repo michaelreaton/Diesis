@@ -58,8 +58,8 @@ public sealed class ExportReaderOptions
     internal int? TermTableSlots { get; init; }
 
     /// <summary>
-    /// Whether the six most common records are read directly from their bytes when a line has
-    /// exactly the writer's layout (<c>ExportReader.TryReadPlain</c>). Tests turn it off to
+    /// Whether common records are read directly from their bytes when a line has
+    /// exactly the writer's layout. Tests turn it off to
     /// read the same file through the general reader alone and compare.
     /// </summary>
     internal bool ReadPlainRecords { get; init; } = true;
@@ -1563,6 +1563,12 @@ public sealed class ExportReader
             return;
         }
 
+        if (_options.ReadPlainRecords && TryReadPlainDeclaration(line))
+        {
+            PlainRecords++;
+            return;
+        }
+
         var r = new Utf8JsonReader(line, isFinalBlock: true, state: default);
 
         if (!r.Read() || r.TokenType != JsonTokenType.StartObject)
@@ -1628,7 +1634,7 @@ public sealed class ExportReader
 
     private readonly List<int> _plainLevels = [];
 
-    /// <summary>How many lines <see cref="TryReadPlain"/> read, for tests of its coverage.</summary>
+    /// <summary>How many lines the direct readers took, for tests of their coverage.</summary>
     internal long PlainRecords { get; private set; }
 
     /// <summary>How many lines were read, empty ones included.</summary>
@@ -2398,6 +2404,69 @@ public sealed class ExportReader
     }
 
     // ---- declarations ----------------------------------------------------
+
+    // Recognize a whole line before resolving references. On a different layout
+    // the JSON reader owns error priority, including malformed and ambiguous records.
+    private bool TryReadPlainDeclaration(ReadOnlySpan<byte> line)
+    {
+        bool theorem = line.StartsWith("{\"thm\":{\"all\":["u8);
+        if (!TryReadIndex(ref line, theorem ? "{\"thm\":{\"all\":["u8 : "{\"def\":{\"all\":["u8, out int member)
+            || !Consume(ref line, "]"u8))
+            return false;
+
+        ReducibilityHint hint = ReducibilityHint.Opaque;
+        if (!theorem)
+        {
+            if (Consume(ref line, ",\"hints\":\"abbrev\""u8))
+                hint = ReducibilityHint.Abbrev;
+            else if (TryReadIndex(ref line, ",\"hints\":{\"regular\":"u8, out int height) && Consume(ref line, "}"u8))
+                hint = ReducibilityHint.Regular((uint)height);
+            else
+                return false;
+        }
+
+        if (!Consume(ref line, ",\"levelParams\":["u8)) return false;
+        ReadOnlySpan<byte> indices = line;
+        int count = 0;
+        if (!line.StartsWith("]"u8))
+        {
+            do
+            {
+                if (!TryReadIndex(ref line, default, out int index) || !_nameTable.IsDefined(index))
+                    return false;
+                count++;
+            }
+            while (Consume(ref line, ","u8));
+        }
+
+        if (!TryReadIndex(ref line, "],\"name\":"u8, out int name)
+            || !TryReadIndex(ref line, theorem ? ",\"type\":"u8 : ",\"safety\":\"safe\",\"type\":"u8, out int type)
+            || !TryReadIndex(ref line, ",\"value\":"u8, out int value)
+            || !line.SequenceEqual("}}"u8))
+            return false;
+
+        NameId[] all = [ResolveName(member)];
+        NameId[] parameters = count == 0 ? [] : new NameId[count];
+        for (int i = 0; i < count; i++)
+        {
+            if (!TryReadIndex(ref indices, i == 0 ? default : ","u8, out int index)) return false;
+            parameters[i] = ResolveName(index);
+        }
+        NameId n = ResolveName(name);
+        ExprId t = ResolveExpr(type);
+        ExprId v = ResolveExpr(value);
+        _decls.Add(theorem
+            ? new ExportedTheorem(n, parameters, t, v, all)
+            : new ExportedDefinition(n, parameters, t, v, hint, DefinitionSafety.Safe, all));
+        return true;
+
+        static bool Consume(ref ReadOnlySpan<byte> rest, ReadOnlySpan<byte> prefix)
+        {
+            if (!rest.StartsWith(prefix)) return false;
+            rest = rest[prefix.Length..];
+            return true;
+        }
+    }
 
     private void ReadDeclaration(ref Utf8JsonReader r, string discriminator)
     {
