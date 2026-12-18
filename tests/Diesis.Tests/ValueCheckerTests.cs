@@ -120,6 +120,53 @@ public sealed class ValueCheckerTests
             f.Arrow(box, predicate), a.App(f.C("get"), f.C("p")));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Nested_projections_preserve_the_field_path_through_a_let(bool useSelector)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        ExprId pair = f.C("Pair");
+        ExprId box = f.C("Box");
+        f.Tc.AddInductive(new InductiveDecl(f.N("Pair"), [], f.Type0, 0, 0,
+            [new ConstructorDecl(f.N("pair"), f.Arrow(f.Prop, f.Arrow(f.Prop, pair)))]), f.N("pairRec"));
+        f.Tc.AddInductive(new InductiveDecl(f.N("Box"), [], f.Type0, 0, 0,
+            [new ConstructorDecl(f.N("box"), f.Arrow(pair, f.Arrow(pair, box)))]), f.N("boxRec"));
+        foreach (string name in new[] { "X", "Y", "Z" })
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("hx"), [], f.C("X"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("hy"), [], f.C("Y"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("hz"), [], f.C("Z"), null);
+
+        // The second row uses the let-bound x in its first column and y in its second.
+        ExprId Two(string name, ExprId left, ExprId right) => a.App(a.App(f.C(name), left), right);
+        ExprId rows = Two("box", Two("pair", f.C("Z"), f.C("Z")), Two("pair", a.BVar(0), a.BVar(1)));
+        ExprId body = a.Lam(f.N("x"), f.Prop, a.Lam(f.N("y"), f.Prop,
+            a.Let(f.N("selected"), f.Prop, a.BVar(1), rows)));
+        ExprId type = f.Arrow(f.Prop, f.Arrow(f.Prop, box));
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("build"), [], type, body);
+        f.Tc.AddDeclaration(ConstantKind.Opaque, f.N("hidden"), [], type, body);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("second"), [], f.Arrow(box, pair),
+            a.Lam(f.N("b"), box, a.Proj(f.N("Box"), 1, a.BVar(0))));
+
+        ExprId Goal(string maker, ExprId other)
+        {
+            ExprId outer = Two(maker, f.C("X"), other);
+            ExprId row = useSelector ? a.App(f.C("second"), outer) : a.Proj(f.N("Box"), 1, outer);
+            return a.Proj(f.N("Pair"), 0, row);
+        }
+
+        ExprId goal = Goal("build", f.C("Y"));
+        void Prove(string name, ExprId target, string proof) =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N(name), [], target, f.C(proof));
+        Prove("ok", goal, "hx");
+        Assert.Throws<TypeCheckException>(() => Prove("wrongColumn", goal, "hy"));
+        Assert.Throws<TypeCheckException>(() => Prove("wrongRow", goal, "hz"));
+        Assert.Throws<TypeCheckException>(() => Prove("opaque", Goal("hidden", f.C("Y")), "hx"));
+        Assert.Throws<TypeCheckException>(() => Prove("illTyped", Goal("build", f.C("hx")), "hx"));
+    }
+
     [Fact]
     public void Nonproof_classification_follows_the_entire_constant_function_type()
     {

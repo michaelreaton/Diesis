@@ -5310,3 +5310,72 @@ Arena leader.
 I left all of these trials out. Hardware instruction counts were
 unavailable for this batch, and no full-file timing gain exceeded
 the spread between the corresponding reference runs.
+
+### Following a sequence of field selections
+
+At `3f86556` I counted the work done to expose the target of a
+projection on full Mathlib. For nested calls the outermost one gets
+all the work. The counts stop before reducing the selected field.
+The three rows after the first cover full reduction only.
+
+| Target reduction | Calls | Application cache misses | Unfoldings |
+| --- | ---: | ---: | ---: |
+| Cheap | 5,847,749 | 717,783 | 14,494 |
+| No constructor field found | 802,087 | 2,573,145 | 1,485,982 |
+| Field found, target already reduced | 796,775 | 0 | 0 |
+| Field found, target needed reduction | 3,637,439 | 38,257,295 | 9,135,333 |
+
+The last row accounts for 22% of the 171,666,659 ordinary application
+misses. I tried following successive projections back to the expression
+that constructs the record, then evaluating only the field in demand.
+I restricted this to full reduction outside scratch and direct
+evaluation, when the target lacked a cached weak head normal form.
+The trial recognized explicit projections and visible definitions
+whose body projects from one of their arguments. It checked the
+constructor's family, arity and field index at each step. Any remaining
+projections went back on the result in their original order.
+
+The first trial evaluated the selected expression directly against the
+arguments. On full Mathlib it found a field in 3,586,235 of 7,870,319
+attempts, made 996,914 additional selections and left at least one
+projection on 720,447 results. It also accepted all 36,275 declarations
+of con-leche with one worker under the same 23,068,981-step diagnostic
+budget used for the earlier eager trial.
+
+A second trial materialized the ordinary evaluation environment and
+followed leading let bindings too. It found a field 4,494,410 times
+and made 1,517,849 additional selections. Separate instrumented
+replays of the reference and this trial gave the following counts.
+Work distribution across eight workers varies slightly between runs.
+
+| Operation | Reference | With let bindings |
+| --- | ---: | ---: |
+| Ordinary application misses | 171,743,437 | 156,887,329 |
+| Open applications missed in reverse evaluation | 83,647,080 | 83,594,967 |
+| Compound evaluations | 392,992,812 | 373,181,025 |
+| Unfoldings | 26,365,675 | 21,501,077 |
+
+Each uninstrumented pair ran on even and odd CPUs 16–31 with eight
+workers per process, a shared 16 GiB limit and no swap. The second
+pair exchanged CPUs. On the first 100,000 declarations the first
+trial took 16.23 and 15.63 seconds against 17.03 and 15.71. A separate
+trial borrowed the immutable slice of application arguments directly
+in `ApplySpineFromPool` to avoid copying them. It took 18.77 and
+20.88 seconds against 18.09 and 20.94. I dropped that change.
+
+| Full Mathlib | Load | Elapsed s | CPU s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Direct | 43.39 | 97.40 → 95.75 | 499.76 → 489.72 | 4,967,800 → 4,993,188 |
+| Direct | 58.70 | 98.63 → 95.70 | 476.86 → 461.17 | 5,039,076 → 4,998,320 |
+| With lets | 59.22 | 99.95 → 97.86 | 512.55 → 496.53 | 5,002,284 → 5,100,428 |
+| With lets | 71.84 | 101.23 → 99.31 | 501.66 → 491.96 | 5,016,916 → 5,051,832 |
+
+The second trial matched the published exit statuses, verdicts and
+declaration counts on all 278 inputs after checking their SHA-256
+digests. Both versions saved about 2% elapsed time. Without retired
+instruction measurements I left both shortcuts out of the kernel.
+I kept tests for nested projections through a let, both with a named
+selector and with explicit projections. Both tests failed under each
+of four separate faults in the prototype. The faults selected the
+wrong row, selected the wrong column, read the wrong local and
+unfolded an opaque constant.
