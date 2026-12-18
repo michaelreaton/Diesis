@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/bench/">
+    <Project Path="bench/Diesis.Bench/Diesis.Bench.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Diesis.Cli/Diesis.Cli.csproj" />
+    <Project Path="src/Diesis.Core/Diesis.Core.csproj" />
+    <Project Path="src/Diesis.Load/Diesis.Load.csproj" />
+    <Project Path="src/Diesis.Ref/Diesis.Ref.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Diesis.Tests/Diesis.Tests.csproj" />
+  </Folder>
+</Solution>

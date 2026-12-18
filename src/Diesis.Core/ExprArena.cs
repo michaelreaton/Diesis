@@ -1,0 +1,2287 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+
+namespace Diesis;
+
+public enum LiteralKind : byte
+{
+    Nat = 0,
+    Str = 1,
+}
+
+/// <summary>
+/// A literal, held in a side table because <see cref="BigInteger"/> and <see cref="string"/>
+/// are managed references and may never appear inside a <see cref="Node"/>.
+/// </summary>
+/// <remarks>
+/// The hybrid representation is deliberate: nearly every Nat literal in real proofs fits in
+/// a machine word, so the <see cref="BigInteger"/> path stays out of the hot loop and out of
+/// most runs entirely.
+/// </remarks>
+public readonly struct LiteralValue
+{
+    public LiteralKind Kind { get; }
+
+    public bool IsBig { get; }
+
+    public ulong Small { get; }
+
+    public BigInteger Big { get; }
+
+    public string? Str { get; }
+
+    private LiteralValue(LiteralKind kind, bool isBig, ulong small, BigInteger big, string? str)
+    {
+        Kind = kind;
+        IsBig = isBig;
+        Small = small;
+        Big = big;
+        Str = str;
+    }
+
+    public static LiteralValue Nat(ulong v) => new(LiteralKind.Nat, false, v, default, null);
+
+    public static LiteralValue Nat(BigInteger v)
+    {
+        if (v.Sign < 0) throw new ArgumentOutOfRangeException(nameof(v), "Nat literals are non-negative.");
+        return v <= ulong.MaxValue
+            ? new LiteralValue(LiteralKind.Nat, false, (ulong)v, default, null)
+            : new LiteralValue(LiteralKind.Nat, true, 0, v, null);
+    }
+
+    public static LiteralValue OfString(string s)
+    {
+        ArgumentNullException.ThrowIfNull(s);
+        return new LiteralValue(LiteralKind.Str, false, 0, default, s);
+    }
+
+    public BigInteger AsBigInteger() => IsBig ? Big : Small;
+}
+
+/// <summary>
+/// Deterministic accounting for the arena's retained backing storage.
+/// </summary>
+/// <remarks>
+/// Array bytes are exact. Dictionary fields use a stable entry-and-bucket estimate because the
+/// runtime does not expose a generic dictionary's private entry layout; the estimate is reported
+/// separately from the exact node, side-array, and intern-slot counts so it is never mistaken for
+/// a process working-set measurement.
+/// </remarks>
+public readonly record struct ArenaRetention(
+    long NodeBlockBytes,
+    long MaxFVarBlockBytes,
+    long InternSlotBytes,
+    long NodeBlockDirectoryBytes,
+    long MaxFVarBlockDirectoryBytes,
+    long BinderNameDictionaryBytes,
+    long LevelSideTableBytes,
+    long LiteralSideTableBytes,
+    long RollbackMetadataBytes,
+    long SpareBlockBytes)
+{
+    /// <summary>Sum of the exact array bytes and deterministic dictionary estimates.</summary>
+    public long TrackedBytes => checked(
+        NodeBlockBytes
+        + MaxFVarBlockBytes
+        + InternSlotBytes
+        + NodeBlockDirectoryBytes
+        + MaxFVarBlockDirectoryBytes
+        + BinderNameDictionaryBytes
+        + LevelSideTableBytes
+        + LiteralSideTableBytes
+        + RollbackMetadataBytes
+        + SpareBlockBytes);
+}
+
+/// <summary>
+/// Raised when the term arena cannot hold another distinct term or universe list, because a
+/// structure in it has reached a bound of the runtime.
+/// </summary>
+/// <remarks>
+/// A <see cref="BudgetExceededException"/>, so a declaration that meets it is declined, never
+/// rejected: running out of room says nothing about whether the declaration is valid. It is
+/// raised before anything is added, so the arena is left as it was.
+/// </remarks>
+public sealed class ArenaCapacityException(string message, long currentBytes, long limitBytes)
+    : BudgetExceededException(message)
+{
+    /// <summary>The bytes of the structure that is full.</summary>
+    public long CurrentBytes { get; } = currentBytes;
+
+    /// <summary>The bytes that structure has at the runtime's bound.</summary>
+    public long LimitBytes { get; } = limitBytes;
+}
+
+/// <summary>
+/// Hash-consed term storage: a chunked arena of 20-byte pointer-free nodes addressed by
+/// <see cref="ExprId"/>.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Chunked rather than one array because Mathlib's expression table reaches ~10^8 entries,
+/// about 2 GB of nodes. A single array that size needs gcAllowVeryLargeObjects and one
+/// enormous large-object-heap allocation; chunking costs a shift and a mask per access and
+/// removes the requirement entirely, while allowing growth without copying.
+/// </para>
+/// <para>
+/// Hash-consing makes physical equality — an integer compare — a complete test for
+/// structural alpha-equality. The intern key deliberately excludes binder names: they are
+/// pretty-printing hints, and including them would both destroy sharing between
+/// <c>fun x =&gt; x</c> and <c>fun y =&gt; y</c> and reproduce the class of leak behind the
+/// historical trepplein/leanchecker divergence over anonymous binder names.
+/// </para>
+/// <para>
+/// Nodes are built bottom-up, so flags and loose-bvar ranges are computed in O(1) at
+/// construction from children that already carry theirs. No traversal is ever required.
+/// </para>
+/// </remarks>
+public sealed class ExprArena
+{
+    private readonly int _blockShift;
+    private readonly int _blockSize;
+    private readonly uint _blockMask;
+
+    private Node[][] _blocks;
+
+    // One array per node block, holding each node's largest free variable plus one, or null
+    // while every node in the block has none. Terms read from an export never contain a free
+    // variable, so the blocks they fill never get one: for Mathlib that is 107 million nodes,
+    // whose zeroes took 428 MB until December 2026. Checking makes nodes with free variables,
+    // and the block they land in gets its array then.
+    private uint[]?[] _maxFVarBlocks;
+
+    // 32-bit loose-bvar support mask per node: bit k (0..30) is set iff BVar(k) occurs loose
+    // in the subtree; bit 31 (SupportWideBit) is set conservatively if any BVar(>= 31) occurs.
+    // Lazily allocated per block when a node in the block has non-zero support (closed blocks
+    // stay null).
+    public const uint SupportWideBit = 1u << 31;
+    private uint[]?[] _supportBlocks;
+
+    // Blocks a rollback released, kept for the nodes made next (see RollbackTo), and how many
+    // may be kept.
+    private readonly Stack<Node[]> _spareNodes = new();
+    private readonly Stack<uint[]> _spareMaxFVar = new();
+    private readonly Stack<uint[]> _spareSupport = new();
+    private int _spareAllowance;
+    private int _count;
+    private bool _bulkLoading;
+    private uint _internOrigin;
+    private int _bulkCurBlock = -1;
+    private Node[]? _bulkCurNodes;
+    private uint[]? _bulkCurSupport;
+    private readonly IResourceBudget? _resourceBudget;
+    private int _resourceCheckCountdown;
+    private const int ResourceCheckInterval = 4096;
+
+    // Open-addressed intern table. Each slot holds a node offset and part of its hash (Pack).
+    // The size is a power of two, at most _maxInternSlots. One slot always stays empty
+    // (zero), which ends every probe.
+    //
+    // Deliberately not a Dictionary<NodeKey, ExprId>. The key is already stored in the arena,
+    // so storing it again in the table doubles the cost of every node. Measured at 20M nodes:
+    // a keyed dictionary cost ~1040 MB against 400 MB of actual node data, making the index
+    // more expensive than the thing it indexes. The packed slot takes four bytes.
+    private uint[] _internSlots;
+    private int _internCount;
+    private uint _internMask;
+    private readonly int _maxInternSlots;
+
+    // The scratch table: the intern entries of the terms made since the last mark, while one is
+    // open. Same layout as the table above, and never holding a term that one holds. A term is
+    // looked up in the main table first and here second, and a new one goes here; rolling back
+    // to the mark empties this table, so that discarding a declaration's terms no longer means
+    // finding and deleting each of their entries in the main table, one random access and a
+    // backward shift each. That deletion was 12% of the samples on the first 100,000
+    // declarations of Mathlib. Lean has nothing to delete: its terms are not hash-consed, and
+    // reference counting frees the ones a declaration made. -1 when no mark is open.
+    private uint[] _scratchSlots = new uint[MinInternSlots];
+    private int _scratchCount;
+    private uint _scratchMask = MinInternSlots - 1;
+    private int _scratchFrom = -1;
+
+    // The scratch slots in use, so that emptying the table touches only those.
+    private List<uint> _scratchUsed = [];
+
+    // The let binders with a name in _binderNames, oldest first, so that a rollback removes the
+    // names of the ones it discards without reading every discarded node.
+    private readonly List<uint> _namedLets = [];
+
+    private readonly LevelArena _levels;
+
+    // Forking, for checking on several threads (see Fork). -1 in an arena that is not a fork;
+    // in a fork, the first id of its own: every id below names a term of the arena it was
+    // forked from, in node blocks and a main intern table that the fork shares and never
+    // writes.
+    private readonly int _forkBase = -1;
+
+    // Set while forks of this arena exist: nothing may then be added to it or taken from it.
+    private bool _frozen;
+
+    // In a fork, the let binder names of the arena it was forked from: read, never written.
+    private readonly Dictionary<uint, NameId>? _baseBinderNames;
+
+    // Side tables. None of this may ever move into Node.
+    // Names of let binders only. A lambda or forall keeps its name in the node's third operand,
+    // which those two kinds do not otherwise use and which is not part of their identity.
+    private readonly Dictionary<uint, NameId> _binderNames = new();
+    private readonly List<LevelId> _levelPool = new();
+    private readonly List<int> _levelListStart = new();
+    private readonly List<int> _levelListCount = new();
+    private readonly Dictionary<LevelListKey, uint> _levelListIntern = new(LevelListComparer.Instance);
+    private readonly List<LiteralValue> _literals = new();
+    private readonly Dictionary<LiteralKey, uint> _literalIntern = new();
+
+    /// <summary>
+    /// For a fork: the side tables of the arena it was forked from, which hold every universe
+    /// list and literal the fork started with. They are read here and never written; the
+    /// fork's own tables hold only what it has made since. Null otherwise.
+    /// </summary>
+    private readonly List<LevelId>? _baseLevelPool;
+    private readonly List<int>? _baseLevelListStart;
+    private readonly List<int>? _baseLevelListCount;
+    private readonly Dictionary<LevelListKey, uint>? _baseLevelListIntern;
+    private readonly List<LiteralValue>? _baseLiterals;
+    private readonly Dictionary<LiteralKey, uint>? _baseLiteralIntern;
+
+    /// <summary>
+    /// For a fork: how many literals, universe lists and pooled universes it started with.
+    /// An index below these is into the shared tables and any other into the fork's own,
+    /// counted from here. Zero otherwise, so that every index is into this arena's own.
+    /// </summary>
+    private readonly int _forkLiterals, _forkLevelLists, _forkLevelPool;
+
+    private int LiteralCount => _forkLiterals + _literals.Count;
+
+    private int LevelListCount => _forkLevelLists + _levelListStart.Count;
+
+    private int LevelPoolCount => _forkLevelPool + _levelPool.Count;
+
+    /// <summary>The universes of the list with the given index.</summary>
+    private ReadOnlySpan<LevelId> LevelList(int index)
+    {
+        // The pools are append-only, so a slice is stable.
+        int own = index - _forkLevelLists;
+        return own < 0
+            ? System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_baseLevelPool!)
+                .Slice(_baseLevelListStart![index], _baseLevelListCount![index])
+            : System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_levelPool)
+                .Slice(_levelListStart[own], _levelListCount[own]);
+    }
+
+    private const int NodeBytes = 20;
+    private const int UIntBytes = 4;
+    private const int IntBytes = 4;
+    private const int DictionaryBucketBytes = 4;
+    private const int BinderNameEntryBytes = 16;
+    private const int LevelListEntryBytes = 24;
+    private const int LiteralEntryBytes = 72;
+
+    private readonly record struct LiteralKey(LiteralKind Kind, bool IsBig, ulong Small, BigInteger Big, string? Str);
+
+    /// <param name="expectedNodes">
+    /// Sizes the intern table up front. Growing it rehashes every entry and allocates on the
+    /// large object heap, so a caller that knows the scale — the export reader does, from the
+    /// file size — should say so rather than pay for a dozen doublings.
+    /// </param>
+    public ExprArena(
+        LevelArena levels,
+        int blockShift = 16,
+        int expectedNodes = 0,
+        IResourceBudget? resourceBudget = null)
+        : this(levels, blockShift, expectedNodes, resourceBudget, MaxInternSlots)
+    {
+    }
+
+    /// <param name="maxInternSlots">
+    /// The largest the intern table may grow. Every arena outside the tests uses
+    /// <see cref="MaxInternSlots"/>, the runtime's bound. Tests pass a small power of two so that
+    /// they can fill the table and reach the path a full table takes without allocating a
+    /// billion slots.
+    /// </param>
+    internal ExprArena(
+        LevelArena levels,
+        int blockShift,
+        int expectedNodes,
+        IResourceBudget? resourceBudget,
+        int maxInternSlots)
+    {
+        ArgumentNullException.ThrowIfNull(levels);
+        if (blockShift is < 8 or > 24)
+            throw new ArgumentOutOfRangeException(nameof(blockShift), blockShift, "Block shift must be in 8..24.");
+        ArgumentOutOfRangeException.ThrowIfNegative(expectedNodes);
+        if (maxInternSlots < MinInternSlots || maxInternSlots > MaxInternSlots || !BitOperations.IsPow2(maxInternSlots))
+            throw new ArgumentOutOfRangeException(nameof(maxInternSlots), maxInternSlots,
+                $"The intern table's largest size must be a power of two in {MinInternSlots}..{MaxInternSlots}.");
+
+        _levels = levels;
+        _maxInternSlots = maxInternSlots;
+        _resourceBudget = resourceBudget;
+        _blockShift = blockShift;
+        _blockSize = 1 << blockShift;
+        _blockMask = (uint)(_blockSize - 1);
+        _blocks = new Node[4][];
+        _maxFVarBlocks = new uint[_blocks.Length][];
+        _supportBlocks = new uint[_blocks.Length][];
+
+        // Round up to a power of two with headroom for the 70% load factor, and then again for
+        // the scratch a check produces on top of what was loaded. Growing rehashes every entry
+        // and allocates on the large object heap; a profiler put GrowIntern at 9.5% of real work,
+        // which is what paying for a dozen doublings during the run looks like. Two extra
+        // doublings up front cost tens of megabytes once.
+        int slots = MinInternSlots;
+        long wanted = (long)(expectedNodes / 0.7) * 4 + 1;
+        while (slots < wanted && slots < _maxInternSlots) slots <<= 1;
+        _internSlots = LargePages.Allocate<uint>(slots);
+        _internMask = (uint)slots - 1;
+
+        // Index 0 of the level-list table is the empty list, so a monomorphic constant
+        // needs no allocation at all.
+        _levelListStart.Add(0);
+        _levelListCount.Add(0);
+        _levelListIntern.Add(new LevelListKey([]), 0u);
+    }
+
+    private ExprArena(ExprArena parent, LevelArena levels)
+    {
+        _levels = levels;
+        _maxInternSlots = parent._maxInternSlots;
+        _blockShift = parent._blockShift;
+        _blockSize = parent._blockSize;
+        _blockMask = parent._blockMask;
+
+        // The fork's own terms start at a block boundary, so that no block is written by two
+        // arenas: the ids between the parent's last term and the boundary are never issued.
+        int baseBlocks = (parent._count + _blockSize - 1) >> _blockShift;
+        _forkBase = checked(baseBlocks << _blockShift);
+        _blocks = new Node[Math.Max(parent._blocks.Length, baseBlocks + 1)][];
+        _maxFVarBlocks = new uint[_blocks.Length][];
+        _supportBlocks = new uint[_blocks.Length][];
+        Array.Copy(parent._blocks, _blocks, baseBlocks);
+        Array.Copy(parent._maxFVarBlocks, _maxFVarBlocks, baseBlocks);
+        Array.Copy(parent._supportBlocks, _supportBlocks, baseBlocks);
+        _count = _forkBase;
+
+        _internSlots = parent._internSlots;
+        _internMask = parent._internMask;
+        _internCount = parent._internCount;
+        _internOrigin = parent._internOrigin;
+        _scratchFrom = _forkBase;
+
+        _baseBinderNames = parent._binderNames;
+        _baseLevelPool = parent._levelPool;
+        _baseLevelListStart = parent._levelListStart;
+        _baseLevelListCount = parent._levelListCount;
+        _baseLevelListIntern = parent._levelListIntern;
+        _baseLiterals = parent._literals;
+        _baseLiteralIntern = parent._literalIntern;
+        _forkLiterals = parent._literals.Count;
+        _forkLevelLists = parent._levelListStart.Count;
+        _forkLevelPool = parent._levelPool.Count;
+    }
+
+    /// <summary>
+    /// Forbids every change to this arena until <see cref="Thaw"/>: no term, literal or universe
+    /// list can be added, no mark taken and nothing rolled back. Looking up a term that exists
+    /// still works. Forks are made of a frozen arena.
+    /// </summary>
+    /// <remarks>
+    /// Throws as <see cref="Mark"/> does when the main table has no room for the terms kept
+    /// since the last mark; the arena is then not frozen.
+    /// </remarks>
+    public void Freeze()
+    {
+        if (_forkBase >= 0)
+            throw new InvalidOperationException("A forked arena cannot be frozen and forked again.");
+        if (_bulkLoading)
+            throw new InvalidOperationException("Cannot freeze an arena while bulk loading is active.");
+        // Terms made since the last mark and kept (an inductive type's) are still in the
+        // scratch table, which a fork does not have: they go into the main table first, as
+        // they would at the next mark.
+        if (_scratchFrom >= 0 && _scratchCount > 0) SealScratch();
+        _frozen = true;
+        _levels.Freeze();
+    }
+
+    /// <summary>Allows changes again. The caller must have stopped using every fork.</summary>
+    public void Thaw()
+    {
+        if (_forkBase >= 0)
+            throw new InvalidOperationException("A fork is frozen only when it is given up, and stays so.");
+        _frozen = false;
+        _levels.Thaw();
+    }
+
+    /// <summary>Whether <see cref="Freeze"/> is in force.</summary>
+    public bool IsFrozen => _frozen;
+
+    /// <summary>Whether this arena was made by <see cref="Fork"/>.</summary>
+    public bool IsFork => _forkBase >= 0;
+
+    /// <summary>
+    /// An arena for one more checking thread: it holds every term of this arena under the same
+    /// id, and the terms made in it are its own.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The fork shares this arena's node blocks and its main intern table and never writes
+    /// either: its own terms start at the next block boundary and are interned in its own
+    /// scratch table, exactly as the terms a declaration makes after a mark are. So a term
+    /// equal to one of this arena's is found in the shared table and has this arena's id, and
+    /// any other term is the fork's alone. The side tables (universe lists, literals) are
+    /// shared in the same way: read and never written, with tables of the fork's own for what
+    /// it adds, numbered on from this arena's counts. Nothing that grows with the arena is
+    /// copied, so a fork of a large arena costs what a fork of a small one does.
+    /// <paramref name="levels"/> must be a fork or a copy of this arena's levels
+    /// (<see cref="LevelArena.Fork"/>, <see cref="LevelArena.Clone"/>) that no other thread
+    /// uses.
+    /// </para>
+    /// <para>
+    /// What makes sharing safe is that this arena is frozen (<see cref="Freeze"/>) for as long
+    /// as a fork is in use: the shared arrays are then read by every thread and written by
+    /// none. A fork starts a thread's work after the freeze, so the thread sees every shared
+    /// write. A fork can take a mark and roll back to it, and nothing else: it cannot keep
+    /// the terms made since a mark, because they would have to enter the shared table.
+    /// </para>
+    /// </remarks>
+    /// <param name="levels">The fork's levels.</param>
+    /// <param name="spent">
+    /// A fork the same thread has finished with, or null. The new fork takes the memory of one
+    /// of its node blocks, so that a thread which forks again and again (once for every round
+    /// of checks) does not allocate a block each time. Nothing else passes from one to the
+    /// other: a block is written before it is read. The spent fork can make no term afterwards.
+    /// </param>
+    public ExprArena Fork(LevelArena levels, ExprArena? spent = null)
+    {
+        ArgumentNullException.ThrowIfNull(levels);
+        if (!_frozen)
+            throw new InvalidOperationException("Only a frozen arena can be forked.");
+        if (!levels.IsCompatibleForkOf(_levels))
+            throw new ArgumentException("A fork needs its own copy of this arena's levels.", nameof(levels));
+        if (spent is not null && (spent._forkBase < 0 || spent._blockSize != _blockSize || spent._frozen))
+            throw new ArgumentException(
+                "Only a fork that is still in use by its thread, with blocks of this arena's size, can be given up.",
+                nameof(spent));
+
+        var fork = new ExprArena(this, levels);
+        if (spent is not null) fork.TakeBlockOf(spent);
+        return fork;
+    }
+
+    /// <summary>
+    /// Takes the blocks a fork that is finished with holds in reserve, or failing that the first
+    /// block it wrote and that block's array of free-variable bounds, as this arena's blocks in
+    /// reserve; and ends the other fork's use.
+    /// </summary>
+    /// <remarks>
+    /// A block in reserve holds whatever was last written to it, as it does after any
+    /// rollback: a node is written before it can be read, and the array of bounds is cleared
+    /// below the first node that needs it. Each block is taken out of the other fork, which
+    /// keeps no reference to it and is frozen for good, so no block is ever written by two
+    /// arenas.
+    /// </remarks>
+    private void TakeBlockOf(ExprArena spent)
+    {
+        while (spent._spareNodes.TryPop(out Node[]? nodes)) _spareNodes.Push(nodes);
+        while (spent._spareMaxFVar.TryPop(out uint[]? bounds)) _spareMaxFVar.Push(bounds);
+        while (spent._spareSupport.TryPop(out uint[]? support)) _spareSupport.Push(support);
+        _spareAllowance = spent._spareAllowance;
+        spent._spareAllowance = 0;
+
+        // A fork that ended in the middle of a declaration has its block still in place.
+        for (int b = spent._forkBase >> _blockShift; _spareNodes.Count == 0 && b < spent._blocks.Length; b++)
+        {
+            if (spent._blocks[b] is { } nodes) _spareNodes.Push(nodes);
+            if (_spareMaxFVar.Count == 0 && spent._maxFVarBlocks[b] is { } bounds) _spareMaxFVar.Push(bounds);
+            if (_spareSupport.Count == 0 && spent._supportBlocks[b] is { } support) _spareSupport.Push(support);
+            spent._blocks[b] = null!;
+            spent._maxFVarBlocks[b] = null;
+            spent._supportBlocks[b] = null;
+        }
+
+        // Whatever the other fork had made went with its block: it holds no term of its own
+        // any more, and makes none. Clear its scratch table in place and take the empty backing
+        // array when it is not oversized, avoiding per-round LOH/Gen2 table reallocations.
+        spent.EmptyScratch(release: false);
+        if (spent._scratchSlots.Length >= MinInternSlots && spent._scratchSlots.Length <= 1 << 20)
+        {
+            _scratchSlots = spent._scratchSlots;
+            _scratchMask = spent._scratchMask;
+            _scratchUsed = spent._scratchUsed;
+        }
+        spent._scratchSlots = [];
+        spent._scratchMask = 0;
+        spent._scratchUsed = [];
+        spent._count = spent._forkBase;
+        spent._scratchFrom = spent._forkBase;
+        spent._frozen = true;
+    }
+
+    /// <summary>Adds the work counters of a fork to this arena's, for a report of the whole run.</summary>
+    public void AddCounters(ExprArena fork)
+    {
+        ArgumentNullException.ThrowIfNull(fork);
+        ProbeCalls += fork.ProbeCalls;
+        ProbeSteps += fork.ProbeSteps;
+        InternLevelListCalls += fork.InternLevelListCalls;
+        BlocksAllocated += fork.BlocksAllocated;
+        BlocksReused += fork.BlocksReused;
+        InternResizes += fork.InternResizes;
+    }
+
+    private void RequireWritable()
+    {
+        if (_frozen)
+            throw new InvalidOperationException(
+                "The term arena is frozen while other threads read it; nothing can be added or removed.");
+    }
+
+    private void RequireOwnMainTable()
+    {
+        if (_forkBase >= 0)
+            throw new InvalidOperationException(
+                "A forked arena cannot change the main intern table: it belongs to the arena it was forked from.");
+    }
+
+    public int Count => _count;
+
+    /// <summary>How many times a non-empty universe list was offered to the interner.</summary>
+    public long InternLevelListCalls { get; private set; }
+
+    /// <summary>How many node blocks were allocated. Each is <c>_blockSize</c> nodes wide.</summary>
+    public long BlocksAllocated { get; private set; }
+
+    /// <summary>How many released node/free-variable block pairs were served from the spare pair.</summary>
+    public long BlocksReused { get; private set; }
+
+    /// <summary>How many intern-table allocations or resizes have occurred.</summary>
+    public long InternResizes { get; private set; }
+
+    /// <summary>
+    /// Hash-cons table consultations, and the linear-probe steps they took.
+    /// </summary>
+    /// <remarks>
+    /// Steps per call is the number that matters. Every step past the first dereferences a node
+    /// through a chunked-array indirection at an effectively random address, so a table that has
+    /// developed long clusters costs cache misses on the hottest path in the kernel.
+    /// </remarks>
+    public long ProbeCalls { get; private set; }
+
+    /// <inheritdoc cref="ProbeCalls"/>
+    public long ProbeSteps { get; private set; }
+
+    // A memo for Lift and single-variable instantiation was built here and removed. It cut
+    // Subst.Traverse calls by 72% at a 62% hit rate and changed CPU time by nothing at all —
+    // interleaved medians 132.7s against 131.3s. The traversals it replaced are on terms of two
+    // or three arguments, and walking one of those costs about what a tuple-keyed dictionary
+    // lookup costs. It is recorded in docs/performance.md rather than kept: it carried two
+    // dictionaries and a rollback-invalidation obligation for no measured gain.
+
+    public LevelArena Levels => _levels;
+
+    /// <summary>Number of 20-byte node slots currently allocated across all blocks.</summary>
+    public long AllocatedNodes
+    {
+        get => (long)ActiveBlockCount() * _blockSize;
+    }
+
+    /// <summary>
+    /// Reports the arena's retained backing arrays and stable dictionary estimates.
+    /// </summary>
+    public ArenaRetention RetainedBytes
+    {
+        get
+        {
+            int activeBlocks = ActiveBlockCount();
+            int binderCapacity = _binderNames.EnsureCapacity(0);
+            int levelListCapacity = _levelListIntern.EnsureCapacity(0);
+            int literalCapacity = _literalIntern.EnsureCapacity(0);
+
+            long nodeBlockBytes = (long)activeBlocks * _blockSize * NodeBytes;
+            long maxFVarBlockBytes = (long)ActiveMaxFVarBlockCount() * _blockSize * UIntBytes;
+            long levelSideTableBytes = checked(
+                ((long)_levelPool.Capacity
+                    + _levelListStart.Capacity
+                    + _levelListCount.Capacity) * sizeof(int)
+                + EstimateDictionaryBytes(levelListCapacity, LevelListEntryBytes));
+            long literalSideTableBytes = checked(
+                (long)_literals.Capacity * Unsafe.SizeOf<LiteralValue>()
+                + EstimateDictionaryBytes(literalCapacity, LiteralEntryBytes));
+
+            return new ArenaRetention(
+                nodeBlockBytes,
+                maxFVarBlockBytes,
+                (_internSlots.LongLength + _scratchSlots.LongLength + _scratchUsed.Capacity) * UIntBytes,
+                (long)_blocks.Length * IntPtr.Size,
+                (long)_maxFVarBlocks.Length * IntPtr.Size,
+                EstimateDictionaryBytes(binderCapacity, BinderNameEntryBytes),
+                levelSideTableBytes,
+                literalSideTableBytes,
+                (long)_rollbackMarks.Capacity * IntBytes,
+                (long)_spareNodes.Count * _blockSize * NodeBytes
+                    + (long)_spareMaxFVar.Count * _blockSize * UIntBytes);
+        }
+    }
+
+    /// <summary>
+    /// Direct access to a node, by reference. Returning by reference is not a stylistic
+    /// choice: a 20-byte struct copy in the hottest loop in the program is a real cost.
+    /// </summary>
+    public ref readonly Node this[ExprId id]
+    {
+        get
+        {
+            uint v = id.Value;
+            if (v >= (uint)_count)
+                throw new ArgumentOutOfRangeException(nameof(id), v, "ExprId is not in this arena.");
+            return ref _blocks[v >> _blockShift][v & _blockMask];
+        }
+    }
+
+    // ---- accessors -------------------------------------------------------
+
+    public ExprKind Kind(ExprId e) => this[e].Tag;
+
+    public BinderInfo Binder(ExprId e) => this[e].Binder;
+
+    public ExprTraits Flags(ExprId e) => this[e].Flags & ExprTraits.PublicMask;
+
+    /// <summary>One past the largest loose de Bruijn index; 0 when the term is closed.</summary>
+    public uint LooseBVars(ExprId e) => this[e].LooseBVars;
+
+    public bool IsClosed(ExprId e) => this[e].LooseBVars == 0;
+
+    public bool HasFVar(ExprId e) => (this[e].Flags & ExprTraits.HasFVar) != 0;
+
+    public bool HasMVar(ExprId e) => (this[e].Flags & ExprTraits.HasMVar) != 0;
+
+    public uint BVarIndex(ExprId e) => Field(e, ExprKind.BVar).A;
+
+    public uint FVarId(ExprId e) => Field(e, ExprKind.FVar).A;
+
+    public uint MVarId(ExprId e) => Field(e, ExprKind.MVar).A;
+
+    public LevelId SortLevel(ExprId e) => new((int)Field(e, ExprKind.Sort).A);
+
+    public NameId ConstName(ExprId e) => new((int)Field(e, ExprKind.Const).A);
+
+    /// <summary>
+    /// The interned identity of a constant's universe argument list.
+    /// </summary>
+    /// <remarks>
+    /// Level lists are interned, so this is a single integer that stands for the whole list and
+    /// can key a cache. Substituting universes into a polymorphic definition depends only on the
+    /// constant and this, so the result is reusable across every unfold of the same instance.
+    /// </remarks>
+    public uint ConstLevelsId(ExprId e) => Field(e, ExprKind.Const).B;
+
+    public ReadOnlySpan<LevelId> ConstLevels(ExprId e)
+    {
+        return LevelList((int)Field(e, ExprKind.Const).B);
+    }
+
+    public ExprId AppFn(ExprId e) => new(Field(e, ExprKind.App).A);
+
+    public ExprId AppArg(ExprId e) => new(Field(e, ExprKind.App).B);
+
+    /// <summary>The leftmost non-application of an application spine, or the term itself.</summary>
+    internal ExprId AppHead(ExprId e)
+    {
+        ref readonly Node node = ref this[e];
+        return node.Tag == ExprKind.App ? new ExprId(node.C) : e;
+    }
+
+    /// <summary>Binder type of a lambda or pi.</summary>
+    public ExprId BindingDomain(ExprId e)
+    {
+        ref readonly Node n = ref this[e];
+        if (n.Tag is not (ExprKind.Lam or ExprKind.ForallE))
+            throw new InvalidOperationException($"Expression of kind {n.Tag} is not a binder.");
+        return new ExprId(n.A);
+    }
+
+    /// <summary>Body of a lambda or pi, under the binder.</summary>
+    public ExprId BindingBody(ExprId e)
+    {
+        ref readonly Node n = ref this[e];
+        if (n.Tag is not (ExprKind.Lam or ExprKind.ForallE))
+            throw new InvalidOperationException($"Expression of kind {n.Tag} is not a binder.");
+        return new ExprId(n.B);
+    }
+
+    public ExprId LetType(ExprId e) => new(Field(e, ExprKind.LetE).A);
+
+    public ExprId LetValue(ExprId e) => new(Field(e, ExprKind.LetE).B);
+
+    public ExprId LetBody(ExprId e) => new(Field(e, ExprKind.LetE).C);
+
+    public NameId ProjStruct(ExprId e) => new((int)Field(e, ExprKind.Proj).A);
+
+    public uint ProjIndex(ExprId e) => Field(e, ExprKind.Proj).B;
+
+    public ExprId ProjExpr(ExprId e) => new(Field(e, ExprKind.Proj).C);
+
+    public LiteralValue Literal(ExprId e)
+    {
+        int index = (int)Field(e, ExprKind.Lit).A;
+        int own = index - _forkLiterals;
+        return own < 0 ? _baseLiterals![index] : _literals[own];
+    }
+
+    /// <summary>
+    /// The binder name recorded for this node, or anonymous if none was supplied.
+    /// </summary>
+    /// <remarks>
+    /// Diagnostics only. Names are excluded from node identity, so when two structurally
+    /// identical binders were created with different names, the hint recorded when the node
+    /// was first created wins. An anonymous first creation therefore remains anonymous. That
+    /// is correct: an expression's meaning does not depend on what its binders were called.
+    /// </remarks>
+    public NameId BinderName(ExprId e)
+    {
+        ref readonly Node n = ref this[e];
+        if (IsNamedBinder(n.Tag)) return new NameId((int)n.C);
+        if (n.Tag is not ExprKind.LetE)
+            throw new InvalidOperationException($"Expression of kind {n.Tag} has no binder name.");
+        if (_binderNames.TryGetValue(e.Value, out NameId name)) return name;
+        return _baseBinderNames is not null && _baseBinderNames.TryGetValue(e.Value, out name)
+            ? name
+            : NameId.Anonymous;
+    }
+
+    private ref readonly Node Field(ExprId e, ExprKind expected)
+    {
+        ref readonly Node n = ref this[e];
+        if (n.Tag != expected)
+            throw new InvalidOperationException($"Expected {expected}, found {n.Tag}.");
+        return ref n;
+    }
+
+    // ---- constructors ----------------------------------------------------
+
+    public ExprId BVar(uint index) => Mk(ExprKind.BVar, BinderInfo.Default, index, 0, 0);
+
+    public ExprId FVar(uint id) => Mk(ExprKind.FVar, BinderInfo.Default, id, 0, 0);
+
+    public ExprId MVar(uint id) => Mk(ExprKind.MVar, BinderInfo.Default, id, 0, 0);
+
+    public ExprId Sort(LevelId level) => Mk(ExprKind.Sort, BinderInfo.Default, (uint)level.Value, 0, 0);
+
+    public ExprId Const(NameId name, ReadOnlySpan<LevelId> levels)
+        => Mk(ExprKind.Const, BinderInfo.Default, (uint)name.Value, InternLevelList(levels), 0);
+
+    public ExprId App(ExprId fn, ExprId arg)
+        => Mk(ExprKind.App, BinderInfo.Default, fn.Value, arg.Value, 0);
+
+    public ExprId Lam(NameId name, ExprId domain, ExprId body, BinderInfo binder = BinderInfo.Default)
+        => Mk(ExprKind.Lam, binder, domain.Value, body.Value, (uint)name.Value);
+
+    public ExprId Forall(NameId name, ExprId domain, ExprId body, BinderInfo binder = BinderInfo.Default)
+        => Mk(ExprKind.ForallE, binder, domain.Value, body.Value, (uint)name.Value);
+
+    public ExprId Let(NameId name, ExprId type, ExprId value, ExprId body)
+        => MkBinder(ExprKind.LetE, name, BinderInfo.Default, type.Value, value.Value, body.Value);
+
+    public ExprId Proj(NameId structName, uint fieldIndex, ExprId value)
+        => Mk(ExprKind.Proj, BinderInfo.Default, (uint)structName.Value, fieldIndex, value.Value);
+
+    public ExprId NatLit(ulong value) => LitFrom(LiteralValue.Nat(value));
+
+    public ExprId NatLit(BigInteger value) => LitFrom(LiteralValue.Nat(value));
+
+    public ExprId StrLit(string value) => LitFrom(LiteralValue.OfString(value));
+
+    private ExprId LitFrom(LiteralValue v)
+    {
+        var key = new LiteralKey(v.Kind, v.IsBig, v.Small, v.Big, v.Str);
+        if (!(_baseLiteralIntern is not null && _baseLiteralIntern.TryGetValue(key, out uint idx))
+            && !_literalIntern.TryGetValue(key, out idx))
+        {
+            RequireWritable();
+            idx = (uint)LiteralCount;
+            _literals.Add(v);
+            _literalIntern.Add(key, idx);
+        }
+        return Mk(ExprKind.Lit, BinderInfo.Default, idx, 0, 0);
+    }
+
+    /// <summary>
+    /// Whether a node of this kind keeps its binder name in its third operand.
+    /// </summary>
+    /// <remarks>
+    /// A lambda and a forall use only two operands. Their name goes in the third, which the
+    /// intern table neither hashes nor compares for these two kinds, so a name stays a hint and
+    /// never part of identity: the name recorded is the one the term was first built with, as
+    /// before. Until December 2026 every name lived in a dictionary keyed by node id, which
+    /// held about 24 million entries for Mathlib (an estimated 458 MB), cost a lookup every
+    /// time substitution rebuilt a binder, and an insertion and a removal for every binder a
+    /// declaration created and rolled back. A let uses all three operands and keeps the
+    /// dictionary; lets are rare.
+    /// </remarks>
+    private static bool IsNamedBinder(ExprKind tag) => tag is ExprKind.Lam or ExprKind.ForallE;
+
+    /// <summary>The third operand as far as identity is concerned.</summary>
+    private static uint KeyC(ExprKind tag, uint c) => tag is ExprKind.LetE or ExprKind.Proj ? c : 0u;
+
+    private static uint HashOf(in Node n) => Hash(n.Tag, n.Binder, n.A, n.B, KeyC(n.Tag, n.C));
+
+    private ExprId MkBinder(ExprKind kind, NameId name, BinderInfo binder, uint a, uint b, uint c)
+    {
+        ExprId id = Mk(kind, binder, a, b, c, out bool created);
+        // Names are hints and are not part of identity. Record only the first creation: an
+        // intern hit has no new side-table state to add, and a direct Add is cheaper than a
+        // TryAdd that can never succeed for a newly-created id.
+        if (created && !name.IsAnonymous)
+        {
+            _binderNames.Add(id.Value, name);
+            _namedLets.Add(id.Value);
+        }
+        return id;
+    }
+
+    private ExprId Mk(ExprKind tag, BinderInfo binder, uint a, uint b, uint c)
+        => Mk(tag, binder, a, b, c, out _);
+
+    public bool IsBulkLoading => _bulkLoading;
+
+    /// <summary>
+    /// Enters non-interning bulk load mode on a fresh empty arena. Every term added until
+    /// <see cref="EndBulkLoad"/> is appended directly without probing or populating the main
+    /// intern table, which avoids ~1 GiB of intern-table memory and tens of seconds of probing
+    /// when loading an already-deduplicated export.
+    /// </summary>
+    public void BeginBulkLoad()
+    {
+        RequireWritable();
+        RequireOwnMainTable();
+        if (_count != 0 || _internCount != 0 || _scratchFrom >= 0)
+            throw new InvalidOperationException("Bulk load can only begin on an empty, unmarked arena.");
+        _bulkLoading = true;
+    }
+
+    /// <summary>
+    /// Leaves bulk load mode. Terms created afterwards are interned normally in the main or
+    /// scratch table starting from this point.
+    /// </summary>
+    public void EndBulkLoad()
+    {
+        if (!_bulkLoading)
+            throw new InvalidOperationException("Bulk load is not active.");
+        _bulkLoading = false;
+        _bulkCurBlock = -1;
+        _bulkCurNodes = null;
+        _bulkCurSupport = null;
+        _internOrigin = (uint)_count;
+    }
+
+    /// <summary>Bytes retained by the parallel loose-bvar support-mask blocks.</summary>
+    public long SupportBlockBytes
+    {
+        get
+        {
+            int blocks = (_count + _blockSize - 1) >> _blockShift;
+            long words = (long)_spareSupport.Count * _blockSize;
+            for (int i = 0; i < blocks; i++)
+                words += _supportBlocks[i]?.Length ?? 0;
+            return words * sizeof(uint);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ushort PackInlineSupport(uint fullSupport)
+    {
+        if (fullSupport == 0u) return 0;
+        uint low = (fullSupport & 0x7FFu) << 4;
+        if ((fullSupport & ~0x7FFu) == 0u) return (ushort)low;
+        // Conservatively set bit 4 (InlineUsesBVar0) whenever SupportWideBit is set so UsesBVar0
+        // can answer from Node.Flags alone without ever touching _supportBlocks.
+        uint wideBit0 = (fullSupport & SupportWideBit) != 0 ? (uint)ExprTraits.InlineUsesBVar0 : 0u;
+        return (ushort)(low | wideBit0 | (uint)ExprTraits.InlineSupportOverflow);
+    }
+
+    /// <summary>
+    /// 32-bit loose-bvar support mask: bit k (0..30) is set iff BVar(k) occurs loose in the
+    /// subtree; bit 31 (<see cref="SupportWideBit"/>) is set conservatively if any BVar(>= 31)
+    /// occurs. Closed terms always return 0. Terms with all loose variables below 11 answer
+    /// directly from the inline bits of <see cref="Node.Flags"/> with zero side-array access.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public uint SupportMask(ExprId e)
+    {
+        uint v = e.Value;
+        if (v >= (uint)_count)
+            throw new ArgumentOutOfRangeException(nameof(e), v, "ExprId is not in this arena.");
+        ref readonly Node n = ref _blocks[v >> _blockShift][v & _blockMask];
+        ushort f = (ushort)n.Flags;
+        if ((f & (ushort)ExprTraits.InlineSupportOverflow) == 0)
+            return (uint)(f >> 4);
+        return SupportAt(v);
+    }
+
+    /// <summary>Whether <c>BVar(0)</c> may occur loose in <paramref name="e"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool UsesBVar0(ExprId e) => (this[e].Flags & ExprTraits.InlineUsesBVar0) != 0;
+
+    /// <summary>
+    /// Specialized bulk-load constructors for <see cref="BeginBulkLoad"/>: bypasses interning,
+    /// <c>DeriveMaxFVar</c> (exports contain no FVars), and <c>Mk</c> tag dispatch.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ExprId AppendAppBulk(ExprId fnId, ExprId argId)
+    {
+        uint a = fnId.Value;
+        uint b = argId.Value;
+        if (!_bulkLoading || _frozen || a >= (uint)_count || b >= (uint)_count)
+            return App(fnId, argId);
+
+        int shift = _blockShift;
+        uint mask = _blockMask;
+        ref readonly Node fn = ref _blocks[a >> shift][a & mask];
+        ref readonly Node arg = ref _blocks[b >> shift][b & mask];
+        uint loose = fn.LooseBVars >= arg.LooseBVars ? fn.LooseBVars : arg.LooseBVars;
+        uint head = fn.Tag == ExprKind.App ? fn.C : a;
+        ushort combined = (ushort)((ushort)fn.Flags | (ushort)arg.Flags);
+        uint support = 0u;
+        if ((combined & (ushort)ExprTraits.InlineSupportOverflow) != 0)
+        {
+            support = (fn.LooseBVars == 0 ? 0u : SupportAt(a)) | (arg.LooseBVars == 0 ? 0u : SupportAt(b));
+            combined = (ushort)((combined & (ushort)ExprTraits.PublicMask) | PackInlineSupport(support));
+        }
+        var id = new ExprId((uint)_count);
+        AppendBulk(new Node(ExprKind.App, BinderInfo.Default, (ExprTraits)combined, loose, a, b, head), support);
+        return id;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ExprId AppendBinderBulk(ExprKind tag, BinderInfo binder, NameId name, ExprId domId, ExprId bodyId)
+    {
+        // The node is written with the tag given and with flags worked out as a binder's. Any
+        // other tag would make a term whose flags are not its own: a free variable, say, that
+        // nothing takes for one.
+        if (tag is not (ExprKind.Lam or ExprKind.ForallE))
+            throw new ArgumentOutOfRangeException(nameof(tag), tag, "Only a function or a function type is made here.");
+        uint a = domId.Value;
+        uint b = bodyId.Value;
+        if (!_bulkLoading || _frozen || a >= (uint)_count || b >= (uint)_count)
+            return tag == ExprKind.Lam ? Lam(name, domId, bodyId, binder) : Forall(name, domId, bodyId, binder);
+
+        int shift = _blockShift;
+        uint mask = _blockMask;
+        ref readonly Node dom = ref _blocks[a >> shift][a & mask];
+        ref readonly Node body = ref _blocks[b >> shift][b & mask];
+        uint bodyUnder = body.LooseBVars == 0 ? 0u : body.LooseBVars - 1u;
+        uint loose = dom.LooseBVars >= bodyUnder ? dom.LooseBVars : bodyUnder;
+        ushort domF = (ushort)dom.Flags;
+        ushort bodyF = (ushort)body.Flags;
+        ushort lowTraits = (ushort)((domF | bodyF) & (ushort)ExprTraits.PublicMask);
+        ushort combined;
+        uint support = 0u;
+        if (((domF | bodyF) & (ushort)ExprTraits.InlineSupportOverflow) == 0)
+        {
+            uint domSup = (uint)(domF >> 4);
+            uint bodySup = (uint)(bodyF >> 5);
+            combined = (ushort)(lowTraits | ((domSup | bodySup) << 4));
+        }
+        else
+        {
+            support = (dom.LooseBVars == 0 ? 0u : SupportAt(a))
+                | (bodyUnder == 0 ? 0u : ShiftSupportUnder(SupportAt(b)));
+            combined = (ushort)(lowTraits | PackInlineSupport(support));
+        }
+        var id = new ExprId((uint)_count);
+        AppendBulk(new Node(tag, binder, (ExprTraits)combined, loose, a, b, (uint)name.Value), support);
+        return id;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ExprId AppendConstBulk(NameId name, ReadOnlySpan<LevelId> levels)
+    {
+        if (!_bulkLoading || _frozen)
+            return Const(name, levels);
+
+        uint listId = levels.IsEmpty ? 0u : InternLevelList(levels);
+        ExprTraits flags = ExprTraits.None;
+        for (int i = 0; i < levels.Length; i++)
+            flags |= LevelTraitsOf(levels[i]);
+        var id = new ExprId((uint)_count);
+        AppendBulk(new Node(ExprKind.Const, BinderInfo.Default, flags, 0, (uint)name.Value, listId, 0), 0u);
+        return id;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void AppendBulk(Node node, uint support)
+    {
+        int count = _count;
+        int block = count >> _blockShift;
+        uint offset = (uint)count & _blockMask;
+        if (block != _bulkCurBlock)
+        {
+            AppendBulkBoundary(node, support);
+            return;
+        }
+
+        _bulkCurNodes![offset] = node;
+        if ((support & ~0x7FFu) != 0u)
+        {
+            uint[]? supports = _bulkCurSupport;
+            if (supports is not null) supports[offset] = support;
+            else AllocSupportBlock(block, offset, support);
+        }
+        else if (_bulkCurSupport is { } existingSupport)
+        {
+            existingSupport[offset] = 0u;
+        }
+
+        _count = count + 1;
+        if (_resourceBudget is IResourceBudget budget && --_resourceCheckCountdown <= 0)
+        {
+            _resourceCheckCountdown = ResourceCheckInterval;
+            budget.Check("arena", _count);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AppendBulkBoundary(Node node, uint support)
+    {
+        int block = _count >> _blockShift;
+        Append(node, 0u, support);
+        _bulkCurBlock = block;
+        _bulkCurNodes = _blocks[block];
+        _bulkCurSupport = _supportBlocks[block];
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AllocSupportBlock(int block, uint offset, uint support)
+    {
+        uint[]? existing = _supportBlocks[block];
+        if (existing is not null)
+        {
+            existing[offset] = support;
+            _bulkCurSupport = existing;
+            return;
+        }
+        uint[] supports;
+        if (_spareSupport.TryPop(out uint[]? spareSupport))
+        {
+            supports = spareSupport;
+            Array.Clear(supports, 0, (int)offset);
+        }
+        else
+        {
+            supports = new uint[_blockSize];
+        }
+        supports[offset] = support;
+        _supportBlocks[block] = supports;
+        _bulkCurSupport = supports;
+    }
+
+    /// <summary>
+    /// Whether two leaf nodes (BVar, FVar, MVar, Sort, Const, Lit) have identical identity.
+    /// Returns false for compound nodes unless <paramref name="a"/> == <paramref name="b"/>.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool SameLeaf(ExprId a, ExprId b)
+    {
+        if (a == b) return true;
+        ref readonly Node na = ref this[a];
+        ref readonly Node nb = ref this[b];
+        if (na.Tag != nb.Tag) return false;
+        return na.Tag switch
+        {
+            ExprKind.BVar or ExprKind.FVar or ExprKind.MVar or ExprKind.Sort or ExprKind.Lit => na.A == nb.A,
+            ExprKind.Const => na.A == nb.A && na.B == nb.B,
+            _ => false,
+        };
+    }
+
+    /// <summary>
+    /// Exact syntactic alpha-equality including <see cref="BinderInfo"/> and excluding binder
+    /// names. Equivalent to <c>a == b</c> when all terms are hash-consed, and still exact when
+    /// terms were bulk-loaded without interning.
+    /// </summary>
+    public bool StructurallyEqual(ExprId a, ExprId b)
+    {
+        if (a == b) return true;
+        var stack = new Stack<(ExprId, ExprId)>();
+        var visited = new HashSet<(uint, uint)>();
+        stack.Push((a, b));
+        while (stack.Count > 0)
+        {
+            (ExprId x, ExprId y) = stack.Pop();
+            if (x == y) continue;
+            if (!visited.Add((x.Value, y.Value))) continue;
+            ref readonly Node nx = ref this[x];
+            ref readonly Node ny = ref this[y];
+            if (nx.Tag != ny.Tag || nx.Binder != ny.Binder) return false;
+            switch (nx.Tag)
+            {
+                case ExprKind.BVar:
+                case ExprKind.FVar:
+                case ExprKind.MVar:
+                case ExprKind.Sort:
+                case ExprKind.Lit:
+                    if (nx.A != ny.A) return false;
+                    break;
+                case ExprKind.Const:
+                    if (nx.A != ny.A || nx.B != ny.B) return false;
+                    break;
+                case ExprKind.App:
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    stack.Push((new ExprId(nx.A), new ExprId(ny.A)));
+                    stack.Push((new ExprId(nx.B), new ExprId(ny.B)));
+                    break;
+                case ExprKind.LetE:
+                    stack.Push((new ExprId(nx.A), new ExprId(ny.A)));
+                    stack.Push((new ExprId(nx.B), new ExprId(ny.B)));
+                    stack.Push((new ExprId(nx.C), new ExprId(ny.C)));
+                    break;
+                case ExprKind.Proj:
+                    if (nx.A != ny.A || nx.B != ny.B) return false;
+                    stack.Push((new ExprId(nx.C), new ExprId(ny.C)));
+                    break;
+                default:
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    private ExprId Mk(
+        ExprKind tag,
+        BinderInfo binder,
+        uint a,
+        uint b,
+        uint c,
+        out bool created)
+    {
+        if (_bulkLoading)
+        {
+            created = true;
+            RequireWritable();
+            return AppendNew(tag, binder, a, b, c);
+        }
+
+        uint keyC = KeyC(tag, c);
+        uint hash = Hash(tag, binder, a, b, keyC);
+        ProbeCalls++;
+
+        // A term with a subterm made since the open mark was itself made since then, so it can
+        // only be in the scratch table: every term in the main table is older than the mark,
+        // and a term is always newer than its subterms. That spares the probe of the large
+        // table, a likely cache miss, for most terms made while checking.
+        uint slot = 0;
+        bool found = false;
+        if (_scratchFrom < 0 || (_internCount > 0 && !HasSubtermFrom(tag, a, b, c, (uint)_scratchFrom)))
+        {
+            slot = Probe(_internSlots, _internMask, _internOrigin, hash, tag, binder, a, b, keyC, out found);
+            if (found)
+            {
+                created = false;
+                return new ExprId(_internOrigin + (_internSlots[slot] & _internMask) - 1);
+            }
+        }
+
+        if (_scratchFrom >= 0)
+        {
+            if (_scratchSlots.Length == 0) RequireWritable();
+            uint scratchSlot = Probe(_scratchSlots, _scratchMask, (uint)_scratchFrom,
+                hash, tag, binder, a, b, keyC, out found);
+            if (found)
+            {
+                created = false;
+                return new ExprId((uint)_scratchFrom + (_scratchSlots[scratchSlot] & _scratchMask) - 1);
+            }
+
+            created = true;
+            RequireWritable();
+
+            // The main table must be able to take every scratch entry, should a later mark
+            // move them there, so the bound is on the two together.
+            if (!InternHasRoom(_scratchCount, _scratchSlots.Length)
+                || !InternHasRoom(_internCount + _scratchCount, _maxInternSlots))
+                throw InternTableFull();
+
+            ExprId made = AppendNew(tag, binder, a, b, c);
+            _scratchSlots[scratchSlot] = Pack(made.Value - (uint)_scratchFrom, hash, _scratchMask);
+            _scratchUsed.Add(scratchSlot);
+            _scratchCount++;
+            if (InternNeedsGrowth(_scratchCount, _scratchSlots.Length, _maxInternSlots))
+                ResizeScratch(GrownInternSlots(_scratchSlots.Length));
+
+            return made;
+        }
+
+        created = true;
+        RequireWritable();
+        RequireOwnMainTable();
+
+        // Checked before anything is appended, so that a full table leaves the arena exactly as
+        // it was: every id still names its term and every probe still ends.
+        if (!InternHasRoom(_internCount, _internSlots.Length))
+            throw InternTableFull();
+
+        ExprId id = AppendNew(tag, binder, a, b, c);
+        _internSlots[slot] = Pack(id.Value - _internOrigin, hash, _internMask);
+        _internCount++;
+
+        // Grow at 70% load; linear probing degrades sharply beyond that.
+        if (InternNeedsGrowth(_internCount, _internSlots.Length, _maxInternSlots))
+            GrowIntern();
+
+        return id;
+    }
+
+    /// <summary>Whether an operand of a node of this kind is a subterm at or after an id.</summary>
+    private static bool HasSubtermFrom(ExprKind tag, uint a, uint b, uint c, uint from) => tag switch
+    {
+        ExprKind.App or ExprKind.Lam or ExprKind.ForallE => a >= from || b >= from,
+        ExprKind.LetE => a >= from || b >= from || c >= from,
+        ExprKind.Proj => c >= from,
+        _ => false,
+    };
+
+    private ExprId AppendNew(ExprKind tag, BinderInfo binder, uint a, uint b, uint c)
+    {
+        (ExprTraits flags, uint loose) = Derive(tag, a, b, ref c);
+        uint maxFVar = DeriveMaxFVar(tag, a, b, c);
+        uint support = loose == 0 ? 0u : DeriveSupport(tag, a, b, c);
+        ExprTraits packedFlags = (ExprTraits)((ushort)(flags & ExprTraits.PublicMask) | PackInlineSupport(support));
+
+        var id = new ExprId((uint)_count);
+        Append(new Node(tag, binder, packedFlags, loose, a, b, c), maxFVar, support);
+        return id;
+    }
+
+    /// <summary>
+    /// Finds the slot for a node in one table, either its existing one or the empty slot it
+    /// belongs in.
+    /// </summary>
+    private uint Probe(
+        uint[] slots, uint mask, uint origin, uint hash, ExprKind tag, BinderInfo binder, uint a, uint b, uint keyC,
+        out bool found)
+    {
+        uint i = hash & mask;
+        while (true)
+        {
+            // Steps, not calls. A call count says how often the table is consulted; a step count
+            // says how much work each consultation does, and every step past the first reads a
+            // node through two indirections at a random address. Deterministic, so it is immune
+            // to the machine noise that makes timing here unusable.
+            ProbeSteps++;
+
+            uint entry = slots[i];
+            if (entry == 0) { found = false; return i; }
+
+            // Different high bits exclude a match without fetching a node at a random
+            // address. Equal bits prove nothing. Only the entire key can give a hit.
+            if (((entry ^ hash) & ~mask) == 0)
+            {
+                ref readonly Node n = ref At(origin + (entry & mask) - 1);
+                if (n.Tag == tag && n.Binder == binder && n.A == a && n.B == b && KeyC(tag, n.C) == keyC)
+                {
+                    found = true;
+                    return i;
+                }
+            }
+
+            i = (i + 1) & mask;
+        }
+    }
+
+    // A table of 2^k slots holds at most 2^k - 1 consecutive ids. They start at zero in
+    // the main table and at _scratchFrom in scratch (including on a fork). Thus offset + 1
+    // fits in the low k bits and is never zero. Use the other bits for the part of the
+    // hash that did not select the home slot. Changing the table size re-packs every entry.
+    private static uint Pack(uint offset, uint hash, uint mask) => (offset + 1) | (hash & ~mask);
+
+    private static uint Hash(ExprKind tag, BinderInfo binder, uint a, uint b, uint c)
+    {
+        // FNV-1a over the five key fields. Cheap, and the avalanche is good enough that
+        // linear probing stays short on the highly repetitive shapes real proof terms have.
+        const ulong Prime = 1099511628211UL;
+        ulong h = 14695981039346656037UL;
+        h = (h ^ (byte)tag) * Prime;
+        h = (h ^ (byte)binder) * Prime;
+        h = (h ^ a) * Prime;
+        h = (h ^ b) * Prime;
+        h = (h ^ c) * Prime;
+        return (uint)(h ^ (h >> 32));
+    }
+
+    /// <summary>
+    /// Rebuilds the intern table containing only the nodes below <paramref name="keep"/>.
+    /// </summary>
+    /// <remarks>
+    /// One pass over the table and one reinsertion per surviving node, independent of how much
+    /// scratch is being discarded. The alternative — deleting each scratch entry with a probe and
+    /// a backward shift — is cheaper for small scratch and much worse for large.
+    /// </remarks>
+    private void RebuildInternFrom(int keep)
+    {
+        RequireOwnMainTable();
+        uint start = Math.Min((uint)keep, _internOrigin);
+        int keptInterned = keep - (int)start;
+        int targetSlots = InternSlotsFor(keptInterned);
+        if (_internSlots.Length > (long)targetSlots * 4)
+        {
+            _internSlots = LargePages.Allocate<uint>(targetSlots);
+            _internMask = (uint)targetSlots - 1;
+            InternResizes++;
+        }
+        else
+        {
+            Array.Clear(_internSlots);
+        }
+        _internCount = 0;
+
+        for (uint id = start; id < (uint)keep; id++)
+        {
+            ref readonly Node n = ref At(id);
+            uint hash = HashOf(in n);
+            uint j = hash & _internMask;
+            while (_internSlots[j] != 0) j = (j + 1) & _internMask;
+            _internSlots[j] = Pack(id - _internOrigin, hash, _internMask);
+            _internCount++;
+        }
+    }
+
+    /// <summary>
+    /// How many terms the hash-consing table holds, the ones made since an open mark not
+    /// counted.
+    /// </summary>
+    public int InternedTerms => _internCount;
+
+    /// <summary>
+    /// The number of terms at which the hash-consing table next grows, or
+    /// <see cref="int.MaxValue"/> when it is as large as it can be.
+    /// </summary>
+    public int InternGrowthPoint
+        => _internSlots.Length >= _maxInternSlots
+            ? int.MaxValue
+            : (int)(((long)_internSlots.Length * 7 + 9) / 10);
+
+    /// <summary>
+    /// Makes the hash-consing table large enough for this many terms now, if it is not already.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Left to itself the table doubles each time it is 70% full, and each doubling reads every
+    /// term it holds and writes its slot again, both at addresses memory cannot predict; over a
+    /// load that is as many slot writes again as the terms themselves cost, and the table is
+    /// near its fullest, where probes are longest, for much of the time. A caller that can say
+    /// how many terms are coming, as the export reader can from the length of its file, spares
+    /// most of that. Reading all of Mathlib took 212 s with doubling and 195 s sized this way:
+    /// the table was rebuilt twice instead of sixteen times, and the probe steps fell from
+    /// 311 million to 227 million.
+    /// </para>
+    /// <para>
+    /// This changes how large the table is and nothing else: which terms exist and which id
+    /// each has do not depend on it. A number that turns out too small costs a later doubling;
+    /// one too large costs slots that stay empty.
+    /// </para>
+    /// </remarks>
+    public void ExpectTerms(long terms)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(terms);
+        RequireWritable();
+        RequireOwnMainTable();
+
+        // The smallest table that holds this many terms without having reached the point at
+        // which it would grow: the same rule as InternNeedsGrowth, asked ahead of time.
+        int slots = _internSlots.Length;
+        while (slots < _maxInternSlots && terms >= ((long)slots * 7 + 9) / 10)
+            slots = GrownInternSlots(slots);
+        if (slots == _internSlots.Length) return;
+
+        _internSlots = Rehashed(_internSlots, slots, _internOrigin);
+        _internMask = (uint)slots - 1;
+        InternResizes++;
+    }
+
+    private void GrowIntern()
+    {
+        RequireOwnMainTable();
+        _internSlots = Rehashed(_internSlots, GrownInternSlots(_internSlots.Length), _internOrigin);
+        _internMask = (uint)_internSlots.Length - 1;
+        InternResizes++;
+    }
+
+    /// <summary>The entries of a table, placed in a new one of the given size.</summary>
+    private uint[] Rehashed(uint[] old, int slots, uint origin = 0)
+    {
+        uint[] grown = LargePages.Allocate<uint>(slots);
+        uint mask = (uint)slots - 1;
+        for (int i = 0; i < old.Length; i++)
+        {
+            uint entry = old[i];
+            if (entry == 0) continue;
+
+            uint offset = (entry & ((uint)old.Length - 1)) - 1;
+            uint hash = HashOf(in At(origin + offset));
+            uint j = hash & mask;
+            while (grown[j] != 0) j = (j + 1) & mask;
+            grown[j] = Pack(offset, hash, mask);
+        }
+
+        return grown;
+    }
+
+    /// <summary>
+    /// Moves the scratch table's entries into the main table, so that the terms made since the
+    /// open mark outlive the next one.
+    /// </summary>
+    /// <remarks>
+    /// Only reached when a mark is taken while another is open and has not been rolled back:
+    /// the checker takes one mark per declaration and rolls back to it, and an inductive
+    /// declaration, whose terms persist, is checked with no mark open. Room for every entry is
+    /// checked before any is moved, so a full table leaves both as they were.
+    /// </remarks>
+    private void SealScratch()
+    {
+        RequireOwnMainTable();
+        if ((long)_internCount + _scratchCount >= _maxInternSlots - 1)
+            throw InternTableFull();
+
+        for (uint id = (uint)_scratchFrom; id < (uint)_count; id++)
+        {
+            ref readonly Node n = ref At(id);
+            uint hash = HashOf(in n);
+            uint j = hash & _internMask;
+            while (_internSlots[j] != 0) j = (j + 1) & _internMask;
+            _internSlots[j] = Pack(id - _internOrigin, hash, _internMask);
+            _internCount++;
+            if (InternNeedsGrowth(_internCount, _internSlots.Length, _maxInternSlots))
+                GrowIntern();
+        }
+
+        EmptyScratch();
+        // Freeze can seal without opening another mark. Lookups and rollbacks must
+        // now treat all the terms just moved as members of the main table.
+        _scratchFrom = _count;
+    }
+
+    /// <summary>
+    /// Forgets every scratch entry, in time proportional to the entries: only the slots in use
+    /// are cleared, so a table that one large declaration grew costs the small ones after it
+    /// nothing. A rollback that discards more than a quarter of the arena gives the table up,
+    /// as it gives up the node blocks.
+    /// </summary>
+    private void EmptyScratch(bool release = false)
+    {
+        if (release)
+        {
+            _scratchSlots = new uint[MinInternSlots];
+            _scratchMask = MinInternSlots - 1;
+            _scratchUsed.Clear();
+            _scratchUsed.TrimExcess();
+        }
+        else
+        {
+            foreach (uint used in _scratchUsed) _scratchSlots[used] = 0;
+            _scratchUsed.Clear();
+        }
+
+        _scratchCount = 0;
+    }
+
+    /// <summary>Moves the scratch entries into a table of the given size.</summary>
+    private void ResizeScratch(int slots)
+    {
+        _scratchSlots = Rehashed(_scratchSlots, slots, (uint)_scratchFrom);
+        _scratchMask = (uint)slots - 1;
+        InternResizes++;
+        _scratchUsed.Clear();
+        for (int i = 0; i < _scratchSlots.Length; i++)
+            if (_scratchSlots[i] != 0) _scratchUsed.Add((uint)i);
+    }
+
+    /// <summary>
+    /// Computes cached flags and the loose-bvar range in O(1) from already-built children.
+    /// </summary>
+    /// <summary>
+    /// One past the largest free-variable id in a subtree, or zero when it holds none.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Kept in a parallel array rather than in <see cref="Node"/>, deliberately. Node is exactly
+    /// twenty bytes and pointer-free, which is the property the whole arena design rests on and
+    /// which a test asserts; a fourth <c>uint</c> would break it. Four bytes a node alongside is
+    /// about 25 MB at this scale.
+    /// </para>
+    /// <para>
+    /// It exists for abstraction. The skip test there was <c>!HasFVar</c>, which cannot tell
+    /// <i>which</i> variables a subterm holds, so a term mentioning any free variable was walked
+    /// in full even when it mentioned none of the targets. Measured over the corpus that walk was
+    /// 6,909,480,938 nodes for 2,028,281 rewrites — **0.03% productive**. Free variables are
+    /// numbered in the order binders are entered and abstraction always targets the most recently
+    /// pushed ones, so "the largest id in here is older than the oldest target" rejects almost
+    /// every subtree outright.
+    /// </para>
+    /// </remarks>
+    public uint MaxFVarPlus1(ExprId e)
+    {
+        uint v = e.Value;
+        if (v >= (uint)_count)
+            throw new ArgumentOutOfRangeException(nameof(e), v, "ExprId is not in this arena.");
+        return MaxFVarAt(v);
+    }
+
+    private uint DeriveMaxFVar(ExprKind tag, uint a, uint b, uint c) => tag switch
+    {
+        ExprKind.FVar => a + 1,
+        ExprKind.App => Math.Max(MaxFVarAt(a), MaxFVarAt(b)),
+        ExprKind.Lam or ExprKind.ForallE => Math.Max(MaxFVarAt(a), MaxFVarAt(b)),
+        ExprKind.LetE => Math.Max(Math.Max(MaxFVarAt(a), MaxFVarAt(b)), MaxFVarAt(c)),
+        ExprKind.Proj => MaxFVarAt(c),
+        _ => 0u,
+    };
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint ShiftSupportUnder(uint mask)
+        => ((mask & ~SupportWideBit) >> 1) | (mask & SupportWideBit);
+
+    private uint DeriveSupport(ExprKind tag, uint a, uint b, uint c) => tag switch
+    {
+        ExprKind.BVar => a < 31 ? (1u << (int)a) : SupportWideBit,
+        ExprKind.App => SupportAt(a) | SupportAt(b),
+        ExprKind.Lam or ExprKind.ForallE => SupportAt(a) | ShiftSupportUnder(SupportAt(b)),
+        ExprKind.LetE => SupportAt(a) | SupportAt(b) | ShiftSupportUnder(SupportAt(c)),
+        ExprKind.Proj => SupportAt(c),
+        _ => 0u,
+    };
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint SupportAt(uint raw)
+    {
+        ref readonly Node n = ref _blocks[raw >> _blockShift][raw & _blockMask];
+        ushort f = (ushort)n.Flags;
+        if ((f & (ushort)ExprTraits.InlineSupportOverflow) == 0)
+            return (uint)(f >> 4);
+        uint[]? block = _supportBlocks[raw >> _blockShift];
+        uint offset = raw & _blockMask;
+        if (block is null) return 0u;
+        return block.Length == _blockSize ? block[offset] : PackedSupportAt(block, offset);
+    }
+
+    // For each group of 32 consecutive nodes store a bitmap and the start of
+    // its nonzero masks. The caller already knows this node overflowed.
+    private static uint PackedSupportAt(uint[] packed, uint offset)
+    {
+        uint group = (offset >> 5) * 2;
+        uint below = (1u << (int)(offset & 31)) - 1;
+        int rank = BitOperations.PopCount(packed[group] & below);
+        return packed[packed[group + 1] + (uint)rank];
+    }
+
+    // During bulk load, only the current block can still be appended to.
+    // Keep the dense layout if the directory would cancel out the saving.
+    private void PackSupportBlock(int block)
+    {
+        if (_supportBlocks[block] is not { } dense || dense.Length != _blockSize) return;
+        int directory = (_blockSize >> 5) * 2;
+        int length = directory;
+        foreach (uint mask in dense)
+            if (mask != 0) length++;
+        if (length >= _blockSize) return;
+
+        var packed = new uint[length];
+        int next = directory;
+        for (int i = 0; i < _blockSize; i += 32)
+        {
+            int group = (i >> 5) * 2;
+            packed[group + 1] = (uint)next;
+            uint bits = 0;
+            for (int j = 0; j < 32; j++)
+            {
+                uint mask = dense[i + j];
+                if (mask == 0) continue;
+                bits |= 1u << j;
+                packed[next++] = mask;
+            }
+            packed[group] = bits;
+        }
+        _supportBlocks[block] = packed;
+        _spareSupport.Push(dense);
+    }
+
+    // Marks taken through Mark() never cut a bulk load. A caller can also
+    // supply an explicit ArenaMark, in which case the tail becomes writable.
+    private void UnpackSupportTail(int block, int count)
+    {
+        if (_supportBlocks[block] is not { } packed || packed.Length == _blockSize) return;
+        var dense = new uint[_blockSize];
+        for (int i = 0; i < count; i++)
+            if ((_blocks[block][i].Flags & ExprTraits.InlineSupportOverflow) != 0)
+                dense[i] = PackedSupportAt(packed, (uint)i);
+        _supportBlocks[block] = dense;
+    }
+
+    private (ExprTraits Flags, uint Loose) Derive(ExprKind tag, uint a, uint b, ref uint c)
+    {
+        switch (tag)
+        {
+            case ExprKind.BVar:
+                return (ExprTraits.None, a + 1);
+
+            case ExprKind.FVar:
+                return (ExprTraits.HasFVar, 0);
+
+            case ExprKind.MVar:
+                return (ExprTraits.HasMVar, 0);
+
+            case ExprKind.Lit:
+                return (ExprTraits.None, 0);
+
+            case ExprKind.Sort:
+                return (LevelTraitsOf(new LevelId((int)a)), 0);
+
+            case ExprKind.Const:
+            {
+                ExprTraits f = ExprTraits.None;
+                foreach (LevelId level in LevelList((int)b))
+                    f |= LevelTraitsOf(level);
+                return (f, 0);
+            }
+
+            case ExprKind.App:
+            {
+                ref readonly Node fn = ref At(a);
+                ref readonly Node arg = ref At(b);
+                c = fn.Tag == ExprKind.App ? fn.C : a;
+                return (fn.Flags | arg.Flags, Math.Max(fn.LooseBVars, arg.LooseBVars));
+            }
+
+            case ExprKind.Lam:
+            case ExprKind.ForallE:
+            {
+                ref readonly Node dom = ref At(a);
+                ref readonly Node body = ref At(b);
+                return (dom.Flags | body.Flags, Math.Max(dom.LooseBVars, Under(body.LooseBVars)));
+            }
+
+            case ExprKind.LetE:
+            {
+                ref readonly Node ty = ref At(a);
+                ref readonly Node val = ref At(b);
+                ref readonly Node body = ref At(c);
+                uint loose = Math.Max(Math.Max(ty.LooseBVars, val.LooseBVars), Under(body.LooseBVars));
+                return (ty.Flags | val.Flags | body.Flags, loose);
+            }
+
+            case ExprKind.Proj:
+            {
+                ref readonly Node v = ref At(c);
+                return (v.Flags, v.LooseBVars);
+            }
+
+            default:
+                throw new InvalidOperationException($"Unhandled expression kind {tag}.");
+        }
+    }
+
+    /// <summary>Entering a binder discharges de Bruijn index 0.</summary>
+    private static uint Under(uint loose) => loose == 0 ? 0 : loose - 1;
+
+    private ExprTraits LevelTraitsOf(LevelId l)
+    {
+        LevelTraits lf = _levels.Flags(l);
+        ExprTraits f = ExprTraits.None;
+        if ((lf & LevelTraits.HasParam) != 0) f |= ExprTraits.HasLevelParam;
+        if ((lf & LevelTraits.HasMVar) != 0) f |= ExprTraits.HasLevelMVar;
+        return f;
+    }
+
+    private ref readonly Node At(uint raw)
+    {
+        if (raw >= (uint)_count)
+            throw new ArgumentOutOfRangeException(nameof(raw), raw, "Child ExprId is not in this arena.");
+        return ref _blocks[raw >> _blockShift][raw & _blockMask];
+    }
+
+    private uint MaxFVarAt(uint raw)
+    {
+        uint[]? block = _maxFVarBlocks[raw >> _blockShift];
+        return block is null ? 0u : block[raw & _blockMask];
+    }
+
+    private int ActiveBlockCount()
+    {
+        int blocks = (_count + _blockSize - 1) >> _blockShift;
+        int active = 0;
+        for (int i = 0; i < blocks; i++)
+            if (_blocks[i] is not null) active++;
+        return active;
+    }
+
+    private int ActiveMaxFVarBlockCount()
+    {
+        int blocks = (_count + _blockSize - 1) >> _blockShift;
+        int active = 0;
+        for (int i = 0; i < blocks; i++)
+            if (_maxFVarBlocks[i] is not null) active++;
+        return active;
+    }
+
+    private static long EstimateDictionaryBytes(int capacity, int entryBytes)
+        => checked((long)capacity * (entryBytes + DictionaryBucketBytes));
+
+    private const int MinInternSlots = 1 << 12;
+
+    /// <summary>
+    /// The most slots the intern table can have: a real bound of the runtime, not a choice.
+    /// </summary>
+    /// <remarks>
+    /// The table is one array addressed through a power-of-two mask, so its size is a power of
+    /// two, and the largest power of two that is a legal .NET array length is 2^30
+    /// (<see cref="Array.MaxLength"/> is 2^31 - 57). One slot always stays empty, so the arena
+    /// holds at most 2^30 - 1 distinct terms; beyond 70% of this size the table keeps filling
+    /// rather than growing. Going further would take a table that is not one power-of-two
+    /// array, at a cost on the hottest path in the kernel.
+    /// </remarks>
+    internal static int MaxInternSlots { get; } = 1 << BitOperations.Log2((uint)Array.MaxLength);
+
+    /// <summary>
+    /// Whether a table of <paramref name="slots"/> holding <paramref name="count"/> entries must
+    /// double. Never for the largest table, which can only fill.
+    /// </summary>
+    /// <remarks>
+    /// In 64-bit arithmetic. The rule was once computed in <c>int</c>, where <c>count * 10</c>
+    /// overflows past 214,748,364 entries: a table of 2^29 slots then never reached its growth
+    /// point and filled until a probe found no empty slot and never returned.
+    /// </remarks>
+    internal static bool InternNeedsGrowth(int count, int slots, int maxSlots)
+        => slots < maxSlots && (long)count * 10 >= (long)slots * 7;
+
+    /// <summary>The next size of a table that <see cref="InternNeedsGrowth"/> says must grow.</summary>
+    internal static int GrownInternSlots(int slots) => checked(slots * 2);
+
+    /// <summary>
+    /// Whether one more entry fits in a table of <paramref name="slots"/> holding
+    /// <paramref name="count"/>: it must leave a slot empty, or a probe for a term the table
+    /// does not hold would never end.
+    /// </summary>
+    internal static bool InternHasRoom(int count, int slots) => count < slots - 1;
+
+    internal bool HasInternRoom => InternHasRoom(_internCount + _scratchCount, _maxInternSlots);
+
+    internal ArenaCapacityException CreateArenaCapacityException() => InternTableFull();
+
+    private ArenaCapacityException InternTableFull()
+        => new(
+            $"The term arena holds {_internCount:N0} distinct terms and its hash-consing table cannot grow past " +
+            $"{_internSlots.Length:N0} slots, the largest power-of-two array the runtime allows.",
+            (long)_internSlots.Length * UIntBytes,
+            (long)_maxInternSlots * UIntBytes);
+
+    private int InternSlotsFor(int nodes)
+    {
+        long wanted = Math.Max(MinInternSlots, (long)Math.Ceiling(nodes / 0.7) + 1);
+        int slots = MinInternSlots;
+        while (slots < wanted && slots < _maxInternSlots) slots <<= 1;
+        return slots;
+    }
+
+    // ---- checkpoint and rollback -----------------------------------------
+
+    /// <summary>A position in every append-only structure the arena owns.</summary>
+    public readonly record struct ArenaMark(int Nodes, int Literals, int LevelLists, int LevelPool);
+
+    /// <summary>Records the current position, for a later <see cref="RollbackTo"/>.</summary>
+    /// <remarks>
+    /// Opens the scratch table from here, first moving into the main table whatever an earlier
+    /// mark left in it.
+    /// </remarks>
+    public ArenaMark Mark()
+    {
+        RequireWritable();
+        if (_bulkLoading)
+            throw new InvalidOperationException("Cannot take a mark while bulk loading is active.");
+        if (_scratchFrom >= 0 && _scratchCount > 0) SealScratch();
+        _scratchFrom = _count;
+        return new(_count, LiteralCount, LevelListCount, LevelPoolCount);
+    }
+
+    /// <summary>Where each rollback so far cut the arena back to.</summary>
+    /// <remarks>
+    /// One int per rollback — 232 KB across all of `Init` — kept so that a
+    /// <see cref="TermRef"/> can answer whether the term it names survived. Nothing else needs
+    /// it, and it is never consulted on a hot path.
+    /// </remarks>
+    private readonly List<int> _rollbackMarks = [];
+
+    /// <summary>How many rollbacks this arena has performed.</summary>
+    /// <remarks>
+    /// The unit a <see cref="TermRef"/> records at capture. It is not a version of the arena's
+    /// contents — appending nodes does not change it — because appending cannot invalidate an
+    /// existing id. Only rollback can.
+    /// </remarks>
+    public int Epoch => _rollbackMarks.Count;
+
+    /// <summary>
+    /// Whether an id captured at <paramref name="epoch"/> still names the term it named then.
+    /// </summary>
+    /// <remarks>
+    /// A rollback discards ids at or above its mark. So the id is live unless some rollback
+    /// performed since the capture cut back to at or below it. The scan is over rollbacks since
+    /// the capture, which is unbounded in principle and irrelevant in practice: a TermRef is read
+    /// by diagnostics, not by reduction, and the whole of `Init` is 58,000 int comparisons.
+    ///
+    /// Checking <see cref="Count"/> alone would not do. It catches an id past the end — the way
+    /// this bug announced itself the one time it was lucky — but says nothing about an id that
+    /// was rolled back and has since been overwritten by an unrelated term, which is the case
+    /// that matters and the case that is silent.
+    /// </remarks>
+    /// <summary>
+    /// Whether a term was made since the open mark, and so goes when the arena rolls back to it.
+    /// </summary>
+    public bool IsScratch(ExprId id) => _scratchFrom >= 0 && id.Value >= (uint)_scratchFrom;
+
+    /// <summary>Where the open mark is: the first id that is scratch. Negative when no mark is open.</summary>
+    public int ScratchStart => _scratchFrom;
+
+    public bool IsLive(ExprId id, int epoch)
+    {
+        if (id.Value >= (uint)_count) return false;
+        if (epoch < 0 || epoch > _rollbackMarks.Count)
+            throw new ArgumentOutOfRangeException(nameof(epoch), "Epoch is not one this arena issued.");
+
+        for (int e = epoch; e < _rollbackMarks.Count; e++)
+            if ((uint)_rollbackMarks[e] <= id.Value) return false;
+
+        return true;
+    }
+
+    /// <summary>
+    /// Discards everything created since a mark.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Checking a declaration creates terms that are garbage the moment it is accepted — every
+    /// intermediate step of every reduction. On `Init` that is 337 million of the arena's 344
+    /// million nodes, a 55x growth over what was loaded, and it is why peak memory is 10.7 GB.
+    /// </para>
+    /// <para>
+    /// <b>The caller is responsible for there being no surviving references.</b> An
+    /// <see cref="ExprId"/> held past a rollback does not dangle into empty space — the ids are
+    /// reused, so it silently becomes a different term. Any cache keyed by or storing ExprIds
+    /// must be cleared in the same breath, and anything created since the mark that must
+    /// survive — a generated recursor type — has to be rebuilt after it rather than kept.
+    /// </para>
+    /// <para>
+    /// Anything that deliberately outlives a declaration, such as a diagnostic, should hold a
+    /// <see cref="TermRef"/> rather than an <see cref="ExprId"/>. That moves the obligation from
+    /// this method's callers, who have to remember, to the reference itself, which cannot forget.
+    /// </para>
+    /// </remarks>
+    public void RollbackTo(ArenaMark mark)
+    {
+        if (mark.Nodes > _count || mark.Literals > LiteralCount
+            || mark.LevelLists > LevelListCount || mark.LevelPool > LevelPoolCount)
+            throw new ArgumentOutOfRangeException(nameof(mark), "Mark is ahead of the arena.");
+        RequireWritable();
+        if (mark.Nodes < _forkBase || mark.Literals < _forkLiterals || mark.LevelLists < _forkLevelLists
+            || mark.LevelPool < _forkLevelPool)
+            throw new ArgumentOutOfRangeException(nameof(mark),
+                "A forked arena cannot roll back into the arena it was forked from.");
+
+        // Intern entries first, while the nodes they describe can still be read. Hash-consing
+        // guarantees each node owns exactly one slot: a term structurally equal to an earlier
+        // one was never appended in the first place.
+        //
+        // Two ways to do it, and which is cheaper depends on the declaration. Deleting entry by
+        // entry costs a probe and a backward shift per scratch node, so it wins when the scratch
+        // is small — which is the common case at a few thousand nodes. Rebuilding the table from
+        // the surviving prefix costs one pass over the whole table regardless, so it wins when a
+        // declaration produced scratch on the order of the library itself. A profiler put
+        // RollbackTo at 15% of real work, nearly all of it in the heavy declarations, which is
+        // what the second path is for.
+        //
+        // The terms made since the open mark are in the scratch table, and emptying it discards
+        // them all at once. Only terms below the open mark, which a rollback to an older mark
+        // also discards, are in the main table and need the two ways above.
+        int scratch = _count - mark.Nodes;
+        bool largeRollback = scratch > mark.Nodes / 4;
+        int scratchFrom = _scratchFrom;
+        int mainEnd = scratchFrom >= 0 ? scratchFrom : _count;
+
+        if (scratchFrom >= 0)
+        {
+            if (mark.Nodes <= scratchFrom)
+            {
+                EmptyScratch(release: largeRollback);
+            }
+            else
+            {
+                for (uint id = (uint)mark.Nodes; id < (uint)_count; id++)
+                    if (RemoveEntry(_scratchSlots, _scratchMask, id, (uint)scratchFrom)) _scratchCount--;
+                ResizeScratch(_scratchSlots.Length);
+            }
+        }
+
+        int mainDiscarded = mainEnd - mark.Nodes;
+        if (mark.Nodes <= (int)_internOrigin)
+        {
+            if (_internCount > 0)
+            {
+                Array.Clear(_internSlots);
+                _internCount = 0;
+            }
+            _internOrigin = (uint)mark.Nodes;
+        }
+        else if (mainDiscarded > (mark.Nodes - (int)_internOrigin) / 4)
+        {
+            RebuildInternFrom(mark.Nodes);
+        }
+        else
+        {
+            for (uint id = (uint)mark.Nodes; id < (uint)mainEnd; id++)
+                if (RemoveEntry(_internSlots, _internMask, id, _internOrigin)) _internCount--;
+        }
+
+        while (_namedLets.Count > 0 && _namedLets[^1] >= (uint)mark.Nodes)
+        {
+            _binderNames.Remove(_namedLets[^1]);
+            _namedLets.RemoveAt(_namedLets.Count - 1);
+        }
+
+        if (scratchFrom >= 0) _scratchFrom = Math.Min(scratchFrom, mark.Nodes);
+
+        _rollbackMarks.Add(mark.Nodes);
+
+        int oldCount = _count;
+        _count = mark.Nodes;
+
+        // Take out whole blocks that are now entirely past the mark, and keep them in reserve
+        // for the nodes made next. Most declarations do not fill a block, so this is usually a
+        // no-op.
+        //
+        // How many are kept: as many as this rollback took out, or three quarters of what was
+        // allowed before if that is more. A run of declarations fills a few blocks and the
+        // next run fills about as many, so what one rollback takes out the following period
+        // puts back in; keeping a single block, as was done before, had a Mathlib check
+        // allocate 535 blocks of 5 MB that it then dropped, garbage that waited for a full
+        // collection, where it now allocates none after the first few. And a declaration that
+        // fills hundreds of blocks does not leave them in reserve for good: with each later
+        // rollback that takes blocks out a quarter of the allowance goes, down to what those
+        // rollbacks need.
+        int liveBlocks = (_count + _blockSize - 1) >> _blockShift;
+        int hadBlocks = (oldCount + _blockSize - 1) >> _blockShift;
+        int tail = _count & (int)_blockMask;
+        if (tail != 0 && _count > _forkBase) UnpackSupportTail(liveBlocks - 1, tail);
+        if (_bulkLoading)
+        {
+            _bulkCurBlock = -1;
+            _bulkCurNodes = null;
+            _bulkCurSupport = null;
+        }
+        int released = 0;
+        for (int b = liveBlocks; b < hadBlocks && b < _blocks.Length; b++)
+        {
+            Node[]? nodes = _blocks[b];
+            uint[]? maxFVar = _maxFVarBlocks[b];
+            uint[]? support = _supportBlocks[b];
+            if (nodes is null) continue;
+
+            _blocks[b] = null!;
+            _maxFVarBlocks[b] = null;
+            _supportBlocks[b] = null;
+            _spareNodes.Push(nodes);
+            if (maxFVar is not null) _spareMaxFVar.Push(maxFVar);
+            if (support?.Length == _blockSize) _spareSupport.Push(support);
+            released++;
+        }
+
+        if (released > 0)
+        {
+            _spareAllowance = Math.Max(released, _spareAllowance - _spareAllowance / 4);
+            while (_spareNodes.Count > _spareAllowance) _spareNodes.Pop();
+            while (_spareMaxFVar.Count > _spareAllowance) _spareMaxFVar.Pop();
+            while (_spareSupport.Count > _spareAllowance) _spareSupport.Pop();
+        }
+
+        // Indices into this arena's own tables: for a fork, the mark counts from what it
+        // started with, which the test above keeps it from going below.
+        int keptLiterals = mark.Literals - _forkLiterals;
+        for (int i = keptLiterals; i < _literals.Count; i++)
+        {
+            LiteralValue v = _literals[i];
+            _literalIntern.Remove(new LiteralKey(v.Kind, v.IsBig, v.Small, v.Big, v.Str));
+        }
+        _literals.RemoveRange(keptLiterals, _literals.Count - keptLiterals);
+
+        int keptLevelLists = mark.LevelLists - _forkLevelLists;
+        int keptLevelPool = mark.LevelPool - _forkLevelPool;
+        for (int i = keptLevelLists; i < _levelListStart.Count; i++)
+        {
+            var items = new LevelId[_levelListCount[i]];
+            for (int k = 0; k < items.Length; k++) items[k] = _levelPool[_levelListStart[i] + k];
+            _levelListIntern.Remove(new LevelListKey(items));
+        }
+        _levelListStart.RemoveRange(keptLevelLists, _levelListStart.Count - keptLevelLists);
+        _levelListCount.RemoveRange(keptLevelLists, _levelListCount.Count - keptLevelLists);
+        _levelPool.RemoveRange(keptLevelPool, _levelPool.Count - keptLevelPool);
+
+        if (largeRollback)
+            TrimSideTables();
+    }
+
+    /// <summary>
+    /// Returns append-only side tables to a bounded capacity after a large rollback.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="List{T}.TrimExcess"/> and dictionary trimming are deliberately skipped for
+    /// small declarations: the normal path keeps its existing capacity and allocation profile.
+    /// A four-times hysteresis threshold prevents repeated grow/trim churn when a workload
+    /// oscillates near one high-water mark.
+    /// </remarks>
+    private void TrimSideTables()
+    {
+        if (IsOversized(_levelPool.Capacity, _levelPool.Count)) _levelPool.TrimExcess();
+        if (IsOversized(_levelListStart.Capacity, _levelListStart.Count)) _levelListStart.TrimExcess();
+        if (IsOversized(_levelListCount.Capacity, _levelListCount.Count)) _levelListCount.TrimExcess();
+        if (IsOversized(_literals.Capacity, _literals.Count)) _literals.TrimExcess();
+        if (IsOversized(_binderNames.EnsureCapacity(0), _binderNames.Count)) _binderNames.TrimExcess();
+        if (IsOversized(_levelListIntern.EnsureCapacity(0), _levelListIntern.Count)) _levelListIntern.TrimExcess();
+        if (IsOversized(_literalIntern.EnsureCapacity(0), _literalIntern.Count)) _literalIntern.TrimExcess();
+    }
+
+    private static bool IsOversized(int capacity, int count)
+        => capacity > Math.Max(16, count > int.MaxValue / 4 ? int.MaxValue : count * 4);
+
+    /// <summary>
+    /// Removes one entry from the open-addressed table, closing the gap behind it.
+    /// </summary>
+    /// <remarks>
+    /// Knuth 6.4 algorithm R. Linear probing cannot simply blank a slot: any entry that probed
+    /// past it would become unreachable, and the arena would then mint a second node for a term
+    /// it already holds — which breaks the invariant the whole design rests on, that physical
+    /// equality is alpha-equality. Tombstones would avoid that but accumulate forever, and this
+    /// runs once per scratch node.
+    /// </remarks>
+    private void DeleteSlot(uint[] slots, uint mask, uint slot, uint origin)
+    {
+        slots[slot] = 0;
+
+        uint i = slot;
+        uint j = slot;
+        while (true)
+        {
+            j = (j + 1) & mask;
+            uint entry = slots[j];
+            if (entry == 0) return;
+
+            ref readonly Node n = ref At(origin + (entry & mask) - 1);
+            uint k = HashOf(in n) & mask;
+
+            // Leave the entry alone when its home position lies cyclically in (i, j]: moving it
+            // back to i would put it before its own hash slot, where no probe would find it.
+            bool inRange = i < j ? (i < k && k <= j) : (i < k || k <= j);
+            if (inRange) continue;
+
+            slots[i] = entry;
+            slots[j] = 0;
+            i = j;
+        }
+    }
+
+    /// <summary>Deletes the entry for one node from one table; false when it holds none.</summary>
+    /// <remarks>
+    /// The low bits identify the node within this table. A content probe
+    /// would also read every node it passes, each at a random address.
+    /// </remarks>
+    private bool RemoveEntry(uint[] slots, uint mask, uint id, uint origin = 0)
+    {
+        uint slot = HashOf(in At(id)) & mask;
+        uint entry;
+        while (((entry = slots[slot]) & mask) != id - origin + 1 && entry != 0)
+            slot = (slot + 1) & mask;
+        if (entry == 0) return false;
+
+        DeleteSlot(slots, mask, slot, origin);
+        return true;
+    }
+
+    private void Append(Node node, uint maxFVar, uint support)
+    {
+        // Every node owns a slot in one of the two intern tables, each of which holds fewer than
+        // MaxInternSlots, so _count stays below 2^31 and neither the count nor the doubling of
+        // the block directory can overflow.
+        int block = _count >> _blockShift;
+        if (block >= _blocks.Length)
+        {
+            Array.Resize(ref _blocks, _blocks.Length * 2);
+            Array.Resize(ref _maxFVarBlocks, _maxFVarBlocks.Length * 2);
+            Array.Resize(ref _supportBlocks, _supportBlocks.Length * 2);
+        }
+
+        // Counted: rollback releases blocks past the mark, so a workload that repeatedly crosses
+        // a block boundary and rolls back would reallocate a 1.3 MB array each time.
+        if (_blocks[block] is null)
+        {
+            if (_bulkLoading && block > 0) PackSupportBlock(block - 1);
+            if (_spareNodes.TryPop(out Node[]? spare))
+            {
+                _blocks[block] = spare;
+                BlocksReused++;
+            }
+            else
+            {
+                BlocksAllocated++;
+                _blocks[block] = LargePages.Allocate<Node>(_blockSize);
+            }
+        }
+
+        // A block without a free-variable array reads zero for every node, so a node with none
+        // needs nothing written. The first node with one gives the block its array, which must
+        // then read zero for the nodes already in it: a reused array still holds the values of
+        // the terms rolled back from it, so the part below this node is cleared. The part from
+        // here on is written as nodes are appended.
+        uint[]? maxFVars = _maxFVarBlocks[block];
+        if (maxFVars is null && maxFVar != 0)
+        {
+            if (_spareMaxFVar.TryPop(out uint[]? spareBounds))
+            {
+                maxFVars = spareBounds;
+                Array.Clear(maxFVars, 0, (int)((uint)_count & _blockMask));
+            }
+            else
+            {
+                maxFVars = new uint[_blockSize];
+            }
+
+            _maxFVarBlocks[block] = maxFVars;
+        }
+
+        uint[]? supports = _supportBlocks[block];
+        bool needsSupportBlock = (support & ~0x7FFu) != 0u;
+        if (supports is null && needsSupportBlock)
+        {
+            if (_spareSupport.TryPop(out uint[]? spareSupport))
+            {
+                supports = spareSupport;
+                Array.Clear(supports, 0, (int)((uint)_count & _blockMask));
+            }
+            else
+            {
+                supports = new uint[_blockSize];
+            }
+
+            _supportBlocks[block] = supports;
+        }
+
+        uint offset = (uint)_count & _blockMask;
+        _blocks[block][offset] = node;
+        if (maxFVars is not null) maxFVars[offset] = maxFVar;
+        if (supports is not null) supports[offset] = needsSupportBlock ? support : 0u;
+        _count++;
+
+        if (_resourceBudget is IResourceBudget budget && --_resourceCheckCountdown <= 0)
+        {
+            _resourceCheckCountdown = ResourceCheckInterval;
+            budget.Check("arena", _count);
+        }
+    }
+
+    // ---- level lists -----------------------------------------------------
+
+    private readonly struct LevelListKey(LevelId[] items) : IEquatable<LevelListKey>
+    {
+        private readonly LevelId[] _items = items;
+
+        public bool Equals(LevelListKey other)
+        {
+            if (_items.Length != other._items.Length) return false;
+            for (int i = 0; i < _items.Length; i++)
+                if (_items[i] != other._items[i]) return false;
+            return true;
+        }
+
+        public override bool Equals(object? obj) => obj is LevelListKey k && Equals(k);
+
+        public bool Equals(ReadOnlySpan<LevelId> other)
+        {
+            if (_items.Length != other.Length) return false;
+            for (int i = 0; i < _items.Length; i++)
+                if (_items[i] != other[i]) return false;
+            return true;
+        }
+
+        public override int GetHashCode() => GetHashCode(_items);
+
+        public static int GetHashCode(ReadOnlySpan<LevelId> items)
+        {
+            var hc = new HashCode();
+            for (int i = 0; i < items.Length; i++)
+                hc.Add(items[i].Value);
+            return hc.ToHashCode();
+        }
+    }
+
+    /// <summary>
+    /// Compares the retained array-backed key with a caller-owned span without materializing a
+    /// temporary array for a lookup hit. The array is still created once when a new list is
+    /// inserted, because the dictionary must retain an immutable key for rollback and future
+    /// lookups.
+    /// </summary>
+    private sealed class LevelListComparer :
+        IEqualityComparer<LevelListKey>,
+        IAlternateEqualityComparer<ReadOnlySpan<LevelId>, LevelListKey>
+    {
+        public static readonly LevelListComparer Instance = new();
+
+        public bool Equals(LevelListKey x, LevelListKey y) => x.Equals(y);
+
+        public int GetHashCode(LevelListKey obj) => obj.GetHashCode();
+
+        public LevelListKey Create(ReadOnlySpan<LevelId> alternate) => new(alternate.ToArray());
+
+        public bool Equals(ReadOnlySpan<LevelId> alternate, LevelListKey other)
+            => other.Equals(alternate);
+
+        public int GetHashCode(ReadOnlySpan<LevelId> alternate)
+            => LevelListKey.GetHashCode(alternate);
+    }
+
+    private uint InternLevelList(ReadOnlySpan<LevelId> levels)
+    {
+        if (levels.Length == 0) return 0;
+
+        // Counted so diagnostics can distinguish the universe-level path from monomorphic
+        // constants. Hits compare the caller's span directly and allocate nothing.
+        InternLevelListCalls++;
+
+        if (_baseLevelListIntern is not null
+            && _baseLevelListIntern.GetAlternateLookup<ReadOnlySpan<LevelId>>().TryGetValue(levels, out uint shared))
+            return shared;
+
+        Dictionary<LevelListKey, uint>.AlternateLookup<ReadOnlySpan<LevelId>> lookup =
+            _levelListIntern.GetAlternateLookup<ReadOnlySpan<LevelId>>();
+        if (lookup.TryGetValue(levels, out uint existing))
+            return existing;
+
+        RequireWritable();
+
+        // The pool is a List, which holds at most Array.MaxLength elements: a bound of the runtime.
+        // Checked here so that reaching it is a declined declaration, not an exception from List.
+        if (levels.Length > Array.MaxLength - _levelPool.Count)
+            throw new ArenaCapacityException(
+                $"The term arena's pool of universe arguments holds {_levelPool.Count:N0} entries and cannot take " +
+                $"{levels.Length} more: a .NET list holds at most {Array.MaxLength:N0}.",
+                (long)_levelPool.Count * sizeof(int),
+                (long)Array.MaxLength * sizeof(int));
+
+        // A miss must retain one stable key array. Materialize it only after the allocation-free
+        // alternate lookup has proved that the list is new.
+        var key = new LevelListKey(levels.ToArray());
+        var idx = (uint)LevelListCount;
+        _levelListStart.Add(_levelPool.Count);
+        _levelListCount.Add(levels.Length);
+        for (int i = 0; i < levels.Length; i++)
+            _levelPool.Add(levels[i]);
+
+        _levelListIntern.Add(key, idx);
+        return idx;
+    }
+}

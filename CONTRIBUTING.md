@@ -15,17 +15,19 @@ why it cannot happen. Never to silence it.
 has answered yet; a suppression is a question somebody answered with silence, in a build that then
 goes green forever. Nothing in a trusted computing base should be able to go quiet that way.
 
-### What is enforced
+### What is enforced, and where
 
-| Mechanism | Where |
-|---|---|
-| `TreatWarningsAsErrors` — a warning fails the build | `Directory.Build.props` |
-| `EnableNETAnalyzers`, `AnalysisLevel`, `EnforceCodeStyleInBuild` | `Directory.Build.props` |
-| No `#pragma warning disable`, `[SuppressMessage]`, `<NoWarn>`, `<WarningsNotAsErrors>` | `scripts/check-no-suppressions.ps1` |
+| Mechanism | Where | Enforced by |
+|---|---|---|
+| `TreatWarningsAsErrors` — a warning fails the build | `Directory.Build.props` | every build, including CI |
+| `EnableNETAnalyzers`, `AnalysisLevel`, `EnforceCodeStyleInBuild` | `Directory.Build.props` | every build, including CI |
+| No `#pragma warning disable`, `[SuppressMessage]`, `<NoWarn>`, `<WarningsNotAsErrors>`, `<WarningsAsMessages>`, `<MSBuildWarningsAsMessages>`, `<MSBuildWarningsNotAsErrors>`, or `-nowarn`/`-warnAsMessage` in a `.rsp` file | `scripts/check-no-suppressions.ps1` | CI, on every pull request and push to `main`. The build itself does not run it; run it yourself before pushing (see [Continuous integration](#continuous-integration)) |
 
 ```bash
-dotnet build -c Release LeanSharp.slnx
+dotnet build -c Release Diesis.slnx
 ```
+
+The script needs PowerShell 7 (`pwsh`), which runs on Linux, macOS and Windows:
 
 ```bash
 pwsh ./scripts/check-no-suppressions.ps1
@@ -48,12 +50,53 @@ Two such policy decisions exist, and both are written down where they take effec
 - **CA1707 is off for `tests/**`.** It forbids underscores in member names, a rule about shipped
   API surface. Test methods are neither shipped nor called; their names are read by a person
   diagnosing a failure, and this suite states a proposition per test —
-  `A_field_buried_inside_an_index_does_not_earn_large_elimination`. Rewriting 224 of them into
-  PascalCase would make the suite worse at the only job those names have. Justified in
+  `A_field_buried_inside_an_index_does_not_earn_large_elimination`. Rewriting them into PascalCase
+  (there are about 300) would make the suite worse at the only job those names have. Justified in
   `.editorconfig`.
 
 If you need a third, add it there with its reasoning. If you find yourself wanting a `#pragma`,
 that is the signal that the code should change instead.
+
+## Continuous integration
+
+One workflow, [`.github/workflows/ci.yml`](.github/workflows/ci.yml), checks every change. It
+publishes nothing and uses no secret.
+
+| When | Jobs |
+|---|---|
+| Pull request | **Check (Linux)**, the one required check |
+| Push to `main` | Check (Linux), then Check (Windows) and Check (macOS) once it passes |
+| Manual run (*Actions → CI → Run workflow*, on any branch) | Check (Linux), plus Windows and macOS unless `platforms` is `linux` |
+
+Windows and macOS do not run on pull requests, because their runners cost more and start later; a
+problem on one of them is found after the merge instead. If your change depends on the system
+(the memory ceiling, paths, the stack of the checking thread), run the workflow by hand on your
+branch with `platforms: all` before asking for a merge.
+
+A change that touches only documentation (`docs/`, any `*.md`, `LICENSE`; the list is in
+[`.github/scripts/classify-changes.sh`](.github/scripts/classify-changes.sh)) still gets Check
+(Linux), so the required check reports, but skips the build. Anything else runs everything. A newer
+push to the same pull request or branch cancels the run it replaces.
+
+Each job runs these commands, which you can run yourself from the repository root on any system
+with the .NET SDK from `global.json`, PowerShell 7 (`pwsh`) and bash (Git Bash on Windows):
+
+```bash
+python3 .github/scripts/check-workflow-concurrency.py      # Linux job only
+pwsh ./scripts/check-no-suppressions.ps1                     # Linux job only
+dotnet restore Diesis.slnx -warnaserror
+dotnet build Diesis.slnx -c Release --no-restore -warnaserror
+dotnet test tests/Diesis.Tests/Diesis.Tests.csproj -c Release --no-build
+bash scripts/smoke-memory-ceiling.sh
+```
+
+`-warnaserror` turns MSBuild's own warnings into errors as well, which `TreatWarningsAsErrors`
+does not. The smoke test runs the built CLI on a small fixture three times: with no memory
+ceiling, with a ceiling below what the process already uses (it must refuse, exit 75), and with a
+generous one (it must accept and report the ceiling). It then checks the two statuses that are
+not verdicts and need no fixture: a usage error (64) and a missing input file (66).
+
+If you change the workflow, also run [`actionlint`](https://github.com/rhysd/actionlint) on it.
 
 ## Calibrate against a synthetic set built to break the kernel
 
@@ -62,9 +105,9 @@ it is calibrated against a library.** See [`docs/calibration.md`](docs/calibrati
 
 A library contains the shapes its authors needed, not the shapes a kernel gets wrong. Checking one
 measures coverage; on its own it will report that the kernel works when it does not. This is
-measured here, not asserted: an **unsound** elimination rule passed 3,249 declarations of Lean core
-with zero failures, because the one declaration with the dangerous shape wrapped its index in an
-*injective* function. The synthetic case with a non-injective wrapper catches it in one test.
+measured here, not asserted: on 29 July 2026 an **unsound** elimination rule passed the 3,249
+checked declarations of `Init.Core` (Lean 4.33.0-rc1) with zero failures, because the one
+declaration with the dangerous shape wrapped its index in an *injective* function. The synthetic case with a non-injective wrapper catches it in one test.
 
 A calibration case must be adversarial rather than representative, must come in a must-accept and a
 must-reject form, must assert **which** check rejected it, must not be able to pass for a reason
@@ -76,6 +119,7 @@ the bug it exists for and confirming the set goes red.
 
 ## Everything else
 
-Read [`docs/continuance.md`](docs/continuance.md) first — it carries the measured state, what to do
-next, and the traps already paid for. [`docs/performance.md`](docs/performance.md) carries the
-benchmarking method, including the ones that produced wrong answers.
+Read [`README.md`](README.md) first — it carries the measured state and the known gaps.
+[`docs/findings.md`](docs/findings.md) records the defects found in this kernel so far and how
+each was found, and [`docs/performance.md`](docs/performance.md) carries the benchmarking method,
+including the ones that produced wrong answers.

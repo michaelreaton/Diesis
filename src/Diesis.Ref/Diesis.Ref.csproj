@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The deliberately naive kernel.
+
+    Its only job is to disagree with Diesis.Core. It shares term storage and the
+    inductive metadata derived from declarations, and independently implements reduction,
+    definitional equality and inference with none of the optimizations: no caches, no lazy
+    delta, no literal acceleration. Every disagreement is a bug in the fast kernel.
+
+    It cannot catch a shared misunderstanding of the type theory, since both are written by
+    the same authors from the same reading of the same documents. Only comparison with
+    independently written kernels, such as the Lean Kernel Arena's, can catch that.
+  -->
+
+  <PropertyGroup>
+    <RootNamespace>Diesis.Ref</RootNamespace>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Diesis.Core\Diesis.Core.csproj" />
+  </ItemGroup>
+
+</Project>

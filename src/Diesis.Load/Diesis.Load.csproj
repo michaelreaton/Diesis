@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Reader for lean4export NDJSON. It builds every term the kernel checks, so like the kernel
+    it has no package references and no unsafe code.
+  -->
+
+  <PropertyGroup>
+    <RootNamespace>Diesis.Load</RootNamespace>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Diesis.Core\Diesis.Core.csproj" />
+  </ItemGroup>
+
+</Project>

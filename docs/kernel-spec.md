@@ -1,13 +1,15 @@
 # Kernel specification
 
-The trusted core. Target: **~5,000 lines, no third-party dependencies.** Everything in this document
-sits inside the trust boundary; a bug here can make the system accept a false theorem.
+The trusted core, with **no third-party dependencies**. The original target was about 5,000 lines;
+`src/Diesis.Core` measures 8,952 lines in 18 files on 11 December 2026, of which 5,559 are
+neither blank nor comment-only. Everything in this document sits inside the trust boundary; a bug
+here can make the system accept a false theorem.
 
 This document is the **language-independent theory** — universes, definitional equality, inductive
-families, quotients, and the export format. It is written to be implementable in any host language.
-Implementation specifics for the C# kernel live in
-[`csharp-kernel-design.md`](csharp-kernel-design.md); identifiers here follow C# casing for
-consistency with it.
+families, quotients, and the export format. It is written to be implementable in any host language,
+and it is prescriptive: where this implementation does something different from what a section
+recommends, the section says so. Implementation specifics for the C# kernel live in
+[`design.md`](design.md); identifiers here follow C# casing for consistency with it.
 
 The theory implemented is the Calculus of Inductive Constructions as used by Lean 4:
 non-cumulative universe hierarchy, impredicative `Prop`, definitional proof irrelevance, inductive
@@ -34,7 +36,7 @@ enum LevelKind : byte
 regardless of how large `A` is.
 
 **The hard part is deciding `l₁ ≤ l₂`.** It is decidable but the algorithm is not obvious, and it is
-the single most common source of latent bugs in independent checkers. Structure it as:
+easy to get subtly wrong. Structure it as:
 
 1. Normalize: flatten nested `max`, sort and dedup operands, collect the numeric offset (`succ`
    chains) into an integer, apply `max a a = a`, `max a (a+k) = a+k`.
@@ -72,8 +74,8 @@ enum ExprKind : byte
 ```
 
 The kernel is implemented as a flat arena of tagged, pointer-free structs rather than a class
-hierarchy — see [`csharp-kernel-design.md`](csharp-kernel-design.md#2-term-representation). That is a
-performance decision at 10⁸ nodes, but it also has a semantic benefit: with no discriminated-union
+hierarchy — see [`design.md`](design.md). That is a performance decision for exports with a very
+large number of nodes, but it also has a semantic benefit: with no discriminated-union
 sugar to lean on, every field's meaning is written down here, in one table, which is exactly what an
 under-specified interchange format needs.
 
@@ -105,11 +107,18 @@ operation in the kernel. Requirements:
 
 - Bail out immediately when `looseBVarRange == 0`.
 - Memoize per call by node `id`.
-- **Iterative, not recursive.** Mathlib terms nest deeply enough to exhaust any default stack, and
-  most managed and systems runtimes give no tail-call guarantee — .NET's default 1 MB thread stack
-  makes this acute rather than theoretical. Use an explicit worklist/continuation stack in
+- **Iterative, not recursive.** Library terms nest deeply enough to exhaust a default thread stack
+  (1 MB for the main thread on Windows, typically 8 MB on Linux), and most managed and systems
+  runtimes give no tail-call guarantee. Use an explicit worklist/continuation stack in
   `Instantiate`, `Whnf`, and `IsDefEq`. This constraint shapes the entire kernel; adopt it from line
   one rather than converting later.
+
+  *This implementation follows the recommendation only in part.* Substitution and the other term
+  traversals in `Subst.cs` use explicit worklist stacks. `Whnf` and `IsDefEq` recurse on the machine
+  stack: the CLI runs the check on a worker thread with a 512 MiB stack, and the kernel asks the
+  runtime on every call whether enough stack remains. When it does not, the declaration gets "no
+  verdict" rather than a rejection. Lean's kernel bounds its recursion by stack space in the same
+  way. See [F-005](findings.md).
 
 ---
 
@@ -142,13 +151,17 @@ impossible:
 - **Reduction is not Church–Rosser.** So there is no normal-form route to deciding defeq; the
   algorithm is a heuristic that is sound but incomplete.
 - **The implemented relation is not transitive**, and consequently **subject reduction fails**.
-- **Strong normalization is false** — Coquand and Abel constructed a counterexample via reduction of
-  proofs, and it affects defeq checks even at ordinary types.
+- **Strong normalization is false** — there is a counterexample via reduction of proofs (Abel and
+  Coquand, "Failure of Normalization in Impredicative Type Theory with Proof-Irrelevant
+  Propositional Equality", *Logical Methods in Computer Science* 16(2), 2020), and it affects defeq
+  checks even at ordinary types.
 
 The practical consequence: the conformance target is *behavioral* — what the reference kernel accepts
 — not "the set of true typing judgments." Two sound kernels may legitimately disagree, and the
-algorithm below is a good approximation, not a specification of truth. Fuel or depth limits are a
-required part of the interface, not a safety net, because non-termination is reachable.
+algorithm below is a good approximation, not a specification of truth. Because non-termination is
+reachable, a checker must be able to stop without an answer: Lean's kernel does so when the stack or
+the memory runs out or the caller interrupts it, and so does Diesis. A step ceiling is a choice for
+the caller to make, not a part of the type theory.
 
 Given that, `IsDefEq(a, b)` is where the checker spends its time. Order the strategies by cost:
 
@@ -196,8 +209,15 @@ a resulting sort, and constructors:
 6. **Mutual and nested inductives.** Mutual families share params and are eliminated by a family of
    recursors over a common motive telescope. *Nested* inductives (`Tree` containing `List Tree`) are
    compiled down to mutual inductives by generating auxiliary types that specialize the nesting
-   container, then transported back. This is genuinely hard; schedule it as its own workstream and
-   validate it against Mathlib's real nested definitions.
+   container, then transported back.
+
+   *In this implementation* (`AddInductiveFamily` in `TypeChecker.Inductive.cs`, December 2026)
+   nesting is handled the way Lean's kernel handles it: each nested occurrence `J As` becomes an
+   auxiliary member of the family, found in pre-order from left to right, together with the rest
+   of `J`'s own mutual block; the enlarged family is checked as a mutual one, and its recursors
+   are derived by the kernel and compared with the exported ones (the auxiliary recursors are
+   named `<first member>.rec_1`, `.rec_2`, …). The README records which corpora this path has
+   been run against.
 
 ---
 
@@ -231,7 +251,13 @@ Three non-negotiable rules:
 
 1. **Every accelerated operation must be provably equal to unfolding the actual definition.** This
    is trusted code standing in for a definition; a mismatch is an unsoundness. Differential-test each
-   one against the unary interpretation on small inputs, exhaustively.
+   one against the unary interpretation on small inputs, exhaustively. "The actual definition" is the
+   one in the file, and a file may give the name any declaration. So match a constant by name only
+   after its declaration has been checked to be the built-in. Give a literal a type only once `Nat`
+   (or, for strings, `Char.ofNat` and `String.ofList`) has passed that check. Reject any other
+   declaration of a reserved name. Lean's C++ kernel does not do this; Lean4Lean's
+   `checkPrimitiveInductive` and `checkPrimitiveDef` do. The checks Diesis performs, and the names
+   they cover, are listed in [design.md](design.md), section 3, "Built-ins".
 2. `lit (Nat n)` must be definitionally equal to the corresponding `Nat.succ (… Nat.zero)` term, so
    the kernel converts on demand when a literal meets a constructor pattern.
 3. **Hybrid numeric representation:** the overwhelming majority of `Nat` literals in real proofs are
@@ -254,13 +280,24 @@ type Declaration =
   Quot
 ```
 
-`AddDeclaration` is the *entire* public API of the kernel. It: checks the declaration's type is a
-type; infers the value's type and checks it is defeq to the declared type; runs the inductive checks
-where applicable; generates recursors; and returns a new environment or a structured error. It must
-never trust its caller.
+A kernel needs one entry point per kind of declaration, and none of them may trust its caller. In
+this implementation `TypeChecker` has three that a checker uses:
 
-Environments are persistent (structurally shared maps) so that checking can fork and backtrack, and
-so worker threads can each hold a consistent snapshot.
+- `AddDeclaration` for axioms, definitions, theorems and opaque constants: checks the universe
+  parameters are distinct and that only declared ones are mentioned, checks the declared type is a
+  type (a proposition, for a theorem), infers the value's type and checks it is defeq to the
+  declared type.
+- `AddInductiveFamily` for an inductive block (`AddInductive` is the single-type form): runs the
+  checks of § 4, adds the types and constructors, and derives the recursors.
+- `AddQuot` for each of the four quotient constants: the stated type must be the canonical one of
+  § 5, and `Eq` must already be present with its expected shape.
+
+Each adds to the environment or throws a structured error. `Env.Add` is public as well and checks
+nothing; in `src` only these entry points call it.
+
+A design with persistent (structurally shared) environments would let checking fork, backtrack and
+run on several threads from consistent snapshots. This implementation does not do that: the
+environment is a mutable dictionary keyed by name id, and checking is single-threaded.
 
 **Axiom tracking** is a first-class kernel feature, not a tool: for every declaration, compute the
 transitive set of axioms it depends on. Users must be able to ask "does this proof use
@@ -271,8 +308,12 @@ this cannot be trusted in practice.
 
 ## 8. Import: Lean export format
 
-Current `lean4export` releases emit **NDJSON** — one JSON record per line, each defining an entry in
-the name, level or expression table. The defining index is carried by `"in"` / `"il"` / `"ie"`
+`lean4export` emits **NDJSON** — one JSON record per line, each defining an entry in
+the name, level or expression table. This section describes format version **3.1.0**, the only
+version this reader accepts; the exports it has been run on were produced with Lean 4.33.0-rc1
+(July–August 2026) and Lean 4.36.0 (December 2026). The file carries a `meta` record naming the
+exporter, the format version and the Lean version; a file with no `meta` record, or with a format
+version other than 3.1.0, is refused (the reader does not check that the record comes first). The defining index is carried by `"in"` / `"il"` / `"ie"`
 respectively; every other reference is an integer index into those tables. (Earlier Lean 3-era
 material describes a line-oriented `#NS` / `#EA` format — that is **superseded**; the authority is
 `format_ndjson.md` in the `lean4export` repository.)
@@ -312,10 +353,11 @@ Three consequences worth acting on:
 3. **`isUnsafe` / `safety` must be honoured** — unsafe declarations are not to be admitted to a
    checking run as though they were verified.
 
-The format evolves across Lean releases, so pin a toolchain version and re-verify against
-`format_ndjson.md` before implementation. `trepplein` and `nanoda` are independent implementations and
-useful behavioural reference points; `lean4checker` is **not** — it re-runs Lean's own kernel and is
-a tamper check rather than an independent checker.
+The format evolves across Lean releases, so a reader is written against one toolchain version and
+re-verified against `format_ndjson.md` when it moves. Other independently written checkers are useful
+behavioural reference points — the [Lean Kernel Arena](https://arena.lean-lang.org) lists them and
+publishes each one's verdict on a shared set of tests; `lean4checker` is **not** one — it re-runs
+Lean's own kernel and is a tamper check rather than an independent checker.
 
 **Parser strictness is a conformance surface, not plumbing.** The documented leanchecker/trepplein
 divergence included a case where one checker skipped validation of unused lines and accepted
@@ -327,10 +369,14 @@ records rather than ignoring them, fuzz the reader, and keep a malformed-input s
 
 ## 9. Testing strategy for the kernel
 
-The kernel is the product, so its test plan is the project's quality plan.
+The kernel is the product, so its test plan is the project's quality plan. The list below is what
+a kernel should be held to, not an inventory of this repository: the suite here is xUnit tests in
+`tests/Diesis.Tests` plus the `Diesis.Ref` cross-check, and it has no random-term fuzzer (item 5)
+and no property-testing library.
 
-1. **Positive, at scale:** re-check all of exported Mathlib. This is the acceptance test for Tier A.
-   Track wall-clock as a tracked regression metric from the first day it passes.
+1. **Positive, at scale:** re-check all of exported Mathlib. This is the acceptance test for a
+   kernel that claims to be usable; the README records which corpora this one has been run on and
+   with what result. Track wall-clock as a regression metric from the first day it passes.
 2. **Negative corpus:** `Type : Type`; Girard/Hurkens paradox encodings; non-strictly-positive
    inductives; large elimination from a non-subsingleton `Prop`; ill-scoped de Bruijn indices;
    recursors with wrong motives; universe-parameter arity mismatches; `Quot.lift` with a
@@ -353,10 +399,10 @@ The kernel is the product, so its test plan is the project's quality plan.
 
 State it plainly, because users will ask:
 
-- The kernel source (~5k LOC, auditable in a sitting).
-- The host language's compiler and runtime. For the .NET implementation this is the larger entry, and
-  it is accounted for explicitly — including which BCL surface is permitted inside the kernel — in
-  [`csharp-kernel-design.md`](csharp-kernel-design.md#1-solution-layout-and-trust-base).
+- The kernel source (`src/Diesis.Core`, about 5,200 lines of code excluding blanks and comments on
+  10 December 2026).
+- The host language's compiler and runtime. For the .NET implementation this is the larger entry;
+  [`design.md`](design.md) describes the solution layout and what the kernel depends on.
 - For imported results: the export-format reader, plus the assumption that Lean's exporter faithfully
   serialized what Lean elaborated. Note that this does *not* require trusting Lean's kernel — we
   re-check every declaration ourselves. That is the whole point of the import path.

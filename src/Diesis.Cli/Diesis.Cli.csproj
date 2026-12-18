@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The checker driver, separated from the benchmark project so it can be published with
+    NativeAOT. BenchmarkDotNet pulls in System.Management, which is not AOT-compatible, and ILC
+    fails the publish on it, so a project that references it cannot be published that way.
+    scripts/aot-differential.ps1 publishes this one and compares its verdicts with the JIT
+    build's. Nothing here may reference BenchmarkDotNet.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Diesis.Cli</RootNamespace>
+    <AssemblyName>diesis</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <!--
+      Off: the server collector's dynamic adaptation sizes the young generation from what
+      survives in the small-object heap, and nearly everything this checker keeps is in the
+      large-object and pinned heaps. With it on, all of Mathlib on eight threads stops the
+      workers for 80 to 340 collections; with it off, for 11, at 1.2 to 1.6 GB more peak
+      memory. docs/performance.md, 13 December 2026, has the pairs.
+    -->
+    <GarbageCollectionAdaptationMode>0</GarbageCollectionAdaptationMode>
+    <TieredPGO>true</TieredPGO>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+  <!--
+    The most a heap of the server collector may allocate in its young generation before a
+    collection: 32 MB, where the runtime's own figure is 200 MB. This is a budget and no
+    bound on what can be checked: reaching it starts a collection. Without the adaptation the
+    young generation of eight heaps was up to 1.6 GB that a run of small objects never needs;
+    at 32, 64 and 128 MB all of Mathlib on eight threads took the same time within the
+    spread of the pairs, and peak memory fell as the figure did (docs/performance.md, 13
+    December 2026). Smaller figures were not measured.
+  -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="33554432" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Diesis.Core\Diesis.Core.csproj" />
+    <ProjectReference Include="..\Diesis.Load\Diesis.Load.csproj" />
+    <ProjectReference Include="..\Diesis.Ref\Diesis.Ref.csproj" />
+  </ItemGroup>
+
+</Project>

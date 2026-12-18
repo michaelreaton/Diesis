@@ -1,0 +1,1841 @@
+# Diesis: design as built
+
+This describes the code in this repository as it stands, for a reader who writes proof kernels. It
+states what each part does and where it differs from Lean's own kernel as far as we know. Things
+that were planned and not built are listed once, at the end. Measured results are in the README.
+
+## 1. Projects and what each is trusted for
+
+| Project | Lines | Role | Trust |
+|---|---|---|---|
+| `src/Diesis.Core` | 9,480 | Term and level storage, substitution, the type checker, inductive types, recursors, the environment | A bug here can accept a false theorem |
+| `src/Diesis.Load` | 1,592 | Reader for `lean4export` NDJSON | Builds the terms the kernel checks. A reader bug can change what is checked, and the kernel re-checks everything it is handed except what a manifest admits (section 9.5) |
+| `src/Diesis.Cli` | 4,776 | The `diesis` executable: runs a file through the kernel, compares recursors, reports the verdict; the gate of section 9 | Decides the exit code, so it is trusted for the verdict on a file; the gate's fingerprints and manifest admission are trusted as section 9.6 says |
+| `src/Diesis.Ref` | 766 | A second, naive checker used to cross-check Core | Not trusted, and shares Core's inductive metadata |
+| `tests/Diesis.Tests` | 11,432 | xUnit tests, 426 test methods | Not trusted |
+| `bench/Diesis.Bench` | 390 | BenchmarkDotNet microbenchmarks of the arena | Not trusted |
+
+Line counts are physical lines of every `.cs` file outside `bin` and `obj`, comments and blank lines
+included (`cat | wc -l`), counted on 11 December 2026.
+
+All projects target `net11.0`, with the SDK pinned in `global.json`. Core, Load, Ref and Cli have no
+package references. Tests reference xUnit and the .NET test SDK, and Bench references BenchmarkDotNet.
+`AllowUnsafeBlocks` is false everywhere. Warnings are errors, with the `latest-recommended` analyzer
+set. Core uses no LINQ, reflection or serialization, and nothing enforces that mechanically. The CLI
+is marked AOT-compatible.
+
+## 2. Terms and levels
+
+**Terms.** An `ExprId` is a 32-bit index into an `ExprArena`. A node is a 20-byte struct with no
+managed references: a kind tag, binder info, four trait flags (has free variable, has metavariable,
+has level parameter, has level metavariable), the loose bound variable range (one past the largest
+loose de Bruijn index, zero when closed) and three 32-bit operands. Nodes live in fixed-size blocks,
+so the store grows without copying and the garbage collector never traces into it.
+
+A rollback takes out the blocks that lie wholly past its mark and keeps them in reserve for the
+nodes made next, with the arrays of free-variable bounds that went with them. It keeps as many as
+it took out, or three quarters of what it was allowed before if that is more: a run of
+declarations (below) fills a few blocks and the next run fills about as many, so the reserve
+settles at what the runs need and nothing is allocated after the first few; and after one
+declaration that filled hundreds of blocks the allowance falls by a quarter with each later
+rollback that takes blocks out, down to what those need. A block in reserve belongs to no term:
+a node is written before it can be read, and an array of bounds is cleared below the first node
+that needs it. Keeping one block, as was done until December 2026, had a Mathlib check allocate
+535 blocks of 5 MB and drop them again, garbage that waited for a full collection.
+
+Terms are hash-consed through open-addressed tables of node ids with linear probing and a 70% load
+factor. A table that reaches it doubles. Just before that point, a reader that knows the length
+of the input can reserve more space with `ExprArena.ExpectTerms`. Its first reservation uses the
+geometric mean of the observed and projected term counts, halfway in doublings. At the next
+growth point it projects again from the larger sample and uses the whole estimate. Ordinary
+growth still handles underestimates and streams without a length.
+
+These estimates are local to one read. Only the main table's capacity changes, before checking,
+marks or forks. Every resize reinserts the same ids with the same keys. There is no estimate in
+the returned file, no new cache to invalidate on rollback or withdrawal and no change to the
+capacity limit, built-in validation, fingerprinting or admission order.
+
+The key uses the tag, binder info and the operands that determine the term. An application stores
+its non-application head in the third word, derived from its function child. A lambda or forall
+stores its binder name in that word, and a let stores its name in a side table. Binder names and
+derived application heads are excluded from the key. Binder info is part of identity, and
+definitional equality does not look at it. Constant level lists and literals live in side tables
+addressed by index. A parallel array, allocated where a node block needs it, holds one past each
+node's largest free variable id.
+
+A slot in a table of 2^k slots holds the offset of a term plus one in the low k bits and
+the high 32 − k bits of its hash above them. The main table starts at zero and scratch starts
+at its open mark (the fork's own block boundary on a fork). Each range is consecutive and
+has at most 2^k − 1 entries because a probe must have an empty slot to stop at. Thus every
+offset plus one fits and zero still means empty. Comparing the high bits rules out a
+collision without fetching a node. Even a match of the entire hash requires comparing every
+key field as before, so the set of hits and the sequence of ids are unchanged.
+
+Rehashing decodes each offset with the old mask and packs it with the new one. Sealing
+scratch and rebuilding the main table encode absolute ids. A deletion shifts whole slots
+within one table without changing their origin or mask. A rollback removes all entries in
+the discarded suffix before reusing its ids. Where the scratch origin moves, scratch has
+been emptied. No reference or separate table of hashes can outlive the term it describes.
+
+Flags, the loose range and the largest free variable are computed from the children when a node is
+built, so none of them needs a traversal later.
+
+**Levels.** `LevelArena` hash-conses `zero`, `succ`, `max`, `imax`, parameters and metavariables.
+`Normalize` rewrites until the second argument of every remaining `imax` is a parameter. `Leq` then
+decides `a ≤ b` by case-splitting each such parameter into zero and successor on both sides at once.
+This is a complete decision procedure for level inequality. Lean's kernel uses an incomplete
+normal-form comparison, so Diesis can accept a universe equation that Lean rejects. We have not
+measured how often that happens in practice.
+
+**Locals.** The checker is locally nameless. Entering a binder opens its body with a free variable
+whose type is stored in a per-declaration list. Free variable ids only grow within one declaration.
+
+Inference of a function or a function type and the comparison of two binders leave a binder before
+they return, and they give a binder the variable it had the last time it was entered *in the same
+place with the same type*. The place is the variable of the binder entered just outside it (none,
+for an outermost binder); the type is the binder's domain opened with the variables outside it, as
+a term id. A table from that pair to a variable id is kept for the declaration, next to the list of
+types. A proof term enters the same binders again and again: the two sides of an equation, the
+arguments of two applications of one lemma, a `fun` whose type is being inferred and then compared.
+With a new variable for every entry, each entry made the body a new term, and every memo of section
+3 missed on it and on everything in it. Now the body is the same term and the memos answer.
+
+This cannot make the checker accept more, for two reasons that are tested one fault each
+(`ScopedLocalTests`).
+
+- *Two binders that are open at once never have the same variable.* The open ones are nested, and a
+  variable's key holds the variable of the binder outside it. A variable is created only after the
+  one in its key exists, so its id is larger; along the chain of open binders the ids strictly
+  increase, and no id occurs twice. This holds whatever is entered or left in between. The
+  variables that the inductive checks and the built-in validations create are not in the table and
+  are given to nothing else.
+- *A memo's answer about a term with such a variable holds every time the variable is given out
+  again.* Every answer (a type, a weak head normal form, an equality) is a statement about terms
+  under the types of their free variables, of the variables in those types, and so on. A variable's
+  id fixes all of these: its key holds its type, and the types of the variables in that type were
+  fixed the same way when they were made. Nothing else about a binder reaches the checker: names
+  and binder annotations are not read by any rule. So the statement found during one entry is
+  exactly the statement the other entry would compute.
+
+The table is emptied together with the list of types and the memos, before the arena is rolled
+back, so no key outlives the term id it holds. Abstraction still skips a subterm whose largest
+variable is below the ones it abstracts; a binder's variable is still larger than those of the
+binders around it, which is why the key is the outer variable and not the depth.
+`DIESIS_SCOPEDLOCALS=0` gives every entry a new variable, as before.
+
+**Substitution.** Instantiation of one, two or many bound variables, lifting, and abstraction
+of free variables share one iterative traversal in `Subst`. It keeps a stack of unfinished
+parents. A frame holds the node id and depth at entry and the first two child results if
+already computed. A result is stored as its id plus one (always representable because ids are
+below an int-sized count). Zero is an empty slot. The last child needs no slot. It is in
+hand when the parent is rebuilt.
+
+The invariant on descent is that the frame has the results of exactly the preceding children
+in source order. The first child is the function, domain, let type or projected term. The
+second is the argument, binder body or let value. Only a let has a third child, its body.
+Only a binder body or let body adds one to the saved depth. Thus at each return the same
+map has been applied to each child at the same depth as in recursive substitution, and the
+same constructor is called with those children and the original annotations. A traversal
+starts with an empty stack. Each push overwrites the entire frame, including both empty
+result slots. An inner traversal to lift an argument has its own stack and memo, so it
+cannot disturb a suspended parent. This holds after an exception as well.
+
+A node whose loose range or largest free variable excludes every target needs no memo
+entry because the same test will always return that node. Other results, including lifted
+arguments, are memoised only once complete, by node and depth for this traversal alone.
+The memo starts empty by stamp, immediately for several arguments and after 4,096 visits
+otherwise. No frame or memo entry can be read by a subsequent substitution, even after
+rollback reuses a term id.
+
+**Scratch.** `AddDeclaration` marks the arena before checking and rolls back to the mark when the
+terms made above it are no longer wanted; the caches keyed by term id are emptied at the same
+point. Inductive declarations are not rolled back, because their recursor types must persist.
+
+**Runs of declarations.** The terms a declaration's check makes are wanted a little longer than
+the declaration: the proofs that follow it in the file are about the same objects. A *run* is a
+sequence of declarations admitted by `AddDeclaration` one after another, each accepted, with
+nothing else done to the checker or the arena in between. The first opens the mark. The others are
+checked above the same mark, so the terms made for the earlier ones are still in the arena, and
+the types, weak head normal forms, equalities, unfolded values and binder variables found for
+them are still in the memos. When the run ends the memos are emptied and the arena is rolled back
+to the mark. The driver turns runs on (`TypeChecker.RunTerms`, `DIESIS_RUN_TERMS`); a `TypeChecker`
+made without the setting rolls back after every declaration, as all of Diesis did before.
+
+*Why an answer found in one declaration holds in a later one.* Between the two the environment
+has only gained constants, and a constant's record never changes. An answer about terms depends
+on the environment through the records of the constants looked up while it was found, and through
+nothing else; if they were all present, it is the same answer in every larger environment. In an
+accepted declaration they are all present: every term that is reduced or compared has been
+inferred first, and inference fails on a constant that is not declared. What the checker knows
+about a declared name besides its record (that it is a recursor, a constructor, a structure) is
+fixed when the name is declared, and a name is declared once. Three things are added so that the
+argument does not rest on that alone. A declaration during which any lookup found a constant
+absent keeps nothing (every read of a constant by reduction, inference and comparison goes
+through one function, which records it). A run starts with empty memos, so nothing found outside
+its declarations is in them. And a "not equal" is not carried at all: it is stamped with the
+declaration it was found in and answers only there, as before. Binder variables (see Locals)
+carry over because their ids, and so their types, are kept with the terms.
+
+*What ends a run*, in each case before anything else is done: a declaration that fails or is
+declined, for any reason; a declaration whose name is reserved for a built-in, because admitting
+it changes which rules the checker applies; the run holding more terms than `RunTerms` (section
+8); and every other way into the checker: an inductive family, a quotient constant, an admission,
+a registration or check for several threads, a fork, the reserving of the built-ins, and `Infer`,
+`Whnf` and `IsDefEq` called from outside a declaration. So the memos of a run hold only what its
+own accepted declarations found, under one set of rules.
+
+*Terms made by someone else.* Between two declarations of a run the mark is open, and a term
+the caller made then would be above it and would go with the run; a term of the run the caller
+only looked up would be discarded under the caller's id. The checker continues a run only if the
+arena is exactly as the run left it: the same number of terms, no call since that made or looked
+up a term (the arena counts them), no rollback, the same open mark, not frozen. Otherwise the run
+ends without the rollback: its memos are emptied, and its terms stay, as the caller's terms would
+have stayed had there been no run.
+
+*What it changes.* No rule and no order of rules. What changes is which answers are already in
+the memos when a declaration starts, and through that the number of steps, and through the
+steps which comparisons of arguments are made early (section 3). That is the qualification that
+section 11 states for several threads, and it applies here in the same way: the rules are sound
+whichever route is taken, and they are not complete, so nothing proves that a check with the
+memos of its run finds exactly the equalities a check with empty memos finds. The eight libraries
+and the Arena's tests give the same results with runs and without.
+
+**Inline loose-variable support mask and bulk loading.** Every term node carries 16 bits of
+flags (`Node.Flags`). The low four bits (`ExprTraits.PublicMask = 0x000F`) are the public traits
+(`HasFVar`, `HasMVar`, `HasLevelParam`, `HasLevelMVar`); `ExprArena.Flags(ExprId)` masks to
+those four bits so callers never observe internal bits. Bits 4 through 14 hold an 11-bit inline
+loose-`BVar` support mask (`BVar(0)..BVar(10)`), and bit 15 (`InlineSupportOverflow`) marks
+nodes whose loose variables reach index 11 or above and therefore spill into the lazily allocated
+32-bit `_supportBlocks` side array (where bit 31, `SupportWideBit`, is set conservatively for
+any `BVar(>= 31)`). Whenever `SupportWideBit` is set, bit 4 (`InlineUsesBVar0`) is also set
+conservatively so `UsesBVar0(ExprId)` always answers in a single bit test on `Node.Flags` without
+touching `_supportBlocks` and never falsely drops an argument shifted down from `BVar(>= 31)`.
+
+During export loading, when `ExportReaderOptions.InternLoadedNodes` is `false` (the CLI default
+when the value kernel is active, unless `DIESIS_INTERN_LOAD=1` or a test term-table cap is set),
+the reader brackets loading with `BeginBulkLoad()` / `EndBulkLoad()`, appending expression nodes
+directly into the current node block (`AppendAppBulk`, `AppendBinderBulk`, `AppendConstBulk`)
+without probing or populating the main intern table (`_internOrigin` records the end of the
+non-interned prefix). `AppendBinderBulk` writes the tag it is given with flags worked out as a
+binder's, so it takes the tag of a function or a function type and no other: given a free
+variable's it made one that did not carry a free variable's flag (found by review,
+15 December 2026; `FastReaderTests`). Because `lean4export` already deduplicates expressions by
+export id, skipping
+load-time interning avoids millions of hash-table probes and resizes while keeping `SameLeaf` and
+`StructurallyEqual` exact across any duplicate loaded nodes. Terms created during checking are
+still interned as usual.
+
+**Packed support on completed blocks.** Only overflow nodes read the
+side array. During bulk loading the first append to a new block seals the
+preceding block. If storing just its nonzero words and a directory takes
+less space, the arena replaces the full array with that shorter array.
+All block sizes are multiples of 32. Each directory entry holds a bitmap
+for 32 consecutive nodes and the starting index of their data. Packing
+emits complete masks in node order. The population count of the bits
+strictly below a marked position is therefore the exact offset of its
+mask within the group. This preserves bit 31 as well as every low bit.
+The original inline flags and the checks for agreeing environments are
+unchanged. A block with no side storage keeps its null array.
+
+Only the loading thread packs blocks. The packed array is complete before
+the directory reference changes, and only the old dense buffer returns
+to the spare stack. A fast bulk append checks its block number before
+writing through the cached pointers. A boundary always refreshes them.
+Freezing is forbidden during loading. A fork reads the frozen parent
+prefix and starts appending on a new block of its own. Neither fork
+rollback nor spent-fork recycling can reach a shared block. Ordinary
+marks cannot be taken during loading. An explicit earlier position in a
+bulk block expands the surviving partial block back to dense form, drops
+shorter arrays instead of recycling them and invalidates bulk pointers
+if loading is still active.
+
+`Packed_support_preserves_every_mask_across_groups_blocks_and_forks`
+checks every bit position, sparse and dense blocks, the wide bit, terms
+derived from earlier blocks and reads through a fork.
+`Packed_support_expands_a_cut_block_and_never_recycles_short_arrays`
+checks regrowth after an explicit cut both during and after loading.
+`Bulk_rollback_invalidates_cached_append_pointers_before_reentering_a_block`
+covers the fast append after an explicit cut has detached its target block.
+
+*Classic kernel under non-interning bulk load.* The classic kernel reads terms that were loaded
+without interning in two cases. One is the default: with the value kernel on, the file is loaded
+without interning, and every inductive type, constructor, recursor, quotient constant and
+built-in validation is still admitted by the classic kernel. The other is the classic kernel
+(`DIESIS_VALUE_CHECKER=0`) run explicitly with `DIESIS_INTERN_LOAD=0`. In both, two
+syntactically identical expressions — either two
+duplicate loaded records or a loaded node and an identical node later constructed by `Subst` or
+`Whnf` — can hold distinct `ExprId` values. No cache or fast path of the classic kernel becomes
+unsound when distinct ids represent equal terms:
+- **Equality checks (`a == b`) are sufficient, never necessary, for equality** across every
+  semantic path: `IsDefEq` (`if (t == s) return true`), `SameDefinitionApplied` (uses
+  `_a.SameLeaf`, which compares constant name and level-list contents when ids differ),
+  `QuickIsDefEq` (compares literals by value via `LiteralsEqual`, never by id inequality),
+  `MatchesUnderSubst` and `ClosuresEqual` (conservative fast paths that return `false` and fall
+  back to full `IsDefEq` on mismatch), `SameUpToBinderTypes` (recurses structurally when ids
+  differ), `TryFindAuxiliary` (falls back to `_a.StructurallyEqual` on non-matching ids), and
+  built-in validation (compares freshly-interned scratch forms or calls `IsDefEq` / structural
+  walks). No path treats `a != b` as proving semantic inequality.
+- **Id-keyed caches (`_whnfCache`, `_whnfCoreCache`, `_inferCache`, `_inferOnlyCache`,
+  `_defEqCache`, `_constLevelCache`, `_constTypeCache`, `_scratchConstTypes`)** map each id to a
+  property of the term that id denotes. Duplicate ids merely store independent, equally valid
+  entries; they can never return a result for a different term because distinct terms still never
+  share an id.
+- **Completeness / termination difference (why the CLI defaults `InternLoadedNodes = !useValueChecker`).**
+  While sound, running the classic kernel with `DIESIS_INTERN_LOAD=0` loses `t == s` sharing
+  between a loaded expression and an identical expression newly interned after unfolding. On
+  Arena's `perf/loop-unfolded-once`, unfolding a self-referential definition once produces a term
+  syntactically identical to the loaded term; with `InternLoadedNodes = true` (or in the value
+  kernel, where `ValueStore` hash-conses values dynamically), `t == s` fires immediately and the
+  file is accepted in ~2 s, whereas `DIESIS_VALUE_CHECKER=0 DIESIS_INTERN_LOAD=0` allocates a new
+  `ExprId` and times out unfolding the loop. The CLI therefore defaults `InternLoadedNodes` to
+  `true` when `DIESIS_VALUE_CHECKER=0` and to `false` when the value kernel is active, while
+  honoring an explicit `DIESIS_INTERN_LOAD=0` or `1` override.
+
+**Flat metadata arrays.** `Env`, `_ctorMeta`, `_recMeta` and `_structures` keep flat arrays
+indexed by `NameId.Value` (`_dense`, `_ctorDense`, `_recDense`, `_structDense`) alongside their
+backing dictionaries for names beyond the dense range. A lookup of a name below an array's
+length reads the array alone, so the array must hold every such name that was entered. In the
+three metadata tables a write enters the dictionary and, when the name is within reach, the
+array as well; in `Env` a name within reach is in the array only and any other in the dictionary
+only. A name out of reach when it is written is in the dictionary alone, and when the array
+later grows past it the growth enters it (`Env` by moving it over; `SetCtorMeta`, `SetRecMeta`
+and `RegisterStructure` by entering the dictionary's names in the range the array now reaches).
+For the three metadata
+tables, within reach is a name below 2^29 that is below 65,536 or below four times the array's
+length (`DenseTableTakes`); four times the length is computed in 64 bits, since in 32 it wraps at
+the longest length an array gets, 2^29, and a name the array covers would then have been entered
+in the dictionary alone. `Env` keeps a name its array covers in the array only and tests the name
+against the length first, so its own 32-bit product is never reached at that length. Until
+15 December 2026 the three metadata tables did not enter such names on growth, and a family
+admitted at a high name lost its constructor, recursor and projections once a later, lower name
+had grown the array past it (`DenseMetadataTableTests`). `Withdraw`
+clears every dense slot alongside its dictionary entry before releasing the admission. Worker
+forks share the frozen dense arrays read-only.
+
+## 3. The checker
+
+**Admission.** `AddDeclaration` rejects a name that already exists, a repeated universe parameter,
+and a universe parameter used in the type or value that the declaration does not list. It requires
+the type to be a type and, for a theorem, a proposition. When there is a value, it infers the
+value's type in full and requires it to be definitionally equal to the declared type. Definitions,
+theorems and `opaque` constants must have a value. Axioms have none. An `opaque` constant has its
+value checked and is never unfolded afterwards. Until 15 December 2026 neither kernel asked an
+`opaque` constant for its value, and one without was admitted at any type as an assumption no
+report of axioms names (found by review; the reader gives every one a value;
+`OpaqueValueTests`). An axiom offered with a value is refused; until the same day only admission
+from a manifest refused it, and the full check of either kernel checked the value and admitted
+the axiom (`AxiomValueTests`).
+
+`AddDeclaration` takes a definition, a theorem, an `opaque` constant or an axiom, and no other
+kind. An inductive type, a constructor and a recursor enter the environment only as parts of a
+family `AddInductiveFamily` has checked, and a quotient constant only through `AddQuot`. Until the
+same day the public method took those kinds too and admitted a bare constant of any type under
+them (found by the same review; `DeclarationKindTests`). `AddQuot` takes one of the four quotient
+constants; a number that is none of them was read as `Quot.ind` for its name and type, and for
+what it rests on was held to `Quot` being the quotient constant but not to `Quot.mk` being it.
+It is now refused (`DeclarationKindTests`).
+
+A declaration names no free variable. One whose type or value does is refused on every way into
+the environment. `AddDeclaration`, `Register`, admission from a manifest and an inductive family,
+for its type and every constructor, refuse it before any term of the declaration is typed
+(`RefuseFreeVariables`, one read of the flag each term carries). `Register` refuses it and not
+the later check, because a registered declaration can be read and unfolded by the check of
+another, on any thread, before its own check has run. A
+quotient constant is typed and compared with the type it must have first, and is refused when it
+reaches `AddChecked`, the body of `AddDeclaration`, before it is admitted. A metavariable was
+refused already, by the walk
+for undeclared universe parameters and by inference. A free variable is a local of some check in
+progress, and the
+checker keeps its local context from one call to the next; until 15 December 2026 a declaration
+naming one was typed from whatever the checks before had left there, and a theorem whose proof was
+a leftover variable of the stated type was accepted in both kernels (found by review). The reader
+cannot produce such a term, so no file was ever checked wrongly this way; a caller of the library
+could. `ClosedDeclarationTests` offers one on each way in.
+
+**Inference.** Checking a declaration infers its type and value in full: every application checks
+every argument against its binder domain. Inside definitional equality and reduction, where Lean
+calls `infer_type`, types are inferred without those checks, as Lean does there: proof
+irrelevance, eta for functions and structures, unit-like types, `IsProp`, the induction hypotheses
+of iota and the K rule. A projection's type is inferred in the mode of the request it is part of.
+Types found without checking are kept in a separate memo, so they never answer a request that
+must check. Application spines and lambda and pi telescopes are processed with loops.
+`let` is checked and then inferred by substituting the value. A numeral has type `Nat` and a string
+literal type `String`, but only once the built-ins they stand for have been admitted (see
+**Built-ins** below); until then a literal has no type, and a declaration that uses one is rejected.
+
+When an application is headed by a universe-polymorphic constant whose type starts with visible
+`ForallE` binders and is not already cached in `_constTypeCache` or `_scratchConstTypes`,
+`InferApp` (`TypeChecker.LazyInfer.cs`) walks those binders directly while carrying the constant's
+universe substitution on the level-environment stack instead of instantiating the entire constant
+type up front. In `InferOnly` mode, binder domains are skipped completely and only the residual
+return type is materialised in one fused term-and-level pass (`MaterializeAppType`), without
+substituting callee universes into caller arguments. In checking mode, each argument's type is
+first compared against the unmaterialised domain closure via `MatchesUnderSubst` / `ClosuresEqual`,
+an iterative comparison that activates a DAG memo after 256 visits and returns true only when both
+sides would materialise to the exact same arena `ExprId` (requiring identical constructor, `BinderInfo`,
+`ProjStruct`/`ProjIndex`, and evaluated `LevelId`s). Because `IsDefEq` accepts identical ids
+immediately before inspecting eager mode or rules, this cannot accept anything `ArgumentTypeMatches`
+would not accept.
+
+For an uncached constant-headed application, `Lam` matched against a `ForallE`, or `LetE` telescope
+(as a declaration value, `let` value, or application argument), bidirectional checking
+(`TryCheckConstAppAgainstDomain`, `CheckLamAgainstClosure`, `CheckLetAgainstClosure`) checks its
+subterms recursively and compares its unmaterialised return-type closure directly against the
+expected type closure — avoiding binder re-abstraction (`Subst.Abstract`), `IsDefEqBinder`
+re-opening, quadratic `LetE` body substitution, and return-type materialisation whenever shapes
+align, and falling back to full materialisation and `IsDefEq`/`ArgumentTypeMatches` on any
+mismatch. Once a term passes bidirectional checking, its id is recorded in `_verifiedTerms`
+(cleared before every rollback and on `Withdraw`); a later check of the same term in the same
+declaration or run computes its type via `InferOnly` (which builds the identical type id without
+re-checking subterms) and caches it in `_inferCache`. For `CheckLamAgainstClosure`, when the
+expected `ForallE` `rawForall` is already bare and inert (no loose bound variables from `prevArgs`
+and no universe parameters from `lenv`), every binder domain matches syntactically under
+`MatchesUnderSubst`, and `CheckBodyAgainstClosure` confirms the body's inferred type matches
+`curForall` syntactically under the freshly opened locals (all at `id >= outerScope`, strictly
+disjoint from any local in `rawForall`), `rawForall` is alpha-equivalent to `Infer(lam)` and is
+stored directly in `_inferCache` (and in `_keptTypes` only when `!_a.HasFVar(rawForall)`), so
+DAG-shared lambdas hit `_inferCache` on subsequent visits without re-traversing their body via
+`InferOnly`. In the `Lam` telescope, when allocated free-variable ids strictly
+increase and a raw binder domain has `LooseBVars <= i` and no free variable at or above `ids[0]`,
+`Abstract(InstantiateRev(rawDom))` is identically `rawDom` and the domain is reused without
+re-abstraction. In `IsProp`, when `UseInferOnly` is enabled and stripping visible `ForallE` binders
+reaches a constant-headed term whose declared return type after those arguments is a `Sort` with
+no universe parameter, the zero test is answered directly (since `imax(u, v) = 0` iff `v = 0`).
+
+**Weak head normal form.** Head tests can read the head without walking the application spine.
+`WhnfCore` applies every rule except delta and numeral arithmetic, as
+Lean's `whnf_core` does: zeta; beta; projection
+at the head of an application; iota; projection of a constructor application; the quotient rule.
+With cheap projections, the term a projection projects is itself reduced only with `WhnfCore`.
+`Whnf` repeats `WhnfCore`, then computes `Nat` arithmetic when the head is one of the operations
+below and its operands reduce to numerals, which ends the reduction, and otherwise unfolds the
+head constant if it is a definition or theorem, until none of these applies. This is the loop of
+Lean's `whnf`. `Whnf` results are memoised for the current declaration, and so are full
+`WhnfCore` results, as Lean's `m_whnf_core`: a cheap-projection call may read a full result but
+never stores its own. A constant is unfolded, and a recursor reduced, only when it is given as
+many universe levels as it declares, as in Lean's `unfold_definition_core` and
+`inductive_reduce_rec`; otherwise the term stays as it is and inference rejects it. (Until
+10 December 2026 `Whnf` and the reference checker unfolded such a constant anyway, dropping or
+failing on the levels that did not fit, and iota did not look.)
+
+Weak head reduction and `UnfoldAndReduce` run on a Krivine-style closure machine
+(`TypeChecker.WhnfMachine.cs`) rather than rebuilding syntax trees at every beta, zeta,
+projection, iota, quotient or delta step. A closure pairs a term id with an index into a
+per-checker environment of delayed bound-variable bindings (`EnvFrame`/`EnvVal`) and an index
+into a delayed universe-parameter substitution (`LevelEnvEntry`), while pending application
+arguments sit on a flat closure stack (`_argStack`). Binder domains, discarded arguments,
+non-projected structure fields and intermediate spines are never traversed or interned unless
+demanded. When unfolding a universe-polymorphic constant to arguments, leading lambdas are
+stripped against the argument stack; if the remaining body mentions no universe parameter, no
+universe substitution is pushed at all; otherwise cold applied instances run lazily on the
+closure stack until they reach `PolyCacheThreshold` uses (measured across 0, 1, 2, 3, 7 and 255),
+at which point they populate `_constLevelCache` (and `_constTypeCache`/`_scratchConstTypes` in `LazyInfer`). Non-reducible application heads return without
+unwinding so materialisation preserves intra-body DAG sharing in a single `Subst.TraverseMap`
+traversal. First full projections of bare or `BVar`-bound structures reduce on the closure stack so
+sibling structure fields are never materialised; repeated projections (including bare `BVar` slots
+already present in `_whnfCache` or `_projSeenOnce`) route through `Whnf` / `WhnfEnvSlot` so shared
+instances populate `_whnfCache`. Closed projected fields and closed iota results likewise route
+through `Whnf` (for applied projected fields and applied `BVar` thunks, only `App`/`Proj`/`LetE`
+and never `Const`, so accelerated `Nat` arithmetic still sees its arguments before any delta
+unfold); when a projected field is already in `_whnfCache` and every pending argument on `_argStack`
+unwraps through zero or more `BVar` bindings to a closed term, `TryBuildBareApp` routes the applied
+term through `Whnf` so repeated `brecOn` calls share their results. When unwinding a recursor-headed
+application, closed sub-applications consult `_whnfCache`/`_whnfCoreCache` and exact-arity closed
+recursor sub-applications route through `Whnf`/`WhnfCore` (returning immediately if stuck or if no
+trailing arguments remain, and continuing if a cached reduct made progress with trailing arguments).
+In `TryIotaClos`, `MinorUsesAnyIh` scans the minor premise body (including nested binder domains and
+let types, with a visited set of `(ExprId, depth)` pairs and no depth or node cap) after stripping
+the `numFields + numRecs` lambdas that `ReduceClos` immediately consumes; when no induction
+hypothesis binder is referenced, `recPrefix` materialisation and recursive call construction are
+skipped while the `InferOnly(field)` inductive-head check remains unchanged. On `BVar` lookup,
+`MaterializedPlus1` is used only when `ev.Value.Env < 0`, so materialising a closure into a
+recursor prefix never replaces an outer-environment closure with a flattened copy that discards
+call-by-need `WhnfPlus1` sharing. During lazy delta reduction, strictly
+higher-priority single-side unfolds chain directly inside `WhnfCoreUnfoldedChain` without
+materialising intermediate application spines whenever the other side cannot trigger a projection
+or numeral rule, preserving Lean's exact unfolding order. `CheckLevelParamsDeclared` retains an
+8-slot cache keyed by `(declared level parameter list, arena epoch)` so alternating parameter
+lists reuse their visited sets without clearing, invalidating the active slot on any exception
+and all slots on rollback.
+
+*Why the closure machine is sound.* Every binding in `_envVals` records the `(Expr, Env, LEnv)`
+closure captured at the site that produced it; materialising a bound variable evaluates it in its
+own level environment rather than the callee's, preventing universe-parameter capture when caller
+and callee share parameter names, and lifts open values by the binder depth entered. In full
+(`delta = true`, `cheapProj = false`) reduction only, a binding reduced bare caches its WHNF
+arena id on its `EnvVal` slot (call-by-need thunk update), which cannot be read by `WhnfCore` and
+computes the same reduct as re-evaluating the binding. Bare arena subterms in projections, iota
+and quotients route through `Whnf`/`WhnfCore` so `_whnfCache` stays populated. Every machine
+stack is restored to its entry watermark in `finally` (including on budget exhaustion or early
+comparison abandonment), and `_unfoldHits`/`_constTypeHits` are cleared alongside `_constLevelCache` before any
+arena rollback, so no closure or id can outlive the call or survive a rollback. No reduction rule
+or rule order changes; `WhnfMachineTests` covers each failure mode (universe capture, binding
+order, lifting under binders, cached constructor/major unwinding, cheap projections, extra iota
+arguments and exception stack restoration).
+
+*State lifetime across `Withdraw`, rollback and fork transfer.* An inductive admission that fails
+calls `Withdraw` to remove provisionally admitted constants from `_env` without rolling back the
+arena, so arena `ExprId`s stay live while constant definitions may change on a later admission:
+- `_verifiedTerms` holds `ExprId`s proven well-typed in the current environment; `Withdraw`,
+  `DiscardAllTermCaches` (before rollback) and `TakeStorageOf` (before fork transfer) all empty
+  it, so a term verified against a withdrawn constant can never take the `InferOnly` shortcut
+  after re-admission (`InductiveConformanceTests.A_withdrawn_declaration_clears_verified_terms`).
+- `_constTypeHits`, `_unfoldHits` and `_projSeenOnce` store only heuristic counters/flags
+  choosing between lazy closure evaluation and eager caching (both paths always read the current
+  `ConstantInfo` from `_env` and never return a cached type or reduct from the counter itself);
+  they are emptied in `Withdraw`, `DiscardAllTermCaches` and `TakeStorageOf`.
+- `_levelCheckCache` (8 slots keyed by `(declared level parameter list, arena epoch)`) records
+  purely syntactic arena-node checks (no `LevelMVar`, no `MVar`, every `LevelParam` in
+  `declared`) and never reads `_env` or any constant declaration. Because `Withdraw` neither
+  mutates nor reuses arena ids, entries remain valid across `Withdraw`; any exception invalidates
+  the active slot, any arena rollback advances `_a.Epoch` (invalidating all slots), and
+  `TakeStorageOf` clears every slot and resets `Params = null, Epoch = -1`. The subterms visited
+  are in one table for all eight slots (`_levelCheckSeen`), each under the number its slot was
+  given when the list took it. A number is given out once: a slot that is taken by another list
+  gets a new one, and a slot made invalid is never looked up, so what was recorded under a
+  number can be found only while the slot that holds the number is valid for the same list and
+  the same epoch. `DiscardAllTermCaches` empties the table and starts the numbers again, after
+  making every slot invalid; so does running out of numbers. (Each slot had a table of its own
+  until December 2026. A slot's use varies from a handful of subterms to most of a run's, and a
+  table sized by one use was wrong for the next; the sum over the slots is steady.)
+- All call-scoped stacks and scratch buffers (`_matchStack`, `_matchSeen`, `_bidirArgBuf`,
+  `_argStack`, `_envFrames`, `_envVals`, `_lEnvs`, `_lArgs`, `_iotaScratch`, `_fvarTypes`,
+  `_revArgs`, `_levelCheckLevelStack`) are restored/cleared in `finally` before returning to the
+  caller, so they are empty at every admission, rollback and fork-transfer boundary. The non-reentrant
+  scan scratch (`_bvarScanStack`, `_bvarScanVisited`) is cleared at the start of every
+  `MentionsBVarRange` call and trimmed/cleared in `TrimMachineStacks` (and never transferred across
+  forks).
+- Parallel fork transfer (`ExprArena.TakeBlockOf` and `TypeChecker.TakeStorageOf`) runs only on a
+  spent fork (`_spent = true`, `_forkedInFreeze = -1`, `_scratchSlots = []`) after calling
+  `DiscardAllTermCaches`, `DropKeptCaches`, and clearing `_levelCheckCache` and `_scratchUsed`,
+  and resets `_lastForkOrder = -1`, `_lastForkBuiltinsMask = 0`, `_keptEpoch = _a.Epoch` and
+  `_keptTop = 0`; `Withdraw` never runs on a frozen fork.
+
+Iota follows Lean's `inductive_reduce_rec`. For a recursor with the K property, the major premise
+as written is first replaced by the constructor applied to the parameters taken from its type,
+after checking that the types agree, so a proof is never reduced to find this out. The major
+premise is then reduced with `Whnf`. A `Nat` literal is rewritten one constructor deep and used as
+it is, and a string literal is expanded and reduced. For a structure that supports eta, a major
+premise that is not a constructor application is replaced by the constructor applied to its
+projections, unless its type is a proposition. The reduct is built from the minor premise and the
+constructor's fields. The induction hypotheses are built at reduction time by inferring the type
+of each recursive field. Lean instead instantiates a rule right-hand side stored with the
+recursor.
+
+**Definitional equality.** `IsDefEq` first compares ids, then consults a memo that holds positive
+answers for the current run of declarations (section 2) and negative answers for the current
+declaration. Otherwise it applies these rules in the order of
+Lean 4.36's `is_def_eq_core` and `lazy_delta_reduction`, with one comparison made earlier than
+Lean makes it, described after the list:
+
+1. Quick cases: two sorts by level equivalence; two pi types or two lambdas, domains then bodies
+   under one shared fresh variable; two literals by value.
+2. When the right side is `Bool.true` and the left side has no free variables, the left side is
+   reduced with `Whnf`, and the two are equal if that gives `Bool.true`. This is how proofs by
+   `decide` are checked.
+3. `WhnfCore` with cheap projections on both sides, and the quick cases again if either changed.
+4. Proof irrelevance: when the type of the left side is a proposition, the answer is whether the
+   two types are definitionally equal, and that answer is final either way.
+5. Lazy delta, repeated until it decides or neither head can be unfolded:
+   1. Zero against zero is equal. Two successors, a nonzero literal counting as one, compare their
+      predecessors, and that answer is final.
+   2. On terms without free variables, numeral arithmetic on either side; the comparison goes on
+      with the result, and its answer is final.
+   3. One unfolding step. When only one head is a definition and the other side is an application
+      of a projection that reduces, the projection is reduced instead. Otherwise the side whose
+      reducibility hint comes first is unfolded: an abbreviation before a regular definition, a
+      regular one before an opaque one (a theorem counts as opaque), and of two regular
+      definitions the greater height. On a tie both sides are unfolded, and when the two heads are
+      the same regular definition, levels and arguments are compared first: equality ends the
+      comparison, and a failure is remembered for the declaration so the pair is not tried again.
+      An unfolded side is reduced with `WhnfCore` and cheap projections, and the quick cases are
+      tried.
+6. Two constants of the same name with equivalent levels are equal.
+7. Two projections of the same field of the same structure: lazy delta on the projected terms.
+   When it stops, the two fields are compared if both terms are constructor applications, and
+   otherwise the two terms.
+8. `WhnfCore` with full projections on both sides. If either changed, the comparison starts again.
+9. Two applications with equal heads and equal argument lists.
+10. Eta: a lambda against a term whose type reduces to a pi type.
+11. Structure eta: a constructor application of a structure without recursive fields against
+    another term of that type, compared field by field through projections. Proofs never get
+    here, because rule 4 has answered for them.
+12. A string literal against `String.ofList` applied to a list: the literal is expanded.
+13. Two terms of a structure type whose constructor has no fields are equal.
+
+An application argument written `eagerReduce _ _` has its type compared in eager mode, as in Lean:
+rules 2 and 5.2 then apply to terms with free variables too. A negative answer found in eager mode
+is not memoised.
+
+One comparison is made earlier than Lean's kernel makes it. Straight after rule 1, two
+applications of the very same definition or theorem (the same name and the same list of levels) to
+the same number of arguments have their arguments compared, last to first. If every pair is equal
+the terms are equal. Otherwise nothing is concluded and the comparison goes on with rule 2. The
+conclusion is the congruence of rule 9, which asks nothing of the two terms beyond what it
+compares, so it adds no equality that does not hold; it only finds some much sooner. Lean
+compares the arguments of two such applications only in rule 5.3, for a regular definition it is
+about to unfold, after it has reduced both sides and tried proof irrelevance. On a library of
+mathematics that order sends every pair of proofs `thm a b` and `thm a' b'` to rule 4, which
+instantiates the theorem's statement twice and compares the two statements, and unfolds both of
+two applications of a reducible definition before it looks at an argument. Other equal heads (a
+local variable, a constructor, an axiom, a recursor) are left to the usual order: comparing their
+arguments first was measured to cost more than it saved.
+
+The early comparison can also be far the longer route: a reducible definition may throw most of
+an argument away, and comparing two large arguments that differ means unfolding everything in
+them, which Lean's order, unfolding the definition first, never starts. So each declaration has
+an allowance of steps, `TypeChecker.EarlyArgumentSteps` (131,072), for early comparisons that do
+not end in "equal". A comparison that would take the declaration past it is given up where it
+stands, and from then on that declaration is checked with the rules in Lean's order alone. One
+that runs out of stack is given up in the same way. Giving up concludes nothing: the pair goes on
+to rule 2 as if it had not been tried, and it is not entered among the argument failures of rule
+5.3, where a pair compared to the end and not found equal is. A comparison is given up by an
+exception raised where steps are counted and caught where the comparison began; every memo is
+written only when the comparison, reduction or inference it records has returned, so nothing a
+comparison had in hand when it was given up is remembered. The allowance is not a limit on
+what can be checked. It chooses between two routes to an answer, both of which only ever apply
+the rules above, and it bounds what the earlier route can add to a declaration's time. Its value
+was measured, and so were the alternatives (none, one for each comparison, and one in proportion
+to the declaration's other work): see [performance.md](performance.md). Several checkers of the
+Lean Kernel Arena make the same comparison before reducing (nano-lean, sokonanoda and alien among
+them), each under a budget of steps of its own design.
+
+**Arguments that are proofs.** Wherever the arguments of two applications of one constant are
+compared (the early comparison, rule 5.3 and rule 9), a pair of differing arguments is not compared
+at all when the constant's own type says the argument is a proof. `TypeChecker.ProofArgumentMask`
+reads that from the type as it is written: position *k*, among the first 64, is marked when the
+domain of the *k*-th binder is `∀ xs, h ys` and `h ys` is a proposition by the type of `h` alone.
+`h` is a constant, or a variable bound by an earlier binder of the type or among the `xs`, and its
+type as written is exactly as many binders as there are `ys` followed by `Prop`. A function into
+a proposition is a proposition, so the `xs` do not matter. Nothing is unfolded or reduced to find
+a mark, and anything the test does not recognise is not marked: a domain that is a proposition
+only after unfolding, an argument past the binders that are written, an argument past the 64th.
+Those are compared as before, which for two proofs is rule 4.
+
+Why the unmarked arguments decide: take `c a₁ … aₙ` and `c b₁ … bₙ`, both well typed, the levels
+of the two heads equivalent, and every unmarked pair equal. Going from the left, when the
+arguments before position *k* are equal, the two instances of the *k*-th domain are equal; if
+*k* is marked they are one proposition, `aₖ` and `bₖ` are two proofs of it, and proof
+irrelevance makes them equal, so the induction goes on. This is the conclusion rule 4 would
+reach for the pair by inferring both types and comparing them, without the inference and the
+comparison. On Mathlib's first 100,000 declarations 134,673 pairs were left uncompared, and the
+steps of the check fell by 13.5% ([performance.md](performance.md)).
+
+The argument needs both applications to be well typed, so the marks are read only while a
+declaration's own type and value are checked (`CheckTypeAndValue`, on one thread and in a fork
+alike), where a term is compared only after it was inferred with every check, or is the type or
+the reduct of one that was. The public `IsDefEq`, the admission of an inductive type and the
+driver's comparison of recursors compare every argument. The marks of a constant are a function
+of its record and of the records of the constants its type names, and a record never changes
+while the constant is in the environment, so they are kept by constant for the life of the
+checker; when a constant is withdrawn (an admission that failed) all of them are dropped. Each
+checker and each fork has its own table, so nothing here is shared between threads; a fork takes
+the switch from its parent. `DIESIS_PROOF_ARGUMENTS=0` compares every argument, as before.
+rpylean keeps such marks (its author measured them at 24.4% of its instructions), and other
+checkers of the Lean Kernel Arena leave proof arguments out in the same place; nothing was copied
+from them. A mark for an argument
+the constant's value does not use is a different thing, is not sound without more care than a
+type gives, and is not made.
+
+The height that orders unfolding is the one the export states for a regular definition. A caller
+that states none, such as a unit test, gets one more than the greatest height among the constants
+the declaration's type and value mention. The differences from Lean's kernel that we know of are
+three. The memo also keeps negative answers, where Lean caches only positive ones and the argument
+failures of rule 5.3. Arguments that are proofs by the constant's type are found equal without
+rule 4: Lean compares the two inferred types, and since its comparison is not complete it could
+fail to find two such types equal that are both equal to the one domain; the proofs are equal
+all the same, and a file could then be accepted here that Lean's kernel, for want of finding
+that, rejects. We know of no such case. And the early comparison of arguments described above: an answer can differ
+from Lean's only where Lean's order would not have found an equality that holds, and the time a
+comparison takes can differ either way. Because the allowance is counted in steps, and the steps
+a comparison takes depend on the types and equalities a checker has kept from earlier
+declarations, whether a given pair is compared early can differ between two checkers that have
+checked different declarations before, as two threads of a run on several threads have
+([section 11](#11-checking-on-several-threads)). The answer could differ with it only in that
+same case, an equality that holds and that Lean's order does not find. We know of none, and none
+was met in the eight libraries or the Arena's tests.
+
+**Projections.** `InferProj` requires the value's type to reduce to the named structure applied to
+its parameters. It checks the sort of that type at the actual universe arguments. For a
+proposition it opens the instantiated constructor type one binder at a time. The projected
+field must be a proof, and so must any earlier field that a later field's type depends on.
+
+Otherwise it takes the selected field's domain directly from the constructor type. Admission
+requires a forall node for each parameter and field as written (section 4). Level and term
+substitution preserve those nodes, and weak head reduction leaves a forall alone. Walking
+past them therefore selects the same domain, and a missing binder still fails the check.
+Only that domain needs the constructor's universe substitution. It is done before inserting
+any terms from the caller, whose universe names may coincide with the constructor's.
+One simultaneous substitution then supplies the parameters in order followed
+by the earlier projections of this same value. In de Bruijn order the last of those arguments
+replaces index zero. Under a further binder the substitution lifts the arguments as usual.
+This gives exactly the type obtained by opening each binder in turn. No result is shared
+between projections beyond the existing inference caches. The argument list belongs to this
+call and the substituted type has the same lifetime as any other inferred type. The equality
+rules are unchanged. Doing less work can change when the existing allowance for comparing
+arguments early runs out, with the qualification about completeness above.
+
+**Numerals.** Natural number literals are `BigInteger` values from the .NET base library; no GMP or
+other native library is involved. `Nat.add`, `sub`, `mul`, `div`, `mod`, `pow`, `gcd`, `beq`,
+`ble`, `land`, `lor`, `xor`, `shiftLeft` and `shiftRight` are computed directly when applied to two
+arguments that both reduce with `Whnf` to a literal or `Nat.zero`. This is the list in Lean 4.36's
+kernel. `Whnf` also turns `Nat.succ n` into a literal when `n` reduces to one, so a numeral written
+with successors counts as well. As in Lean, the result of `add`, `mul`, `pow` and `shiftLeft` may
+not exceed 128 MB, and the second argument of `pow` and of a `shiftLeft` of a nonzero number must
+fit 32 bits. Lean reports a violation as an error. Diesis declines the declaration, because the
+refusal says nothing about whether it is valid.
+
+As in Lean, this arithmetic is part of `Whnf` and not of `WhnfCore`, and inside definitional
+equality it is computed directly only on terms without free variables or in eager mode (rules 2
+and 5.2). Until 10 December 2026 Diesis computed it inside `WhnfCore`, on open terms as well, and
+needed the numeral limits that section 8 no longer lists.
+
+**Built-ins.** The kernel computes with some constants it knows by name, and each of those rules
+is sound only for the declaration Lean's core library gives the name. Nothing is trusted because of
+its name. The driver reserves the names before the first declaration (`ReserveBuiltins`). A
+declaration with a reserved name is admitted only if it passes the check below; otherwise it is
+rejected, with the reason. The kernel computes with a built-in only after that, reading names that
+stay anonymous until then (`TypeChecker.Builtins.cs`). If an inductive admission is withdrawn, any
+built-in in it is forgotten. The checks follow Lean4Lean's `checkPrimitiveInductive` and
+`checkPrimitiveDef` (`Lean4Lean/Primitive.lean`, written against Lean 4.36), restated here; no code
+is shared. This is the complete list of names the kernel trusts:
+
+| Reserved name | What the kernel does with it | Admitted only as |
+|---|---|---|
+| `Nat`, `Nat.zero`, `Nat.succ` | types numerals; turns a numeral into `Nat.succ` of its predecessor and back; offset comparison | an inductive alone in its declaration, with no universe, parameters or indices, of type `Type`, with exactly `zero : Nat` and `succ : Nat → Nat` in that order |
+| `Bool`, `Bool.false`, `Bool.true` | the result of `Nat.beq` and `Nat.ble` | the same, with `false` then `true` |
+| `Nat.pred` | stating `Nat.sub` | a definition `Nat → Nat` with `pred 0 ≡ 0` and `pred (succ x) ≡ x` |
+| `Nat.add`, `Nat.sub`, `Nat.mul`, `Nat.pow`, `Nat.shiftLeft`, `Nat.shiftRight` | computed on numerals | a definition `Nat → Nat → Nat` with its two equations by recursion on the second argument, `f x 0 ≡ …` and `f x (succ y) ≡ …`, with `x` and `y` free |
+| `Nat.beq`, `Nat.ble` | computed on numerals | a definition `Nat → Nat → Bool` with its four equations on `0`/`succ` × `0`/`succ` |
+| `Nat.div`, `Nat.mod` | computed on numerals | a definition that equals Lean's fuel recursion: the top equation into `Nat.div.go` or `Nat.modCore.go`, and the helper's equation at `succ fuel`, where `≤` is decided by `Nat.decLe`, which, unfolded once, is checked to make `ite` and `dite` choose by `Nat.ble`: with `Nat.ble x y` replaced by a free boolean, the first branch at `true` and the second at `false` |
+| `Nat.gcd`, `Nat.bitwise` | `gcd` computed; `bitwise` stating the next row | a definition that unfolds to `WellFounded.Nat.fix` on the first argument, whose helper is checked to be one step of `Nat.rec` with eager fuel, and whose functional satisfies Lean's equations (`gcd 0 n ≡ n`, `gcd (succ m) n ≡ gcd (n % succ m) (succ m)`; `bitwise`'s three cases, with `Nat.decEq` and `decide` checked by `Nat.beq` as for `div`) |
+| `Nat.land`, `Nat.lor`, `Nat.xor` | computed on numerals | `Nat.bitwise g`, with `g`'s truth table checked |
+| `Char.ofNat`, `String.ofList` | type and expand string literals as `String.ofList [Char.ofNat c, …]` | definitions of types `Nat → Char` and `List Char → String`, with `List.nil` and `List.cons` at `Char` of the expected types |
+| `optParam`, `autoParam`, `outParam`, `semiOutParam` | stripped from the binder types of derived recursors | a definition with one universe parameter `u`, a first argument of type `Sort u`, result `Sort u`, and `annotation α … ≡ α` |
+
+Every equation is checked by definitional equality on free variables, so it holds for every numeral
+by induction, and the arithmetic agrees with unfolding everywhere. Where Lean4Lean passes a proof
+built from named lemmas (`Nat.lt_succ_self`, the private `_proof_1` of `gcd` and `bitwise`), Diesis
+passes a hypothesis of the required type. Proofs are compared by proof irrelevance, so only the type
+matters, and no lemma or private name has to be found in the file. An operation must come after the
+built-ins its equations are stated with (`Nat.mul` after `Nat.add`, `Nat.div` after `Nat.sub`,
+`Nat.ble` and `Bool`, and so on), which is the order Lean's core library declares them in.
+
+Other names appear only in how the equations are stated: `Char`, `String`, `List`, `List.nil`,
+`List.cons`, `Not`, `Eq`, `LE.le`, `instLENat`, `Nat.decLe`, `Nat.decEq`, `Bool.decEq`,
+`ite`, `dite`, `Decidable.decide`, `Nat.div.go`, `Nat.modCore.go`,
+`WellFounded.Nat.fix`. They are not reserved and not trusted. A file may declare them however it
+likes, and the checks pin down only what they must reduce to for the equations to hold. A string
+literal's type is the `String` that `String.ofList` returns, and a wrong `Char` or `String` only
+changes what that type is. The kernel computes nothing else on strings.
+
+The rest of the kernel's name-keyed behaviour needs no reservation. `Quot`, `Quot.mk`, `Quot.lift`
+and `Quot.ind` are admitted only from a `quot` record, at their canonical types, and `Eq` is
+checked when `Quot.lift` is (below). `eagerReduce` only allows arithmetic on open terms, which is
+sound once the operations are the built-ins. Nested inductives' auxiliary types are never given
+names (section 4), so the `_nested` namespace Lean derives them into is not reserved. The reference
+checker (section 6) reads the same admitted names.
+
+**Where this differs from Lean.** Lean 4.36's C++ kernel checks none of this.
+`type_checker::infer_lit` returns `Nat` or `String` by name. `reduce_nat` matches `Nat.add` and the
+others as constants and computes, `try_string_lit_expansion` matches `String.ofList` by name, and
+`consume_type_annotations` strips the four gadgets by name. Only `Eq` is checked, for `Quot`
+(`check_eq_type` in `quot.cpp`). Lean4Lean's `docs/divergences.md` records the same:
+Lean relies on files importing its own prelude. A file that declares one of these names otherwise,
+and therefore does not import Lean's `Init`, is accepted by Lean and rejected by Diesis. A file that
+imports `Init` gets Lean's own declarations of the names, since a name is declared once. Those are
+admitted, on Lean 4.36's `Init` and every library checked (see the README), two of which were
+built with Lean 4.34. The structural equations have been the same since well before Lean 4.29. The
+fuel and well-founded shapes of `div`, `mod`, `gcd` and `bitwise` are the same in Lean 4.34 and
+4.36, but `Decidable` is not: Lean 4.36 builds a decision as `Decidable.intro b _`, Lean 4.34 as
+`isTrue _` or `isFalse _` chosen by `b`, so `Nat.decLe`, `Nat.decEq` and `decide` are built
+differently. The conditions are therefore checked by the branch each one takes once the boolean
+is known, not by how the decision is built, and both versions' declarations pass (tests
+`Lean_s_own_built_ins_are_admitted` and `Lean_4_34_s_own_built_ins_are_admitted`). Other
+versions have not been tried.
+
+**Quotients.** `AddQuot` admits `Quot`, `Quot.mk`, `Quot.lift` and `Quot.ind` only under those
+names, with the expected number of universe parameters, at types definitionally equal to the four
+canonical ones, and in an order where each constant it is stated in terms of already exists.
+`Quot.lift` also requires `Eq` to be an inductive type with one universe parameter, the canonical
+type, and `Eq.refl` at its canonical type as its only constructor. The reduction rule fires for
+`Quot.lift` and `Quot.ind` applied to a `Quot.mk`.
+
+**Caches.** The `Whnf`, `WhnfCore`, inference (checked and unchecked), definitional-equality and
+unfolding memos are dictionaries keyed by term id. The unfolding memo, Lean's `m_unfold`, holds a
+constant's value with its universe arguments substituted, keyed by the constant term. All are
+emptied when the arena is rolled back: at the end of a run of declarations (section 2), which
+without runs is the end of each declaration. When the environment grows outside a run the `Whnf`,
+`WhnfCore` and definitional-equality memos are emptied; inside a run they are kept, for the reason
+given in section 2, and only the "not equal" answers stop answering. Substituting universe levels memoises shared subterms within one
+substitution, as Lean's `instantiate_lparams` does, in a table emptied in constant time. A memo that reaches `DefaultCacheEntryLimit` entries is emptied and refilled. This is
+deterministic and does not change any answer.
+
+**Interned value kernel (`ValueChecker` and `ValueStore`).** Ordinary declarations (`Axiom`,
+`Definition`, `Theorem`, `Opaque`) and direct term entry points (`Whnf`, `Infer`, `IsDefEq`, via
+`ValueChecker.Direct.cs`) are checked by `ValueChecker` (enabled by default;
+`DIESIS_VALUE_CHECKER=0` keeps the term-based `TypeChecker` runnable beside it for
+declaration-by-declaration comparison). Inductive families, quotient constants, and built-in
+validation continue to run on `TypeChecker` (entering a `_classicDepth` re-entry guard so internal
+classic calls stay on the classic path), which shares the environment, arena, level arena, and
+derived inductive/structure/recursor metadata with `ValueChecker`. On direct term calls,
+`ValueChecker.Direct.cs` assigns separate keys to external free variables, loose bound
+variables and entered binders. It disables proof-argument masking
+outside declarations (`_proofArgumentsMasked = false`), rejects level metavariables while allowing
+free level parameters, invalidates direct sessions on environment/local/epoch/built-in changes, and
+reads values back into `ExprArena` using a scoped readback binder map. Every dual-kernel test class
+is guarded by `ValueKernelClassGuard` (`DualKernelTestBase`), asserting that every value-kernel test
+class variant records non-zero `ValueChecker` operations and every classic variant records zero.
+
+**Constant evaluation.** A constant expression has no loose term variables.
+Its value is its name paired with the result of applying its pending universe
+substitution to the level list stored in that expression. The worker-local
+`_evalConstSlots` table stores exactly that result, keyed by the full expression
+id and substitution id in the current store epoch. When the constant has no
+level parameters, substitution is the identity and the second key is zero.
+A bucket match alone never suffices. The ordinary evaluator and the let-body
+loop use the same lookup. Neither inference nor declaration visibility is
+cached here. Checking still requires the constant, verifies the number of
+universe arguments and checks declared parameters.
+
+The expression id remains valid while the arena prefix is unchanged, and
+the level lists and substitutions are immutable for the lifetime of the store
+session. Direct calls and main-arena rollbacks use the session guards below.
+Worker forks cache only ids of the parent's syntax, which is in the frozen arena they were forked
+from: what the reader loaded and the recursor types and rules the parent's admissions derived.
+They retain
+disjoint fork level ids; the terms a fork makes itself are the read-back
+closed Booleans, which are rolled back at once and never cached. Whether a session may cross a
+rollback of its arena is therefore asked of the checker (`TypeChecker.IsFork`) and not of the
+check: the checker that admits also checks registered declarations as of their place, between
+rounds, on the arena that rolls back, and starts a new session after any rollback but one, its own
+of a closed Boolean handed to the old machine, which removes only the terms read back for that
+call and moves the epoch the session remembers along with the arena's (`TryWhnfClosedIsConst`)
+(`RegisteredCheckSessionTests`).
+A scratch-space copy evaluates in its own store. Session reset and scratch
+compaction both advance the epoch and clear all entries on wrap. The table
+has the same number of buckets as the level-list substitution cache, using
+64 KiB in a normal worker instead of the former 96 KiB monomorphic table.
+Collisions replace an entry and cost a new evaluation.
+`Constant_evaluation_cache_checks_both_keys_and_session_on_a_collision`
+checks selected colliding keys and both reset paths.
+`Unfolding_a_constant_body_uses_the_current_universe_substitution` fails
+if evaluation ignores the incoming substitution even when the keys match.
+
+**Direct local identity.** The session-local table compares both the full unsigned index
+and a type key. The index is the caller's free-variable id, a loose de Bruijn index or the
+depth of an entered binder. Two high bits in the type key distinguish the three namespaces.
+Value ids are below `ValueStore.DefaultMaxValues` (at most 2^29), so those bits are always
+available even for a local with an unknown type (id zero). The stored local and its type
+memo receive the untagged type. A resize hashes the same pair and keeps only entries in the
+active session. Each worker owns its table and readback maps. Session reset invalidates the
+table and clears the maps before a local id can be reused. The evaluator handles a free
+variable reached through a let body by the same lookup as a free variable at the root.
+`Local_keys_keep_the_full_index_type_and_namespace_across_growth` exercises table growth and
+the namespace and type distinctions. `Whnf_keeps_free_variable_ids_distinct_across_the_high_bit`
+and `Whnf_preserves_a_free_variable_after_zeta_reduction` cover both direct kernels.
+
+Instead of rebuilding syntax terms during beta-reduction, level instantiation, inference, and
+definitional equality, `ValueChecker` evaluates syntax in an environment and pending universe
+substitution into a session-scoped `ValueStore` of unmanaged 20-byte `ValNode` values with
+parallel 16-byte `ValMemo` slots (`WhnfCorePlus1`, `WhnfPlus1`, `TypePlus1`, `UnfoldPlus2`),
+support-trimmed `EnvFrame` closures, and canonical locals keyed by `(depth, typeValId)`.
+Evaluation, weak-head reduction, type inference, and definitional equality all share these same
+interned value identities without quoting values back to syntax terms.
+
+**Interning and reset.** Values and 12-byte environment nodes keep their
+payloads. The hash lives in the probe table alone. Substitutions and level
+lists also dispense with their redundant hash copies. A value slot contains
+a 32-bit hash and a 32-bit id. Zero is the dummy value, reserved at
+initialization and never interned. A matching hash still requires the same
+complete key comparison, including every argument for an application.
+Growth reinserts every occupied slot without changing ids. Within a store
+only its owning worker writes or reads these arrays.
+
+Both session reset and scratch compaction clear a nonempty value table
+before any ids can be reused. Each insertion increments the table count,
+and only a reset zeros it. Clearing now takes time proportional to the slot
+array length. The remaining epoch-stamped tables retain their separate
+invalidation on reset and wrap. In
+`Value_slots_forget_all_ids_when_the_store_is_reused`, removing either
+clear returns a stale id after growth and leaves the new store's count
+short by one.
+
+*Why no cached value or verdict can be stale, wrongly shared, or unsound:*
+
+1. **Monotonic session continuation, rollback and withdrawal tracking.** A `ValueStore` session
+   continues across consecutive declarations only when `order > _lastOrder`, the validated built-in
+   bitmask is identical (`BuiltinsMaskAsOf` checks `_validatedAt[b] != int.MaxValue && _validatedAt[b] <= order`),
+   `_env.Withdrawals` is unchanged, the main arena's rollback epoch `_a.Epoch` is unchanged, the
+   prior declaration succeeded with no absent-constant lookup (`!_absentRead`), and `ValueCount`,
+   `EvalOpenExactCount`, and `InferCheckOpenExactCount` are all below `SessionValueBudget`. Any
+   failure, budget stop, withdrawal, inductive admission, built-in validation, arena rollback, or
+   non-monotonic order resets the session via `_store.ResetSession`,
+   invalidating every interned value and memo table.
+2. **Declaration visibility, dense-table gating, and unbounded universe-parameter sets.** Every
+   reference to a constant or projection structure goes through `FindConstant`/`RequireConstant`
+   (raising the exact `"Unknown constant #..."` error before projection-target checking). Every
+   dense `NameId`-indexed metadata table shared with `TypeChecker` (`_ctorDense`, `_recDense`,
+   `_structDense`, quotient constants, and `ValueChecker`'s fixed direct-mapped `_notProofSlots` /
+   `_proofArgMaskSlots`) is explicitly visibility-gated through `FindConstant` before returning an
+   entry (`FindVisibleConstructor`, `FindVisibleRecursor`, `TryVisibleStructureConstructor`,
+   `TryVisibleEtaStructureConstructor`, `VisibleQuotPositions`, `IsVisibleQuotMk`,
+   `ProofArgumentMaskOf`, `ConstStaticallyNotProof`), so a declaration checked on a worker fork can
+   never read metadata from a later constant. Every checked-mode expression memo (closed
+   `_checkedExprSlots`, exact growable open `_inferCheckOpenExactSlots`, support-agreeing open
+   `_inferCheckOpenSupSlots`, and `_lamCheckSlots`) records both `MaxConstOrder` and `UParamSetId`
+   (interned in an unbounded `Dictionary<UParamSetKey, uint>` with no fixed set-count cap). A
+   lookup hits only when `MaxConstOrder < _visibleBelow` and `UParamSetIsSubset(cached, current)`
+   holds. Unchecked-mode memos (`_inferOnlySlots`, `_inferOnlyOpenSlots`, `_inferOnlyOpenSupSlots`)
+   are stored in separate tables and never answer checked-mode queries.
+3. **Support-agreeing open-environment sharing, wide binders, and sparse frames.** Tier-2 open
+   caches (`_evalOpenSlots`, `_inferCheckOpenSupSlots`, `_inferOnlyOpenSupSlots`) reuse a result
+   computed under environment `envB` for `envA` only when `EnvsAgreeOnSupport(envA, envB, supportMask)`
+   (or, for expressions with `LooseBVars > 31` where `SupportWideBit` is set, lazy
+   `EnvsAgreeOnWideSupport(envA, envB, GetWideSupport(expr))` on a Tier-2 hit) proves that every
+   loose de Bruijn variable used by the expression maps to the exact same `ValId` in both
+   environments. Checking wide-support agreement lazily on hits avoids eager `TrimEnvWide`
+   allocations on every open-expression memo probe, while `TrimEnvWide` is still used when building
+   closure environments (`Lam`/`Forall`) and `ValueStore.EnvFrameSparse` (`EnvNode.SparseBit`)
+   stores sorted `(index, valId)` pairs whenever fewer than half of a trimmed frame's slots are
+   live. Growable exact open tables (`_evalOpenExactSlots`, `_inferCheckOpenExactSlots`) rehash at
+   70% load factor. In `IsDefEqLam`, multi-binder lambda telescopes are peeled directly against their
+   syntax and environments without allocating intermediate `Lam` closures per binder, checking
+   binder domain agreement (`EnvsAgreeOnExprSupport` and universe-substitution equality) before
+   skipping domain comparison.
+4. **Negative equality and eager-reduce isolation.** Negative definitional-equality entries
+   (`_defEqNegSlots`) and per-declaration argument-comparison failures (`_argFailSlots`) are both
+   stamped with `_declEpoch` (bumped on every declaration and cleared on wrap), and `_defEqNegSlots`
+   is never populated while `_eagerReduce` is active, under an early-argument step deadline, after
+   an absent-constant read, or when either side is a `Lam`.
+5. **Conservative static non-proof classification and Prop-major recursors.** `StaticallyNotProof`
+   skips proof-irrelevance type checks only for `Sort` terms (of any universe including `Prop`,
+   since a proposition has type `Sort 1` and is never a proof), fully applied
+   `ConstantKind.Inductive` families whose declared type ends in `Sort (Succ _)` (excluding
+   `Definition`s that could unfold to `Prop`), and `NeuLocal`s whose type value is statically
+   not `Prop`. `SameDefinitionApplied` before `WhnfCore` skips proof arguments via
+   `ProofArgumentMask` for definitions, projections, and recursors *except* recursors whose
+   `MajorPosition` is marked as a proof argument (such as `And.rec`), preserving official Lean's
+   rejection of Prop-major structure eta (`corner-cases/eta-struct-major-and`).
+6. **Withdrawal and environment invalidation.** `TypeChecker.Withdraw` calls
+   `_valueChecker?.InvalidateEnvironmentCaches()`, bumping `_envCacheEpoch` (invalidating
+   `_notProofSlots` and `_proofArgMaskSlots` in O(1)) and marking the value session dirty so no
+   withdrawn constant or inductive metadata survives; cross-round worker forks also observe
+   `_env.Withdrawals != _lastWithdrawals` in `PrepareSession`.
+7. **Closed ground reduction: syntactic Krivine dispatch for closed `Bool` comparisons and 2-space
+   scratch compaction for general closed reductions.** Two mechanisms keep closed reductions bounded
+   in memory without ever depending on session store fill, `SessionValueBudget`, thread count, or
+   declaration order:
+   - *Syntactic closed-`Bool` Krivine dispatch (`TryDefEqClosedBool` → `TypeChecker.TryWhnfClosedIsConst`).*
+     When validated `Bool` built-ins are active (`_nat is not null`) and `IsDefEqBody` compares a
+     closed term against `Bool.true` or `Bool.false` (either orientation), `TryDefEqClosedBool`
+     first handles 0-step syntactic identity/inequality (`Bool.true` vs `Bool.false`), cached WHNF,
+     and 1-step native `Nat` predicates (`TryReduceNatOp`), and otherwise reduces the closed term
+     on the call-by-name Krivine closure stack (`TypeChecker.TryWhnfClosedIsConst`). This is a
+     principled evaluation-strategy split: a call-by-value interned `ValueStore` eagerly evaluates
+     discarded proof/type/instance arguments (such as `Nat.mod_lt` inside `Fin.mk` in
+     `magma-list-deep-n36`) and appends every ephemeral spine to permanent arrays, whereas the
+     call-by-name closure stack leaves unused arguments unevaluated and reclaims intermediate frames
+     in O(1) stack rollback. Selection depends purely on the syntactic shape of the pair, never on
+     store size, budgets, thread count, or declaration order. Soundness is preserved because
+     validated `Bool` is a 2-constructor `Type 0` inductive (so `t = Bool.true`/`Bool.false` iff
+     `Whnf(t)` is that constructor), `TryWhnfClosedIsConst` increments `_classicDepth`, preserves
+     `_visibleBelow` (parallel visibility), synchronizes `_fuel`/`_fuelBurned`/`_traverseSteps`/
+     `ResourceBudget`, discards the classic term memos on exit, and rolls `ExprArena` back to its mark so
+     no scratch `ExprId` survives. The classic local context is not part of what is discarded.
+     The call is made in the middle of work that holds terms over the variables already in it:
+     `RuleMatches` opens a stated recursor rule's binders one by one, compares each binder type
+     through the public `IsDefEq`, and compares the bodies as terms over the variables opened
+     so far. Emptying the context there gave the next binder the id of an earlier one, and a
+     rule naming the wrong variable matched (found by review, 15 December 2026). The call now
+     takes back only the variables it entered itself (`RestoreLocalContext`), whose types are
+     among the terms rolled back, and `RecursorRuleLocalContextTests` fails under either fault:
+     the context emptied, or the call's own variables left in it. A session of direct calls
+     also ends when the local context it was made under has been emptied
+     (`TypeChecker.LocalContextGeneration`), since a term over a free variable keeps its id
+     when the variable's id is given to another variable. `ValueCheckerTests.Closed_bool_true_reflection_rolls_back_scratch_and_honors_ceilings`
+     exercises both paths (`UseClosedBoolMachine = true` and `false`) on acceptances, rejections,
+     stuck axioms, ceilings, and transitive parallel visibility.
+     A cached weak-head normal form must still be the requested constructor.
+     `A_cached_closed_boolean_must_match_the_requested_constructor` checks the
+     domain of an identity lambda against a predicate of one constructor,
+     then checks the body against the predicate of the other constructor
+     in the same declaration. Returning true on any cached normal form
+     accepts this invalid implication in both directions.
+   - *In-kernel 2-space copying scratch compaction (`ReduceClosedInScratch`).* For general closed
+     weak-head reductions in `Whnf` or `WhnfCore` (and when `UseClosedBoolMachine = false`), once
+     a closed reduction exceeds `ClosedScratchSwitchSteps` (1,024 steps at scratch depth 0;
+     depth-scaled `32,768 << min((d - 1) * 2, 8)` when nested), `ReduceClosedInScratch` copies the
+     closed root into a pooled pair of compact scratch `ValueStore` spaces and runs the exact same
+     reduction loop (`includeDelta` matching `Whnf` vs `WhnfCore`). Whenever the active scratch
+     space reaches `compactAtVal = max(131,072, max(ValueCount, EnvCount) * 4)` or
+     `compactAtPool = max(262,144, max(SpinePoolCount, EnvPoolCount) * 4)`, `CopyClosedValue`
+     copies the live root into the partner scratch space (collapsing sub-values to their cached
+     WHNF when `followWhnf` matches `includeDelta`, except the head of an application, which is
+     copied as it is: an application is built without reducing it, and no rule reduces one whose
+     head is a function, so a head replaced by the function it had been unfolded to left a redex
+     that was remembered as a normal form, and a valid theorem was refused or not according to
+     what the session had unfolded before (`ClosedScratchReductionTests`); translating level lists via
+     `CopyLevelListBetween` and closure substitutions via `CopySubBetween`, and preserving
+     `WhnfPlus1`/`WhnfCorePlus1` memos only on self-fixed nodes) and reclaims dead intermediates
+     via `ResetForCompaction()`. Pooled scratch stores reuse the backing arrays within
+     a declaration (avoiding LOH churn and mid-declaration `GC.Collect` pauses) and are released in
+     `CheckDeclaration`'s `finally`; exiting `ReduceClosedInScratch` bumps `_scratchGen` so
+     ancestor `Whnf` frames reset their local switch counter instead of cascading into empty
+     scratch stores. A scratch store numbers its locals from zero, and none of its locals
+     stands for a caller's variable, so a local met while reading back inside one is a binder
+     the readback entered; the maps from the session store's local ids to a direct call's free
+     and loose variables are not asked there
+     (`A_function_read_back_in_a_scratch_store_keeps_its_bound_variable`). That no scratch
+     local stands for a caller's variable rests on what counts as closed: a function or a
+     function type is open when the environment it captured is, and also when its term names
+     a free variable or a metavariable (`ValueStore.MkLam`, `MkForall`, `MkForallLam`), since
+     its body becomes a value over that variable when it is applied. Before 15 December 2026
+     only the environment was asked, a count-down whose step named a free variable moved into
+     a scratch store, and the direct call ended in an internal error or recorded a scratch
+     local's number as the variable's among the session's own
+     (`A_function_over_a_free_variable_is_not_reduced_as_a_closed_term`).
+     `EvalExternalFVar` refuses to make a local in a scratch store. A constant cannot bring a
+     variable in by being unfolded there, since no declaration that names one is admitted or
+     registered (**Admission** above).
+8. **Cache sizing, buffer sizing, ceilings, and capacity bounds.** Fixed direct-mapped caches in
+   `ValueStore` (~2.7 MiB/worker: `_evalOpenSlots`, `_checkedExprSlots`, `_inferOnlySlots`,
+   `_inferCheckOpenSupSlots`, `_inferOnlyOpenSlots`, `_inferOnlyOpenSupSlots`, `_lamCheckSlots`,
+   `_defEqPosSlots`, `_defEqNegSlots`, `_argFailSlots`, `_instForallSlots`, `_constValSlots`,
+   `_constTypeSlots`, `_subFastSlots`, `_recRuleSlots`, `_lvlSubstSlots`, `_lvlListSubstSlots`,
+   `_evalConstSlots`, `_identLevelListSlots`, `_envPushSlots`) and `ValueChecker` (~112 KiB/worker:
+   `_notProofSlots`, `_proofArgMaskSlots`) are pure bounded caches whose eviction only costs time
+   and never alters a verdict (`ValueCheckerTests.Overflowing_session_budget_uparam_table_and_direct_mapped_caches_preserves_verdicts`).
+   `SessionValueBudget` is derived from `RunTerms / 8` on one thread and `ForkRunTerms / 8` on
+   worker forks (total across workers invariant to thread count); growable `ValueStore` pools start
+   below the 85 KiB LOH threshold, trim independently back to SOH sizes after spikes (triggering
+   one-shot LOH compaction immediately in `ResetSession` when a declaration spike releases 32 MiB
+   or more of large arrays, or on the next natural Gen2 GC otherwise), and trim eagerly on budget
+   overrun and in `FinishFork`. Genuine ceilings (`FuelPerDeclaration`,
+   `MaxTraverseStepsPerDeclaration`) and table capacities (`ValueStore`, `ExprArena`, `LevelArena`
+   including the `ForkBit`-split id space) always decline cleanly with `BudgetExceededException`
+   (never as invalid and never crashing).
+
+*What emptying does to a table.* A memo is emptied where it stands when that is cheap enough and
+replaced by an empty one when it is not; either way it holds nothing afterwards, and no answer
+depends on a capacity. Clearing a dictionary zeroes its whole bucket array, so a table one huge
+declaration grew must not be cleared for every small declaration after it; but a table replaced
+at the end of every run of declarations is regrown by the next run, doubling by doubling, and
+that was most of what checking allocated (6.5 GB of large arrays over Mathlib, of which a
+gigabyte or more was garbage waiting for a full collection at any moment). So the cost is
+counted (`TypeChecker.MayClearInPlace`): each entry emptied out of any of a checker's memos pays
+for sixteen bucket slots cleared; a table of more than 16,384 slots (131,072 in a worker that
+checks in runs) is cleared in place while that account covers it and replaced when it does not;
+a smaller one is always cleared in place, and an empty one is left alone. The slots cleared in
+large tables are thus never more than sixteen for each entry the memos have held. The tables
+emptied by stamp (`TraversalMemo`: universe substitution, the visited subterms of the
+universe-parameter check, the constants a term names) cost nothing to empty, and what is
+weighed for them is the use of a table that is too large: a period, between two of its owner's
+boundaries, that filled a thirty-second of the slots needed the table; the entries recorded in
+other periods are counted, and when they come to as many as the table has slots it is replaced
+by the smallest (`TraversalMemo.EmptyAndTrim`).
+
+## 4. Inductive types
+
+`AddInductiveFamily` takes the declared types with their constructors and the names to give the
+recursors. The rules follow `inductive.cpp` of Lean 4.36, and each one is tested against it in
+`InductiveConformanceTests`, for being too strict as well as too lax. It checks:
+
+- the family's names are new, and universe parameters are declared, distinct and shared;
+- every occurrence of a type being declared, in a constructor type as written, is applied to the
+  family's parameters (as bound variables, in place) and to exactly its universe parameters
+  (`check_uniform_ind_occs`). An occurrence applied to more arguments is searched inside. This runs
+  first, on the terms as written, because the later checks reduce fields and can erase an
+  occurrence;
+- each type is a type. The first type's parameters are written out. After them, each type is put
+  in weak head normal form before and after every binder, must have exactly the stated number of
+  indices that way, and must then be a sort (`check_inductive_types`). So indices and the universe
+  may sit behind definitions, as in Mathlib's `Presieve.ofArrows ... : Presieve X`;
+- every later type's parameters, read the same way, are definitionally equal to the first type's;
+  every constructor starts with the first type's parameters as written;
+- each constructor, read as written, ends in its own type applied to the parameters themselves,
+  with indices that do not mention the family;
+- each field's universe is at most the family's, unless the family is in `Prop`;
+- strict positivity: a field's type is reduced, the family may not occur in the domain of any of
+  its binders, and where the family occurs in its conclusion it must be a member applied to the
+  parameters with indices that do not mention the family;
+- all members of a mutual or nested family live in one universe.
+
+**Nested occurrences.** When a constructor mentions the family inside the parameters of an existing
+inductive `J`, the application `J As` becomes an extra member of the family whose constructors are
+`J`'s at those parameters. Occurrences are collected by walking each constructor type outside in and
+left to right. An occurrence is taken whole. When `J` was declared together with other types, all of
+them are added in their declared order. The search continues into the new members' constructors.
+This is intended to reproduce the order of Lean's auxiliary types. The parameters of a nested
+occurrence may not mention the constructor's own fields. No auxiliary type enters the environment:
+the member is `J As` itself.
+
+**Elimination.** A family eliminates into every universe when its level is nonzero under every
+assignment, judged structurally (`succ`; `max` with such a side; `imax` with such a right side). A
+single inductive that may be a proposition also does so when it is a subsingleton: no constructor,
+or one constructor whose every field is a proof or is itself one of the indices of the conclusion.
+Mutual and nested families never get subsingleton elimination.
+
+**Admission.** The type formers are admitted before the constructors are checked, because the
+constructor types mention them. The constructors are admitted together after all are checked, so no
+constructor type can mention a constructor (`declare_constructors`). A declaration is admitted all
+or nothing: what the kernel admits while checking it is withdrawn, with everything recorded about
+it, when a later check fails. `OpenAdmission` extends that to a caller's own checks; the driver uses
+it. Everything admitted while an admission is open goes with it when it is not kept: a
+definition, theorem, opaque constant or axiom too, whether checked or taken from a manifest,
+since it was checked against what the admission had admitted and may name it. Until
+15 December 2026 only the constants of inductive declarations went, and a theorem proved inside
+an admission by a constructor that was then withdrawn stayed behind as checked (found by review;
+`OpenAdmissionTests`; the driver admits only the family inside its admissions). While an
+admission is open nothing is registered for a later check and no quotient constant is admitted.
+Withdrawal empties the memo tables, those kept from one declaration to the next included, and
+the record of which terms the walk for what an admission reads has been over (section 11). It is
+the only removal from the environment, and it happens only while one thread uses the checker: the
+environment is frozen while several check (section 11).
+
+All of this is said of one checker and its environment. A checker takes it that nothing else
+adds to its environment or withdraws from it. Two checkers made over one environment are not
+kept apart: one can check a declaration against what the other has admitted inside an open
+admission, and keep it after the other has withdrawn that (found by review, 15 December 2026;
+not changed). The same holds of `Env.Add`, which is public and checks nothing of a constant's
+type or value: it refuses a name already declared, a constant already in an environment and an
+environment that is frozen. The driver makes a new environment for the one checker it makes,
+and the forks of a checker read an environment that is frozen.
+
+**Recursors.** The kernel derives every recursor type: parameters, one motive per member, one minor
+premise per constructor with an induction hypothesis for each recursive field, then indices and the
+major premise. It is written as Lean writes it: every binder's type has `optParam`, `autoParam`,
+`outParam` and `semiOutParam` stripped from its head and nothing unfolded
+(`consume_type_annotations`, applied by `mk_local_decl_for`), and the binder annotations come from
+`infer_implicit` with `strict` over the whole type. The four are built-ins (section 3): each is
+stripped only once its declaration has been admitted as Lean's, the identity on its first argument.
+Stripping a gadget with any other body would change the type, which is how a file with its own
+`autoParam` would give a proposition large elimination.
+The derived type is itself type-checked. The kernel also derives each computation rule as
+`mk_rec_rules` states it, `fun params motives minors fields => minor fields hypotheses`, only so
+that a stated rule can be compared with it (`RuleMatches`); reduction builds the same reduct
+directly. A recursor has the K property when the type is a single inductive in `Prop` with one
+constructor and no fields. A type with one constructor and no indices is recorded as a structure,
+which permits projections. It also supports eta when no constructor field mentions a type of the
+family as written (Lean's syntactic `is_rec`), even where reduction would erase the mention.
+
+**Known differences from Lean.** Lean refuses a declaration whose names use the reserved `_nested`
+prefix of its auxiliary types (`check_no_nested_aux`); Diesis builds no auxiliary types and does
+not check the prefix. Lean compares a field's universe with the family's by `is_geq`, which is
+incomplete; Diesis decides the comparison exactly, so it can accept a field universe that Lean's
+check would not confirm.
+
+Recursors are named by the caller. The driver uses `<Type>.rec` for declared types and
+`<FirstType>.rec_1`, `rec_2`, ... for nested occurrences.
+
+## 5. The driver
+
+`diesis --check-export <file>` reads the whole file into memory and then checks declarations in
+file order. The reader accepts `lean4export` format `3.1.0` only. It reads compact application
+records with three plain decimal indices directly from UTF-8. Records in other layouts go through
+`Utf8JsonReader`. Both paths resolve references and check the table index before defining it.
+A check on several threads splits the lines and reads those indices on a second thread, ahead of
+the thread that defines them ([section 11](#11-checking-on-several-threads)); what is defined, and
+what is refused, is the same.
+The reader rejects unknown properties, references to indices that are not yet defined, and
+declarations marked `unsafe` or `partial`. Table indices need not be consecutive.
+
+For an inductive record the driver first checks that the record is consistent: who owns which
+constructor, and that every member lists the same family. It hands the declared types to the kernel
+and then compares what the record states with what the kernel derived: the number of nested
+occurrences, the set of recursor names, and for each recursor its universe parameters, its counts
+of parameters, indices, motives and minor premises, its K flag, the constructor and field count of
+each rule, its type, and the right-hand side of each rule. Types are compared by identity first and
+by definitional equality second. A rule's right-hand side must be the derived term, its binder
+types allowed to differ up to definitional equality; its body is compared as a term, never by
+definitional equality. A difference is a rejection, and the family is withdrawn: the driver
+holds an admission open around the kernel's checks and its own. The kernel still reduces with its
+own derived recursors in every case and never uses a stated rule.
+
+A recursor type that is not identical but is definitionally equal is counted as differing in form.
+On `Init` (Lean 4.36) three do, each in one binder annotation: `Lean.Order.PartialOrder.rec` and
+the `rec` of `Lean.Grind.Linarith.Poly.NonnegCoeffs.below` and
+`Lean.Grind.CommRing.Poly.NonnegCoeffs.below`. The export, not the kernel, is the cause.
+`lean4export` writes one term for all terms that are equal up to binder names and annotations,
+because Lean's term equality ignores both. `PartialOrder.mk`'s field `rel_refl` is written as a
+term first exported for an earlier declaration with an explicit binder, where Lean's constructor
+has `{x}`; the recursor's minor premise, a term of its own, keeps `{x}`. The derived recursor copies
+the constructor as the export states it and so has `(x)`. The two `below` families are the same
+with the type former's index binder `a`.
+
+A check that runs to its end prints a last line `VERDICT accepted|rejected|declined`. A file the
+reader refuses prints one line instead, `REJECTED` or `DECLINED` and the reason. Either way it exits:
+
+- **0, accepted.** Every declaration was checked and accepted.
+- **1, rejected.** A declaration was found invalid while everything before it had been checked, or
+  the file is not a well-formed export (malformed JSON, a record cut short). "Invalid" means the
+  kernel answered with `TypeCheckException` or `InductiveException`, its two ways of saying a
+  declaration is ill-typed.
+- **2, declined.** No verdict. A declaration raised `BudgetExceededException` (a limit the caller
+  set, the stack, a numeral rule of Lean's, or a full term table, section 8), or it failed after
+  an earlier declaration was left undecided, or the file has no header, a format version the
+  reader does not know, or more distinct terms than the term table holds.
+
+With gate options (section 9) one more verdict exists: **3, refused**, for a file the kernel
+accepted and the gate's policy did not.
+
+Everything else ends the run without a `VERDICT` line and with a status from the `sysexits` range:
+
+- **64.** The command line was not understood.
+- **66.** The input could not be opened or read.
+- **70.** Internal error. An exception other than the kernel's three answers was raised (an index
+  out of range, a null reference, a broken invariant). The run stops at once and prints the
+  declaration being checked and the exception. Until 10 December 2026 an
+  `InvalidOperationException` here was counted as a rejection, and any other exception ended the
+  process with the runtime's own status.
+- **75.** Memory ran out: the optional ceiling `DIESIS_MEMORY_LIMIT_BYTES` was reached, or an
+  allocation failed. Neither the file nor the checker is at fault and the same run can finish
+  with more memory, which is what `EX_TEMPFAIL` means. This was 70 until 10 December 2026; 70 is
+  now the internal error, as in `sysexits`.
+
+A file cut at a line boundary cannot be told from a shorter export: the format has no closing
+record, so such a file is checked as what it is.
+
+Checking runs on one worker thread whose stack is the largest the .NET thread API accepts,
+`int.MaxValue` bytes (2 GiB less one byte). That reserves address space; pages are committed only as
+the recursion reaches them. `--jobs N` after the file name, or `DIESIS_JOBS`, asks for N such
+threads (`auto`: one per processor the process may use); section 11 says what they do. Without it
+the check is the single-threaded one, which is the reference. No memory limit applies unless `DIESIS_MEMORY_LIMIT_BYTES` is set. When
+it is set, the process samples its own memory and also installs a Windows job object limit or a
+POSIX address-space limit.
+
+These environment variables change what the driver does. Each is read once, when the run starts,
+and none is needed for a normal run.
+
+| Variable | Effect | Unset |
+|---|---|---|
+| `DIESIS_FUEL` | Ceiling on reduction, inference and universe level steps per declaration; a declaration that reaches it is declined | No ceiling |
+| `DIESIS_WORK` | Ceiling on substitution node visits per declaration; declined likewise | No ceiling |
+| `DIESIS_MEMORY_LIMIT_BYTES` | Process memory ceiling; reaching it ends the run with 75 | No ceiling |
+| `DIESIS_JOBS` | Number of checking threads, or `auto`; `--jobs` on the command line wins (section 11) | 1 |
+| `DIESIS_STOP` | Stop right after the declaration with this exact name; the rest are not reached, so the file is declined | Run to the end |
+| `DIESIS_TARGET_FUEL`, `DIESIS_TARGET_WORK` | `DIESIS_FUEL` and `DIESIS_WORK` for the `DIESIS_STOP` declaration only | |
+| `DIESIS_LIMIT` | Process only the first N declarations; the rest are not reached | All |
+| `DIESIS_CACHE` | Entries per term memo before it is emptied and refilled; answers are unchanged | 4,000,000 |
+| `DIESIS_SLOW` | Name every declaration that took at least this many milliseconds | 1,000 |
+| `DIESIS_EARLY_ARGUMENT_STEPS` | Steps a declaration may spend comparing arguments ahead of Lean's order of rules without finding them equal (section 3). 0 makes no such comparison: the rules in Lean's order and nothing else | 131,072 |
+| `DIESIS_PROOF_ARGUMENTS=0` | Compare every pair of differing arguments, the ones that are proofs by their constant's type too (section 3) | Those are not compared |
+| `DIESIS_TRACE` | A declaration name: keep its intermediate terms and, if it fails, trace the two terms Core failed to equate (section 6) | Off |
+| `DIESIS_CROSSCHECK` | Set: re-check every admitted constant with the reference checker after the run (section 6) | Off |
+| `DIESIS_SHARING` | `1`: count substitution visits to an already visited node over the whole run; a declaration name: for that one. Slow | Off |
+| `DIESIS_INFERONLY=0` | Inference inside reduction and equality checks arguments too | Lean's unchecked inference |
+| `DIESIS_WHNFCORECACHE=0` | Do not cache reduction without delta | Cached |
+| `DIESIS_CLCACHE=0` | Do not cache a constant's value at its universe arguments | Cached |
+| `DIESIS_RUN_TERMS` | Terms a run of consecutive declarations may keep, with the memos about them, for its next declaration (section 2). 0: every declaration starts with what was loaded and empty memos | 1,048,576 |
+| `DIESIS_VALUE_CHECKER=0` | Disable the interned value kernel (`ValueChecker`) and check all declarations with the term-based `TypeChecker` (section 3) | Enabled |
+| `DIESIS_INTERN_LOAD=1` | Intern every expression node into the main term table during export loading instead of bulk-loading (section 2) | Bulk-loaded |
+| `DIESIS_SCOPEDLOCALS=0` | A new free variable every time a binder is entered (section 2, Locals) | The variable of the last entry in the same place with the same type |
+| `DIESIS_NOPOOL` | Set: allocate substitution stacks per call instead of pooling them | Pooled |
+
+The last four exist to measure what each of those mechanisms saves. The numeric ones refuse a
+malformed value (section 8). `DIESIS_EXPORT` is read only by the unit tests: the path of an export
+that `ReaderTests` reads in full, skipped when unset.
+
+## 6. The reference checker
+
+`Diesis.Ref` re-implements reduction, inference and definitional equality in the plainest way: no
+memoisation, no lazy delta (both sides are fully reduced and then compared), no built-in arithmetic
+(a numeral is turned into a constructor one step at a time, `n + 1` into `Nat.succ n`, as Lean's
+`nat_lit_to_constructor` does), and no string literal expansion. It reads the type of a literal and
+the names of `Nat`'s constructors from Core, which gives them only once `Nat` (and, for strings,
+`Char.ofNat` and `String.ofList`) has been admitted as the built-in, so it needs no protection of
+its own. It has no step limit unless the
+caller passes one to `ResetFuel`; its recursion is bounded by the stack. It shares the arena, the
+environment and the metadata Core derived from inductive declarations: constructor and recursor
+tables, which types are structures, the quotient positions. It can therefore catch a wrong fast path
+in Core. It cannot catch a wrong recursor, or a rule both checkers misread.
+
+It is run in three places:
+
+- Unit tests (`StructureEtaTests`, `MutualInductiveTests`, `NestedInductiveTests`) compare
+  `Whnf` and `IsDefEq` answers from both checkers on small hand-built terms.
+- With `DIESIS_CROSSCHECK` set, after the whole file is checked the driver re-checks every admitted
+  constant with it (type is a type, value has the declared type) and prints how many agreed, differed
+  or were stopped by its stack. While it runs it prints a line every 1,000 constants, each
+  disagreement and each constant it could not finish as it happens, and the slowest re-checks with
+  the reference's steps. This is off by default and is not part of CI. Each re-check gives
+  back the terms it made: `Recheck` takes an arena mark on entry and rolls back to it on exit,
+  however it exits, and forgets the free variables it opened. The rollback discards only ids issued
+  to the reference during that re-check, which no memo of Core's can hold, since Core is not called
+  while it runs and no term leaves it. Re-checking a library therefore needs the memory of its
+  largest constant rather than of all of them; until 13 December 2026 nothing was given back and
+  the reference phase stopped out of memory on `Init` (37.7 GB) and `reachability` (about 18 GB).
+- With `DIESIS_TRACE` naming a failed declaration, the two terms Core failed to equate are put to it.
+
+## 7. Recursion
+
+`Whnf`, `IsDefEq` and inference recurse on the CLR stack, in both checkers. Each call asks the
+runtime whether enough stack remains (`RuntimeHelpers.TryEnsureSufficientExecutionStack`) and
+declines the declaration when it does not, so the bound is the stack the thread actually has and not
+a count. Lean's kernel bounds its recursion by stack space in the same way. The depth needed can be
+large on valid input: evaluating a numeral built by `n` nested `+ 1` nests `Whnf` `n` deep, in
+Lean's kernel as here, because arithmetic normalises each operand in full. The Arena's
+`perf/unfold-before-literal` tests evaluate one with `n` = 2^19, a `Whnf` nesting of 524,291. On 10
+December 2026 that ran out of a 512 MiB stack at a nesting of 425,197, and fitted in it once the
+frame of the recursion was made smaller: `TryNatOp` normalises the operands and `ComputeNatOp` does
+the arithmetic. Substitution, the positivity and occurrence walks, and the reader do not recurse.
+Universe levels are normalised, substituted, instantiated and compared by recursion on their
+structure, and each of those steps makes the same check.
+
+## 8. Limits
+
+"Declined" means the declaration gets no verdict and the file exits 2. Lean's kernel bounds its
+work only by the stack, by the size of numerals and by memory, and otherwise runs until it finishes
+or is interrupted. Diesis does the same: every limit below is a real bound, one of Lean's own rules,
+a ceiling the caller asks for, or a memory policy that cannot change an answer. Checked 10 December
+2026.
+
+| Limit | Value | Override | When it trips | Basis |
+|---|---|---|---|---|
+| Recursion depth of `Whnf`, `IsDefEq`, inference and universe level work | the thread's stack | none | Declined | Real: the stack of the checking thread, as in Lean |
+| Worker stack | `int.MaxValue` bytes | none | Sets the recursion depth above | Real: the largest stack the .NET thread API accepts |
+| Size of a computed numeral | 128 MB | none | Declined | Lean's rule and Lean's default (`LEAN_NAT_MAX_SIZE`) |
+| Second argument of `Nat.pow` and `Nat.shiftLeft` | 2^32 - 1 | none | Declined | Lean's rule |
+| Bytes in one record | 2,147,483,590 | none | Exit 75, no verdict | Real: largest .NET byte array |
+| Live term nodes | 1,073,741,823 (2^30 − 1) | none | Declined (exit 2): while a declaration is checked, that declaration, and the arena is left intact; while the file is loaded, the file. Not exit 75, because no amount of memory lets the same run finish. The growth rule and both refusals are unit-tested on a small table; the bound itself has not been reached on a real file | Real: the intern table is one array addressed by a power-of-two mask, and 2^30 is the largest power of two that is a legal .NET array length; one slot must stay empty |
+| Live level nodes (base or fork) | 2^30 (`LevelArena.MaxLevelsPerSpace`) per side | none | Declined (`BudgetExceededException`), never an overflow or invalid verdict | Real: bit 30 is reserved for `LevelArena.ForkBit` so fork-owned levels stay disjoint from base levels, and `MaxLevelsPerSpace = ForkBit` |
+| Live value nodes / environments / spine entries per session | 2^29 (`ValueStore.DefaultMaxValues`, `MaxTableSlots / 2`) / `Array.MaxLength` | none | Declined (`BudgetExceededException`), leaving the arena and environment intact; never an overflow or invalid verdict | Real: .NET maximum array / power-of-two table length (`MaxTableSlots` = 2^30); tested directly with `ValueStoreMaxValuesForTesting` |
+| Reduction, inference and universe level steps per declaration | none | `DIESIS_FUEL` | Declined | Caller's choice. Unset means none. Level steps are counted apart (the report's "universe level steps") and charged against the same ceiling. Each `ReduceClos` entry and each reduction rule (`LetE` block, `Lam` beta block, `Proj`, `Iota`, `Quot`, `Delta`), each `WhnfCoreUnfoldedChain` step, each `InferCore`/`Check*` entry, each `IsDefEqCore` entry, and each `InstantiateLevelsCore` node visit burns one step |
+| Substitution / value-evaluation node visits per declaration | none | `DIESIS_WORK` | Declined | Caller's choice. Unset means none. Enforced by both `Subst.Traverse` (classic kernel) and `ValueChecker.Eval` / `Infer` (value kernel) |
+| Steps or node visits for one named declaration | none | `DIESIS_TARGET_FUEL`, `DIESIS_TARGET_WORK` with `DIESIS_STOP` | Declined | Diagnostic |
+| Process memory | none | `DIESIS_MEMORY_LIMIT_BYTES` | Exit 75, no verdict | Caller's choice |
+| Declarations processed | all | `DIESIS_LIMIT` | The rest are "not reached": declined | Diagnostic |
+| Memo entries per cache | 4,000,000 | `DIESIS_CACHE` | Cache emptied and refilled. No effect on answers | Memory policy, not a limit on checking |
+| Value-store session retention budget | `RunTerms / 8` (1 thread: 131,072 when `DIESIS_RUN_TERMS=1048576`) / `ForkRunTerms / 8` (worker fork: 16,384 when `ForkRunTerms=131072`) | derived from `DIESIS_RUN_TERMS` (or `ValueSessionBudget` property) | Between declarations, clears the value slots, advances epochs and trims oversized growable arrays back to SOH sizes. Never triggers a kernel switch or interrupts checking; no effect on answers | Memory / L3-cache policy derived from `DIESIS_RUN_TERMS`, not a limit on checking; tested with `ValueSessionBudget = 1` |
+| Steps a declaration spends comparing arguments ahead of Lean's order of rules without finding them equal | 131,072 | `DIESIS_EARLY_ARGUMENT_STEPS` | The comparison is given up and the declaration goes on in Lean's order alone | Not a limit on checking: it chooses between two routes to an answer (section 3). A measured value, not a rule's |
+| Terms a run of declarations keeps for its next declaration | 1,048,576 | `DIESIS_RUN_TERMS` | The run ends: memos emptied, arena rolled back, and the next declaration starts a new run. No effect on answers | Memory policy, not a limit on checking. A measured value: 65,536, 1,048,576, 16,777,216 and no bound side by side in [performance](performance.md) |
+| Reference checker steps | none | `ResetFuel(n)` | Counted separately in the cross-check | Caller's choice |
+
+A value of `DIESIS_FUEL`, `DIESIS_WORK`, `DIESIS_CACHE`, `DIESIS_LIMIT`, `DIESIS_TARGET_FUEL` or
+`DIESIS_TARGET_WORK` that is set and is not a whole number from 1 to the largest its type holds
+(2^31 − 1 for `DIESIS_CACHE` and `DIESIS_LIMIT`, 2^63 − 1 otherwise), or of `DIESIS_SLOW`,
+`DIESIS_EARLY_ARGUMENT_STEPS` or `DIESIS_RUN_TERMS` (to 2^31 − 1) that is not one from 0, is a usage error (exit 64): ignoring it would
+run without the setting the caller believes is in force.
+
+Removed on 10 December 2026, because no rule called for them and Lean's kernel has none: a default
+of 350,000,000 reduction steps and 32,000,000,000 node visits per declaration (taken from the
+largest need seen in partial Mathlib and `Lean` runs), 1,048,576 steps per universe comparison
+(complete `imax` splitting always ends, since each split removes an `imax`, and is now bounded by
+the stack like the rest), and the reference checker's 20,000,000 steps and its refusal to expand a
+numeral above 4,096 (it now exposes one constructor at a time). Without them a file whose check does
+not end runs until it is stopped. On the Arena tests (see the README's measured results) that changes three
+results from declined to the time limit: `corner-cases/eta-struct-major-no-whnf` and
+`corner-cases/eta-struct-major-and-no-whnf`, which Lean's kernel does not finish either and on which
+Diesis held a steady 51 MB resident for ten minutes, and `perf/magma-list-deep-n36`, which Diesis
+now accepts by itself after 892,128,063 steps and 281 seconds (1.3 GB peak), more than the 180
+seconds of the local run and less than the Arena's 360 for that test. On `Init` the result, the
+step and node counts and the time are unchanged.
+
+Until 10 December 2026 this table also listed two guards on numeral reduction, a depth limit on a
+normalise-both-sides fallback, and a `Nat.add` shortcut. They existed because Diesis's reduction
+strategy started long computations that Lean's never starts. Since commit `2f3bc49` the strategy
+follows Lean's rule order (section 3) and they are gone. `Int32.instRxcHasSize_eq` in `Init`, which
+was accepted only because one of them stopped a walk of 2^31 steps, now checks in 1,686 steps and
+2 ms, against 11,930,220 steps and 11 seconds at commit `b34260c`.
+
+## 9. The gate: axiom report, fingerprints and manifests
+
+The kernel answers one question: is every declaration in the file well typed? A file that passes
+can still prove the wrong statement, rest on an axiom nobody agreed to, or name its theorem with an
+axiom of the same name. The gate (`src/Diesis.Cli/Gate.cs` and the files it uses) answers the
+questions a caller asks after that, for the declarations they name. It runs only when
+`--check-export` is given options beyond the file name. A plain `diesis --check-export <file>`
+takes none, prints nothing new and exits as in section 5.
+
+The gate judges only a file the kernel accepted. A rejected or declined file keeps its verdict
+whatever the policy says, and its report says the policy was not judged.
+
+### 9.1 Options
+
+| Option | Effect |
+|---|---|
+| `--target NAME` | Report on `NAME`. It must exist; by default it must be a theorem |
+| `--all-theorems` | Report on every theorem in the file |
+| `--expect-kind NAME=KIND` | `NAME` must be of this kind: `theorem`, `definition`, `opaque`, `axiom`, `quot`, `inductive`, `constructor`, `recursor` or `any`. Implies `--target NAME` |
+| `--expect-statement NAME=SHA256` | `NAME`'s statement fingerprint (9.3) must be this. Implies `--target NAME` |
+| `--allow-axioms A,B=SHA256,...` | Every target may rest only on these axioms (9.2) |
+| `--json PATH` | Also write the report as JSON, schema `diesis-gate-report-1` |
+| `--write-manifest PATH` | After a run the kernel accepted, write the fingerprints it checked (9.5) |
+| `--manifest PATH --manifest-sha256 SHA256` | Admit, without checking, the declarations this manifest lists (9.5). The manifest must have this SHA-256 |
+
+Names are written as Lean prints them: components separated by dots, a component made of digits
+read as a number, and `«...»` around a component that contains a dot or is not an identifier. A
+target is found by its exact name in the export, never by its printed form.
+
+### 9.2 The axiom report
+
+For each target the gate lists the axioms it rests on, as Lean's `#print axioms` does. Lean 4.36's
+`Lean.CollectAxioms` walks the environment from the target: for an axiom it records the axiom and
+walks its type; for a definition, theorem or opaque constant, its type and value; for a quotient
+constant, nothing; for a constructor or recursor, its type; for an inductive type, its type and its
+constructors. The gate walks the same edges (`AxiomDependencies.cs`). It computes reachability
+exactly, with strongly connected components; Lean marks a constant as visited before its walk ends,
+so on a cycle through an inductive type and its constructors Lean can report fewer. Where the two
+could differ the gate reports more, never fewer.
+
+With `--allow-axioms`, a target that rests on an axiom outside the list is refused, and the axioms
+are named. An allowed axiom is matched by name and statement, never by name alone: a file can
+declare `axiom propext : True`. The three standard axioms, `propext`, `Quot.sound` and
+`Classical.choice`, carry built-in statement fingerprints, computed from Lean 4.36's `Init`
+(`StandardAxioms.cs`). Any other allowed axiom must be given with its fingerprint as
+`NAME=SHA256`, or the command line is refused. An allowed axiom present in the file with another
+statement refuses every target that rests on it.
+
+### 9.3 Fingerprints
+
+Two SHA-256 fingerprints are defined, named by the scheme string `diesis-fingerprint-1`, which
+every manifest and report carries. Both are independent of the export's numbering: the same
+declarations exported in another order, with other table indices or other sharing, give the same
+fingerprints. `Fingerprint.cs` is the only implementation.
+
+Every object is encoded as bytes that start with a tag naming its kind, give every variable-length
+part its length, and contain the digests of its parts, never their table indices. Integers are
+little-endian. Names: anonymous `0x31`; a string component `0x32`, the prefix's digest, the length
+and the UTF-8 bytes; a numeric component `0x33`, the prefix's digest and the number as 64 bits.
+Levels: `0x21` zero, `0x22` successor, `0x23` max, `0x24` imax, `0x25` a parameter with its name's
+digest. Terms: `0x01` bound variable and index, `0x02` sort, `0x03` constant, `0x04` application,
+`0x05` lambda, `0x06` forall, `0x07` let, `0x08` natural number literal (its bytes), `0x09` string
+literal (its UTF-8 bytes), `0x0A` projection. A constant or projection carries the referenced
+name's digest followed by a *reference*: `0` and the declaration fingerprint of the declaration
+that introduced the name; `1` for a member of the inductive declaration being hashed; `2` for a name
+not yet admitted. Binder names, binder annotations, `mdata` and the `nondep` flag of a let are not
+encoded.
+
+The **declaration fingerprint** D of a declaration is the digest of a domain string, a tag (`0x41`
+axiom, `0x42` definition, `0x43` theorem, `0x44` opaque, `0x45` quotient, `0x46` inductive), the
+name, the universe parameters by name, the digests of its terms, and then everything else the
+record states: a definition's hint kind, height and safety; an opaque constant's unsafe flag; a
+quotient constant's kind; for an inductive declaration, all of it as one unit — every type with its
+parameter, index and nested counts, flags and constructor names; every constructor with its type,
+type name, index, counts and flag; every recursor with its type, counts, K flag and every rule.
+Because references carry D, a declaration's D covers its whole dependency cone. The `all` lists of
+definitions and theorems are not encoded; the kernel does not read them.
+
+The kernel types and expands literals at constants it finds by name, not by reference: `Nat` for a
+number; for a string also `String`, `Char`, `Char.ofNat`, `String.ofList`, `List.nil` and
+`List.cons`. So when the cone of a declaration contains a literal, D also covers those names as the
+environment holds them when the declaration is checked: their D, or that they are absent.
+
+The **statement fingerprint** S of a constant is the digest of a domain string, its universe
+parameters by name and its type's digest, with the same literal rule. It says what the constant
+states, including what every constant in its statement means, and nothing about its proof. A
+theorem and an axiom that state the same thing have the same S; `--expect-kind` tells them apart.
+
+### 9.4 Exit status
+
+The gate adds one status to those of section 5:
+
+- **3, refused.** The kernel accepted every declaration, and the policy refused a target, or an
+  allowed axiom has another statement, or the manifest given cannot be used. The last line is
+  `VERDICT   refused: ...`, or for the manifest a single line `REFUSED   ...`.
+
+The kernel's verdict comes first: rejected (1), then declined (2), then refused (3), then accepted
+(0). A file that is both rejected and against the policy exits 1. When `--json` is given and the
+options are understood, a report is written whatever the outcome, an unreadable file or a fault
+included, so a report left by an earlier run is never taken for this one.
+
+### 9.5 Manifests: checking a certificate against a checked base
+
+A full check with `--write-manifest` records the D of every declaration the kernel accepted,
+including inductive and quotient declarations, and writes them sorted, as JSON (schema
+`diesis-manifest-1`), with the scheme, the kernel build (9.6), the export's name and SHA-256 and
+the Lean version. It is written only when the kernel accepted the whole file. The run prints the
+manifest's own SHA-256.
+
+A later run with `--manifest` first checks the manifest's SHA-256 against `--manifest-sha256`,
+its schema, its scheme and its kernel build, and refuses it (exit 3) if any differs. It then reads
+the certificate as usual and, for each declaration in file order, computes its D against what has
+been admitted so far. A definition, theorem, opaque constant or axiom whose D is in the manifest
+is admitted without its check. Admission still requires a new name, distinct and declared universe
+parameters, a value where the kind needs one and that every constant its terms name exists, and
+computes the definition's height as the kernel would. Everything else is checked in full:
+declarations not in the manifest, and every inductive and quotient declaration, because the kernel
+derives recursors and reduction rules from them. The last line states how many declarations were
+checked and how many were admitted, and from which manifest.
+
+### 9.6 Why admission is sound
+
+*Claim.* If the same build of the kernel accepted a declaration with fingerprint D in one
+environment, it accepts any declaration with fingerprint D in any environment in which every
+constant the declaration names was itself accepted or admitted, given the assumptions below.
+
+*Argument.* The kernel's check of a declaration reads only: its own record; the declarations of
+the constants its terms name, and transitively theirs; and the constants it finds by name, which
+are the literal built-ins above and, for arithmetic on literals, constants such as `Nat.add` and
+`Bool.true` that it uses only when a term already names `Nat.add`, whose cone contains `Bool`
+through its type. D encodes the record, minus parts the kernel does not read, and through the
+references the D of every named constant, recursively, so equal D means an equal cone, and the
+literal rule covers the built-ins. With equal inputs the same deterministic program gives the
+same answer. Universe parameter names, hints, safety and kind are encoded, though not every one
+changes the answer: this costs a match now and then and keeps the argument free of a proof that
+the kernel ignores them. The order of declarations is not encoded, and the kernel's answer for a
+declaration does not depend on it beyond which constants exist, which the references fix.
+
+*What is trusted.*
+- SHA-256 is collision-resistant.
+- The encoding is injective: every part is tagged or length-prefixed. Strings are encoded as
+  UTF-8 by a strict encoder; the reader yields only well-formed UTF-16, and a malformed string
+  would stop the run rather than collide.
+- Whether a definition, theorem, opaque constant or axiom is well typed does not depend on binder
+  names, binder annotations, `mdata`, a let's `nondep` flag or the `all` lists: Lean's type theory
+  ignores them, and Diesis's definitional equality compares terms by de Bruijn structure without
+  reading them. They can change which cache entries are hit and so the step counts, which matter
+  only under a step ceiling the caller sets; a ceiling can decline a declaration, never accept one.
+- The kernel looks up no constant by name other than those listed. A change that adds one must
+  add it to the literal rule and change the scheme name.
+- The manifest is the one the caller pinned, and it was written by a run of this kernel build. The
+  build is identified by its informational version and the SHA-256 of `Diesis.Core.dll`,
+  `Diesis.Load.dll` and `diesis.dll` (or of the executable when compiled ahead of time). A fix to
+  the kernel therefore invalidates every manifest written before it. The .NET runtime and JIT
+  are not part of the identity: they are trusted for every verdict, with or without a manifest.
+- The reader produced, for both runs, the terms the file states. It is trusted in a plain check
+  too.
+- The gate's own code: `Fingerprint.cs`, `ManifestFile.cs`, `Gate.cs` and
+  `TypeChecker.Preverified.cs`.
+
+*The attacks considered, each with a unit test in `ManifestTests` or `FingerprintTests`:*
+- **A name clash.** A certificate that declares a name the base declares, with other content, has
+  another D and is checked; the kernel rejects a second declaration of a name. With the same
+  content, the second copy fails the new-name rule.
+- **A reordered or renumbered copy.** Same D, admitted: nothing the kernel reads has changed.
+- **A renamed copy.** The name is in D, so it is checked.
+- **One altered subterm.** Its digest changes, so the declaration's D changes and so does the D of
+  every declaration that names it, directly or not. They are all checked. An altered base
+  declaration that still type-checks is accepted, as it would be in a plain check, and a target
+  that rests on it has another statement fingerprint.
+- **Other universe parameter names.** Encoded, so checked.
+- **Other binder names or annotations.** Not encoded, so admitted; the kernel's answer does not
+  depend on them. `lean4export` shares terms that differ only in these (section 5), so two
+  exports of one environment can disagree on them, and both must match.
+- **Other hints, safety or kind.** Encoded, so checked.
+- **A swapped proof.** The value is in D, so the declaration is checked, and the kernel rejects a
+  proof of another statement.
+- **A redefined literal built-in.** A declaration whose cone holds a literal also covers `Nat`
+  (and the string built-ins), so a certificate that defines its own `Nat` before the
+  declaration gets another D for it.
+- **A forged or edited manifest.** The SHA-256 the caller pins does not match. A manifest from
+  another kernel build is refused by its kernel field.
+
+*Not shipped.* Inductive and quotient declarations are never admitted. Admitting them would
+need the kernel's derived recursors to be part of what the manifest vouches for, and they are not
+recorded. In Lean 4.36's `Init` they are 609 of the 58,547 declarations (605 inductive, 4 quotient).
+
+*Built-ins are never admitted either.* The kernel computes with a built-in such as `Nat.add` only
+after checking that its declaration is the one Lean's core library gives (section 6), and that
+check belongs to admitting the declaration in full. A manifest run therefore checks every
+declaration with a reserved name, whatever the manifest lists, and ends with the same built-ins
+trusted as a full check of the same file.
+
+## 10. Not built
+
+Earlier versions of this document described the following in the present tense. None exists: a
+cross-kernel conformance harness and protocol; a binary arena format and memory-mapped loading;
+selectable strategies that emulate other kernels; an explicit-stack `Whnf`
+and `IsDefEq`; property-based tests, mutation testing, fuzzing of the reader and a mechanised proof
+of any component; per-commit benchmark tracking; an analyzer that enforces the API restrictions on
+Core; a NuGet package. The JIT-against-NativeAOT comparison (`scripts/aot-differential.ps1`) has been run on Linux
+over the Kernel Arena inputs (10 December 2026, commit `2e080d0`: 266 of 269 agree, 3 did not
+finish in 180 s) and not over a full library such as `Init`.
+
+## 11. Checking on several threads
+
+`--jobs N` with N above 1 checks a file on N threads. It is a second way of reaching one of the
+single-threaded check's three verdicts, the accepted one, and no way of reaching the other two.
+
+**What runs.** One thread goes through the declarations in file order, as always. Inductive
+types, quotient constants and the built-ins are admitted in full on that thread, exactly as in
+the single-threaded check (sections 3 and 4). Every other declaration (definition, theorem,
+opaque constant, axiom) is only registered (`TypeChecker.Register`): entered into the environment
+with what its record states, unchecked. A registered declaration is checked (`CheckRegistered`)
+exactly once, in a round:
+
+- before each admission, the registered declarations that the admission can read and that are
+  not yet checked (below);
+- after the last declaration, all the rest.
+
+A round of at least N declarations is checked on N threads, the first thread being one of them:
+the arena and the environment are frozen for the round, each thread has a fork of the checker,
+and each declaration is taken by exactly one thread, in file order from one counter. A smaller
+round is checked by the first thread itself, between two admissions. When every check has
+passed the file is accepted. On Mathlib with 8 threads 100,915 of the 714,690 registered
+declarations are checked before an admission (97,466 in 470 rounds on the threads, 3,449 in
+1,603 rounds on the first thread) and 613,775 in the last round.
+
+**What an admission reads.** An admission checks terms, and a check can run on without end
+against a declaration that is not well typed: with `loop : Type := (fun x => x x) (fun x => x x)`
+registered, admitting `inductive I : loop` asks whether `loop` is a sort and unfolds it for
+ever. The single-threaded check never meets this, because it has rejected `loop` before it
+reaches `I`. So on several threads an admission, too, runs only against declarations that have
+been checked, and this is held in two places:
+
+- Each constant has a state (`_checkState`, by its order): pending when it is registered,
+  scheduled when it is put in a round, checked when its check has passed; a constant admitted
+  in full is checked from the start. Every read of a constant's type or value goes through
+  `FindConstant`, which refuses a constant less advanced than the reader may see: the checker
+  that admits sees checked constants only, and a fork sees those and the ones scheduled in its
+  own round. A refusal is not a verdict; the attempt on several threads ends (below).
+- Before an admission the driver gives the record's terms to `ScheduleCone`, which walks them
+  and, through the type and value of every registered constant they name, everything those
+  name in turn. Whatever is still pending is scheduled and checked in a round first. This is
+  everything the admission can reach, and usually more than it reads.
+
+The lookup is what makes the property hold; the walk is what makes the lookup never refuse on a
+valid file. The walk goes over each term of the file once in the whole run, so it can miss a
+constant in one case: the term named it before it was declared. The declaration that term
+belongs to is then not valid, and the file is not accepted either way. A withdrawal from the
+environment frees names to be declared again, so the end of an admission that is not kept
+makes the walk forget which terms it has been over, whether or not anything had been admitted
+in it; until 15 December 2026 it did not, and a name registered again after a withdrawal,
+under a term walked before it, was left pending and refused when read (found by review;
+`ParallelCheckTests`). The driver ends its attempt on several threads at the first failed
+admission, so no file reached this.
+
+A scheduled declaration is checked against the ones scheduled with it, which other threads may
+still be checking, and one of which may be invalid. Nothing is concluded from that, since one
+failed check ends the attempt. A check that runs on against an invalid declaration is stopped
+by that declaration's own check: the declarations of a round are taken in file order, so the
+earliest invalid one is taken, and it is checked against valid declarations only, which is the
+position of every check on one thread. When it ends it asks the other threads to stop, which
+each of them reads at every step. In the last round that declaration is the first invalid one
+of the file, and its check is the single-threaded one step for step. In a round before an
+admission, an invalid declaration that the admission cannot read may come earlier in the file
+and still be pending; the single-threaded check would have stopped there. The check that
+decides the round is then the one the single-threaded check makes on the file without the
+declarations it does not read. So where a file is rejected on one thread, several threads can
+run on without end only if the check of one declaration against valid ones does not end; the
+single-threaded check then does not end either on the file made of that declaration and the
+ones it reads.
+
+**What a thread sees.** For a round each thread has a fork of the checker (`TypeChecker.Fork`)
+on a fork of the arena (`ExprArena.Fork`, `LevelArena.Fork`):
+
+- shared and only read: the arena's node blocks and main intern table; its tables of universe
+  lists and literals; the levels; the environment; and the tables derived from inductive types
+  (constructors, recursors with their rules, structures) and quotients. They are written only
+  by the first thread and only between rounds: the arena, the levels and the environment refuse
+  every write while frozen, and a fork of the checker refuses to check once the environment was
+  thawed (`Env.Freezes`);
+- its own: the terms it makes (their ids start at the next block boundary above the shared ones
+  and are interned in the fork's scratch table, as a declaration's terms after a mark always
+  were); the levels, universe lists and literals it makes, numbered on from the shared ones and
+  kept in tables of the fork's own; every cache including those kept from one declaration to
+  the next; the local context, the substitution stacks and all counters. A fork cannot keep a
+  term past a mark or roll back below what it started with, because either would write a shared
+  table.
+
+Freezing moves the outstanding scratch terms into the main intern table and advances the
+scratch boundary to the next id. This is done before sharing the table. Every term and its
+children keep their ids, so no memo changes meaning. Looking up an application may skip the
+main table when a child is scratch. After the move no such child remains, so a lookup can
+still find every moved application, even while writes are forbidden. A later rollback to
+an older mark removes moved entries from the main table before their ids can be reused.
+Previously freezing left the old boundary in place. A lookup could miss the moved term and
+try to create it again.
+
+A fork copies nothing that grows with the file, so making one costs the same for Mathlib as
+for a small file; a run makes several thousand. Between rounds a thread's new fork takes only
+emptied backing storage from the thread's finished fork of the round before: its node block,
+its cleared scratch intern table (when not oversized), and its cleared empty memo dictionaries,
+sets and stacks (`ExprArena.Fork`, `TypeChecker.Fork`). Every term-checker cache is emptied
+before transfer and the spent fork is permanently disabled, so zero term-checker cached answers
+cross a round boundary. The spent fork must be a fork of the same checker (`TypeChecker.Fork`
+refuses any other with an `ArgumentException`): the value checker that goes with the storage is
+bound to the environment it was made for, and a fork of a checker over another environment that
+took it accepted a theorem a fresh fork refused (found by review, 15 December 2026;
+`ForkReuseTests`). The driver has one checker and was not affected.
+
+**Cross-round value-store reuse (`LevelArena.ForkReusable` and `RebindForNextRound`).** For
+`ValueChecker`, each worker's `ValueStore` is private to that worker thread and carries
+`LevelId`s created in its `LevelArena`. When the driver uses `LevelArena.ForkReusable(spent)`
+across rounds, fork-owned level ids are tagged with `ForkBit = 1 << 30`, keeping them disjoint
+from parent level ids (`0 .. _forkBase - 1`) added between rounds. Before transferring `spent`'s
+fork-local level tables to the new round's fork, `HasParentOverlap(spent)` scans every parent
+level added since `spent` was created (`[spent._forkBase .. _nodes.Count - 1]`) and verifies
+none has the same structural `Key(Kind, A, B)` as an entry in `spent._intern`. By induction on
+parent index, parent and fork-local level trees are then strictly pairwise structurally distinct,
+preserving hash-consing uniqueness so `LevelArena.LeqCore` (`l == r`) and `Substitute` stay exact.
+Only when `ReusedForkLevelsFrom(spent)` is true does `TypeChecker.Fork` call
+`spentVc.RebindForNextRound(this, _a, _lv)` to keep the worker's `ValueStore` warm across rounds
+(still guarded on every declaration by `order > _lastOrder`, unchanged `builtinsMask`, and
+`MaxConstOrder < _visibleBelow`); on any parent-level overlap, `ForkReusable` declines reuse and
+the worker starts a fresh value session.
+
+**Single-pass sequential scan and parallel chunk decoding.** On one thread, `ExportReader`
+scans canonical plain records (`app`, `forallE`, `lam`, `const`, `bvar`, `sort`, `proj`, `in`)
+directly in place from the streaming read buffer (`ReadChunkBytes`, default 2 MiB; lines longer
+than the buffer grow it up to `MaxLineBytes`, and `FastReaderTests.Small_read_chunk_buffer_matches_default_buffer_on_sequential_and_parallel_readers`
+verifies identical output at 64-byte chunks) without double-scanning for newlines, falling back to
+`Utf8JsonReader` with zero side effects on any non-canonical layout or buffer boundary. On several
+threads (`DecodeAhead = true`, `DecodeWorkers = max(1, jobs - 1)` so one thread enters records
+while the remaining threads decode), raw file chunks (256 KiB per parallel chunk, bounded to
+`workerCount + 2` chunks in flight with initial `DecodedChunk(8192)` arrays) are decoded
+concurrently by worker threads into per-chunk record buffers containing only parsed integers and
+byte slices (touching no shared tables) and applied in strict file order by the owning thread via
+ordered completion handoff, preserving identical arena contents, error codes, and line numbers.
+
+**Runs on worker forks.** Within a round, when `ForkRunTerms > 0` (the driver sets it via
+`DIESIS_FORK_RUN_TERMS`, defaulting to `RunTerms / jobs`), a worker fork keeps its scratch
+terms and term memos across consecutive accepted declarations on the same fork, just as the
+single-threaded checker does for runs of `AddDeclaration` (section 2), under four invariants:
+
+1. **Strictly increasing order and fixed built-ins.** A fork continues an open run only when
+   the next declaration has `info.Order > _lastForkOrder` and the exact same bitmask of trusted
+   built-ins (`BuiltinsMaskAsOf(info.Order) == _lastForkBuiltinsMask`). If either fails, the
+   open run is closed and kept caches are dropped before checking the declaration, so nothing
+   learned at a later order or with a later built-in can answer for an earlier declaration.
+2. **Untouched arena and no absent lookups.** Continuing requires `ArenaIsAsTheRunLeftIt()` and
+   that the previous declaration encountered no absent constant (`!_absentRead`), matching the
+   single-threaded run invariant. Any failure, budget stop or exception rolls back to the run
+   mark and empties all term caches.
+3. **Per-declaration negative-equality and step-budget isolation.** Each declaration continuing
+   a fork run increments `_declaration`, clears `_argumentFailures` and resets `_earlyStepsSpent`
+   so negative `IsDefEq` entries and early-argument step allowances never cross declarations.
+4. **Closure before thaw.** Every worker closes any open fork run (`FinishFork`) in a `finally`
+   block before the round ends and the shared arena and environment are thawed, and `TakeStorageOf`
+   closes and clears any spent fork before reusing its empty containers.
+
+Large rounds distribute declarations to workers in bounded contiguous chunks (`DIESIS_FORK_CHUNK`,
+tapering down toward 1 near the end of a round) so each worker receives local sequences of
+adjacent declarations from the file rather than strided singletons.
+
+The first thread checks a small round with the checker that admits. That checker has the whole
+environment in view and keeps types and equalities from one admission to the next; for a
+registered declaration it is set to the declaration's place as a fork is, what it kept is
+dropped before the check and again after it, and it then sees everything once more.
+
+A declaration is checked as it would be at its place in the file. Constants get an order when
+they enter the environment (`ConstantInfo.Order`), and for the check of a declaration:
+
+- its type and value may name only constants of smaller order, the structures of projections
+  included (`RequireDeclaredBefore`, a walk over the terms that reads no cache); it may not name
+  itself;
+- a constant of the same or greater order does not exist when looked up (`FindConstant`), so a
+  later one reached through an earlier, invalid declaration is not found either;
+- a built-in is trusted only if it was admitted before (`ViewAsOf`): numerals, string literals
+  and the arithmetic on them are available exactly from the declaration on that follows the
+  built-in's own.
+
+So each thread is the single-threaded checker run over the file with the declarations it does
+not take admitted unchecked, which is what the manifest gate already does for declarations a
+manifest vouches for (section 9.5). Its caches hold only what such a run would have put there:
+each thread takes declarations in increasing file order.
+
+**Why acceptance is the same.** The check of a declaration reads its own terms, the records of
+the constants they name, and through those the records of earlier constants; with the three
+rules above it reads nothing else. If every check passes on N threads, then by induction along
+the file the single-threaded check passes too: when it reaches a declaration, everything before
+it has been admitted with the same record that was registered, the declaration names only
+those, and the check reads the same things and gives the same answer. The same induction read
+backwards gives the converse. A declaration that is checked against an earlier one that is
+itself invalid proves nothing, and nothing is concluded from it: one failed check and the file
+is not accepted here.
+
+One qualification, and it is new with the early comparison of arguments (section 3). The
+induction needs the check of a declaration to give the same answer on a thread as on the single
+thread. A check is a function of what it reads in every respect but one: the allowance for early
+comparisons is counted in steps, and how many steps a comparison takes depends on the types and
+equalities the checker has kept from the declarations it checked before, which are other
+declarations on a thread than on the single thread. So a pair of terms can be compared early in
+one run and by the rules in Lean's order in the other. Either way only the rules of section 3 are
+applied, so neither run can accept a declaration that is not well typed. But those rules are not
+complete, and nothing proves that one route finds every equality the other finds. A file could
+therefore, in principle, be accepted on several threads where the single-threaded check, taking
+the other route at some pair, fails to find an equality that holds and rejects it. (The reverse
+cannot be reported: a failure on a thread sends the file to the single thread.) No such file is
+known. The eight libraries and the Arena's tests give the same results both ways, and with
+`DIESIS_EARLY_ARGUMENT_STEPS=0` there is no early comparison and no qualification.
+
+**Everything but acceptance.** A check that fails, cannot be finished (stack, numeral size, term
+table, memory) or faults, on the first thread or any other, ends the attempt: the other threads
+are told to stop (`CheckCancellation`, read at every step), and the file is read and checked
+again on one thread from the start. A rejection, a declined file, an internal error and every
+line reported about them are therefore the single-threaded check's own. The cost is that a file
+that is not accepted is checked twice.
+
+Memory is the one place where several threads can still differ from one, on invalid files
+only. Several threads hold more than one does, and a thread that is checking against an invalid
+declaration of its own round, in the time before that declaration is rejected, can make terms
+the single-threaded check never makes. If the runtime then refuses an allocation, on any
+thread and in any round or admission, the attempt ends like any other and the single-threaded
+check answers. If instead the operating system ends the process for its memory (a cgroup's
+limit, the kernel's out-of-memory killer), there is nothing left to answer: a file the
+single-threaded check rejects can end that way on several threads. A caller that must have a
+verdict on invalid input within a memory bound uses one thread, which a memory limit
+(`DIESIS_MEMORY_LIMIT_BYTES`, section 8) selects by itself.
+
+**What is the same and what is not.** For an accepted file the verdict and every count in the
+report about the file are those of the single-threaded check: declarations checked and assumed,
+inductive types, recursors identical and definitionally equal, recursor rules, flag
+disagreements, structures, built-ins, the sample theorem and its axioms. The lines about the
+run (steps, substitution visits, probe steps, cache hits, depths, memory, time) are sums or
+maxima over the threads and differ from the single-threaded run and between runs, because each
+thread has caches of its own, starts every round with them empty, and which thread takes which
+declaration depends on timing. On Mathlib with 8 threads the steps were 49% and the
+substitution visits 17% above the single-threaded run: the single-threaded check keeps terms and
+memos across a run of declarations (section 2) and a thread does not. Before there were runs
+the two figures were 2.2% and 1.5%.
+
+**Reading on two threads.** For a check on several threads the reader splits the file into
+lines and reads the numbers out of them on a second thread (`ExportReaderOptions.DecodeAhead`,
+`ExportReader.DecodeLines`), ahead of the thread that enters them into the tables. That part
+is about two fifths of the time reading takes and needs none of the tables: the direct readers
+of [section 5](#5-the-driver) read a line and nothing else. The entering thread does what it
+does on one thread with what comes out: every line in file order, counted, the term table
+sized, the budget asked, the record entered, all by the same code. So the file that is read is
+the same id for id, and a file that is refused is refused at the same line with the same error.
+
+Why nothing can race. The two threads share only batches of 4,096 decoded lines, and a batch
+belongs to one thread at a time: the decoding thread takes an empty one, fills it and hands it
+over; the entering thread reads it, empties it and hands it back. Both handovers go through a
+blocking queue, the only synchronisation there is, which orders every write to a batch before
+every read of it. The stream and the line splitter are the decoding thread's alone; the tables,
+the arena and the line count are the entering thread's alone. There are eight batches, so the
+decoding thread waits when it is that far ahead, and the queue is first in, first out with one
+thread at each end, so the batches arrive in file order. A fault on the decoding thread (the
+stream fails, a line is longer than a line may be) travels in the batch it interrupted and is
+raised by the entering thread after that batch's lines, which is when reading on one thread
+meets it: an earlier line that is itself refused is still what is reported. However the
+reader ends, it has first stopped the decoding thread and waited for it, so nothing reads the
+stream after the reader has returned. The check on one thread, which is the reference, reads
+on that thread alone, as before; a run with a memory limit is such a check, so lines read
+ahead are never outside a budget that is being accounted. The eight batches of 4,096 lines
+are the size of a buffer between two threads, not a bound on any file.
+
+**What still runs on one thread.** Entering the file's records into the tables; the admissions
+and the small rounds between them (19.1 of 598.8 seconds on Mathlib with 8 threads on 8 CPUs; the rounds on the
+threads before admissions took 100.4 seconds more, during which nothing is admitted); and any run with
+gate options, a memory limit, a ceiling
+(`DIESIS_FUEL`, `DIESIS_WORK` and the target ones), `DIESIS_LIMIT`, `DIESIS_STOP`, `DIESIS_TRACE`,
+`DIESIS_SHARING` or `DIESIS_CROSSCHECK`: each of those is defined by the single-threaded check,
+and the driver says so and uses it. `DIESIS_EARLY_ARGUMENT_STEPS` is not among them: every
+thread has the allowance the run was given. Each thread has the same stack as the single-threaded
+check, since the stack is the recursion bound (section 7).
+
+**The collector.** The driver runs the runtime's server collector, which has a heap and a
+collector thread for each processor the process may use, without background collection and
+without the collector's dynamic adaptation (`GarbageCollectionAdaptationMode` 0 in the
+driver's project file). Every collection stops all the threads of a round. The adaptation
+sizes the young generation from what survives in the small-object heap, and this program
+keeps its terms in pinned blocks and its tables in large arrays, so under it the young
+generation was that of a small program: a check of Mathlib on eight threads was stopped 80 to
+340 times, and without it about 11 times, for 1.2 to 1.6 GiB more peak memory. Much of that
+memory was the young generation itself, which the runtime lets grow to 200 MB a heap; the
+project file sets that budget to 32 MB a heap (`System.GC.Gen0MaxBudget`), which leaves about
+35 collections in the Mathlib check at the same speed and gives back roughly half of the
+memory (`docs/performance.md`, 13 December 2026). The budget is not a bound on what can be
+checked; reaching it starts a collection. The `Memory` line of the report says whether the
+collector adapts and what the budget is, as the runtime reports its own settings. On one
+processor the runtime uses its workstation collector whatever the project file says, and
+neither setting changed a run there. No verdict depends on the collector. A run given a
+memory limit (`DIESIS_MEMORY_LIMIT_BYTES`) stops when the process reaches it, and the process
+is larger than it was under the adaptation.
+
+The same scheme, a complete frozen environment with visibility cut at the declaration's own
+position and all mutable state private to the worker, is what nanoda (`Env.cutoff`), con-ron and
+con-leche use; con-leche states and proves the acceptance argument (`checkDecls_of_jobs`).
+Nothing was copied from them.
