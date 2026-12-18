@@ -5168,3 +5168,57 @@ the same expression and substitution in this store. Even then the
 environments might differ. These figures measure duplicate construction
 and give no authority to reuse a result before establishing that the
 inputs agree.
+
+### Can the caller identify a cheap projection?
+
+I revisited the projection trial on `c579777`. One version kept the
+direct constructor-field reduction and expanded a projection definition
+during evaluation only if its source parameter was marked as an instance
+implicit in the declared type. The syntax and visibility checks from the
+earlier trial still applied. The binder annotation was a scheduling hint.
+Inference still checked every argument.
+
+All 278 archived exports matched the SHA-256 digests, verdicts and counts
+at Arena revision `c0f29fcd`. In particular, `con-leche` passed in 19.38
+seconds with peak RSS 1,880,100 KiB on eight workers. A separate run also
+passed with the earlier diagnostic budget of 23,068,981 steps per
+declaration. The default Lean profile passed 1,876 tests including three
+additional cases using the instance annotation.
+
+I ran two simultaneous pairs on full Mathlib under a shared 16 GiB limit
+with no swap. Each process used eight workers, exchanging even and odd
+CPUs in 16–31 for the second run.
+
+| Load | Steps, millions | CPU s | Elapsed s | Peak RSS KiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 36.08 | 470.84 → 455.34 | 490.94 → 460.53 | 91.70 → 88.69 | 4,985,020 → 5,051,048 |
+| 50.14 | 470.79 → 455.20 | 481.61 → 476.67 | 93.91 → 91.85 | 4,984,004 → 5,032,172 |
+
+An exporter can change this annotation without changing the meaning of
+a projection. The two elapsed differences were small compared with the
+spread between runs. Hardware instruction counts were unavailable.
+
+I tested three variations without the direct constructor-field reduction.
+
+* Expanding only projections whose source followed at least one other
+  argument still exhausted the diagnostic budget at
+  `ConLeche.Expr.fvarLeavesGoC_spec`.
+* Keeping the instance annotation test alone passed that replay. On the
+  100,000 declaration prefix, eight-worker elapsed seconds rose from
+  17.68 to 17.84 and 15.78 to 16.71 with CPUs exchanged.
+* Looking for another syntactic forall in the result type after peeling
+  one binder for each lambda also passed that replay. This can recognize
+  a function-valued field before its arguments are supplied. On the same
+  prefix, elapsed seconds went from 17.09 to 16.76 and 17.83 to 15.77.
+  CPU seconds went from 64.59 to 66.62 and 69.31 to 62.76.
+
+The function-valued variant completed both full Mathlib pairs under the
+same conditions as the instance trial.
+
+| Load | Steps, millions | CPU s | Elapsed s | Peak RSS KiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 38.36 | 470.67 → 462.05 | 476.06 → 467.82 | 90.82 → 88.49 | 4,964,108 → 5,036,596 |
+| 43.64 | 470.86 → 462.19 | 392.76 → 395.08 | 78.41 → 78.38 | 5,028,572 → 5,067,140 |
+
+In the second pair the elapsed difference was 0.03 seconds and CPU
+time increased. I left all four variants out of the kernel.
