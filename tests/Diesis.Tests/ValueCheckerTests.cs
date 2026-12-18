@@ -37,6 +37,89 @@ public sealed class ValueCheckerTests
         public ExprId Arrow(ExprId a, ExprId b) => Arena.Forall(N("_"), a, b);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Projection_definition_uses_the_right_binder_and_only_the_current_record(bool applied)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        ExprId pair = f.C("Pair");
+        ExprId result = applied ? f.Arrow(f.Prop, f.Prop) : f.Prop;
+        f.Tc.AddInductive(new InductiveDecl(f.N("Pair"), [], f.Type0, 0, 0,
+            [new ConstructorDecl(f.N("mk"), f.Arrow(result, f.Arrow(result, pair)))]), f.N("rec"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p"), [], pair, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("q"), [], pair, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("X"), [], f.Prop, null);
+        ExprId Apply(ExprId fn) => applied ? a.App(fn, f.C("X")) : fn;
+        ExprId Select(ExprId source, uint field) => a.Proj(f.N("Pair"), field, source);
+        ExprId Body(uint field) => a.Lam(f.N("x"), pair, a.Lam(f.N("y"), pair, Select(a.BVar(1), field)));
+        ExprId type = f.Arrow(pair, f.Arrow(pair, result));
+        ExprId first = Apply(Select(f.C("p"), 0));
+        ExprId second = Apply(Select(f.C("p"), 1));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("left"), [], first, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("right"), [], second, null);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("get"), [], type, Body(1));
+
+        var vc = new ValueChecker(f.Tc, f.Env, a, f.Levels);
+        void Check(ExprId goal, string proof) =>
+            vc.CheckDeclaration(ConstantKind.Theorem, f.N("test"), [], goal, f.C(proof),
+                f.Env.NextOrder, f.Env.NextOrder, 0, null, 0, null, null, null, null, NameId.Anonymous, NameId.Anonymous);
+
+        ExprId Goal(ExprId unused) => Apply(a.App(a.App(f.C("get"), f.C("p")), unused));
+        ExprId goal = Goal(f.C("q"));
+        Assert.Throws<TypeCheckException>(() => Check(goal, "left"));
+        Check(goal, "right");
+
+        // A different declaration under the same name selects a different field.
+        f.Env.Withdraw(f.N("get"));
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("get"), [], type, Body(0));
+        Check(goal, "left");
+        Assert.Throws<TypeCheckException>(() => Check(goal, "right"));
+        Assert.Throws<TypeCheckException>(() => Check(Goal(f.C("X")), "left"));
+        Assert.Throws<TypeCheckException>(() => Check(Goal(f.C("missing")), "left"));
+        Assert.Throws<TypeCheckException>(() => Check(Goal(f.C("q", LevelArena.Zero)), "left"));
+    }
+
+    [Fact]
+    public void Projection_in_an_instantiated_result_preserves_suffix_and_opacity()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        ExprId box = f.C("Box");
+        ExprId predicate = f.Arrow(f.Prop, f.Prop);
+        f.Tc.AddInductive(new InductiveDecl(f.N("Box"), [], f.Type0, 0, 0,
+            [new ConstructorDecl(f.N("mk"), f.Arrow(predicate, box))]), f.N("rec"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p"), [], box, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("q"), [], box, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("X"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Y"), [], f.Prop, null);
+
+        ExprId Field(ExprId source) => a.Proj(f.N("Box"), 0, source);
+        ExprId type = f.Arrow(box, f.Arrow(box, predicate));
+        ExprId body = a.Lam(f.N("x"), box, a.Lam(f.N("y"), box, Field(a.BVar(1))));
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("get"), [], type, body);
+        f.Tc.AddDeclaration(ConstantKind.Opaque, f.N("hidden"), [], type, body);
+        ExprId result = a.App(a.App(a.App(f.C("get"), a.BVar(2)), a.BVar(1)), a.BVar(0));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("rule"), [],
+            f.Arrow(box, f.Arrow(box, f.Arrow(f.Prop, result))), null);
+
+        ExprId proof = a.App(a.App(a.App(f.C("rule"), f.C("p")), f.C("q")), f.C("X"));
+        ExprId goal = a.App(Field(f.C("p")), f.C("X"));
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("ok"), [], goal, proof);
+        Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(ConstantKind.Theorem,
+            f.N("wrongArgument"), [], a.App(Field(f.C("p")), f.C("Y")), proof));
+        Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(ConstantKind.Theorem,
+            f.N("wrongSource"), [], a.App(Field(f.C("q")), f.C("X")), proof));
+        ExprId hidden = a.App(a.App(a.App(f.C("hidden"), f.C("p")), f.C("q")), f.C("X"));
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("opaque"), [], hidden, proof));
+
+        // One argument leaves a function. There is no field to select yet.
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("partial"), [],
+            f.Arrow(box, predicate), a.App(f.C("get"), f.C("p")));
+    }
+
     [Fact]
     public void Nonproof_classification_follows_the_entire_constant_function_type()
     {

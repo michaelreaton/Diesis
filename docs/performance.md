@@ -4796,3 +4796,130 @@ instructions, 524.77 CPU seconds, 112.33 elapsed seconds and 5,015,952 KiB
 peak RSS. This difference alone is too small to claim a speedup. All 278
 archived results matched and all 1,868 tests passed on each of the three
 profiles. The Release builds and suppression check were clean.
+
+### Compound operations on the full file
+
+On eight workers a sampled trace of the preceding build put 51.6% of
+the time sampled inside the value checker and store under definitional
+equality. Comparing argument types in application inference accounted
+for 46.6% of the total. These are inclusive sample shares, and they
+overlap. They do not measure retired instructions.
+
+I counted 26,365,408 uncached unfoldings in a separate run. After
+consuming the supplied arguments up to the last leading lambda,
+13,629,741 bodies were projections. Another 11,024,329 were applications
+headed by a constant. The latter accounted for 39,758,699 of the
+48,266,930 application evaluation misses during unfolding. In particular,
+`Semiring.toNonAssocSemiring` builds a nested structure, while
+`DFunLike.coe` projects a field of one argument and applies the result
+to any arguments remaining. These examples came from the export itself.
+
+Among the comparisons on the fast constant inference path outside the
+eager override, 1,210,391 had an actual type headed by `Eq`. They
+accounted for 23,292,735 of 84,370,570 application misses in those
+comparisons. The largest callers by this measure were `congrArg` and
+`id`. Special-casing either name would need an independent check of
+the declaration, and their arguments would still require checking.
+
+All figures below include loading and startup on the full Mathlib export,
+with eight workers on CPUs 0–7. Each trial is a separate change to
+`98015eb` unless noted. The reference pair was 1,141.0 and 1,156.8
+billion instructions.
+
+| Trial | Billions of instructions |
+| --- | ---: |
+| Memoize reverse-environment evaluation with one or two captures | 1,134.7, 1,130.5 |
+| Recognize more types above Prop from a binder's type | 1,132.8 |
+| Compile repeated application trees to postfix instructions | 1,170.2 |
+| One row per open expression for evaluation and inference | 1,162.8, 1,153.0 |
+| Apply an unfolded lambda telescope directly to a slice of supplied values | 1,149.3 |
+| Also select a constructor field directly in reduction and comparison | 1,118.6, 1,130.3 |
+| Select just the requested field during reduction, including a leading let alias | 1,143.1 |
+| Omit unused arguments during same-head comparison | 1,191.6 |
+| Evaluate projection definitions early and select constructor fields during reduction | 1,088.8, 1,076.4 |
+| Leave unary and binary ordinary applications on the old path, with let alias handling | 1,102.1 |
+
+The broader proof classifier cut proof-irrelevance checks from 8.64
+to 6.22 million. Neither it nor the small-capture memo separated clearly
+from the spread on the prefix. Remembering the type of a local and
+skipping the evaluation of unused forall domains after checking them
+took 17.84 → 18.29 and 18.73 → 19.30 seconds on that prefix.
+I left all three out.
+
+The shared row experiment, informed by
+[Alien's evaluator](https://github.com/tani/alien/blob/dd5fa6cc8483f5e3827de7bdd0757acea429a085/src/nbe/eval.lisp),
+replaced two pairs of tables with a paged index and dense worker-local
+rows. It lost the ability to retain all exact environments for a shared
+term. Its two peak RSS readings rose to 7,750,104 and 7,655,680 KiB.
+A separate counting build observed 119.6 million distinct interned
+applications across stores that reset, and 256.3 million requests for
+them. Counting selected uses of those handles cannot establish which
+arguments may safely be discarded.
+
+For the unused-argument experiment, I inspected the body under the
+supplied binders as in
+[Lean.jl's conversion code](https://github.com/tani/Lean.jl/blob/3b04e6eb00129ae84e9868561b979ae11b3081d8/src/convert.jl).
+A proof skipped by proof irrelevance kept all earlier arguments live.
+This reduced the step count but raised the instruction count. I dropped it.
+
+### Why projection definitions stay folded
+
+The promising case in the table was a definition with a body of the
+form `fun x₀ … xₙ => xᵢ.field`. When supplied with all the arguments,
+it reduces to the indicated field without evaluating the others.
+Inference must still check every argument. The first experiments above
+measured the opportunity before adding all the eligibility checks.
+A version using an environment for the field took 1,082.5 billion
+instructions.
+
+I then tested a version which checked the visible declaration record,
+the number of universe arguments and the projection syntax. It kept
+the application folded for opaque constants and partial applications.
+In ordinary evaluation and when instantiating types from the argument
+buffer, it applied any remaining arguments to the projection. Full
+Mathlib took 1,103.4 and 1,087.5 billion instructions. In simultaneous
+pairs with cores swapped (load 42 and 49), elapsed time went from
+91.75 to 89.49 and 100.15 to 96.29 seconds. CPU time went from 470.11
+to 440.30 and 429.01 to 458.82 seconds.
+
+The 270 small exports passed, but `con-leche` was still running after
+about 288 seconds, compared with 19.33 seconds and 1,926,656 KiB peak
+RSS on the reference build. I stopped the experiment. The service
+running Cedar followed by `con-leche` peaked at 11.6 GiB. A diagnostic
+replay using the reference run's largest reported declaration step
+count as a budget first exhausted it at
+`ConLeche.Expr.fvarLeavesGoC_spec`. That was a resource stop. No
+default budget was added.
+
+Leaving the definition folded lets conversion compare applications of
+the same definition before exposing the record. A bound variable alone
+does not make that record cheap to reduce. Restricting the shortcut to
+syntactic variables still exhausted the diagnostic budget. Restricting
+it to values known to be locals or bare axioms completed `con-leche`
+in 15.50 seconds but used 1,160.1 billion instructions on Mathlib.
+Using the shortcut only in the argument buffer took 1,253.7 billion,
+and requiring extra arguments took 1,154.1 billion. I dropped all
+variants. The tests retain the cases for selecting a different field
+after withdrawal, checking unused arguments, preserving trailing
+arguments and respecting opacity.
+Disabling withdrawal detection in the value checker's session setup
+made both field replacement tests fail on the replacement proof.
+
+### Measuring repeated comparisons
+
+I instrumented the checker to group values connected by cached
+positive comparisons, full weak-head reductions or unfoldings. The
+groups predicted an answer without supplying it to the checker.
+After the usual pair cache checks, I counted a prediction only when
+there was no enclosing prediction, so nested comparisons did not
+inflate the work attributed to the shortcut.
+
+On full Mathlib, 1,260,990 comparisons were within one group. The
+checker returned false for five of them. These were internal
+comparisons, and the whole export passed. The observation does not
+establish that these groups can safely supply kernel verdicts.
+Another 4,750,744 comparisons involved applications whose heads and
+corresponding arguments were in the same groups. Together the two
+sets accounted for 25,070,683 of 470,514,872 fuel steps, about 5.3%.
+Fuel is a count of checker operations, not retired instructions.
+I left out this shortcut.
