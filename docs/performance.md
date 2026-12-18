@@ -6145,3 +6145,51 @@ three of four pairs. Both elapsed and CPU time increased in the last
 pair. I left out the two new caches given that reversal and the
 absence of retired instruction counts. The selector alone made
 little difference to elapsed time. CRC32C took longer in both pairs.
+
+### Read the open flag only when inserting an application
+
+In a counting build I evaluated both ways of computing the open flag
+on full Mathlib. The old interner read the head and argument flags
+while hashing, even on hits. The new one hashes only the ids. After
+a miss it checks the head, then stops at the first open argument.
+The unary and binary paths already stopped early. Their checks now
+also run only on misses. The hash, exact comparison, allocation order
+and stored flag are unchanged. See [design §3](design.md#3-the-checker)
+for why a hit can use the stored flag.
+
+The number of flag reads in these methods fell from 1,074,505,548
+to 301,480,076 (71.9% fewer). Of the 773,025,472 avoided reads,
+261,928,409 came from stopping early on insertion in `MkAppFlat`.
+The diagnostic checked the two flag results against each other on
+every insertion through that path.
+
+I inspected the x64 code generated for Init Prelude with tiering off.
+The main hash loop in `MkAppFlat` went from 12 or 13 instructions per
+argument to five. On an insertion there is now a second loop of
+up to 14 instructions per argument inspected. In the counting run
+the hash loop processed 691,641,264 arguments. The new second loop
+would have inspected 136,645,283. This comparison describes two
+loops under one JIT configuration. I could not measure retired
+instructions for the full run.
+
+In the first trial the general path relied on the argument allocator
+to ensure space. I restored the earlier capacity check so a failed
+growth still precedes allocation of a value id. All pairs used full
+Mathlib, eight workers per process, a shared 16 GiB limit without
+swap and exchanged CPU sets. The first trial used CPUs 0–15. The
+final code ran on 16–31 and concurrently on 0–15 for the repeat.
+
+| Trial | Load | CPU s | Elapsed s | Peak RSS KiB | Read s | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Open on miss | 44.65 | 441.77 → 449.74 | 88.81 → 88.27 | 5,006,496 → 4,978,648 | 21.8 → 21.3 | 438.14 → 438.21 |
+| Open on miss | 43.53 | 431.51 → 415.05 | 84.10 → 80.69 | 5,039,644 → 5,004,572 | 19.2 → 19.3 | 438.34 → 438.07 |
+| Preserve order | 33.37 | 480.83 → 463.65 | 90.84 → 87.69 | 5,046,036 → 4,989,608 | 19.0 → 19.5 | 438.39 → 438.29 |
+| Preserve order | 47.11 | 500.10 → 485.02 | 97.73 → 98.10 | 5,002,344 → 5,013,372 | 24.8 → 27.1 | 438.12 → 438.33 |
+| Preserve order repeat | 32.42 | 500.67 → 505.75 | 97.07 → 95.71 | 4,998,904 → 5,042,728 | 22.1 → 20.3 | 438.26 → 438.16 |
+| Preserve order repeat | 46.72 | 498.11 → 484.62 | 94.39 → 93.13 | 4,978,320 → 4,990,216 | 20.2 → 21.3 | 438.46 → 438.26 |
+
+I kept the change for the reduction in flag reads. CPU time fell
+in three of the four final pairs. The timing differences were within
+the spread between runs. This establishes no whole-file speedup.
+Both new tests detected a fault that skipped the last argument,
+one with a session reset and one with scratch compaction.

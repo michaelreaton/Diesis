@@ -887,6 +887,14 @@ stack buffer fills, the general evaluator takes over before any head or
 argument traversal is charged. Other heads retain the general rules, including
 discarding unused lambda arguments. Inference still checks those arguments.
 
+An application is open if its head or any argument is open. The interner
+computes that flag only on insertion, stopping at the first open value.
+A hit requires the same head, length and ordered argument ids, even after
+a hash collision. Each id's open flag is fixed for its lifetime, so the
+stored flag applies to the new request too. Each worker owns its store.
+Both session reset and scratch compaction clear the interning table before
+reusing ids.
+
 **Excluding proofs.** For a local with a nondependent function type, the
 classifier follows successive codomains to the terminal type. Each codomain
 was allocated before its function node, so the walk terminates. For a

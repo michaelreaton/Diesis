@@ -872,7 +872,6 @@ internal sealed class ValueStore
             return MkApp(headValId, one);
         }
 
-        bool open = Nodes[headValId].IsOpen || Nodes[arg0].IsOpen;
         uint hash;
         unchecked
         {
@@ -890,6 +889,7 @@ internal sealed class ValueStore
             {
                 if (!HasRoom(_valTableCount, _valSlots.Length))
                     throw StoreFull("value table", _valSlots.Length);
+                bool open = Nodes[headValId].IsOpen || Nodes[arg0].IsOpen;
                 EnsureSpineCapacity(SpinePoolCount + 1);
                 uint id = AllocVal();
                 int start = SpinePoolCount;
@@ -931,7 +931,6 @@ internal sealed class ValueStore
             return MkApp(headValId, two);
         }
 
-        bool open = Nodes[headValId].IsOpen || Nodes[arg0].IsOpen || Nodes[arg1].IsOpen;
         uint hash;
         unchecked
         {
@@ -950,6 +949,7 @@ internal sealed class ValueStore
             {
                 if (!HasRoom(_valTableCount, _valSlots.Length))
                     throw StoreFull("value table", _valSlots.Length);
+                bool open = Nodes[headValId].IsOpen || Nodes[arg0].IsOpen || Nodes[arg1].IsOpen;
                 EnsureSpineCapacity(SpinePoolCount + 2);
                 uint id = AllocVal();
                 int start = SpinePoolCount;
@@ -1011,7 +1011,6 @@ internal sealed class ValueStore
     private uint MkAppFlat(uint headValId, ReadOnlySpan<uint> args)
     {
         uint h;
-        bool open = Nodes[headValId].IsOpen;
         unchecked
         {
             h = ((uint)ValKind.NeuApp * 0x9E3779B1u) ^ (headValId * 0x85EBCA77u) ^ ((uint)args.Length * 0xC2B2AE3Du);
@@ -1019,7 +1018,6 @@ internal sealed class ValueStore
             {
                 uint a = args[i];
                 h = (h ^ a) * 0x9E3779B1u;
-                if (Nodes[a].IsOpen) open = true;
             }
         }
         uint hash = Mix(h);
@@ -1033,6 +1031,9 @@ internal sealed class ValueStore
             {
                 if (!HasRoom(_valTableCount, _valSlots.Length))
                     throw StoreFull("value table", _valSlots.Length);
+                bool open = Nodes[headValId].IsOpen;
+                for (int i = 0; !open && i < args.Length; i++)
+                    open = Nodes[args[i]].IsOpen;
                 EnsureSpineCapacity(SpinePoolCount + args.Length);
                 uint id = AllocVal();
                 int start = AllocSpine(args);

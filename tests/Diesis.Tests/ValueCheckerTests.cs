@@ -366,6 +366,42 @@ public sealed class ValueCheckerTests
         Assert.NotEqual(newApp, store.MkApp1(newHead, store.MkNatSmall(43)));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Interned_applications_keep_the_open_flag_of_the_current_head_and_arguments(bool compact)
+    {
+        var store = new ValueStore();
+        for (int pass = 0; pass < 2; pass++)
+        {
+            uint closed = store.MkConstMono(new NameId(1));
+            uint local = store.GetOrCreateCanonicalLocal(0, closed);
+            uint first = pass == 0 ? closed : local;
+            uint second = pass == 0 ? local : closed;
+
+            foreach (uint head in new[] { first, second })
+            {
+                foreach (uint arg in new[] { first, second })
+                {
+                    bool open = head == local || arg == local;
+                    uint one = store.MkApp1(head, arg);
+                    uint two = store.MkApp2(head, closed, arg);
+                    uint many = store.MkApp(head, [closed, closed, arg]);
+                    Assert.Equal(open, store.IsOpen(one));
+                    Assert.Equal(open, store.IsOpen(two));
+                    Assert.Equal(open, store.IsOpen(many));
+                    Assert.Equal(one, store.MkApp(head, [arg]));
+                    Assert.Equal(two, store.MkApp1(store.MkApp1(head, closed), arg));
+                    Assert.Equal(many, store.MkApp1(store.MkApp2(head, closed, closed), arg));
+                }
+            }
+            Assert.True(store.IsOpen(store.MkApp(closed, [local, closed, closed])));
+            Assert.True(store.IsOpen(store.MkApp(closed, [closed, local, closed])));
+            if (compact) store.ResetForCompaction();
+            else store.ResetSession();
+        }
+    }
+
     // ---- universe-parameter subset guard --------------------------------
 
     [Fact]
