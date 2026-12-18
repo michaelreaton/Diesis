@@ -156,6 +156,9 @@ public sealed class ClosedScratchReductionTests
     [InlineData(true)]
     [InlineData(false)]
     public void A_function_read_back_in_a_scratch_store_keeps_its_bound_variable(bool useValueChecker)
+        => DriverStack.Run(() => CheckBoundVariable(useValueChecker));
+
+    private static void CheckBoundVariable(bool useValueChecker)
     {
         var f = new Fixture(useValueChecker);
         ExprArena a = f.Arena;
@@ -222,6 +225,9 @@ public sealed class ClosedScratchReductionTests
     [InlineData(true)]
     [InlineData(false)]
     public void A_function_over_a_free_variable_is_not_reduced_as_a_closed_term(bool useValueChecker)
+        => DriverStack.Run(() => CheckFreeVariable(useValueChecker));
+
+    private static void CheckFreeVariable(bool useValueChecker)
     {
         var f = new Fixture(useValueChecker);
         ExprArena a = f.Arena;

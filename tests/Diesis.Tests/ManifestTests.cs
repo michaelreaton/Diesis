@@ -116,6 +116,8 @@ public abstract class ManifestTestsBase(ValueKernelClassGuard guard) : DualKerne
         (int exit, string output, JsonElement report) = WithManifest(BaseA, sha);
 
         Assert.Equal(3, exit);
+        Assert.Equal(KernelIdentity.Value, report.GetProperty("kernel").GetString());
+        Assert.Equal("manifest-refused", report.GetProperty("reason").GetString());
         Assert.StartsWith("REFUSED   the manifest", Cli.LastLine(output), StringComparison.Ordinal);
         Assert.Contains("not the pinned", output, StringComparison.Ordinal);
         Assert.DoesNotContain("VERDICT", output, StringComparison.Ordinal);

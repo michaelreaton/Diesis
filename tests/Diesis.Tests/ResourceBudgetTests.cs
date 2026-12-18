@@ -25,6 +25,23 @@ public sealed class ResourceBudgetTests
         Assert.False(plan.HasLimit);
     }
 
+    [Theory]
+    [InlineData(null, 300, 300)]
+    [InlineData("500", 300, 300)]
+    [InlineData("300", 500, 300)]
+    public void The_tighter_memory_limit_applies(string? environment, long command, long expected)
+    {
+        ResourcePlan plan = ResourceGuard.CalculatePlan(environment, 100, command);
+        Assert.True(plan.Allowed);
+        Assert.Equal(expected, plan.LimitBytes);
+    }
+
+    [Fact]
+    public void A_command_limit_cannot_mask_a_bad_environment_limit()
+    {
+        Assert.False(ResourceGuard.CalculatePlan("invalid", 100, 500).Allowed);
+    }
+
     [Fact]
     public void A_requested_ceiling_is_taken_as_given_however_large()
     {

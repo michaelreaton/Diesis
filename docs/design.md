@@ -1204,7 +1204,7 @@ Everything else ends the run without a `VERDICT` line and with a status from the
   declaration being checked and the exception. Until 10 December 2026 an
   `InvalidOperationException` here was counted as a rejection, and any other exception ended the
   process with the runtime's own status.
-- **75.** Memory ran out: the optional ceiling `DIESIS_MEMORY_LIMIT_BYTES` was reached, or an
+- **75.** Memory ran out: the optional process memory ceiling was reached, or an
   allocation failed. Neither the file nor the checker is at fault and the same run can finish
   with more memory, which is what `EX_TEMPFAIL` means. This was 70 until 10 December 2026; 70 is
   now the internal error, as in `sysexits`.
@@ -1216,9 +1216,13 @@ Checking runs on one worker thread whose stack is the largest the .NET thread AP
 `int.MaxValue` bytes (2 GiB less one byte). That reserves address space; pages are committed only as
 the recursion reaches them. `--jobs N` after the file name, or `DIESIS_JOBS`, asks for N such
 threads (`auto`: one per processor the process may use); section 11 says what they do. Without it
-the check is the single-threaded one, which is the reference. No memory limit applies unless `DIESIS_MEMORY_LIMIT_BYTES` is set. When
-it is set, the process samples its own memory and also installs a Windows job object limit or a
-POSIX address-space limit.
+the check is the single-threaded one, which is the reference. There is no default memory ceiling.
+`--memory-limit BYTES` accepts a positive decimal byte count. The smaller of that value and
+`DIESIS_MEMORY_LIMIT_BYTES` applies. A malformed option exits 64 and an invalid environment
+limit still stops the run with 75. The worker reserves its stack before sizing the Linux
+address-space limit, so untouched stack pages do not consume the requested resident budget.
+The process samples its memory and also installs a Windows job object limit or a Linux
+address-space limit where supported. Sampling can overshoot between checks.
 
 These environment variables change what the driver does. Each is read once, when the run starts,
 and none is needed for a normal run.
@@ -1319,7 +1323,7 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 | Reduction, inference and universe level steps per declaration | none | `DIESIS_FUEL` | Declined | Caller's choice. Unset means none. Level steps are counted apart (the report's "universe level steps") and charged against the same ceiling. Each `ReduceClos` entry and each reduction rule (`LetE` block, `Lam` beta block, `Proj`, `Iota`, `Quot`, `Delta`), each `WhnfCoreUnfoldedChain` step, each `InferCore`/`Check*` entry, each `IsDefEqCore` entry, and each `InstantiateLevelsCore` node visit burns one step |
 | Substitution / value-evaluation node visits per declaration | none | `DIESIS_WORK` | Declined | Caller's choice. Unset means none. Enforced by both `Subst.Traverse` (classic kernel) and `ValueChecker.Eval` / `Infer` (value kernel) |
 | Steps or node visits for one named declaration | none | `DIESIS_TARGET_FUEL`, `DIESIS_TARGET_WORK` with `DIESIS_STOP` | Declined | Diagnostic |
-| Process memory | none | `DIESIS_MEMORY_LIMIT_BYTES` | Exit 75, no verdict | Caller's choice |
+| Process memory | none | `--memory-limit` or `DIESIS_MEMORY_LIMIT_BYTES` | Exit 75, no verdict | Caller's choice |
 | Declarations processed | all | `DIESIS_LIMIT` | The rest are "not reached": declined | Diagnostic |
 | Memo entries per cache | 4,000,000 | `DIESIS_CACHE` | Cache emptied and refilled. No effect on answers | Memory policy, not a limit on checking |
 | Value-store session retention budget | `RunTerms / 8` (1 thread: 131,072 when `DIESIS_RUN_TERMS=1048576`) / `ForkRunTerms / 8` (worker fork: 16,384 when `ForkRunTerms=131072`) | derived from `DIESIS_RUN_TERMS` (or `ValueSessionBudget` property) | Between declarations, clears the value slots, advances epochs and trims oversized growable arrays back to SOH sizes. Never triggers a kernel switch or interrupts checking; no effect on answers | Memory / L3-cache policy derived from `DIESIS_RUN_TERMS`, not a limit on checking; tested with `ValueSessionBudget = 1` |
@@ -1372,10 +1376,11 @@ whatever the policy says, and its report says the policy was not judged.
 | Option | Effect |
 |---|---|
 | `--target NAME` | Report on `NAME`. It must exist; by default it must be a theorem |
-| `--all-theorems` | Report on every theorem in the file |
+| `--all-theorems` | Report on every theorem and refuse a file with no theorems |
 | `--expect-kind NAME=KIND` | `NAME` must be of this kind: `theorem`, `definition`, `opaque`, `axiom`, `quot`, `inductive`, `constructor`, `recursor` or `any`. Implies `--target NAME` |
 | `--expect-statement NAME=SHA256` | `NAME`'s statement fingerprint (9.3) must be this. Implies `--target NAME` |
-| `--allow-axioms A,B=SHA256,...` | Every target may rest only on these axioms (9.2) |
+| `--statement-scheme v1\|v2` | Select the target statement scheme for reporting and comparison (9.3). Defaults to `v1` |
+| `--allow-axioms A,B=SHA256,...` | Every target may rest only on these axioms (9.2). Requires a target selector |
 | `--json PATH` | Also write the report as JSON, schema `diesis-gate-report-1` |
 | `--write-manifest PATH` | After a run the kernel accepted, write the fingerprints it checked (9.5) |
 | `--manifest PATH --manifest-sha256 SHA256` | Admit, without checking, the declarations this manifest lists (9.5). The manifest must have this SHA-256 |
@@ -1405,10 +1410,9 @@ statement refuses every target that rests on it.
 
 ### 9.3 Fingerprints
 
-Two SHA-256 fingerprints are defined, named by the scheme string `diesis-fingerprint-1`, which
-every manifest and report carries. Both are independent of the export's numbering: the same
-declarations exported in another order, with other table indices or other sharing, give the same
-fingerprints. `Fingerprint.cs` is the only implementation.
+The default SHA-256 scheme `diesis-fingerprint-1` defines declaration and statement fingerprints.
+Both are independent of the export's numbering. The same declarations exported in another
+order, with other table indices or other sharing, give the same fingerprints. `Fingerprint.cs` is the only implementation.
 
 Every object is encoded as bytes that start with a tag naming its kind, give every variable-length
 part its length, and contain the digests of its parts, never their table indices. Integers are
@@ -1443,6 +1447,16 @@ parameters by name and its type's digest, with the same literal rule. It says wh
 states, including what every constant in its statement means, and nothing about its proof. A
 theorem and an axiom that state the same thing have the same S; `--expect-kind` tells them apart.
 
+The optional **v2 target statement** uses the domain `diesis-fingerprint-2/statement`
+followed by a zero byte, the universe parameter count as a 32-bit word, the type digest
+and the same literal rule. Each use of a bound universe parameter (including a constant's
+universe arguments) is encoded as `0x27` and its zero-based 32-bit position. The digests
+of expressions and levels are local to this signature. Even identical term ids can use
+different parameter positions in the next declaration. Only name digests and the recorded
+declaration identities are shared with the original fingerprinter. Dependency declarations
+retain their exact v1 identities, including their universe names. This option never changes
+manifest admission or the standard and custom axiom pins, which always use v1.
+
 ### 9.4 Exit status
 
 The gate adds one status to those of section 5:
@@ -1455,6 +1469,25 @@ The kernel's verdict comes first: rejected (1), then declined (2), then refused 
 (0). A file that is both rejected and against the policy exits 1. When `--json` is given and the
 options are understood, a report is written whatever the outcome, an unreadable file or a fault
 included, so a report left by an earlier run is never taken for this one.
+
+Every emitted report carries `kernel` and a stable `reason`. The schema remains
+`diesis-gate-report-1` with these additive fields. A completed gate report also identifies
+the target scheme in `statementScheme`. The field `policyJudged` is false when there is no
+target policy, on a kernel failure, and on any stop before the gate.
+
+| Exit | Reason |
+|---|---|
+| 0 | `accepted` |
+| 1 | `malformed-export` for a reader rejection, `kernel-rejected` for an invalid declaration |
+| 2 | `declined` |
+| 3 | `manifest-refused` before checking, `policy-refused` after checking |
+| 64 | `usage` if a report was requested and parsed before the error |
+| 66 | `no-input` |
+| 70 | `internal-error` |
+| 75 | `resource-limit` |
+
+An invalid command line, an unwritable report path or an external process kill can leave
+no new report. Use a fresh report path per run and check the process status first.
 
 ### 9.5 Manifests: checking a certificate against a checked base
 
@@ -1508,7 +1541,9 @@ declaration does not depend on it beyond which constants exist, which the refere
 - The manifest is the one the caller pinned, and it was written by a run of this kernel build. The
   build is identified by its informational version and the SHA-256 of `Diesis.Core.dll`,
   `Diesis.Load.dll` and `diesis.dll` (or of the executable when compiled ahead of time). A fix to
-  the kernel therefore invalidates every manifest written before it. The .NET runtime and JIT
+  the kernel therefore invalidates every manifest written before it. Release builds use
+  the exact SDK in `global.json` and normalize checkout paths in compiler debug records.
+  The manifest comparison still requires byte-identical checker binaries. The .NET runtime and JIT
   are not part of the identity: they are trusted for every verdict, with or without a manifest.
 - The reader produced, for both runs, the terms the file states. It is trusted in a plain check
   too.

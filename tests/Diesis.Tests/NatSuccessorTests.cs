@@ -177,31 +177,9 @@ public abstract class NatSuccessorTestsBase(ValueKernelClassGuard guard) : DualK
         var f = NewFixture();
         ExprId x = f.C("x");
 
-        Assert.False(OnTheDriverStack(() => f.Tc.IsDefEq(
+        DriverStack.Run(() => Assert.False(f.Tc.IsDefEq(
             f.Add(f.Add(x, f.Arena.NatLit(57_344UL)), f.Arena.NatLit(2UL)),
             f.Add(x, f.Arena.NatLit(57_345UL)))));
-    }
-
-    /// <summary>Runs <paramref name="check"/> on a thread with the stack the driver's checker has.</summary>
-    private static T OnTheDriverStack<T>(Func<T> check)
-    {
-        T result = default!;
-        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
-        var thread = new System.Threading.Thread(() =>
-        {
-            try
-            {
-                result = check();
-            }
-            catch (Exception ex)
-            {
-                failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
-            }
-        }, maxStackSize: int.MaxValue);
-        thread.Start();
-        thread.Join();
-        failure?.Throw();
-        return result;
     }
 }
 

@@ -134,6 +134,9 @@ public sealed class Fingerprinter
     private static readonly byte[] DeclarationDomain = Encoding.ASCII.GetBytes("diesis-fingerprint-1/declaration\0");
     private static readonly byte[] StatementDomain = Encoding.ASCII.GetBytes("diesis-fingerprint-1/statement\0");
 
+    private static readonly byte[] PositionalStatementDomain = Encoding.ASCII.GetBytes("diesis-fingerprint-2/statement\0");
+    private readonly Dictionary<int, uint>? _parameterPositions;
+
     /// <summary>What a term's cone contains. Done marks a computed memo entry.</summary>
     [Flags]
     internal enum Cone : byte
@@ -187,6 +190,25 @@ public sealed class Fingerprinter
             _names.FromParts("List", "nil"),
             _names.FromParts("List", "cons"),
         ];
+    }
+
+    // Reuse declaration identities and the name table only. A term or level id can
+    // denote different parameter positions in two signatures, even in one export.
+    // Keep those digests in this signature's sparse dictionaries (_limit is zero).
+    private Fingerprinter(Fingerprinter source, NameId[] parameters)
+    {
+        _a = source._a;
+        _lv = source._lv;
+        _names = source._names;
+        _nat = source._nat;
+        _stringBuiltins = source._stringBuiltins;
+        _declared = source._declared;
+        _nameHash = source._nameHash;
+        _exprHash = [];
+        _exprCone = [];
+        _parameterPositions = new Dictionary<int, uint>(parameters.Length);
+        for (int i = 0; i < parameters.Length; i++)
+            _parameterPositions.Add(parameters[i].Value, (uint)i);
     }
 
     /// <summary>Names recorded so far.</summary>
@@ -396,6 +418,20 @@ public sealed class Fingerprinter
         Put(typeHash);
         PutAmbient(cone);
         return Fingerprint.Of(_buffer.AsSpan(0, _length));
+    }
+
+    /// <summary>Version 2 binds the target's universe parameters by position.</summary>
+    public Fingerprint OfPositionalStatement(NameId[] levelParams, ExprId type)
+    {
+        ArgumentNullException.ThrowIfNull(levelParams);
+        var signature = new Fingerprinter(this, levelParams);
+        (Fingerprint typeHash, Cone cone) = signature.HashExpr(type);
+        signature._length = 0;
+        signature.Put(PositionalStatementDomain);
+        signature.PutU32((uint)levelParams.Length);
+        signature.Put(typeHash);
+        signature.PutAmbient(cone);
+        return Fingerprint.Of(signature._buffer.AsSpan(0, signature._length));
     }
 
     /// <summary>Whether a term names a constant that has not been recorded.</summary>
@@ -741,7 +777,6 @@ public sealed class Fingerprinter
             }
 
             stack.Pop();
-            Fingerprint paramName = kind == LevelKind.Param ? HashName(_lv.ParamName(l)) : default;
             _length = 0;
             switch (kind)
             {
@@ -749,7 +784,19 @@ public sealed class Fingerprinter
                 case LevelKind.Succ: Put(0x22); Put(_levelHash[_lv.ChildA(l).Value]); break;
                 case LevelKind.Max: Put(0x23); Put(_levelHash[_lv.ChildA(l).Value]); Put(_levelHash[_lv.ChildB(l).Value]); break;
                 case LevelKind.IMax: Put(0x24); Put(_levelHash[_lv.ChildA(l).Value]); Put(_levelHash[_lv.ChildB(l).Value]); break;
-                case LevelKind.Param: Put(0x25); Put(paramName); break;
+                case LevelKind.Param:
+                    NameId name = _lv.ParamName(l);
+                    if (_parameterPositions is null)
+                    {
+                        Put(0x25);
+                        PutName(name);
+                    }
+                    else
+                    {
+                        Put(0x27);
+                        PutU32(_parameterPositions[name.Value]);
+                    }
+                    break;
                 default: Put(0x26); PutU32((uint)_lv.MVarId(l)); break;
             }
             _levelHash[l.Value] = Fingerprint.Of(_buffer.AsSpan(0, _length));

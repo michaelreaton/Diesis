@@ -262,6 +262,8 @@ public abstract class GateTestsBase(ValueKernelClassGuard guard) : DualKernelTes
         (int exit, string output, JsonElement report) = Gate(path, "--target", "t_choice", "--allow-axioms", Standard);
 
         Assert.Equal(1, exit);
+        Assert.Equal("kernel-rejected", report.GetProperty("reason").GetString());
+        Assert.Equal(KernelIdentity.Value, report.GetProperty("kernel").GetString());
         Assert.StartsWith("VERDICT   rejected", Cli.LastLine(output), StringComparison.Ordinal);
         Assert.Equal("rejected", report.GetProperty("verdict").GetString());
         Assert.False(report.GetProperty("policyJudged").GetBoolean());
@@ -286,6 +288,8 @@ public abstract class GateTestsBase(ValueKernelClassGuard guard) : DualKernelTes
         (int exit, string output, JsonElement report) = Gate(path, "--target", "t_propext", "--allow-axioms", Standard);
 
         Assert.Equal(1, exit);
+        Assert.Equal("malformed-export", report.GetProperty("reason").GetString());
+        Assert.Equal(KernelIdentity.Value, report.GetProperty("kernel").GetString());
         Assert.Contains("REJECTED  the export is not well formed", output, StringComparison.Ordinal);
         Assert.Equal("rejected", report.GetProperty("verdict").GetString());
         Assert.Equal(1, report.GetProperty("exitCode").GetInt32());
@@ -302,10 +306,113 @@ public abstract class GateTestsBase(ValueKernelClassGuard guard) : DualKernelTes
         Assert.DoesNotContain("Gate", output, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void An_axiom_allow_list_needs_a_target_selector()
+    {
+        (int exit, _, string error) = RunCli("--check-export", Fixture, "--allow-axioms", Standard);
+        Assert.Equal(64, exit);
+        Assert.Contains("--target", error, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void An_empty_theorem_selection_cannot_certify_an_export(bool headerOnly)
+    {
+        string path = Path.Combine(_dir, "prefix.ndjson");
+        var lines = File.ReadLines(Fixture).TakeWhile(l => !l.StartsWith("{\"thm\"", StringComparison.Ordinal));
+        File.WriteAllLines(path, headerOnly ? lines.Take(1) : lines);
+        (int exit, string output, JsonElement report) = Gate(path, "--all-theorems", "--allow-axioms", Standard);
+        Assert.Equal(3, exit);
+        Assert.Empty(report.GetProperty("targets").EnumerateArray());
+        Assert.Contains("no theorems", output, StringComparison.Ordinal);
+        Assert.Equal("policy-refused", report.GetProperty("reason").GetString());
+        Assert.Equal(3, Gate(path, "--all-theorems").Exit);
+        (int plainExit, _, JsonElement plain) = Gate(path);
+        Assert.Equal(0, plainExit);
+        Assert.False(plain.GetProperty("policyJudged").GetBoolean());
+    }
+
+    [Fact]
+    public void A_memory_stop_identifies_the_build_without_judging_the_policy()
+    {
+        (int exit, _, JsonElement report) = Gate(Fixture, "--memory-limit", "1", "--target", "t_none");
+        Assert.Equal(75, exit);
+        Assert.Equal("resource-limit", report.GetProperty("reason").GetString());
+        Assert.Equal(KernelIdentity.Value, report.GetProperty("kernel").GetString());
+        Assert.False(report.GetProperty("policyJudged").GetBoolean());
+    }
+
+    [Fact]
+    public void Positional_target_pins_do_not_change_the_allowed_axiom_scheme()
+    {
+        (int exit, _, JsonElement report) = Gate(Fixture, "--statement-scheme", "v2",
+            "--target", "t_choice", "--allow-axioms", Standard);
+        Assert.Equal(0, exit);
+        var choice = report.GetProperty("allowedAxioms").EnumerateArray()
+            .Single(a => a.GetProperty("name").GetString() == "Classical.choice");
+        Assert.Equal(StandardAxioms.Statement("Classical.choice").ToHex(), choice.GetProperty("statement").GetString());
+    }
+
+    [Fact]
+    public void Positional_statements_respect_parameter_order_and_isolate_each_target()
+    {
+        // The same sort node appears under two different lists of parameters.
+        string path = Path.Combine(_dir, "params.ndjson");
+        File.WriteAllText(path, File.ReadLines(Fixture).First() + "\n" + """
+            {"in":1,"str":{"pre":0,"str":"u"}}
+            {"in":2,"str":{"pre":0,"str":"v"}}
+            {"in":3,"str":{"pre":0,"str":"first"}}
+            {"in":4,"str":{"pre":0,"str":"second"}}
+            {"in":5,"str":{"pre":0,"str":"renamed"}}
+            {"in":6,"str":{"pre":0,"str":"family"}}
+            {"in":7,"str":{"pre":0,"str":"applied"}}
+            {"in":8,"str":{"pre":0,"str":"alternate"}}
+            {"il":1,"param":1}
+            {"il":2,"param":2}
+            {"ie":0,"sort":1}
+            {"ie":1,"sort":2}
+            {"il":3,"succ":1}
+            {"il":4,"succ":2}
+            {"axiom":{"isUnsafe":false,"levelParams":[1],"name":6,"type":0}}
+            {"const":{"name":6,"us":[3]},"ie":2}
+            {"const":{"name":6,"us":[4]},"ie":3}
+            {"axiom":{"isUnsafe":false,"levelParams":[1],"name":7,"type":2}}
+            {"axiom":{"isUnsafe":false,"levelParams":[2],"name":8,"type":3}}
+            {"axiom":{"isUnsafe":false,"levelParams":[1,2],"name":3,"type":0}}
+            {"axiom":{"isUnsafe":false,"levelParams":[2,1],"name":4,"type":0}}
+            {"axiom":{"isUnsafe":false,"levelParams":[2,1],"name":5,"type":1}}
+            """);
+        string[] options = ["--expect-kind", "first=axiom", "--expect-kind", "second=axiom",
+            "--expect-kind", "renamed=axiom", "--expect-kind", "applied=axiom", "--expect-kind", "alternate=axiom"];
+        static string Pin(JsonElement r, string name) => Cli.Target(r, name).GetProperty("statement").GetString()!;
+        (int legacyExit, _, JsonElement legacy) = Gate(path, options);
+        Assert.Equal(0, legacyExit);
+        Assert.NotEqual(Pin(legacy, "first"), Pin(legacy, "renamed"));
+        (int exit, _, JsonElement report) = Gate(path, [.. options, "--statement-scheme", "v2"]);
+        Assert.Equal(0, exit);
+        Assert.Equal("v2", report.GetProperty("statementScheme").GetString());
+        string pin = Pin(report, "first");
+        Assert.NotEqual(Pin(legacy, "first"), pin);
+        Assert.Equal(pin, Pin(report, "renamed"));
+        Assert.Equal(Pin(report, "applied"), Pin(report, "alternate"));
+        Assert.NotEqual(pin, Pin(report, "second"));
+        Assert.Equal(0, Gate(path, "--statement-scheme", "v2", "--expect-kind", "renamed=axiom",
+            "--expect-statement", $"renamed={pin}").Exit);
+        Assert.Equal(3, Gate(path, "--statement-scheme", "v2", "--expect-kind", "second=axiom",
+            "--expect-statement", $"second={pin}").Exit);
+    }
+
     // ---- usage --------------------------------------------------------------------------------
 
     [Theory]
     [InlineData("--no-such-option", "x")]
+    [InlineData("--memory-limit", "0")]
+    [InlineData("--memory-limit", "-1")]
+    [InlineData("--memory-limit", " ")]
+    [InlineData("--memory-limit", "9223372036854775808")]
+    [InlineData("--memory-limit", "1", "--memory-limit", "2")]
+    [InlineData("--statement-scheme", "v3")]
     [InlineData("--target")]
     [InlineData("--expect-kind", "t_none=lemma")]
     [InlineData("--expect-statement", "t_none=abc")]

@@ -6,7 +6,7 @@
 #   dotnet build Diesis.slnx -c Release
 #   bash scripts/smoke-memory-ceiling.sh
 #
-# Runs the same five cases on Linux, macOS and Windows (Git Bash); CI runs it on each.
+# Runs the same cases on Linux, macOS and Windows (Git Bash); CI runs it on each.
 #
 # Every exit status is inspected explicitly, and four cases expect a non-zero one, so errexit is
 # turned off even if the caller ran this with `bash -e` (as a GitHub `shell: bash` step does).
@@ -41,6 +41,22 @@ status=$?
 printf '%s\n' "$output"
 [[ "$status" -eq 0 ]] || { echo "generous ceiling returned $status" >&2; exit 1; }
 grep -E 'RESOURCE-GUARD mode=' <<< "$output" || { echo "generous ceiling was not reported" >&2; exit 1; }
+
+# The worker stack reserves 2 GiB of address space. A smaller ceiling must
+# still let this tiny export run, without enabling a gate or fingerprinting.
+output="$(dotnet "$cli" --check-export "$fixture" --memory-limit 536870912 2>&1)"
+status=$?
+printf '%s\n' "$output"
+[[ "$status" -eq 0 ]] || { echo "small export under 512 MiB returned $status" >&2; exit 1; }
+grep -F 'limitBytes=536870912' <<< "$output" || exit 1
+if grep -q '^Gate' <<< "$output"; then
+  echo "a memory limit enabled the gate" >&2; exit 1
+fi
+
+# The command line cannot override a tighter environment ceiling.
+DIESIS_MEMORY_LIMIT_BYTES=1 dotnet "$cli" --check-export "$fixture" --memory-limit 536870912
+status=$?
+[[ "$status" -eq 75 ]] || { echo "tighter environment limit returned $status" >&2; exit 1; }
 
 # Outcomes that are not verdicts never use 0, 1 or 2: a usage error is 64, an unreadable input 66.
 dotnet "$cli" > /dev/null 2>&1

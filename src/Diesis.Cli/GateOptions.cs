@@ -42,6 +42,9 @@ public sealed class GateOptions
     /// </summary>
     public List<(string Name, Fingerprint? Statement)>? AllowedAxioms { get; private set; }
 
+    public string StatementScheme { get; private set; } = "v1";
+    public long? MemoryLimitBytes { get; private set; }
+
     public string? JsonPath { get; private set; }
 
     /// <summary>Set once the JSON report for this run has been written.</summary>
@@ -53,10 +56,13 @@ public sealed class GateOptions
     /// <summary>Whether any option asks for more than a plain check.</summary>
     public bool HasPolicy => Targets.Count > 0 || AllTheorems || AllowedAxioms is not null;
 
+    internal bool RequiresGate => HasPolicy || JsonPath is not null || ManifestPath is not null || WriteManifestPath is not null;
+
     public const string Usage =
         "       diesis --check-export <export.ndjson> [--target NAME]... [--all-theorems]\n" +
         "              [--expect-kind NAME=KIND]... [--expect-statement NAME=SHA256]...\n" +
         "              [--allow-axioms NAME[=SHA256][,NAME[=SHA256]]...] [--json PATH]\n" +
+        "              [--statement-scheme v1|v2] [--memory-limit BYTES]\n" +
         "              [--write-manifest PATH | --manifest PATH --manifest-sha256 SHA256]";
 
     /// <summary>Parses the options; on a usage error writes it and returns null.</summary>
@@ -121,6 +127,16 @@ public sealed class GateOptions
                     }
                     break;
                 }
+                case "--statement-scheme":
+                    if (value is not ("v1" or "v2"))
+                        return Fail(error, "--statement-scheme needs v1 or v2");
+                    o.StatementScheme = value;
+                    break;
+                case "--memory-limit":
+                    if (o.MemoryLimitBytes is not null || !ResourceGuard.TryParseBytes(value, out long bytes))
+                        return Fail(error, "--memory-limit needs one positive byte count");
+                    o.MemoryLimitBytes = bytes;
+                    break;
                 case "--json":
                     o.JsonPath = value;
                     break;
@@ -140,6 +156,8 @@ public sealed class GateOptions
             }
         }
 
+        if (o.AllowedAxioms is not null && !o.AllTheorems && o.Targets.Count == 0)
+            return Fail(error, "--allow-axioms needs --target, --expect-kind, --expect-statement or --all-theorems");
         if (o.ManifestPath is not null && o.WriteManifestPath is not null)
             return Fail(error, "--manifest and --write-manifest cannot be combined: a manifest lists only what its own run checked");
         if (o.ManifestSha256 is not null && o.ManifestPath is null)

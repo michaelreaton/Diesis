@@ -13,8 +13,8 @@ namespace Diesis.Cli;
 /// <remarks>
 /// A manifest says "this build checked these declarations". A different build may decide
 /// differently (a fix may reject what an older build accepted), so a manifest is used only by
-/// the build that wrote it. Builds are deterministic, so the same source with the same SDK
-/// gives the same identity.
+/// the build that wrote it. Managed Release builds normalize checkout paths so clean clones
+/// of the same revision with the same SDK and build settings can exchange manifests.
 /// </remarks>
 public static class KernelIdentity
 {
