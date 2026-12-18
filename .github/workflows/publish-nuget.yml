@@ -1,0 +1,88 @@
+name: Publish NuGet tools
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full commit SHA verified on main
+        required: true
+        type: string
+      profile:
+        description: Lean build to publish
+        type: choice
+        required: true
+        options: ['4.36.0', '4.37.0', '4.37.1', all]
+      nuget_user:
+        description: NuGet profile name for the trusted publishing policy
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: publish-nuget
+  cancel-in-progress: false
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+
+jobs:
+  package:
+    if: github.repository == 'michaelreaton/Diesis' && github.ref == 'refs/heads/main' && github.sha == inputs.commit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      sdk: ${{ steps.sdk.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - id: sdk
+        run: echo "version=$(dotnet --version)" >> "$GITHUB_OUTPUT"
+      - name: Pack and test the installed commands
+        env:
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          bash scripts/pack-nuget.sh "$RUNNER_TEMP/packages" "$PROFILE"
+          cd "$RUNNER_TEMP/packages"
+          sha256sum *.nupkg > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: ${{ runner.temp }}/packages/
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    environment: nuget
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ needs.package.outputs.sdk }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: packages
+      - name: Verify the tested packages
+        working-directory: packages
+        run: sha256sum -c SHA256SUMS
+      - uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        id: login
+        with:
+          user: ${{ inputs.nuget_user }}
+      - name: Publish to NuGet.org
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          for package in packages/*.nupkg; do
+            dotnet nuget push "$package" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY"
+          done
