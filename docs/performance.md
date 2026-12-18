@@ -6669,3 +6669,126 @@ prediction. Every predicted type id matched the result in this run.
 The last row covered 0.08% of 438,012,234 steps. This classification
 does not rule out an older match with the same spacing. I left out
 the more general index.
+
+### Comparing function types during application checking
+
+At `df626ba` I counted arguments on the short constant path in
+`InferApp` on full Mathlib. For a syntactic forall in the expected
+domain there were 3,567,492 lambda arguments and 3,541,085 other
+arguments. After inferring the argument's type, matching and checking
+it cost 20,740,030 steps for the lambdas and 5,907,773 for the rest.
+The file used 438,087,341 steps.
+
+I tested a structural comparison after the normal match failed.
+The trial still inferred and cached the checked type of each argument.
+Given a function type on each side, it matched the actual domain
+against the expected domain expression, then opened both bodies with
+the same local. The expected side used the earlier arguments extended
+with that local. The trial used the ordinary path if the match failed
+or the existing argument buffer size would have been exceeded.
+
+A counting build ran the comparison and then always evaluated the
+expected type and ran the original check. The comparison can populate
+caches used by that check, so the steps in the final column do not
+predict a saving.
+
+| Argument | Prediction | Calls | Steps in probe | Steps in subsequent check |
+| --- | --- | ---: | ---: | ---: |
+| Lambda | Match | 847,458 | 427,834 | 375,449 |
+| Lambda | Inconclusive | 1,047,578 | 754,822 | 19,143,704 |
+| Other | Match | 2,090,620 | 83,174 | 182,978 |
+| Other | Inconclusive | 395,792 | 14,925 | 5,637,399 |
+
+I ran two simultaneous pairs of uninstrumented Release builds with
+eight CPUs each and a shared 16 GiB limit without swap. I exchanged
+even and odd CPUs within 0–15 in the second pair. Other diagnostics
+ran on disjoint CPUs.
+
+| Load | CPU s | Elapsed s | Peak RSS KiB | Steps, millions |
+| ---: | ---: | ---: | ---: | ---: |
+| 30.47 | 441.26 → 390.94 | 87.50 → 80.01 | 6,423,324 → 6,325,156 | 438.54 → 437.64 |
+| 34.04 | 413.09 → 429.54 | 83.76 → 84.65 | 6,411,256 → 6,382,184 | 438.29 → 437.81 |
+
+The timing reversed with placement. Steps fell by less than 0.3% in
+both pairs. I left out the extra comparison.
+
+A separate diagnostic split the work of `IsDefEqForall` across all
+callers. It counted work in nested function-type comparisons in the
+phase of the outermost call. The last four rows concern the results
+after opening the binders. They distinguish identical ids, applications
+with the same head value, applications with different heads and other
+pairs. The numbers cover completed phases only. An abandoned comparison
+can interrupt a phase.
+
+| Phase | Occurrences | Steps | Ordinary application misses |
+| --- | ---: | ---: | ---: |
+| Compare domains | 4,857,018 | 6,634,894 | 2,834,955 |
+| Instantiate a type inferred from a lambda closure | 2,109,453 | 2,009,880 | 94,312 |
+| Other instantiations | 7,494,803 | 1,786,424 | 15,756,670 |
+| Identical results | 1,714,859 | 0 | 0 |
+| Applications with the same head | 889,048 | 39,942,537 | 17,346,581 |
+| Applications with different heads | 82,784 | 4,646,470 | 2,022,690 |
+| Other results | 84,093 | 960,748 | 402,696 |
+
+Comparing different applications of the same head took 71% of
+the 55,980,953 steps in these phases. Even an exact match on
+every binder domain would leave these comparisons to do.
+
+### What happens to early comparisons of projection arguments?
+
+I measured the outermost calls that start an early argument comparison.
+A nested call runs under its parent's allowance and its work is included
+there. I grouped the heads by syntax, leaving the checking path unchanged.
+The projection group consists of definitions whose body under its leading
+lambdas selects a field of one of the bound variables, with at least as
+many arguments as lambdas. The table gives one full Mathlib run with
+eight workers. It covers all early argument comparisons, including
+those outside function-type comparison.
+
+| Result | Heads | Calls | Steps | Ordinary application misses |
+| --- | --- | ---: | ---: | ---: |
+| Equal | Projection definitions | 2,573,919 | 60,014,352 | 30,467,574 |
+| Equal | Other | 1,436,547 | 31,706,877 | 21,595,473 |
+| Finished without establishing equality | Projection definitions | 106,108 | 12,154,020 | 3,479,230 |
+| Finished without establishing equality | Other | 35,479 | 2,223,654 | 478,212 |
+| Abandoned | Projection definitions | 106 | 13,159,696 | 415,477 |
+| Abandoned | Other | 15 | 1,726,462 | 45,155 |
+
+The 121 abandoned comparisons accounted for 14,886,158 steps but
+only 460,632 ordinary misses out of 171,702,615. I checked whether
+the classic closed Boolean machine was responsible. Its calls took
+56,029,109 steps overall and zero in the abandoned comparisons.
+The syntax test also selects many successful comparisons, so I left
+the early comparison and its allowance unchanged.
+
+All nine runs in these two experiments accepted Mathlib and matched
+the archived counts. Hardware instruction counts were unavailable.
+
+### Full Mathlib against the Arena submission
+
+I compared the submitted revision `79909545` with `df626ba` on the
+export with the SHA-256 recorded above. I verified the hash against
+[Arena results](https://arena.lean-lang.org/results.json) at
+`f4fb1316`. Both builds used Release publish with SDK 11.0.100 and
+ran through `dotnet diesis.dll --check-export FILE --jobs 8`.
+Each process had a separate 16 GiB memory limit with swap disabled.
+
+I ran two simultaneous pairs at a time, one per NUMA node, then
+swapped even and odd physical CPUs on each node. The submitted
+build started on even CPUs within 0–15 and odd CPUs within 16–31.
+Figures run from submitted to current. CPU time is user plus system
+time. The reader interval is included in elapsed time.
+
+| CPUs | Load | Elapsed s | CPU s | Reader s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0–15 | 33.44 | 97.53 → 93.61 | 570.58 → 468.70 | 16.1 → 21.0 | 5,243,588 → 6,394,068 | 515.22 → 438.39 |
+| 16–31 | 33.44 | 92.62 → 89.40 | 529.20 → 445.10 | 16.5 → 20.5 | 5,467,368 → 6,457,636 | 515.37 → 438.16 |
+| 0–15 swapped | 45.96 | 94.44 → 94.02 | 533.33 → 461.74 | 16.7 → 21.4 | 5,384,372 → 6,383,420 | 515.42 → 438.17 |
+| 16–31 swapped | 46.82 | 95.46 → 93.83 | 523.73 → 458.62 | 16.4 → 21.2 | 5,116,248 → 6,414,752 | 515.50 → 438.02 |
+
+All eight runs accepted the file and matched the official declaration,
+recursor and built-in counts. The median of the four paired reductions
+was 2.6% for elapsed time and 14.7% for CPU time. Subtracting the
+reported reading interval from each elapsed time gives a median paired
+reduction of 8.8% for the rest of the command. Retired instruction
+counts were unavailable. Neither time ratio establishes an Arena score.
