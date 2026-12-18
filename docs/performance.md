@@ -4923,3 +4923,51 @@ corresponding arguments were in the same groups. Together the two
 sets accounted for 25,070,683 of 470,514,872 fuel steps, about 5.3%.
 Fuel is a count of checker operations, not retired instructions.
 I left out this shortcut.
+
+### Reusing applications under extra binders
+
+The same application can occur under more binders with all its loose
+variable indices shifted by the same amount. I indexed these applications
+in a pass over the loaded terms, keeping the original syntax. I matched
+the two children by their earlier representatives and checked the relative
+shift of the open children. The prototype retried inference and evaluation
+with an earlier representative only when it could drop the corresponding
+links from the environment without entering a captured frame.
+
+The index found 13,140,434 shifted applications among 89,978,264 open
+applications on Mathlib. It reduced fuel from about 471 million to 463
+million steps. Two full runs took 1,119.0 and 1,122.7 billion instructions,
+about 2.4% below the mean of the two reference runs. Peak RSS rose from
+4.78 and 4.68 GiB to 5.19 and 5.15 GiB. In simultaneous eight-worker
+runs on the 100,000 declaration prefix, with cores swapped, elapsed time
+went from 25.37 to 28.09 and 24.23 to 28.65 seconds. CPU seconds went
+from 74.19 to 75.42 and 73.84 to 75.31. I left out the additional index
+and the change to the expression and environment used for checking.
+
+### Cost before the last parallel round
+
+I timed a separate build on eight workers that stopped just before
+`ScheduleRest`, printed its unchecked count and exited 2. It issued no
+verdict. It read the full Mathlib file, registered 714,690 declarations,
+admitted 7,162 inductive types and checked the 100,915 declarations
+needed before those admissions. It still had 613,775 declarations to
+check. The counts agreed in both runs.
+
+| Local run | Retired instructions | CPU s | Elapsed s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| First | 264,635,342,211 | 105.71 | 52.60 | 4,281,932 |
+| Second | 274,439,443,401 | 110.75 | 57.66 | 4,305,392 |
+
+For scale, the [Arena](https://arena.lean-lang.org/) reported
+292,585,874,888 instructions for `lean-jl` on the whole file at
+[revision c0f29fcd](https://github.com/leanprover/lean-kernel-arena/commit/c0f29fcd45ee4b79eb045647bad2058aa804d046).
+These measurements come from different machines. The local figures
+include startup, loading, scheduling, kernel checks and runtime
+compilation. A change confined to the last round would leave all of
+that cost in place.
+
+With the regular Release build all 278 local input digests, exit codes
+and reported counts matched that revision's exports and Diesis reports.
+All eight libraries passed under a 16 GiB limit with swap disabled.
+Each Lean profile passed all 1,871 tests. The four test classes changed
+in this series also passed separately with read-only source files.
