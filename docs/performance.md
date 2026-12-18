@@ -6193,3 +6193,186 @@ in three of the four final pairs. The timing differences were within
 the spread between runs. This establishes no whole-file speedup.
 Both new tests detected a fault that skipped the last argument,
 one with a session reset and one with scratch compaction.
+
+### How often conversion follows the same reductions
+
+I traced full Mathlib at `77e6c41` with eight workers after identity
+and the usual equality caches missed. Each comparison recorded its
+uncached definition unfoldings, successful constructor field selections
+and recursor reductions in `TryWhnfCoreStep`, and one marker per direct
+child comparison that also missed. I subtracted each child's full cost
+from its parent. The 8,635,385 roots and 38,773,971 child calls accounted
+for 288,841,370 checker steps and 117,848,487 ordinary application
+evaluation misses. The entire file took 438,097,992 steps and
+171,701,235 ordinary misses.
+
+Of those comparisons, 6,698,274 unfolded at least one definition.
+They accounted for 77,516,581 ordinary misses. I ranked their event
+sequences by these misses, grouping them by a 64-bit hash. The
+sequence includes the event kind, arity or field index, and, where
+indicated, declaration name. For the initial heads I used constant
+names where available and value kinds otherwise.
+
+| Grouping | Distinct hashes | Misses in top 10 | Top 100 | Top 1,000 |
+| --- | ---: | ---: | ---: | ---: |
+| Initial heads and named sequence | 738,552 | 3,354,358 | 8,805,031 | 20,790,866 |
+| Named sequence alone | 562,287 | 3,800,072 | 9,738,667 | 23,433,335 |
+| Sequence without names | 325,894 | 4,853,926 | 14,176,599 | 30,577,615 |
+
+Even the 100 heaviest named sequences together covered only 5.7% of
+ordinary misses on the file. Hash collisions can merge groups.
+Repeated events do not imply equal arguments or results. A shortcut
+would still need to validate the current definitions and compute the
+result on the actual arguments. I left out a table of specialized
+reduction sequences.
+
+In a second run I counted application misses while the checker
+evaluated two lambda bodies or instantiated two forall bodies.
+I classified each pair by whether both operations returned the
+same value id, before any further comparison. The counts can include
+work inside a body that itself compares binders.
+
+| Bodies | Same id | First side misses | Second side misses |
+| --- | ---: | ---: | ---: |
+| Lambda | Yes | 4,143,552 | 3,606,670 |
+| Lambda | No | 4,775,250 | 4,554,475 |
+| Forall | Yes | 2,117,765 | 3,709,585 |
+| Forall | No | 3,445,718 | 8,801,941 |
+
+An exact match against the first result could at best avoid the
+second side's 7,316,255 misses on successes, before paying for the
+match on all pairs. This run had 171,651,052 ordinary misses.
+
+### Computing the type of a value in one pass
+
+For an already evaluated application, `TypeOfCore` normally computes
+the type of the head, then instantiates one forall per argument. I tried
+walking the visible constant's declared type past as many syntactic
+foralls as there were arguments. The shortcut required matching universe
+arity and a binder for every argument. I evaluated the remaining type
+with the application's arguments, either directly with `EvalRev` or by
+building a trimmed frame and calling `Eval`. Argument checking in
+`InferApp` stayed in place. A separate diagnostic ran both the frame
+calculation and the original path. Both returned the same value id on
+all 5,521,954 completed comparisons on Mathlib.
+
+The direct version reduced ordinary application misses from 171.70 to
+160.79 million in separate counting runs, while reverse misses rose
+from 83.66 to 89.14 million. These runs accepted the file. For timings
+I used simultaneous uninstrumented pairs on full Mathlib with eight
+workers apiece, exchanging even and odd CPUs within 0–15 for the
+direct path and 16–31 for the frame path. Each pair shared a 16 GiB
+limit without swap. The frame trial overlapped the direct repeat.
+CPU seconds include user and system time.
+
+| Trial | Load | CPU s | Elapsed s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Direct | 32.24 | 459.61 → 447.36 | 94.21 → 88.97 | 5,029,020 → 4,996,368 | 438.19 → 423.39 |
+| Direct | 41.58 | 455.29 → 442.02 | 87.78 → 85.51 | 4,954,592 → 4,998,032 | 438.18 → 423.63 |
+| Direct repeat | 41.06 | 457.69 → 454.41 | 88.74 → 88.84 | 5,005,644 → 5,009,916 | 438.20 → 423.42 |
+| Direct repeat | 45.58 | 467.31 → 458.25 | 91.38 → 91.03 | 5,059,004 → 4,991,800 | 438.18 → 423.39 |
+| Frame | 42.55 | 448.07 → 446.74 | 84.97 → 86.21 | 5,043,896 → 5,034,760 | 438.14 → 423.44 |
+| Frame | 46.76 | 476.81 → 431.14 | 90.96 → 84.05 | 5,005,260 → 5,001,832 | 438.51 → 423.28 |
+
+The reduction in steps repeated. The first two elapsed savings nearly
+disappeared on the repeat, and the frame timings went in opposite
+directions. I could not measure retired instructions. I left both out,
+particularly because the direct version would send additional nested
+types through the recursive reverse evaluator without the ordinary
+evaluator's stack checks.
+
+### Retaining environment pushes and measuring repeat checks
+
+I added an exact table behind the direct cache for `EnvPush`. Every
+store had its own table, cleared on both epoch changes. A hit required
+both the same parent environment id and the same value id. On full
+Mathlib with eight workers, 104,676,010 of 202,851,591 pushes missed
+the direct cache. Only 2,502,024 of those found an earlier environment
+in the extra table. The run accepted the file with 437.58 million steps,
+170.62 million ordinary application misses and 83.52 million reverse
+misses. The binder counting build above saw 438.15, 171.65 and 83.63
+million respectively. This small difference in work did not justify
+another growable table for each worker.
+
+I also instrumented the checked branch of `Infer` after its closed
+cache missed. For applications and projections in the shared part
+of the arena, I recorded the expression id after a successful check
+with no absent declaration read. I excluded direct calls and scratch
+reduction. No observation supplied a verdict. Each row counts only
+the outermost repeat on each path under that row's filter. The last
+two rows split the repeats with no universe parameters by the thread
+that recorded the earlier check.
+
+| Match required | Calls | Steps | Ordinary misses | Reverse misses |
+| --- | ---: | ---: | ---: | ---: |
+| Expression id alone | 1,525,982 | 12,507,762 | 2,953,916 | 2,743,064 |
+| Same freeze and built-ins, previous visibility bound no higher | 1,166,851 | 10,347,940 | 2,571,978 | 2,329,409 |
+| Also no universe parameters, same thread | 124,618 | 1,237,743 | 304,016 | 293,935 |
+| Also no universe parameters, other thread | 825,835 | 8,060,891 | 1,959,114 | 1,844,631 |
+
+The second row covered 2.36% of 438,026,248 steps on full Mathlib.
+It omits validation of universe parameters and includes the cost
+of computing a type that the caller would still need. A mark lasting
+past a freeze would also need protection against withdrawal and
+replacement of declarations. I did not add shared marks.
+
+### Repeated Boolean computations
+
+In a full eight-worker run, all 67,350 readbacks in
+`TryWhnfClosedIsConst` succeeded. None yielded a root id in a fork's
+shared arena. Across workers, elapsed intervals summed to 0.97 seconds
+for preparation and readback, 27.21 for the call to the classic
+checker and 0.15 for clearing the readback memo and rolling back.
+These intervals include descheduling. The classic call accounted
+for 53,839,627 of 438,132,442 checker steps.
+
+In a separate replay I grouped readbacks by a 64-bit digest of their
+syntax and the target Boolean constant. I deliberately omitted universe
+arguments, sort levels and binder annotations to estimate the scope
+for reuse. Of 67,588 calls, 39,089 repeated a key in the same environment
+freeze and accounted for 17,614,113 of 438,134,071 steps. An additional
+1,681 repeated a key across freezes and accounted for 709,998 steps.
+All comparisons still ran. This gives no basis for accepting a proof
+from a digest. I left readback and rollback unchanged.
+
+### Assigning common ids to closed values
+
+I revisited cross-worker equality after the universe split change.
+The earlier experiment grouped pairs of structural digests. This time
+I assigned ids by interning tuples in shared dictionaries with locks.
+For example, a constant starts with its name, then adds each universe
+level in order. An application starts with its head, then adds each
+argument id. Closures include the syntax id, universe substitution and
+captured values at their positions. Forall closures also include the
+domain value. I excluded open values, unsupported literal references,
+syntax and levels outside the shared base, scratch reductions and
+direct checks. Each worker memoized these ids until the store reset.
+
+After the local equality caches missed, the diagnostic looked for a
+previous successful comparison without an absent read, in the same
+environment freeze with matching built-ins and a visibility bound no
+higher than the current one. Every lookup still ran the normal checker.
+On full Mathlib with eight workers, 4,145,344 of 4,344,609 candidate
+pairs obtained ids on both sides. The experiment interned 1,764,623
+tuples. No predicted match returned false.
+
+| Earlier check | Outermost matches | Steps | Ordinary misses |
+| --- | ---: | ---: | ---: |
+| Same session | 4,618 | 26,856 | 1,950 |
+| Earlier session in this store | 143,000 | 5,361,426 | 1,267,449 |
+| Another store | 958,783 | 34,472,410 | 8,131,015 |
+
+The last two rows covered 9.09% of 438,412,207 steps and 5.47% of
+171,741,286 ordinary misses. These are gross figures. A comparison
+can also populate local caches used later on.
+
+I timed a second replay with eight workers. The outermost predicted
+hits occupied 20.40 summed worker-seconds after subtracting nested
+instrumented table operations. Computing ids, probing and recording
+entries outside those hits took 10.81 summed worker-seconds. These
+intervals include timing overhead and descheduling. The process used
+425.75 CPU seconds and finished in 89.45 seconds. The difference
+between the intervals does not establish an elapsed or instruction
+saving. I left out this shared state. Using it to decide equality would
+require proofs of context and lifetime isolation, including invalidation
+on withdrawal, and tests of the effects on resource limits.
