@@ -66,7 +66,12 @@ exit code follows the Lean Kernel Arena's convention. Every other outcome has a 
 | 64 | The command line was not understood. |
 | 66 | The input file could not be opened or read. |
 | 70 | Internal error: the checker itself failed. The declaration being checked and the exception are printed. A defect to report, never a verdict. |
-| 75 | The run stopped on memory: the ceiling set with `DIESIS_MEMORY_LIMIT_BYTES`, or the machine's. No verdict. (Until 10 December 2026 this was 70.) |
+| 75 | The run stopped at a memory ceiling or the machine ran out of memory. No verdict. (Until 10 December 2026 this was 70.) |
+
+Use `--memory-limit BYTES` after the export path to request a positive process memory
+ceiling. If `DIESIS_MEMORY_LIMIT_BYTES` is also set, the tighter limit applies. Checking
+then uses one worker. Sampling can overshoot the requested value. Use an external
+memory and time limit where strict containment is required.
 
 ### Gate options
 
@@ -99,6 +104,22 @@ three standard axioms; `NAME=SHA256` for any other). With a manifest, the defini
 opaque constants and axioms whose content fingerprint it lists are admitted without being checked,
 everything else is checked, and the last line says how many of each. Definitions, the soundness
 argument and its assumptions are in [docs/design.md](docs/design.md#9-the-gate-axiom-report-fingerprints-and-manifests).
+
+For certificate checks, name the expected theorem. An export ending at a record boundary
+can be a valid prefix missing the intended theorem. `--allow-axioms` requires a target
+selector (exit 64 if omitted). `--all-theorems` refuses an export containing no theorems
+(exit 3), but cannot detect a missing theorem if others are present.
+
+Statement pins default to `--statement-scheme v1`, which includes universe parameter names.
+Use `--statement-scheme v2` both when obtaining the pin and when checking it to allow
+consistent renaming of the target's universe parameters. Pins for allowed axioms and
+manifest entries keep their original scheme. Regenerate manifests when the build changes.
+
+Every JSON report identifies the build in `kernel`. The `reason` field distinguishes a
+`malformed-export` from a `kernel-rejected` declaration (exit 1) and a `manifest-refused`
+run from a `policy-refused` target (exit 3). To admit a certificate, require exit 0,
+`verdict: accepted`, `policyJudged: true`, the expected passing target, and the expected
+export and build digests. See [the report contract](docs/design.md#94-exit-status).
 
 ## Measured results
 
