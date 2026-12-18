@@ -1269,6 +1269,40 @@ public sealed class ValueCheckerTests
         Assert.True(f.Env.Contains(f.N("wideDag")));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Shared_application_results_are_reused_after_a_structural_match(bool open)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Arrow(f.Prop, f.Prop), null);
+        ExprId P(ExprId x) => a.App(f.C("P"), x);
+        // join : (x : Prop) → P x → P x → P x
+        ExprId join = f.Arrow(f.Prop, f.Arrow(P(a.BVar(0)), f.Arrow(P(a.BVar(1)), P(a.BVar(2)))));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("join"), [], join, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("X"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("h"), [], P(f.C("X")), null);
+
+        // Each argument matches the expected P x directly. Forgetting its inferred
+        // type after that match doubles the work at every layer of the shared term.
+        ExprId combine = a.App(f.C("join"), open ? a.BVar(1) : f.C("X"));
+        ExprId proof = open ? a.BVar(0) : f.C("h");
+        const int depth = 12;
+        for (int i = 0; i < depth; i++)
+            proof = a.App(a.App(combine, proof), proof);
+        ExprId goal = P(f.C("X"));
+        if (open)
+        {
+            goal = f.Arrow(f.Prop, f.Arrow(P(a.BVar(0)), P(a.BVar(1))));
+            proof = a.Lam(f.N("x"), f.Prop, a.Lam(f.N("hx"), P(a.BVar(0)), proof));
+        }
+
+        long start = f.Tc.FuelBurned;
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("shared"), [], goal, proof);
+        Assert.True(f.Tc.FuelBurned - start < (1L << depth));
+    }
+
     [Fact]
     public void Shared_lambda_argument_DAG_under_distinct_defeq_expected_types_stays_linear()
     {

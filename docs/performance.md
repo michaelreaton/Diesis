@@ -5459,3 +5459,125 @@ swap. The second pair exchanged CPUs.
 | Also read variables and constants directly | 16.77 → 16.82 | 15.14 → 15.73 | 59.56 → 58.75 | 63.40 → 64.30 |
 
 All runs accepted the prefix. I dropped both changes.
+
+### Checking a result type before building it
+
+I followed application results from `InferApp` to the enclosing
+argument check at `a11cad3`. Both ends used the fast constant path
+with a stack buffer. On full Mathlib, 23,813,514 calls consumed all
+the supplied arguments and had an application as the remaining type
+expression. Instantiating these types accounted for 61,197,654 open
+application misses in `EvalRev`. Of these calls, 20,789,211 returned
+to a domain check on that same path. Here is where the result was
+used immediately.
+
+| Expected domain | First structural match | Results | Reverse misses building the results |
+| --- | --- | ---: | ---: |
+| Application | Yes | 14,088,516 | 26,664,969 |
+| Application | No | 3,823,156 | 18,352,605 |
+| Bound variable | Yes | 2,362,788 | 5,038,799 |
+| Bound variable | No | 469,301 | 2,155,106 |
+
+The other domains accounted for 45,450 results. These counts cover
+only new inferences, excluding reads of an already inferred type.
+
+In a second run I tagged cache entries on insertion, using the same
+tag for the exact and support-based copies of a result. I recorded
+reads after the visibility and universe checks. Of 14,082,557 direct
+application matches, 4,195,706 results were read again a total of
+13,868,297 times. Building those reused results accounted for 7,014,778
+of the 26,652,594 reverse misses in this group.
+
+I tried passing the expected type down when its value was already
+available. If the result expression matched that value in the callee's
+argument environment, the trial returned the existing value. The
+caller still compared the result with its domain.
+
+I also tried comparing two application expressions directly, each
+with its own arguments and universe substitution. The check compared
+constant heads by name and instantiated level list, matched arguments
+in order from the end, and looked up bound variables in the appropriate
+argument span. When that failed the ordinary inference and comparison
+ran. Each argument still underwent type checking.
+
+On a separate full run I used the comparison only as a prediction
+and let the usual code decide every case. Of 17,919,015 attempts,
+13,408,779 predicted a match. Every prediction agreed with the
+existing structural check after evaluation. Those results took
+96,539,019 calls to `EvalRev`, including 24,293,349 open application
+misses, but only 9,015 ordinary application misses. All three
+instrumented runs accepted the file. These measurements give the
+work in the predicted cases before paying for the comparison or
+repeating any uncached inference.
+
+I then tried using a successful match to finish the check without
+producing a value to cache. In the first pair this raised the work
+on the prefix from 47.42 to 51.33 million steps. With CPUs exchanged
+the increase was from 47.44 to 51.34 million. I tried three ways
+of restricting these comparisons.
+
+- A bit per expression id modulo 524,288 permitted just the first
+  attempt in a session. Collisions disabled the shortcut.
+- A second version tried the comparison only when the argument
+  expression immediately preceded its enclosing application in
+  the arena.
+- The loader marked open applications used exactly once as an
+  operand during bulk application loading. I tried comparing just
+  those expressions. A single edge in the file can still have
+  many uses while checking a shared parent.
+
+All pairs below checked the 100,000 declaration prefix with eight
+workers per process, exchanging even and odd CPUs in 16–31 for
+the second pair. The adjacent-id trial used 0–15 instead. Each
+pair shared a 16 GiB limit without swap.
+
+| Trial | Elapsed s, first | Elapsed s, swapped | CPU s, first | CPU s, swapped |
+| --- | ---: | ---: | ---: | ---: |
+| Pass down a value | 19.62 → 19.14 | 16.62 → 16.84 | 66.85 → 65.92 | 62.23 → 63.92 |
+| Compare expressions | 20.99 → 20.81 | 20.95 → 21.59 | 74.28 → 73.42 | 70.42 → 71.65 |
+| First visit only | 18.08 → 16.51 | 15.34 → 17.78 | 72.81 → 67.96 | 62.22 → 69.28 |
+| Adjacent expression ids | 15.79 → 16.54 | 15.22 → 15.11 | 61.04 → 65.09 | 63.44 → 60.37 |
+| One use as an operand | 18.36 → 18.37 | 18.46 → 17.54 | 71.07 → 69.65 | 71.25 → 69.03 |
+
+A small shared proof demonstrates the risk. Let `P : Prop → Prop`
+and `join : (x : Prop) → P x → P x → P x` be axioms. Starting with
+`h : P x`, build each layer as `join x previous previous`, referencing
+the same proof twice. With a fixed `x` and `h` the proof is closed.
+Abstracting them gives the open case. I counted the increase in
+`FuelBurned` for the declaration alone.
+
+| Layers | Closed, reference | Closed, compare expressions | Open, reference | Open, compare expressions |
+| ---: | ---: | ---: | ---: | ---: |
+| 6 | 21 | 192 | 15 | 67 |
+| 8 | 27 | 768 | 19 | 259 |
+| 10 | 33 | 3,072 | 23 | 1,027 |
+| 12 | 39 | 12,288 | 27 | 4,099 |
+| 14 | 45 | 49,152 | 31 | 16,387 |
+
+The unrestricted version repeated both subproofs at every level.
+Limiting comparison to a first visit brought the two 14-layer counts
+down to 84 and 55. The new tests check that both 12-layer cases take
+fewer steps than there are leaves in the fully expanded tree. They
+both failed on the unrestricted comparison and passed on the reference.
+
+The loader variant was the only one to use less CPU time in both
+prefix pairs. I repeated it on full Mathlib with the same setup.
+
+| Load | Elapsed s | CPU s | Peak RSS KiB |
+| ---: | ---: | ---: | ---: |
+| 45.91 | 92.14 → 97.99 | 475.09 → 469.76 | 5,022,136 → 5,084,028 |
+| 48.36 | 96.45 → 97.49 | 520.61 → 511.55 | 5,007,696 → 5,077,584 |
+
+All four runs accepted Mathlib. Elapsed time, peak memory and
+checker steps rose in both pairs. The CPU time differences were
+smaller than the spread of the reference runs. Hardware instruction
+counts were unavailable. I left all five variants out.
+
+I also tried calling the ordinary application comparison early
+for equal-length applications headed by the same visible inductive
+constant with the right number of universe levels. An unsuccessful
+comparison fell through to the usual rule order. On the same prefix
+on CPUs 0–15, steps fell from 47.49 to 46.57 million and 47.53 to
+46.58 million. Elapsed seconds went from 17.76 to 18.41 and 18.13
+to 17.87. CPU seconds rose from 68.89 to 70.90 and 69.92 to 71.39.
+I dropped the change.
