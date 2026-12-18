@@ -41,7 +41,9 @@ the same order, and the tests run on both.
 
 ## Build and run
 
-Requires the .NET 11 SDK (pinned in `global.json`). No other dependencies.
+Requires the exact .NET SDK in `global.json`. Release builds normalize checkout paths.
+Run `bash scripts/check-reproducible-build.sh` on Linux to compare the committed revision
+in two clean clones and verify that one can use the other’s manifest.
 
 ```
 dotnet build src/Diesis.Cli -c Release
