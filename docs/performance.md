@@ -4750,3 +4750,33 @@ and a hash of the captured values, checking the actual captures on each
 hit. Two 100k pairs took 18.56 → 18.86 and 18.04 → 17.89 seconds. CPU time
 increased in both. The earlier lambda-domain trial on the old reader
 took 1,223,662,372,749 instructions on the full file. I dropped both.
+
+### Remembering deep variable reads
+
+The evaluator above still follows links for a variable in a captured
+environment. I added a 16 KiB direct-mapped table per value store. Two
+entries can map to the same position. Only a matching store epoch,
+environment id and index can supply a value. Both missing-key mutations
+failed the collision test. Removing the epoch check returned an old
+local after session reset. A separate case covers scratch compaction.
+
+| Eight workers, full Mathlib | Evaluator only, instructions | With cache, instructions | With cache CPU s | Elapsed s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First | 1,179,499,810,530 | 1,145,936,172,446 | 447.41 | 95.82 | 4,987,060 |
+| Second | 1,184,048,053,180 | 1,159,314,098,188 | 431.69 | 97.21 | 4,965,020 |
+| Third | 1,184,347,659,490 | 1,154,001,448,797 | 520.06 | 123.15 | 4,979,204 |
+
+The mean instruction count fell another 2.5%. In simultaneous pairs
+on the same file, the scanner alone versus the scanner with both
+evaluator changes took 100.22 → 97.26 and 106.06 → 102.83 seconds
+(load 48.04 and 71.99). CPU seconds were 516.92 → 508.37 and
+492.91 → 471.75. The two processes together peaked at 9.4 GiB under
+a 16 GiB limit without swap. These measurements used a literal slot
+mask. The final version derives it from the array length.
+
+With the derived mask the checker took 1,156,174,945,502 instructions,
+503.01 CPU seconds, 102.66 elapsed seconds and 4,966,956 KiB peak RSS.
+All 278 local Arena exports had matching exit statuses and counts. Each
+profile passed all 1,866 tests with no build warnings. The suppression
+check passed. The same 278 hashes and published Diesis reports still
+matched at Arena revision `24c0fa46`.

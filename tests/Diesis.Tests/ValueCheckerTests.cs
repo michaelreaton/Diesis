@@ -37,6 +37,61 @@ public sealed class ValueCheckerTests
         public ExprId Arrow(ExprId a, ExprId b) => Arena.Forall(N("_"), a, b);
     }
 
+    [Fact]
+    public void Colliding_deep_reads_compare_both_the_frame_and_the_index()
+    {
+        var store = new ValueStore();
+        uint sort = store.MkSort(LevelArena.Zero);
+        uint older = store.GetOrCreateCanonicalLocal(0, sort);
+        uint newer = store.GetOrCreateCanonicalLocal(1, sort);
+        uint env = store.EnvPush(ValueStore.EmptyEnv, older);
+        for (int i = 0; i < 1024; i++) env = store.EnvPush(env, ValueStore.DummyVal);
+        env = store.EnvPush(env, newer);
+        env = store.EnvPush(env, ValueStore.DummyVal);
+        env = store.EnvPush(env, ValueStore.DummyVal);
+        // The two indices are one cache capacity apart. An adjacent
+        // environment whose index differs by 31 also uses this slot.
+        Assert.Equal(older, store.EnvLookup(env, 1027));
+        Assert.Equal(ValueStore.DummyVal, store.EnvLookup(env, 3));
+        Assert.Equal(newer, store.EnvLookup(env, 2));
+        uint next = store.EnvPush(env, older);
+        Assert.Equal(older, store.EnvLookup(env, 1027));
+        Assert.Equal(ValueStore.DummyVal, store.EnvLookup(next, 996));
+        Assert.Equal(older, store.EnvLookup(env, 1027));
+
+        // Reuse the same index after advancing by a full table of pushes.
+        for (int i = 1; i < 1024; i++) next = store.EnvPush(next, ValueStore.DummyVal);
+        Assert.Equal(env + 1024, next);
+        Assert.Equal(ValueStore.DummyVal, store.EnvLookup(next, 1027));
+        Assert.Equal(older, store.EnvLookup(env, 1027));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Deep_reads_follow_the_full_environment_key_and_reset_with_the_store(bool compact)
+    {
+        var store = new ValueStore();
+        uint OneDeepRead(uint value)
+        {
+            uint env = store.EnvPush(ValueStore.EmptyEnv, value);
+            env = store.EnvPush(env, ValueStore.DummyVal);
+            env = store.EnvPush(env, ValueStore.DummyVal);
+            return store.EnvLookup(env, 2);
+        }
+
+        uint sort = store.MkSort(LevelArena.Zero);
+        uint first = store.GetOrCreateCanonicalLocal(0, sort);
+        uint second = store.GetOrCreateCanonicalLocal(1, sort);
+        Assert.Equal(first, OneDeepRead(first));
+        Assert.Equal(second, OneDeepRead(second));
+        Assert.Equal(first, OneDeepRead(first));
+
+        if (compact) store.ResetForCompaction();
+        else store.ResetSession();
+        Assert.Equal(ValueStore.DummyVal, OneDeepRead(ValueStore.DummyVal));
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]

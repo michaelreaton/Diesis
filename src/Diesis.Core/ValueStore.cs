@@ -619,6 +619,7 @@ internal sealed class ValueStore
         Array.Clear(_lvlListSlots);
         Array.Clear(_subSlots);
         Array.Clear(_canonLocalSlots);
+        Array.Clear(_deepReads);
         Array.Clear(_envPushSlots);
         Array.Clear(_evalConstSlots);
         Array.Clear(_identLevelListSlots);
@@ -1449,6 +1450,22 @@ internal sealed class ValueStore
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public uint EnvLookup(uint envId, uint bvarIdx)
+    {
+        if (bvarIdx < 2 || Envs[envId].IsFrame)
+            return FollowEnv(envId, bvarIdx);
+        // The slot is just a candidate. Both ids must match within this
+        // store's current epoch, including after scratch compaction.
+        ref Key2ValSlot hit = ref _deepReads[((envId * 31) + bvarIdx) & (_deepReads.Length - 1)];
+        if (hit.Epoch == _epoch && hit.KeyA == envId && hit.KeyB == bvarIdx)
+            return hit.Val;
+        uint val = FollowEnv(envId, bvarIdx);
+        hit = new Key2ValSlot { Epoch = _epoch, KeyA = envId, KeyB = bvarIdx, Val = val };
+        return val;
+    }
+
+    private readonly Key2ValSlot[] _deepReads = new Key2ValSlot[1024];
+
+    private uint FollowEnv(uint envId, uint bvarIdx)
     {
         uint cur = envId;
         while (true)

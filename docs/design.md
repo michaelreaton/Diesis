@@ -878,6 +878,15 @@ stack buffer fills, the general evaluator takes over before any head or
 argument traversal is charged. Other heads retain the general rules, including
 discarding unused lambda arguments. Inference still checks those arguments.
 
+**Looking up bound variables.** An environment node is immutable until the
+store resets. If a lookup would follow at least two links from a push node,
+a small table remembers the result of the full walk. Its address combines
+the environment id and de Bruijn index. The entry must match both fields
+exactly and carry the current store epoch. A collision only evicts a result.
+A throwing walk cannot populate a slot. The table belongs to one worker's
+store. Session reset and scratch compaction advance the epoch before reusing
+ids. Both paths clear the table before wrapping the epoch back to one.
+
 **Interning and reset.** Values and 12-byte environment nodes keep their
 payloads. The hash lives in the probe table alone. Substitutions and level
 lists also dispense with their redundant hash copies. A value slot contains
