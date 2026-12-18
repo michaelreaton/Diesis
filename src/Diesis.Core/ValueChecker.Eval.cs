@@ -1025,36 +1025,84 @@ internal sealed partial class ValueChecker
             return cachedOpen;
         }
 
-        ExprId fnExpr = new ExprId(rootNode.A);
+        ExprId head = new ExprId(rootNode.C);
+        ref readonly Node headNode = ref _a[head];
         uint result;
-        if (_a.Kind(fnExpr) != ExprKind.App)
+        if (headNode.Tag == ExprKind.Const)
         {
-            uint headVal = Eval(fnExpr, envId, subId);
-            ExprId arg0Expr = new ExprId(rootNode.B);
-            if (_store.Nodes[headVal].Kind == ValKind.Lam)
-            {
-                Burn();
-                ref readonly ValNode lam = ref _store.Nodes[headVal];
-                ExprId bodyExpr = _a.BindingBody(new ExprId(lam.A));
-                uint lamEnv = lam.B;
-                uint lamSub = lam.C;
-                uint arg0Val = _a.UsesBVar0(bodyExpr) ? Eval(arg0Expr, envId, subId) : ValueStore.DummyVal;
-                result = Eval(bodyExpr, _store.EnvPush(lamEnv, arg0Val), lamSub);
-            }
-            else
-            {
-                uint arg0Val = Eval(arg0Expr, envId, subId);
-                result = _store.MkApp1(headVal, arg0Val);
-            }
+            result = EvalNeutral(expr, in rootNode, head, in headNode, envId, subId);
         }
         else
         {
-            result = EvalAppMulti(expr, fnExpr, envId, subId);
+            result = EvalOtherHead(expr, in rootNode, envId, subId);
         }
 
         if (closed) _store.PutEvalClosed(expr, effSub, result);
         else _store.PutEvalOpen(expr, envId, effSub, result);
         return result;
+    }
+
+    private uint EvalOtherHead(ExprId expr, in Node rootNode, uint envId, uint subId)
+    {
+        ExprId fnExpr = new ExprId(rootNode.A);
+        if (_a.Kind(fnExpr) == ExprKind.App)
+            return EvalAppMulti(expr, fnExpr, envId, subId);
+        uint headVal = Eval(fnExpr, envId, subId);
+        ExprId arg0Expr = new ExprId(rootNode.B);
+        if (_store.Nodes[headVal].Kind != ValKind.Lam)
+            return _store.MkApp1(headVal, Eval(arg0Expr, envId, subId));
+        Burn();
+        ref readonly ValNode lam = ref _store.Nodes[headVal];
+        ExprId bodyExpr = _a.BindingBody(new ExprId(lam.A));
+        uint lamEnv = lam.B;
+        uint lamSub = lam.C;
+        uint arg0Val = _a.UsesBVar0(bodyExpr) ? Eval(arg0Expr, envId, subId) : ValueStore.DummyVal;
+        return Eval(bodyExpr, _store.EnvPush(lamEnv, arg0Val), lamSub);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint EvalArg(uint raw, uint env, uint sub)
+    {
+        ExprId expr = new ExprId(raw);
+        ref readonly Node n = ref _a[expr];
+        if (n.Tag != ExprKind.BVar) return Eval(expr, env, sub);
+        CountTraverse();
+        return _store.EnvLookup(env, n.A);
+    }
+
+    // A constant evaluates to a neutral head even when it has a definition.
+    // Its arguments all run, left to right. Reuse their slots for the values.
+    // On overflow fall back before charging any head or argument traversal.
+    private uint EvalNeutral(ExprId expr, in Node node, ExprId head, in Node headNode, uint env, uint sub)
+    {
+        uint fn;
+        if (node.A == node.C)
+        {
+            CountTraverse();
+            fn = EvalConst(head, in headNode, sub);
+            return _store.MkApp1(fn, EvalArg(node.B, env, sub));
+        }
+        ref readonly Node prev = ref _a[new ExprId(node.A)];
+        if (prev.A == node.C)
+        {
+            CountTraverse();
+            fn = EvalConst(head, in headNode, sub);
+            return _store.MkApp2(fn, EvalArg(prev.B, env, sub), EvalArg(node.B, env, sub));
+        }
+        Span<uint> args = stackalloc uint[32];
+        int first = args.Length;
+        ref readonly Node current = ref node;
+        while (true)
+        {
+            if (first == 0) return EvalAppMulti(expr, new ExprId(node.A), env, sub);
+            args[--first] = current.B;
+            if (current.A == node.C) break;
+            current = ref _a[new ExprId(current.A)];
+        }
+        CountTraverse();
+        fn = EvalConst(head, in headNode, sub);
+        for (int i = first; i < args.Length; i++) args[i] = EvalArg(args[i], env, sub);
+        return _store.MkApp(fn, args[first..]);
     }
 
     private uint EvalAppMulti(ExprId expr, ExprId fnExpr, uint envId, uint subId)

@@ -4694,3 +4694,59 @@ as errors. The suppression check passed.
   pairs took 21.81 → 21.58 and 16.47 → 16.33 seconds. On the full file the
   experiment took 1,213,980,235,893 instructions. Its interaction with other
   reductions of the target needs investigation.
+
+### Neutral application evaluation
+
+Of 18,368,407 application misses on the 100k prefix, 16,650,210 had
+a syntactic constant head. The head id is already in the application
+node. Its value cannot be a lambda until reduction. I specialized this
+case and kept the original path for all other heads. The general path
+also handles overflow of the stack buffer, before any head is evaluated.
+
+| Eight workers, full Mathlib | Instructions | CPU s | Elapsed s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Scanner alone, first | 1,207,075,371,458 | 482.61 | 95.88 | 4,988,336 |
+| New evaluator, first | 1,179,499,810,530 | 466.00 | 112.66 | 5,010,584 |
+| Scanner alone, second | 1,194,176,127,890 | 472.59 | 105.19 | 4,997,884 |
+| New evaluator, second | 1,184,048,053,180 | 484.67 | 98.15 | 4,960,952 |
+| Scanner alone, third | 1,202,122,777,984 | 508.22 | 115.47 | 4,948,392 |
+| New evaluator, third | 1,184,347,659,490 | 523.12 | 108.80 | 5,046,436 |
+
+On CPUs 0–7, the mean instruction count fell 1.5%. In two separate
+simultaneous pairs with CPUs exchanged and a shared 16 GiB limit,
+elapsed seconds went from 108.20 to 103.60 and 104.32 to 97.58
+(load 47.72 and 64.21). CPU seconds went from 496.46 to 507.40
+and 510.69 to 485.04. The CPU-time difference is inconclusive.
+
+All 278 archived verdicts and counts matched, including all eight
+libraries and 30 corner cases. Each of the three Lean profiles passed
+all 1,863 tests and the suppression check passed. A fault reversing
+the order of the arguments in the stack buffer failed both the 31-
+and 32-argument cases. Longer spines used the general path.
+
+### How much checked syntax repeats?
+
+On one thread on the 100k prefix I evaluated 4,870,566 applications
+on the constant telescope path in a counting build. Of these, 1,785,554
+gave a value already seen on that path in that session. Reusing a
+judgment on that basis would be unsound. Reductions can erase ill-typed
+arguments. A more restrictive comparison found 1,743,900 matches. It
+required identical syntax with agreeing captures, matching bound values
+or matching application trees with the same head. It visited 3,221,597,707
+nodes across the candidate tables. Remembering visited pairs cut this
+to 167,198,247 with identical counts. One declaration in the first trial
+took 83.2 seconds.
+
+I tried a separate checked-inference table indexed by the application
+head and first captured value. Hits also needed the syntax comparison,
+the same store epoch, visible constants and sufficient universe parameters.
+The 100k pairs went from 17.79 to 17.08 and 16.53 to 17.58 seconds. Full
+Mathlib took 1,173,100,452,404 instructions against the scanner alone.
+The prototype needs an extra judgment cache and a second traversal of
+open terms. I left it out pending a cheaper comparison.
+
+I also tried indexing one evaluation table by the expression, substitution
+and a hash of the captured values, checking the actual captures on each
+hit. Two 100k pairs took 18.56 → 18.86 and 18.04 → 17.89 seconds. CPU time
+increased in both. The earlier lambda-domain trial on the old reader
+took 1,223,662,372,749 instructions on the full file. I dropped both.

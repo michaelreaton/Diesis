@@ -867,6 +867,17 @@ support-trimmed `EnvFrame` closures, and canonical locals keyed by `(depth, type
 Evaluation, weak-head reduction, type inference, and definitional equality all share these same
 interned value identities without quoting values back to syntax terms.
 
+**Applications of constants.** The expression arena derives each application's
+head from its function when it builds the node. If that head is a constant,
+evaluation produces a neutral constant even for a definition. Unfolding is a
+separate operation. All arguments are therefore evaluated, from left to right,
+and the result goes through the same application interner. For one or two
+arguments the evaluator reads them directly. For longer spines it collects
+expression ids backwards and overwrites them with values forwards. When the
+stack buffer fills, the general evaluator takes over before any head or
+argument traversal is charged. Other heads retain the general rules, including
+discarding unused lambda arguments. Inference still checks those arguments.
+
 **Interning and reset.** Values and 12-byte environment nodes keep their
 payloads. The hash lives in the probe table alone. Substitutions and level
 lists also dispense with their redundant hash copies. A value slot contains

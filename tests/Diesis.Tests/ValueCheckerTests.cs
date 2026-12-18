@@ -37,6 +37,34 @@ public sealed class ValueCheckerTests
         public ExprId Arrow(ExprId a, ExprId b) => Arena.Forall(N("_"), a, b);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(31)]
+    [InlineData(32)]
+    [InlineData(33)]
+    [InlineData(65)]
+    public void Neutral_applications_keep_argument_order_across_the_stack_buffer_boundary(int count)
+    {
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("A"), [], f.Type0, null);
+        ExprId a = f.C("A");
+        ExprId type = a;
+        for (int i = 0; i < count; i++) type = f.Arrow(a, type);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("head"), [], type, null);
+
+        ExprId id = f.Arena.Lam(f.N("x"), a, f.Arena.BVar(0));
+        ExprId term = f.C("head");
+        ExprId expected = term;
+        for (int i = 0; i < count; i++)
+        {
+            ExprId arg = f.Arena.BVar((uint)(count - i - 1));
+            term = f.Arena.App(term, i % 2 == 0 ? f.Arena.App(id, arg) : arg);
+            expected = f.Arena.App(expected, arg);
+        }
+        Assert.Equal(expected, f.Tc.Whnf(term));
+    }
+
     [Fact]
     public void Local_keys_keep_the_full_index_type_and_namespace_across_growth()
     {
