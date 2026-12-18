@@ -6466,3 +6466,92 @@ input hashes at Arena revision `f4fb1316` and replayed them under a
 16 GiB limit without swap. All exit codes and declaration, recursor
 and built-in counts matched, including the 30 corner cases and all
 eight libraries.
+
+### How many environments does each open term need?
+
+At `5bbade2` I counted lookups on full Mathlib with eight workers.
+The growable table stores every exact triple of expression id,
+environment id and universe substitution id. The direct-mapped
+table holds one candidate for an expression and substitution. A
+candidate with a different environment requires an agreement check
+on the variables used in that expression. Inference also checks
+declaration visibility and universe parameters before reuse.
+
+| Operation | Lookups | Exact hits | Exact hits also in the direct slot | Writes | New triples |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Evaluation | 367,421,829 | 94,520,431 | 85,407,398 | 209,766,796 | 209,766,796 |
+| Checked inference | 235,910,890 | 36,189,596 | 35,439,516 | 55,147,232 | 55,115,740 |
+
+A second counting run grouped triples by expression and substitution
+in each store, clearing both indices on session reset and scratch
+compaction. I estimated the cost of searching a list of environments
+in reverse insertion order, with no collisions between groups. A hit
+costs one inspection for the matching entry plus one for each newer
+entry. A miss inspects the entire list. Updates keep the old position.
+
+| Operation | Groups | With only one environment | Reads with no group yet | List entries inspected on reads |
+| --- | ---: | ---: | ---: | ---: |
+| Evaluation | 100,553,770 | 76,998,944 | 100,554,543 | 8,046,027,995 |
+| Checked inference | 51,585,921 | 49,719,849 | 176,663,561 | 84,443,221 |
+
+The long lists make a linear search particularly costly for evaluation.
+I tried storing the latest result in a growable table indexed by the
+group. As soon as a second environment appeared, I also stored both
+results and all subsequent writes in a table indexed by the full triple.
+The second table is consulted only for a group with several environments
+when the latest environment differs. I tested each operation separately.
+
+For inference I also tried a single table. The first entry for a group
+is found by hashing the pair. Additional environments use a second
+probe sequence starting from the hash of the triple. The first entry
+provides the candidate for the agreement check after an exact miss.
+Rehashing can change which environment is first. All three trials
+kept the support, visibility and universe checks.
+
+Each pair ran concurrently on full Mathlib with eight workers per
+process, a shared 16 GiB limit and no swap. I exchanged even and odd
+CPUs on the second run. Inference trials used CPUs 16–31 and evaluation
+used 0–15. Some trials overlapped on disjoint CPUs.
+
+| Trial | Load | CPU s | Elapsed s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Inference, two tables | 40.95 | 412.97 → 393.70 | 93.21 → 92.24 | 6,379,844 → 6,306,272 | 438.29 → 436.87 |
+| Inference, two tables | 61.82 | 445.38 → 464.67 | 100.89 → 100.06 | 6,431,888 → 6,372,844 | 438.27 → 436.91 |
+| Evaluation, two tables | 48.26 | 504.70 → 506.29 | 107.42 → 108.07 | 6,365,528 → 6,375,600 | 438.13 → 438.23 |
+| Evaluation, two tables | 64.50 | 486.96 → 478.96 | 100.60 → 96.93 | 6,412,904 → 6,367,496 | 438.14 → 438.20 |
+| Inference, one table | 59.82 | 444.88 → 445.49 | 97.47 → 96.54 | 6,359,592 → 6,363,044 | 438.02 → 437.44 |
+| Inference, one table | 54.65 | 366.68 → 362.18 | 81.57 → 82.31 | 6,430,912 → 6,439,120 | 438.05 → 437.24 |
+
+Every run accepted all 714,712 declarations and matched the archived
+verdict counts. Using two tables for inference cut steps by about
+0.3%. For every design the CPU difference changed sign when the
+CPUs were exchanged. I dropped all three. Hardware instruction
+counts were unavailable.
+
+### Do comparisons converge on the same pair during reduction?
+
+I recorded unordered pairs of value ids in each store on full Mathlib
+with eight workers. The diagnostic ran after the existing equality
+cache checks, after a change during cheap weak-head reduction and
+after an unfolding step in ordinary lazy delta reduction. I excluded
+the delta steps comparing projection targets. Equal fields need not
+come from equal records. I also excluded direct and scratch checks.
+
+A successful comparison with no absent declaration read recorded
+its initial and intermediate pairs until session reset or scratch
+compaction. A later visit only measured work. The checker still
+ran the comparison. I counted the rest of the comparison after
+its first match, including nested calls once, for successful checks
+with no absent read.
+
+| First match in the later comparison | Matches | Remaining steps | Ordinary application misses | Reverse application misses |
+| --- | ---: | ---: | ---: | ---: |
+| Entry | 232,478 | 963,738 | 97,067 | 1,435 |
+| Cheap weak-head reduction | 27,762 | 111,599 | 4,193 | 29 |
+| Lazy delta reduction | 568,429 | 1,549,163 | 26,993 | 1,551 |
+
+These intervals covered 2,624,500 of 438,293,218 steps (0.60%) and
+128,253 of 171,684,619 ordinary application misses (0.075%). There
+were no false predictions in this run. I left out the extra tables.
+The coverage was small even before paying for the lookups or proving
+that an intermediate pair could safely supply an equality verdict.
