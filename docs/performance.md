@@ -6024,3 +6024,61 @@ metadata took longer in both pairs. I could not measure retired
 instructions. I left out all three representations given the mixed
 timings and the extra work needed to establish the effect of changing
 argument order on errors, stack use and resource accounting.
+
+### Which proof operations account for checking time?
+
+On full Mathlib at `d6c7dfa` I timed 714,690 ordinary declarations
+on eight workers, including session setup. Of 417.62 summed worker
+seconds, 376.86 went to theorems. Statements across all kinds took
+78.89 seconds, included in the total. I grouped declarations in
+source order by the expression ids of the statement and body,
+separating theorems from other declarations. The 59,923 later
+occurrences cost only 5.23 seconds (1.25%). Even grouping by tree
+shape, ignoring names, levels, variable and field indices and literal
+payloads, gave 210,331 later occurrences costing 27.58 seconds.
+These groups ignore context and cannot justify reusing a verdict.
+
+For 51,993 bodies the first operation after the leading lambdas was
+`Eq.mpr`. Their declarations cost 61.75 seconds including all subterms.
+A second run timed individual calls to `InferApp` by the syntactic
+head. I subtracted inference of immediate arguments and nonconstant
+prefixes and excluded the large-spine fallback from the times. The
+comparison column includes structural matching, instantiating the
+expected domain when needed and testing definitional equality.
+
+| Head | Calls, millions | Time after subtraction, s | Of which comparisons, s |
+| --- | ---: | ---: | ---: |
+| All | 52.42 | 413.38 | 247.88 |
+| `congrArg` | 0.98 | 23.43 | 16.16 |
+| `id` | 0.49 | 17.16 | 16.11 |
+| `Eq.trans` | 0.71 | 14.75 | 9.02 |
+| `Eq.mpr` | 0.34 | 6.56 | 4.27 |
+
+These are sums of elapsed intervals. They include descheduling and
+instrumentation, which differed between runs. In the second run
+comparisons took 60% of the measured time across heads. Even the
+largest single head accounted for under 6%. I tested a layout change
+that affects the values used by all these comparisons.
+
+Both trials reused the unfolding slot for binder domains, since only
+constants and applications need an unfolding result. One kept a
+16-byte value and a separate 16-byte memo. The other stored both in
+a single 32-byte record. The reference uses 20 and 16 bytes respectively.
+Each trial ran beside the reference with eight workers per process
+under a shared 16 GiB limit with swap disabled. The separate arrays
+ran on CPUs 16–31 and the combined record on 0–15, concurrently.
+The second pair exchanged even and odd CPUs in each set.
+
+| Layout | Load | Steps, millions | CPU s | Elapsed s | Peak RSS KiB | Read s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Separate | 63.45 | 437.83 → 437.94 | 543.37 → 539.19 | 122.88 → 122.36 | 4,990,560 → 5,018,712 | 28.4 → 29.0 |
+| Separate | 102.13 | 437.89 → 437.95 | 539.05 → 532.17 | 119.15 → 117.74 | 5,061,804 → 5,027,776 | 28.6 → 28.2 |
+| Together | 71.18 | 437.98 → 437.96 | 544.94 → 544.30 | 121.38 → 118.47 | 5,006,560 → 4,959,348 | 29.2 → 28.8 |
+| Together | 100.79 | 438.10 → 437.78 | 532.34 → 525.02 | 117.76 → 115.84 | 4,990,884 → 5,020,352 | 28.6 → 28.3 |
+
+All eight runs checked 714,712 declarations with four axioms, zero
+failures and zero declines. The combined record saved 1.6–2.4% of
+elapsed time, less than the 3.0% spread between its reference runs.
+Neither layout consistently reduced peak RSS. I could not measure
+retired instructions. I kept the existing representation, which
+keeps immutable forall domains independent of the unfolding cache.
