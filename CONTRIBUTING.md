@@ -89,6 +89,7 @@ dotnet build Diesis.slnx -c Release --no-restore -warnaserror
 dotnet test tests/Diesis.Tests/Diesis.Tests.csproj -c Release --no-build
 bash scripts/smoke-memory-ceiling.sh
 bash scripts/check-lean-profiles.sh                          # after the default build
+bash scripts/pack-nuget.sh local-feed                       # Linux job only, fresh directory
 ```
 
 `-warnaserror` turns MSBuild's own warnings into errors as well, which `TreatWarningsAsErrors`

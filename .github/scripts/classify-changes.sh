@@ -19,6 +19,7 @@ build=false
 while IFS= read -r path; do
   [[ -n "$path" ]] || continue
   case "$path" in
+    docs/nuget.md) echo "package readme: $path"; build=true ;;
     docs/* | *.md | LICENSE) echo "documentation: $path" ;;
     *) echo "needs the build: $path"; build=true ;;
   esac

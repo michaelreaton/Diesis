@@ -114,6 +114,10 @@ jobs:
         if: steps.changes.outputs.build == 'true'
         run: bash scripts/check-lean-profiles.sh
 
+      - name: Pack and install NuGet tools from a local feed
+        if: steps.changes.outputs.build == 'true'
+        run: bash scripts/pack-nuget.sh "$RUNNER_TEMP/local-feed"
+
   platforms:
     name: Check (${{ matrix.system }})
     needs: linux

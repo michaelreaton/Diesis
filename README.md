@@ -39,6 +39,19 @@ newer one also hands it comparisons of a closed term with `Bool.true` or `Bool.f
 `DIESIS_VALUE_CHECKER=0` checks everything with the older one. Both follow the same rules in
 the same order, and the tests run on both.
 
+## Install the command-line tool
+
+With the .NET 11 SDK, install the tool matching your Lean version from NuGet.
+
+```sh
+dotnet tool install --global Diesis             # Lean 4.36.0
+dotnet tool install --global Diesis.Lean.4.37.0 # Lean 4.37.0
+dotnet tool install --global Diesis.Lean.4.37.1 # Lean 4.37.1
+```
+
+The commands are `diesis`, `diesis-4.37.0` and `diesis-4.37.1` respectively.
+They can coexist. See the [tool guide](docs/nuget.md) for a first check.
+
 ## Build and run
 
 Requires the exact .NET SDK in `global.json`. Release builds normalize checkout paths.
@@ -433,7 +446,7 @@ has not had an independent review.
   pieces; entering the records into the tables is one thread's work either way.
 - Windows and macOS: the code is portable and CI is configured for all three systems, but the
   results above are from Linux only.
-- `.olean` files are not read. There is no NuGet package and no library API promise.
+- `.olean` files are not read. The NuGet packages provide command-line tools. Library APIs may change.
 
 ## Relation to other checkers
 

@@ -11,7 +11,21 @@
     <OutputType>Exe</OutputType>
     <RootNamespace>Diesis.Cli</RootNamespace>
     <AssemblyName>diesis</AssemblyName>
-    <IsPackable>false</IsPackable>
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <Version>1.0.0</Version>
+    <PackageId>Diesis.Lean.$(LeanVersion)</PackageId>
+    <ToolCommandName>diesis-$(LeanVersion)</ToolCommandName>
+    <PackageId Condition="'$(LeanVersion)' == '4.36.0'">Diesis</PackageId>
+    <ToolCommandName Condition="'$(LeanVersion)' == '4.36.0'">diesis</ToolCommandName>
+    <Authors>Diesis contributors</Authors>
+    <Description>Independent proof checker for Lean $(LeanVersion). Check lean4export 3.1.0 environments, audit axioms and verify theorem statements.</Description>
+    <PackageTags>Lean;Lean4;proof-checker;theorem-proving;formal-verification</PackageTags>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryType>git</RepositoryType>
+    <RepositoryUrl>https://github.com/michaelreaton/Diesis</RepositoryUrl>
+    <PackageProjectUrl>$(RepositoryUrl)</PackageProjectUrl>
     <ServerGarbageCollection>true</ServerGarbageCollection>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <!--
@@ -40,6 +54,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="../../docs/nuget.md" Pack="true" PackagePath="README.md" />
     <ProjectReference Include="..\Diesis.Core\Diesis.Core.csproj" />
     <ProjectReference Include="..\Diesis.Load\Diesis.Load.csproj" />
     <ProjectReference Include="..\Diesis.Ref\Diesis.Ref.csproj" />
