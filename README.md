@@ -489,10 +489,17 @@ has not had an independent review.
 
 ### Other C# projects for Lean
 
-These projects serve different purposes and have no separate timings in the Arena table.
+[LeanSharp](https://github.com/aoa141/leansharp) ports Lean's elaborator, kernel and
+Lake to .NET 10. Use it to build a project from Lean source in a managed environment.
+Use Diesis to independently recheck the exported declarations and audit a theorem's
+axioms. LeanSharp's [published timing](https://github.com/aoa141/leansharp/blob/cdded90b5321118af9ba09d2c991414d30cab81a/README.md#quick-start)
+covers building the standard library. The Arena snapshot above has no full Mathlib
+result for LeanSharp, so we can't report a speed ratio.
 
 | Project | What it does |
 | --- | --- |
+| [LeanInterpreter](https://github.com/aoa141/leaninterpreter) | Runs Lean's elaborator from compiled Lean libraries using a managed interpreter. |
+| [necloX/LeanSharp](https://github.com/necloX/LeanSharp) | A separate parser that exposes Lean export data as C# objects. |
 | [Lean Studio](https://github.com/keithadler/leanstudio) | A desktop IDE with Tenet rechecking and an MCP server for proof assistants. |
 | [tenet-zfc](https://github.com/keithadler/tenet-zfc) | Translates Lean proofs into ZFC proofs for independent Metamath checkers. |
 | [Morphic Symplexis](https://github.com/Morphic-Symplexis/morphic-symplexis) | A systems verification framework spanning Lean, Rocq, C# and F#. |
