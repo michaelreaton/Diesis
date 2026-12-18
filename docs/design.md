@@ -87,6 +87,15 @@ This is a complete decision procedure for level inequality. Lean's kernel uses a
 normal-form comparison, so Diesis can accept a universe equation that Lean rejects. We have not
 measured how often that happens in practice.
 
+Each immutable level node records the second argument of the first `imax` in preorder.
+An `imax` supplies its own argument, a successor inherits its child's choice and a maximum
+prefers its left child. Zero denotes absence because construction simplifies `imax a 0` to zero.
+The recorded id is used only on normalized levels, where the checker verifies that the argument
+is atomic before splitting. This saves a search of both subtrees at each comparison step.
+The id refers to a descendant in the same arena. Frozen parent nodes refer only to parent
+levels. A fork keeps its own nodes and their ids together, including across round reuse.
+Two forks can assign the same number to different nodes without sharing a split decision.
+
 **Locals.** The checker is locally nameless. Entering a binder opens its body with a free variable
 whose type is stored in a per-declaration list. Free variable ids only grow within one declaration.
 

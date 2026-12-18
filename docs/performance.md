@@ -5581,3 +5581,162 @@ on CPUs 0–15, steps fell from 47.49 to 46.57 million and 47.53 to
 46.58 million. Elapsed seconds went from 17.76 to 18.41 and 18.13
 to 17.87. CPU seconds rose from 68.89 to 70.90 and 69.92 to 71.39.
 I dropped the change.
+
+### How much conversion work repeats across value stores?
+
+At `544f90d` I instrumented `IsDefEq` on full Mathlib with eight
+workers. After the ordinary identity and cache checks missed, I
+looked for the same unordered pair of structural digests in a table
+shared by the process. I recorded successful comparisons that
+completed without an absent declaration read. The table classified
+work only. The kernel ran every comparison as usual.
+
+Each digest followed the application arguments, projection indices
+and targets, the names and universe levels of constants, literals
+and the types and positions of locals. For closures it included the
+body expression id, captures and universe substitution. I memoized
+digests separately in each value store and cleared them on reset
+and scratch compaction. A pair of 64-bit digests cannot establish
+equality. Local contexts, expression ids and the declarations visible
+at each point can differ across checks. The figures below estimate
+the opportunity before checking those conditions or paying for a cache.
+
+There were 8,634,782 outer comparison misses, consuming 321,717,334
+of 470,961,209 checker steps. They included 117,845,768 of 171,688,729
+ordinary application misses. I classified a repeat by the most recent
+store and session to report success. Only the outermost repeat along
+each call path contributed to the table. Open means that at least one
+of the two values was marked open.
+
+| Previous success | Values | Repeats | Steps | Ordinary misses |
+| --- | --- | ---: | ---: | ---: |
+| Same session | Closed | 21,895 | 528,347 | 3,729 |
+| Same session | Open | 73,345 | 195,082 | 54,030 |
+| Earlier session of this store | Closed | 129,023 | 7,738,312 | 1,266,060 |
+| Earlier session of this store | Open | 343,081 | 6,226,328 | 3,136,194 |
+| Other store | Closed | 1,080,512 | 58,671,178 | 8,805,648 |
+| Other store | Open | 2,177,874 | 35,437,548 | 17,878,380 |
+
+The last four rows account for 22.9% of all steps and 18.1% of
+ordinary application misses. These are work counts. They say
+nothing directly about retired instructions. The normal comparison
+never returned false on a predicted match in this run. A separate
+diagnostic omitted local types and treated all universe parameter
+names alike. Including nested predictions, the checker returned
+false 902 times within a session, 61,624 times across sessions in
+one store and 492,737 times after a match in another store. Both
+runs accepted Mathlib.
+
+I repeated the first experiment, restricting both reads and writes
+to workers in the same freeze of the environment, with the same
+validated built-ins and a previous visibility bound no higher than
+the current one. I excluded direct checks and scratch stores and kept
+the earliest visibility bound for each pair. Across sessions and
+workers there were 3,074,758 outermost matches accounting for
+90,911,652 of 470,856,908 steps (19.3%) and 26,252,746 of 171,703,615
+ordinary misses (15.3%). No match disagreed in this run. I left out
+cross-worker reuse. Even under these restrictions, a hit would need
+an exact comparison of the values and their contexts.
+
+In another run I grouped the cross-session matches by the heads of
+the two values. Among closed pairs, two sorts accounted for 277,375
+matches and 18,475,922 steps without a single ordinary application
+miss. This suggested looking directly at universe comparison.
+
+### Finding a universe split without searching the level again
+
+I tried a 4,096-slot direct-mapped cache in each value checker. It
+stored an unordered pair of distinct level ids in one 64-bit word
+only after a successful comparison. In a separate run I repeated
+every comparison, including the predicted hits. The checker agreed
+on all 194,957 hits for sorts and 664,176 for constant universes.
+These hits accounted for 10,604,316 and 10,424,752 steps respectively.
+
+The second trial recorded the first split at level construction,
+as described in [design §2](design.md#2-terms-and-levels). Even
+without the cache this removes a quadratic search. To compare the
+last of 128 parameters with their normalized maximum, the old code
+repeatedly searched the shrinking tree for an `imax` before applying
+the maximum rule. It took 17,019 steps after normalization. The new
+code visits each of the 255 nodes once. Splitting itself can still
+take exponential work in the number of independent parameters.
+
+I ran each trial beside the reference with eight workers each, then
+swapped their even and odd CPUs. The cache and split trials used
+16–31 and the combined trial used 0–15. Each pair shared a 16 GiB
+limit with swap disabled. The split and combined trials ran
+concurrently on disjoint CPU sets.
+
+| Trial | Load | Steps, millions | CPU s | Elapsed s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cache | 48.93 | 470.95 → 449.56 | 499.57 → 447.62 | 100.30 → 85.86 | 4,992,876 → 5,009,772 |
+| Cache | 43.56 | 470.90 → 449.99 | 453.72 → 466.34 | 84.71 → 87.80 | 4,989,244 → 5,003,340 |
+| Split | 39.88 | 470.84 → 438.27 | 511.95 → 494.14 | 95.91 → 92.91 | 4,983,260 → 4,974,192 |
+| Split | 55.01 | 470.82 → 438.05 | 534.38 → 529.49 | 107.09 → 106.99 | 4,984,652 → 5,007,172 |
+| Both | 40.45 | 470.81 → 433.41 | 514.24 → 525.86 | 97.77 → 100.38 | 5,009,692 → 5,020,152 |
+| Both | 57.00 | 470.71 → 433.20 | 532.90 → 526.16 | 101.96 → 103.03 | 4,984,144 → 5,035,596 |
+| Final | 56.34 | 470.76 → 438.16 | 505.75 → 505.61 | 97.60 → 99.66 | 5,015,688 → 5,029,476 |
+| Final | 63.80 | 470.84 → 438.31 | 456.19 → 439.33 | 93.75 → 86.07 | 5,040,832 → 5,053,948 |
+
+I kept just the precomputed split. The final version reads the
+children once to collect both flags and the split id and costs four
+extra bytes per level. Its paired runs used CPUs 0–15. On Mathlib
+the work reduction is consistent. Elapsed times vary too much to
+infer a whole-file speedup. In separate instrumented runs I summed
+elapsed time across workers inside the two universe comparison
+sites in the value checker. The reference spent 4.43 and 3.98 seconds
+there, the combined trial 2.12 and 1.53. These intervals include
+descheduling. Even saving every comparison would cover only a small
+part of the run. I could not measure retired instructions for these
+trials.
+
+To isolate the effect of the split lookup, I timed the comparison
+from the regression test on CPUs 16 and 17, exchanged in the second
+pair. For each size I constructed a maximum of distinct parameters
+in increasing id order, normalized it once, checked the last parameter
+against it with a step counter and warmed up with eight more calls.
+For a maximum of size `n`, I timed `262144 / n` calls to `Leq`
+without a counter and with tiering disabled. Times below are
+microseconds per comparison. They exclude building and normalizing
+the levels.
+
+| Parameters | Steps | First pair, µs | Second pair, µs |
+| ---: | ---: | ---: | ---: |
+| 8 | 99 → 15 | 4.04 → 1.41 | 4.41 → 1.44 |
+| 32 | 1,179 → 63 | 47.37 → 5.87 | 53.53 → 5.93 |
+| 128 | 17,019 → 255 | 669.59 → 23.74 | 572.08 → 23.88 |
+| 512 | 264,699 → 1,023 | 9,693.73 → 97.81 | 12,362.08 → 96.13 |
+| 1,024 | 1,053,691 → 2,047 | 46,494.02 → 195.27 | 47,146.67 → 193.34 |
+
+Two fork tests use the same numeric ids for different expressions.
+Ignoring a split in the right branch of a maximum failed both tests.
+Dropping it at a successor passed the case where the successor wraps
+the maximum. The checker can strip that successor first. Distributing
+the successor over both branches exposed the fault.
+
+All 278 input hashes, exit codes and reported counts agreed with
+the published Diesis results at Arena revision `f4fb1316`. All eight
+libraries passed under a 16 GiB limit with swap disabled. The Mathlib
+replay checked 714,712 declarations with four axioms and zero failures
+or declines. It took 99.02 seconds on eight CPUs and peaked at
+5,011,648 KiB RSS. Release builds of all three Lean profiles had
+zero warnings and passed 1,880 tests each. The suppression check passed.
+
+### Repeated partial applications during inference
+
+In a separate diagnostic at `544f90d`, I recorded the last environment
+for each proper application prefix after checking the corresponding
+argument on the fast constant path. I cleared the table whenever the
+value store reset. The probe was restricted to checked inference
+without universe substitution, outside scratch and direct calls.
+It chose the longest previously recorded prefix whose environment
+agreed on every variable the prefix uses. The checker still verified
+the entire application. This estimate ignores the cost of checking
+visibility and universe declarations and of retaining argument values.
+
+On full Mathlib, 11,123,768 of 42,197,351 calls found such a prefix.
+Counting the covered argument checks only once along a nested path
+gave 28,358,027 arguments, 14,742,194 of 470,853,461 steps (3.1%) and
+185,586 of 171,705,413 ordinary application misses (0.11%). Those
+prefixes accounted for just 248 definition unfoldings. I left out
+the extra table.

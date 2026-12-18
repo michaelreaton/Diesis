@@ -75,6 +75,27 @@ public sealed class LevelWorkBoundTests
     }
 
     [Fact]
+    public void Comparing_an_atom_with_a_normalized_maximum_visits_each_node_once()
+    {
+        var f = new Fixture();
+        const int terms = 128;
+        LevelId maximum = LevelArena.Zero;
+        LevelId last = default;
+        for (int i = 0; i < terms; i++)
+        {
+            last = f.P("u" + i);
+            maximum = f.Levels.Max(maximum, last);
+        }
+
+        // Normalization orders these parameters by id, so the match comes last.
+        // There are n parameters and n - 1 max nodes. Count only comparison work.
+        maximum = f.Levels.Normalize(maximum);
+        int steps = 0;
+        Assert.True(f.Levels.Leq(last, maximum, () => steps++));
+        Assert.Equal(2 * terms - 1, steps);
+    }
+
+    [Fact]
     public void Level_normalisation_deeper_than_the_stack_is_declined()
     {
         var levels = new LevelArena();

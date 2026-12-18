@@ -41,12 +41,15 @@ public enum LevelTraits : byte
 /// </remarks>
 public sealed class LevelArena
 {
-    private readonly struct LNode(LevelKind kind, LevelTraits flags, int a, int b)
+    private readonly struct LNode(LevelKind kind, LevelTraits flags, int a, int b, LevelId split)
     {
         public readonly LevelKind Kind = kind;
         public readonly LevelTraits Flags = flags;
         public readonly int A = a;
         public readonly int B = b;
+        // Second argument of the first imax in preorder. Zero means none,
+        // since IMax(_, Zero) simplifies to Zero before interning.
+        public readonly LevelId Split = split;
     }
 
     private readonly record struct Key(LevelKind Kind, int A, int B);
@@ -110,7 +113,7 @@ public sealed class LevelArena
             throw new ArgumentOutOfRangeException(nameof(maxLevels), maxLevels,
                 $"Level capacity must be in 2..{MaxLevelsPerSpace}.");
         _maxLevels = maxLevels;
-        _nodes.Add(new LNode(LevelKind.Zero, LevelTraits.None, 0, 0));
+        _nodes.Add(new LNode(LevelKind.Zero, LevelTraits.None, 0, 0, Zero));
         _intern.Add(new Key(LevelKind.Zero, 0, 0), Zero);
     }
 
@@ -389,22 +392,38 @@ public sealed class LevelArena
                 $"The level arena reached its capacity of {_maxLevels:N0} levels.");
         }
 
-        // Levels are built bottom-up, so a node's flags are the union of its children's,
-        // already computed. No traversal is ever needed.
-        LevelTraits flags = kind switch
+        // Read the children once. A split in the left branch takes precedence
+        // over one in the right, and an imax takes precedence over its children.
+        LevelTraits flags;
+        LevelId split = Zero;
+        switch (kind)
         {
-            LevelKind.Zero => LevelTraits.None,
-            LevelKind.Param => LevelTraits.HasParam,
-            LevelKind.MVar => LevelTraits.HasMVar,
-            LevelKind.Succ => Node(a).Flags,
-            LevelKind.Max or LevelKind.IMax => Node(a).Flags | Node(b).Flags,
-            _ => throw new InvalidOperationException($"Unhandled level kind {kind}."),
-        };
+            case LevelKind.Param:
+                flags = LevelTraits.HasParam;
+                break;
+            case LevelKind.MVar:
+                flags = LevelTraits.HasMVar;
+                break;
+            case LevelKind.Succ:
+                LNode child = Node(a);
+                flags = child.Flags;
+                split = child.Split;
+                break;
+            case LevelKind.Max:
+            case LevelKind.IMax:
+                LNode left = Node(a), right = Node(b);
+                flags = left.Flags | right.Flags;
+                split = kind == LevelKind.IMax ? new LevelId(b)
+                    : left.Split != Zero ? left.Split : right.Split;
+                break;
+            default:
+                throw new InvalidOperationException($"Unhandled level kind {kind}.");
+        }
 
         var id = _baseIntern is not null
             ? (_useForkBit ? new LevelId(ForkBit | _nodes.Count) : new LevelId(_forkBase + _nodes.Count))
             : new LevelId(_nodes.Count);
-        _nodes.Add(new LNode(kind, flags, a, b));
+        _nodes.Add(new LNode(kind, flags, a, b, split));
         _intern.Add(key, id);
         return id;
     }
@@ -771,36 +790,13 @@ public sealed class LevelArena
     /// </remarks>
     private bool TryFindSplitParam(LevelId l, out LevelId param)
     {
-        Step();
-        switch (Kind(l))
-        {
-            case LevelKind.Zero:
-            case LevelKind.Param:
-            case LevelKind.MVar:
-                param = default;
-                return false;
-
-            case LevelKind.Succ:
-                return TryFindSplitParam(ChildA(l), out param);
-
-            case LevelKind.Max:
-                return TryFindSplitParam(ChildA(l), out param)
-                    || TryFindSplitParam(ChildB(l), out param);
-
-            case LevelKind.IMax:
-            {
-                LevelId b = ChildB(l);
-                if (!IsAtomicNonZero(b))
-                    throw new InvalidOperationException(
-                        "Normalized imax must have a Param or MVar second argument; " +
-                        $"found {Kind(b)}. The level was not normalized.");
-                param = b;
-                return true;
-            }
-
-            default:
-                throw new InvalidOperationException($"Unhandled level kind {Kind(l)}.");
-        }
+        param = Node(Check(l)).Split;
+        if (param == Zero) return false;
+        if (!IsAtomicNonZero(param))
+            throw new InvalidOperationException(
+                "Normalized imax must have a Param or MVar second argument; " +
+                $"found {Kind(param)}. The level was not normalized.");
+        return true;
     }
 
     private bool SplitOn(LevelId param, LevelId l, LevelId r, int diff)
