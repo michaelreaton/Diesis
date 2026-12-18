@@ -5935,3 +5935,92 @@ elapsed differences changed sign when the CPUs were exchanged.
 I left out both versions. The reduction in reverse misses alone
 does not establish an instruction saving. Hardware counters were
 unavailable for these comparisons.
+
+### How much evaluation consists of constant applications?
+
+At `00afef5` I counted a tree if every application in it had a
+constant head and its leaves were constants, bound variables, sorts
+or literals. Such a tree can be evaluated without deciding whether
+to apply a lambda at each node. It still needs the values of its
+variables and the universe arguments of its constants.
+
+On full Mathlib, 196,049,670 of 255,330,831 application misses
+(76.8%) qualified on parallel workers. I counted only applications
+with a narrow variable mask and excluded direct and scratch checks.
+That included 122,016,162 ordinary and 74,033,508 reverse evaluations.
+Only 2,955,060 qualifying requests had no captured variables.
+In total the requests captured 671,061,737 values, counting each
+used variable once per request.
+
+I repeated the process-wide digest experiment for these trees. Both
+the environment freeze and the set of validated built-ins had to
+match. A previous entry needed a visibility bound no later than
+the current bound. Among matching keys I kept the earlier bound.
+The checker evaluated every tree. None of the 97,079,484 matching
+keys led to a different result digest. These are diagnostic counts
+only. Equal digests cannot authorize reuse.
+
+I measured allocations by subtracting the starting value and argument
+pool counts from the ending counts at each outermost match. A new
+root means its id was allocated during the call. Nested misses are
+included once in the work columns.
+
+| Previous session | Outermost matches | Ordinary misses | Reverse misses | New values | New argument slots | New roots |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Same | 13,821,040 | 6,933,904 | 21,994,307 | 0 | 0 | 0 |
+| Different | 37,368,417 | 42,120,255 | 29,563,660 | 33,506,350 | 76,463,098 | 13,032,852 |
+
+The cross-session matches used 89,156,332 captures. A shared cache
+would need to validate those captures and remap returned values
+to the current store. In 30,723,349 of the matches the result was
+open. I tried specializing the evaluator locally instead.
+
+I recorded the arity of qualifying applications during bulk loading,
+using the byte that normally holds binder information. Zero meant
+use the original path, including for arities that did not fit. Both
+evaluators retained their own memo checks. The ordinary evaluator
+could dispatch nested applications directly. The first trial read
+arguments from last to first, filling the value array as it went.
+The second collected argument ids and evaluated them in source order.
+On the prefix the first trial exposed the marker in the raw binder
+field. The remaining packed trials used a property to hide the
+marker from callers, a change to the binary interface.
+A separate trial used no metadata and evaluated arguments of
+constant heads from last to first, falling back to a rented buffer
+for long lists.
+
+I also tried a separate array of arity bytes in each block of loaded
+terms. The workers read those arrays from the frozen arena. This kept
+the original node fields and required a second read to find an arity.
+
+I timed each trial against the same Release build on the first
+100,000 declarations or all of Mathlib. Each pair ran concurrently
+on disjoint sets of eight CPUs with a shared 16 GiB limit and no
+swap. I exchanged even and odd CPUs in the second run. The packed
+right-to-left trials ran on CPUs 16–31 and the others on 0–15.
+Some pairs overlapped on different CPUs. Elapsed time includes the
+reader, whose own elapsed time appears in the last column.
+
+| Trial | Load | Steps, millions | CPU s | Elapsed s | Peak RSS KiB | Read s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Packed, reverse order, 100k | 30.31 | 44.56 → 44.68 | 65.17 → 61.78 | 15.65 → 15.44 | 1,141,504 → 1,180,972 | 3.6 → 3.4 |
+| Packed, reverse order, 100k | 30.94 | 44.53 → 44.64 | 67.45 → 60.86 | 16.49 → 16.53 | 1,139,300 → 1,212,740 | 3.5 → 3.7 |
+| Packed, source order, 100k | 39.59 | 44.57 → 44.56 | 70.09 → 71.95 | 17.14 → 17.96 | 1,138,096 → 1,135,424 | 3.8 → 4.2 |
+| Packed, source order, 100k | 43.44 | 44.59 → 44.56 | 69.57 → 69.44 | 17.66 → 16.65 | 1,153,732 → 1,132,116 | 5.0 → 3.8 |
+| Packed, reverse order, full | 49.21 | 438.40 → 438.07 | 476.63 → 445.85 | 90.31 → 88.20 | 5,007,808 → 5,026,608 | 20.5 → 22.0 |
+| Packed, reverse order, full | 48.73 | 438.29 → 438.27 | 481.42 → 463.21 | 92.06 → 91.01 | 4,985,848 → 5,046,188 | 20.3 → 19.8 |
+| Packed, reverse order, full repeat | 47.73 | 438.11 → 438.26 | 466.82 → 498.55 | 91.91 → 102.60 | 4,996,228 → 4,995,404 | 21.1 → 27.1 |
+| Packed, reverse order, full repeat | 52.46 | 438.18 → 438.18 | 475.21 → 408.09 | 89.91 → 83.01 | 4,999,776 → 4,963,628 | 20.1 → 20.6 |
+| No metadata, full | 49.81 | 438.49 → 438.17 | 487.90 → 489.83 | 95.85 → 97.40 | 5,018,328 → 4,992,980 | 23.2 → 24.0 |
+| No metadata, full | 52.54 | 438.30 → 438.45 | 498.66 → 498.87 | 96.00 → 98.22 | 5,045,560 → 5,044,368 | 20.9 → 23.8 |
+| Separate array, full | 42.83 | 438.30 → 438.16 | 415.29 → 442.97 | 85.48 → 87.75 | 5,001,540 → 5,154,992 | 22.5 → 22.3 |
+| Separate array, full | 40.73 | 438.22 → 438.07 | 432.17 → 414.17 | 83.09 → 82.70 | 5,028,656 → 5,125,036 | 18.6 → 21.5 |
+
+All pairs accepted their inputs. The first two full runs of the
+packed trial saved 6.5% and 3.8% of CPU time. On repetition, CPU
+time increased by 6.8% and fell by 14.1% with the CPUs swapped.
+The separate array added 94–150 MiB of peak RSS. The version without
+metadata took longer in both pairs. I could not measure retired
+instructions. I left out all three representations given the mixed
+timings and the extra work needed to establish the effect of changing
+argument order on errors, stack use and resource accounting.
