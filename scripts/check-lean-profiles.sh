@@ -12,13 +12,21 @@ if dotnet build src/Diesis.Core -c Release --no-restore -p:LeanVersion=unknown >
 fi
 grep -Fq "Unsupported LeanVersion 'unknown'" "$tmp/unknown.log"
 
-declare -A cli
-cli[4.36.0]=src/Diesis.Cli/bin/Release/net11.0/diesis.dll
+# macOS ships Bash 3.2 and shasum. Git Bash and Linux provide sha256sum.
+profile_cli() {
+    if [[ "$1" == "${versions[0]}" ]]; then
+        echo src/Diesis.Cli/bin/Release/net11.0/diesis.dll
+    else
+        echo "artifacts/lean-$1/bin/Diesis.Cli/release/diesis.dll"
+    fi
+}
+digest=(sha256sum)
+if ! command -v sha256sum >/dev/null; then digest=(shasum -a 256); fi
+
 for v in "${versions[@]:1}"; do
     dotnet build Diesis.slnx -c Release -p:LeanVersion="$v" -warnaserror
     dotnet test tests/Diesis.Tests -c Release -p:LeanVersion="$v" --no-build
-    cli[$v]="artifacts/lean-$v/bin/Diesis.Cli/release/diesis.dll"
-    bash scripts/smoke-memory-ceiling.sh "${cli[$v]}" "$v"
+    bash scripts/smoke-memory-ceiling.sh "$(profile_cli "$v")" "$v"
 done
 
 # GateFixture has identical bodies on the three toolchains. Check the actual build
@@ -26,15 +34,15 @@ done
 for v in "${versions[@]}"; do
     cat "tests/fixtures/profiles/$v.json" > "$tmp/$v.ndjson"
     tail -n +2 tests/fixtures/gate/gate-a.ndjson >> "$tmp/$v.ndjson"
-    dotnet "${cli[$v]}" --check-export "$tmp/$v.ndjson" --write-manifest "$tmp/$v.json"
+    dotnet "$(profile_cli "$v")" --check-export "$tmp/$v.ndjson" --write-manifest "$tmp/$v.json"
     grep -Fq " lean $v build sha256:" "$tmp/$v.json"
 done
 for v in "${versions[@]}"; do
     for other in "${versions[@]}"; do
         if [[ "$v" == "$other" ]]; then continue; fi
-        sha="$(sha256sum "$tmp/$other.json" | cut -d' ' -f1)"
+        sha="$("${digest[@]}" "$tmp/$other.json" | cut -d' ' -f1)"
         status=0
-        dotnet "${cli[$v]}" --check-export "$tmp/$v.ndjson" --target t_none \
+        dotnet "$(profile_cli "$v")" --check-export "$tmp/$v.ndjson" --target t_none \
             --manifest "$tmp/$other.json" --manifest-sha256 "$sha" --json "$tmp/$v-from-$other.json" || status=$?
         [[ $status == 3 ]]
         grep -Fq '"reason": "manifest-refused"' "$tmp/$v-from-$other.json"

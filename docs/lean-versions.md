@@ -2,9 +2,10 @@
 
 Maintain one kernel on the main development line. A Release build fixes the upstream
 rules and input pins for one Lean patch. A change to reduction, allocation or parallel
-checking goes into the shared implementation once. Linux CI builds that commit for all
-three targets and runs the full suite and CLI smoke tests on each. Release any subset
-after verification. Parallel maintenance branches would require repeated backports
+checking goes into the shared implementation once. CI builds all three targets and
+runs the full suite and CLI smoke tests on each. Pull requests run on Linux. Pushes
+to main and manual runs with all platforms also cover Windows and macOS. Release
+any subset after verification. Parallel maintenance branches would require repeated backports
 and separate fixes whenever a performance change also affects a verdict.
 
 ## Selecting the kernel
