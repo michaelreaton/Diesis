@@ -1,0 +1,29 @@
+using System;
+using System.IO;
+
+namespace Diesis.Tests;
+
+internal static class ProfileFixtures
+{
+    public static string DirectoryPath => Path.Combine(AppContext.BaseDirectory, "fixtures", "profiles");
+
+    public static string Header { get; } =
+        File.ReadAllText(Path.Combine(DirectoryPath, LeanProfile.Version + ".json")).TrimEnd();
+
+    // The gate bodies are byte-identical across the three real exports. Keep one copy.
+    // Historical built-in bodies are also replayed as synthetic inputs on the new lines.
+    public static string ForBuild(string text) => LeanProfile.Version == "4.36.0"
+        ? text : Header + text[text.IndexOf('\n')..];
+
+    public static string GateDirectory { get; } = PrepareGate();
+
+    private static string PrepareGate()
+    {
+        string source = Path.Combine(AppContext.BaseDirectory, "fixtures", "gate");
+        if (LeanProfile.Version == "4.36.0") return source;
+        string target = Directory.CreateDirectory(Path.Combine(DirectoryPath, "gate")).FullName;
+        foreach (string path in Directory.EnumerateFiles(source, "*.ndjson"))
+            File.WriteAllText(Path.Combine(target, Path.GetFileName(path)), ForBuild(File.ReadAllText(path)));
+        return target;
+    }
+}

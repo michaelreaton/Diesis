@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.IO.Compression;
 using Diesis.Cli;
 using Xunit;
 
@@ -15,8 +16,7 @@ namespace Diesis.Tests;
 /// </remarks>
 public abstract class DriverExitStatusTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    private const string Header =
-        """{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"abc","version":"4.36.0"}}}""";
+    private static string Header => ProfileFixtures.Header;
 
     // A : Type, a : A. Two axioms, so the whole file is checked and accepted.
     private static readonly string[] Valid =
@@ -397,6 +397,90 @@ public abstract class DriverExitStatusTestsBase(ValueKernelClassGuard guard) : D
 
         Assert.Equal(CheckExport.ExitDeclined, exit);
         Assert.StartsWith("DECLINED  the export has more distinct terms than this checker can hold", LastLine(output), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("4.36.0")]
+    [InlineData("4.37.0")]
+    [InlineData("4.37.1")]
+    public void Only_the_built_toolchain_is_selected(string version)
+    {
+        string path = Path.Combine(ProfileFixtures.DirectoryPath, version + ".json");
+        (int exit, string output, _) = Run("--check-export", path);
+        Assert.Contains($"lean {LeanProfile.Version}", Diesis.Cli.KernelIdentity.Value, StringComparison.Ordinal);
+        if (version == LeanProfile.Version)
+        {
+            Assert.Equal(CheckExport.ExitAccepted, exit);
+            Assert.Contains($"kernel {version}", output, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(CheckExport.ExitDeclined, exit);
+            Assert.Contains("Expected Lean", output, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("1")]
+    [InlineData("2")]
+    [InlineData("4")]
+    public void Unsupported_or_ambiguous_metadata_cannot_authorize_a_manifest(string jobs)
+    {
+        string[] invalid =
+        [
+            Header.Replace(LeanProfile.Version, "4.37.2", StringComparison.Ordinal),
+            Header.Replace(LeanProfile.Version, LeanProfile.Version + "-rc1", StringComparison.Ordinal),
+            Header.Replace(LeanProfile.GitHash, "wrong", StringComparison.Ordinal),
+            Header.Replace("lean4export", "other", StringComparison.Ordinal),
+            Header.Replace("\"lean4export\",\"version\":\"3.1.0\"", "\"lean4export\",\"version\":\"3.1.1\"", StringComparison.Ordinal),
+            Header.Replace("\"lean\":", "\"missing\":", StringComparison.Ordinal),
+            Header.Replace("\"lean\":", "\"lean\":{},\"lean\":", StringComparison.Ordinal),
+            Header.Replace("\"githash\":", "\"githash\":\"bad\",\"githash\":", StringComparison.Ordinal),
+            Header.Replace("\"version\":", "\"vers\\u0069on\":\"bad\",\"version\":", StringComparison.Ordinal),
+            Header.Replace("\"format\":", "\"format\":{},\"format\":", StringComparison.Ordinal),
+            Header.Replace("\"exporter\":", "\"exporter\":{},\"exporter\":", StringComparison.Ordinal),
+            Header + "\n" + Header,
+            Valid[1] + "\n" + Header,
+        ];
+        string manifest = Path.Combine(_dir, "unexpected.json");
+        foreach (string text in invalid)
+        {
+            string file = WriteExport("ambiguous.ndjson", text);
+            (int exit, string output, _) = Run("--check-export", file, "--jobs", jobs, "--write-manifest", manifest);
+            Assert.Equal(CheckExport.ExitDeclined, exit);
+            Assert.Contains("BadHeader", output, StringComparison.Ordinal);
+            Assert.False(File.Exists(manifest));
+        }
+    }
+
+    // The same declaration bodies replayed through leanchecker --from-export on each line.
+    // The constructor is missing a parameter (partialEta), or a proof field (etaCtor).
+    // The alias hides a non-proof field, which must still be compared.
+    [Theory]
+    [InlineData("partial", "partialEta", true)]
+    [InlineData("etaCtor", "etaCtor", true)]
+    [InlineData("etaCtorAlias", "etaCtorAlias", false)]
+    [InlineData("extra", "tooManyLevels", false)]
+    public void Kernel_replay_matches_Lean(string fixture, string declaration, bool acceptedBy437)
+    {
+        using var archive = File.OpenRead(Path.Combine(ProfileFixtures.DirectoryPath, fixture + ".ndjson.gz"));
+        using var reader = new StreamReader(new GZipStream(archive, CompressionMode.Decompress));
+        _ = reader.ReadLine();
+        string path = WriteExport("replay.ndjson", Header, reader.ReadToEnd());
+        (int exit, string output, _) = Run("--check-export", path, "--target", declaration,
+            "--expect-kind", declaration + (fixture == "etaCtor" ? "=definition" : "=theorem"));
+        if (acceptedBy437 && LeanProfile.Version is "4.37.0" or "4.37.1")
+        {
+            Assert.Equal(CheckExport.ExitAccepted, exit);
+            Assert.Contains("target " + declaration, output, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(CheckExport.ExitRejected, exit);
+            Assert.Contains("FIRST FAILURE: " + declaration, output, StringComparison.Ordinal);
+            Assert.Contains(fixture == "extra" ? "universe parameters" : "value does not match declared type",
+                output, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

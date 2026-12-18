@@ -29,8 +29,7 @@ namespace Diesis.Tests;
 /// </remarks>
 public abstract class BuiltinExportTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    private const string Header =
-        """{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"abc","version":"4.36.0"}}}""";
+    private static string Header => ProfileFixtures.Header;
 
     private readonly string _dir = Directory.CreateTempSubdirectory("diesis-builtins-").FullName;
 

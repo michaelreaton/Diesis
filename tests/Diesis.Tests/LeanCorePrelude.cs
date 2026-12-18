@@ -60,7 +60,7 @@ internal sealed class LeanCorePrelude
         using Stream compressed = typeof(LeanCorePrelude).Assembly.GetManifestResourceStream(resource)
             ?? throw new InvalidOperationException($"The test assembly carries no resource {resource}.");
         using var text = new StreamReader(new GZipStream(compressed, CompressionMode.Decompress));
-        return text.ReadToEnd();
+        return ProfileFixtures.ForBuild(text.ReadToEnd());
     }
 
     /// <summary>Reads the fixture and admits every declaration in it, built-ins reserved first.</summary>

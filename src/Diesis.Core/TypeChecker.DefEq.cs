@@ -56,6 +56,12 @@ public sealed partial class TypeChecker
             && IsConstant(Whnf(t), _nat.BoolTrue))
             return true;
 
+        if (LeanProfile.EarlyProofIrrelevance)
+        {
+            Verdict early = IsDefEqProofIrrelevant(t, s);
+            if (early != Verdict.Unknown) return early == Verdict.Equal;
+        }
+
         // No delta, and projections reduced only as far as that goes without delta: for
         // `a.i =?= b.i` comparing `a` with `b` first often avoids unfolding either.
         ExprId tn = WhnfCore(t, cheapProj: true);
@@ -67,8 +73,11 @@ public sealed partial class TypeChecker
             if (quick != Verdict.Unknown) return quick == Verdict.Equal;
         }
 
-        Verdict irrelevant = IsDefEqProofIrrelevant(tn, sn);
-        if (irrelevant != Verdict.Unknown) return irrelevant == Verdict.Equal;
+        if (!LeanProfile.EarlyProofIrrelevance)
+        {
+            Verdict irrelevant = IsDefEqProofIrrelevant(tn, sn);
+            if (irrelevant != Verdict.Unknown) return irrelevant == Verdict.Equal;
+        }
 
         Verdict lazy = LazyDeltaReduction(ref tn, ref sn);
         if (lazy != Verdict.Unknown) return lazy == Verdict.Equal;
@@ -832,16 +841,43 @@ public sealed partial class TypeChecker
         if (_a.Kind(head) != ExprKind.Const) return false;
 
         ConstructorMeta? meta = FindConstructor(_a.ConstName(head));
-        if (meta is null || argCount != meta.NumParams + meta.NumFields) return false;
+        if (meta is null) return false;
+        uint arity = meta.NumParams + meta.NumFields;
+        if (argCount > arity || (argCount < arity && !LeanProfile.PartialStructureEta)) return false;
         if (!TryEtaStructureConstructor(meta.InductiveName, out NameId sole) || sole != meta.Name)
             return false;
 
+        ExprId type;
         try
         {
-            if (!IsDefEq(InferOnly(t), InferOnly(s))) return false;
+            ExprId otherType = InferOnly(t);
+            type = InferOnly(s);
+            if (!IsDefEq(otherType, type)) return false;
         }
         catch (TypeCheckException) { return false; }
 
+        if (argCount == arity) return FieldsEqual(t, s, meta);
+
+        // Lean 4.37 compares a partial constructor at the same fresh arguments as its
+        // counterpart. Check the function types first, even when there are no fields.
+        uint outerScope = _scopeTop;
+        try
+        {
+            for (; argCount < arity; argCount++)
+            {
+                if (_a.Kind(type) != ExprKind.ForallE) return false;
+                ExprId local = PushScoped(_a.BindingDomain(type));
+                t = _a.App(t, local);
+                s = _a.App(s, local);
+                type = Subst.Instantiate1(_a, _a.BindingBody(type), local);
+            }
+            return FieldsEqual(t, s, meta);
+        }
+        finally { _scopeTop = outerScope; }
+    }
+
+    private bool FieldsEqual(ExprId t, ExprId s, ConstructorMeta meta)
+    {
         using Spine spine = SpineOf(s);
         for (uint i = 0; i < meta.NumFields; i++)
         {

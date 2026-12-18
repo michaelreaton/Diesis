@@ -819,6 +819,17 @@ public sealed partial class TypeChecker
         if (members.Length == 0 || members.Length != recursorNames.Length)
             throw new ArgumentException("a family needs one recursor name per member");
 
+        // Check the original telescopes before a nested occurrence can be abstracted
+        // away. Loose indices are invalid on both lines (explicit in Lean since 4.37).
+        foreach (InductiveDecl member in members)
+        {
+            if (_a.LooseBVars(member.Type) != 0)
+                throw new TypeCheckException("Loose bound variable in an inductive type.");
+            foreach (ConstructorDecl ctor in member.Ctors)
+                if (_a.LooseBVars(ctor.Type) != 0)
+                    throw new TypeCheckException("Loose bound variable in a constructor type.");
+        }
+
         // All or nothing: a declaration that fails any check leaves no constant behind.
         _classicDepth++;
         try

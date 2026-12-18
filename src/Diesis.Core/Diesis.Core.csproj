@@ -13,6 +13,9 @@
   -->
 
   <PropertyGroup>
+    <DefineConstants Condition="'$(LeanVersion)' == '4.36.0'">$(DefineConstants);LEAN_436_0</DefineConstants>
+    <DefineConstants Condition="'$(LeanVersion)' == '4.37.0'">$(DefineConstants);LEAN_437_0</DefineConstants>
+    <DefineConstants Condition="'$(LeanVersion)' == '4.37.1'">$(DefineConstants);LEAN_437_1</DefineConstants>
     <RootNamespace>Diesis</RootNamespace>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
   </PropertyGroup>

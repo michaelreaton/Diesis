@@ -44,7 +44,7 @@ public static class KernelIdentity
 
         string version = typeof(KernelIdentity).Assembly
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
-        return $"diesis {version} build sha256:{Convert.ToHexStringLower(hash.GetHashAndReset())}";
+        return $"diesis {version} lean {LeanProfile.Version} build sha256:{Convert.ToHexStringLower(hash.GetHashAndReset())}";
     }
 }
 

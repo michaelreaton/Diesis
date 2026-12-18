@@ -1,0 +1,137 @@
+# Lean versions and releases
+
+Maintain one kernel on the main development line. A Release build fixes the upstream
+rules and input pins for one Lean patch. A change to reduction, allocation or parallel
+checking goes into the shared implementation once. CI builds all three targets and
+runs the full suite and CLI smoke tests on each. Pull requests run on Linux. Pushes
+to main and manual runs with all platforms also cover Windows and macOS. Release
+any subset after verification. Parallel maintenance branches would require repeated backports
+and separate fixes whenever a performance change also affects a verdict.
+
+## Selecting the kernel
+
+| `LeanVersion` | Lean commit | Release CLI under the repository root |
+|---|---|---|
+| 4.36.0 (default) | [611c117](https://github.com/leanprover/lean4/tree/611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9) | `src/Diesis.Cli/bin/Release/net11.0/diesis.dll` |
+| 4.37.0 | [8ace68f](https://github.com/leanprover/lean4/tree/8ace68f13a4e75a6379035dc8cb6366221ca8c1d) | `artifacts/lean-4.37.0/bin/Diesis.Cli/release/diesis.dll` |
+| 4.37.1 | [6be762c](https://github.com/leanprover/lean4/tree/6be762c4573d467cf3159beda61a8e74cc269a36) | `artifacts/lean-4.37.1/bin/Diesis.Cli/release/diesis.dll` |
+
+Use SDK 11.0.100 as pinned in `global.json`. Pass the same property to restore, build
+and test. The default paths stay unchanged. Other builds have separate intermediate
+and output directories. Unknown selections fail the build.
+
+```bash
+v=4.37.1
+dotnet build Diesis.slnx -c Release -p:LeanVersion="$v" -warnaserror
+dotnet test tests/Diesis.Tests -c Release -p:LeanVersion="$v" --no-build
+```
+
+Use `bin/leanexport` from the corresponding Lean distribution. It identifies itself as
+`lean4export` 3.1.0 and writes NDJSON format 3.1.0. The [standalone
+exporter](https://github.com/leanprover/lean4export/tree/26cd00e9c7aee06dffe313226ada0edafb58a717)
+is deprecated. The bundled exporter and parser sources are identical across the three
+releases. An unchanged format alone says nothing about kernel rules.
+
+The caller chooses an executable. [LeanProfile](../src/Diesis.Core/LeanProfile.cs)
+fixes the rules in its core assembly. The checking driver requires one header on
+line one and checks the Lean version and Git hash, exporter name and version, and
+format. An unsupported combination is declined (2). Repeated headers or duplicate
+fields cannot override the first value. Malformed records may instead be rejected
+(1). A header is an unauthenticated claim. Pin the checker and export digests
+independently when using the gate.
+
+The [Arena at 83450d67](https://github.com/leanprover/lean-kernel-arena/blob/83450d67a0c9dfe19ee0a91dd9913bded3784af1/tests/lean-toolchain)
+pins 4.36.0 for generated tests. Of its 278 exports, 251 report that version.
+The default build also recognizes the historical header combinations in
+[ExportReader](../src/Diesis.Load/ExportReader.cs) for 4.29.1 (16), 4.34.0-rc2
+(1), 4.34.1 (5) and 4.35.0 (5), including handcrafted inputs. These run with
+4.36 rules. This exception does not certify earlier Lean releases. Older workflows
+using other metadata must regenerate with a pinned toolchain or retain their
+previous checker. Editing an input header cannot establish compatibility.
+
+## What differs and how to verify it
+
+The [4.36 to 4.37 comparison](https://github.com/leanprover/lean4/compare/v4.36.0...v4.37.0)
+changes structure eta and the order of proof irrelevance in `src/kernel/type_checker.cpp`.
+See [definitional equality](design.md#3-the-checker) for the two changes in both
+checking implementations. Lean also checks for loose bound variables before nested
+inductive processing. Both profiles enforce that validation. Upstream widened several
+indices and changed equality and traversal internals. Diesis keeps its own representation
+and checked bounds. Neither the built-in whitelist nor admission of unsafe or partial
+declarations is relaxed. The [patch comparison](https://github.com/leanprover/lean4/compare/v4.37.0...v4.37.1)
+has identical `src/kernel` and `LeanExport` sources. Keep the patch pins distinct.
+
+1. Run the [CI commands](../CONTRIBUTING.md#continuous-integration), including
+   `bash scripts/check-lean-profiles.sh` after the default build. CI uses the
+   [small replay fixtures](../tests/fixtures/profiles/README.md) and needs no Lean
+   installation. Before release regenerate them with each pinned toolchain and
+   compare verdicts with `leanchecker --from-export`. The partial constructor
+   cases distinguish the two lines. A missing field hidden by an alias and an
+   extra universe argument must be rejected on both.
+2. For each build use its exact toolchain in a fresh directory, with `L` set to
+   its absolute root and `cli` to the absolute DLL from the table. Check the
+   version and commit, regenerate the [gate fixtures](../tests/fixtures/gate/README.md)
+   and compare their bodies and standard axiom pins. Then run
+
+   ```bash
+   "$L/bin/lean" --version
+   LEAN_PATH="$L/lib/lean" "$L/bin/leanexport" Init > init.ndjson
+   sha256sum init.ndjson
+   "$L/bin/leanchecker" --from-export init.ndjson
+   dotnet "$cli" --check-export init.ndjson --jobs 8
+   DIESIS_VALUE_CHECKER=0 dotnet "$cli" --check-export init.ndjson --jobs 8
+   ```
+
+   Lean accepted each full export. Both Diesis implementations accepted all 24
+   built-ins and checked 57,938 declarations
+   on 4.36.0 and 60,385 on each 4.37 patch (the CLI's `Checked` count). The Linux
+   exports used here had these SHA-256 digests.
+
+   | Lean | `Init` SHA-256 |
+   |---|---|
+   | 4.36.0 | `93b61a432ed4241b1d2184de65354e0b98333bf4403a8d63922da18e10b430ba` |
+   | 4.37.0 | `ac98518f65dee93af0840c2078e3a63b47085890fcd727fcbffbf0cb30eea792` |
+   | 4.37.1 | `bd323872027bc5ed22fc1f2fb61339dbc56ecd503d3b8bf257b16f2ecfd385ed` |
+
+3. Replay the Arena corpus with the default build. Verify each export against the
+   published SHA-256, require 0 for accept, 1 for reject and either 0 or 1 for
+   corner cases. The local run against revision 83450d67 with `--jobs 8` matched
+   all 150 accepts and 98 rejects, and decided all 30 corner cases. This includes
+   Mathlib on 4.36. It gives no Mathlib result for 4.37.
+
+## Shipping and reverting one line
+
+From an approved committed revision on Linux, choose a single target and a fresh
+output directory. Omit the directory to verify without keeping an archive.
+
+```bash
+bash scripts/check-reproducible-build.sh 4.37.1 out-4.37.1
+(cd out-4.37.1 && sha256sum -c SHA256SUMS)
+```
+
+The script publishes locally from two clean clones of HEAD, normalizes archive
+ordering, permissions, ownership and timestamps with GNU tar and gzip, compares the
+complete archives byte for byte, and exchanges a pinned manifest. Record the SDK,
+tar and gzip versions with the build log. The portable archive needs the .NET 11
+runtime. Extract it into its own directory and run `dotnet diesis.dll`. Keep each
+build's files together.
+
+Use immutable tags of the form `lean-4.37.1/vX.Y.Z` for the Diesis release on
+that target. Record the commit, profile, archive SHA-256 and gate `kernel` value
+together. The scripts create no tags or remote releases. Advance only the selected
+consumer's artifact pin. To roll it back, restore that profile's preceding verified
+archive and matching manifest and digest. Leave other consumers on their current
+pins. Recheck the gate after either change.
+
+The gate identity includes the profile and the assembly digest. A manifest from
+another profile or build is refused (3), even for identical declaration bodies.
+Regenerate old manifests by checking the base in full. The export's Lean version
+records provenance. Declaration fingerprints, statement schemes v1 and v2 and
+standard axiom pins retain their meanings. Verify expected statements against
+fresh exports when changing toolchains.
+
+For a new patch, first compare the upstream kernel, bundled exporter, built-ins and
+rejection cases. Add its explicit build selection and pin, introducing rule differences
+only where witnessed. Add a real header and replay cases, update the CI and packaging
+version lists, and run the checks above. Changing the Arena default is a separate
+migration once its corpus and runner have moved.

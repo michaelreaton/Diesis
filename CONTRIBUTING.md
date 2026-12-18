@@ -88,6 +88,7 @@ dotnet restore Diesis.slnx -warnaserror
 dotnet build Diesis.slnx -c Release --no-restore -warnaserror
 dotnet test tests/Diesis.Tests/Diesis.Tests.csproj -c Release --no-build
 bash scripts/smoke-memory-ceiling.sh
+bash scripts/check-lean-profiles.sh                          # after the default build
 ```
 
 `-warnaserror` turns MSBuild's own warnings into errors as well, which `TreatWarningsAsErrors`
@@ -95,6 +96,11 @@ does not. The smoke test runs the built CLI on a small fixture three times: with
 ceiling, with a ceiling below what the process already uses (it must refuse, exit 75), and with a
 generous one (it must accept and report the ceiling). It then checks the two statuses that are
 not verdicts and need no fixture: a usage error (64) and a missing input file (66).
+
+Each job also builds and tests both 4.37 patches and runs the CLI smoke test on each.
+It checks that each build refuses the other builds’ manifests. Keep optimizations in the shared
+kernel. See [Lean versions and releases](docs/lean-versions.md) for the upstream checks,
+profile boundaries and local packaging procedure.
 
 If you change the workflow, also run [`actionlint`](https://github.com/rhysd/actionlint) on it.
 

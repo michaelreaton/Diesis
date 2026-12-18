@@ -42,7 +42,7 @@ internal sealed class ExportText
 
     public List<string> Lines { get; }
 
-    public static string FixturePath(string file) => Path.Combine(AppContext.BaseDirectory, "fixtures", "gate", file);
+    public static string FixturePath(string file) => Path.Combine(ProfileFixtures.GateDirectory, file);
 
     public static ExportText Load(string file) => new([.. File.ReadAllLines(FixturePath(file))]);
 

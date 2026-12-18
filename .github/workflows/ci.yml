@@ -110,6 +110,10 @@ jobs:
         if: steps.changes.outputs.build == 'true'
         run: bash scripts/smoke-memory-ceiling.sh
 
+      - name: Check the other Lean builds and cross-profile manifest refusal
+        if: steps.changes.outputs.build == 'true'
+        run: bash scripts/check-lean-profiles.sh
+
   platforms:
     name: Check (${{ matrix.system }})
     needs: linux
@@ -153,3 +157,7 @@ jobs:
       - name: Smoke the CLI, its memory ceiling and exit statuses
         shell: bash
         run: bash scripts/smoke-memory-ceiling.sh
+
+      - name: Check the other Lean builds and cross-profile manifest refusal
+        shell: bash
+        run: bash scripts/check-lean-profiles.sh

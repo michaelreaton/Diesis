@@ -15,7 +15,7 @@ set +e
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cli="${1:-$repo/src/Diesis.Cli/bin/Release/net11.0/diesis.dll}"
-fixture="$repo/tests/fixtures/resource-safe-header.ndjson"
+fixture="$repo/tests/fixtures/profiles/${2:-4.36.0}.json"
 
 [[ -f "$cli" ]] || { echo "no CLI at $cli; build Release first" >&2; exit 1; }
 

@@ -52,6 +52,14 @@ dotnet src/Diesis.Cli/bin/Release/net11.0/diesis.dll --check-export <file.ndjson
 dotnet src/Diesis.Cli/bin/Release/net11.0/diesis.dll --check-export <file.ndjson> --jobs 8
 ```
 
+The default build targets **Lean 4.36.0** and the Arena. For **Lean 4.37.1**, use
+`dotnet build src/Diesis.Cli -c Release -p:LeanVersion=4.37.1` and run
+`dotnet artifacts/lean-4.37.1/bin/Diesis.Cli/release/diesis.dll --check-export <file.ndjson>`.
+Use `4.37.0` in both places for the earlier patch. Each build has fixed kernel rules.
+Use the matching toolchain's bundled `leanexport`. Unknown or mismatched toolchains
+are declined, with explicit exceptions for historical Arena inputs in the default build.
+See [Lean versions and releases](docs/lean-versions.md) for exact pins and checks.
+
 The input must be `lean4export` format 3.1.0. When the check runs to its end, the last line of
 output is `VERDICT accepted`, `rejected` or `declined` (or, with gate options, `refused`), and the
 exit code follows the Lean Kernel Arena's convention. Every other outcome has a status from the
@@ -319,7 +327,7 @@ bounded by the actual stack of the checking thread, the largest the .NET thread 
 The complete table is in [docs/design.md](docs/design.md#8-limits).
 
 **The unfolding strategy follows Lean's.** Since commit `2f3bc49` (10 December 2026) definitional
-equality applies its rules in the order of Lean 4.36's `is_def_eq_core` and lazy delta reduction,
+equality in the default build applies its rules in the order of Lean 4.36's `is_def_eq_core` and lazy delta reduction,
 uses the reducibility hints in the export, and computes numeral arithmetic where Lean's kernel does.
 Two guards on numeral reduction, a depth limit on a normalise-both-sides fallback and a `Nat.add`
 shortcut, which the earlier strategy needed, are gone. `Int32.instRxcHasSize_eq` in `Init`, which
@@ -344,8 +352,9 @@ as a proposition could then prove it with a numeral (F-016 in
 [docs/findings.md](docs/findings.md)). Now each of these names is reserved. Its declaration is
 admitted only if it is Lean's, checked as Lean4Lean checks it, and the kernel uses it only after
 that. Lean's own kernel does not check these names, so a file that declares one of them some other
-way, which cannot import Lean's `Init`, is accepted by Lean and rejected by Diesis. Lean 4.36's and
-Lean 4.34's own declarations are admitted; other versions have not been tried.
+way, which cannot import Lean's `Init`, is accepted by Lean and rejected by Diesis. The default
+build admits the built-ins used in the Arena's 4.34 and 4.36 libraries. Both 4.37 builds
+admit all 24 built-ins in their respective `Init` exports.
 
 **Universe levels.** Level inequality is decided completely, where Lean's comparison is
 incomplete. Diesis can therefore accept a universe constraint that Lean's kernel rejects.
