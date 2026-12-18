@@ -109,8 +109,7 @@ internal sealed partial class ValueChecker
     {
         public uint Epoch;
         public int NameRaw;
-        public short MaxArity;
-        public byte State; // 1 = statically not proof, 2 = may be proof
+        public int MaxArity; // -1 when the constant might be a proof
     }
 
     private struct ProofArgMaskSlot
@@ -822,11 +821,12 @@ internal sealed partial class ValueChecker
     /// Returns true only when <paramref name="typeVal"/> is guaranteed to inhabit a universe
     /// strictly above <c>Prop</c> (<c>Sort (Succ _)</c>), so any inhabitant of it is not a proof.
     /// </summary>
-    private bool TypeValIsStaticallyNotProp(uint typeVal)
+    internal bool TypeValIsStaticallyNotProp(uint typeVal)
     {
         uint cur = typeVal;
-        int guard = 0;
-        while (guard++ < 32)
+        // Each ForallConst points to its already allocated codomain. The
+        // descent is finite even when the type is a long chain of arrows.
+        while (true)
         {
             ref readonly ValNode n = ref _store.Nodes[cur];
             switch (n.Kind)
@@ -861,7 +861,6 @@ internal sealed partial class ValueChecker
                     return false;
             }
         }
-        return false;
     }
 
     /// <summary>
@@ -894,22 +893,21 @@ internal sealed partial class ValueChecker
         uint slotIdx = ValueStore.Mix((uint)raw) & EnvConstCacheMask;
         ref NotProofSlot s = ref _notProofSlots[slotIdx];
         if (s.Epoch == _envCacheEpoch && s.NameRaw == raw)
-            return s.State == 1 && argCount <= s.MaxArity;
+            return s.MaxArity >= 0 && argCount <= s.MaxArity;
 
-        bool notProof = ComputeConstStaticallyNotProof(c, out short maxArity);
+        bool notProof = ComputeConstStaticallyNotProof(c, out int maxArity);
         s.Epoch = _envCacheEpoch;
         s.NameRaw = raw;
-        s.State = notProof ? (byte)1 : (byte)2;
-        s.MaxArity = maxArity;
+        s.MaxArity = notProof ? maxArity : -1;
         return notProof && argCount <= maxArity;
     }
 
-    private bool ComputeConstStaticallyNotProof(ConstantInfo c, out short maxArity)
+    private bool ComputeConstStaticallyNotProof(ConstantInfo c, out int maxArity)
     {
         maxArity = 0;
         ExprId cur = c.Type;
         int binders = 0;
-        while (_a.Kind(cur) == ExprKind.ForallE && binders < short.MaxValue)
+        while (_a.Kind(cur) == ExprKind.ForallE)
         {
             cur = _a.BindingBody(cur);
             binders++;
@@ -921,7 +919,7 @@ internal sealed partial class ValueChecker
         // a type or proposition (or family thereof), NEVER a proof.
         if (_a.Kind(cur) == ExprKind.Sort)
         {
-            maxArity = (short)binders;
+            maxArity = binders;
             return true;
         }
 
@@ -938,7 +936,7 @@ internal sealed partial class ValueChecker
         }
         if (_a.Kind(retHead) == ExprKind.Const && InductiveFamilyIsType(_a.ConstName(retHead), retArgs))
         {
-            maxArity = (short)binders;
+            maxArity = binders;
             return true;
         }
 

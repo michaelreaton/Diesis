@@ -4780,3 +4780,19 @@ All 278 local Arena exports had matching exit statuses and counts. Each
 profile passed all 1,866 tests with no build warnings. The suppression
 check passed. The same 278 hashes and published Diesis reports still
 matched at Arena revision `24c0fa46`.
+
+### Remove two cutoffs in the proof classifier
+
+The static test for a type above Prop stopped at 32 nondependent arrows.
+The corresponding constant check stopped after 32,767 binders to fit the
+arity in a signed short. The two new tests first failed on 64 arrows and
+32,768 binders respectively. These were missed shortcuts. The kernel
+still had the ordinary proof test available. Following the codomain to
+the end and storing an integer arity in the same space fixed both misses.
+
+On eight workers the preceding build took 1,156,174,945,502 instructions
+on Mathlib. The first run with both limits removed took 1,140,975,234,151
+instructions, 524.77 CPU seconds, 112.33 elapsed seconds and 5,015,952 KiB
+peak RSS. This difference alone is too small to claim a speedup. All 278
+archived results matched and all 1,868 tests passed on each of the three
+profiles. The Release builds and suppression check were clean.

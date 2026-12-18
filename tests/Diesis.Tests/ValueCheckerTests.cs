@@ -38,6 +38,39 @@ public sealed class ValueCheckerTests
     }
 
     [Fact]
+    public void Nonproof_classification_follows_the_entire_constant_function_type()
+    {
+        var f = new Fixture();
+        var vc = new ValueChecker(f.Tc, f.Env, f.Arena, f.Levels);
+        var store = vc.StoreForTesting;
+        uint domain = store.MkSort(LevelArena.Zero);
+        uint type = domain;
+        uint unknown = store.GetOrCreateCanonicalLocal(0, domain);
+        for (int i = 0; i < 64; i++)
+        {
+            type = store.MkForallConst(domain, type);
+            unknown = store.MkForallConst(domain, unknown);
+        }
+        Assert.False(vc.TypeValIsStaticallyNotProp(unknown));
+        Assert.True(vc.TypeValIsStaticallyNotProp(type));
+    }
+
+    [Fact]
+    public void Nonproof_classification_keeps_the_entire_telescope_arity()
+    {
+        var f = new Fixture();
+        NameId name = f.N("large");
+        int arity = short.MaxValue + 1;
+        ExprId type = f.Type0;
+        for (int i = 0; i < arity; i++) type = f.Arrow(f.Prop, type);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, name, [], type, null);
+        var vc = new ValueChecker(f.Tc, f.Env, f.Arena, f.Levels);
+        vc.SetVisibilityForTesting(int.MaxValue);
+        Assert.True(vc.ConstStaticallyNotProof(name, arity));
+        Assert.False(vc.ConstStaticallyNotProof(name, arity + 1));
+    }
+
+    [Fact]
     public void Colliding_deep_reads_compare_both_the_frame_and_the_index()
     {
         var store = new ValueStore();

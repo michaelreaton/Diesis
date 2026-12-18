@@ -878,6 +878,14 @@ stack buffer fills, the general evaluator takes over before any head or
 argument traversal is charged. Other heads retain the general rules, including
 discarding unused lambda arguments. Inference still checks those arguments.
 
+**Excluding proofs.** For a local with a nondependent function type, the
+classifier follows successive codomains to the terminal type. Each codomain
+was allocated before its function node, so the walk terminates. For a
+constant it traverses the full telescope and caches the arity as an integer,
+with −1 for an inconclusive result. The maximum arity is bounded by the
+number of expression nodes. Neither walk requires an independent depth
+limit. An inconclusive result leaves the ordinary proof check in place.
+
 **Looking up bound variables.** An environment node is immutable until the
 store resets. If a lookup would follow at least two links from a push node,
 a small table remembers the result of the full walk. Its address combines
