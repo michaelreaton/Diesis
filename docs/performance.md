@@ -5740,3 +5740,198 @@ gave 28,358,027 arguments, 14,742,194 of 470,853,461 steps (3.1%) and
 185,586 of 171,705,413 ordinary application misses (0.11%). Those
 prefixes accounted for just 248 definition unfoldings. I left out
 the extra table.
+
+### Sharing delayed arguments with ordinary evaluation
+
+At `8e6cc38` I revisited the delayed argument trial. I wanted to
+know whether a single cache entry could serve both ordinary evaluation
+and a request that could wait. [Kefir's evaluator](https://github.com/dmitrykorolev/kefir/blob/ab4ae3149a11333bb8fa207de5956d46c2b79d7e/src/check/environment/kernel/eval.rs)
+uses this approach. I tried storing a pending application in the open
+evaluation cache, using its existing expression, environment and
+universe substitution checks. The first strict read evaluated it and
+saved its result in the pending node. The trial kept these nodes within
+one value store and excluded scratch evaluation and direct calls.
+Argument type checking still ran.
+
+On the first 100,000 declarations, I delayed open applications supplied
+to constant heads in open environments. Of 13,239,094 pending entries,
+2,590,075 never ran. The result depended strongly on the effective
+universe substitution. With an empty substitution just 185,983 of
+4,229,789 went unused (4.4%). With a nonempty one the fraction was
+2,404,092 of 9,009,305 (26.7%). Different pending expressions can
+stand for the same value. The number of attempts to compare arguments
+of a common definition rose from 1,460,683 to 6,197,837. Unfoldings
+rose from 3,056,536 to 4,459,428 and total fuel from 44.53 to 63.28
+million steps. Both runs accepted the prefix.
+
+I then restricted the trial to fully supplied constructors with more
+than one field, on the path for three to 32 arguments under a nonempty
+substitution. I tested three versions.
+
+- **Fields** kept the parameters eager and used the shared pending
+  nodes only for open applications in field positions.
+- **Packed** delayed every argument of an open constructor application
+  in an open environment. It stored the environment and substitution
+  once per constructor and used tagged offsets into the argument pool.
+  Each offset located either the expression to evaluate or its result.
+- **Open parameter** used the first representation, required visible
+  constructor metadata and delayed fields only when a parameter value
+  already made the constructor open. Otherwise, even a closed result
+  could be marked open just because some unrelated binding was open.
+
+On full Mathlib the first version created 14,020,299 pending entries
+and left 8,312,981 unused. The packed version stored 33,203,450
+argument positions across 5,535,181 constructors. Only 11,458,815
+positions were read, with another 7,096,604 reads of those positions.
+Of the 19,268,797 application arguments, 6,711,900 were read.
+
+| Full file, eight workers | Ordinary application evaluations on misses | Reverse application misses | Unfoldings |
+| --- | ---: | ---: | ---: |
+| Reference | 171,660,347 | 83,642,466 | 26,355,153 |
+| Fields | 161,704,965 | 83,634,332 | 26,380,566 |
+| Packed | 157,298,008 | 83,622,371 | 26,380,931 |
+
+The counts came from separate instrumented builds. For timing, each
+pair ran simultaneously on disjoint sets of eight CPUs with a shared
+16 GiB limit and no swap, exchanging even and odd CPUs in the second
+run. Fields used CPUs 16–31 and Packed used 0–15. I ran Open parameter
+first on 16–31 and then on 0–15.
+
+| Trial | Load | Steps, millions | CPU s | Elapsed s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fields | 32.68 | 438.08 → 438.93 | 436.30 → 427.94 | 83.59 → 82.67 | 5,038,444 → 5,078,252 |
+| Fields | 38.29 | 438.34 → 438.89 | 480.74 → 470.87 | 92.21 → 88.72 | 4,980,356 → 4,997,888 |
+| Packed | 37.54 | 438.47 → 439.25 | 462.47 → 462.33 | 87.80 → 87.81 | 4,985,740 → 5,062,444 |
+| Packed | 46.70 | 437.99 → 439.29 | 463.93 → 449.75 | 88.87 → 87.62 | 5,041,248 → 5,118,388 |
+| Open parameter | 46.76 | 438.45 → 438.83 | 418.55 → 400.05 | 81.34 → 80.13 | 4,998,336 → 5,052,088 |
+| Open parameter | 39.96 | 438.36 → 438.64 | 418.66 → 407.66 | 81.13 → 79.91 | 5,018,424 → 5,058,484 |
+| Open parameter | 37.28 | 438.10 → 438.70 | 430.20 → 419.21 | 83.08 → 80.82 | 5,058,980 → 5,025,800 |
+| Open parameter | 38.94 | 438.35 → 438.63 | 413.98 → 439.53 | 81.72 → 84.68 | 5,006,600 → 4,993,960 |
+
+All timed pairs accepted Mathlib. Open parameter also accepted
+con-leche in 17.17 seconds. On CPUs 0–15 the elapsed and CPU time
+differences reversed sign after the swap. Even the largest reduction
+in ordinary application misses (8.4% with Packed) left almost all
+reverse misses in place and increased the step count. I dropped all
+three trials. The small timing differences do not justify teaching
+every consumer of an argument list, including recursor reduction and
+scratch storage, how to handle pending entries. I could not measure
+retired instructions for these trials.
+
+### Passing a window of bound variables
+
+Some applications take consecutive bound variables in the same order
+as their values in the reverse environment. A slice of that environment
+can serve as the argument list, much as a register window can pass
+arguments to a callee. I counted argument positions on full Mathlib
+with eight workers. The last two columns count positions only when
+the entire list has the indicated property. Consecutive indices
+descend in application order. A single variable qualifies.
+
+| Path | Lists | Positions | Bound variables | All variables | Consecutive variables |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Constant head, ordinary evaluation | 158,315,690 | 606,461,396 | 340,948,434 | 185,062,254 | 97,858,697 |
+| Reverse evaluation | 63,244,396 | 219,526,162 | 143,353,009 | 81,305,560 | 41,620,723 |
+| Application inference | 52,424,888 | 183,058,270 | 73,941,394 | 29,328,512 | 12,952,839 |
+
+The counts cover the paths for up to 32 arguments, starting at two
+for reverse evaluation. Reverse evaluation and inference include
+all head kinds. Inference can stop at a cached prefix.
+
+In the reverse evaluator I tried passing the slice directly for
+constant heads, checking bounds and order and preserving the traversal
+charge. The 19.0% in the last column for that evaluator is an upper
+bound on eligible positions before checking the head. On the first
+100,000 declarations, eight workers exchanged even and odd CPUs in
+16–31 as above. At loads 37.26 and 39.07, elapsed seconds went from
+15.30 to 15.95 and from 15.52 to 15.46. CPU seconds went from 59.84
+to 60.31 and from 61.79 to 61.62. Both pairs accepted the prefix.
+I dropped the extra scan.
+
+### How often closures capture the same bindings
+
+[Lean.jl](https://github.com/tani/Lean.jl/blob/3b04e6eb00129ae84e9868561b979ae11b3081d8/src/evaluate.jl#L227)
+remembers the result of trimming a linked environment, including
+each suffix. I counted repeated pairs of environment id and variable
+mask in `TrimEnvByMask`, clearing the sets with the store epoch.
+For the suffix count I advanced one link at a time, stopping at a
+frame. I counted only the first repeated suffix of each request,
+including an exact repeat at the start.
+
+On full Mathlib, 13,676,399 of 47,115,602 requests repeated exactly.
+They covered 97,667,161 of 322,982,463 binding positions. Allowing
+suffix matches raised those figures to 31,650,673 requests and
+181,923,365 positions. Summing elapsed intervals around the original
+trim operation across eight workers gave 13.00 seconds. That includes
+clock overhead and descheduling, and the preceding probe can warm the
+data. The instrumented run took 93.11 seconds elapsed and 496.96 CPU
+seconds. I left out the extra table. A suffix hit would still have to
+combine the saved bindings with the prefix in our flat frames.
+
+### Do the two evaluators reconstruct the same applications?
+
+I added a process-wide observation table with 2²⁵ slots, replacing
+on collision. The key was a 64-bit digest of the expression id,
+the effective universe substitution and the values of the variables
+used by that expression. I hashed values as in the conversion
+experiment above. I sampled misses with narrow variable masks,
+excluding scratch and direct checks. The ordinary and reverse
+evaluators both continued to compute their answers. I compared a
+digest of each result with the one recorded for the same key.
+
+On full Mathlib with eight workers I sampled 167,578,568 ordinary
+and 83,556,576 reverse misses. There were 115,881,138 matching keys,
+including nested matches. All matched the earlier result digest.
+To estimate the work under them, I counted the outermost match on
+each call path and included the miss itself. A session ends when a
+value store resets. Different sessions include different workers.
+
+| Previous and current sessions | Outermost matches | Ordinary misses covered | Reverse misses covered | Checker steps covered |
+| --- | ---: | ---: | ---: | ---: |
+| Same | 27,983,244 | 11,992,696 | 40,556,001 | 1,046,663 |
+| Different | 30,219,195 | 53,551,510 | 15,196,319 | 4,463,618 |
+
+That covers 47.5% of 255,254,775 application misses but only 1.26%
+of 438,153,892 checker steps. Many evaluations charge traversal
+separately. Neither measure predicts the retired instruction count.
+A digest match cannot establish equality. Sharing across sessions
+would also need a way to validate scope and visibility and to represent
+results whose original store has been reused. I kept this table
+strictly diagnostic.
+
+Within one session the largest group was a reverse evaluation
+repeating another reverse evaluation. Those outer matches covered
+38,907,253 reverse misses. I tested a direct-mapped table per store
+that handled the entire narrow variable mask. The key included the
+store epoch, expression id, effective substitution id and every
+referenced argument value in mask order. Indexing by the expression,
+substitution and first used value left the full comparison for hits.
+
+The instrumented trial accepted full Mathlib. It had 23,105,416 hits
+and cut reverse application misses from 83,642,466 to 43,527,566
+(48.0%), including nested calls avoided. Ordinary misses went from
+171,660,347 to 171,535,285. Of the hits, 22,973,832 needed at most
+12 captured values. I also tried fitting each entry into 64 bytes
+by keeping four words for the key metadata and result, and twelve
+for captures. Larger sets of captures took the existing path.
+
+For timing I removed the counters. Each pair shared 16 GiB with no
+swap and ran eight workers per side, exchanging even and odd CPUs
+on the second run. The 144-byte entries used CPUs 16–31 and the
+64-byte entries used 0–15. The full-file trials overlapped on
+different CPUs.
+
+| Entry and input | Load | Steps, millions | CPU s | Elapsed s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 144 B, 100k | 65.14 | 44.49 → 44.48 | 71.82 → 72.63 | 20.28 → 21.09 | 1,125,512 → 1,143,344 |
+| 144 B, 100k | 69.89 | 44.52 → 44.57 | 74.12 → 69.45 | 19.98 → 19.48 | 1,128,956 → 1,151,112 |
+| 144 B, full | 72.44 | 437.81 → 437.81 | 517.49 → 518.95 | 111.78 → 115.86 | 4,973,620 → 5,018,140 |
+| 144 B, full | 78.91 | 437.90 → 438.01 | 529.21 → 513.70 | 111.24 → 110.22 | 4,998,648 → 5,005,472 |
+| 64 B, full | 71.04 | 437.95 → 437.93 | 541.76 → 544.75 | 119.50 → 120.46 | 5,020,964 → 4,959,172 |
+| 64 B, full | 88.15 | 438.05 → 437.97 | 530.69 → 518.92 | 113.56 → 111.36 | 5,038,772 → 4,969,336 |
+
+Every pair accepted its input. For each table layout the CPU and
+elapsed differences changed sign when the CPUs were exchanged.
+I left out both versions. The reduction in reverse misses alone
+does not establish an instruction saving. Hardware counters were
+unavailable for these comparisons.
