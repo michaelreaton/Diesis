@@ -365,6 +365,9 @@ public abstract class SameDefinitionArgumentsTestsBase(ValueKernelClassGuard gua
 
     [Fact]
     public void A_comparison_given_up_does_not_stop_lazy_unfolding_comparing_the_same_arguments()
+        => DriverStack.Run(CheckLazyUnfolding);
+
+    private void CheckLazyUnfolding()
     {
         var f = NewFixture();
 

@@ -1089,6 +1089,9 @@ public sealed class ValueCheckerTests
     [InlineData(true)]
     [InlineData(false)]
     public void Closed_bool_true_reflection_rolls_back_scratch_and_honors_ceilings(bool useClosedBoolMachine)
+        => DriverStack.Run(() => CheckBoolReflection(useClosedBoolMachine));
+
+    private static void CheckBoolReflection(bool useClosedBoolMachine)
     {
         var f = new Fixture();
         f.Tc.UseClosedBoolMachine = useClosedBoolMachine;
