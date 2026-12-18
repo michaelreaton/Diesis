@@ -8,10 +8,10 @@ type itself, and reports whether it accepts the file, rejects it, or could not d
 ## Lean Kernel Arena benchmarks
 
 **Diesis was the fastest C# checker on full Mathlib** in the
-[Lean Kernel Arena](https://arena.lean-lang.org/) on 18 December 2026.
+[Lean Kernel Arena](https://arena.lean-lang.org/) at 17:53 UTC on 18 December 2026.
 It finished in **40.45 seconds**, compared with **383.33 seconds** for Tenet,
 the other C# entry, and **2,441.80 seconds** for Lean's own kernel.
-Diesis placed **11th of 49** overall. The Arena ranks performance by retired
+Diesis placed **12th of 49** overall. The Arena ranks performance by retired
 instructions on Mathlib.
 
 | Checker | Elapsed | CPU time | Retired instructions | Peak RSS |
@@ -28,8 +28,8 @@ All three got all 248 required verdicts right. Diesis and Tenet finished
 all 30 corner cases, where either verdict is allowed. Lean finished 28.
 
 The [published results](https://arena.lean-lang.org/results.json) at
-[Arena revision `24c0fa46`](https://github.com/leanprover/lean-kernel-arena/commit/24c0fa46b93c50d14797d18275ef15b8c169d31d)
-use the same [Mathlib export](https://github.com/leanprover/lean-kernel-arena/blob/24c0fa46b93c50d14797d18275ef15b8c169d31d/tests/mathlib.yaml)
+[Arena revision `c0f29fcd`](https://github.com/leanprover/lean-kernel-arena/commit/c0f29fcd45ee4b79eb045647bad2058aa804d046)
+use the same [Mathlib export](https://github.com/leanprover/lean-kernel-arena/blob/c0f29fcd45ee4b79eb045647bad2058aa804d046/tests/mathlib.yaml)
 for all three checkers. Lean 4.36.0 and `lean4export` 3.1.0 produced the file.
 They measure Diesis `79909545` and Tenet `50464880`. Smaller inputs can
 favor other checkers. See [measured results](#measured-results) for the
@@ -187,7 +187,7 @@ cases in the normal run; the two also agreed on every case at 20 times that size
 
 **Lean Kernel Arena tests.** The [Arena](https://arena.lean-lang.org/) publishes a verdict
 per checker and test. These seven rows use its [18 December 2026 results](https://arena.lean-lang.org/results.json)
-at Arena revision `24c0fa46`. Of 278 tests, 98 require rejection, 150 require acceptance and
+at Arena revision `c0f29fcd`. Of 278 tests, 98 require rejection, 150 require acceptance and
 30 allow either verdict.
 
 | Checker | Correct | Wrong | Declined | Timed out | Tests where either answer is right |
