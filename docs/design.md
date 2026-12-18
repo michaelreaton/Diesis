@@ -1031,7 +1031,8 @@ short by one.
    `_notProofSlots`, `_proofArgMaskSlots`) are pure bounded caches whose eviction only costs time
    and never alters a verdict (`ValueCheckerTests.Overflowing_session_budget_uparam_table_and_direct_mapped_caches_preserves_verdicts`).
    `SessionValueBudget` is derived from `RunTerms / 8` on one thread and `ForkRunTerms / 8` on
-   worker forks (total across workers invariant to thread count); growable `ValueStore` pools start
+   worker forks. By default each value worker can retain the same number of values as a
+   sequential checker. The shared input stays in one arena. Growable `ValueStore` pools start
    below the 85 KiB LOH threshold, trim independently back to SOH sizes after spikes (triggering
    one-shot LOH compaction immediately in `ResetSession` when a declaration spike releases 32 MiB
    or more of large arrays, or on the next natural Gen2 GC otherwise), and trim eagerly on budget
@@ -1336,7 +1337,7 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 | Process memory | none | `--memory-limit` or `DIESIS_MEMORY_LIMIT_BYTES` | Exit 75, no verdict | Caller's choice |
 | Declarations processed | all | `DIESIS_LIMIT` | The rest are "not reached": declined | Diagnostic |
 | Memo entries per cache | 4,000,000 | `DIESIS_CACHE` | Cache emptied and refilled. No effect on answers | Memory policy, not a limit on checking |
-| Value-store session retention budget | `RunTerms / 8` (1 thread: 131,072 when `DIESIS_RUN_TERMS=1048576`) / `ForkRunTerms / 8` (worker fork: 16,384 when `ForkRunTerms=131072`) | derived from `DIESIS_RUN_TERMS` (or `ValueSessionBudget` property) | Between declarations, clears the value slots, advances epochs and trims oversized growable arrays back to SOH sizes. Never triggers a kernel switch or interrupts checking; no effect on answers | Memory / L3-cache policy derived from `DIESIS_RUN_TERMS`, not a limit on checking; tested with `ValueSessionBudget = 1` |
+| Value-store session retention budget | 131,072 per value worker, including a sequential run | `DIESIS_RUN_TERMS`, `DIESIS_FORK_RUN_TERMS` or the `ValueSessionBudget` property (section 11) | Between declarations, clears the value slots, advances epochs and trims oversized growable arrays back to SOH sizes. Never triggers a kernel switch or interrupts checking; no effect on answers | Memory / L3-cache policy derived from `DIESIS_RUN_TERMS`, not a limit on checking; tested with `ValueSessionBudget = 1` |
 | Steps a declaration spends comparing arguments ahead of Lean's order of rules without finding them equal | 131,072 | `DIESIS_EARLY_ARGUMENT_STEPS` | The comparison is given up and the declaration goes on in Lean's order alone | Not a limit on checking: it chooses between two routes to an answer (section 3). A measured value, not a rule's |
 | Terms a run of declarations keeps for its next declaration | 1,048,576 | `DIESIS_RUN_TERMS` | The run ends: memos emptied, arena rolled back, and the next declaration starts a new run. No effect on answers | Memory policy, not a limit on checking. A measured value: 65,536, 1,048,576, 16,777,216 and no bound side by side in [performance](performance.md) |
 | Reference checker steps | none | `ResetFuel(n)` | Counted separately in the cross-check | Caller's choice |
@@ -1740,8 +1741,13 @@ concurrently by worker threads into per-chunk record buffers containing only par
 byte slices (touching no shared tables) and applied in strict file order by the owning thread via
 ordered completion handoff, preserving identical arena contents, error codes, and line numbers.
 
-**Runs on worker forks.** Within a round, when `ForkRunTerms > 0` (the driver sets it via
-`DIESIS_FORK_RUN_TERMS`, defaulting to `RunTerms / jobs`), a worker fork keeps its scratch
+**Runs on worker forks.** The value kernel defaults to the same session size on every
+worker as on one thread. This increases the amount of private memory workers can retain.
+The term kernel divides the default term budget among workers. An explicit
+`DIESIS_RUN_TERMS` still divides that budget among workers in either kernel, and
+`DIESIS_FORK_RUN_TERMS` still overrides the per-worker setting.
+
+Within a round, when `ForkRunTerms > 0`, a worker fork keeps its scratch
 terms and term memos across consecutive accepted declarations on the same fork, just as the
 single-threaded checker does for runs of `AddDeclaration` (section 2), under four invariants:
 
@@ -1761,9 +1767,18 @@ single-threaded checker does for runs of `AddDeclaration` (section 2), under fou
    block before the round ends and the shared arena and environment are thawed, and `TakeStorageOf`
    closes and clears any spent fork before reusing its empty containers.
 
-Large rounds distribute declarations to workers in bounded contiguous chunks (`DIESIS_FORK_CHUNK`,
-tapering down toward 1 near the end of a round) so each worker receives local sequences of
-adjacent declarations from the file rather than strided singletons.
+Each worker claims a consecutive range, taking a quarter of its share of the remaining
+declarations, rounded down with a minimum of one. The term kernel limits a claim to 16 by
+default. `DIESIS_FORK_CHUNK` sets an explicit maximum for either kernel. A large range lets
+the value kernel reuse checked types across adjacent declarations.
+
+`CheckExport.TryClaimRange` advances the shared index from the observed start to the
+exclusive end with a single compare-and-exchange. A worker that loses the race recomputes
+both endpoints. Because every successful claim advances by at least one and at most the
+remaining count, ranges cover the round without overlap or integer wrap. Cancellation can
+leave a range unfinished only when the parallel result is discarded. The driver waits for
+all workers before confirming the round or replaying the file on one thread. Each worker
+still visits its declarations in order and alone owns its caches.
 
 The first thread checks a small round with the checker that admits. That checker has the whole
 environment in view and keeps types and equalities from one admission to the next; for a

@@ -4366,3 +4366,119 @@ checked, four axioms and no failures. Hardware instruction counts were unavailab
 The new reduction tests failed on the previous code with both checkers, for majors
 in both `Prop` and `Type`. The full suite passed, including the tests for rejected
 projections and for proof fields used by a branch.
+
+
+## 18 December 2026 — work shared by consecutive declarations
+
+The [Arena results](https://arena.lean-lang.org/results.json) at revision
+[`62ad0696`](https://github.com/leanprover/lean-kernel-arena/commit/62ad06967bb0ce352b2797d59c81f16b7057e462)
+put Diesis `7990954` at 1,329,833,224,625 instructions on Mathlib. The first entry,
+`lean-jl`, used 292,585,874,888. The Arena divides by six billion instructions per
+second to rank checkers with the same correctness scores. Elapsed time rewards
+parallelism more directly. All measurements below are local.
+
+On the first 100,000 declarations, the submitted build spent 7.5 of 86.2 sampled
+seconds reading on one CPU. Of the checking samples, 9.9% were in `EvalApp` itself,
+8.5% in `InferApp` and 7.8% in `Eval`. These include inlined callees. On `408e1ec`,
+one worker checked that prefix in 139.6 billion instructions, eight in 172.1 and
+175.3 billion. The single worker started 210 value sessions. Eight started 2,396 in
+the first run. Each reset discards session-local results.
+
+The value driver now gives each worker the same default retention budget as the
+sequential run and lets it claim a quarter of its share of the remaining work,
+down to a single declaration. Previously it divided the budget by the worker
+count and capped claims at 16. See [the scheduling invariants](design.md#11-checking-on-several-threads)
+for the explicit overrides, cancellation and cache lifetime. The change trades
+more private cache capacity for fewer repeated checks. No cache crosses workers.
+
+### Full Mathlib
+
+I ran the three Release builds consecutively on CPUs 0–7 with eight workers,
+counting retired instructions with `perf stat -e instructions` on the entire
+command, including the reader and runtime. The input's SHA-256 was
+`f749dfd084fc0727d107c7aaded7d492cebfc0b517cfaa7337d8a7578a6c0dec`.
+These are separate observations from the official Arena run.
+
+| Build | Instructions | CPU s | Wall s | Peak RSS, GiB |
+| --- | ---: | ---: | ---: | ---: |
+| Submitted source `7990954` | 1,347,762,659,636 | 495.75 | 98.50 | 5.01 |
+| Base `408e1ec` | 1,348,205,875,932 | 592.94 | 103.12 | 5.08 |
+| Longer runs on value workers | 1,246,902,744,786 | 521.91 | 97.78 | 4.88 |
+
+The change saved 7.5% of the base instructions. Fuel fell from 515,462,397
+to 470,861,197 and runs of declarations from 16,934 to 4,480. Counts vary
+with scheduling. Setting just the two environment overrides on the base
+(`DIESIS_FORK_CHUNK=2147483647 DIESIS_FORK_RUN_TERMS=1048576`) gave
+1,264,559,361,960 instructions with the old range allocator. Neither result
+approaches first place.
+
+I timed the base and new builds separately from the instruction runs, starting
+them together on disjoint sets of eight physical cores on one NUMA node. The
+second pair swapped the even and odd cores in 16–31.
+
+| Pair | Load at start | Wall s, base → new | CPU s, base → new | Peak RSS, GiB, base → new |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 58.57 | 109.94 → 107.38 | 573.58 → 558.96 | 5.24 → 4.80 |
+| 2 | 63.50 | 97.11 → 94.81 | 539.94 → 506.01 | 5.10 → 4.78 |
+
+Both pairs finished about 2.3% sooner. The spread between repeats was larger
+than this, so the reason for keeping the change is instruction count. The
+larger per-worker allowance can raise memory use on other inputs.
+
+### Where the remaining instructions go
+
+With four workers on the same eight CPUs, the new build used 1,237,293,138,777
+instructions in 128.29 seconds (454.21 CPU seconds, 4.64 GiB peak RSS).
+That is less than 1% below the eight-worker instruction count.
+
+A separate program called `ExportReader.ReadFile` on the same input with the
+value driver's reader options and exited after reading 721,845 declarations
+and 107,037,712 terms. It issued no proof verdict. With seven decoders and one
+owner it used 142,337,807,041 instructions in 17.34 seconds. With one reader
+it used 117,763,788,963 in 22.40 seconds. These include process startup and
+are estimates of the cost inside the full run. Even subtracting the whole
+parallel read leaves about 1.10 trillion instructions for the rest of the run.
+
+### Verification
+
+All 278 archived Arena exports matched the SHA-256 sums in Arena revision
+`62ad0696`. On eight workers, exits, verdicts and the counts for declarations,
+recursors, structures and built-ins matched both the archived and published
+reports for all 270 small inputs and eight libraries.
+The 30 corner cases all completed. With a 16 GiB cgroup limit and swap disabled,
+the eight libraries peaked at 4.8 GiB. Mathlib checked 714,712 declarations
+with four axioms and zero failures. Init checked 57,938 with 604 recursors
+matching exactly, three by definitional equality and all 24 built-ins validated.
+
+All three Lean profiles built in Release with warnings treated as errors and
+passed all 1,847 tests each. The new tests cover competing range claims,
+the last claim near `int.MaxValue` and single-threaded replay on a bad
+declaration inside a large round or at its end. A mutation leaving the
+last declaration unclaimed failed all four range tests.
+
+### Experiments left out
+
+- Removing the 16-declaration maximum alone took 174.5 billion instructions
+  on the prefix. Setting the per-worker term budget to 524,288 alone took
+  178.4 billion. The full default budget with uncapped claims took 163.4
+  billion, so I tested that combination on all of Mathlib.
+- I tried stopping inference at shared partial applications, as in
+  [Lean.jl](https://github.com/tani/Lean.jl/blob/3b04e6eb00129ae84e9868561b979ae11b3081d8/src/infer.jl#L153).
+  In a four-worker prefix pair the prototype increased fuel from 50.94 to 56.51
+  million steps and elapsed time from 21.57 to 23.43 seconds.
+- With eight workers, filtering open-expression cache lookups by expression id
+  took 171.0 billion instructions. Moving the filters before the calls and
+  filtering evaluation too took 169.5 billion. Checking the last environment
+  first with a bit mask for earlier environments took 179.1 billion. Splitting
+  the application dispatch and moving its stack check to misses took 191.0
+  billion. I found no reliable win across the paired and reversed CPU timings.
+- Reading up to eight decimal digits in one word took 172.1 billion instructions.
+  Combining it with sequential decoding took 178.2 billion. The same combination
+  with the new worker settings took 158.6 billion. I kept parallel loading for its
+  lower elapsed time on the full file in the reader experiment.
+- On the same prefix, NativeAOT optimized for speed took 161.8 billion, disabling
+  tiered compilation took 163.2 billion, disabling tiered PGO took 168.2 billion
+  and workstation GC took 175.3 billion. Short runs include startup costs.
+  With the new worker settings, disabling tiering looked promising on the prefix
+  (151.6 versus 163.4 billion) but cost 1,342 versus 1,265 billion on full Mathlib.
+  The release configuration is unchanged.

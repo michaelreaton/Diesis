@@ -531,11 +531,9 @@ public static class CheckExport
     /// </summary>
     internal const int DefaultRunTerms = 1 << 20;
 
-    /// <summary>
-    /// Maximum contiguous declarations one worker claims at a time from a large parallel round,
-    /// unless <c>DIESIS_FORK_CHUNK</c> says otherwise. Measured beside 1, 8, 16, 32 and 64.
-    /// </summary>
-    internal const int DefaultForkChunk = 16;
+    // The term kernel retains its measured chunk size. Value workers can share
+    // the checked types of adjacent declarations over much longer runs.
+    private const int TermKernelForkChunk = 16;
 
     /// <summary>
     /// Reads the numeric switches: <c>DIESIS_FUEL</c>, <c>DIESIS_WORK</c>, <c>DIESIS_CACHE</c>,
@@ -900,6 +898,28 @@ public static class CheckExport
         public RoundThreads? Threads;
     }
 
+    // Reserve a contiguous range from the current remainder. Take a quarter of a
+    // worker's share, tapering to single declarations at the tail. A stale estimate
+    // must be retried: adding it after another claim could overshoot even Int32.MaxValue.
+    internal static bool TryClaimRange(
+        ref int next, int count, int jobs, int maxChunk, out int start, out int end)
+    {
+        do
+        {
+            start = System.Threading.Volatile.Read(ref next);
+            int remaining = count - start;
+            if (remaining == 0)
+            {
+                end = start;
+                return false;
+            }
+            int take = Math.Clamp(remaining / jobs / 4, 1, maxChunk);
+            end = start + take;
+        }
+        while (System.Threading.Interlocked.CompareExchange(ref next, end, start) != start);
+        return true;
+    }
+
     /// <summary>
     /// Checks one round of scheduled declarations, each on one of the run's threads. True
     /// when every check passed; false when one did not or could not be finished, in which
@@ -964,15 +984,9 @@ public static class CheckExport
                     arenas[worker] = arena;
                     forks[worker] = fork;
 
-                    while (!cancellation.Requested)
+                    while (!cancellation.Requested
+                        && TryClaimRange(ref next, round.Count, jobs, maxChunk, out int start, out int end))
                     {
-                        int remaining = round.Count - System.Threading.Volatile.Read(ref next);
-                        if (remaining <= 0) break;
-                        int take = maxChunk <= 1 ? 1 : Math.Clamp(remaining / (jobs * 4), 1, maxChunk);
-                        int start = System.Threading.Interlocked.Add(ref next, take) - take;
-                        if (start >= round.Count) break;
-                        int end = Math.Min(start + take, round.Count);
-
                         for (int i = start; i < end && !cancellation.Requested; i++)
                         {
                             ConstantInfo info = round[i];
@@ -1202,12 +1216,14 @@ public static class CheckExport
             Console.WriteLine($"  polymorphic instance cache threshold set to {polyCacheValue:N0} (DIESIS_POLY_CACHE)");
         }
 
-        int forkChunk = DefaultForkChunk;
+        int forkChunk = useValueChecker ? int.MaxValue : TermKernelForkChunk;
         if (jobs > 1)
         {
+            // Give each value worker the sequential session by default. Preserve
+            // the division of a caller-specified aggregate budget across workers.
             tc.ForkRunTerms = limits.ForkRunTerms is long forkRunValue
                 ? (int)forkRunValue
-                : tc.RunTerms / jobs;
+                : useValueChecker && limits.RunTerms is null ? DefaultRunTerms : tc.RunTerms / jobs;
             if (limits.ForkRunTerms is long explicitForkRun)
             {
                 Console.WriteLine(explicitForkRun == 0

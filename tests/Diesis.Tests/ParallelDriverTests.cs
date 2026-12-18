@@ -128,6 +128,29 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
     }
 
     [Theory]
+    [InlineData(17)]
+    [InlineData(1024)]
+    public void A_bad_declaration_in_a_large_round_forces_sequential_replay(int bad)
+    {
+        var lines = new List<string>(Prefix);
+        for (int i = 0; i <= 1024; i++)
+        {
+            int name = i + 5;
+            lines.Add($$$"""{"in":{{{name}}},"str":{"pre":0,"str":"d{{{i}}}"}}""");
+            int value = i == bad ? 1 : 2; // A : Type is not an inhabitant of A.
+            lines.Add($$$"""{"def":{"all":[{{{name}}}],"hints":"abbrev","levelParams":[],"name":{{{name}}},"safety":"safe","type":1,"value":{{{value}}} }}""");
+        }
+        string path = WriteExport("large-round.ndjson", [.. lines]);
+        (int single, string reference, _) = Run("--check-export", path);
+        (int exit, string output, _) = Run("--check-export", path, "--jobs", "4");
+
+        Assert.Equal(1, single);
+        Assert.Contains("VERDICT   rejected: 1 declaration(s) are not valid", reference, StringComparison.Ordinal);
+        Assert.Equal(single, exit);
+        Assert.Equal(Results(reference), Results(AfterTheSecondStart(output)));
+    }
+
+    [Theory]
     [InlineData(2)]
     [InlineData(3)]
     [InlineData(8)]
