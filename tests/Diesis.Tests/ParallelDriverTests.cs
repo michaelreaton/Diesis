@@ -20,8 +20,7 @@ namespace Diesis.Tests;
 /// </remarks>
 public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : DualKernelTestBase(guard)
 {
-    private const string Header =
-        """{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"abc","version":"4.36.0"}}}""";
+    private static string Header => ProfileFixtures.Header;
 
     private const string Again = "Checking again on one thread.";
 

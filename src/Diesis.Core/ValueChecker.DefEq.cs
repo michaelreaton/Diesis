@@ -84,6 +84,12 @@ internal sealed partial class ValueChecker
             }
         }
 
+        if (LeanProfile.EarlyProofIrrelevance)
+        {
+            Verdict early = IsDefEqProofIrrelevant(t, s);
+            if (early != Verdict.Unknown) return early == Verdict.Equal;
+        }
+
         uint tn = WhnfCore(t, cheapProj: true);
         uint sn = WhnfCore(s, cheapProj: true);
 
@@ -93,8 +99,11 @@ internal sealed partial class ValueChecker
             if (quick != Verdict.Unknown) return quick == Verdict.Equal;
         }
 
-        Verdict irrelevant = IsDefEqProofIrrelevant(tn, sn);
-        if (irrelevant != Verdict.Unknown) return irrelevant == Verdict.Equal;
+        if (!LeanProfile.EarlyProofIrrelevance)
+        {
+            Verdict irrelevant = IsDefEqProofIrrelevant(tn, sn);
+            if (irrelevant != Verdict.Unknown) return irrelevant == Verdict.Equal;
+        }
 
         Verdict lazy = LazyDeltaReduction(ref tn, ref sn);
         if (lazy != Verdict.Unknown) return lazy == Verdict.Equal;
@@ -752,16 +761,42 @@ internal sealed partial class ValueChecker
         if (nh.Kind != ValKind.NeuConst) return false;
 
         ConstructorMeta? meta = FindVisibleConstructor(new NameId((int)nh.A));
-        if (meta is null || (uint)spineLen != meta.NumParams + meta.NumFields) return false;
+        if (meta is null) return false;
+        uint arity = meta.NumParams + meta.NumFields;
+        if (spineLen > arity || (spineLen < arity && !LeanProfile.PartialStructureEta)) return false;
         if (!TryVisibleEtaStructureConstructor(meta.InductiveName, out NameId sole) || sole != meta.Name)
             return false;
 
+        uint type;
         try
         {
-            if (!IsDefEq(TypeOf(t), TypeOf(s))) return false;
+            uint otherType = TypeOf(t);
+            type = TypeOf(s);
+            if (!IsDefEq(otherType, type)) return false;
         }
         catch (TypeCheckException) { return false; }
 
+        if (spineLen == arity) return FieldsEqual(t, spineStart, meta);
+
+        uint savedDepth = _depth;
+        try
+        {
+            // Each missing parameter or field gets one shared local, as in TypeChecker.
+            for (; spineLen < arity; spineLen++)
+            {
+                if (!IsForallKind(_store.Nodes[type].Kind)) return false;
+                uint local = _store.GetOrCreateCanonicalLocal(_depth++, ForallDomain(type));
+                t = Apply1(t, local);
+                s = Apply1(s, local);
+                type = InstForall(type, local);
+            }
+            return FieldsEqual(t, (int)_store.Nodes[s].B, meta);
+        }
+        finally { _depth = savedDepth; }
+    }
+
+    private bool FieldsEqual(uint t, int spineStart, ConstructorMeta meta)
+    {
         for (uint i = 0; i < meta.NumFields; i++)
         {
             uint proj = _store.MkProj(meta.InductiveName, i, t);

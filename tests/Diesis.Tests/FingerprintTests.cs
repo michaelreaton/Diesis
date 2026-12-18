@@ -206,8 +206,7 @@ public abstract class FingerprintTestsBase : IDisposable
 
     // ---- literals: constants the kernel consults by name --------------------------------------
 
-    private const string Header =
-        """{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"abc","version":"4.36.0"}}}""";
+    private static string Header => ProfileFixtures.Header;
 
     /// <summary>
     /// <c>String : Type</c>, then <c>String.ofList</c> with the given type (or not at all, or

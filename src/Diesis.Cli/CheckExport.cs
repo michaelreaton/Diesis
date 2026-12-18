@@ -1111,6 +1111,7 @@ public static class CheckExport
                 new ExportReaderOptions
                 {
                     ResourceBudget = resourceBudget,
+                    RequireMatchingToolchain = true,
                     RequireSequentialIndices = false,
                     TermTableSlots = TermTableSlotsForTesting,
 
@@ -1134,7 +1135,7 @@ public static class CheckExport
         swRead.Stop();
 
         Console.WriteLine($"  exporter {file.Metadata.ExporterName} {file.Metadata.ExporterVersion}, " +
-                          $"format {file.Metadata.FormatVersion}, lean {file.Metadata.LeanVersion}");
+                          $"format {file.Metadata.FormatVersion}, lean {file.Metadata.LeanVersion}, kernel {LeanProfile.Version}");
         Console.WriteLine($"  {file.Declarations.Count:N0} declarations, {file.Exprs.Count:N0} terms, " +
                           $"{file.Names.Count:N0} names, {file.Levels.Count:N0} levels in {swRead.Elapsed.TotalSeconds:F1}s");
         Console.WriteLine();

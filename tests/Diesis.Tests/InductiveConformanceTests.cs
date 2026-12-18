@@ -74,6 +74,25 @@ public abstract class InductiveConformanceTestsBase(ValueKernelClassGuard guard)
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_loose_index_is_rejected_before_processing_an_inductive_family(bool inConstructor)
+    {
+        var f = NewFixture();
+        NameId name = f.N("Box"), mk = f.Sub("Box", "mk"), rec = f.Sub("Box", "rec");
+        var invalid = new InductiveDecl(name, [], inConstructor ? f.Type0 : f.V(0), 0, 0,
+            [new ConstructorDecl(mk, inConstructor ? f.Arrow(f.V(0), f.C(name)) : f.C(name))]);
+        var error = Assert.Throws<TypeCheckException>(() => f.Tc.AddInductive(invalid, rec));
+        Assert.Contains(inConstructor ? "Loose bound variable in a constructor" : "Loose bound variable in an inductive",
+            error.Message, StringComparison.Ordinal);
+
+        // The failed attempt did not leave a name behind. A bound index is legal.
+        f.Tc.AddInductive(new InductiveDecl(name, [], f.Type1, 0, 0,
+            [new ConstructorDecl(mk, f.Pi("A", f.Type0, f.Arrow(f.V(0), f.C(name))))]), rec);
+        Assert.Equal(f.Type1, f.Tc.Infer(f.C(name)));
+    }
+
     // ---- check_inductive_types: the type is read modulo weak head normal form ---------
 
     /// <summary>

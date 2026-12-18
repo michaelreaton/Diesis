@@ -527,9 +527,26 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         if (_a.Kind(head) != ExprKind.Const) return false;
 
         ConstructorMeta? meta = _meta.FindConstructor(_a.ConstName(head));
-        if (meta is null || args.Count != meta.NumParams + meta.NumFields) return false;
+        if (meta is null || args.Count > meta.NumParams + meta.NumFields) return false;
         if (!_meta.TryEtaStructureConstructor(meta.InductiveName, out NameId sole) || sole != meta.Name)
             return false;
+
+        if (args.Count < meta.NumParams + meta.NumFields)
+        {
+            if (!LeanProfile.PartialStructureEta) return false;
+            ExprId type;
+            try
+            {
+                type = Whnf(Infer(other));
+                if (_a.Kind(type) != ExprKind.ForallE || !IsDefEq(Infer(ctorApp), type)) return false;
+            }
+            catch (TypeCheckException) { return false; }
+
+            // Compare at one more argument by ordinary function eta, repeating until full.
+            expanded = _a.Lam(_a.BinderName(type), _a.BindingDomain(type),
+                _a.App(Subst.Lift(_a, other, 1), _a.BVar(0)), _a.Binder(type));
+            return true;
+        }
 
         (ExprId otherHead, List<ExprId> _) = Spine(other);
         if (_a.Kind(otherHead) == ExprKind.Const && _a.ConstName(otherHead) == meta.Name) return false;

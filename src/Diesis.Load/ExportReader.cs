@@ -35,6 +35,9 @@ public sealed class ExportReaderOptions
     /// <summary>Rejects a format version this reader was not written against.</summary>
     public bool RequireKnownFormatVersion { get; init; } = true;
 
+    /// <summary>Require the checker build's inputs. Format-only readers can inspect other toolchains.</summary>
+    public bool RequireMatchingToolchain { get; init; }
+
     /// <summary>Rejects declarations the exporter marked unsafe.</summary>
     public bool RejectUnsafe { get; init; } = true;
 
@@ -1997,6 +2000,9 @@ public sealed class ExportReader
 
     private void ReadMeta(ref Utf8JsonReader r)
     {
+        if (_line != 1 || _metadata is not null)
+            throw Error(ExportErrorCode.BadHeader, "Expected a single meta record on the first line.");
+
         string exporterName = "", exporterVersion = "", formatVersion = "", leanVersion = "", githash = "";
 
         while (NextProperty(ref r, out string prop))
@@ -2005,13 +2011,16 @@ public sealed class ExportReader
             {
                 case "meta":
                     ExpectStartObject(ref r);
-                    while (NextProperty(ref r, out string inner))
+                    var groups = new HashSet<string>(StringComparer.Ordinal);
+                    var fields = new HashSet<string>(StringComparer.Ordinal);
+                    while (NextHeaderProperty(ref r, groups, out string inner))
                     {
+                        fields.Clear();
                         switch (inner)
                         {
                             case "exporter":
                                 ExpectStartObject(ref r);
-                                while (NextProperty(ref r, out string e))
+                                while (NextHeaderProperty(ref r, fields, out string e))
                                 {
                                     if (e == "name") exporterName = ReadString(ref r);
                                     else if (e == "version") exporterVersion = ReadString(ref r);
@@ -2020,7 +2029,7 @@ public sealed class ExportReader
                                 break;
                             case "format":
                                 ExpectStartObject(ref r);
-                                while (NextProperty(ref r, out string f))
+                                while (NextHeaderProperty(ref r, fields, out string f))
                                 {
                                     if (f == "version") formatVersion = ReadString(ref r);
                                     else SkipValue(ref r);
@@ -2028,7 +2037,7 @@ public sealed class ExportReader
                                 break;
                             case "lean":
                                 ExpectStartObject(ref r);
-                                while (NextProperty(ref r, out string l))
+                                while (NextHeaderProperty(ref r, fields, out string l))
                                 {
                                     if (l == "version") leanVersion = ReadString(ref r);
                                     else if (l == "githash") githash = ReadString(ref r);
@@ -2060,6 +2069,41 @@ public sealed class ExportReader
         }
 
         _metadata = new ExportMetadata(exporterName, exporterVersion, formatVersion, leanVersion, githash);
+        if (_options.RequireMatchingToolchain && !MatchesToolchain(_metadata))
+            throw Error(ExportErrorCode.BadHeader,
+                $"Expected Lean {LeanProfile.Version} ({LeanProfile.GitHash}) with lean4export 3.1.0.");
+    }
+
+    private bool NextHeaderProperty(ref Utf8JsonReader r, HashSet<string> seen, out string property)
+    {
+        if (!NextProperty(ref r, out property)) return false;
+        if (!seen.Add(property))
+            throw Error(ExportErrorCode.BadHeader, $"Duplicate header property '{property}'.");
+        return true;
+    }
+
+    private static bool MatchesToolchain(ExportMetadata m)
+    {
+        bool bundled = m.ExporterName == "lean4export" && m.ExporterVersion == "3.1.0";
+        if (m.LeanVersion == LeanProfile.Version) return bundled && m.LeanGitHash == LeanProfile.GitHash;
+
+        // Arena revision 83450d67 includes historical libraries and synthetic cases.
+        // They always get the original rules, never the new structure eta rule.
+        if (LeanProfile.Version != "4.36.0") return false;
+        if (!bundled)
+            return m is { ExporterName: "handcrafted", ExporterVersion: "0.1.0", LeanVersion: "4.29.1",
+                          LeanGitHash: "2fcce7258eeb6e324366bc25f9058293b04b7547" };
+
+        const string Synthetic = "0000000000000000000000000000000000000000";
+        return m.LeanVersion switch
+        {
+            "4.29.1" => m.LeanGitHash is "f72c35b3f637c8c6571d353742168ab66cc22c00"
+                or "83e54b65b65d1d3ce31d99d820a7bd5f3e219295" or Synthetic,
+            "4.34.0-rc2" => m.LeanGitHash == "6a10ac8c22beadecabdbb0919c2b50214762f91d",
+            "4.34.1" => m.LeanGitHash is "5045d0056413266e57c625dcd7c365b10e377c52" or Synthetic,
+            "4.35.0" => m.LeanGitHash is "eb6cafb7290e8bd5f2937522d8d804f58f02bafc" or "generated",
+            _ => false,
+        };
     }
 
     // ---- names -----------------------------------------------------------
