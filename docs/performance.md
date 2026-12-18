@@ -5037,3 +5037,74 @@ million and from 47.55 to 46.85 million. Elapsed seconds were 19.70
 to 19.82 and 19.82 to 19.64 with cores exchanged. On full Mathlib this
 used 1,152,152,975,084 instructions, compared with 1,139,105,590,160
 and 1,148,573,783,422 for the reference. I dropped the change.
+
+### Where the work in a value session repeats
+
+At `4480777` I set both `DIESIS_RUN_TERMS` and `DIESIS_FORK_RUN_TERMS`
+to 8,388,608 for the experiment. This keeps up to eight times the
+usual number of values between declarations without changing the
+sizes of the direct-mapped tables. Both processes checked Mathlib
+on eight workers, exchanging even and odd cores in 16–31. They
+shared a 16 GiB cgroup with no swap. The tail of the second pair
+overlapped another prefix test on the same CPUs.
+
+| Load | Steps, millions | CPU s | Elapsed s | Peak RSS KiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 75.19 | 470.61 → 448.80 | 567.28 → 587.33 | 127.84 → 128.60 | 5,032,464 → 6,191,624 |
+| 80.92 | 470.42 → 448.72 | 555.03 → 582.66 | 134.09 → 138.09 | 4,985,764 → 6,214,604 |
+
+I left the retention settings alone. Both larger runs required more
+CPU time and memory despite the smaller step count.
+
+I measured the effect of eviction separately. A diagnostic build kept
+a set of all pairs put in each store's positive equality table until
+the store reset. It consulted this set only after the normal cache
+checks and never used it to determine a verdict. On full Mathlib
+159,626 comparisons repeated such a pair. None returned false.
+Counting only the outermost repeated pair on each path gave 1,429,378
+steps out of 321,539,030 under equality checks, about 0.44%.
+This estimates work directly reachable by retaining those results.
+It does not include the cost of maintaining a larger table.
+
+The same diagnostic counted 117,799,180 application evaluation
+misses inside equality checks out of 171,621,621 counted at the end of ordinary
+declarations. The 4,009,734 successful outer probes comparing
+arguments of a common head accounted for 52,016,746 misses. Another
+141,945 probes finished without proving equality and 123 exhausted
+their allowance. Those two groups took 3,964,819 and 467,409 misses
+respectively. The work within a successful probe can be necessary
+to establish equality.
+
+I tested four changes separately in simultaneous eight-worker pairs
+on the first 100,000 declarations. Each pair swapped the even and odd
+CPUs in 16–31 for its second run. The first two timings for the
+checked-type experiment overlap the end of the retention comparison
+above, so I do not use those times to infer a speedup.
+
+| Trial | First elapsed s | Second elapsed s |
+| --- | ---: | ---: |
+| Reuse checked types of applications built only from constants, sorts, literals and bound locals | 32.94 → 32.02 | 21.23 → 22.24 |
+| Compare already reduced values and check the cached equalities of corresponding arguments during conversion | 18.94 → 19.52 | 19.71 → 18.51 |
+| Compare selected fields during a same-head probe when both targets expose constructors | 20.38 → 18.05 | 19.59 → 19.92 |
+| Keep the latest scope directly, moving displaced entries into the exact tables | 19.66 → 19.46 | 18.51 → 17.90 |
+
+The first trial was inspired by [Leck's inference over values](https://github.com/Goldbach-Proofs/leck/blob/091210930832fdd5ee3df20ffb74b290037abb38/kernel/src/check/infer.rs).
+A value produced by reducing a lambda or a let can erase an invalid
+argument. I limited the trial to applications with constant heads
+throughout, no universe substitution and environments containing only
+locals. The cache also required the original visibility and universe
+checks. Steps fell by about 4% on this prefix. The extra traversal
+and storage did not produce a clear time benefit.
+
+The middle two trials were suggested by [Lean.jl's comparison rules](https://github.com/tani/Lean.jl/blob/3b04e6eb00129ae84e9868561b979ae11b3081d8/src/convert.jl).
+The last trial increased the sizes of both direct tables eightfold
+to hold more entries before a collision. The differences were smaller
+than the spread between runs.
+
+I repeated the reduced-value comparison on all of Mathlib, exchanging
+even and odd cores in 0–15, with eight workers per process. At loads
+65.79 and 61.45, steps in millions fell from 470.53 to 463.99 and
+471.03 to 464.12. Elapsed seconds were 108.55 → 109.48 and 91.79 →
+91.21. CPU seconds rose in both pairs, 506.51 → 515.26 and 457.11 →
+464.68. I dropped all four changes. These tests measured kernel steps
+and times. Hardware instruction counts were unavailable for this batch.
