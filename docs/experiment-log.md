@@ -2503,3 +2503,54 @@ matched all 278 archived exit statuses, verdicts and declaration
 counts, including the 98 required rejections. The [progress
 tracker](submission-progress.md) compares full Mathlib to both
 the submission and the round control. The new kernel remains opt-in.
+
+## Opus 5.5 and Astra in rounds 10 and 11
+
+Each model supplied four entries per round. For each entry, divide
+each of its three standalone instruction counts by that input's
+round control and take the mean percentage saved. The table gives
+equal weight to the entries. A negative saving means more work.
+The parent and combined patches are excluded. See the individual
+counts and method in [round 10](#round-10--v5-at-ef73ac0) and
+[round 11](#round-11--v5-at-09309f7).
+
+| Round | Model | Entries | Mean saving | Median saving | Improved all three |
+| --- | --- | --- | ---: | ---: | ---: |
+| 10 | Opus | 73–76 | 2.07% | 2.23% | 4/4 |
+| 10 | Astra | 77–80 | 0.71% | 0.77% | 4/4 |
+| 11 | Opus | 81–84 | 1.10% | 1.30% | 4/4 |
+| 11 | Astra | 85–88 | −0.15% | 0.09% | 2/4 |
+| Both | Opus | 8 entries | 1.58% | 1.46% | 8/8 |
+| Both | Astra | 8 entries | 0.28% | 0.45% | 6/8 |
+
+Opus supplied the best standalone entry on each input in both
+rounds. Removing each model's worst entry leaves mean savings of
+1.80% for Opus and 0.55% for Astra. Opus 75 saved the most across
+its three inputs on average (3.34%). Astra 79 led its group (0.98%).
+The best single-input saving was 5.71% from Opus 73 on 25k.
+
+The strongest Opus ideas skipped intermediate work in case reduction
+and inductive admission. The four round 10 Astra entries converged on
+binding reads and closure construction, with overlapping savings.
+In round 11, Astra 85 spent more instructions on wider capture keys
+than it saved. Astra 87 regressed on two samples, yet its value-store
+hash alone improved all three. Opus 82 needed a guard for two expensive
+list workloads. Both examples favor testing individual mechanisms
+outside the original patch.
+
+The following are *incremental* savings relative to the preceding
+build in each round. The parent went in first, followed by selected
+Astra changes, then selected Opus changes and integration repairs.
+These figures depend on order and include interactions.
+
+| Round | Addition | 10k | 25k | Arithmetic |
+| --- | --- | ---: | ---: | ---: |
+| 10 | Astra selections on parent | 2.05% | 2.05% | 2.45% |
+| 10 | Opus selections and repairs on those | 5.68% | 7.44% | 5.65% |
+| 11 | Astra selections on parent | 1.15% | 1.05% | 1.02% |
+| 11 | Opus selections and repairs on those | 2.34% | 3.36% | 3.63% |
+
+These are two small, self-directed competitions on overlapping
+samples. The result describes these patches. It cannot establish a
+general model ranking or attribute full Mathlib speedups to either
+model in isolation.
