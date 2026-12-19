@@ -101,8 +101,6 @@ internal sealed partial class ValueChecker
     private bool EnvsAgreeOnExprSupport(ExprId expr, uint envA, uint envB)
     {
         if (envA == envB) return true;
-        uint loose = _a.LooseBVars(expr);
-        if (loose == 0) return true;
         uint sup = _a.SupportMask(expr);
         if ((sup & ExprArena.SupportWideBit) == 0)
             return _store.EnvsAgreeOnSupport(envA, envB, sup);
@@ -111,37 +109,18 @@ internal sealed partial class ValueChecker
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryEvalOpen(ExprId expr, uint envId, uint subId, out uint val)
-    {
-        uint sup = _a.SupportMask(expr);
-        int status = _store.TryGetEvalOpenWide(expr, envId, subId, sup, out val, out uint candEnv);
-        if (status == 1) return true;
-        if (status == 2 && _store.EnvsAgreeOnWideSupport(envId, candEnv, GetWideSupport(expr)))
-            return true;
-        val = 0;
-        return false;
-    }
+        => _store.TryGetEvalOpenCandidate(expr, envId, subId, out val, out uint candidate)
+            && EnvsAgreeOnExprSupport(expr, envId, candidate);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryInferCheckOpen(ExprId expr, uint envId, uint subId, uint support, out ValueStore.InferCheckOpenSlot found)
-    {
-        int status = _store.TryGetInferCheckOpenWide(expr, envId, subId, support, out found);
-        if (status == 1) return true;
-        if (status == 2 && _store.EnvsAgreeOnWideSupport(envId, found.EnvId, GetWideSupport(expr)))
-            return true;
-        found = default;
-        return false;
-    }
+    private bool TryInferCheckOpen(ExprId expr, uint envId, uint subId, out ValueStore.InferCheckOpenSlot found)
+        => _store.TryGetInferCheckOpenCandidate(expr, envId, subId, out found)
+            && EnvsAgreeOnExprSupport(expr, envId, found.EnvId);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryInferOnlyOpen(ExprId expr, uint envId, uint subId, uint support, out uint typeVal)
-    {
-        int status = _store.TryGetInferOnlyOpenWide(expr, envId, subId, support, _visibleBelow, out typeVal, out uint candEnv);
-        if (status == 1) return true;
-        if (status == 2 && _store.EnvsAgreeOnWideSupport(envId, candEnv, GetWideSupport(expr)))
-            return true;
-        typeVal = 0;
-        return false;
-    }
+    private bool TryInferOnlyOpen(ExprId expr, uint envId, uint subId, out uint typeVal)
+        => _store.TryGetInferOnlyOpenCandidate(expr, envId, subId, _visibleBelow, out typeVal, out uint candidate)
+            && EnvsAgreeOnExprSupport(expr, envId, candidate);
 
     // ---- environment trimming --------------------------------------------
 

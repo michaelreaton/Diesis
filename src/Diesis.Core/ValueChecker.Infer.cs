@@ -99,10 +99,9 @@ internal sealed partial class ValueChecker
         if (tag is ExprKind.App or ExprKind.Lam or ExprKind.ForallE or ExprKind.LetE or ExprKind.Proj)
         {
             uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-            uint support = node.LooseBVars == 0 ? 0u : _a.SupportMask(expr);
             if (checkMode)
             {
-                if (TryInferCheckOpen(expr, envId, effSub, support, out ValueStore.InferCheckOpenSlot cachedOpen)
+                if (TryInferCheckOpen(expr, envId, effSub, out ValueStore.InferCheckOpenSlot cachedOpen)
                     && cachedOpen.MaxConstOrder < _visibleBelow
                     && UParamSetIsSubset(cachedOpen.UParamSetId, _currentUParamSetId))
                 {
@@ -141,14 +140,14 @@ internal sealed partial class ValueChecker
             }
             else
             {
-                if (TryInferCheckOpen(expr, envId, effSub, support, out ValueStore.InferCheckOpenSlot checkedHit)
+                if (TryInferCheckOpen(expr, envId, effSub, out ValueStore.InferCheckOpenSlot checkedHit)
                     && checkedHit.MaxConstOrder < _visibleBelow)
                 {
                     if (checkedHit.MaxConstOrder > _subtreeMaxOrder)
                         _subtreeMaxOrder = checkedHit.MaxConstOrder;
                     return checkedHit.TypeVal;
                 }
-                if (TryInferOnlyOpen(expr, envId, effSub, support, out uint cachedOpen))
+                if (TryInferOnlyOpen(expr, envId, effSub, out uint cachedOpen))
                     return cachedOpen;
 
                 int outerMax = _subtreeMaxOrder;
@@ -619,11 +618,9 @@ internal sealed partial class ValueChecker
         }
 
         uint effSub = (_a.Flags(expr) & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-        uint loose = _a.LooseBVars(expr);
-        uint support = loose == 0 ? 0u : _a.SupportMask(expr);
         if (checkMode)
         {
-            if (TryInferCheckOpen(expr, envId, effSub, support, out ValueStore.InferCheckOpenSlot openHit)
+            if (TryInferCheckOpen(expr, envId, effSub, out ValueStore.InferCheckOpenSlot openHit)
                 && openHit.MaxConstOrder < _visibleBelow
                 && UParamSetIsSubset(openHit.UParamSetId, _currentUParamSetId))
             {
@@ -636,7 +633,7 @@ internal sealed partial class ValueChecker
             return false;
         }
 
-        if (TryInferCheckOpen(expr, envId, effSub, support, out ValueStore.InferCheckOpenSlot openChecked)
+        if (TryInferCheckOpen(expr, envId, effSub, out ValueStore.InferCheckOpenSlot openChecked)
             && openChecked.MaxConstOrder < _visibleBelow)
         {
             if (openChecked.MaxConstOrder > _subtreeMaxOrder)
@@ -644,7 +641,7 @@ internal sealed partial class ValueChecker
             typeVal = openChecked.TypeVal;
             return true;
         }
-        return TryInferOnlyOpen(expr, envId, effSub, support, out typeVal);
+        return TryInferOnlyOpen(expr, envId, effSub, out typeVal);
     }
 
     private uint InferLam(ExprId expr, uint envId, uint subId, bool checkMode)

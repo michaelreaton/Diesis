@@ -7542,3 +7542,51 @@ I dropped both implementations because neither reduced instructions
 on either prefix. Any further trial would need to avoid carrying the
 expected domain through the common inference path and check how
 delayed value construction affects traversal limits and cache lifetimes.
+
+### Checking open cache candidates
+
+At `44bff06` the checker read an expression's support mask before
+looking for an open cache entry. The mask says which bound variables
+the two environments must agree on. It is needed only when the
+expression and substitution match but the environment ids differ.
+
+In an eight-worker full Mathlib diagnostic with the original indexing,
+166,636,720 of 482,733,708 lookups found no candidate and 130,594,426
+matched the environment id. Together these account for 61.57% of
+lookups. Of the other 185,502,562 candidates, 82,209,046 passed the
+agreement test. These are counts of table queries. Some inference
+queries previously shared a mask read.
+
+I made three cumulative changes. The store returns a candidate and
+the checker tests environment agreement before using it. The comparison
+shifts the mask as it consumes pushes and visits only the indicated
+entries in a pair of dense frames. Finally, the index for a triple
+starts with the hash of the expression and substitution, which is
+also the key for the direct table. Both tables still verify their keys.
+Changing the index changes which direct entries collide and can change
+the number of steps.
+
+| Warm Cachegrind run, one worker | 10k declarations | 25k declarations |
+| --- | ---: | ---: |
+| Baseline | 3,986,667,024 | 15,233,990,310 |
+| Defer support lookup | 3,939,786,672 (−1.18%) | 15,058,579,550 (−1.15%) |
+| Also simplify agreement | 3,912,845,466 (−1.85%) | 14,927,591,924 (−2.01%) |
+| Also share the hash calculation | 3,884,583,807 (−2.56%) | 14,807,528,685 (−2.80%) |
+
+On full Mathlib the first two variants and baseline rotated through
+CPUs 0–7, 8–15 and 16–23. Mean CPU seconds including system time
+were 470.49, 475.38 and 476.00 respectively. With all three changes
+the two pairs on 0–7 and 8–15 gave 477.62 → 467.48 and 429.68 → 434.88
+CPU seconds. Elapsed seconds were 108.35 → 108.59 and 90.49 → 91.83.
+Each process used eight workers with 16 GiB and no swap. Other work
+overlapped these measurements. I kept the changes on the strength of
+the two instruction samples. They establish no full-file speedup or
+hardware instruction count.
+
+Both versions with the simpler comparison passed 1,905 tests on
+each of Lean 4.36.0, 4.37.0 and 4.37.1 and matched the published
+exit codes and counts on all 278 hash-verified Arena inputs, including
+98 required rejections. Omitting the inferred type's environment check
+in a faulty build let ill-typed applications through at six binding
+depths. A second fault lost the offset when one side reached a frame
+first. The new tests caught all seven cases.

@@ -1512,137 +1512,71 @@ internal sealed class ValueStore
         if (supportMask == 0u) return true;
         if ((supportMask & ExprArena.SupportWideBit) != 0) return false;
 
-        int maxBit = BitOperations.Log2(supportMask);
-        uint curA = envA;
-        uint curB = envB;
-        int idx = 0;
-
-        while (idx <= maxBit)
+        // Consume one support bit for each common push, stopping as soon
+        // as the remaining environments are identical.
+        while (true)
         {
-            if (curA == curB) return true;
-
-            ref readonly EnvNode na = ref Envs[curA];
-            ref readonly EnvNode nb = ref Envs[curB];
-
-            if (na.IsSparse || nb.IsSparse)
-                return EnvsAgreeOnSupportSparse(curA, curB, supportMask >> idx);
-
-            if (!na.IsFrame && !nb.IsFrame)
+            ref readonly EnvNode a = ref Envs[envA];
+            ref readonly EnvNode b = ref Envs[envB];
+            if (((a.Meta | b.Meta) & EnvNode.FrameBit) != 0)
             {
-                if (((supportMask >> idx) & 1u) != 0 && na.B != nb.B)
-                    return false;
-                curA = na.A;
-                curB = nb.A;
-                idx++;
+                if (a.IsSparse || b.IsSparse)
+                    return EnvsAgreeOnSupportSparse(envA, envB, supportMask);
+                if (!a.IsFrame) return PushesAgreeWithFrame(envA, envB, supportMask);
+                if (!b.IsFrame) return PushesAgreeWithFrame(envB, envA, supportMask);
+                return FramesAgree(in a, in b, supportMask);
             }
-            else if (na.IsFrame && nb.IsFrame)
-            {
-                int rem = maxBit - idx + 1;
-                if (na.B < (uint)rem || nb.B < (uint)rem) return false;
-                int startA = (int)na.A;
-                int startB = (int)nb.A;
-                for (int k = 0; k < rem; k++)
-                {
-                    if (((supportMask >> (idx + k)) & 1u) != 0
-                        && EnvPool[startA + k] != EnvPool[startB + k])
-                        return false;
-                }
-                return true;
-            }
-            else if (!na.IsFrame)
-            {
-                int rem = maxBit - idx + 1;
-                if (nb.B < (uint)rem) return false;
-                int startB = (int)nb.A;
-                int k = 0;
-                while (idx + k <= maxBit)
-                {
-                    ref readonly EnvNode ca = ref Envs[curA];
-                    if (!ca.IsFrame)
-                    {
-                        if (((supportMask >> (idx + k)) & 1u) != 0
-                            && ca.B != EnvPool[startB + k])
-                            return false;
-                        curA = ca.A;
-                        k++;
-                    }
-                    else if (ca.IsSparse)
-                    {
-                        return EnvsAgreeOnSupportSparse(curA, curB, supportMask >> idx, offsetB: k);
-                    }
-                    else
-                    {
-                        int left = maxBit - (idx + k) + 1;
-                        if (ca.B < (uint)left) return false;
-                        int startA = (int)ca.A;
-                        for (int j = 0; j < left; j++)
-                        {
-                            if (((supportMask >> (idx + k + j)) & 1u) != 0
-                                && EnvPool[startA + j] != EnvPool[startB + k + j])
-                                return false;
-                        }
-                        return true;
-                    }
-                }
-                return true;
-            }
-            else
-            {
-                int rem = maxBit - idx + 1;
-                if (na.B < (uint)rem) return false;
-                int startA = (int)na.A;
-                int k = 0;
-                while (idx + k <= maxBit)
-                {
-                    ref readonly EnvNode cb = ref Envs[curB];
-                    if (!cb.IsFrame)
-                    {
-                        if (((supportMask >> (idx + k)) & 1u) != 0
-                            && EnvPool[startA + k] != cb.B)
-                            return false;
-                        curB = cb.A;
-                        k++;
-                    }
-                    else if (cb.IsSparse)
-                    {
-                        return EnvsAgreeOnSupportSparse(curB, curA, supportMask >> idx, offsetB: k);
-                    }
-                    else
-                    {
-                        int left = maxBit - (idx + k) + 1;
-                        if (cb.B < (uint)left) return false;
-                        int startB = (int)cb.A;
-                        for (int j = 0; j < left; j++)
-                        {
-                            if (((supportMask >> (idx + k + j)) & 1u) != 0
-                                && EnvPool[startA + k + j] != EnvPool[startB + j])
-                                return false;
-                        }
-                        return true;
-                    }
-                }
-                return true;
-            }
+            if ((supportMask & 1) != 0 && a.B != b.B) return false;
+            supportMask >>= 1;
+            envA = a.A;
+            envB = b.A;
+            if (supportMask == 0 || envA == envB) return true;
         }
+    }
 
+    private bool PushesAgreeWithFrame(uint env, uint frame, uint mask)
+    {
+        ref readonly EnvNode other = ref Envs[frame];
+        if (other.B <= (uint)BitOperations.Log2(mask)) return false;
+        int offset = 0;
+        while (mask != 0)
+        {
+            ref readonly EnvNode node = ref Envs[env];
+            if (node.IsSparse) return EnvsAgreeOnSupportSparse(env, frame, mask, offset);
+            if (node.IsFrame) return FramesAgree(in node, in other, mask, offset);
+            if ((mask & 1) != 0 && node.B != EnvPool[(int)other.A + offset]) return false;
+            env = node.A;
+            offset++;
+            mask >>= 1;
+        }
         return true;
     }
 
-    private bool EnvsAgreeOnSupportSparse(uint envA, uint envB, uint shiftedMask, int offsetB = 0)
+    private bool FramesAgree(in EnvNode a, in EnvNode b, uint mask, int offsetB = 0)
     {
-        uint rem = shiftedMask >> offsetB;
-        int bit = 0;
-        while (rem != 0)
+        int high = BitOperations.Log2(mask);
+        if (a.B <= (uint)high || b.B <= (uint)(high + offsetB)) return false;
+        int first = (int)a.A;
+        int second = (int)b.A + offsetB;
+        do
         {
-            int tz = BitOperations.TrailingZeroCount(rem);
-            int idxA = bit + tz;
-            int idxB = idxA + offsetB;
-            if (!TryEnvLookup(envA, (uint)idxA, out uint va)
-                || !TryEnvLookup(envB, (uint)idxB, out uint vb)
+            int k = BitOperations.TrailingZeroCount(mask);
+            if (EnvPool[first + k] != EnvPool[second + k]) return false;
+            mask &= mask - 1;
+        } while (mask != 0);
+        return true;
+    }
+
+    private bool EnvsAgreeOnSupportSparse(uint envA, uint envB, uint mask, int offsetB = 0)
+    {
+        while (mask != 0)
+        {
+            int k = BitOperations.TrailingZeroCount(mask);
+            if (!TryEnvLookup(envA, (uint)k, out uint va)
+                || !TryEnvLookup(envB, (uint)(k + offsetB), out uint vb)
                 || va != vb)
                 return false;
-            bit = idxA + 1;
-            rem >>= tz + 1;
+            mask &= mask - 1;
         }
         return true;
     }
@@ -2167,21 +2101,28 @@ internal sealed class ValueStore
         _evalClosedSlots = next;
     }
 
-    /// <summary>
-    /// 2-tier open-eval lookup: Tier 1 exact growable open-addressed table keyed on
-    /// <c>(expr, envId, subId)</c> (zero lossy DAG evictions); Tier 2 direct-mapped
-    /// support-agreeing table keyed on <c>(expr, subId)</c>.
-    /// </summary>
-    /// <summary>
-    /// Returns 1 on exact or narrow-support hit, 2 when a wide-support candidate matched
-    /// <c>(expr, subId)</c> and needs <see cref="EnvsAgreeOnWideSupport"/> verification against
-    /// <paramref name="candidateEnvId"/>, and 0 on miss.
-    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int TryGetEvalOpenWide(ExprId expr, uint envId, uint subId, uint supportMask, out uint val, out uint candidateEnvId)
+    private static uint OpenGroup(uint expr, uint sub)
+    {
+        uint key = unchecked(expr * 0x9E3779B1u ^ sub * 0xC2B2AE3Du);
+        return key ^ (key >> 16);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint OpenExact(uint expr, uint env, uint sub)
+    {
+        uint key = unchecked(OpenGroup(expr, sub) + env * 0x85EBCA77u);
+        return key ^ (key >> 15);
+    }
+
+    // Look up an exact entry first, then the latest entry for this expression
+    // and substitution. A candidate from another environment still requires
+    // agreement on the expression's free variables in the checker.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetEvalOpenCandidate(ExprId expr, uint envId, uint subId, out uint val, out uint candidateEnvId)
     {
         uint mask = (uint)_evalOpenExactSlots.Length - 1;
-        uint slot = Hash3(expr.Value, envId, subId) & mask;
+        uint slot = OpenExact(expr.Value, envId, subId) & mask;
         uint epoch = _epoch;
         while (true)
         {
@@ -2190,44 +2131,29 @@ internal sealed class ValueStore
             if (exact.ExprId == expr.Value && exact.EnvId == envId && exact.SubId == subId)
             {
                 val = exact.Val;
-                candidateEnvId = 0;
-                return 1;
+                candidateEnvId = envId;
+                return true;
             }
             slot = (slot + 1) & mask;
         }
 
-        ref readonly TripleKeySlot s = ref _evalOpenSlots[Hash2(expr.Value, subId) & EvalOpenMask];
+        ref readonly TripleKeySlot s = ref _evalOpenSlots[OpenGroup(expr.Value, subId) & EvalOpenMask];
         if (s.Epoch == epoch && s.ExprId == expr.Value && s.SubId == subId)
         {
-            if (s.EnvId == envId)
-            {
-                val = s.Val;
-                candidateEnvId = 0;
-                return 1;
-            }
-            if ((supportMask & ExprArena.SupportWideBit) != 0)
-            {
-                val = s.Val;
-                candidateEnvId = s.EnvId;
-                return 2;
-            }
-            if (EnvsAgreeOnSupport(envId, s.EnvId, supportMask))
-            {
-                val = s.Val;
-                candidateEnvId = 0;
-                return 1;
-            }
+            val = s.Val;
+            candidateEnvId = s.EnvId;
+            return true;
         }
         val = 0;
         candidateEnvId = 0;
-        return 0;
+        return false;
     }
 
     public void PutEvalOpen(ExprId expr, uint envId, uint subId, uint val)
     {
         uint epoch = _epoch;
         uint mask = (uint)_evalOpenExactSlots.Length - 1;
-        uint slot = Hash3(expr.Value, envId, subId) & mask;
+        uint slot = OpenExact(expr.Value, envId, subId) & mask;
         while (true)
         {
             ref TripleKeySlot exact = ref _evalOpenExactSlots[slot];
@@ -2253,7 +2179,7 @@ internal sealed class ValueStore
             slot = (slot + 1) & mask;
         }
 
-        ref TripleKeySlot s = ref _evalOpenSlots[Hash2(expr.Value, subId) & EvalOpenMask];
+        ref TripleKeySlot s = ref _evalOpenSlots[OpenGroup(expr.Value, subId) & EvalOpenMask];
         s.Epoch = epoch;
         s.ExprId = expr.Value;
         s.EnvId = envId;
@@ -2271,7 +2197,7 @@ internal sealed class ValueStore
         for (int i = 0; i < old.Length; i++)
         {
             if (old[i].Epoch != epoch) continue;
-            uint j = Hash3(old[i].ExprId, old[i].EnvId, old[i].SubId) & mask;
+            uint j = OpenExact(old[i].ExprId, old[i].EnvId, old[i].SubId) & mask;
             while (next[j].Epoch == epoch) j = (j + 1) & mask;
             next[j] = old[i];
         }
@@ -2279,11 +2205,11 @@ internal sealed class ValueStore
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int TryGetInferCheckOpenWide(ExprId expr, uint envId, uint subId, uint supportMask, out InferCheckOpenSlot found)
+    public bool TryGetInferCheckOpenCandidate(ExprId expr, uint envId, uint subId, out InferCheckOpenSlot found)
     {
         uint epoch = _epoch;
         uint mask = (uint)_inferCheckOpenExactSlots.Length - 1;
-        uint slot = Hash3(expr.Value, envId, subId) & mask;
+        uint slot = OpenExact(expr.Value, envId, subId) & mask;
         while (true)
         {
             ref readonly InferCheckOpenSlot exact = ref _inferCheckOpenExactSlots[slot];
@@ -2291,32 +2217,19 @@ internal sealed class ValueStore
             if (exact.ExprId == expr.Value && exact.EnvId == envId && exact.SubId == subId)
             {
                 found = exact;
-                return 1;
+                return true;
             }
             slot = (slot + 1) & mask;
         }
 
-        ref readonly InferCheckOpenSlot sup = ref _inferCheckOpenSupSlots[Hash2(expr.Value, subId) & InferCheckOpenSupMask];
+        ref readonly InferCheckOpenSlot sup = ref _inferCheckOpenSupSlots[OpenGroup(expr.Value, subId) & InferCheckOpenSupMask];
         if (sup.Epoch == epoch && sup.ExprId == expr.Value && sup.SubId == subId)
         {
-            if (sup.EnvId == envId)
-            {
-                found = sup;
-                return 1;
-            }
-            if ((supportMask & ExprArena.SupportWideBit) != 0)
-            {
-                found = sup;
-                return 2;
-            }
-            if (EnvsAgreeOnSupport(envId, sup.EnvId, supportMask))
-            {
-                found = sup;
-                return 1;
-            }
+            found = sup;
+            return true;
         }
         found = default;
-        return 0;
+        return false;
     }
 
     // A clear bit rules out both checked tables for this open expression.
@@ -2330,7 +2243,7 @@ internal sealed class ValueStore
         _checkedOpenBits[(expr.Value >> 6) & (uint)InferCheckOpenSupMask] |= 1UL << (int)expr.Value;
         uint epoch = _epoch;
         uint mask = (uint)_inferCheckOpenExactSlots.Length - 1;
-        uint slot = Hash3(expr.Value, envId, subId) & mask;
+        uint slot = OpenExact(expr.Value, envId, subId) & mask;
         while (true)
         {
             ref InferCheckOpenSlot s = ref _inferCheckOpenExactSlots[slot];
@@ -2360,7 +2273,7 @@ internal sealed class ValueStore
             slot = (slot + 1) & mask;
         }
 
-        ref InferCheckOpenSlot sup = ref _inferCheckOpenSupSlots[Hash2(expr.Value, subId) & InferCheckOpenSupMask];
+        ref InferCheckOpenSlot sup = ref _inferCheckOpenSupSlots[OpenGroup(expr.Value, subId) & InferCheckOpenSupMask];
         sup.Epoch = epoch;
         sup.ExprId = expr.Value;
         sup.EnvId = envId;
@@ -2380,7 +2293,7 @@ internal sealed class ValueStore
         for (int i = 0; i < old.Length; i++)
         {
             if (old[i].Epoch != epoch) continue;
-            uint j = Hash3(old[i].ExprId, old[i].EnvId, old[i].SubId) & mask;
+            uint j = OpenExact(old[i].ExprId, old[i].EnvId, old[i].SubId) & mask;
             while (next[j].Epoch == epoch) j = (j + 1) & mask;
             next[j] = old[i];
         }
@@ -2388,51 +2301,36 @@ internal sealed class ValueStore
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int TryGetInferOnlyOpenWide(ExprId expr, uint envId, uint subId, uint supportMask, int visibleBelow, out uint val, out uint candidateEnvId)
+    public bool TryGetInferOnlyOpenCandidate(ExprId expr, uint envId, uint subId, int visibleBelow, out uint val, out uint candidateEnvId)
     {
         uint epoch = _epoch;
-        ref readonly InferOnlyOpenSlot exact = ref _inferOnlyOpenSlots[Hash3(expr.Value, envId, subId) & InferOnlyOpenMask];
+        ref readonly InferOnlyOpenSlot exact = ref _inferOnlyOpenSlots[OpenExact(expr.Value, envId, subId) & InferOnlyOpenMask];
         if (exact.Epoch == epoch && exact.ExprId == expr.Value && exact.EnvId == envId && exact.SubId == subId
             && exact.MaxConstOrder < visibleBelow)
         {
             val = exact.TypeVal;
-            candidateEnvId = 0;
-            return 1;
+            candidateEnvId = envId;
+            return true;
         }
 
-        ref readonly InferOnlyOpenSlot sup = ref _inferOnlyOpenSupSlots[Hash2(expr.Value, subId) & InferOnlyOpenSupMask];
+        ref readonly InferOnlyOpenSlot sup = ref _inferOnlyOpenSupSlots[OpenGroup(expr.Value, subId) & InferOnlyOpenSupMask];
         if (sup.Epoch == epoch && sup.ExprId == expr.Value && sup.SubId == subId
             && sup.MaxConstOrder < visibleBelow)
         {
-            if (sup.EnvId == envId)
-            {
-                val = sup.TypeVal;
-                candidateEnvId = 0;
-                return 1;
-            }
-            if ((supportMask & ExprArena.SupportWideBit) != 0)
-            {
-                val = sup.TypeVal;
-                candidateEnvId = sup.EnvId;
-                return 2;
-            }
-            if (EnvsAgreeOnSupport(envId, sup.EnvId, supportMask))
-            {
-                val = sup.TypeVal;
-                candidateEnvId = 0;
-                return 1;
-            }
+            val = sup.TypeVal;
+            candidateEnvId = sup.EnvId;
+            return true;
         }
         val = 0;
         candidateEnvId = 0;
-        return 0;
+        return false;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void PutInferOnlyOpen(ExprId expr, uint envId, uint subId, uint typeVal, int maxConstOrder)
     {
         uint epoch = _epoch;
-        ref InferOnlyOpenSlot s = ref _inferOnlyOpenSlots[Hash3(expr.Value, envId, subId) & InferOnlyOpenMask];
+        ref InferOnlyOpenSlot s = ref _inferOnlyOpenSlots[OpenExact(expr.Value, envId, subId) & InferOnlyOpenMask];
         s.Epoch = epoch;
         s.ExprId = expr.Value;
         s.EnvId = envId;
@@ -2440,7 +2338,7 @@ internal sealed class ValueStore
         s.TypeVal = typeVal;
         s.MaxConstOrder = maxConstOrder;
 
-        ref InferOnlyOpenSlot sup = ref _inferOnlyOpenSupSlots[Hash2(expr.Value, subId) & InferOnlyOpenSupMask];
+        ref InferOnlyOpenSlot sup = ref _inferOnlyOpenSupSlots[OpenGroup(expr.Value, subId) & InferOnlyOpenSupMask];
         sup = s;
     }
 

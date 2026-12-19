@@ -321,8 +321,8 @@ public sealed class ValueCheckerTests
         store.PutInferCheckOpen(first, env, 0, type, 7, 3);
         Assert.True(store.MayHaveCheckedOpen(first));
         Assert.True(store.MayHaveCheckedOpen(collision));
-        Assert.Equal(0, store.TryGetInferCheckOpenWide(collision, env, 0, 1, out _));
-        Assert.Equal(1, store.TryGetInferCheckOpenWide(first, env, 0, 1, out var hit));
+        Assert.False(store.TryGetInferCheckOpenCandidate(collision, env, 0, out _));
+        Assert.True(store.TryGetInferCheckOpenCandidate(first, env, 0, out var hit));
         Assert.Equal(type, hit.TypeVal);
         Assert.Equal(7, hit.MaxConstOrder);
         Assert.Equal(3u, hit.UParamSetId);
@@ -330,7 +330,7 @@ public sealed class ValueCheckerTests
         if (compact) store.ResetForCompaction();
         else store.ResetSession();
         Assert.False(store.MayHaveCheckedOpen(first));
-        Assert.Equal(0, store.TryGetInferCheckOpenWide(first, env, 0, 1, out _));
+        Assert.False(store.TryGetInferCheckOpenCandidate(first, env, 0, out _));
     }
 
     [Theory]
@@ -604,6 +604,38 @@ public sealed class ValueCheckerTests
     }
 
     // ---- open-environment support guard ---------------------------------
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(10)]
+    [InlineData(11)]
+    [InlineData(30)]
+    [InlineData(31)]
+    [InlineData(65)]
+    public void Open_inference_rechecks_the_used_binding_before_reusing_a_judgment(int index)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        void Axiom(string name, ExprId type) =>
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], type, null);
+        Axiom("X", f.Prop);
+        Axiom("Y", f.Prop);
+        Axiom("P", f.Arrow(f.Prop, f.Prop));
+        Axiom("make", f.Arrow(f.Prop, a.App(f.C("P"), a.BVar(0))));
+        Axiom("takeX", f.Arrow(a.App(f.C("P"), f.C("X")), f.Prop));
+        Axiom("both", f.Arrow(f.Prop, f.Arrow(f.Prop, f.Prop)));
+
+        // Check the very same open application first with x = X, then with
+        // x = Y. The intervening unused bindings agree in both environments.
+        ExprId body = a.App(f.C("takeX"), a.App(f.C("make"), a.BVar((uint)index)));
+        for (int i = 0; i < index; i++)
+            body = a.Let(f.N("_"), f.Prop, f.C("X"), body);
+        ExprId With(string name) => a.Let(f.N("x"), f.Prop, f.C(name), body);
+        ExprId Pair(string name) => a.App(a.App(f.C("both"), With("X")), With(name));
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("good"), [], f.Prop, Pair("X"));
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N("bad"), [], f.Prop, Pair("Y")));
+    }
 
     [Fact]
     public void Support_agreeing_open_eval_distinguishes_environments_differing_on_used_bvar()
@@ -1495,6 +1527,47 @@ public sealed class ValueCheckerTests
         f.Tc.FuelPerDeclaration = 50_000;
         f.Tc.AddDeclaration(ConstantKind.Definition, f.N("lamDag"), [], fnT, lam);
         Assert.True(f.Env.Contains(f.N("lamDag")));
+    }
+
+    [Fact]
+    public void Mixed_environment_comparison_agrees_with_individual_lookups()
+    {
+        var store = new ValueStore();
+        uint x = store.MkConst(new NameId(1), ValueStore.EmptyLevelList);
+        uint y = store.MkConst(new NameId(2), ValueStore.EmptyLevelList);
+        var envs = new List<uint>();
+        foreach (uint last in new[] { x, y })
+        {
+            uint[] slots = [x, y, x, x, y, last];
+            for (int split = 0; split <= slots.Length; split++)
+            {
+                uint dense = store.EnvFrame(slots.AsSpan(split));
+                var pairs = new List<uint>();
+                for (int i = split; i < slots.Length; i++)
+                {
+                    pairs.Add((uint)(i - split));
+                    pairs.Add(slots[i]);
+                }
+                uint sparse = store.EnvFrameSparse(pairs.ToArray());
+                for (int i = split - 1; i >= 0; i--)
+                {
+                    dense = store.EnvPush(dense, slots[i]);
+                    sparse = store.EnvPush(sparse, slots[i]);
+                }
+                envs.Add(dense);
+                envs.Add(sparse);
+            }
+        }
+
+        foreach (uint a in envs)
+        foreach (uint b in envs)
+        {
+            uint differences = 0;
+            for (uint i = 0; i < 6; i++)
+                if (store.EnvLookup(a, i) != store.EnvLookup(b, i)) differences |= 1u << (int)i;
+            for (uint mask = 0; mask < 64; mask++)
+                Assert.Equal((differences & mask) == 0, store.EnvsAgreeOnSupport(a, b, mask));
+        }
     }
 
     [Fact]
