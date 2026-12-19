@@ -3233,6 +3233,85 @@ public sealed class ValueCheckerTests
     }
 
     [Fact]
+    public void Open_lambda_checks_keep_the_actual_domain_and_body()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        void Assume(string name, ExprId type) =>
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], type, null);
+        Assume("A", f.Type0);
+        Assume("B", f.Type0);
+        ExprId left = f.C("A"), right = f.C("B");
+        Assume("take", f.Arrow(f.Arrow(left, left), left));
+        Assume("pass", f.Arrow(f.Type0, f.Arrow(a.BVar(0), left)));
+        ExprId Capture(ExprId outer, ExprId inner, bool indirect)
+        {
+            ExprId consumer = indirect ? a.App(f.C("pass"), f.Arrow(left, left)) : f.C("take");
+            ExprId argument = a.Lam(f.N("y"), inner, a.BVar(1));
+            return a.Lam(f.N("x"), outer, a.App(consumer, argument));
+        }
+        foreach (bool indirect in new[] { false, true })
+        {
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N(indirect ? "okI" : "okD"), [],
+                f.Arrow(left, left), Capture(left, left, indirect));
+            Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(ConstantKind.Definition,
+                f.N("badDomain"), [], f.Arrow(left, left), Capture(left, right, indirect)));
+            Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(ConstantKind.Definition,
+                f.N("badBody"), [], f.Arrow(right, left), Capture(right, left, indirect)));
+        }
+    }
+
+    [Fact]
+    public void Arrow_codomain_reads_the_register_outside_its_binder()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        void Assume(string name, ExprId type) =>
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], type, null);
+        Assume("A", f.Type0);
+        Assume("B", f.Type0);
+        ExprId left = f.C("A"), right = f.C("B");
+        // use : (X Y : Type) → (X → Y) → Y
+        Assume("use", f.Arrow(f.Type0, f.Arrow(f.Type0,
+            f.Arrow(f.Arrow(a.BVar(1), a.BVar(1)), a.BVar(1)))));
+        ExprId call = a.App(a.App(f.C("use"), left), right);
+        Assume("ab", f.Arrow(left, right));
+        Assume("aa", f.Arrow(left, left));
+        Assume("bb", f.Arrow(right, right));
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("ok"), [], right, a.App(call, f.C("ab")));
+        foreach (string name in new[] { "aa", "bb" })
+            Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(ConstantKind.Definition,
+                f.N("bad"), [], right, a.App(call, f.C(name))));
+    }
+
+    [Fact]
+    public void Repeated_boolean_calls_share_beta_equivalent_arguments()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        var b = TestBuiltins.Reserve(f.Names, a, f.Tc).AddBool();
+        ExprId Lam(ExprId body) => a.Lam(f.N("x"), b.Bool, body);
+        ExprId x = a.BVar(0);
+        ExprId tru = a.Const(b.Names.BoolTrue, []);
+        ExprId fls = a.Const(b.Names.BoolFalse, []);
+        ExprId ty = f.Arrow(b.Bool, b.Bool);
+        ExprId elim = a.App(a.App(a.Const(b.BoolRec, [f.Levels.Literal(1)]), Lam(b.Bool)), fls);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("d0"), [], ty, Lam(x));
+        const int depth = 16;
+        for (int i = 1; i <= depth; i++)
+        {
+            ExprId prev = f.C($"d{i - 1}");
+            ExprId left = a.App(prev, x);
+            ExprId right = a.App(prev, a.App(Lam(x), x));
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N($"d{i}"), [], ty,
+                Lam(a.App(a.App(elim, right), left)));
+        }
+        f.Tc.ResetFuel(50_000);
+        Assert.Equal(tru, f.Tc.Whnf(a.App(f.C($"d{depth}"), tru)));
+        Assert.Equal(fls, f.Tc.Whnf(a.App(f.C($"d{depth}"), fls)));
+    }
+
+    [Fact]
     public void Shared_lambda_argument_DAG_under_distinct_defeq_expected_types_stays_linear()
     {
         // Reproduces the ConLeche.Cached.reduceNatI._mutual.eq_def pathology: a shared DAG

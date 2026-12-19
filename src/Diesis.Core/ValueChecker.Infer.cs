@@ -577,70 +577,84 @@ internal sealed partial class ValueChecker
                     {
                         ExprId argExpr = args[i];
                         ref readonly Node argNode = ref _a[argExpr];
-                        uint actualVal;
-                        if (argNode.Tag == ExprKind.BVar)
-                        {
-                            argValue = _store.EnvLookup(envId, argNode.A);
-                            actualVal = TypeOf(argValue);
-                        }
-#if DIESIS_GRAPH
-                        else if (argNode.Tag == ExprKind.App && argNode.LooseBVars != 0)
-                        {
-                            Burn();
-#if DIESIS_V2
-                            actualVal = VerifyClosure(argExpr, in argNode, envId, subId, out child, needsValue);
-#else
-                            actualVal = VerifyClosure(argExpr, in argNode, envId, subId, out child);
-#endif
-                        }
-#endif
-                        else actualVal = Infer(argExpr, envId, subId, checkMode: true);
 #if DIESIS_V5
-                        // The binder already identifies a register domain. Keep
-                        // that operand for conversion even when identity fails.
-                        if (instruction.Register < (uint)i)
+                        // A closed lambda may occur under many unrelated binders.
+                        // Keep its reusable inferred type independent of the caller.
+                        if (argNode.Tag == ExprKind.Lam && argNode.LooseBVars != 0)
                         {
-                            uint expected = revEnv[i - 1 - (int)instruction.Register];
-                            if (actualVal != expected)
+                            uint expected = instruction.Register < (uint)i
+                                ? revEnv[i - 1 - (int)instruction.Register]
+                                : EvalRev(domExpr, revEnv[..i], piSub, revEpoch);
+                            CheckTerm(argExpr, envId, subId, expected, null, argIndex: i);
+                        }
+                        else
+#endif
+                        {
+                            uint actualVal;
+                            if (argNode.Tag == ExprKind.BVar)
                             {
-                                CountTraverse();
-                                ConvertArgument(actualVal, expected, argExpr, i);
+                                argValue = _store.EnvLookup(envId, argNode.A);
+                                actualVal = TypeOf(argValue);
                             }
-                        }
-                        else if (!MatchesBinder(in instruction, actualVal, revEnv[..i], piSub))
-                        {
-                            ConvertArgument(actualVal, EvalRev(domExpr, revEnv[..i], piSub, revEpoch), argExpr, i);
-                        }
+#if DIESIS_GRAPH
+                            else if (argNode.Tag == ExprKind.App && argNode.LooseBVars != 0)
+                            {
+                                Burn();
+#if DIESIS_V2
+                                actualVal = VerifyClosure(argExpr, in argNode, envId, subId, out child, needsValue);
+#else
+                                actualVal = VerifyClosure(argExpr, in argNode, envId, subId, out child);
+#endif
+                            }
+#endif
+                            else actualVal = Infer(argExpr, envId, subId, checkMode: true);
+#if DIESIS_V5
+                            // The binder already identifies a register domain. Keep
+                            // that operand for conversion even when identity fails.
+                            if (instruction.Register < (uint)i)
+                            {
+                                uint expected = revEnv[i - 1 - (int)instruction.Register];
+                                if (actualVal != expected)
+                                {
+                                    CountTraverse();
+                                    ConvertArgument(actualVal, expected, argExpr, i);
+                                }
+                            }
+                            else if (!MatchesBinder(in instruction, actualVal, revEnv[..i], piSub))
+                            {
+                                ConvertArgument(actualVal, EvalRev(domExpr, revEnv[..i], piSub, revEpoch), argExpr, i);
+                            }
 #else
 #if DIESIS_V2
-                        bool matched = instruction.Register < (uint)i
-                            ? actualVal == revEnv[i - 1 - (int)instruction.Register]
-                            : MatchesValRev(actualVal, domExpr, revEnv[..i], piSub);
-                        if (!matched)
+                            bool matched = instruction.Register < (uint)i
+                                ? actualVal == revEnv[i - 1 - (int)instruction.Register]
+                                : MatchesValRev(actualVal, domExpr, revEnv[..i], piSub);
+                            if (!matched)
 #else
-                        if (!MatchesValRev(actualVal, domExpr, revEnv[..i], piSub))
+                            if (!MatchesValRev(actualVal, domExpr, revEnv[..i], piSub))
 #endif
-                        {
-                            uint domVal = EvalRev(domExpr, revEnv[..i], piSub, revEpoch);
-                            if (actualVal != domVal)
                             {
-                                bool setEager = IsEagerReduceApp(argExpr);
-                                bool equal;
-                                if (setEager && !_eagerReduce)
+                                uint domVal = EvalRev(domExpr, revEnv[..i], piSub, revEpoch);
+                                if (actualVal != domVal)
                                 {
-                                    _eagerReduce = true;
-                                    try { equal = IsDefEq(actualVal, domVal); }
-                                    finally { _eagerReduce = false; }
+                                    bool setEager = IsEagerReduceApp(argExpr);
+                                    bool equal;
+                                    if (setEager && !_eagerReduce)
+                                    {
+                                        _eagerReduce = true;
+                                        try { equal = IsDefEq(actualVal, domVal); }
+                                        finally { _eagerReduce = false; }
+                                    }
+                                    else
+                                    {
+                                        equal = IsDefEq(actualVal, domVal);
+                                    }
+                                    if (!equal)
+                                        throw new TypeCheckException($"Argument {i} has the wrong type.");
                                 }
-                                else
-                                {
-                                    equal = IsDefEq(actualVal, domVal);
-                                }
-                                if (!equal)
-                                    throw new TypeCheckException($"Argument {i} has the wrong type.");
                             }
-                        }
 #endif
+                        }
                     }
 
 #if DIESIS_V2

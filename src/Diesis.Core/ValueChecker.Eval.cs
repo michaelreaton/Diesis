@@ -636,6 +636,17 @@ internal sealed partial class ValueChecker
                     if (vn.Kind != ValKind.ForallConst) return false;
                     ExprId body = new ExprId(pn.B);
                     ref readonly Node bn = ref _a[body];
+#if DIESIS_V5
+                    // An arrow's codomain is under one extra binder. A direct
+                    // reference to an earlier parameter is still a leaf.
+                    if (bn.Tag == ExprKind.BVar)
+                    {
+                        if (bn.A == 0 || bn.A > (uint)revEnv.Length
+                            || revEnv[revEnv.Length - (int)bn.A] != vn.B)
+                            return false;
+                    }
+                    else
+#endif
                     if (bn.LooseBVars != 0 || !MatchesLeaf(vn.B, body, in bn, ReadOnlySpan<uint>.Empty, subId))
                         return false;
                     actualVal = vn.A;
