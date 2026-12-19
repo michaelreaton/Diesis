@@ -2752,3 +2752,206 @@ statuses, verdicts and declaration counts after input hash checks.
 All 98 required rejections held. The [progress tracker](submission-progress.md)
 records full runs against the original submission and this round's
 control. V5 remains opt-in.
+
+### Search 89 · sharing delayed arguments
+
+An independent reducer delayed arguments, reused work within a call
+and remembered weak head results with at most two captured values
+across calls. Search 89 screened on 25k, where ordinary unfolding
+and weak head reduction created 47.7% of the values. The first
+prototype lost trailing arguments in a stuck branch. Three attempted
+builds including two diagnostics failed. A version with direct lambda
+checks saved 10.22% warm CPU. It was withdrawn over sharing concerns.
+The final version kept ordinary inference, separated full reduction
+from one unfolding, checked visibility on reuse and cleared cached
+value ids on scratch-store transitions.
+
+The final native screen saved 7.87% CPU and 9.08% fuel. All 2,145
+tests passed on each Lean version. A fault build without the order
+guard failed the visibility test. One eight-worker Mathlib run
+accepted with 294.64 million fuel. One worker accepted `con-leche`
+with 43.32 million fuel. Instructions fell on 25k and rose on
+both other samples.
+
+The parent test built 16 Boolean definitions. Each level tests the
+previous function on x and, if true, calls it on (fun z => z) x.
+The two arguments become the same after beta reduction. Both builds
+returned the correct answers without a ceiling. Setting the next
+declaration's fuel alone did not limit a direct query. After calling
+`ResetFuel(50_000)`, the round's accepted checker finished both
+queries and search 89 exhausted the budget. Keep the test and leave
+this version out. The risk is losing shared work on equivalent calls.
+
+### Search 91 · reduction by need
+
+On arithmetic, the diagnostic attributed about half the closure
+allocations to conversion and reduction. Over half of the lambdas
+built there were never applied. The trial represented unapplied
+arguments with delayed computations and evaluated the head first.
+It kept stacks of arguments, environments and pending projections
+in reusable arrays. A repeated demand for an argument reused the
+result of its first evaluation.
+
+The first working call-by-name trial raised fuel 91.77% and allocation
+280.57%. Sharing forced values, dispatching on one declaration lookup
+and combining reductions across abbreviations reversed the allocation
+cost. The final screen saved 11.49% of allocation and 8.29% of CPU.
+Expanding the domain matcher or skipping graph entries for expressions
+with one parent each lost some of the native timing benefit.
+
+Three prototypes failed to build. Two more failed during checking
+when a failed head step overwrote its inputs and when a stuck
+projection dropped outer arguments. The log excludes the early
+abbreviation trial from comparisons because it failed three tests
+covering stuck projections, unfolding order and open arithmetic.
+The revised build passed 2,156 tests on each Lean profile. Moving
+the projection stop after pushing the field onto the evaluation
+stack failed one of the new tests.
+
+Full Mathlib accepted 714,712 checked and four assumed in one
+eight-worker run. Fuel rose to 332.70 million, against about 306
+million at the start of the round. On one worker the worst
+`con-leche` declaration fell to 18.53 million traversal steps while
+the file's fuel rose from 46.73 to 63.89 million. Whole-checker
+guest instructions increased on all three samples. Leave out this
+version. It also stores a reduced result in the cache for a single
+unfolding, which needs separate validation before reuse.
+
+### Search 93 · saving closed conversions at reset
+
+The 25k prefix built 1.92 million values. Of 50 resets, 13 followed
+the value budget and 24 followed built-in validation. Eight times
+the budget saved 7.60% of fuel with 24.21% more allocation. A second
+profile saw 1.05 million open checks on 894 thousand expressions,
+but 1.90 million open evaluations on 339 thousand expressions. A
+repeated expression can have different arguments at each use.
+
+The trial copied expensive successful closed comparisons into the
+next store at budget resets. The first version used a dictionary.
+The second used indexed arrays, a reusable temporary store and a
+decreasing priority for older pairs. Most of the reuse came from
+comparisons costing 8–128 steps. The final native screen saved 2.87%
+of fuel, increased allocation by 1.70% and used 0.21% more CPU.
+An identical-build repeat moved CPU by 0.34%.
+
+All 2,146 V5 tests passed on each of the three Lean versions.
+A combined fault that also dropped the success guard failed one test.
+After making the inner comparison open, copying a lambda with an
+empty environment failed the new capture test. The tests did not
+isolate a failed comparison inside a successful declaration. The
+candidate also changed how declaration runs were counted.
+
+### Search 95 · counting uses before creating closures
+
+The loader recorded whether another node referred to an expression
+more than once and whether it served as a binder body. Evaluation
+skipped the closure graph for single-use open expressions reading
+the innermost binding. Binder bodies entered the graph after a
+second demand. A bit collision caused an earlier insertion. Repeating
+this policy for inference increased fuel by 0.6–3.2%.
+
+On arithmetic, graph insertions fell from about 847 thousand to
+629 thousand. The last trial saved 7.65% of allocation. Fuel rose
+by 187 steps. All 2,158 tests passed on each Lean profile. Failing
+to record a second use broke eight tests. After strengthening the
+tests, never caching a body broke two and skipping terms independent
+of the newest binder broke one. Two diagnostic runs and one combined
+fault build yielded no usable measurement. Two exploratory builds
+that skipped memo entries without protecting shared inputs are marked
+invalid in the ledger.
+
+The patch used spare bits of the binder byte. This changed the
+public V5 `Node.Binder` field to a property and required a rebuild.
+The comparison below includes the extra work during loading.
+
+### Search 96 · checking lambdas and recognizing arrows
+
+On arithmetic, direct checks of lambda arguments and let values
+against their expected type avoided 91% of lambda inferences and
+58% of function-type comparisons. A separate structural matcher
+recognized references to earlier registers under nondependent
+arrows, literals and multiple compound children. Diagnostic argument
+conversions fell from 91,154 to 63,550. The initial matcher expanded
+a shared type as a tree and failed the sharing test. The revised
+version fell back to evaluation after 16 nested visits.
+
+The final native screen saved 1.34% of fuel and 0.16% of allocation.
+CPU fell 1.05% against a 0.90% decrease between identical builds.
+All 2,158 V5 tests passed on each of the three Lean versions.
+Three simultaneous faults broke 16 tests. Treating an exhausted
+matcher as success broke two sharpened width tests on its own.
+One diagnostic and the first fault build failed to compile.
+
+### Independent instruction checks
+
+The table gives the change in guest instructions against V5 at
+`2dda0b0`. Every row used the same three inputs and one worker,
+tiering disabled, on the warm second pass. A negative number means
+a saving. Each measured build matched the control's verdict and
+declaration counts on both passes.
+
+| Trial | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| 89 · delayed arguments | +1.715% | −2.431% | +1.938% |
+| 91 · head reduction | +2.622% | +6.317% | +0.371% |
+| 93 · carry closed conversions | +0.347% | +0.127% | +0.247% |
+| 95 · closure graph filtering | +0.152% | −0.125% | +0.019% |
+| 96 · direct checking and extended matcher | −1.454% | −2.089% | −1.432% |
+| 96 · extended matcher alone | −0.360% | −0.247% | −0.389% |
+| 96 · direct checking alone | −1.087% | −1.825% | −1.029% |
+| Arrow codomain register alone | −0.527% | −0.465% | −0.515% |
+| Accepted open comparisons | −0.497% | −0.558% | −0.494% |
+| Open comparisons and 96 | −1.956% | −2.647% | −1.933% |
+| Open comparisons, direct checks and arrow register | −2.027% | −2.782% | −1.951% |
+| Open comparisons and arrow register | −1.011% | −1.016% | −0.996% |
+| Add open lambda checks at all three sites | −2.058% | −2.781% | −2.013% |
+| Restrict to constant calls reading the newest binder | −1.677% | −2.575% | −1.665% |
+| Restrict to constant calls with open lambdas | −2.137% | −2.860% | −2.073% |
+| Use 95 to identify single-use lambdas instead | −1.818% | −2.539% | −1.837% |
+| Also filter closure graph entries as in 95 | −2.311% | −2.691% | −2.239% |
+
+### Checking open lambda arguments
+
+The two changes that survived the first screen are small. For a
+nondependent arrow whose result is a variable, match the value
+directly against its register, accounting for one binder. A variable
+naming that binder must fall back. This retains the original
+single-path traversal of shared types. When a constant consumes an
+open lambda, check the lambda against its expected type inside the
+short telescope loop. Keep inferring a closed lambda once regardless
+of the number of environments from which it is reached.
+
+The reason to distinguish closed and open lambdas came from a
+repeat of [the earlier sharing case](#when-a-cheaper-lambda-check-loses-sharing).
+Every one-worker run below accepted `con-leche` with 36,275 checked
+and three assumed. The worst declaration was again
+`ConLeche.Cached.reduceNatI._mutual.eq_def`. Its traversal count
+and the whole file's fuel are separate metrics.
+
+| Trial | Worst traversal | File fuel |
+| --- | ---: | ---: |
+| Accepted open comparisons | 21,996,575 | 46,732,891 |
+| With all of 96 | 42,831,155 | 50,373,254 |
+| 96 direct checks alone on round control | 42,832,225 | 50,367,754 |
+| 96 matcher alone on round control | 21,959,564 | 46,742,504 |
+| Check closed lambdas only | 41,839,892 | 49,704,087 |
+| Check open lambdas only | 22,694,407 | 47,349,609 |
+| Infer after seeing the same lambda again | 24,256,421 | 47,118,657 |
+| Open comparisons and arrow register | 21,968,340 | 46,739,890 |
+| Add direct checks for all open lambdas | 22,691,234 | 47,348,689 |
+| Only constant calls reading the newest binding | 22,358,017 | 46,879,700 |
+| Only constant calls with open lambdas | 22,681,390 | 47,229,080 |
+| Use counts for lambda selection | 22,085,338 | 46,349,883 |
+| Use counts for selection and graph filtering | 22,445,250 | 46,264,663 |
+
+On this file, the constant-call version increased fuel 1.06% and
+the worst traversal 3.11% relative to the accepted open comparisons.
+On all three instruction samples it improved the whole checker.
+Counting uses helped on 10k and arithmetic, but also changed the
+public binder field and added work on 25k relative to this version.
+Prefer checking open lambda arguments at constant calls. Minor fuel
+increases alone do not disqualify an instruction saving.
+
+Five more entries added 103 paired records since search 94, for
+1,459 total. The ledger includes diagnostic builds, identical-build
+calibrations and trials excluded from performance comparisons.
