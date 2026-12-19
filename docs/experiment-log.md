@@ -233,13 +233,29 @@ and used 1,342,439 fuel.
 | --- | --- | --- |
 | 17 · uf1–3, diag1–7 | Union-find classes for completed conversions reduced fuel 0.91%. Joining weak-head results to their sources saved 0.99% total. Warm CPU changed −0.23% and +0.35%. The first noisy pair had opposite timing signs. Probe 5 failed CS0123 and the harness refused reuse of its label. | Drop both. With union-find only 1,384 of 99,527 conversion bodies repeated a pair. Focus on first comparisons. |
 | 18 · diag1, dbl1, time1–3, apptab1, apptab2, apptab2cold | Duplicating intern calls raised warm CPU 1.63% in one pair. Storing six or two arguments inline raised allocation 4.42% or 1.46% and CPU 0.76% or 0.19%. | Larger entries did not pay for the saved loads. |
+| 19 · diag1–7, phase1–3, flatbeta1, flatbeta1w | Only about 2,700 of 236,000 lambda arguments peeled by ApplyMany were unused. Building trimmed argument frames saved three fuel units, grew allocation 0.57% and cost 0.9% CPU in an alternating comparison. Probe 4 failed CS0123. | Drop the frame change. Environment pushes were about 2% of timed work. |
+| 19 · telecount, telescope1, telescope1w | Walking dependent binders directly in the fallback loop avoided about 106,000 instantiations but saved only 114 fuel units. Alternating on one CPU gave −1.5% warm and +0.6% cold. Only summaries and the script survive for those alternating runs. | No reliable speedup. Much of the measured fallback loop predates the checked-prefix change. |
 | 20 · diag1–5, plan1, plan1warm | Direct recursive rules built just 2,851 of 6,727 induction hypotheses but raised fuel 0.39%. CPU and wall time disagreed. Only 144 of 376 K-rule entries had a constructor major already. | Drop direct construction. Too few cases to pursue K-rule specialization on this input. |
 | 21 · diag1–9, trace1–2, cheapcount, pidiag | Of 18,688 pairs of projection applications, 18,585 were equal. Different heads accounted for only 3,640 calls but 184,574 of 257,722 exclusive traversals (71.6%). Probe 3 failed CA2211. | Investigate unfolding different definitions. Memoizing stuck projections and special-casing proof irrelevance had little reach. |
 | 21 · projmask, projmask2, projmaskwarm, nullwarm | Skipping parameters dropped by the same projection saved 1,375 fuel (0.10%). The identical control pair showed +45.68% CPU and −16.54% elapsed time. An alternating single-CPU trial reported −1.3% CPU within roughly 3% spread. Only its summary and script survive. | Drop the shortcut. The common same-head case is already cheap. |
+| 22 · dx1–19, null1 | The phase sampler attributed 10.4% to OpenClosure and 7.2% to InferApp. Two identical builds differed by 40.25% CPU. Probes 8 and 12 failed with CS0136 and CS1002 respectively. | Use the counts to select work. Recheck timings on a shared logical CPU. |
+| 22 · argstack1, argstack2, argstackcold, nocompact1 | A shared argument buffer saved no fuel, added about 65 KB and changed warm CPU by +2.32% and +1.18%. Disabling compaction saved 10.5 MB of allocation with +3.43% CPU in one comparison. | Keep existing buffers and compaction. Leave per-step budget checks intact. |
 | 23 · diag1–4, trim1 | Memoizing trimmed binder environments added 0.08% warm CPU with unchanged fuel. Of 85,496 dependent function types, 72,772 had their domain read. | Drop the memo. Deferring domains risks losing sharing for little benefit. |
 | 24 · ablconv, ablconvwarm, ablconvwarm3, ablconvwarm5, ablproof | Invalid diagnostic builds forced conversion success. Fuel fell 39.52%, with warm CPU changes from −12.33% to −27.58%. The first proof trial accidentally retained this edit. | These measurements cannot establish a speedup for a valid checker. |
 | 24 · ablproof2, diagproof | Replacing proof arguments by dummy values produced 6,177 rejections. The valid counter build attributed 69,879 of 6,383,575 traversals to those arguments. | Reject erasure. The checker needs proof values for readback and typing. |
 | 24 · ablvalue, ablvalue2, ablvaluewarm, ablallwarm | Invalid probes skipping value checks and then whole declaration checks reduced warm CPU by 41.77% and 59.15%. Initial build failed CA1805. | Diagnostic only. Keep every check. |
+
+### Did an internal memory budget slow the submitted checker?
+
+The Arena snapshot at `1f5c82b5` runs Diesis `79909545` with
+`--check-export "$IN" --jobs 8`. Its command sets no Diesis memory
+limit. At that commit, `Program.RunGuarded` calls `ResourceGuard.TryEnter`,
+which prints `RESOURCE-GUARD` to standard error when a limit is active.
+The archived Mathlib result has empty standard error. The evidence
+rules out that internal budget as the reason for the submitted score.
+Runner limits and available memory can still affect allocations.
+In the current build, `CompactLoadedBlocks` can decline when memory is
+insufficient even without a budget.
 
 ### Detecting misleading timing comparisons
 
@@ -250,6 +266,8 @@ time was 50.9% for the control and 100.0% for the trial. The screen
 now prints both ratios and flags opposite directions without another
 benchmark pass. Agreement still leaves possible noise from simultaneous
 multithreading, frequency changes and unrelated work on the host.
+In round three, CPU and elapsed changes had opposite signs in 56 of
+90 completed pairs, including instrumentation runs and invalid probes.
 
 After search 21, I repeated the 10k comparison with the exact same
 control assembly in both processes. Each process ran a warm-up and
