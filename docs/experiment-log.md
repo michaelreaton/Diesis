@@ -14,8 +14,9 @@ opt-in. No row below establishes a change in rank.
 
 [Raw paired measurements](experiment-log.csv) include the input,
 baseline commit and use. A screen can include instrumentation. Rows
-marked `invalid-checker` either disabled checks for diagnosis or failed
-a soundness test. Exclude them from performance comparisons.
+marked `invalid-checker` disabled checks for diagnosis, failed a
+soundness test or had a known invalidation error. Exclude them from
+performance comparisons.
 Rows marked `calibration` compare identical binaries. The
 first two rounds and the root retention and Boolean trials use the
 [native screen](performance.md#screening-v3-kernel-edits-before-counting-instructions)
@@ -1563,3 +1564,78 @@ permanent two-case test ran separately against the faulty and
 repaired versions. With it, the Lean 4.36.0 suites passed 1,956
 tests on the default build, 1,983 on V5 and 2,008 on the first
 five entries combined.
+
+### Final selection for opt-in V5
+
+Keep the parent entry and trials 69–72 together. They reduced warm
+guest instructions on all three inputs, preserved the ordinary
+conversion fallback and matched the archived verdicts. Trial 72
+alone was the strongest individual result that improved all three
+inputs. Trial 65 won on 25k alone. It also illustrates why the
+largest single saving on one input is a poor selection rule.
+
+Each final build below used the same V5 control and meter as
+69–72. The percentages are changes **from V5**. The arithmetic
+sample includes dependencies. The three samples overlap.
+
+| Variant | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| 65 · Closed judgments across sessions | +0.31% | −3.06% | −0.003% |
+| 66 · Defer a matched argument's result type | +0.79% | +1.86% | +0.57% |
+| 68 · Compare delayed bodies | −0.49% | +0.53% | −0.55% |
+| **Selected five** | **−2.65%** | **−3.48%** | **−2.69%** |
+| Five plus 65 | −2.23% | −7.07% | −2.55% |
+| Five plus 68 | −2.75% | −3.11% | −2.82% |
+| Five plus 65 and 68 | −2.42% | −6.86% | −3.01% |
+
+* **65.** Interning closed values structurally allowed successful
+  conversions to survive a session reset. On 25k, keeping only
+  conversion hits saved 8.1% fuel. Keeping only checked expressions
+  saved 1.6%. The combination saved 9.0% fuel and 3.06% instructions.
+  Extending the keys to open terms added 9.4% cold CPU. Trial
+  `clean1` accidentally required several invalidation conditions
+  to hold together. Its ledger row is excluded. The final version
+  also discards retained results after a refusal, since otherwise
+  an earlier success could defeat a retry's low fuel ceiling.
+  Each profile passed 1,992 tests. Six separate faults were caught.
+* **66.** Of 307,621 attempts to check a producer directly against
+  its consumer, 190,674 deferred the result type. Another use needed
+  the type 45,907 times. The extra syntax walk and later work raised
+  both fuel and instructions on every input. A separate probe of a
+  256-slot environment memo reported 25 stale answers. Keep the
+  existing checks. Each profile passed 2,010 tests, and five fault
+  builds failed tests.
+* **68.** Deferred application results raised arithmetic fuel 7.0%
+  and warm CPU 2.8%. Comparing lambda and Pi bodies directly with
+  a 128-node limit helped arithmetic, but an unsuccessful comparison
+  adds a walk before ordinary conversion. It increased instructions
+  on 25k, even in combination. Each profile passed 1,996 tests.
+  Five mutations were caught, including treating exhaustion of the
+  walk limit as equality.
+
+#### Does retaining closed judgments pay on full Mathlib?
+
+Adding trial 65 to the five saved another 3.72% of 25k guest
+instructions. We ran these two builds together twice on full
+Mathlib, exchanging the even and odd cores on CPUs 16–31. Each
+had eight workers, 16 GiB and no swap. All four runs matched the
+archived counts.
+
+| Round | Five CPU s | With 65 CPU s | Five elapsed s | With 65 elapsed s |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 228.78 | 240.82 | 48.30 | 49.94 |
+| 2 | 228.28 | 241.19 | 48.45 | 50.00 |
+
+Mean fuel fell from 317.35 to 294.87 million. CPU rose 5.46%,
+elapsed time rose 3.30% and peak memory rose 2.52%. These two
+pairs cannot settle the full-file retired instruction count. Given
+the mixed sample results, the full-file timing cost and the added
+rules for reusing judgments, leave 65 out of V5.
+
+The most consistent gain came from using facts already available
+at the point of use. A register still holds the expected domain,
+an argument still in a register can contribute to the spine hash,
+and the probed slot is still valid on insertion. These changes
+remove repeated reads without extending the lifetime of a proof.
+The [cumulative measurements](submission-progress.md) compare the
+selected build directly with the submitted checker.

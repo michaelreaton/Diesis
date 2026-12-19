@@ -972,7 +972,11 @@ public sealed class ExprArena
         ushort f = (ushort)n.Flags;
         if ((f & (ushort)ExprTraits.InlineSupportOverflow) == 0)
             return (uint)(f >> 4);
+#if DIESIS_V5
+        return OverflowSupport(v);
+#else
         return SupportAt(v);
+#endif
     }
 
     /// <summary>Whether <c>BVar(0)</c> may occur loose in <paramref name="e"/>.</summary>
@@ -1001,7 +1005,11 @@ public sealed class ExprArena
         uint support = 0u;
         if ((combined & (ushort)ExprTraits.InlineSupportOverflow) != 0)
         {
+#if DIESIS_V5
+            support = SupportAt(a, fn.Flags) | SupportAt(b, arg.Flags);
+#else
             support = (fn.LooseBVars == 0 ? 0u : SupportAt(a)) | (arg.LooseBVars == 0 ? 0u : SupportAt(b));
+#endif
             combined = (ushort)((combined & (ushort)ExprTraits.PublicMask) | PackInlineSupport(support));
         }
         var id = new ExprId((uint)_count);
@@ -1041,8 +1049,13 @@ public sealed class ExprArena
         }
         else
         {
+#if DIESIS_V5
+            support = SupportAt(a, dom.Flags)
+                | (bodyUnder == 0 ? 0u : ShiftSupportUnder(SupportAt(b, body.Flags)));
+#else
             support = (dom.LooseBVars == 0 ? 0u : SupportAt(a))
                 | (bodyUnder == 0 ? 0u : ShiftSupportUnder(SupportAt(b)));
+#endif
             combined = (ushort)(lowTraits | PackInlineSupport(support));
         }
         var id = new ExprId((uint)_count);
@@ -1612,9 +1625,24 @@ public sealed class ExprArena
     private uint SupportAt(uint raw)
     {
         ref readonly Node n = ref this[new ExprId(raw)];
+#if DIESIS_V5
+        return SupportAt(raw, n.Flags);
+    }
+
+    // Use the flags from the node already read at raw. Looking it up again
+    // on overflow repeats the arena block lookup before reading the mask.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal uint SupportAt(uint raw, ExprTraits flags)
+        => (flags & ExprTraits.InlineSupportOverflow) == 0 ? (uint)flags >> 4 : OverflowSupport(raw);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint OverflowSupport(uint raw)
+    {
+#else
         ushort f = (ushort)n.Flags;
         if ((f & (ushort)ExprTraits.InlineSupportOverflow) == 0)
             return (uint)(f >> 4);
+#endif
         uint[]? block = _supportBlocks[raw >> _blockShift];
         uint offset = raw & _blockMask;
         if (block is null) return 0u;

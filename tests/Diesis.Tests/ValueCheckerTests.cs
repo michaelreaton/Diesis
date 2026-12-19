@@ -37,6 +37,136 @@ public sealed class ValueCheckerTests
         public ExprId Arrow(ExprId a, ExprId b) => Arena.Forall(N("_"), a, b);
     }
 
+#if DIESIS_V5
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void Register_domains_convert_aliases_and_reject_the_wrong_local(int wrong)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        foreach (string name in new[] { "P", "Q" })
+        {
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], f.Prop, null);
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N(name + "Alias"), [], f.Prop, f.C(name));
+        }
+        // choose (A B : Prop) (x : A) (y : B) : A
+        ExprId signature = f.Arrow(f.Prop, f.Arrow(f.Prop,
+            f.Arrow(a.BVar(1), f.Arrow(a.BVar(1), a.BVar(3)))));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("choose"), [], signature, null);
+        ExprId head = a.App(a.App(f.C("choose"), f.C("P")), f.C("Q"));
+        ExprId type = f.Arrow(f.C("PAlias"), f.Arrow(f.C("QAlias"), f.C("P")));
+        ExprId Body(int swap) => a.Lam(f.N("x"), f.C("PAlias"), a.Lam(f.N("y"), f.C("QAlias"),
+            a.App(a.App(head, a.BVar(swap == 2 ? 0u : 1u)), a.BVar(swap == 3 ? 1u : 0u))));
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("ok"), [], type, Body(-1));
+        var error = Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(
+            ConstantKind.Definition, f.N("bad"), [], type, Body(wrong)));
+        Assert.Contains($"Argument {wrong} ", error.Message);
+    }
+
+    private sealed class CancelOnCheck(CheckCancellation stop) : IResourceBudget
+    {
+        public void Check(string phase, long progress) => stop.Request();
+    }
+
+    [Fact]
+    public void Fuel_precedes_cancellation_and_a_retry_gets_a_fresh_budget()
+    {
+        var f = new Fixture();
+        var vc = new ValueChecker(f.Tc, f.Env, f.Arena, f.Levels);
+        void Check(CheckCancellation? stop) => vc.CheckDeclaration(
+            ConstantKind.Axiom, f.N("P"), [], f.Prop, null, 0, int.MaxValue,
+            builtinsMask: 0, checkState: null, readableState: 0, cancellation: stop,
+            resourceBudget: stop is null ? null : new CancelOnCheck(stop), nat: null, str: null,
+            natName: NameId.Anonymous, stringName: NameId.Anonymous);
+        var first = new CheckCancellation();
+        f.Tc.FuelPerDeclaration = 0;
+        Assert.Throws<BudgetExceededException>(() => Check(first));
+        Assert.True(first.Requested);
+        f.Tc.FuelPerDeclaration = 1;
+        Assert.Throws<OperationCanceledException>(() => Check(new CheckCancellation()));
+        Check(null);
+    }
+#endif
+
+#if DIESIS_V5
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(8)]
+    [InlineData(9)]
+    [InlineData(32)]
+    [InlineData(33)]
+    public void Mixed_spines_share_the_same_value_across_registers_frames_and_flattening(int count)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        void Axiom(string name, ExprId type) =>
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], type, null);
+        Axiom("X", f.Prop);
+        Axiom("Y", f.Prop);
+        Axiom("F", f.Arrow(f.Prop, f.Arrow(f.Prop, f.Prop)));
+        ExprId type = f.Prop;
+        for (int i = 0; i < count; i++) type = f.Arrow(f.Prop, type);
+        Axiom("P", type);
+
+        ExprId Apply(ExprId fn, ExprId x, ExprId y) => a.App(a.App(fn, x), y);
+        ExprId Result(ExprId x, ExprId y)
+        {
+            ExprId nested = Apply(f.C("F"), y, x);
+            ExprId result = a.App(f.C("P"), nested);
+            for (int i = 1; i < count; i++)
+                result = a.App(result, (i % 3) switch { 1 => y, 2 => x, _ => nested });
+            return result;
+        }
+
+        ExprId body = Result(a.BVar(1), a.BVar(0));
+        Axiom("make", f.Arrow(f.Prop, f.Arrow(f.Prop, body)));
+        ExprId lam = a.Lam(f.N("x"), f.Prop, a.Lam(f.N("y"), f.Prop, body));
+        ExprId x = f.C("X"), y = f.C("Y");
+        ExprId expected = Result(x, y);
+        foreach (bool reverse in new[] { true, false })
+        {
+            // Fresh stores prevent the other producer from priming the answer.
+            var vc = new ValueChecker(f.Tc, f.Env, a, f.Levels);
+            long fuel = TypeChecker.NoLimit;
+            ExprId actual = reverse
+                ? vc.DirectInfer(Apply(f.C("make"), x, y), int.MaxValue, 0, null, 0,
+                    null, null, null, null, default, default, ref fuel)
+                : vc.DirectWhnf(Apply(lam, x, y), int.MaxValue, 0, null, 0,
+                    null, null, null, null, default, default, ref fuel);
+            Assert.Equal(expected, actual);
+            if (reverse)
+            {
+                // Seven visits check make X Y and fill its registers.
+                // The result costs one root, two head visits, one visit
+                // per operand and four more for the first nested F.
+                // Subsequent occurrences of F y x share that evaluation.
+                Assert.Equal(14L + count, vc.TraverseStepsThisDeclaration);
+            }
+
+            // Correct readback alone would miss a bad incremental hash.
+            // Rebuild the same spine through the general app interner.
+            ValueStore store = vc.StoreForTesting;
+            int before = store.ValueCount;
+            uint Const(string name) => store.MkConst(f.N(name), ValueStore.EmptyLevelList);
+            uint left = Const("X"), right = Const("Y");
+            uint child = store.MkApp(Const("F"), [right, left]);
+            uint[] args = new uint[count];
+            for (int i = 0; i < count; i++)
+                args[i] = (i % 3) switch { 1 => right, 2 => left, _ => child };
+            uint head = Const("P");
+            uint whole = store.MkApp(head, args);
+            Assert.Equal(before, store.ValueCount);
+            if (count > 1)
+                Assert.Equal(whole, store.MkApp(store.MkApp1(head, child), args.AsSpan(1)));
+            args[^1] = args[^1] == right ? left : right;
+            Assert.NotEqual(whole, store.MkApp(head, args));
+        }
+    }
+#endif
+
 #if DIESIS_V3
     [Theory]
     [InlineData(2, 0)]
@@ -934,6 +1064,131 @@ public sealed class ValueCheckerTests
         Check("second", 3, int.MaxValue, wrapped);
         Assert.Throws<TypeCheckException>(() => Check("hidden", 4, late.Order, wrapped));
     }
+
+#if DIESIS_V5
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Overlapping_closure_runs_keep_their_values_and_judgments_after_rehash(bool compact)
+    {
+        var store = new ValueStore();
+        uint type = store.MkSort(LevelArena.Zero);
+        uint first = store.EnvPush(ValueStore.EmptyEnv, type);
+        uint second = store.EnvPush(first, type);
+        var entries = new List<(ExprId Expr, uint Env, uint Sub, int Id)>();
+
+        // The runs overlap in syntax, and the two environments always
+        // compete for the same recent slot. Hold that slot across growth.
+        for (uint sub = 0; sub < 3; sub++)
+        for (uint i = 0; i < 8192; i++)
+        {
+            var expr = new ExprId(i + 1);
+            ref int recent = ref store.RecentClosure(expr, sub);
+            Assert.Equal(0, store.FindClosure(expr, first, sub, out uint bucket));
+            int a = store.AddClosure(expr, first, sub, bucket, ref recent);
+            store.CheckClosure(a, type, (int)i, sub);
+            Assert.Equal(a, store.RecentClosure(expr, sub));
+
+            Assert.Equal(0, store.FindClosure(expr, second, sub, out bucket));
+            int b = store.AddClosure(expr, second, sub, bucket, ref recent);
+            store.ForceClosure(b, type);
+            Assert.Equal(b, store.RecentClosure(expr, sub));
+            entries.Add((expr, first, sub, a));
+            entries.Add((expr, second, sub, b));
+        }
+
+        foreach (var (expr, env, sub, id) in entries)
+        {
+            Assert.Equal(id, store.FindClosure(expr, env, sub, out _));
+            ref readonly ValueStore.Closure node = ref store.Graph[id];
+            Assert.Equal(env == first ? type : 0u, node.CheckedType);
+            Assert.Equal(env == second ? type + 1 : 0u, node.ValuePlusOne);
+        }
+
+        if (compact) store.ResetForCompaction();
+        else store.ResetSession();
+        var key = entries[^1];
+        Assert.Equal(0, store.RecentClosure(key.Expr, key.Sub));
+        Assert.Equal(0, store.FindClosure(key.Expr, key.Env, key.Sub, out _));
+    }
+#endif
+
+#if DIESIS_V5
+    [Theory]
+    [InlineData(0u, 0u)]
+    [InlineData(2u, 2u)]
+    [InlineData(0u, 4u)]
+    [InlineData(3u, 10u)]
+    public void A_shared_application_remembers_nonconsecutive_captures(uint near, uint far)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        foreach (string name in new[] { "P", "Q" })
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("op"), [],
+            f.Arrow(f.Prop, f.Arrow(f.Prop, f.Prop)), null);
+        ExprId shared = a.App(a.App(f.C("op"), a.BVar(near)), a.BVar(far));
+        var vc = new ValueChecker(f.Tc, f.Env, a, f.Levels);
+
+        void Check(int order, ExprId left, ExprId right, ExprId unused)
+        {
+            ExprId body = shared;
+            for (uint i = 0; i <= far; i++)
+            {
+                ExprId arg = i == far ? right : i == near ? left : unused;
+                body = a.Let(f.N("x"), arg == f.Prop ? f.Type0 : f.Prop, arg, body);
+            }
+            body = a.Let(f.N("unused"), f.Prop, unused, body);
+            vc.CheckDeclaration(ConstantKind.Definition, f.N("test"), [], f.Prop, body,
+                order, int.MaxValue, 0, null, 0, null, null, null, null, NameId.Anonymous, NameId.Anonymous);
+        }
+
+        ExprId p = f.C("P"), q = f.C("Q");
+        Check(3, p, p, p);
+        Check(4, p, q, p);
+        // The most recent environment disagrees. Only the earlier judgment
+        // has the right arguments, beneath a different unused binding.
+        Check(5, p, p, q);
+        Assert.Equal(2, vc.StoreForTesting.InferCheckOpenExactCount);
+        if (near != far)
+        {
+            Check(6, q, p, q);
+            Assert.Equal(3, vc.StoreForTesting.InferCheckOpenExactCount);
+        }
+        Assert.Throws<TypeCheckException>(() => Check(7, p, f.Prop, p));
+    }
+
+    [Fact]
+    public void Support_shifted_down_from_wide_indices_still_checks_middle_arguments()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("op"), [],
+            f.Arrow(f.Prop, f.Arrow(f.Prop, f.Prop)), null);
+        // Three loose variables survive under 32 binders. The conservative
+        // inline flags alone cannot say which of them the argument reads.
+        ExprId argument = a.App(a.App(f.C("op"), a.BVar(32)),
+            a.App(a.App(f.C("op"), a.BVar(33)), a.BVar(34)));
+        ExprId domain = f.Prop;
+        for (int i = 0; i < 32; i++)
+        {
+            argument = a.Lam(f.N("x"), f.Prop, argument);
+            domain = f.Arrow(f.Prop, domain);
+        }
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("use"), [], f.Arrow(domain, f.Prop), null);
+        ExprId shared = a.App(f.C("use"), argument);
+        ExprId Wrap(ExprId middle, ExprId type) =>
+            a.Let(f.N("a"), f.Prop, f.C("P"),
+                a.Let(f.N("b"), type, middle,
+                    a.Let(f.N("c"), f.Prop, f.C("P"), shared)));
+        ExprId good = Wrap(f.C("P"), f.Prop);
+        ExprId bad = Wrap(f.Prop, f.Type0);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("ok"), [], f.Prop, good);
+        Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(
+            ConstantKind.Definition, f.N("bad"), [], f.Prop, a.App(a.App(f.C("op"), good), bad)));
+    }
+#endif
 
 #if DIESIS_GRAPH
     [Theory]
@@ -2394,6 +2649,73 @@ public sealed class ValueCheckerTests
         f.Tc.AddDeclaration(ConstantKind.Definition, f.N("lamDag"), [], fnT, lam);
         Assert.True(f.Env.Contains(f.N("lamDag")));
     }
+
+#if DIESIS_V5
+    [Theory]
+    [InlineData(11)]
+    [InlineData(30)]
+    [InlineData(31)]
+    [InlineData(63)]
+    [InlineData(64)]
+    public void Sharing_a_deep_capture_does_not_identify_a_second_capture(int depth)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Q"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("wrap"), [], f.Arrow(f.Prop, f.Prop), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("pair"), [], f.Arrow(f.Prop, f.Arrow(f.Prop, f.Prop)), null);
+
+        // Evaluating the left argument first compares only the deep capture.
+        // The right uses that same slot and the disagreeing innermost binding.
+        ExprId deep = a.BVar((uint)depth);
+        ExprId left = a.App(f.C("wrap"), deep);
+        ExprId Pair(ExprId x, ExprId y) => a.App(a.App(f.C("pair"), x), y);
+        ExprId body = Pair(left, Pair(deep, a.BVar(0)));
+        ExprId Under(string inner)
+        {
+            ExprId term = a.Let(f.N("y"), f.Prop, f.C(inner), body);
+            for (int i = 1; i < depth; i++)
+                term = a.Let(f.N("z"), f.Prop, f.C("P"), term);
+            return a.Let(f.N("x"), f.Prop, f.C("P"), term);
+        }
+
+        Assert.False(f.Tc.IsDefEq(Under("P"), Under("Q")));
+        Assert.True(f.Tc.IsDefEq(Under("Q"),
+            Pair(a.App(f.C("wrap"), f.C("P")), Pair(f.C("P"), f.C("Q")))));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Capture_agreement_is_scoped_to_the_store_epoch(bool compact)
+    {
+        var store = new ValueStore();
+        const ulong high = 1UL << 63;
+        (uint First, uint Second) Environments(bool disagree)
+        {
+            uint x = store.MkConst(new NameId(1), ValueStore.EmptyLevelList);
+            uint y = store.MkConst(new NameId(2), ValueStore.EmptyLevelList);
+            uint[] slots = new uint[64];
+            slots[0] = x;
+            slots[12] = slots[63] = x;
+            uint first = store.EnvFrame(slots);
+            uint tail = store.EnvFrameSparse([11u, x, 62u, disagree ? y : x]);
+            return (first, store.EnvPush(tail, y));
+        }
+
+        var pair = Environments(false);
+        Assert.True(store.AgreeOnCaptures(pair.First, pair.Second, high));
+        Assert.True(store.AgreeOnCaptures(pair.First, pair.Second, high | (1UL << 12)));
+        Assert.False(store.AgreeOnCaptures(pair.First, pair.Second, high | 1));
+        Assert.False(store.AgreeOnCaptures(pair.First, pair.Second, high | 2));
+        if (compact) store.ResetForCompaction();
+        else store.ResetSession();
+        var reused = Environments(true);
+        Assert.Equal(pair, reused);
+        Assert.False(store.AgreeOnCaptures(reused.First, reused.Second, high));
+    }
+#endif
 
     [Fact]
     public void Mixed_environment_comparison_agrees_with_individual_lookups()

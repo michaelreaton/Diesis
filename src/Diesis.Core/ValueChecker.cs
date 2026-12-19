@@ -523,6 +523,9 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Burn()
     {
+#if DIESIS_V5
+        if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) ThrowStackLimit();
+#else
         if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
         {
             if (_earlyDeadline != long.MaxValue)
@@ -531,8 +534,14 @@ internal sealed partial class ValueChecker
                 "The type checker ran out of stack space: the recursion is too deep for this thread.");
         }
 
+#endif
         _fuelBurned++;
         _resourceBudget?.Check("type-check", _fuelBurned);
+#if DIESIS_V5
+        if (--_fuel < 0) ThrowFuelLimit();
+        if (_cancellation is { Requested: true }) ThrowCancelled();
+        if (_fuelBurned > _earlyDeadline) AbandonEarly();
+#else
         if (--_fuel < 0)
             throw new BudgetExceededException("The type checker reached the step ceiling set for this run.");
 
@@ -542,9 +551,31 @@ internal sealed partial class ValueChecker
         if (_fuelBurned > _earlyDeadline)
             throw EarlyAbandoned.Instance;
 
+#endif
         if (++_traverseSteps > _maxTraverseSteps)
             ThrowTraverseCeiling();
     }
+
+#if DIESIS_V5
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ThrowStackLimit()
+    {
+        if (_earlyDeadline != long.MaxValue) throw EarlyAbandoned.Instance;
+        throw new BudgetExceededException(
+            "The type checker ran out of stack space: the recursion is too deep for this thread.");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowFuelLimit()
+        => throw new BudgetExceededException("The type checker reached the step ceiling set for this run.");
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowCancelled()
+        => throw new OperationCanceledException("The check was stopped: the run is being checked again single-threaded.");
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void AbandonEarly() => throw EarlyAbandoned.Instance;
+#endif
 
     // ---- constant lookup & visibility ------------------------------------
 
@@ -559,12 +590,23 @@ internal sealed partial class ValueChecker
         }
 
         if (_checkState is { } state && (uint)c.Order < (uint)state.Length && state[c.Order] > _readableState)
+#if DIESIS_V5
+            ThrowUnreadable(name);
+#else
             throw new InvalidOperationException(
                 $"Constant #{name.Value} is registered and has not been checked, and a check was about to read it.");
 
+#endif
         if (c.Order > _subtreeMaxOrder) _subtreeMaxOrder = c.Order;
         return c;
     }
+
+#if DIESIS_V5
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowUnreadable(NameId name)
+        => throw new InvalidOperationException(
+            $"Constant #{name.Value} is registered and has not been checked, and a check was about to read it.");
+#endif
 
     private ConstantInfo RequireConstant(NameId name)
         => FindConstant(name) ?? throw new TypeCheckException($"Unknown constant #{name.Value}.");

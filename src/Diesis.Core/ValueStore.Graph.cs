@@ -1,5 +1,8 @@
 #if DIESIS_GRAPH
 using System;
+#if DIESIS_V5
+using System.Numerics;
+#endif
 using System.Runtime.CompilerServices;
 
 namespace Diesis;
@@ -25,6 +28,27 @@ internal sealed partial class ValueStore
     private readonly int[] _recentClosure = new int[16384];
     private int _graphCount;
 
+#if DIESIS_V5
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint ClosureHash(uint expr, uint env, uint sub)
+    {
+        // Related syntax often has consecutive ids. Offset a run by its
+        // environment and substitution to keep those probes close together.
+        // Fold high bits down for widely separated expression ids.
+        uint key = unchecked(expr + env * 0x85EBCA77u + sub * 0xC2B2AE3Du);
+        return key ^ (key >> 15);
+    }
+#endif
+
+#if DIESIS_V5
+    // A value id fits in the low 31 bits. An environment id is an array
+    // index and cannot have its high bit set. When the substitution is
+    // empty and the expression reads at most two bindings, Env and Sub
+    // can hold their exact values. A single binding occupies both words.
+    // The tag keeps this key disjoint from the ordinary (env, sub) form.
+    internal const uint CaptureTag = 1u << 31;
+#endif
+
     // Node numbers survive recursive descent even if a child grows both arrays.
     // Index zero is reserved. A slot referring to a different environment is
     // only a suggestion until the caller has compared all free variables.
@@ -32,7 +56,11 @@ internal sealed partial class ValueStore
     internal int FindClosure(ExprId expr, uint env, uint sub, out uint bucket)
     {
         uint mask = (uint)_graphIndex.Length - 1;
+#if DIESIS_V5
+        bucket = ClosureHash(expr.Value, env, sub) & mask;
+#else
         bucket = OpenExact(expr.Value, env, sub) & mask;
+#endif
 #if DIESIS_V4
         // The stable node is also its exact index entry. A miss leaves the
         // bucket ready for insertion without searching for an empty slot.
@@ -55,11 +83,22 @@ internal sealed partial class ValueStore
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+#if DIESIS_V5
+    internal ref int RecentClosure(ExprId expr, uint sub)
+        => ref _recentClosure[OpenGroup(expr.Value, sub) & (uint)(_recentClosure.Length - 1)];
+#else
     internal int RecentClosure(ExprId expr, uint sub)
         => _recentClosure[OpenGroup(expr.Value, sub) & (uint)(_recentClosure.Length - 1)];
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal int AddClosure(ExprId expr, uint env, uint sub, uint bucket)
+#if DIESIS_V5
+        => AddClosure(expr, env, sub, bucket, ref RecentClosure(expr, sub));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int AddClosure(ExprId expr, uint env, uint sub, uint bucket, ref int recent)
+#endif
     {
         if (_graphCount + 1 == Graph.Length) bucket = GrowGraph(expr, env, sub);
         int id = ++_graphCount;
@@ -69,7 +108,11 @@ internal sealed partial class ValueStore
         Graph[id] = new Closure { Expr = expr.Value, Env = env, Sub = sub };
 #endif
         _graphIndex[bucket] = id;
+#if DIESIS_V5
+        recent = id;
+#else
         _recentClosure[OpenGroup(expr.Value, sub) & (uint)(_recentClosure.Length - 1)] = id;
+#endif
         return id;
     }
 
@@ -82,7 +125,11 @@ internal sealed partial class ValueStore
         for (int i = 1; i <= _graphCount; i++)
         {
             ref readonly Closure n = ref Graph[i];
+#if DIESIS_V5
+            uint j = ClosureHash(n.Expr, n.Env, n.Sub) & mask;
+#else
             uint j = OpenExact(n.Expr, n.Env, n.Sub) & mask;
+#endif
 #if DIESIS_V4
             Graph[i].Previous = next[j];
 #else
@@ -91,7 +138,11 @@ internal sealed partial class ValueStore
             next[j] = i;
         }
         _graphIndex = next;
+#if DIESIS_V5
+        uint bucket = ClosureHash(expr.Value, env, sub) & mask;
+#else
         uint bucket = OpenExact(expr.Value, env, sub) & mask;
+#endif
 #if !DIESIS_V4
         while (next[bucket] != 0) bucket = (bucket + 1) & mask;
 #endif
@@ -160,6 +211,35 @@ internal sealed partial class ValueStore
         _pushIndex = next;
     }
 
+#if DIESIS_V5
+    // Different expressions can ask about the same pair of immutable
+    // environments. A set bit means the two bindings at that position
+    // have already agreed by value id. No conversion results enter here.
+    private struct CaptureAgreement
+    {
+        internal uint Epoch, Env, Other;
+        internal ulong Equal;
+    }
+
+    private readonly CaptureAgreement[] _agreements = new CaptureAgreement[256];
+
+    // The caller expands the conservative wide marker before passing a
+    // single exact word. Bit 31 here denotes an actual variable.
+    internal bool AgreeOnCaptures(uint env, uint other, ulong support)
+    {
+        ref CaptureAgreement row = ref _agreements[(env * 31 + other) & (uint)(_agreements.Length - 1)];
+        ulong known = row.Epoch == _epoch && row.Env == env && row.Other == other ? row.Equal : 0;
+        ulong missing = support & ~known;
+        if (missing == 0) return true;
+        bool equal = missing < ExprArena.SupportWideBit
+            ? EnvsAgreeOnSupport(env, other, (uint)missing)
+            : EnvsAgreeOnWideSupport(env, other, new ReadOnlySpan<ulong>(in missing));
+        if (!equal) return false;
+        row = new CaptureAgreement { Epoch = _epoch, Env = env, Other = other, Equal = known | support };
+        return true;
+    }
+#endif
+
     private void ResetGraph()
     {
         if (_pushCount != 0)
@@ -186,28 +266,60 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int DemandNode(ExprId expr, in Node syntax, uint env, uint sub, bool create)
     {
-        int id = _store.RecentClosure(expr, sub);
+        // Check the complete support. A large index shifted down under
+        // binders can leave conservative bits even when LooseBVars is small.
+        uint mask = (uint)syntax.Flags >> 4;
+        if ((syntax.Flags & ExprTraits.InlineSupportOverflow) == 0 && sub == ValueStore.EmptySub
+            && BitOperations.PopCount(mask) is 1 or 2)
+        {
+            uint first = (uint)BitOperations.TrailingZeroCount(mask);
+            uint last = syntax.LooseBVars - 1;
+            if (_store.TryEnvLookup(env, first, out uint a))
+            {
+                uint b = a;
+                if (first == last || _store.TryEnvLookup(env, last, out b))
+                {
+                    // The tagged key never uses a recent environment slot.
+                    int ignored = 0;
+                    return ResolveNode(expr, a | ValueStore.CaptureTag, b, create, ref ignored);
+                }
+            }
+        }
+
+        // This fixed table survives graph growth. Keep the probed slot
+        // through an exact miss so admission need not look it up again.
+        ref int recent = ref _store.RecentClosure(expr, sub);
+        int id = recent;
         if (id != 0)
         {
             ref readonly ValueStore.Closure entry = ref _store.Graph[id];
             if (entry.Expr == expr.Value && entry.Sub == sub &&
                 (entry.Env == env || SameBindings(expr, in syntax, env, entry.Env))) return id;
         }
-        return ResolveNode(expr, env, sub, create);
+        return ResolveNode(expr, env, sub, create, ref recent);
     }
 
     private bool SameBindings(ExprId expr, in Node syntax, uint env, uint other)
     {
-        if ((syntax.Flags & ExprTraits.InlineSupportOverflow) != 0)
-            return EnvsAgreeOnExprSupport(expr, env, other);
-        return _store.EnvsAgreeOnSupport(env, other, (uint)syntax.Flags >> 4);
+        // The short walk usually stops on the first binding. Reserve
+        // the agreement table for terms with more distant captures.
+        if ((syntax.Flags & ExprTraits.InlineSupportOverflow) == 0)
+            return _store.EnvsAgreeOnSupport(env, other, (uint)syntax.Flags >> 4);
+        uint support = _a.SupportAt(expr.Value, syntax.Flags);
+        if ((support & ExprArena.SupportWideBit) == 0)
+            return _store.AgreeOnCaptures(env, other, support);
+
+        ulong[] words = GetWideSupport(expr);
+        return words.Length == 1
+            ? _store.AgreeOnCaptures(env, other, words[0])
+            : _store.EnvsAgreeOnWideSupport(env, other, words);
     }
 
-    private int ResolveNode(ExprId expr, uint env, uint sub, bool create)
+    private int ResolveNode(ExprId expr, uint env, uint sub, bool create, ref int recent)
     {
         int id = _store.FindClosure(expr, env, sub, out uint bucket);
         if (id != 0) return id;
-        return create ? _store.AddClosure(expr, env, sub, bucket) : 0;
+        return create ? _store.AddClosure(expr, env, sub, bucket, ref recent) : 0;
     }
 #else
     {

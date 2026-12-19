@@ -697,6 +697,9 @@ internal sealed partial class ValueStore
         Array.Clear(_canonLocalSlots);
         Array.Clear(_deepReads);
         Array.Clear(_envPushSlots);
+#if DIESIS_V5
+        Array.Clear(_agreements);
+#endif
         Array.Clear(_evalConstSlots);
         Array.Clear(_identLevelListSlots);
         Array.Clear(_lvlSubstSlots);
@@ -991,6 +994,17 @@ internal sealed partial class ValueStore
             return MkApp(headValId, one);
         }
 
+#if DIESIS_V5
+        return InternApp1(headValId, arg0);
+    }
+
+    // The caller has already established that the head is flat.
+    internal uint InternApp1(uint headValId, uint arg0)
+    {
+        var key = new SpineHash(headValId, 1);
+        key.Add(arg0);
+        uint hash = key.Finish();
+#else
         uint hash;
         unchecked
         {
@@ -999,6 +1013,7 @@ internal sealed partial class ValueStore
             hash = Mix(h);
         }
 
+#endif
         uint mask = (uint)_valSlots.Length - 1;
         uint slot = hash & mask;
         while (true)
@@ -1049,6 +1064,18 @@ internal sealed partial class ValueStore
             return MkApp(headValId, two);
         }
 
+#if DIESIS_V5
+        return InternApp2(headValId, arg0, arg1);
+    }
+
+    // The caller has already established that the head is flat.
+    internal uint InternApp2(uint headValId, uint arg0, uint arg1)
+    {
+        var key = new SpineHash(headValId, 2);
+        key.Add(arg0);
+        key.Add(arg1);
+        uint hash = key.Finish();
+#else
         uint hash;
         unchecked
         {
@@ -1058,6 +1085,7 @@ internal sealed partial class ValueStore
             hash = Mix(h);
         }
 
+#endif
         uint mask = (uint)_valSlots.Length - 1;
         uint slot = hash & mask;
         while (true)
@@ -1125,6 +1153,44 @@ internal sealed partial class ValueStore
         return MkAppFlat(headValId, args);
     }
 
+#if DIESIS_V5
+    // This head is EvalConst's result and cannot have a spine to flatten.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal uint ConstantApplication(uint head, ReadOnlySpan<uint> args)
+        => args.Length switch
+        {
+            0 => head,
+            1 => InternApp1(head, args[0]),
+            2 => InternApp2(head, args[0], args[1]),
+            _ => MkAppFlat(head, args),
+        };
+
+    // Accumulate the same fingerprint while evaluating the operands or
+    // from an already materialized slice. A hit still compares the full key.
+    internal struct SpineHash(uint head, int length)
+    {
+        private uint _hash = unchecked(((uint)ValKind.NeuApp * 0x9E3779B1u)
+            ^ (head * 0x85EBCA77u) ^ ((uint)length * 0xC2B2AE3Du));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void Add(uint arg) => _hash = unchecked((_hash ^ arg) * 0x9E3779B1u);
+
+        internal readonly uint Finish() => Mix(_hash);
+    }
+
+    private uint MkAppFlat(uint headValId, ReadOnlySpan<uint> args)
+    {
+        var key = new SpineHash(headValId, args.Length);
+        foreach (uint arg in args) key.Add(arg);
+        return InternSpine(headValId, args, key);
+    }
+
+    // The head must be flat and the hash must include every argument
+    // in order. No slot or node references survive operand evaluation.
+    internal uint InternSpine(uint headValId, ReadOnlySpan<uint> args, SpineHash key)
+    {
+        uint hash = key.Finish();
+#else
     private uint MkAppFlat(uint headValId, ReadOnlySpan<uint> args)
     {
         uint h;
@@ -1139,6 +1205,7 @@ internal sealed partial class ValueStore
         }
         uint hash = Mix(h);
 
+#endif
         uint mask = (uint)_valSlots.Length - 1;
         uint slot = hash & mask;
         while (true)

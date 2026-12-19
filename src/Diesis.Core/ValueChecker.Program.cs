@@ -215,12 +215,16 @@ internal sealed partial class ValueChecker
             if (reverse && index >= (uint)registers.Length) return LooseArgument(index);
             args[count++] = reverse ? registers[registers.Length - 1 - (int)index] : _store.EnvLookup(env, index);
         }
+#if DIESIS_V5
+        return _store.ConstantApplication(fn, args[..count]);
+#else
         return count switch
         {
             1 => _store.MkApp1(fn, args[0]),
             2 => _store.MkApp2(fn, args[0], args[1]),
             _ => _store.MkApp(fn, args[..count]),
         };
+#endif
     }
 
     // Execute the same program as a sufficient conversion test. The head

@@ -466,6 +466,9 @@ internal sealed partial class ValueChecker
         return EvalConstSlow(expr, new NameId((int)node.A), sub);
     }
 
+#if DIESIS_V5
+    [MethodImpl(MethodImplOptions.NoInlining)]
+#endif
     private uint EvalConstSlow(ExprId expr, NameId name, uint sub)
         => _store.PutEvalConst(expr, sub, _store.MkConst(name, EvalConstLevelList(expr, sub)));
 
@@ -673,6 +676,11 @@ internal sealed partial class ValueChecker
                 ApplicationCode code = Program(expr, in node);
                 if (code.Operands != 0)
                     res = RunApplication(code, ValueStore.EmptyEnv, subId, revEnv, reverse: true);
+#if DIESIS_V5
+                else if (_a.Kind(code.Head) == ExprKind.Const)
+                    res = EvalNeutral(expr, in node, code.Head, in _a[code.Head],
+                        new RegisterArgs(revEnv, revEpoch), subId);
+#endif
                 else
 #endif
                 if (_a.Kind(fnExpr) != ExprKind.App)
@@ -985,7 +993,11 @@ internal sealed partial class ValueChecker
                     ExprId head = new ExprId(node.C);
                     ref readonly Node hn = ref _a[head];
                     result = hn.Tag == ExprKind.Const
+#if DIESIS_V5
+                        ? EvalNeutral(expr, in node, head, in hn, new FrameArgs(envId), subId)
+#else
                         ? EvalNeutral(expr, in node, head, in hn, envId, subId)
+#endif
                         : EvalOtherHead(expr, in node, envId, subId);
                 }
             }
@@ -1053,13 +1065,91 @@ internal sealed partial class ValueChecker
         return Eval(bodyExpr, _store.EnvPush(lamEnv, arg0Val), lamSub);
     }
 
+#if DIESIS_V5
+    // A neutral head cannot consume or discard arguments. Share one
+    // left-to-right spine walk between closures and telescope registers,
+    // keeping the memo epoch and traversal charges of each source.
+    private interface IArguments
+    {
+        uint Read(ValueChecker checker, uint raw, uint sub);
+        uint Large(ValueChecker checker, ExprId expr, ExprId fn, uint sub);
+        void VisitHead(ValueChecker checker);
+    }
+
+    private readonly struct FrameArgs(uint env) : IArguments
+    {
+        public uint Read(ValueChecker checker, uint raw, uint sub) => checker.Eval(new ExprId(raw), env, sub);
+        public uint Large(ValueChecker checker, ExprId expr, ExprId fn, uint sub)
+            => checker.EvalAppMulti(expr, fn, env, sub);
+        public void VisitHead(ValueChecker checker) => checker.CountTraverse();
+    }
+
+    private readonly ref struct RegisterArgs(ReadOnlySpan<uint> registers, uint epoch) : IArguments
+    {
+        private readonly ReadOnlySpan<uint> _registers = registers;
+
+        public uint Read(ValueChecker checker, uint raw, uint sub)
+            => checker.EvalRev(new ExprId(raw), _registers, sub, epoch);
+        public uint Large(ValueChecker checker, ExprId expr, ExprId fn, uint sub)
+            => checker.EvalRevAppMulti(expr, fn, _registers, sub, epoch);
+        public void VisitHead(ValueChecker checker)
+        {
+            // EvalRev charges a constant once itself and once for Eval.
+            checker.CountTraverse();
+            checker.CountTraverse();
+        }
+    }
+#else
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint EvalArg(uint raw, uint env, uint sub)
         => Eval(new ExprId(raw), env, sub);
+#endif
 
     // A constant evaluates to a neutral head even when it has a definition.
     // Its arguments all run, left to right. Reuse their slots for the values.
     // On overflow fall back before charging any head or argument traversal.
+#if DIESIS_V5
+    private uint EvalNeutral<T>(ExprId expr, in Node node, ExprId head, in Node headNode, T source, uint sub)
+        where T : struct, IArguments, allows ref struct
+    {
+        uint fn;
+        if (node.A == node.C)
+        {
+            source.VisitHead(this);
+            fn = EvalConst(head, in headNode, sub);
+            return _store.InternApp1(fn, source.Read(this, node.B, sub));
+        }
+        ref readonly Node prev = ref _a[new ExprId(node.A)];
+        if (prev.A == node.C)
+        {
+            source.VisitHead(this);
+            fn = EvalConst(head, in headNode, sub);
+            return _store.InternApp2(fn, source.Read(this, prev.B, sub), source.Read(this, node.B, sub));
+        }
+        Span<uint> args = stackalloc uint[32];
+        int first = args.Length;
+        args[--first] = node.B;
+        args[--first] = prev.B;
+        ref readonly Node current = ref _a[new ExprId(prev.A)];
+        while (true)
+        {
+            if (first == 0) return source.Large(this, expr, new ExprId(node.A), sub);
+            args[--first] = current.B;
+            if (current.A == node.C) break;
+            current = ref _a[new ExprId(current.A)];
+        }
+        source.VisitHead(this);
+        fn = EvalConst(head, in headNode, sub);
+        var key = new ValueStore.SpineHash(fn, args.Length - first);
+        for (int i = first; i < args.Length; i++)
+        {
+            uint value = source.Read(this, args[i], sub);
+            args[i] = value;
+            key.Add(value);
+        }
+        return _store.InternSpine(fn, args[first..], key);
+    }
+#else
     private uint EvalNeutral(ExprId expr, in Node node, ExprId head, in Node headNode, uint env, uint sub)
     {
         uint fn;
@@ -1104,6 +1194,7 @@ internal sealed partial class ValueChecker
         for (int i = first; i < args.Length; i++) args[i] = EvalArg(args[i], env, sub);
         return _store.MkApp(fn, args[first..]);
     }
+#endif
 
     private uint EvalAppMulti(ExprId expr, ExprId fnExpr, uint envId, uint subId)
     {

@@ -449,6 +449,23 @@ internal sealed partial class ValueChecker
                         }
 #endif
                         else actualVal = Infer(argExpr, envId, subId, checkMode: true);
+#if DIESIS_V5
+                        // The binder already identifies a register domain. Keep
+                        // that operand for conversion even when identity fails.
+                        if (instruction.Register < (uint)i)
+                        {
+                            uint expected = revEnv[i - 1 - (int)instruction.Register];
+                            if (actualVal != expected)
+                            {
+                                CountTraverse();
+                                ConvertArgument(actualVal, expected, argExpr, i);
+                            }
+                        }
+                        else if (!MatchesValRev(actualVal, domExpr, revEnv[..i], piSub))
+                        {
+                            ConvertArgument(actualVal, EvalRev(domExpr, revEnv[..i], piSub, revEpoch), argExpr, i);
+                        }
+#else
 #if DIESIS_V2
                         bool matched = instruction.Register < (uint)i
                             ? actualVal == revEnv[i - 1 - (int)instruction.Register]
@@ -477,6 +494,7 @@ internal sealed partial class ValueChecker
                                     throw new TypeCheckException($"Argument {i} has the wrong type.");
                             }
                         }
+#endif
                     }
 
 #if DIESIS_V2
@@ -521,7 +539,11 @@ internal sealed partial class ValueChecker
                 {
                     CountTraverse();
                     uint head = EvalConst(cur, in cNode, subId);
+#if DIESIS_V5
+                    _store.ForceClosure(demand, _store.ConstantApplication(head, revEnv));
+#else
                     _store.ForceClosure(demand, _store.MkApp(head, revEnv));
+#endif
                 }
 #endif
             }
@@ -1096,6 +1118,24 @@ internal sealed partial class ValueChecker
             _depth = savedDepth;
         }
     }
+
+#if DIESIS_V5
+    // Keep conversion and its exception handler off the binder loop's stack.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ConvertArgument(uint actual, uint expected, ExprId expression, int index)
+    {
+        if (actual == expected) return;
+        bool equal;
+        if (!_eagerReduce && IsEagerReduceApp(expression))
+        {
+            _eagerReduce = true;
+            try { equal = IsDefEq(actual, expected); }
+            finally { _eagerReduce = false; }
+        }
+        else equal = IsDefEq(actual, expected);
+        if (!equal) throw new TypeCheckException($"Argument {index} has the wrong type.");
+    }
+#endif
 
     private bool IsEagerReduceApp(ExprId term)
     {

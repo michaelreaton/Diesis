@@ -161,6 +161,27 @@ public sealed class FastReaderTests
         Assert.Equal((1u << 17) | 1u, a.SupportMask(second));
     }
 
+#if DIESIS_V5
+    [Fact]
+    public void Bulk_binding_drops_the_wide_marker_when_the_last_variable_is_bound()
+    {
+        var a = new ExprArena(new LevelArena(), blockShift: 8);
+        a.BeginBulkLoad();
+        ExprId domain = a.Sort(LevelArena.Zero);
+        ExprId term = a.BVar(31);
+        while (a.Count < 256) a.BVar(0);
+        for (int i = 0; i < 31; i++)
+            term = a.AppendBinderBulk(ExprKind.ForallE, BinderInfo.Default, default, domain, term);
+        Assert.Equal(1u, a.LooseBVars(term));
+        Assert.Equal(ExprArena.SupportWideBit, a.SupportMask(term));
+        ExprId closed = a.AppendBinderBulk(ExprKind.ForallE, BinderInfo.Default, default, domain, term);
+        ExprId open = a.AppendAppBulk(closed, a.BVar(11));
+        a.EndBulkLoad();
+        Assert.Equal(0u, a.SupportMask(closed));
+        Assert.Equal(1u << 11, a.SupportMask(open));
+    }
+#endif
+
     [Fact]
     public void Packed_support_preserves_every_mask_across_groups_blocks_and_forks()
     {
