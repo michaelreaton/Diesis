@@ -637,19 +637,17 @@ public sealed class ExprArena
         get
         {
             Node[] loaded = _loaded;
-            if (id.Value < (uint)loaded.Length) return ref loaded[id.Value];
-            return ref LookupBlock(id);
+            uint v = id.Value;
+            if (v < (uint)loaded.Length) return ref loaded[v];
+            if (v >= (uint)_count) ThrowNotInArena(v);
+            return ref _blocks[v >> _blockShift][v & _blockMask];
         }
     }
 
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private ref readonly Node LookupBlock(ExprId id)
-    {
-        uint v = id.Value;
-        if (v >= (uint)_count)
-            throw new ArgumentOutOfRangeException(nameof(id), v, "ExprId is not in this arena.");
-        return ref _blocks[v >> _blockShift][v & _blockMask];
-    }
+    private static void ThrowNotInArena(uint id)
+        => throw new ArgumentOutOfRangeException(nameof(id), id, "ExprId is not in this arena.");
 
     // ---- accessors -------------------------------------------------------
 

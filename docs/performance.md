@@ -7124,3 +7124,109 @@ caused the new applied-field test to fail. On all 278 Arena inputs
 the corrected build matched the published exit codes and counts,
 including 150 required accepts, 98 required rejections and 30 cases
 where the Arena permits either result.
+
+### Six experiments on application checking and lookups
+
+I tested six separate Release builds from `1a538bf` on SDK 11.0.100.
+The two prefix columns use the warm Cachegrind procedure above, including
+the reader. I checked the optimized JIT listings and both passes on each
+prefix. The 10,000-declaration prefix has 784,177 terms. The longer one
+ends at line 2,622,453 and has 2,438,940 terms.
+
+Each experiment in the last two columns ran once on full
+Mathlib using four workers, normal tiering and a 16 GiB memory limit
+without swap. CPU includes system time. The control row gives medians
+of three runs on CPUs 28–31. The experiments used CPUs 0–3 through
+20–23 in table order under varying load, so these times cannot
+isolate a change's effect.
+
+| Build | 10,000 declarations | 25,000 declarations | Full CPU s | Full elapsed s |
+| --- | ---: | ---: | ---: | ---: |
+| Control, guest instructions | 4,315,816,835 | 16,327,304,994 | 370.15 | 118.54 |
+| Use inline arrays for short application buffers | +0.20% | +0.20% | 341.87 | 114.86 |
+| Remember declared universe checks by level and parameter set | −1.35% | −0.63% | 383.22 | 123.78 |
+| Check application heads first and reuse constant and closed matches | −0.58% | −0.63% | 392.52 | 125.59 |
+| Intern environment pushes exactly | +0.28% | −0.30% | 429.30 | 137.66 |
+| Read a universe node in one checked lookup | −1.61% | −1.28% | 413.39 | 136.29 |
+| Inline expression block lookup, read level flags directly and reuse constant matches | −2.72% | −1.44% | 387.92 | 130.10 |
+
+The constant match alone saved 0.47% on the shorter prefix. A separate
+lookup for closed compound patterns cost 0.17%. Neither variant was
+timed on the full file. Exact interning reduced full-file steps from a
+median of 410.81 million to 410.18 million. Its instruction change
+switched sign between prefixes. The inline array experiment aimed to
+enable dynamic profiling on methods with loops and `stackalloc`. The
+prefix runs disabled tiering, so they measure only the buffer change.
+
+I repeated the last two experiments alongside the control and exchanged
+CPU sets for the second pair. The universe node runs used CPUs 8, 10–12
+and 13–16. The combined lookup runs used 20–23 and 19, 24, 26–27.
+Other jobs ran on this machine throughout.
+
+| Experiment | CPU s, first pair | CPU s, swapped | Elapsed s, first pair | Elapsed s, swapped |
+| --- | ---: | ---: | ---: | ---: |
+| Universe node | 387.97 → 366.99 | 342.69 → 371.59 | 124.17 → 122.27 | 115.64 → 118.19 |
+| Combined lookups | 359.12 → 342.25 | 349.34 → 324.26 | 115.03 → 109.35 | 112.42 → 105.81 |
+
+I kept the combined lookup change. Both pairs used less CPU (4.7%
+and 7.2%) and elapsed time (4.9% and 5.9%) for similar work. The
+universe node change alone reversed direction in the second pair.
+All six builds matched the published Mathlib counts and exit code.
+
+The expression indexer still checks the live count before accessing
+a block. The level flag lookup reads a node in place only in the
+main arena or in the shared part below the fork boundary. Other ids
+use the existing checked lookup. For a constant in an argument type,
+the matcher can reuse an evaluation only when the expression,
+effective universe substitution and session all match. A test build
+that always used the empty substitution accepted a proof of
+`P.{u} → Q` that applied a function of type `P.{0} → Q` to its premise.
+The new regression test caught that fault.
+
+A separate experiment combined evaluation cache handling, reuse of
+argument slots and faster pattern matching. It saved 3.28% and 3.37%
+on the two prefixes. Its single full run took 374.02 CPU seconds and
+119.79 seconds elapsed. I left it out. These experiments overlap,
+so their percentage changes cannot be added.
+
+### Inline arrays under tiered compilation
+
+With tiering on, the JIT listings for `InferApp`, `EvalNeutral`,
+`EvalAppMulti` and `EvalRevAppMulti` changed from immediate
+`FullOpts` to instrumented code followed by Tier 1 with synthesized
+profile data. On the 10,000-declaration sample, the first comparison
+gave 11.064 billion guest instructions for the control and 8.054
+billion for inline arrays. The number of compilations varied during
+the measured window. In three fresh comparisons the control used
+8.263–8.604 billion and the trial used 7.455–9.036 billion. The
+paired changes were −1.04%, +5.02% and −9.77%. The first saving
+of 27.2% did not reproduce.
+
+Two native four-worker pairs on CPUs 16–19 and 20–23 also changed
+direction after swapping CPU sets. CPU time went from 469.16 to
+451.61 seconds, then from 456.32 to 464.98 seconds. Elapsed time
+went from 148.53 to 141.61 seconds, then from 143.15 to 144.99
+seconds. I left the inline arrays out.
+
+### Comparing the combined lookups with the Arena submission
+
+I kept only the three changes in the combined lookup build. I repeated
+the eight-worker comparison against `79909545` on CPUs 0–15, alternating
+even and odd CPU sets. The first pair overlapped the Arena replay and
+the second overlapped testing. All four reports matched the published
+Mathlib counts. Each process had a 16 GiB limit without swap.
+
+| Pair | Elapsed s | CPU s | Reader s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First | 94.08 → 85.67 | 504.74 → 379.71 | 16.5 → 20.7 | 5,496,676 → 6,307,480 | 515.07 → 412.66 |
+| Swapped | 94.48 → 90.32 | 498.08 → 409.29 | 17.4 → 21.2 | 5,303,844 → 6,450,588 | 514.80 → 412.56 |
+
+The median paired reductions were 21.3% in CPU time and 6.7% in elapsed
+time. Peak RSS increased 18.2%. Multiplying the submission's instruction
+count by the respective time ratios gives 1,047 billion and 1,241 billion.
+Both estimates would rank 13th at `f4fb1316`. Hardware instruction
+counts were unavailable. The Arena still ranks the submitted build.
+
+The build matched all 278 published exit codes and counts on inputs
+verified by SHA-256, including the 98 required rejections. All 1,897
+tests passed on Lean 4.36.0, 4.37.0 and 4.37.1.

@@ -552,6 +552,10 @@ internal sealed partial class ValueChecker
                 if (vn.Kind != ValKind.NeuConst || vn.A != pn.A) return false;
                 uint srcListId = pn.B;
                 if (srcListId == 0) return vn.B == ValueStore.EmptyLevelList;
+                // Constants are interned, so a remembered evaluation of this node under the same
+                // effective substitution is exactly the value EvalRev would build.
+                uint constSub = (pn.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+                if (_store.TryGetEvalConst(pattern, constSub, out uint known)) return known == actualVal;
                 ReadOnlySpan<LevelId> src = _a.ConstLevels(pattern);
                 ReadOnlySpan<LevelId> dst = _store.LevelListSpan(vn.B);
                 if (src.Length != dst.Length) return false;

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Diesis;
@@ -269,7 +270,23 @@ public sealed class LevelArena
     }
 
     /// <summary>Cached properties of a level, computed once at construction.</summary>
-    public LevelTraits Flags(LevelId l) => Node(Check(l)).Flags;
+    public LevelTraits Flags(LevelId l)
+    {
+        // Same bounds as Check followed by Node for the two common layouts, read in place.
+        int v = l.Value;
+        List<LNode>? baseNodes = _baseNodes;
+        if (baseNodes is null)
+        {
+            Span<LNode> own = CollectionsMarshal.AsSpan(_nodes);
+            if ((uint)v < (uint)own.Length) return own[v].Flags;
+        }
+        else if ((uint)v < (uint)_forkBase)
+        {
+            Span<LNode> shared = CollectionsMarshal.AsSpan(baseNodes);
+            if ((uint)v < (uint)shared.Length) return shared[v].Flags;
+        }
+        return Node(Check(l)).Flags;
+    }
 
     public bool HasParam(LevelId l) => (Flags(l) & LevelTraits.HasParam) != 0;
 

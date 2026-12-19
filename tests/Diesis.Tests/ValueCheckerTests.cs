@@ -394,6 +394,28 @@ public sealed class ValueCheckerTests
     }
 
     [Fact]
+    public void Cached_argument_types_use_the_universe_supplied_at_the_call_site()
+    {
+        var f = new Fixture();
+        NameId u = f.N("u");
+        LevelId level = f.Levels.Param(u);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [u], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Q"), [], f.Prop, null);
+
+        // The binder and the domain of consume share the syntax P.{u}.
+        // Only the domain uses the universe supplied at the call site.
+        ExprId premise = f.C("P", level);
+        ExprId type = f.Arrow(premise, f.C("Q"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("consume"), [u], type, null);
+        ExprId Proof(LevelId l) => f.Arena.Lam(f.N("x"), premise,
+            f.Arena.App(f.C("consume", l), f.Arena.BVar(0)));
+
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("ok"), [u], type, Proof(level));
+        Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(
+            ConstantKind.Theorem, f.N("bad"), [u], type, Proof(LevelArena.Zero)));
+    }
+
+    [Fact]
     public void Constant_evaluation_cache_checks_both_keys_and_session_on_a_collision()
     {
         var store = new ValueStore();
