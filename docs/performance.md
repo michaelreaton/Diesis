@@ -8897,8 +8897,10 @@ logs. The session can be discarded after the experiment.
 Each arm checks the same SHA-256 verified file in a separate process,
 with one worker and tiering off. The first allowed CPU and one of its
 hardware siblings run the two arms simultaneously. If the latter is
-unavailable both share the first CPU. Compare process CPU, especially
-when time sharing. Wall time includes contention. The default pass
+unavailable both share the first CPU. The screen reports each arm's
+ratio of process CPU time to elapsed time. A large imbalance can make
+even identical binaries look different. Treat opposing CPU and elapsed
+time changes as inconclusive. The default pass
 includes JIT work. The warm option excludes the initial check from
 timing. Both include reading and checking the export. Every pass must
 accept and agree on checked, assumed, failed and declined counts. Fuel

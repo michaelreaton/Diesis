@@ -8,7 +8,10 @@ retired instructions would have to fall by more than 26.44% to beat
 kefir's 978,198,442,059 at equal correctness. The local V3 kernel is
 opt-in. No row below establishes a change in rank.
 
-[Raw paired measurements](experiment-log.csv) use the
+[Raw paired measurements](experiment-log.csv) include the input,
+baseline commit and use. A screen can include instrumentation. Rows
+marked `invalid-checker` deliberately disable checks and are never
+candidates. The first two rounds and the independent root trials use the
 [native screen](performance.md#screening-v3-kernel-edits-before-counting-instructions)
 on the first 25,000 declarations of the Lean 4.36.0 Mathlib export.
 Input SHA-256 is `de0e0f6f37a26c9107a0353cb4c38c337d20acba0c089bf0a79b53fb303c6489`.
@@ -216,3 +219,31 @@ inside the source tree resolved those failures. Deliberately omitting
 the prefix check failed the new cases at arities 3, 31 and 32. Returning
 true solely on constructor shape failed the new Boolean test. Both
 changes remain opt-in through `-p:DiesisV3=true`.
+
+## Round 3
+
+Searches 17–24 started on the same `1eb4000` baseline before the two
+changes above. They use the first 10,000 declarations, SHA-256
+`4b046857b5e4dafea1862f5a96b059d7136050252817f7f72a4c8fbd70fe7e44`.
+The control checked 9,541, assumed three, failed and declined zero
+and used 1,342,439 fuel.
+
+| Search and trials | Hypothesis and evidence | Decision |
+| --- | --- | --- |
+| 17 · uf1–3, diag1–7 | Union-find classes for completed conversions reduced fuel 0.91%. Joining weak-head results to their sources saved 0.99% total. Warm CPU changed −0.23% and +0.35%. The first noisy pair had opposite timing signs. Probe 5 failed CS0123 and the harness refused reuse of its label. | Drop both. With union-find only 1,384 of 99,527 conversion bodies repeated a pair. Focus on first comparisons. |
+| 18 · diag1, dbl1, time1–3, apptab1, apptab2, apptab2cold | Duplicating intern calls raised warm CPU 1.63% in one pair. Storing six or two arguments inline raised allocation 4.42% or 1.46% and CPU 0.76% or 0.19%. | Larger entries did not pay for the saved loads. |
+| 20 · diag1–5, plan1, plan1warm | Direct recursive rules built just 2,851 of 6,727 induction hypotheses but raised fuel 0.39%. CPU and wall time disagreed. Only 144 of 376 K-rule entries had a constructor major already. | Drop direct construction. Too few cases to pursue K-rule specialization on this input. |
+| 23 · diag1–4, trim1 | Memoizing trimmed binder environments added 0.08% warm CPU with unchanged fuel. Of 85,496 dependent function types, 72,772 had their domain read. | Drop the memo. Deferring domains risks losing sharing for little benefit. |
+| 24 · ablconv, ablconvwarm, ablconvwarm3, ablconvwarm5, ablproof | Invalid diagnostic builds forced conversion success. Fuel fell 39.52%, with warm CPU changes from −12.33% to −27.58%. The first proof trial accidentally retained this edit. | These measurements cannot establish a speedup for a valid checker. |
+| 24 · ablproof2, diagproof | Replacing proof arguments by dummy values produced 6,177 rejections. The valid counter build attributed 69,879 of 6,383,575 traversals to those arguments. | Reject erasure. The checker needs proof values for readback and typing. |
+| 24 · ablvalue, ablvalue2, ablvaluewarm, ablallwarm | Invalid probes skipping value checks and then whole declaration checks reduced warm CPU by 41.77% and 59.15%. Initial build failed CA1805. | Diagnostic only. Keep every check. |
+
+### Detecting misleading timing comparisons
+
+For 34 of the first 158 pairs, the signs of the CPU and elapsed time
+differences disagreed. This also happened in search 13's `nullwarm`,
+which compared byte-identical assemblies. CPU time divided by elapsed
+time was 50.9% for the control and 100.0% for the trial. The screen
+now prints both ratios and flags opposite directions without another
+benchmark pass. Agreement still leaves possible noise from simultaneous
+multithreading, frequency changes and unrelated work on the host.

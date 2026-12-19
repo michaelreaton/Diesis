@@ -115,13 +115,17 @@ def compare(control, trial, *, warm):
     print(f"Accepted {counts[0]:,} checked, {counts[1]:,} assumed on every pass")
     label = "Warm medians" if warm else "Cold (incl. JIT)"
     print(f"{label:<18} {'Control':>16} {'Trial':>16} {'Delta':>10}")
-    for name, a, b in zip(("CPU ms", "Elapsed ms", "Allocated bytes", "Fuel"),
-                          [*zip(*left), [fuel]], [*zip(*right), [changed]]):
-        x, y = statistics.median(a), statistics.median(b)
+    before = [*map(statistics.median, zip(*left)), fuel]
+    after = [*map(statistics.median, zip(*right)), changed]
+    for name, x, y in zip(("CPU ms", "Elapsed ms", "Allocated bytes", "Fuel"), before, after):
         delta = f"{100 * (y / x - 1):+.1f}%" if x else "n/a"
         print(f"{name:<18} {x:16,.1f} {y:16,.1f} {delta:>10}")
     for arm, rows in (("Control", left), ("Trial", right)):
         print(arm, "CPU ms", *(round(row[0], 1) for row in rows))
+    if before[1] and after[1]:
+        print(f"CPU / elapsed    Control {before[0]/before[1]:.1%}    Trial {after[0]/after[1]:.1%}")
+    if (after[0] - before[0]) * (after[1] - before[1]) < 0:
+        print("Timing inconclusive. CPU and elapsed time disagree on which build was faster.")
     print("Native screen only. Confirm promising changes with instruction counts and full checks.")
 
 

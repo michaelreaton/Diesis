@@ -1,5 +1,7 @@
 """Run with python3 -B scripts/test_screen_kernels.py on Linux."""
 
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import runpy
 import tempfile
@@ -48,6 +50,21 @@ class ScreenTests(unittest.TestCase):
             report(TIMED.replace("Budget          0", "Budget          1"), 0)
         with self.assertRaises(ValueError):
             screen["compare"](report(TIMED, 0), report(TIMED.replace("10,000", "9,999"), 0), warm=False)
+
+    def test_warn_on_reversed_cpu_and_wall_order(self):
+        report = screen["report"]
+        # Replay the control/trial pattern seen with byte-identical kernels.
+        left = report(TIMED.replace("42.100 50.200", "51 100"), 0)
+        right = report(TIMED.replace("42.100 50.200", "59 59"), 0)
+        for a, b in [(left, right), (right, left)]:
+            with redirect_stdout(StringIO()) as out:
+                screen["compare"](a, b, warm=False)
+            self.assertIn("CPU and elapsed time disagree", out.getvalue())
+            self.assertIn("51.0%", out.getvalue())
+            self.assertIn("100.0%", out.getvalue())
+        with redirect_stdout(StringIO()) as out:
+            screen["compare"](report(TIMED, 0), right, warm=False)
+        self.assertNotIn("disagree", out.getvalue())
 
 
 if __name__ == "__main__":
