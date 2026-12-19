@@ -417,11 +417,19 @@ a logical CPU for warm pairs.
 | 25 · overapp1, overapp1warm, countsoff, countson, chain16, openfuse | Including trailing arguments cut allocation 4.86%. Increasing the chain length from four to sixteen skipped only 47 additional intermediate results. Extending to open calls hit 587 stuck recursors with little change in allocation. | Test closed calls only. |
 | 25 · clean1, cleanwarm1–2 | With the counters removed, allocation fell 4.87% and CPU changed −0.03% cold, −0.98% and −2.45% warm. | Reject after the paired instruction measurements below. |
 | 26 · duplicate counts, scan1, scan1w, attempt256, attempt256w | Looking up to 16 nodes deep for constructor data cost 8.67% more allocation and 0.24% more warm CPU. Trying ordinary reduction for 256 fuel before fallback cost 2.91% more allocation and 1.01% more warm CPU. | Reject both. A stack trace per fuel charge distorted the first timing probe. Diagnostic builds also needed fixes for CS1061 and CA1822. |
+| 27 · null1, dg1–16, bothwhnf1–2, loop1, loop1warm | The 7,901 open pairs with different reducible heads spent about 124,700 fuel. Normalizing both sides raised total fuel 3.07% when extended to open terms. Restarting comparison in place used 0.17% more warm CPU. Renaming locals exposed at most 0.6% of fuel in the restricted sample. | Preserve lazy reduction. Four diagnostic builds failed and a diagnostic formatted a nonconstant as a name and crashed. |
+| 27 · pdcount, projdirect1–4, stress runs | Selecting constructor fields directly saved up to 2.57% fuel on 10k. Version four saved 2.17% on arithmetic and 3.43% on 25k, but CPU rose 0.15% and 0.87%. Allocation rose 3.83% on 25k. | Reject. Supplementary runs have raw logs but no recorded affinity or trial binary hash. Only version three had a reported suite pass. |
 | 28 · dg1–5 | Open terms with one incoming syntax edge returned a value or checked type directly on 80,173 of 637,797 requests (12.57%). Terms with multiple edges did so on 503,686 of 837,610 (60.13%). At graph resets, 310,601 of 626,098 entries held only a value and had no later lookup hit. | The reset tally covers only graphs observed at reset. Count other ways a caller can consume a result. |
 | 28 · sp1–3, sp3w | Private closures for terms with one incoming edge raised fuel 4.83%. Restricting to arguments reading the same variables as their parent still cost 2.44%. Limiting private closures to evaluation cost 0.75% fuel and 2.03% allocation with flat warm CPU. | Keep sharing. |
 | 28 · bo1, bo1w, bo1free | Skipping closures for single-parent binder domains and bodies added 4,260 fuel. Warm CPU rose 0.34% or 0.12% when reusing the parent table across identical passes. | Drop both. The reused table is a diagnostic for setup cost only. |
+| 29 · diag1–9, time1–2, app1–2, whnfcanon | Comparing modulo local renaming covered only 2.3% of conversion fuel and 5.4% of outer weak-head reduction fuel. Two diagnostic builds failed and one probe tried to read a loose local. | Insufficient reuse to pay for normalizing keys. |
+| 29 · lamcheck1, appmemo1–2, warm and counter variants | Checking lambdas against a known domain saved 1.15% fuel with 1.65% more allocation. The application cache hit 122,048 times in 202,836 complete probes, skipping 358,241 argument comparisons. Warm CPU changed −0.44% or +1.53% when restricted to four or more arguments. | Reject both. The key required inferring every argument first. |
 | 30 · calib, diag1–6, constdiag, envdiag, timediag, timediag2–3 | A 10k pass made 36,286 outermost conversion calls. Conversion created 284,937 of 587,291 values, 257,354 of 371,235 environments and 318,192 of 751,368 closures. Chained lambda applications created 70,633 intermediate environments. The timer probe included a 103 ms outlier. | These counts locate creation. They do not measure the cost removable by changing the layout. |
 | 30 · scr128, scr8192, load50 | Moving closed reductions to scratch storage after 128 steps raised allocation 91.88% and warm CPU 3.82%. Waiting 8,192 steps saved 2.88% allocation and 0.92% CPU in one noisy pair. Growing tables at half full cost 0.12% CPU. | Keep the current threshold and table sizing. A separate store requires copying live values back. |
+| 31 · base0–1, diag1–16 | Only 18,504 of 419,043 fresh main-store closures had an earlier environment agreeing on the variables read. Of 12,308 application type requests, processing 45,786 arguments drove 32,766 evaluation misses. | Skip the intermediate domains when only the result type is required. One build failed CA1805. Two probes mixed environment ids across stores and crashed. |
+| 31 · tof1, tof1warm, final1warm, arith1warm, mutantspine | Evaluating the result once saved 1.18–1.40% warm CPU on 10k and 0.92% on arithmetic. Allocation rose 1.48% on 10k. Reversing the arguments caused 6,660 failures. The first arithmetic command had a stray argument. | Measure the implementation independently. |
+| 32 · phase0, warm0, solo, diag1–11, batch1–2, batch1diff | The inductive checker repeatedly abstracted the growing term. The first change compared 3,910 abstractions with the old path. Opening each domain under its prefix also avoids repeated whole-body substitutions. One probe failed CA2211. | Combine the two changes. Differential coverage was for abstraction alone. |
+| 32 · clean1, clean1w, clean1w2, arithmetic | Traversal fell from 963,753 to 586,270 steps and warm CPU fell 2.69–3.95% on 10k. Filtered tests reported 440 passes with three class cleanup failures on both arms. The single arithmetic pair lacked the wrapper's CPU and binary records. | Verify with instruction counts, full suites and malformed inputs. |
 
 ### Which consumer reuses the result?
 
@@ -558,3 +566,86 @@ allocated during the unfold. The six outcomes from memo through stop
 partition the successful unfolds. The three route counts describe the
 constant-head subset defined above. Both observational builds agreed
 on all common counters and matched the control counts and fuel.
+
+### Evaluating a result once across multiple binders
+
+Searches 13, 31 and 32 point to the same source of wasted work. To
+compute a result under several binders, the checker repeatedly built
+intermediate terms or evaluated domains that no caller needed. The
+joint implementation in `65d762f` changes two paths.
+
+* In the classic inductive checker, instantiate each domain with its
+  preceding locals and the remainder once with all the locals. When
+  wrapping a lambda or forall, abstract each expression over exactly
+  the variables in scope there. A reversed parameter array supplies
+  each constructor domain with the appropriate suffix. This applies
+  only where the checker reads explicit binders without reduction.
+* In V3, when asking for the type of a constant application already
+  represented as a value, walk the explicit binders of its declared
+  type. Evaluate the tail against a slice of the stored arguments.
+  This replaces search 31's temporary array and handles long spines.
+  If a binder needs unfolding, resume ordinary type computation there.
+  Source argument checks stay in `InferApp`.
+
+Warm one-worker Cachegrind counts, with tiering off and one measured
+pass after warm-up. Each column was measured separately. The control
+and individual prototypes used the `f257801` screen builds. The joint
+version used a Release publish. Both passes matched verdicts and counts.
+
+| Input | V3 control | Search 31 | Search 32 | Joint | Joint vs control |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First 10k | 3,497,934,133 | 3,467,156,204 | 3,365,264,604 | 3,334,868,443 | −4.66% |
+| First 25k | 13,399,380,229 | 13,321,552,256 | 13,049,037,066 | 13,023,535,582 | −2.80% |
+| Selected arithmetic | 3,848,666,294 | 3,803,516,986 | 3,774,060,171 | 3,728,152,315 | −3.13% |
+
+The 10k binder prototype alone used **five more fuel units** while
+saving 132.7 million guest instructions. By contrast, search 27 saved
+3.43% of 25k fuel with no observed CPU gain. Use fuel to investigate
+a mechanism. Require an independent measurement before choosing a build.
+
+All 278 published inputs matched the recorded exits and counts under
+V3, including 98 mandatory rejections. The V3 suite passed 1,963 tests
+on each of 4.36.0, 4.37.0 and 4.37.1. The default suite passed 1,943 on
+4.36.0. Reversing constructor parameters broke 240 tests, including both
+kernels' new dependent-domain test. Reversing the V3 spine broke 63,
+including four new argument-position cases. The fault runner printed
+a missing-file error when displaying the results. Both individual
+test logs had complete totals.
+
+### Which classic traversal grows later in Mathlib?
+
+The existing by-kind counters include nested traversals. For example,
+materializing a closure can materialize its captured values. A separate
+eight-worker diagnostic at `65d762f` recorded visits by concrete map
+type around each call to `Subst.Traverse`. Subtract the inclusive visits
+of immediate children on the same thread to get exclusive visits.
+For each input the sum of exclusive visits matched both the outermost
+inclusive sum and the checker's traversal total. All three checks
+succeeded. [Raw counts](traversal-costs.csv) include the visits in
+calls of at least 256 and 4,096 exclusive visits.
+
+| Input | All classic visits | Closure materialization | Share |
+| --- | ---: | ---: | ---: |
+| First 10k | 588,179 | 28,365 | 4.82% |
+| First 25k | 1,382,654 | 252,148 | 18.24% |
+| Full Mathlib | 48,637,909 | 27,919,497 | 57.40% |
+
+On the full export, counting nested calls twice would report 37,261,974
+visits for closure materialization. Of the 27,919,497 exclusive visits,
+23,149,483 occurred in calls with fewer than 256 visits. No individual
+call reached 4,096 exclusive visits. A design targeting one enormous
+substitution would miss this work. Measure how often a caller could use
+the closure directly before paying to reconstruct an expression.
+These shares apply to classic substitution visits only. The V3 value
+engine, reader and runtime have separate costs.
+
+## Round 5
+
+These searches started at `ef7c562`, before the joint binder changes.
+The kernel source matches round four. Searches 33 and 34 use the
+arithmetic sample. The other six use the first 10k declarations.
+
+| Search and trials | Hypothesis and evidence | Decision |
+| --- | --- | --- |
+| 39 · phasediag, phases2–5, counts1, calls1–3 | The first counter build failed CS1519. Instrumented methods included 667k environment comparisons and 617k closure forces. The most detailed timer added 38.33% CPU. | Use the counts for prioritization only. Instrumentation changes generated code. |
+| 39 · h1a, h1disasm, h2a | Simplifying exception handling changed warm CPU by −0.18%. Infer shrank from 3,722 bytes to 3,582 plus a 138-byte helper. Outlining throws and splitting neutral evaluation changed warm CPU by +0.24%. Both kept fuel and allocation unchanged. | Reject both. Moving code to another function barely changed total size. |
