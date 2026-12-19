@@ -13,6 +13,7 @@
   </Target>
 
   <PropertyGroup>
+    <DefineConstants Condition="'$(DiesisGraph)' == 'true'">$(DefineConstants);DIESIS_GRAPH</DefineConstants>
     <TargetFramework>net11.0</TargetFramework>
     <!-- Manifests pin the DLL bytes. Map checkout paths out of Release debug records. -->
     <ContinuousIntegrationBuild Condition="'$(Configuration)' == 'Release'">true</ContinuousIntegrationBuild>

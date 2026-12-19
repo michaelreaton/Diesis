@@ -14,7 +14,7 @@ namespace Diesis;
 /// inference, and definitional equality, all three operations share one session-scoped
 /// interned store of semantic values (<see cref="ValueStore"/>) with O(1) parallel per-value
 /// memos (<see cref="ValMemo"/>), support-trimmed closure environments, and canonical locals
-/// keyed by <c>(depth, typeValId)</c>.
+/// keyed by domain and a fresh slot.
 /// </para>
 /// <para>
 /// Soundness invariants for session sharing across declarations:
@@ -22,10 +22,10 @@ namespace Diesis;
 ///    and the validated built-in bitmask is unchanged. Any failure, absent constant lookup,
 ///    withdrawal, built-in validation, backwards order, or session budget overrun resets the
 ///    store by clearing its value slots and advancing its epochs.
-/// 2. Canonical locals are keyed by <c>(depth, typeValId)</c> where <c>_depth</c> strictly
-///    increments on every binder entry and is restored in <c>finally</c>, so two live binders
-///    never collide while independent branches share identical local values.
-/// 3. Checked closed-expression memos record both <c>MaxConstOrder</c> and <c>UParamSetId</c>,
+/// 2. Canonical locals with equal domains get distinct slots while live. OpenLocal counts
+///    earlier binders of that domain in the current scope. Deeper binders use a disjoint
+///    range of depth slots. Direct readback and scratch stores use depth throughout.
+/// 3. Checked expression memos record both <c>MaxConstOrder</c> and <c>UParamSetId</c>,
 ///    admitting a hit only when <c>MaxConstOrder &lt; _visibleBelow</c> and the cached universe
 ///    parameter set is a subset of the current declaration's declared parameters.
 /// 4. Negative definitional-equality results and argument-comparison failures are stamped with
@@ -73,6 +73,30 @@ internal sealed partial class ValueChecker
     private bool _eagerReduce;
     private bool _proofArgumentsMasked;
     private uint _depth;
+
+    // Bound the cost of a linear scan, never the number of binders.
+    private const uint OrdinalDepth = 64;
+    private uint[] _binderDomains = new uint[OrdinalDepth];
+    private int _binderBase;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint OpenLocal(uint domain)
+    {
+        uint depth = _depth++;
+        // Unrelated binders need not perturb the identity of a local. Its
+        // domain is part of the intern key, so only count live binders of
+        // that same domain. Deeper binders occupy disjoint slots by depth.
+        if (!_lastWasDirect && _scratchDepth == 0 && depth < OrdinalDepth)
+        {
+            int index = _binderBase + (int)depth;
+            if (index >= _binderDomains.Length)
+                Array.Resize(ref _binderDomains, checked(_binderDomains.Length * 2));
+            _binderDomains[index] = domain;
+            depth = (uint)_binderDomains.AsSpan(_binderBase, (int)depth).Count(domain);
+        }
+        return _store.GetOrCreateCanonicalLocal(depth, domain);
+    }
+
     private int _subtreeMaxOrder = -1;
 
     // Declared universe parameters for the declaration currently being checked.
@@ -384,7 +408,7 @@ internal sealed partial class ValueChecker
                             throw new TypeCheckException($"The value of #{name.Value} does not have its declared type.");
                     }
 
-                    uint loc = _store.GetOrCreateCanonicalLocal(_depth++, domVal);
+                    uint loc = OpenLocal(domVal);
                     envId = _store.EnvPush(envId, loc);
                     curV = new ExprId(vn.B);
                     curT = new ExprId(tn.B);

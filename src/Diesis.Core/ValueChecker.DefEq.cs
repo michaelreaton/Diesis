@@ -238,7 +238,7 @@ internal sealed partial class ValueChecker
                     }
                     else
                     {
-                        uint loc = _store.GetOrCreateCanonicalLocal(_depth++, dt);
+                        uint loc = OpenLocal(dt);
                         tEnv = _store.EnvPush(tEnv, tUses ? loc : ValueStore.DummyVal);
                         sEnv = _store.EnvPush(sEnv, sUses ? loc : ValueStore.DummyVal);
                     }
@@ -279,7 +279,7 @@ internal sealed partial class ValueChecker
                 }
                 else
                 {
-                    uint loc = _store.GetOrCreateCanonicalLocal(_depth++, dt);
+                    uint loc = OpenLocal(dt);
                     t = InstForall(t, loc);
                     s = InstForall(s, loc);
                 }
@@ -732,7 +732,7 @@ internal sealed partial class ValueChecker
         uint domOther = ForallDomain(otherType);
         if (domLam != domOther && !IsDefEq(domLam, domOther)) return false;
 
-        uint loc = _store.GetOrCreateCanonicalLocal(_depth++, domLam);
+        uint loc = OpenLocal(domLam);
         try
         {
             return IsDefEq(Apply1(lam, loc), Apply1(other, loc));
@@ -789,7 +789,7 @@ internal sealed partial class ValueChecker
             for (; spineLen < arity; spineLen++)
             {
                 if (!IsForallKind(_store.Nodes[type].Kind)) return false;
-                uint local = _store.GetOrCreateCanonicalLocal(_depth++, ForallDomain(type));
+                uint local = OpenLocal(ForallDomain(type));
                 t = Apply1(t, local);
                 s = Apply1(s, local);
                 type = InstForall(type, local);

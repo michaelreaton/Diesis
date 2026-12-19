@@ -114,8 +114,20 @@ internal sealed partial class ValueChecker
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryInferCheckOpen(ExprId expr, uint envId, uint subId, out ValueStore.InferCheckOpenSlot found)
+#if DIESIS_GRAPH
+    {
+        int id = OpenClosure(expr, envId, subId, create: false);
+        ref readonly ValueStore.Closure n = ref _store.Graph[id];
+        found = new ValueStore.InferCheckOpenSlot
+        {
+            TypeVal = n.CheckedType, MaxConstOrder = n.MaxOrder, UParamSetId = n.Parameters,
+        };
+        return n.CheckedType != 0;
+    }
+#else
         => _store.TryGetInferCheckOpenCandidate(expr, envId, subId, out found)
             && EnvsAgreeOnExprSupport(expr, envId, found.EnvId);
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryInferOnlyOpen(ExprId expr, uint envId, uint subId, out uint typeVal)
@@ -612,23 +624,34 @@ internal sealed partial class ValueChecker
     /// and its growable cache for the competing subtree. Evicting shared
     /// children in turn can expand a linear graph exponentially.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint EvalRev(ExprId expr, ReadOnlySpan<uint> revEnv, uint subId, uint revEpoch)
     {
         CountTraverse();
         ref readonly Node node = ref _a[expr];
+        if (node.Tag == ExprKind.BVar)
+        {
+            if (node.A >= (uint)revEnv.Length) return LooseArgument(node.A);
+            return revEnv[revEnv.Length - 1 - (int)node.A];
+        }
+        if (node.Tag == ExprKind.Const)
+        {
+            CountTraverse();
+            return EvalConst(expr, in node, subId);
+        }
+        return EvalRevCompound(expr, in node, revEnv, subId, revEpoch);
+    }
+
+    private static uint LooseArgument(uint idx)
+        => throw new TypeCheckException($"Loose bound variable #{idx} reached inference; the term is not closed.");
+
+    private uint EvalRevCompound(ExprId expr, in Node node, ReadOnlySpan<uint> revEnv, uint subId, uint revEpoch)
+    {
         if (node.LooseBVars == 0)
             return Eval(expr, ValueStore.EmptyEnv, subId);
 
         switch (node.Tag)
         {
-            case ExprKind.BVar:
-            {
-                uint idx = node.A;
-                if (idx >= (uint)revEnv.Length)
-                    throw new TypeCheckException($"Loose bound variable #{idx} reached inference; the term is not closed.");
-                return revEnv[revEnv.Length - 1 - (int)idx];
-            }
-
             case ExprKind.App:
             {
                 uint rLen = (uint)revEnv.Length;
@@ -890,42 +913,51 @@ internal sealed partial class ValueChecker
         }
     }
 
-    private uint EvalCompound(ExprId expr, in Node start, uint envId, uint subId)
+    private uint EvalCompound(ExprId expr, in Node start, uint envId, uint subId, int closure = 0)
     {
-        if (++_evalDepth > 256)
+        if (_evalDepth >= 256 && !RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            ThrowEvalDepth();
+
+        ref readonly Node node = ref start;
+        while (node.Tag == ExprKind.LetE)
         {
-            if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            ExprId body = new ExprId(node.C);
+            uint val = ValueStore.DummyVal;
+            if (_a.UsesBVar0(body))
             {
-                _evalDepth--;
-                if (_earlyDeadline != long.MaxValue) throw EarlyAbandoned.Instance;
-                throw new BudgetExceededException(
-                    "The type checker ran out of stack space: the recursion is too deep for this thread.");
+                _evalDepth++;
+                try { val = Eval(new ExprId(node.B), envId, subId); }
+                finally { _evalDepth--; }
             }
+            envId = _store.EnvPush(envId, val);
+            expr = body;
+            node = ref _a[expr];
         }
+        if (node.Tag is not (ExprKind.App or ExprKind.ForallE or ExprKind.Proj))
+            return EvalLeaf(expr, in node, envId, subId);
+
+        bool closed = node.LooseBVars == 0;
+        uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+        if (closed)
+        {
+            if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
+        }
+#if DIESIS_GRAPH
+        else if (closure == 0)
+        {
+            closure = OpenClosure(expr, envId, effSub, create: true);
+            uint forced = _store.Graph[closure].ValuePlusOne;
+            if (forced != 0) return forced - 1;
+        }
+#else
+        else if (TryEvalOpen(expr, envId, effSub, out uint cachedOpen))
+        {
+            return cachedOpen;
+        }
+#endif
+        _evalDepth++;
         try
         {
-            ref readonly Node node = ref start;
-            while (node.Tag == ExprKind.LetE)
-            {
-                ExprId body = new ExprId(node.C);
-                uint val = _a.UsesBVar0(body) ? Eval(new ExprId(node.B), envId, subId) : ValueStore.DummyVal;
-                envId = _store.EnvPush(envId, val);
-                expr = body;
-                node = ref _a[expr];
-            }
-            if (node.Tag is not (ExprKind.App or ExprKind.ForallE or ExprKind.Proj))
-                return EvalLeaf(expr, in node, envId, subId);
-
-            bool closed = node.LooseBVars == 0;
-            uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-            if (closed)
-            {
-                if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
-            }
-            else if (TryEvalOpen(expr, envId, effSub, out uint cachedOpen))
-            {
-                return cachedOpen;
-            }
             uint result;
             if (node.Tag == ExprKind.App)
             {
@@ -943,13 +975,25 @@ internal sealed partial class ValueChecker
             else result = EvalForall(in node, envId, subId);
 
             if (closed) _store.PutEvalClosed(expr, effSub, result);
+#if DIESIS_GRAPH
+            else _store.ForceClosure(closure, result);
+#else
             else _store.PutEvalOpen(expr, envId, effSub, result);
+#endif
             return result;
         }
         finally
         {
             _evalDepth--;
         }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ThrowEvalDepth()
+    {
+        if (_earlyDeadline != long.MaxValue) throw EarlyAbandoned.Instance;
+        throw new BudgetExceededException(
+            "The type checker ran out of stack space: the recursion is too deep for this thread.");
     }
 
     private uint EvalForall(in Node node, uint envId, uint subId)
@@ -1010,9 +1054,22 @@ internal sealed partial class ValueChecker
             fn = EvalConst(head, in headNode, sub);
             return _store.MkApp2(fn, EvalArg(prev.B, env, sub), EvalArg(node.B, env, sub));
         }
+        ref readonly Node before = ref _a[new ExprId(prev.A)];
+        if (before.A == node.C)
+        {
+            CountTraverse();
+            fn = EvalConst(head, in headNode, sub);
+            Span<uint> three = stackalloc uint[3];
+            three[0] = EvalArg(before.B, env, sub);
+            three[1] = EvalArg(prev.B, env, sub);
+            three[2] = EvalArg(node.B, env, sub);
+            return _store.MkApp(fn, three);
+        }
         Span<uint> args = stackalloc uint[32];
         int first = args.Length;
-        ref readonly Node current = ref node;
+        args[--first] = node.B;
+        args[--first] = prev.B;
+        ref readonly Node current = ref before;
         while (true)
         {
             if (first == 0) return EvalAppMulti(expr, new ExprId(node.A), env, sub);

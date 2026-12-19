@@ -8392,3 +8392,91 @@ hashes, exit statuses and result counts, including the 98 required
 rejections. Full Mathlib checked 714,712 declarations, assumed four
 and reported zero failures or declines. All 1,913 tests passed on
 each of Lean 4.36.0, 4.37.0 and 4.37.1.
+
+### Local identity and a lazy closure graph, 19 December 2026
+
+Leck's treatment of local variables suggested that a binder's absolute depth
+can prevent useful sharing. Diesis now numbers shallow binders within each
+exact domain, keeps the outer scope intact during nested closed checks and
+uses depth for deeper binders. The evaluator also handles three arguments
+directly, takes the short path for reverse variable and constant lookups,
+and reuses a bound argument after checking its type.
+
+The experimental build adds a shared node for evaluating and verifying an
+open term. It also interns pushed bindings and carries the checked node
+into argument evaluation. The type and the reduced value are independent.
+See [the design](design.md#3-the-checker) for the invariants.
+Build the two versions in separate output directories with the .NET 11 SDK.
+
+```sh
+dotnet build src/Diesis.Cli -c Release --artifacts-path artifacts/locals
+dotnet build src/Diesis.Cli -c Release --artifacts-path artifacts/graph -p:DiesisGraph=true
+```
+
+#### Guest instructions
+
+Control was the unmodified CLI at `db33bf6`. All three used SDK 11.0.100,
+the 4.36.0 profile and the same one-worker warm second pass with tiering
+off. Cachegrind 3.26 counted the entire second invocation of
+`CheckExport.Run`, including reading the export. Each invocation checked
+9,541 declarations on the short prefix and 24,049 on the longer one.
+
+| Input | Control | Default | With graph |
+| --- | ---: | ---: | ---: |
+| 10k | 3,879,911,391 | 3,762,434,900 | 3,727,915,859 |
+| 10k repeat | 3,880,955,763 | 3,762,496,683 | 3,727,814,104 |
+| 25k | 14,794,980,128 | 14,459,575,474 | 14,383,922,910 |
+| Four selected proofs and dependencies | 1,638,781,858 | 1,138,419,089 | 1,138,911,740 |
+| Same export with their statements assumed | 1,001,922,179 | 996,815,341 | 998,521,703 |
+| Difference between the two exports | 636,859,679 | 141,603,748 | 140,390,037 |
+
+The default saved 3.03% and 2.27% on the prefixes. With the graph the
+savings reached 3.92% and 2.78%. Adding the graph to the new default
+saved a further 0.92% and 0.52%. The first graph prototype alone
+increased both counts by 0.23% and 0.90%. Carrying a node between
+checking and evaluation, specializing common paths and changing local
+identity mattered more than combining two tables.
+
+The last three rows concern four previously selected `lp` outliers
+(declaration indices 444507, 444508, 444510 and 705487). The two small
+exports assume other theorems. Subtraction estimates the incremental cost
+of enabling those four proofs, including effects on the surrounding
+caches. Its ratio was 4.50× for the default and 4.54× with the graph.
+The entire proof export improved 1.44× in both cases. Selection makes
+these poor predictors for Mathlib. They also cannot validate correctness.
+
+#### Native Mathlib runs
+
+Each comparison used two eight-worker processes at once, exchanging CPU
+groups for the second run. Each process had a 16 GiB ceiling and no swap.
+Rows pair observations from the same CPU group across the two runs.
+CPU times include system time. Other jobs shared the host.
+
+| Comparison | CPU group | First CPU s | Second CPU s | First elapsed s | Second elapsed s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Control to default | 24–31 | 483.13 | 455.50 | 105.50 | 97.91 |
+| Control to default | 32–39 | 456.27 | 392.86 | 93.57 | 82.84 |
+| Control to graph | 24–31 | 476.02 | 458.20 | 105.36 | 97.01 |
+| Control to graph | 32–39 | 434.13 | 390.26 | 90.38 | 77.51 |
+| Default to graph | 24–31 | 446.32 | 401.98 | 93.67 | 83.07 |
+| Default to graph | 32–39 | 346.36 | 306.63 | 72.85 | 65.37 |
+
+Mean elapsed time fell from 99.54 to 90.38 seconds for the default
+and from 97.87 to 87.26 seconds for the graph against its own control.
+In the separate direct comparison the means were 83.26 and 74.22 seconds.
+The same build's time changed substantially between comparisons. Two runs
+per arm on a busy host establish neither a stable timing ratio nor a
+full-file instruction saving. Hardware counters were unavailable. The graph
+remains opt-in because its incremental instruction saving on the measured
+prefixes was below 1%, and its full-file instruction cost remains unknown.
+
+All twelve runs checked 714,712 declarations with four assumed, zero
+failures and zero declines. Both builds matched the exit statuses and
+result counts for all 278 archived inputs after verifying input hashes,
+including the 98 required rejections. The default passed 1,923 tests and
+the graph passed 1,925 on each of 4.36.0, 4.37.0 and 4.37.1. A separate
+fault build let a nested closed check overwrite the live domain stack.
+Another dropped the enclosing visibility update on a verified node hit.
+Each wrongly accepted the malformed term in its corresponding new test.
+The binder test starts with the invalid term because a cached closed type
+can otherwise hide the first fault.

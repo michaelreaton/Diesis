@@ -944,15 +944,47 @@ Instead of rebuilding syntax terms during beta-reduction, level instantiation, i
 definitional equality, `ValueChecker` evaluates syntax in an environment and pending universe
 substitution into a session-scoped `ValueStore` of unmanaged 20-byte `ValNode` values with
 parallel 16-byte `ValMemo` slots (`WhnfCorePlus1`, `WhnfPlus1`, `TypePlus1`, `UnfoldPlus2`),
-support-trimmed `EnvFrame` closures, and canonical locals keyed by `(depth, typeValId)`.
+support-trimmed `EnvFrame` closures, and canonical locals keyed by `(slot, typeValId)`.
 Evaluation, weak-head reduction, type inference, and definitional equality all share these same
 interned value identities without quoting values back to syntax terms.
+
+**Naming bound locals.** During declaration checking, unrelated binders can
+change a variable's depth without changing its type or the work done with it.
+For example, in contexts `(x : A)` and `(y : B) (x : A)`, with different
+domain ids for A and B, both occurrences of x can use slot zero for A.
+`OpenLocal` counts earlier live binders with the exact same domain value id.
+Two live locals with the same domain therefore have different slots. Different
+domains are already distinguished by the key. The count examines at most 63
+earlier binders. Starting at depth 64 the slot is the depth itself, beyond
+every slot the count can produce. This bounds the scan for deep telescopes.
+
+A closed check that restarts at depth zero saves its caller's live prefix
+and uses the next segment of the domain array. It restores the caller's base
+and depth together, including on exceptions. Direct readback relies on absolute
+depth, and reductions in separate scratch stores use depth throughout. Those
+stores never share live local identities with the declaration being checked.
+
+**Experimental closure graph.** Building with `-p:DiesisGraph=true` gives
+open evaluation and verification a common node for the source expression,
+captured environment and effective universe substitution. A pushed binding
+is interned by its parent and value. A node with a different environment
+can be used only after comparing all the free slots of the expression,
+including those beyond the inline support mask. Children are implicit in
+the source expression. Recursive calls carry node numbers across array growth.
+
+The node's evaluated value and checked type have independent presence flags.
+Reduction can discard a malformed argument. Only successful verification
+without absent reads can record a checked type. Reuse still requires the
+declaration order and universe parameter guards, and propagates the maximum
+order to the caller. An application that needs an argument's value after
+checking it can force the same node directly. Session reset and scratch
+compaction invalidate both the binding and closure indices before reusing ids.
 
 **Applications of constants.** The expression arena derives each application's
 head from its function when it builds the node. If that head is a constant,
 evaluation produces a neutral constant even for a definition. Unfolding is a
 separate operation. All arguments are therefore evaluated, from left to right,
-and the result goes through the same application interner. For one or two
+and the result goes through the same application interner. For one to three
 arguments the evaluator reads them directly. For longer spines it collects
 expression ids backwards and overwrites them with values forwards. When the
 stack buffer fills, the general evaluator takes over before any head or

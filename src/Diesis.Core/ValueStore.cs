@@ -110,7 +110,7 @@ internal readonly struct LevelSubNode(NameId[] levelParams, uint levelListId)
 /// Nothing in a store is shared between threads.
 /// </para>
 /// </remarks>
-internal sealed class ValueStore
+internal sealed partial class ValueStore
 {
     public const uint DummyVal = 0u;
     public const uint EmptyEnv = 0u;
@@ -476,12 +476,19 @@ internal sealed class ValueStore
             || SpinePool.Length > trimCap * 2
             || Envs.Length > trimCap
             || EnvPool.Length > trimCap * 2
+#if DIESIS_GRAPH
+            || Graph.Length > trimCap * 2
+            || _pushIndex.Length > trimCap * 2
+#endif
             || _evalOpenExactSlots.Length > trimCap * 2
             || _inferCheckOpenExactSlots.Length > trimCap * 2;
     }
 
     public void ResetSession(int maxRetainedValues = 131_072, bool compactNow = true)
     {
+#if DIESIS_GRAPH
+        ResetGraph();
+#endif
         Array.Clear(_checkedOpenBits);
         _epoch++;
         if (_epoch == 0)
@@ -550,6 +557,19 @@ internal sealed class ValueStore
 
         int tableTrim = trimCap * 2;
         if (_evalClosedSlots.Length > tableTrim) { releasedBytes += (long)_evalClosedSlots.Length * 16; _evalClosedSlots = new Key2ValSlot[4_096]; }
+#if DIESIS_GRAPH
+        if (_pushIndex.Length > tableTrim)
+        {
+            releasedBytes += (long)_pushIndex.Length * 4;
+            _pushIndex = new uint[2048];
+        }
+        if (Graph.Length > tableTrim)
+        {
+            releasedBytes += (long)Graph.Length * 36;
+            Graph = new Closure[2048];
+            _graphIndex = new int[4096];
+        }
+#endif
         if (_evalOpenExactSlots.Length > tableTrim) { releasedBytes += (long)_evalOpenExactSlots.Length * 20; _evalOpenExactSlots = new TripleKeySlot[2_048]; }
         if (_inferCheckOpenExactSlots.Length > tableTrim) { releasedBytes += (long)_inferCheckOpenExactSlots.Length * 28; _inferCheckOpenExactSlots = new InferCheckOpenSlot[2_048]; }
 
@@ -570,6 +590,9 @@ internal sealed class ValueStore
     /// </summary>
     public void ResetForCompaction()
     {
+#if DIESIS_GRAPH
+        ResetGraph();
+#endif
         Array.Clear(_checkedOpenBits);
         _epoch++;
         if (_epoch == 0)
@@ -1259,6 +1282,9 @@ internal sealed class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public uint EnvPush(uint parentEnvId, uint valId)
     {
+#if DIESIS_GRAPH
+        return InternBinding(parentEnvId, valId);
+#else
         uint epoch = _epoch;
         ref Key2ValSlot s = ref _envPushSlots[Hash2(parentEnvId, valId) & EnvPushMask];
         if (s.Epoch == epoch && s.KeyA == parentEnvId && s.KeyB == valId)
@@ -1277,6 +1303,7 @@ internal sealed class ValueStore
         s.KeyB = valId;
         s.Val = id;
         return id;
+#endif
     }
 
     public uint EnvFrame(ReadOnlySpan<uint> slots)

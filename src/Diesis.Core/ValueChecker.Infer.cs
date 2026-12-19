@@ -34,6 +34,10 @@ internal sealed partial class ValueChecker
                 bool outerAbsent = _absentRead;
                 _absentRead = false;
                 uint savedDepthClosed = _depth;
+                // A nested closed term starts with no live locals. Keep the
+                // suspended scope intact until we restore its depth below.
+                int outerScope = _binderBase;
+                _binderBase += (int)Math.Min(savedDepthClosed, OrdinalDepth);
                 _depth = 0;
                 uint result;
                 try
@@ -43,6 +47,7 @@ internal sealed partial class ValueChecker
                 finally
                 {
                     _depth = savedDepthClosed;
+                    _binderBase = outerScope;
                     if (_absentRead) outerAbsent = true;
                 }
 
@@ -101,42 +106,7 @@ internal sealed partial class ValueChecker
             uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
             if (checkMode)
             {
-                if (TryInferCheckOpen(expr, envId, effSub, out ValueStore.InferCheckOpenSlot cachedOpen)
-                    && cachedOpen.MaxConstOrder < _visibleBelow
-                    && UParamSetIsSubset(cachedOpen.UParamSetId, _currentUParamSetId))
-                {
-                    if (cachedOpen.MaxConstOrder > _subtreeMaxOrder)
-                        _subtreeMaxOrder = cachedOpen.MaxConstOrder;
-                    return cachedOpen.TypeVal;
-                }
-
-                int outerMax = _subtreeMaxOrder;
-                _subtreeMaxOrder = -1;
-                bool outerAbsent = _absentRead;
-                _absentRead = false;
-                uint res;
-                try
-                {
-                    res = InferCore(expr, envId, subId, checkMode: true);
-                }
-                finally
-                {
-                    if (_absentRead) outerAbsent = true;
-                }
-
-                int myMax = _subtreeMaxOrder;
-                _subtreeMaxOrder = Math.Max(outerMax, myMax);
-                bool hadAbsent = _absentRead;
-                _absentRead = outerAbsent;
-
-                if (!hadAbsent)
-                {
-                    uint upSet = (node.Flags & ExprTraits.HasLevelParam) != 0 && subId == ValueStore.EmptySub
-                        ? _currentUParamSetId
-                        : 0u;
-                    _store.PutInferCheckOpen(expr, envId, effSub, res, myMax, upSet);
-                }
-                return res;
+                return VerifyClosure(expr, in node, envId, subId, out _);
             }
             else
             {
@@ -176,6 +146,62 @@ internal sealed partial class ValueChecker
         }
 
         return InferCore(expr, envId, subId, checkMode);
+    }
+
+    private uint VerifyClosure(ExprId expr, in Node node, uint envId, uint subId, out int closure)
+    {
+        uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+#if DIESIS_GRAPH
+        closure = OpenClosure(expr, envId, effSub, create: true);
+        ref readonly ValueStore.Closure entry = ref _store.Graph[closure];
+        if (entry.CheckedType != 0 && entry.MaxOrder < _visibleBelow
+            && UParamSetIsSubset(entry.Parameters, _currentUParamSetId))
+        {
+            if (entry.MaxOrder > _subtreeMaxOrder) _subtreeMaxOrder = entry.MaxOrder;
+            return entry.CheckedType;
+        }
+#else
+        closure = 0;
+        if (TryInferCheckOpen(expr, envId, effSub, out ValueStore.InferCheckOpenSlot hit)
+            && hit.MaxConstOrder < _visibleBelow
+            && UParamSetIsSubset(hit.UParamSetId, _currentUParamSetId))
+        {
+            if (hit.MaxConstOrder > _subtreeMaxOrder) _subtreeMaxOrder = hit.MaxConstOrder;
+            return hit.TypeVal;
+        }
+#endif
+        int outerMax = _subtreeMaxOrder;
+        _subtreeMaxOrder = -1;
+        bool outerAbsent = _absentRead;
+        _absentRead = false;
+        uint res;
+        try
+        {
+            res = InferCore(expr, envId, subId, checkMode: true);
+        }
+        finally
+        {
+            if (_absentRead) outerAbsent = true;
+        }
+
+        int myMax = _subtreeMaxOrder;
+        _subtreeMaxOrder = Math.Max(outerMax, myMax);
+        bool hadAbsent = _absentRead;
+        _absentRead = outerAbsent;
+
+        if (!hadAbsent)
+        {
+            uint upSet = (node.Flags & ExprTraits.HasLevelParam) != 0 && subId == ValueStore.EmptySub
+                ? _currentUParamSetId
+                : 0u;
+#if DIESIS_GRAPH
+            // Recursive verification can move the node array. Resolve the id again.
+            _store.CheckClosure(closure, res, myMax, upSet);
+#else
+            _store.PutInferCheckOpen(expr, envId, effSub, res, myMax, upSet);
+#endif
+        }
+        return res;
     }
 
     private uint InferCore(ExprId expr, uint envId, uint subId, bool checkMode)
@@ -327,13 +353,28 @@ internal sealed partial class ValueChecker
 
                     ExprId domExpr = new ExprId(pn.A);
                     ExprId bodyExpr = new ExprId(pn.B);
+                    uint argValue = ValueStore.DummyVal;
+#if DIESIS_GRAPH
+                    int child = 0;
+#endif
                     if (checkMode)
                     {
                         ExprId argExpr = args[i];
                         ref readonly Node argNode = ref _a[argExpr];
-                        uint actualVal = argNode.Tag == ExprKind.BVar
-                            ? TypeOf(_store.EnvLookup(envId, argNode.A))
-                            : Infer(argExpr, envId, subId, checkMode: true);
+                        uint actualVal;
+                        if (argNode.Tag == ExprKind.BVar)
+                        {
+                            argValue = _store.EnvLookup(envId, argNode.A);
+                            actualVal = TypeOf(argValue);
+                        }
+#if DIESIS_GRAPH
+                        else if (argNode.Tag == ExprKind.App && argNode.LooseBVars != 0)
+                        {
+                            Burn();
+                            actualVal = VerifyClosure(argExpr, in argNode, envId, subId, out child);
+                        }
+#endif
+                        else actualVal = Infer(argExpr, envId, subId, checkMode: true);
                         if (!MatchesValRev(actualVal, domExpr, revEnv[..i], piSub))
                         {
                             uint domVal = EvalRev(domExpr, revEnv[..i], piSub, revEpoch);
@@ -357,9 +398,23 @@ internal sealed partial class ValueChecker
                         }
                     }
 
-                    revEnv[i] = _a.LooseBVars(bodyExpr) != 0 && _a.UsesBVar0(bodyExpr)
-                        ? Eval(args[i], envId, subId)
-                        : ValueStore.DummyVal;
+                    if (!_a.UsesBVar0(bodyExpr)) revEnv[i] = ValueStore.DummyVal;
+                    else if (argValue != ValueStore.DummyVal)
+                    {
+                        CountTraverse();
+                        revEnv[i] = argValue;
+                    }
+#if DIESIS_GRAPH
+                    else if (child != 0)
+                    {
+                        CountTraverse();
+                        uint forced = _store.Graph[child].ValuePlusOne;
+                        revEnv[i] = forced == 0
+                            ? EvalCompound(args[i], in _a[args[i]], envId, subId, child)
+                            : forced - 1;
+                    }
+#endif
+                    else revEnv[i] = Eval(args[i], envId, subId);
                     piExpr = bodyExpr;
                     i++;
                 }
@@ -653,7 +708,7 @@ internal sealed partial class ValueChecker
 
         if (checkMode)
         {
-            uint loc = _store.GetOrCreateCanonicalLocal(_depth++, domVal);
+            uint loc = OpenLocal(domVal);
             uint bodyTy;
             try
             {
@@ -706,7 +761,7 @@ internal sealed partial class ValueChecker
                 ExprId domExpr = _a.BindingDomain(cur);
                 domLevels[i] = EnsureSort(domExpr, envId, subId, checkMode);
                 uint domVal = Eval(domExpr, envId, subId);
-                uint loc = _store.GetOrCreateCanonicalLocal(_depth++, domVal);
+                uint loc = OpenLocal(domVal);
                 envId = _store.EnvPush(envId, loc);
                 cur = _a.BindingBody(cur);
             }
@@ -874,7 +929,7 @@ internal sealed partial class ValueChecker
                         if (domVal != expDom && !IsDefEq(domVal, expDom))
                             ThrowMismatch(mismatchMessage, argIndex);
 
-                        uint loc = _store.GetOrCreateCanonicalLocal(_depth++, domVal);
+                        uint loc = OpenLocal(domVal);
                         expectedTypeVal = InstForall(expW, loc);
                         envId = _store.EnvPush(envId, loc);
                         term = new ExprId(tn.B);
@@ -1021,7 +1076,7 @@ internal sealed partial class ValueChecker
             {
                 uint domVal = n.D;
                 LevelId d = EnsureSortVal(domVal);
-                uint loc = _store.GetOrCreateCanonicalLocal(_depth++, domVal);
+                uint loc = OpenLocal(domVal);
                 LevelId c;
                 try
                 {
@@ -1090,7 +1145,7 @@ internal sealed partial class ValueChecker
                     }
                     if (n.Kind is ValKind.Forall or ValKind.ForallLam)
                     {
-                        uint loc = _store.GetOrCreateCanonicalLocal(_depth++, n.D);
+                        uint loc = OpenLocal(n.D);
                         cur = InstForall(cur, loc);
                         continue;
                     }

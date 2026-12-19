@@ -603,6 +603,136 @@ public sealed class ValueCheckerTests
                 nat: null, str: null, natName: NameId.Anonymous, stringName: NameId.Anonymous));
     }
 
+    [Theory]
+    [InlineData(2)]
+    [InlineData(31)]
+    [InlineData(63)]
+    [InlineData(64)]
+    [InlineData(65)]
+    [InlineData(66)]
+    [InlineData(96)]
+    public void Same_domain_locals_stay_distinct_across_nested_closed_checks(int count)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Arrow(f.Prop, f.Prop), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("make"), [],
+            f.Arrow(f.Prop, a.App(f.C("P"), a.BVar(0))), null);
+
+        // Suspend the first binder to check a closed identity at a different
+        // domain. Its local slot must not overwrite the outer domain stack.
+        ExprId type = a.App(f.C("P"), a.BVar(0));
+        for (int i = 0; i < count; i++) type = f.Arrow(f.Prop, type);
+        ExprId Body(uint index)
+        {
+            ExprId body = a.App(f.C("make"), a.BVar(index));
+            for (int i = 1; i < count; i++) body = a.Lam(f.N("y"), f.Prop, body);
+            ExprId identity = a.Lam(f.N("z"), f.Type0, a.BVar(0));
+            body = a.Let(f.N("k"), f.Arrow(f.Type0, f.Type0), identity, body);
+            return a.Lam(f.N("x"), f.Prop, body);
+        }
+
+        // Start cold so checking the closed type of k must open its binder.
+        // The let occupies a de Bruijn index but introduces no canonical local.
+        Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(
+            ConstantKind.Definition, f.N("outer"), [], type, Body((uint)count)));
+        if (count > 2)
+            Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(
+                ConstantKind.Definition, f.N("neighbor"), [], type, Body(1)));
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("ok"), [], type, Body(0));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Equal_reduced_values_do_not_certify_erased_open_arguments(bool let)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        ExprId type = f.Arrow(f.Prop, f.Prop);
+        ExprId Body(ExprId arg)
+        {
+            ExprId body = let
+                ? a.Let(f.N("y"), f.Prop, arg, a.BVar(1))
+                : a.App(a.Lam(f.N("y"), f.Prop, a.BVar(1)), arg);
+            return a.Lam(f.N("x"), f.Prop, body);
+        }
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("ok"), [], type, Body(a.BVar(0)));
+        Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(
+            ConstantKind.Definition, f.N("bad"), [], type, Body(f.Prop)));
+    }
+
+    [Fact]
+    public void Open_judgment_hit_propagates_visibility_to_its_enclosing_term()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Tc.Register(ConstantKind.Axiom, f.N("wrap"), [], f.Arrow(f.Prop, f.Prop), null);
+        ConstantInfo late = f.Tc.Register(ConstantKind.Axiom, f.N("late"), [],
+            f.Arrow(f.Prop, f.Prop), null);
+        ExprId body = a.App(f.C("late"), a.BVar(0));
+        ExprId type = f.Arrow(f.Prop, f.Prop);
+        var vc = new ValueChecker(f.Tc, f.Env, a, f.Levels);
+        void Check(string name, int order, int visible, ExprId val) =>
+            vc.CheckDeclaration(ConstantKind.Definition, f.N(name), [], type, val,
+                order, visible, builtinsMask: 0, checkState: null, readableState: 0,
+                cancellation: null, resourceBudget: null, nat: null, str: null,
+                natName: NameId.Anonymous, stringName: NameId.Anonymous);
+
+        Check("first", 2, int.MaxValue, a.Lam(f.N("x"), f.Prop, body));
+        ExprId wrapped = a.Lam(f.N("x"), f.Prop, a.App(f.C("wrap"), body));
+        Check("second", 3, int.MaxValue, wrapped);
+        Assert.Throws<TypeCheckException>(() => Check("hidden", 4, late.Order, wrapped));
+    }
+
+#if DIESIS_GRAPH
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Closure_identity_and_verification_survive_growth_but_never_a_reset(bool compact)
+    {
+        var store = new ValueStore();
+        uint type = store.MkSort(LevelArena.Zero);
+        uint env = store.EnvPush(ValueStore.EmptyEnv, type);
+        var expr = new ExprId(42);
+        int Add(uint capture, uint sub)
+        {
+            Assert.Equal(0, store.FindClosure(expr, capture, sub, out uint bucket));
+            return store.AddClosure(expr, capture, sub, bucket);
+        }
+
+        int root = Add(env, 1);
+        store.ForceClosure(root, ValueStore.DummyVal);
+        Assert.Equal(0u, store.Graph[root].CheckedType);
+        Assert.False(store.MayHaveCheckedOpen(expr));
+        uint nested = env;
+        for (int i = 0; i < 8192; i++)
+        {
+            nested = store.EnvPush(nested, type);
+            Add(nested, 1);
+        }
+        Assert.Equal(env, store.EnvPush(ValueStore.EmptyEnv, type));
+        Assert.Equal(root, store.FindClosure(expr, env, 1, out _));
+        int other = Add(env, 2);
+        store.CheckClosure(root, type, 12, 7);
+        Assert.True(store.MayHaveCheckedOpen(expr));
+        Assert.Equal(1u, store.Graph[root].ValuePlusOne);
+        Assert.Equal(type, store.Graph[root].CheckedType);
+        Assert.Equal(12, store.Graph[root].MaxOrder);
+        Assert.Equal(7u, store.Graph[root].Parameters);
+        Assert.Equal(0u, store.Graph[other].CheckedType);
+        Assert.Equal(0u, store.Graph[other].ValuePlusOne);
+
+        if (compact) store.ResetForCompaction();
+        else store.ResetSession();
+        Assert.Equal(0, store.RecentClosure(expr, 1));
+        Assert.False(store.MayHaveCheckedOpen(expr));
+        int fresh = Add(env, 1);
+        Assert.Equal(0u, store.Graph[fresh].CheckedType);
+        Assert.Equal(0u, store.Graph[fresh].ValuePlusOne);
+    }
+#endif
+
     // ---- open-environment support guard ---------------------------------
 
     [Theory]
