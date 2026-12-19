@@ -994,8 +994,9 @@ about 192 KiB of payload. A collision can only cause recomputation.
   universe parameters. Only a declaration check in the main store with
   the empty input substitution can use a link. Every hit calls
   `RequireConstant` to check visibility, read state and maximum order.
-  Resetting the store advances the generation and clears the syntax
-  tables. Generation wrap clears every link before reusing the number.
+  Resetting the store advances the generation. Through V4 it also
+  clears the syntax tables. Generation wrap clears every link before
+  reusing the number.
 * A binder instruction holds the domain, the next expression, whether
   the tail needs the argument's value, and the register number for a
   variable domain. Register zero is the most recent argument. Every
@@ -1099,6 +1100,54 @@ tries the most recent entry before searching the full index. A differing
 environment still requires exact agreement on all captured values. The
 judgment and its visibility and universe checks remain separate from
 the evaluated value.
+
+**Compiled calls and cache lifetimes in V5.** Building with
+`-p:DiesisV5=true` selects the experimental kernel. The JIT specializes
+checking and type inference separately. As a call consumes its argument
+expressions in order, it can replace each expression id with a value id in
+the same stack slot. Both occupy one 32-bit word. A computed function type
+can end the binder program early, so the unread suffix must stay intact.
+Sort domains use the current universe substitution. Monomorphic constant
+domains require the exact name and empty level list. An unsuccessful
+comparison still goes to conversion.
+
+The four tables of decoded binders, applications, calls and projections
+hold only syntax. At store reset the checker keeps them if the arena
+object and its rollback epoch are unchanged. Workers that continue a
+session across forks read only frozen parent syntax. Links containing
+substitutions still expire with the store generation.
+
+Two additional caches refer to live store ids and expire **on every
+store reset**, even when decoded syntax survives.
+
+* Evaluation of an open application in argument registers can reuse a
+  result from another call for the same expression, effective universe
+  substitution and all captured values. Only one or two exact inline
+  support bits qualify. Scratch evaluation cannot supply a reusable key.
+  This answers a value query only.
+* A checked application under extra binders may have different variable
+  indices. The checker looks for an earlier closure with the same ordered
+  captures and compares the application trees. Corresponding variables
+  must select the same capture, and closed subtrees must have identical
+  ids. Unsupported syntax or an exhausted comparison budget returns to
+  ordinary checking. A successful match carries over the checked type,
+  maximum declaration order and parameter set. The usual visibility and
+  universe guards apply before reuse.
+
+The value interner uses CRC32C to choose buckets. Every hit still
+requires the complete key. Growing an append-only pool copies the live
+prefix and leaves the tail uninitialized. Each insertion writes its
+whole slot, including the memo for a newly allocated value. Tables that
+read empty slots for lookup still require initialization.
+
+For a closed Boolean application, V5 normally uses ordinary value
+reduction. Calls headed by `Decidable.decide` retain the V3 evaluator
+selection so that unused proofs can stay unevaluated. The name selects
+an evaluator only. The result must reduce to the requested Boolean.
+
+V5 gives opaque inductives, constructors and recursors height zero.
+This can lower the computed height of a definition referring to them
+when the caller omits a height. Explicit export heights still apply.
 
 **Applications of constants.** The expression arena derives each application's
 head from its function when it builds the node. If that head is a constant,

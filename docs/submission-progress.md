@@ -1,9 +1,46 @@
 # Cumulative progress since the Arena submission
 
-The opt-in V5 kernel at `ea0d8fc4` used **43.78% less CPU time**
-and finished **27.78% sooner** (1.385×) on full Mathlib than
-submission `79909545`. Mean peak memory changed by +12.28%. Full-file
+The opt-in V5 kernel at `d279875d` used **44.97% less CPU time**
+and finished **30.28% sooner** (1.434×) on full Mathlib than
+submission `79909545`. Mean peak memory changed by +14.27%. Full-file
 retired instructions and the resulting Arena rank remain unknown.
+
+## Round 11 · Compiler and kernel changes
+
+Campaign `20261219g` compares the submitted checker, V5 at `09309f7`
+and the [combined build](experiment-log.md#round-11-selection).
+The three Release builds ran concurrently for six rounds. Each used
+eight workers, 16 GiB and no swap. The builds rotated through even
+CPUs on 0–14, odd CPUs on 1–15 and even CPUs on 16–30 twice each.
+All 18 runs accepted the same full export with 714,712 checked, four
+assumed and zero failures or declines. The [raw measurements](submission-progress.csv)
+include the assignments, hashes and individual results.
+
+| Full Mathlib mean | Submitted | Start of round | Final | vs submission | vs start |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CPU seconds | 393.00 | 221.74 | 216.27 | −44.97% | −2.46% |
+| Elapsed seconds | 67.90 | 48.85 | 47.34 | −30.28% | −3.09% |
+| Reader seconds | 14.10 | 16.50 | 16.30 | +15.60% | −1.21% |
+| Peak GiB | 5.03 | 5.71 | 5.74 | +14.27% | +0.66% |
+| Fuel, millions | 515.43 | 311.44 | 305.95 | −40.64% | −1.76% |
+
+One worker ran the same binaries under Cachegrind with tiering
+disabled. Each count covers the warm second pass. These inputs
+overlap. Their savings cannot be added or used to infer the Arena
+score.
+
+| Guest instructions | Submitted | Start of round | Final | vs submission | vs start |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10k | 5,227,173,814 | 2,893,006,231 | 2,772,635,924 | −46.96% | −4.16% |
+| 25k | 20,094,055,566 | 10,793,874,987 | 10,246,353,130 | −49.01% | −5.07% |
+| Arithmetic | 6,900,994,723 | 3,205,970,644 | 3,038,233,100 | −55.97% | −5.23% |
+
+The final build used less CPU and elapsed time than the round control
+in four of six simultaneous runs. Comparing two-run means within each
+CPU group, CPU savings ranged from 0.31% to 3.94%. Elapsed time fell
+2.21% and 8.24% on the first two groups and rose 1.74% on the third.
+These are small samples under varying host load. Use the last column
+for this round's change. The default kernel selection is unchanged.
 
 ## Round 10 · Case reduction and inductive checking
 

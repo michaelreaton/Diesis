@@ -2383,3 +2383,123 @@ cache invalidation rejected the old argument. A version ignoring the
 arena epoch accepted it. This focused test detected a fault missed
 by the original suite. Both trials used only the program-cache change
 on the round 11 base.
+
+### Search 84 · reuse syntax across sessions
+
+The arithmetic diagnostics counted 44 resets clearing about 92 MB per
+pass. The trial logged occupied buckets so a small session could clear
+only those entries. It also kept decoded programs for the same arena
+and epoch, grew append-only pools without zeroing their tails and
+formatted names directly into the result string. The pool change
+overlapped with 83. Diagnostic builds included instrumentation costs.
+The ledger adds 26 paired screens including one calibration, bringing
+the total to 1,345. Four diagnostic builds failed before measurement
+(`diag3`, `diag4`, `prof1`, `prof1b`).
+
+The first suite exposed a filter reset bug in both open-prefix
+collision cases. A filter bit can be set without allocating a
+closure. The candidate fell back to a full clear in that case.
+All 2,081 cases then passed on each V5 profile. Skipping one logged
+value slot, skipping one binding bucket and keeping a stale recent
+closure produced 82, 90 and 7 failures respectively. The value and
+recent-closure runs were stopped after detecting failures. Ignoring
+the arena epoch passed the original suite. The additional rollback
+case in the previous section caught it.
+
+The three-repeat native arithmetic screen used 0.11% less CPU,
+0.25% less elapsed time and 1.42% fewer allocated bytes with
+unchanged fuel. The guest counts tell a different story. The first
+row below compares the independent entry to the round control.
+The remaining rows extend the combination through 81 and 83.
+All percentages refer to the same control.
+
+| Trial | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| 84 alone | −0.926% | −1.956% | −0.831% |
+| Through 81 and 83 | −3.740% | −4.884% | −4.875% |
+| Add name formatting | −3.977% | −4.865% | −5.053% |
+| Add program retention | −3.928% | −5.088% | −5.055% |
+| Add both | −4.162% | −5.072% | −5.233% |
+| Full 84 variant including selective clears | −4.642% | −5.479% | −5.556% |
+
+The final variant used 0.50%, 0.43% and 0.34% fewer guest instructions
+than adding both changes. Excluding libc copy and fill functions
+reversed all three signs to +0.15%, +0.16% and +0.27%. Cachegrind
+counts repeated string instructions per iteration. This breakdown is
+a sensitivity check, not an estimate of the hardware count. The full
+variant also used 84's growth and formatting implementations. I left
+out the bucket logs, kept the growth implementation from 83 and used
+checked length arithmetic and culture-aware negative numbers in the
+formatter.
+
+### Combining caches with different lifetimes
+
+Three initial combinations (`join11`, `program11`, `sparse11`) failed
+on both Mathlib prefixes. All three reached an exception at declaration
+9,171, `Lean.Grind.NatModule.one_nsmul`. Arithmetic alone passed.
+Retaining syntax programs skipped the reset of the new register
+memo from 86. The same register ids in a new store can refer to
+unrelated values even if the syntax has stayed the same.
+
+A focused test used the same arena and swapped the values assigned
+to the first two ids after reset. Three of five cases failed before
+the repair. Moving the value-dependent reset out of the syntax
+cache cleared both the register memo and the renamed-application
+index unconditionally. All five cases then passed. Only corrected
+builds appear in the combined rows above.
+
+### Formatter correction and repeatability
+
+The first corrected combination passed 2,139 V5 and 2,022 default
+tests on each of the three Lean profiles and matched all 278 archived
+inputs. In a preliminary six-round run it used 232.94 CPU seconds
+and 52.68 elapsed seconds against the control's 238.60 and 53.84.
+Later rounds overlapped the next build, meters and tests. These
+timings are excluded from the progress tracker.
+
+The trusted core prohibits culture-sensitive APIs. The first
+combination explicitly used the current culture for negative
+components to match the previous diagnostic output. A test setting
+the negative sign to `minus` produced `n.minus42` for the number −42.
+The revised V5 formatter measures and writes all numbers with the
+invariant culture. It prints `n.-42` under the same test. This affects
+diagnostics only. Name identity still uses the interned components.
+
+### Round 11 selection
+
+The eight searches contributed 147 paired records to the ledger,
+including 138 screens, five calibrations and four invalid checker
+trials. The tables above cover separate compiler experiments,
+combinations and diagnostic runs.
+
+Search 81 had the largest independent instruction reduction on 10k
+and 25k. Search 82 led on arithmetic but made deep list checking
+much slower. The selected V5 combination keeps its guarded version,
+81's shared walks and height changes, 83's pool and arena growth,
+84's syntax retention and revised formatting, 86's register memo,
+87's value-store fingerprints, 88's binder and renaming changes,
+and the parent compiler and operand changes. It keeps the original
+capture encoding and shares the argument buffer once.
+
+| Final V5 | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Guest instructions | 2,772,635,924 | 10,246,353,130 | 3,038,233,100 |
+| Fuel | 1,226,762 | 5,389,154 | 1,506,436 |
+| Instructions vs round control | −4.16% | −5.07% | −5.23% |
+| Excluding libc copy and fill from both builds | −3.74% | −4.74% | −4.88% |
+| Instructions vs submission | −46.96% | −49.01% | −55.97% |
+
+No individual or combined entry reached 10% on all three inputs.
+The strongest result came from combining changes that avoid
+different work. More aggressive reuse can add hashing and storage
+costs even when fuel drops. A change to the lifetime of one cache
+can also invalidate an assumption in another. The two prefix failures
+and the rollback fault are reasons to keep both kinds of id reuse
+in the test suite.
+
+All three profiles (4.36.0, 4.37.0 and 4.37.1) passed 2,140 V5
+and 2,022 default tests each with no skips. The final V5 replay
+matched all 278 archived exit statuses, verdicts and declaration
+counts, including the 98 required rejections. The [progress
+tracker](submission-progress.md) compares full Mathlib to both
+the submission and the round control. The new kernel remains opt-in.
