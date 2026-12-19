@@ -7374,3 +7374,96 @@ and 1,259 billion respectively. Both would place 13th on the board at
 between sets of runs. Timing varies enough that these estimates cannot
 resolve the effect of the evaluator change. The official entry remains
 `79909545`.
+
+### Reusing checks between declaration signatures
+
+I measured how often the result of one constant application supplies
+an argument to another at `aaa3f1f`. The diagnostic ran on full Mathlib
+with eight workers. It considered newly inferred results in the short
+constant path where the result and the expected domain were both
+applications. It tracked later reads of the same checked result through
+both cache routes after the visibility and universe checks. A result
+with no later hit might still have another use after eviction.
+
+There were 17,908,972 cases. Grouping by producer name and arity,
+consumer name and argument position gave 711,369 keys. Of those,
+388,584 occurred once. The 233 keys seen at least 10,000 times
+accounted for 8,005,028 cases. A key describes a potential program
+for comparing types. It cannot establish that two instances agree.
+
+Of 14,085,511 structural matches, 4,196,373 cached results had another
+13,865,581 reads. I split the remaining matches by whether walking the
+two expressions in parallel reached only pairs of bound variables,
+sorts or constants with the same name, descending through applications
+headed by constants. This classification ignores the actual argument
+values and universe comparisons. It only estimates which checks might
+reduce to a list of slot and level comparisons.
+
+| Matched results without another cache hit | Cases | Calls to `EvalRev` building results | Open application misses |
+| --- | ---: | ---: | ---: |
+| Paired syntax as above | 6,611,695 | 23,266,275 | 6,824,265 |
+| Other shapes | 3,277,443 | 54,749,506 | 12,814,642 |
+| Whole run, all uses of `EvalRev` | | 391,172,617 | 83,640,907 |
+
+In the first row only 64,576 cases had no level pairs to consider.
+The second row accounted for 70% of the calls in these two groups.
+The 100 expected domain expression ids with the most such work
+covered 39,027,269 calls, compared with 17,977,808 for the top 100
+pairs of result and domain expression ids.
+
+That concentration suggested reversing the comparison. For instance,
+when a consumer expects `Eq α x y` with all three arguments in its
+environment, the values of those arguments are already available.
+Walk the producer's result arguments against these values in the
+producer's environment. Check the constant name, arity and instantiated
+levels. An unsupported case or a mismatch requires the usual path.
+
+I tested this as a prediction in a second full run. The ordinary
+checker still built and checked every result. Of 17,911,202 cases,
+15,221,031 expected a constant applied to bound variables. The reverse
+comparison predicted 12,194,342 matches. Every positive prediction
+agreed with the ordinary structural check on this input. The support
+masks of these results indicated 21,270,950 argument slots to capture,
+an average of 1.74 per prediction, before storing the expression,
+substitution and cache metadata.
+
+Among the positive predictions, 8,478,843 had no later cache hit.
+Constructing them accounted for 52,080,070 of 391,160,509 reverse
+calls (13.31%) and 13,679,774 of 83,639,743 reverse application
+misses (16.36%). These are shares of evaluator work before the cost
+of matching and retaining a deferred type. The experiment measures
+neither an instruction saving nor soundness on other inputs. Any
+implementation would still need to check every argument and preserve
+the cached judgment, including visibility and universe checks, so a
+shared proof cannot cause exponential rechecking.
+
+I tried two changes to the common argument checks independently in
+scratch builds. The first cached a decoded rule for a binder in the
+loaded part of the arena. It handled variable domains and applications
+of a constant to one or two variables, keeping the usual head and
+universe checks. The second recognized just a variable domain directly
+and read the body once to decide whether the argument was needed.
+Neither trial deferred results or changed how checked types were stored.
+
+| Version | Warm 10k guest instructions | Warm 25k guest instructions |
+| --- | ---: | ---: |
+| Baseline | 3,986,414,588 | 15,233,533,151 |
+| Cached binder rule | 3,997,216,454 (+0.27%) | 15,263,206,651 (+0.19%) |
+| Direct variable check | 3,982,871,566 (−0.09%) | 15,224,711,256 (−0.06%) |
+
+These were single-worker second passes under Cachegrind with tiering
+off, including the reader. All six passed with identical fuel within
+each prefix. I also ran each trial against the baseline with eight
+workers per process, swapping CPUs 0–7 and 8–15 for the second pair.
+Each had 16 GiB without swap on a busy host. CPU includes system time.
+
+| Change | CPU s, first | CPU s, swapped | Elapsed s, first | Elapsed s, swapped |
+| --- | ---: | ---: | ---: | ---: |
+| Cached binder rule | 408.35 → 422.60 | 422.86 → 413.83 | 85.65 → 87.02 | 85.45 → 85.87 |
+| Direct variable check | 392.92 → 395.08 | 394.36 → 394.42 | 82.19 → 82.40 | 82.27 → 83.56 |
+
+All eight paired runs and both diagnostics matched the published
+Mathlib verdict and counts. I dropped both changes. The rules cost
+more guest instructions on both prefixes and the direct check saved
+less than 0.1% on either. Full Mathlib retired instruction counts
+remain unavailable.
