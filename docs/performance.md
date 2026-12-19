@@ -7813,3 +7813,70 @@ published verdict and counts. I did not introduce a cache. Using such
 a result would require proving that the reductions remain valid under
 substitution and checking the current universes, visibility and
 dependencies. Neither run measured an instruction saving.
+
+### Compiling recurring application trees for both evaluators
+
+I tried compiling a sequence of operations for a tree of open
+constant-headed applications in the compacted part of the expression
+arena. A sequence reads variables and constants, checks the original
+memo entries for nested applications, jumps past a subtree on a hit
+and interns each result on a miss. Both evaluators use the same code
+with their own variable lookup, traversal counts and memo rules.
+The program contains syntax ids. All universe substitutions and
+argument values come from the current evaluation. If an expression
+does not fit the temporary buffers or has unsupported syntax, the
+ordinary evaluator handles it.
+
+At `b0b7266` the first trial compiled on the second sighting in a
+16,384-slot table per checker. The second used a larger table shared
+by forks of the same compacted arena. It waited for about six visits
+before compilation. The visit counters were hints. A hit required
+an exact root id in the published immutable program. Rolling the arena
+back into its compacted prefix detached the table.
+
+| Instrumented full Mathlib | Per checker | Shared |
+| --- | ---: | ---: |
+| Compilation attempts | 21,997,917 | 1,449,803 |
+| Successful compilations | 12,619,307 | 756,023 |
+| Executions | 70,434,286 | 79,696,260 |
+| Interning requests from programs | 122,067,452 | 140,147,121 |
+| All application interning requests | 256,755,923 | 256,790,269 |
+| Ordinary evaluator calls | 754,800,478 | 714,524,212 |
+| Reverse evaluator calls | 179,229,864 | 163,929,935 |
+
+These runs used eight workers on CPUs 25–31. Sharing and delaying
+compilation raised the average from 5.58 to 105.42 executions per
+successful compilation. The shared version issued 54.58% of the
+file's application interning requests from these programs. On average
+each execution made only 1.76 such requests. Both builds matched the
+published verdict and counts.
+
+I removed the instrumentation and counted guest instructions under
+Cachegrind with one worker, tiering off, second invocation including
+the reader. The control came from `7b8fb94`, with identical checker
+and test sources.
+
+| Version | 10k declarations | 25k declarations |
+| --- | ---: | ---: |
+| Original | 3,884,527,744 | 14,807,382,270 |
+| Per checker | 4,010,183,162 (+3.23%) | Unmeasured |
+| Shared | 3,951,493,331 (+1.72%) | 15,300,175,961 (+3.33%) |
+
+Fuel was unchanged on each prefix. I ran the control, the shared
+version twice and the control again on all of Mathlib with eight
+workers on CPUs 24–31, 16 GiB per process and no swap. In run order
+CPU time including system time was 444.48, 473.04, 462.23 and
+450.16 seconds. Elapsed time was 99.51, 105.38, 102.58 and 106.80
+seconds. All four matched the published verdict and counts. The shared
+version used 4.54% more CPU on average. The elapsed differences changed
+sign. Hardware instruction counters were unavailable.
+
+The first version passed 1,905 tests on Lean 4.36.0. The shared
+version passed those and a new scratch test. The test repeatedly
+applied a term of type `∀ x y : Prop, R (T x) y`, alternating the
+two arguments and using a fresh checker each time. It then required
+rejection of three wrong conclusions. A fault that read the last
+argument for every variable in the reverse program failed this test
+on a valid application. I dropped both versions. Fewer calls into
+the recursive evaluators still left the variable reads, memo lookups
+and interning work inside an extra interpreter.
