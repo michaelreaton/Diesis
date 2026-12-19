@@ -1964,3 +1964,207 @@ accepted with 714,712 checked, four assumed, zero failed and zero
 declined. The [cumulative measurements](submission-progress.md)
 compare the selected source with the submitted checker on identical
 inputs. Full-file retired instructions remain unmeasured.
+
+## Round 11 · V5 at 09309f7
+
+The challenge is to save at least 10% of guest instructions on **each**
+of 10k, 25k and arithmetic. Compare integer counts before rounding.
+Smaller verified savings remain eligible for V5.
+The three inputs, Release V5 build, single worker and warm second
+pass with tiering off follow round 10. The fresh control checked
+9,541, 24,049 and 9,318 declarations respectively, with three assumed
+and no failures or declines on each.
+
+| Guest instructions | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| V5 control | 2,893,006,231 | 10,793,874,987 | 3,205,970,644 |
+| 10% target ceiling | 2,603,705,607 | 9,714,487,488 | 2,885,373,579 |
+
+### Compiler experiments
+
+The .NET 11 JIT already specializes the neutral evaluator separately
+for frame and register arguments. The first three trials tested the
+cost of inlining. Moving all the selected helpers out of line shrank
+the optimized x64 code for `InferApp` from 9,557 to 5,846 bytes. It
+also increased dynamic instruction counts on all three inputs.
+
+The next two trials used the fact that an expression id occupies one
+32-bit word. A register can reuse its input slot after that argument
+has been read. The remaining arguments must survive early termination
+of the binder loop and partial beta reduction. The last trial used
+value-type parameters for checking and inference so the JIT could
+remove branches on the checking mode. It generated two versions of
+`InferApp`, 9,232 bytes for checking and 5,119 bytes for inference.
+
+| Trial · guest instructions | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Move Eval and EvalRev out of line | 2,953,011,420 (+2.07%) | 11,051,918,855 (+2.39%) | 3,277,482,076 (+2.23%) |
+| Move five leaf helpers out of line | 2,966,766,431 (+2.55%) | 11,103,310,255 (+2.87%) | 3,292,646,271 (+2.70%) |
+| Both groups, DemandNode and Burn | 3,079,915,655 (+6.46%) | 11,570,536,193 (+7.20%) | 3,425,923,160 (+6.86%) |
+| Reuse consumed slots | 2,886,257,836 (−0.23%) | 10,767,017,516 (−0.25%) | 3,198,674,293 (−0.23%) |
+| Reuse slots and use inline arrays | 2,893,899,934 (+0.03%) | 10,794,015,861 (+0.0013%) | 3,207,250,764 (+0.04%) |
+| Specialize checking and inference | 2,882,813,766 (−0.35%) | 10,756,324,444 (−0.35%) | 3,195,646,423 (−0.32%) |
+
+All six trials matched verdicts, counts and fuel. None hit 10%.
+The checking-mode specialization saved the most on each input.
+
+The competition meter cannot show gains that depend on tiered
+compilation. In a separate 25k run with the CLI settings, the JIT
+compiled `InferApp` and the two forms of `EvalNeutral` at
+`Tier0-FullOpts` with no profile data. With inline arrays and slot
+reuse, all three reached Tier 1. Two one-worker Cachegrind runs per
+build measured the fourth pass over 10k with tiering enabled. The
+control used 3,261,078,100 and 3,268,888,094 guest instructions.
+The trial used 3,254,975,143 and 3,253,679,551. That is 0.33% less on
+the means. The change is close to the variation between controls.
+Both code changes and any remaining runtime activity contribute to
+the difference. This diagnostic cannot establish a full-file gain.
+
+The slot-reuse and checking-mode entries each passed 2,082 V5 tests
+per Lean profile. Seven new cases exercise partial application,
+argument order, rejection of wrong arguments and the 32-slot
+boundary. Deliberately overwriting the second argument with the
+first broke four cases. The other three used the large-spine path
+because the two arguments to the polymorphic identity brought
+their total above 32.
+
+### Combining the compiler changes
+
+The next trial specializes register reads and environment reads in
+the application program. A program has one to eight operands. Read
+the first two directly into locals. Short calls go straight to the
+one- or two-argument interner. Longer calls accumulate the fingerprint
+while reading the remaining arguments. Every argument is still
+charged and the interner compares the exact key. The new tests fill
+the gaps at arities three through six in the dependent-call suite.
+
+| Trial · guest instructions | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Modes and consumed slots | 2,878,429,323 | 10,739,485,167 | 3,190,249,742 |
+| Modes, consumed slots and inline arrays | 2,884,579,831 | 10,763,623,838 | 3,197,800,849 |
+| Specialized operands alone | 2,886,907,955 | 10,771,397,875 | 3,200,584,396 |
+| Parent entry · modes, consumed slots and specialized operands | 2,872,259,295 | 10,715,398,730 | 3,185,000,720 |
+
+The parent entry used 0.72%, 0.73% and 0.65% fewer instructions.
+All four trials preserved fuel and declaration counts. The combined
+entry restricts type-only inference to the explicit type-only marker.
+The two versions using inline arrays had no advantage on this meter.
+
+The parent build passed 2,086 tests per profile. The earlier build
+with only the modes and slot changes passed 2,082 on 4.36.0 and
+4.37.0. On 4.37.1 the warm two-argument substitution allocation
+test measured 7,072 bytes where it expects zero. That test passed
+alone and in two full repeats on the same binary. It has also failed
+intermittently in [earlier runs](performance.md).
+
+### Captures, registers and binder domains
+
+* **85** measured 1.34 million out of 1.67 million ordinary
+  application misses under conversion in a 25k diagnostic. An
+  exact-environment hint and a decoder for mixed spines gave little
+  benefit. The final trial packed one to four captured values and
+  the substitution where they fit. It saved 38,899 fuel on 25k but
+  spent more instructions on all three inputs. The three profiles
+  each passed 2,084 tests. Dropping the substitution broke 61.
+* **86** counted 1.43 million register application reads on 25k. An
+  instrumented cache predicted 326,016 hits for terms reading one
+  or two registers, with zero observed value mismatches. Resuming
+  partially checked siblings reduced fuel by 0.92% but raised warm
+  CPU by 2.63%. The chosen change widens the existing 256 slots by
+  12 bytes each. Cross-call reuse requires the same expression,
+  effective level substitution and all the registers it reads.
+  The normal within-call collision fallback stays in place. Each
+  profile passed 2,084 tests. An earlier fault ignoring the registers
+  and substitution broke 135.
+* **87** found that 497,799 of 747,148 conversion fuel units on
+  arithmetic occurred under equality-headed comparisons. The two
+  sides varied widely. That count includes work on their children.
+  The trial instead changed closure keys, hashing and evaluator
+  cache hits. Up to three small captures fit in 63 bits. Fingerprints
+  use CRC32C with exact key comparison. Each profile passed 2,081
+  tests. A mutation dropping middle captures and single-capture
+  substitutions broke 62.
+* **88** checked whether renamed applications could safely share a
+  judgment. In a diagnostic, all 26,807 proposed types agreed with
+  ordinary checking, but 1,111 parameter sets failed the subset
+  condition. The stored visibility and universe conditions remain
+  essential. The entry additionally compiled simple binder domains,
+  reused argument storage and moved remaining binders out of the
+  main inference loop. Each profile passed 2,085 tests. A deliberate
+  fault broke 63. Removing only the renamed-application reuse left
+  savings of 0.69%, 0.66% and 0.62% and restored the control fuel.
+
+| Individual guest instructions | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| 85 · Pack up to four captures | 2,946,173,961 | 10,929,322,882 | 3,262,979,841 |
+| 86 · Cross-call register reuse | 2,882,367,577 | 10,753,385,891 | 3,199,471,139 |
+| 87 · Triple captures, CRC32C and cache changes | 2,899,092,994 | 10,789,274,441 | 3,213,629,810 |
+| 88 · Renamed calls and specialized domains | 2,866,559,778 | 10,716,658,013 | 3,178,350,566 |
+
+The four entries account for 44 new paired screens. The native
+screens used 25k for 85 and 86 and arithmetic for 87 and 88. For
+the independent guest counts, the meters for 86 and 87 moved to
+the sibling hardware threads on the same physical cores during
+execution due to contention. No timing claim uses those runs.
+
+Two mechanisms interact. Search 88 compares syntax ids that differ
+under renaming. It assumes that a tagged key holds one or two
+captured values. Search 87 uses the source expression to distinguish
+three encodings, including three packed captures. Comparing just the
+words across different expressions would lose that distinction.
+I tested a combination with renaming disabled and one requiring the
+same one- or two-capture encoding before comparing the syntax.
+
+### Separating the changes in searches 86–88
+
+Each cell gives a percentage change from the fresh V5 control.
+Negative numbers mean fewer instructions. All combinations use
+one copy of the argument-buffer change shared by 88 and the parent.
+
+| Trial | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| 88 without renamed calls | −0.695% | −0.664% | −0.622% |
+| Parent + 88 | −1.278% | −1.102% | −1.197% |
+| Parent + 88 without renamed calls + 87 | −0.875% | −1.095% | −0.701% |
+| Parent + 88 with matching capture layouts + 87 | −0.995% | −1.068% | −0.844% |
+| Parent + 88 + 86 | −1.516% | −1.372% | −1.273% |
+| 87 evaluator and helper changes alone | −0.043% | +0.037% | +0.044% |
+| Parent + 88 + 86 + 87 evaluator and helpers | −1.556% | −1.325% | −1.215% |
+| 87 value-store CRC32C alone | −0.371% | −0.405% | −0.391% |
+| Parent + 88 + 86 + 87 value-store CRC32C | −1.860% | −1.770% | −1.663% |
+
+The guarded combination saved more fuel on 25k than the last row
+(72,611 against 50,820) yet cost about 76 million more instructions.
+Only the value-store fingerprint changes from 87 improved all three
+counts in the combination. The final row retains the original
+one- and two-capture representation. A new test interns two unequal
+natural numbers with the same fingerprint. Ignoring the two key
+words broke that test.
+
+The last row used 2,839,186,919, 10,602,812,111 and 3,152,664,171
+guest instructions. Fresh builds of submission `79909545` used
+5,227,173,814, 20,094,055,566 and 6,900,994,723. These are sample
+savings of 45.68%, 47.23% and 54.32% since submission for this
+candidate. They do not determine the full Mathlib score.
+
+The first combined candidate passed 2,106 V5 and 1,999 default tests
+on each of 4.36.0, 4.37.0 and 4.37.1. All 278 hash-verified Arena
+inputs matched the archived exits, verdicts and declaration counts,
+including the 98 required rejections. Mathlib accepted with 714,712
+checked, four assumed and zero failures or declines.
+
+Two preliminary native pairs used the same full export. The current
+V5 control and candidate ran concurrently with eight workers and a
+16 GiB limit per process. The second pair swapped CPU groups.
+
+| CPU group | Control CPU s | Candidate CPU s | Control elapsed s | Candidate elapsed s |
+| --- | ---: | ---: | ---: | ---: |
+| 0–7 | 269.37 | 257.35 | 59.22 | 57.70 |
+| 24–31 | 239.81 | 224.49 | 53.54 | 48.12 |
+
+The means fell 5.37% for CPU and 6.15% for elapsed time. Each
+group ran each build once under changing host load. The faster
+concurrent run followed the CPU group in both pairs. Treat this as
+preliminary timing evidence. The same-group differences span 1.52
+to 5.42 elapsed seconds. These pairs do not measure retired
+instructions or establish an Arena ranking.
