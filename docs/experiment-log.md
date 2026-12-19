@@ -2219,3 +2219,101 @@ time from 197.49 to 200.36 s and elapsed time from 43.01 to 43.58 s.
 Mean CPU and elapsed time fell 2.16% and 3.54%. Each build ran once
 per group and the groups disagreed on direction. The full-file
 timing effect remains unresolved.
+
+### Search 82 · choosing how to reduce closed Booleans
+
+The 28 new 25k pairs include two identical-build calibrations. One
+further profiler failed to compile because its conversion counters
+were missing. The sampler, which also took a snapshot at 10k, put
+conversion at roughly a third of checking time. Charging each call
+to a stopwatch distorted the profile. A diagnostic also ran the
+classic machine before ordinary reduction on closed values, including
+non-Booleans. That comparison included readback and covered a broader
+workload than the proposed change.
+
+Increasing the default session budget had no effect because the CLI
+supplies its own. Bypassing the graph memo for closed environments
+cost 1.76% more fuel. Three diagnostic builds removed built-in
+invalidation, a stack guard or exception cleanup. The ledger marks
+them as invalid checkers. No guard removal enters a candidate.
+
+Entry 82 kept closed Boolean reductions in the value store after
+the existing fast paths. Warm CPU on 25k fell 0.69%, within the
+1.40% difference between identical builds. Fuel fell 1.66% and
+allocation rose 1.93%. The submitted change passed 2,086 V5 tests
+per Lean profile. Returning true unconditionally failed six tests,
+including three new cases.
+
+The first combination here includes the compiler changes and
+parts of 86–88. All rows use the same round 11 V5 control.
+
+| Change in warm guest instructions | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Entry 82 alone | −0.332% | −1.423% | −2.334% |
+| First combination with 82 | −2.240% | −3.225% | −4.009% |
+| First combination with 82 and 83 | −2.323% | −3.258% | −4.120% |
+| First combination with two unary operands | −1.878% | −2.145% | −3.339% |
+| First combination with constant first argument | −1.882% | −2.146% | −3.381% |
+| First combination preserving lazy decisions | −1.914% | −2.462% | −3.871% |
+
+The last three rows are separate alternatives to 82. They keep the
+existing evaluator during speculative conversion. Outside speculation
+they extend the V3 rule for closed calls in three different ways.
+
+- Use value reduction when the last two operands are applications
+  of one argument each.
+- Use it for calls with at least three arguments, the first a
+  constant and the last an application.
+- Use it for applications except those headed by the reserved
+  decision operator. For those, keep V3's existing choice, which
+  generally uses the lazy closure machine. The name selects an
+  evaluation strategy. The kernel still reduces the actual definition
+  and checks the result against the requested Boolean.
+
+The unrestricted change lost badly on two list cases. Recording
+heads at the point of dispatch on the first combination's V5 base
+identified the same operator, `Decidable.decide`, in both expensive
+calls on the n21 list samples. On the arithmetic sample, 27,405
+steps went to 29 `BEq.beq` calls and 8,298 to 57 decision calls.
+The value store can share repeated data computations. Eager evaluation
+can also retain proofs the lazy machine never needs.
+
+The table gives a single elapsed time in seconds and peak RSS in
+KiB, with eight workers pinned to CPUs 28–31. All 12 selected Arena
+inputs matched the archived exits, counts and verdicts for both the
+first combination and the unrestricted version. The guarded trials
+rechecked the two listed cases and the invalid branch and loop
+inputs. All three accepted both list cases and rejected both faults.
+
+| Variant | Deep list n36 · s / KiB | Paired list n21 · s / KiB |
+| --- | ---: | ---: |
+| First combination | 4.06 / 218,108 | 6.25 / 466,836 |
+| Add unrestricted 82 | 21.08 / 648,280 | 15.39 / 3,003,104 |
+| Two unary operands | 4.23 / 222,544 | 6.39 / 428,544 |
+| Constant first argument | 4.06 / 211,824 | 6.55 / 429,112 |
+| Preserve lazy decisions | 4.27 / 225,492 | 6.42 / 418,232 |
+
+Deep list fuel rose from 17.27 million to 81.29 million with
+unrestricted 82. All three guarded variants used about 17.27 million.
+The last variant used the fewest guest instructions of the three on
+all samples. It passed 15 certificate cases on Lean 4.36.0. A fault
+that accepted the selected calls unconditionally broke five cases,
+including two new ones where wrapped operands have opposite results.
+
+I compared the first combination directly with the version preserving
+lazy decisions. Two concurrent full Mathlib pairs swapped CPU groups,
+with eight workers and 16 GiB per process. All four accepted with
+714,712 checked and four assumed.
+
+| CPU group | First CPU s | Guarded CPU s | First elapsed s | Guarded elapsed s |
+| --- | ---: | ---: | ---: | ---: |
+| 0–7 | 207.64 | 205.18 | 45.59 | 45.42 |
+| 24–31 | 203.12 | 202.30 | 44.26 | 43.67 |
+
+The guarded build used 0.80% less CPU and 0.85% less elapsed time
+on the means. Fuel fell from 309.3 million to 306.0 million, while
+total allocation rose from 11.3 to 11.5 GB. The timing advantage on
+each CPU group was small and each ran each build just once.
+The faster process in each concurrent pair ran on CPUs 24–31.
+Treat these as preliminary timings. Hardware counts are unavailable.
+The guarded version is a candidate for the final combination.
