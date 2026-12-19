@@ -1,9 +1,54 @@
 # Cumulative progress since the Arena submission
 
-The opt-in V5 kernel at `5e82472` used **39.64% less CPU time** and
-finished **23.44% sooner** (1.306×) on full Mathlib than the submitted
-checker. Mean peak memory rose 11.70%. Hardware instruction counts
-and Arena rank for V5 remain unknown.
+The opt-in V5 kernel at `0670f8e` used **41.38% less CPU time** and
+finished **24.37% sooner** (1.322×) on full Mathlib than the submitted
+checker. Mean peak memory rose 9.47%. Full-file retired instructions
+and the resulting Arena rank remain unknown.
+
+## V5 with shared application evaluation and capture keys
+
+Campaign `20261219e` compared the [selected five changes](experiment-log.md#final-selection-for-opt-in-v5)
+directly with submission `79909545`. Both Release builds ran together
+with eight workers each, 16 GiB per build and no swap. They exchanged
+even and odd CPUs on 16–31 after each pair. All eight full Mathlib
+runs matched the reference counts, including 714,712 checked, four
+assumed and zero failed or declined. V5 won all four pairs on CPU
+and elapsed time. The [raw measurements](submission-progress.csv)
+include the run order and CPU assignments.
+
+| Full Mathlib mean | Submitted | V5 | Change |
+| --- | ---: | ---: | ---: |
+| CPU seconds | 405.40 | 237.63 | −41.38% |
+| Elapsed seconds | 69.74 | 52.74 | −24.37% |
+| Reader seconds | 14.50 | 17.53 | +20.86% |
+| Peak GiB | 5.14 | 5.63 | +9.47% |
+| Fuel, millions | 515.39 | 317.31 | −38.43% |
+
+Fresh Cachegrind counts used the same binaries, one warm pass,
+one worker and tiering disabled. The V5 counts reproduced the
+selection measurements within 0.02% on every input.
+
+| Guest instructions | Submitted | V5 | Change | Submitted / V5 |
+| --- | ---: | ---: | ---: | ---: |
+| 10k | 5,227,264,237 | 3,161,165,712 | −39.53% | 1.654× |
+| 25k | 20,094,310,344 | 12,016,912,452 | −40.20% | 1.672× |
+| Arithmetic | 6,902,334,531 | 3,516,481,862 | −49.05% | 1.963× |
+
+The earlier V5 at `5e82472` and this build ran in a separate
+[four-pair comparison](experiment-log.md#combining-the-first-five-entries).
+They split the timing wins evenly. The incremental effect on full
+Mathlib timing is inconclusive. The sample instruction reductions
+of 2.65%, 3.48% and 2.69% against that V5 control provide the
+evidence for adopting these changes. Compare within each campaign.
+The difference between two campaigns' cumulative percentages
+includes changes in host load.
+
+The selected production sources matched the metered tree. After
+adding the nested projection regression, Lean 4.36.0, 4.37.0 and
+4.37.1 each passed 2,008 V5 tests and 1,956 default tests. The
+V5 binary matched all 278 archived Arena verdicts and reports,
+including the 98 required rejections. Build it with
+`-p:DiesisV5=true`. The default kernel is unchanged.
 
 ## V5 and V4 on full Mathlib
 
