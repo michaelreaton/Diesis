@@ -8221,6 +8221,43 @@ fuel fell 5.46%. All four runs accepted with the expected counts.
 I left the defaults unchanged. The extra memory is substantial, and
 full-file hardware instruction counts remain unavailable.
 
+### Widening the memo tables on demand
+
+A second trial at `7b8fb94` doubled the previous trial's session
+budget to 2,097,152 values per worker for up to eight workers. It
+widened the main store's direct-mapped tables 16-fold between
+declarations once the store held 16,384 values. Each old slot was
+copied to all 16 possible positions under the wider mask. Lookups
+still checked the key and stamp.
+
+| Prefix | Repeated control | Widen on demand | Change |
+| ---: | ---: | ---: | ---: |
+| 10k | 3,884,625,358 | 3,920,681,655 | +0.93% |
+| 25k | 14,807,251,467 | 13,596,655,235 | −8.18% |
+| 100k | 94,499,642,882 | 88,791,867,203 | −6.04% |
+
+These warm one-worker Cachegrind counts include copying and clearing
+the tables. At 25k, longer sessions alone saved 6.68%. Starting with
+wide tables alone saved 0.71%. The 100k saving differs by only 0.03
+percentage points from the simpler trial above. Both use the same
+reuse mechanism, so their savings overlap.
+
+On full Mathlib the eight-worker sequence was control, trial, trial,
+control. Mean fuel fell 7.27% from 412.92 to 382.90 million. Mean CPU
+time rose from 450.38 to 496.91 seconds (+10.33%), elapsed time from
+92.79 to 99.28 seconds and peak RSS from 6.12 to 8.31 GiB. The host
+was busy. Across all five controls and four trials mean CPU time rose
+8.41%. One pair with one worker used 6.16% more CPU time. All these
+runs accepted with the expected counts. Full-file instructions were
+unavailable.
+
+The trial passed 1,940 tests on Lean 4.36.0. Five deliberately faulty
+variants failed 19, 1, 1, 2 and 2 of the 35 new cases. I dropped
+the trial before the other profiles and the 278-input replay. The
+extra memory bought little on the measured prefixes. An explicit
+memory limit also restored only the original session budget. The
+tables could still widen under that limit.
+
 ### Preserving sharing when reverse evaluation slots collide
 
 Use the same `take P h` test as above with a different family of types.
