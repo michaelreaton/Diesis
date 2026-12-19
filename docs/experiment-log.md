@@ -797,3 +797,49 @@ relevant bindings agree. For evaluation, look for cheaper access to
 small results while retaining the full fallback for shared bodies.
 The exponential example above shows why a low observed cost cannot
 justify dropping the fallback.
+
+## Round 6
+
+These searches use V3 at `6fcadb1`, including the binder changes.
+Searches 41 and 42 use the arithmetic sample (1,632,413 control fuel).
+Searches 43–48 use the 10k prefix (1,313,523 control fuel).
+
+| Search and trials | Hypothesis and evidence | Decision |
+| --- | --- | --- |
+| 47 · pub1, pub1w, pub2w, pub2w5, finalcold, finalwarm | After checking a lambda against its consumer's expected type, store that type as the inferred result for later consumers. The final version restricted publication to empty substitutions, no absent reads and closed expected values for closed lambdas. Warm CPU fell 2.36% and fuel fell 2.84%. | Reject. A second consumer can now pass a conversion the kernel would reject directly. |
+| 47 · pub2cnt, nopubcnt, attr1–3 | Of 26,712 stored judgments, the diagnostic recorded 4,374 hits including 1,083 comparisons with a different expected type. Disabling publication reduced the fuel saving to 1.17%. Of 293,427 application inferences, 5,609 used a cached open prefix. | Deferred replay of the binder program for those prefixes. The 974 open application comparisons using at least 64 fuel accounted for 131,601 fuel and warrant separate study. |
+| 47 · nolamtab | Removing the separate cache of successful checks against specific expected types added 5,158 fuel relative to the final version. | No improvement. |
+
+### A successful check cannot replace the inferred type
+
+Search 47 addressed the sharing regression from search 35. Both
+eight-worker builds accepted `con-leche`. The worst declaration went
+from 23,629,272 to 23,537,481 traversal steps. The trial failed one of
+1,964 V3 tests on Lean 4.36.0. After a lambda with domain `A` was
+checked against a consumer expecting `AliasA`, inference returned a
+type with the alias in place of the original domain.
+
+The warm one-worker Cachegrind counts at `6fcadb1` went from
+3,334,780,690 to 3,292,154,025 on 10k (−1.28%) and from
+3,728,195,793 to 3,684,370,314 on arithmetic (−1.18%). I stopped
+both 25k runs after reproducing the verdict change. No gain from this
+trial counts toward submission progress.
+
+This changes verdicts. I took the declarations through `Q` in the
+Arena's `bugs/proj-of-subst-prop` export. With its terms `a`, `b` and
+`c`, let `A`, `B` and `C` represent `a = a`, `a = b` and `a = c`.
+The checker accepts A against B and B against C, but rejects A against
+C. I passed the same identity lambda on A twice to a function expecting
+an endofunction on B followed by one on C. The control rejected the
+second argument. The trial reused the first expected type and accepted
+the declaration. Reversing the two expected types made both builds
+reject. These were local variations of the export.
+
+The [self-contained regression](../tests/Diesis.Tests/ValueCheckerTests.cs)
+`Shared_lambda_arguments_do_not_chain_nontransitive_conversions`
+recreates the three comparisons with a recursive proof and a recursor.
+An initial nonrecursive fixture failed to separate the endpoints.
+The recursive version passes on the default and V3 kernels and fails
+on the trial. Keep the actual inferred judgment available for new
+consumers. A cached check against one particular expected type can
+only answer that same question.

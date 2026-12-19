@@ -2188,6 +2188,50 @@ public sealed class ValueCheckerTests
     }
 
     [Fact]
+    public void Shared_lambda_arguments_do_not_chain_nontransitive_conversions()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        void Assume(string name, ExprId type) =>
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], type, null);
+
+        // Use a recursive proof so structure eta cannot expand a stuck major.
+        Assume("P", f.Prop);
+        ExprId pack = f.C("Pack");
+        ExprId branch = f.Arrow(f.C("P"), pack);
+        f.Tc.AddInductive(new InductiveDecl(f.N("Pack"), [], f.Prop, 0, 0,
+            [new ConstructorDecl(f.N("mk"), f.Arrow(branch, pack))]), f.N("rec"));
+        Assume("h", pack);
+        Assume("T", f.Type0);
+        Assume("v", f.C("T"));
+        Assume("D", f.Arrow(f.C("T"), f.Type0));
+        ExprId motive = a.Lam(f.N("_"), pack, f.C("T"));
+        ExprId minor = a.Lam(f.N("_"), branch,
+            a.Lam(f.N("_"), f.Arrow(f.C("P"), f.C("T")), f.C("v")));
+        ExprId rec = a.App(a.App(f.C("rec", f.Levels.Literal(1)), motive), minor);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("run"), [], f.Arrow(pack, f.C("T")),
+            a.Lam(f.N("x"), pack, a.App(rec, a.BVar(0))));
+
+        // run h and run (mk proof) agree by proof irrelevance. Only the latter
+        // reduces to v. Checking against the intermediate type must not
+        // change which types a later occurrence of the same lambda accepts.
+        ExprId Family(ExprId x) => a.App(f.C("D"), x);
+        ExprId left = Family(a.App(f.C("run"), f.C("h")));
+        ExprId proof = a.Lam(f.N("_"), f.C("P"), f.C("h"));
+        ExprId middle = Family(a.App(f.C("run"), a.App(f.C("mk"), proof)));
+        ExprId right = Family(f.C("v"));
+        Assert.True(f.Tc.IsDefEq(left, middle));
+        Assert.True(f.Tc.IsDefEq(middle, right));
+        Assert.False(f.Tc.IsDefEq(left, right));
+
+        ExprId Fn(ExprId t) => f.Arrow(t, t);
+        Assume("consume", f.Arrow(Fn(middle), f.Arrow(Fn(right), f.C("T"))));
+        ExprId id = a.Lam(f.N("x"), left, a.BVar(0));
+        ExprId call = a.App(a.App(f.C("consume"), id), id);
+        Assert.Throws<TypeCheckException>(() => f.Tc.Infer(call));
+    }
+
+    [Fact]
     public void Shared_beta_bodies_reuse_equal_arguments()
     {
         var f = new Fixture();
