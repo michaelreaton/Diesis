@@ -53,6 +53,13 @@
     <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="33554432" />
   </ItemGroup>
 
+  <!-- Begin counting calls immediately, but promote only frequently called methods.
+       These .NET 11 runtime settings are decimal. See docs/performance.md for the trials. -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.Runtime.TieredCompilation.CallCountingDelayMs" Value="0" />
+    <RuntimeHostConfigurationOption Include="System.Runtime.TieredCompilation.CallCountThreshold" Value="4096" />
+  </ItemGroup>
+
   <ItemGroup>
     <None Include="../../docs/nuget.md" Pack="true" PackagePath="README.md" />
     <ProjectReference Include="..\Diesis.Core\Diesis.Core.csproj" />

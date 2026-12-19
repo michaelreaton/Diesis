@@ -8315,3 +8315,80 @@ substitution allocation test first reported 7,704 bytes instead of
 zero. This test has failed intermittently before. It passed alone
 and all 1,913 passed in two further full runs of the same binaries.
 The cause of the initial allocation remains unconfirmed.
+
+### Counting calls earlier and compiling fewer methods on .NET 11
+
+The CLI now asks the runtime to start counting calls immediately
+(`System.Runtime.TieredCompilation.CallCountingDelayMs` set to 0)
+and raises `System.Runtime.TieredCompilation.CallCountThreshold` to
+4,096. This lets hot methods start collecting counts earlier while
+reducing recompilation of less frequently called methods. These are
+undocumented runtime tuning options. The tested .NET 11.0.0 runtime
+honored them. A different runtime may ignore them or behave differently.
+The project and runtime configuration use decimal values. The equivalent
+threshold in `DOTNET_TC_CallCountThreshold` on this runtime is the
+hexadecimal string `1000`.
+
+#### Whole-process guest instructions
+
+I checked the raw Cachegrind totals and JIT summaries for the earlier
+trial. Its control assemblies matched the `7b8fb94` control. The
+settings-only measurements used those same assemblies with the delay
+in the runtime configuration and the threshold in the environment.
+Each run included startup, the reader, eight workers, the JIT and other
+runtime threads. Tiering stayed on throughout. This differs from the
+warm second-pass meter, which disables the very feature under test.
+
+| Delay and threshold | 100k, billions | 250k, billions |
+| --- | ---: | ---: |
+| Runtime defaults | 124.96 | 336.42 |
+| Zero delay, default threshold | 119.86 | 331.88 |
+| Zero delay, 768 | 110.48 | 321.58 |
+| Zero delay, 4,096 | 108.60 | 320.98 |
+| Zero delay, 12,288 | 110.21 | 322.83 |
+
+The first, second and fourth 100k rows average two runs each. The
+other cells are single runs. The savings for 4,096 were 16.36 billion
+at 100k and 15.44 billion at 250k. The percentage therefore fell
+from 13.09% to 4.59%. Cachegrind serializes the workers and slows
+the program while runtime timers continue to use real time. These
+are guest instruction counts. Full-file retired instructions remain
+unavailable.
+
+A separate build replaced stack allocations with inline arrays in
+`InferApp`, `EvalNeutral`, `MkApp1` and `MkApp2` to enable profile-guided
+optimization. With the same settings the 250k count reached 319.79
+billion, another 0.37% below the settings alone. I kept only the
+runtime settings given the small incremental gain and the variation
+between runs.
+
+#### Native checks on the current branch
+
+I built the CLI at `0ae8e24` with the two settings. The control used
+a copy of that build with only the original runtime configuration
+restored. I verified identical executable and assembly bytes and
+checked the two differences in the generated JSON. Each run used
+eight workers.
+
+On the first 100k declarations, the control, trial, trial and control
+used 47.88, 42.30, 41.75 and 51.40 CPU seconds including system time.
+Mean elapsed time fell from 13.38 to 10.88 seconds. For full Mathlib
+the two arms ran together and exchanged CPU groups for the second
+pair. Other jobs shared the host.
+
+| CPU group | Control CPU s | Trial CPU s | Control elapsed s | Trial elapsed s |
+| --- | ---: | ---: | ---: | ---: |
+| 0–7 | 311.63 | 311.93 | 65.95 | 64.41 |
+| 8–15 | 315.75 | 307.24 | 101.06 | 98.33 |
+
+Mean CPU time fell 1.31%. The change had opposite signs on the two
+groups. In a separate diagnostic pair with four CPUs per process,
+`DOTNET_JitDisasmSummary=1` recorded 7,638 compilation events for the
+control and 6,140 for the trial. The mechanism persists on full Mathlib,
+but the timings are too noisy to establish an exact speedup.
+
+The CLI with the new configuration matched all 278 archived input
+hashes, exit statuses and result counts, including the 98 required
+rejections. Full Mathlib checked 714,712 declarations, assumed four
+and reported zero failures or declines. All 1,913 tests passed on
+each of Lean 4.36.0, 4.37.0 and 4.37.1.
