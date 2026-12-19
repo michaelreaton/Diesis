@@ -1325,3 +1325,186 @@ validated builds enter the [submission tracker](submission-progress.md).
   three repeats to +1.07% in five. Timing instrumentation itself
   distorted the estimate. The second analysis estimated ceilings
   on isolated operations. It yielded no second implementation.
+
+## Round 9 · competition on V5
+
+The control is V5 at `c10cc43`. The kernel and tests are identical
+to `5e82472`. Each entrant has its own native screen. To compare
+designs, rebuild the production patch on this control and count the
+second check in one process with one worker and tiering disabled.
+Use the same [three inputs as V5](submission-progress.md). Check
+the input hashes, both verdicts, declaration counts, inductive and
+recursor reports and process exit for every measurement. Compare fuel
+separately. Negative changes below mean fewer guest instructions.
+A native screen and a warm instruction count answer different questions.
+Only direct full-file comparisons belong in the cumulative tracker.
+
+### Parent entry
+
+| Change from V5 | 10k | Arithmetic |
+| --- | ---: | ---: |
+| Hash application arguments two words at a time | +0.044% | +0.067% |
+| Keep the expected register value for conversion | −0.190% | −0.165% |
+| Move uncommon calls out of the hot methods | −0.460% | −0.573% |
+| Merge the absent-read flag on return | −0.041% | −0.035% |
+| Split evaluation hits and simplify closure dispatch | −0.158% | −0.030% |
+| Compile one compound operand in an application | −0.068% | −0.025% |
+| Register conversion and uncommon calls together | −0.612% | −0.701% |
+
+A failed identity comparison need not interpret the domain again.
+The binder already names the register. Charge the bound-variable
+traversal and pass its value to ordinary conversion. The inferred
+type still comes from checking the actual argument. Keep eager
+reduction scoped to that call and move exceptional exits and the
+constant cache miss out of the inlined code. All stack, step,
+visibility and cancellation checks remain in order. The optimized
+`InferApp` listing shrank from 10,493 to 9,163 bytes. The amount
+of work charged stayed the same on all three inputs.
+
+On 25k the combined entry used 12,356,191,332 guest instructions
+against 12,449,578,442 (−0.750%). Warm native medians moved −0.4%
+CPU and +0.1% elapsed with the same allocation. This timing was
+inconclusive. Each Lean profile (4.36.0, 4.37.0, 4.37.1) passed
+1,984 tests. Bypassing conversion and reversing the cancellation
+condition in a fault build failed all three new cases. They cover
+alias conversion, two incorrect argument positions and the order
+of fuel exhaustion, cancellation and retry.
+
+The parent entry matched all 278 hash-verified Arena exits and
+reports, including all 98 mandatory rejections. Full Mathlib accepted
+714,712 checked and four assumed with no failures or declines. The
+single replay on four cores with both hardware threads occupied
+is correctness evidence only.
+
+### Independent trials 69–72
+
+Each final patch matched its test archive and timed source. The
+tests column counts passes on **each** of the three Lean profiles.
+Every row below uses a fresh build on the same V5 source. Entries
+in the sample columns are guest instruction counts.
+
+| Trial | 10k | 25k | Arithmetic | Tests |
+| --- | ---: | ---: | ---: | ---: |
+| V5 control | 3,247,361,853 | 12,449,578,442 | 3,614,073,378 | 1,981 |
+| Parent | 3,227,502,604 | 12,356,191,332 | 3,588,728,287 | 1,984 |
+| 69 · Support and environment agreement | 3,239,867,095 | 12,380,223,063 | 3,611,554,082 | 1,989 |
+| 70 · Closure index | 3,244,392,302 | 12,439,195,347 | 3,610,457,297 | 1,983 |
+| 71 · Key by captured values | 3,243,441,743 | 12,425,528,434 | 3,607,051,230 | 1,986 |
+| 72 · Hash while evaluating | 3,203,611,550 | 12,239,479,752 | 3,565,266,082 | 1,988 |
+| Parent and 70 | 3,224,989,472 | 12,347,576,729 | 3,585,453,668 | — |
+| Parent, 70 and 71 | 3,216,270,370 | 12,303,272,534 | 3,571,996,150 | — |
+| Only the arena changes from 69 | 3,242,672,522 | 12,419,994,326 | 3,609,422,320 | — |
+
+* **69.** Decoding mixed arguments in advance added 0.5% warm CPU.
+  Reusing the group hash alone added 0.1%. Over 3.02 million
+  environment comparisons on 25k, about 1.15 million first differed
+  at variable zero. Recording agreements for distant captures avoids
+  doing bookkeeping on those cheap comparisons. The final probe
+  agreed with every reference comparison. Retain the guard when
+  binding the last variable, since a conservative wide marker may
+  otherwise survive. Faults broke seven of the eight new cases.
+  Reading support from flags already in hand accounted for much of
+  the gain on 10k and outperformed the whole patch on arithmetic.
+* **70.** Only 212,326 of 3,477,658 exact graph probes hit on 25k.
+  Insertion is the common case. The final design keeps the recent
+  slot by reference across an exact miss. Nearby expression ids at
+  a fixed environment tend to use nearby buckets. Reference and
+  trial agreed on all probes. Both new tests detected a lost slot
+  on growth. Storing one id in the environment instead could leave
+  a stale id after reset. Even 512k recent slots would have displaced
+  1.96 million entries, limiting the benefit of indexing only spills.
+* **71.** A closed prefix continuation needed an explicit width
+  after CS1061 and saved 0.1% warm CPU. The final design keys small
+  closures by one or two exact value ids for an empty substitution.
+  Wide support must take the ordinary path. Dropping that guard
+  let a bad middle argument through and failed a new test.
+  Arithmetic avoided 48,226 closure allocations and used 1.04% less
+  fuel but saved only 0.19% of instructions. On 25k the fuel saving
+  was 108,180 with a similarly small instruction gain.
+* **72.** Memoizing binder steps increased warm CPU by 2.6% and
+  fuel by 4.3%. Restricting hits to open compound arguments still
+  increased CPU by 1.6%. The alternative shares a constant-headed
+  application walk between registers and ordinary environments.
+  It computes the existing hash in argument order while filling
+  the spine. Interner hits still compare every operand. The initial
+  generic version needed an explicit span field after CS9110. The
+  mixed operand cache hit CS1061 and then increased CPU by 1.3%
+  after the width fix. Reusing its storage cost the same. Four
+  new tests failed when the last argument was left out of the hash.
+  At unchanged fuel the final version saved 1.35–1.69% on all three
+  samples, the largest improvement among these five individual entries.
+
+### Combining the first five entries
+
+The first combined graph uses 70's new hash and passes the recent
+slot through insertion. For 71's exact captured keys, insertion
+writes to a private local instead. Publishing a tagged value in the
+recent table would let the next caller read it as an environment.
+The full combination adds 69's wide agreement table, store epoch
+invalidation and arena changes. It leaves out 69's alternative hash.
+Both variants use the parent's changes and 72's application path.
+
+| Combination | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Without agreement table | 3,172,023,256 | 12,086,366,428 | 3,524,436,950 |
+| With agreement table | 3,161,190,831 | 12,016,831,041 | 3,516,920,218 |
+| With agreement table vs V5 | −2.65% | −3.48% | −2.69% |
+| With agreement table vs submission in campaign 20261219d | −39.52% | −40.20% | −49.04% |
+
+This is a direct comparison to each baseline. Fuel was the same
+in both combinations as in 71 alone. The larger saving at identical
+fuel illustrates what the step count misses. Two separate loops over
+a spine and a single loop that hashes while evaluating it can have
+the same step count. The agreement table was more useful here than
+the difference between 69 and its arena changes alone suggested.
+That comparison also changes the hash. Only the two combined rows
+isolate the agreement path under the shared hash.
+
+The full combination matched all 278 replay exits and reports,
+including full Mathlib and the 98 mandatory rejections. The first
+combined test patch inserted two methods inside an existing test
+(CS0106). Merging insertions by original line number fixed the test
+layout. The suite wrapper compared the production sources against
+the measured build before testing.
+
+All 2,006 tests passed on each Lean profile. The archived combined
+patch against `c10cc43` has SHA-256
+`71e092c3bd598a956ebf43baecd9b08608abea1bbe77bfbe3d33cf661aef36c5`.
+The first comparison ran V5 and the combined build concurrently
+with eight workers each and a 16 GiB limit per process without swap.
+The builds swapped even and odd CPUs 16–31 after each pair. The first
+four rounds used the same full Mathlib export as campaign 20261219d.
+
+| Round | V5 CPU s | Combined CPU s | V5 elapsed s | Combined elapsed s |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 254.72 | 250.25 | 56.11 | 55.61 |
+| 2 | 251.26 | 254.85 | 54.70 | 54.96 |
+| 3 | 269.21 | 241.82 | 57.99 | 53.50 |
+| 4 | 256.04 | 258.81 | 56.70 | 57.22 |
+
+CPU fell 2.47% and elapsed time fell 1.87% on the means. The
+median paired changes were −0.34% and −0.21%. Round 3 alone
+accounts for more than the whole mean improvement. Both builds won
+twice. Peak memory averaged 1.52% lower and fuel fell 0.43%.
+The full-file timing evidence is inconclusive. All eight runs
+matched the reference counts.
+
+The second comparison replaced V5 with a fresh Release build of
+the submitted checker at `79909545`. It kept the same CPU rotation,
+resources and input. The two comparisons ran at different times.
+Compare each entry only to the other build in its own pair.
+
+| Round | Submitted CPU s | Combined CPU s | Submitted elapsed s | Combined elapsed s |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 438.98 | 250.60 | 77.17 | 55.82 |
+| 2 | 396.62 | 235.65 | 68.13 | 53.21 |
+| 3 | 396.96 | 232.98 | 66.97 | 51.00 |
+| 4 | 389.04 | 231.30 | 66.68 | 50.94 |
+
+The combined candidate used 237.63 CPU seconds against 405.40
+(−41.38%) and 52.74 elapsed seconds against 69.74 (−24.37%).
+It won all four pairs on both measures. Peak memory averaged
+5,902,214 KiB against 5,391,815 KiB (+9.47%). All eight runs
+matched the reference counts. This measures cumulative performance
+for an experimental combination. It does not establish a new Arena
+rank, a full-file instruction count or a win over V5 on elapsed time.
