@@ -760,3 +760,40 @@ and can depend on another definition's visibility. Verify reuse across
 workers, rollback and redeclaration or keep those dependencies local.
 The differential run on valid arithmetic expressions cannot establish
 these properties. No cumulative gain is credited to this candidate.
+
+### What each open closure hit reuses
+
+I instrumented V3 at `6fcadb1` after search 38. The one-worker checks
+matched the uninstrumented verdict, declaration counts, fuel and worst
+accepted traversal on each input. These are event counts only.
+
+For each open closure, I recorded separate costs for producing its
+value and verifying its type. Each cost was one for the root plus the
+increase in `_traverseSteps` during the computation that populated the
+slot. I classified each later hit by the stored cost. Evaluation includes
+hits in `EvalCompound` and direct reads of a checked child in `InferApp`.
+Verification includes only successful `VerifyClosure` lookups. A value
+produced during inference without a separate evaluation has no measured
+cost and appears in the fused column.
+
+| Input | Operation | Hits | Fused | 1–8 steps | Over 512 steps | Share of recorded work over 512 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 10k | Evaluate | 461,394 | 3,896 | 345,956 | 0 | 0% |
+| 10k | Verify | 228,955 | 0 | 121,562 | 470 | 11.41% |
+| 25k | Evaluate | 1,690,901 | 9,140 | 1,220,163 | 1 | 0.004% |
+| 25k | Verify | 864,655 | 0 | 450,830 | 5,579 | 34.32% |
+| Arithmetic | Evaluate | 478,134 | 3,083 | 367,255 | 0 | 0% |
+| Arithmetic | Verify | 230,657 | 0 | 128,639 | 425 | 16.51% |
+
+The last column sums each recorded cost once per hit and divides the
+sum for hits above 512 by the sum for all measured hits. On 25k, the
+5,579 verification hits above 512 contributed 9,648,918 of 28,110,646
+steps. Of that 9,648,918, hits from a different environment with the
+same captures contributed 5,468,637. Nested costs overlap, and a second
+evaluation might reuse children. These sums cannot predict savings.
+
+For verification, preserve reuse across environments when their
+relevant bindings agree. For evaluation, look for cheaper access to
+small results while retaining the full fallback for shared bodies.
+The exponential example above shows why a low observed cost cannot
+justify dropping the fallback.
