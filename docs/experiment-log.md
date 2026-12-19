@@ -2605,3 +2605,59 @@ two variants. One proof of `R x y` was used twice, with the second
 consumer expecting either `R x y` or `R y x`. A deliberately broken
 comparison that ignored register identity failed only the swapped
 case. None of the three prototypes advanced to full validation.
+
+### Search 94 · Which conversions carry over to full Mathlib?
+
+The search returned diagnostics only. The ledger includes one
+identical-build control, nine instrumented runs and a budget probe.
+The method sampler recorded the last method entered. That biases it
+toward small helpers, so its counts cannot establish their share of
+CPU time. Two more probes failed to build, one after inserting a
+counter into an accessor and one with the diagnostic class missing.
+Multiplying the caller's session budget by 16 saved 7.60% of fuel on
+25k but cost 24.21% more allocation. The 0.79% increase in median
+CPU time was within the spread of three warm runs. The probe ignored
+the configured budget and was ineligible for adoption.
+
+The parent independently instrumented the call to `IsDefEqBody`
+after identity and cache hits. On entry, record the two heads in
+order, the open flags of the operands and fuel burned so far.
+On return, subtract fuel burned by nested conversions. Group a
+constant and applications of that constant by name, ignoring universe
+arguments. For other heads use the value kind and distinguish an
+application from its head. Sum per-thread counts after checking.
+
+On 25k the new probe reproduced the original 11,873 head pairs and
+1,175 outermost pairs, including their call and fuel counts. Across
+all inputs the sum of exclusive fuel matched the fuel of outermost
+calls. One full run on the archived Mathlib export accepted 714,712
+checked and four assumed with no failures or declines. It recorded
+36,216,055 calls and 171,762,455 conversion steps out of 305,900,833
+total steps.
+
+The percentages below are shares of exclusive conversion fuel.
+The list column combines `Lean.Omega.tidyCoeffs` against `List.cons`
+and an applied projection against `List.cons`, in that order of
+operands. The next two columns require at least one operand with
+the store's open bit set. Columns can overlap.
+
+| Input | Workers | Two list pairs | Same constant, open | Different constants, open | Both closed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10k | 1 | 3.89% | 16.72% | 37.52% | 20.56% |
+| 25k | 1 | 17.93% | 10.64% | 26.60% | 49.01% |
+| 25k | 8 | 17.45% | 9.37% | 25.14% | 53.14% |
+| Arithmetic | 1 | 1.93% | 9.74% | 35.02% | 31.98% |
+| Full Mathlib | 8 | 2.17% | 22.44% | 30.69% | 29.66% |
+
+Counting nested work against its caller also changes the conclusion.
+On full Mathlib, outermost `Eq` against `Eq` accounted for 43.14% of
+conversion fuel including all children. Across all depths, those pairs
+used just 2.46% after subtracting nested comparisons.
+
+The ten largest pairs on 25k covered 37.79% of that sample and only
+13.64% of full conversion fuel. The ten largest on 10k covered
+19.51% on full Mathlib. For comparison, the ten largest on the full
+file itself covered 21.37%. Keep both prefixes for screening. Before
+building a specialized evaluator, check the target on the full export.
+Open comparisons with a constant on both sides warrant particular
+attention. Fuel alone cannot establish instruction savings.
