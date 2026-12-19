@@ -1,0 +1,218 @@
+# Diesis V3 experiment log
+
+## 19 December 2026 · baseline 1eb4000
+
+The [Arena results](https://arena.lean-lang.org/results.json) at revision
+`1f5c82b5` put submission `79909545` 14th of 50. Its 1,329,833,224,625
+retired instructions would have to fall by more than 26.44% to beat
+kefir's 978,198,442,059 at equal correctness. The local V3 kernel is
+opt-in. No row below establishes a change in rank.
+
+[Raw paired measurements](experiment-log.csv) use the
+[native screen](performance.md#screening-v3-kernel-edits-before-counting-instructions)
+on the first 25,000 declarations of the Lean 4.36.0 Mathlib export.
+Input SHA-256 is `de0e0f6f37a26c9107a0353cb4c38c337d20acba0c089bf0a79b53fb303c6489`.
+Each control checked 24,049, assumed three, failed and declined zero,
+and used 6,253,812 fuel. Each completed pair agreed on verdict counts.
+
+Search number and trial name identify a row. Zero warm repeats means a
+single cold check. Otherwise entries are medians after one warm-up.
+Percentages are trial relative to control, so negative means less.
+CPU includes reading, checking and runtime work. Allocation is managed
+bytes, not peak memory. Fuel counts selected operations. Hardware
+instruction counters were unavailable. Treat small CPU changes on
+shared sibling threads as inconclusive. Instrumented trials establish
+event counts only. Never add overlapping timing estimates.
+
+## Round 1
+
+| Search and trials | Hypothesis and evidence | Decision |
+| --- | --- | --- |
+| 1 · dbg1–4, skiptrivial | Of 668,422 conversion calls, 220,637 hit a positive entry. Omitting positive writes costing at most one fuel unit raised fuel 0.92% with CPU +0.02%. | Keep cheap successes. |
+| 2 · leafspine, leafgraph | The first edit was outside the graph build. Bypassing open closures for short constant applications with leaf arguments in V3 cut fuel 1.28% but raised allocation 4.88% and CPU 0.25%. | Reject the active bypass. |
+| 3 · inference counters | Independent recount found 1,940,864 immediate matches in 2,214,679 constant-path argument checks. Of 273,815 misses, 201,170 reached conversion. Trimming captures exposed 51,106 repeat keys among 1,135,278 closure misses, against 1,696 with exact environments. | Diagnostic only. Use raw counters because the timer formatter also printed some counts as durations. |
+| 4 · counts, counts2, appfront | One- and two-argument front caches hit 67% and 53% respectively. Fuel stayed flat and CPU rose 0.34%. | A hit still costs a probe. Drop this layout. |
+| 4 · groupfirst, groupfirst2, combined, combined2 | Reading recent entries first in the older open tables misses V3's graph path. Combined runs also had severe timing drift. | No evidence on graph lookup order. |
+| 5 · probe1–5, chain1, wchain, wchainwarm | Following projection aliases raised fuel 0.33%. Saving up to six intermediate weak-head results cut fuel 0.66% and warm CPU 0.23%. | Neither warrants a full run. |
+| 6 · base, prof1–3, budget4x | Theorems dominated the timing probes. Changing only the session constant left fuel unchanged. CheckExport derives the effective budget from RunTerms divided by eight. | Inactive trial. See the corrected experiment below. |
+| 7 · stats, stats2 | The first probe failed CA2211. The corrected one saw 5,454 equivalence calls, 29,395 level comparisons and 34 splits. It added normalization calls and perturbed fuel. | Diagnostic only. No speed claim. |
+| 8 · base0, base1, fieldinferonly | Identical builds differed by +0.006% cold and −0.087% warm. Switching two inductive field checks to inference only saved 0.16% fuel with CPU −0.35%. | Reject. The substitution argument for this shortcut remains unproved. |
+
+### Effective session size
+
+The independent `root` trials use the same V3 benchmark assembly for
+both arms. Set `DIESIS_RUN_TERMS` to the number in the trial label.
+The control uses 1,048,576. The final pair swapped CPUs. Session counts
+verify that the parameter reached the driver.
+
+| Multiple | Sessions | Fuel change | CPU change | Allocation change |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 59 | — | — | — |
+| 1.125 | 55 | −0.89% | −0.03% | +0.38% |
+| 1.375 | 52 | −4.04% | −0.10% | +9.78% |
+| 1.75 | 47 | −4.72% | −1.12% | +10.16% |
+| 2 | 46 | −4.94% | −0.67% | +14.70% |
+| 4 | 40 | −9.76% | −1.52%, −1.34% | +36.59% |
+
+Keep the default. Extra retained state buys reuse at a substantial
+allocation cost. A future trial should discriminate between frequently
+reused entries and one-use values and charge for that selection.
+
+## Round 2
+
+| Search and trials | Hypothesis and evidence | Decision |
+| --- | --- | --- |
+| 9 · diag1–3, timediag, trimdiag, rootdepth1–3, jitonly1–2, jitpush1–2 | Storing depth and a direct root reference saved about 2% cold CPU and 0.07% warm. Splitting EnvLookup alone gave about the same cold effect. | No warm case for storing depth. |
+| 9 · trie1–4, triediag, trie4diag, openbit1–2, openbitdiag, final1–3, combo1–3 | A per-parent child hint and an index for multiple children bypassed 62% of binding probes. A wider slot and an extra openness bit added little. Openbit1 actually reran the plain trie after a patch failed. The trie with a split lookup reduced CPU 2.90% and 3.28% cold and 2.08% warm, allocation +0.30% and unchanged fuel. | Candidate for independent instruction measurement. Check child hints on storage reuse. |
+| 10 · diag1–5, heads, seen, inferonly, a1, a1warm | Reusing argument values while checking raised forced values from 3.3k to 79k but left fuel almost unchanged and raised warm CPU 1.03%. | The large majority of ordinary evaluation misses have no checked type to share. |
+| 10 · b1, b1count, b1warm, b1warm4, bonly4, bclean4, bclean4b, bcleancold | Resuming the binder program after a verified closed prefix reduced slow argument iterations from 866,104 to 120,591 in a counter build. Stripping counters gave −3.06% and −2.50% warm CPU with −1.83% fuel. | Advance a V3-only version with a single bounded scan. |
+| 10 · ab2, ab2b, ab2cold | Adding value reuse gave −3.62% and −3.34% warm CPU with identical fuel to the simpler version. | Marginal gain unresolved. Keep the smaller design for confirmation. |
+| 11 · piwalk, piwalkwarm, pidiag–6 | Walking Pi bodies with a shared local found direct agreement on just 513 of 19,323 entries. Of 18,807 fallbacks, 12,509 evaluated to identical values. Fuel rose by 464 and cold CPU by 0.71%. Warm timings were unstable. Probe 3 failed to compile with CS1002. | Drop the syntactic walk. The existing interner recognizes agreement after evaluation. |
+| 12 · diagA–F, piA, piAwarm, multiA, multiAwarm | Matching expected Pi syntax directly succeeded 57,063 times in 92,538 attempts and saved 0.13% fuel. Adding a bounded walk through multiple compound children saved 0.17% in total. Warm CPU changed −0.12% and −0.68%. | Most matches replace already cheap work. Drop both. |
+| 13 · diag1–3, batch1, batch1warm, check1–3, nullwarm, prefixcache, sharedprefix, final1 | Batching binder abstraction and sharing the recursor prefix cut Abstract steps from 1,273,692 to 305,004. All 4,404 differential builds matched. Sequential timings suggest a small gain. Identical builds in the concurrent screen differed by 15.73%. | Retain as an inductive-specific candidate. Check the lifetime of prefix domains across rollback before reuse. |
+| 14 · diag1, hitage, timeoc, timepaths | 6.84M open closure requests produced 3.65M narrow agreement walks with just 7.1M steps. Only about 192k of 4.1M exact probes hit. | Most walks stop early. Target the cost of a miss. |
+| 14 · sigidx, sigdiag | Indexing by captured values with exact agreement on hits took 26M walk steps, cut fuel 1.93% and raised allocation 4.78% and cold CPU 13.18%. | Full signatures cost more than early exits. |
+| 14 · tagidx, preload | An eight-byte tagged index initially failed to compile after a trim type mismatch. After repair, warm CPU rose 14.68%. Preloading the slot raised CPU 4.25%. Both left fuel unchanged under heavy contention. | Advance neither. |
+| 15 · diag1–8, pathmemo | 317,053 lazy delta iterations in 118,882 calls. Saving weak-head results on intermediate nodes cut fuel 0.95% and warm CPU 0.61%. | Little reuse. Similar to search 5. |
+| 15 · template1, template1d–f, program1, program1d–e, program2, program2cold | Wrapper templates, nested application programs and then captured lambdas cut fuel 0.44%, 0.99% and 1.45%. The last used 1.26% more allocation with CPU −0.78% cold and −1.51% warm. Template probe 1e failed to build. | Keep the mechanism on record. No clear timing win and traversal charges differ. |
+| 16 · diag1–9, prof1–3, sess1 | About 77% of newly created closures saw no later hit. The GC paused for 177 ms in one cold run. First timer probe failed with CS0128. | High write volume alone does not establish removable work. |
+| 16 · recent16, recent16w, recent16c, gidx1, gidx1w | Wider recent entries changed warm CPU by −0.89% then +0.73%. Sizing the exact index by occupancy gave −0.58%. Fuel stayed flat. | No repeatable win. |
+| 16 · noexact, noexact2 | Disabling the exact index failed to build with CS0162 at first. After repair warm CPU fell 2.66% in a noisy pair, but fuel rose 2.29%. | Diagnostic only. Keep exact sharing. |
+
+### Which small input predicts conversion work?
+
+Two private Array.extract proofs at declaration records 22,439 and
+22,840 account for 1,343,545 of 6,253,812 fuel on 25k (21.5%). In a
+full run, even the two largest declarations together used just 2.7%.
+A large gain on that specific pair could be misleading.
+
+I also traced dependencies starting at record 680,000, including
+types, bodies and inductive rules, plus the first 5,000 declarations.
+I retained declaration order and remapped the referenced names, levels
+and expressions. Round-tripping the 25k prefix reproduced every byte.
+Selecting 10, 30 or 100 consecutive roots gave 10,749, 21,749 and
+50,407 declarations respectively. Diesis accepted all three. The last
+two pulled both large Array.extract proofs back in through dependencies.
+
+The first diagnostic grouped comparisons by the heads of neutral
+applications, with a single catch-all bucket for other pairs. The
+total variation distance in exclusive traversal shares from the
+existing eight-worker full run was 14.31% at 10k, 24.87% at 20k,
+26.15% at 22,438 and 35.62% at 25k. The three dependency samples
+scored 16.40%, 38.25% and 18.57%. Larger inputs need not match
+full Mathlib more closely.
+
+I repeated the comparison with a fresh full run, finer buckets and
+timers. For each call entering IsDefEqBody, subtract the traversals,
+fuel and elapsed ticks of nested bodies. For each metric, normalize
+its histogram to a sum of one. The table gives half the sum of
+absolute bin differences relative to full Mathlib. Lower is closer.
+
+| One-worker input | Body calls | Traversals | Fuel | Elapsed ticks |
+| --- | ---: | ---: | ---: | ---: |
+| First 10,000 | 19.80% | 27.49% | 24.95% | 25.78% |
+| First 25,000 | 20.83% | 38.23% | 36.88% | 29.96% |
+| Ten late roots plus dependencies | 20.95% | 27.66% | 26.21% | 24.41% |
+
+The reference accepted 714,712 checked and four assumed with zero
+failures or declines. It used eight workers. Scheduling, timer overhead,
+JIT and contention affect elapsed ticks. The diagnostic classifies
+application heads by reducibility and body shape. The finer version
+also splits non-application pairs by value kind and some binder cases
+by shared syntax. A few numeric bins combine multiple shapes. Neither
+histogram measures instructions or predicts the cost of the reader.
+
+Prefer the 10k prefix for first-pass conversion experiments. Keep 25k
+as a separate stress test for deep reductions. Confirm large effects
+on whole Mathlib, particularly closed Boolean reduction.
+
+### Closed Boolean reduction
+
+Of 352,208,955 fuel on the full diagnostic, 55,875,817 went to
+67,054 closed Boolean reductions that reached the classic machine.
+This is 15.86% compared with 3.05% on 10k and 5.94% on 25k.
+The machine uses lazy closures and rolls back its arena after each
+call. The value evaluator can share work between calls.
+
+The unrestricted `valbool` trial used ordinary value reduction instead.
+On 25k, fuel fell 3.27% but allocation rose 12.05%. Both eight-worker
+instrumented builds accepted full Mathlib with the same verdict counts.
+Fuel fell from 352,227,824 to 315,823,489 while CPU rose from 388.84
+to 410.36 seconds in one concurrent pair. Logging changed both timings.
+Previous trials on deep lists also exposed large memory costs. Drop the
+unrestricted change.
+
+I recorded the head constant and first and last argument heads at
+each dispatch. Using the names available in the 25k prefix to classify
+the full run, Int.Internal.Linear accounted for 20.03M fuel and
+Lean.Grind.CommRing for 20.34M. The corresponding value reductions
+took 5.95M and 6.80M fuel. Aggregate time inside these calls fell from
+12.10 to 6.41 seconds for linear arithmetic but stayed near 8.14 seconds
+for rings. The number of calls changed with the evaluation order.
+Names were used only for analysis.
+
+To isolate linear arithmetic, I selected records in the first 100k
+that reference any of the 15 observed Int.Internal.Linear heads,
+starting with the first 5,000 records. Taking only direct references
+found 23 roots and barely exercised the target. Including calls to
+theorems and definitions whose types reference those heads recovered
+238 roots. Following all dependencies, preserving order and remapping
+IDs yielded 9,727 records and 757,148 terms. The 25k and 50k versions
+also passed, with 6,052 and 8,604 records. The largest sample checked
+9,318, assumed three and failed or declined zero. SHA-256 is
+`0cd11303424cf7ddb8081628f2b8a3196996ecb5edf1a823acb95a4dcfb0145a`.
+This deliberately overweights one kind of work.
+
+### Confirmation of the two V3 changes
+
+The first change adapts search 10. Check a closed prefix once, then
+resume the constant's binder program with its required values. The
+second change selects ordinary value reduction for a subset of closed
+Boolean comparisons. Outside speculation, a call with at least two
+arguments qualifies when the final one is a fully applied visible
+constructor with fields and no inductive parameters. This shape does
+not imply a particular result. The evaluator must produce the requested
+Boolean. No declaration names from the diagnostic enter the checker.
+
+Cachegrind 3.26 counted the second check in a fresh process after a
+warm-up and full GC, with one worker, tiering off and
+`DOTNET_PROCESSOR_COUNT=4`. Each cell gives guest instructions. All
+checks accepted. A dash means the combination was not measured.
+
+| Input | V3 control | Prefix only | Prefix and guarded Boolean |
+| --- | ---: | ---: | ---: |
+| First 10k | 3,598,430,809 | 3,561,925,314 (−1.01%) | 3,519,326,527 (−2.20%) |
+| First 25k | 13,705,129,665 | 13,439,774,642 (−1.94%) | — |
+| Selected arithmetic | 4,929,560,208 | 4,838,210,474 (−1.85%) | 3,855,844,201 (−21.78%) |
+
+The unrestricted Boolean change alone used 3,883,891,467 guest
+instructions on arithmetic (−21.21%). The 10k combined measurement
+finished with CPU affinity released after contention delayed the run.
+Only the guest count was used.
+
+On full Mathlib, run both builds concurrently with normal tiering,
+eight workers and 16 GiB per process. Swap CPU groups for the second
+pair. All four checks accepted 714,712, assumed four and had zero
+failures or declines. CPU seconds include system time.
+
+| Pair | Build | Wall seconds | CPU seconds | Peak KiB | Fuel |
+| --- | --- | ---: | ---: | ---: | ---: |
+| A | Control | 127.63 | 456.23 | 6,574,604 | 352,072,515 |
+| A | Combined | 119.86 | 423.04 | 6,341,276 | 321,096,125 |
+| B | Control | 141.23 | 421.96 | 6,454,052 | 351,804,807 |
+| B | Combined | 123.84 | 423.02 | 6,045,972 | 320,963,311 |
+
+Mean elapsed time fell from 134.43 to 121.85 seconds (9.36%).
+Mean CPU fell 3.66% but rose slightly in pair B. Peak memory averaged
+4.92% lower and fuel 8.78% lower. The host load averages at launch
+were about 88 and 116. Two pairs under contention give limited timing
+evidence. No full-file hardware instruction count was available.
+
+The combined V3 build matched all 278 archived Arena exits and counts.
+All 1,953 tests passed on each of 4.36.0, 4.37.0 and 4.37.1. Initial
+runs placed the binaries outside the source tree and five script tests
+per profile could not find the repository. Running the same binaries
+inside the source tree resolved those failures. Deliberately omitting
+the prefix check failed the new cases at arities 3, 31 and 32. Returning
+true solely on constructor shape failed the new Boolean test. Both
+changes remain opt-in through `-p:DiesisV3=true`.

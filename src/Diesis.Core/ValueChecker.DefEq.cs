@@ -932,6 +932,11 @@ internal sealed partial class ValueChecker
             return IsConstVal(natRed, targetConst);
         }
 
+#if DIESIS_V3
+        if (_earlyDeadline == long.MaxValue && HasDataResultArgument(term))
+            return IsConstVal(Whnf(term), targetConst);
+#endif
+
         if (TryWhnfClosedIsConst(term, targetConst, out bool matches))
         {
             if (matches && !_absentRead) _store.Memos[term].WhnfPlus1 = constVal + 1;
@@ -940,6 +945,23 @@ internal sealed partial class ValueChecker
 
         return IsConstVal(Whnf(term), targetConst);
     }
+
+#if DIESIS_V3
+    // A closed checker applied to a proposed first-order result often revisits
+    // the same data. Let ordinary reduction share those values within a session.
+    // This only selects an evaluator. The Boolean still has to reduce.
+    private bool HasDataResultArgument(uint term)
+    {
+        ref readonly ValNode call = ref _store.Nodes[term];
+        if (call.Kind != ValKind.NeuApp || call.C < 2) return false;
+        ref readonly ValNode last = ref _store.Nodes[_store.SpinePool[call.B + call.C - 1]];
+        if (last.Kind != ValKind.NeuApp) return false;
+        ref readonly ValNode head = ref _store.Nodes[last.A];
+        if (head.Kind != ValKind.NeuConst) return false;
+        ConstructorMeta? ctor = FindVisibleConstructor(new NameId((int)head.A));
+        return ctor is { NumParams: 0 } && ctor.NumFields == last.C;
+    }
+#endif
 
     private bool TryWhnfClosedIsConst(uint t, NameId targetConst, out bool matches)
     {

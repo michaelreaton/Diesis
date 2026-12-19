@@ -38,6 +38,67 @@ public sealed class ValueCheckerTests
     }
 
 #if DIESIS_V3
+    [Fact]
+    public void Closed_constructor_arguments_do_not_decide_boolean_equality()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        var b = TestBuiltins.Reserve(f.Names, a, f.Tc).AddNat().AddBool();
+        ExprId yes = a.Const(b.Names.BoolTrue, []);
+        ExprId no = a.Const(b.Names.BoolFalse, []);
+        ExprId data = f.C("Box");
+        f.Tc.AddInductive(new InductiveDecl(f.N("Box"), [], f.Type0, 0, 0,
+            [new ConstructorDecl(f.N("pack"), f.Arrow(b.Bool, data))]), f.N("boxRec"));
+        ExprId input = a.App(f.C("pack"), yes);
+        ExprId fn = f.Arrow(b.Bool, f.Arrow(data, b.Bool));
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("keep"), [], fn,
+            a.Lam(f.N("x"), b.Bool, a.Lam(f.N("y"), data, a.BVar(1))));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("stuck"), [], fn, null);
+
+        ExprId Call(string name, ExprId arg) => a.App(a.App(f.C(name), arg), input);
+        Assert.True(f.Tc.IsDefEq(Call("keep", yes), yes));
+        Assert.True(f.Tc.IsDefEq(no, Call("keep", no)));
+        Assert.False(f.Tc.IsDefEq(yes, Call("keep", no)));
+        Assert.False(f.Tc.IsDefEq(Call("keep", yes), no));
+        Assert.False(f.Tc.IsDefEq(Call("stuck", yes), yes));
+        Assert.False(f.Tc.IsDefEq(no, Call("stuck", no)));
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(31)]
+    [InlineData(32)]
+    [InlineData(33)]
+    [InlineData(35)]
+    public void Closed_prefix_checks_erased_arguments_and_types_the_open_suffix(int arity)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        ExprId type = f.C("A");
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("A"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a"), [], type, null);
+        // fn : (T : Type) → T → ... → T. Only the first argument survives
+        // in the result type, but the entire closed prefix needs checking.
+        ExprId body = a.BVar((uint)(arity - 1));
+        for (int i = arity - 2; i >= 0; i--)
+            body = f.Arrow(a.BVar((uint)i), body);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("fn"), [], f.Arrow(f.Type0, body), null);
+
+        ExprId Apply(ExprId closed, ExprId domain)
+        {
+            ExprId prefix = a.App(a.App(f.C("fn"), type), closed);
+            for (int i = 3; i < arity; i++) prefix = a.App(prefix, f.C("a"));
+            return a.Lam(f.N("x"), domain, a.App(prefix, a.BVar(0)));
+        }
+
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("good"), [],
+            f.Arrow(type, type), Apply(f.C("a"), type));
+        Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(ConstantKind.Definition,
+            f.N("badPrefix"), [], f.Arrow(type, type), Apply(type, type)));
+        Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(ConstantKind.Definition,
+            f.N("badSuffix"), [], f.Arrow(f.Type0, type), Apply(f.C("a"), f.Type0)));
+    }
+
     [Theory]
     [InlineData(0u)]
     [InlineData(1u)]

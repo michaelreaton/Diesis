@@ -304,6 +304,9 @@ internal sealed partial class ValueChecker
         ExprId cur = new ExprId(rootNode.A);
         uint prefixType = 0;
         bool hasPrefixType = false;
+#if DIESIS_V3
+        int checkedPrefix = 0;
+#endif
         while (true)
         {
             ref readonly Node cn = ref _a[cur];
@@ -311,7 +314,34 @@ internal sealed partial class ValueChecker
             if (!rootClosed)
             {
                 if (cn.LooseBVars == 0 && subId == ValueStore.EmptySub)
+                {
+#if DIESIS_V3
+                    // Check the closed prefix as a unit so shared proofs keep their
+                    // cached judgment. When the entire spine fits, replay its values
+                    // in the binder program and check only the remaining arguments.
+                    ExprId head = new ExprId(cn.C);
+                    if (checkMode && count < suffix.Length && _a.Kind(head) == ExprKind.Const)
+                    {
+                        ExprId walk = cur;
+                        int total = count;
+                        while (walk != head && total < suffix.Length)
+                        {
+                            ref readonly Node app = ref _a[walk];
+                            total++;
+                            suffix[^total] = new ExprId(app.B);
+                            walk = new ExprId(app.A);
+                        }
+                        if (walk == head)
+                        {
+                            Infer(cur, envId, subId, checkMode: true);
+                            checkedPrefix = total - count;
+                            count = total;
+                            cur = head;
+                        }
+                    }
+#endif
                     break;
+                }
                 if ((!checkMode || _store.MayHaveCheckedOpen(cur))
                     && TryLookupCachedInfer(cur, envId, subId, checkMode, out prefixType))
                 {
@@ -384,7 +414,11 @@ internal sealed partial class ValueChecker
 #if DIESIS_GRAPH
                     int child = 0;
 #endif
+#if DIESIS_V3
+                    if (checkMode && i >= checkedPrefix)
+#else
                     if (checkMode)
+#endif
                     {
                         ExprId argExpr = args[i];
                         ref readonly Node argNode = ref _a[argExpr];

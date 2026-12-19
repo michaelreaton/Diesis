@@ -1032,6 +1032,16 @@ The value kind determines the interpretation of the fourth memo word.
 | `NeuConst`, `NeuApp` | Zero for unknown, one for stuck, otherwise unfolded id plus two |
 | Other | Unused |
 
+When a checked open application extends a closed constant application,
+V3 can resume the binder program for the entire spine. The ordinary
+checker verifies the closed prefix first, including its visibility and
+level parameters. The program reconstructs the prefix values required
+by later binders and checks every suffix argument. This works only with
+an empty universe substitution and a spine that fits the existing stack
+buffer. A longer prefix leaves the original suffix and fallback intact.
+Checking the prefix as a unit preserves sharing even when the result
+type no longer mentions some arguments.
+
 Unfolding checks the kind on every step. A definition can unfold to
 a product, so checking only the initial kind could turn a domain id
 into an unrelated reduct. Scratch compaction copies product domains
@@ -1215,14 +1225,19 @@ short by one.
      When validated `Bool` built-ins are active (`_nat is not null`) and `IsDefEqBody` compares a
      closed term against `Bool.true` or `Bool.false` (either orientation), `TryDefEqClosedBool`
      first handles 0-step syntactic identity/inequality (`Bool.true` vs `Bool.false`), cached WHNF,
-     and 1-step native `Nat` predicates (`TryReduceNatOp`), and otherwise reduces the closed term
-     on the call-by-name Krivine closure stack (`TypeChecker.TryWhnfClosedIsConst`). This is a
+     and 1-step native `Nat` predicates (`TryReduceNatOp`). In V3, a non-speculative call
+     with at least two arguments can reuse ordinary value reduction when its final argument
+     is a fully applied visible constructor with fields and no inductive parameters.
+     This shape is common when checking a proposed arithmetic result. Reduction has to
+     produce the requested Boolean constructor. The shape alone proves nothing.
+     Other calls continue on the call-by-name Krivine closure stack
+     (`TypeChecker.TryWhnfClosedIsConst`). This is a
      principled evaluation-strategy split: a call-by-value interned `ValueStore` eagerly evaluates
      discarded proof/type/instance arguments (such as `Nat.mod_lt` inside `Fin.mk` in
      `magma-list-deep-n36`) and appends every ephemeral spine to permanent arrays, whereas the
      call-by-name closure stack leaves unused arguments unevaluated and reclaims intermediate frames
-     in O(1) stack rollback. Selection depends purely on the syntactic shape of the pair, never on
-     store size, budgets, thread count, or declaration order. Soundness is preserved because
+     in O(1) stack rollback. The V3 rule leaves speculative comparisons on the original
+     evaluator. Neither path chooses based on store size or thread count. Soundness is preserved because
      validated `Bool` is a 2-constructor `Type 0` inductive (so `t = Bool.true`/`Bool.false` iff
      `Whnf(t)` is that constructor), `TryWhnfClosedIsConst` increments `_classicDepth`, preserves
      `_visibleBelow` (parallel visibility), synchronizes `_fuel`/`_fuelBurned`/`_traverseSteps`/
