@@ -895,3 +895,32 @@ still took the shortcut. Arity 1 and 2 passed. All four cases also
 passed on the default kernel. When a key cannot represent a call, the
 fallback must retain sharing for that call. No round six change was
 adopted.
+
+### Work inside the scratch stores
+
+Counting switches alone overstated the opportunity in arithmetic.
+In a separate diagnostic build at `b9995e3` I sampled `_fuelBurned`
+before renting scratch stores and after returning both stores in
+`ReduceClosedInScratch`. I counted only outer calls to avoid double
+counting. The same three builds accepted each input on one worker.
+
+| Input | Search | Calls | Fuel inside | Total fuel |
+| --- | --- | ---: | ---: | ---: |
+| 10k | Control | 1 | 77 | 1,313,523 |
+| 10k | 41 | 1 | 174 | 1,277,716 |
+| 10k | 42 | 1 | 77 | 1,313,491 |
+| 25k | Control | 24 | 7,932 | 5,995,991 |
+| 25k | 41 | 13 | 4,642 | 5,458,014 |
+| 25k | 42 | 24 | 8,004 | 5,863,822 |
+| Arithmetic | Control | 6 | 2,587 | 1,632,413 |
+| Arithmetic | 41 | 1 | 390 | 1,556,391 |
+| Arithmetic | 42 | 5 | 2,501 | 1,654,890 |
+
+Of the 76,022 fewer fuel units in search 41 on arithmetic, only
+2,197 (2.89%) came from the difference inside these calls. On 25k the
+corresponding difference was 3,290 out of 537,977 (0.61%). Search 42
+saved 132,169 fuel units on 25k with the same switch count and 72 more
+units inside. Look for the difference in work outside the scratch
+stores, including branch construction and how it is charged. These
+counts cannot distinguish downstream cache effects or measure the
+instructions spent copying values.
