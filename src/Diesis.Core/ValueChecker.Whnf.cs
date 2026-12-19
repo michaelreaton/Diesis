@@ -20,7 +20,17 @@ internal sealed partial class ValueChecker
             ? ClosedScratchSwitchSteps
             : NestedScratchSwitchSteps << Math.Min((_scratchDepth - 1) * 2, 8);
 
+    // Evaluation has already contracted beta and let redexes. Only
+    // applications and projections have a rule in TryWhnfCoreStep.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint WhnfCore(uint val, bool cheapProj = false)
+    {
+        if (_store.Nodes[val].Kind is not (ValKind.NeuApp or ValKind.NeuProj))
+            return val;
+        return ReduceCoreValue(val, cheapProj);
+    }
+
+    private uint ReduceCoreValue(uint val, bool cheapProj)
     {
         uint cached = _store.Memos[val].WhnfCorePlus1;
         if (cached != 0) return cached - 1;
@@ -62,7 +72,17 @@ internal sealed partial class ValueChecker
         return cur;
     }
 
+    // Full reduction can also unfold a bare constant. Arithmetic rules
+    // only apply to applications.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint Whnf(uint val)
+    {
+        if (_store.Nodes[val].Kind is not (ValKind.NeuConst or ValKind.NeuApp or ValKind.NeuProj))
+            return val;
+        return ReduceValue(val);
+    }
+
+    private uint ReduceValue(uint val)
     {
         uint cached = _store.Memos[val].WhnfPlus1;
         if (cached != 0) return cached - 1;

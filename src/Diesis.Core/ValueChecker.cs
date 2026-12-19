@@ -342,7 +342,11 @@ internal sealed partial class ValueChecker
             if (!_a.HasInternRoom)
                 throw _a.CreateArenaCapacityException();
 
+            // A sort can be inferred without reduction. Even a declaration
+            // that takes no other steps must check cancellation and budgets.
+            long startFuel = _fuelBurned;
             LevelId typeLevel = EnsureSort(type, ValueStore.EmptyEnv, ValueStore.EmptySub, checkMode: true);
+            if (_fuelBurned == startFuel) Burn();
             if (kind == ConstantKind.Theorem && !_lv.IsZero(_lv.Normalize(typeLevel, _levelStep)))
                 throw new TypeCheckException($"The type of theorem #{name.Value} is not a proposition.");
 

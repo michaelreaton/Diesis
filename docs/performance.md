@@ -6905,6 +6905,10 @@ diagnostic accepted Mathlib with the expected counts.
 | Also share the dispatch for nonvariables | 0–15 | 452.33 → 449.03 | 454.64 → 463.80 | 94.25 → 92.80 | 93.76 → 96.66 |
 | Inline variable cases in reverse evaluation and matching | 16–31 | 468.83 → 463.57 | 421.88 → 430.91 | 107.29 → 104.71 | 97.77 → 98.28 |
 
+**Correction.** The JIT fell back to minimal optimization in a reproduction
+of this Cachegrind setup. Disregard the table below for performance
+decisions. See [the corrected measurements](#checking-the-jit-under-cachegrind).
+
 I also counted guest instructions with Cachegrind 3.26.0 on the first
 855,711 lines of the same export (10,000 declarations). A temporary
 driver ran `CheckExport.Run` twice with one worker, collecting garbage in
@@ -6971,3 +6975,152 @@ reduction. If instruction count fell in proportion to CPU time, the
 candidate would use about 1,119 billion and remain 13th. Scaling by
 elapsed time gives 1,261 billion and the same place. These are scenarios.
 Hardware counters were unavailable for this comparison.
+
+### Counting work in Diesis and Leck on the same export
+
+Leck placed third at Arena revision `f4fb1316` with 307.91 billion
+instructions, close to the leader's 292.59 billion. I added temporary
+per-worker counters to the Arena's Leck revision `0912109` and to the
+Diesis code at `b3f4273`. Both ran the full Mathlib export locally on
+eight workers. Leck normally uses four on the Arena. The following
+figures are millions of events in the main value engines.
+
+| Event | Leck | Diesis | Diesis / Leck |
+| --- | ---: | ---: | ---: |
+| Requests to intern an application spine | 213.40 | 256.63 | 1.20 |
+| New application values | 114.22 | 119.76 | 1.05 |
+| Arguments stored in those applications | 450.57 | 472.73 | 1.05 |
+| New values of all kinds | 186.81 | 215.93 | 1.16 |
+| Environment pushes | 410.85 | 203.24 | 0.49 |
+| Checked application inferences | 28.79 | 52.13 | 1.81 |
+| Arguments in checked application inferences | 125.18 | 181.80 | 1.45 |
+| Arguments in application inferences without checking | 46.12 | 27.20 | 0.59 |
+| Entries into the comparison body | 32.98 | 47.39 | 1.44 |
+| Full weak-head reduction calls | 11.99 | 97.01 | 8.09 |
+| Weak-head calls leaving definitions folded | 104.73 | 190.50 | 1.82 |
+
+For applications I counted `reg` and the flat spine probes in
+`MkApp1`, `MkApp2` and `MkAppFlat`. Leck counts the full argument
+vector at `infer_app`. Diesis counts the suffix after any cached
+prefix in `InferApp` and includes `TypeOfCore` applications in the
+unchecked row. Comparisons count `compare` and `IsDefEqBody`. The
+engines have different boundaries for admission, the separate machines
+for scalar computations and the work within a call. These counts
+cannot assign instructions to methods. They do show that a fourfold
+difference in the number of newly built applications cannot explain
+the score gap.
+
+In a second Leck run with four workers, 46.72 million of 72.87 million
+calls to `check` on applications found a verified type. For 37.76
+million the type id already equalled the expected id. Leck preserves
+let values and beta arguments through this check.
+
+I measured a related opportunity in Diesis without making any checking
+decision from it. The short constant application path checked 77.08
+million arguments that were themselves applications. Of those, 41.97
+million also needed a value for substitution. In a temporary table
+cleared with each store, 32.26 million repeated a previous value and
+inferred type. Only 3.65 million of the repeats entered checked
+application inference again. Counting the work under the outermost
+matching arguments through the domain comparison, before evaluating
+the argument for substitution, gave 41.17 million of 438.14 million
+steps and 13.17 million of 256.86 million application probes.
+
+Another 1,200 repeats of a value had a different inferred type id.
+Even agreement on both ids would be insufficient evidence that the
+argument was checked. Evaluation can erase an ill-typed argument of
+a constant function or a let. A checked-type cache keyed by values
+would need a representation that preserves these obligations.
+
+### Avoiding weak-head reduction on values already in normal form
+
+The largest apparent discrepancy in the table came from asking for
+weak-head normal forms. A separate Diesis run counted 97.14 million
+full calls. In 79.41 million the input was neither a constant, an
+application nor a projection. None of those calls changed the value.
+Of the remaining calls, 9.85 million missed the memo. The four-worker
+Leck run had 8.68 million full misses. For reduction with definitions
+folded, excluding everything except applications and projections left
+60.89 million misses in Diesis. Leck recorded 62.23 million misses.
+
+The value checker now returns immediately for kinds without a rule.
+Evaluation already handles beta and let reduction. Core reduction can
+act on applications and projections, and full reduction can also
+unfold a constant. The existing reduction loops still check the stack,
+fuel, cancellation and memory budget. A declaration whose type needs
+no steps to infer and recognize as a sort is charged one step so it
+also observes cancellation. The first prototype missed this case and
+failed the fork cancellation test on all three profiles.
+
+These local timings compare `b3f4273` with three separate prototypes on
+the full file. Each pair shared a 16 GiB memory limit without swap,
+used eight workers per build and exchanged CPU sets on the second run.
+All twelve runs matched the Arena verdict and counts. Other jobs ran
+on this host.
+
+| Prototype | CPU s, pair 1 | CPU s, pair 2 | Elapsed s, pair 1 | Elapsed s, pair 2 |
+| --- | ---: | ---: | ---: | ---: |
+| Filter exact open evaluation lookups by previous environments | 503.70 → 517.23 | 489.26 → 494.38 | 118.82 → 120.55 | 114.86 → 114.73 |
+| Also defer exact table insertion until the first conflict | 523.98 → 511.55 | 480.98 → 473.35 | 132.47 → 128.81 | 128.71 → 133.35 |
+| Skip trivial weak-head calls, before the cancellation fix | 433.73 → 418.21 | 401.32 → 386.93 | 98.02 → 87.82 | 81.43 → 82.79 |
+
+I left both table experiments out. The second complicates session
+accounting for a small CPU reduction and mixed elapsed results.
+The weak-head change saved 3.6% CPU in each pair and reduced steps
+from about 438 million to 413 million.
+
+### Checking the JIT under Cachegrind
+
+I repeated the [10,000-declaration experiment](#evaluator-dispatch-and-a-software-instruction-count)
+with `DOTNET_JitDisasm` enabled for `Eval`, `InferApp`, the expression
+indexer and `CountTraverse`. At Valgrind's default minimum guest
+address, the listings showed the JIT retrying all four with
+`MinOpts`. That reproduced the old result of 9.073 billion guest
+instructions for `b3f4273`.
+
+With `--aspace-minaddr=0x100000000` in addition to `--smc-check=all`,
+the final listings for `Eval` and `InferApp` showed `FullOpts` in
+every run. I kept tiering off and measured the second invocation
+of the checker in the same process, including the reader. Each row
+gives the mean of two runs. The largest difference within a pair was
+0.004%. All passes matched the reference verdict and counts.
+
+| Build | Guest instructions, billions | Change from submission |
+| --- | ---: | ---: |
+| Submission `79909545` | 5.2271 | — |
+| Before the weak-head change, `b3f4273` | 4.3538 | −16.71% |
+| Weak-head change including the cancellation fix | 4.3156 | −17.44% |
+| Separate experiment combining evaluation cache handling on `b3f4273` | 4.2590 | −18.52% |
+
+The weak-head change alone saved 0.88% on this sample. Combining
+cache handling saved 2.18% and remains an experiment. The sample uses
+one worker and omits startup and most of Mathlib. A full-file hardware
+measurement is still needed to compare with Arena scores.
+
+### Full Mathlib after the weak-head change
+
+I compared the corrected build with the submitted `79909545` using
+Release builds on SDK 11.0.100. Each pair started together on CPUs
+0–15, eight workers and a 16 GiB memory limit without swap per process.
+I exchanged CPU sets for the second pair. The first pair overlapped
+the rest of the Arena replay and profiling on sibling threads.
+Other workloads remained active. The input hash and all four reports
+matched Arena revision `f4fb1316`.
+
+| Pair | Elapsed s | CPU s | Reader s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First | 87.28 → 82.15 | 498.66 → 406.86 | 16.3 → 20.8 | 5,282,992 → 6,364,264 | 515.28 → 412.85 |
+| Swapped | 79.51 → 76.48 | 453.03 → 372.69 | 16.3 → 20.3 | 5,533,636 → 6,441,468 | 515.21 → 412.74 |
+
+The median paired reduction was 18.1% in CPU time and 4.8% in elapsed
+time. Peak RSS rose by 18.4%. Applying the CPU ratio to the submission
+gives a hypothetical 1,090 billion instructions. The elapsed ratio
+gives 1,265 billion. Both would place 13th on the board checked at
+00:50 UTC on 19 December 2026. Hardware counters were unavailable.
+
+The corrected build passed all 1,896 tests on each of the three Lean
+profiles. Disabling full reduction of projections in a test build
+caused the new applied-field test to fail. On all 278 Arena inputs
+the corrected build matched the published exit codes and counts,
+including 150 required accepts, 98 required rejections and 30 cases
+where the Arena permits either result.

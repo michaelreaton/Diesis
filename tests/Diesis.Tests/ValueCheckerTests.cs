@@ -255,6 +255,30 @@ public sealed class ValueCheckerTests
         Assert.Equal(ValueStore.DummyVal, OneDeepRead(ValueStore.DummyVal));
     }
 
+    [Fact]
+    public void Weak_head_reduction_follows_constants_projections_and_applied_fields()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        ExprId box = f.C("Box");
+        ExprId function = f.Arrow(f.Prop, f.Prop);
+        f.Tc.AddInductive(new InductiveDecl(f.N("Box"), [], f.Type0, 0, 0,
+            [new ConstructorDecl(f.N("mk"), f.Arrow(function, box))]), f.N("rec"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Q"), [], f.Prop, null);
+        ExprId identity = a.Lam(f.N("x"), f.Prop, a.BVar(0));
+        ExprId value = a.App(f.C("mk"), identity);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("wrapped"), [], box, value);
+        ExprId field = a.Proj(f.N("Box"), 0, f.C("wrapped"));
+        ExprId applied = a.App(field, f.C("P"));
+
+        Assert.True(f.Tc.IsDefEq(applied, f.C("P")));
+        Assert.False(f.Tc.IsDefEq(applied, f.C("Q")));
+        Assert.Equal(value, f.Tc.Whnf(f.C("wrapped")));
+        Assert.Equal(identity, f.Tc.Whnf(field));
+        Assert.Equal(f.C("P"), f.Tc.Whnf(applied));
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
