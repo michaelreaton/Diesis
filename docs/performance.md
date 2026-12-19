@@ -6792,3 +6792,92 @@ was 2.6% for elapsed time and 14.7% for CPU time. Subtracting the
 reported reading interval from each elapsed time gives a median paired
 reduction of 8.8% for the rest of the command. Retired instruction
 counts were unavailable. Neither time ratio establishes an Arena score.
+
+### Checking application prefixes in one pass
+
+I compared Release builds against `5c72558` on full Mathlib. In
+`InferApp`, the checker follows an application back to its head or a
+prefix whose type it already knows. The trial collected the arguments
+during this walk, keeping the existing fallback for more than 32.
+It also used the bit filter described in [design §3](design.md#3-the-checker)
+to skip known misses in the open checked-type tables.
+
+A diagnostic still ran every lookup. The filter ruled out 121,676,984
+of 125,577,354 probes without dropping any of the 461,180 hits.
+It also compared the collected arguments and stopping point against
+the old second walk. All 183,027,045 arguments in 52,411,020 short
+applications agreed.
+
+I inspected the x64 JIT output on Init Prelude with tiering disabled.
+For an open expression in the contiguous array, inline support and
+an empty first bucket in both tables, I counted 145 instructions in
+`TryLookupCachedInfer` from entry to return on a checked miss. The
+clear-bit path in the trial's caller took 16 instructions from the
+mode test to the jump over the lookup. This comparison excludes
+insertion, clearing the bitset, and the rest of the caller. Hardware
+instruction counters were unavailable.
+
+I also tried three independent changes.
+
+* **Early comparison** tried the usual forward argument comparison
+  on applications of the same inductive at identical levels and arity.
+  A failure went through ordinary conversion again.
+* **Direct comparison** also required the existing test that the
+  application cannot be a proof. It recorded both applications as
+  already reduced in the core reduction cache when no declaration
+  read was absent. It went directly to the ordinary application
+  comparison and its fallbacks, avoiding a repeat after failure.
+* **Deferred support** read the variable mask for open evaluation
+  and checked inference only when the second table produced a
+  candidate in a different environment.
+
+In a diagnostic on the original conversion path, 6,868,270 pairs
+of applications of the same inductive reached argument comparison
+unchanged. Between the shared-head test and comparison the checker
+spent 16,273,516 steps and made 36,874,674 constant lookups. Of these
+pairs 6,062,746 passed argument comparison and 805,401 failed it.
+The rest did not return normally from that comparison.
+
+Each pair ran concurrently with eight physical cores per process
+under a shared 16 GiB limit without swap. The second run exchanged
+even and odd CPUs. Early and direct comparison and the final
+prefix build used CPUs 0–15. The first prefix trial and deferred
+support used 16–31. Other experiments, tests and builds overlapped
+on this shared host. CPU is user plus system time.
+
+| Trial | Load | CPU s | Elapsed s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Early comparison | 56.46 | 454.05 → 418.63 | 90.04 → 85.20 | 6,391,136 → 6,480,464 | 438.15 → 433.50 |
+| Early comparison | 49.38 | 458.65 → 491.31 | 92.98 → 94.63 | 6,358,152 → 6,383,232 | 438.16 → 433.55 |
+| Direct comparison | 41.68 | 470.01 → 450.51 | 94.59 → 92.33 | 6,401,984 → 6,481,220 | 438.39 → 422.36 |
+| Direct comparison | 62.59 | 468.57 → 480.43 | 100.68 → 103.71 | 6,343,284 → 6,432,224 | 438.15 → 422.15 |
+| Deferred support | 47.88 | 397.52 → 428.07 | 99.13 → 88.38 | 6,363,620 → 6,329,484 | 438.26 → 438.08 |
+| Deferred support | 44.26 | 466.99 → 439.24 | 107.47 → 108.26 | 6,418,912 → 6,426,324 | 438.21 → 437.98 |
+| One pass | 49.94 | 467.97 → 446.32 | 95.36 → 93.24 | 6,384,428 → 6,359,436 | 438.02 → 437.98 |
+| One pass | 53.50 | 450.86 → 434.88 | 99.02 → 98.29 | 6,340,208 → 6,369,184 | 438.14 → 438.08 |
+| One pass, final | 67.38 | 480.52 → 437.49 | 101.08 → 92.44 | 6,411,472 → 6,375,676 | 438.24 → 438.12 |
+| One pass, final | 52.37 | 433.63 → 438.14 | 86.72 → 86.41 | 6,388,380 → 6,341,248 | 438.42 → 438.32 |
+
+Median paired reductions for the two one-pass builds together were
+4.1% in CPU time and 1.5% in elapsed time.
+Elapsed time fell in all four pairs. CPU time rose by 1.0% in the last
+pair. I kept the single walk and filter because they remove the
+second traversal on short applications and avoid almost all prefix
+probes. I left out the other changes. Their timing differences changed
+sign when I swapped CPUs, even though direct comparison saved about
+16 million checker steps in both pairs.
+
+All three Linux profiles built with zero warnings and passed 1,895
+tests apiece. The first runs on 4.36.0 and 4.37.0 placed the binaries
+outside their checkout, so five tests could not locate the measurement
+script. The same test assemblies passed under their checkout. A fault
+build omitted the filter insertion and collected the last argument in
+place of earlier ones. Both filter tests and all four argument order
+cases caught these faults. The suppression check passed.
+
+On the default profile I verified all 278 input hashes at Arena
+revision `f4fb1316` and replayed them with eight workers and a 16 GiB
+limit without swap. All exit codes and declaration, built-in and
+recursor counts matched. This includes 150 required acceptances,
+98 required rejections and 30 corner cases. The separate full Mathlib
+replay took 82.28 seconds and peaked at 6,374,680 KiB RSS.

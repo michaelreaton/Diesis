@@ -257,6 +257,10 @@ internal sealed partial class ValueChecker
     {
         ref readonly Node rootNode = ref _a[expr];
         bool rootClosed = rootNode.LooseBVars == 0 && subId == ValueStore.EmptySub;
+        // Collect the suffix as we search for a checked prefix. A prefix
+        // that supplies the function type contributes no arguments here.
+        Span<ExprId> suffix = stackalloc ExprId[32];
+        suffix[^1] = new ExprId(rootNode.B);
         int count = 1;
         ExprId cur = new ExprId(rootNode.A);
         uint prefixType = 0;
@@ -269,27 +273,23 @@ internal sealed partial class ValueChecker
             {
                 if (cn.LooseBVars == 0 && subId == ValueStore.EmptySub)
                     break;
-                if (TryLookupCachedInfer(cur, envId, subId, checkMode, out prefixType))
+                if ((!checkMode || _store.MayHaveCheckedOpen(cur))
+                    && TryLookupCachedInfer(cur, envId, subId, checkMode, out prefixType))
                 {
                     hasPrefixType = true;
                     break;
                 }
             }
+            if (count < suffix.Length)
+                suffix[suffix.Length - 1 - count] = new ExprId(cn.B);
             count++;
             cur = new ExprId(cn.A);
         }
 
-        if (count > 32)
+        if (count > suffix.Length)
             return InferAppLarge(expr, cur, count, prefixType, hasPrefixType, envId, subId, checkMode);
 
-        Span<ExprId> args = stackalloc ExprId[count];
-        ExprId walk = expr;
-        for (int k = count - 1; k >= 0; k--)
-        {
-            ref readonly Node wn = ref _a[walk];
-            args[k] = new ExprId(wn.B);
-            walk = new ExprId(wn.A);
-        }
+        Span<ExprId> args = suffix[^count..];
 
         uint fnType;
         int i = 0;

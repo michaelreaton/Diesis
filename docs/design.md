@@ -846,6 +846,22 @@ reads values back into `ExprArena` using a scoped readback binder map. Every dua
 is guarded by `ValueKernelClassGuard` (`DualKernelTestBase`), asserting that every value-kernel test
 class variant records non-zero `ValueChecker` operations and every classic variant records zero.
 
+**Application prefixes.** While walking from an application to its head,
+`InferApp` collects the arguments from right to left in a 32-entry stack
+buffer. A checked prefix supplies the function type for just the arguments
+already collected. If more than 32 arguments remain, `InferAppLarge`
+collects them from the original expression using the same stopping point.
+
+A worker records one bit for each expression id modulo the bit count
+when inserting an open checked type. A clear bit rules out a checked
+prefix in both the exact and support tables. A set bit only requests
+the ordinary lookup, including the substitution, environment, visibility
+and universe checks. Inference without checking can also use a separate
+table, so it always probes. The walk still stops at a closed prefix
+with empty substitution. A full-size store uses 64 KiB for the bits.
+Session reset and scratch compaction clear them. Rebuilding a table
+within a session preserves the bits for all its entries.
+
 **Constant evaluation.** A constant expression has no loose term variables.
 Its value is its name paired with the result of applying its pending universe
 substitution to the level list stored in that expression. The worker-local

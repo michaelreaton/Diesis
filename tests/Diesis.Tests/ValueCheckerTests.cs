@@ -283,6 +283,65 @@ public sealed class ValueCheckerTests
         Assert.Equal(expected, f.Tc.Whnf(term));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_prefix_filter_collisions_still_require_an_actual_cache_hit(bool compact)
+    {
+        var store = new ValueStore();
+        var first = new ExprId(63);
+        var collision = new ExprId(63 + (1u << 19));
+        uint type = store.MkSort(LevelArena.Zero);
+        uint env = store.EnvPush(ValueStore.EmptyEnv, type);
+        Assert.False(store.MayHaveCheckedOpen(first));
+        store.PutInferCheckOpen(first, env, 0, type, 7, 3);
+        Assert.True(store.MayHaveCheckedOpen(first));
+        Assert.True(store.MayHaveCheckedOpen(collision));
+        Assert.Equal(0, store.TryGetInferCheckOpenWide(collision, env, 0, 1, out _));
+        Assert.Equal(1, store.TryGetInferCheckOpenWide(first, env, 0, 1, out var hit));
+        Assert.Equal(type, hit.TypeVal);
+        Assert.Equal(7, hit.MaxConstOrder);
+        Assert.Equal(3u, hit.UParamSetId);
+
+        if (compact) store.ResetForCompaction();
+        else store.ResetSession();
+        Assert.False(store.MayHaveCheckedOpen(first));
+        Assert.Equal(0, store.TryGetInferCheckOpenWide(first, env, 0, 1, out _));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(31)]
+    [InlineData(32)]
+    [InlineData(33)]
+    public void Checked_open_prefix_preserves_the_order_and_types_of_remaining_arguments(int count)
+    {
+        var f = new Fixture();
+        var a = f.Arena;
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("A"), [], f.Type0, null);
+        ExprId result = f.C("A");
+        ExprId type = result;
+        for (int i = count - 1; i >= 0; i--)
+            type = f.Arrow(i == 0 ? f.Type0 : result, type);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("fn"), [], f.Arrow(result, type), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("take"), [], f.Arrow(type, f.Arrow(result, result)), null);
+
+        // Checking take's first argument caches (fn x) before the longer application.
+        ExprId x = a.BVar(0);
+        ExprId prefix = a.App(f.C("fn"), x);
+        ExprId Body(ExprId first)
+        {
+            ExprId app = a.App(prefix, first);
+            for (int i = 1; i < count; i++) app = a.App(app, x);
+            return a.Lam(f.N("x"), result, a.App(a.App(f.C("take"), prefix), app));
+        }
+
+        ExprId expected = f.Arrow(result, result);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("good"), [], expected, Body(result));
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N("bad"), [], expected, Body(x)));
+    }
+
     [Fact]
     public void Local_keys_keep_the_full_index_type_and_namespace_across_growth()
     {

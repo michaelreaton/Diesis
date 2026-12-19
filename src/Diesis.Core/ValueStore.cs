@@ -355,6 +355,7 @@ internal sealed class ValueStore
     private readonly Key2ValSlot[] _subFastSlots;
     private readonly Key2ValSlot[] _instForallSlots;
     private readonly TripleKeySlot[] _evalOpenSlots;
+    private readonly ulong[] _checkedOpenBits;
     private readonly InferCheckOpenSlot[] _inferCheckOpenSupSlots;
     private readonly InferOnlyOpenSlot[] _inferOnlyOpenSlots;
     private readonly InferOnlyOpenSlot[] _inferOnlyOpenSupSlots;
@@ -400,6 +401,7 @@ internal sealed class ValueStore
         _subFastSlots = new Key2ValSlot[SubFastMask + 1];
         _instForallSlots = new Key2ValSlot[InstForallMask + 1];
         _evalOpenSlots = new TripleKeySlot[EvalOpenMask + 1];
+        _checkedOpenBits = new ulong[InferCheckOpenSupMask + 1];
         _inferCheckOpenSupSlots = new InferCheckOpenSlot[InferCheckOpenSupMask + 1];
         _inferOnlyOpenSlots = new InferOnlyOpenSlot[InferOnlyOpenMask + 1];
         _inferOnlyOpenSupSlots = new InferOnlyOpenSlot[InferOnlyOpenSupMask + 1];
@@ -474,6 +476,7 @@ internal sealed class ValueStore
 
     public void ResetSession(int maxRetainedValues = 131_072, bool compactNow = true)
     {
+        Array.Clear(_checkedOpenBits);
         _epoch++;
         if (_epoch == 0)
         {
@@ -561,6 +564,7 @@ internal sealed class ValueStore
     /// </summary>
     public void ResetForCompaction()
     {
+        Array.Clear(_checkedOpenBits);
         _epoch++;
         if (_epoch == 0)
         {
@@ -2310,8 +2314,15 @@ internal sealed class ValueStore
         return 0;
     }
 
+    // A clear bit rules out both checked tables for this open expression.
+    // Collisions only cause an extra lookup with the full key and scope checks.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool MayHaveCheckedOpen(ExprId expr)
+        => (_checkedOpenBits[(expr.Value >> 6) & (uint)InferCheckOpenSupMask] & (1UL << (int)expr.Value)) != 0;
+
     public void PutInferCheckOpen(ExprId expr, uint envId, uint subId, uint typeVal, int maxConstOrder, uint uparamSetId)
     {
+        _checkedOpenBits[(expr.Value >> 6) & (uint)InferCheckOpenSupMask] |= 1UL << (int)expr.Value;
         uint epoch = _epoch;
         uint mask = (uint)_inferCheckOpenExactSlots.Length - 1;
         uint slot = Hash3(expr.Value, envId, subId) & mask;
