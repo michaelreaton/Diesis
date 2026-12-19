@@ -1,12 +1,64 @@
 # Cumulative progress since the Arena submission
 
+The opt-in V4 kernel at `21629b6` used **37.61% less CPU time**
+and finished **22.11% sooner** (1.284×) than the submitted checker
+on full Mathlib. Mean peak memory rose 13.31%. Hardware instruction
+counts and Arena rank for this build remain unknown.
+
+## V4 and V3 on full Mathlib
+
+Campaign `20261219c` ran six rounds with three concurrent builds,
+each on eight workers. We rotated the builds twice across even and
+odd CPUs on 0–15 and even CPUs on 16–31. The tests and replay
+finished before this rotation. All 18 runs matched the archived counts,
+including 714,712 checked, four assumed and zero failed or declined.
+The table shows means relative to a fresh build of `79909545`.
+
+| Build | CPU seconds | CPU change | Elapsed seconds | Elapsed change | Peak GiB | Fuel, millions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Submitted | 387.722 | — | 65.580 | — | 5.06 | 515.43 |
+| V3 | 244.958 | −36.82% | 51.660 | −21.23% | 5.57 | 318.69 |
+| V4 | 241.917 | −37.61% | 51.080 | −22.11% | 5.74 | 318.66 |
+
+Against V3 at `195328d`, [V4 shared calls and domain checks](experiment-log.md#v4-shared-calls-and-domain-checks)
+changed mean CPU by −1.24%, elapsed by −1.12% and peak memory
+by +2.90%. CPU fell in four of six pairs, ranging from −9.24% to +7.49%.
+Elapsed time fell in four of six pairs, ranging from −9.22% to +7.66%.
+Comparing the two runs per build on each CPU set, V4 averaged
+0.085, 0.995 and 0.660 seconds less respectively. The builds shared
+the host with other jobs, including a short-trial search. Variation
+between runs makes the incremental difference uncertain.
+Reader time averaged 15.88 seconds on V4 and 13.73 on the submission.
+Compare builds within each campaign. The earlier campaign used a
+different degree of concurrent load.
+
+### Warm guest instructions on one worker
+
+Each cell gives billions of guest instructions. The final columns
+compare V4 directly with the submitted build and with V3. These
+measure one warm pass per build with tiering disabled, so they exclude
+startup and do not measure full-file retired instructions.
+
+| Input | Submitted | V3 | V4 | V4 vs submitted | V4 vs V3 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10k | 5.227 | 3.335 | 3.326 | −36.37% | −0.26% |
+| 25k | 20.095 | 13.023 | 12.844 | −36.08% | −1.38% |
+| Arithmetic | 6.902 | 3.728 | 3.711 | −46.23% | −0.45% |
+
+A 4.5× reduction would require at most 295.52 billion retired
+instructions. Even at that target, matching the recorded leader
+would take another 2.93 billion. The measured samples do not establish
+either target.
+
+## Previous V3 campaign
+
 On full Mathlib, opt-in V3 at `65d762f` used **34.40% less CPU time**
 and finished **21.29% sooner** (1.270×) than the submitted
 default at `79909545`. Peak memory rose 10.03%. The default build
 used 25.33% less CPU time and finished 14.44% sooner.
 Full-file retired instructions and a new Arena rank remain unmeasured.
 
-## Full Mathlib on eight workers
+### Full Mathlib on eight workers
 
 Campaign `20261219b` rotated four builds across four CPU sets. All 16
 runs matched the published counts, including 714,712 checked, four
@@ -33,7 +85,7 @@ The paired CPU changes ranged from −11.70% to +2.09%, and elapsed
 changes from −14.17% to +0.80%. The new build finished sooner in
 three of four pairs. The incremental effect varied with host load.
 
-## Warm guest instructions
+### Warm guest instructions
 
 Billions per measured pass in campaign `20261219b`. Parentheses show
 the cumulative change against the submitted default. The last column
@@ -118,7 +170,7 @@ a checker work counter whose charges can change across revisions.
 ### 19 December 2026 protocol
 
 Publish each source tree with SDK 11.0.100 and `dotnet publish
-src/Diesis.Cli -c Release -o OUT`, adding the V3 property only where
+src/Diesis.Cli -c Release -o OUT`, adding `-p:DiesisV3=true` or `-p:DiesisV4=true` where
 indicated. The full input hash matched the published 6,326,141,213-byte
 Lean 4.36.0 Mathlib export. Use the following native command with
 `DOTNET_PROCESSOR_COUNT=8` and the normal tiered runtime configuration.
@@ -127,7 +179,7 @@ Lean 4.36.0 Mathlib export. Use the following native command with
 /usr/bin/time -f '%U %S %e %M %x' taskset -c "$cpus" dotnet "$out/diesis.dll" --check-export "$mathlib" --jobs 8
 ```
 
-Each process had 16 GiB and no swap. Four builds ran concurrently in
+Each process had 16 GiB and no swap. In campaigns `20261219` and `20261219b`, four builds ran concurrently in
 each round on disjoint physical CPUs. The four sets were even and odd
 cores on each of the two NUMA nodes, CPUs 0–15 and 16–31. Each build
 ran once on each set. This balances CPU placement. Concurrent jobs

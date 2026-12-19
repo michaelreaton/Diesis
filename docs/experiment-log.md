@@ -1,4 +1,4 @@
-# Diesis V3 experiment log
+# Diesis kernel experiment log
 
 See [cumulative progress since the Arena submission](submission-progress.md)
 for direct comparisons against `79909545`. The trial percentages below
@@ -924,3 +924,141 @@ units inside. Look for the difference in work outside the scratch
 stores, including branch construction and how it is charged. These
 counts cannot distinguish downstream cache effects or measure the
 instructions spent copying values.
+
+## V4 shared calls and domain checks
+
+Commit `21629b6` adds an opt-in kernel. Build the CLI with
+`dotnet publish src/Diesis.Cli -c Release -p:DiesisV4=true`.
+V3 at `195328d` was the control. A new call frame replaces repeated
+environment pushes when a closed lambda consumes several arguments.
+The cached program contains syntax, arity and a mask of the slots read.
+An unused binder still occupies a slot. The value store interns the
+whole frame so repeated calls can share the evaluation of the body.
+Captured lambdas and prefixes wider than the 32-bit mask keep the
+ordinary path. The reduction loop also borrows the argument slice from
+the append-only pool. Resizing keeps the original array alive for the
+duration of the read.
+
+On a checked open application used as a binder domain, verification
+and evaluation now use the same closure handle. The checker verifies
+the application with its original arguments, reduces its inferred
+type to a sort and forces the value through that handle. Only syntax
+is shared between stores. Each exact lookup still compares the expression,
+environment and substitution, and a judgment hit still observes the
+visibility and universe guards. An index collision links to the previous
+node in the same bucket. Growth rebuilds those links at the new mask.
+
+### Root trials
+
+Warm guest instructions on one worker, tiering disabled, second pass.
+The samples are the same hashed inputs as campaign `20261219c` in the
+[progress tracker](submission-progress.csv).
+
+| Trial | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| V3 | 3,334,784,206 | 13,023,464,413 | 3,728,245,086 |
+| Calls and borrowed slice | 3,334,152,379 | — | 3,718,041,089 |
+| V4 including domain checks and exact index | 3,326,009,045 | 12,843,744,761 | 3,711,319,606 |
+| V4 plus first-child cache | 3,328,057,841 | 12,847,725,506 | 3,709,866,277 |
+
+The initial `frame` build failed with CS1513 at a conditional boundary.
+The corrected `calls` build barely changed 10k. The first combined
+`graph` trial accidentally removed probing in the separate push index
+during growth. Inspection caught it and all three jobs were stopped.
+Their counts are excluded. The corrected `exact` build is V4. The
+`child` variant cached the first child in the parent and split the
+environment lookup. It lost on two inputs and was dropped.
+
+Against V3, V4 saved 0.26%, 1.38% and 0.45% respectively. Fuel rose by
+34, 49 and 8. A change of representation affects sharing and can move a
+caller across a tight work budget. The combined measurement does not
+isolate how much each of the last two changes contributed.
+
+### Validation
+
+All 1,975 V4 tests passed for each of Lean 4.36.0, 4.37.0 and 4.37.1.
+On 4.36.0 the default passed 1,948 and V3 passed 1,975. Reversing
+slot order broke three tests and dropping collision links on growth
+broke two. Tests exercise computed domains, wrong arguments, frame
+boundaries up to 65 binders and every inserted key after growth.
+The local V4 binary matched the archived exits and counts on
+all 278 hash-verified files, including 150 required accepts, 98
+required rejections and 30 corner cases.
+
+The pilot ran submission, V3 and V4 concurrently. CPU / elapsed seconds
+are retained here because parts of the rotation overlapped replay and
+unit tests. All three pilot rounds are excluded from the tracker.
+
+| Pilot | Submitted | V3 | V4 |
+| --- | ---: | ---: | ---: |
+| 0 | 400.43 / 69.22 | 254.08 / 54.05 | 240.94 / 52.54 |
+| 1 | 425.66 / 73.67 | 267.51 / 69.82 | 265.52 / 58.53 |
+| 2 | 400.00 / 90.72 | 292.34 / 61.34 | 285.19 / 60.24 |
+
+## Round 7 · V3 at b9995e3
+
+Searches 49–50 used 25k, 51–52 arithmetic and 53–56 the 10k prefix.
+All comparisons below are native screens or diagnostic counts. The
+[paired rows](experiment-log.csv) include instrumented builds. The
+[submission tracker](submission-progress.md) excludes these trials.
+
+* **49, repeated work across sessions.** Fingerprints of expensive
+  outer conversions recurring after a reset covered 3.6% of fuel at
+  a threshold of 16. Repeated closed judgments covered 1.8%. The
+  categories overlap. Hash equality cannot certify a conversion.
+  Diagnostic builds E, G and L hit CA1834, CS0162 and CA1822. N
+  corrected M's histogram.
+* **50, reduction density.** Large declarations incurred about 19
+  times the variable-headed beta steps and 14 times the closed
+  reduction steps per source node of smaller declarations. Increasing
+  the deep-read cache to 65,536 slots cost 1.43% CPU with identical
+  fuel. Switching to scratch at 64 steps cost 17.20% CPU and 359.63%
+  more allocated bytes. Copying and losing sharing outweigh the benefit
+  of a smaller store. Diagnostic errors included CS0105, CS0123 and
+  CA2211.
+* **51, rule execution and branch selection.** The combined trial
+  left lazy delta alone, constructed only demanded hypotheses and
+  charged skipped steps. A diagnostic compared 28,297 rule results
+  and 21,194 selected reducts to ordinary execution with zero id
+  mismatches. Five warm pairs gave −3.54% median CPU, −0.65%
+  allocation and +0.44% fuel. Cold CPU rose 0.63%. The rule alone
+  saved 1.84% warm CPU. The final build directory contained that
+  narrower trial. The combined patch remains unmerged. Its recursive
+  cost estimator traverses shared arguments without a memo or stack
+  check and can write a cost to the shared failure sentinel. These
+  risks rule it out even with the encouraging sample agreement.
+* **52, arithmetic work.** Reduction caused 43% of evaluator calls.
+  In 23,241 lambda re-inferences, 22,698 already hit a one-unit
+  cache entry. The two closed Boolean evaluators together took roughly
+  12% of warm CPU. These are estimates from diagnostics. An incomplete
+  stage1 edit built, and cbool1 and iota1 failed with CS0219 and CS0592.
+* **53, alternative environments.** Testing four or 32 additional
+  environments for agreement saved 1.26% or 1.63% fuel. Four candidates
+  cost 4.28% more warm CPU and about 7.4% more allocation. The first
+  diagnostic failed to dump its counters. V4 follows bucket links
+  only for exact identity.
+* **54, indexing by expression first.** Dense per-expression heads cut
+  warm CPU by 2.92% but added 11.21% allocation and require up to
+  eight bytes per term per worker. Hashed heads cost 8.47% more
+  allocation and moved CPU by −0.38% and +0.07%. Both versions saved
+  0.57% fuel. Neither advanced.
+* **55, dependent lambda checking.** The final open-lambda trial
+  retained the exact inferred type. Warm CPU fell 0.96% and fuel
+  fell 2.25% while allocation rose 5.95%. Exclude the undercharged
+  lamchain1w and variants comparing a closed lambda to a live consumer
+  inside the reset binder scope. Locals can alias there. Two pattern
+  builds failed with CS8352 and CS0103.
+* **56, evaluator overhead.** A 16k deep-read cache cost 1.73%
+  more warm CPU. Removing it cut CPU 0.67% and increased elapsed time
+  2.13%. Neither result resolves the timing noise. The diagnostic
+  found 136 repeated failures out of 1,021, costing about 0.2 ms.
+  The first failure-key build hit CS0165.
+
+### Quick V4 control
+
+At `402536b` the quick screen froze V4 on 10k in 29.23 seconds.
+A same-source rebuild and one warm comparison took 12.63 seconds.
+Both assemblies had the same SHA-256 and each pass reported 9,541
+checked, three assumed and 1,313,557 fuel. The identical controls
+differed by 0.5% CPU and 0.1% elapsed on that run. A single native
+pair at this scale is weak evidence for a small gain.
