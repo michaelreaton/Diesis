@@ -14,6 +14,22 @@ TRIAL = dict(BASE, revision="b" * 40, kernel="v3", cpu_s="60")
 
 
 class TrackerTests(unittest.TestCase):
+    def test_summary_never_merges_two_builds_with_the_same_short_revision(self):
+        other = dict(TRIAL, revision="b" * 8 + "c" * 32, cpu_s="90")
+        _, first, second = tracker["summary"](compare([BASE, TRIAL, other]))
+        self.assertNotEqual(first[1], second[1])
+        self.assertEqual((first[3], second[3]), ("-50.00%", "-25.00%"))
+
+    def test_summary_keeps_campaigns_and_instruction_methods_separate(self):
+        rows = [BASE, TRIAL, dict(BASE, campaign="b", cpu_s="80"), dict(TRIAL, campaign="b")]
+        for build, count in [(BASE, 2000), (TRIAL, 1800)]:
+            rows.append({**build, **dict.fromkeys(tracker["NATIVE"], ""),
+                         "method": "guest_instructions", "guest_instructions": count})
+        header, first, second = tracker["summary"](compare(rows))
+        self.assertEqual(header[-1], "mathlib guest_instructions (8w)")
+        self.assertEqual(first[3:], ("-50.00%", "+0.00%", "+0.00%", "+0.00%", "-10.00%"))
+        self.assertEqual(second[3:], ("-25.00%", "+0.00%", "+0.00%", "+0.00%", "—"))
+
     def test_ratio_of_means_and_multiple_builds(self):
         rows = [BASE, TRIAL, dict(BASE, run="2", cpu_s="80"), dict(TRIAL, run="2", cpu_s="90")]
         rows += [dict(row, kernel="default", cpu_s="105") for row in rows if row["kernel"] == "v3"]

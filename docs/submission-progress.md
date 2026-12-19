@@ -1,46 +1,61 @@
 # Cumulative progress since the Arena submission
 
-The current opt-in V3 build completed full Mathlib **14.36% sooner**
-(1.168× elapsed speedup) and used **33.30% less CPU time** than the
-submitted code. The current default finished 10.96% sooner and used
-27.63% less CPU time. These are direct local comparisons. The Arena
-score for the current build remains unknown.
+On full Mathlib, opt-in V3 at `65d762f` used **34.40% less CPU time**
+and finished **21.29% sooner** (1.270×) than the submitted
+default at `79909545`. Peak memory rose 10.03%. The default build
+used 25.33% less CPU time and finished 14.44% sooner.
+Full-file retired instructions and a new Arena rank remain unmeasured.
 
 ## Full Mathlib on eight workers
 
-Means of four runs per build, including startup, reading and checking.
-Every change in the table is relative to the same submission.
+Campaign `20261219b` rotated four builds across four CPU sets. All 16
+runs matched the published counts, including 714,712 checked, four
+assumed, zero failed and zero declined. Each row shows the mean of
+four complete runs. Changes are relative to the submitted default.
 
 | Build | CPU seconds | CPU change | Elapsed seconds | Elapsed change | Peak GiB | Fuel, millions |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Submitted default | 400.295 | — | 66.925 | — | 5.02 | 515.45 |
-| Current default | 289.685 | −27.63% | 59.590 | −10.96% | 6.06 | 369.61 |
-| Earlier V3 | 272.2775 | −31.98% | 57.240 | −14.47% | 5.96 | 352.40 |
-| Current V3 | 267.010 | −33.30% | 57.315 | −14.36% | 5.74 | 321.31 |
+| Submitted default | 508.915 | — | 88.977 | — | 5.12 | 515.31 |
+| Current default | 380.030 | −25.33% | 76.132 | −14.44% | 6.01 | 369.50 |
+| Previous V3 | 348.978 | −31.43% | 74.853 | −15.87% | 5.70 | 321.33 |
+| Current V3 | 333.827 | −34.40% | 70.035 | −21.29% | 5.63 | 318.71 |
 
-In every round current V3 beat the submission on both time measures.
-CPU time fell 32.19–34.07% and elapsed time fell 13.10–15.22%.
-Mean peak RSS increased 14.46%. Reading took 16.65 seconds on average,
-up from 13.625. Mean fuel fell 37.67%. All 16 runs matched the published counts, including
-714,712 checked, four assumed, zero failed and zero declined.
+Current V3 versus the submission ranged from −35.83% to −32.22% CPU
+and −22.04% to −20.02% elapsed within individual rounds. Reader time
+averaged 19.22 seconds versus 15.97 for the submission.
+The host was shared. Use within-campaign comparisons for timing.
 
-The [earlier 9.36% elapsed reduction](experiment-log.md#confirmation-of-the-two-v3-changes)
-compared just two V3 builds in two pairs under high load. Rerunning that
-comparison within these four rotations gave 1.93% less CPU time and
-8.82% less fuel. Elapsed time rose 0.13%, with two wins and two losses.
-The incremental elapsed improvement did not repeat.
+**Incremental effect of [batching binders](experiment-log.md#evaluating-a-result-once-across-multiple-binders)**
+against previous V3 in this campaign was −4.34% CPU,
+−6.44% elapsed and −0.81% fuel. Classic substitution
+visits fell from 74.35 million to 48.61 million.
+The paired CPU changes ranged from −11.70% to +2.09%, and elapsed
+changes from −14.17% to +0.80%. The new build finished sooner in
+three of four pairs. The incremental effect varied with host load.
 
 ## Warm guest instructions
 
-Counts in billions with reductions relative to the submitted build.
-Each cell uses one measured pass. Neither these counts nor the native
-CPU savings establish a change in Arena rank.
+Billions per measured pass in campaign `20261219b`. Parentheses show
+the cumulative change against the submitted default. The last column
+isolates the latest change against previous V3.
 
-| Input | Submitted | Current default | Earlier V3 | Current V3 |
-| --- | ---: | ---: | ---: | ---: |
-| First 10k | 5.2271 | 3.7631 (−28.01%) | 3.5744 (−31.62%) | 3.4979 (−33.08%) |
-| First 25k | 20.0944 | 14.4623 (−28.03%) | 13.8639 (−31.01%) | 13.3991 (−33.32%) |
-| Selected arithmetic | 6.9021 | 5.1532 (−25.34%) | 4.9326 (−28.53%) | 3.8485 (−44.24%) |
+| Input | Submitted | Current default | Previous V3 | Current V3 | V3 vs previous |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First 10k | 5.2272 | 3.6316 (−30.53%) | 3.4978 (−33.08%) | 3.3348 (−36.20%) | −4.66% |
+| First 25k | 20.0944 | 14.1805 (−29.43%) | 13.3992 (−33.32%) | 13.0236 (−35.19%) | −2.80% |
+| Selected arithmetic | 6.9012 | 5.0735 (−26.48%) | 3.8485 (−44.23%) | 3.7281 (−45.98%) | −3.13% |
+
+## Earlier comparisons
+
+In the first campaign (`20261219`), V3 at `17b3a53` used 33.30% less
+CPU time and finished 14.36% sooner than its fresh submission control.
+The corresponding 10k and 25k instruction reductions were 33.08% and
+33.32%. The same kernel source is the previous V3 control in the
+second campaign. The first campaign also included V3 at `1eb4000`,
+the baseline for the [two-pair comparison](experiment-log.md#confirmation-of-the-two-v3-changes).
+The 9.36% incremental elapsed reduction from those two pairs did
+not repeat across four rotations. CPU fell 1.93% and fuel fell 8.82%
+while elapsed rose 0.13%. Both campaigns remain in the raw data.
 
 ## What the baseline includes
 
@@ -57,12 +72,12 @@ gains, including those from the worker scheduler and export reader.
 Adding percentages from individual trials would double count some
 work and include effects that did not survive integration.
 
-* **Current default** uses the ordinary Release build at `17b3a53`.
-* **Earlier V3** uses `1eb4000` with `-p:DiesisV3=true`. This is
-  the baseline for the earlier two-pair [V3 comparison](experiment-log.md#confirmation-of-the-two-v3-changes).
-* **Current V3** enables that same flag at `17b3a53`, including
-  checked-prefix reuse and closed Boolean reduction. Unmerged trials
-  are excluded. V3 remains opt-in.
+* **Current default** uses the ordinary Release build at `65d762f`.
+* **Previous V3** enables `-p:DiesisV3=true` at `ef7c562`, including
+  checked-prefix reuse and closed Boolean reduction.
+* **Current V3** enables the same flag at `65d762f`. Both current builds
+  batch inductive binders. Only V3 uses the stored argument spine to
+  compute constant application types. Unmerged trials are excluded.
 
 ## Reproducing and extending the tracker
 
@@ -71,9 +86,13 @@ revision, configuration, input hash, worker count, run, CPU assignment
 and verdict counts. Run the following from the repository root.
 
 ```sh
+python3 -B scripts/submission-progress.py --summary
 python3 -B scripts/submission-progress.py
 python3 -B scripts/test_submission_progress.py
 ```
+
+Use `--summary` for a row per build and campaign. Omit it to see raw
+means and ratios. Missing measurements display as a dash.
 
 For a new comparison, give the batch a new campaign id. Add one row
 per run for the submitted default and each measured build. Pair rows
@@ -109,8 +128,9 @@ Each process had 16 GiB and no swap. Four builds ran concurrently in
 each round on disjoint physical CPUs. The four sets were even and odd
 cores on each of the two NUMA nodes, CPUs 0–15 and 16–31. Each build
 ran once on each set. This balances CPU placement. Concurrent jobs
-share memory bandwidth and the host was also in use. A small meter
-build and sample preparation overlapped part of the second round.
+share memory bandwidth and the host was also in use. In the first campaign,
+a small meter build and sample preparation overlapped part of the
+second round. The second campaign finished all meters before timing.
 Treat small timing differences cautiously.
 
 For warm guest counts use the [kernel meter](../scripts/measure-kernels.sh)

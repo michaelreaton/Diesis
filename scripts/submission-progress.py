@@ -46,6 +46,8 @@ def comparisons(rows):
 
     if not groups:
         raise ValueError("No measurements")
+    revisions = {rev for builds in groups.values() for rev, _ in builds}
+    width = 8 if len({rev[:8] for rev in revisions}) == len(revisions) else 40
     for group, builds in groups.items():
         base = builds.pop((SUBMISSION, "default"), None)
         if not base or not builds:
@@ -56,19 +58,43 @@ def comparisons(rows):
             for key in next(iter(base.values())):
                 start = mean(r[key] for r in base.values())
                 end = mean(r[key] for r in runs.values())
-                yield (*group, revision[:8], kernel, len(runs), key, start, end,
+                yield (*group, revision[:width], kernel, len(runs), key, start, end,
                        100 * (end / start - 1), start / end)
+
+
+def summary(results):
+    """One row per build and campaign, with a separate column for each measurement."""
+    builds = defaultdict(dict)
+    columns = {}
+    for campaign, name, method, jobs, revision, kernel, _, metric, _, _, change, _ in results:
+        if method == "native":
+            if metric not in ("cpu_s", "wall_s", "peak_kib", "fuel"):
+                continue
+        elif metric != method:
+            continue
+        column = f"{name} {metric} ({jobs}w)"
+        columns[column] = None
+        builds[campaign, revision, kernel][column] = f"{change:+.2f}%"
+    yield ("Campaign", "Revision", "Kernel", *columns)
+    for build, values in builds.items():
+        yield (*build, *(values.get(column, "—") for column in columns))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("csv", nargs="?", type=Path, default=DATA)
+    parser.add_argument("--summary", action="store_true", help="Show cumulative changes by build")
     args = parser.parse_args()
     try:
         with args.csv.open(newline="") as stream:
             results = list(comparisons(csv.DictReader(stream)))
     except (KeyError, OSError, TypeError, ValueError) as error:
         parser.error(str(error))
+    if args.summary:
+        print(f"Change from submitted default {SUBMISSION[:8]} in each campaign (lower is better)")
+        for row in summary(results):
+            print(" | ".join(row))
+        return
     print("Campaign  Input  Method  Jobs  Revision  Kernel  Runs  Metric  Submitted  Observed  Change  Baseline/observed")
     for *label, start, end, change, ratio in results:
         precision = 0 if label[-1] in COUNTERS and label[-2] == 1 else 3
