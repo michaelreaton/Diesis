@@ -2529,6 +2529,12 @@ rounds. Removing each model's worst entry leaves mean savings of
 its three inputs on average (3.34%). Astra 79 led its group (0.98%).
 The best single-input saving was 5.71% from Opus 73 on 25k.
 
+How often did a typical Opus entry beat an Astra entry? Comparing
+each of the four entries with all four opponents in the same round,
+Opus won 13 of 16 comparisons in round 10 and 14 of 16 in round 11
+by mean saving. The 27 wins in 32 comparisons reuse the same 16
+patches, so they are descriptive rather than independent trials.
+
 The strongest Opus ideas skipped intermediate work in case reduction
 and inductive admission. The four round 10 Astra entries converged on
 binding reads and closure construction, with overlapping savings.
@@ -2554,3 +2560,48 @@ These are two small, self-directed competitions on overlapping
 samples. The result describes these patches. It cannot establish a
 general model ranking or attribute full Mathlib speedups to either
 model in isolation.
+
+## Round 12 · V5 at 2dda0b0
+
+### Parent experiment with deferred result types
+
+Can we check a proof once and compare its result directly with each
+consumer's expected type? The [earlier trial](performance.md#checking-a-result-type-before-building-it)
+lost sharing when it skipped the result. This time a checked closure
+kept a reference to the result description. When a structural match
+failed, the checker built and cached the ordinary type for conversion.
+The prototypes used this representation only outside scratch stores.
+
+The table shows warm second-pass Cachegrind instructions with one
+worker and tiering disabled. Positive changes cost more. All builds
+agreed on both passes on verdicts and declaration counts.
+
+| Trial | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| V5 control | 2,772,622,069 | 10,246,634,938 | 3,038,252,695 |
+| Defer constant applications with register operands | +0.29% | +0.25% | +0.31% |
+| Include compound operands, evaluated up front | +0.23% | −0.25% | +0.29% |
+| Capture syntax, universes and registers, defer operands too | +1.58% | +1.18% | +1.41% |
+
+A separate one-worker diagnostic counted how often the second
+prototype needed to turn a description into a value. Each description
+can serve several consumers, so matches can outnumber descriptions.
+
+| Input | Descriptions | Built as values | Never built | Structural matches |
+| --- | ---: | ---: | ---: | ---: |
+| 10k | 94,003 | 37,194 | 56,809 | 101,887 |
+| 25k | 340,203 | 128,510 | 211,693 | 350,045 |
+| Arithmetic | 88,305 | 39,277 | 49,028 | 86,595 |
+
+On 25k the checker avoided building 62.2% of these results, yet saved
+only 25,677,292 instructions overall. A 10% gain from these cases
+alone would need about 4,840 net instructions saved per avoided result.
+The measured net change divided by that count was about 121. This
+ratio includes all overhead and changes elsewhere in the checker.
+It does not measure the cost of a single construction.
+
+Five focused tests passed on Lean 4.36.0 for the control and the last
+two variants. One proof of `R x y` was used twice, with the second
+consumer expecting either `R x y` or `R y x`. A deliberately broken
+comparison that ignored register identity failed only the swapped
+case. None of the three prototypes advanced to full validation.
