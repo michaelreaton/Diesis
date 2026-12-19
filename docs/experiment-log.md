@@ -2661,3 +2661,94 @@ file itself covered 21.37%. Keep both prefixes for screening. Before
 building a specialized evaluator, check the target on the full export.
 Open comparisons with a constant on both sides warrant particular
 attention. Fuel alone cannot establish instruction savings.
+
+### Open constant comparisons · parent entry
+
+The previous profile put 53.13% of conversion fuel in comparisons
+with a constant on each side and at least one open operand. That
+fraction includes arguments, unfolding, proof irrelevance, projections
+and other work performed before a nested comparison. It says little
+about how much a single comparison rule can save.
+
+A second eight-worker run on the same full Mathlib export attributed
+fuel to stages of each comparison, again excluding nested calls. It
+accepted the usual counts with 305,923,891 total fuel. Of 171,782,390
+conversion steps, 91,243,833 belonged to this group. "Same head" here
+means the exact interned head including universes and equal argument
+count. The last row covers the remaining same-name pairs.
+
+| Open operands with constant heads | Calls | Exclusive steps | Steps in lazy delta |
+| --- | ---: | ---: | ---: |
+| Different names | 3,985,563 | 52,704,423 | 32,541,110 |
+| Same head and arity | 17,267,952 | 26,192,265 | 4,545,638 |
+| Same name, other cases | 1,415,078 | 12,347,145 | 5,305,571 |
+
+The high call count and the high fuel cost come from different cases.
+Of the 17.27 million same-head calls, 3.62 million succeeded on known
+argument equalities, 4.81 million on rigid families and 7.57 million
+on early argument comparison. The different-name pairs entered lazy
+delta 3.79 million times. Once delta selects a definition, it has
+already resolved its visibility, body and universe arity. Pass that
+declaration directly to the evaluator. Keep the value after a single
+unfold separate from the result of subsequent reduction.
+
+The table reports the percentage change in warm guest instructions
+against the same V5 control as the deferred type experiment. Negative
+means fewer instructions. Rows are separate trials and can overlap.
+
+| Trial | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Compare visible argument slices directly | −0.126% | −0.158% | −0.109% |
+| Use the definition selected by lazy delta | −0.114% | −0.079% | −0.129% |
+| Both | −0.245% | −0.231% | −0.217% |
+| Both, skipping equal argument prefixes | −0.247% | −0.240% | −0.239% |
+| Both, bypass impossible quick decisions | −0.381% | −0.414% | −0.380% |
+| Recognize ordinary applications before core reduction | −0.143% | −0.173% | −0.144% |
+| Combine the preceding two rows | −0.527% | −0.589% | −0.526% |
+| Evaluate unfolded open definitions from argument registers | −0.125% | −0.101% | +0.248% |
+| Evaluate selected fields from registers | −0.027% | −0.016% | −0.014% |
+| Both register trials | −0.201% | −0.155% | +0.204% |
+
+The register trials changed sharing and fuel. The field-only
+difference was small enough that it did not justify changing how
+closures survive repeated demands. Skipping equal prefixes also
+added complexity for little change. The remaining mechanisms kept
+fuel identical to the control on all three samples.
+
+A new test varies each of three arguments under two open binders.
+The disagreement matters to a family and to a wrapper that uses
+all three arguments. Unfolding a definition that discards just the
+changed argument must still succeed. Three separate faulty builds
+ignored one argument each in the new comparison loop. Each failed
+exactly its corresponding case in the focused test.
+
+#### Focused counts and validation
+
+For the final candidate, two diagnostic builds toggled Callgrind
+collection around `IsDefEqBody` on the second pass, after identity and
+cache hits. Collect only when both sides have constant heads and at
+least one is open. A nested call switches collection to its own scope
+and restores the parent state on return. The paired builds had the
+same number of transitions and identical declaration counts and fuel.
+The counters include probe overhead and altered JIT code. The last
+column instead uses the ordinary whole-checker Cachegrind runs with
+the probes removed.
+
+| Input | Transitions | Focused V5 | Focused candidate | Focused change | Whole checker change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10k | 89,662 | 266,159,616 | 254,080,433 | −4.54% | −0.50% |
+| 25k | 373,038 | 1,093,341,020 | 1,047,297,080 | −4.21% | −0.56% |
+| Arithmetic | 92,726 | 391,147,108 | 378,806,545 | −3.15% | −0.49% |
+
+The focused change and whole-checker change agree in direction.
+The 53% figure describes fuel within conversion on the full file.
+Using that percentage to predict whole-checker instruction savings
+would overstate the reach of the change.
+
+The Release suites passed 2,143 V5 and 2,025 default tests each on
+4.36.0, 4.37.0 and 4.37.1, with no skips. The V3 CLI also built
+with zero warnings. The V5 candidate matched all 278 published exit
+statuses, verdicts and declaration counts after input hash checks.
+All 98 required rejections held. The [progress tracker](submission-progress.md)
+records full runs against the original submission and this round's
+control. V5 remains opt-in.

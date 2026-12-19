@@ -1072,6 +1072,25 @@ fallbacks for stuck terms. Other pairs take the general reduction
 path. These rules operate on values during conversion. They never
 establish that a source expression has passed type checking.
 
+**Open applications in V5.** When the interned head and argument count
+agree, conversion can read both slices of the spine pool directly.
+It resolves the visible declaration once and reuses it for the proof
+mask and the non-proof test. A rigid family compares from the first
+argument. An unfoldable definition tries the last argument first under
+the existing speculative deadline. A failed attempt still permits
+unfolding, since a definition may discard the differing argument.
+The slices are immutable throughout the call, including if nested
+comparisons grow the pool. Neither the declaration nor a slice is
+retained for the next comparison.
+
+A constant application without a recursor or quotient rule cannot
+take a core step. The checker charges the step and checks visibility
+before recording that fact. Projections and possible eliminators go
+through ordinary reduction. If lazy delta chooses an unfolding, it
+passes the resolved declaration into the same unfolding code used by
+weak head reduction. Only the single unfolding goes into the delta
+memo. The following cheap projection step can leave a different value.
+
 **Demand for a single field in V3.** Conversion leaves definitions folded
 until the ordinary reduction rules request unfolding. Two shortcuts can
 then avoid intermediate values.
