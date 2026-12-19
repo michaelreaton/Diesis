@@ -155,8 +155,11 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int OpenClosure(ExprId expr, uint env, uint sub, bool create)
     {
-        int id = _store.FindClosure(expr, env, sub, out uint bucket);
+        int id;
+#if !DIESIS_V3
+        id = _store.FindClosure(expr, env, sub, out uint bucket);
         if (id != 0) return id;
+#endif
         id = _store.RecentClosure(expr, sub);
         if (id != 0)
         {
@@ -164,6 +167,12 @@ internal sealed partial class ValueChecker
             if (other.Expr == expr.Value && other.Sub == sub && EnvsAgreeOnExprSupport(expr, env, other.Env))
                 return id;
         }
+#if DIESIS_V3
+        // Identical captures can satisfy the request before probing the
+        // full table. Keep every exact entry for shared subexpressions.
+        id = _store.FindClosure(expr, env, sub, out uint bucket);
+        if (id != 0) return id;
+#endif
         return create ? _store.AddClosure(expr, env, sub, bucket) : 0;
     }
 }

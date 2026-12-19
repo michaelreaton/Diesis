@@ -37,6 +37,60 @@ public sealed class ValueCheckerTests
         public ExprId Arrow(ExprId a, ExprId b) => Arena.Forall(N("_"), a, b);
     }
 
+#if DIESIS_V3
+    [Theory]
+    [InlineData(0u)]
+    [InlineData(1u)]
+    public void First_projection_skips_the_other_field_but_later_demands_can_use_it(uint field)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        ExprId pair = f.C("Pair");
+        f.Tc.AddInductive(new InductiveDecl(f.N("Pair"), [], f.Type0, 0, 0,
+            [new ConstructorDecl(f.N("mk"), f.Arrow(f.Prop, f.Arrow(f.Prop, pair)))]), f.N("rec"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("op"), [], f.Arrow(f.Prop, f.Prop), null);
+        ExprId Iterate(ExprId x, int n)
+        {
+            for (int i = 0; i < n; i++) x = a.App(f.C("op"), x);
+            return x;
+        }
+
+        const int depth = 128;
+        ExprId x = a.BVar(0);
+        ExprId heavy = Iterate(x, depth);
+        ExprId record = a.App(a.App(f.C("mk"), field == 0 ? x : heavy), field == 0 ? heavy : x);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("build"), [], f.Arrow(f.Prop, pair),
+            a.Lam(f.N("x"), f.Prop, record));
+        ExprId p = f.C("P");
+        ExprId target = a.App(f.C("build"), p);
+        ExprId first = a.Proj(f.N("Pair"), field, target);
+        Assert.Equal(p, f.Tc.Whnf(first));
+        Assert.True(f.Tc.TraverseStepsThisDeclaration < depth);
+        Assert.Equal(Iterate(p, depth), f.Tc.Whnf(a.Proj(f.N("Pair"), 1 - field, target)));
+        Assert.Equal(p, f.Tc.Whnf(first));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Projection_hint_belongs_to_one_application_in_one_store_generation(bool compact)
+    {
+        var store = new ValueStore();
+        uint Make(uint n) => store.MkApp1(store.MkConstMono(new NameId(1)), store.MkNatSmall(n));
+        uint target = Make(1);
+        store.Nodes[target].Meta |= ValNode.ProjectedBit;
+        Assert.Equal(target, Make(1));
+        Assert.Equal(ValKind.NeuApp, store.Nodes[target].Kind);
+        Assert.False(store.IsOpen(target));
+        Assert.Equal(0u, store.Nodes[Make(2)].Meta & ValNode.ProjectedBit);
+        if (compact) store.ResetForCompaction();
+        else store.ResetSession();
+        Assert.Equal(target, Make(3));
+        Assert.Equal(0u, store.Nodes[target].Meta & ValNode.ProjectedBit);
+    }
+#endif
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

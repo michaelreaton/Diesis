@@ -26,6 +26,9 @@ internal sealed partial class ValueChecker
             Array.Clear(_links);
             _generation = 1;
         }
+#if DIESIS_V3
+        Array.Clear(_projections);
+#endif
         Array.Clear(_binders);
         Array.Clear(_programs);
     }

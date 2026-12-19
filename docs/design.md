@@ -1061,6 +1061,35 @@ fallbacks for stuck terms. Other pairs take the general reduction
 path. These rules operate on values during conversion. They never
 establish that a source expression has passed type checking.
 
+**Demand for a single field in V3.** Conversion leaves definitions folded
+until the ordinary reduction rules request unfolding. Two shortcuts can
+then avoid intermediate values.
+
+* For a visible definition of the form `fun x₀ … xₙ => xᵢ.field`, a fully
+  supplied call can build a projection of the argument directly. The
+  decoder converts the de Bruijn index to a position in the supplied
+  arguments. It retains the syntax id, arity, position, structure and
+  field in a session-local table. The current declaration and universe
+  arity must pass the usual checks before consulting this table. Any
+  trailing arguments apply to the projection in their original order.
+* When a full projection needs the value of its target, an applied
+  definition may expose a constructor after exactly the supplied lambdas
+  and zero or more lets. The visible constructor must belong to the
+  requested inductive and have exactly its parameters and fields supplied.
+  The checker instantiates the universe substitution, binds the arguments
+  and lets in order, and evaluates only the selected field. A bit outside
+  the interning key sends a second demand on that application through
+  ordinary reduction, which can share the whole record. This bounds the
+  extra scan of the constructor spine to one per application in a store.
+  A fresh value clears the bit. Cheap projections never enter this path.
+
+These rules only change reduction. Definition bodies and all application
+arguments still require ordinary verification. The closure graph in V3
+tries the most recent entry before searching the full index. A differing
+environment still requires exact agreement on all captured values. The
+judgment and its visibility and universe checks remain separate from
+the evaluated value.
+
 **Applications of constants.** The expression arena derives each application's
 head from its function when it builds the node. If that head is a constant,
 evaluation produces a neutral constant even for a definition. Unfolding is a

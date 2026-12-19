@@ -182,6 +182,10 @@ internal sealed partial class ValueChecker
                 NameId structName = new NameId((int)n.A);
                 uint fieldIdx = n.B;
                 uint target = n.C;
+#if DIESIS_V3
+                if (!cheapProj && TryProjectDefinition(target, structName, fieldIdx, out next))
+                    return true;
+#endif
                 uint targetRed = cheapProj ? WhnfCore(target, cheapProj: true) : Whnf(target);
                 if (TryConstructorField(targetRed, structName, fieldIdx, out uint fieldVal))
                 {
@@ -743,6 +747,13 @@ internal sealed partial class ValueChecker
             return false;
         }
 
+#if DIESIS_V3
+        if (spineLen != 0 && TryProjectArgument(info.Value!.Value, spineStart, spineLen, out result))
+        {
+            _store.Memos[val].DeltaOrDomain = result + 2;
+            return true;
+        }
+#endif
         uint bodyVal = GetConstValue(info, levelListId);
         result = spineLen == 0 ? bodyVal : ApplySpineFromPool(bodyVal, spineStart, spineLen);
         _store.Memos[val].DeltaOrDomain = result + 2;
@@ -772,6 +783,111 @@ internal sealed partial class ValueChecker
     }
 
     // ---- projection reduction --------------------------------------------
+
+#if DIESIS_V3
+    // Decode syntax only. Never retain values, substitutions or metadata across
+    // calls. The same definition can be used at different universe instances.
+    private readonly record struct ProjectionCode(uint Key, int Arity, int Source, NameId Structure, uint Field);
+    private readonly ProjectionCode[] _projections = new ProjectionCode[4096];
+
+    private ProjectionCode DecodeProjection(ExprId root, int supplied)
+    {
+        ExprId body = root;
+        int arity = 0;
+        while (_a[body].Tag == ExprKind.Lam)
+        {
+            // A partial call need not inspect the rest of a long telescope.
+            if (arity == supplied) return default;
+            body = new ExprId(_a[body].B);
+            arity++;
+        }
+        ref readonly Node p = ref _a[body];
+        if (p.Tag == ExprKind.Proj)
+        {
+            ref readonly Node source = ref _a[new ExprId(p.C)];
+            if (source.Tag == ExprKind.BVar && source.A < (uint)arity)
+                return new(root.Value + 1, arity, arity - 1 - (int)source.A, new NameId((int)p.A), p.B);
+        }
+        return new(root.Value + 1, 0, 0, default, 0);
+    }
+
+    private bool TryProjectArgument(ExprId root, int start, int length, out uint result)
+    {
+        ref ProjectionCode code = ref _projections[root.Value & (uint)(_projections.Length - 1)];
+        if (code.Key != root.Value + 1) code = DecodeProjection(root, length);
+        if (code.Arity == 0 || length < code.Arity)
+        {
+            result = 0;
+            return false;
+        }
+
+        CountTraverse();
+        CountTraverse();
+        uint projection = _store.MkProj(code.Structure, code.Field, _store.SpinePool[start + code.Source]);
+        int rest = length - code.Arity;
+        result = rest == 0 ? projection : ApplySpineFromPool(projection, start + code.Arity, rest);
+        return true;
+    }
+
+    // A projection can consume one field of a definition returning a
+    // constructor without first computing the entire record. Only a full
+    // projection may unfold its target. Cheap projections must stay folded.
+    private bool TryProjectDefinition(uint target, NameId structure, uint field, out uint result)
+    {
+        result = 0;
+        ref readonly ValNode app = ref _store.Nodes[target];
+        if (app.Kind != ValKind.NeuApp || (app.Meta & ValNode.ProjectedBit) != 0
+            || _store.Memos[target].WhnfPlus1 != 0 || _store.Memos[target].DeltaOrDomain != 0)
+            return false;
+        ConstantInfo? info = DeltaTarget(target);
+        if (info is null) return false;
+        ExprId body = info.Value!.Value;
+        for (uint i = 0; i < app.C; i++)
+        {
+            ref readonly Node lambda = ref _a[body];
+            if (lambda.Tag != ExprKind.Lam) return false;
+            body = new ExprId(lambda.B);
+        }
+        ExprId record = body;
+        while (_a[record].Tag == ExprKind.LetE) record = new ExprId(_a[record].C);
+        ref readonly Node root = ref _a[record];
+        if (root.Tag != ExprKind.App) return false;
+        ref readonly Node head = ref _a[new ExprId(root.C)];
+        if (head.Tag != ExprKind.Const) return false;
+        ConstructorMeta? ctor = FindVisibleConstructor(new NameId((int)head.A));
+        if (ctor is null || ctor.InductiveName != structure || field >= ctor.NumFields) return false;
+
+        // Count from the right. Require exactly parameters + fields.
+        ExprId selected = default;
+        ExprId cursor = record;
+        for (uint i = ctor.NumParams + ctor.NumFields; i != 0; i--)
+        {
+            ref readonly Node arg = ref _a[cursor];
+            if (arg.Tag != ExprKind.App) return false;
+            if (i == ctor.NumParams + field + 1) selected = new ExprId(arg.B);
+            cursor = new ExprId(arg.A);
+        }
+        if (cursor.Value != root.C) return false;
+
+        // A second field demand should share the ordinary materialized record.
+        // Otherwise projecting all fields could scan the spine quadratically.
+        _store.Nodes[target].Meta |= ValNode.ProjectedBit;
+        Burn();
+        uint sub = _store.InternSub(info.LevelParams, _store.Nodes[app.A].B);
+        uint env = ValueStore.EmptyEnv;
+        for (uint i = 0; i < app.C; i++)
+            env = _store.EnvPush(env, _store.SpinePool[app.B + i]);
+        while (body != record)
+        {
+            ref readonly Node let = ref _a[body];
+            body = new ExprId(let.C);
+            uint value = _a.UsesBVar0(body) ? Eval(new ExprId(let.B), env, sub) : ValueStore.DummyVal;
+            env = _store.EnvPush(env, value);
+        }
+        result = Eval(selected, env, sub);
+        return true;
+    }
+#endif
 
     private bool TryConstructorField(uint val, NameId structName, uint fieldIdx, out uint fieldVal)
     {

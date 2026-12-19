@@ -8717,3 +8717,153 @@ They occupied separate buckets under V3, so the test's eviction check
 failed. The V3 fixture now uses three keys in bucket 1486. It checks
 the same failed lookups, evictions and resets. Separate builds ignoring
 the expression id or the substitution id each failed the corrected test.
+
+### Computing one field on demand in V3, 19 December 2026
+
+The control is `0540400` with `-p:DiesisV3=true`. The candidate uses
+the same build option. The default kernel is unchanged. Both builds
+leave a definition folded until conversion or reduction requests it.
+This preserves same-head comparisons, which mattered on con-leche
+in the earlier experiment with eager projections.
+
+I instrumented separate eight-worker builds to count events on the
+complete Mathlib export. The middle build implements just the two
+projection rules. The final build also searches the recent closure
+before the exact index and uses ordinary reduction on a second demand
+for a record. The runs all accepted with 714,712 checked, four assumed
+and zero failed or declined. Worker scheduling can affect the counts.
+
+| Event | Control | Projections | Final |
+| --- | ---: | ---: | ---: |
+| Unfoldings through the general body evaluator | 24,495,981 | 9,697,458 | 9,923,222 |
+| Unfoldings projecting a supplied argument directly | 0 | 12,095,263 | 12,091,453 |
+| Fields selected from a definition without building its record | 0 | 3,009,378 | 2,650,114 |
+| Open application misses in ordinary evaluation | 146,865,951 | 137,946,988 | 138,797,076 |
+| Closure requests answered by the recent entry | 76,451,480 | 75,834,683 | 192,408,710 |
+| Closure requests answered by the exact index | 128,031,070 | 122,903,350 | 6,697,977 |
+| Calls entering the body of definitional equality | 36,405,108 | 36,323,444 | 36,283,570 |
+
+The open application counter covers ordinary evaluation requests that
+look up a closure and find no forced value. It excludes closed terms
+and calls that already have a closure from checking. The recent entry
+can match the exact environment or different environments that agree
+on all free variables. Changing the order moves many hits between
+the two rows. A hit in the recent entry now avoids the full probe.
+
+General unfolding fell 59.5%. Most of the difference comes from
+executing selectors directly. Open application misses fell 5.5% and
+calls into definitional equality fell 0.33%. These counts overlap.
+A reduction in one of them cannot be applied to the instruction total.
+
+#### Isolating the discarded field
+
+I defined a two-field record of propositions and a checked function
+`build x := mk x (opⁿ x)` for an uninterpreted `op : Prop → Prop`.
+After warming up with a distinct argument, I measured 1,000 calls
+to `Whnf` projecting field zero from `build Pᵢ` for different axioms
+`Pᵢ : Prop`. Each answer had to be the original expression id.
+Cachegrind measured just that loop with tiering disabled. Construction
+and validation of the definition were outside the loop.
+
+| Applications in the unused field | Control instructions | Final instructions | Control traversals | Final traversals |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 9,955,704 | 6,943,926 | 12,000 | 8,000 |
+| 8 | 19,494,782 | 6,944,100 | 28,000 | 8,000 |
+| 128 | 108,362,353 | 6,944,685 | 268,001 | 8,000 |
+
+The 15.6× ratio at depth 128 is specific to selecting a cheap field
+beside an expensive one. The regression test exercises both field
+orders, then demands the other field and verifies its entire result.
+
+#### Warm instruction counts
+
+I used the same .NET 11, one-worker, tiering-off Cachegrind procedure
+as above, including reading the export on the second pass. The 10k
+and 25k inputs checked 9,541 and 24,049 declarations respectively.
+
+| Build | 10k instructions | 25k instructions |
+| --- | ---: | ---: |
+| Control | 3,620,540,263 | 13,983,143,136 |
+| Control bypassing the reverse memo for compiled variable operands | 3,619,594,477 | 13,978,942,041 |
+| Projections | 3,584,769,260 | 13,894,070,645 |
+| Projections and recent closure first | 3,571,932,265 | 13,853,033,361 |
+| Final, with the second-demand guard | 3,574,416,611 | 13,863,965,997 |
+| Control repeat | 3,620,542,059 | 13,983,218,825 |
+| Final repeat | 3,574,328,275 | 13,863,568,588 |
+
+Comparing means, the final build saved 1.28% at 10k and 0.85% at
+25k. The guard costs less than 0.1% on each input and prevents
+repeated scans when a caller needs many fields of one record.
+
+The reverse evaluator handled 48,081,394 open constant applications
+whose arguments were all variables in the full-file control. Of these,
+7,184,120 were memo hits. Bypassing the memo for the subset that fits
+the existing operand encoding saved just 0.03% on each prefix. I
+dropped the bypass.
+
+I also tested longer sessions separately. On the 25k input the
+projection prototype used 13,364,456,680 guest instructions at
+`DIESIS_RUN_TERMS=2097152` and 12,958,270,886 at twice that setting.
+At `4194304`, the control used 13,031,310,928 and the final build
+12,925,323,876. The combined change saved 7.56% relative to the
+original control, with just 0.81% attributable to this patch at
+equal retention. I kept the ordinary retention settings. Earlier
+full-file experiments with longer sessions cost CPU time and memory.
+
+#### Full Mathlib timings
+
+Both builds used normal tiering, eight workers and separate 16 GiB
+limits without swap. CPU includes system time. The host was shared,
+including some overlap with test builds and the replay. Four pairs
+ran simultaneously on even and odd CPUs 0–15, starting with the control
+on the even group and swapping each round.
+
+| Pair | Control CPU s | Final CPU s | Control elapsed s | Final elapsed s |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 425.11 | 420.44 | 98.83 | 99.01 |
+| 2 | 457.87 | 436.03 | 105.60 | 101.73 |
+| 3 | 408.22 | 389.01 | 90.54 | 88.58 |
+| 4 | 354.16 | 348.40 | 73.66 | 72.97 |
+| Mean | 411.34 | 398.47 | 92.16 | 90.57 |
+
+The candidate used less CPU in four pairs and finished earlier in
+three. Mean CPU fell 3.13% and mean elapsed time fell 1.72%. Mean
+peak RSS changed by less than 0.02%. A second sequence used CPUs
+16–23 with one timed process at a time.
+
+| Run | Build | CPU s | Elapsed s | Peak RSS KiB |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Control | 391.00 | 85.25 | 6,230,888 |
+| 2 | Final | 283.62 | 61.62 | 6,225,080 |
+| 3 | Final | 273.54 | 59.29 | 6,218,044 |
+| 4 | Control | 290.45 | 62.48 | 6,331,496 |
+
+The host load average fell from 72.63 to 27.95 between the first and
+last starts. The two control times differ by 22.77 seconds. Both
+candidate runs beat the faster control, but that changing load makes
+the size of the advantage uncertain. The simultaneous pairs give the
+more useful comparison here.
+
+All twelve full checks verified 714,712 declarations, assumed four
+and reported no failures or declines. Mean checker steps fell from
+353.95 million to 352.28 million. Hardware counters were inaccessible,
+so these runs cannot establish a full-file retired instruction count
+or a new Arena score. The evidence supports a small improvement and
+falls far short of a 4.5× library-wide speedup.
+
+#### Correctness checks
+
+After SHA-256 verification the final build matched the published
+exit codes and result counts for all 278 archived inputs, including
+150 required accepts, 98 required rejections and 30 corner cases.
+V3 passed 1,947 tests on each of Lean 4.36.0, 4.37.0 and 4.37.1.
+The default build passed 1,939 and V2 passed 1,941 on 4.36.0.
+All method bodies in the four measured assemblies matched those in
+the V3 test run on 4.36.0.
+
+Four separate fault builds exercised the tests. Disabling field
+selection broke the traversal check in both field orders. Always
+selecting field zero broke the result check for field one. Reading
+the last argument instead of the source binder broke both selector
+tests. Carrying the demand bit to a recycled id failed the tests
+for both session reset and scratch compaction.
