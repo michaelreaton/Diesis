@@ -760,13 +760,18 @@ public sealed class ExprArena
             : NameId.Anonymous;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ref readonly Node Field(ExprId e, ExprKind expected)
     {
         ref readonly Node n = ref this[e];
         if (n.Tag != expected)
-            throw new InvalidOperationException($"Expected {expected}, found {n.Tag}.");
+            ThrowFieldKind(expected, n.Tag);
         return ref n;
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowFieldKind(ExprKind expected, ExprKind found)
+        => throw new InvalidOperationException($"Expected {expected}, found {found}.");
 
     // ---- constructors ----------------------------------------------------
 
@@ -1744,6 +1749,7 @@ public sealed class ExprArena
         return f;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ref readonly Node At(uint raw)
     {
         if (raw >= (uint)_count)

@@ -394,6 +394,31 @@ public sealed class ValueCheckerTests
     }
 
     [Fact]
+    public void Structural_argument_match_uses_the_binder_named_by_the_pattern()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Arrow(f.Prop, f.Prop), null);
+        ExprId P(ExprId x) => a.App(f.C("P"), x);
+        foreach (string name in new[] { "X", "Y", "Q" })
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("hx"), [], P(f.C("X")), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("hy"), [], P(f.C("Y")), null);
+
+        // consume : (x y : Prop) → P x → P y → Q
+        // In the first proof's domain, #1 denotes X and #0 denotes Y.
+        ExprId type = f.Arrow(f.Prop, f.Arrow(f.Prop,
+            f.Arrow(P(a.BVar(1)), f.Arrow(P(a.BVar(1)), f.C("Q")))));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("consume"), [], type, null);
+        ExprId head = a.App(a.App(f.C("consume"), f.C("X")), f.C("Y"));
+        ExprId Proof(ExprId first) => a.App(a.App(head, first), f.C("hy"));
+
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("ok"), [], f.C("Q"), Proof(f.C("hx")));
+        Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(
+            ConstantKind.Theorem, f.N("bad"), [], f.C("Q"), Proof(f.C("hy"))));
+    }
+
+    [Fact]
     public void Cached_argument_types_use_the_universe_supplied_at_the_call_site()
     {
         var f = new Fixture();

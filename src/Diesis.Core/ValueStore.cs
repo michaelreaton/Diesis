@@ -1470,6 +1470,7 @@ internal sealed class ValueStore
 
     private readonly Key2ValSlot[] _deepReads = new Key2ValSlot[1024];
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint FollowEnv(uint envId, uint bvarIdx)
     {
         uint cur = envId;
@@ -1485,16 +1486,20 @@ internal sealed class ValueStore
             else if (!n.IsSparse)
             {
                 if (bvarIdx >= n.B)
-                    throw new TypeCheckException($"Loose bound variable #{bvarIdx} reached inference; the term is not closed.");
+                    return LooseVariable(bvarIdx);
                 return EnvPool[(int)(n.A + bvarIdx)];
             }
             else
             {
                 if (TryLookupSparseFrame(in n, bvarIdx, out uint v)) return v;
-                throw new TypeCheckException($"Loose bound variable #{bvarIdx} reached inference; the term is not closed.");
+                return LooseVariable(bvarIdx);
             }
         }
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint LooseVariable(uint bvarIdx)
+        => throw new TypeCheckException($"Loose bound variable #{bvarIdx} reached inference; the term is not closed.");
 
     /// <summary>
     /// Returns true only when <paramref name="envA"/> and <paramref name="envB"/> bind every

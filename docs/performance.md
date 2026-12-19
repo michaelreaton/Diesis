@@ -7230,3 +7230,147 @@ counts were unavailable. The Arena still ranks the submitted build.
 The build matched all 278 published exit codes and counts on inputs
 verified by SHA-256, including the 98 required rejections. All 1,897
 tests passed on Lean 4.36.0, 4.37.0 and 4.37.1.
+
+### Where the instructions differ from Leck
+
+I compared `915b3ce` with a local Release build of Leck `0912109` on
+the same two prefixes of the Mathlib export. Both used one worker.
+I copied the input through declaration 10,000 and 25,000 respectively
+without changing any proof. The two files contain 784,177 and 2,438,940
+terms. Diesis ran the checker twice in one process with tiering off.
+I counted the second invocation, including loading, with Cachegrind.
+For Leck I counted the whole command with Callgrind. Both tools were
+Valgrind 3.26.0. The different starting points favor Diesis. These
+are local guest instruction counts. They omit most of Mathlib and
+cannot establish a hardware score or a rank.
+
+| Declarations | Diesis | Leck | Ratio |
+| ---: | ---: | ---: | ---: |
+| 10,000 | 4,198,754,737 | 1,660,357,942 | 2.53 |
+| 25,000 | 16,092,472,269 | 6,340,391,884 | 2.54 |
+
+I repeated the shorter comparison using Callgrind with instruction
+addresses on both sides. I summed the execution counts at each address,
+excluding the inclusive cost lines after `calls=`. The sums matched
+each run's reported total. I matched addresses against disassembly of
+the Leck executable and the code records in the runtime JIT dump whose
+names contain `Diesis.`. The table gives millions of executed x64
+instructions, classified by mnemonic. It includes the final evaluator
+experiment described below.
+
+| Instruction group | Leck | Diesis before | Diesis after |
+| --- | ---: | ---: | ---: |
+| Push, pop, call and return | 172.45 | 472.11 | 376.03 |
+| Moves (`mov*` and `vmov*`) | 565.47 | 1,410.13 | 1,338.93 |
+| Address calculation (`lea`) | 61.97 | 258.18 | 235.02 |
+| Compare, test and jumps | 441.69 | 1,038.62 | 1,050.97 |
+| Other classified instructions | 371.21 | 578.72 | 544.17 |
+| Outside the disassembly matched above | 47.55 | 424.81 | 424.21 |
+| Total | 1,660.34 | 4,182.56 | 3,969.33 |
+
+Moves, comparisons and jumps together accounted for 1,442 million
+of the 2,522 million extra instructions in the original comparison.
+The groups describe guest instructions. A move can serve many
+purposes, and many comparisons are required by the kernel. The counts
+do not say how much work can safely be removed.
+
+The original Diesis profile attributed 1,818 million instructions to
+`ValueChecker` methods and 659 million to `ValueStore` methods,
+counting only instructions in the methods themselves. The largest
+individual method was `InferApp` at 205 million, or 4.9% of the run.
+The more useful clue was the 44.60 million calls across the matched
+Diesis code, against 15.95 million across Leck's executable. For
+example, `Eval`, `EvalCompound` and `EvalApp` each saved six registers
+and looked up the same expression on the path through all three.
+
+### Sharing argument lists and reducing evaluator calls
+
+I tested three ways to reduce the work per application.
+
+* **Shared argument lists.** During loading I decoded short applications
+  of constants into reverse argument lists. A partial application can
+  use a suffix of a longer list. Negative entries encode bound variables
+  directly. Ordinary evaluation, reverse evaluation and structural
+  matching read the same lists. A diagnostic stopped counting around
+  the preparation pass only, keeping the lists for checking.
+* **Combined evaluation.** Pass the node by reference and use one cache
+  lookup and insertion path for applications, projections and function
+  types. A separate variant kept the newest result in the direct slot
+  and inserted only displaced results into the exact table. A bit filter
+  ruled out probes for environments that could not have been displaced.
+* **Fewer calls.** On top of combined evaluation I asked the JIT to inline
+  expression access, environment lookup and evaluation dispatch, moved
+  exceptions out of two hot paths and compared bound variables directly
+  inside the argument matcher. Let bodies still use the current stack
+  frame. The evaluator retains the depth guard, checks the same cache
+  keys and evaluates arguments in their original order.
+
+Each row compares the second invocation with the Cachegrind control
+above. The preparation diagnostic omits work and measures only the
+potential benefit of having the lists available.
+
+| Change | 10,000 declarations | 25,000 declarations |
+| --- | ---: | ---: |
+| Shared argument lists | +0.31% | +0.82% |
+| Shared lists excluding preparation | −1.33% | −0.24% |
+| Combined evaluation | −2.18% | −2.41% |
+| Combined evaluation with displacement | −2.38% | −2.42% |
+| Fewer calls | −5.05% | −5.33% |
+
+All passes agreed on verdicts and counts. The fuel totals stayed at
+1,451,863 and 6,678,238. The diagnostic attributed about 69 million
+and 172 million instructions to preparing the lists. Even free
+preparation would save only 0.24% on the larger sample. The extra
+displacement logic saved 2.33 million instructions over combined
+evaluation alone on that sample, about 0.015%.
+
+I also ran concurrent pairs of eight-worker Release builds with tiering
+enabled on full Mathlib. Each process had 16 GiB and no swap. I used
+CPUs 16–23 and 24–31 for the lists, 0–7 and 8–15 for the other two
+experiments and swapped sets on the second run. Other measurements ran
+on this host. All twelve runs matched the published Mathlib verdict and
+counts. CPU includes system time.
+
+| Change | CPU s, first | CPU s, swapped | Elapsed s, first | Elapsed s, swapped |
+| --- | ---: | ---: | ---: | ---: |
+| Shared lists | 479.09 → 492.85 | 487.81 → 508.81 | 103.25 → 112.09 | 109.20 → 119.26 |
+| Combined evaluation with displacement | 461.60 → 470.23 | 430.39 → 403.74 | 118.60 → 116.56 | 96.91 → 95.06 |
+| Fewer calls | 414.25 → 418.25 | 456.10 → 437.15 | 83.96 → 84.71 | 90.82 → 89.41 |
+
+I kept the version with fewer calls based on both prefix instruction
+counts and the simpler cache handling. It reduced calls in matched
+code to 38.21 million. The change in pushes, pops, calls and returns
+accounted for 96 million of the 213 million guest instructions saved
+in Callgrind. The tradeoff is code size. With tiering off, the JIT
+listing for `InferApp` grew from 6,490 to 11,134 bytes. The two native
+pairs changed direction, so a speedup on the full input remains
+unconfirmed. Full-file retired instruction counters were unavailable.
+
+The new regression test supplies a proof of `P Y` where a function
+expects `P X` under two binders. A fault that always selected the
+most recent argument made the checker accept the ill-typed application
+and the test failed. With the correct index, all 1,898 tests passed on
+each of Lean 4.36.0, 4.37.0 and 4.37.1. I also verified all 278 input
+hashes against the published results and matched every exit code and
+count, including all 98 required rejections.
+
+### Full Mathlib against the submission after reducing calls
+
+I repeated the eight-worker comparison against `79909545`, swapping
+the even and odd CPUs within 0–15. Each process had 16 GiB without
+swap. Both pairs overlapped other work, including tests. All four
+runs matched the published counts.
+
+| Pair | Elapsed s | CPU s | Reader s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First | 91.76 → 86.64 | 509.99 → 405.48 | 17.6 → 23.4 | 5,349,408 → 6,470,540 | 515.40 → 412.57 |
+| Swapped | 105.39 → 100.01 | 546.82 → 462.39 | 22.0 → 25.9 | 5,418,640 → 6,401,840 | 515.15 → 412.67 |
+
+The median paired reduction was 18.0% for CPU time and 5.3% for
+elapsed time. Peak RSS increased 19.6%. Scaling the submission's
+1,329.83 billion instructions by those time ratios gives 1,091 billion
+and 1,259 billion respectively. Both would place 13th on the board at
+`f4fb1316`. The CPU estimate changed from 3.58 to 3.73 times the leader
+between sets of runs. Timing varies enough that these estimates cannot
+resolve the effect of the evaluator change. The official entry remains
+`79909545`.

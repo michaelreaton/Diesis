@@ -583,7 +583,16 @@ internal sealed partial class ValueChecker
                     if (wn.Tag != ExprKind.App) break;
                     if (pos == 0) return false;
                     pos--;
-                    if (!MatchesValRev(_store.SpinePool[spineStart + pos], new ExprId(wn.B), revEnv, subId))
+                    uint actual = _store.SpinePool[spineStart + pos];
+                    ExprId arg = new ExprId(wn.B);
+                    ref readonly Node argNode = ref _a[arg];
+                    if (argNode.Tag == ExprKind.BVar)
+                    {
+                        uint index = argNode.A;
+                        if (index >= (uint)revEnv.Length || revEnv[revEnv.Length - 1 - (int)index] != actual)
+                            return false;
+                    }
+                    else if (!MatchesValRev(actual, arg, revEnv, subId))
                         return false;
                     walk = new ExprId(wn.A);
                 }
@@ -855,10 +864,21 @@ internal sealed partial class ValueChecker
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint Eval(ExprId expr, uint envId, uint subId)
     {
         CountTraverse();
         ref readonly Node node = ref _a[expr];
+        if (node.Tag == ExprKind.App) return EvalCompound(expr, in node, envId, subId);
+        if (node.Tag == ExprKind.BVar) return _store.EnvLookup(envId, node.A);
+        if (node.Tag == ExprKind.Const) return EvalConst(expr, in node, subId);
+        if (node.Tag is ExprKind.Proj or ExprKind.ForallE or ExprKind.LetE)
+            return EvalCompound(expr, in node, envId, subId);
+        return EvalLeaf(expr, in node, envId, subId);
+    }
+
+    private uint EvalLeaf(ExprId expr, in Node node, uint envId, uint subId)
+    {
         switch (node.Tag)
         {
             case ExprKind.BVar:
@@ -889,11 +909,11 @@ internal sealed partial class ValueChecker
             }
 
             default:
-                return EvalCompound(expr, envId, subId);
+                throw new TypeCheckException($"Cannot evaluate expression kind {node.Tag}.");
         }
     }
 
-    private uint EvalCompound(ExprId expr, uint envId, uint subId)
+    private uint EvalCompound(ExprId expr, in Node start, uint envId, uint subId)
     {
         if (++_evalDepth > 256)
         {
@@ -907,107 +927,47 @@ internal sealed partial class ValueChecker
         }
         try
         {
-            while (true)
+            ref readonly Node node = ref start;
+            while (node.Tag == ExprKind.LetE)
             {
-                ref readonly Node node = ref _a[expr];
-                switch (node.Tag)
-                {
-                    case ExprKind.BVar:
-                        return _store.EnvLookup(envId, node.A);
-
-                    case ExprKind.Sort:
-                        return _store.MkSort(EvalLevel(new LevelId((int)node.A), subId));
-
-                    case ExprKind.Const:
-                    {
-                        return EvalConst(expr, in node, subId);
-                    }
-
-                    case ExprKind.Lit:
-                        return _store.MkLiteral(_a.Literal(expr));
-
-                    case ExprKind.FVar:
-                        return EvalExternalFVar(node.A);
-
-                    case ExprKind.MVar:
-                        return _store.MkMVar(node.A);
-
-                    case ExprKind.Lam:
-                    {
-                        uint trimmed = TrimEnv(envId, expr);
-                        uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-                        return _store.MkLam(expr, trimmed, effSub, (node.Flags & NamesVariable) != 0);
-                    }
-
-                    case ExprKind.ForallE:
-                    {
-                        bool closed = node.LooseBVars == 0;
-                        uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-                        if (closed)
-                        {
-                            if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
-                        }
-                        else if (TryEvalOpen(expr, envId, effSub, out uint cachedOpen))
-                        {
-                            return cachedOpen;
-                        }
-
-                        uint domVal = Eval(new ExprId(node.A), envId, subId);
-                        ExprId bodyExpr = new ExprId(node.B);
-                        uint result;
-                        if (!_a.UsesBVar0(bodyExpr))
-                        {
-                            uint codVal = Eval(bodyExpr, _store.EnvPush(envId, ValueStore.DummyVal), subId);
-                            result = _store.MkForallConst(domVal, codVal);
-                        }
-                        else
-                        {
-                            uint bodyEnv = TrimEnvForBinderBody(envId, bodyExpr);
-                            uint bodySub = (_a.Flags(bodyExpr) & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-                            result = _store.MkForall(domVal, bodyExpr, bodyEnv, bodySub, (_a.Flags(bodyExpr) & NamesVariable) != 0);
-                        }
-
-                        if (closed) _store.PutEvalClosed(expr, effSub, result);
-                        else _store.PutEvalOpen(expr, envId, effSub, result);
-                        return result;
-                    }
-
-                    case ExprKind.LetE:
-                    {
-                        ExprId bodyExpr = new ExprId(node.C);
-                        uint val = _a.UsesBVar0(bodyExpr) ? Eval(new ExprId(node.B), envId, subId) : ValueStore.DummyVal;
-                        envId = _store.EnvPush(envId, val);
-                        expr = bodyExpr;
-                        continue;
-                    }
-
-                    case ExprKind.Proj:
-                    {
-                        bool closed = node.LooseBVars == 0;
-                        uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-                        if (closed)
-                        {
-                            if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
-                        }
-                        else if (TryEvalOpen(expr, envId, effSub, out uint cachedOpen))
-                        {
-                            return cachedOpen;
-                        }
-
-                        uint target = Eval(new ExprId(node.C), envId, subId);
-                        uint res = _store.MkProj(new NameId((int)node.A), node.B, target);
-                        if (closed) _store.PutEvalClosed(expr, effSub, res);
-                        else _store.PutEvalOpen(expr, envId, effSub, res);
-                        return res;
-                    }
-
-                    case ExprKind.App:
-                        return EvalApp(expr, envId, subId);
-
-                    default:
-                        throw new TypeCheckException($"Cannot evaluate expression kind {node.Tag}.");
-                }
+                ExprId body = new ExprId(node.C);
+                uint val = _a.UsesBVar0(body) ? Eval(new ExprId(node.B), envId, subId) : ValueStore.DummyVal;
+                envId = _store.EnvPush(envId, val);
+                expr = body;
+                node = ref _a[expr];
             }
+            if (node.Tag is not (ExprKind.App or ExprKind.ForallE or ExprKind.Proj))
+                return EvalLeaf(expr, in node, envId, subId);
+
+            bool closed = node.LooseBVars == 0;
+            uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+            if (closed)
+            {
+                if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
+            }
+            else if (TryEvalOpen(expr, envId, effSub, out uint cachedOpen))
+            {
+                return cachedOpen;
+            }
+            uint result;
+            if (node.Tag == ExprKind.App)
+            {
+                ExprId head = new ExprId(node.C);
+                ref readonly Node hn = ref _a[head];
+                result = hn.Tag == ExprKind.Const
+                    ? EvalNeutral(expr, in node, head, in hn, envId, subId)
+                    : EvalOtherHead(expr, in node, envId, subId);
+            }
+            else if (node.Tag == ExprKind.Proj)
+            {
+                uint target = Eval(new ExprId(node.C), envId, subId);
+                result = _store.MkProj(new NameId((int)node.A), node.B, target);
+            }
+            else result = EvalForall(in node, envId, subId);
+
+            if (closed) _store.PutEvalClosed(expr, effSub, result);
+            else _store.PutEvalOpen(expr, envId, effSub, result);
+            return result;
         }
         finally
         {
@@ -1015,35 +975,21 @@ internal sealed partial class ValueChecker
         }
     }
 
-    private uint EvalApp(ExprId expr, uint envId, uint subId)
+    private uint EvalForall(in Node node, uint envId, uint subId)
     {
-        ref readonly Node rootNode = ref _a[expr];
-        bool closed = rootNode.LooseBVars == 0;
-        uint effSub = (rootNode.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-        if (closed)
+        uint domVal = Eval(new ExprId(node.A), envId, subId);
+        ExprId bodyExpr = new ExprId(node.B);
+        if (!_a.UsesBVar0(bodyExpr))
         {
-            if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
-        }
-        else if (TryEvalOpen(expr, envId, effSub, out uint cachedOpen))
-        {
-            return cachedOpen;
-        }
-
-        ExprId head = new ExprId(rootNode.C);
-        ref readonly Node headNode = ref _a[head];
-        uint result;
-        if (headNode.Tag == ExprKind.Const)
-        {
-            result = EvalNeutral(expr, in rootNode, head, in headNode, envId, subId);
+            uint codVal = Eval(bodyExpr, _store.EnvPush(envId, ValueStore.DummyVal), subId);
+            return _store.MkForallConst(domVal, codVal);
         }
         else
         {
-            result = EvalOtherHead(expr, in rootNode, envId, subId);
+            uint bodyEnv = TrimEnvForBinderBody(envId, bodyExpr);
+            uint bodySub = (_a.Flags(bodyExpr) & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+            return _store.MkForall(domVal, bodyExpr, bodyEnv, bodySub, (_a.Flags(bodyExpr) & NamesVariable) != 0);
         }
-
-        if (closed) _store.PutEvalClosed(expr, effSub, result);
-        else _store.PutEvalOpen(expr, envId, effSub, result);
-        return result;
     }
 
     private uint EvalOtherHead(ExprId expr, in Node rootNode, uint envId, uint subId)
@@ -1066,13 +1012,7 @@ internal sealed partial class ValueChecker
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint EvalArg(uint raw, uint env, uint sub)
-    {
-        ExprId expr = new ExprId(raw);
-        ref readonly Node n = ref _a[expr];
-        if (n.Tag != ExprKind.BVar) return Eval(expr, env, sub);
-        CountTraverse();
-        return _store.EnvLookup(env, n.A);
-    }
+        => Eval(new ExprId(raw), env, sub);
 
     // A constant evaluates to a neutral head even when it has a definition.
     // Its arguments all run, left to right. Reuse their slots for the values.
