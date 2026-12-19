@@ -8884,6 +8884,9 @@ python3 scripts/screen-kernels.py "$lab/v3" --init "$export" --prefix 25000
 python3 scripts/screen-kernels.py "$lab/v3"
 # For a promising trial, warm up once and report medians of three new checks.
 python3 scripts/screen-kernels.py "$lab/v3" --repeats 3
+# If the two CPUs see uneven contention, time-share one allowed logical CPU.
+cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+python3 scripts/screen-kernels.py "$lab/v3" --repeats 3 --cpu "$cpu"
 ```
 
 The screen builds Release V3 with analyzers and warnings as errors. It
@@ -8897,7 +8900,10 @@ logs. The session can be discarded after the experiment.
 Each arm checks the same SHA-256 verified file in a separate process,
 with one worker and tiering off. The first allowed CPU and one of its
 hardware siblings run the two arms simultaneously. If the latter is
-unavailable both share the first CPU. The screen reports each arm's
+unavailable both share the first CPU. With `--cpu`, both processes
+share the requested logical CPU while the build retains its normal
+affinity. This can reduce timing bias at the cost of longer checks.
+The screen reports each arm's
 ratio of process CPU time to elapsed time. A large imbalance can make
 even identical binaries look different. Treat opposing CPU and elapsed
 time changes as inconclusive. The default pass

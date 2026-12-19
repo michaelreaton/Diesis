@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stdout
 from io import StringIO
+import os
 from pathlib import Path
 import runpy
 import tempfile
@@ -19,6 +20,14 @@ TIMED = PASS + "SCREEN 42.100 50.200 1234\n"
 
 
 class ScreenTests(unittest.TestCase):
+    def test_pin_both_arms_to_an_allowed_cpu(self):
+        allowed = os.sched_getaffinity(0)
+        cpu = max(allowed)
+        self.assertEqual(screen["lanes"](cpu), (cpu, cpu))
+        self.assertEqual(os.sched_getaffinity(0), allowed)
+        with self.assertRaisesRegex(ValueError, "allowed"):
+            screen["lanes"](cpu + 1)
+
     def test_prefix_stops_after_complete_declaration(self):
         with tempfile.TemporaryDirectory() as name:
             source, target = Path(name) / "source", Path(name) / "prefix"

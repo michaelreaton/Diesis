@@ -35,10 +35,14 @@ def fixed_inputs():
     return {str(p.relative_to(ROOT)): digest(p) for p in paths}
 
 
-def lanes():
-    # Run on siblings of one physical core so unrelated SMT contention
-    # cannot slow just one arm. Fall back to time sharing one logical CPU.
+def lanes(shared_cpu=None):
+    # Prefer siblings for quick screens. If other jobs contend for one
+    # sibling, both arms can time-share a single logical CPU instead.
     allowed = os.sched_getaffinity(0)
+    if shared_cpu is not None:
+        if shared_cpu not in allowed:
+            raise ValueError(f"CPU {shared_cpu} is outside the allowed CPU set")
+        return shared_cpu, shared_cpu
     cpu = min(allowed)
     topology = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list")
     if topology.exists():
@@ -135,11 +139,14 @@ def main():
     parser.add_argument("--init", type=Path, metavar="EXPORT", help="freeze current control in a new directory")
     parser.add_argument("--prefix", type=int, help="keep the first N declarations at initialization")
     parser.add_argument("--repeats", type=int, help="warm up and time N passes instead of one cold check")
+    parser.add_argument("--cpu", type=int, help="time-share one logical CPU for both checks, keeping the build parallel")
     args = parser.parse_args()
     if args.prefix is not None and (not args.init or args.prefix < 1):
         parser.error("--prefix requires --init and a positive count")
     if args.repeats is not None and args.repeats < 1:
         parser.error("--repeats must be positive")
+    if args.init and args.cpu is not None:
+        parser.error("--cpu only applies to comparisons")
     if any(k.startswith("DIESIS_") for k in os.environ):
         parser.error("Unset DIESIS_* overrides for a comparable V3 run")
     work = args.work.resolve()
@@ -160,6 +167,7 @@ def main():
         print(f"Control ready in {time.monotonic()-start:.2f}s at {work}")
         return
 
+    cpus = lanes(args.cpu)
     with manifest.open() as file:
         fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         info = json.load(file)
@@ -172,7 +180,7 @@ def main():
         print(f"Build and input verification {time.monotonic()-start:.2f}s", flush=True)
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
             jobs = []
-            for cpu, (arm, folder) in zip(lanes(), (("control", work / "control"), ("trial", trial))):
+            for cpu, (arm, folder) in zip(cpus, (("control", work / "control"), ("trial", trial))):
                 print(arm, "CPU", cpu, "Core SHA256", digest(folder / "Diesis.Core.dll"))
                 jobs.append(executor.submit(measure, folder, path, args.repeats or 0, run / (arm + ".log"), cpu))
             compare(*(job.result() for job in jobs), warm=args.repeats is not None)

@@ -11,7 +11,8 @@ opt-in. No row below establishes a change in rank.
 [Raw paired measurements](experiment-log.csv) include the input,
 baseline commit and use. A screen can include instrumentation. Rows
 marked `invalid-checker` deliberately disable checks and are never
-candidates. The first two rounds and the independent root trials use the
+candidates. Rows marked `calibration` compare identical binaries. The
+first two rounds and the root retention and Boolean trials use the
 [native screen](performance.md#screening-v3-kernel-edits-before-counting-instructions)
 on the first 25,000 declarations of the Lean 4.36.0 Mathlib export.
 Input SHA-256 is `de0e0f6f37a26c9107a0353cb4c38c337d20acba0c089bf0a79b53fb303c6489`.
@@ -233,6 +234,8 @@ and used 1,342,439 fuel.
 | 17 · uf1–3, diag1–7 | Union-find classes for completed conversions reduced fuel 0.91%. Joining weak-head results to their sources saved 0.99% total. Warm CPU changed −0.23% and +0.35%. The first noisy pair had opposite timing signs. Probe 5 failed CS0123 and the harness refused reuse of its label. | Drop both. With union-find only 1,384 of 99,527 conversion bodies repeated a pair. Focus on first comparisons. |
 | 18 · diag1, dbl1, time1–3, apptab1, apptab2, apptab2cold | Duplicating intern calls raised warm CPU 1.63% in one pair. Storing six or two arguments inline raised allocation 4.42% or 1.46% and CPU 0.76% or 0.19%. | Larger entries did not pay for the saved loads. |
 | 20 · diag1–5, plan1, plan1warm | Direct recursive rules built just 2,851 of 6,727 induction hypotheses but raised fuel 0.39%. CPU and wall time disagreed. Only 144 of 376 K-rule entries had a constructor major already. | Drop direct construction. Too few cases to pursue K-rule specialization on this input. |
+| 21 · diag1–9, trace1–2, cheapcount, pidiag | Of 18,688 pairs of projection applications, 18,585 were equal. Different heads accounted for only 3,640 calls but 184,574 of 257,722 exclusive traversals (71.6%). Probe 3 failed CA2211. | Investigate unfolding different definitions. Memoizing stuck projections and special-casing proof irrelevance had little reach. |
+| 21 · projmask, projmask2, projmaskwarm, nullwarm | Skipping parameters dropped by the same projection saved 1,375 fuel (0.10%). The identical control pair showed +45.68% CPU and −16.54% elapsed time. An alternating single-CPU trial reported −1.3% CPU within roughly 3% spread. Only its summary and script survive. | Drop the shortcut. The common same-head case is already cheap. |
 | 23 · diag1–4, trim1 | Memoizing trimmed binder environments added 0.08% warm CPU with unchanged fuel. Of 85,496 dependent function types, 72,772 had their domain read. | Drop the memo. Deferring domains risks losing sharing for little benefit. |
 | 24 · ablconv, ablconvwarm, ablconvwarm3, ablconvwarm5, ablproof | Invalid diagnostic builds forced conversion success. Fuel fell 39.52%, with warm CPU changes from −12.33% to −27.58%. The first proof trial accidentally retained this edit. | These measurements cannot establish a speedup for a valid checker. |
 | 24 · ablproof2, diagproof | Replacing proof arguments by dummy values produced 6,177 rejections. The valid counter build attributed 69,879 of 6,383,575 traversals to those arguments. | Reject erasure. The checker needs proof values for readback and typing. |
@@ -247,3 +250,16 @@ time was 50.9% for the control and 100.0% for the trial. The screen
 now prints both ratios and flags opposite directions without another
 benchmark pass. Agreement still leaves possible noise from simultaneous
 multithreading, frequency changes and unrelated work on the host.
+
+After search 21, I repeated the 10k comparison with the exact same
+control assembly in both processes. Each process ran a warm-up and
+two measured checks. Runs on CPUs 16 and 48 bracketed two runs where
+both processes time-shared CPU 48. The signed differences in median CPU
+time were +10.10%, +0.02%, −0.19% and +7.95%, in order. Mean duration
+per pair including warm-up rose from 9.43 to 15.28 seconds on the shared
+CPU. Both processes used 1,342,439 fuel on every check.
+
+For a separate end-to-end check of `--cpu 48` on `d998b1c`, both copies
+of the updated V3 kernel used 1,322,187 fuel. Their warm CPU medians
+differed by −0.09%. This is a useful way to recheck promising trials
+under uneven load. These few pairs cannot establish a general noise floor.
