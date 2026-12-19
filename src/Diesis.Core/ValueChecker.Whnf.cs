@@ -118,6 +118,14 @@ internal sealed partial class ValueChecker
                     continue;
                 }
 
+#if DIESIS_V5
+                if (TryReduceCases(cur, out uint selected))
+                {
+                    cur = selected;
+                    continue;
+                }
+
+#endif
                 if (TryUnfoldHead(cur, out uint unfolded))
                 {
                     cur = unfolded;
@@ -165,6 +173,14 @@ internal sealed partial class ValueChecker
                     continue;
                 }
 
+#if DIESIS_V5
+                if (TryReduceCases(cur, out uint selected))
+                {
+                    cur = selected;
+                    continue;
+                }
+
+#endif
                 if (TryUnfoldHead(cur, out uint unfolded))
                 {
                     cur = unfolded;
@@ -345,6 +361,14 @@ internal sealed partial class ValueChecker
                     continue;
                 }
 
+#if DIESIS_V5
+                if (TryReduceCases(sCur, out uint selected))
+                {
+                    sCur = selected;
+                    continue;
+                }
+
+#endif
                 if (TryUnfoldHead(sCur, out uint unfolded))
                 {
                     sCur = unfolded;

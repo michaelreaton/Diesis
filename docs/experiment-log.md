@@ -1639,3 +1639,328 @@ and the probed slot is still valid on insertion. These changes
 remove repeated reads without extending the lifetime of a proof.
 The [cumulative measurements](submission-progress.md) compare the
 selected build directly with the submitted checker.
+
+## Round 10 · V5 at ef73ac0
+
+The source at `ef73ac0` includes the five changes selected in round 9.
+All entries use Release builds with `-p:DiesisV5=true`. One worker
+checks each input twice with tiering off. Cachegrind counts the second
+pass after garbage collection. The 10k, 25k and arithmetic inputs
+match the hashes in the [submission tracker](submission-progress.csv).
+At baseline they cost 3,161,351,000, 12,017,143,717 and 3,516,760,960
+guest instructions, respectively. Their fuel counts are 1,297,932,
+5,887,359 and 1,615,349. These are overlapping samples. All percentage
+changes in this round's instruction tables use that baseline.
+
+### Parent trials
+
+| Change | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Compute the value table growth threshold on resize | −0.22% | −0.29% | −0.27% |
+| Move node and spine growth to separate methods | −0.09% | −0.13% | −0.12% |
+| Both | −0.31% | −0.43% | −0.39% |
+| Pair each value with its memo in one array | +0.07% | −0.39% | +0.07% |
+| Paired array plus both growth changes | −0.27% | −0.84% | −0.35% |
+| Reserve spine space before allocating the id, with both growth changes | −0.32% | −0.44% | −0.40% |
+| Move the arena block lookup to a separate method | +1.84% | +0.76% | +1.56% |
+| Remember nonconstant heads in application programs | −0.05% | −0.06% | −0.05% |
+| Both lookup changes | +1.78% | +0.71% | +1.52% |
+| Pass the root node to application inference | −0.48% | −0.36% | −0.43% |
+| Retain the node where the function walk stops | −0.16% | −0.12% | −0.14% |
+| Retain both nodes | −0.61% | −0.47% | −0.54% |
+
+* Every interned value consumes one id. The value table starts
+  with room for twice the initial node capacity and grows at the
+  first insertion reaching 70% occupancy. When the table is as
+  large as the runtime allows, the existing id ceiling keeps it
+  at most half full. The growth threshold can therefore be computed
+  once per table allocation. Node and spine capacity checks still
+  run before writing. The final variant reserves spine space before
+  allocating the id so a failed reservation cannot consume an id.
+* In search 59 the combined node and memo layout had little effect on
+  native timing. Here the two 16-byte records share a single array
+  and retain separate views. The instruction result depended on the
+  sample even after the growth changes. Keep the separate arrays.
+* The arena still needs block access for terms outside the contiguous
+  loaded prefix. Moving this access out of line increased the count
+  most on 10k. Saving a second head classification alone was too
+  small to justify a sentinel in the application program.
+* Application inference can reuse the node just read to check the
+  closure. If the caller needs the value, the same closure still
+  receives it. Walking back to the function head also leaves its
+  node available. A successful closed prefix replay changes the
+  head and must update that reference. Both changes retain the
+  original argument checks, large-application fallback and demand
+  rules.
+* The intermediate store change passed 2,013 tests on each of the
+  three Lean profiles. Replacing memo growth with an empty array
+  failed the new tests for both compaction and session reset. Each
+  found zero where the memo should have held 16,384. The tests
+  also fill a store to its configured ceiling and verify that a
+  fresh key fails while existing keys still resolve.
+
+The parent entry combines the two retained syntax nodes with
+capacity checks and a precomputed threshold. It reserves spine
+space before allocating a value and leaves the existing code in
+place outside V5. Its 3,132,060,521, 11,907,581,583 and 3,483,584,834
+instructions saved 0.93%, 0.91% and 0.94%, respectively. All three
+fuel counts were unchanged in every parent trial. The final entry
+passed 2,015 tests on each of Lean 4.36.0, 4.37.0 and 4.37.1.
+Two cases exercise the same closed function prefix under different
+open predicates. All 278 hash-verified Arena inputs matched the
+reference exit statuses, counts and verdicts, including 98 required
+rejections. Full Mathlib checked 714,712 with four assumed, zero
+failures and zero declines.
+
+### Shared work in the four Astra entries
+
+The four searches independently converged on binding lookup and
+closure construction. The paired screen rows for searches 77–80
+include 42 measurements. Timing was too variable to rank the
+changes. Diagnostic builds in these rows include the cost of the
+counters and, in some cases, a second implementation for comparison.
+
+* **77** counted 1,020,536 narrow trims on 25k. They wrote 6,362,201
+  slots for 3,111,503 live bindings. Only 71,691 trims returned the
+  input frame. The final entry hashes during the fill, tracks openness
+  there and stores the first 29 sparse support bits in frame metadata.
+  Of 834,809 sparse reads, 729,295 had indices in that range. Counting
+  lower set bits gives the rank in the sorted pair array. The rest
+  use the existing search. Omitting dummy slots from one producer's
+  hash broke five new identity tests. The correct entry passed 2,020
+  tests per profile.
+* **78** found that only 437,295 of 11,911,718 parent links in 25k
+  capture probes could use consecutive ids. Sharing positive reads
+  with evaluation instead saved 10,426,631 loop iterations in a
+  diagnostic with 5,218,608 checked reads and zero mismatches. One
+  1,024-slot table uses distinct slots per environment for indices
+  1 through 1,023, verifies the environment and falls back on wider
+  reads. The candidate passed 2,013 tests per profile. Expanding
+  the index range without expanding the table broke three tests.
+  A separate reset fault was stopped after 22 failures and is
+  excluded from timing and test totals.
+* **79** looked one step earlier. Two environments can give the
+  same lambda when they agree on every captured binding. On the
+  arithmetic input, all 169,894 proposed lambda hits agreed with
+  ordinary construction, including 95,189 open hits. The sort cache
+  likewise matched 175,388 of 178,502 requests. Both reuse the space
+  budget of a push table superseded by the graph index. Dropping
+  checks on level, substitution and one support bit broke six
+  tests and rejected 1,863 declarations in the failed screen.
+  The correct entry passed 2,017 tests per profile.
+* **80** staged dense arguments in unused pool space and computed
+  the hash while writing. Only an exact miss publishes the slots
+  and needs the openness check. A full pool falls back so a hit does
+  not have to grow it. On arithmetic, 451,911 staged frames matched
+  the original construction over 1,944,756 slots. Changing only
+  the register producer's hash broke eight tests. The correct
+  entry passed 2,021 tests per profile.
+
+The parent independently built each entry from the patch matching
+both the screen and the three test runs. The combinations use 80
+for dense frames. The separate sparse experiment takes only 77's
+rank lookup, its metadata and its boundary test. Combining the
+two complete dense implementations would count the same work twice.
+
+| Entry | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| 77 · Dense fill and sparse rank | −0.54% | −0.65% | −0.58% |
+| 78 · Share binding reads | −0.42% | −0.25% | −0.23% |
+| 79 · Reuse lambdas and sorts | −0.75% | −0.95% | −1.24% |
+| 80 · Stage dense frames | −0.78% | −1.08% | −1.00% |
+| Parent | −0.93% | −0.91% | −0.94% |
+| Parent + 80 | −1.72% | −1.99% | −1.95% |
+| Parent + 80 + 79 | −2.36% | −2.71% | −2.98% |
+| Three + sparse rank from 77 | −2.47% | −2.85% | −3.05% |
+| Three + 78 | −2.82% | −2.75% | −3.26% |
+| Three + sparse rank + 78 | −2.96% | −2.94% | −3.37% |
+
+Here “Three” means the parent, 80 and 79. All combinations in this
+table preserved the three fuel counts and all reported verdict and
+declaration counts. Sharing reads saved 0.42% on 10k alone, but adding
+it to the three entries on 25k saved only 0.04 percentage points there.
+The sparse index also saves little by itself on top of the three.
+Together the two additional changes saved 0.60, 0.23 and 0.39
+percentage points on the three samples. These differences come from
+measuring each combination from scratch.
+
+### Testing the first combination
+
+Combining the parent, 78, 79, 80 and the sparse part of 77 gave
+3,067,708,480, 11,663,398,365 and 3,398,303,869 guest instructions.
+Each Lean profile passed 2,043 V5 tests and 1,956 default tests,
+with zero failures or skips. The measured V5 binary reproduced the
+reference counts and exits on all 278 inputs, including all 98
+mandatory rejections. Full Mathlib checked 714,712 declarations
+with four assumed and no failures or declines.
+
+### Opus 5.5 entries
+
+**76 · Constructor fields.** In the arithmetic sample a probe using
+the entire incoming environment as the lambda key found only about
+15,000 hits in 320,000 visits. Compare that with search 79's 169,894
+hits using agreement on the free variables. The two probes also used
+different table sizes and layouts. This suggests looking for the
+smallest sufficient key before growing a cache.
+
+The implemented change in 76 infers the universe of a constructor
+field after checking the entire constructor type. Nested auxiliary
+members retain the full field check. It saved 0.68%, 0.25% and 0.47%
+of guest instructions and 7,169, 10,127 and 5,256 fuel on the three
+samples. The arithmetic control with no code change moved 0.90% on
+CPU. The candidate moved −0.57%. It passed 2,016 tests per profile.
+Omitting the initial constructor check broke four existing tests.
+Also omitting the generated recursor check broke eight tests,
+including the new ill-typed field cases.
+
+The constructor and family parameters need only be definitionally
+equal. Replacing the former with the latter can change the outcome
+of a later conversion. A separate parent test built three types with
+the first convertible to the second, the second to the third and the
+first incompatible with the third. The family uses the first, its
+constructor uses the second, and a field expects the third. Both
+builds rejected the declaration and rolled back the family and its
+constructor on Lean 4.36.0.
+
+The 25k input contains 948 inductives for 24,049 checked declarations.
+The full export contains 7,162 for 714,712. Single-worker full Mathlib
+runs accepted with the same counts. Fuel went from 311,635,417 to
+311,447,424, a saving of 187,993 steps (0.060%). Fuel does not measure
+instructions. Given this limited reach and the change to rechecking
+after substitution, keep the original field check.
+
+### First full-file comparison
+
+Four pairs compared the five-way build with V5 at `ef73ac0`. Each
+pair ran concurrently with eight workers per build, a 16 GiB limit
+each and no swap. The two builds exchanged the even and odd CPUs
+on 16–31 on each pair. All eight checks accepted with identical
+reference counts. CPU includes user and system time.
+
+| Pair | V5 CPU s | Five CPU s | V5 elapsed s | Five elapsed s |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 231.25 | 226.23 | 48.96 | 48.17 |
+| 2 | 230.51 | 228.79 | 49.10 | 49.91 |
+| 3 | 228.97 | 224.44 | 48.77 | 47.94 |
+| 4 | 229.53 | 225.17 | 48.48 | 48.08 |
+| Mean | 230.07 | 226.16 | 48.83 | 48.53 |
+
+The five-way build used 1.70% less CPU and finished 0.62% sooner
+on the means. CPU improved in all four pairs and elapsed time in
+three. Mean peak memory fell 0.18%. The small elapsed difference
+is within the observed run-to-run variation.
+
+### Other Opus entries and the combined checker
+
+The [paired log](experiment-log.csv) now has 1,198 distinct rows,
+including 121 new screens in searches 73–80. All eight final patches
+matched their test archives, timed sources and isolated checkouts.
+Each was built again from `ef73ac0` for the instruction runs. Parent
+experiments use the instruction tables in this section.
+
+**73 · Reduce through case wrappers.** About one quarter of 418,000
+unfoldings on 25k were `casesOn`. A wrapper builds the recursor
+application and alternatives that the next reduction immediately
+takes apart. Decoding the argument positions let 107,149 of 109,523
+attempts select a branch directly. Of the successes, 64,862 were
+direct and 42,287 passed through one further definition. The combined
+implementation handles those two forms. Longer chains unfold as
+usual. A fixed 4,096-entry table with exact declaration identity
+replaces a growing array indexed by name. This avoids allocating a
+slot per exported name per checker. A collision costs a fresh decode.
+
+The decoder consults only readable declarations. A hit repeats
+visibility and identity checks, requires a matching constructor and
+rule, and preserves argument order including extra arguments. A
+wrapper that needs an induction hypothesis goes through the usual
+rule. Swapping fields broke four tests and changing the alternative
+broke 55. Removing just the first guards for withdrawal and induction
+hypotheses passed. Removing both layers broke two tests. The entry
+passed 2,014 tests on each profile. The `cases2w` screen accidentally
+retained counters. Use `cases2clean` for that trial. The first test
+draft collided with constructor names.
+
+**74 · Check generated recursor types with the value checker.**
+The entry carries forward the remaining fuel, checks the generated
+type and returns the unspent balance. The guard for repeated level
+names matters because the generated motive universe can share a name
+with a family parameter. The entry passed 2,016 tests per profile.
+Giving the checker fresh fuel broke one test. Omitting the repeated
+name fallback broke 21. Skipping the generated-type check altogether
+went undetected by this entrant's tests, a gap in fault coverage.
+The combined checker retains the check and adds all eight regression
+cases from 74. Its production route overlaps 75.
+
+Exclude 74's `admit1` through `admit4`, `prof6` and `prof7` from
+timing comparisons. Earlier variants did not carry the remaining
+fuel. The fourth admission variant carried it but still lacked the
+duplicate-name fallback. The `prof2` timer landed on an inactive
+path and `prof6` was only partly instrumented.
+
+**75 · Batch closed types during inductive admission.** This includes
+the type formers, constructors and generated recursors. Of 1,215 calls
+on arithmetic, 1,207 continued the existing session. A second part
+records which subterms mention the family while looking for nested
+occurrences. The final screen changed CPU by +1.46% in three warm
+repeats and −3.63% in seven. The instruction runs agree on the
+direction across the three inputs. Incorrect indexing of the first
+field after the parameters broke 122 tests. Changing the fuel
+allowance and ignoring binder domains in the nested scan broke 92.
+The first combined fault also broke the fixture, so the faults were
+split. The candidate passed 2,024 tests per profile.
+
+The integrated version keeps one traversal counter for a finite
+budget by staying on the classic path. A new test measuring calls
+during List admission failed against the original patch (three extra
+calls) and passed with that guard. Fields are checked again after
+any change in parameter domain id. The nontransitive parameter
+example above also rejected and rolled back in the original 75.
+Before changing session state, the combined build checks for repeated
+level parameters and lets the classic checker handle that case. It
+retains the reserved family and recursor fallback from 74.
+
+Five attempts produced no complete paired measurement. They were
+`73/casesdiag2`, `74/prof1`, `75/diag3`, `75/vk4diag2` and the
+deliberate `79/fault`. The first four were instrumentation attempts.
+
+| Entry | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| 73 · Case reduction | −0.81% | −5.71% | −2.22% |
+| 74 · Generated recursors | −1.63% | −1.50% | −1.52% |
+| 75 · Batch type checks and scan nested occurrences | −4.64% | −2.64% | −2.74% |
+| 76 · Infer field universes | −0.68% | −0.25% | −0.47% |
+| Five · Parent and Astra selections | −2.96% | −2.94% | −3.37% |
+| Five + guarded 75 | −7.70% | −6.04% | −6.24% |
+| Five + revised 73 | −3.88% | −8.76% | −5.37% |
+| Five + guarded 75 + revised 73 | −8.49% | −10.18% | −8.83% |
+| Final with additional recursor safeguards | −8.48% | −10.16% | −8.83% |
+
+### Round 10 selection
+
+The parent entry led the first five on 10k. Search 80 led them on
+25k and 79 on arithmetic. Across all nine entries the two strongest
+results came from different parts of the kernel. Search 75 won 10k
+and arithmetic. Search 73 won 25k. The final row keeps both mechanisms
+with the safeguards described above. It saves 8.48%, 10.16% and 8.83%
+against this round's V5 control. Adding individual percentages would
+overstate the measured result on 25k. Search 73 changes the demand
+for the very closures and frames the other entries make cheaper.
+
+| Final V5 | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Guest instructions | 2,893,419,081 | 10,795,653,395 | 3,206,171,080 |
+| Fuel | 1,248,405 | 5,470,404 | 1,551,857 |
+| Checked | 9,541 | 24,049 | 9,318 |
+| Assumed | 3 | 3 | 3 |
+
+The intermediate build combining the first five with guarded 75
+passed 2,061 V5 and 1,974 default tests per profile, plus all 278
+Arena replays. The final build passed 2,075 V5 and 1,988 default
+tests on each of 4.36.0, 4.37.0 and 4.37.1. There were zero skips
+or failures. All 278 archived exits, verdicts and declaration
+counts matched, including 150 required acceptances, 98 required
+rejections and the 30 cases allowing either verdict. Full Mathlib
+accepted with 714,712 checked, four assumed, zero failed and zero
+declined. The [cumulative measurements](submission-progress.md)
+compare the selected source with the submitted checker on identical
+inputs. Full-file retired instructions remain unmeasured.

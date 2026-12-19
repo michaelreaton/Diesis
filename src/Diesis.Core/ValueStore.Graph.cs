@@ -246,6 +246,11 @@ internal sealed partial class ValueStore
         {
             _pushCount = 0;
             Array.Clear(_pushIndex);
+#if DIESIS_V5
+            // Push ids can be reused after either kind of store reset,
+            // including when no closure was ever allocated.
+            Array.Clear(_bindingReads);
+#endif
         }
         if (_graphCount == 0) return;
         _graphCount = 0;

@@ -87,6 +87,11 @@ internal struct EnvNode
     public const uint FrameBit = 1u;
     public const uint OpenBit = 2u;
     public const uint SparseBit = 4u;
+#if DIESIS_V5
+    // The other bits of a sparse frame index the first 29 positions.
+    public const int SparseShift = 3;
+    public const int SparseWidth = 32 - SparseShift;
+#endif
 
     public uint Meta; // bit 0: IsFrame, bit 1: IsOpen, bit 2: IsSparse (pairs of (idx, valId) in EnvPool)
     public uint A; // Push: ParentEnvId | Dense Frame: Start in EnvPool | Sparse Frame: Start in EnvPool
@@ -174,7 +179,9 @@ internal sealed partial class ValueStore
     private readonly int LevelListSubstMask;
     private readonly int EvalConstMask;
     private readonly int IdentLevelListMask;
+#if !DIESIS_V5
     private readonly int EnvPushMask;
+#endif
 
     // ---- value storage ---------------------------------------------------
 
@@ -234,6 +241,23 @@ internal sealed partial class ValueStore
 
     private ValueSlot[] _valSlots;
     private int _valTableCount;
+#if DIESIS_V5
+    // All five value constructors insert at most one key per value id.
+    // Grow at the first count reaching 70%. At the final table size
+    // the node ceiling keeps the table at most half full.
+    private int _growValuesAt;
+
+    private void SetValueThreshold()
+        => _growValuesAt = (int)((7L * _valSlots.Length + 9) / 10);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void PublishValue(ref ValueSlot slot, uint hash, uint id)
+    {
+        slot.Hash = hash;
+        slot.Id = id;
+        if (++_valTableCount >= _growValuesAt) GrowValTable();
+    }
+#endif
 
     private Slot[] _envFrameSlots;
     private int _envFrameCount;
@@ -378,7 +402,12 @@ internal sealed partial class ValueStore
     private InferCheckOpenSlot[] _inferCheckOpenExactSlots;
     private int _inferCheckOpenExactCount;
 
+#if DIESIS_V5
+    private readonly TripleKeySlot[] _lambdaSlots;
+    private readonly MonoSlot[] _sortSlots;
+#else
     private readonly Key2ValSlot[] _envPushSlots;
+#endif
     private readonly Key2ValSlot[] _evalConstSlots;
     private readonly MonoSlot[] _identLevelListSlots;
     private readonly Key2ValSlot[] _lvlSubstSlots;
@@ -428,9 +457,15 @@ internal sealed partial class ValueStore
         LevelListSubstMask = (1 << (12 - s)) - 1;
         EvalConstMask = (1 << (12 - s)) - 1;
         IdentLevelListMask = (1 << (12 - s)) - 1;
-        EnvPushMask = (1 << (14 - s)) - 1;
 
+#if DIESIS_V5
+        // Graph builds already intern every push in the binding index.
+        _lambdaSlots = new TripleKeySlot[1 << (12 - s)];
+        _sortSlots = new MonoSlot[1 << (10 - s)];
+#else
+        EnvPushMask = (1 << (14 - s)) - 1;
         _envPushSlots = new Key2ValSlot[EnvPushMask + 1];
+#endif
         _evalConstSlots = new Key2ValSlot[EvalConstMask + 1];
         _identLevelListSlots = new MonoSlot[IdentLevelListMask + 1];
         _lvlSubstSlots = new Key2ValSlot[LevelSubstMask + 1];
@@ -470,6 +505,9 @@ internal sealed partial class ValueStore
         Subs = new LevelSubNode[512];
 
         _valSlots = new ValueSlot[cap * 2];
+#if DIESIS_V5
+        SetValueThreshold();
+#endif
         _envFrameSlots = new Slot[cap];
         _lvlListSlots = new Slot[2048];
         _subSlots = new Slot[1024];
@@ -565,6 +603,9 @@ internal sealed partial class ValueStore
             Nodes = new ValNode[2_048];
             Memos = new ValMemo[2_048];
             _valSlots = new ValueSlot[4_096];
+#if DIESIS_V5
+            SetValueThreshold();
+#endif
         }
         if (SpinePool.Length > trimCap * 2) { releasedBytes += (long)SpinePool.Length * 4; SpinePool = new uint[4_096]; }
         if (Envs.Length > trimCap)
@@ -696,9 +737,12 @@ internal sealed partial class ValueStore
         Array.Clear(_subSlots);
         Array.Clear(_canonLocalSlots);
         Array.Clear(_deepReads);
-        Array.Clear(_envPushSlots);
 #if DIESIS_V5
+        Array.Clear(_lambdaSlots);
+        Array.Clear(_sortSlots);
         Array.Clear(_agreements);
+#else
+        Array.Clear(_envPushSlots);
 #endif
         Array.Clear(_evalConstSlots);
         Array.Clear(_identLevelListSlots);
@@ -841,8 +885,28 @@ internal sealed partial class ValueStore
 #endif
     }
 
+#if DIESIS_V5
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public uint MkSort(LevelId level)
+    {
+        // Use the actual level id after substitution, never level equivalence.
+        uint key = (uint)level.Value;
+        ref MonoSlot slot = ref _sortSlots[key & (uint)(_sortSlots.Length - 1)];
+        if (slot.Epoch == _epoch && slot.Key == key) return slot.ValId;
+        return InternSort(key, ref slot);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint InternSort(uint key, ref MonoSlot slot)
+    {
+        uint value = InternSimple(ValKind.Sort, isOpen: false, key, 0, 0, 0);
+        slot = new MonoSlot { Epoch = _epoch, Key = key, ValId = value };
+        return value;
+    }
+#else
     public uint MkSort(LevelId level)
         => InternSimple(ValKind.Sort, isOpen: false, (uint)level.Value, 0, 0, 0);
+#endif
 
     public uint MkNatSmall(ulong n)
         => InternSimple(ValKind.LitNatSmall, isOpen: false, (uint)n, (uint)(n >> 32), 0, 0);
@@ -881,8 +945,10 @@ internal sealed partial class ValueStore
             ref ValueSlot s = ref _valSlots[slot];
             if (s.Id == 0)
             {
+#if !DIESIS_V5
                 if (!HasRoom(_valTableCount, _valSlots.Length))
                     throw StoreFull("value table", _valSlots.Length);
+#endif
                 uint id = AllocVal();
                 bool open = namesVariable || Envs[trimmedEnvId].IsOpen;
                 Nodes[id] = new ValNode
@@ -893,9 +959,13 @@ internal sealed partial class ValueStore
                     C = subId,
                 };
                 Memos[id] = default;
+#if DIESIS_V5
+                PublishValue(ref s, hash, id);
+#else
                 s.Hash = hash;
                 s.Id = id;
                 if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
+#endif
                 return id;
             }
             if (s.Hash == hash)
@@ -907,6 +977,27 @@ internal sealed partial class ValueStore
             slot = (slot + 1) & mask;
         }
     }
+
+#if DIESIS_V5
+    // The mask must describe the complete support of this lambda,
+    // including variables used only by its domain.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal uint RecentLambda(ExprId expr, uint sub, uint env, uint mask)
+    {
+        ref readonly TripleKeySlot slot = ref _lambdaSlots[(expr.Value + sub) & (uint)(_lambdaSlots.Length - 1)];
+        return slot.Epoch == _epoch && slot.ExprId == expr.Value && slot.SubId == sub
+            && (mask == 0 || EnvsAgreeOnSupport(env, slot.EnvId, mask)) ? slot.Val : 0;
+    }
+
+    internal uint RememberLambda(ExprId expr, uint sub, uint env, uint value)
+    {
+        _lambdaSlots[(expr.Value + sub) & (uint)(_lambdaSlots.Length - 1)] = new TripleKeySlot
+        {
+            Epoch = _epoch, ExprId = expr.Value, SubId = sub, EnvId = env, Val = value,
+        };
+        return value;
+    }
+#endif
 
     public uint MkForall(uint domValId, ExprId bodyExpr, uint trimmedBodyEnvId, uint subId, bool namesVariable)
     {
@@ -1021,8 +1112,10 @@ internal sealed partial class ValueStore
             ref ValueSlot s = ref _valSlots[slot];
             if (s.Id == 0)
             {
+#if !DIESIS_V5
                 if (!HasRoom(_valTableCount, _valSlots.Length))
                     throw StoreFull("value table", _valSlots.Length);
+#endif
                 bool open = Nodes[headValId].IsOpen || Nodes[arg0].IsOpen;
                 EnsureSpineCapacity(SpinePoolCount + 1);
                 uint id = AllocVal();
@@ -1037,9 +1130,13 @@ internal sealed partial class ValueStore
                     C = 1u,
                 };
                 Memos[id] = default;
+#if DIESIS_V5
+                PublishValue(ref s, hash, id);
+#else
                 s.Hash = hash;
                 s.Id = id;
                 if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
+#endif
                 return id;
             }
 
@@ -1093,8 +1190,10 @@ internal sealed partial class ValueStore
             ref ValueSlot s = ref _valSlots[slot];
             if (s.Id == 0)
             {
+#if !DIESIS_V5
                 if (!HasRoom(_valTableCount, _valSlots.Length))
                     throw StoreFull("value table", _valSlots.Length);
+#endif
                 bool open = Nodes[headValId].IsOpen || Nodes[arg0].IsOpen || Nodes[arg1].IsOpen;
                 EnsureSpineCapacity(SpinePoolCount + 2);
                 uint id = AllocVal();
@@ -1110,9 +1209,13 @@ internal sealed partial class ValueStore
                     C = 2u,
                 };
                 Memos[id] = default;
+#if DIESIS_V5
+                PublishValue(ref s, hash, id);
+#else
                 s.Hash = hash;
                 s.Id = id;
                 if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
+#endif
                 return id;
             }
 
@@ -1213,12 +1316,18 @@ internal sealed partial class ValueStore
             ref ValueSlot s = ref _valSlots[slot];
             if (s.Id == 0)
             {
+#if !DIESIS_V5
                 if (!HasRoom(_valTableCount, _valSlots.Length))
                     throw StoreFull("value table", _valSlots.Length);
+#endif
                 bool open = Nodes[headValId].IsOpen;
                 for (int i = 0; !open && i < args.Length; i++)
                     open = Nodes[args[i]].IsOpen;
+#if DIESIS_V5
+                EnsureSpineCapacity((long)SpinePoolCount + args.Length);
+#else
                 EnsureSpineCapacity(SpinePoolCount + args.Length);
+#endif
                 uint id = AllocVal();
                 int start = AllocSpine(args);
                 Nodes[id] = new ValNode
@@ -1229,9 +1338,13 @@ internal sealed partial class ValueStore
                     C = (uint)args.Length,
                 };
                 Memos[id] = default;
+#if DIESIS_V5
+                PublishValue(ref s, hash, id);
+#else
                 s.Hash = hash;
                 s.Id = id;
                 if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
+#endif
                 return id;
             }
 
@@ -1272,8 +1385,10 @@ internal sealed partial class ValueStore
             ref ValueSlot s = ref _valSlots[slot];
             if (s.Id == 0)
             {
+#if !DIESIS_V5
                 if (!HasRoom(_valTableCount, _valSlots.Length))
                     throw StoreFull("value table", _valSlots.Length);
+#endif
                 uint id = AllocVal();
                 Nodes[id] = new ValNode
                 {
@@ -1290,9 +1405,13 @@ internal sealed partial class ValueStore
 #else
                 Memos[id] = default;
 #endif
+#if DIESIS_V5
+                PublishValue(ref s, hash, id);
+#else
                 s.Hash = hash;
                 s.Id = id;
                 if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
+#endif
                 return id;
             }
 
@@ -1318,6 +1437,9 @@ internal sealed partial class ValueStore
     private uint AllocVal()
     {
         int id = ValueCount;
+#if DIESIS_V5
+        if (id >= _maxValues || id >= Nodes.Length) GrowNodes(id);
+#else
         if (id >= _maxValues)
             throw StoreFull("nodes", _maxValues);
         if (id >= Nodes.Length)
@@ -1326,18 +1448,41 @@ internal sealed partial class ValueStore
             Array.Resize(ref Nodes, next);
             Array.Resize(ref Memos, next);
         }
+#endif
         ValueCount = id + 1;
         return (uint)id;
     }
+
+#if DIESIS_V5
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GrowNodes(int id)
+    {
+        if (id >= _maxValues) throw StoreFull("nodes", _maxValues);
+        int next = Math.Min(_maxValues, NextPoolCapacity(Nodes.Length, id + 1));
+        Array.Resize(ref Nodes, next);
+        Array.Resize(ref Memos, next);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GrowSpine(long required)
+    {
+        if (required > Array.MaxLength) throw StoreFull("spine pool", Array.MaxLength);
+        Array.Resize(ref SpinePool, NextPoolCapacity(SpinePool.Length, (int)required));
+    }
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void EnsureSpineCapacity(long required)
     {
         if (required > SpinePool.Length)
         {
+#if DIESIS_V5
+            GrowSpine(required);
+#else
             if (required > Array.MaxLength)
                 throw StoreFull("spine pool", Array.MaxLength);
             Array.Resize(ref SpinePool, NextPoolCapacity(SpinePool.Length, (int)required));
+#endif
         }
     }
 
@@ -1345,7 +1490,10 @@ internal sealed partial class ValueStore
     private int AllocSpine(ReadOnlySpan<uint> args)
     {
         int start = SpinePoolCount;
+        // The caller reserved this slice before allocating its value id.
+#if !DIESIS_V5
         EnsureSpineCapacity((long)start + args.Length);
+#endif
         args.CopyTo(SpinePool.AsSpan(start, args.Length));
         SpinePoolCount = start + args.Length;
         return start;
@@ -1365,6 +1513,9 @@ internal sealed partial class ValueStore
             next[j] = old[i];
         }
         _valSlots = next;
+#if DIESIS_V5
+        SetValueThreshold();
+#endif
     }
 
     // ---- canonical locals ------------------------------------------------
@@ -1465,10 +1616,80 @@ internal sealed partial class ValueStore
 #endif
     }
 
+#if DIESIS_V5
+    // The live frames occupy EnvPool[..EnvPoolCount]. Prepare a candidate
+    // in the unused tail and publish those words only on an exact miss.
+    // Neither path can reenter the store between staging and interning.
+    // EmptyEnv asks the caller to use its normal materializer, including
+    // for a full pool where a hit must not trigger growth.
+    internal uint TryRegisterFrame(ReadOnlySpan<uint> registers, uint reads)
+    {
+        int length = registers.Length;
+        if ((uint)(length - 1) >= 32 || length > EnvPool.Length - EnvPoolCount) return EmptyEnv;
+        Span<uint> slots = EnvPool.AsSpan(EnvPoolCount, length);
+        var key = new FrameKey(length);
+        for (int i = 0; i < length; i++, reads >>= 1)
+        {
+            uint value = (reads & 1) != 0 ? registers[length - 1 - i] : DummyVal;
+            slots[i] = value;
+            key.Add(value);
+        }
+        return InternFrame(slots, key, staged: true);
+    }
+
+    // An initial chain of pushes can end in a dense frame. Leave sparse
+    // tails and missing bindings to the usual checked traversal.
+    internal uint TryProjectFrame(uint env, int length, uint reads)
+    {
+        if ((uint)(length - 1) >= 32 || length > EnvPool.Length - EnvPoolCount) return EmptyEnv;
+        Span<uint> slots = EnvPool.AsSpan(EnvPoolCount, length);
+        var key = new FrameKey(length);
+        for (int i = 0; i < length; i++, reads >>= 1)
+        {
+            ref readonly EnvNode node = ref Envs[env];
+            if (node.IsFrame)
+            {
+                if (node.IsSparse || length - i > node.B) return EmptyEnv;
+                int start = (int)node.A - i;
+                for (; i < length; i++, reads >>= 1)
+                {
+                    uint v = (reads & 1) != 0 ? EnvPool[start + i] : DummyVal;
+                    slots[i] = v;
+                    key.Add(v);
+                }
+                break;
+            }
+            uint value = (reads & 1) != 0 ? node.B : DummyVal;
+            slots[i] = value;
+            key.Add(value);
+            env = node.A;
+        }
+        return InternFrame(slots, key, staged: true);
+    }
+#endif
+
     public uint EnvFrame(ReadOnlySpan<uint> slots)
     {
         if (slots.Length == 0) return EmptyEnv;
 
+#if DIESIS_V5
+        var key = new FrameKey(slots.Length);
+        foreach (uint value in slots) key.Add(value);
+        return InternFrame(slots, key, staged: false);
+    }
+
+    // Projecting an environment already touches every output word.
+    // Accumulate the same key there as for ordinary dense frames.
+    private struct FrameKey(int length)
+    {
+        internal uint Hash = unchecked((uint)length * 0x9E3779B1u);
+        internal void Add(uint value) => Hash = unchecked((Hash ^ value) * 0x85EBCA77u);
+    }
+
+    private uint InternFrame(ReadOnlySpan<uint> slots, FrameKey key, bool staged)
+    {
+        uint hash = Mix(key.Hash);
+#else
         uint h;
         bool open = false;
         unchecked
@@ -1482,7 +1703,7 @@ internal sealed partial class ValueStore
             }
         }
         uint hash = Mix(h);
-
+#endif
         uint mask = (uint)_envFrameSlots.Length - 1;
         uint slot = hash & mask;
         uint epoch = _epoch;
@@ -1494,7 +1715,18 @@ internal sealed partial class ValueStore
             {
                 if (!HasRoom(_envFrameCount, _envFrameSlots.Length))
                     throw StoreFull("environment frame table", _envFrameSlots.Length);
+#if DIESIS_V5
+                // A hit already carries its openness. Only retained slots
+                // can make a new frame open.
+                bool open = false;
+                for (int i = 0; i < slots.Length && !open; i++)
+                    open = Nodes[slots[i]].IsOpen;
+                int start = EnvPoolCount;
+                if (staged) EnvPoolCount += slots.Length;
+                else start = AllocEnvPool(slots);
+#else
                 int start = AllocEnvPool(slots);
+#endif
                 uint id = AllocEnv();
                 Envs[id] = new EnvNode
                 {
@@ -1532,6 +1764,9 @@ internal sealed partial class ValueStore
     {
         int pairCount = pairs.Length >> 1;
         if (pairCount == 0) return EmptyEnv;
+#if DIESIS_V5
+        uint support = 0;
+#endif
 
         uint h;
         bool open = false;
@@ -1541,6 +1776,9 @@ internal sealed partial class ValueStore
             for (int i = 0; i < pairs.Length; i += 2)
             {
                 uint idx = pairs[i];
+#if DIESIS_V5
+                if (idx < EnvNode.SparseWidth) support |= 1u << (int)idx;
+#endif
                 uint v = pairs[i + 1];
                 h = (h ^ idx) * 0x85EBCA77u;
                 h = (h ^ v) * 0xC2B2AE3Du;
@@ -1564,7 +1802,12 @@ internal sealed partial class ValueStore
                 uint id = AllocEnv();
                 Envs[id] = new EnvNode
                 {
+#if DIESIS_V5
+                    Meta = EnvNode.FrameBit | EnvNode.SparseBit | (open ? EnvNode.OpenBit : 0u)
+                        | (support << EnvNode.SparseShift),
+#else
                     Meta = EnvNode.FrameBit | EnvNode.SparseBit | (open ? EnvNode.OpenBit : 0u),
+#endif
                     A = (uint)start,
                     B = (uint)pairCount,
                 };
@@ -1592,6 +1835,19 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryLookupSparseFrame(in EnvNode n, uint bvarIdx, out uint val)
     {
+#if DIESIS_V5
+        // Pairs are sorted by index. Count the lower occupied positions
+        // to locate the value, even when the frame also has wide entries.
+        if (bvarIdx < EnvNode.SparseWidth)
+        {
+            uint support = n.Meta >> EnvNode.SparseShift;
+            uint bit = 1u << (int)bvarIdx;
+            if ((support & bit) == 0) { val = 0; return false; }
+            int rank = BitOperations.PopCount(support & (bit - 1));
+            val = EnvPool[(int)n.A + 2 * rank + 1];
+            return true;
+        }
+#endif
         int start = (int)n.A;
         int count = (int)n.B;
         if (count <= 8)
@@ -1619,9 +1875,54 @@ internal sealed partial class ValueStore
         return false;
     }
 
+#if DIESIS_V5
+    // Capture selection and ordinary evaluation read the same immutable
+    // bindings. For index < capacity, adding the index modulo capacity
+    // gives each index a different slot for a fixed environment. Checking
+    // the stored environment therefore verifies the whole key. Only pushes
+    // use the table, so environment zero (the empty frame) means vacant.
+    private readonly ulong[] _bindingReads = new ulong[1024];
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint ReadBinding(uint env, uint index, uint parent, bool required)
+    {
+        ref ulong slot = ref _bindingReads[(env * 31 + index) & (_bindingReads.Length - 1)];
+        if ((uint)(slot >> 32) == env) return (uint)slot;
+        return FillBinding(ref slot, env, parent, index - 1, required);
+    }
+
+    // DummyVal (zero) is a real binding. A failed capture lookup must
+    // remain distinct and cannot supply a value for later evaluation.
+    private const uint MissingBinding = uint.MaxValue;
+
+    private uint FillBinding(ref ulong slot, uint env, uint parent, uint index, bool required)
+    {
+        uint value;
+        if (required) value = FollowEnv(parent, index);
+        else if (!TryFollowEnv(parent, index, out value)) return MissingBinding;
+        slot = ((ulong)env << 32) | value;
+        return value;
+    }
+#endif
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryEnvLookup(uint envId, uint bvarIdx, out uint val)
     {
+#if DIESIS_V5
+        ref readonly EnvNode n = ref Envs[envId];
+        if (!n.IsFrame && bvarIdx < _bindingReads.Length)
+        {
+            val = bvarIdx == 0 ? n.B : ReadBinding(envId, bvarIdx, n.A, required: false);
+            if (val != MissingBinding) return true;
+            val = 0;
+            return false;
+        }
+        return TryFollowEnv(envId, bvarIdx, out val);
+    }
+
+    private bool TryFollowEnv(uint envId, uint bvarIdx, out uint val)
+    {
+#endif
         uint cur = envId;
         while (true)
         {
@@ -1653,7 +1954,8 @@ internal sealed partial class ValueStore
         if (!current.IsFrame)
         {
             if (bvarIdx == 0) return current.B;
-            if (bvarIdx == 1) return FollowEnv(current.A, 0);
+            if (bvarIdx < _bindingReads.Length)
+                return ReadBinding(envId, bvarIdx, current.A, required: true);
             return LookupDeep(envId, bvarIdx);
         }
         if (!current.IsSparse && bvarIdx < current.B)

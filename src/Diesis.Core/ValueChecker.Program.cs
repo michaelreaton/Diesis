@@ -112,6 +112,14 @@ internal sealed partial class ValueChecker
     {
         // Intern a complete environment so the normal closure graph can
         // share the body, even after the stack arguments have gone away.
+#if DIESIS_V5
+        uint frame = _store.TryRegisterFrame(args[..code.Count], code.Reads);
+        return frame != ValueStore.EmptyEnv ? frame : BindCallSlow(code, args);
+    }
+
+    private uint BindCallSlow(CallCode code, ReadOnlySpan<uint> args)
+    {
+#endif
         Span<uint> frame = stackalloc uint[code.Count];
         for (int i = 0; i < frame.Length; i++)
             frame[i] = ((code.Reads >> i) & 1) != 0 ? args[frame.Length - 1 - i] : ValueStore.DummyVal;

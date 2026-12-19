@@ -895,7 +895,13 @@ public sealed partial class TypeChecker
         // written. Every other type must begin with the same parameters up to definitional
         // equality and weak head normal form, and every constructor with the same parameters
         // as written.
-        EnsureSort(members[0].Type);
+#if DIESIS_V5
+        var memberTypes = new ExprId[members.Length];
+        for (int i = 0; i < members.Length; i++) memberTypes[i] = members[i].Type;
+        bool memberTypesChecked = ValueKernelChecksTypes(memberTypes, levelParams);
+        if (!memberTypesChecked)
+#endif
+            EnsureSort(members[0].Type);
         (List<Binder> sharedParams, ExprId afterParams) = OpenFirstTypeParameters(members[0].Type, nParams);
 
         var context = new FamilyContext(declared, sharedParams);
@@ -905,7 +911,10 @@ public sealed partial class TypeChecker
             InductiveDecl member = members[i];
             if (i > 0)
             {
-                EnsureSort(member.Type);
+#if DIESIS_V5
+                if (!memberTypesChecked)
+#endif
+                    EnsureSort(member.Type);
                 afterParams = InstantiateTypeParameters(member.Type, sharedParams);
             }
 
@@ -921,11 +930,20 @@ public sealed partial class TypeChecker
             Admit(new ConstantInfo(ConstantKind.Inductive, member.Name, levelParams,
                 member.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, member.Type)));
 
+#if DIESIS_V5
+        var ctorTypes = new List<ExprId>();
+        foreach (InductiveDecl member in members)
+            foreach (ConstructorDecl ctor in member.Ctors) ctorTypes.Add(ctor.Type);
+        bool ctorTypesChecked = ValueKernelChecksTypes(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(ctorTypes), levelParams);
+#endif
         for (int i = 0; i < members.Length; i++)
         {
             foreach (ConstructorDecl ctor in members[i].Ctors)
             {
-                EnsureSort(ctor.Type);
+#if DIESIS_V5
+                if (!ctorTypesChecked)
+#endif
+                    EnsureSort(ctor.Type);
                 ExprId body = InstantiateSharedParameters(ctor.Type, sharedParams,
                     "a constructor does not begin with the family's parameters");
                 family[i].Constructors.Add(new FamilyConstructor(ctor.Name, ctor.Type,
@@ -1128,7 +1146,11 @@ public sealed partial class TypeChecker
             telescope.AddRange(indices);
             telescope.Add(major);
             ExprId recType = MkForall(InferImplicit(telescope), recResult);
-            EnsureSort(recType);
+#if DIESIS_V5
+            if (IsReservedName(allRecursorNames[i]) || Array.Exists(members, m => IsReservedName(m.Name))
+                || !ValueKernelChecksTypes([recType], recLevels))
+#endif
+                EnsureSort(recType);
 
             if (!member.IsAuxiliary)
             {
@@ -1314,6 +1336,122 @@ public sealed partial class TypeChecker
         return false;
     }
 
+#if DIESIS_V5
+    /// <summary>Whether any constructor of a declared type mentions it inside another inductive.</summary>
+    /// <remarks>
+    /// The same occurrences as <see cref="IsNestedOccurrence"/> finds, each subterm visited
+    /// once. A term that does not mention the declared type has none inside it. An application
+    /// is taken with its whole spine: a prefix of it has the same head and parameters.
+    /// </remarks>
+    private bool HasNestedOccurrence(InductiveDecl decl)
+    {
+        var declared = new Dictionary<int, int> { [decl.Name.Value] = 0 };
+        var mentions = new Dictionary<uint, bool>();
+        var seen = new HashSet<uint>();
+        var stack = new Stack<ExprId>();
+        var args = new List<ExprId>();
+        foreach (ConstructorDecl ctor in decl.Ctors) stack.Push(ctor.Type);
+
+        while (stack.Count > 0)
+        {
+            ExprId e = stack.Pop();
+            if (!seen.Add(e.Value) || !MentionsAny(declared, e, mentions)) continue;
+            if (_a.Kind(e) != ExprKind.App)
+            {
+                PushChildren(stack, e);
+                continue;
+            }
+
+            args.Clear();
+            ExprId head = e;
+            while (_a.Kind(head) == ExprKind.App)
+            {
+                args.Add(_a.AppArg(head));
+                head = _a.AppFn(head);
+            }
+            args.Reverse();
+
+            if (_a.Kind(head) == ExprKind.Const)
+            {
+                NameId name = _a.ConstName(head);
+                if (!declared.ContainsKey(name.Value)
+                    && _inductives.TryGetValue(name.Value, out InductiveMeta? meta)
+                    && args.Count >= meta.NumParams
+                    && _a.ConstLevels(head).Length == meta.LevelParams.Length)
+                {
+                    for (int i = 0; i < meta.NumParams; i++)
+                        if (MentionsAny(declared, args[i], mentions)) return true;
+                }
+            }
+
+            for (int i = args.Count - 1; i >= 0; i--) stack.Push(args[i]);
+            stack.Push(head);
+        }
+
+        return false;
+    }
+
+    /// <summary>What <see cref="OccursAny"/> answers, remembered for every subterm it visits.</summary>
+    private bool MentionsAny(Dictionary<int, int> members, ExprId root, Dictionary<uint, bool> memo)
+    {
+        if (memo.TryGetValue(root.Value, out bool known)) return known;
+        var stack = new Stack<(ExprId Term, bool Expanded)>();
+        stack.Push((root, false));
+        while (stack.Count > 0)
+        {
+            (ExprId e, bool expanded) = stack.Pop();
+            if (!expanded && memo.ContainsKey(e.Value)) continue;
+            switch (_a.Kind(e))
+            {
+                case ExprKind.Const:
+                    memo[e.Value] = members.ContainsKey(_a.ConstName(e).Value);
+                    break;
+                case ExprKind.App:
+                    if (expanded) memo[e.Value] = memo[_a.AppFn(e).Value] || memo[_a.AppArg(e).Value];
+                    else
+                    {
+                        stack.Push((e, true));
+                        stack.Push((_a.AppFn(e), false));
+                        stack.Push((_a.AppArg(e), false));
+                    }
+                    break;
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    if (expanded) memo[e.Value] = memo[_a.BindingDomain(e).Value] || memo[_a.BindingBody(e).Value];
+                    else
+                    {
+                        stack.Push((e, true));
+                        stack.Push((_a.BindingDomain(e), false));
+                        stack.Push((_a.BindingBody(e), false));
+                    }
+                    break;
+                case ExprKind.LetE:
+                    if (expanded)
+                        memo[e.Value] = memo[_a.LetType(e).Value] || memo[_a.LetValue(e).Value] || memo[_a.LetBody(e).Value];
+                    else
+                    {
+                        stack.Push((e, true));
+                        stack.Push((_a.LetType(e), false));
+                        stack.Push((_a.LetValue(e), false));
+                        stack.Push((_a.LetBody(e), false));
+                    }
+                    break;
+                case ExprKind.Proj:
+                    if (expanded) memo[e.Value] = memo[_a.ProjExpr(e).Value];
+                    else
+                    {
+                        stack.Push((e, true));
+                        stack.Push((_a.ProjExpr(e), false));
+                    }
+                    break;
+                default:
+                    memo[e.Value] = false;
+                    break;
+            }
+        }
+        return memo[root.Value];
+    }
+#else
     /// <summary>Whether any constructor of a declared type mentions it inside another inductive.</summary>
     private bool HasNestedOccurrence(InductiveDecl decl)
     {
@@ -1332,6 +1470,7 @@ public sealed partial class TypeChecker
 
         return false;
     }
+#endif
 
     /// <summary>Pushes a term's children so that they are visited left to right.</summary>
     private void PushChildren(Stack<ExprId> stack, ExprId e)
@@ -1523,6 +1662,61 @@ public sealed partial class TypeChecker
         return MkForall(Consumed(ys), Apply(Apply(motive, indices), [applied]));
     }
 
+#if DIESIS_V5
+    /// <summary>
+    /// Whether the value kernel found each closed term to be a type, drawing on this
+    /// declaration's steps. On false the caller makes its own checks, which then decide.
+    /// </summary>
+    private bool ValueKernelChecksTypes(ReadOnlySpan<ExprId> types, NameId[] levelParams, LevelId[]?[]? binderLevels = null)
+    {
+        // A finite traversal budget spans all phases of admission. Keep
+        // its single counter in the term checker throughout the declaration.
+        if (!UseValueChecker || _isFork || !RollbackScratchPerDeclaration
+            || MaxTraverseStepsPerDeclaration != NoLimit) return false;
+        foreach (ExprId type in types)
+            if (_a.HasFVar(type) || _a.LooseBVars(type) != 0) return false;
+
+        ValueChecker vc = GetValueChecker();
+        long prevFuel = vc.FuelBurned;
+        long prevPi = vc.ProofIrrelevanceChecks;
+        long prevShc = vc.SameHeadArgumentChecks;
+        long prevShe = vc.SameHeadArgumentsEqual;
+        long prevSha = vc.SameHeadArgumentsAbandoned;
+        long prevPnc = vc.ProofArgumentsNotCompared;
+        ValueCheckerDirectCalls++;
+        _threadValueCheckerOps++;
+        try
+        {
+            vc.CheckClosedTypes(types, binderLevels, levelParams,
+                order: _env.NextOrder,
+                builtinsMask: BuiltinsMaskAsOf(int.MaxValue),
+                checkState: _checkState,
+                readableState: _readableState,
+                cancellation: _cancellation,
+                resourceBudget: _resourceBudget,
+                nat: _nat,
+                str: _str,
+                natName: NatName,
+                stringName: StringName,
+                ref _fuel);
+            return true;
+        }
+        catch (TypeCheckException)
+        {
+            return false;
+        }
+        finally
+        {
+            FuelBurned += vc.FuelBurned - prevFuel;
+            ProofIrrelevanceChecks += vc.ProofIrrelevanceChecks - prevPi;
+            SameHeadArgumentChecks += vc.SameHeadArgumentChecks - prevShc;
+            SameHeadArgumentsEqual += vc.SameHeadArgumentsEqual - prevShe;
+            SameHeadArgumentsAbandoned += vc.SameHeadArgumentsAbandoned - prevSha;
+            ProofArgumentsNotCompared += vc.ProofArgumentsNotCompared - prevPnc;
+        }
+    }
+
+#endif
     private RecursorMeta AddInductiveSingle(InductiveDecl decl, NameId recursorName)
     {
         ArgumentNullException.ThrowIfNull(decl);
@@ -1548,7 +1742,10 @@ public sealed partial class TypeChecker
 
         // The type former must be a type: its parameters written out, then exactly the indices
         // it claims and a universe, each found after weak head normalisation.
-        EnsureSort(decl.Type);
+#if DIESIS_V5
+        if (!ValueKernelChecksTypes([decl.Type], decl.LevelParams))
+#endif
+            EnsureSort(decl.Type);
         (List<Binder> paramBinders, ExprId afterParams) = OpenFirstTypeParameters(decl.Type, nParams);
         (List<Binder> indexBinders, LevelId indLevel) = OpenIndicesAndSort(afterParams, decl.NumIndices);
 
@@ -1575,14 +1772,26 @@ public sealed partial class TypeChecker
         var parameters = new ExprId[nParams];
         for (int i = 0; i < nParams; i++) parameters[nParams - 1 - i] = paramBinders[i].FVar;
 
+#if DIESIS_V5
+        var ctorTypes = new ExprId[decl.Ctors.Length];
+        for (int ci = 0; ci < ctorTypes.Length; ci++) ctorTypes[ci] = decl.Ctors[ci].Type;
+        var ctorLevels = new LevelId[]?[ctorTypes.Length];
+        bool ctorTypesChecked = ValueKernelChecksTypes(ctorTypes, decl.LevelParams, ctorLevels);
+#endif
         for (uint ci = 0; ci < decl.Ctors.Length; ci++)
         {
             ConstructorDecl ctor = decl.Ctors[ci];
-            EnsureSort(ctor.Type);
+#if DIESIS_V5
+            if (!ctorTypesChecked)
+#endif
+                EnsureSort(ctor.Type);
 
             // Replace the constructor's own parameter binders with the inductive's, so that
             // everything downstream speaks about the same parameters.
             ExprId body = ctor.Type;
+#if DIESIS_V5
+            bool sameParameterDomains = true;
+#endif
             for (int i = 0; i < nParams; i++)
             {
                 if (_a.Kind(body) != ExprKind.ForallE)
@@ -1590,6 +1799,9 @@ public sealed partial class TypeChecker
                         $"constructor has fewer than {nParams} parameter binders");
 
                 ExprId domain = Subst.Instantiate(_a, _a.BindingDomain(body), parameters.AsSpan(nParams - i));
+#if DIESIS_V5
+                sameParameterDomains &= domain == paramBinders[i].Domain;
+#endif
                 if (!IsDefEq(domain, paramBinders[i].Domain))
                     throw new InductiveException(InductiveErrorCode.ParameterMismatch,
                         $"parameter {i} of the constructor does not match the inductive's");
@@ -1600,6 +1812,12 @@ public sealed partial class TypeChecker
             body = Subst.Instantiate(_a, body, parameters);
             (List<Binder> fields, ExprId conclusion) = OpenManifestTelescope(body);
             isRec |= MentionsDeclaredType(members, fields);
+#if DIESIS_V5
+            // After a nontrivial parameter conversion, check each field
+            // again in the new context. Conversion need not be transitive.
+            LevelId[]? fieldLevels = sameParameterDomains && ctorTypesChecked && ctorLevels[ci] is { } found
+                && found.Length == nParams + fields.Count ? found : null;
+#endif
 
             // Every field must respect strict positivity and the universe bound.
             var recursive = new List<int>();
@@ -1609,7 +1827,11 @@ public sealed partial class TypeChecker
 
                 if (!indIsProp)
                 {
+#if DIESIS_V5
+                    LevelId fieldLevel = fieldLevels is null ? EnsureSort(fieldType) : fieldLevels[nParams + fi];
+#else
                     LevelId fieldLevel = EnsureSort(fieldType);
+#endif
                     if (!_lv.Leq(fieldLevel, indLevel, _levelStep))
                         throw new InductiveException(InductiveErrorCode.UniverseTooLarge,
                             $"field {fi} of a constructor lives above the inductive's universe");
@@ -1718,7 +1940,11 @@ public sealed partial class TypeChecker
         // The generated type must itself be a type. A generation bug that produced garbage
         // would otherwise be admitted silently and only surface much later, in whatever
         // proof happened to use the eliminator.
-        EnsureSort(recType);
+#if DIESIS_V5
+        if (IsReservedName(decl.Name) || IsReservedName(recursorName)
+            || !ValueKernelChecksTypes([recType], recLevelParams))
+#endif
+            EnsureSort(recType);
 
         // The computation rules, as Lean states them, so that the ones an export states can be
         // compared with them. Reduction does not use these: it builds the same reduct itself.

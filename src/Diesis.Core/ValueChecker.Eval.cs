@@ -139,10 +139,17 @@ internal sealed partial class ValueChecker
     private uint TrimEnv(uint envId, ExprId expr)
     {
         if (envId == ValueStore.EmptyEnv) return ValueStore.EmptyEnv;
+#if DIESIS_V5
+        ref readonly Node syntax = ref _a[expr];
+        uint loose = syntax.LooseBVars;
+        if (loose == 0) return ValueStore.EmptyEnv;
+        uint support = _a.SupportAt(expr.Value, syntax.Flags);
+#else
         uint loose = _a.LooseBVars(expr);
         if (loose == 0) return ValueStore.EmptyEnv;
 
         uint support = _a.SupportMask(expr);
+#endif
         if ((support & ExprArena.SupportWideBit) != 0 || loose > 31)
             return TrimEnvWide(envId, expr, (int)loose, bitOffset: 0);
 
@@ -152,10 +159,17 @@ internal sealed partial class ValueChecker
     private uint TrimEnvForBinderBody(uint envId, ExprId bodyExpr)
     {
         if (envId == ValueStore.EmptyEnv) return ValueStore.EmptyEnv;
+#if DIESIS_V5
+        ref readonly Node syntax = ref _a[bodyExpr];
+        uint loose = syntax.LooseBVars;
+        if (loose <= 1) return ValueStore.EmptyEnv;
+        uint bodySupport = _a.SupportAt(bodyExpr.Value, syntax.Flags);
+#else
         uint loose = _a.LooseBVars(bodyExpr);
         if (loose <= 1) return ValueStore.EmptyEnv;
 
         uint bodySupport = _a.SupportMask(bodyExpr);
+#endif
         uint envSupport = ((bodySupport & ~ExprArena.SupportWideBit) >> 1) | (bodySupport & ExprArena.SupportWideBit);
         uint needed = loose - 1;
         if ((envSupport & ExprArena.SupportWideBit) != 0 || needed > 31)
@@ -164,8 +178,27 @@ internal sealed partial class ValueChecker
         return TrimEnvByMask(envId, (int)needed, envSupport);
     }
 
+#if DIESIS_V5
+    // For an exact narrow support the highest set bit fixes the length.
+    // Keep the existing representation rule used by both materializers.
+    private static bool DenseSupport(uint length, uint mask)
+        => length <= 8 || BitOperations.PopCount(mask) * 2 >= length;
+#endif
+
     private uint TrimEnvByMask(uint envId, int needed, uint mask)
     {
+#if DIESIS_V5
+        if (DenseSupport((uint)needed, mask))
+        {
+            uint frame = _store.TryProjectFrame(envId, needed, mask);
+            if (frame != ValueStore.EmptyEnv) return frame;
+        }
+        return TrimEnvByMaskSlow(envId, needed, mask);
+    }
+
+    private uint TrimEnvByMaskSlow(uint envId, int needed, uint mask)
+    {
+#endif
         Span<uint> slots = stackalloc uint[needed];
         int lastUsed = -1;
         int usedCount = 0;
@@ -380,13 +413,35 @@ internal sealed partial class ValueChecker
     {
         int n = revEnv.Length;
         if (n == 0) return ValueStore.EmptyEnv;
+#if DIESIS_V5
+        ref readonly Node syntax = ref _a[expr];
+        uint loose = syntax.LooseBVars;
+#else
         uint loose = _a.LooseBVars(expr);
+#endif
         if (loose == 0) return ValueStore.EmptyEnv;
         if (loose > (uint)n)
             throw new TypeCheckException($"Loose bound variable #{n} reached inference; the term is not closed.");
 
+#if DIESIS_V5
+        uint support = _a.SupportAt(expr.Value, syntax.Flags);
+#else
         uint support = _a.SupportMask(expr);
+#endif
         bool wide = (support & ExprArena.SupportWideBit) != 0 || loose > 31;
+#if DIESIS_V5
+        if (!wide && DenseSupport(loose, support))
+        {
+            uint frame = _store.TryRegisterFrame(revEnv[^(int)loose..], support);
+            if (frame != ValueStore.EmptyEnv) return frame;
+        }
+        return MaterializeRevEnvSlow(revEnv, expr, loose, support, wide);
+    }
+
+    private uint MaterializeRevEnvSlow(ReadOnlySpan<uint> revEnv, ExprId expr, uint loose, uint support, bool wide)
+    {
+        int n = revEnv.Length;
+#endif
         ulong[]? wideBits = wide ? GetWideSupport(expr) : null;
         int count = (int)loose;
         int usedCount = 0;
@@ -921,6 +976,22 @@ internal sealed partial class ValueChecker
 
             case ExprKind.Lam:
             {
+#if DIESIS_V5
+                // Agreement on every free variable gives the same trimmed
+                // frame. Compare the two source environments before building
+                // that frame again. This supplies only a value, never a type.
+                if ((node.Flags & ExprTraits.InlineSupportOverflow) == 0)
+                {
+                    uint sub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+                    uint mask = (uint)node.Flags >> 4;
+                    uint prior = _store.RecentLambda(expr, sub, envId, mask);
+                    if (prior != 0) return prior;
+                    uint frame = mask == 0 || envId == ValueStore.EmptyEnv ? ValueStore.EmptyEnv
+                        : TrimEnvByMask(envId, (int)node.LooseBVars, mask);
+                    uint val = _store.MkLam(expr, frame, sub, (node.Flags & NamesVariable) != 0);
+                    return _store.RememberLambda(expr, sub, envId, val);
+                }
+#endif
                 uint trimmed = TrimEnv(envId, expr);
                 uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
                 return _store.MkLam(expr, trimmed, effSub, (node.Flags & NamesVariable) != 0);

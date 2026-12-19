@@ -15,6 +15,122 @@ namespace Diesis.Tests;
 /// </summary>
 public sealed class ValueCheckerTests
 {
+#if DIESIS_V5
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void An_open_argument_with_a_shared_closed_prefix_keeps_its_own_head(bool reverse)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        void Axiom(string name, ExprId type) =>
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], type, null);
+        Axiom("A", f.Type0);
+        ExprId type = f.C("A");
+        Axiom("a", type);
+        Axiom("P", f.Arrow(type, f.Prop));
+        Axiom("Q", f.Arrow(type, f.Prop));
+        Axiom("keep", f.Arrow(type, f.Arrow(type, type)));
+        ExprId prefix = a.App(f.C("keep"), f.C("a"));
+        ExprId arg = a.App(prefix, a.BVar(0));
+        ExprId left = a.App(f.C(reverse ? "Q" : "P"), arg);
+        ExprId right = a.App(f.C(reverse ? "P" : "Q"), arg);
+        Axiom("take", f.Arrow(type, f.Arrow(left,
+            a.App(f.C(reverse ? "P" : "Q"), a.App(prefix, a.BVar(1))))));
+        ExprId Body(ExprId premise) => a.Lam(f.N("x"), type, a.Lam(f.N("h"), premise,
+            a.App(a.App(f.C("take"), a.BVar(1)), a.BVar(0))));
+        ExprId Goal(ExprId premise) => f.Arrow(type, f.Arrow(premise,
+            a.App(f.C(reverse ? "P" : "Q"), a.App(prefix, a.BVar(1)))));
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("good"), [], Goal(left), Body(left));
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N("bad"), [], Goal(right), Body(right)));
+    }
+#endif
+
+#if DIESIS_V5
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Growing_the_value_store_preserves_each_key_and_memo_through_reset(bool compact)
+    {
+        // Cross several table, node and spine growth boundaries. A reset
+        // reuses the same ids for different terms, including the sentinel's
+        // immediate successor. Session reset also trims the large arrays.
+        var store = new ValueStore();
+        for (int pass = 0; pass < 2; pass++)
+        {
+            uint head = store.MkConstMono(new NameId(pass + 1));
+            uint Make(int i)
+            {
+                uint value = store.MkNatSmall((ulong)(i + pass * 10_000));
+                return (i % 5) switch
+                {
+                    0 => store.MkApp1(head, value),
+                    1 => store.MkApp2(head, value, head),
+                    2 => store.MkApp(head, [head, value, head]),
+                    3 => store.MkLam(new ExprId(value), 0, 0, false),
+                    _ => store.GetOrCreateCanonicalLocal(value, head),
+                };
+            }
+
+            var ids = new uint[10_000];
+            for (int i = 0; i < ids.Length; i++)
+            {
+                uint id = ids[i] = Make(i);
+                Assert.Equal(0u, store.Memos[id].WhnfPlus1);
+                store.Memos[id].WhnfPlus1 = id + 1;
+            }
+            Assert.Equal(2 + ids.Length * 2, store.ValueCount);
+            for (int i = ids.Length - 1; i >= 0; i--)
+            {
+                uint id = Make(i);
+                Assert.Equal(ids[i], id);
+                Assert.Equal(id + 1, store.Memos[id].WhnfPlus1);
+            }
+            if (compact) store.ResetForCompaction();
+            else store.ResetSession(maxRetainedValues: 4096, compactNow: false);
+        }
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(2048)]
+    [InlineData(2869)]
+    public void At_the_value_limit_existing_keys_remain_usable(int limit)
+    {
+        var store = new ValueStore(maxValues: limit);
+        for (uint id = 1; id < limit; id++)
+            Assert.Equal(id, store.MkNatSmall(id));
+        Assert.Throws<BudgetExceededException>(() => store.MkNatSmall((uint)limit));
+        Assert.Equal(limit, store.ValueCount);
+        for (uint id = 1; id < limit; id++)
+            Assert.Equal(id, store.MkNatSmall(id));
+    }
+#endif
+
+#if DIESIS_V5
+    [Fact]
+    public void Sparse_rank_handles_holes_and_indices_outside_the_inline_mask()
+    {
+        var store = new ValueStore();
+        uint[] positions = [0, 2, 4, 9, 14, 20, 27, 28, 29, 31, 32, 63, 64, 65, 95];
+        var pairs = new List<uint>();
+        uint[] expected = new uint[96];
+        foreach (uint i in positions)
+        {
+            pairs.Add(i);
+            pairs.Add(expected[i] = store.MkConstMono(new NameId((int)i + 1)));
+        }
+        uint sparse = store.EnvFrameSparse(pairs.ToArray());
+        for (uint i = 0; i < expected.Length; i++)
+        {
+            Assert.Equal(expected[i] != 0, store.TryEnvLookup(sparse, i, out uint value));
+            Assert.Equal(expected[i], value);
+        }
+    }
+
+#endif
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();
@@ -38,6 +154,90 @@ public sealed class ValueCheckerTests
     }
 
 #if DIESIS_V5
+    [Theory]
+    [InlineData(1u)]
+    [InlineData(10u)]
+    [InlineData(11u)]
+    [InlineData(32u)]
+    [InlineData(64u)]
+    public void Lambda_reuse_checks_both_the_domain_and_distant_body_capture(uint distance)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Q"), [], f.Prop, null);
+        ExprId p = f.C("P"), q = f.C("Q");
+        var vc = new ValueChecker(f.Tc, f.Env, a, f.Levels);
+        // The nearest binding occurs only in the domain. In the body
+        // the lambda binder shifts the more distant binding by one.
+        ExprId shared = a.Lam(f.N("x"), a.BVar(0), a.BVar(distance + 1));
+        void Check(ExprId domain, ExprId body)
+        {
+            ExprId value = a.Let(f.N("near"), f.Prop, domain, shared);
+            for (uint i = 1; i < distance; i++)
+                value = a.Let(f.N("unused"), f.Prop, p, value);
+            value = a.Let(f.N("far"), f.Prop, body, value);
+            long fuel = TypeChecker.NoLimit;
+            ExprId result = vc.DirectWhnf(value, int.MaxValue, 0, null, 0,
+                null, null, null, null, default, default, ref fuel);
+            Assert.Equal(a.Lam(f.N("x"), domain, body), result);
+        }
+
+        Check(p, p);
+        Check(p, p);
+        Check(p, q);
+        Check(q, q);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Recent_lambdas_require_exact_syntax_substitution_and_store_lifetime(bool compact)
+    {
+        var store = new ValueStore(cacheShift: 5);
+        var lambda = new ExprId(23);
+        uint a = store.MkSort(LevelArena.Zero);
+        uint b = store.MkSort(new LevelId(1));
+        uint frame = store.EnvFrame([a, ValueStore.DummyVal, b]);
+        uint value = store.MkLam(lambda, frame, 1, namesVariable: false);
+        store.RememberLambda(lambda, 1, frame, value);
+        uint other = store.EnvPush(store.EnvFrame([b, b]), a);
+        Assert.Equal(value, store.RecentLambda(lambda, 1, other, 0b101));
+        // The compact table places these distinct keys in the same slot.
+        Assert.Equal(0u, store.RecentLambda(new ExprId(lambda.Value + 128), 1, frame, 0b101));
+        Assert.Equal(0u, store.RecentLambda(lambda, 129, frame, 0b101));
+        Assert.Equal(0u, store.RecentLambda(lambda, 1, store.EnvFrameSparse([0, a]), 0b101));
+        Assert.Equal(0u, store.RecentLambda(lambda, 1, store.EnvFrame([a, b, a]), 0b101));
+        store.NextDeclaration();
+        Assert.Equal(value, store.RecentLambda(lambda, 1, frame, 0b101));
+        if (compact) store.ResetForCompaction();
+        else store.ResetSession();
+        Assert.Equal(0u, store.RecentLambda(lambda, 1, frame, 0b101));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Sort_values_survive_slot_collisions_but_expire_at_reset(bool compact)
+    {
+        var store = new ValueStore(cacheShift: 5);
+        var collision = new LevelId(32);
+        uint prop = store.MkSort(LevelArena.Zero);
+        uint other = store.MkSort(collision);
+        Assert.NotEqual(prop, other);
+        Assert.Equal(prop, store.MkSort(LevelArena.Zero));
+        Assert.Equal(other, store.MkSort(collision));
+        if (compact) store.ResetForCompaction();
+        else store.ResetSession();
+        store.MkNatSmall(0);
+        uint occupied = store.MkNatSmall(1);
+        Assert.Equal(other, occupied);
+        uint fresh = store.MkSort(collision);
+        Assert.NotEqual(occupied, fresh);
+        Assert.Equal(ValKind.Sort, store.Kind(fresh));
+        Assert.Equal((uint)collision.Value, store.Nodes[fresh].A);
+    }
+
     [Theory]
     [InlineData(2)]
     [InlineData(3)]
@@ -573,6 +773,113 @@ public sealed class ValueCheckerTests
         Assert.True(vc.ConstStaticallyNotProof(name, arity));
         Assert.False(vc.ConstStaticallyNotProof(name, arity + 1));
     }
+
+#if DIESIS_V5
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Captured_and_required_bindings_reset_even_without_a_closure(bool compact)
+    {
+        var store = new ValueStore();
+        uint Build(bool reverse)
+        {
+            uint a = store.MkConst(new NameId(1), ValueStore.EmptyLevelList);
+            uint b = store.MkConst(new NameId(2), ValueStore.EmptyLevelList);
+            uint frame = store.EnvFrame([reverse ? b : a, reverse ? a : b]);
+            return store.EnvPush(frame, ValueStore.DummyVal);
+        }
+
+        uint env = Build(false);
+        Assert.True(store.TryEnvLookup(env, 1, out uint first));
+        uint second = store.EnvLookup(env, 2);
+        Assert.NotEqual(first, second);
+        if (compact) store.ResetForCompaction();
+        else store.ResetSession();
+        Assert.Equal(env, Build(true));
+        Assert.Equal(second, store.EnvLookup(env, 1));
+        Assert.True(store.TryEnvLookup(env, 2, out uint other));
+        Assert.Equal(first, other);
+    }
+
+    [Fact]
+    public void A_cached_capture_cannot_type_a_distant_proof_in_the_same_scope()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        void Axiom(string name, ExprId type) =>
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], type, null);
+        Axiom("P", f.Prop);
+        Axiom("Q", f.Prop);
+        Axiom("p", f.C("P"));
+        Axiom("q", f.C("Q"));
+        Axiom("wrap", f.Arrow(f.C("P"), f.C("P")));
+        Axiom("pq", f.Arrow(f.C("P"), f.Arrow(f.C("Q"), f.C("P"))));
+        Axiom("pp", f.Arrow(f.C("P"), f.Arrow(f.C("P"), f.C("P"))));
+
+        ExprId Body(string head)
+        {
+            // Checking wrap #1 primes the capture slot. The index #1025
+            // selects that same slot modulo 1024 but has type Q.
+            ExprId left = a.App(f.C("wrap"), a.BVar(1));
+            ExprId term = a.App(a.App(f.C(head), left), a.BVar(1025));
+            for (int i = 0; i < 1025; i++)
+                term = a.Let(f.N("x"), f.C("P"), f.C("p"), term);
+            return a.Let(f.N("y"), f.C("Q"), f.C("q"), term);
+        }
+
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("good"), [], f.C("P"), Body("pq"));
+        var error = Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("bad"), [], f.C("P"), Body("pp")));
+        Assert.Contains("Argument 1 ", error.Message);
+    }
+
+    [Fact]
+    public void Capture_misses_in_a_sparse_frame_cannot_supply_dummy_bindings()
+    {
+        var store = new ValueStore();
+        uint x = store.MkSort(LevelArena.Zero);
+        uint tail = store.EnvFrameSparse([1u, ValueStore.DummyVal, 4u, x]);
+        uint env = store.EnvPush(tail, x);
+        Assert.True(store.TryEnvLookup(env, 2, out uint dummy));
+        Assert.Equal(ValueStore.DummyVal, dummy);
+        Assert.Equal(dummy, store.EnvLookup(env, 2));
+        Assert.False(store.TryEnvLookup(env, 3, out uint missing));
+        Assert.Equal(0u, missing);
+        var error = Assert.Throws<TypeCheckException>(() => store.EnvLookup(env, 3));
+        Assert.Contains("variable #2 ", error.Message);
+        Assert.False(store.TryEnvLookup(env, 3, out _));
+        Assert.Equal(x, store.EnvLookup(env, 5));
+        Assert.True(store.TryEnvLookup(env, 5, out uint found));
+        Assert.Equal(x, found);
+    }
+
+    [Fact]
+    public void Capture_and_evaluation_probes_separate_colliding_indices_and_environments()
+    {
+        var store = new ValueStore();
+        uint a = store.MkConst(new NameId(1), ValueStore.EmptyLevelList);
+        uint b = store.MkConst(new NameId(2), ValueStore.EmptyLevelList);
+        uint frame = store.EnvFrameSparse([0u, a, 1022u, b, 1023u, a, 1024u, b]);
+        uint first = store.EnvPush(frame, a);
+        uint next = store.EnvPush(first, b);
+
+        Assert.True(store.TryEnvLookup(first, 1, out uint captured));
+        Assert.Equal(a, captured);
+        Assert.Equal(b, store.EnvLookup(first, 1025));
+        Assert.Equal(a, store.EnvLookup(first, 1));
+        Assert.True(store.TryEnvLookup(first, 1025, out uint far));
+        Assert.Equal(b, far);
+        Assert.Equal(a, store.EnvLookup(first, 1024));
+
+        // (first, 1023) and (first + 1, 992) select the same slot.
+        Assert.Equal(first + 1, next);
+        Assert.Equal(b, store.EnvLookup(first, 1023));
+        Assert.False(store.TryEnvLookup(next, 992, out _));
+        Assert.Throws<TypeCheckException>(() => store.EnvLookup(next, 992));
+        Assert.True(store.TryEnvLookup(first, 1023, out uint near));
+        Assert.Equal(b, near);
+    }
+#endif
 
     [Fact]
     public void Colliding_deep_reads_compare_both_the_frame_and_the_index()
@@ -2651,6 +2958,40 @@ public sealed class ValueCheckerTests
     }
 
 #if DIESIS_V5
+    [Theory]
+    [InlineData(8)]
+    [InlineData(9)]
+    [InlineData(31)]
+    [InlineData(32)]
+    [InlineData(33)]
+    public void Partial_telescope_keeps_only_the_first_and_last_supplied_propositions(int count)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        void Assume(string name, ExprId type) =>
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], type, null);
+        Assume("X", f.Prop);
+        Assume("Y", f.Prop);
+        Assume("F", f.Arrow(f.Prop, f.Arrow(f.Prop, f.Prop)));
+        ExprId Pair(ExprId x, ExprId y) => a.App(a.App(f.C("F"), x), y);
+        ExprId Rest(ExprId first, ExprId last) => f.Arrow(f.Prop, Pair(first, Pair(last, a.BVar(0))));
+
+        // make p₁ ... pₙ has type (z : Prop) → F p₁ (F pₙ z).
+        ExprId signature = Rest(a.BVar((uint)count), a.BVar(1));
+        for (int i = 0; i < count; i++) signature = f.Arrow(f.Prop, signature);
+        Assume("make", signature);
+        ExprId call = a.App(f.C("make"), f.C("X"));
+        for (int i = 1; i < count; i++) call = a.App(call, f.C("Y"));
+
+        var checker = new ValueChecker(f.Tc, f.Env, a, f.Levels);
+        long fuel = TypeChecker.NoLimit;
+        ExprId inferred = checker.DirectInfer(call, int.MaxValue, 0, null, 0,
+            null, null, null, null, default, default, ref fuel);
+        Assert.Equal(Rest(f.C("X"), f.C("Y")), inferred);
+        Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(ConstantKind.Definition,
+            f.N("bad"), [], Rest(f.C("Y"), f.C("X")), call));
+    }
+
     [Theory]
     [InlineData(11)]
     [InlineData(30)]

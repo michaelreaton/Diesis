@@ -457,6 +457,134 @@ internal sealed partial class ValueChecker
         }
     }
 
+#if DIESIS_V5
+    /// <summary>
+    /// Checks that each closed term is a type, for a declaration of an inductive family, in the
+    /// session the surrounding declarations share. The steps come from the caller's allowance.
+    /// </summary>
+    /// <remarks>
+    /// The family admitted so far is in the environment, and nothing admitted later can change
+    /// a type, a reduct or a positive equality found here. A negative one ends with this call.
+    /// The caller decides and reports any failure itself, so a refusal here only ends the session.
+    /// </remarks>
+    public void CheckClosedTypes(
+        ReadOnlySpan<ExprId> types,
+        LevelId[]?[]? binderLevels,
+        NameId[] levelParams,
+        int order,
+        uint builtinsMask,
+        byte[]? checkState,
+        byte readableState,
+        CheckCancellation? cancellation,
+        IResourceBudget? resourceBudget,
+        NatOps? nat,
+        StringOps? str,
+        NameId natName,
+        NameId stringName,
+        ref long fuel)
+    {
+        // A generated motive can repeat a family level name. Let the
+        // caller fall back before changing any state in the shared session.
+        CheckNoDuplicateLevelParams(levelParams);
+        PrepareSession(order, int.MaxValue, builtinsMask, nat, str, natName, stringName);
+
+        _visibleBelow = int.MaxValue;
+        _checkState = checkState;
+        _readableState = readableState;
+        _cancellation = cancellation;
+        _resourceBudget = resourceBudget;
+        _fuel = fuel;
+        _traverseSteps = 0;
+        _maxTraverseSteps = _owner.MaxTraverseStepsPerDeclaration;
+        _earlyStepsSpent = _owner.EarlyStepsSpent;
+        _earlyDeadline = long.MaxValue;
+        _eagerReduce = false;
+        _depth = 0;
+        _absentRead = false;
+        _subtreeMaxOrder = -1;
+
+        _currentLevelParams = levelParams;
+        _currentUParamSetId = InternUParamSet(levelParams);
+        _checkDeclaredLevels = true;
+
+        bool outerMask = _proofArgumentsMasked;
+        _proofArgumentsMasked = _owner.MaskProofArguments;
+        bool ok = false;
+        try
+        {
+            if (!_a.HasInternRoom)
+                throw _a.CreateArenaCapacityException();
+            for (int i = 0; i < types.Length; i++)
+            {
+                long startFuel = _fuelBurned;
+                if (binderLevels is null)
+                    EnsureSort(types[i], ValueStore.EmptyEnv, ValueStore.EmptySub, checkMode: true);
+                else
+                    binderLevels[i] = TelescopeLevels(types[i]);
+                if (_fuelBurned == startFuel) Burn();
+            }
+            ok = true;
+        }
+        finally
+        {
+            fuel = _fuel;
+            _owner.EarlyStepsSpent = _earlyStepsSpent;
+            _proofArgumentsMasked = outerMask;
+            _eagerReduce = false;
+            _earlyDeadline = long.MaxValue;
+            _depth = 0;
+            _currentLevelParams = [];
+            _currentUParamSetId = 0;
+            if (_scratchPool.Count > 0)
+                _scratchPool.Clear();
+
+            bool overBudget = _store.ValueCount >= SessionValueBudget
+                || _store.EvalOpenExactCount >= SessionValueBudget
+                || _store.InferCheckOpenExactCount >= SessionValueBudget;
+            if (!ok || _absentRead || overBudget)
+            {
+                _sessionDirty = true;
+                if (overBudget || _store.ExceedsRetention(SessionValueBudget))
+                    ResetSessionStore();
+            }
+            else
+            {
+                _lastOrder = order;
+                _lastBuiltinsMask = builtinsMask;
+                _lastArenaEpoch = _a.Epoch;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Checks that a closed term is a type, as <see cref="InferForall"/> does, and returns
+    /// the universe of each domain written out at its head, outermost first.
+    /// </summary>
+    private LevelId[] TelescopeLevels(ExprId type)
+    {
+        int count = 0;
+        for (ExprId walk = type; _a.Kind(walk) == ExprKind.ForallE; walk = _a.BindingBody(walk))
+            count++;
+
+        var levels = new LevelId[count];
+        uint envId = ValueStore.EmptyEnv;
+        ExprId cur = type;
+        _depth = 0;
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                uint domVal = EvaluateDomain(_a.BindingDomain(cur), envId, ValueStore.EmptySub, true, out levels[i]);
+                envId = _store.EnvPush(envId, OpenLocal(domVal));
+                cur = _a.BindingBody(cur);
+            }
+            EnsureSort(cur, envId, ValueStore.EmptySub, checkMode: true);
+        }
+        finally { _depth = 0; }
+        return levels;
+    }
+
+#endif
     private void PrepareSession(
         int order, int visibleBelow, uint builtinsMask, NatOps? nat, StringOps? str, NameId natName, NameId stringName)
     {

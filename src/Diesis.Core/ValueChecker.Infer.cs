@@ -185,7 +185,12 @@ internal sealed partial class ValueChecker
         uint res;
         try
         {
-#if DIESIS_V2
+#if DIESIS_V5
+            res = node.Tag == ExprKind.App
+                ? InferApp(expr, in node, envId, subId, checkMode: true,
+                    demand: demand && entry.ValuePlusOne == 0 ? closure : 0)
+                : InferCore(expr, envId, subId, checkMode: true);
+#elif DIESIS_V2
             res = demand && node.Tag == ExprKind.App && entry.ValuePlusOne == 0
                 ? InferApp(expr, envId, subId, checkMode: true, demand: closure)
                 : InferCore(expr, envId, subId, checkMode: true);
@@ -273,7 +278,11 @@ internal sealed partial class ValueChecker
             }
 
             case ExprKind.App:
+#if DIESIS_V5
+                return InferApp(expr, in node, envId, subId, checkMode);
+#else
                 return InferApp(expr, envId, subId, checkMode);
+#endif
 
             case ExprKind.Lam:
                 return InferLam(expr, envId, subId, checkMode);
@@ -292,13 +301,17 @@ internal sealed partial class ValueChecker
         }
     }
 
-#if DIESIS_V2
+#if DIESIS_V5
+    private uint InferApp(ExprId expr, in Node rootNode, uint envId, uint subId, bool checkMode, int demand = 0)
+#elif DIESIS_V2
     private uint InferApp(ExprId expr, uint envId, uint subId, bool checkMode, int demand = 0)
 #else
     private uint InferApp(ExprId expr, uint envId, uint subId, bool checkMode)
 #endif
     {
+#if !DIESIS_V5
         ref readonly Node rootNode = ref _a[expr];
+#endif
         bool rootClosed = rootNode.LooseBVars == 0 && subId == ValueStore.EmptySub;
         // Collect the suffix as we search for a checked prefix. A prefix
         // that supplies the function type contributes no arguments here.
@@ -311,10 +324,18 @@ internal sealed partial class ValueChecker
 #if DIESIS_V3
         int checkedPrefix = 0;
 #endif
+#if DIESIS_V5
+        // Keep the stopping node for linking. A successful closed
+        // prefix replay advances cur to a different head below.
+        ref readonly Node cn = ref _a[cur];
+        while (cn.Tag == ExprKind.App)
+        {
+#else
         while (true)
         {
             ref readonly Node cn = ref _a[cur];
             if (cn.Tag != ExprKind.App) break;
+#endif
             if (!rootClosed)
             {
                 if (cn.LooseBVars == 0 && subId == ValueStore.EmptySub)
@@ -341,6 +362,9 @@ internal sealed partial class ValueChecker
                             checkedPrefix = total - count;
                             count = total;
                             cur = head;
+#if DIESIS_V5
+                            cn = ref _a[cur];
+#endif
                         }
                     }
 #endif
@@ -357,6 +381,9 @@ internal sealed partial class ValueChecker
                 suffix[suffix.Length - 1 - count] = new ExprId(cn.B);
             count++;
             cur = new ExprId(cn.A);
+#if DIESIS_V5
+            cn = ref _a[cur];
+#endif
         }
 
         if (count > suffix.Length)
@@ -369,9 +396,15 @@ internal sealed partial class ValueChecker
 
         // Fast path: Const head -> peel leading ForallE binders directly on a stack array
         // without calling GetConstType, Whnf, MkForall, EnvPush, or EnvFrame.
+#if DIESIS_V5
+        if (!hasPrefixType && cn.Tag == ExprKind.Const)
+        {
+            ref readonly Node cNode = ref cn;
+#else
         if (!hasPrefixType && _a.Kind(cur) == ExprKind.Const)
         {
             ref readonly Node cNode = ref _a[cur];
+#endif
 #if DIESIS_V2
             if (TryLink(cur, in cNode, subId, checkMode, out ExprId piExpr, out uint piSub, out fnType))
             {
