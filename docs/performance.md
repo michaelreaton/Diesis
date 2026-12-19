@@ -7467,3 +7467,78 @@ Mathlib verdict and counts. I dropped both changes. The rules cost
 more guest instructions on both prefixes and the direct check saved
 less than 0.1% on either. Full Mathlib retired instruction counts
 remain unavailable.
+
+### Caching the judgment after a reverse match
+
+I tested two implementations of the preceding prediction on scratch
+copies of `0bbd150`. Both passed the expected domain, its argument span
+and the universe substitution into inference. When the expected domain
+was a constant applied to bound variables, the checker tried to match
+each producer result argument against the corresponding consumer value.
+The head, arity and instantiated universes also had to agree. Both
+trials checked the producer's arguments first and retained the ordinary
+fallback, including for spines longer than the stack buffer.
+
+* The immediate version interned the producer head applied to those
+  consumer values. The caller still checked the resulting type.
+* The deferred version stored a tagged index in the checked type slot.
+  A successful match completed the caller's comparison. The index
+  referred to the head and a copy of the argument values in the same
+  store. A later cache hit after the normal scope checks interned the
+  application once and retained its id for both cache routes. Session
+  reset and compaction discarded the records.
+
+Both passed all 1,898 tests on Lean 4.36.0. I also repeated the
+shared proof test at nine depths from 6 to 24. Both matched the
+baseline throughout. At depth 14 the closed proof cost 45 steps
+and the open proof 31, compared with 49,152 and 16,387 in the older
+trial that dropped the judgment. At depth 24 the costs were 75 and
+51. Preserving the judgment addressed the exponential rechecking.
+
+A separate eight-worker diagnostic ran the ordinary reverse evaluator
+on every successful match and compared its value id with the interned
+head and arguments from the deferred record. All 12,190,200 matches
+in 27,284,937 attempts agreed. In that run 3,715,207 records were
+requested later, with 12,111,744 reads. The other 8,474,993 had no
+later read. Each record held three words plus its arguments. They
+used 18.48 bytes on average, 214.85 MiB cumulatively and at most
+315.47 KiB of live entries in one store. These figures exclude spare
+capacity. The diagnostic itself constructed the values for verification.
+
+I measured guest instructions with the same single-worker warm
+Cachegrind setup as above, including the reader.
+
+| Version | 10k declarations | 25k declarations |
+| --- | ---: | ---: |
+| Baseline | 3,986,418,095 | 15,233,325,388 |
+| Immediate | 4,022,612,206 (+0.91%) | 15,351,372,720 (+0.77%) |
+| Deferred | 4,010,756,629 (+0.61%) | 15,321,896,731 (+0.58%) |
+
+A control passed the same expectation as the immediate trial and
+called a non-inlined helper that always fell back. It used 4,010,003,052
+instructions (+0.59%) on the 10k prefix. This includes the call, the
+new branches and any differences in generated code. That alone cost
+almost as much as the net increase for the deferred trial. Deferred
+construction changed fuel from 1,451,863 to 1,451,799 on the shorter
+prefix and from 6,678,238 to 6,679,159 on the longer one. The immediate
+version matched baseline fuel on both.
+
+On full Mathlib I ran the three builds concurrently, rotating through
+CPUs 0–7, 8–15 and 16–23. Each used eight workers and had 16 GiB
+without swap. These are means of the three runs per build. CPU
+includes system time.
+
+| Build | CPU s | Elapsed s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline | 467.65 | 113.02 | 6,391,920 | 412.55 |
+| Immediate | 481.41 | 111.53 | 6,401,064 | 412.66 |
+| Deferred | 473.48 | 111.43 | 6,367,205 | 412.49 |
+
+All nine runs and the diagnostic matched the published verdict and
+counts. Other work overlapped the comparisons, including the diagnostic
+on sibling CPUs 32–39 during parts of the last two rotations. The
+timing differences changed sign. Hardware counters were unavailable.
+I dropped both implementations because neither reduced instructions
+on either prefix. Any further trial would need to avoid carrying the
+expected domain through the common inference path and check how
+delayed value construction affects traversal limits and cache lifetimes.
