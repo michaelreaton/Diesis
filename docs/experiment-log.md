@@ -649,9 +649,43 @@ arithmetic sample. The other six use the first 10k declarations.
 | --- | --- | --- |
 | 34 · probe1–16, rb1 | The two closed Boolean paths used 151,717 and 44,822 fuel on arithmetic. About 77k argument checks needed conversion. The 9,025 comparisons between equality types accounted for 343,438 fuel. Two instrumentation runs crashed on an out-of-range array access and the detailed probes distorted timings. | Count the work behind each equality before specializing arithmetic. These categories overlap. |
 | 34 · aos1, frame1 and warm repeats | Placing a node next to its memo increased warm CPU 0.75%. Binding multiple lambda arguments in one frame cut allocation 1.58%, with CPU −0.18%, elapsed +2.67% and one more unit of fuel. | Neither change produced a reliable gain. |
+| 35 · diag1–10, closedchild1 | Of 830,545 short constant-path arguments, 35,815 were lambdas. Reusing evaluations of closed compound children left fuel and allocation unchanged. The first probe failed CS0103 and the detailed timers increased CPU cost. | A flat screen alone cannot establish that a branch never ran. |
+| 35 · lamcheck1, lamcheck1w, lamcheck1w3, lamcheck2, lamfinal, lamfinalcold | Check lambda arguments against the expected type in both short argument loops. The final warm pair showed 2.53% less CPU, 2.22% less elapsed and 1.19% less fuel. | Reject after the shared-proof comparison below. |
 | 37 · diag1–19 | Only four of 11,389 same-head comparisons differed solely in locals. Renaming locals exposed 683 outer repeats costing 8,962 of 459,842 open conversion fuel. One probe failed CS8600 and two crashed indexing arrays. | This independently supports the small opportunity measured by search 29. |
 | 37 · projhop1, projhopwarm | Unfolding the first open projection inline increased fuel by 2,211 with −0.02% warm CPU. The cold CPU and elapsed results disagreed. | Reject. Preserving reuse after the first step matters. |
 | 39 · phasediag, phases2–5, counts1, calls1–3 | The first counter build failed CS1519. Instrumented methods included 667k environment comparisons and 617k closure forces. The most detailed timer added 38.33% CPU. | Use the counts for prioritization only. Instrumentation changes generated code. |
 | 39 · h1a, h1disasm, h2a | Simplifying exception handling changed warm CPU by −0.18%. Infer shrank from 3,722 bytes to 3,582 plus a 138-byte helper. Outlining throws and splitting neutral evaluation changed warm CPU by +0.24%. Both kept fuel and allocation unchanged. | Reject both. Moving code to another function barely changed total size. |
 | 40 · base0, diag1–7 | Of 111,804 structural misses, 34,716 produced identical types after evaluation. Of those, 23,454 were nondependent arrows whose result reads outer variables. The 1,358 expensive conversions used about 247k fuel. | Separate cheap misses from expensive conversions. The latter include open reflection proofs. |
 | 40 · arrow1, arrow1w, arrow1w2, arrowcount, arrowdiff, child2 | Matching the codomain under an extra unused binder succeeded 26,363 times in 27,879 attempts. Of 35,125 total Pi matches, 35,109 produced identical ids and 16 had known equality. Warm CPU fell 0.90% and 0.63% with 100 less fuel. Recursing into another compound child added 44 fuel vs control. | Retain the prototype outside the kernel. These small changes on valid inputs do not establish an instruction win or test false acceptance. |
+
+### When a cheaper lambda check loses sharing
+
+Search 35 checked a lambda directly against the consumer's expected
+function type. This saves constructing the inferred function type.
+However, the success cache in `CheckTerm` requires the same expected
+value id and environment. A reusable inferred type can serve several
+consumers with different but definitionally equal expected types.
+
+I compared the exact final trial and control screen binaries at
+`ef7c562`. One worker, tiering off and a warm Cachegrind pass gave
+3,497,883,650 → 3,467,647,345 guest instructions on 10k (−0.86%) and
+3,848,591,136 → 3,824,041,312 on arithmetic (−0.64%). Applying the
+same patch to `dfa0d97` passed all 1,963 V3 tests on Lean 4.36.0,
+including the shared-lambda regression test.
+
+On the published `con-leche` export, the screen binaries both accepted
+36,275 checked and three assumed. The worst declaration was
+`ConLeche.Cached.reduceNatI._mutual.eq_def` in every run. Its traversal
+steps and the whole file's fuel use different counters.
+
+| Workers | Worst traversal, control → trial | File fuel, control → trial | Peak KiB, control → trial |
+| ---: | ---: | ---: | ---: |
+| 1 | 23,482,196 → 88,537,794 | 50,997,535 → 69,453,273 | 1,098,636 → 1,642,112 |
+| 8 | 23,461,729 → 87,293,543 | 52,121,798 → 70,372,503 | 1,765,848 → 2,362,380 |
+
+Each configuration ran once per arm on disjoint CPUs. The one-worker
+run used the opposite CPU group for each arm. The traversal regression
+persisted. This is consistent with lost sharing, though the runs did
+not count individual cache misses. For future changes that replace
+type inference with checking against a known type, measure this case
+before spending time on full Mathlib.
