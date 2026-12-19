@@ -881,6 +881,17 @@ of the shortcut alone cannot reject an argument. Traversing both branches
 in the shortcut would visit a shared subtree once per incoming path,
 bypassing the evaluator's memo and traversal accounting.
 
+**Collisions in reverse evaluation.** One epoch identifies a constant
+application and its universe substitution. During inference its argument
+slice grows by appending values, so the slice length identifies a fixed
+prefix within that epoch. For an open application or projection,
+`EvalRev` reuses a slot only when epoch, length and expression id all
+match. When another expression occupies the slot for the same slice,
+the checker materializes the bindings used by the competing expression
+and calls `Eval` with the same substitution. The ordinary open evaluation
+table can then remember both sides of a shared graph. This avoids
+repeatedly evicting the other child while walking a nested pair.
+
 **Constant evaluation.** A constant expression has no loose term variables.
 Its value is its name paired with the result of applying its pending universe
 substitution to the level list stored in that expression. The worker-local

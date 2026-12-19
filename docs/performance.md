@@ -8155,3 +8155,126 @@ or declines. Scheduling affects fuel. On the 25k prefix the broader
 index saved 3.02% of fuel but cost 4.08% more instructions. Even the
 one-variable version cost 1.99% more. I dropped both. Hardware
 instruction counters were unavailable for the full file.
+
+### Separating repeated work from the cost of evaluation
+
+I grouped the **exclusive** instructions from the same two 25k
+Callgrind profiles used above. I counted each instruction once.
+The placement of inlined code differs between kernels. These groups
+locate work in the compiled programs and only approximately match
+operations between them.
+
+| Group | Diesis at `7b8fb94` | Leck at `0912109` |
+| --- | ---: | ---: |
+| Evaluation and value storage | 6,397,582,844 | 3,318,317,638 |
+| Inference and argument matching | 1,878,460,763 | 609,199,033 |
+| All other work | 6,477,584,910 | 2,412,875,213 |
+| Total | 14,753,628,517 | 6,340,391,884 |
+
+The first row includes `ValueStore`, evaluation, application, environment
+trimming, support and instantiation in the value checker. For Leck I
+included evaluation, capture, instantiation, the index, environment
+and value construction. The second includes the inference and checking
+methods, direct matching in Diesis, and known type and sort lookups
+in Leck. In both programs a caller's group excludes the cost of any
+out-of-line callee. The first two rows account for 52% of the gap.
+Eliminating that entire difference would still leave Diesis at 10.41
+billion guest instructions. Both runs included the reader. Only the
+Diesis run used a warm second invocation with tiering off.
+
+For comparison, I matched eight-worker full Mathlib event logs from
+Diesis at `329ee7f` and Leck by declaration order and name. The 714,690
+common ordinary declarations exclude inductive groups, four quotient
+operations and 22 other entries. Diesis requested 268,451,171 application
+internings against 211,804,048 in Leck, yet created only 119,558,080
+applications against 113,419,832. The ratio of checked application
+inferences was larger at 52,173,683 against 28,644,427. The counters
+have different boundaries. They do not measure instruction shares.
+
+### Keeping results longer
+
+I verified a trial on the older `7b8fb94` baseline. It raised the CLI
+run size from 2²⁰ to 2²³ terms and made the direct-mapped tables in
+each main store 16 times larger. The scratch stores kept their sizes.
+Warm one-worker Cachegrind counts with tiering off were as follows.
+
+| Prefix | Control | Longer runs and larger tables | Change |
+| ---: | ---: | ---: | ---: |
+| 10k | 3,884,527,744 | 3,874,743,378 | −0.25% |
+| 25k | 14,807,382,270 | 13,558,179,103 | −8.44% |
+| 100k | 94,500,789,392 | 88,821,665,400 | −6.01% |
+
+Separate 25k Callgrind runs isolate the two effects. From 14,753,628,517
+instructions, larger tables alone reached 14,646,906,418, longer runs
+alone 13,765,402,878 and both together 13,504,748,796. Of the 988,225,639
+saved by longer runs alone, 572,269,382 were in evaluation and storage.
+I also tried longer runs alone on the experimental matcher below.
+At 10k the count rose 0.69% and at 25k it fell 6.70%.
+
+The older combined trial passed 1,905 tests on Lean 4.36.0 and matched
+the control on 228 small exports. Both rejected three mutations of
+the 25k input with the same failure counts on one and eight workers.
+Full Mathlib ran in control, trial, trial, control order on eight
+workers. CPU seconds including system time were 384.36, 402.75, 388.95
+and 358.16. Mean peak RSS rose from 6.36 to 7.11 million KiB. Mean
+fuel fell 5.46%. All four runs accepted with the expected counts.
+I left the defaults unchanged. The extra memory is substantial, and
+full-file hardware instruction counts remain unavailable.
+
+### Preserving sharing when reverse evaluation slots collide
+
+Use the same `take P h` test as above with a different family of types.
+Set `T₀ x := x` and `Tₙ₊₁ x := B (B P (Tₙ x)) (Tₙ x)`. Insert unused
+expressions so each layer and its inner application have the same
+low eight expression id bits. In one argument slice they all address
+the same entry in the 256-slot reverse evaluation memo. Evaluating the
+inner application used to evict its shared child just before the
+other argument needed it.
+
+On a conflict in the current slice the new code sends the competing
+expression to ordinary evaluation with its used bindings and the same
+universe substitution. Only an exact key match can return a cached
+value. I ran the good and wrong-leaf versions at depths 6, 10, 14,
+18 and 20. Both builds accepted the good proofs and rejected the bad
+ones. Warm one-worker Cachegrind counts include the padding and reader.
+
+| Depth | Original traversals in the theorem | With fallback | Original guest instructions | With fallback |
+| ---: | ---: | ---: | ---: | ---: |
+| 14 | 147,542 | 312 | 33,806,502 | 11,715,470 |
+| 18 | 2,359,406 | 400 | 368,764,909 | 14,384,937 |
+| 20 | 9,437,306 | 444 | 1,433,350,051 | 15,719,822 |
+
+The 91-fold reduction at depth 20 is specific to this generated input.
+On the 714,690 matched Mathlib declarations the instrumented fallback
+ran 648,820 times across 94,578 declarations. Traversals fell from
+2,133,565,383 to 2,130,303,177, about 0.15%. Worker scheduling also
+affects these counts.
+
+The fallback alone used 3,880,965,745 and 14,794,885,415 guest
+instructions on the 10k and 25k prefixes, up 0.013% and 0.004% from
+`329ee7f`. Both new regression cases exceeded their traversal budget
+on the original code. With the fallback, each checks a valid proof
+within budget and rejects a wrong leaf on the chosen side.
+
+I also tried matching each additional compound argument along a single
+path. This avoided 35,759,794 of 441,836,026 calls to `EvalRev` on the
+matched declarations, but saved only 0.040% on the 25k meter. With
+the collision fallback included it saved 0.042%. A separate worklist
+trial cost 0.073% more than the control.
+
+The single-path extension still allows quadratic work. Define a long
+side branch by applying `B P` to `x` repeatedly, then apply `B` with
+that same side branch as its first argument at each layer of a second
+chain starting at `x`. Give both chains length *n*. The extended
+matcher with collision fallback visited 33,290, 132,106 and 526,346
+nodes at *n* equal to 128, 256 and 512. The fallback alone visited
+1,931, 4,365 and 8,717. I kept only the collision fallback.
+
+The retained build matched all 278 archived inputs by exit status and
+counts, including 98 required rejections. Mathlib checked 714,712,
+assumed four and had zero failures or declines. All 1,913 tests
+passed on Lean 4.36.0 and 4.37.0. On 4.37.1 the two-argument
+substitution allocation test first reported 7,704 bytes instead of
+zero. This test has failed intermittently before. It passed alone
+and all 1,913 passed in two further full runs of the same binaries.
+The cause of the initial allocation remains unconfirmed.

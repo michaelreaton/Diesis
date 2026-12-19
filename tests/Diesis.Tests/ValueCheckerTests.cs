@@ -1545,6 +1545,54 @@ public sealed class ValueCheckerTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void Colliding_reverse_evaluations_preserve_sharing_and_check_each_branch(bool wrongLeft)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        void Assume(string name, ExprId type) =>
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], type, null);
+        Assume("B", f.Arrow(f.Prop, f.Arrow(f.Prop, f.Prop)));
+        Assume("P", f.Prop);
+        Assume("Q", f.Prop);
+        ExprId b = f.C("B"), p = f.C("P"), q = f.C("Q");
+        ExprId Pair(ExprId x, ExprId y) => a.App(a.App(b, x), y);
+
+        // The memo slot depends on the argument count and the low eight id
+        // bits. Arrange for each layer and its left child to use the same
+        // slot as the shared term, without changing the terms themselves.
+        ExprId x = a.BVar(0);
+        ExprId Collide(ExprId left, ExprId right)
+        {
+            ExprId fn = a.App(b, left);
+            while ((a.Count & 255) != (x.Value & 255)) a.BVar((uint)a.Count + 100);
+            ExprId result = a.App(fn, right);
+            Assert.Equal(x.Value & 255, result.Value & 255);
+            return result;
+        }
+
+        const int depth = 14;
+        ExprId domain = x, good = p, bad = q;
+        for (int i = 0; i < depth; i++)
+        {
+            domain = Collide(Collide(p, domain), domain);
+            bad = wrongLeft ? Pair(Pair(p, bad), good) : Pair(Pair(p, good), bad);
+            good = Pair(Pair(p, good), good);
+        }
+        Assume("take", f.Arrow(f.Prop, f.Arrow(domain, q)));
+        Assume("h", good);
+        Assume("wrong", bad);
+        void Check(string name, string arg) =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N(name), [], q,
+                a.App(a.App(f.C("take"), p), f.C(arg)));
+
+        f.Tc.MaxTraverseStepsPerDeclaration = 128 * depth;
+        Check("ok", "h");
+        Assert.Throws<TypeCheckException>(() => Check("bad", "wrong"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void Shared_argument_domains_use_counted_evaluation_and_check_both_branches(bool wrongLeft)
     {
         var f = new Fixture();

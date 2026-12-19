@@ -502,7 +502,6 @@ internal sealed partial class ValueChecker
     }
 
     /// <summary>
-    /// <summary>
     /// Match one path through the pattern, checking leaf arguments on the way.
     /// If two children need descent, leave the whole comparison to the memoized
     /// evaluator. Following both here can expand a shared type exponentially.
@@ -608,8 +607,10 @@ internal sealed partial class ValueChecker
 
     /// <summary>
     /// Fast evaluation against a reversed stack argument slice (<c>revEnv[revEnv.Length - 1 - k] == BVar(k)</c>)
-    /// without allocating any <see cref="EnvNode"/> for leaves, applications, or projections,
-    /// using an L1-resident memo stamped by <paramref name="revEpoch"/> to preserve DAG sharing.
+    /// using a small memo stamped by <paramref name="revEpoch"/>. If another
+    /// expression in this slice occupies the slot, use the ordinary evaluator
+    /// and its growable cache for the competing subtree. Evicting shared
+    /// children in turn can expand a linear graph exponentially.
     /// </summary>
     private uint EvalRev(ExprId expr, ReadOnlySpan<uint> revEnv, uint subId, uint revEpoch)
     {
@@ -633,8 +634,11 @@ internal sealed partial class ValueChecker
                 uint rLen = (uint)revEnv.Length;
                 int slot = unchecked((int)(((expr.Value * 0x9E3779B1u) ^ (rLen * 0x85EBCA77u)) & RevMemoMask));
                 ref RevMemoSlot ms = ref _revMemo[slot];
-                if (ms.Epoch == revEpoch && ms.ExprId == expr.Value && ms.Len == rLen)
-                    return ms.Val;
+                if (ms.Epoch == revEpoch && ms.Len == rLen)
+                {
+                    if (ms.ExprId == expr.Value) return ms.Val;
+                    return Eval(expr, MaterializeRevEnv(revEnv, expr), subId);
+                }
 
                 ExprId fnExpr = new ExprId(node.A);
                 uint res;
@@ -678,8 +682,11 @@ internal sealed partial class ValueChecker
                 uint rLen = (uint)revEnv.Length;
                 int slot = unchecked((int)(((expr.Value * 0x9E3779B1u) ^ (rLen * 0x85EBCA77u)) & RevMemoMask));
                 ref RevMemoSlot ms = ref _revMemo[slot];
-                if (ms.Epoch == revEpoch && ms.ExprId == expr.Value && ms.Len == rLen)
-                    return ms.Val;
+                if (ms.Epoch == revEpoch && ms.Len == rLen)
+                {
+                    if (ms.ExprId == expr.Value) return ms.Val;
+                    return Eval(expr, MaterializeRevEnv(revEnv, expr), subId);
+                }
 
                 uint target = EvalRev(new ExprId(node.C), revEnv, subId, revEpoch);
                 uint res = _store.MkProj(new NameId((int)node.A), node.B, target);
