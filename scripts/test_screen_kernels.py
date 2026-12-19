@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 import tempfile
 import unittest
+from unittest.mock import patch
 
 screen = runpy.run_path(str(Path(__file__).with_name("screen-kernels.py")))
 PASS = """Checked    10,000   definitions
@@ -20,6 +21,20 @@ TIMED = PASS + "SCREEN 42.100 50.200 1234\n"
 
 
 class ScreenTests(unittest.TestCase):
+    def test_build_selects_the_same_kernel_for_driver_and_trial(self):
+        build = screen["build"]
+        for kernel in ("v3", "v4"):
+            commands = []
+            with (self.subTest(kernel=kernel), patch("shutil.copyfile"),
+                  patch.dict(build.__globals__, run_logged=lambda args, log: commands.append(args))):
+                for init in (True, False):
+                    build(Path("work"), Path("log"), init, kernel)
+                self.assertEqual(len(commands), 2)
+                for command in commands:
+                    self.assertIn(f"-p:Diesis{kernel.upper()}=true", command)
+        with self.assertRaisesRegex(ValueError, "Unknown kernel"):
+            build(Path("work"), Path("log"), False, "unknown")
+
     def test_pin_both_arms_to_an_allowed_cpu(self):
         allowed = os.sched_getaffinity(0)
         cpu = max(allowed)

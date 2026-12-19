@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Quick native V3 comparison for an accepted Lean export. See docs/performance.md."""
+"""Quick native V3 or V4 comparison for an accepted Lean export. See docs/performance.md."""
 
 import argparse
 import concurrent.futures
@@ -16,6 +16,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+KERNEL_FLAGS = {"v3": "-p:DiesisV3=true", "v4": "-p:DiesisV4=true"}
 DECL = re.compile(rb'^\{"(?:axiom|def|thm|opaque|inductive|quot)":')
 
 
@@ -74,10 +75,12 @@ def run_logged(args, log, env=None):
         raise ValueError(f"Exit {result.returncode}, see {log}\n{tail}")
 
 
-def build(work, log, init):
+def build(work, log, init, kernel):
+    if kernel not in KERNEL_FLAGS:
+        raise ValueError(f"Unknown kernel {kernel!r} in control manifest")
     project = "bench/Diesis.Bench" if init else "src/Diesis.Core"
     args = ["dotnet", "build", project, "-c", "Release", "-warnaserror",
-            "-p:DiesisV3=true", "--disable-build-servers", "--artifacts-path", work / "build"]
+            KERNEL_FLAGS[kernel], "--disable-build-servers", "--artifacts-path", work / "build"]
     if not init:
         args.extend(["--no-restore", "--no-incremental"])
     run_logged(args, log)
@@ -137,10 +140,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work", type=Path, help="private scratch directory outside the repository")
     parser.add_argument("--init", type=Path, metavar="EXPORT", help="freeze current control in a new directory")
+    parser.add_argument("--kernel", choices=KERNEL_FLAGS, help="select kernel at initialization (default v3)")
     parser.add_argument("--prefix", type=int, help="keep the first N declarations at initialization")
     parser.add_argument("--repeats", type=int, help="warm up and time N passes instead of one cold check")
     parser.add_argument("--cpu", type=int, help="time-share one logical CPU for both checks, keeping the build parallel")
     args = parser.parse_args()
+    if args.kernel and not args.init:
+        parser.error("--kernel only applies at initialization")
     if args.prefix is not None and (not args.init or args.prefix < 1):
         parser.error("--prefix requires --init and a positive count")
     if args.repeats is not None and args.repeats < 1:
@@ -148,7 +154,7 @@ def main():
     if args.init and args.cpu is not None:
         parser.error("--cpu only applies to comparisons")
     if any(k.startswith("DIESIS_") for k in os.environ):
-        parser.error("Unset DIESIS_* overrides for a comparable V3 run")
+        parser.error("Unset DIESIS_* overrides for a comparable run")
     work = args.work.resolve()
     if work.is_relative_to(ROOT):
         parser.error("Use a scratch directory outside the checkout")
@@ -160,10 +166,11 @@ def main():
         if args.prefix:
             prefix(path, work / "input.ndjson", args.prefix)
             path = work / "input.ndjson"
-        baseline = build(work, work / "init.log", True)
+        kernel = args.kernel or "v3"
+        baseline = build(work, work / "init.log", True, kernel)
         shutil.copytree(baseline, work / "control")
         manifest.write_text(json.dumps(dict(root=str(ROOT), path=str(path), sha256=digest(path),
-                                            fixed=fixed_inputs())))
+                                            fixed=fixed_inputs(), kernel=kernel)))
         print(f"Control ready in {time.monotonic()-start:.2f}s at {work}")
         return
 
@@ -176,7 +183,7 @@ def main():
             parser.error("Checkout or input changed. Initialize a fresh control.")
         run = Path(tempfile.mkdtemp(prefix="run-", dir=work))
         print("Logs", run, flush=True)
-        trial = build(work, run / "build.log", False)
+        trial = build(work, run / "build.log", False, info.get("kernel", "v3"))
         print(f"Build and input verification {time.monotonic()-start:.2f}s", flush=True)
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
             jobs = []

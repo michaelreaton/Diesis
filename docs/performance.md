@@ -8892,7 +8892,9 @@ cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
 python3 scripts/screen-kernels.py "$lab/v3" --repeats 3 --cpu "$cpu"
 ```
 
-The screen builds Release V3 with analyzers and warnings as errors. It
+The screen builds Release V3 by default. Pass `--kernel v4` with
+`--init` to freeze a V4 control and run subsequent trials on V4.
+Both builds use analyzers and warnings as errors. The screen
 rebuilds only Core after setup, running the same benchmark driver against
 each assembly. Use it for compatible internal changes. Initialize again
 for changes to assembly interfaces, other projects or build settings.
