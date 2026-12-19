@@ -7590,3 +7590,43 @@ exit codes and counts on all 278 hash-verified Arena inputs, including
 in a faulty build let ill-typed applications through at six binding
 depths. A second fault lost the offset when one side reached a frame
 first. The new tests caught all seven cases.
+
+### Which application values need a second representation?
+
+I instrumented the entire eight-worker Mathlib check at `44bff06`.
+The normal checker decided every case and matched the published
+verdict and counts. Each newly interned application got two kinds
+of observations for its lifetime in the store.
+
+* Did another application interning request find this same value?
+* Which parts of the checker accessed its value node? I counted
+  direct node accesses in the value checker, the store's kind accessor
+  and the application builder's head checks. A kind test counts even
+  if no argument is read. Reads through the checker files for reduction
+  and definitional equality form the conversion group below.
+
+The store created 119,998,591 applications holding 473,516,094 argument
+slots. There were 136,995,772 subsequent interning hits, concentrated
+on 34,549,478 of those applications. The table partitions the new
+applications by recorded use.
+
+| Node access | No later interning hit | At least one later interning hit |
+| --- | ---: | ---: |
+| None recorded | 18,434,422 | 12,151,503 |
+| Conversion only | 47,075,276 | 10,673,931 |
+| Any other access | 19,939,415 | 11,724,044 |
+
+The first two rows of the first column account for 65,509,698
+applications and 276,980,388 argument slots. This suggests testing
+a conversion engine that works on a source expression, environment
+and universe substitution together. It could inspect the head and
+follow an argument without interning the whole application first.
+It would have to represent both sides this way through unfolding
+and reduction to reach the second row.
+
+These are retrospective counts. They do not show that the checker
+can identify the group in advance or save the same fraction of
+instructions. The diagnostic did not count uses of ids alone, memo
+lookups, openness bits or the effects on interning of parent terms.
+An alternative representation still needs a way to recognize shared
+results and must preserve checking of erased arguments.
