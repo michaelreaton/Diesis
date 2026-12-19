@@ -806,9 +806,20 @@ Searches 43–48 use the 10k prefix (1,313,523 control fuel).
 
 | Search and trials | Hypothesis and evidence | Decision |
 | --- | --- | --- |
+| 41 · probe1–12, valpath1 and warm | The 12,143 outer equality-type comparisons used 541,625 fuel. Failed attempts to compare arguments under the same head accounted for under 10k fuel. Sending closed Boolean computations through value reduction alone raised warm CPU 2.40% and allocation 4%. | Reject the change of Boolean engine. Focus on recursor work within conversion. |
+| 41 · p33base, lazysel1/b, selcount1, lazydiff1, selmemo1, final1/w | Extended search 33 to lazy unfolding, cached the selected result in the ordinary unfolding slot and bounded the prefix buffer. Warm arithmetic CPU fell 7.86% and fuel fell 4.66%. Of 63,752 comparisons with ordinary unfolding, 4,614 intermediate ids differed. All eventually agreed after further reduction or conversion. | Hold. The cache can change the next reduction step and the decoded shapes still live on shared declarations. Agreement after further reduction does not establish the same behavior. |
+| 42 · sel1, diag1–4, knob0/1/3, warm0/7 | Decoder state lives on each checker. A diagnostic field overwritten during recursion produced 3,878 spurious differences. The corrected diagnostic matched all 21,366 selected results by id. Without extra charges the selector cut warm CPU 2.85%. Charging for the loop and binder steps cut it 0.26%. | The uncharged measurements are diagnostics only. Check scratch behavior separately. |
+| 42 · ruleA, comboAB, final1/w | Construct induction hypotheses only for used binders. Alone this saved 1.75% warm CPU. With branch selection the final version saved 2.53% warm CPU while fuel rose 1.38%. | Retain as a candidate. Memoized steps can be charged again, which matters near a caller's limit. |
+| 43 · shape1/w, shapecnt, shapeonlyw, persistw/2, resetcount | Compute the class of each open node from its children, up to renaming of free variables. Warm CPU rose 10.75% despite a 7.69% fuel reduction. Persisting the memo between passes still cost 3.92% CPU. The first persistence build failed CA1822. | Reject. Even a warm classification cache leaves probe costs. |
+| 43 · spine1/w, spineclassw, spinenohitw, shapeverify, spine2clean | One key per spine gave 44,507 hits on 216,906 probes. All hits agreed with a separate structural walk. Key construction alone cost 9.16% warm CPU. Ignoring hits cost 11.47% and taking them cost 7.82%, with 7.71% less fuel. A cleanup edit removed a comparison and was caught before running. | Reject. Sharing the classification work from search 36 still leaves most lookups unsuccessful. |
+| 44 · pitel1–3, pitelcnt, ifsites/2, pairs1, ecoff0/1/on, spine1/w, clean1/w | Walking paired function types across a binder sequence also handled types inferred from lambdas. Function-type evaluation misses fell from 80,985 to 60,198. Warm CPU fell 0.61%. Extending the walk to other application heads gave no clear benefit. Two builds failed CS0117 and CS1061. A stale log selection and incorrect diagnostic switch also cost runs. | Hold. The skipped intermediate judgments could serve other callers. |
+| 45 · beta1–3, warm repeats, dxbeta1/2, final1 | Added a table of beta results to search 38. A probe saw 8,551 hits on 59,581 eligible applications. The initial diagnostic failed CS0103. The growable table keyed by body, frame, substitution and up to two arguments saved 2.85% warm CPU. | Reject. Larger applications still bypass the persistent table and lose sharing. |
+| 46 · diag1–3, share1/b/w, verify1, clean1 | Reuse the abstracted parameter, motive and minor domains when closing recursor types and rules. All 2,869 recomputed domains matched. Classic traversal fell from 586,062 to 503,096 steps. Warm CPU fell 0.18%. The first tagged diagnostic failed CA2019. | A small opportunity on this prefix. The mutual and nested paths need separate coverage. |
+| 46 · iotadiag, timediag/2, phase1–3, viaV3 | Classic recursive reduction fired 88 times and used 2,623 traversal steps. Replacing it was deferred. The first phase edit failed. Routing sort checks through direct value inference reduced allocation about 20% but increased warm CPU 5.71%. | Reject the direct route. Creating separate checking sessions costs work. |
 | 47 · pub1, pub1w, pub2w, pub2w5, finalcold, finalwarm | After checking a lambda against its consumer's expected type, store that type as the inferred result for later consumers. The final version restricted publication to empty substitutions, no absent reads and closed expected values for closed lambdas. Warm CPU fell 2.36% and fuel fell 2.84%. | Reject. A second consumer can now pass a conversion the kernel would reject directly. |
 | 47 · pub2cnt, nopubcnt, attr1–3 | Of 26,712 stored judgments, the diagnostic recorded 4,374 hits including 1,083 comparisons with a different expected type. Disabling publication reduced the fuel saving to 1.17%. Of 293,427 application inferences, 5,609 used a cached open prefix. | Deferred replay of the binder program for those prefixes. The 974 open application comparisons using at least 64 fuel accounted for 131,601 fuel and warrant separate study. |
 | 47 · nolamtab | Removing the separate cache of successful checks against specific expected types added 5,158 fuel relative to the final version. | No improvement. |
+| 48 · null1, census1–6, diagtime1/2 | In the first 8,000 checker declarations, 1,783 of 263,592 parameter subset checks failed. The 55,457 unfolds covered 1,516 constants. Two probes missed their reporting sites and census3 failed CS0123. | No optimization built. These counters gave little reason to specialize individual definitions or record smaller parameter sets. Fuel per input term does not bound the savings from sharing. |
 
 ### A successful check cannot replace the inferred type
 
@@ -843,3 +854,44 @@ The recursive version passes on the default and V3 kernels and fails
 on the trial. Keep the actual inferred judgment available for new
 consumers. A cached check against one particular expected type can
 only answer that same question.
+
+### Round six cross-checks
+
+I remeasured the five other candidates against V3 at `6fcadb1` with
+one worker and tiering off. Both passes accepted in every run. The
+table gives warm Cachegrind guest instructions. These samples do not
+measure full Mathlib retired instructions.
+
+| Search | First 10k | Arithmetic |
+| --- | ---: | ---: |
+| Control | 3,334,781,311 | 3,728,194,872 |
+| 41 | 3,257,749,661 (−2.31%) | 3,500,504,854 (−6.11%) |
+| 42 | 3,294,310,718 (−1.21%) | 3,604,054,018 (−3.33%) |
+| 44 | 3,319,907,336 (−0.45%) | 3,721,431,137 (−0.18%) |
+| 45 | 3,365,235,316 (+0.91%) | 3,736,179,393 (+0.21%) |
+| 46 | 3,316,325,482 (−0.55%) | 3,714,144,793 (−0.38%) |
+
+The control and searches 41, 42, 44 and 45 accepted `con-leche` on
+eight workers. In that order, total fuel was 52,231,755, 47,129,525,
+51,830,229, 51,894,113 and 52,644,980. The same declaration was the
+most expensive in all five runs. Its traversal took 23,629,272,
+21,717,157, 23,555,681, 23,477,459 and 24,937,778 steps.
+
+I counted entries into `ReduceClosedInScratch` separately. The control
+and searches 41 and 42 entered once each on 10k and six, one and five
+times respectively on arithmetic. The probes preserved fuel and verdicts.
+The algorithms also differ in what they unfold and memoize, so this
+does not isolate the cost of switching. A useful next experiment would
+keep the single-step unfolding result and measure branch selection with
+checker-local storage while preserving the caller's charges.
+
+On Lean 4.36.0 the control and 41, 42, 44 and 46 passed all 1,968 V3
+tests. The first suite runs misplaced the test project and failed five
+script lookups per build. I reran every suite inside the source tree.
+Search 45 failed only the two new sharing cases at arities 3 and 33.
+With 14 layers it visited 376,859 and 1,359,869 nodes respectively.
+The beta table holds at most two arguments, but larger applications
+still took the shortcut. Arity 1 and 2 passed. All four cases also
+passed on the default kernel. When a key cannot represent a call, the
+fallback must retain sharing for that call. No round six change was
+adopted.

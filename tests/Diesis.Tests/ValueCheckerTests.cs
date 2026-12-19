@@ -2231,8 +2231,12 @@ public sealed class ValueCheckerTests
         Assert.Throws<TypeCheckException>(() => f.Tc.Infer(call));
     }
 
-    [Fact]
-    public void Shared_beta_bodies_reuse_equal_arguments()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(33)]
+    public void Shared_beta_bodies_reuse_equal_arguments(int arity)
     {
         var f = new Fixture();
         ExprArena a = f.Arena;
@@ -2242,18 +2246,29 @@ public sealed class ValueCheckerTests
         ExprId Lambda(ExprId body) => a.Lam(f.N("x"), f.Prop, body);
         ExprId x = a.BVar(0);
         ExprId id = Lambda(x);
-        ExprId fn = id;
+        // Extra leading arguments exercise the multi-argument and pooled paths.
+        ExprId Pad(ExprId body)
+        {
+            for (int i = 1; i < arity; i++) body = Lambda(body);
+            return body;
+        }
+        ExprId Apply(ExprId head, ExprId arg)
+        {
+            for (int i = 1; i < arity; i++) head = a.App(head, f.C("P"));
+            return a.App(head, arg);
+        }
+        ExprId fn = Pad(id);
         ExprId expected = f.C("P");
         // Both applications of fn have the same argument after beta reduction.
         // Fresh per-call caches alone would visit all 2^depth leaves.
         const int depth = 14;
         for (int i = 0; i < depth; i++)
         {
-            fn = Lambda(Pair(a.App(fn, x), a.App(fn, a.App(id, x))));
+            fn = Pad(Lambda(Pair(Apply(fn, x), Apply(fn, a.App(id, x)))));
             expected = Pair(expected, expected);
         }
 
-        Assert.True(f.Tc.IsDefEq(a.App(fn, f.C("P")), expected));
+        Assert.True(f.Tc.IsDefEq(Apply(fn, f.C("P")), expected));
         long steps = f.Tc.TraverseStepsThisDeclaration;
         Assert.True(steps > 0 && steps < (1 << depth), $"Visited {steps} nodes");
     }
