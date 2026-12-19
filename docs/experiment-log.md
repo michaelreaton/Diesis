@@ -2168,3 +2168,54 @@ concurrent run followed the CPU group in both pairs. Treat this as
 preliminary timing evidence. The same-group differences span 1.52
 to 5.42 elapsed seconds. These pairs do not measure retired
 instructions or establish an Arena ranking.
+
+### Search 83 · skip clearing arrays before overwriting them
+
+The arithmetic screen added 18 paired records. Fourteen instrumented
+runs sampled phase times, calls, conversion, closure probes and
+allocations. One earlier build lacked the diagnostic class and a
+second indexed past the end of its phase table. Both failed attempts
+are excluded from the paired data. The successful probes found that
+checking allocated about 105 MB per pass, including 20.8 MB for
+closure growth and 16.6 MB for nodes and memos. Quadrupling the
+session budget cut fuel 2.30% and raised allocations 26.01% in a
+cold run. Neither the first trial of uninitialized arrays (+0.23%
+CPU) nor the final one (−0.16%) moved as far as comparing the same
+binary with itself (−0.37%).
+
+The arena trial copied complete blocks into a new array before
+publishing it. The store trial copied just the live prefix of each
+growing pool and relied on the next allocation to write every field
+of the new slot. Hash tables still need empty slots initialized to
+zero. The submitted patch passed 2,082 V5 tests on each Lean profile.
+A deliberate half-copy fault failed 70 tests.
+
+| Change in warm guest instructions | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Arena only vs V5 control | +0.024% | +0.016% | +0.023% |
+| Store only vs V5 control | −0.082% | −0.035% | −0.114% |
+| Both vs V5 control | −0.081% | −0.024% | −0.111% |
+| Add both to the first combined candidate | −0.104% | −0.049% | −0.128% |
+| Same comparison outside libc copy and fill functions | −0.019% | −0.006% | −0.013% |
+
+All four builds preserved the fuel and counts of their respective
+controls. The last row recomputes the percentages after subtracting
+guest instructions attributed to libc memory copy, move and fill
+functions from both sides. Cachegrind can count individual iterations
+of repeated string instructions. Removing entire functions is a
+sensitivity check and cannot recover a hardware instruction count.
+
+On 25k, adding 83 saved 5,171,395 guest instructions, with 4,575,976
+of the difference in those functions. The first combined
+candidate saved 191,062,876 against the V5 control even as those
+functions cost 3,450,656 more. The earlier compiler and evaluator
+savings survive this check on every sample.
+
+Two full Mathlib pairs compared the first combination with and
+without 83. All four runs accepted 714,712 checked and four assumed.
+On CPUs 0–7 the addition reduced CPU time from 225.04 to 213.05 s
+and elapsed time from 51.53 to 47.61 s. On CPUs 24–31 it raised CPU
+time from 197.49 to 200.36 s and elapsed time from 43.01 to 43.58 s.
+Mean CPU and elapsed time fell 2.16% and 3.54%. Each build ran once
+per group and the groups disagreed on direction. The full-file
+timing effect remains unresolved.
