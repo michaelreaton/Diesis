@@ -21,7 +21,10 @@ internal sealed partial class ValueChecker
     {
         if (t == s) return true;
         if (_store.HasDefEqPos(t, s)) return true;
-        if (!_eagerReduce && _store.HasDefEqNeg(t, s)) return false;
+        // A failed speculative comparison can save another attempt during an
+        // early argument check. Ordinary conversion must still try the pair.
+        bool speculative = _earlyDeadline != long.MaxValue;
+        if (!_eagerReduce && _store.HasDefEqNeg(t, s, speculative)) return false;
 
         bool outerAbsent = _absentRead;
         _absentRead = false;
@@ -41,10 +44,11 @@ internal sealed partial class ValueChecker
         {
             if (!hadAbsent) _store.PutDefEqPos(t, s);
         }
-        else if (!hadAbsent && !_eagerReduce && _earlyDeadline == long.MaxValue
+        else if (!hadAbsent && !_eagerReduce
             && _store.Nodes[t].Kind != ValKind.Lam && _store.Nodes[s].Kind != ValKind.Lam)
         {
-            _store.PutDefEqNeg(t, s);
+            // An interrupted comparison unwinds past this point without writing.
+            _store.PutDefEqNeg(t, s, speculative);
         }
         return equal;
     }

@@ -575,7 +575,8 @@ recursor.
 
 **Definitional equality.** `IsDefEq` first compares ids, then consults a memo that holds positive
 answers for the current run of declarations (section 2) and negative answers for the current
-declaration. Otherwise it applies these rules in the order of
+declaration. A failure found during early argument comparison can only answer another
+early comparison. Otherwise it applies these rules in the order of
 Lean 4.36's `is_def_eq_core` and `lazy_delta_reduction`, with one comparison made earlier than
 Lean makes it, described after the list:
 
@@ -650,8 +651,9 @@ that runs out of stack is given up in the same way. Giving up concludes nothing:
 to rule 2 as if it had not been tried, and it is not entered among the argument failures of rule
 5.3, where a pair compared to the end and not found equal is. A comparison is given up by an
 exception raised where steps are counted and caught where the comparison began; every memo is
-written only when the comparison, reduction or inference it records has returned, so nothing a
-comparison had in hand when it was given up is remembered. The allowance is not a limit on
+written only when the comparison, reduction or inference it records has returned. A completed
+subcomparison can therefore be reused even if its caller later gives up. If it failed, it
+can only make another early attempt fall back to the usual rules. The allowance is not a limit on
 what can be checked. It chooses between two routes to an answer, both of which only ever apply
 the rules above, and it bounds what the earlier route can add to a declaration's time. Its value
 was measured, and so were the alternatives (none, one for each comparison, and one in proportion
@@ -1016,9 +1018,11 @@ short by one.
    skipping domain comparison.
 4. **Negative equality and eager-reduce isolation.** Negative definitional-equality entries
    (`_defEqNegSlots`) and per-declaration argument-comparison failures (`_argFailSlots`) are both
-   stamped with `_declEpoch` (bumped on every declaration and cleared on wrap), and `_defEqNegSlots`
-   is never populated while `_eagerReduce` is active, under an early-argument step deadline, after
-   an absent-constant read, or when either side is a `Lam`.
+   stamped with `_declEpoch` (bumped on every declaration and cleared on wrap). A completed
+   failure under an early-argument deadline carries `SpeculativeOnly`. Ordinary conversion
+   ignores that entry even when both value ids match. An interrupted comparison writes no
+   result for its own pair. Eager mode bypasses the negative equality table entirely.
+   An absent-constant read or a `Lam` on either side prevents a negative equality write.
 5. **Conservative static non-proof classification and Prop-major recursors.** `StaticallyNotProof`
    skips proof-irrelevance type checks only for `Sort` terms (of any universe including `Prop`,
    since a proposition has type `Sort 1` and is never a proof), fully applied

@@ -1205,6 +1205,81 @@ public sealed class ValueCheckerTests
 
     // ---- value-kernel session, rollback, withdrawal & cache isolation ----
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Speculative_failures_stay_inside_early_comparisons_in_one_declaration(int reset)
+    {
+        var store = new ValueStore();
+        uint a = store.MkConst(new NameId(1), ValueStore.EmptyLevelList);
+        uint b = store.MkConst(new NameId(2), ValueStore.EmptyLevelList);
+        uint c = store.MkConst(new NameId(3), ValueStore.EmptyLevelList);
+        store.PutDefEqNeg(a, b, speculative: true);
+        Assert.True(store.HasDefEqNeg(b, a, speculative: true));
+        Assert.False(store.HasDefEqNeg(a, c, speculative: true));
+        Assert.False(store.HasDefEqNeg(a, b));
+        Assert.False(store.HasDefEqNeg(b, a));
+
+        if (reset == 0) store.NextDeclaration();
+        else if (reset == 1) store.ResetSession();
+        else store.ResetForCompaction();
+        Assert.False(store.HasDefEqNeg(a, b, speculative: true));
+        Assert.False(store.HasDefEqNeg(b, a));
+
+        store.PutDefEqNeg(b, a);
+        Assert.True(store.HasDefEqNeg(a, b));
+        Assert.True(store.HasDefEqNeg(a, b, speculative: true));
+    }
+
+    [Fact]
+    public void Repeated_failing_argument_pairs_do_not_make_a_shared_proof_quadratic()
+    {
+        static long Check(int size)
+        {
+            var f = new Fixture();
+            ExprArena a = f.Arena;
+            ExprId unary = f.Arrow(f.Prop, f.Prop);
+            ExprId binary = f.Arrow(f.Prop, unary);
+            void Assume(string name, ExprId type) =>
+                f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], type, null);
+            Assume("P", f.Prop);
+            Assume("Q", f.Prop);
+            Assume("U", unary);
+            Assume("B", binary);
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N("first"), [], binary,
+                a.Lam(f.N("x"), f.Prop, a.Lam(f.N("y"), f.Prop, a.BVar(1))), ReducibilityKind.Abbrev);
+
+            // Each first x (U^n P) compared to first x (U^n Q) tries the
+            // same unequal pair before unfolding first to return x.
+            ExprId Side(string leaf, bool wrong)
+            {
+                ExprId shared = f.C(leaf);
+                for (int i = 0; i < size; i++) shared = a.App(f.C("U"), shared);
+                ExprId x = f.C("P");
+                ExprId result = x;
+                for (int i = 0; i < size; i++)
+                {
+                    ExprId kept = wrong && i == 0 ? f.C("Q") : x;
+                    ExprId term = a.App(a.App(f.C("first"), kept), shared);
+                    result = a.App(a.App(f.C("B"), term), result);
+                    x = a.App(f.C("U"), x);
+                }
+                return result;
+            }
+
+            Assume("h", Side("P", false));
+            long start = f.Tc.FuelBurned;
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("ok"), [], Side("Q", false), f.C("h"));
+            long cost = f.Tc.FuelBurned - start;
+            Assert.Throws<TypeCheckException>(() =>
+                f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("bad"), [], Side("Q", true), f.C("h")));
+            return cost;
+        }
+
+        Assert.True(Check(128) < 3 * Check(64));
+    }
+
     [Fact]
     public void Value_session_does_not_carry_negative_defeq_across_declarations()
     {

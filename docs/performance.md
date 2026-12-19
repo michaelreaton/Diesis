@@ -7880,3 +7880,92 @@ argument for every variable in the reverse program failed this test
 on a valid application. I dropped both versions. Fewer calls into
 the recursive evaluators still left the variable reads, memo lookups
 and interning work inside an extra interpreter.
+
+### Repeated failures inside early argument comparisons
+
+I matched Leck `0912109` and Diesis `e0dc70d` by export name id and
+name on full Mathlib, using eight workers each. The 714,690 matched
+declarations accounted for 411,065,885 of Diesis's 412,649,636 steps.
+The comparison omits inductive groups, quotient declarations and 22
+definitions outside the value checker. The two kernels count steps
+differently, so I compared calls to corresponding operations.
+
+Leck entered comparison 32,926,075 times and Diesis entered
+`IsDefEqBody` 47,434,385 times. For each declaration I counted only
+the excess calls where Diesis made more. Just 1,000 declarations
+accounted for 9,530,207 of 17,320,867 excess calls (55%). In contrast,
+the top 1,000 by excess checked application inferences accounted for
+only 9.5% of that gap. The comparison ratio was 1.09 in the first
+25,000 export groups and 1.45 thereafter.
+
+The checker was retrying the same failed comparison under many
+different parents. For example, let `K x y := x`. Comparing
+`K x (Uⁿ P)` with `K x (Uⁿ Q)` first tries the unequal second
+arguments. Unfolding then proves the two applications equal. With
+`n` distinct first arguments and the same shared second arguments,
+we could walk two chains of length `n` for each application.
+
+I tried reducing the allowance to 3,072 steps per early attempt
+within the usual declaration allowance. Matched steps fell to
+391,455,839 but abandoned attempts rose from 118 to 3,649 across
+the file. I dropped that trial. Instead, a completed failure under
+the early deadline can now answer another early comparison of the
+same two value ids in this declaration. Ordinary conversion ignores
+the new entries. Interruptions never record the interrupted pair.
+The explicit flag costs 32 KiB per main store.
+
+An instrumented trial encoded the flag by pair order. Of the
+33,522,186 matched steps saved, 29,339,973 came from the 1,000
+declarations with the largest original comparison excess.
+
+| Calls on matched declarations | Original | Reuse |
+| --- | ---: | ---: |
+| Comparison body | 47,434,385 | 37,869,564 |
+| Weak head core | 171,734,736 | 114,755,868 |
+| Try to unfold a head | 64,415,971 | 42,326,966 |
+| Intern an application | 256,822,458 | 256,185,328 |
+
+With the explicit flag I also ran Mathlib ignoring the new cache
+answers and recomputing them. Of 8,145,909 predictions, 8,144,573
+again failed to establish equality and none established equality.
+The early comparison interrupted the remaining 1,336, including
+nested comparisons, so those predictions remain unverified.
+
+For the following runs I removed the instrumentation. The control
+was built at `7b8fb94`, with the same checker sources as `e0dc70d`.
+On a generated export with two declarations using the example above,
+at sizes 8, 16, 32, 64 and 128, fuel went from 329, 913, 2,849,
+9,793 and 35,969 to 203, 403, 803, 1,603 and 3,203. Changing one
+retained argument caused both versions to reject at every size.
+Cachegrind counted the second invocation with one worker, tiering
+off and the reader included.
+
+| Guest instructions | Original | Reuse |
+| --- | ---: | ---: |
+| Generated export, size 128 | 34,180,981 | 6,701,047 |
+| First 10k declarations | 3,884,527,744 | 3,883,922,482 |
+| First 25k declarations | 14,807,382,270 | 14,797,705,379 |
+
+I ran the full file on CPUs 56–63 with eight workers, 16 GiB per
+process and no swap. All four runs checked 714,712 declarations,
+assumed four and had no failures or declines.
+
+| Run order | Fuel | CPU seconds including system | Elapsed seconds |
+| --- | ---: | ---: | ---: |
+| Original | 412,663,804 | 392.50 | 81.34 |
+| Reuse | 379,148,708 | 377.84 | 76.44 |
+| Reuse | 378,997,778 | 373.47 | 82.80 |
+| Original | 412,730,356 | 351.20 | 73.03 |
+
+Average fuel fell 8.15%. Average CPU time rose 1.02% and both
+timing differences changed sign between pairs on this busy host.
+The early samples saved less than 0.1% of guest instructions.
+Hardware instruction counters were unavailable. I kept the change
+for the repeatable reduction in work on shared arguments. The
+5.10-fold instruction ratio applies only to the generated example.
+
+All 278 archived inputs matched the expected exit codes and counts,
+including the 98 required rejections. All 1,909 tests passed on each
+of Lean 4.36.0, 4.37.0 and 4.37.1. A fault build that allowed ordinary
+use of speculative failures and disabled recording them in the
+checker failed all three isolation cases and the shared proof test.

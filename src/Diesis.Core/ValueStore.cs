@@ -270,6 +270,12 @@ internal sealed class ValueStore
         public uint Hi;
     }
 
+    private struct NegativePairSlot
+    {
+        public PairSlot Pair;
+        public bool SpeculativeOnly;
+    }
+
     private struct RecRuleSlot
     {
         public uint Epoch;
@@ -361,7 +367,7 @@ internal sealed class ValueStore
     private readonly InferOnlyOpenSlot[] _inferOnlyOpenSupSlots;
     private readonly LamCheckSlot[] _lamCheckSlots;
     private readonly PairSlot[] _defEqPosSlots;
-    private readonly PairSlot[] _defEqNegSlots;
+    private readonly NegativePairSlot[] _defEqNegSlots;
     private readonly PairSlot[] _argFailSlots;
     private readonly RecRuleSlot[] _recRuleSlots;
     private readonly CheckedExprSlot[] _checkedExprSlots;
@@ -407,7 +413,7 @@ internal sealed class ValueStore
         _inferOnlyOpenSupSlots = new InferOnlyOpenSlot[InferOnlyOpenSupMask + 1];
         _lamCheckSlots = new LamCheckSlot[LamCheckMask + 1];
         _defEqPosSlots = new PairSlot[DefEqPosMask + 1];
-        _defEqNegSlots = new PairSlot[DefEqNegMask + 1];
+        _defEqNegSlots = new NegativePairSlot[DefEqNegMask + 1];
         _argFailSlots = new PairSlot[ArgFailMask + 1];
         _recRuleSlots = new RecRuleSlot[RecRuleMask + 1];
         _checkedExprSlots = new CheckedExprSlot[CheckedExprMask + 1];
@@ -1949,22 +1955,23 @@ internal sealed class ValueStore
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool HasDefEqNeg(uint a, uint b)
+    public bool HasDefEqNeg(uint a, uint b, bool speculative = false)
     {
         OrderPair(a, b, out uint lo, out uint hi);
-        ref readonly PairSlot s = ref _defEqNegSlots[Hash2(lo, hi) & DefEqNegMask];
-        bool hit = s.Epoch == _declEpoch && s.Lo == lo && s.Hi == hi;
-        return hit;
+        ref readonly NegativePairSlot s = ref _defEqNegSlots[Hash2(lo, hi) & DefEqNegMask];
+        return s.Pair.Epoch == _declEpoch && s.Pair.Lo == lo && s.Pair.Hi == hi
+            && (speculative || !s.SpeculativeOnly);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void PutDefEqNeg(uint a, uint b)
+    public void PutDefEqNeg(uint a, uint b, bool speculative = false)
     {
         OrderPair(a, b, out uint lo, out uint hi);
-        ref PairSlot s = ref _defEqNegSlots[Hash2(lo, hi) & DefEqNegMask];
-        s.Epoch = _declEpoch;
-        s.Lo = lo;
-        s.Hi = hi;
+        ref NegativePairSlot s = ref _defEqNegSlots[Hash2(lo, hi) & DefEqNegMask];
+        s.Pair.Epoch = _declEpoch;
+        s.Pair.Lo = lo;
+        s.Pair.Hi = hi;
+        s.SpeculativeOnly = speculative;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
