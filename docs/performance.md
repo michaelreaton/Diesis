@@ -7630,3 +7630,68 @@ instructions. The diagnostic did not count uses of ids alone, memo
 lookups, openness bits or the effects on interning of parent terms.
 An alternative representation still needs a way to recognize shared
 results and must preserve checking of erased arguments.
+
+### Reducing and comparing applications straight from the export
+
+At `7f87ebc` I tested the design suggested by the preceding counts.
+On an ordinary evaluation miss for an open application of a constant,
+the prototype kept the evaluated head, source argument ids, environment
+and universe substitution together. It used this representation for
+up to 32 arguments in open environments outside scratch and direct
+calls. Other cases used the existing evaluator. A projection could
+read one slot and an unfolded lambda could skip an unused binding.
+Argument comparison, recursors and the other readers evaluated each
+requested slot once and wrote the result back. Argument type checking
+still ran.
+
+The open evaluation table continued to share the same expression under
+equivalent environments. Different expressions that evaluated to the
+same application could now acquire separate ids. I tested two ways
+of recovering that sharing.
+
+* **Merge on comparison.** Before general conversion, look for identical
+  heads and arities and recursively check every argument for exact
+  agreement. Link matching applications to a common representative.
+* **Remember demand.** Record which source expressions reached argument
+  comparison or the conversion body. On a later evaluation miss for
+  such an expression, use the original eager evaluator and interner.
+
+All four instrumented runs matched the verdict and counts on the first
+100,000 declarations with eight workers. Records include newly interned
+applications and deferred applications. Comparisons count entries into
+`IsDefEqBody`. The table gives millions of events.
+
+| Version | Records | Deferred slots | Slots never evaluated | Comparisons | Fuel |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original | 13.53 | 0 | 0 | 5.07 | 41.90 |
+| Source arguments | 36.84 | 104.53 | 22.96 | 22.79 | 88.15 |
+| Merge on comparison | 33.22 | 95.61 | 18.83 | 12.66 | 69.13 |
+| Remember demand | 25.13 | 37.88 | 12.19 | 14.93 | 67.12 |
+
+With the counters removed, the source argument version used 4,569,370,148
+guest instructions against 3,883,752,623 on the 10k prefix (+17.65%)
+and 18,363,429,256 against 14,807,447,088 on 25k (+24.01%). These
+were warm single-worker Cachegrind measurements with tiering off,
+including loading. They precede the copy fix below.
+
+The first prototype passed all 1,905 tests on Lean 4.36.0 but failed
+on full Mathlib. The single-worker retry reported an internal error
+at `ModularGroup.T_S_rel`, declaration 247,252. Reduction of an initially
+closed term could reach a deferred application before switching stores.
+Marking the application open at construction did not prevent the copy.
+I changed the prototype to resolve its arguments in the source store
+before transferring the application.
+
+The corrected build passed the same 1,905 tests. On full Mathlib
+the eight-worker pass fell back to one worker after reporting 400,000
+checks. The retry passed the earlier failure and exhausted its stack
+on `Int64.ofInt_eq_ofNat`, declaration 282,634, after 281,373,387
+traversal steps on that declaration. I stopped the experiment there.
+The original checker matched the published Mathlib verdict and counts.
+Its most expensive accepted declaration took 7,125,669 traversal steps.
+
+I dropped all three variants. The 22.96 million untouched slots on the
+100k prefix came with 23.31 million extra application records. Recovering
+sharing during comparison or on a later evaluation left substantial
+repeated work. The next design should recognize identical applications
+before using their ids as keys for other computations.
