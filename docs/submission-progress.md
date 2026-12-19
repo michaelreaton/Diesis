@@ -1,9 +1,48 @@
 # Cumulative progress since the Arena submission
 
-The opt-in V4 kernel at `21629b6` used **37.61% less CPU time**
-and finished **22.11% sooner** (1.284×) than the submitted checker
-on full Mathlib. Mean peak memory rose 13.31%. Hardware instruction
-counts and Arena rank for this build remain unknown.
+The opt-in V5 kernel at `5e82472` used **39.64% less CPU time** and
+finished **23.44% sooner** (1.306×) on full Mathlib than the submitted
+checker. Mean peak memory rose 11.70%. Hardware instruction counts
+and Arena rank for V5 remain unknown.
+
+## V5 and V4 on full Mathlib
+
+Campaign `20261219d` compared fresh Release builds of the submission
+`79909545`, V4 at `556ea86` and [V5](experiment-log.md#v5-demand-propagation-and-reduction-dispatch).
+The V5 binaries were built before committing. Their source diff
+matches the commit. Each round ran all three with eight workers
+on disjoint CPU sets under 16 GiB per build with swap disabled.
+Every build ran twice on each set. All 18 runs matched the archived
+counts including 714,712 checked, four assumed and zero failed or
+declined. The [raw rows](submission-progress.csv) contain each timing.
+
+| Build | CPU seconds | CPU change | Elapsed seconds | Elapsed change | Peak GiB | Fuel, millions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Submitted | 391.267 | — | 66.197 | — | 5.13 | 515.54 |
+| V4 | 244.025 | −37.63% | 51.943 | −21.53% | 5.73 | 318.68 |
+| V5 | 236.165 | −39.64% | 50.678 | −23.44% | 5.73 | 318.73 |
+
+V5 reduced mean CPU by 3.22% and elapsed time by 2.44% relative
+to V4 with essentially unchanged memory. Fuel rose 0.015%. V5 used
+less CPU and elapsed time in four of six rounds. The paired elapsed
+changes ranged from −10.66% to +6.49%. Averaging the two observations
+per build on each CPU set, V5 finished 0.785, 1.655 and 1.355 seconds
+sooner on even CPUs 0–14, odd CPUs 1–15 and even CPUs 16–30 respectively.
+This small incremental gain is sensitive to shared host load. The
+replay, test suites and full-file diagnostic runs finished before the
+rotation. Short experiments continued on the host.
+
+### Guest instructions, billions
+
+The samples each use one warm pass on one worker with tiering disabled
+under Cachegrind. The last two columns compare V5 directly to each
+control. Do not extrapolate the arithmetic sample to full Mathlib.
+
+| Input | Submitted | V4 | V5 | vs submitted | vs V4 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10k | 5.2271 | 3.3262 | 3.2475 | −37.87% | −2.37% |
+| 25k | 20.0944 | 12.8443 | 12.4496 | −38.04% | −3.07% |
+| Arithmetic | 6.9014 | 3.7113 | 3.6142 | −47.63% | −2.62% |
 
 ## V4 and V3 on full Mathlib
 

@@ -1062,3 +1062,266 @@ Both assemblies had the same SHA-256 and each pass reported 9,541
 checked, three assumed and 1,313,557 fuel. The identical controls
 differed by 0.5% CPU and 0.1% elapsed on that run. A single native
 pair at this scale is weak evidence for a small gain.
+
+## V5 demand propagation and reduction dispatch
+
+Build with `-p:DiesisV5=true` or initialize the quick screen with
+`--kernel v5`. V5 at `5e82472` keeps V4's checking rules and per-store
+closure graph. The default build is unchanged. See the
+[submission comparison](submission-progress.md) for full runs.
+
+### What demand means
+
+Consider `make (pair (pair x y) x)` where `pair : Prop → Prop → Prop`
+and `make : (z : Prop) → P z`. Neither argument occurs in the result
+type of `pair`. Both occur in the **value** that `make` needs. V4 stopped
+constructing the value during verification at the first independent
+binder. The caller then walked the application again.
+
+V5 propagates the caller's demand through the argument checks. A
+complete constant application can publish its exact value from the
+slots already in hand. Verification still checks every argument and
+records the inferred type separately. A partial walk, a checked
+prefix or a computed head can still require the ordinary evaluator.
+Closed calls without demand still leave unused slots empty. The order
+of evaluation and sharing can change fuel and the point where a tight
+budget stops a check. The caller's limits and stack checks still apply.
+
+The graph lookup now uses the syntax already in hand to compare
+bindings. It checks the expression and effective universe substitution,
+then compares the captured values on just the indices used. Indices
+outside the inline mask use the existing full support computation.
+A failed match uses the exact collision chain. Frame reads handle
+the first binding and dense slots directly. Reduction reads cached
+results before entering the loop and checks recursor, quotient and
+natural operation eligibility before entering the respective handlers.
+Visibility reads and the order of rules stay in place.
+
+### Which parts paid for themselves
+
+One warm pass under Cachegrind on one worker with tiering off, including
+reading. Counts are guest instructions. Each row starts from the named
+parent. Both passes of every measured input accepted with matching
+declaration counts. A first publish of the selector collided with a
+generator filename. Renaming the generator allowed the finished build
+to publish.
+
+| Trial | Parent | 10k | 25k | Arithmetic |
+| --- | --- | ---: | ---: | ---: |
+| V4 `556ea86` | | 3,326,188,415 | 12,844,312,464 | 3,711,320,582 |
+| Argument offset in application syntax | V4 | 3,372,253,492 | — | 3,766,514,520 |
+| Graph and frame lookup | V4 | 3,316,962,287 | 12,785,804,347 | 3,694,241,716 |
+| Direct recursor selector | Lookup | 3,316,844,346 | 12,794,024,172 | 3,692,939,750 |
+| Reduction dispatch | Lookup | 3,297,156,028 | 12,640,317,436 | 3,661,705,303 |
+| V5 with propagated demand | Dispatch | 3,247,455,944 | 12,449,550,864 | 3,614,246,711 |
+
+Dropped the offset and selector. The selector added fuel on fallback
+and lost on 25k. Propagating demand alone saved 1.51%, 1.51% and
+1.30% over dispatch in this sequence. Search 63 measured 196,278
+open evaluation misses on closures already checked in V4 on 10k.
+Propagating demand reduced that to 89,510. The combined V5 build
+saved 2.37%, 3.07% and 2.62% against V4.
+
+### Where the same result comes from
+
+A separate V5 diagnostic tagged the first observed source and path of
+each returned value id within its store lifetime. It observed ordinary
+and reverse application evaluation after memo misses, plus applications
+published directly by verification. A new allocation clears its tag.
+An existing id with no tag counts as a first observation. A repeat
+records whether the first expression id matched. This counts returns
+including nested ones. It measures neither avoidable instructions nor
+distinct proofs. An arbitrary head can reduce to a previously seen
+value without constructing an application at all.
+
+On one eight-worker Mathlib check, 155,649,573 of 256,010,353 observed
+returns repeated an id. Of these, 124,220,496 came from a different
+expression than the first observation. 85,853,727 changed paths,
+counting the five rows below separately. The categories overlap.
+
+| Returning path | Total | Repeat, same expression | Repeat, different expression |
+| --- | ---: | ---: | ---: |
+| Reverse, constant head | 107,181,170 | 23,880,455 | 62,307,884 |
+| Reverse, other head | 5,279,428 | 447,815 | 4,317,981 |
+| Ordinary, constant head | 104,516,218 | 5,978,133 | 35,805,329 |
+| Ordinary, other head | 13,504,233 | 904,536 | 8,804,413 |
+| Direct publication | 25,529,304 | 218,138 | 12,984,889 |
+
+Reverse evaluation instantiates expressions against a slice of
+arguments, including declaration result types and argument domains.
+Of its 107.18 million constant applications, 39.44 million first
+appeared in direct publication. That gives a concrete producer and
+consumer to connect. A larger syntax cache cannot identify those
+cases in which the expression ids differ.
+
+In another full run, 107,197,977 such reverse results included
+266,985 already in the register slice, another 922,713 in cached
+types of registers and another 2,500,849 among immediate application
+arguments of registers. Together that covers only 3.44%. A separate
+8,192-slot table indexed by head value predicted 62,853,477 results
+(58.63%) by id. On 10k it predicted 144,503 of 263,788 (54.78%).
+These predictions were taken **after** evaluating children. In
+particular, a hit does not establish that a proposed fast path can
+find or verify it cheaply on entry. Any reuse must check the full
+universe instance, arity and argument ids. A previous successful
+conversion cannot substitute for identity here. Neither diagnostic
+altered a checking decision.
+
+### Validation
+
+The opt-in kernel passed 1,981 tests on each of Lean 4.36.0,
+4.37.0 and 4.37.1. V4 passed 1,981 and the default passed 1,954
+on 4.36.0. A mutation reading the first dense slot for every index
+broke the new frame test. Reversing published arguments initially
+escaped detection because checking the statement primed the very
+same syntax. Giving the statement a beta-equivalent expression
+caught all five mutated cases across binder distances 1, 10, 11,
+31 and 64. All suites were rerun after the correction. The same
+release binaries used for the measurements matched archived exits
+and counts on 278 hash-verified inputs, including all 150 required
+accepts, 98 required rejections and 30 corner cases.
+
+### Testing the high hit rate
+
+I tried forwarding the last application published for each head to
+the reverse evaluator's compiled constant programs. The trial checked
+the exact head value, argument count and entire argument slice before
+returning the candidate. It still had to gather the operands, maintain
+the table and compare the slice. This is a narrower path than the
+postorder predictor above. Search 57 also looked promising in native
+timing on V4, so I applied its unchanged patch to V5. Both trials
+accepted every sample twice. Both raised instructions on all three.
+
+| Trial over V5 | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Latest result | 3,255,286,038 (+0.24%) | 12,498,195,175 (+0.39%) | 3,626,342,588 (+0.33%) |
+| Shallow calls from argument slices | 3,252,815,087 (+0.17%) | 12,566,095,051 (+0.94%) | 3,697,845,145 (+2.31%) |
+
+The current interner already returns the same id for an exact match.
+A replacement must also remove work **before** interning. In particular,
+a hit after gathering the whole spine saves only the hash and probe.
+
+### Does a shared syntax store explode under binders?
+
+The independent proposal is to intern both the exported syntax and
+inferred types in a single de Bruijn term store. Looking up a variable
+at index `i` lifts its domain by `i + 1` under the current binders.
+This could replace evaluating a type into values solely to compare
+it to syntax already in the export. A proposal for a single worker
+with permanent tables, a new reader and a new conversion machine
+put the total at 185–265 billion instructions. That is an unverified
+design budget. No measurements here establish it. We would still
+need resource accounting, cancellation, a complete fallback, precise
+visibility and scope, and separate verified judgments. The 4.5× goal
+requires at most 295.52 billion full-file retired instructions.
+
+I measured one potential failure mode on the complete Mathlib export.
+The census reads the known export layout, follows every closed binder
+into its open body and resets context at closed subterms. It interns
+context chains by parent, raw domain id and optional let value.
+It visits each open node and chain pair once. Variable occurrences
+request a lift of the domain from the corresponding chain entry.
+A memo keyed by source id, shift and binder cutoff skips repeated
+lift work, with no work below a term whose loose variables are all
+bound. This is a static workload model. It includes unused syntax
+and excludes additional contexts and substitutions created at runtime.
+
+| Static count | 10k | 25k | Mathlib |
+| --- | ---: | ---: | ---: |
+| Export terms | 784,177 | 2,438,940 | 107,037,712 |
+| Applications | 613,320 | 1,988,892 | 91,561,354 |
+| Open terms | 731,725 | 2,268,524 | 102,619,785 |
+| Contexts | 71,897 | 208,165 | 7,359,541 |
+| Open term and context pairs | 1,335,124 | 4,887,686 | 246,540,130 |
+| Application lifts | 250,538 | 680,218 | 43,057,070 |
+| Other composite lifts | 26,245 | 70,686 | 1,936,458 |
+
+Counting those 44,993,528 composite lift operations as new nodes
+would almost reach the design's proposed 45 million cutoff. I ran
+a second census that indexed **all** exported applications by their
+two exact child ids before lifting. It reproduced the first census
+counts and broke the 43,057,070 application lifts down as follows.
+
+| Application returned by lifting | Count |
+| --- | ---: |
+| Existing export pair | 29,852,524 |
+| Previously constructed pair | 2,012,603 |
+| New pair | 11,191,943 |
+
+With immediate variables and no sharing credit for other composite
+kinds, that leaves 13,128,401 new composite nodes. At 16 bytes each
+that is about 200 MiB before indexes. The census also created two
+variable ids. Indexing the entire file in advance gives a streaming
+reader credit for future terms. Storing the raw binder chain on every
+memo key has the opposite problem. On this model there are 2.40
+contexts per open term on average. The census itself used about
+10 GiB including the sets of visits and lift keys. That is not a
+measurement of kernel memory.
+
+The result supports testing **one term identity across phases**.
+Measure the cost of deriving and interning types against the export
+prefix actually loaded. Compare exact-id hits and lift costs as the
+prefix grows. Start with a side calculation on checked declarations
+and validate against the existing checker. Keep conversion for every
+non-identical pair and never use equality of evaluated values to
+certify an unchecked expression.
+
+## Round 8 · V4 at 556ea86
+
+Searches 57–58 used 25k, 59–60 the arithmetic sample and 61–64
+the 10k prefix. [The ledger](experiment-log.csv) reports native screens,
+including diagnostics. These trials overlap. Only independently
+validated builds enter the [submission tracker](submission-progress.md).
+
+* **57, lambda calls from argument slices.** For closed lambdas with
+  shallow application bodies, use reverse evaluation instead of
+  interning a frame. Frame interns went from 489,551 to 38,925 and
+  closure creations fell 19.5% in the diagnostic. The final warm
+  median changed CPU by −5.03%, allocation by −0.73% and fuel by
+  +0.38%. Extending it to one-argument calls hardly changed work.
+  The first inclusive timer double counted recursive calls and
+  diag10 hit CS0136. A depth bound on source syntax alone cannot
+  bound repeated calls through a variable substituted by a lambda.
+  Losing the body memo at that boundary needs adversarial testing.
+* **58, prechecking complete telescopes.** A separate version
+  scanned ahead before propagating demand. It fused 205,252
+  applications and removed 8.1% of evaluator entries on 25k.
+  Warm CPU fell 0.5%. Matching multiple compound children
+  succeeded in 13,728 of 28,685 attempts. Together the two
+  changes moved CPU +0.1%. V5 tests demand inside the existing
+  walk without scanning ahead.
+* **59, replacing environment pushes and merging memo fields.**
+  A virtual push succeeded in 13,669 of 179,838 attempts and cost
+  0.87% CPU. Combining node and memo fields moved CPU by +0.06%.
+  Neither changed fuel. The attempted builds included CS8602 and
+  CA2014 failures. Negative caching of blocked reductions was set
+  aside due to visibility changes.
+* **60, compiled branch selection.** The plan applied to 23,642
+  of 81,828 unfold calls. Warm CPU moved −1.04%, cold CPU +0.24%
+  and fuel +1.72%. The flat charges cannot reproduce memo-dependent
+  costs and the differential check was unfinished. The estimated
+  opportunity in combining adapter beta steps was below 0.3%.
+* **61, remembering inferred results.** A signature key found
+  182,523 repeats among 269,585 tails. Saving about 3.3 visits per
+  hit cost 0.77% CPU. Priming a body judgment under the same local
+  saved 1.47% fuel and left CPU within 0.02% of control.
+* **62, recognizing type patterns.** Peeling identity wrappers
+  matched 21,118 of 23,540 attempts and raised warm CPU 0.74%.
+  Most avoided comparisons were already cheap. Matching one
+  instantiated Pi body against the other syntax succeeded 1,372
+  times in 10,173 attempts. CPU moved −1.90% and fuel −0.13%.
+  Build failures included CS0123, CS0162 and CA2014.
+* **63, joining verification to evaluation.** Passing demand
+  through independent binders cut warm CPU about 1.5% with four
+  repeats. V5 independently measured this mechanism above.
+  A second trial cached result types by live slots. It bypassed
+  393,330 visits but only 24 open misses beyond demand propagation.
+  Warm CPU ranged from −0.63% to +0.44% and allocation rose 1.07%.
+  A first diagnostic failed to reset its table between stores,
+  causing 24,196 spurious disagreements. The corrected count was
+  zero. A zero-repeat option was invalid.
+* **64, inductive admission.** Routing closed checks to the value
+  kernel cut allocation 4.26% but warm CPU moved from −2.96% in
+  three repeats to +1.07% in five. Timing instrumentation itself
+  distorted the estimate. The second analysis estimated ceilings
+  on isolated operations. It yielded no second implementation.
