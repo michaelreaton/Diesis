@@ -6881,3 +6881,93 @@ limit without swap. All exit codes and declaration, built-in and
 recursor counts matched. This includes 150 required acceptances,
 98 required rejections and 30 corner cases. The separate full Mathlib
 replay took 82.28 seconds and peaked at 6,374,680 KiB RSS.
+
+### Evaluator dispatch and a software instruction count
+
+On full Mathlib at `b3f4273`, a diagnostic counted 336,149,227 visits
+to application nodes in `Eval`, 336,874,872 in `EvalCompound` (including
+let bodies) and 207,735,082 in `EvalArg`. Passing a node by reference
+through all three paths could remove about 881 million repeated source
+reads. The JIT can already combine some of these reads. Of 336,874,872
+application evaluations, 171,485,727 missed the cache.
+
+I compared four experiments against that build on the same file. Each
+row gives two pairs, swapping even and odd physical CPUs between pairs.
+The two processes used eight workers apiece and shared a 16 GiB limit
+without swap. Other jobs ran on this host, including instrumentation on
+sibling threads during the second direct pair. All 16 timed runs and the
+diagnostic accepted Mathlib with the expected counts.
+
+| Change | CPUs | CPU s, pair 1 | CPU s, pair 2 | Elapsed s, pair 1 | Elapsed s, pair 2 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Pass application nodes directly | 0–15 | 437.80 → 446.87 | 475.87 → 475.58 | 89.24 → 93.15 | 96.50 → 97.36 |
+| Combine cache handling for applications, projections and foralls | 16–31 | 433.93 → 425.95 | 423.12 → 426.52 | 102.03 → 98.65 | 94.72 → 94.63 |
+| Also share the dispatch for nonvariables | 0–15 | 452.33 → 449.03 | 454.64 → 463.80 | 94.25 → 92.80 | 93.76 → 96.66 |
+| Inline variable cases in reverse evaluation and matching | 16–31 | 468.83 → 463.57 | 421.88 → 430.91 | 107.29 → 104.71 | 97.77 → 98.28 |
+
+I also counted guest instructions with Cachegrind 3.26.0 on the first
+855,711 lines of the same export (10,000 declarations). A temporary
+driver ran `CheckExport.Run` twice with one worker, collecting garbage in
+between. I disabled tiering and enabled instrumentation only around the
+second call, including its reader. Ten attempts with the default
+generated-code tracking aborted before measurement. Six native control
+checks passed. With `--smc-check=all`, both passes matched the native
+verdict and counts for every build below.
+
+| Build | Guest instructions, billions |
+| --- | ---: |
+| Submission `79909545` | 9.496 |
+| Direct record reader `3dbb398` | 9.244 |
+| Before the prefix filter `5c72558` | 9.346 |
+| With the filter `b3f4273` | 9.073 |
+| Pass nodes directly | 8.880 |
+| Combine cache handling | 8.844 |
+| Also share dispatch | 8.872 |
+| Inline variable cases | 9.065 |
+| Direct inductive argument comparison from the preceding experiment | 9.031 |
+
+The submission, direct record reader and filter figures are means of
+two runs each. Within each pair the counts differed by less than 0.01%.
+The other builds ran once each. Combining cache handling saved 2.5% on
+this sample. I left the experiments out because CPU results on full
+Mathlib were mixed and the sample was a poor predictor of whole-file
+savings. For example, from the submission to the direct record reader
+the sample saved 2.7%. The earlier full-file hardware counts above
+fell from 1,347.76 billion to a mean of 1,134.05 billion, a 15.9%
+reduction. The prefix also misses much of the change in checker work.
+It went from 1.59 to 1.56 million steps between the submission and
+`b3f4273`, compared with roughly 515 to 438 million on the full file.
+
+### Full Mathlib after the prefix change
+
+I repeated the [submission comparison](#full-mathlib-against-the-arena-submission)
+with `79909545` and `b3f4273`. I verified the input hash and the submitted
+commit against Arena revision `f4fb1316`. Both builds used Release
+publish with SDK 11.0.100, eight workers and a separate 16 GiB memory
+limit per process with swap disabled. Figures run from submission to
+candidate. Each pair started together. On each node I exchanged cores
+for the second pair. The first four pairs overlapped software profiling
+on sibling threads. I repeated the comparison on CPUs 16–31 without
+that overlap. Other workloads remained active throughout.
+
+| CPUs | Load | Elapsed s | CPU s | Reader s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0–15 | 48.54 | 133.20 → 123.70 | 623.65 → 526.33 | 24.7 → 30.6 | 5,386,540 → 6,360,292 | 514.85 → 437.97 |
+| 16–31 | 48.54 | 141.58 → 136.60 | 613.05 → 519.24 | 24.0 → 28.1 | 5,389,872 → 6,328,376 | 514.62 → 438.08 |
+| 0–15 swapped | 101.85 | 117.73 → 113.28 | 589.57 → 498.41 | 23.3 → 27.0 | 5,249,888 → 6,385,700 | 515.15 → 438.00 |
+| 16–31 swapped | 101.78 | 120.89 → 112.99 | 579.77 → 486.24 | 21.0 → 26.2 | 5,450,208 → 6,389,964 | 514.98 → 437.77 |
+| 16–31 repeat | 83.91 | 96.49 → 96.35 | 518.30 → 424.82 | 20.1 → 26.0 | 5,297,128 → 6,408,724 | 515.28 → 438.23 |
+| 16–31 repeat swapped | 59.82 | 102.70 → 93.81 | 541.40 → 437.58 | 16.9 → 22.3 | 5,544,248 → 6,395,876 | 514.97 → 438.02 |
+
+All 12 runs accepted Mathlib and matched the official declaration,
+recursor and built-in counts. The median paired reduction was 5.2%
+for elapsed time and 15.9% for CPU time. The reader took 24.3% longer.
+The rest of the command finished 10.9% sooner. Peak RSS rose by 17.7%.
+The last two pairs alone saved 4.4% elapsed and 18.6% CPU.
+
+At that Arena revision Diesis placed 13th with 1,329.83 billion retired
+instructions. To move past `kefir` at 980.85 billion would take over a 26.24%
+reduction. If instruction count fell in proportion to CPU time, the
+candidate would use about 1,119 billion and remain 13th. Scaling by
+elapsed time gives 1,261 billion and the same place. These are scenarios.
+Hardware counters were unavailable for this comparison.
