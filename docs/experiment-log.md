@@ -409,9 +409,15 @@ a logical CPU for warm pairs.
 
 | Search and trials | Hypothesis and evidence | Decision |
 | --- | --- | --- |
+| 25 · fused1, fused1b, burnsites, burnsites2–3 | Pass the arguments of an unfolded definition directly to the next reduction. Moving stack allocation outside the loop fixed CA2014. The first version raised allocation 0.59%. Counters pointed to calls with more arguments than leading lambdas. | Include trailing arguments. |
+| 25 · overapp1, overapp1warm, countsoff, countson, chain16, openfuse | Including trailing arguments cut allocation 4.86%. Increasing the chain length from four to sixteen skipped only 47 additional intermediate results. Extending to open calls hit 587 stuck recursors with little change in allocation. | Test closed calls only. |
+| 25 · clean1, cleanwarm1–2 | With the counters removed, allocation fell 4.87% and CPU changed −0.03% cold, −0.98% and −2.45% warm. | Reject after the paired instruction measurements below. |
+| 26 · duplicate counts, scan1, scan1w, attempt256, attempt256w | Looking up to 16 nodes deep for constructor data cost 8.67% more allocation and 0.24% more warm CPU. Trying ordinary reduction for 256 fuel before fallback cost 2.91% more allocation and 1.01% more warm CPU. | Reject both. A stack trace per fuel charge distorted the first timing probe. Diagnostic builds also needed fixes for CS1061 and CA1822. |
 | 28 · dg1–5 | Open terms with one incoming syntax edge returned a value or checked type directly on 80,173 of 637,797 requests (12.57%). Terms with multiple edges did so on 503,686 of 837,610 (60.13%). At graph resets, 310,601 of 626,098 entries held only a value and had no later lookup hit. | The reset tally covers only graphs observed at reset. Count other ways a caller can consume a result. |
 | 28 · sp1–3, sp3w | Private closures for terms with one incoming edge raised fuel 4.83%. Restricting to arguments reading the same variables as their parent still cost 2.44%. Limiting private closures to evaluation cost 0.75% fuel and 2.03% allocation with flat warm CPU. | Keep sharing. |
 | 28 · bo1, bo1w, bo1free | Skipping closures for single-parent binder domains and bodies added 4,260 fuel. Warm CPU rose 0.34% or 0.12% when reusing the parent table across identical passes. | Drop both. The reused table is a diagnostic for setup cost only. |
+| 30 · calib, diag1–6, constdiag, envdiag, timediag, timediag2–3 | A 10k pass made 36,286 outermost conversion calls. Conversion created 284,937 of 587,291 values, 257,354 of 371,235 environments and 318,192 of 751,368 closures. Chained lambda applications created 70,633 intermediate environments. The timer probe included a 103 ms outlier. | These counts locate creation. They do not measure the cost removable by changing the layout. |
+| 30 · scr128, scr8192, load50 | Moving closed reductions to scratch storage after 128 steps raised allocation 91.88% and warm CPU 3.82%. Waiting 8,192 steps saved 2.88% allocation and 0.92% CPU in one noisy pair. Growing tables at half full cost 0.12% CPU. | Keep the current threshold and table sizing. A separate store requires copying live values back. |
 
 ### Which consumer reuses the result?
 
@@ -485,3 +491,66 @@ savings. The three controls agree on common counters for each input.
   `argument` and `prefix` are the two single-parent argument groups
   above. `other` covers nodes with multiple or no incoming edges and
   ids outside the snapshot.
+
+### Does skipping an intermediate application save instructions?
+
+Search 25 passed the arguments of one definition directly to a recursor
+or another definition. It still evaluated the arguments, constructed
+the environment and identified the next rule. The first counter also
+counted lambdas. Separate counters reproduced its arithmetic totals of
+579,586 and 515,008 exactly, including 89,657 and 88,630 lambdas.
+
+| Input | New applications, control → fused | Warm guest instructions, control → fused | Change in instructions |
+| --- | ---: | ---: | ---: |
+| First 10k | 339,509 → 320,372 | 3,497,843,585 → 3,518,174,369 | +0.581% |
+| Selected arithmetic | 489,929 → 426,378 | 3,848,675,104 → 3,849,503,162 | +0.022% |
+
+The meter used the exact V3 assemblies from `cleanwarm2` with one
+worker, tiering disabled and Cachegrind 3.26.0 counting the second
+pass. Each arm accepted twice with the expected counts. The allocation
+counters used separate builds with fusion off and on and matched the
+corresponding fuel. The arithmetic result is effectively flat. The
+stuck recursor branch had zero hits in the closed arithmetic trial.
+These screens establish neither correctness on adversarial inputs nor
+a full-file speedup. The prototype remains outside the kernel.
+
+### Which closed computations actually repeat?
+
+[Closed reduction counts](closed-reduction.csv) include two separate
+tests of reuse. The first compares structural hashes of arguments and
+captures. The second records successes on the value itself, so a reused
+integer id after a reset cannot count as another hit on the old value.
+
+* Search 26 originally labeled all previously seen hashes as repeats
+  from earlier sessions. On arithmetic, 10,481 of 45,327 successful
+  closed recursor steps had a previously seen hash. Only 4,120 had
+  one from a prior session. The corresponding unfold counts were
+  21,194 and 13,389 out of 74,618. The original within-session
+  counters of 108 and 237 counted only ids different from the first
+  id for each hash. Hashes are diagnostic. They can collide or miss
+  equivalent terms and are unsuitable as evidence for conversion.
+* The second probe found 8,484 repeat successes on the very same
+  recursor application. Inside those calls the checker used 8,353
+  traversal charges and zero additional fuel. This excludes the
+  caller's step charge and the cost of dispatch and table lookups.
+  Another 11,694 successful unfolds already had a delta memo at entry.
+  Repeated events alone overstate the opportunity for another cache.
+* The remaining question is how often **different calls follow the
+  same rules**. For each fresh result of a closed unfolding, record
+  the source head, result head and next step in that reduction loop.
+  Restrict to constant heads and a successful core step or another
+  unfold. The ten most frequent combinations accounted for 7,124
+  of 16,515 occurrences on 10k and 20,861 of 51,640 on arithmetic.
+  These are event shares in a subset. A useful follow-up would derive
+  the branch selection from validated rules and measure how much
+  argument evaluation disappears, keeping every source argument check.
+
+In the CSV, `fusion` reports the meter and application recount.
+`digest` groups events between session resets. A digest can have been
+seen both in this epoch and in an earlier one. `memo` counts reuse
+within one live store. Visits and fuel cover outermost repeated
+recursor calls. `next` groups results by whether the returned id was
+allocated during the unfold. The six outcomes from memo through stop
+partition the successful unfolds. The three route counts describe the
+constant-head subset defined above. Both observational builds agreed
+on all common counters and matched the control counts and fuel.
