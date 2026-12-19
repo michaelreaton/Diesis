@@ -20,12 +20,20 @@ internal sealed partial class ValueChecker
     private bool IsDefEq(uint t, uint s)
     {
         if (t == s) return true;
+#if DIESIS_V3
+        ulong pair = ValueStore.ConversionKey(t, s);
+        ValueStore.Conversion prior = _store.LookupConversion(pair);
+        if (prior == ValueStore.Conversion.Equal) return true;
+        bool speculative = _earlyDeadline != long.MaxValue;
+        if (!_eagerReduce && (prior == ValueStore.Conversion.Failed
+            || (speculative && prior == ValueStore.Conversion.Speculative))) return false;
+#else
         if (_store.HasDefEqPos(t, s)) return true;
         // A failed speculative comparison can save another attempt during an
         // early argument check. Ordinary conversion must still try the pair.
         bool speculative = _earlyDeadline != long.MaxValue;
         if (!_eagerReduce && _store.HasDefEqNeg(t, s, speculative)) return false;
-
+#endif
         bool outerAbsent = _absentRead;
         _absentRead = false;
         bool equal;
@@ -40,6 +48,16 @@ internal sealed partial class ValueChecker
         bool hadAbsent = _absentRead;
         _absentRead = outerAbsent;
 
+#if DIESIS_V3
+        // A recursive call can have replaced the entry. Only keep the
+        // key across recursion and publish once the obligation is closed.
+        if (!hadAbsent)
+        {
+            if (equal) _store.RememberConversion(pair, ValueStore.Conversion.Equal);
+            else if (!_eagerReduce && _store.Nodes[t].Kind != ValKind.Lam && _store.Nodes[s].Kind != ValKind.Lam)
+                _store.RememberConversion(pair, speculative ? ValueStore.Conversion.Speculative : ValueStore.Conversion.Failed);
+        }
+#else
         if (equal)
         {
             if (!hadAbsent) _store.PutDefEqPos(t, s);
@@ -50,6 +68,7 @@ internal sealed partial class ValueChecker
             // An interrupted comparison unwinds past this point without writing.
             _store.PutDefEqNeg(t, s, speculative);
         }
+#endif
         return equal;
     }
 
@@ -63,6 +82,17 @@ internal sealed partial class ValueChecker
         uint wt = _store.Memos[t].WhnfPlus1;
         if (wt != 0 && wt == _store.Memos[s].WhnfPlus1) return true;
 
+#if DIESIS_V3
+        ref readonly ValNode left = ref _store.Nodes[t];
+        ref readonly ValNode right = ref _store.Nodes[s];
+        if (left.Kind == ValKind.NeuApp && right.Kind == ValKind.NeuApp
+            && left.A == right.A && left.C == right.C)
+        {
+            if (KnownCongruent(in left, in right)) return true;
+            if (IsRigidFamily(left.A, left.C))
+                return CompareFamily(t, s);
+        }
+#endif
         if (SameDefinitionApplied(t, s) && ArgumentsEqualWithinSteps(t, s))
             return true;
 
@@ -135,6 +165,49 @@ internal sealed partial class ValueChecker
         if (tnn != tn || snn != sn)
             return IsDefEq(tnn, snn);
 
+#if DIESIS_V3
+        return CompareStuck(tn, sn);
+    }
+
+    // Read only completed positive obligations. Missing evidence
+    // leaves the ordinary comparison order and budgets intact.
+    private bool KnownCongruent(in ValNode left, in ValNode right)
+    {
+        uint[] args = _store.SpinePool;
+        for (uint i = 0; i < left.C; i++)
+        {
+            uint a = args[left.B + i], b = args[right.B + i];
+            if (a != b && !_store.HasDefEqPos(a, b)) return false;
+        }
+        return true;
+    }
+
+    // A visible inductive family applied within its telescope is a type.
+    // It cannot unfold, perform iota reduction or be a proof. Compare
+    // arguments directly, retaining all fallbacks after congruence.
+    private bool CompareFamily(uint t, uint s)
+    {
+        if (!_absentRead)
+        {
+            _store.Memos[t].WhnfCorePlus1 = t + 1;
+            _store.Memos[s].WhnfCorePlus1 = s + 1;
+        }
+        return CompareStuck(t, s);
+    }
+
+    private bool IsRigidFamily(uint head, uint arity)
+    {
+        ref readonly ValNode node = ref _store.Nodes[head];
+        if (node.Kind != ValKind.NeuConst) return false;
+        NameId name = new((int)node.A);
+        return FindConstant(name) is { Kind: ConstantKind.Inductive } info
+            && info.LevelParams.Length == _store.LevelListLen[node.B]
+            && ConstStaticallyNotProof(name, (int)arity);
+    }
+
+    private bool CompareStuck(uint tn, uint sn)
+    {
+#endif
         if (IsDefEqApp(tn, sn)) return true;
 
         if (TryEtaExpansion(tn, sn) || TryEtaExpansion(sn, tn)) return true;

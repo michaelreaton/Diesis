@@ -523,7 +523,7 @@ internal sealed partial class ValueChecker
 
             case ValKind.Forall:
                 res = dst.MkForall(
-                    CopyClosedValCore(src, dst, n.D, followWhnf),
+                    CopyClosedValCore(src, dst, src.BinderWord(valId), followWhnf),
                     new ExprId(n.A),
                     CopyClosedEnvCore(src, dst, n.B, followWhnf),
                     CopySubBetween(src, dst, n.C),
@@ -538,7 +538,7 @@ internal sealed partial class ValueChecker
 
             case ValKind.ForallLam:
                 res = dst.MkForallLam(
-                    CopyClosedValCore(src, dst, n.D, followWhnf),
+                    CopyClosedValCore(src, dst, src.BinderWord(valId), followWhnf),
                     new ExprId(n.A),
                     CopyClosedEnvCore(src, dst, n.B, followWhnf),
                     CopySubBetween(src, dst, n.C),
@@ -552,7 +552,8 @@ internal sealed partial class ValueChecker
         ValMemo srcMemo = src.Memos[valId];
         if (srcMemo.WhnfPlus1 == valId + 1) dst.Memos[res].WhnfPlus1 = res + 1;
         if (srcMemo.WhnfCorePlus1 == valId + 1) dst.Memos[res].WhnfCorePlus1 = res + 1;
-        if (srcMemo.UnfoldPlus2 == 1) dst.Memos[res].UnfoldPlus2 = 1;
+        if ((n.Kind is ValKind.NeuConst or ValKind.NeuApp) && srcMemo.DeltaOrDomain == 1)
+            dst.Memos[res].DeltaOrDomain = 1;
 
         memo[valId] = res;
         return res;
@@ -687,7 +688,16 @@ internal sealed partial class ValueChecker
 
     private bool TryUnfoldHead(uint val, out uint result)
     {
-        uint cached = _store.Memos[val].UnfoldPlus2;
+#if DIESIS_V3
+        // A previous delta step can leave a binder here, even when
+        // reduction started from a constant. Check before reading its word.
+        if (_store.Nodes[val].Kind is not (ValKind.NeuConst or ValKind.NeuApp))
+        {
+            result = 0;
+            return false;
+        }
+#endif
+        uint cached = _store.Memos[val].DeltaOrDomain;
         if (cached != 0)
         {
             if (cached == 1) { result = 0; return false; }
@@ -710,14 +720,14 @@ internal sealed partial class ValueChecker
             spineLen = (int)n.C;
             if (_store.Nodes[headVal].Kind != ValKind.NeuConst)
             {
-                _store.Memos[val].UnfoldPlus2 = 1;
+                _store.Memos[val].DeltaOrDomain = 1;
                 result = 0;
                 return false;
             }
         }
         else
         {
-            _store.Memos[val].UnfoldPlus2 = 1;
+            _store.Memos[val].DeltaOrDomain = 1;
             result = 0;
             return false;
         }
@@ -728,14 +738,14 @@ internal sealed partial class ValueChecker
         ConstantInfo? info = FindConstant(name);
         if (info is null || !info.IsDeltaCandidate || _store.LevelListLen[levelListId] != info.LevelParams.Length)
         {
-            if (!_absentRead) _store.Memos[val].UnfoldPlus2 = 1;
+            if (!_absentRead) _store.Memos[val].DeltaOrDomain = 1;
             result = 0;
             return false;
         }
 
         uint bodyVal = GetConstValue(info, levelListId);
         result = spineLen == 0 ? bodyVal : ApplySpineFromPool(bodyVal, spineStart, spineLen);
-        _store.Memos[val].UnfoldPlus2 = result + 2;
+        _store.Memos[val].DeltaOrDomain = result + 2;
         return true;
     }
 

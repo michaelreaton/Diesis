@@ -397,7 +397,7 @@ internal sealed partial class ValueChecker
             case ValKind.Forall:
             {
                 ExprId bodySyntax = new ExprId(n.A);
-                uint domVal = n.D;
+                uint domVal = _store.BinderWord(valId);
                 ExprId domExpr = ReadbackVal(domVal, readbackDepth);
                 uint loc = PushReadbackLocal(readbackDepth, domVal, out uint localId, out bool hadPrev, out uint prevDepth);
                 ExprId bodyOut;
@@ -421,7 +421,7 @@ internal sealed partial class ValueChecker
 
             case ValKind.ForallLam:
             {
-                uint domVal = n.D;
+                uint domVal = _store.BinderWord(valId);
                 ExprId domExpr = ReadbackVal(domVal, readbackDepth);
                 uint loc = PushReadbackLocal(readbackDepth, domVal, out uint localId, out bool hadPrev, out uint prevDepth);
                 uint savedDepth = _depth;

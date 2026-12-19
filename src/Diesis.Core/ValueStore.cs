@@ -24,10 +24,11 @@ internal enum ValKind : byte
 }
 
 /// <summary>
-/// Unmanaged 20-byte hash-consed semantic value node. Zero managed references, so the GC
+/// Unmanaged hash-consed semantic value node. Zero managed references, so the GC
 /// never traces the value store.
 /// </summary>
 /// <remarks>
+/// V3 stores the binder word D in the parallel memo. A binder never unfolds by delta.
 /// Field layout by <see cref="ValKind"/>:
 /// - Dummy: A=0, B=0, C=0, D=0
 /// - Sort: A=LevelId
@@ -52,7 +53,9 @@ internal struct ValNode
     public uint A;
     public uint B;
     public uint C;
+#if !DIESIS_V3
     public uint D;
+#endif
 
     public readonly ValKind Kind => (ValKind)(Meta & KindMask);
     public readonly bool IsOpen => (Meta & OpenBit) != 0;
@@ -66,7 +69,10 @@ internal struct ValMemo
     public uint WhnfCorePlus1;
     public uint WhnfPlus1;
     public uint TypePlus1;
-    public uint UnfoldPlus2; // 0 = unknown, 1 = not delta-reducible, >=2 = (unfolded ValId) + 2
+    // For a neutral head, 0 means unknown, 1 means stuck and n+2 means
+    // unfolded to n. V3 reuses this word for product domains and for
+    // forced lambda domains plus one. A domain belongs to its own store.
+    public uint DeltaOrDomain;
 }
 
 /// <summary>
@@ -152,7 +158,9 @@ internal sealed partial class ValueStore
     private readonly int InferOnlyOpenSupMask;
     private readonly int LamCheckMask;
     private readonly int DefEqPosMask;
+#if !DIESIS_V3
     private readonly int DefEqNegMask;
+#endif
     private readonly int ArgFailMask;
     private readonly int InstForallMask;
     private readonly int ConstCacheMask;
@@ -270,12 +278,27 @@ internal sealed partial class ValueStore
         public uint Hi;
     }
 
+#if DIESIS_V3
+    // An unordered pair is one conversion obligation. Equality belongs to
+    // the session, failure to the declaration, and speculative failure only
+    // to speculative calls. Check the state before interpreting the stamp.
+    internal enum Conversion : uint { Unknown, Equal, Failed, Speculative }
+
+    private struct ConversionEntry
+    {
+        internal ulong Pair;
+        internal uint Stamp;
+        internal Conversion Result;
+    }
+
+#else
     private struct NegativePairSlot
     {
         public PairSlot Pair;
         public bool SpeculativeOnly;
     }
 
+#endif
     private struct RecRuleSlot
     {
         public uint Epoch;
@@ -366,8 +389,12 @@ internal sealed partial class ValueStore
     private readonly InferOnlyOpenSlot[] _inferOnlyOpenSlots;
     private readonly InferOnlyOpenSlot[] _inferOnlyOpenSupSlots;
     private readonly LamCheckSlot[] _lamCheckSlots;
+#if DIESIS_V3
+    private readonly ConversionEntry[] _conversions;
+#else
     private readonly PairSlot[] _defEqPosSlots;
     private readonly NegativePairSlot[] _defEqNegSlots;
+#endif
     private readonly PairSlot[] _argFailSlots;
     private readonly RecRuleSlot[] _recRuleSlots;
     private readonly CheckedExprSlot[] _checkedExprSlots;
@@ -385,7 +412,9 @@ internal sealed partial class ValueStore
         InferOnlyOpenSupMask = (1 << (12 - s)) - 1;
         LamCheckMask = (1 << (11 - s)) - 1;
         DefEqPosMask = (1 << (15 - s)) - 1;
+#if !DIESIS_V3
         DefEqNegMask = (1 << (13 - s)) - 1;
+#endif
         ArgFailMask = (1 << (12 - s)) - 1;
         InstForallMask = (1 << (13 - s)) - 1;
         ConstCacheMask = (1 << (13 - s)) - 1;
@@ -412,8 +441,12 @@ internal sealed partial class ValueStore
         _inferOnlyOpenSlots = new InferOnlyOpenSlot[InferOnlyOpenMask + 1];
         _inferOnlyOpenSupSlots = new InferOnlyOpenSlot[InferOnlyOpenSupMask + 1];
         _lamCheckSlots = new LamCheckSlot[LamCheckMask + 1];
+#if DIESIS_V3
+        _conversions = new ConversionEntry[DefEqPosMask + 1];
+#else
         _defEqPosSlots = new PairSlot[DefEqPosMask + 1];
         _defEqNegSlots = new NegativePairSlot[DefEqNegMask + 1];
+#endif
         _argFailSlots = new PairSlot[ArgFailMask + 1];
         _recRuleSlots = new RecRuleSlot[RecRuleMask + 1];
         _checkedExprSlots = new CheckedExprSlot[CheckedExprMask + 1];
@@ -522,7 +555,9 @@ internal sealed partial class ValueStore
         // spike was dropped so dead LOH segments do not stack up across declarations.
         if (Nodes.Length > trimCap)
         {
-            releasedBytes += (long)Nodes.Length * 16 + (long)Memos.Length * 12 + (long)_valSlots.Length * 8;
+            releasedBytes += (long)Nodes.Length * System.Runtime.InteropServices.Marshal.SizeOf<ValNode>()
+                + (long)Memos.Length * System.Runtime.InteropServices.Marshal.SizeOf<ValMemo>()
+                + (long)_valSlots.Length * 8;
             Nodes = new ValNode[2_048];
             Memos = new ValMemo[2_048];
             _valSlots = new ValueSlot[4_096];
@@ -643,7 +678,11 @@ internal sealed partial class ValueStore
     private void ClearAllDeclTables()
     {
         Array.Clear(_argFailSlots);
+#if DIESIS_V3
+        Array.Clear(_conversions);
+#else
         Array.Clear(_defEqNegSlots);
+#endif
     }
 
     private void ClearAllSessionTables()
@@ -670,8 +709,12 @@ internal sealed partial class ValueStore
         Array.Clear(_inferOnlyOpenSlots);
         Array.Clear(_inferOnlyOpenSupSlots);
         Array.Clear(_lamCheckSlots);
+#if DIESIS_V3
+        Array.Clear(_conversions);
+#else
         Array.Clear(_defEqPosSlots);
         Array.Clear(_defEqNegSlots);
+#endif
         Array.Clear(_recRuleSlots);
         Array.Clear(_checkedExprSlots);
         Array.Clear(_inferOnlySlots);
@@ -679,17 +722,29 @@ internal sealed partial class ValueStore
 
     // ---- hash helpers ----------------------------------------------------
 
+#if DIESIS_V3
+    // Use the upper half of the product for the bucket. Zero is valid.
+    // Occupancy comes from the id or epoch, and every hit checks the key.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint BucketHash(ulong key)
+        => (uint)(unchecked(key * 0x9E3779B97F4A7C15UL) >> 32);
+#endif
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static uint Mix(uint h)
     {
         unchecked
         {
+#if DIESIS_V3
+            return BucketHash(h);
+#else
             h ^= h >> 16;
             h *= 0x85EBCA6Bu;
             h ^= h >> 13;
             h *= 0xC2B2AE35u;
             h ^= h >> 16;
             return h == 0 ? 1u : h;
+#endif
         }
     }
 
@@ -698,10 +753,14 @@ internal sealed partial class ValueStore
     {
         unchecked
         {
+#if DIESIS_V3
+            return BucketHash(((ulong)a << 32) | b);
+#else
             uint h = (a * 0x9E3779B1u) ^ (b * 0x85EBCA77u);
             h ^= h >> 15;
             h *= 0x2C1B3C6Du;
             return h ^ (h >> 12);
+#endif
         }
     }
 
@@ -711,9 +770,13 @@ internal sealed partial class ValueStore
         unchecked
         {
             uint h = (a * 0x9E3779B1u) ^ (b * 0x85EBCA77u) ^ (c * 0xC2B2AE3Du);
+#if DIESIS_V3
+            return Mix(h);
+#else
             h ^= h >> 15;
             h *= 0x2C1B3C6Du;
             return h ^ (h >> 12);
+#endif
         }
     }
 
@@ -723,10 +786,14 @@ internal sealed partial class ValueStore
         unchecked
         {
             uint h = (a * 0x9E3779B1u) ^ (b * 0x85EBCA77u) ^ (c * 0xC2B2AE3Du) ^ (d * 0x27D4EB2Fu);
+#if DIESIS_V3
+            return Mix(h);
+#else
             h ^= h >> 15;
             h *= 0x2C1B3C6Du;
             h ^= h >> 12;
             return h == 0 ? 1u : h;
+#endif
         }
     }
 
@@ -736,10 +803,14 @@ internal sealed partial class ValueStore
         unchecked
         {
             uint h = (a * 0x9E3779B1u) ^ (b * 0x85EBCA77u) ^ (c * 0xC2B2AE3Du) ^ (d * 0x27D4EB2Fu) ^ (e * 0x165667B1u);
+#if DIESIS_V3
+            return Mix(h);
+#else
             h ^= h >> 15;
             h *= 0x2C1B3C6Du;
             h ^= h >> 12;
             return h == 0 ? 1u : h;
+#endif
         }
     }
 
@@ -750,6 +821,18 @@ internal sealed partial class ValueStore
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ValKind Kind(uint valId) => Nodes[valId].Kind;
+
+    // For lambdas this is a lazy cache. For dependent products it is
+    // part of the interning key. Reacquire after any allocating call.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref uint BinderWord(uint id)
+    {
+#if DIESIS_V3
+        return ref Memos[id].DeltaOrDomain;
+#else
+        return ref Nodes[id].D;
+#endif
+    }
 
     public uint MkSort(LevelId level)
         => InternSimple(ValKind.Sort, isOpen: false, (uint)level.Value, 0, 0, 0);
@@ -801,7 +884,6 @@ internal sealed partial class ValueStore
                     A = lamExpr.Value,
                     B = trimmedEnvId,
                     C = subId,
-                    D = 0,
                 };
                 Memos[id] = default;
                 s.Hash = hash;
@@ -934,7 +1016,6 @@ internal sealed partial class ValueStore
                     A = headValId,
                     B = (uint)start,
                     C = 1u,
-                    D = 0,
                 };
                 Memos[id] = default;
                 s.Hash = hash;
@@ -995,7 +1076,6 @@ internal sealed partial class ValueStore
                     A = headValId,
                     B = (uint)start,
                     C = 2u,
-                    D = 0,
                 };
                 Memos[id] = default;
                 s.Hash = hash;
@@ -1076,7 +1156,6 @@ internal sealed partial class ValueStore
                     A = headValId,
                     B = (uint)start,
                     C = (uint)args.Length,
-                    D = 0,
                 };
                 Memos[id] = default;
                 s.Hash = hash;
@@ -1131,9 +1210,15 @@ internal sealed partial class ValueStore
                     A = a,
                     B = b,
                     C = c,
+#if !DIESIS_V3
                     D = d,
+#endif
                 };
+#if DIESIS_V3
+                Memos[id] = new ValMemo { DeltaOrDomain = d };
+#else
                 Memos[id] = default;
+#endif
                 s.Hash = hash;
                 s.Id = id;
                 if (NeedsGrowth(++_valTableCount, _valSlots.Length)) GrowValTable();
@@ -1144,7 +1229,11 @@ internal sealed partial class ValueStore
             {
                 ref readonly ValNode n = ref Nodes[s.Id];
                 if (n.Kind == kind && n.A == a && n.B == b && n.C == c
+#if DIESIS_V3
+                    && (kind is not (ValKind.Forall or ValKind.ForallLam) || BinderWord(s.Id) == keyD))
+#else
                     && (kind == ValKind.Lam || n.D == keyD))
+#endif
                 {
                     return s.Id;
                 }
@@ -1242,7 +1331,6 @@ internal sealed partial class ValueStore
                     A = localId,
                     B = typeValId,
                     C = 0,
-                    D = 0,
                 };
                 Memos[valId] = new ValMemo { TypePlus1 = typeValId + 1 };
                 s.Epoch = epoch;
@@ -1962,6 +2050,49 @@ internal sealed partial class ValueStore
         else { lo = b; hi = a; }
     }
 
+#if DIESIS_V3
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ulong ConversionKey(uint a, uint b)
+        => a < b ? ((ulong)a << 32) | b : ((ulong)b << 32) | a;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref ConversionEntry Entry(ulong pair)
+        => ref _conversions[BucketHash(pair) & DefEqPosMask];
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Conversion LookupConversion(ulong pair)
+    {
+        ref readonly ConversionEntry e = ref Entry(pair);
+        if (e.Pair != pair) return Conversion.Unknown;
+        uint stamp = e.Result == Conversion.Equal ? _epoch : _declEpoch;
+        return e.Stamp == stamp ? e.Result : Conversion.Unknown;
+    }
+
+    internal void RememberConversion(ulong pair, Conversion result)
+    {
+        Entry(pair) = new ConversionEntry
+        {
+            Pair = pair, Result = result,
+            Stamp = result == Conversion.Equal ? _epoch : _declEpoch,
+        };
+    }
+
+    public bool HasDefEqPos(uint a, uint b)
+        => LookupConversion(ConversionKey(a, b)) == Conversion.Equal;
+
+    public void PutDefEqPos(uint a, uint b)
+        => RememberConversion(ConversionKey(a, b), Conversion.Equal);
+
+    public bool HasDefEqNeg(uint a, uint b, bool speculative = false)
+    {
+        Conversion v = LookupConversion(ConversionKey(a, b));
+        return v == Conversion.Failed || (speculative && v == Conversion.Speculative);
+    }
+
+    public void PutDefEqNeg(uint a, uint b, bool speculative = false)
+        => RememberConversion(ConversionKey(a, b), speculative ? Conversion.Speculative : Conversion.Failed);
+
+#else
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool HasDefEqPos(uint a, uint b)
     {
@@ -2001,6 +2132,7 @@ internal sealed partial class ValueStore
         s.SpeculativeOnly = speculative;
     }
 
+#endif
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool HasArgFail(uint a, uint b)
     {

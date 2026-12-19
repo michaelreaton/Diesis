@@ -445,12 +445,18 @@ public sealed class ValueCheckerTests
     {
         var store = new ValueStore();
         var expr = new ExprId(1);
-        var other = new ExprId(1105);
         const uint sub = 1;
+#if DIESIS_V3
+        // All three keys use bucket 1486 with the multiply-high index.
+        var other = new ExprId(4097);
+        const uint differentSub = 7038;
+#else
+        // All three keys use bucket 2913 with the original index.
+        var other = new ExprId(1105);
         const uint differentSub = 3316;
+#endif
         uint value = store.MkConstMono(new NameId(1));
 
-        // The three pairs hash to bucket 2913 even at the full cache size.
         store.PutEvalConst(expr, sub, value);
         Assert.True(store.TryGetEvalConst(expr, sub, out uint hit));
         Assert.Equal(value, hit);
@@ -1529,6 +1535,115 @@ public sealed class ValueCheckerTests
 
         Assert.True(Check(128) < 3 * Check(64));
     }
+
+    [Fact]
+    public void Unfolding_a_definition_to_a_dependent_product_preserves_its_domain()
+    {
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        ExprId domain = f.Arrow(f.Prop, f.Prop);
+        ExprId body = f.Arena.App(f.Arena.BVar(0), f.C("P"));
+        ExprId type = f.Arrow(domain, body);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("D"), [], f.Prop, type);
+
+        // Delta produces a product whose domain is itself a function.
+        // A second delta step must never interpret the domain as a reduct.
+        // Bound a faulty implementation that cycles back to D.
+        f.Tc.ResetFuel(50_000);
+        Assert.Equal(type, f.Tc.Whnf(f.C("D")));
+        Assert.True(f.Tc.IsDefEq(f.C("D"), type));
+        Assert.False(f.Tc.IsDefEq(f.C("D"), f.Arrow(f.Prop, f.Arena.BVar(0))));
+    }
+
+    [Fact]
+    public void Inductive_conversion_must_check_each_argument_but_can_unfold_aliases()
+    {
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Q"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("alias"), [], f.Prop, f.C("P"));
+        ExprId family = f.Arrow(f.Prop, f.Arrow(f.Prop, f.Type0));
+        f.Tc.AddInductive(new InductiveDecl(f.N("Family"), [], family, 2, 0, []), f.N("Family.rec"));
+        ExprId Apply(string x, string y) => f.Arena.App(f.Arena.App(f.C("Family"), f.C(x)), f.C(y));
+        ExprId pp = Apply("P", "P");
+        Assert.True(f.Tc.IsDefEq(pp, Apply("alias", "P")));
+        Assert.True(f.Tc.IsDefEq(pp, Apply("alias", "alias")));
+        Assert.False(f.Tc.IsDefEq(pp, Apply("Q", "P")));
+        Assert.False(f.Tc.IsDefEq(pp, Apply("alias", "Q")));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("witness"), [], pp, null);
+        Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(
+            ConstantKind.Definition, f.N("bad"), [], Apply("P", "Q"), f.C("witness")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Binder_domains_survive_growth_and_are_replaced_on_id_reuse(bool compact)
+    {
+        var store = new ValueStore();
+        var body = new ExprId(9);
+        uint a = store.MkNatSmall(10);
+        uint b = store.MkNatSmall(11);
+        uint pi = store.MkForall(a, body, 0, 0, false);
+        uint fn = store.MkForallLam(b, body, 0, 0, false);
+        Assert.NotEqual(pi, store.MkForall(b, body, 0, 0, false));
+        Assert.NotEqual(fn, store.MkForallLam(a, body, 0, 0, false));
+        uint lam = store.MkLam(body, 0, 0, false);
+        store.BinderWord(lam) = b + 1;
+        for (uint i = 100; i < 9000; i++) store.MkNatSmall(i);
+        Assert.Equal(pi, store.MkForall(a, body, 0, 0, false));
+        Assert.Equal(fn, store.MkForallLam(b, body, 0, 0, false));
+        Assert.Equal(lam, store.MkLam(body, 0, 0, false));
+        Assert.Equal(a, store.BinderWord(pi));
+        Assert.Equal(b, store.BinderWord(fn));
+        Assert.Equal(b + 1, store.BinderWord(lam));
+
+        if (compact) store.ResetForCompaction();
+        else store.ResetSession();
+        store.MkNatSmall(20);
+        store.MkNatSmall(21);
+        Assert.Equal(pi, store.MkLam(body, 0, 0, false));
+        Assert.Equal(0u, store.BinderWord(pi));
+        Assert.Equal(fn, store.MkConstMono(new NameId(10)));
+        Assert.Equal(0u, store.Memos[fn].DeltaOrDomain);
+    }
+
+#if DIESIS_V3
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Conversion_requires_the_full_pair_and_the_correct_generation(bool compact)
+    {
+        Assert.Equal(16, System.Runtime.InteropServices.Marshal.SizeOf<ValNode>());
+        Assert.Equal(16, System.Runtime.InteropServices.Marshal.SizeOf<ValMemo>());
+        var store = new ValueStore(cacheShift: 5);
+        uint a = store.MkNatSmall(0);
+        uint b = store.MkNatSmall(1);
+        store.PutDefEqNeg(b, a, speculative: true);
+        Assert.False(store.HasDefEqNeg(a, b));
+        store.PutDefEqPos(a, b);
+        Assert.True(store.HasDefEqPos(b, a));
+        Assert.False(store.HasDefEqNeg(a, b, speculative: true));
+        store.NextDeclaration();
+        Assert.True(store.HasDefEqPos(a, b));
+        if (compact) store.ResetForCompaction();
+        else store.ResetSession();
+        Assert.Equal(a, store.MkNatSmall(10));
+        Assert.Equal(b, store.MkNatSmall(11));
+        Assert.False(store.HasDefEqPos(a, b));
+
+        // More positive entries than slots. Query each new pair before
+        // publishing it so a collision cannot masquerade as a proof.
+        for (uint i = 100; i < 4200; i++)
+        {
+            uint c = store.MkNatSmall(i);
+            Assert.False(store.HasDefEqPos(a, c));
+            store.PutDefEqPos(c, a);
+            Assert.True(store.HasDefEqPos(a, c));
+            Assert.False(store.HasDefEqPos(b, c));
+        }
+    }
+#endif
 
     [Fact]
     public void Value_session_does_not_carry_negative_defeq_across_declarations()

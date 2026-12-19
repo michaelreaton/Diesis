@@ -1273,7 +1273,7 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint ForceLamDomain(uint lamValId)
     {
-        uint cached = _store.Nodes[lamValId].D;
+        uint cached = _store.BinderWord(lamValId);
         if (cached != 0) return cached - 1;
         return ForceLamDomainSlow(lamValId);
     }
@@ -1285,7 +1285,7 @@ internal sealed partial class ValueChecker
         uint lamEnv = lam.B;
         uint lamSub = lam.C;
         uint domVal = Eval(domExpr, lamEnv, lamSub);
-        _store.Nodes[lamValId].D = domVal + 1;
+        _store.BinderWord(lamValId) = domVal + 1;
         return domVal;
     }
 
@@ -1297,7 +1297,7 @@ internal sealed partial class ValueChecker
     private uint ForallDomain(uint forallValId)
     {
         ref readonly ValNode n = ref _store.Nodes[forallValId];
-        return n.Kind == ValKind.ForallConst ? n.A : n.D;
+        return n.Kind == ValKind.ForallConst ? n.A : _store.BinderWord(forallValId);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

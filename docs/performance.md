@@ -8584,3 +8584,136 @@ operand. Distinct arguments alone missed that fault because a mismatch
 could fall through to ordinary conversion. A new case supplying a proof
 of `P y y` where `P x y` was required exposed the false match. Both tests
 failed on the corresponding fault builds and passed on the final builds.
+
+### Compact values and a single conversion table, 19 December 2026
+
+V3 builds on V2. It stores a binder's domain in the memo word that
+holds a delta result for constants and applications. The node shrinks
+from 20 to 16 bytes and the memo stays at 16. This saves four bytes
+per allocated slot in the value arrays. The reader, expression arena,
+argument pool and closure graph have separate costs.
+
+One lookup by the complete pair of value ids replaces separate positive
+and negative probes. The result determines the required epoch and whether
+a speculative caller can use it. Congruence can reuse previously proved
+operand equalities. The checker compares applications of a visible
+inductive family directly when the type rules establish that they are
+already stuck and cannot be proofs. See [the design](design.md#3-the-checker)
+for the guard conditions.
+
+#### Instruction measurements
+
+The control was V2 at `f4ea849`. To reproduce, use the same 4.36.0
+prefixes, SDK 11.0.100 and Cachegrind 3.26 as in the preceding experiment.
+Build the two versions separately. Set `mathlib` to the Arena export.
+
+```sh
+dotnet build src/Diesis.Cli -c Release --artifacts-path artifacts/v2 -p:DiesisV2=true
+dotnet build src/Diesis.Cli -c Release --artifacts-path artifacts/v3 -p:DiesisV3=true
+v2=artifacts/v2/bin/Diesis.Cli/release
+v3=artifacts/v3/bin/Diesis.Cli/release
+head -n 855711 "$mathlib" > artifacts/10k.ndjson
+head -n 2622453 "$mathlib" > artifacts/25k.ndjson
+bash scripts/measure-kernels.sh artifacts/10k.ndjson "$v2" "$v3"
+bash scripts/measure-kernels.sh artifacts/25k.ndjson "$v2" "$v3"
+```
+
+These are guest instructions for the warm second check, including loading,
+on one worker with tiering disabled. Each measurement used one pinned
+logical CPU. The JIT listings confirmed full optimization.
+
+| Build | 10k prefix | 25k prefix |
+| --- | ---: | ---: |
+| V2 | 3,680,673,323 | 14,256,448,469 |
+| Compact values alone | 3,680,388,311 | 14,262,210,363 |
+| Also combine conversion tables and dispatch inductive families directly | 3,654,294,471 | 14,132,777,746 |
+| Also reuse operand comparisons and change value fingerprints | 3,641,724,206 | 14,075,994,144 |
+| Extend multiply-high indexing to the remaining store hash helpers | 3,620,731,942 | 13,983,701,739 |
+| Final V3 | 3,620,699,581 | 13,983,580,355 |
+| V2 repeat | 3,680,565,962 | 14,256,530,854 |
+| Final V3 repeat | 3,620,628,456 | 13,983,207,809 |
+
+Comparing means, V3 saved 1.63% and 1.92%. The compact layout alone
+had little effect on this metric. Both checks accepted 9,541 and 24,049
+declarations respectively. On the longer prefix the step count fell
+from 6,494,892 to 6,260,486. A step and a guest instruction measure
+different things.
+
+On the earlier four selected proofs and their dependencies, V2 used
+1,138,179,658 instructions and V3 used 1,132,743,036. With those proofs
+assumed they used 997,576,123 and 993,399,596. The incremental difference
+fell from 140,603,535 to 139,343,440, a further 0.90%. These deliberately
+selected cases are a regression check on the previous gain.
+
+#### Full Mathlib
+
+Each CLI ran with normal tiering, eight workers, 16 GiB per process
+and no swap. CPU time includes system time. Other jobs shared the host,
+including test builds, the replay and the instruction experiments.
+Hardware counters were blocked. These timings cannot establish a
+full-file retired instruction count or an Arena score.
+
+In four simultaneous pairs, the builds exchanged even and odd CPUs
+between 0 and 15 each round. V2 used the even group first.
+
+| Round | V2 CPU s | V3 CPU s | V2 elapsed s | V3 elapsed s |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 450.59 | 437.79 | 119.04 | 124.62 |
+| 2 | 402.77 | 401.34 | 102.62 | 96.06 |
+| 3 | 449.96 | 436.19 | 96.74 | 88.16 |
+| 4 | 339.24 | 332.49 | 72.00 | 70.76 |
+| Mean | 410.64 | 401.95 | 97.60 | 94.90 |
+
+V3 used less CPU time in all four pairs, averaging 2.12% less.
+It finished sooner in three pairs, averaging 2.77% less elapsed time.
+
+The other experiment used CPUs 24–31 with one timed process at a
+time. The first sequence overlapped the other experiments. It went
+the other way, with 4.82% more elapsed time for V3. The second sequence
+reversed the order after all other jobs from this experiment finished.
+The host was still shared. Each row lists the runs in execution order.
+
+| Sequence | Build | CPU s | Elapsed s | Peak RSS KiB |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | V2 | 447.60 | 89.37 | 6,226,776 |
+| 1 | V3 | 449.97 | 97.08 | 6,275,428 |
+| 1 | V3 | 435.74 | 87.68 | 6,298,680 |
+| 1 | V2 | 419.47 | 86.89 | 6,280,396 |
+| 2 | V3 | 316.85 | 66.98 | 6,221,136 |
+| 2 | V2 | 321.60 | 66.79 | 6,284,696 |
+| 2 | V2 | 380.08 | 77.98 | 6,272,944 |
+| 2 | V3 | 370.98 | 75.08 | 6,248,576 |
+
+In sequence 2 mean elapsed time fell 1.87%, from 72.385 to 71.03
+seconds. Its two controls differed by 11.19 seconds. Across all eight
+runs per build, mean elapsed time was 88.93 seconds for V2 and 88.30
+for V3, a 0.70% reduction. Mean CPU time fell 0.93% from 401.41 to
+397.67 seconds. Mean peak RSS fell 0.35%. Variation and the reversal
+between sequences leave a full-file speedup unresolved.
+
+The work counter changed more consistently. V2 used 368.16–368.69
+million checker steps and V3 used 353.73–354.15 million. The means
+differed by 3.94%. All sixteen timed runs checked 714,712 declarations,
+assumed four and reported no failures or declines. V3 remains opt-in.
+
+#### Correctness checks
+
+V3 reproduced the reference exit codes and result counts for all 278
+archived inputs after verifying the input hashes. These included 150
+required accepts, 98 required rejections and 30 corner cases. The three
+V3 builds passed 1,943 tests each on Lean 4.36.0, 4.37.0 and 4.37.1.
+The default and V2 builds passed 1,939 and 1,941 tests on 4.36.0.
+The method bodies in the four measured V3 assemblies matched those
+used in the final 4.36.0 tests.
+
+Removing the binder guard in a fault build made a definition unfold
+back to itself. I stopped the looping fault run, bounded the test with
+fuel and confirmed that only the fault exhausted it. Two other fault
+builds accepted an unequal inductive argument or treated a conversion
+table collision as evidence. The new tests caught both.
+
+The original constant cache test used keys chosen for the old index.
+They occupied separate buckets under V3, so the test's eviction check
+failed. The V3 fixture now uses three keys in bucket 1486. It checks
+the same failed lookups, evictions and resets. Separate builds ignoring
+the expression id or the substitution id each failed the corrected test.

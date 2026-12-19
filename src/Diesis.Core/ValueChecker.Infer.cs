@@ -1133,7 +1133,7 @@ internal sealed partial class ValueChecker
             case ValKind.Forall:
             case ValKind.ForallLam:
             {
-                uint domVal = n.D;
+                uint domVal = _store.BinderWord(val);
                 LevelId d = EnsureSortVal(domVal);
                 uint loc = OpenLocal(domVal);
                 LevelId c;
@@ -1204,7 +1204,7 @@ internal sealed partial class ValueChecker
                     }
                     if (n.Kind is ValKind.Forall or ValKind.ForallLam)
                     {
-                        uint loc = OpenLocal(n.D);
+                        uint loc = OpenLocal(_store.BinderWord(cur));
                         cur = InstForall(cur, loc);
                         continue;
                     }

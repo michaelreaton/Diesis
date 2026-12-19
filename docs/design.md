@@ -942,8 +942,9 @@ and `Whnf_preserves_a_free_variable_after_zeta_reduction` cover both direct kern
 
 Instead of rebuilding syntax terms during beta-reduction, level instantiation, inference, and
 definitional equality, `ValueChecker` evaluates syntax in an environment and pending universe
-substitution into a session-scoped `ValueStore` of unmanaged 20-byte `ValNode` values with
-parallel 16-byte `ValMemo` slots (`WhnfCorePlus1`, `WhnfPlus1`, `TypePlus1`, `UnfoldPlus2`),
+substitution into a session-scoped `ValueStore` of unmanaged `ValNode` values (20 bytes by
+default, 16 in V3) with parallel 16-byte `ValMemo` slots (`WhnfCorePlus1`, `WhnfPlus1`,
+`TypePlus1`, `DeltaOrDomain`),
 support-trimmed `EnvFrame` closures, and canonical locals keyed by `(slot, typeValId)`.
 Evaluation, weak-head reduction, type inference, and definitional equality all share these same
 interned value identities without quoting values back to syntax terms.
@@ -1017,6 +1018,48 @@ main store's substitution table and cannot be used in a scratch store.
 As with graph nodes, a main-arena rollback invalidates the session and
 worker forks read the frozen parent syntax. The default and graph-only
 builds remain available as independent controls for this experiment.
+
+**Experimental compact values and conversion.** Building with
+`-p:DiesisV3=true` includes the graph and compiled calls. Each value
+and its memo together occupy 32 bytes, down from 36, excluding the
+separate argument and index tables. All ids retain their full width.
+The value kind determines the interpretation of the fourth memo word.
+
+| Kind | Meaning of `DeltaOrDomain` in V3 |
+| --- | --- |
+| `Forall`, `ForallLam` | Domain value id, part of the interning key |
+| `Lam` | Zero until forced, then domain id plus one, outside the key |
+| `NeuConst`, `NeuApp` | Zero for unknown, one for stuck, otherwise unfolded id plus two |
+| Other | Unused |
+
+Unfolding checks the kind on every step. A definition can unfold to
+a product, so checking only the initial kind could turn a domain id
+into an unrelated reduct. Scratch compaction copies product domains
+recursively, leaves lambda domains to be forced again, and transfers
+the stuck marker only for constants and applications. Insertion
+initializes the memo even when a reset has recycled the value id.
+
+Conversion keeps both 32-bit value ids in one ordered 64-bit key.
+A single table lookup can give a successful comparison, a failure,
+a speculative failure or no answer. A positive answer requires the
+session stamp. Both failures require the declaration stamp, and a
+speculative failure can answer only a speculative check. Eager
+reduction ignores failures. A comparison records its answer only
+after returning without an absent read. Recursion can replace a
+slot, so the caller retains just the key and looks up the slot again
+to write the result. Stamp wrap clears the table. The bucket index
+uses the high half of a 64-bit product. Only an exact key match can
+return an answer, even when the hash is zero.
+
+Applications with identical interned heads and equal arities can
+finish by congruence if each pair of arguments is identical or has
+a recorded successful comparison. Otherwise a visible inductive
+family with the right universe arity and a result known to be a
+non-proof can go directly to ordinary argument comparison. Such a
+head has no computation rule and the comparison still includes the
+fallbacks for stuck terms. Other pairs take the general reduction
+path. These rules operate on values during conversion. They never
+establish that a source expression has passed type checking.
 
 **Applications of constants.** The expression arena derives each application's
 head from its function when it builds the node. If that head is a constant,
