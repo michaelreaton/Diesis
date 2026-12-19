@@ -40,6 +40,9 @@ public sealed partial class TypeChecker
     private const int BuiltinCount = (int)Builtin.SemiOutParam + 1;
 
     private BuiltinNames? _builtinNames;
+#if DIESIS_V5
+    internal NameId DecisionOperator => _builtinNames?.DecidableDecide ?? default;
+#endif
 
     /// <summary>Every reserved name, with the built-in it belongs to. Constructors map to their type.</summary>
     private readonly Dictionary<int, Builtin> _reservedNames = [];

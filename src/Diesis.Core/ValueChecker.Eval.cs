@@ -725,6 +725,27 @@ internal sealed partial class ValueChecker
                     return Eval(expr, MaterializeRevEnv(revEnv, expr), subId);
                 }
 
+#if DIESIS_V5
+                // Keep the ordinary per-call collision fallback above. For
+                // small exact supports we can also reuse a previous call's
+                // result by comparing every register read by this subtree.
+                // This is evaluation only and does not verify the arguments.
+                uint mask = (uint)node.Flags >> 4;
+                uint first = 0, last = 0, sub = uint.MaxValue;
+                if ((node.Flags & ExprTraits.InlineSupportOverflow) == 0 && BitOperations.PopCount(mask) is 1 or 2
+                    && node.LooseBVars <= rLen && _scratchDepth == 0)
+                {
+                    first = revEnv[revEnv.Length - 1 - BitOperations.TrailingZeroCount(mask)];
+                    last = revEnv[revEnv.Length - (int)node.LooseBVars];
+                    sub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+                    if (ms.ExprId == expr.Value && ms.Sub == sub && ms.First == first && ms.Last == last && ms.Epoch != 0)
+                    {
+                        ms.Epoch = revEpoch;
+                        ms.Len = rLen;
+                        return ms.Val;
+                    }
+                }
+#endif
                 ExprId fnExpr = new ExprId(node.A);
                 uint res;
 #if DIESIS_V2
@@ -770,6 +791,13 @@ internal sealed partial class ValueChecker
                 ms.ExprId = expr.Value;
                 ms.Len = rLen;
                 ms.Val = res;
+#if DIESIS_V5
+                // Scratch ids, loose references and wider supports are valid
+                // only within this call. Invalidate any earlier reusable key.
+                ms.First = first;
+                ms.Last = last;
+                ms.Sub = sub;
+#endif
                 return res;
             }
 
@@ -844,7 +872,13 @@ internal sealed partial class ValueChecker
 
         ReadOnlySpan<ExprId> argExprs = revBuf[start..];
         int argCount = argExprs.Length;
+#if DIESIS_V5
+        // Read position pos+i before writing i. Even after a beta
+        // reduction the unread suffix remains in front of the writes.
+        Span<uint> argVals = System.Runtime.InteropServices.MemoryMarshal.Cast<ExprId, uint>(revBuf[start..]);
+#else
         Span<uint> argVals = stackalloc uint[argCount];
+#endif
 
         uint headVal = EvalRev(cur, revEnv, subId, revEpoch);
         int pos = 0;
@@ -1296,7 +1330,13 @@ internal sealed partial class ValueChecker
 
         ReadOnlySpan<ExprId> argExprs = revBuf[start..];
         int argCount = argExprs.Length;
+#if DIESIS_V5
+        // Read position pos+i before writing i. Even after a beta
+        // reduction the unread suffix remains in front of the writes.
+        Span<uint> argVals = System.Runtime.InteropServices.MemoryMarshal.Cast<ExprId, uint>(revBuf[start..]);
+#else
         Span<uint> argVals = stackalloc uint[argCount];
+#endif
 
         uint headVal = Eval(cur, envId, subId);
         int pos = 0;

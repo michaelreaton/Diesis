@@ -17,6 +17,110 @@ public sealed class ValueCheckerTests
 {
 #if DIESIS_V5
     [Theory]
+    [InlineData(1)]
+    [InlineData(5)]
+    [InlineData(10)]
+    [InlineData(11)]
+    [InlineData(32)]
+    public void Register_results_depend_on_both_captures_across_calls(int distance)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        void Axiom(string name, ExprId type) =>
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], type, null);
+        Axiom("P", f.Prop);
+        Axiom("Q", f.Prop);
+        Axiom("F", f.Arrow(f.Prop, f.Arrow(f.Prop, f.Prop)));
+        ExprId Pair(ExprId x, ExprId y) => a.App(a.App(f.C("F"), x), y);
+        ExprId type = Pair(a.BVar((uint)distance), a.BVar(0));
+        for (int i = 0; i <= distance; i++) type = f.Arrow(f.Prop, type);
+        Axiom("left", type);
+        Axiom("right", type);
+
+        var checker = new ValueChecker(f.Tc, f.Env, a, f.Levels);
+        long Check(string name, ExprId far, ExprId near)
+        {
+            ExprId term = a.App(f.C(name), far);
+            for (int i = 1; i < distance; i++) term = a.App(term, f.C("P"));
+            long fuel = TypeChecker.NoLimit;
+            ExprId result = checker.DirectInfer(a.App(term, near), int.MaxValue, 0, null, 0,
+                null, null, null, null, default, default, ref fuel);
+            Assert.Equal(Pair(far, near), result);
+            return checker.TraverseStepsThisDeclaration;
+        }
+
+        ExprId p = f.C("P"), q = f.C("Q");
+        long cold = Check("left", p, q);
+        long repeated = Check("right", p, q);
+        if (distance <= 10) Assert.True(repeated < cold);
+        // The very same numeric register ids can be assigned again after
+        // reset. The old result id no longer refers to a live value.
+        checker.InvalidateSession();
+        Assert.Equal(cold, Check("left", p, q));
+        // Keep the same arena and syntax, then assign the first two value
+        // ids to the opposite operands. The previous result must be gone.
+        checker.InvalidateSession();
+        Assert.Equal(cold, Check("left", q, p));
+        Check("right", p, p);
+        Check("left", q, p);
+    }
+
+    [Theory]
+    [InlineData(2u)]
+    [InlineData(12u)]
+    [InlineData(33u)]
+    public void Register_results_never_ignore_a_middle_capture(uint distance)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        void Axiom(string name, ExprId type) =>
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], type, null);
+        Axiom("P", f.Prop);
+        Axiom("Q", f.Prop);
+        Axiom("F", f.Arrow(f.Prop, f.Arrow(f.Prop, f.Arrow(f.Prop, f.Prop))));
+        ExprId Triple(ExprId x, ExprId y, ExprId z) => a.App(a.App(a.App(f.C("F"), x), y), z);
+
+        // At distance 12, both nonzero indices share the overflow bit.
+        // The low register and the furthest one stay fixed across calls.
+        ExprId type = Triple(a.BVar(distance), a.BVar(distance - 1), a.BVar(0));
+        for (int i = 0; i <= distance; i++) type = f.Arrow(f.Prop, type);
+        Axiom("make", type);
+        var checker = new ValueChecker(f.Tc, f.Env, a, f.Levels);
+        ExprId p = f.C("P");
+        foreach (ExprId y in new[] { p, f.C("Q") })
+        {
+            ExprId term = a.App(a.App(f.C("make"), p), y);
+            for (int i = 2; i <= distance; i++) term = a.App(term, p);
+            long fuel = TypeChecker.NoLimit;
+            ExprId inferred = checker.DirectInfer(term, int.MaxValue, 0, null, 0,
+                null, null, null, null, default, default, ref fuel);
+            Assert.Equal(Triple(p, y, p), inferred);
+        }
+    }
+
+    [Fact]
+    public void Register_results_distinguish_instantiated_universes()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        NameId u = f.N("u");
+        LevelId level = f.Levels.Param(u);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("F"), [u], f.Arrow(f.Prop, f.Prop), null);
+        ExprId result = a.App(f.C("F", level), a.BVar(0));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("make"), [u], f.Arrow(f.Prop, result), null);
+
+        var checker = new ValueChecker(f.Tc, f.Env, a, f.Levels);
+        foreach (LevelId l in new[] { LevelArena.Zero, f.Levels.Literal(1) })
+        {
+            long fuel = TypeChecker.NoLimit;
+            ExprId inferred = checker.DirectInfer(a.App(f.C("make", l), f.C("P")),
+                int.MaxValue, 0, null, 0, null, null, null, null, default, default, ref fuel);
+            Assert.Equal(a.App(f.C("F", l), f.C("P")), inferred);
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void An_open_argument_with_a_shared_closed_prefix_keeps_its_own_head(bool reverse)
@@ -154,6 +258,138 @@ public sealed class ValueCheckerTests
     }
 
 #if DIESIS_V5
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(10)]
+    public void Renaming_an_open_call_preserves_the_order_of_each_captured_operand(int depth)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("R"), [],
+            f.Arrow(f.Prop, f.Arrow(f.Prop, f.Prop)), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("op"), [], f.Arrow(f.Prop, f.Prop), null);
+        ExprId Pair(string head, ExprId x, ExprId y) => a.App(a.App(f.C(head), x), y);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("make"), [],
+            f.Arrow(f.Prop, f.Arrow(f.Prop, Pair("R", a.BVar(1), a.BVar(0)))), null);
+
+        var vc = new ValueChecker(f.Tc, f.Env, a, f.Levels);
+        void Check(int padding, bool swap)
+        {
+            ExprId x = a.BVar((uint)padding + 1), y = a.BVar((uint)padding);
+            // The deepest case must fall back when the comparison runs
+            // out of speculative visits before reaching the variable.
+            ExprId Wrap(ExprId v)
+            {
+                for (int i = 0; i < depth; i++) v = a.App(f.C("op"), v);
+                return v;
+            }
+            ExprId type = Pair("R", Wrap(x), Wrap(y));
+            ExprId value = Pair("make", Wrap(swap ? y : x), Wrap(swap ? x : y));
+            for (int i = 0; i < padding + 2; i++)
+            {
+                type = f.Arrow(f.Prop, type);
+                value = a.Lam(f.N("x"), f.Prop, value);
+            }
+            vc.CheckDeclaration(ConstantKind.Definition, f.N("test"), [], type, value,
+                padding, int.MaxValue, 0, null, 0, null, null, null, null, NameId.Anonymous, NameId.Anonymous);
+        }
+
+        Check(0, false);
+        Check(1, false);
+        Assert.Throws<TypeCheckException>(() => Check(2, true));
+    }
+
+    [Fact]
+    public void Renamed_calls_still_require_the_universe_of_the_checked_head()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        NameId u = f.N("u");
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("poly"), [u], f.Arrow(f.Prop, f.Prop), null);
+        ExprId head = f.C("poly", f.Levels.Param(u));
+        var vc = new ValueChecker(f.Tc, f.Env, a, f.Levels);
+        void Check(int padding, NameId[] parameters)
+        {
+            ExprId term = a.App(head, a.BVar((uint)padding));
+            ExprId type = f.Prop;
+            for (int i = 0; i <= padding; i++)
+            {
+                term = a.Lam(f.N("x"), f.Prop, term);
+                type = f.Arrow(f.Prop, type);
+            }
+            vc.CheckDeclaration(ConstantKind.Definition, f.N("test"), parameters, type, term,
+                padding, int.MaxValue, 0, null, 0, null, null, null, null, NameId.Anonymous, NameId.Anonymous);
+        }
+
+        Check(0, [u]);
+        Check(1, [u]);
+        Assert.Throws<TypeCheckException>(() => Check(2, []));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(5)]
+    [InlineData(31)]
+    [InlineData(32)]
+    public void Checking_a_computed_function_result_preserves_the_unread_argument(int width)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        void Assume(string name, ExprId type) =>
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], type, null);
+        Assume("P", f.Prop);
+        Assume("Q", f.Prop);
+        Assume("p", f.C("P"));
+        Assume("q", f.C("Q"));
+        // The first parameter determines both sides of a hidden arrow.
+        // The last application must still see its own argument expression
+        // after the explicit binders have been evaluated into registers.
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("End"), [], f.Arrow(f.Prop, f.Prop),
+            a.Lam(f.N("X"), f.Prop, f.Arrow(a.BVar(0), a.BVar(1))));
+        ExprId type = a.App(f.C("End"), a.BVar((uint)width - 1));
+        for (int i = 0; i < width; i++) type = f.Arrow(f.Prop, type);
+        Assume("fn", type);
+        ExprId prefix = a.App(f.C("fn"), f.C("P"));
+        for (int i = 1; i < width; i++) prefix = a.App(prefix, f.C("Q"));
+        void Check(string name, ExprId arg) => f.Tc.AddDeclaration(ConstantKind.Definition,
+            f.N(name), [], f.C("P"), a.App(prefix, arg));
+        Check("good", f.C("p"));
+        Assert.Throws<TypeCheckException>(() => Check("bad", f.C("q")));
+        Assert.Throws<TypeCheckException>(() => Check("badSort", f.Prop));
+    }
+
+    [Fact]
+    public void Compiled_sort_domains_apply_the_current_universe_substitution()
+    {
+        var f = new Fixture();
+        NameId u = f.N("u");
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("consume"), [u],
+            f.Arrow(f.Arena.Sort(f.Levels.Param(u)), f.Prop), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        void Check(string name, LevelId level, ExprId arg) =>
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N(name), [], f.Prop,
+                f.Arena.App(f.C("consume", level), arg));
+        Check("small", LevelArena.Zero, f.C("P"));
+        Check("larger", f.Levels.Literal(1), f.Prop);
+        Assert.Throws<TypeCheckException>(() => Check("wrong", LevelArena.Zero, f.Prop));
+    }
+
+    [Fact]
+    public void A_compiled_constant_domain_requires_the_exact_name_or_conversion()
+    {
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Q"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p"), [], f.C("P"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("q"), [], f.C("Q"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("use"), [], f.Arrow(f.C("P"), f.Prop), null);
+        void Check(string name, string arg) => f.Tc.AddDeclaration(ConstantKind.Definition,
+            f.N(name), [], f.Prop, f.Arena.App(f.C("use"), f.C(arg)));
+        Check("good", "p");
+        Assert.Throws<TypeCheckException>(() => Check("bad", "q"));
+    }
+
     [Theory]
     [InlineData(1u)]
     [InlineData(10u)]
@@ -1556,6 +1792,10 @@ public sealed class ValueCheckerTests
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
     [InlineData(7)]
     [InlineData(8)]
     [InlineData(9)]
@@ -2517,6 +2757,34 @@ public sealed class ValueCheckerTests
         Assert.Equal(2, vc.RunsOfDeclarations);
         Assert.Equal(1, vc.DeclarationsContinuingARun);
     }
+
+#if DIESIS_V5
+    [Fact]
+    public void A_rolled_back_binder_cannot_supply_the_domain_of_a_new_call()
+    {
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("T"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("U"), [], f.Type0, null);
+        ExprId t = f.C("T"), u = f.C("U");
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a"), [], t, null);
+        ExprId arg = f.C("a"), first = f.C("first"), second = f.C("second");
+        ExprArena.ArenaMark mark = f.Arena.Mark();
+        ExprId old = f.Arrow(t, t);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("first"), [], old, null);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("good"), [], t, f.Arena.App(first, arg));
+
+        // Withdraw everything that points into the temporary part of the arena.
+        f.Env.Withdraw(f.N("good"));
+        f.Env.Withdraw(f.N("first"));
+        f.Arena.RollbackTo(mark);
+        ExprId replacement = f.Arrow(u, t);
+        Assert.Equal(old, replacement);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("second"), [], replacement, null);
+        // A stale binder program would check a : T against T instead of U.
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N("bad"), [], t, f.Arena.App(second, arg)));
+    }
+#endif
 
     [Fact]
     public void Value_session_invalidates_on_arena_rollback_below_cached_expr()

@@ -774,6 +774,14 @@ public sealed partial class TypeChecker
         DropKeptCaches();
     }
 
+    // V5 assigns zero to opaque family members. This also keeps them
+    // from raising the inferred height of definitions that refer to them.
+#if DIESIS_V5
+    private static uint FamilyHeight(ExprId _) => 0;
+#else
+    private uint FamilyHeight(ExprId type) => _env.HeightOf(_a, type);
+#endif
+
     /// <summary>
     /// Checks an inductive family, admits it with its constructors, and generates and admits
     /// its recursor.
@@ -928,7 +936,7 @@ public sealed partial class TypeChecker
         // mention any member, and positivity below is what keeps that admission sound.
         foreach (InductiveDecl member in members)
             Admit(new ConstantInfo(ConstantKind.Inductive, member.Name, levelParams,
-                member.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, member.Type)));
+                member.Type, null, ReducibilityKind.Opaque, FamilyHeight(member.Type)));
 
 #if DIESIS_V5
         var ctorTypes = new List<ExprId>();
@@ -1034,7 +1042,7 @@ public sealed partial class TypeChecker
                 if (!member.IsAuxiliary)
                     pendingConstructors.Add((
                         new ConstantInfo(ConstantKind.Constructor, ctor.Name, levelParams,
-                            ctor.DeclaredType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, ctor.DeclaredType)),
+                            ctor.DeclaredType, null, ReducibilityKind.Opaque, FamilyHeight(ctor.DeclaredType)),
                         new ConstructorMeta(ctor.Name, member.InductiveName, (uint)cidx, (uint)nParams,
                             (uint)fields.Count)));
             }
@@ -1173,7 +1181,7 @@ public sealed partial class TypeChecker
                 RuleRightHandSides = [.. ownRules[i]],
             };
             Admit(new ConstantInfo(ConstantKind.Recursor, allRecursorNames[i], recLevels,
-                recType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, recType)));
+                recType, null, ReducibilityKind.Opaque, FamilyHeight(recType)));
             SetRecMeta(allRecursorNames[i], rec);
             result[i] = rec;
         }
@@ -1350,12 +1358,19 @@ public sealed partial class TypeChecker
         var seen = new HashSet<uint>();
         var stack = new Stack<ExprId>();
         var args = new List<ExprId>();
+#if DIESIS_V5
+        var pending = new Stack<(ExprId Term, bool Expanded)>();
+#endif
         foreach (ConstructorDecl ctor in decl.Ctors) stack.Push(ctor.Type);
 
         while (stack.Count > 0)
         {
             ExprId e = stack.Pop();
+#if DIESIS_V5
+            if (!seen.Add(e.Value) || !MentionsAny(declared, e, mentions, pending)) continue;
+#else
             if (!seen.Add(e.Value) || !MentionsAny(declared, e, mentions)) continue;
+#endif
             if (_a.Kind(e) != ExprKind.App)
             {
                 PushChildren(stack, e);
@@ -1380,7 +1395,11 @@ public sealed partial class TypeChecker
                     && _a.ConstLevels(head).Length == meta.LevelParams.Length)
                 {
                     for (int i = 0; i < meta.NumParams; i++)
+#if DIESIS_V5
+                        if (MentionsAny(declared, args[i], mentions, pending)) return true;
+#else
                         if (MentionsAny(declared, args[i], mentions)) return true;
+#endif
                 }
             }
 
@@ -1391,11 +1410,22 @@ public sealed partial class TypeChecker
         return false;
     }
 
+#if DIESIS_V5
+    /// <summary>
+    /// What <see cref="OccursAny"/> answers, remembered for every subterm it visits. The
+    /// caller's work stack is empty on entry and again on return.
+    /// </summary>
+    private bool MentionsAny(
+        Dictionary<int, int> members, ExprId root, Dictionary<uint, bool> memo, Stack<(ExprId Term, bool Expanded)> stack)
+    {
+        if (memo.TryGetValue(root.Value, out bool known)) return known;
+#else
     /// <summary>What <see cref="OccursAny"/> answers, remembered for every subterm it visits.</summary>
     private bool MentionsAny(Dictionary<int, int> members, ExprId root, Dictionary<uint, bool> memo)
     {
         if (memo.TryGetValue(root.Value, out bool known)) return known;
         var stack = new Stack<(ExprId Term, bool Expanded)>();
+#endif
         stack.Push((root, false));
         while (stack.Count > 0)
         {
@@ -1753,7 +1783,7 @@ public sealed partial class TypeChecker
         // types refer to it. Nothing is trusted by this: the constructors are checked against
         // the type just validated, and positivity is what rules out the vicious cases.
         Admit(new ConstantInfo(ConstantKind.Inductive, decl.Name, decl.LevelParams,
-            decl.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, decl.Type)));
+            decl.Type, null, ReducibilityKind.Opaque, FamilyHeight(decl.Type)));
 
         ExprId indConst = _a.Const(decl.Name, indLevels);
         bool indIsProp = _lv.IsZero(_lv.Normalize(indLevel, _levelStep));
@@ -1864,7 +1894,7 @@ public sealed partial class TypeChecker
         {
             ConstructorDecl ctor = decl.Ctors[ci];
             Admit(new ConstantInfo(ConstantKind.Constructor, ctor.Name, decl.LevelParams,
-                ctor.Type, null, ReducibilityKind.Opaque, _env.HeightOf(_a, ctor.Type)));
+                ctor.Type, null, ReducibilityKind.Opaque, FamilyHeight(ctor.Type)));
             SetCtorMeta(ctor.Name, ctorMetas[ci]);
         }
 
@@ -2000,7 +2030,7 @@ public sealed partial class TypeChecker
         };
 
         Admit(new ConstantInfo(ConstantKind.Recursor, recursorName, recLevelParams,
-            recType, null, ReducibilityKind.Opaque, _env.HeightOf(_a, recType)));
+            recType, null, ReducibilityKind.Opaque, FamilyHeight(recType)));
         SetRecMeta(recursorName, recMeta);
 
         return recMeta;

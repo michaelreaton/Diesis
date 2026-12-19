@@ -831,6 +831,21 @@ internal sealed partial class ValueStore
         }
     }
 
+#if DIESIS_V5
+    // Feed one word per step to the runtime's portable CRC32C primitive.
+    // Scale the seed first, since the initial update would otherwise mix
+    // the first two words by XOR alone. Only the full key proves a hit.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint StartHash(uint a, uint b)
+        => BitOperations.Crc32C(unchecked(a * 0x9E3779B1u), b);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint Hash4(uint a, uint b, uint c, uint d)
+        => BitOperations.Crc32C(BitOperations.Crc32C(StartHash(a, b), c), d);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint Hash5(uint a, uint b, uint c, uint d, uint e) => BitOperations.Crc32C(Hash4(a, b, c, d), e);
+#else
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint Hash4(uint a, uint b, uint c, uint d)
     {
@@ -864,6 +879,7 @@ internal sealed partial class ValueStore
 #endif
         }
     }
+#endif
 
     // ---- value constructors (interned) -----------------------------------
 
@@ -1272,13 +1288,12 @@ internal sealed partial class ValueStore
     // from an already materialized slice. A hit still compares the full key.
     internal struct SpineHash(uint head, int length)
     {
-        private uint _hash = unchecked(((uint)ValKind.NeuApp * 0x9E3779B1u)
-            ^ (head * 0x85EBCA77u) ^ ((uint)length * 0xC2B2AE3Du));
+        private uint _hash = StartHash((uint)length, head);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal void Add(uint arg) => _hash = unchecked((_hash ^ arg) * 0x9E3779B1u);
+        internal void Add(uint arg) => _hash = BitOperations.Crc32C(_hash, arg);
 
-        internal readonly uint Finish() => Mix(_hash);
+        internal readonly uint Finish() => _hash;
     }
 
     private uint MkAppFlat(uint headValId, ReadOnlySpan<uint> args)
@@ -1459,15 +1474,31 @@ internal sealed partial class ValueStore
     {
         if (id >= _maxValues) throw StoreFull("nodes", _maxValues);
         int next = Math.Min(_maxValues, NextPoolCapacity(Nodes.Length, id + 1));
-        Array.Resize(ref Nodes, next);
-        Array.Resize(ref Memos, next);
+        Nodes = GrownPrefix(Nodes, next, id);
+        Memos = GrownPrefix(Memos, next, id);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void GrowSpine(long required)
     {
         if (required > Array.MaxLength) throw StoreFull("spine pool", Array.MaxLength);
-        Array.Resize(ref SpinePool, NextPoolCapacity(SpinePool.Length, (int)required));
+        SpinePool = GrownPrefix(SpinePool, NextPoolCapacity(SpinePool.Length, (int)required), SpinePoolCount);
+    }
+
+    /// <summary>
+    /// A larger copy of an append-only pool, carrying only the <paramref name="used"/> slots.
+    /// </summary>
+    /// <remarks>
+    /// Every slot at or past the count is written in full by its allocator before anything reads
+    /// it (a value's node and memo, a spine or frame slice, an environment, a closure), so the
+    /// tail needs no zeroing and the unused part of the old array no copying. Hash tables, whose
+    /// empty slots are read as empty, keep zero-initialised growth.
+    /// </remarks>
+    internal static T[] GrownPrefix<T>(T[] old, int length, int used) where T : unmanaged
+    {
+        T[] next = GC.AllocateUninitializedArray<T>(length);
+        Array.Copy(old, next, used);
+        return next;
     }
 #endif
 
@@ -1683,12 +1714,12 @@ internal sealed partial class ValueStore
     private struct FrameKey(int length)
     {
         internal uint Hash = unchecked((uint)length * 0x9E3779B1u);
-        internal void Add(uint value) => Hash = unchecked((Hash ^ value) * 0x85EBCA77u);
+        internal void Add(uint value) => Hash = BitOperations.Crc32C(Hash, value);
     }
 
     private uint InternFrame(ReadOnlySpan<uint> slots, FrameKey key, bool staged)
     {
-        uint hash = Mix(key.Hash);
+        uint hash = key.Hash;
 #else
         uint h;
         bool open = false;
@@ -2154,7 +2185,11 @@ internal sealed partial class ValueStore
         int id = EnvCount;
         if (id >= Array.MaxLength)
             throw StoreFull("environments", Array.MaxLength);
+#if DIESIS_V5
+        if (id >= Envs.Length) Envs = GrownPrefix(Envs, NextPoolCapacity(Envs.Length, id + 1), id);
+#else
         if (id >= Envs.Length) Array.Resize(ref Envs, NextPoolCapacity(Envs.Length, id + 1));
+#endif
         EnvCount = id + 1;
         return (uint)id;
     }
@@ -2168,7 +2203,11 @@ internal sealed partial class ValueStore
         {
             if (required > Array.MaxLength)
                 throw StoreFull("environment pool", Array.MaxLength);
+#if DIESIS_V5
+            EnvPool = GrownPrefix(EnvPool, NextPoolCapacity(EnvPool.Length, (int)required), start);
+#else
             Array.Resize(ref EnvPool, NextPoolCapacity(EnvPool.Length, (int)required));
+#endif
         }
         slots.CopyTo(EnvPool.AsSpan(start, slots.Length));
         EnvPoolCount = (int)required;

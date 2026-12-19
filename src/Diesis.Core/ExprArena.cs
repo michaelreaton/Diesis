@@ -905,7 +905,12 @@ public sealed class ExprArena
         if ((long)length * NodeBytes > available) return false;
 
         Node[] loaded;
+#if DIESIS_V5
+        // Every element is overwritten by the block copies below.
+        try { loaded = LargePages.AllocateUninitialized<Node>(length); }
+#else
         try { loaded = LargePages.Allocate<Node>(length); }
+#endif
         catch (OutOfMemoryException) { return false; }
 
         int blocks = length >> _blockShift;
@@ -1172,6 +1177,9 @@ public sealed class ExprArena
     public bool StructurallyEqual(ExprId a, ExprId b)
     {
         if (a == b) return true;
+#if DIESIS_V5
+        return StructurallyEqualWalk(a, b);
+#else
         var stack = new Stack<(ExprId, ExprId)>();
         var visited = new HashSet<(uint, uint)>();
         stack.Push((a, b));
@@ -1215,7 +1223,143 @@ public sealed class ExprArena
             }
         }
         return true;
+#endif
     }
+
+#if DIESIS_V5
+    // One pair table and one stack per thread, kept between calls. A new
+    // stamp empties the table without clearing it, so a pair remembered by
+    // an earlier comparison, which may have stopped before expanding it,
+    // never counts as visited in a later one. Only compound pairs are
+    // remembered: comparing a leaf pair again costs less than looking it up.
+    [ThreadStatic] private static ulong[]? t_equalStack;
+    [ThreadStatic] private static ulong[]? t_equalPairs;
+    [ThreadStatic] private static uint[]? t_equalStamps;
+    [ThreadStatic] private static uint t_equalStamp;
+    private const int EqualTableKeep = 1 << 16;
+
+    private bool StructurallyEqualWalk(ExprId a, ExprId b)
+    {
+        ulong[] stack = t_equalStack ??= new ulong[64];
+        ulong[] pairs = t_equalPairs ??= new ulong[256];
+        uint[] stamps = t_equalStamps ??= new uint[256];
+        uint stamp = unchecked(++t_equalStamp);
+        if (stamp == 0)
+        {
+            Array.Clear(stamps);
+            stamp = t_equalStamp = 1;
+        }
+
+        int remembered = 0;
+        int top = 0;
+        stack[top++] = PairKey(a, b);
+        bool equal = true;
+        while (top > 0)
+        {
+            ulong pair = stack[--top];
+            var x = new ExprId((uint)(pair >> 32));
+            var y = new ExprId((uint)pair);
+            if (x == y) continue;
+            ref readonly Node nx = ref this[x];
+            ref readonly Node ny = ref this[y];
+            if (nx.Tag != ny.Tag || nx.Binder != ny.Binder) { equal = false; break; }
+
+            int children;
+            switch (nx.Tag)
+            {
+                case ExprKind.BVar:
+                case ExprKind.FVar:
+                case ExprKind.MVar:
+                case ExprKind.Sort:
+                case ExprKind.Lit:
+                    if (nx.A != ny.A) { equal = false; goto done; }
+                    continue;
+                case ExprKind.Const:
+                    if (nx.A != ny.A || nx.B != ny.B) { equal = false; goto done; }
+                    continue;
+                case ExprKind.App:
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    children = 2;
+                    break;
+                case ExprKind.LetE:
+                    children = 3;
+                    break;
+                case ExprKind.Proj:
+                    if (nx.A != ny.A || nx.B != ny.B) { equal = false; goto done; }
+                    children = 1;
+                    break;
+                default:
+                    equal = false;
+                    goto done;
+            }
+
+            // Each compound pair is expanded at most once per comparison.
+            if (!RememberPair(ref pairs, ref stamps, stamp, ref remembered, pair)) continue;
+            if (top + 3 > stack.Length)
+            {
+                Array.Resize(ref stack, stack.Length * 2);
+                t_equalStack = stack;
+            }
+            if (children == 1)
+            {
+                stack[top++] = PairKey(new ExprId(nx.C), new ExprId(ny.C));
+                continue;
+            }
+            stack[top++] = PairKey(new ExprId(nx.A), new ExprId(ny.A));
+            stack[top++] = PairKey(new ExprId(nx.B), new ExprId(ny.B));
+            if (children == 3) stack[top++] = PairKey(new ExprId(nx.C), new ExprId(ny.C));
+        }
+
+    done:
+        // A rare very large comparison must not pin its tables to the thread.
+        if (pairs.Length > EqualTableKeep)
+        {
+            t_equalPairs = null;
+            t_equalStamps = null;
+        }
+        if (stack.Length > EqualTableKeep) t_equalStack = null;
+        return equal;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong PairKey(ExprId x, ExprId y) => ((ulong)x.Value << 32) | y.Value;
+
+    // Open addressing over a power-of-two table. Returns false when the
+    // pair was already present under this stamp.
+    private static bool RememberPair(ref ulong[] pairs, ref uint[] stamps, uint stamp, ref int remembered, ulong pair)
+    {
+        uint mask = (uint)pairs.Length - 1;
+        uint slot = (uint)((pair * 0x9E3779B97F4A7C15UL) >> 32) & mask;
+        while (stamps[slot] == stamp)
+        {
+            if (pairs[slot] == pair) return false;
+            slot = (slot + 1) & mask;
+        }
+        pairs[slot] = pair;
+        stamps[slot] = stamp;
+        if (++remembered * 2 > pairs.Length) GrowPairs(ref pairs, ref stamps, stamp);
+        return true;
+    }
+
+    private static void GrowPairs(ref ulong[] pairs, ref uint[] stamps, uint stamp)
+    {
+        var nextPairs = new ulong[pairs.Length * 2];
+        var nextStamps = new uint[pairs.Length * 2];
+        uint mask = (uint)nextPairs.Length - 1;
+        for (int i = 0; i < pairs.Length; i++)
+        {
+            if (stamps[i] != stamp) continue;
+            ulong pair = pairs[i];
+            uint slot = (uint)((pair * 0x9E3779B97F4A7C15UL) >> 32) & mask;
+            while (nextStamps[slot] == stamp) slot = (slot + 1) & mask;
+            nextPairs[slot] = pair;
+            nextStamps[slot] = stamp;
+        }
+        pairs = t_equalPairs = nextPairs;
+        stamps = t_equalStamps = nextStamps;
+    }
+#endif
 
     private ExprId Mk(
         ExprKind tag,

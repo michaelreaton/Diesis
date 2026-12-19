@@ -6,10 +6,28 @@ namespace Diesis;
 
 internal sealed partial class ValueChecker
 {
+#if DIESIS_V5
+    private readonly struct VerifyMode { }
+    private readonly struct TypeOnlyMode { }
+#endif
+
     // ---- syntax-directed type checking & inference -----------------------
 
+#if DIESIS_V5
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint Infer(ExprId expr, uint envId, uint subId, bool checkMode)
+        => checkMode
+            ? InferSpecialized<VerifyMode>(expr, envId, subId)
+            : InferSpecialized<TypeOnlyMode>(expr, envId, subId);
+
+    private uint InferSpecialized<TMode>(ExprId expr, uint envId, uint subId) where TMode : struct
+#else
+    private uint Infer(ExprId expr, uint envId, uint subId, bool checkMode)
+#endif
     {
+#if DIESIS_V5
+        bool checkMode = typeof(TMode) != typeof(TypeOnlyMode);
+#endif
         ref readonly Node node = ref _a[expr];
         ExprKind tag = node.Tag;
         if (tag is ExprKind.BVar or ExprKind.Sort or ExprKind.Lit or ExprKind.FVar)
@@ -162,6 +180,11 @@ internal sealed partial class ValueChecker
         closure = OpenClosure(expr, envId, effSub, create: true);
 #endif
         ref readonly ValueStore.Closure entry = ref _store.Graph[closure];
+#if DIESIS_V5
+        if (entry.CheckedType == 0 && (entry.Env & ValueStore.CaptureTag) != 0
+            && node.Tag == ExprKind.App && subId == ValueStore.EmptySub && _scratchDepth == 0)
+            ReuseRenamedApplication(expr, in node, closure, in entry);
+#endif
         if (entry.CheckedType != 0 && entry.MaxOrder < _visibleBelow
             && UParamSetIsSubset(entry.Parameters, _currentUParamSetId))
         {
@@ -223,8 +246,84 @@ internal sealed partial class ValueChecker
         return res;
     }
 
-    private uint InferCore(ExprId expr, uint envId, uint subId, bool checkMode)
+#if DIESIS_V5
+    // A shift of de Bruijn indices changes the source id even when every
+    // leaf still denotes exactly the same value. Use the head and the two
+    // capture ids only as a hint. Keep each original graph entry, since
+    // future consumers can still request either the judgment or its value.
+    private readonly int[] _shifted = new int[8192];
+
+    private void ReuseRenamedApplication(ExprId expr, in Node node, int closure, in ValueStore.Closure entry)
     {
+        uint hash = unchecked(node.C + entry.Env * 31 + entry.Sub * 109);
+        ref int slot = ref _shifted[hash & (uint)(_shifted.Length - 1)];
+        int prior = slot;
+        slot = closure;
+        if (prior == 0) return;
+        ref readonly ValueStore.Closure old = ref _store.Graph[prior];
+        if (old.CheckedType == 0 || old.Env != entry.Env || old.Sub != entry.Sub
+            || old.MaxOrder >= _visibleBelow || !UParamSetIsSubset(old.Parameters, _currentUParamSetId)) return;
+        ExprId other = new(old.Expr);
+        ref readonly Node prev = ref _a[other];
+        if (prev.C != node.C || !SameApplication(expr, other, node.LooseBVars, prev.LooseBVars)) return;
+
+        _store.CheckClosure(closure, old.CheckedType, old.MaxOrder, old.Parameters);
+        if (entry.ValuePlusOne == 0 && old.ValuePlusOne != 0)
+            _store.ForceClosure(closure, old.ValuePlusOne - 1);
+    }
+
+    // Both roots have one or two captured variables and the same ordered
+    // pair of values. A lone variable occupies both positions. Compare only
+    // applications, bound variables and identical closed subexpressions.
+    private bool SameApplication(ExprId left, ExprId right, uint high, uint oldHigh)
+    {
+        // Bound speculative work even on a shared DAG. On exhaustion the
+        // ordinary memoized checker handles the entire term.
+        Span<(ExprId, ExprId)> pending = stackalloc (ExprId, ExprId)[16];
+        pending[0] = (left, right);
+        int count = 1;
+        int remaining = pending.Length;
+        while (count != 0)
+        {
+            if (remaining-- == 0) return false;
+            CountTraverse();
+            (left, right) = pending[--count];
+            ref readonly Node a = ref _a[left];
+            if (a.LooseBVars == 0)
+            {
+                if (left != right) return false;
+                continue;
+            }
+            ref readonly Node b = ref _a[right];
+            if (b.Tag != a.Tag || b.LooseBVars == 0) return false;
+            if (a.Tag == ExprKind.BVar)
+            {
+                if ((a.LooseBVars == high) != (b.LooseBVars == oldHigh)) return false;
+                continue;
+            }
+            if (a.Tag != ExprKind.App || count + 2 > pending.Length) return false;
+            pending[count++] = (new(a.A), new(b.A));
+            pending[count++] = (new(a.B), new(b.B));
+        }
+        return true;
+    }
+#endif
+
+#if DIESIS_V5
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint InferCore(ExprId expr, uint envId, uint subId, bool checkMode)
+        => checkMode
+            ? InferCoreSpecialized<VerifyMode>(expr, envId, subId)
+            : InferCoreSpecialized<TypeOnlyMode>(expr, envId, subId);
+
+    private uint InferCoreSpecialized<TMode>(ExprId expr, uint envId, uint subId) where TMode : struct
+#else
+    private uint InferCore(ExprId expr, uint envId, uint subId, bool checkMode)
+#endif
+    {
+#if DIESIS_V5
+        bool checkMode = typeof(TMode) != typeof(TypeOnlyMode);
+#endif
         ref readonly Node node = ref _a[expr];
         switch (node.Tag)
         {
@@ -302,14 +401,22 @@ internal sealed partial class ValueChecker
     }
 
 #if DIESIS_V5
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint InferApp(ExprId expr, in Node rootNode, uint envId, uint subId, bool checkMode, int demand = 0)
+        => checkMode
+            ? InferAppSpecialized<VerifyMode>(expr, in rootNode, envId, subId, demand)
+            : InferAppSpecialized<TypeOnlyMode>(expr, in rootNode, envId, subId, demand);
+
+    private uint InferAppSpecialized<TMode>(ExprId expr, in Node rootNode, uint envId, uint subId, int demand = 0) where TMode : struct
 #elif DIESIS_V2
     private uint InferApp(ExprId expr, uint envId, uint subId, bool checkMode, int demand = 0)
 #else
     private uint InferApp(ExprId expr, uint envId, uint subId, bool checkMode)
 #endif
     {
-#if !DIESIS_V5
+#if DIESIS_V5
+        bool checkMode = typeof(TMode) != typeof(TypeOnlyMode);
+#else
         ref readonly Node rootNode = ref _a[expr];
 #endif
         bool rootClosed = rootNode.LooseBVars == 0 && subId == ValueStore.EmptySub;
@@ -431,7 +538,13 @@ internal sealed partial class ValueChecker
                     : ValueStore.EmptySub;
 #endif
                 uint revEpoch = NextRevEpoch();
+#if DIESIS_V5
+                // Each register replaces one consumed expression id.
+                // If the telescope ends early, args[i..] is still untouched.
+                Span<uint> revEnv = System.Runtime.InteropServices.MemoryMarshal.Cast<ExprId, uint>(args);
+#else
                 Span<uint> revEnv = stackalloc uint[count];
+#endif
                 while (i < count)
                 {
 #if DIESIS_V2
@@ -494,7 +607,7 @@ internal sealed partial class ValueChecker
                                 ConvertArgument(actualVal, expected, argExpr, i);
                             }
                         }
-                        else if (!MatchesValRev(actualVal, domExpr, revEnv[..i], piSub))
+                        else if (!MatchesBinder(in instruction, actualVal, revEnv[..i], piSub))
                         {
                             ConvertArgument(actualVal, EvalRev(domExpr, revEnv[..i], piSub, revEpoch), argExpr, i);
                         }
@@ -592,6 +705,16 @@ internal sealed partial class ValueChecker
             fnType = hasPrefixType ? prefixType : Infer(cur, envId, subId, checkMode);
         }
 
+#if DIESIS_V5
+        if (i == count) return fnType;
+        return InferRemaining(cur, args, i, fnType, envId, subId, checkMode);
+    }
+
+    private uint InferRemaining(ExprId cur, ReadOnlySpan<ExprId> args, int i, uint fnType,
+        uint envId, uint subId, bool checkMode)
+    {
+        int count = args.Length;
+#endif
         while (i < count)
         {
             fnType = Whnf(fnType);

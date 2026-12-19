@@ -119,7 +119,11 @@ internal sealed partial class ValueStore
     private uint GrowGraph(ExprId expr, uint env, uint sub)
     {
         if (Graph.Length >= MaxTableSlots / 2) throw StoreFull("closure graph", Graph.Length);
+#if DIESIS_V5
+        Graph = GrownPrefix(Graph, Graph.Length * 2, _graphCount + 1);
+#else
         Array.Resize(ref Graph, Graph.Length * 2);
+#endif
         var next = new int[_graphIndex.Length * 2];
         uint mask = (uint)next.Length - 1;
         for (int i = 1; i <= _graphCount; i++)

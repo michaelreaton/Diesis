@@ -168,16 +168,21 @@ internal sealed partial class ValueChecker
     public const int DefaultSessionValueBudget = 131_072;
     internal bool UseClosedBoolMachine { get; set; } = true;
 
-    // L1-resident direct-mapped memo for EvalRev within a single InferApp Const-head telescope.
+    // Direct-mapped memo for EvalRev over a constant's telescope.
     private struct RevMemoSlot
     {
         public uint Epoch;
         public uint ExprId;
         public uint Len;
         public uint Val;
+#if DIESIS_V5
+        // An exact key for reusing a result outside its original call.
+        // A substitution id is an array index, so uint.MaxValue is free.
+        public uint First, Last, Sub;
+#endif
     }
 
-    private const int RevMemoMask = 255; // 256 slots * 16 B = 4 KiB (L1 cache)
+    private const int RevMemoMask = 255;
     private readonly RevMemoSlot[] _revMemo = new RevMemoSlot[RevMemoMask + 1];
     private uint _revEpoch;
 
@@ -272,6 +277,12 @@ internal sealed partial class ValueChecker
     {
 #if DIESIS_V2
         ResetPrograms();
+#if DIESIS_V5
+        // Value and substitution ids can be reused even if the syntax
+        // programs survive. Neither cache can cross a store reset.
+        Array.Clear(_revMemo);
+        Array.Clear(_shifted);
+#endif
 #endif
         _store.ResetSession(SessionValueBudget);
         _scratchPool.Clear();

@@ -1,6 +1,10 @@
 using System;
 using System.Collections.Generic;
+#if DIESIS_V5
+using System.Globalization;
+#else
 using System.Text;
+#endif
 
 namespace Diesis;
 
@@ -119,6 +123,46 @@ public sealed class NameTable
         if (id.IsAnonymous)
             return "[anonymous]";
 
+#if DIESIS_V5
+        // Measure, then write each component once into a string of exactly that length,
+        // last component first.
+        int length = -1;
+        for (NameId n = id; !n.IsAnonymous;)
+        {
+            Entry e = _entries[n.Value];
+            length = checked(length + 1 + (e.Str?.Length ?? NumberLength(e.Num)));
+            n = e.Prefix;
+        }
+        return string.Create(length, (Table: this, Id: id), static (span, state) =>
+        {
+            int end = span.Length;
+            for (NameId n = state.Id; !n.IsAnonymous;)
+            {
+                Entry e = state.Table._entries[n.Value];
+                if (e.Str is { } s)
+                {
+                    end -= s.Length;
+                    s.CopyTo(span[end..]);
+                }
+                else
+                {
+                    int digits = NumberLength(e.Num);
+                    end -= digits;
+                    e.Num.TryFormat(span.Slice(end, digits), out _, default, CultureInfo.InvariantCulture);
+                }
+                n = e.Prefix;
+                if (!n.IsAnonymous) span[--end] = '.';
+            }
+        });
+    }
+
+    private static int NumberLength(long num)
+    {
+        Span<char> digits = stackalloc char[20];
+        num.TryFormat(digits, out int written, default, CultureInfo.InvariantCulture);
+        return written;
+    }
+#else
         var sb = new StringBuilder();
         Render(id, sb);
         return sb.ToString();
@@ -141,6 +185,7 @@ public sealed class NameTable
         else
             sb.Append(e.Num);
     }
+#endif
 
     private void CheckId(NameId id)
     {

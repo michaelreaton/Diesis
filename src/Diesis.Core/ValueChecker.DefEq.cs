@@ -933,7 +933,7 @@ internal sealed partial class ValueChecker
         }
 
 #if DIESIS_V3
-        if (_earlyDeadline == long.MaxValue && HasDataResultArgument(term))
+        if (_earlyDeadline == long.MaxValue && UseValueReductionForClosedBool(term))
             return IsConstVal(Whnf(term), targetConst);
 #endif
 
@@ -950,10 +950,16 @@ internal sealed partial class ValueChecker
     // A closed checker applied to a proposed first-order result often revisits
     // the same data. Let ordinary reduction share those values within a session.
     // This only selects an evaluator. The Boolean still has to reduce.
-    private bool HasDataResultArgument(uint term)
+    private bool UseValueReductionForClosedBool(uint term)
     {
         ref readonly ValNode call = ref _store.Nodes[term];
-        if (call.Kind != ValKind.NeuApp || call.C < 2) return false;
+        if (call.Kind != ValKind.NeuApp) return false;
+#if DIESIS_V5
+        // Decisions can discard large proofs, so retain the V3 choice
+        // below for them. Only reduction can establish the result.
+        if (!IsConstVal(call.A, _owner.DecisionOperator)) return true;
+#endif
+        if (call.C < 2) return false;
         ref readonly ValNode last = ref _store.Nodes[_store.SpinePool[call.B + call.C - 1]];
         if (last.Kind != ValKind.NeuApp) return false;
         ref readonly ValNode head = ref _store.Nodes[last.A];

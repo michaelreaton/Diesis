@@ -19,6 +19,14 @@ internal sealed partial class ValueChecker
     private uint _generation = 1;
     private readonly CallLink[] _links = new CallLink[4096];
 
+#if DIESIS_V5
+    // The binder, application, call and projection codes hold syntax ids
+    // only. An id names another term only after a rollback, which advances
+    // the arena epoch, or in another arena, such as the next round's fork.
+    private ExprArena? _codeArena;
+    private int _codeEpoch = -1;
+#endif
+
     private void ResetPrograms()
     {
         if (++_generation == 0)
@@ -26,6 +34,11 @@ internal sealed partial class ValueChecker
             Array.Clear(_links);
             _generation = 1;
         }
+#if DIESIS_V5
+        if (ReferenceEquals(_codeArena, _a) && _codeEpoch == _a.Epoch) return;
+        _codeArena = _a;
+        _codeEpoch = _a.Epoch;
+#endif
 #if DIESIS_V3
         Array.Clear(_projections);
 #endif
@@ -160,8 +173,41 @@ internal sealed partial class ValueChecker
         ref readonly Node d = ref _a[domain];
         uint next = node.B;
         if (_a.UsesBVar0(new ExprId(next))) next |= 1u << 31;
+#if DIESIS_V5
+        uint operand = d.Tag switch
+        {
+            ExprKind.BVar when d.A < GeneralDomain => d.A,
+            ExprKind.Const when d.B == 0 && d.A < MonoDomain => MonoDomain | d.A,
+            ExprKind.Sort when d.A < SortDomain => SortDomain | d.A,
+            _ => GeneralDomain
+        };
+        return new BinderCode(pi.Value + 1, domain, next, operand);
+#else
         return new BinderCode(pi.Value + 1, domain, next, d.Tag == ExprKind.BVar ? d.A : uint.MaxValue);
+#endif
     }
+
+#if DIESIS_V5
+    // Keep small register indices unchanged. Larger indices and level
+    // ids that need the tag bits still use the general syntax matcher.
+    private const uint GeneralDomain = SortDomain - 1;
+    private const uint SortDomain = 1u << 30;
+    private const uint MonoDomain = 1u << 31;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool MatchesBinder(in BinderCode code, uint actual, ReadOnlySpan<uint> registers, uint sub)
+    {
+        uint operand = code.Register;
+        if (operand < SortDomain)
+            return MatchesValRev(actual, code.Domain, registers, sub);
+        ref readonly ValNode value = ref _store.Nodes[actual];
+        if (operand >= MonoDomain)
+            return value.Kind == ValKind.NeuConst && value.A == (operand ^ MonoDomain)
+                && value.B == ValueStore.EmptyLevelList;
+        return value.Kind == ValKind.Sort
+            && value.A == (uint)EvalLevel(new LevelId((int)(operand ^ SortDomain)), sub).Value;
+    }
+#endif
 
     // A constant applied to bound variables is a gather from the caller's
     // registers followed by one neutral application. One byte per operand,
@@ -208,6 +254,55 @@ internal sealed partial class ValueChecker
         return new ApplicationCode(expr.Value + 1, head, operands);
     }
 
+#if DIESIS_V5
+    private readonly struct FrameOperand { }
+    private readonly struct RegisterOperand { }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint RunApplication(ApplicationCode code, uint env, uint sub, ReadOnlySpan<uint> registers, bool reverse)
+        => reverse
+            ? Gather<RegisterOperand>(in code, env, sub, registers)
+            : Gather<FrameOperand>(in code, env, sub, registers);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint Operand<T>(ulong ops, uint env, ReadOnlySpan<uint> registers) where T : struct
+    {
+        CountTraverse();
+        uint index = (byte)ops - 1u;
+        if (typeof(T) == typeof(FrameOperand)) return _store.EnvLookup(env, index);
+        if (index >= (uint)registers.Length) return LooseArgument(index);
+        return registers[registers.Length - 1 - (int)index];
+    }
+
+    // Both call sites require nonempty operands. The two shortest
+    // programs can feed the interner directly without a temporary span.
+    private uint Gather<T>(in ApplicationCode code, uint env, uint sub, ReadOnlySpan<uint> registers)
+        where T : struct
+    {
+        if (typeof(T) == typeof(RegisterOperand)) CountTraverse();
+        CountTraverse();
+        uint fn = EvalConst(code.Head, in _a[code.Head], sub);
+        ulong ops = code.Operands;
+        uint a = Operand<T>(ops, env, registers);
+        if ((ops >>= 8) == 0) return _store.InternApp1(fn, a);
+        uint b = Operand<T>(ops, env, registers);
+        if ((ops >>= 8) == 0) return _store.InternApp2(fn, a, b);
+        Span<uint> args = stackalloc uint[sizeof(ulong)];
+        args[0] = a;
+        args[1] = b;
+        var key = new ValueStore.SpineHash(fn, code.Arity);
+        key.Add(a);
+        key.Add(b);
+        int count = 2;
+        do
+        {
+            uint value = Operand<T>(ops, env, registers);
+            key.Add(value);
+            args[count++] = value;
+        } while ((ops >>= 8) != 0);
+        return _store.InternSpine(fn, args[..count], key);
+    }
+#else
     private uint RunApplication(ApplicationCode code, uint env, uint sub, ReadOnlySpan<uint> registers, bool reverse)
     {
         // EvalRev visits a closed constant twice, through Eval and EvalRev.
@@ -234,6 +329,8 @@ internal sealed partial class ValueChecker
         };
 #endif
     }
+
+#endif
 
     // Execute the same program as a sufficient conversion test. The head
     // must have the exact universe instance. Each operand equality must
