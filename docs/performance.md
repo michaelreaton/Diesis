@@ -8061,3 +8061,97 @@ The previous implementation and a fault that reported a match upon
 seeing a second compound child both failed the two new traversal
 budget cases. With enough budget the tests also require rejection
 of an incorrect left or right branch.
+
+### How much can one change to conversion save?
+
+I compared two local Callgrind 3.26.0 profiles on the first 25,000
+declarations of Mathlib. Each used one worker. Leck at `0912109`
+used 6,340,391,884 guest instructions including startup. Diesis at
+`7b8fb94` used 14,753,628,517 on the second invocation with tiering
+off, including the reader. I checked the four assembly hashes against
+the baseline and summed the costs at the instruction addresses,
+excluding the inclusive lines after `calls=`. The sum matched the
+profile total. I used the JIT address map for the calls below.
+
+| Call in Diesis | Calls | Guest instructions including callees |
+| --- | ---: | ---: |
+| `CheckExport.RunCore` to `ExportReader.ReadFile` | 1 | 1,750,735,522 |
+| `TypeChecker.AddChecked` to `ValueChecker.CheckDeclaration` | 24,026 | 11,362,281,624 |
+| `ValueChecker.InferApp` to `IsDefEq` | 273,335 | 5,609,054,530 |
+
+The third row is nested inside checking. Holding the rest of the
+trace fixed and subtracting the entire third row still leaves
+9,144,573,987 instructions, 1.44 times Leck's total. If the same call
+appears recursively, this subtraction can count its savings twice.
+The calculation covers direct calls from `InferApp` to `IsDefEq`.
+It leaves the structural matcher, preparation of expected types and
+other conversion sites in place. Matching Leck by changing only
+the second row would require cutting that row by 74%. A different
+representation could also change the work outside these calls.
+These figures apply to the prefix, with the different startup
+conditions above.
+
+### Dependency walks and the choice of sample theorem
+
+One trial at `7b8fb94` reused a stack and an open-addressed visited
+set across walks for constant references and inductive occurrence
+checks. A new walk advanced a stamp. It saved 1.56% on the 10k
+prefix and 1.39% on the 25k prefix under warm Cachegrind. Fuel was
+unchanged. The Lean 4.36.0 suite passed 1,909 tests. On full Mathlib
+the baseline, trial, trial and baseline used 338.37, 346.96, 332.27
+and 323.89 CPU seconds including system time, respectively. All
+four accepted with the expected counts. The baseline timings alone
+differed by more than either paired difference on the shared host.
+
+At `3dfcc08` I counted first visits per walk across those paths.
+The CLI also asks for the dependencies of one sample theorem after
+checking. The last column counts each distinct expression id just
+once across all the declarations reached by that query.
+
+| Input | Walks | First visits | Of which in the axiom query | Distinct in the query |
+| --- | ---: | ---: | ---: | ---: |
+| 10k | 10,227 | 153,033 | 4,813 | 2,940 |
+| 25k | 26,875 | 507,815 | 206,633 | 99,540 |
+| Full | 324,614 | 5,640,035 | 1,257,471 | 562,591 |
+
+I tried sharing a standard visited set and stack within the axiom
+query alone. The 10k run fell from 3,880,464,251 to 3,879,992,288
+guest instructions (0.012%). The 25k run fell from 14,794,331,413
+to 14,676,628,523 (0.80%). Both matched the original fuel and
+verdicts. The theorem sampled on the 25k prefix has a much larger
+dependency graph than the one at 10k. On the full file there were
+only 11 times as many first visits as at 25k, while checker fuel
+grew by a factor of 57. I left both trials out. The custom set needs
+careful collision and stamp handling to avoid missing a dependency. The
+query-wide set retains every reachable expression id until the end
+of the query. Neither trial established a full-file instruction gain.
+
+### Indexing evaluations by the bindings an expression uses
+
+I tried indexing open evaluations by the expression, universe
+substitution and a hash of just the values bound to the expression's
+loose variables. Two environments can then find an older result even
+if the latest evaluation of the same expression used different
+bindings. A hit still required the same expression and substitution
+and either the same environment or exact agreement on all the used
+variables. No hash established equality. The hash occupied one extra
+word per slot so a resize could reuse it.
+
+The first trial used this index for expressions with one variable
+in the narrow support mask. The second used it for every narrow
+mask. Both kept the original pair of tables for other expressions.
+I used the same one-worker warm Cachegrind setup with tiering off.
+
+| Build | 10k guest instructions | 25k guest instructions | 25k fuel | Full Mathlib fuel |
+| --- | ---: | ---: | ---: | ---: |
+| Control at `3dfcc08` | 3,880,464,251 | 14,794,331,413 | 6,657,065 | 378,989,984 |
+| One variable | 3,947,917,200 | 15,088,004,850 | 6,661,659 | 378,652,497 |
+| All narrow masks | 4,045,170,661 | 15,397,941,180 | 6,456,029 | 377,601,207 |
+
+The full-file control included the dependency walk counters above.
+Those counters did not charge fuel. Each full run used eight workers,
+checked 714,712 declarations, assumed four and reported zero failures
+or declines. Scheduling affects fuel. On the 25k prefix the broader
+index saved 3.02% of fuel but cost 4.08% more instructions. Even the
+one-variable version cost 1.99% more. I dropped both. Hardware
+instruction counters were unavailable for the full file.
