@@ -250,6 +250,9 @@ internal sealed partial class ValueChecker
     public void InvalidateEnvironmentCaches()
     {
         BumpEnvCacheEpoch();
+#if DIESIS_V5
+        ClearRuleShapes();
+#endif
         _sessionDirty = true;
     }
 
@@ -282,6 +285,7 @@ internal sealed partial class ValueChecker
         // programs survive. Neither cache can cross a store reset.
         Array.Clear(_revMemo);
         Array.Clear(_shifted);
+        ClearRuleShapes();
 #endif
 #endif
         _store.ResetSession(SessionValueBudget);

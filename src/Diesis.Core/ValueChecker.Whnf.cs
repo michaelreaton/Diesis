@@ -11,7 +11,11 @@ internal sealed partial class ValueChecker
 {
     // ---- weak head normal form -------------------------------------------
 
+#if DIESIS_V5
+    private const int ClosedScratchSwitchSteps = 8_192;
+#else
     private const int ClosedScratchSwitchSteps = 1_024;
+#endif
     private const int NestedScratchSwitchSteps = 32_768;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1167,6 +1171,14 @@ internal sealed partial class ValueChecker
             return false;
         }
 
+#if DIESIS_V5
+        if (GetRuleShape(rec, ruleIdx, recInfo) is { } shape && shape.Fields == (int)ctor.NumFields)
+        {
+            result = ApplyRuleShape(shape, headVal, spineStart, spineLen, ctorSpineStart, ctor, rec);
+            return true;
+        }
+#endif
+
         if (!_store.TryGetRecRule(rec.Name, ruleIdx, recLevelListId, out uint ruleVal))
         {
             uint subId = _store.InternSub(recInfo.LevelParams, recLevelListId);
@@ -1196,6 +1208,198 @@ internal sealed partial class ValueChecker
             if (rentedAll is not null) ArrayPool<uint>.Shared.Return(rentedAll);
         }
     }
+
+#if DIESIS_V5
+    // Decoded solely from the checked rule. Never share expression ids across workers.
+
+    private readonly Dictionary<RecursorMeta, RuleShape?[]> _ruleShapes = new(ReferenceEqualityComparer.Instance);
+
+    private void ClearRuleShapes()
+    {
+        if (_ruleShapes.Count > 0) _ruleShapes.Clear();
+    }
+
+    private sealed class RuleShape(int prefix, int fields, int minor, int[] hypFields)
+    {
+        public static readonly RuleShape None = new(0, 0, 0, []);
+        public readonly int Prefix = prefix;
+        public readonly int Fields = fields;
+        public readonly int Minor = minor;
+        public readonly int[] HypFields = hypFields;
+    }
+
+    private RuleShape? GetRuleShape(RecursorMeta rec, int ruleIdx, ConstantInfo recInfo)
+    {
+        if (!_ruleShapes.TryGetValue(rec, out RuleShape?[]? shapes))
+        {
+            shapes = new RuleShape?[rec.RuleRightHandSides.Length];
+            _ruleShapes[rec] = shapes;
+        }
+        RuleShape? shape = shapes[ruleIdx];
+        if (shape is null)
+        {
+            shape = DecodeRuleShape(rec, rec.RuleRightHandSides[ruleIdx], recInfo);
+            shapes[ruleIdx] = shape;
+        }
+        return ReferenceEquals(shape, RuleShape.None) ? null : shape;
+    }
+
+    private RuleShape DecodeRuleShape(RecursorMeta rec, ExprId rhs, ConstantInfo recInfo)
+    {
+        int prefix = (int)(rec.NumParams + rec.NumMotives + rec.NumMinors);
+        int lams = 0;
+        ExprId body = rhs;
+        while (_a.Kind(body) == ExprKind.Lam)
+        {
+            body = _a.BindingBody(body);
+            CountTraverse();
+            lams++;
+        }
+        int fields = lams - prefix;
+        if (fields < 0) return RuleShape.None;
+
+        int n = 0;
+        ExprId cur = body;
+        while (_a.Kind(cur) == ExprKind.App)
+        {
+            cur = _a.AppFn(cur);
+            CountTraverse();
+            n++;
+        }
+        ref readonly Node head = ref _a[cur];
+        if (head.Tag != ExprKind.BVar || head.A >= (uint)lams) return RuleShape.None;
+        int minor = lams - 1 - (int)head.A;
+        if (minor < (int)(rec.NumParams + rec.NumMotives) || minor >= prefix || n < fields)
+            return RuleShape.None;
+
+        var args = new ExprId[n];
+        ExprId walk = body;
+        for (int i = n - 1; i >= 0; i--)
+        {
+            args[i] = _a.AppArg(walk);
+            walk = _a.AppFn(walk);
+        }
+
+        for (int k = 0; k < fields; k++)
+        {
+            ref readonly Node f = ref _a[args[k]];
+            if (f.Tag != ExprKind.BVar || f.A != (uint)(lams - 1 - (prefix + k))) return RuleShape.None;
+        }
+
+        int hyps = n - fields;
+        var hypFields = new int[hyps];
+        var hargs = new ExprId[prefix + 1];
+        for (int j = 0; j < hyps; j++)
+        {
+            ExprId h = args[fields + j];
+            int m = 0;
+            ExprId hc = h;
+            while (_a.Kind(hc) == ExprKind.App)
+            {
+                CountTraverse();
+                if (++m > prefix + 1) return RuleShape.None;
+                hc = _a.AppFn(hc);
+            }
+            if (m != prefix + 1) return RuleShape.None;
+            for (int i = m - 1; i >= 0; i--)
+            {
+                hargs[i] = _a.AppArg(h);
+                h = _a.AppFn(h);
+            }
+            ref readonly Node hn = ref _a[h];
+            if (hn.Tag != ExprKind.Const || hn.A != (uint)rec.Name.Value) return RuleShape.None;
+            ReadOnlySpan<LevelId> levels = _a.ConstLevels(h);
+            if (levels.Length != recInfo.LevelParams.Length) return RuleShape.None;
+            for (int l = 0; l < levels.Length; l++)
+                if (levels[l] != _lv.Param(recInfo.LevelParams[l])) return RuleShape.None;
+            for (int i = 0; i < prefix; i++)
+            {
+                ref readonly Node a = ref _a[hargs[i]];
+                if (a.Tag != ExprKind.BVar || a.A != (uint)(lams - 1 - i)) return RuleShape.None;
+            }
+            ref readonly Node last = ref _a[hargs[prefix]];
+            if (last.Tag != ExprKind.BVar) return RuleShape.None;
+            int field = lams - 1 - prefix - (int)last.A;
+            if ((uint)field >= (uint)fields) return RuleShape.None;
+            hypFields[j] = field;
+        }
+        return new RuleShape(prefix, fields, minor, hypFields);
+    }
+
+    // Only build a recursive hypothesis if the minor premise consumes it.
+    private uint ApplyRuleShape(RuleShape shape, uint headVal, int spineStart, int spineLen,
+        int ctorSpineStart, ConstructorMeta ctor, RecursorMeta rec)
+    {
+        int fields = shape.Fields;
+        int hyps = shape.HypFields.Length;
+        int trailing = spineLen - rec.Arity;
+        int total = fields + hyps + trailing;
+        int fieldBase = ctorSpineStart + (int)ctor.NumParams;
+        uint fn = _store.SpinePool[spineStart + shape.Minor];
+        int pos = 0;
+        while (pos < total && _store.Nodes[fn].Kind == ValKind.Lam)
+        {
+            ref readonly ValNode lam = ref _store.Nodes[fn];
+            ExprId lamExpr = new ExprId(lam.A);
+            uint curEnv = lam.B;
+            uint lamSub = lam.C;
+            while (pos < total)
+            {
+                ref readonly Node ln = ref _a[lamExpr];
+                if (ln.Tag != ExprKind.Lam) break;
+                ExprId bodyExpr = new ExprId(ln.B);
+                if (pos < fields + hyps) Burn();
+                uint bound = _a.UsesBVar0(bodyExpr)
+                    ? RuleArgument(shape, headVal, spineStart, fieldBase, rec.Arity, pos)
+                    : ValueStore.DummyVal;
+                pos++;
+                curEnv = _store.EnvPush(curEnv, bound);
+                lamExpr = bodyExpr;
+            }
+            fn = Eval(lamExpr, curEnv, lamSub);
+        }
+
+        if (pos == total) return fn;
+        int rem = total - pos;
+        uint[]? rented = rem <= 32 ? null : ArrayPool<uint>.Shared.Rent(rem);
+        Span<uint> rest = rented is null ? stackalloc uint[rem] : rented.AsSpan(0, rem);
+        try
+        {
+            for (int i = 0; i < rem; i++)
+                rest[i] = RuleArgument(shape, headVal, spineStart, fieldBase, rec.Arity, pos + i);
+            if (rem == 1) return _store.MkApp1(fn, rest[0]);
+            if (rem == 2) return _store.MkApp2(fn, rest[0], rest[1]);
+            return _store.MkApp(fn, rest);
+        }
+        finally
+        {
+            if (rented is not null) ArrayPool<uint>.Shared.Return(rented);
+        }
+    }
+
+    private uint RuleArgument(RuleShape shape, uint headVal, int spineStart, int fieldBase, int arity, int pos)
+    {
+        int fields = shape.Fields;
+        if (pos < fields) return _store.SpinePool[fieldBase + pos];
+        int hyp = pos - fields;
+        if (hyp >= shape.HypFields.Length)
+            return _store.SpinePool[spineStart + arity + (hyp - shape.HypFields.Length)];
+
+        int prefix = shape.Prefix;
+        uint[]? rented = prefix + 1 <= 32 ? null : ArrayPool<uint>.Shared.Rent(prefix + 1);
+        Span<uint> args = rented is null ? stackalloc uint[prefix + 1] : rented.AsSpan(0, prefix + 1);
+        try
+        {
+            _store.SpinePool.AsSpan(spineStart, prefix).CopyTo(args);
+            args[prefix] = _store.SpinePool[fieldBase + shape.HypFields[hyp]];
+            return _store.MkApp(headVal, args);
+        }
+        finally
+        {
+            if (rented is not null) ArrayPool<uint>.Shared.Return(rented);
+        }
+    }
+#endif
 
     private bool IsConstructorVal(uint val)
     {

@@ -401,6 +401,149 @@ internal sealed partial class ValueChecker
         }
     }
 
+#if DIESIS_V5
+    // A value, the syntax of a Pi type, or a lambda whose type we need.
+    // Only walk the body spine. Domain comparisons use ordinary conversion
+    // so that shared subtrees still benefit from its memo.
+    private enum PiMode : byte { Value, Evaluate, Infer }
+    private struct PiCursor
+    {
+        public uint Val;
+        public ExprId Expr;
+        public uint Env;
+        public uint Sub;
+        public PiMode Mode;
+    }
+
+    private bool PiReady(ref PiCursor c)
+    {
+        if (c.Mode == PiMode.Evaluate)
+        {
+            if (_a[c.Expr].Tag == ExprKind.ForallE) return true;
+            c.Val = Eval(c.Expr, c.Env, c.Sub);
+            c.Mode = PiMode.Value;
+        }
+        else if (c.Mode == PiMode.Infer)
+        {
+            if (_a[c.Expr].Tag == ExprKind.Lam) return true;
+            c.Val = Infer(c.Expr, c.Env, c.Sub, checkMode: false);
+            c.Mode = PiMode.Value;
+        }
+
+        return IsForallKind(_store.Nodes[c.Val].Kind);
+    }
+
+    private uint PiMaterialize(ref PiCursor c)
+    {
+        if (c.Mode == PiMode.Evaluate) c.Val = Eval(c.Expr, c.Env, c.Sub);
+        else if (c.Mode == PiMode.Infer) c.Val = Infer(c.Expr, c.Env, c.Sub, checkMode: false);
+        c.Mode = PiMode.Value;
+        return c.Val;
+    }
+
+    private bool PiUses(in PiCursor c)
+    {
+        if (c.Mode == PiMode.Value) return ForallUsesArg(c.Val);
+        return _a.UsesBVar0(new ExprId(_a[c.Expr].B));
+    }
+
+    private void PiNext(ref PiCursor c, uint bound)
+    {
+        if (c.Mode == PiMode.Value)
+        {
+            ref readonly ValNode n = ref _store.Nodes[c.Val];
+            if (n.Kind == ValKind.ForallConst)
+            {
+                c.Val = n.B;
+                return;
+            }
+
+            c.Expr = new ExprId(n.A);
+            c.Env = _store.EnvPush(n.B, bound);
+            c.Sub = n.C;
+            c.Mode = n.Kind == ValKind.Forall ? PiMode.Evaluate : PiMode.Infer;
+            return;
+        }
+
+        c.Expr = new ExprId(_a[c.Expr].B);
+        c.Env = _store.EnvPush(c.Env, bound);
+    }
+
+    private bool IsDefEqForall(uint t, uint s)
+    {
+        uint savedDepth = _depth;
+        try
+        {
+            PiCursor a = default;
+            PiCursor b = default;
+            a.Val = t;
+            b.Val = s;
+            while (true)
+            {
+                if (a.Mode == PiMode.Value && b.Mode == PiMode.Value)
+                {
+                    if (a.Val == b.Val) return true;
+                }
+                else if (a.Mode == b.Mode && a.Expr == b.Expr && a.Sub == b.Sub
+                    && EnvsAgreeOnExprSupport(a.Expr, a.Env, b.Env))
+                {
+                    return true;
+                }
+
+                CountTraverse();
+                bool ra = PiReady(ref a);
+                bool rb = PiReady(ref b);
+                if (!ra || !rb)
+                {
+                    uint va = PiMaterialize(ref a);
+                    uint vb = PiMaterialize(ref b);
+                    return va == vb || IsDefEq(va, vb);
+                }
+
+                bool aUses = PiUses(in a);
+                bool bUses = PiUses(in b);
+                uint dt;
+                if (a.Mode != PiMode.Value && b.Mode != PiMode.Value)
+                {
+                    ExprId aDom = new ExprId(_a[a.Expr].A);
+                    ExprId bDom = new ExprId(_a[b.Expr].A);
+                    if (aDom == bDom && a.Sub == b.Sub && EnvsAgreeOnExprSupport(aDom, a.Env, b.Env))
+                    {
+                        dt = (aUses || bUses) ? Eval(aDom, a.Env, a.Sub) : 0u;
+                    }
+                    else
+                    {
+                        dt = Eval(aDom, a.Env, a.Sub);
+                        uint ds = Eval(bDom, b.Env, b.Sub);
+                        if (dt != ds && !IsDefEq(dt, ds)) return false;
+                    }
+                }
+                else
+                {
+                    dt = a.Mode == PiMode.Value ? ForallDomain(a.Val) : Eval(new ExprId(_a[a.Expr].A), a.Env, a.Sub);
+                    uint ds = b.Mode == PiMode.Value ? ForallDomain(b.Val) : Eval(new ExprId(_a[b.Expr].A), b.Env, b.Sub);
+                    if (dt != ds && !IsDefEq(dt, ds)) return false;
+                }
+
+                if (!aUses && !bUses)
+                {
+                    PiNext(ref a, ValueStore.DummyVal);
+                    PiNext(ref b, ValueStore.DummyVal);
+                }
+                else
+                {
+                    uint loc = OpenLocal(dt);
+                    PiNext(ref a, aUses ? loc : ValueStore.DummyVal);
+                    PiNext(ref b, bUses ? loc : ValueStore.DummyVal);
+                }
+            }
+        }
+        finally
+        {
+            _depth = savedDepth;
+        }
+    }
+#else
     private bool IsDefEqForall(uint t, uint s)
     {
         uint savedDepth = _depth;
@@ -434,6 +577,7 @@ internal sealed partial class ValueChecker
             _depth = savedDepth;
         }
     }
+#endif
 
     // ---- early same-definition argument comparison -----------------------
 

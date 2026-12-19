@@ -1202,7 +1202,11 @@ public static class CheckExport
 
         // Consecutive declarations keep their terms and memos for one another up to this many
         // terms (TypeChecker.RunTerms). It chooses what is remembered and no answer.
-        tc.RunTerms = DefaultRunTerms;
+        int defaultTerms = DefaultRunTerms;
+#if DIESIS_V5
+        if (useValueChecker) defaultTerms *= 4;
+#endif
+        tc.RunTerms = defaultTerms;
         if (limits.RunTerms is long runValue)
         {
             tc.RunTerms = (int)runValue;
@@ -1224,7 +1228,7 @@ public static class CheckExport
             // the division of a caller-specified aggregate budget across workers.
             tc.ForkRunTerms = limits.ForkRunTerms is long forkRunValue
                 ? (int)forkRunValue
-                : useValueChecker && limits.RunTerms is null ? DefaultRunTerms : tc.RunTerms / jobs;
+                : useValueChecker && limits.RunTerms is null ? defaultTerms : tc.RunTerms / jobs;
             if (limits.ForkRunTerms is long explicitForkRun)
             {
                 Console.WriteLine(explicitForkRun == 0

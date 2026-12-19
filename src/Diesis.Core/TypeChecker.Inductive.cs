@@ -385,26 +385,47 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>Rebuilds a lambda telescope around a body.</summary>
-    private ExprId MkLambda(List<Binder> binders, ExprId body)
-        => CloseTelescope(binders, body, lambda: true);
+    private ExprId MkLambda(List<Binder> binders, ExprId body, ClosedDomains? shared = null)
+        => CloseTelescope(binders, body, lambda: true, shared);
+
+    // One recursor family shares a leading sequence of binders between
+    // its type and its computation rules. Annotations can differ. Reuse
+    // a domain only if it and every preceding free variable match.
+    private sealed class ClosedDomains(int length)
+    {
+        public readonly (uint Id, ExprId Domain, ExprId Closed)[] Entries = new (uint, ExprId, ExprId)[length];
+        public bool Ready;
+    }
 
     // PushLocal gives each binder a distinct id. The body sees all of them,
     // whereas a domain sees only its predecessors. Abstract each expression
     // once instead of walking the growing telescope for every outer binder.
-    private ExprId CloseTelescope(List<Binder> binders, ExprId body, bool lambda)
+    private ExprId CloseTelescope(List<Binder> binders, ExprId body, bool lambda, ClosedDomains? shared = null)
     {
         int count = binders.Count;
         if (count == 0) return body;
         Span<uint> ids = count <= 64 ? stackalloc uint[count] : new uint[count];
         for (int i = 0; i < count; i++) ids[i] = _a.FVarId(binders[i].FVar);
 
+        int agree = 0;
+        if (shared is { Ready: true })
+        {
+            int limit = Math.Min(count, shared.Entries.Length);
+            while (agree < limit && shared.Entries[agree].Id == ids[agree]
+                && shared.Entries[agree].Domain == binders[agree].Domain)
+                agree++;
+        }
+
         body = Subst.Abstract(_a, body, ids);
         for (int i = count - 1; i >= 0; i--)
         {
             Binder b = binders[i];
-            ExprId domain = Subst.Abstract(_a, b.Domain, ids[..i]);
+            ExprId domain = i < agree ? shared!.Entries[i].Closed : Subst.Abstract(_a, b.Domain, ids[..i]);
+            if (shared is { Ready: false } && i < shared.Entries.Length)
+                shared.Entries[i] = (ids[i], b.Domain, domain);
             body = lambda ? _a.Lam(b.Name, domain, body, b.Info) : _a.Forall(b.Name, domain, body, b.Info);
         }
+        if (shared is not null && count >= shared.Entries.Length) shared.Ready = true;
         return body;
     }
 
@@ -603,8 +624,8 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>Rebuilds a pi telescope around a body, abstracting the free variables back out.</summary>
-    private ExprId MkForall(List<Binder> binders, ExprId body)
-        => CloseTelescope(binders, body, lambda: false);
+    private ExprId MkForall(List<Binder> binders, ExprId body, ClosedDomains? shared = null)
+        => CloseTelescope(binders, body, lambda: false, shared);
 
     private ExprId Apply(ExprId f, IReadOnlyList<ExprId> args)
     {
@@ -1110,6 +1131,11 @@ public sealed partial class TypeChecker
         // compared with them. Reduction does not use these: it builds the same reduct itself.
         List<Binder> recParams = RecursorParams(sharedParams);
         List<Binder> rulePrefix = RulePrefix(sharedParams, motives, minors);
+#if DIESIS_V5
+        var sharedPrefix = new ClosedDomains(rulePrefix.Count);
+#else
+        ClosedDomains? sharedPrefix = null;
+#endif
         var recLevelArgs = new LevelId[recLevels.Length];
         for (int l = 0; l < recLevels.Length; l++) recLevelArgs[l] = _lv.Param(recLevels[l]);
         var ownRules = new List<ExprId>[family.Count];
@@ -1128,7 +1154,7 @@ public sealed partial class TypeChecker
                     constructor.Fields[constructor.RecursiveFields[r]]));
             }
             ownRules[constructor.Owner].Add(
-                RuleRightHandSide(rulePrefix, minors[i].FVar, constructor.Fields, hypotheses));
+                RuleRightHandSide(rulePrefix, minors[i].FVar, constructor.Fields, hypotheses, sharedPrefix));
 
             var targets = new NameId[constructor.RecursiveTargets.Length];
             for (int r = 0; r < targets.Length; r++)
@@ -1153,7 +1179,7 @@ public sealed partial class TypeChecker
             telescope.AddRange(minors);
             telescope.AddRange(indices);
             telescope.Add(major);
-            ExprId recType = MkForall(InferImplicit(telescope), recResult);
+            ExprId recType = MkForall(InferImplicit(telescope), recResult, sharedPrefix);
 #if DIESIS_V5
             if (IsReservedName(allRecursorNames[i]) || Array.Exists(members, m => IsReservedName(m.Name))
                 || !ValueKernelChecksTypes([recType], recLevels))
@@ -1959,13 +1985,18 @@ public sealed partial class TypeChecker
         // premises and the major premise explicit -- `Eq.rec` reads
         // `{a} {motive} (refl case) {b} (t : a = b)`. Inheriting the inductive's annotations
         // instead was the single systematic difference against Lean's exported recursors.
+#if DIESIS_V5
+        var sharedPrefix = new ClosedDomains(paramBinders.Count + 1 + minorBinders.Count);
+#else
+        ClosedDomains? sharedPrefix = null;
+#endif
         List<Binder> recParams = RecursorParams(paramBinders);
         var recTelescope = new List<Binder>(recParams) { motiveBinder };
         recTelescope.AddRange(minorBinders);
         recTelescope.AddRange(tailIndexBinders);
         recTelescope.Add(majorBinder);
 
-        ExprId recType = MkForall(InferImplicit(recTelescope), recResult);
+        ExprId recType = MkForall(InferImplicit(recTelescope), recResult, sharedPrefix);
 
         // The generated type must itself be a type. A generation bug that produced garbage
         // would otherwise be admitted silently and only surface much later, in whatever
@@ -1988,7 +2019,7 @@ public sealed partial class TypeChecker
             var hypotheses = new List<ExprId>(ctorRecursive[ci].Length);
             foreach (int fi in ctorRecursive[ci])
                 hypotheses.Add(InductionHypothesisValue(recConst, rulePrefix, nParams, ctorFieldBinders[ci][fi]));
-            rules[ci] = RuleRightHandSide(rulePrefix, minorBinders[ci].FVar, ctorFieldBinders[ci], hypotheses);
+            rules[ci] = RuleRightHandSide(rulePrefix, minorBinders[ci].FVar, ctorFieldBinders[ci], hypotheses, sharedPrefix);
         }
 
         var fieldCounts = new uint[decl.Ctors.Length];
@@ -2073,10 +2104,10 @@ public sealed partial class TypeChecker
     /// The right-hand side of a computation rule:
     /// <c>fun params motives minors fields => minor fields hypotheses</c>.
     /// </summary>
-    private ExprId RuleRightHandSide(List<Binder> prefix, ExprId minor, List<Binder> fields, List<ExprId> hypotheses)
+    private ExprId RuleRightHandSide(List<Binder> prefix, ExprId minor, List<Binder> fields, List<ExprId> hypotheses, ClosedDomains? shared = null)
     {
         ExprId body = Apply(Apply(minor, FVarsOf(fields)), hypotheses);
-        return MkLambda([.. prefix, .. Consumed(fields)], body);
+        return MkLambda([.. prefix, .. Consumed(fields)], body, shared);
     }
 
     /// <summary>Rules whose stated right-hand side was the derived one, term for term.</summary>

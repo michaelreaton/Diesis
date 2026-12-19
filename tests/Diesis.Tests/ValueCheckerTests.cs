@@ -3232,6 +3232,55 @@ public sealed class ValueCheckerTests
         Assert.True(steps > 0 && steps < (1 << depth), $"Visited {steps} nodes");
     }
 
+    [Theory]
+    [InlineData(2)]
+    [InlineData(32)]
+    [InlineData(65)]
+    public void Pi_comparison_checks_the_environment_of_a_shared_suffix(int depth)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        foreach (string name in new[] { "P", "Q" })
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], f.Prop, null);
+
+        // The same syntax reads a different outer proposition under the two lets.
+        ExprId body = f.Arrow(a.BVar((uint)depth), a.BVar((uint)depth + 1));
+        for (int i = 0; i < depth; i++) body = f.Arrow(f.Prop, body);
+        ExprId Close(string name) => a.Let(f.N("x"), f.Prop, f.C(name), body);
+        ExprId Written(string domain, string result)
+        {
+            ExprId type = f.Arrow(f.C(domain), f.C(result));
+            for (int i = 0; i < depth; i++) type = f.Arrow(f.Prop, type);
+            return type;
+        }
+        Assert.False(f.Tc.IsDefEq(Close("P"), Close("Q")));
+        Assert.True(f.Tc.IsDefEq(Close("P"), Written("P", "P")));
+        Assert.False(f.Tc.IsDefEq(Close("P"), Written("Q", "P")));
+        Assert.False(f.Tc.IsDefEq(Written("P", "Q"), Close("P")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_recursive_minor_can_return_its_hypothesis_or_replace_it_before_a_trailing_call(bool replace)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        var b = TestBuiltins.Reserve(f.Names, a, f.Tc).AddNat().AddBool();
+        ExprId yes = a.Const(b.Names.BoolTrue, []);
+        ExprId no = a.Const(b.Names.BoolFalse, []);
+        ExprId fn = f.Arrow(b.Bool, b.Bool);
+        ExprId motive = a.Lam(f.N("_"), b.Nat, fn);
+        ExprId identity = a.Lam(f.N("x"), b.Bool, a.BVar(0));
+        ExprId branch = replace ? a.Lam(f.N("x"), b.Bool, no) : a.BVar(0);
+        ExprId step = a.Lam(f.N("n"), b.Nat, a.Lam(f.N("ih"), fn, branch));
+        ExprId rec = a.App(a.App(a.App(a.Const(b.NatRec, [f.Levels.Literal(1)]), motive), identity), step);
+        ExprId At(uint n) => a.App(a.App(rec, a.NatLit(n)), yes);
+        Assert.True(f.Tc.IsDefEq(At(0), yes));
+        Assert.True(f.Tc.IsDefEq(At(3), replace ? no : yes));
+        Assert.False(f.Tc.IsDefEq(At(3), replace ? yes : no));
+    }
+
     [Fact]
     public void Open_lambda_checks_keep_the_actual_domain_and_body()
     {
@@ -3668,16 +3717,16 @@ public sealed class ValueCheckerTests
             Assert.Equal(nodesBeforeRev, f.Arena.Count);
         }
 
-        // Deep reduction past ClosedScratchSwitchSteps (iter 1500 Bool.true = Bool.true, and
-        // iter 1501 Bool.true = Bool.false) stays bounded and leaves ExprArena rolled back.
-        ExprId deepEven = f.Arena.App(f.Arena.App(f.Arena.Const(iterName, []), f.Arena.NatLit(1_500)), bTrue);
+        // Deep reduction past ClosedScratchSwitchSteps (iter 9000 Bool.true = Bool.true, and
+        // iter 9001 Bool.true = Bool.false) stays bounded and leaves ExprArena rolled back.
+        ExprId deepEven = f.Arena.App(f.Arena.App(f.Arena.Const(iterName, []), f.Arena.NatLit(9_000)), bTrue);
         ExprId deepEvenGoal = f.Arena.App(f.Arena.App(f.Arena.App(
             f.Arena.Const(eqName, [f.Levels.Literal(1)]), boolType), deepEven), bTrue);
         int nodesBeforeDeep = f.Arena.Count;
         f.Tc.AddDeclaration(ConstantKind.Theorem, f.Names.FromParts("deep_even_refl"), [], deepEvenGoal, reflProof);
         Assert.Equal(nodesBeforeDeep, f.Arena.Count);
 
-        ExprId deepOdd = f.Arena.App(f.Arena.App(f.Arena.Const(iterName, []), f.Arena.NatLit(1_501)), bTrue);
+        ExprId deepOdd = f.Arena.App(f.Arena.App(f.Arena.Const(iterName, []), f.Arena.NatLit(9_001)), bTrue);
         ExprId deepOddGoal = f.Arena.App(f.Arena.App(f.Arena.App(
             f.Arena.Const(eqName, [f.Levels.Literal(1)]), boolType), deepOdd), bFalse);
         ExprId reflFalse = f.Arena.App(f.Arena.App(
