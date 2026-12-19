@@ -8870,7 +8870,10 @@ for both session reset and scratch compaction.
 
 ### Screening V3 kernel edits before counting instructions
 
-See the [V3 experiment log](experiment-log.md) for measured trials and rejected hypotheses.
+See the [V3 experiment log](experiment-log.md) for individual trials and
+[progress since submission](submission-progress.md) for cumulative effects.
+Use `python3 -B scripts/submission-progress.py` to compare each retained
+build with the submitted checker on matched runs.
 
 On Linux with Python 3.11+, taskset and the repository .NET SDK, freeze
 a control **before editing**. Use a fresh private directory outside the

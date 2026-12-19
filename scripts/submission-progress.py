@@ -1,0 +1,80 @@
+"""Report each measured build against the submitted checker on the same input."""
+
+import argparse
+from collections import defaultdict
+import csv
+import math
+from pathlib import Path
+import re
+from statistics import mean
+
+SUBMISSION = "79909545d04f46b3d272158dc49e0e3017534d5c"
+DATA = Path(__file__).resolve().parents[1] / "docs" / "submission-progress.csv"
+NATIVE = ("cpu_s", "wall_s", "reader_s", "peak_kib")
+COUNTERS = ("guest_instructions", "retired_instructions")
+
+
+def comparisons(rows):
+    """Require a fresh baseline and balanced runs within each measurement group."""
+    groups = defaultdict(dict)
+    identities = {}
+    for row in rows:
+        group = row["campaign"], row["input"], row["method"], int(row["jobs"])
+        revision, kernel = row["revision"], row["kernel"]
+        if (not re.fullmatch(r"[0-9a-f]{40}", revision) or not kernel or group[3] <= 0
+                or not row["campaign"] or not row["input"] or not row["cpus"]):
+            raise ValueError(f"Invalid build or job count in {group}")
+        identity = row["sha256"], int(row["checked"]), int(row["assumed"])
+        if (not re.fullmatch(r"[0-9a-f]{64}", identity[0]) or identity[1] <= 0 or identity[2] < 0
+                or identities.setdefault(row["input"], identity) != identity):
+            raise ValueError(f"Input hash or declaration counts changed in {group}")
+        if row["verdict"] != "accepted" or int(row["failed"]) or int(row["budget"]):
+            raise ValueError(f"Incomplete or unsuccessful check in {group}")
+        method = row["method"]
+        if method != "native" and method not in COUNTERS:
+            raise ValueError(f"Unknown measurement method {method}")
+        metrics = (*NATIVE, "fuel") if method == "native" else (method, "fuel")
+        if any(row[key] for key in NATIVE + COUNTERS if key not in metrics):
+            raise ValueError(f"Mixed measurement methods in {group}")
+        values = {key: float(row[key]) if key.endswith("_s") else int(row[key]) for key in metrics}
+        if any(not math.isfinite(x) or x <= 0 for x in values.values()):
+            raise ValueError(f"Invalid measurement in {group}")
+        runs = groups[group].setdefault((revision, kernel), {})
+        if not row["run"] or row["run"] in runs:
+            raise ValueError(f"Missing or duplicate run in {group}")
+        runs[row["run"]] = values
+
+    if not groups:
+        raise ValueError("No measurements")
+    for group, builds in groups.items():
+        base = builds.pop((SUBMISSION, "default"), None)
+        if not base or not builds:
+            raise ValueError(f"Need submitted default and a comparison in {group}")
+        for (revision, kernel), runs in builds.items():
+            if runs.keys() != base.keys():
+                raise ValueError(f"Unpaired runs for {revision} {kernel} in {group}")
+            for key in next(iter(base.values())):
+                start = mean(r[key] for r in base.values())
+                end = mean(r[key] for r in runs.values())
+                yield (*group, revision[:8], kernel, len(runs), key, start, end,
+                       100 * (end / start - 1), start / end)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("csv", nargs="?", type=Path, default=DATA)
+    args = parser.parse_args()
+    try:
+        with args.csv.open(newline="") as stream:
+            results = list(comparisons(csv.DictReader(stream)))
+    except (KeyError, OSError, TypeError, ValueError) as error:
+        parser.error(str(error))
+    print("Campaign  Input  Method  Jobs  Revision  Kernel  Runs  Metric  Submitted  Observed  Change  Baseline/observed")
+    for *label, start, end, change, ratio in results:
+        precision = 0 if label[-1] in COUNTERS and label[-2] == 1 else 3
+        print(*label, f"{start:,.{precision}f}", f"{end:,.{precision}f}",
+              f"{change:+.2f}%", f"{ratio:.3f}×", sep="  ")
+
+
+if __name__ == "__main__":
+    main()

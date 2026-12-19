@@ -1,5 +1,9 @@
 # Diesis V3 experiment log
 
+See [cumulative progress since the Arena submission](submission-progress.md)
+for direct comparisons against `79909545`. The trial percentages below
+use different controls and cannot be added.
+
 ## 19 December 2026 · baseline 1eb4000
 
 The [Arena results](https://arena.lean-lang.org/results.json) at revision
