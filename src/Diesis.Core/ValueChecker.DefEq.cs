@@ -76,7 +76,14 @@ internal sealed partial class ValueChecker
     {
         Burn();
 
+#if DIESIS_V5
+        // IsDefEq already handled identical ids. None of the remaining
+        // quick rules in QuickIsDefEq applies to a neutral application.
+        ConstantInfo? definition = null;
+        Verdict quick = _store.Nodes[t].Kind == ValKind.NeuApp ? Verdict.Unknown : QuickIsDefEq(t, s);
+#else
         Verdict quick = QuickIsDefEq(t, s);
+#endif
         if (quick != Verdict.Unknown) return quick == Verdict.Equal;
 
         uint wt = _store.Memos[t].WhnfPlus1;
@@ -89,11 +96,31 @@ internal sealed partial class ValueChecker
             && left.A == right.A && left.C == right.C)
         {
             if (KnownCongruent(in left, in right)) return true;
+#if DIESIS_V5
+            ref readonly ValNode head = ref _store.Nodes[left.A];
+            if (head.Kind == ValKind.NeuConst)
+            {
+                ConstantInfo? info = FindConstant(new NameId((int)head.A));
+                if (info is not null && info.LevelParams.Length == _store.LevelListLen[head.B])
+                {
+                    if (info.Kind == ConstantKind.Inductive && VisibleNotProof(info, (int)left.C))
+                        return CompareFamily(t, s, info);
+                    if (info.IsDeltaCandidate) definition = info;
+                }
+            }
+#else
             if (IsRigidFamily(left.A, left.C))
                 return CompareFamily(t, s);
+#endif
         }
 #endif
+#if DIESIS_V5
+        // Projections and recursors still require their own eligibility checks.
+        if ((definition is not null || SameDefinitionApplied(t, s))
+            && ArgumentsEqualWithinSteps(t, s, definition))
+#else
         if (SameDefinitionApplied(t, s) && ArgumentsEqualWithinSteps(t, s))
+#endif
             return true;
 
         // Closed ground Boolean reflection checks (`decide p = true` / `false`, both orientations):
@@ -185,16 +212,49 @@ internal sealed partial class ValueChecker
     // A visible inductive family applied within its telescope is a type.
     // It cannot unfold, perform iota reduction or be a proof. Compare
     // arguments directly, retaining all fallbacks after congruence.
+#if DIESIS_V5
+    private bool CompareFamily(uint t, uint s, ConstantInfo family)
+#else
     private bool CompareFamily(uint t, uint s)
+#endif
     {
         if (!_absentRead)
         {
             _store.Memos[t].WhnfCorePlus1 = t + 1;
             _store.Memos[s].WhnfCorePlus1 = s + 1;
         }
+#if DIESIS_V5
+        return CompareVisibleSpines(t, s, family, reverse: false) || CompareAfterApp(t, s);
+#else
         return CompareStuck(t, s);
+#endif
     }
 
+#if DIESIS_V5
+    // Visibility and the head (including universes) have already been
+    // checked. Read just the two argument slices and the declaration mask.
+    // Keep the existing forward order for families and reverse order for
+    // speculative checks. Both slices are immutable, so the old array
+    // stays valid if a nested comparison grows the spine pool.
+    private bool CompareVisibleSpines(uint t, uint s, ConstantInfo info, bool reverse)
+    {
+        ref readonly ValNode left = ref _store.Nodes[t];
+        ref readonly ValNode right = ref _store.Nodes[s];
+        uint[] args = _store.SpinePool;
+        int count = (int)left.C;
+        ulong mask = _proofArgumentsMasked ? VisibleProofMask(info) : 0;
+        for (int i = 0; i < count; i++)
+        {
+            uint pos = (uint)(reverse ? count - 1 - i : i);
+            uint x = args[left.B + pos], y = args[right.B + pos];
+            if (x == y) continue;
+            if (pos < 64 && ((mask >> (int)pos) & 1) != 0)
+                ProofArgumentsNotCompared++;
+            else if (!IsDefEq(x, y)) return false;
+        }
+        return true;
+    }
+#else
     private bool IsRigidFamily(uint head, uint arity)
     {
         ref readonly ValNode node = ref _store.Nodes[head];
@@ -204,11 +264,19 @@ internal sealed partial class ValueChecker
             && info.LevelParams.Length == _store.LevelListLen[node.B]
             && ConstStaticallyNotProof(name, (int)arity);
     }
+#endif
 
     private bool CompareStuck(uint tn, uint sn)
     {
 #endif
         if (IsDefEqApp(tn, sn)) return true;
+#if DIESIS_V5
+        return CompareAfterApp(tn, sn);
+    }
+
+    private bool CompareAfterApp(uint tn, uint sn)
+    {
+#endif
 
         if (TryEtaExpansion(tn, sn) || TryEtaExpansion(sn, tn)) return true;
 
@@ -405,14 +473,23 @@ internal sealed partial class ValueChecker
             && ht.A == hs.A && ht.B == hs.B;
     }
 
+#if DIESIS_V5
+    private bool ArgumentsEqualWithinSteps(uint t, uint s, ConstantInfo? definition)
+#else
     private bool ArgumentsEqualWithinSteps(uint t, uint s)
+#endif
     {
         if (_store.HasArgFail(t, s)) return false;
 
         if (_earlyDeadline != long.MaxValue)
         {
             SameHeadArgumentChecks++;
+#if DIESIS_V5
+            if (definition is null ? IsDefEqArgs(t, s)
+                : CompareVisibleSpines(t, s, definition, reverse: true))
+#else
             if (IsDefEqArgs(t, s))
+#endif
             {
                 SameHeadArgumentsEqual++;
                 return true;
@@ -432,7 +509,12 @@ internal sealed partial class ValueChecker
         bool finished = true;
         try
         {
+#if DIESIS_V5
+            equal = definition is null ? IsDefEqArgs(t, s)
+                : CompareVisibleSpines(t, s, definition, reverse: true);
+#else
             equal = IsDefEqArgs(t, s);
+#endif
         }
         catch (EarlyAbandoned)
         {
@@ -565,24 +647,24 @@ internal sealed partial class ValueChecker
         {
             if (TryUnfoldProjApp(sn, out uint sNew)) sn = sNew;
             else if (!_store.IsOpen(tn) && IsIrreducibleWhnf(sn)) tn = Whnf(tn);
-            else tn = UnfoldAndCheapWhnf(tn);
+            else tn = UnfoldAndCheapWhnf(tn, dt!);
         }
         else if (dt is null && ds is not null)
         {
             if (TryUnfoldProjApp(tn, out uint tNew)) tn = tNew;
             else if (!_store.IsOpen(sn) && IsIrreducibleWhnf(tn)) sn = Whnf(sn);
-            else sn = UnfoldAndCheapWhnf(sn);
+            else sn = UnfoldAndCheapWhnf(sn, ds!);
         }
         else
         {
             int order = CompareHints(dt!, ds!);
             if (order < 0)
             {
-                tn = UnfoldAndCheapWhnf(tn);
+                tn = UnfoldAndCheapWhnf(tn, dt!);
             }
             else if (order > 0)
             {
-                sn = UnfoldAndCheapWhnf(sn);
+                sn = UnfoldAndCheapWhnf(sn, ds!);
             }
             else
             {
@@ -597,17 +679,36 @@ internal sealed partial class ValueChecker
                     }
                 }
 
-                tn = UnfoldAndCheapWhnf(tn);
-                sn = UnfoldAndCheapWhnf(sn);
+                tn = UnfoldAndCheapWhnf(tn, dt!);
+                sn = UnfoldAndCheapWhnf(sn, ds!);
             }
         }
 
+#if DIESIS_V5
+        if (tn == sn) return Verdict.Equal;
+        if (_store.Nodes[tn].Kind == ValKind.NeuApp) return Verdict.Unknown;
+#endif
         return QuickIsDefEq(tn, sn);
     }
 
-    private uint UnfoldAndCheapWhnf(uint val)
+    private uint UnfoldAndCheapWhnf(uint val, ConstantInfo target)
     {
+#if DIESIS_V5
+        // DeltaTarget already established visibility, reducibility and
+        // universe arity for this exact value. Keep the one-step unfold
+        // separate from its weak head result in the memo table.
+        uint cached = _store.Memos[val].DeltaOrDomain;
+        if (cached > 1) return WhnfCore(cached - 2, cheapProj: true);
+        if (cached == 1) return val;
+        ref readonly ValNode node = ref _store.Nodes[val];
+        bool app = node.Kind == ValKind.NeuApp;
+        uint head = app ? node.A : val;
+        uint next = UnfoldVisible(val, target, _store.Nodes[head].B,
+            app ? (int)node.B : 0, app ? (int)node.C : 0);
+        return WhnfCore(next, cheapProj: true);
+#else
         return TryUnfoldHead(val, out uint unfolded) ? WhnfCore(unfolded, cheapProj: true) : val;
+#endif
     }
 
     private bool TryUnfoldProjApp(uint val, out uint reduced)

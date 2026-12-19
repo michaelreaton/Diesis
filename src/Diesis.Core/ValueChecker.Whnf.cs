@@ -39,6 +39,26 @@ internal sealed partial class ValueChecker
 #if !DIESIS_V5
         uint cached = _store.Memos[val].WhnfCorePlus1;
         if (cached != 0) return cached - 1;
+#else
+        // Evaluation has already consumed all beta redexes. An ordinary
+        // constant application cannot take a core step. Only eliminators
+        // and projection heads need the reduction loop and scratch logic.
+        ref readonly ValNode app = ref _store.Nodes[val];
+        if (app.Kind == ValKind.NeuApp)
+        {
+            ref readonly ValNode head = ref _store.Nodes[app.A];
+            if (head.Kind == ValKind.NeuConst)
+            {
+                NameId name = new((int)head.A);
+                if (_owner.FindRecursor(name) is null && _owner.QuotPositions(name).Major < 0)
+                {
+                    Burn();
+                    FindConstant(name);
+                    if (!_absentRead) _store.Memos[val].WhnfCorePlus1 = val + 1;
+                    return val;
+                }
+            }
+        }
 #endif
 
         uint cur = val;
@@ -804,17 +824,28 @@ internal sealed partial class ValueChecker
             return false;
         }
 
-#if DIESIS_V3
-        if (spineLen != 0 && TryProjectArgument(info.Value!.Value, spineStart, spineLen, out result))
-        {
-            _store.Memos[val].DeltaOrDomain = result + 2;
-            return true;
-        }
-#endif
-        uint bodyVal = GetConstValue(info, levelListId);
-        result = spineLen == 0 ? bodyVal : ApplySpineFromPool(bodyVal, spineStart, spineLen);
-        _store.Memos[val].DeltaOrDomain = result + 2;
+#if DIESIS_V5
+        result = UnfoldVisible(val, info, levelListId, spineStart, spineLen);
         return true;
+    }
+
+    private uint UnfoldVisible(uint val, ConstantInfo info, uint levelListId, int spineStart, int spineLen)
+    {
+        uint result;
+#endif
+#if DIESIS_V3
+        if (spineLen == 0 || !TryProjectArgument(info.Value!.Value, spineStart, spineLen, out result))
+#endif
+        {
+            uint bodyVal = GetConstValue(info, levelListId);
+            result = spineLen == 0 ? bodyVal : ApplySpineFromPool(bodyVal, spineStart, spineLen);
+        }
+        _store.Memos[val].DeltaOrDomain = result + 2;
+#if DIESIS_V5
+        return result;
+#else
+        return true;
+#endif
     }
 
     private uint GetConstValue(ConstantInfo info, uint levelListId)

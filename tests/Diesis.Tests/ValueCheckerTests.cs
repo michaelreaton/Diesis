@@ -2609,6 +2609,41 @@ public sealed class ValueCheckerTests
         Assert.False(f.Tc.IsDefEq(f.C("D"), f.Arrow(f.Prop, f.Arena.BVar(0))));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Open_comparisons_preserve_every_argument_and_unfold_erased_differences(int changed)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        ExprId Family(string name, ExprId x, ExprId y, ExprId z) =>
+            a.App(a.App(a.App(f.C(name), x), y), z);
+        ExprId Bind(ExprId body) => a.Lam(f.N("x"), f.Prop, a.Lam(f.N("y"), f.Prop, body));
+        ExprId three = f.Arrow(f.Prop, f.Arrow(f.Prop, f.Arrow(f.Prop, f.Type0)));
+        f.Tc.AddInductive(new InductiveDecl(f.N("Family"), [], three, 3, 0, []), f.N("rec"));
+        ExprId x = a.BVar(1), y = a.BVar(0);
+        ExprId z0 = a.BVar(2);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("all"), [], three,
+            Bind(a.Lam(f.N("z"), f.Prop, Family("Family", z0, x, y))));
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("erase"), [], three,
+            Bind(a.Lam(f.N("z"), f.Prop, Family("Family",
+                changed == 0 ? x : z0, changed == 1 ? y : x, changed == 2 ? z0 : y))));
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("id"), [], f.Arrow(f.Prop, f.Prop),
+            a.Lam(f.N("p"), f.Prop, a.BVar(0)));
+        ExprId alias = a.App(f.C("id"), x);
+        ExprId Original(string head) => Bind(Family(head, x, x, x));
+        ExprId Modified(string head) => Bind(Family(head,
+            changed == 0 ? y : alias, changed == 1 ? y : alias, changed == 2 ? y : alias));
+        // The same disagreement matters in the family and the transparent
+        // wrapper, but disappears when the definition ignores that argument.
+        Assert.False(f.Tc.IsDefEq(Original("Family"), Modified("Family")));
+        Assert.False(f.Tc.IsDefEq(Original("all"), Modified("all")));
+        Assert.True(f.Tc.IsDefEq(Original("erase"), Modified("erase")));
+        Assert.True(f.Tc.IsDefEq(Modified("Family"), Modified("all")));
+        Assert.False(f.Tc.IsDefEq(Modified("all"), Original("Family")));
+    }
+
     [Fact]
     public void Inductive_conversion_must_check_each_argument_but_can_unfold_aliases()
     {

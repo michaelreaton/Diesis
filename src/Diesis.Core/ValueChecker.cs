@@ -979,6 +979,14 @@ internal sealed partial class ValueChecker
         ConstantInfo? c = FindConstant(name);
         if (c is null) return 0;
 
+#if DIESIS_V5
+        return VisibleProofMask(c);
+    }
+
+    private ulong VisibleProofMask(ConstantInfo c)
+    {
+        NameId name = c.Name;
+#endif
         int raw = name.Value;
         uint slotIdx = ValueStore.Mix((uint)raw) & EnvConstCacheMask;
         ref ProofArgMaskSlot s = ref _proofArgMaskSlots[slotIdx];
@@ -1101,6 +1109,14 @@ internal sealed partial class ValueChecker
         ConstantInfo? c = FindConstant(name);
         if (c is null) return false;
 
+#if DIESIS_V5
+        return VisibleNotProof(c, argCount);
+    }
+
+    private bool VisibleNotProof(ConstantInfo c, int argCount)
+    {
+        NameId name = c.Name;
+#endif
         int raw = name.Value;
         uint slotIdx = ValueStore.Mix((uint)raw) & EnvConstCacheMask;
         ref NotProofSlot s = ref _notProofSlots[slotIdx];
