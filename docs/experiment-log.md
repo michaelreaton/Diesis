@@ -14,8 +14,9 @@ opt-in. No row below establishes a change in rank.
 
 [Raw paired measurements](experiment-log.csv) include the input,
 baseline commit and use. A screen can include instrumentation. Rows
-marked `invalid-checker` deliberately disable checks and are never
-candidates. Rows marked `calibration` compare identical binaries. The
+marked `invalid-checker` either disabled checks for diagnosis or failed
+a soundness test. Exclude them from performance comparisons.
+Rows marked `calibration` compare identical binaries. The
 first two rounds and the root retention and Boolean trials use the
 [native screen](performance.md#screening-v3-kernel-edits-before-counting-instructions)
 on the first 25,000 declarations of the Lean 4.36.0 Mathlib export.
@@ -1508,3 +1509,57 @@ It won all four pairs on both measures. Peak memory averaged
 matched the reference counts. This measures cumulative performance
 for an experimental combination. It does not establish a new Arena
 rank, a full-file instruction count or a win over V5 on elapsed time.
+
+### Trial 67 · nested projections through recursors
+
+**Reject the submitted trial.** It could accept a proof of an
+unrelated proposition. The fault was in the experimental patch.
+The V5 control and the first five entries combined do not include
+its shared projection state.
+
+* A two-pass arithmetic census found only 910 exact repeats in
+  283,410 core reductions and 100 in 208,884 conversion bodies.
+  Of 26,704 projections requiring reduction, 18,464 selected fields
+  from `PProd`. The trial evaluated only the selected constructor
+  argument when a recursor's minor premise built the record.
+* Four initial tests exceeded the expected traversal bound. Limiting
+  a fallback to actual constant minors fixed those tests. All 1,996
+  then passed on each Lean profile. Two mutations broke 55 and 65
+  tests. An earlier attempted mutation made no change.
+* The checker kept the requested structure and field on the checker
+  instance. Reducing a recursor's major premise can reduce another
+  projection before the outer step reads the field. The inner request
+  overwrote the outer index. Clearing the pending flag at entry did
+  not protect the saved index.
+* The [regression test](../tests/Diesis.Tests/ValueCheckerTests.cs)
+  makes both inner fields contain a box holding proposition P.
+  The outer pair has P at the requested index and Q at the other.
+  Unboxing the selected field makes the goal P. The trial accepted
+  a proof of Q for either choice of outer index. Both cases fail on
+  the tested trial and pass when the demand travels as a local
+  argument to that reduction step. The five related rows in the
+  native log are marked `invalid-checker`. Their diagnostic counts
+  cannot support a speed claim.
+* The repaired variant preserved the original argument and field
+  order on six additional cases including nested equality proofs.
+  It reduced arithmetic fuel by 7,182 steps on its own. Added to the
+  first five entries, it saved 2,285 steps on arithmetic while
+  slightly increasing instructions. This is another case where the
+  computation being avoided was cheap relative to the extra tests.
+
+| Repaired trial | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Alone, guest instructions | 3,244,949,535 | 12,425,702,509 | 3,609,278,012 |
+| Change from V5 | −0.074% | −0.192% | −0.133% |
+| Added to first five | 3,157,212,648 | 11,993,277,049 | 3,517,814,673 |
+| Change from first five | −0.126% | −0.196% | +0.025% |
+
+The small mixed effect and a second copy of the rule for switching
+to scratch storage argue against carrying this path into the current
+combination. No full-file gain is attributed to it.
+
+The repaired trial passed 2,000 tests on each Lean profile. The
+permanent two-case test ran separately against the faulty and
+repaired versions. With it, the Lean 4.36.0 suites passed 1,956
+tests on the default build, 1,983 on V5 and 2,008 on the first
+five entries combined.

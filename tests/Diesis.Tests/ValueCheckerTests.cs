@@ -241,6 +241,47 @@ public sealed class ValueCheckerTests
 #endif
 
     [Theory]
+    [InlineData(0u)]
+    [InlineData(1u)]
+    public void Nested_recursor_projections_keep_the_outer_field_during_major_reduction(uint outer)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        ExprId box = f.C("Box"), pair = f.C("Pair"), x = a.BVar(0);
+        f.Tc.AddInductive(new InductiveDecl(f.N("Box"), [], f.Type0, 0, 0,
+            [new ConstructorDecl(f.N("box"), f.Arrow(f.Prop, box))]), f.N("Box.rec"));
+        f.Tc.AddInductive(new InductiveDecl(f.N("Pair"), [], f.Type0, 0, 0,
+            [new ConstructorDecl(f.N("mk"), f.Arrow(box, f.Arrow(box, pair)))]), f.N("Pair.rec"));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Q"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p"), [], f.C("P"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("q"), [], f.C("Q"), null);
+
+        ExprId Box(ExprId value) => a.App(f.C("box"), value);
+        ExprId Eliminate(ExprId major, ExprId type, ExprId body)
+        {
+            ExprId motive = a.Lam(f.N("_"), box, type);
+            ExprId minor = a.Lam(f.N("x"), f.Prop, body);
+            return a.App(a.App(a.App(f.C("Box.rec", f.Levels.Literal(1)), motive), minor), major);
+        }
+        ExprId Project(ExprId major, uint field, ExprId left, ExprId right)
+        {
+            ExprId record = a.App(a.App(f.C("mk"), Box(left)), Box(right));
+            return a.Proj(f.N("Pair"), field, Eliminate(major, pair, record));
+        }
+
+        // The inner projection requests the opposite field. Either gives
+        // box P. The outer record has box Q only in its unselected field.
+        ExprId inner = Project(Box(f.C("P")), 1 - outer, x, x);
+        ExprId selected = outer == 0 ? Project(inner, outer, x, f.C("Q")) : Project(inner, outer, f.C("Q"), x);
+        ExprId goal = Eliminate(selected, f.Prop, x);
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("wrong"), [], goal, f.C("q")));
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("right"), [], goal, f.C("p"));
+        Assert.Equal(f.C("P"), f.Tc.Whnf(goal));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Projection_definition_uses_the_right_binder_and_only_the_current_record(bool applied)
