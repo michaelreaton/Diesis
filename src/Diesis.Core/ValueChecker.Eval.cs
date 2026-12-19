@@ -502,103 +502,94 @@ internal sealed partial class ValueChecker
     }
 
     /// <summary>
-    /// Pure read-only structural pattern match: returns true only when
-    /// <c>EvalRev(pattern, revEnv, subId)</c> is provably the exact same <c>ValId</c> as
-    /// <paramref name="actualVal"/>, without allocating any values or probing any intern table.
+    /// <summary>
+    /// Match one path through the pattern, checking leaf arguments on the way.
+    /// If two children need descent, leave the whole comparison to the memoized
+    /// evaluator. Following both here can expand a shared type exponentially.
     /// </summary>
     private bool MatchesValRev(uint actualVal, ExprId pattern, ReadOnlySpan<uint> revEnv, uint subId)
     {
-        ref readonly Node pn = ref _a[pattern];
-        switch (pn.Tag)
+        while (true)
         {
-            case ExprKind.BVar:
+            ref readonly Node pn = ref _a[pattern];
+            ref readonly ValNode vn = ref _store.Nodes[actualVal];
+            switch (pn.Tag)
             {
-                uint idx = pn.A;
-                return idx < (uint)revEnv.Length && actualVal == revEnv[revEnv.Length - 1 - (int)idx];
-            }
-
-            case ExprKind.Sort:
-            {
-                ref readonly ValNode vn = ref _store.Nodes[actualVal];
-                if (vn.Kind != ValKind.Sort) return false;
-                LevelId mapped = EvalLevel(new LevelId((int)pn.A), subId);
-                return vn.A == (uint)mapped.Value;
-            }
-
-            case ExprKind.Const:
-            {
-                ref readonly ValNode vn = ref _store.Nodes[actualVal];
-                if (vn.Kind != ValKind.NeuConst || vn.A != pn.A) return false;
-                uint srcListId = pn.B;
-                if (srcListId == 0) return vn.B == ValueStore.EmptyLevelList;
-                // Constants are interned, so a remembered evaluation of this node under the same
-                // effective substitution is exactly the value EvalRev would build.
-                uint constSub = (pn.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-                if (_store.TryGetEvalConst(pattern, constSub, out uint known)) return known == actualVal;
-                ReadOnlySpan<LevelId> src = _a.ConstLevels(pattern);
-                ReadOnlySpan<LevelId> dst = _store.LevelListSpan(vn.B);
-                if (src.Length != dst.Length) return false;
-                if (subId == ValueStore.EmptySub)
+                case ExprKind.App:
                 {
-                    for (int i = 0; i < src.Length; i++)
-                        if (src[i] != dst[i]) return false;
-                    return true;
-                }
-                for (int i = 0; i < src.Length; i++)
-                    if (EvalLevel(src[i], subId) != dst[i]) return false;
-                return true;
-            }
-
-            case ExprKind.App:
-            {
-                ref readonly ValNode vn = ref _store.Nodes[actualVal];
-                if (vn.Kind != ValKind.NeuApp) return false;
-                int spineStart = (int)vn.B;
-                int pos = (int)vn.C;
-                ExprId walk = pattern;
-                while (true)
-                {
-                    ref readonly Node wn = ref _a[walk];
-                    if (wn.Tag != ExprKind.App) break;
-                    if (pos == 0) return false;
-                    pos--;
-                    uint actual = _store.SpinePool[spineStart + pos];
-                    ExprId arg = new ExprId(wn.B);
-                    ref readonly Node argNode = ref _a[arg];
-                    if (argNode.Tag == ExprKind.BVar)
+                    if (vn.Kind != ValKind.NeuApp) return false;
+                    int spineStart = (int)vn.B;
+                    int pos = (int)vn.C;
+                    ExprId walk = pattern;
+                    bool descend = false;
+                    while (true)
                     {
-                        uint index = argNode.A;
-                        if (index >= (uint)revEnv.Length || revEnv[revEnv.Length - 1 - (int)index] != actual)
+                        ref readonly Node wn = ref _a[walk];
+                        if (wn.Tag != ExprKind.App) break;
+                        if (pos == 0) return false;
+                        uint actual = _store.SpinePool[spineStart + --pos];
+                        ExprId arg = new ExprId(wn.B);
+                        ref readonly Node child = ref _a[arg];
+                        if (child.Tag is ExprKind.App or ExprKind.Proj or ExprKind.ForallE)
+                        {
+                            if (descend) return false;
+                            descend = true;
+                            pattern = arg;
+                            actualVal = actual;
+                        }
+                        else if (!MatchesLeaf(actual, arg, in child, revEnv, subId))
                             return false;
+                        walk = new ExprId(wn.A);
                     }
-                    else if (!MatchesValRev(actual, arg, revEnv, subId))
-                        return false;
-                    walk = new ExprId(wn.A);
+                    if (pos != 0) return false;
+                    if (descend)
+                    {
+                        if (!MatchesLeaf(vn.A, walk, in _a[walk], revEnv, subId)) return false;
+                    }
+                    else
+                    {
+                        actualVal = vn.A;
+                        pattern = walk;
+                    }
+                    break;
                 }
-                if (pos != 0) return false;
-                return MatchesValRev(vn.A, walk, revEnv, subId);
+                case ExprKind.Proj:
+                    if (vn.Kind != ValKind.NeuProj || vn.A != pn.A || vn.B != pn.B) return false;
+                    actualVal = vn.C;
+                    pattern = new ExprId(pn.C);
+                    break;
+                case ExprKind.ForallE:
+                {
+                    if (vn.Kind != ValKind.ForallConst) return false;
+                    ExprId body = new ExprId(pn.B);
+                    ref readonly Node bn = ref _a[body];
+                    if (bn.LooseBVars != 0 || !MatchesLeaf(vn.B, body, in bn, ReadOnlySpan<uint>.Empty, subId))
+                        return false;
+                    actualVal = vn.A;
+                    pattern = new ExprId(pn.A);
+                    break;
+                }
+                default:
+                    return MatchesLeaf(actualVal, pattern, in pn, revEnv, subId);
             }
-
-            case ExprKind.Proj:
-            {
-                ref readonly ValNode vn = ref _store.Nodes[actualVal];
-                if (vn.Kind != ValKind.NeuProj || vn.A != pn.A || vn.B != pn.B) return false;
-                return MatchesValRev(vn.C, new ExprId(pn.C), revEnv, subId);
-            }
-
-            case ExprKind.ForallE:
-            {
-                ref readonly ValNode vn = ref _store.Nodes[actualVal];
-                if (vn.Kind != ValKind.ForallConst) return false;
-                ExprId bodyExpr = new ExprId(pn.B);
-                if (_a.LooseBVars(bodyExpr) != 0) return false;
-                return MatchesValRev(vn.A, new ExprId(pn.A), revEnv, subId)
-                    && MatchesValRev(vn.B, bodyExpr, ReadOnlySpan<uint>.Empty, subId);
-            }
-
-            default:
-                return false;
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool MatchesLeaf(uint actualVal, ExprId pattern, in Node pn, ReadOnlySpan<uint> revEnv, uint subId)
+    {
+        if (pn.Tag == ExprKind.BVar)
+            return pn.A < (uint)revEnv.Length && actualVal == revEnv[revEnv.Length - 1 - (int)pn.A];
+
+        ref readonly ValNode vn = ref _store.Nodes[actualVal];
+        if (pn.Tag == ExprKind.Const)
+        {
+            if (vn.Kind != ValKind.NeuConst || vn.A != pn.A) return false;
+            if (pn.B == 0) return vn.B == ValueStore.EmptyLevelList;
+            return EvalConst(pattern, in pn, subId) == actualVal;
+        }
+        return pn.Tag == ExprKind.Sort && vn.Kind == ValKind.Sort
+            && vn.A == (uint)EvalLevel(new LevelId((int)pn.A), subId).Value;
     }
 
     // ---- eager term evaluation into interned values ----------------------

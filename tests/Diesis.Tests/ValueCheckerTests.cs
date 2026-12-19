@@ -1545,6 +1545,46 @@ public sealed class ValueCheckerTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void Shared_argument_domains_use_counted_evaluation_and_check_both_branches(bool wrongLeft)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        void Assume(string name, ExprId type) =>
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], type, null);
+        Assume("B", f.Arrow(f.Prop, f.Arrow(f.Prop, f.Prop)));
+        Assume("P", f.Prop);
+        Assume("Q", f.Prop);
+        ExprId Pair(ExprId x, ExprId y) => a.App(a.App(f.C("B"), x), y);
+        const int depth = 16;
+        ExprId Shared(ExprId x, int layers)
+        {
+            for (int i = 0; i < layers; i++) x = Pair(x, x);
+            return x;
+        }
+
+        // take : (x : Prop) → Shared x → Q. Each layer points twice
+        // at the same child, so an uncached walk visits 2^depth leaves.
+        Assume("take", f.Arrow(f.Prop, f.Arrow(Shared(a.BVar(0), depth), f.C("Q"))));
+        Assume("h", Shared(f.C("P"), depth));
+        ExprId good = Shared(f.C("P"), depth - 1);
+        ExprId bad = Shared(f.C("Q"), depth - 1);
+        Assume("wrong", wrongLeft ? Pair(bad, good) : Pair(good, bad));
+        ExprId Proof(string h) => a.App(a.App(f.C("take"), f.C("P")), f.C(h));
+        void Check(string name, string h) =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N(name), [], f.C("Q"), Proof(h));
+
+        // Each instantiated layer visits the application, its head and both
+        // arguments even when the second child is a memo hit.
+        f.Tc.MaxTraverseStepsPerDeclaration = 4 * depth;
+        Assert.Throws<BudgetExceededException>(() => Check("limited", "h"));
+        f.Tc.MaxTraverseStepsPerDeclaration = 1 << depth;
+        Check("ok", "h");
+        Assert.Throws<TypeCheckException>(() => Check("bad", "wrong"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void Shared_application_results_are_reused_after_a_structural_match(bool open)
     {
         var f = new Fixture();

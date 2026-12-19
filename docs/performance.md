@@ -7969,3 +7969,95 @@ including the 98 required rejections. All 1,909 tests passed on each
 of Lean 4.36.0, 4.37.0 and 4.37.1. A fault build that allowed ordinary
 use of speculative failures and disabled recording them in the
 checker failed all three isolation cases and the shared proof test.
+
+### What survives the changes to open prefixes and constant matching?
+
+I checked the recorded builds at `c8a9757`, `cbcf0c7` and `beafb86`
+against the source hashes in their debug symbols. On the first
+100,000 declarations a one-worker Cachegrind run including startup,
+with tiering off, went from 112,474,043,813 to 108,932,761,979 to
+108,032,123,057 guest instructions. The first change removed open
+prefix lookups and read cached constant values in the argument
+matcher. The second wrote back successful constant matches. The
+first change also saved 2.97% on a modified export retaining every
+sixteenth theorem proof. That sample assumed the other theorems.
+Only the separate native runs checked all of Mathlib.
+
+By `88d59c3` the checker already filtered open prefix lookups and
+read cached values of constants with universe arguments. I rebuilt
+the control and isolated the remaining choices. Here and below the
+meter counts the second invocation under Cachegrind with one worker,
+tiering off, the reader included and optimized JIT code.
+
+| Version | First 10k | First 25k |
+| --- | ---: | ---: |
+| Control | 3,884,102,980 | 14,798,074,737 |
+| Skip the remaining open prefix probes | 3,875,106,558 | Unmeasured |
+| Read and write matched constants as at `beafb86` | 3,869,147,535 | 14,759,174,387 |
+| Both | 3,860,202,065 | Unmeasured |
+| Use `EvalConst` for a matching name with universe arguments | 3,870,743,230 | 14,761,911,866 |
+
+I kept the prefix filter. An axiom type can use a function on
+`n` arguments as a partial application, then apply that same prefix
+to `n` different final arguments. I used a bound function, repeated
+one bound proposition as its argument, and made the final arguments
+successive applications of a unary function. Replacing one of them
+with a sort made both versions reject at sizes 8 through 256.
+
+| Size | Fuel in either version | Control | Skip open prefix lookups |
+| ---: | ---: | ---: | ---: |
+| 64 | 261 | 3,109,702 | 4,388,393 |
+| 128 | 517 | 3,624,557 | 8,640,633 |
+| 256 | 1,029 | 4,640,862 | 24,483,442 |
+
+The 0.23% saving on the short prefix hid a 5.28-fold cost at size
+256. Rechecking shared prefixes cost instructions even though it
+hardly needed reduction.
+
+### Preserving shared types during argument matching
+
+Let `B : Prop → Prop → Prop`, `T₀ x := x`, and `Tₙ₊₁ x := B (Tₙ x) (Tₙ x)`.
+Here each repeated child is the same expression id. I generated an
+export with five axioms including `take : (x : Prop) → Tₙ x → Q`
+and `h : Tₙ P`, and checked the theorem `take P h : Q`. Changing
+the type of `h` to `Tₙ Q` must fail. Both builds gave the expected
+verdicts at depths 8, 12, 16, 18, 20 and 22.
+
+The original structural matcher visited both children recursively
+without sharing their work or charging traversal steps. The new
+matcher checks leaves and follows at most one compound child in a
+loop. A branch that would require a second descent goes back to
+ordinary evaluation and conversion. The evaluator remembers results
+and charges for node visits. Constants with universe arguments go
+through `EvalConst` after the name check, avoiding a second
+implementation of level-list substitution.
+
+| Depth | Fuel in either version | Original guest instructions | One path |
+| ---: | ---: | ---: | ---: |
+| 12 | 58 | 4,131,708 | 2,811,331 |
+| 16 | 74 | 24,267,120 | 2,874,591 |
+| 20 | 90 | 345,769,278 | 2,882,427 |
+
+I instrumented the original matcher separately on full Mathlib with
+eight workers. Of 157,046,167 top-level attempts, 610,645 revisited
+at least one application, projection or function type by expression
+id within the same attempt. Those attempts accounted for 28,465,570
+of 278,646,610 matcher calls. A repeated syntax id need not have
+the same value, and these totals include work the evaluator now
+performs instead. They measure exposure, not savings.
+
+The new matcher used 3,880,464,251 guest instructions on the first
+10k declarations and 14,794,331,413 on the first 25k, reductions of
+0.094% and 0.025%. The roughly 120-fold ratio at depth 20 is specific
+to the generated example. Hardware counts for full Mathlib remain
+unavailable. I kept the change because the matcher can no longer
+expand both branches recursively outside traversal accounting.
+
+The uninstrumented build matched all 278 archived verdicts and
+counts, including 98 required rejections. Mathlib checked 714,712
+declarations, assumed four and had zero failures or declines. All
+1,911 tests passed on each of Lean 4.36.0, 4.37.0 and 4.37.1.
+The previous implementation and a fault that reported a match upon
+seeing a second compound child both failed the two new traversal
+budget cases. With enough budget the tests also require rejection
+of an incorrect left or right branch.

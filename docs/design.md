@@ -864,6 +864,23 @@ with empty substitution. A full-size store uses 64 KiB for the bits.
 Session reset and scratch compaction clear them. Rebuilding a table
 within a session preserves the bits for all its entries.
 
+**Matching argument types.** After checking an argument, the checker can
+compare its inferred type directly with the domain in the constant's
+telescope. `MatchesValRev` follows one path through the syntax. It checks
+the arity and every leaf of an application, keeping at most one compound
+argument for the next iteration. If it keeps one, the head must match
+as a leaf. A projection checks its structure and field before continuing
+with its target. A nondependent function type must have a closed leaf
+as its codomain to continue with its domain. Variables refer to the
+current reversed argument slice. Sorts and constants use the current
+universe substitution.
+
+Any unsupported shape, second compound branch or mismatch sends the
+original domain to `EvalRev` and the ordinary conversion check. Failure
+of the shortcut alone cannot reject an argument. Traversing both branches
+in the shortcut would visit a shared subtree once per incoming path,
+bypassing the evaluator's memo and traversal accounting.
+
 **Constant evaluation.** A constant expression has no loose term variables.
 Its value is its name paired with the result of applying its pending universe
 substitution to the level list stored in that expression. The worker-local
