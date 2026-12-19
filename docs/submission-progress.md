@@ -1,9 +1,43 @@
 # Cumulative progress since the Arena submission
 
-The opt-in V5 kernel at `0670f8e` used **41.38% less CPU time** and
-finished **24.37% sooner** (1.322×) on full Mathlib than the submitted
-checker. Mean peak memory rose 9.47%. Full-file retired instructions
-and the resulting Arena rank remain unknown.
+The opt-in V5 kernel at `ea0d8fc4` used **43.78% less CPU time**
+and finished **27.78% sooner** (1.385×) on full Mathlib than
+submission `79909545`. Mean peak memory changed by +12.28%. Full-file
+retired instructions and the resulting Arena rank remain unknown.
+
+## Round 10 · Case reduction and inductive checking
+
+Campaign `20261219f` compares the submitted checker, V5 at `ef73ac0`
+and the [combined build](experiment-log.md#round-10-selection).
+The three Release builds ran concurrently for six rounds. Each used
+eight workers, 16 GiB and no swap. The builds rotated through even
+CPUs on 0–14, odd CPUs on 1–15 and even CPUs on 16–30 twice each.
+All 18 runs accepted the same full export with 714,712 checked, four
+assumed and zero failures or declines. The [raw measurements](submission-progress.csv)
+include the assignments, hashes and individual results.
+
+| Full Mathlib mean | Submitted | Start of round | Final | vs submission | vs start |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CPU seconds | 379.63 | 223.56 | 213.43 | −43.78% | −4.53% |
+| Elapsed seconds | 63.69 | 48.15 | 46.00 | −27.78% | −4.47% |
+| Reader seconds | 13.28 | 15.53 | 15.45 | +16.31% | −0.54% |
+| Peak GiB | 5.10 | 5.64 | 5.73 | +12.28% | +1.56% |
+| Fuel, millions | 515.56 | 317.36 | 311.45 | −39.59% | −1.86% |
+
+One worker ran the same binaries under Cachegrind with tiering
+disabled. Each count covers the warm second pass. These inputs
+overlap. Their savings cannot be added or used to infer the Arena
+score.
+
+| Guest instructions | Submitted | Start of round | Final | vs submission | vs start |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10k | 5,227,145,290 | 3,161,351,000 | 2,893,419,081 | −44.65% | −8.48% |
+| 25k | 20,094,132,729 | 12,017,143,717 | 10,795,653,395 | −46.27% | −10.16% |
+| Arithmetic | 6,901,612,828 | 3,516,760,960 | 3,206,171,080 | −53.54% | −8.83% |
+
+The prior campaign used different CPU assignments and host load.
+Use the last column for the incremental change this round. The
+default kernel selection is unchanged.
 
 ## V5 with shared application evaluation and capture keys
 
