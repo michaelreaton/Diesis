@@ -23,7 +23,7 @@ TIMED = PASS + "SCREEN 42.100 50.200 1234\n"
 class ScreenTests(unittest.TestCase):
     def test_build_selects_the_same_kernel_for_driver_and_trial(self):
         build = screen["build"]
-        for kernel in ("v3", "v4"):
+        for kernel in ("v3", "v4", "v5"):
             commands = []
             with (self.subTest(kernel=kernel), patch("shutil.copyfile"),
                   patch.dict(build.__globals__, run_logged=lambda args, log: commands.append(args))):

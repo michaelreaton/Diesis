@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Quick native V3 or V4 comparison for an accepted Lean export. See docs/performance.md."""
+"""Quick native kernel comparison for an accepted Lean export. See docs/performance.md."""
 
 import argparse
 import concurrent.futures
@@ -16,7 +16,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-KERNEL_FLAGS = {"v3": "-p:DiesisV3=true", "v4": "-p:DiesisV4=true"}
+KERNEL_FLAGS = {"v3": "-p:DiesisV3=true", "v4": "-p:DiesisV4=true", "v5": "-p:DiesisV5=true"}
 DECL = re.compile(rb'^\{"(?:axiom|def|thm|opaque|inductive|quot)":')
 
 

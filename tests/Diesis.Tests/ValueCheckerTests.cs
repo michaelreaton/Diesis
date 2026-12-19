@@ -2396,6 +2396,69 @@ public sealed class ValueCheckerTests
     }
 
     [Fact]
+    public void Pushed_bindings_stop_at_dense_and_sparse_frame_boundaries()
+    {
+        var store = new ValueStore();
+        uint a = store.MkConst(new NameId(11), ValueStore.EmptyLevelList);
+        uint b = store.MkConst(new NameId(12), ValueStore.EmptyLevelList);
+        uint c = store.MkConst(new NameId(13), ValueStore.EmptyLevelList);
+        foreach (uint frame in new[] { store.EnvFrame([a, b]), store.EnvFrameSparse([0u, a, 1u, b, 32u, c]) })
+        {
+            uint env = frame;
+            for (uint depth = 0; depth < 4; depth++)
+            {
+                if (depth != 0) Assert.Equal(c, store.EnvLookup(env, 0));
+                Assert.Equal(a, store.EnvLookup(env, depth));
+                Assert.Equal(b, store.EnvLookup(env, depth + 1));
+                Assert.Throws<TypeCheckException>(() => store.EnvLookup(env, depth + 2));
+                Assert.Equal(a, store.EnvLookup(env, depth));
+                env = store.EnvPush(env, c);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(1u)]
+    [InlineData(10u)]
+    [InlineData(11u)]
+    [InlineData(31u)]
+    [InlineData(64u)]
+    public void Demanded_spines_retain_independent_arguments_and_check_their_types(uint index)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("pair"), [],
+            f.Arrow(f.Prop, f.Arrow(f.Prop, f.Prop)), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Arrow(f.Prop, f.Prop), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("make"), [],
+            f.Arrow(f.Prop, a.App(f.C("P"), a.BVar(0))), null);
+        ExprId Pair(ExprId x, ExprId y) => a.App(a.App(f.C("pair"), x), y);
+        ExprId near = a.BVar(0);
+        ExprId far = a.BVar(index);
+        ExprId shared = Pair(far, near);
+        // Give the statement a different syntax so checking it cannot
+        // populate the exact application entries used by the proof.
+        ExprId copy = a.App(a.Lam(f.N("z"), f.Prop, a.BVar(0)), far);
+        ExprId type = a.App(f.C("P"), Pair(Pair(copy, near), copy));
+        for (uint i = 0; i <= index; i++) type = f.Arrow(f.Prop, type);
+
+        ExprId Body(ExprId left, ExprId right)
+        {
+            ExprId body = a.App(f.C("make"), Pair(left, right));
+            for (uint i = 0; i <= index; i++) body = a.Lam(f.N("x"), f.Prop, body);
+            return body;
+        }
+
+        // Neither input of pair occurs in its result type, but both occur
+        // in the index of P. The inner pair is itself a demanded argument.
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("ok"), [], type, Body(shared, far));
+        Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(
+            ConstantKind.Definition, f.N("swap"), [], type, Body(Pair(near, far), far)));
+        Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(
+            ConstantKind.Definition, f.N("ill"), [], type, Body(Pair(f.Prop, near), far)));
+    }
+
+    [Fact]
     public void Sparse_environment_frame_lookup_and_support_agreement_are_exact()
     {
         var store = new ValueStore();

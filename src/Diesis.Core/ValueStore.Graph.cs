@@ -178,6 +178,38 @@ internal sealed partial class ValueChecker
 {
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int OpenClosure(ExprId expr, uint env, uint sub, bool create)
+#if DIESIS_V5
+        => DemandNode(expr, in _a[expr], env, sub, create);
+
+    // An open node carries both a delayed computation and its independent
+    // judgment. Resolve the existing handle before allocating or rehashing.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int DemandNode(ExprId expr, in Node syntax, uint env, uint sub, bool create)
+    {
+        int id = _store.RecentClosure(expr, sub);
+        if (id != 0)
+        {
+            ref readonly ValueStore.Closure entry = ref _store.Graph[id];
+            if (entry.Expr == expr.Value && entry.Sub == sub &&
+                (entry.Env == env || SameBindings(expr, in syntax, env, entry.Env))) return id;
+        }
+        return ResolveNode(expr, env, sub, create);
+    }
+
+    private bool SameBindings(ExprId expr, in Node syntax, uint env, uint other)
+    {
+        if ((syntax.Flags & ExprTraits.InlineSupportOverflow) != 0)
+            return EnvsAgreeOnExprSupport(expr, env, other);
+        return _store.EnvsAgreeOnSupport(env, other, (uint)syntax.Flags >> 4);
+    }
+
+    private int ResolveNode(ExprId expr, uint env, uint sub, bool create)
+    {
+        int id = _store.FindClosure(expr, env, sub, out uint bucket);
+        if (id != 0) return id;
+        return create ? _store.AddClosure(expr, env, sub, bucket) : 0;
+    }
+#else
     {
         int id;
 #if !DIESIS_V3
@@ -199,5 +231,6 @@ internal sealed partial class ValueChecker
 #endif
         return create ? _store.AddClosure(expr, env, sub, bucket) : 0;
     }
+#endif
 }
 #endif

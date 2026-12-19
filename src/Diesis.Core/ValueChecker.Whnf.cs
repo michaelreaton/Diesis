@@ -27,13 +27,19 @@ internal sealed partial class ValueChecker
     {
         if (_store.Nodes[val].Kind is not (ValKind.NeuApp or ValKind.NeuProj))
             return val;
+#if DIESIS_V5
+        uint known = _store.Memos[val].WhnfCorePlus1;
+        if (known != 0) return known - 1;
+#endif
         return ReduceCoreValue(val, cheapProj);
     }
 
     private uint ReduceCoreValue(uint val, bool cheapProj)
     {
+#if !DIESIS_V5
         uint cached = _store.Memos[val].WhnfCorePlus1;
         if (cached != 0) return cached - 1;
+#endif
 
         uint cur = val;
         bool usedCheapProj = false;
@@ -79,13 +85,19 @@ internal sealed partial class ValueChecker
     {
         if (_store.Nodes[val].Kind is not (ValKind.NeuConst or ValKind.NeuApp or ValKind.NeuProj))
             return val;
+#if DIESIS_V5
+        uint known = _store.Memos[val].WhnfPlus1;
+        if (known != 0) return known - 1;
+#endif
         return ReduceValue(val);
     }
 
     private uint ReduceValue(uint val)
     {
+#if !DIESIS_V5
         uint cached = _store.Memos[val].WhnfPlus1;
         if (cached != 0) return cached - 1;
+#endif
 
         uint cur = val;
         if (_store.IsOpen(val))
@@ -219,13 +231,27 @@ internal sealed partial class ValueChecker
 
                 if (hk == ValKind.NeuConst)
                 {
+#if DIESIS_V5
+                    // Only enter a reduction frame for a saturated eliminator.
+                    // Visibility reads here are part of the caller's judgment.
+                    NameId name = new((int)_store.Nodes[head].A);
+                    RecursorMeta? rec = FindVisibleRecursor(name);
+                    if (rec is not null && spineLen >= rec.Arity
+                        && TryReduceRec(head, spineStart, spineLen, rec, out uint recRed))
+#else
                     if (TryReduceRec(head, spineStart, spineLen, out uint recRed))
+#endif
                     {
                         next = recRed;
                         return true;
                     }
 
+#if DIESIS_V5
+                    (int major, int fn) = VisibleQuotPositions(name);
+                    if (major >= 0 && spineLen > major && TryReduceQuot(major, fn, spineStart, spineLen, out uint quotRed))
+#else
                     if (TryReduceQuot(head, spineStart, spineLen, out uint quotRed))
+#endif
                     {
                         next = quotRed;
                         return true;
@@ -941,6 +967,11 @@ internal sealed partial class ValueChecker
 
     // ---- iota (recursor) reduction ---------------------------------------
 
+#if DIESIS_V5
+    private bool TryReduceRec(uint headVal, int spineStart, int spineLen, RecursorMeta rec, out uint result)
+    {
+        uint recLevelListId = _store.Nodes[headVal].B;
+#else
     private bool TryReduceRec(uint headVal, int spineStart, int spineLen, out uint result)
     {
         ref readonly ValNode hn = ref _store.Nodes[headVal];
@@ -954,6 +985,7 @@ internal sealed partial class ValueChecker
             return false;
         }
 
+#endif
         ConstantInfo? recInfo = FindConstant(rec.Name);
         if (recInfo is null || _store.LevelListLen[recLevelListId] != recInfo.LevelParams.Length)
         {
@@ -1218,12 +1250,18 @@ internal sealed partial class ValueChecker
 
     // ---- quotient reduction ----------------------------------------------
 
+#if DIESIS_V5
+    private bool TryReduceQuot(int majorPos, int funPos, int spineStart, int spineLen, out uint result)
+    {
+        result = 0;
+#else
     private bool TryReduceQuot(uint headVal, int spineStart, int spineLen, out uint result)
     {
         result = 0;
         NameId name = new NameId((int)_store.Nodes[headVal].A);
         (int majorPos, int funPos) = VisibleQuotPositions(name);
         if (majorPos < 0 || spineLen < majorPos + 1) return false;
+#endif
 
         uint major = Whnf(_store.SpinePool[spineStart + majorPos]);
         ref readonly ValNode mn = ref _store.Nodes[major];
@@ -1399,8 +1437,18 @@ internal sealed partial class ValueChecker
         int spineStart = (int)n.B;
         int spineLen = (int)n.C;
 
+#if DIESIS_V5
+        if (spineLen == 1 && op == _nat.Succ) return ReduceSuccessor(spineStart, out result);
+        return spineLen == 2 && IsAcceleratedNatOp(op) && ReduceBinary(op, spineStart, out result);
+    }
+
+    private bool ReduceSuccessor(int spineStart, out uint result)
+    {
+        result = 0;
+#else
         if (spineLen == 1 && op == _nat.Succ)
         {
+#endif
             uint argW = Whnf(_store.SpinePool[spineStart]);
             if (TryNatValueSmall(argW, out ulong s) && s < ulong.MaxValue)
             {
@@ -1412,7 +1460,13 @@ internal sealed partial class ValueChecker
             return true;
         }
 
+#if DIESIS_V5
+    private bool ReduceBinary(NameId op, int spineStart, out uint result)
+    {
+        result = 0;
+#else
         if (spineLen != 2 || !IsAcceleratedNatOp(op)) return false;
+#endif
 
         uint aW = Whnf(_store.SpinePool[spineStart]);
         uint bW = Whnf(_store.SpinePool[spineStart + 1]);

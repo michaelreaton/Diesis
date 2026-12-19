@@ -1581,8 +1581,25 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public uint EnvLookup(uint envId, uint bvarIdx)
     {
+#if DIESIS_V5
+        ref readonly EnvNode current = ref Envs[envId];
+        if (!current.IsFrame)
+        {
+            if (bvarIdx == 0) return current.B;
+            if (bvarIdx == 1) return FollowEnv(current.A, 0);
+            return LookupDeep(envId, bvarIdx);
+        }
+        if (!current.IsSparse && bvarIdx < current.B)
+            return EnvPool[current.A + bvarIdx];
+        return FollowEnv(envId, bvarIdx);
+    }
+
+    private uint LookupDeep(uint envId, uint bvarIdx)
+    {
+#else
         if (bvarIdx < 2 || Envs[envId].IsFrame)
             return FollowEnv(envId, bvarIdx);
+#endif
         // The slot is just a candidate. Both ids must match within this
         // store's current epoch, including after scratch compaction.
         ref Key2ValSlot hit = ref _deepReads[((envId * 31) + bvarIdx) & (_deepReads.Length - 1)];
@@ -1595,7 +1612,9 @@ internal sealed partial class ValueStore
 
     private readonly Key2ValSlot[] _deepReads = new Key2ValSlot[1024];
 
+#if !DIESIS_V5
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+#endif
     private uint FollowEnv(uint envId, uint bvarIdx)
     {
         uint cur = envId;

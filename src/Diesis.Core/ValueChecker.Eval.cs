@@ -955,7 +955,11 @@ internal sealed partial class ValueChecker
 #if DIESIS_GRAPH
         else if (closure == 0)
         {
+#if DIESIS_V5
+            closure = DemandNode(expr, in node, envId, effSub, create: true);
+#else
             closure = OpenClosure(expr, envId, effSub, create: true);
+#endif
             uint forced = _store.Graph[closure].ValuePlusOne;
             if (forced != 0) return forced - 1;
         }

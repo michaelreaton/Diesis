@@ -156,7 +156,11 @@ internal sealed partial class ValueChecker
     {
         uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
 #if DIESIS_GRAPH
+#if DIESIS_V5
+        closure = DemandNode(expr, in node, envId, effSub, create: true);
+#else
         closure = OpenClosure(expr, envId, effSub, create: true);
+#endif
         ref readonly ValueStore.Closure entry = ref _store.Graph[closure];
         if (entry.CheckedType != 0 && entry.MaxOrder < _visibleBelow
             && UParamSetIsSubset(entry.Parameters, _currentUParamSetId))
@@ -403,6 +407,11 @@ internal sealed partial class ValueChecker
                     ExprId domExpr = instruction.Domain;
                     ExprId bodyExpr = instruction.Body;
                     bool needsValue = instruction.NeedsValue;
+#if DIESIS_V5
+                    // A demanded neutral spine includes even the arguments that
+                    // disappear from its type. Compute them during verification.
+                    needsValue |= demand != 0;
+#endif
 #else
                     ref readonly Node pn = ref _a[piExpr];
                     if (pn.Tag != ExprKind.ForallE) break;
