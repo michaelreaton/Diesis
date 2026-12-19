@@ -7695,3 +7695,121 @@ I dropped all three variants. The 22.96 million untouched slots on the
 sharing during comparison or on a later evaluation left substantial
 repeated work. The next design should recognize identical applications
 before using their ids as keys for other computations.
+
+### Returning a canonical term together with its checked type
+
+At `7b8fb94` I asked inference to produce a value wherever a later
+argument or the result type would need it. An earlier trial could do
+this when the signature already required every argument. In this trial
+the request propagated through nested applications. Inference checked
+every argument as usual, filled the complete argument buffer on demand
+and interned the head and arguments through the ordinary value store.
+It recorded the optional value alongside the checked type, keeping the
+existing visibility, universe, absent-read and environment checks.
+Other cases fell back to ordinary evaluation.
+
+The first build kept separate evaluation and inference tables. A second
+build combined their exact entries for open expressions. An evaluation
+entry alone could never establish a type. Inference could reuse the
+value while still checking the expression. The direct tables for
+different environments remained separate.
+
+| Instrumented full Mathlib, millions of events | Original | Type and value | Combined table |
+| --- | ---: | ---: | ---: |
+| Ordinary evaluation calls | 1,042.42 | 944.22 | 916.10 |
+| Compound evaluation calls | 392.92 | 354.40 | 337.30 |
+| Reverse evaluation calls | 391.07 | 390.94 | 391.15 |
+| New application values | 119.95 | 119.82 | 120.09 |
+| Application interning hits | 136.95 | 148.72 | 142.04 |
+| Entries into the conversion body | 47.46 | 47.41 | 47.45 |
+
+Each run used eight workers and matched the published Mathlib counts.
+A separate run compared all 101,581,525 values supplied by the first
+build at argument positions with ordinary evaluation. All ids agreed.
+In another run 8,582,369 of 15,700,894 applications built by inference
+were already interned. Just 300,541 of the 15,700,894 were available
+through the ordinary evaluation lookup at construction time.
+
+| Warm Cachegrind, one worker | 10k declarations | 25k declarations |
+| --- | ---: | ---: |
+| Original | 3,884,527,744 | 14,807,382,270 |
+| Type and value | 3,865,383,635 (−0.49%) | 14,759,216,044 (−0.33%) |
+| Combined table | 3,843,810,690 (−1.05%) | Unmeasured |
+
+These local guest counts include loading and use the second invocation
+with tiering disabled. Both builds passed 1,905 tests on Lean 4.36.0.
+I also verified the 278 input hashes and replayed all inputs on the
+first build. Every exit code and count matched, including the 98
+required rejections. I left both versions out. Even the combined
+table changed little of the work in reverse evaluation or conversion
+and required a second way to obtain a term value. The samples do
+not establish a full-file instruction gain.
+
+### How much of conversion repeats after checking the arguments?
+
+I ran the original checker with a diagnostic table cleared on each
+store reset. For each completed short constant application outside
+direct and scratch calls I recorded the constant name, instantiated
+level list, every inferred argument type id and the exact values used
+by the dependent signature. Unused positions held the ordinary dummy
+value. I counted the work of comparing each argument after inference
+and of instantiating the result. The table made no decisions.
+
+| Full Mathlib | First occurrence | Repeat |
+| --- | ---: | ---: |
+| Applications | 19,489,144 | 22,465,096 |
+| Argument positions | 82,862,830 | 72,870,899 |
+| Fuel comparing arguments | 200,805,364 | 156,314 |
+| Ordinary application misses comparing arguments | 83,673,297 | 12,229 |
+| Reverse evaluation calls instantiating results | 180,795,569 | 95,940,232 |
+
+All repeated keys gave the same result type id. They accounted for
+53.55% of applications but only 0.078% of argument comparison fuel.
+Much of their remaining work went into building result types. Across
+comparison and result construction together they accounted for
+27,083,710 of 256,855,061 application interning requests on the file.
+These figures exclude the cost of producing the key and validating
+reuse. They also leave the work of checking each argument in place.
+
+### Can one reduction justify a whole family of comparisons?
+
+At `7b8fb94` I grouped pairs of values at the outermost conversion
+cache miss, outside direct and scratch checks. I walked application
+and projection edges on both sides. Each nonconstant value shared
+between the two sides became a slot. Repeated references to a slot
+had to agree. The key included arities, field selectors, constant
+names and universe argument counts. Other leaves contributed only
+their kind and sharing. The table spanned all eight workers and
+never supplied a verdict.
+
+Of 8,631,940 completed comparisons on Mathlib, 7,523,996 repeated
+a shape. The repeats covered 164,580,294 of 274,335,442 conversion
+steps (59.99%) and 72,811,671 of 117,865,641 ordinary application
+misses under conversion (61.78%). The latter were 42.41% of the
+file's 171,697,864 ordinary misses. These keys deliberately hid
+information that could change the result.
+
+In a second full run I included the actual universe ids in each key
+and excluded keys containing fork-local levels from reuse. I rebuilt
+each pair in a separate store, replacing the slots and other unsupported
+leaves with distinct opaque variables. I tried equality by reduction
+and congruence, with the original comparison's fuel as the deadline.
+The trial could unfold definitions and reduce projections. It stopped
+on a call to ordinary conversion and disabled K reduction and structure
+eta expansion in the recursor path. The original checker still decided
+every comparison.
+
+| Outcome on a repeated key | Comparisons | Original fuel |
+| --- | ---: | ---: |
+| Stuck or missing a required declaration | 4,459,994 | 107,959,831 |
+| Solved on the abstract pair | 538,649 | 10,124,303 |
+| Abandoned | 2,013,065 | 31,858,559 |
+
+A repeat means an earlier concrete success on that key. It does
+not require an earlier abstract success. The solved repeats covered
+3.69% of the 274,350,843 conversion steps and 2.45% of the 412,663,705
+steps on the file, before the cost of matching. Both runs matched the
+published verdict and counts. I did not introduce a cache. Using such
+a result would require proving that the reductions remain valid under
+substitution and checking the current universes, visibility and
+dependencies. Neither run measured an instruction saving.
