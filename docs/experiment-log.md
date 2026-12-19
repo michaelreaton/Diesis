@@ -397,3 +397,89 @@ all probes matched the uninstrumented fuel and counts.
   in the equality file. For each sample, dropping the extra flags from
   the last probe reproduced every histogram bin of both `kinds` and
   `flow`.
+
+## Round 4
+
+The V3 control at `f257801` includes the checked prefix and Boolean
+changes. Searches 25 and 26 use the selected arithmetic input with
+9,318 checked and 1,650,815 fuel. Searches 27 through 32 use the first
+10k with 9,541 checked and 1,322,187 fuel. Both assume three declarations.
+The search harness uses sibling threads for cold pairs and time-shares
+a logical CPU for warm pairs.
+
+| Search and trials | Hypothesis and evidence | Decision |
+| --- | --- | --- |
+| 28 · dg1–5 | Open terms with one incoming syntax edge returned a value or checked type directly on 80,173 of 637,797 requests (12.57%). Terms with multiple edges did so on 503,686 of 837,610 (60.13%). At graph resets, 310,601 of 626,098 entries held only a value and had no later lookup hit. | The reset tally covers only graphs observed at reset. Count other ways a caller can consume a result. |
+| 28 · sp1–3, sp3w | Private closures for terms with one incoming edge raised fuel 4.83%. Restricting to arguments reading the same variables as their parent still cost 2.44%. Limiting private closures to evaluation cost 0.75% fuel and 2.03% allocation with flat warm CPU. | Keep sharing. |
+| 28 · bo1, bo1w, bo1free | Skipping closures for single-parent binder domains and bodies added 4,260 fuel. Warm CPU rose 0.34% or 0.12% when reusing the parent table across identical passes. | Drop both. The reused table is a diagnostic for setup cost only. |
+
+### Which consumer reuses the result?
+
+A source node can have one parent and still feed many calls. For example,
+`x` can have a single edge from `f x` while both `f x y` and `f x z` use
+that prefix. I counted incoming child edges in the arena at first use,
+then walked applications in descending id order. When an application
+has multiple incoming edges, mark its whole function spine as shared.
+Split arguments with one incoming edge according to that mark on their
+parent. This is a syntax classification. It omits declaration roots and
+leaves later node ids unclassified.
+
+| Single-parent argument | Checked types returned directly by VerifyClosure | Rate | Extra visits when those returns are disabled |
+| --- | ---: | ---: | ---: |
+| 10k, shared prefix | 17,019 / 41,912 | 40.61% | 164,263 |
+| 10k, other | 227 / 129,552 | 0.18% | 3,368 |
+| Arithmetic, shared prefix | 15,968 / 37,838 | 42.20% | 143,440 |
+| Arithmetic, other | 192 / 129,725 | 0.15% | 3,569 |
+
+This split explains where 98.68% and 98.81% of the direct checked-type
+hits in this group occur. Even in the low-reuse group, 226 of 227 hits
+on 10k and 186 of 192 on arithmetic used different environment ids.
+Matching the captured variables still matters. The two samples overlap.
+
+Binder bodies show the opposite trap. A cached type can be read by a
+different operation. On 10k, binder bodies with one incoming edge
+returned 437 checked types directly in verification and **18,132**
+in inference without checking. On arithmetic the counts were 478 and
+18,584. Disabling only the direct returns for both binder domains and
+bodies added 5,667 and 5,577 visits. Disabling only the secondary reads
+added 121,122 and 129,124. Preserve the transfer of a verified type to
+later inference even if the verifier seldom asks for the type again.
+
+### Does the split pay for itself?
+
+The `root` trials `arg-warm`, `arg-reverse`, `arg-cold` and `arg-arith`
+bypass the verification cache only for the single-parent arguments
+outside shared prefixes. Every argument still goes through type checking.
+All four pairs used CPU 44. Warm checks reuse the classification table
+from a prior identical pass, an optimistic assumption for a single export.
+The first 10k pair saved 1.62% CPU. Submitting the trial first saved
+2.44%. Including setup on a cold pass cost 0.36% CPU and
+1.65% allocation. Warm arithmetic cost 0.20% CPU. No promotion or full
+run. The next experiment should account for all consumers before adding
+metadata, including its construction on a fresh input.
+
+### Reading the closure probes
+
+[All 48 diagnostic checks](closure-reuse.csv) used one worker, tiering
+off and the same inputs as the screens. All accepted with the control
+counts. A visit is a call to `Burn` or `CountTraverse` in ValueChecker.
+Deltas are whole-run differences from the corresponding control, including
+downstream cache effects. They cannot be added or converted to instruction
+savings. The three controls agree on common counters for each input.
+
+* `roles` bypasses the graph lookup and storage in `EvalCompound`,
+  `VerifyClosure` or both. Bypassing verification caching also loses
+  the closure passed to the caller. The binder pair on 10k reproduced
+  the exact fuel of `bo1`.
+* `separate` retains graph writes while ignoring direct checked-type
+  hits or disabling the request to build the argument value during
+  verification. The latter still allows ordinary evaluation.
+* `readers` can also ignore eligible checked types at the three
+  `TryInferCheckOpen` consumers. The first control label accidentally
+  selected other nodes, binder domains and shared prefixes. That row is
+  a separate diagnostic. A fresh control with no selections reproduced
+  both earlier controls.
+* `binder` combines domains and bodies with a single incoming edge.
+  `argument` and `prefix` are the two single-parent argument groups
+  above. `other` covers nodes with multiple or no incoming edges and
+  ids outside the snapshot.
