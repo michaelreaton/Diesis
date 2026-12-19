@@ -128,18 +128,22 @@ public sealed partial class TypeChecker
     private (List<Binder> Binders, ExprId Body) OpenManifestTelescope(ExprId type, int max = int.MaxValue)
     {
         var binders = new List<Binder>();
+        var locals = new List<ExprId>();
         ExprId cur = type;
 
+        // A substitution of fresh locals cannot expose a new forall. Open each
+        // domain under its prefix and visit the remaining body only once.
         while (binders.Count < max && _a.Kind(cur) == ExprKind.ForallE)
         {
             Burn();
-            ExprId dom = _a.BindingDomain(cur);
+            ExprId dom = InstantiateRev(_a.BindingDomain(cur), locals);
             ExprId fv = PushLocal(dom);
             binders.Add(new Binder(fv, dom, _a.BinderName(cur), _a.Binder(cur)));
-            cur = Subst.Instantiate1(_a, _a.BindingBody(cur), fv);
+            locals.Add(fv);
+            cur = _a.BindingBody(cur);
         }
 
-        return (binders, cur);
+        return (binders, InstantiateRev(cur, locals));
     }
 
     /// <summary>
@@ -382,12 +386,24 @@ public sealed partial class TypeChecker
 
     /// <summary>Rebuilds a lambda telescope around a body.</summary>
     private ExprId MkLambda(List<Binder> binders, ExprId body)
+        => CloseTelescope(binders, body, lambda: true);
+
+    // PushLocal gives each binder a distinct id. The body sees all of them,
+    // whereas a domain sees only its predecessors. Abstract each expression
+    // once instead of walking the growing telescope for every outer binder.
+    private ExprId CloseTelescope(List<Binder> binders, ExprId body, bool lambda)
     {
-        for (int i = binders.Count - 1; i >= 0; i--)
+        int count = binders.Count;
+        if (count == 0) return body;
+        Span<uint> ids = count <= 64 ? stackalloc uint[count] : new uint[count];
+        for (int i = 0; i < count; i++) ids[i] = _a.FVarId(binders[i].FVar);
+
+        body = Subst.Abstract(_a, body, ids);
+        for (int i = count - 1; i >= 0; i--)
         {
             Binder b = binders[i];
-            body = Subst.Abstract(_a, body, [_a.FVarId(b.FVar)]);
-            body = _a.Lam(b.Name, b.Domain, body, b.Info);
+            ExprId domain = Subst.Abstract(_a, b.Domain, ids[..i]);
+            body = lambda ? _a.Lam(b.Name, domain, body, b.Info) : _a.Forall(b.Name, domain, body, b.Info);
         }
         return body;
     }
@@ -587,20 +603,8 @@ public sealed partial class TypeChecker
     }
 
     /// <summary>Rebuilds a pi telescope around a body, abstracting the free variables back out.</summary>
-    /// <remarks>
-    /// Abstraction proceeds innermost-first, so each domain is itself abstracted over the
-    /// binders that precede it — a later domain may legitimately mention an earlier variable.
-    /// </remarks>
     private ExprId MkForall(List<Binder> binders, ExprId body)
-    {
-        for (int i = binders.Count - 1; i >= 0; i--)
-        {
-            Binder b = binders[i];
-            body = Subst.Abstract(_a, body, [_a.FVarId(b.FVar)]);
-            body = _a.Forall(b.Name, b.Domain, body, b.Info);
-        }
-        return body;
-    }
+        => CloseTelescope(binders, body, lambda: false);
 
     private ExprId Apply(ExprId f, IReadOnlyList<ExprId> args)
     {
@@ -1566,6 +1570,11 @@ public sealed partial class TypeChecker
         var ctorRecursive = new List<int[]>();
         bool isRec = false;
 
+        // Instantiate expects the innermost argument first. A suffix of this
+        // array supplies exactly the parameters in scope at each domain.
+        var parameters = new ExprId[nParams];
+        for (int i = 0; i < nParams; i++) parameters[nParams - 1 - i] = paramBinders[i].FVar;
+
         for (uint ci = 0; ci < decl.Ctors.Length; ci++)
         {
             ConstructorDecl ctor = decl.Ctors[ci];
@@ -1576,18 +1585,19 @@ public sealed partial class TypeChecker
             ExprId body = ctor.Type;
             for (int i = 0; i < nParams; i++)
             {
-                ExprId w = body;
-                if (_a.Kind(w) != ExprKind.ForallE)
+                if (_a.Kind(body) != ExprKind.ForallE)
                     throw new InductiveException(InductiveErrorCode.ParameterMismatch,
                         $"constructor has fewer than {nParams} parameter binders");
 
-                if (!IsDefEq(_a.BindingDomain(w), paramBinders[i].Domain))
+                ExprId domain = Subst.Instantiate(_a, _a.BindingDomain(body), parameters.AsSpan(nParams - i));
+                if (!IsDefEq(domain, paramBinders[i].Domain))
                     throw new InductiveException(InductiveErrorCode.ParameterMismatch,
                         $"parameter {i} of the constructor does not match the inductive's");
 
-                body = Subst.Instantiate1(_a, _a.BindingBody(w), paramBinders[i].FVar);
+                body = _a.BindingBody(body);
             }
 
+            body = Subst.Instantiate(_a, body, parameters);
             (List<Binder> fields, ExprId conclusion) = OpenManifestTelescope(body);
             isRec |= MentionsDeclaredType(members, fields);
 

@@ -38,6 +38,49 @@ public sealed class ValueCheckerTests
     }
 
 #if DIESIS_V3
+    [Theory]
+    [InlineData(2, 0)]
+    [InlineData(2, 1)]
+    [InlineData(35, 0)]
+    [InlineData(35, 17)]
+    [InlineData(35, 34)]
+    public void Proof_comparison_reads_the_right_spine_argument(int count, int selected)
+    {
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Q"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p"), [], f.C("P"), null);
+
+        ExprId type = f.Arena.BVar((uint)(count - selected - 1));
+        for (int i = 0; i < count; i++) type = f.Arrow(f.Prop, type);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("pick"), [], type, null);
+        ExprId Call(bool match)
+        {
+            ExprId term = f.C("pick");
+            for (int i = 0; i < count; i++)
+                term = f.Arena.App(term, f.C((i == selected) == match ? "P" : "Q"));
+            return term;
+        }
+
+        Assert.True(f.Tc.IsDefEq(Call(true), f.C("p")));
+        Assert.False(f.Tc.IsDefEq(Call(false), f.C("p")));
+    }
+
+    [Fact]
+    public void Proof_comparison_resumes_after_a_hidden_binder()
+    {
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Q"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("p"), [], f.C("P"), null);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("IdProof"), [], f.Prop,
+            f.Arrow(f.Prop, f.Arena.BVar(0)));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("pick"), [], f.Arrow(f.Prop, f.C("IdProof")), null);
+        ExprId fn = f.Arena.App(f.C("pick"), f.C("Q"));
+        Assert.True(f.Tc.IsDefEq(f.Arena.App(fn, f.C("P")), f.C("p")));
+        Assert.False(f.Tc.IsDefEq(f.Arena.App(fn, f.C("Q")), f.C("p")));
+    }
+
     [Fact]
     public void Closed_constructor_arguments_do_not_decide_boolean_equality()
     {

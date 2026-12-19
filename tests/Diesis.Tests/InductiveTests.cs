@@ -321,6 +321,36 @@ public abstract class InductiveTestsBase(ValueKernelClassGuard guard) : DualKern
     }
 
     [Fact]
+    public void Constructor_domains_see_only_the_preceding_parameters_and_fields()
+    {
+        var f = NewFixture();
+        ExprArena a = f.Arena;
+        // I (A B : Type) (x : A) (y : B) with fields (u : A) (v : B).
+        ExprId Parameters(ExprId body) =>
+            f.Arrow(f.Type0, f.Arrow(f.Type0, f.Arrow(a.BVar(1), f.Arrow(a.BVar(1), body))));
+        ExprId result = f.C("I");
+        for (uint i = 6; i > 2; i--) result = a.App(result, a.BVar(i - 1));
+        ExprId ctor = Parameters(f.Arrow(a.BVar(3), f.Arrow(a.BVar(3), result)));
+        var decl = new InductiveDecl(f.N("I"), [], Parameters(f.Type0), 4, 0,
+            [new ConstructorDecl(f.Sub("I", "mk"), ctor)]);
+        f.Tc.AddInductive(decl, f.Sub("I", "rec"));
+        Assert.Equal(ctor, f.Tc.Infer(f.C(f.Sub("I", "mk"))));
+    }
+
+    [Fact]
+    public void A_long_constructor_preserves_its_outermost_field_type()
+    {
+        var f = NewFixture();
+        ExprId fields = f.C("I");
+        for (int i = 67; i >= 0; i--) fields = f.Arrow(f.Arena.BVar((uint)i), fields);
+        ExprId ctor = f.Arrow(f.Type0, fields);
+        var decl = new InductiveDecl(f.N("I"), [], f.Arena.Sort(f.Levels.Literal(2)), 0, 0,
+            [new ConstructorDecl(f.Sub("I", "mk"), ctor)]);
+        f.Tc.AddInductive(decl, f.Sub("I", "rec"));
+        Assert.Equal(ctor, f.Tc.Infer(f.C(f.Sub("I", "mk"))));
+    }
+
+    [Fact]
     public void A_declared_telescope_longer_than_the_type_is_rejected()
     {
         var f = NewFixture();

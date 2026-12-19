@@ -1184,10 +1184,17 @@ internal sealed partial class ValueChecker
 
             case ValKind.NeuApp:
             {
-                uint headType = TypeOf(n.A);
                 int spineStart = (int)n.B;
                 int spineLen = (int)n.C;
-                for (int i = 0; i < spineLen; i++)
+                int consumed = 0;
+                uint headType;
+#if DIESIS_V3
+                if (_store.Nodes[n.A].Kind == ValKind.NeuConst)
+                    headType = ConstantSpineType(n.A, _store.SpinePool.AsSpan(spineStart, spineLen), out consumed);
+                else
+#endif
+                    headType = TypeOf(n.A);
+                for (int i = consumed; i < spineLen; i++)
                 {
                     headType = Whnf(headType);
                     if (!IsForallKind(_store.Nodes[headType].Kind))
@@ -1210,6 +1217,35 @@ internal sealed partial class ValueChecker
                 throw new TypeCheckException($"Cannot infer the type of value kind {n.Kind}.");
         }
     }
+
+#if DIESIS_V3
+    // TypeOf runs on values. Argument verification stays in InferApp. For
+    // an explicit telescope, substitution into the result needs no domains.
+    // The spine is already in EvalRev order (last argument is variable zero).
+    private uint ConstantSpineType(uint head, ReadOnlySpan<uint> args, out int consumed)
+    {
+        ref readonly ValNode node = ref _store.Nodes[head];
+        ConstantInfo info = RequireConstant(new NameId((int)node.A));
+        uint levels = node.B;
+        consumed = 0;
+        if (_store.LevelListLen[levels] != info.LevelParams.Length)
+            return TypeOf(head);
+
+        ExprId tail = info.Type;
+        while (consumed < args.Length && _a.Kind(tail) == ExprKind.ForallE)
+        {
+            CountTraverse();
+            tail = _a.BindingBody(tail);
+            consumed++;
+        }
+        if (consumed == 0) return TypeOf(head);
+
+        uint sub = (_a.Flags(tail) & ExprTraits.HasLevelParam) != 0
+            ? _store.InternSubForConst(info.Name, info.LevelParams, levels)
+            : ValueStore.EmptySub;
+        return EvalRev(tail, args[..consumed], sub, NextRevEpoch());
+    }
+#endif
 
     private LevelId EnsureSortVal(uint typeVal)
     {
