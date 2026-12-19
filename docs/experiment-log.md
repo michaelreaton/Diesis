@@ -2317,3 +2317,69 @@ each CPU group was small and each ran each build just once.
 The faster process in each concurrent pair ran on CPUs 24–31.
 Treat these as preliminary timings. Hardware counts are unavailable.
 The guarded version is a candidate for the final combination.
+
+### Search 81 · repeated walks over shared terms
+
+The 25k diagnostics attributed roughly 12 MB of allocation to
+structural comparison, 11 MB to the axiom report and 4 MB to checking
+for nested occurrences. Closure reuse depended on where a value
+originated. About 10% of closures created during reduction were reused
+compared with 48% during inference. Avoiding creation during reduction
+saved 2.99% allocation but cost 2.03% more fuel. Quadrupling the
+session budget cut fuel 7.47% and raised allocation 23.50%.
+
+The ledger adds 31 paired trials, including one identical-build
+calibration. The stack-guard removal is marked invalid. Four builds
+failed before measurement because of missing diagnostic counters,
+a timing conversion, an unassigned flag and an analyzer requiring
+a static method.
+
+The candidate remembers pairs of compound nodes in thread-local
+tables with a fresh stamp for each comparison. Leaf comparisons
+check all relevant fields directly. The axiom report shares its set
+of visited terms across the declarations reached from one root.
+The nested occurrence check shares one work stack across its calls.
+The V5 trial assigns height zero to inductives, constructors and
+recursors. This can change the inferred height of a definition that
+references them if its caller supplies no height. The export supplies
+regular definition heights explicitly.
+
+The structural comparison change alone saved 3.32% allocation. The
+final bundle saved 7.22% allocation with unchanged fuel. CPU fell
+1.18% on the medians of three warm runs. An earlier bundle showed a
+5.14% drop on five repeats with individual differences in both directions.
+The first suite exposed an ill-typed axiom-closure fixture. After the
+fix all 2,082 tests passed on each of three V5 profiles.
+
+The first fault build combined four mutations. It detected one
+failure and passed 332 cases before I stopped the test host, which
+was still consuming a CPU core after roughly 15 minutes. I then
+isolated each mutation in a separate build of the combined candidate
+and ran its specific test on 4.36.0. Reusing a stale stamp and
+ignoring binder annotations each failed one comparison test.
+Skipping definition bodies failed the axiom-closure test. Reinstating
+computed family heights failed both height cases. These tests
+pin the intended V5 behavior.
+
+Entry 81 alone used 2,842,533,227, 10,528,521,944 and 3,175,690,593
+guest instructions, down 1.745%, 2.458% and 0.945% from the V5 control.
+These changes preserved fuel on all three samples. I checked the clean
+patch used in these combinations against both the native screen and
+the three test runs. The first row includes the guarded
+Boolean change from search 82. The other rows add to that same row.
+All percentages are measured against the original round 11 control.
+
+| Combination | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Guarded Boolean evaluation | 2,837,634,839 (−1.914%) | 10,528,116,226 (−2.462%) | 3,081,854,081 (−3.871%) |
+| Add 83 | 2,835,214,701 (−1.998%) | 10,523,919,844 (−2.501%) | 3,078,247,042 (−3.984%) |
+| Add 81 alone | 2,786,744,300 (−3.673%) | 10,272,715,240 (−4.828%) | 3,052,994,844 (−4.772%) |
+| Add 81 and 83 | 2,784,810,074 (−3.740%) | 10,266,698,346 (−4.884%) | 3,049,682,068 (−4.875%) |
+
+A separate negative test for the program cache in search 84 reuses
+a function type's expression id after an arena rollback. A call
+that used to take an argument of type T now requires U. The clean
+cache invalidation rejected the old argument. A version ignoring the
+arena epoch accepted it. This focused test detected a fault missed
+by the original suite. Both trials used only the program-cache change
+on the round 11 base.
