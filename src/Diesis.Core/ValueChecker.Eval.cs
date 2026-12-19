@@ -1250,6 +1250,19 @@ internal sealed partial class ValueChecker
             ExprId lamExpr = new ExprId(lam.A);
             uint curEnv = lam.B;
             uint lamSub = lam.C;
+#if DIESIS_V4
+            if (curEnv == ValueStore.EmptyEnv && args.Length - pos >= 2)
+            {
+                CallCode code = Call(lamExpr, args.Length - pos);
+                if (code.Count >= 2)
+                {
+                    curEnv = BindCall(code, args[pos..]);
+                    pos += code.Count;
+                    fnVal = Eval(code.Body, curEnv, lamSub);
+                    continue;
+                }
+            }
+#endif
             while (pos < args.Length)
             {
                 ref readonly Node ln = ref _a[lamExpr];

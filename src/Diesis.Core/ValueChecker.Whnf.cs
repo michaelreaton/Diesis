@@ -658,20 +658,26 @@ internal sealed partial class ValueChecker
         return dst.InternSub(sub.Params, CopyLevelListBetween(src, dst, sub.LevelListId));
     }
 
-    /// <summary>Copies a spine slice out of <see cref="ValueStore.SpinePool"/> before applying,
-    /// because <see cref="ApplyMany"/> may grow the pool.</summary>
     private uint ApplySpineFromPool(uint fnVal, int spineStart, int spineLen)
     {
         if (spineLen == 1)
             return Apply1(fnVal, _store.SpinePool[spineStart]);
+#if DIESIS_V4
+        // The pool is append-only during a call. A span keeps its original array
+        // alive through Array.Resize. Scratch reduction swaps stores, then returns
+        // to this one, and never compacts the suspended store.
+        return ApplyMany(fnVal, _store.SpinePool.AsSpan(spineStart, spineLen));
+#else
         if (spineLen > 32)
             return ApplySpineFromPoolLarge(fnVal, spineStart, spineLen);
 
         Span<uint> copy = stackalloc uint[spineLen];
         _store.SpinePool.AsSpan(spineStart, spineLen).CopyTo(copy);
         return ApplyMany(fnVal, copy);
+#endif
     }
 
+#if !DIESIS_V4
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint ApplySpineFromPoolLarge(uint fnVal, int spineStart, int spineLen)
     {
@@ -687,6 +693,7 @@ internal sealed partial class ValueChecker
             ArrayPool<uint>.Shared.Return(rented);
         }
     }
+#endif
 
     // ---- delta unfolding -------------------------------------------------
 

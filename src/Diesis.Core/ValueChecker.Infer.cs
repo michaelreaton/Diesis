@@ -487,11 +487,15 @@ internal sealed partial class ValueChecker
 #if DIESIS_GRAPH
                     else if (child != 0)
                     {
+#if DIESIS_V4
+                        revEnv[i] = ForceApplication(child, args[i], envId, subId);
+#else
                         CountTraverse();
                         uint forced = _store.Graph[child].ValuePlusOne;
                         revEnv[i] = forced == 0
                             ? EvalCompound(args[i], in _a[args[i]], envId, subId, child)
                             : forced - 1;
+#endif
                     }
 #endif
                     else revEnv[i] = Eval(args[i], envId, subId);
@@ -796,8 +800,12 @@ internal sealed partial class ValueChecker
     {
         ExprId domExpr = _a.BindingDomain(expr);
         ExprId bodyExpr = _a.BindingBody(expr);
+#if DIESIS_V4
+        uint domVal = EvaluateDomain(domExpr, envId, subId, checkMode, out _);
+#else
         if (checkMode) EnsureSort(domExpr, envId, subId, checkMode: true);
         uint domVal = Eval(domExpr, envId, subId);
+#endif
 
         if (checkMode)
         {
@@ -852,8 +860,18 @@ internal sealed partial class ValueChecker
             for (int i = 0; i < count; i++)
             {
                 ExprId domExpr = _a.BindingDomain(cur);
+#if DIESIS_V4
+                uint domVal;
+                if (checkMode) domVal = EvaluateDomain(domExpr, envId, subId, true, out domLevels[i]);
+                else
+                {
+                    domLevels[i] = EnsureSort(domExpr, envId, subId, checkMode: false);
+                    domVal = Eval(domExpr, envId, subId);
+                }
+#else
                 domLevels[i] = EnsureSort(domExpr, envId, subId, checkMode);
                 uint domVal = Eval(domExpr, envId, subId);
+#endif
                 uint loc = OpenLocal(domVal);
                 envId = _store.EnvPush(envId, loc);
                 cur = _a.BindingBody(cur);
@@ -879,8 +897,12 @@ internal sealed partial class ValueChecker
             ExprId valExpr = _a.LetValue(expr);
             if (checkMode)
             {
+#if DIESIS_V4
+                uint tyVal = EvaluateDomain(tyExpr, envId, subId, true, out _);
+#else
                 EnsureSort(tyExpr, envId, subId, checkMode: true);
                 uint tyVal = Eval(tyExpr, envId, subId);
+#endif
                 uint actualVal = _a.Kind(valExpr) == ExprKind.BVar
                     ? TypeOf(_store.EnvLookup(envId, _a[valExpr].A))
                     : Infer(valExpr, envId, subId, checkMode: true);
@@ -993,8 +1015,12 @@ internal sealed partial class ValueChecker
                     Burn();
                     ExprId tyExpr = new ExprId(tn.A);
                     ExprId valExpr = new ExprId(tn.B);
+#if DIESIS_V4
+                    uint tyVal = EvaluateDomain(tyExpr, envId, subId, true, out _);
+#else
                     EnsureSort(tyExpr, envId, subId, checkMode: true);
                     uint tyVal = Eval(tyExpr, envId, subId);
+#endif
                     CheckTerm(valExpr, envId, subId, tyVal, "A let binding's value does not match its declared type.");
                     uint valVal = Eval(valExpr, envId, subId);
                     envId = _store.EnvPush(envId, valVal);
@@ -1016,8 +1042,12 @@ internal sealed partial class ValueChecker
                     if (IsForallKind(_store.Nodes[expW].Kind))
                     {
                         ExprId domExpr = new ExprId(tn.A);
+#if DIESIS_V4
+                        uint domVal = EvaluateDomain(domExpr, envId, subId, true, out _);
+#else
                         EnsureSort(domExpr, envId, subId, checkMode: true);
                         uint domVal = Eval(domExpr, envId, subId);
+#endif
                         uint expDom = ForallDomain(expW);
                         if (domVal != expDom && !IsDefEq(domVal, expDom))
                             ThrowMismatch(mismatchMessage, argIndex);
@@ -1067,6 +1097,35 @@ internal sealed partial class ValueChecker
         ExprId head = _a.AppFn(fn1);
         return _a.Kind(head) == ExprKind.Const && _a.ConstName(head) == eager;
     }
+
+#if DIESIS_V4
+    // A domain needs a sort judgment and its value. Keep the handle returned
+    // by verification across reduction, even if the graph moves in between.
+    private uint EvaluateDomain(ExprId expr, uint env, uint sub, bool check, out LevelId level)
+    {
+        ref readonly Node node = ref _a[expr];
+        if (check && node.Tag == ExprKind.App && node.LooseBVars != 0)
+        {
+            Burn();
+            uint type = VerifyClosure(expr, in node, env, sub, out int child, demand: true);
+            uint sort = Whnf(type);
+            if (_store.Nodes[sort].Kind != ValKind.Sort)
+                throw new TypeCheckException("Expected a type.");
+            level = new LevelId((int)_store.Nodes[sort].A);
+            return ForceApplication(child, expr, env, sub);
+        }
+        level = check ? EnsureSort(expr, env, sub, checkMode: true) : default;
+        return Eval(expr, env, sub);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint ForceApplication(int child, ExprId expr, uint env, uint sub)
+    {
+        CountTraverse();
+        uint forced = _store.Graph[child].ValuePlusOne;
+        return forced == 0 ? EvalCompound(expr, in _a[expr], env, sub, child) : forced - 1;
+    }
+#endif
 
     private LevelId EnsureSort(ExprId expr, uint envId, uint subId, bool checkMode)
     {

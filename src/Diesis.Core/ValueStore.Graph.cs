@@ -15,6 +15,9 @@ internal sealed partial class ValueStore
         internal uint ValuePlusOne, CheckedType;
         internal int MaxOrder;
         internal uint Parameters;
+#if DIESIS_V4
+        internal int Previous;
+#endif
     }
 
     internal Closure[] Graph = new Closure[2048];
@@ -30,6 +33,16 @@ internal sealed partial class ValueStore
     {
         uint mask = (uint)_graphIndex.Length - 1;
         bucket = OpenExact(expr.Value, env, sub) & mask;
+#if DIESIS_V4
+        // The stable node is also its exact index entry. A miss leaves the
+        // bucket ready for insertion without searching for an empty slot.
+        for (int id = _graphIndex[bucket]; id != 0; id = Graph[id].Previous)
+        {
+            ref readonly Closure n = ref Graph[id];
+            if (n.Expr == expr.Value && n.Env == env && n.Sub == sub) return id;
+        }
+        return 0;
+#else
         while (true)
         {
             int id = _graphIndex[bucket];
@@ -38,6 +51,7 @@ internal sealed partial class ValueStore
             if (n.Expr == expr.Value && n.Env == env && n.Sub == sub) return id;
             bucket = (bucket + 1) & mask;
         }
+#endif
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -49,7 +63,11 @@ internal sealed partial class ValueStore
     {
         if (_graphCount + 1 == Graph.Length) bucket = GrowGraph(expr, env, sub);
         int id = ++_graphCount;
+#if DIESIS_V4
+        Graph[id] = new Closure { Expr = expr.Value, Env = env, Sub = sub, Previous = _graphIndex[bucket] };
+#else
         Graph[id] = new Closure { Expr = expr.Value, Env = env, Sub = sub };
+#endif
         _graphIndex[bucket] = id;
         _recentClosure[OpenGroup(expr.Value, sub) & (uint)(_recentClosure.Length - 1)] = id;
         return id;
@@ -65,12 +83,18 @@ internal sealed partial class ValueStore
         {
             ref readonly Closure n = ref Graph[i];
             uint j = OpenExact(n.Expr, n.Env, n.Sub) & mask;
+#if DIESIS_V4
+            Graph[i].Previous = next[j];
+#else
             while (next[j] != 0) j = (j + 1) & mask;
+#endif
             next[j] = i;
         }
         _graphIndex = next;
         uint bucket = OpenExact(expr.Value, env, sub) & mask;
+#if !DIESIS_V4
         while (next[bucket] != 0) bucket = (bucket + 1) & mask;
+#endif
         return bucket;
     }
 

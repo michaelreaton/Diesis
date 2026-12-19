@@ -31,6 +31,9 @@ internal sealed partial class ValueChecker
 #endif
         Array.Clear(_binders);
         Array.Clear(_programs);
+#if DIESIS_V4
+        Array.Clear(_calls);
+#endif
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -79,6 +82,42 @@ internal sealed partial class ValueChecker
             slot = new CallLink { Generation = _generation, Expr = head.Value, Parameters = parameters, Sub = piSub };
         return true;
     }
+
+#if DIESIS_V4
+    // Decode the lambda prefix once per source and supplied arity. No value
+    // ids live in the code, so substitution and scratch stores stay separate.
+    private readonly record struct CallCode(uint Source, int Arity, ExprId Body, int Count, uint Reads);
+    private readonly CallCode[] _calls = new CallCode[4096];
+
+    private CallCode Call(ExprId source, int arity)
+    {
+        ref CallCode code = ref _calls[source.Value & (uint)(_calls.Length - 1)];
+        if (code.Source == source.Value && code.Arity == arity) return code;
+        ExprId body = source;
+        uint reads = 0;
+        int count = 0;
+        while (count < arity && _a.Kind(body) == ExprKind.Lam)
+        {
+            // More binders than fit the read mask use the ordinary push chain.
+            if (count == 32) return default;
+            body = _a.BindingBody(body);
+            reads = (reads << 1) | (_a.UsesBVar0(body) ? 1u : 0u);
+            count++;
+        }
+        code = new CallCode(source.Value, arity, body, count, reads);
+        return code;
+    }
+
+    private uint BindCall(CallCode code, ReadOnlySpan<uint> args)
+    {
+        // Intern a complete environment so the normal closure graph can
+        // share the body, even after the stack arguments have gone away.
+        Span<uint> frame = stackalloc uint[code.Count];
+        for (int i = 0; i < frame.Length; i++)
+            frame[i] = ((code.Reads >> i) & 1) != 0 ? args[frame.Length - 1 - i] : ValueStore.DummyVal;
+        return _store.EnvFrame(frame);
+    }
+#endif
 
     // Code is shared between calls with different substitutions and captures.
     // It contains syntax ids and register positions only. Compile a binder at

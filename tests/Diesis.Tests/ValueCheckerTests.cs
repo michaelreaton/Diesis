@@ -40,6 +40,51 @@ public sealed class ValueCheckerTests
 #if DIESIS_V3
     [Theory]
     [InlineData(2, 0)]
+    [InlineData(3, 1)]
+    [InlineData(32, 0)]
+    [InlineData(32, 31)]
+    [InlineData(33, 17)]
+    [InlineData(65, 64)]
+    public void Unfolding_a_closed_function_selects_the_original_argument(int count, int selected)
+    {
+        var f = new Fixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Q"), [], f.Prop, null);
+        ExprId type = f.Prop;
+        ExprId value = f.Arena.BVar((uint)(count - selected - 1));
+        for (int i = 0; i < count; i++)
+        {
+            type = f.Arrow(f.Prop, type);
+            value = f.Arena.Lam(f.N("x"), f.Prop, value);
+        }
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("choose"), [], type, value);
+        ExprId call = f.C("choose");
+        for (int i = 0; i < count; i++)
+            call = f.Arena.App(call, f.C(i == selected ? "P" : "Q"));
+        Assert.True(f.Tc.IsDefEq(call, f.C("P")));
+        Assert.False(f.Tc.IsDefEq(call, f.C("Q")));
+    }
+
+    [Fact]
+    public void A_computed_binder_domain_must_be_checked_even_after_evaluation()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("sortOf"), [], f.Arrow(f.Prop, f.Type0),
+            a.Lam(f.N("z"), f.Prop, f.Prop));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("F"), [],
+            f.Arrow(f.Prop, a.App(f.C("sortOf"), a.BVar(0))), null);
+        ExprId domain = a.App(f.C("F"), a.BVar(0));
+        ExprId Id(ExprId outer) => a.Lam(f.N("x"), outer, a.Lam(f.N("y"), domain, a.BVar(0)));
+        ExprId good = Id(f.Prop);
+        Assert.True(f.Tc.IsDefEq(f.Tc.Infer(good),
+            f.Arrow(f.Prop, f.Arrow(domain, a.App(f.C("F"), a.BVar(1))))));
+        // The same open expression now reads a type, not a proposition.
+        Assert.Throws<TypeCheckException>(() => f.Tc.Infer(Id(f.Type0)));
+    }
+
+    [Theory]
+    [InlineData(2, 0)]
     [InlineData(2, 1)]
     [InlineData(35, 0)]
     [InlineData(35, 17)]
@@ -877,6 +922,14 @@ public sealed class ValueCheckerTests
         }
         Assert.Equal(env, store.EnvPush(ValueStore.EmptyEnv, type));
         Assert.Equal(root, store.FindClosure(expr, env, 1, out _));
+        nested = env;
+        for (int i = 0; i < 8192; i++)
+        {
+            nested = store.EnvPush(nested, type);
+            int id = store.FindClosure(expr, nested, 1, out _);
+            Assert.NotEqual(0, id);
+            Assert.Equal(nested, store.Graph[id].Env);
+        }
         int other = Add(env, 2);
         store.CheckClosure(root, type, 12, 7);
         Assert.True(store.MayHaveCheckedOpen(expr));
