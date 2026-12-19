@@ -23,6 +23,7 @@ p10000,readers,binder,ignore-secondary,1332696,6654902,10509,121122
 p10000,readers,binder,ignore-direct+secondary,1334425,6660575,12238,126795
 p10000,readers,argument,ignore-secondary,1322187,6533780,0,0
 p10000,readers,prefix,ignore-secondary,1322187,6533780,0,0
+p10000,readers,prefix,ignore-secondary-repeat,1322187,6533780,0,0
 uses100000,roles,all,control,1650815,7564418,0,0
 uses100000,roles,binder,bypass-evaluation,1634009,7602861,-16806,38443
 uses100000,roles,binder,bypass-verification-cache,1666228,7694171,15413,129753
@@ -47,3 +48,4 @@ uses100000,readers,binder,ignore-secondary,1664808,7693542,13993,129124
 uses100000,readers,binder,ignore-direct+secondary,1666553,7699105,15738,134687
 uses100000,readers,argument,ignore-secondary,1650815,7564418,0,0
 uses100000,readers,prefix,ignore-secondary,1650815,7564418,0,0
+uses100000,readers,prefix,ignore-secondary-repeat,1650815,7564418,0,0

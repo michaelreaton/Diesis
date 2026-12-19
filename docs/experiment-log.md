@@ -460,7 +460,7 @@ metadata, including its construction on a fresh input.
 
 ### Reading the closure probes
 
-[All 48 diagnostic checks](closure-reuse.csv) used one worker, tiering
+[All 50 diagnostic checks](closure-reuse.csv) used one worker, tiering
 off and the same inputs as the screens. All accepted with the control
 counts. A visit is a call to `Burn` or `CountTraverse` in ValueChecker.
 Deltas are whole-run differences from the corresponding control, including
@@ -477,8 +477,10 @@ savings. The three controls agree on common counters for each input.
 * `readers` can also ignore eligible checked types at the three
   `TryInferCheckOpen` consumers. The first control label accidentally
   selected other nodes, binder domains and shared prefixes. That row is
-  a separate diagnostic. A fresh control with no selections reproduced
-  both earlier controls.
+  a separate diagnostic. A second label still selected shared prefixes,
+  duplicating the prefix experiment. A neutral marker outside the flag
+  alphabet reproduced both earlier controls and the duplicate on both
+  samples. These prefixes had zero eligible secondary reads.
 * `binder` combines domains and bodies with a single incoming edge.
   `argument` and `prefix` are the two single-parent argument groups
   above. `other` covers nodes with multiple or no incoming edges and
