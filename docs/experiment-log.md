@@ -656,10 +656,55 @@ arithmetic sample. The other six use the first 10k declarations.
 | 35 · lamcheck1, lamcheck1w, lamcheck1w3, lamcheck2, lamfinal, lamfinalcold | Check lambda arguments against the expected type in both short argument loops. The final warm pair showed 2.53% less CPU, 2.22% less elapsed and 1.19% less fuel. | Reject after the shared-proof comparison below. |
 | 37 · diag1–19 | Only four of 11,389 same-head comparisons differed solely in locals. Renaming locals exposed 683 outer repeats costing 8,962 of 459,842 open conversion fuel. One probe failed CS8600 and two crashed indexing arrays. | This independently supports the small opportunity measured by search 29. |
 | 37 · projhop1, projhopwarm | Unfolding the first open projection inline increased fuel by 2,211 with −0.02% warm CPU. The cold CPU and elapsed results disagreed. | Reject. Preserving reuse after the first step matters. |
+| 38 · dx1–6, modeAppOnly, modeLamOnly, regs1–2 and diagnostics | Of 55,525 general application bodies in `ApplyMany`, only 4,153 hit an existing root closure. Evaluating bodies against argument slots cut pushes by 30.5% but increased allocation by 7.4%. Skipping a second trim on lambdas alone barely changed allocation. | The low hit rate says little about the cost of the hits. The first dx5 failed to compile and an attempted reuse of the regs1dx label produced no new run. |
+| 38 · regs3–5 and warm variants | Extended the shortcut to more binders and dense captures. Two failed edits left regs4 and regs4b equivalent to regs3. With a stack probe every 32 compound calls, regs5 used 3.25% and 2.79% less warm CPU, 0.37% more allocation and 0.39% more fuel. | Reject after independent checks below. |
+| 38 · pifuse, pifusewarm | Constructing dependent function values directly from argument slots on top of regs5 saved 175 fuel against regs5. Warm CPU fell 3.97% against the original control. | The warm comparison does not isolate the additional change. It still bypasses the same closure cache. |
 | 39 · phasediag, phases2–5, counts1, calls1–3 | The first counter build failed CS1519. Instrumented methods included 667k environment comparisons and 617k closure forces. The most detailed timer added 38.33% CPU. | Use the counts for prioritization only. Instrumentation changes generated code. |
 | 39 · h1a, h1disasm, h2a | Simplifying exception handling changed warm CPU by −0.18%. Infer shrank from 3,722 bytes to 3,582 plus a 138-byte helper. Outlining throws and splitting neutral evaluation changed warm CPU by +0.24%. Both kept fuel and allocation unchanged. | Reject both. Moving code to another function barely changed total size. |
 | 40 · base0, diag1–7 | Of 111,804 structural misses, 34,716 produced identical types after evaluation. Of those, 23,454 were nondependent arrows whose result reads outer variables. The 1,358 expensive conversions used about 247k fuel. | Separate cheap misses from expensive conversions. The latter include open reflection proofs. |
 | 40 · arrow1, arrow1w, arrow1w2, arrowcount, arrowdiff, child2 | Matching the codomain under an extra unused binder succeeded 26,363 times in 27,879 attempts. Of 35,125 total Pi matches, 35,109 produced identical ids and 16 had known equality. Warm CPU fell 0.90% and 0.63% with 100 less fuel. Recursing into another compound child added 44 fuel vs control. | Retain the prototype outside the kernel. These small changes on valid inputs do not establish an instruction win or test false acceptance. |
+
+### When a rare closure hit saves an entire subtree
+
+Search 38 used `EvalRev` to evaluate a lambda body against its captured
+slots and arguments. It avoided building a persistent environment.
+Of 128,505 attempts on 10k, 53,356 used empty captures, 66,597 used
+dense frames and 8,552 fell back. In counting builds the number of
+environment pushes fell from 674,054 to 373,933 and the number of new
+closures fell from 751,368 to 539,119.
+
+I compared the exact uninstrumented `regs5` and control binaries at
+`ef7c562` on warm one-worker Cachegrind passes with tiering off.
+Every pass matched the expected verdict and counts.
+
+| Sample | Control instructions | Trial instructions | Change |
+| --- | ---: | ---: | ---: |
+| First 10k | 3,497,946,019 | 3,534,684,371 | +1.05% |
+| First 25k | 13,399,133,655 | 13,349,848,356 | −0.37% |
+| Selected arithmetic | 3,848,732,878 | 3,847,458,132 | −0.03% |
+
+Both builds accepted `con-leche` with eight workers. Fuel rose from
+52,184,012 to 53,064,060. The most expensive declaration, again
+`ConLeche.Cached.reduceNatI._mutual.eq_def`, took 23,461,729 traversal
+steps in the control and 25,545,528 in the trial. The patch on
+`af82965` passed all 1,963 existing V3 tests on Lean 4.36.0.
+
+I isolated the failure in [a regression test](../tests/Diesis.Tests/ValueCheckerTests.cs)
+that starts with the identity function. Each layer replaces `f` by
+`fun x => B (f x) (f (id x))`. The two arguments evaluate to the same
+value. Ordinary evaluation reuses the forced closure for the shared
+body. The trial starts a fresh memo epoch on each call and evaluates
+both subtrees again. Both checkers decided equality correctly.
+
+| Layers | V3 traversal steps | With regs5 |
+| ---: | ---: | ---: |
+| 6 | 90 | 1,061 |
+| 10 | 146 | 16,913 |
+| 14 | 202 | 270,365 |
+
+Reject the shortcut. Future experiments that replace persistent closures
+should run `Shared_beta_bodies_reuse_equal_arguments` before timing.
+Measure the work saved per cache hit as well as the hit rate.
 
 ### When a cheaper lambda check loses sharing
 

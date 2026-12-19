@@ -2188,6 +2188,33 @@ public sealed class ValueCheckerTests
     }
 
     [Fact]
+    public void Shared_beta_bodies_reuse_equal_arguments()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("B"), [], f.Arrow(f.Prop, f.Arrow(f.Prop, f.Prop)), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        ExprId Pair(ExprId left, ExprId right) => a.App(a.App(f.C("B"), left), right);
+        ExprId Lambda(ExprId body) => a.Lam(f.N("x"), f.Prop, body);
+        ExprId x = a.BVar(0);
+        ExprId id = Lambda(x);
+        ExprId fn = id;
+        ExprId expected = f.C("P");
+        // Both applications of fn have the same argument after beta reduction.
+        // Fresh per-call caches alone would visit all 2^depth leaves.
+        const int depth = 14;
+        for (int i = 0; i < depth; i++)
+        {
+            fn = Lambda(Pair(a.App(fn, x), a.App(fn, a.App(id, x))));
+            expected = Pair(expected, expected);
+        }
+
+        Assert.True(f.Tc.IsDefEq(a.App(fn, f.C("P")), expected));
+        long steps = f.Tc.TraverseStepsThisDeclaration;
+        Assert.True(steps > 0 && steps < (1 << depth), $"Visited {steps} nodes");
+    }
+
+    [Fact]
     public void Shared_lambda_argument_DAG_under_distinct_defeq_expected_types_stays_linear()
     {
         // Reproduces the ConLeche.Cached.reduceNatI._mutual.eq_def pathology: a shared DAG
