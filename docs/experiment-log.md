@@ -2955,3 +2955,16 @@ increases alone do not disqualify an instruction saving.
 Five more entries added 103 paired records since search 94, for
 1,459 total. The ledger includes diagnostic builds, identical-build
 calibrations and trials excluded from performance comparisons.
+
+V5 adopted the constant-call restriction and arrow register in
+`89bc57c`. Against `63ef557` their combined guest instruction savings
+were 1.65% on 10k, 2.31% on 25k and 1.59% on arithmetic. In the
+[three full rotations](submission-progress.md#round-12--open-lambda-arguments)
+the new version used less CPU in two rounds and finished sooner in
+two. The shared host makes the size of the timing change uncertain.
+
+Each of Lean 4.36.0, 4.37.0 and 4.37.1 passed 2,146 V5 tests and
+2,028 default tests. New cases exercise wrong domains and bodies,
+the register offset and a 16-layer shared Boolean reduction. All
+278 archived exports matched their verdict and count requirements,
+including the 98 required rejections.

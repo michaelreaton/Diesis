@@ -1091,6 +1091,19 @@ passes the resolved declaration into the same unfolding code used by
 weak head reduction. Only the single unfolding goes into the delta
 memo. The following cheap projection step can leave a different value.
 
+**Open lambda arguments in V5.** In the short constant telescope loop,
+an open lambda is checked against the domain in the earlier register
+or against the domain evaluated under the arguments supplied so far.
+The lambda checker still checks the written domain and body. Its memo
+includes the expected type and tracks visibility and universe parameters.
+A closed lambda keeps its independently inferred type so callers under
+different binders can share the judgment.
+
+When a nondependent arrow ends in a direct reference to an earlier
+argument, the matcher reads that register with the index shifted by
+one for the arrow binder. A reference to the binder itself, a missing
+register or a different value falls back to ordinary conversion.
+
 **Demand for a single field in V3.** Conversion leaves definitions folded
 until the ordinary reduction rules request unfolding. Two shortcuts can
 then avoid intermediate values.
