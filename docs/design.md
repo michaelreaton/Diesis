@@ -1104,6 +1104,33 @@ argument, the matcher reads that register with the index shifted by
 one for the arrow binder. A reference to the binder itself, a missing
 register or a different value falls back to ordinary conversion.
 
+**Comparing function types in V5.** Each side of a comparison can be
+a value, a type expression to evaluate, or a lambda whose type is needed.
+When two binders are available, compare their domains and open one
+local for the bodies that use it. An unused slot still gets the dummy
+value. A shared suffix can finish the comparison only in the same mode
+with the same expression, universe substitution and values for every
+captured variable. If either side stops exposing binders, materialize
+the remaining expressions and use ordinary conversion. The loop
+charges traversal and restores the caller's depth on every exit.
+
+**Recursor domains and rules in V5.** Closing a recursor type and
+its computation rules repeats the same abstraction for the parameters,
+motives and minor premises. One family keeps the closed domains from
+the first telescope. Reuse stops at the first different free variable
+id or domain. Each binder keeps its own name and annotation.
+
+After checking visibility, the major premise and its constructor,
+the checker can read a simple rule directly from the derived right-hand
+side. The rule must apply a minor premise to the fields in order,
+then to recursive calls on fields with the same recursor, universes
+and prefix. Every other shape uses ordinary rule evaluation. When
+applying the minor premise, an unused binder can skip constructing
+its recursive call. A neutral head still receives all remaining
+arguments, including any after the major premise. The decoded positions
+belong to one checker and are cleared at session reset and environment
+invalidation.
+
 **Demand for a single field in V3.** Conversion leaves definitions folded
 until the ordinary reduction rules request unfolding. Two shortcuts can
 then avoid intermediate values.
@@ -1345,7 +1372,8 @@ short by one.
      accepts this invalid implication in both directions.
    - *In-kernel 2-space copying scratch compaction (`ReduceClosedInScratch`).* For general closed
      weak-head reductions in `Whnf` or `WhnfCore` (and when `UseClosedBoolMachine = false`), once
-     a closed reduction exceeds `ClosedScratchSwitchSteps` (1,024 steps at scratch depth 0;
+     a closed reduction exceeds `ClosedScratchSwitchSteps` (8,192 steps at depth zero in V5,
+     1,024 in other builds,
      depth-scaled `32,768 << min((d - 1) * 2, 8)` when nested), `ReduceClosedInScratch` copies the
      closed root into a pooled pair of compact scratch `ValueStore` spaces and runs the exact same
      reduction loop (`includeDelta` matching `Whnf` vs `WhnfCore`). Whenever the active scratch
@@ -1620,7 +1648,7 @@ and none is needed for a normal run.
 | `DIESIS_INFERONLY=0` | Inference inside reduction and equality checks arguments too | Lean's unchecked inference |
 | `DIESIS_WHNFCORECACHE=0` | Do not cache reduction without delta | Cached |
 | `DIESIS_CLCACHE=0` | Do not cache a constant's value at its universe arguments | Cached |
-| `DIESIS_RUN_TERMS` | Terms a run of consecutive declarations may keep, with the memos about them, for its next declaration (section 2). 0: every declaration starts with what was loaded and empty memos | 1,048,576 |
+| `DIESIS_RUN_TERMS` | Terms a run of consecutive declarations may keep, with the memos about them, for its next declaration (section 2). 0: every declaration starts with what was loaded and empty memos | 1,048,576 or 4,194,304 for the V5 value kernel |
 | `DIESIS_VALUE_CHECKER=0` | Disable the interned value kernel (`ValueChecker`) and check all declarations with the term-based `TypeChecker` (section 3) | Enabled |
 | `DIESIS_INTERN_LOAD=1` | Intern every expression node into the main term table during export loading instead of bulk-loading (section 2) | Bulk-loaded |
 | `DIESIS_SCOPEDLOCALS=0` | A new free variable every time a binder is entered (section 2, Locals) | The variable of the last entry in the same place with the same type |
@@ -1700,9 +1728,9 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 | Process memory | none | `--memory-limit` or `DIESIS_MEMORY_LIMIT_BYTES` | Exit 75, no verdict | Caller's choice |
 | Declarations processed | all | `DIESIS_LIMIT` | The rest are "not reached": declined | Diagnostic |
 | Memo entries per cache | 4,000,000 | `DIESIS_CACHE` | Cache emptied and refilled. No effect on answers | Memory policy, not a limit on checking |
-| Value-store session retention budget | 131,072 per value worker, including a sequential run | `DIESIS_RUN_TERMS`, `DIESIS_FORK_RUN_TERMS` or the `ValueSessionBudget` property (section 11) | Between declarations, clears the value slots, advances epochs and trims oversized growable arrays back to SOH sizes. Never triggers a kernel switch or interrupts checking; no effect on answers | Memory / L3-cache policy derived from `DIESIS_RUN_TERMS`, not a limit on checking; tested with `ValueSessionBudget = 1` |
+| Value-store session retention budget | 131,072 per value worker, including a sequential run (524,288 for the V5 CLI) | `DIESIS_RUN_TERMS`, `DIESIS_FORK_RUN_TERMS` or the `ValueSessionBudget` property (section 11) | Between declarations, clears the value slots, advances epochs and trims oversized growable arrays back to SOH sizes. Never triggers a kernel switch or interrupts checking; no effect on answers | Memory / L3-cache policy derived from `DIESIS_RUN_TERMS`, not a limit on checking; tested with `ValueSessionBudget = 1` |
 | Steps a declaration spends comparing arguments ahead of Lean's order of rules without finding them equal | 131,072 | `DIESIS_EARLY_ARGUMENT_STEPS` | The comparison is given up and the declaration goes on in Lean's order alone | Not a limit on checking: it chooses between two routes to an answer (section 3). A measured value, not a rule's |
-| Terms a run of declarations keeps for its next declaration | 1,048,576 | `DIESIS_RUN_TERMS` | The run ends: memos emptied, arena rolled back, and the next declaration starts a new run. No effect on answers | Memory policy, not a limit on checking. A measured value: 65,536, 1,048,576, 16,777,216 and no bound side by side in [performance](performance.md) |
+| Terms a run of declarations keeps for its next declaration | 1,048,576 or 4,194,304 for the V5 value kernel | `DIESIS_RUN_TERMS` | The run ends: memos emptied, arena rolled back, and the next declaration starts a new run. No effect on answers | Memory policy, not a limit on checking. A measured value: 65,536, 1,048,576, 16,777,216 and no bound side by side in [performance](performance.md) |
 | Reference checker steps | none | `ResetFuel(n)` | Counted separately in the cross-check | Caller's choice |
 
 A value of `DIESIS_FUEL`, `DIESIS_WORK`, `DIESIS_CACHE`, `DIESIS_LIMIT`, `DIESIS_TARGET_FUEL` or
@@ -2118,7 +2146,8 @@ concurrently by worker threads into per-chunk record buffers containing only par
 byte slices (touching no shared tables) and applied in strict file order by the owning thread via
 ordered completion handoff, preserving identical arena contents, error codes, and line numbers.
 
-**Runs on worker forks.** The value kernel defaults to the same session size on every
+**Runs on worker forks.** The V5 CLI retains up to 524,288 values per worker by default,
+corresponding to 4,194,304 terms. The value kernel defaults to the same session size on every
 worker as on one thread. This increases the amount of private memory workers can retain.
 The term kernel divides the default term budget among workers. An explicit
 `DIESIS_RUN_TERMS` still divides that budget among workers in either kernel, and

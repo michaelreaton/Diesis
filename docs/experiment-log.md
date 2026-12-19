@@ -2968,3 +2968,105 @@ Each of Lean 4.36.0, 4.37.0 and 4.37.1 passed 2,146 V5 tests and
 the register offset and a 16-layer shared Boolean reduction. All
 278 archived exports matched their verdict and count requirements,
 including the 98 required rejections.
+
+### Revisiting earlier candidates
+
+A search of the 1,345 paired rows before round 12 found 39 screens
+from 13 searches with at least two warm repeats, lower CPU time and
+higher fuel. Including the round 12 rows available at the time
+brought the count to 48. A second filter found 71 earlier rows in 28 searches
+with lower CPU, higher allocation and flat or lower fuel. These
+include already adopted work such as case wrappers from 73.
+A screen can be noisy, overlap another variant or contain a diagnostic
+shortcut. I used these rows to find ideas and included
+other previously measured gains with unresolved tradeoffs.
+
+The first retest used V5 at `63ef557` and changed one thing at a time.
+The entries are changes in warm guest instructions, with one worker,
+tiering disabled and the first pass excluded. All three samples matched
+the control's counts and verdicts. Several meters moved to less busy
+CPUs during a run. Only instruction counts are compared here.
+
+| Retest | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| 30 · delay the first scratch switch to 8,192 steps | −0.147% | −0.484% | −0.096% |
+| 33 · read simple recursive rules from syntax | −0.256% | −0.571% | −1.342% |
+| 44 · compare paired function types directly | −0.490% | −0.655% | −0.231% |
+| 46 · share closed recursor domains | −0.681% | −0.582% | −0.470% |
+| 57 · call shallow lambdas from argument slices | +0.038% | −0.008% | +0.668% |
+| 65 · retain closed judgments across resets | +0.589% | −2.536% | −0.069% |
+| 82 · skip the closure memo under closed environments | +0.406% | +0.537% | +0.643% |
+| Double default retention | −0.099% | −2.966% | +0.639% |
+| Quadruple default retention | −0.094% | −4.559% | +0.544% |
+| Eight times default retention | −0.095% | −4.562% | +0.539% |
+
+A full Mathlib screen of the four retention settings used eight
+workers and 16 GiB per build. All accepted. In increasing budget
+order the runs burned 305.83, 299.70, 294.00 and 288.54 million
+fuel units and peaked at 5.78, 5.92, 6.06 and 7.09 GiB. The last
+doubling added about 1 GiB for very little extra benefit on these
+instruction samples. Retaining judgments across resets still had a
+mixed result and the [earlier full-file CPU cost](#does-retaining-closed-judgments-pay-on-full-mathlib).
+Longer sessions keep all existing invalidation checks.
+
+The remaining candidates had different issues.
+
+- Searches 16 and 81 removed sharing. Search 95 already tested
+  selective closure reuse in this round. Searches 38 and 45 lost
+  sharing on repeated applications, including the 14-layer cases.
+- Search 37 had only a 0.02% warm CPU signal with conflicting cold
+  results. The earlier-register case of 40 is in `89bc57c`.
+- The recursive rules in 42 supplied the checker-local alternative to 33.
+  The broader branch selectors have separate issues. Search 51's
+  recursive cost walk can revisit shared terms and mutate a shared
+  sentinel. Search 60 lacked a completed differential check.
+- Search 66 increased guest instructions on all three samples.
+
+#### Which changes still work together?
+
+The second comparison starts at `89bc57c`, including the open lambda
+checks. The first combination adapts 30, 44 and 46. It charges each
+step of the function-type walk and keeps a fixed prefix of abstracted
+domains for one recursor family. The rule decoder uses the checker-local
+storage from 42, charges syntax visits and uses pooled space for long
+argument lists. No branch selector is included.
+
+| Change vs `89bc57c` | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Scratch switch, function types and recursor domains | −1.214% | −1.194% | −1.512% |
+| Same three plus fourfold retention | −1.190% | −4.573% | −2.603% |
+| Checker-local recursive rules alone | −0.245% | −0.570% | −1.123% |
+| All five together | −1.429% | −4.961% | −3.778% |
+
+The rule decoder increased fuel 0.12%, 0.31% and 1.14% respectively
+while saving instructions on every sample. In a separate eight-worker
+Mathlib run it increased fuel from 302.58 to 303.61 million. All five
+changes together reduced fuel on each sample. The arithmetic result
+also reversed the loss from longer sessions alone. This is why each
+combination needs a fresh measurement.
+
+All four builds accepted `con-leche` on one worker. The prior V5 and
+the combined build used 47,229,080 and 43,409,444 fuel units. The
+worst declaration took 22,681,390 and 22,688,733 traversal steps.
+A fault build omitted the environment comparison for a shared suffix
+and selected the preceding minor premise. Four of five new cases failed,
+including both recursor cases and captures at depths 32 and 65. The
+first decoder port failed to compile with CS1519. A duplicated test
+hunk prevented the first suite setup. Both were corrected before testing.
+
+The [three full rotations](submission-progress.md#round-12--recovered-optimizations)
+all accepted the same 714,712 checked declarations and four assumptions.
+The combined version used less CPU and elapsed time than the prior V5
+in only one round out of three. The averages depend on that round.
+Its peak memory increased in all three, averaging 3.79% higher.
+
+The CLI default and explicit `DIESIS_RUN_TERMS=4194304` each burned
+4,922,404 fuel on a native one-worker 25k run. Explicit 1,048,576
+and zero used 5,327,261 and 9,015,480 respectively. All four accepted.
+
+V5 adopted the five changes in `f4d1441`. Each Lean profile
+(4.36.0, 4.37.0 and 4.37.1) passed 2,151 V5 and 2,033 default
+tests without skips. All 278 replays matched the archived exit
+and report, including all 98 required rejections. The 14 new
+instruction comparisons above are separate from the paired native
+screens in the CSV ledger.

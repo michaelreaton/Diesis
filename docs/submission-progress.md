@@ -1,9 +1,47 @@
 # Cumulative progress since the Arena submission
 
-The opt-in V5 kernel at `89bc57c6` used **45.55% less CPU time**
-and finished **33.11% sooner** (1.495×) on full Mathlib than
-submission `79909545`. Mean peak memory changed by +11.77%. Full-file
+The opt-in V5 kernel at `f4d14411` used **45.86% less CPU time**
+and finished **34.55% sooner** (1.528×) on full Mathlib than
+submission `79909545`. Mean peak memory changed by +17.41%. Full-file
 retired instructions and the resulting Arena rank remain unknown.
+
+## Round 12 · Recovered optimizations
+
+Campaign `20261219j` compares the submitted checker, V5 at `89bc57c`
+and the [combined changes](experiment-log.md#revisiting-earlier-candidates).
+The three Release builds ran concurrently for three rounds. Each used
+eight workers, 16 GiB and no swap. The builds rotated through even
+CPUs on 0–14, odd CPUs on 1–15 and even CPUs on 16–30 once each.
+All nine runs accepted the same full export with 714,712 checked, four
+assumed and zero failures or declines. The [raw measurements](submission-progress.csv)
+include the assignments, hashes and individual results.
+
+| Full Mathlib mean | Submitted | Prior V5 | Final | vs submission | vs prior |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CPU seconds | 455.48 | 253.14 | 246.61 | −45.86% | −2.58% |
+| Elapsed seconds | 107.19 | 70.65 | 70.15 | −34.55% | −0.71% |
+| Reader seconds | 16.10 | 18.77 | 19.30 | +19.88% | +2.84% |
+| Peak GiB | 5.08 | 5.75 | 5.97 | +17.41% | +3.79% |
+| Fuel, millions | 514.91 | 302.62 | 291.40 | −43.41% | −3.71% |
+
+One worker ran the same binaries under Cachegrind with tiering
+disabled. Each count covers the warm second pass. These inputs
+overlap. Their savings cannot be added or used to infer the Arena
+score.
+
+| Guest instructions | Submitted | Prior V5 | Final | vs submission | vs prior |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10k | 5,227,203,601 | 2,713,363,464 | 2,674,579,647 | −48.83% | −1.43% |
+| 25k | 20,094,258,254 | 9,953,628,100 | 9,459,778,842 | −52.92% | −4.96% |
+| Arithmetic | 6,902,727,127 | 2,975,261,252 | 2,862,848,459 | −58.53% | −3.78% |
+
+The full runs shared a host with builds, tests and profiling.
+Three rounds give one observation per build on each CPU group.
+The final build beat the prior V5 on CPU and elapsed time only in the
+first round. Host load varied, so the timing changes are descriptive.
+The instruction counts above are from uninstrumented checker builds
+on the three samples. They establish a reduction in work there.
+The default kernel selection is unchanged.
 
 ## Round 12 · Open lambda arguments
 
