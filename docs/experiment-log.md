@@ -647,6 +647,9 @@ arithmetic sample. The other six use the first 10k declarations.
 
 | Search and trials | Hypothesis and evidence | Decision |
 | --- | --- | --- |
+| 33 · diag1–7, ruleshape1, branch1 and warm variants | Decode simple recursive rules and construct only the induction hypotheses the minor premise reads. This alone saved 2.46% warm CPU on arithmetic. Adding selection through a cases wrapper saved 1.47% vs control. | Compare against a more general selector. |
+| 33 · branch2, branch2b, branch2bw, bonlyw | Forwarding discarded hypothesis slots to the selected branch caused 3,069 rejections. Forwarding only fields and trailing arguments fixed the sample. A diagnostic found 41,192 agreements with ordinary weak-head evaluation. The selector alone saved 3.59% warm CPU. | Separate checks for forwarding and unused binders are important. |
+| 33 · final1–2 and warm variants | The combined prototype selected 27,099 branches in 72,559 attempts in a counting build. Warm CPU fell 4.57% and 4.72%. | Keep for further work outside the kernel. See the instruction counts and safety issues below. |
 | 34 · probe1–16, rb1 | The two closed Boolean paths used 151,717 and 44,822 fuel on arithmetic. About 77k argument checks needed conversion. The 9,025 comparisons between equality types accounted for 343,438 fuel. Two instrumentation runs crashed on an out-of-range array access and the detailed probes distorted timings. | Count the work behind each equality before specializing arithmetic. These categories overlap. |
 | 34 · aos1, frame1 and warm repeats | Placing a node next to its memo increased warm CPU 0.75%. Binding multiple lambda arguments in one frame cut allocation 1.58%, with CPU −0.18%, elapsed +2.67% and one more unit of fuel. | Neither change produced a reliable gain. |
 | 35 · diag1–10, closedchild1 | Of 830,545 short constant-path arguments, 35,815 were lambdas. Reusing evaluations of closed compound children left fuel and allocation unchanged. The first probe failed CS0103 and the detailed timers increased CPU cost. | A flat screen alone cannot establish that a branch never ran. |
@@ -689,3 +692,23 @@ persisted. This is consistent with lost sharing, though the runs did
 not count individual cache misses. For future changes that replace
 type inference with checking against a known type, measure this case
 before spending time on full Mathlib.
+
+### Choosing a branch before evaluating alternatives
+
+The final search 33 binaries at `ef7c562` reduced warm one-worker guest
+instructions from 3,497,871,214 to 3,448,440,806 on 10k (−1.41%) and from
+3,848,616,196 to 3,684,565,487 on arithmetic (−4.26%). Both passes in
+each arm matched verdicts and counts. On `con-leche` with eight workers,
+both builds accepted and fuel fell from 52,142,651 to 49,037,642.
+The most expensive declaration used 23,461,729 and 23,469,376 traversal
+steps respectively. The same patch on `b091859` passed 1,963 V3 tests on
+Lean 4.36.0.
+
+Two issues remain before integration. The rule decoder and the argument
+builder both allocate stack space proportional to the recursor prefix.
+The 48-element buffer for the body spine does not bound this prefix.
+Also, the decoded branch stored on the constant retains expression ids
+and can depend on another definition's visibility. Verify reuse across
+workers, rollback and redeclaration or keep those dependencies local.
+The differential run on valid arithmetic expressions cannot establish
+these properties. No cumulative gain is credited to this candidate.

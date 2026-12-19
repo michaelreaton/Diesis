@@ -102,7 +102,10 @@ Record a new input name if its bytes change. Save raw numbers and
 leave unrelated metrics empty. The script rejects changed hashes or
 counts, unsuccessful checks, mixed metrics and missing controls.
 It accepts an alternative CSV path to validate new rows before adding
-them. Run the report after each accepted optimization batch.
+them. After each accepted improvement, report the cumulative change
+against the submission and the incremental change against the previous
+build. Identify the enabled kernel and label pending full-file results.
+Keep experimental changes out of the cumulative totals.
 
 For each metric the change is `100 × (mean(current) / mean(submitted) − 1)`.
 The ratio is `mean(submitted) / mean(current)`. A negative change and
