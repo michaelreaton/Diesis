@@ -733,6 +733,126 @@ public sealed class ValueCheckerTests
     }
 #endif
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(7)]
+    [InlineData(8)]
+    [InlineData(9)]
+    [InlineData(31)]
+    [InlineData(32)]
+    [InlineData(33)]
+    public void Dependent_calls_preserve_every_register_in_order(int count)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        ExprId Bind(ExprId type)
+        {
+            for (int i = 0; i < count; i++) type = f.Arrow(f.Prop, type);
+            return type;
+        }
+        ExprId Apply(string name, int wrong = -1)
+        {
+            ExprId term = f.C(name);
+            for (int i = 0; i < count; i++)
+                term = a.App(term, i == wrong ? f.C("other") : a.BVar((uint)(count - 1 - i)));
+            return term;
+        }
+        void Axiom(string name, ExprId type) =>
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], type, null);
+        Axiom("other", f.Prop);
+        Axiom("P", Bind(f.Prop));
+        Axiom("make", Bind(Apply("P")));
+        Axiom("take", Bind(f.Arrow(Apply("P"), f.Prop)));
+
+        // The producer instantiates its result, then the consumer compares
+        // its own domain against it. Each register has a distinct identity.
+        ExprId Body(int wrong)
+        {
+            ExprId term = a.App(Apply("take"), Apply("make", wrong));
+            for (int i = 0; i < count; i++) term = a.Lam(f.N("x"), f.Prop, term);
+            return term;
+        }
+        ExprId type = Bind(f.Prop);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("valid"), [], type, Body(-1));
+        for (int i = 0; i < count; i++)
+            Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(
+                ConstantKind.Definition, f.N("bad"), [], type, Body(i)));
+    }
+
+    [Fact]
+    public void Dependent_call_cannot_use_the_last_register_for_both_operands()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        ExprId Pair(string name, ExprId x, ExprId y) => a.App(a.App(f.C(name), x), y);
+        ExprId Bind(ExprId body) => f.Arrow(f.Prop, f.Arrow(f.Prop, body));
+        void Axiom(string name, ExprId type) =>
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], type, null);
+        Axiom("P", Bind(f.Prop));
+        ExprId x = a.BVar(1), y = a.BVar(0);
+        Axiom("make", Bind(Pair("P", x, y)));
+        Axiom("take", Bind(f.Arrow(Pair("P", x, y), f.Prop)));
+
+        // A matcher that always reads the latest register would accept
+        // P y y as P x y without ever trying ordinary conversion.
+        ExprId bad = a.App(Pair("take", x, y), Pair("make", y, y));
+        ExprId body = a.Lam(f.N("x"), f.Prop, a.Lam(f.N("y"), f.Prop, bad));
+        Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(
+            ConstantKind.Definition, f.N("bad"), [], Bind(f.Prop), body));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_linked_call_still_requires_its_universe_and_visible_head(bool hideHead)
+    {
+        var f = new Fixture();
+        NameId u = f.N("u");
+        NameId v = f.N("v");
+        f.Tc.Register(ConstantKind.Axiom, f.N("x"), [], f.Prop, null);
+        f.Tc.Register(ConstantKind.Axiom, f.N("y"), [], f.Prop, null);
+        ConstantInfo h = f.Tc.Register(ConstantKind.Axiom, f.N("h"), [u], f.Arrow(f.Prop, f.Prop), null);
+        ExprId head = f.C("h", f.Levels.Param(u));
+        var vc = new ValueChecker(f.Tc, f.Env, f.Arena, f.Levels);
+        void Check(string arg, NameId param, int order, int visible) =>
+            vc.CheckDeclaration(ConstantKind.Definition, f.N("d"), [param], f.Prop,
+                f.Arena.App(head, f.C(arg)), order, visible, builtinsMask: 0,
+                checkState: null, readableState: 0, cancellation: null, resourceBudget: null,
+                nat: null, str: null, natName: NameId.Anonymous, stringName: NameId.Anonymous);
+
+        Check("x", u, 3, int.MaxValue);
+        // A different argument guarantees a miss on the whole application.
+        Assert.Throws<TypeCheckException>(() =>
+            Check("y", hideHead ? u : v, 4, hideHead ? h.Order : int.MaxValue));
+        Assert.Equal(1, vc.DeclarationsContinuingARun);
+    }
+
+    [Fact]
+    public void Checked_argument_values_survive_fusion_but_unused_proofs_are_still_checked()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        void Axiom(string name, ExprId type) =>
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], type, null);
+        Axiom("P", f.Arrow(f.Prop, f.Prop));
+        Axiom("make", f.Arrow(f.Prop, a.App(f.C("P"), a.BVar(0))));
+        // The third argument's type mentions the second, which itself has
+        // a dependent type. The return type ignores all three arguments.
+        Axiom("Q", f.Arrow(f.Prop, f.Arrow(a.App(f.C("P"), a.BVar(0)), f.Prop)));
+        ExprId family = a.App(a.App(f.C("Q"), a.BVar(1)), a.BVar(0));
+        Axiom("take", f.Arrow(f.Prop, f.Arrow(a.App(f.C("P"), a.BVar(0)), f.Arrow(family, f.Prop))));
+        ExprId make = a.App(f.C("make"), a.BVar(0));
+        Axiom("prove", f.Arrow(f.Prop, a.App(a.App(f.C("Q"), a.BVar(0)), make)));
+        ExprId Body(ExprId proof) => a.Lam(f.N("x"), f.Prop,
+            a.App(a.App(a.App(f.C("take"), a.BVar(0)), make), proof));
+        ExprId type = f.Arrow(f.Prop, f.Prop);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("good"), [], type,
+            Body(a.App(f.C("prove"), a.BVar(0))));
+        Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(
+            ConstantKind.Definition, f.N("bad"), [], type, Body(make)));
+    }
+
     // ---- open-environment support guard ---------------------------------
 
     [Theory]

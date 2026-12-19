@@ -270,6 +270,9 @@ internal sealed partial class ValueChecker
 
     private void ResetSessionStore()
     {
+#if DIESIS_V2
+        ResetPrograms();
+#endif
         _store.ResetSession(SessionValueBudget);
         _scratchPool.Clear();
         ClearDirectLocalMaps();

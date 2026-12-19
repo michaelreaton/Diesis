@@ -980,6 +980,44 @@ order to the caller. An application that needs an argument's value after
 checking it can force the same node directly. Session reset and scratch
 compaction invalidate both the binding and closure indices before reusing ids.
 
+**Experimental compiled calls.** Building with `-p:DiesisV2=true` enables
+the graph and a second execution path for dependent applications. It
+compiles small instructions from the declaration's type as each binder
+is reached. Partial applications pay only for binders they consume.
+Each checker has three direct-mapped tables of 4,096 entries each,
+about 192 KiB of payload. A collision can only cause recomputation.
+
+* A link records the substitution for a checked constant whose type
+  begins with a universal quantifier. It requires the same expression,
+  session generation and declared parameter set when the head contains
+  universe parameters. Only a declaration check in the main store with
+  the empty input substitution can use a link. Every hit calls
+  `RequireConstant` to check visibility, read state and maximum order.
+  Resetting the store advances the generation and clears the syntax
+  tables. Generation wrap clears every link before reusing the number.
+* A binder instruction holds the domain, the next expression, whether
+  the tail needs the argument's value, and the register number for a
+  variable domain. Register zero is the most recent argument. Every
+  argument is checked, including proofs whose values can be discarded.
+  When the parent needs the value of an open application with a constant
+  head and every argument was materialized, the checker interns those
+  arguments in source order and records the value on its closure. A
+  discarded argument disables this shortcut for the entire application.
+* A constant applied to bound variables can be represented by its head
+  and a word of one-based byte offsets in source order. A zero byte ends
+  the list. Longer lists, larger offsets and other argument forms go to
+  the ordinary evaluator. The same instruction can build a neutral value
+  or compare a domain with an inferred type. Comparison requires the same
+  head, universe instance and arity, and each pair of operands must be
+  identical or already known definitionally equal. Any missed comparison
+  still goes through ordinary evaluation and conversion.
+
+The two syntax tables contain no captured values. A link refers to the
+main store's substitution table and cannot be used in a scratch store.
+As with graph nodes, a main-arena rollback invalidates the session and
+worker forks read the frozen parent syntax. The default and graph-only
+builds remain available as independent controls for this experiment.
+
 **Applications of constants.** The expression arena derives each application's
 head from its function when it builds the node. If that head is a constant,
 evaluation produces a neutral constant even for a definition. Unfolding is a

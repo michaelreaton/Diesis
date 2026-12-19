@@ -148,7 +148,11 @@ internal sealed partial class ValueChecker
         return InferCore(expr, envId, subId, checkMode);
     }
 
+#if DIESIS_V2
+    private uint VerifyClosure(ExprId expr, in Node node, uint envId, uint subId, out int closure, bool demand = false)
+#else
     private uint VerifyClosure(ExprId expr, in Node node, uint envId, uint subId, out int closure)
+#endif
     {
         uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
 #if DIESIS_GRAPH
@@ -177,7 +181,13 @@ internal sealed partial class ValueChecker
         uint res;
         try
         {
+#if DIESIS_V2
+            res = demand && node.Tag == ExprKind.App && entry.ValuePlusOne == 0
+                ? InferApp(expr, envId, subId, checkMode: true, demand: closure)
+                : InferCore(expr, envId, subId, checkMode: true);
+#else
             res = InferCore(expr, envId, subId, checkMode: true);
+#endif
         }
         finally
         {
@@ -278,7 +288,11 @@ internal sealed partial class ValueChecker
         }
     }
 
+#if DIESIS_V2
+    private uint InferApp(ExprId expr, uint envId, uint subId, bool checkMode, int demand = 0)
+#else
     private uint InferApp(ExprId expr, uint envId, uint subId, bool checkMode)
+#endif
     {
         ref readonly Node rootNode = ref _a[expr];
         bool rootClosed = rootNode.LooseBVars == 0 && subId == ValueStore.EmptySub;
@@ -324,6 +338,10 @@ internal sealed partial class ValueChecker
         if (!hasPrefixType && _a.Kind(cur) == ExprKind.Const)
         {
             ref readonly Node cNode = ref _a[cur];
+#if DIESIS_V2
+            if (TryLink(cur, in cNode, subId, checkMode, out ExprId piExpr, out uint piSub, out fnType))
+            {
+#else
             ReadOnlySpan<LevelId> us = _a.ConstLevels(cur);
             if (checkMode && subId == ValueStore.EmptySub)
             {
@@ -344,15 +362,24 @@ internal sealed partial class ValueChecker
                 uint piSub = (piRoot.Flags & ExprTraits.HasLevelParam) != 0
                     ? _store.InternSubForConst(info.Name, info.LevelParams, listId)
                     : ValueStore.EmptySub;
+#endif
                 uint revEpoch = NextRevEpoch();
                 Span<uint> revEnv = stackalloc uint[count];
                 while (i < count)
                 {
+#if DIESIS_V2
+                    BinderCode instruction = Binder(piExpr);
+                    if (instruction.Key == 0) break;
+                    ExprId domExpr = instruction.Domain;
+                    ExprId bodyExpr = instruction.Body;
+                    bool needsValue = instruction.NeedsValue;
+#else
                     ref readonly Node pn = ref _a[piExpr];
                     if (pn.Tag != ExprKind.ForallE) break;
 
                     ExprId domExpr = new ExprId(pn.A);
                     ExprId bodyExpr = new ExprId(pn.B);
+#endif
                     uint argValue = ValueStore.DummyVal;
 #if DIESIS_GRAPH
                     int child = 0;
@@ -371,11 +398,22 @@ internal sealed partial class ValueChecker
                         else if (argNode.Tag == ExprKind.App && argNode.LooseBVars != 0)
                         {
                             Burn();
+#if DIESIS_V2
+                            actualVal = VerifyClosure(argExpr, in argNode, envId, subId, out child, needsValue);
+#else
                             actualVal = VerifyClosure(argExpr, in argNode, envId, subId, out child);
+#endif
                         }
 #endif
                         else actualVal = Infer(argExpr, envId, subId, checkMode: true);
+#if DIESIS_V2
+                        bool matched = instruction.Register < (uint)i
+                            ? actualVal == revEnv[i - 1 - (int)instruction.Register]
+                            : MatchesValRev(actualVal, domExpr, revEnv[..i], piSub);
+                        if (!matched)
+#else
                         if (!MatchesValRev(actualVal, domExpr, revEnv[..i], piSub))
+#endif
                         {
                             uint domVal = EvalRev(domExpr, revEnv[..i], piSub, revEpoch);
                             if (actualVal != domVal)
@@ -398,7 +436,15 @@ internal sealed partial class ValueChecker
                         }
                     }
 
+#if DIESIS_V2
+                    if (!needsValue)
+                    {
+                        revEnv[i] = ValueStore.DummyVal;
+                        demand = 0;
+                    }
+#else
                     if (!_a.UsesBVar0(bodyExpr)) revEnv[i] = ValueStore.DummyVal;
+#endif
                     else if (argValue != ValueStore.DummyVal)
                     {
                         CountTraverse();
@@ -420,11 +466,24 @@ internal sealed partial class ValueChecker
                 }
 
                 fnType = EvalRev(piExpr, revEnv[..i], piSub, revEpoch);
+#if DIESIS_V2
+                // Every argument was checked and materialized in source order.
+                // With a neutral constant head this is exactly the value that
+                // the caller would reconstruct by walking the spine again.
+                if (demand != 0 && i == count)
+                {
+                    CountTraverse();
+                    uint head = EvalConst(cur, in cNode, subId);
+                    _store.ForceClosure(demand, _store.MkApp(head, revEnv));
+                }
+#endif
             }
+#if !DIESIS_V2
             else
             {
                 fnType = GetConstType(info, listId);
             }
+#endif
         }
         else
         {

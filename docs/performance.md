@@ -8480,3 +8480,107 @@ Another dropped the enclosing visibility update on a verified node hit.
 Each wrongly accepted the malformed term in its corresponding new test.
 The binder test starts with the invalid term because a cached closed type
 can otherwise hide the first fault.
+
+### Second-generation kernel with compiled dependent calls, 19 December 2026
+
+V2 builds on the closure graph. It links a checked constant to its
+universe substitution, reads each dependent binder as an instruction,
+and can use the same operand list for evaluation and matching. If a
+parent needs an application that the checker has already materialized
+argument by argument, it can reuse that work. The [design](design.md#3-the-checker)
+gives the preconditions and fallback rules. Conversion, reduction and
+the generic paths still use the existing kernel.
+
+#### Reproducing the instruction comparison
+
+The control and graph-only builds were at `4dc3aab`. V2 is opt-in.
+Use the Lean 4.36.0 Arena Mathlib export, the .NET 11.0.100 SDK, Linux
+x64, a C compiler and Valgrind 3.26 with its headers. The two files
+below were compared byte for byte with the start of that export.
+
+```sh
+dotnet build src/Diesis.Cli -c Release --artifacts-path artifacts/control
+dotnet build src/Diesis.Cli -c Release --artifacts-path artifacts/v2 -p:DiesisV2=true
+control=artifacts/control/bin/Diesis.Cli/release
+v2=artifacts/v2/bin/Diesis.Cli/release
+head -n 855711 "$mathlib" > artifacts/10k.ndjson
+head -n 2622453 "$mathlib" > artifacts/25k.ndjson
+bash scripts/measure-kernels.sh artifacts/10k.ndjson "$control" "$v2"
+bash scripts/measure-kernels.sh artifacts/25k.ndjson "$control" "$v2"
+```
+
+Each process checks the export twice with one worker and tiering off.
+Cachegrind counts guest instructions during the second pass, including
+reading the export. The script builds the probe outside the checker and
+compares the two reports. The recorded runs also pinned each process to
+one logical CPU and checked the JIT listing for full optimization.
+
+| Checked | Run | Default | Graph only | V2 |
+| ---: | ---: | ---: | ---: | ---: |
+| 9,541 | 1 | 3,761,603,666 | 3,727,846,709 | 3,680,743,305 |
+| 9,541 | 2 | 3,762,703,448 | 3,749,979,027 | 3,680,587,591 |
+| 24,049 | 1 | 14,459,510,231 | 14,383,158,333 | 14,256,361,690 |
+| 24,049 | 2 | 14,459,656,140 | 14,383,772,579 | 14,256,028,922 |
+
+Comparing means, V2 saved 2.17% and 1.41% against the default, and
+1.56% and 0.88% against the graph alone. Compiling application shapes
+eagerly in the first prototype increased the two counts to 3,790,882,196
+and 14,536,935,493. Fusing checking with construction and using only
+existing instructions in ordinary evaluation brought them to 3,744,268,786
+and 14,464,422,888. Linking checked heads accounted for most of the
+remaining improvement. Trying the most recent closure before the exact
+lookup and changing environment access together lost ground on both.
+
+#### Full Mathlib with eight workers
+
+Native runs used the CLI's normal tiering, eight workers, 16 GiB per
+process and no swap. Each row in the first experiment ran both builds
+at once. CPU time includes system time. The host was shared.
+
+| Run | Default CPUs | V2 CPUs | Default CPU s | V2 CPU s | Default elapsed s | V2 elapsed s |
+| ---: | --- | --- | ---: | ---: | ---: | ---: |
+| 1 | 24–31 | 32–39 | 448.71 | 428.62 | 95.22 | 84.85 |
+| 2 | 32–39 | 24–31 | 435.20 | 428.63 | 94.79 | 89.57 |
+| 3 | 24–31 | 32–39 | 445.26 | 369.56 | 94.74 | 77.97 |
+| 4 | 32–39 | 24–31 | 349.15 | 433.24 | 73.19 | 94.93 |
+
+Mean elapsed time fell 2.97% from 89.49 to 86.83 seconds. CPU time fell
+1.09% from 419.58 to 415.01 seconds. The fourth pair reversed direction.
+
+The second experiment ran one process at a time on CPUs 32–39, using
+`taskset -c 32-39 /usr/bin/time -f 'cpu %U sys %S wall %e KB %M status %x' "$v2/diesis" --check-export "$mathlib" --jobs 8`
+and the equivalent command for the control. The rows are in execution order.
+
+| Build | CPU s | Elapsed s | Peak RSS KiB |
+| --- | ---: | ---: | ---: |
+| Default | 344.48 | 72.50 | 6,307,456 |
+| V2 | 321.30 | 66.59 | 6,271,860 |
+| V2 | 302.18 | 64.27 | 6,284,408 |
+| Default | 311.76 | 68.10 | 6,368,892 |
+
+Mean elapsed time fell 6.93% from 70.30 to 65.43 seconds. Mean CPU
+time fell 4.99% from 328.12 to 311.74 seconds. Both V2 runs finished
+sooner than either control in this sequence. The two controls differed
+by 4.40 seconds, close to the 4.87-second difference between means.
+These observations support a small local speedup. The shared host and
+small sample leave the magnitude uncertain. Hardware counters were
+unavailable. Full-file retired instructions and the Arena score remain
+unknown. The earlier 4.50× applied to the incremental cost of four
+selected proofs and does not generalize to this experiment.
+
+#### Verification
+
+Every one of the twelve timed checks accepted Mathlib with 714,712
+checked, four assumed and zero failures or declines. V2 matched all
+278 archived input hashes, exit codes and result counts, including all
+98 required rejections. V2 passed 1,937 tests on each of 4.36.0, 4.37.0
+and 4.37.1. The default and graph builds passed 1,935 and 1,937 tests
+respectively on 4.36.0. For each of the three builds the method bodies
+in the four measured assemblies matched those used in the 4.36.0 tests.
+
+A fault that ignored the link's universe context accepted a call with
+an undeclared parameter. A second fault read the last register for every
+operand. Distinct arguments alone missed that fault because a mismatch
+could fall through to ordinary conversion. A new case supplying a proof
+of `P y y` where `P x y` was required exposed the false match. Both tests
+failed on the corresponding fault builds and passed on the final builds.

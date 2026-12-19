@@ -529,6 +529,10 @@ internal sealed partial class ValueChecker
                 case ExprKind.App:
                 {
                     if (vn.Kind != ValKind.NeuApp) return false;
+#if DIESIS_V2
+                    ApplicationCode code = Program(pattern, in pn);
+                    if (code.Operands != 0) return MatchApplication(code, in vn, revEnv, subId);
+#endif
                     int spineStart = (int)vn.B;
                     int pos = (int)vn.C;
                     ExprId walk = pattern;
@@ -665,6 +669,12 @@ internal sealed partial class ValueChecker
 
                 ExprId fnExpr = new ExprId(node.A);
                 uint res;
+#if DIESIS_V2
+                ApplicationCode code = Program(expr, in node);
+                if (code.Operands != 0)
+                    res = RunApplication(code, ValueStore.EmptyEnv, subId, revEnv, reverse: true);
+                else
+#endif
                 if (_a.Kind(fnExpr) != ExprKind.App)
                 {
                     uint headVal = EvalRev(fnExpr, revEnv, subId, revEpoch);
@@ -961,11 +971,19 @@ internal sealed partial class ValueChecker
             uint result;
             if (node.Tag == ExprKind.App)
             {
-                ExprId head = new ExprId(node.C);
-                ref readonly Node hn = ref _a[head];
-                result = hn.Tag == ExprKind.Const
-                    ? EvalNeutral(expr, in node, head, in hn, envId, subId)
-                    : EvalOtherHead(expr, in node, envId, subId);
+#if DIESIS_V2
+                ApplicationCode code = _programs[expr.Value & (uint)(_programs.Length - 1)];
+                if (code.Key == expr.Value + 1 && code.Operands != 0)
+                    result = RunApplication(code, envId, subId, default, reverse: false);
+                else
+#endif
+                {
+                    ExprId head = new ExprId(node.C);
+                    ref readonly Node hn = ref _a[head];
+                    result = hn.Tag == ExprKind.Const
+                        ? EvalNeutral(expr, in node, head, in hn, envId, subId)
+                        : EvalOtherHead(expr, in node, envId, subId);
+                }
             }
             else if (node.Tag == ExprKind.Proj)
             {
