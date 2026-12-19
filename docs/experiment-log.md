@@ -263,3 +263,119 @@ For a separate end-to-end check of `--cpu 48` on `d998b1c`, both copies
 of the updated V3 kernel used 1,322,187 fuel. Their warm CPU medians
 differed by −0.09%. This is a useful way to recheck promising trials
 under uneven load. These few pairs cannot establish a general noise floor.
+
+### Which application results deserve a permanent value?
+
+The [combined type and value trial](performance.md#returning-a-canonical-term-together-with-its-checked-type)
+removed 126 million ordinary evaluation calls but barely changed the
+number of new applications. The [source argument trial](performance.md#reducing-and-comparing-applications-straight-from-the-export)
+avoided evaluating 22.96 million slots while adding 23.31 million
+records. The [projection change](performance.md#computing-one-field-on-demand-in-v3-19-december-2026)
+did better on its target because it could calculate a selected field
+without constructing the record and still return an ordinary value.
+The question is where the checker can predict this behavior in advance.
+
+I instrumented the V3 build at `9197f9b`. I counted a new neutral
+application once on a miss in the value interner. Each record remembers
+whether the checker was inside an outermost `IsDefEqBody` call at
+creation. Nested comparisons inherit that call's stamp. A later exact
+hit means a request to intern the same head and argument ids found
+that record before its store reset. Ten hits on one record count once.
+
+The first full run with eight workers created 112,172,391 applications.
+
+| Where created | New applications | Later exact hit | Share with a hit |
+| --- | ---: | ---: | ---: |
+| Outside conversion | 40,959,910 | 20,751,886 | 50.66% |
+| During conversion | 71,212,481 | 8,901,020 | 12.50% |
+
+Of those created during conversion, 56,470,847 had neither an exact
+hit nor a recorded use outside their original comparison. This count
+includes applications whose id may have made another value shareable.
+By itself it does not justify skipping interning.
+
+I narrowed the group by tracking node reads in reduction and equality,
+explicit comparison operands, use in newly interned parent spines,
+selected reduction cache hits and subsequent reduction steps. Of the
+71.21 million, just 13,135,313 had an observed reduction, reads confined
+to reduction or equality, and none of the other tracked uses. Requiring
+reads only in the reduction file left 10,282,894. The probe misses some
+uses of ids alone, environment captures and memo reads. The observations
+are retrospective and do not establish that a value is safe to discard.
+
+#### Predicting the next reduction
+
+For the second full run, I tested a condition available *before* applying
+the body. After the usual visibility and universe checks, take a definition
+whose value is a lambda. Walk one lambda per supplied argument. Does
+the remaining body apply a constant? This is the `direct` group. The
+diagnostic checked syntax only and let normal evaluation run.
+
+Of 9,060,843 qualifying calls, 8,787,049 returned a newly allocated
+application (96.98%). Of these records, only 64,174 were subsequently
+found by the interner (0.73%). The new result passed the narrower
+reduction test above 5,772,080 times. This includes 3,608,015 general
+unfoldings, 321,527 argument projections, 1,796,840 recursor steps and
+45,698 natural number reductions. These observations need not be
+consecutive. The probe records a set of events, without their order.
+
+| Input or subset | New direct results | Passed reduction test | Share of new direct results |
+| --- | ---: | ---: | ---: |
+| First 10k | 32,291 | 24,545 | 76.01% |
+| Selected arithmetic | 63,470 | 52,685 | 83.01% |
+| Full Mathlib | 8,787,049 | 5,772,080 | 65.69% |
+| Full, closed results | 4,457,198 | 3,846,302 | 86.29% |
+| Full, open results | 4,329,851 | 1,925,778 | 44.48% |
+
+The 5.77 million records cover 43.5% of the 13.27 million records
+meeting the reduction test in this run, but only 5.14% of all new
+applications. Neither share measures instructions. Closedness describes
+the result after construction. A closed input is a more conservative
+guard to try at the call site. Using the sample's 83% as an estimate
+for every definition would overstate the opportunity.
+
+#### What to build next
+
+Try passing the next head and evaluated arguments straight from a
+definition body to the next reduction step inside full weak-head
+reduction. Start with closed inputs. If that step is a visible recursor
+on a known constructor, select its rule using the normal checks. If it
+is stuck, needs an identity for comparison or reaches a store boundary,
+intern the original application once. Preserve evaluation order, sharing
+of subterms, speculative deadlines, stack probes and work charges.
+Keep the ordinary representation for arguments, returned values and
+the lazy comparison path where staying folded can end a comparison.
+
+Measure new applications per completed reduction and count how often
+the fallback rebuilds a value. Check that conversion calls and cache
+misses stay flat. The earlier source-argument trial shows how losing
+canonical identity can multiply that work. Only a reduction in measured
+instructions on a mixed input would justify promoting the change.
+
+#### Reading the data
+
+[Counts for every probe and input](application-lifetimes.csv) use one
+worker on the two samples and eight on the full export. Each full run
+checked 714,712 declarations, assumed four, failed and declined zero.
+The probes added fields to the diagnostic value nodes and ran with
+normal checking decisions. Their timing is unsuitable for performance
+comparisons. The full runs used 321,309,945 and 321,501,607 fuel.
+Scheduling affects session boundaries. On the single-worker samples
+all probes matched the uninstrumented fuel and counts.
+
+* `live` recorded interning, operand, parent and checker accesses.
+  `kinds` added reduction and memo events plus scratch-copy reads.
+  `flow` marked newly allocated application results of successful
+  unfolding and recursor calls. `forward` added the syntax test.
+* `p10000` and `uses100000` denote the first 10k and selected arithmetic
+  inputs above. `full` denotes the entire Mathlib export. A blank field
+  means the measurement was unavailable or inapplicable.
+* Only `outside` and `inside` partition `all` by creation site. Other
+  groups can overlap. The `direct_calls` denominator includes calls
+  returning pre-existing values. `later_interner_hit` counts distinct
+  records. `no_hit_or_later_use` requires both observations to be absent.
+* `reduction_chain` requires the narrower reduction test described above.
+  `reduction_chain_without_defeq_read` also excludes direct node reads
+  in the equality file. For each sample, dropping the extra flags from
+  the last probe reproduced every histogram bin of both `kinds` and
+  `flow`.
