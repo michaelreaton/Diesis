@@ -8867,3 +8867,78 @@ selecting field zero broke the result check for field one. Reading
 the last argument instead of the source binder broke both selector
 tests. Carrying the demand bit to a recycled id failed the tests
 for both session reset and scratch compaction.
+
+### Screening V3 kernel edits before counting instructions
+
+On Linux with Python 3.11+, taskset and the repository .NET SDK, freeze
+a control **before editing**. Use a fresh private directory outside the
+checkout. With a compact lean4export 3.1 file, `--prefix` copies through
+the specified declaration. Omit it for an already prepared input.
+
+```sh
+lab=$(mktemp -d)
+python3 scripts/screen-kernels.py "$lab/v3" --init "$export" --prefix 25000
+# Edit src/Diesis.Core, then repeat this command for each experiment.
+python3 scripts/screen-kernels.py "$lab/v3"
+# For a promising trial, warm up once and report medians of three new checks.
+python3 scripts/screen-kernels.py "$lab/v3" --repeats 3
+```
+
+The screen builds Release V3 with analyzers and warnings as errors. It
+rebuilds only Core after setup, running the same benchmark driver against
+each assembly. Use it for compatible internal changes. Initialize again
+for changes to assembly interfaces, other projects or build settings.
+Use a trusted local workspace, unset DIESIS_* overrides and keep inputs
+and sources stable during a run. Each invocation saves build and checker
+logs. The session can be discarded after the experiment.
+
+Each arm checks the same SHA-256 verified file in a separate process,
+with one worker and tiering off. The first allowed CPU and one of its
+hardware siblings run the two arms simultaneously. If the latter is
+unavailable both share the first CPU. Compare process CPU, especially
+when time sharing. Wall time includes contention. The default pass
+includes JIT work. The warm option excludes the initial check from
+timing. Both include reading and checking the export. Every pass must
+accept and agree on checked, assumed, failed and declined counts. Fuel
+must repeat within each arm. Run the parser tests with
+`python3 -B scripts/test_screen_kernels.py`.
+
+#### Time to get feedback on 19 December 2026
+
+I replayed three edits against V3 at `124043d` on the same 25,000
+declarations. The control and candidate Core DLLs were byte-identical
+to their counterparts in the earlier Cachegrind runs. Every pass checked
+24,049 declarations and assumed three. The previous time adds the CLI
+build and the slower of two concurrent warm instruction runs (10k and
+25k), with the control count already available. The native time includes
+input verification, the Core build and a cold check of **both** builds
+on 25k. Times are seconds on a shared Xeon Gold 6130.
+
+| Experimental change | Build + Cachegrind | Native screen | Native CPU change | Fuel change | 25k guest instructions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Control | | | | | 13,863,737,530 |
+| Bypass core reduction for ordinary constant applications | 260.68 | 17.25 | −0.02% | −4.4% | 13,794,612,001 |
+| Apply remaining arguments to a previously reduced field | 255.83 | 17.47 | −0.53% | −1.6% | 13,816,077,254 |
+| Follow nested projections and compare selected fields | 243.97 | 19.08 | +0.03% | +0.3% | 13,865,750,639 |
+
+Total feedback time fell from 760.48 to 53.80 seconds, a factor of
+14.1 per batch after initialization. Including 45.01 seconds of setup
+once gives 7.7× for these three trials. These numbers measure the
+experiment loop. None of these kernel changes shipped with the tool.
+
+Calibration matters. Scheduling identical binaries freely gave a
+spurious 61% CPU difference on 10k. On sibling CPUs 0 and 32 the same
+warm comparison gave 1,960.7 and 1,960.9 ms. A cold same-build check on
+25k differed by 0.06%. Forcing a new session for every declaration
+raised CPU by 21% and fuel by 61%. This demonstrates sensitivity to a
+large regression. A single pair cannot reliably rank small edits.
+Sibling threads share resources, and the slower arm may speed up
+when the faster one exits.
+
+Use this screen to decide which hypotheses deserve longer experiments.
+A large change in work with little CPU movement merits investigation,
+especially if it targets later declarations missing from the prefix.
+Confirm promising edits with [the instruction meter](../scripts/measure-kernels.sh),
+representative later workloads, paired full Mathlib checks and the
+correctness suite and replay. Neither fuel nor native time measures
+retired instructions.

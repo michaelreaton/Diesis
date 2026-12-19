@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using BenchmarkDotNet.Running;
 
 namespace Diesis.Bench;
@@ -8,6 +9,13 @@ public static class Program
 {
     public static int Main(string[] args)
     {
+        if (args is ["--screen", string input, string repeats])
+        {
+            int count = int.Parse(repeats, CultureInfo.InvariantCulture);
+            ArgumentOutOfRangeException.ThrowIfNegative(count);
+            return Screen(input, count);
+        }
+
         if (args.Length > 0 && args[0] == "--gate")
         {
             RunGate();
@@ -26,6 +34,33 @@ public static class Program
             BenchmarkRunner.Run<ArenaBench>();
         else
             BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args);
+        return 0;
+    }
+
+    // Zero requests a single cold pass. Each pass creates a fresh checker.
+    private static int Screen(string input, int repeats)
+    {
+        using Process process = Process.GetCurrentProcess();
+        if (repeats > 0)
+        {
+            int warmup = Cli.CheckExport.Run(input, reportTop: 10, jobs: 1);
+            if (warmup != 0) return warmup;
+        }
+        for (int i = 0; i < Math.Max(1, repeats); ++i)
+        {
+            process.Refresh();
+            TimeSpan cpu = process.TotalProcessorTime;
+            long bytes = GC.GetTotalAllocatedBytes(precise: true);
+            long start = Stopwatch.GetTimestamp();
+            int status = Cli.CheckExport.Run(input, reportTop: 10, jobs: 1);
+            TimeSpan elapsed = Stopwatch.GetElapsedTime(start);
+            long allocated = GC.GetTotalAllocatedBytes(precise: true) - bytes;
+            if (status != 0) return status;
+            process.Refresh();
+            TimeSpan used = process.TotalProcessorTime - cpu;
+            Console.WriteLine(FormattableString.Invariant(
+                $"SCREEN {used.TotalMilliseconds:F3} {elapsed.TotalMilliseconds:F3} {allocated}"));
+        }
         return 0;
     }
 
