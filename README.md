@@ -78,10 +78,12 @@ With the .NET 11 SDK, install the tool matching your Lean version from NuGet.
 dotnet tool install --global Diesis             # Lean 4.36.0
 dotnet tool install --global Diesis.Lean.4.37.0 # Lean 4.37.0
 dotnet tool install --global Diesis.Lean.4.37.1 # Lean 4.37.1
+dotnet tool install --global Diesis.Lean.4.38.0-rc1 # Lean 4.38.0-rc1
 ```
 
-The commands are `diesis`, `diesis-4.37.0` and `diesis-4.37.1` respectively.
-They can coexist. See the [tool guide](docs/nuget.md) for a first check.
+The commands are `diesis`, `diesis-4.37.0`, `diesis-4.37.1` and
+`diesis-4.38.0-rc1` respectively. They can coexist. See the
+[tool guide](docs/nuget.md) for updates and a first check.
 
 ## Build and run
 

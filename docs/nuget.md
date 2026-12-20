@@ -9,13 +9,19 @@ as the verification step for an AI proof agent.
 ## Install and check a file
 
 Install the .NET 11 SDK. Choose the tool for the Lean version that produced
-your `lean4export` 3.1.0 file. The commands can be installed side by side.
+your export. Lean 4.38.0-rc1 uses `lean4export` format 3.2.0. The earlier
+profiles use 3.1.0. The commands can be installed side by side.
 
 | Lean | Install | Check a file |
 |---|---|---|
 | 4.36.0 | `dotnet tool install --global Diesis` | `diesis --check-export proof.ndjson` |
 | 4.37.0 | `dotnet tool install --global Diesis.Lean.4.37.0` | `diesis-4.37.0 --check-export proof.ndjson` |
 | 4.37.1 | `dotnet tool install --global Diesis.Lean.4.37.1` | `diesis-4.37.1 --check-export proof.ndjson` |
+| 4.38.0-rc1 | `dotnet tool install --global Diesis.Lean.4.38.0-rc1` | `diesis-4.38.0-rc1 --check-export proof.ndjson` |
+
+Version 1.1.0 uses the V5 checker from the [Arena submission](https://github.com/michaelreaton/Diesis/tree/77386c28a755ebc901de2631caaa1bae674f85ab).
+To upgrade an existing installation, replace `install` with `update` in
+the matching command. Regenerate any manifests pinned to the previous build.
 
 Try the Lean standard library in a Lean 4.37.1 project with
 [lean4export](https://github.com/leanprover/lean4export) installed.

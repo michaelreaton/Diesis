@@ -149,7 +149,9 @@ migration once its corpus and runner have moved.
 The [NuGet packages](nuget.md) install separate commands for each Lean profile.
 The tool version is the Diesis release version in the CLI project. Keep the package
 ID and command for each supported toolchain stable. Use a fresh directory to
-build and install all three locally, or name one profile as the second argument.
+build and install all four locally, or name one profile as the second argument.
+The packaging script enables V5 for each profile, matching the checker
+configuration used by the Arena for 4.36.0 and 4.38.0-rc1.
 
 ```bash
 bash scripts/pack-nuget.sh local-feed
