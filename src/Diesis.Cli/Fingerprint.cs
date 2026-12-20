@@ -340,6 +340,9 @@ public sealed class Fingerprinter
                     PutU32(t.NumIndices);
                     PutU32(t.NumNested);
                     Put((byte)((t.IsRec ? 1 : 0) | (t.IsUnsafe ? 2 : 0) | (t.IsReflexive ? 4 : 0)));
+                    if (t.Features is { } f)
+                        Put((byte)((f.Impredicative ? 1 : 0) | (f.K ? 2 : 0) | (f.Projections ? 4 : 0)
+                            | (f.Eta ? 8 : 0) | (f.LargeElim ? 16 : 0)));
                     PutU32((uint)t.Ctors.Length);
                     foreach (NameId c in t.Ctors) PutName(c);
                 }

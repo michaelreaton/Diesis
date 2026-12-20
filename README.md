@@ -5,9 +5,40 @@ environment exported by [`lean4export`](https://github.com/leanprover/lean4expor
 every declaration in it: it infers and compares types, derives the recursors of every inductive
 type itself, and reports whether it accepts the file, rejects it, or could not decide.
 
-It is one of many external checkers for Lean, and neither the first on .NET nor the most complete.
-[docs/positioning.md](docs/positioning.md) says where it stands and what it is for. This page says
-what it does, what was measured, and what is known to be missing.
+## Lean Kernel Arena benchmarks
+
+The [Lean 4.38.0-rc1 replay](docs/arena-438/README.md) matched all 465
+Arena inputs locally. V5 used 534.08 billion retired instructions on the new
+Mathlib export. The performance target remains roughly 293 billion, the
+previous round's winning count. The published results below cover Lean 4.36.0.
+
+**Diesis was the fastest C# checker on full Mathlib** in the
+[Lean Kernel Arena](https://arena.lean-lang.org/) at 19:51 UTC on 18 December 2026.
+It finished in **40.45 seconds**, compared with **383.33 seconds** for Tenet,
+the other C# entry, and **2,441.80 seconds** for Lean's own kernel.
+Diesis placed **13th of 50** overall. The Arena ranks performance by retired
+instructions on Mathlib.
+
+| Checker | Elapsed | CPU time | Retired instructions | Peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| [Diesis](https://github.com/leanprover/lean-kernel-arena/actions/runs/50281202347/job/155088433446) · C# | **40.45 s** | 206.03 s | **1.330 trillion** | 5.09 GiB |
+| [Tenet](https://github.com/leanprover/lean-kernel-arena/actions/runs/50281202347/job/155088433572) · C# | 383.33 s | 1,895.90 s | 17.192 trillion | 11.49 GiB |
+| [Lean's kernel](https://github.com/leanprover/lean-kernel-arena/actions/runs/50281202347/job/155088433667) · C++ | 2,441.80 s | 2,441.46 s | 12.089 trillion | 9.91 GiB |
+
+Lean's kernel took **60.4× as long** and retired **9.09× as many instructions**
+as Diesis. The elapsed times include parallelism. Diesis requested eight
+workers, Tenet four, and Lean ran `leanchecker --from-export` without a
+parallelism flag.
+All three got all 248 required verdicts right. Diesis and Tenet finished
+all 30 corner cases, where either verdict is allowed. Lean finished 28.
+
+The [published results](https://arena.lean-lang.org/results.json) at
+[Arena revision `f4fb1316`](https://github.com/leanprover/lean-kernel-arena/commit/f4fb131632ddfc8127beabc499182c2a0cc54e18)
+use the same [Mathlib export](https://github.com/leanprover/lean-kernel-arena/blob/f4fb131632ddfc8127beabc499182c2a0cc54e18/tests/mathlib.yaml)
+for all three checkers. Lean 4.36.0 and `lean4export` 3.1.0 produced the file.
+They measure Diesis `79909545` and Tenet `50464880`. Smaller inputs can
+favor other checkers. See [measured results](#measured-results) for the
+test breakdown and local runs.
 
 ## What it checks
 
@@ -47,10 +78,12 @@ With the .NET 11 SDK, install the tool matching your Lean version from NuGet.
 dotnet tool install --global Diesis             # Lean 4.36.0
 dotnet tool install --global Diesis.Lean.4.37.0 # Lean 4.37.0
 dotnet tool install --global Diesis.Lean.4.37.1 # Lean 4.37.1
+dotnet tool install --global Diesis.Lean.4.38.0-rc1 # Lean 4.38.0-rc1
 ```
 
-The commands are `diesis`, `diesis-4.37.0` and `diesis-4.37.1` respectively.
-They can coexist. See the [tool guide](docs/nuget.md) for a first check.
+The commands are `diesis`, `diesis-4.37.0`, `diesis-4.37.1` and
+`diesis-4.38.0-rc1` respectively. They can coexist. See the
+[tool guide](docs/nuget.md) for updates and a first check.
 
 ## Build and run
 
@@ -65,15 +98,16 @@ dotnet src/Diesis.Cli/bin/Release/net11.0/diesis.dll --check-export <file.ndjson
 dotnet src/Diesis.Cli/bin/Release/net11.0/diesis.dll --check-export <file.ndjson> --jobs 8
 ```
 
-The default build targets **Lean 4.36.0** and the Arena. For **Lean 4.37.1**, use
+The default build targets **Lean 4.36.0**. For **Lean 4.37.1**, use
 `dotnet build src/Diesis.Cli -c Release -p:LeanVersion=4.37.1` and run
 `dotnet artifacts/lean-4.37.1/bin/Diesis.Cli/release/diesis.dll --check-export <file.ndjson>`.
-Use `4.37.0` in both places for the earlier patch. Each build has fixed kernel rules.
+Use `4.37.0` or `4.38.0-rc1` in both places for the other profiles.
+Each build has fixed kernel rules.
 Use the matching toolchain's bundled `leanexport`. Unknown or mismatched toolchains
 are declined, with explicit exceptions for historical Arena inputs in the default build.
 See [Lean versions and releases](docs/lean-versions.md) for exact pins and checks.
 
-The input must be `lean4export` format 3.1.0. When the check runs to its end, the last line of
+Lean 4.38.0-rc1 uses `lean4export` format 3.2.0. Earlier profiles use 3.1.0. When the check runs to its end, the last line of
 output is `VERDICT accepted`, `rejected` or `declined` (or, with gate options, `refused`), and the
 exit code follows the Lean Kernel Arena's convention. Every other outcome has a status from the
 `sysexits` range, so it cannot be read as a verdict, and prints no `VERDICT` line:
@@ -144,8 +178,8 @@ export and build digests. See [the report contract](docs/design.md#94-exit-statu
 
 ## Measured results
 
-Measured on 11 and 12 December 2026 on Linux x86-64 with .NET SDK 11.0.100, on a shared machine whose
-load average was between 20 and 250 during those days, so the times are upper bounds and not benchmarks.
+The historical local runs below began on 11 and 12 December 2026 on Linux x86-64 with .NET
+SDK 11.0.100, on a shared machine whose load average varied between 20 and 250.
 Inputs are exports of Lean 4.36.0 libraries made with `lean4export` 3.1.0, built with the Lean
 Kernel Arena's own tooling and byte-identical to the exports the Arena publishes. The kernel
 measured is commit `27e5565`, on one thread, unless a line says otherwise; the pinned runs of
@@ -160,14 +194,13 @@ Among them, seeded random terms are put to the kernel and to the reference check
 cases in the normal run; the two also agreed on every case at 20 times that size.
 
 **Lean Kernel Arena tests.** The [Arena](https://arena.lean-lang.org/) publishes a verdict
-per checker and test. The comparison below uses its [17 December 2026 results](https://arena.lean-lang.org/results.json)
-at Arena revision `83450d67`. The Diesis row is local. The other rows are six of the 47 entries
-measured by the Arena itself. Of 278 tests, 98 require rejection, 150 require acceptance and
+per checker and test. These seven rows use its [18 December 2026 results](https://arena.lean-lang.org/results.json)
+at Arena revision `f4fb1316`. Of 278 tests, 98 require rejection, 150 require acceptance and
 30 allow either verdict.
 
 | Checker | Correct | Wrong | Declined | Timed out | Tests where either answer is right |
 |---|---|---|---|---|---|
-| **Diesis** (local run) | 248 | 0 | 0 | 0 | 30 |
+| **Diesis** | 248 | 0 | 0 | 0 | 30 |
 | Lean's kernel (`official`) | 248 | 0 | 0 | 2 | 28 |
 | `tenet` | 248 | 0 | 0 | 0 | 30 |
 | `nanoda` | 244 | 0 | 4 | 2 | 28 |
@@ -176,7 +209,7 @@ measured by the Arena itself. Of 278 tests, 98 require rejection, 150 require ac
 | `con-leche` | 239 | 0 | 9 | 0 | 30 |
 
 "Wrong" means accepting a file that must be rejected or rejecting one that must be accepted.
-Diesis did neither on any test. The local run combines the following checks.
+Diesis did neither on any test. Earlier local checks are recorded below.
 
 - At `a89c049` on 17 December, all 270 small tests ran under the Arena harness with
   `--jobs 8` and each test's own time limit. All 240 required answers were correct and all
@@ -409,7 +442,8 @@ has not had an independent review.
   `DIESIS_RUN_TERMS=0`, `DIESIS_PROOF_ARGUMENTS=0`), and a check on one thread reads the file on
   that thread; the closure machine and the lazy type checks cannot. Several measured
   numbers steer how much work is saved and bound nothing that can be checked: 131,072 steps of
-  early comparison per declaration, 1,048,576 terms kept by a run of declarations, the ones
+  early comparison per declaration, 1,048,576 terms kept by a run of declarations
+  (4,194,304 for the opt-in V5 value kernel), the ones
   behind `DIESIS_POLY_CACHE`, `DIESIS_FORK_CHUNK` and `DIESIS_FORK_RUN_TERMS`
   ([docs/design.md](docs/design.md), section 5), the collector's young generation of 32 MB a
   heap, and the eight batches of 4,096 lines between the two reading threads.
@@ -439,11 +473,13 @@ has not had an independent review.
 - One test, `SubstTests.Warm_two_argument_instantiation_has_no_argument_allocation`, failed about
   once in ten full runs of the suite during the speed work and passed otherwise. The cause is not
   confirmed and it is not repaired.
-- Nothing here was run on the Arena's runner or in its build environment.
+- The [Arena benchmarks](#lean-kernel-arena-benchmarks) and verdict table use the Arena's
+  runner. The historical local timings below the verdict table use a different machine.
 - Checking is single-threaded unless `--jobs N` is given, and the whole export is held in memory.
   With `--jobs` only the accepted verdict comes from the threads; anything else is checked again
-  on one (docs/design.md, section 11). With `--jobs N` the other N - 1 threads decode the file in
-  pieces; entering the records into the tables is one thread's work either way.
+  on one (docs/design.md, section 11). With hardware-accelerated 256-bit vectors the default
+  bulk reader scans and enters records on one thread. Other parallel checks can use spare
+  threads for decoding. One thread enters all records in file order.
 - Windows and macOS: the code is portable and CI is configured for all three systems, but the
   results above are from Linux only.
 - `.olean` files are not read. The NuGet packages provide command-line tools. Library APIs may change.
@@ -456,9 +492,28 @@ has not had an independent review.
   with those files and is not a second implementation.
 - **`nanoda`, `lean4lean`, `con-ron`, `con-leche`** are independent checkers that ship with the Lean
   4.36 toolchain. The table above includes their published Arena results.
-- **Tenet** is an independent Lean kernel on .NET, also in C#. It checks Mathlib, reads `.olean`
-  files, and completes all 278 Arena tests with no wrong answer. Diesis shares no code
-  with it. Anyone who needs a .NET checker for Lean today should use Tenet.
+- **[Tenet](https://github.com/keithadler/tenet)** is the other independent C# kernel
+  in the [Arena comparison](#lean-kernel-arena-benchmarks). It can also check compiled
+  `.olean` files directly. Diesis requires an export. The kernels share no code.
+
+### Other C# projects for Lean
+
+[LeanSharp](https://github.com/aoa141/leansharp) ports Lean's elaborator, kernel and
+Lake to .NET 10. Use it to build a project from Lean source in a managed environment.
+Use Diesis to independently recheck the exported declarations and audit a theorem's
+axioms. LeanSharp's [published timing](https://github.com/aoa141/leansharp/blob/cdded90b5321118af9ba09d2c991414d30cab81a/README.md#quick-start)
+covers building the standard library. The Arena snapshot above has no full Mathlib
+result for LeanSharp, so we can't report a speed ratio.
+
+| Project | What it does |
+| --- | --- |
+| [LeanInterpreter](https://github.com/aoa141/leaninterpreter) | Runs Lean's elaborator from compiled Lean libraries using a managed interpreter. |
+| [necloX/LeanSharp](https://github.com/necloX/LeanSharp) | A separate parser that exposes Lean export data as C# objects. |
+| [Lean Studio](https://github.com/keithadler/leanstudio) | A desktop IDE with Tenet rechecking and an MCP server for proof assistants. |
+| [tenet-zfc](https://github.com/keithadler/tenet-zfc) | Translates Lean proofs into ZFC proofs for independent Metamath checkers. |
+| [Morphic Symplexis](https://github.com/Morphic-Symplexis/morphic-symplexis) | A systems verification framework spanning Lean, Rocq, C# and F#. |
+| [Lean to .NET](https://github.com/keithadler/lean-to-dot-net) | Compiles Lean functions to .NET IL so C# programs can call them. |
+| [ANcpLua Lean Proof](https://github.com/ANcpLua/ancplua-lean-proof) | Models C# state machines in Lean and turns counterexamples into regression tests. |
 
 ## How this was written
 

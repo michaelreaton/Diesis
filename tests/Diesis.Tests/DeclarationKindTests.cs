@@ -77,7 +77,7 @@ public sealed class DeclarationKindTests
         ExprId Q(uint i, uint j) => a.App(a.App(a.Const(q.Quot, [level]), a.BVar(i)), a.BVar(j));
 
         ExprId relation = Pi(a.BVar(0), Pi(a.BVar(1), prop));
-        w.Tc.AddQuot(q, QuotConstant.Type, q.Quot, [u], Pi(sort, Pi(relation, sort)));
+        w.Tc.AddQuot(q, QuotConstant.Type, q.Quot, [u], Pi(sort, Pi(relation, LeanProfile.Renovated ? a.Sort(w.Levels.Max(w.Levels.Literal(1), level)) : sort)));
         w.Tc.AddDeclaration(ConstantKind.Axiom, q.Mk, [u], Pi(sort, Pi(relation, Pi(a.BVar(1), Q(2, 1)))), null);
 
         ExprId motive = Pi(Q(1, 0), prop);

@@ -144,6 +144,12 @@ public abstract class BuiltinExportTestsBase(ValueKernelClassGuard guard) : Dual
     public void Lean_4_34_s_own_built_ins_are_admitted()
     {
         (int exit, string output) = Check(LeanCorePrelude.Lean434Text());
+        if (LeanProfile.Renovated)
+        {
+            Assert.Equal(CheckExport.ExitDeclined, exit);
+            Assert.Contains("BadHeader", output, StringComparison.Ordinal);
+            return;
+        }
 
         Assert.Equal(CheckExport.ExitAccepted, exit);
         Assert.Matches(new Regex(@"^Built-ins\s+22\s+of 24 admitted", RegexOptions.Multiline), output);

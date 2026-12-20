@@ -11,7 +11,7 @@ on:
         description: Lean build to publish
         type: choice
         required: true
-        options: ['4.36.0', '4.37.0', '4.37.1', all]
+        options: ['4.36.0', '4.37.0', '4.37.1', '4.38.0-rc1', all]
       nuget_user:
         description: NuGet profile name for the trusted publishing policy
         required: true

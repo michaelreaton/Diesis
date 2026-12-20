@@ -33,7 +33,8 @@ public static class Program
         // How many threads check: `--jobs N` after the file, or DIESIS_JOBS; one unless asked.
         // The option is taken out here, so that what remains is read as it always was.
         int jobs = 1;
-        if (args.Length >= 2 && args[0] == "--check-export")
+        bool arena = args.Length >= 2 && args[0] == "--arena-export";
+        if (args.Length >= 2 && (args[0] == "--check-export" || arena))
         {
             string? asked = Environment.GetEnvironmentVariable("DIESIS_JOBS");
             string source = "DIESIS_JOBS";
@@ -63,6 +64,12 @@ public static class Program
                 jobs = parsed;
             }
 
+            if (arena && args.Length != 2)
+            {
+                Console.Error.WriteLine("usage: --arena-export <file> [--jobs N|auto]");
+                return CheckExport.ExitUsage;
+            }
+
             GateOptions? gate = null;
             long? memoryLimit = null;
             if (args.Length > 2)
@@ -82,7 +89,7 @@ public static class Program
             {
                 // Compute the identity before memory pressure can prevent hashing the build.
                 if (gate?.JsonPath is not null) _ = KernelIdentity.Value;
-                return CheckExport.RunCli(args[1], gate, jobs, memoryLimit);
+                return CheckExport.RunCli(args[1], gate, jobs, memoryLimit, arena);
             });
             if (gate?.JsonPath is not null && !gate.ReportWritten)
                 Gate.WriteBareReport(gate, exit, $"the run ended with exit status {exit} before the gate judged it; the output says why");

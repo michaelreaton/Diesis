@@ -176,6 +176,16 @@ public sealed class Env
         uint id = (uint)name.Value;
         ConstantInfo?[] dense = _dense;
         if (id < (uint)dense.Length) return dense[id];
+#if DIESIS_V5
+        return FindSparse(name);
+    }
+
+    // Out of line, so callers that inline Find carry neither the dictionary
+    // call nor the address-taken out local it needs, zeroed in their prolog.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ConstantInfo? FindSparse(NameId name)
+    {
+#endif
         return _sparse is not null && _sparse.TryGetValue(name.Value, out ConstantInfo? c) ? c : null;
     }
 
@@ -357,6 +367,12 @@ public sealed class Env
         var axioms = new SortedSet<int>();
         var stack = new Stack<NameId>();
         stack.Push(root);
+#if DIESIS_V5
+        // Only the union of the names matters, so one walk over all the terms reached
+        // visits each shared subterm once, however many constants mention it.
+        var seenTerms = new HashSet<uint>();
+        var terms = new Stack<ExprId>();
+#endif
 
         // A walk that reaches a constant which has not been admitted has not established the
         // closure — it has only established a lower bound on it. Such a result is still
@@ -389,9 +405,15 @@ public sealed class Env
             // Assuming `imp : A -> B` assumes A and B as well, so a closure that reported
             // only `imp` would understate what the proof rests on — which is the one thing
             // this feature exists to get right.
+#if DIESIS_V5
+            PushReferencedConstants(a, c.Type, seenTerms, terms, stack);
+            if (c.Value is { } v)
+                PushReferencedConstants(a, v, seenTerms, terms, stack);
+#else
             foreach (NameId dep in ReferencedConstants(a, c.Type)) stack.Push(dep);
             if (c.Value is { } v)
                 foreach (NameId dep in ReferencedConstants(a, v)) stack.Push(dep);
+#endif
         }
 
         var result = new NameId[axioms.Count];
@@ -401,4 +423,43 @@ public sealed class Env
         if (complete) _axiomClosureCache[root.Value] = result;
         return result;
     }
+
+#if DIESIS_V5
+    // What ReferencedConstants finds, pushed straight onto the walk over constants. A
+    // subterm already in seenTerms was walked for an earlier term of the same closure.
+    private static void PushReferencedConstants(
+        ExprArena a, ExprId root, HashSet<uint> seenTerms, Stack<ExprId> terms, Stack<NameId> names)
+    {
+        terms.Push(root);
+        while (terms.Count > 0)
+        {
+            ExprId e = terms.Pop();
+            if (!seenTerms.Add(e.Value)) continue;
+
+            switch (a.Kind(e))
+            {
+                case ExprKind.Const:
+                    names.Push(a.ConstName(e));
+                    break;
+                case ExprKind.App:
+                    terms.Push(a.AppFn(e));
+                    terms.Push(a.AppArg(e));
+                    break;
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    terms.Push(a.BindingDomain(e));
+                    terms.Push(a.BindingBody(e));
+                    break;
+                case ExprKind.LetE:
+                    terms.Push(a.LetType(e));
+                    terms.Push(a.LetValue(e));
+                    terms.Push(a.LetBody(e));
+                    break;
+                case ExprKind.Proj:
+                    terms.Push(a.ProjExpr(e));
+                    break;
+            }
+        }
+    }
+#endif
 }

@@ -365,12 +365,12 @@ public static class CheckExport
         return RunOnWorker(() => RunWithJobs(path, reportTop, resourceBudget, gate, jobs));
     }
 
-    internal static int RunCli(string path, GateOptions? gate, int jobs, long? memoryLimit)
+    internal static int RunCli(string path, GateOptions? gate, int jobs, long? memoryLimit, bool arena = false)
     {
         // Reserve the worker stack before sizing RLIMIT_AS from the process footprint.
         // The stack's untouched virtual pages are not resident memory.
         return RunOnWorker(() => ResourceGuard.TryEnter(Console.Error, out IResourceBudget? budget, memoryLimit)
-            ? RunWithJobs(path, 10, budget, gate, jobs)
+            ? RunWithJobs(path, 10, budget, gate, jobs, arena)
             : ResourceGuard.ResourceLimitExitCode);
     }
 
@@ -531,11 +531,9 @@ public static class CheckExport
     /// </summary>
     internal const int DefaultRunTerms = 1 << 20;
 
-    /// <summary>
-    /// Maximum contiguous declarations one worker claims at a time from a large parallel round,
-    /// unless <c>DIESIS_FORK_CHUNK</c> says otherwise. Measured beside 1, 8, 16, 32 and 64.
-    /// </summary>
-    internal const int DefaultForkChunk = 16;
+    // The term kernel retains its measured chunk size. Value workers can share
+    // the checked types of adjacent declarations over much longer runs.
+    private const int TermKernelForkChunk = 16;
 
     /// <summary>
     /// Reads the numeric switches: <c>DIESIS_FUEL</c>, <c>DIESIS_WORK</c>, <c>DIESIS_CACHE</c>,
@@ -644,7 +642,7 @@ public static class CheckExport
     /// single-threaded check's and no other's (docs/design.md, section 11).
     /// </remarks>
     private static int RunWithJobs(
-        string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs)
+        string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs, bool arena = false)
     {
         if (jobs > 1)
         {
@@ -657,7 +655,7 @@ public static class CheckExport
             }
             else
             {
-                if (RunCore(path, reportTop, null, null, jobs) is { } accepted)
+                if (RunCore(path, reportTop, null, null, jobs, arena) is { } accepted)
                     return accepted;
 
                 Console.WriteLine();
@@ -668,7 +666,7 @@ public static class CheckExport
             }
         }
 
-        return RunCore(path, reportTop, resourceBudget, gateOptions, jobs: 1)
+        return RunCore(path, reportTop, resourceBudget, gateOptions, jobs: 1, arena)
                ?? throw new InvalidOperationException("The single-threaded check ended without a result.");
     }
 
@@ -900,6 +898,28 @@ public static class CheckExport
         public RoundThreads? Threads;
     }
 
+    // Reserve a contiguous range from the current remainder. Take a quarter of a
+    // worker's share, tapering to single declarations at the tail. A stale estimate
+    // must be retried: adding it after another claim could overshoot even Int32.MaxValue.
+    internal static bool TryClaimRange(
+        ref int next, int count, int jobs, int maxChunk, out int start, out int end)
+    {
+        do
+        {
+            start = System.Threading.Volatile.Read(ref next);
+            int remaining = count - start;
+            if (remaining == 0)
+            {
+                end = start;
+                return false;
+            }
+            int take = Math.Clamp(remaining / jobs / 4, 1, maxChunk);
+            end = start + take;
+        }
+        while (System.Threading.Interlocked.CompareExchange(ref next, end, start) != start);
+        return true;
+    }
+
     /// <summary>
     /// Checks one round of scheduled declarations, each on one of the run's threads. True
     /// when every check passed; false when one did not or could not be finished, in which
@@ -964,15 +984,9 @@ public static class CheckExport
                     arenas[worker] = arena;
                     forks[worker] = fork;
 
-                    while (!cancellation.Requested)
+                    while (!cancellation.Requested
+                        && TryClaimRange(ref next, round.Count, jobs, maxChunk, out int start, out int end))
                     {
-                        int remaining = round.Count - System.Threading.Volatile.Read(ref next);
-                        if (remaining <= 0) break;
-                        int take = maxChunk <= 1 ? 1 : Math.Clamp(remaining / (jobs * 4), 1, maxChunk);
-                        int start = System.Threading.Interlocked.Add(ref next, take) - take;
-                        if (start >= round.Count) break;
-                        int end = Math.Min(start + take, round.Count);
-
                         for (int i = start; i < end && !cancellation.Requested; i++)
                         {
                             ConstantInfo info = round[i];
@@ -1040,12 +1054,12 @@ public static class CheckExport
     /// on several threads decided nothing and the file must be checked on one.
     /// </summary>
     private static int? RunCore(
-        string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs)
+        string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs, bool arena)
     {
         var roundThreads = new RoundThreadsOwner();
         try
         {
-            return RunCore(path, reportTop, resourceBudget, gateOptions, jobs, roundThreads);
+            return RunCore(path, reportTop, resourceBudget, gateOptions, jobs, roundThreads, arena);
         }
         finally
         {
@@ -1055,7 +1069,7 @@ public static class CheckExport
 
     private static int? RunCore(
         string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs,
-        RoundThreadsOwner roundThreads)
+        RoundThreadsOwner roundThreads, bool arena)
     {
         if (ReadLimitSettings(Console.Error) is not { } limits)
             return ExitUsage;
@@ -1112,13 +1126,15 @@ public static class CheckExport
                 {
                     ResourceBudget = resourceBudget,
                     RequireMatchingToolchain = true,
+                    ArenaHeaders = arena,
                     RequireSequentialIndices = false,
                     TermTableSlots = TermTableSlotsForTesting,
 
-                    // A check on several threads has threads to spare while the file is
-                    // read; the check on one thread, the reference, reads on that thread.
-                    // One thread enters records into the tables; the remaining (jobs - 1) decode chunks.
-                    DecodeAhead = jobs > 1,
+                    // The vector scanner can enter bulk records directly without
+                    // building a queue of decoded copies. Keep parallel decoding
+                    // where we need the general reader or the scalar scanner.
+                    DecodeAhead = jobs > 1 && (internLoaded || resourceBudget is not null
+                        || !System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated),
                     DecodeWorkers = jobs > 1 ? Math.Max(1, jobs - 1) : 1,
                     InternLoadedNodes = internLoaded,
                 });
@@ -1187,7 +1203,11 @@ public static class CheckExport
 
         // Consecutive declarations keep their terms and memos for one another up to this many
         // terms (TypeChecker.RunTerms). It chooses what is remembered and no answer.
-        tc.RunTerms = DefaultRunTerms;
+        int defaultTerms = DefaultRunTerms;
+#if DIESIS_V5
+        if (useValueChecker) defaultTerms *= 4;
+#endif
+        tc.RunTerms = defaultTerms;
         if (limits.RunTerms is long runValue)
         {
             tc.RunTerms = (int)runValue;
@@ -1202,12 +1222,14 @@ public static class CheckExport
             Console.WriteLine($"  polymorphic instance cache threshold set to {polyCacheValue:N0} (DIESIS_POLY_CACHE)");
         }
 
-        int forkChunk = DefaultForkChunk;
+        int forkChunk = useValueChecker ? int.MaxValue : TermKernelForkChunk;
         if (jobs > 1)
         {
+            // Give each value worker the sequential session by default. Preserve
+            // the division of a caller-specified aggregate budget across workers.
             tc.ForkRunTerms = limits.ForkRunTerms is long forkRunValue
                 ? (int)forkRunValue
-                : tc.RunTerms / jobs;
+                : useValueChecker && limits.RunTerms is null ? defaultTerms : tc.RunTerms / jobs;
             if (limits.ForkRunTerms is long explicitForkRun)
             {
                 Console.WriteLine(explicitForkRun == 0
@@ -1604,7 +1626,7 @@ public static class CheckExport
                         {
                             bool projectionCapable = type.Ctors.Length == 1 && type.NumIndices == 0;
                             bool etaCapable = tc.TryEtaStructureConstructor(type.Name, out _);
-                            if (etaCapable != (projectionCapable && !type.IsRec))
+                            if (etaCapable != (type.Features?.Eta ?? (projectionCapable && !type.IsRec)))
                             {
                                 etaFlagMismatches++;
                                 if (etaMismatchNames.Count < reportTop)
@@ -2389,7 +2411,7 @@ public static class CheckExport
                 ctorDecls[c] = new ConstructorDecl(type.Ctors[c], constructors[type.Ctors[c].Value].Type);
 
             declarations[i] = new InductiveDecl(type.Name, type.LevelParams, type.Type,
-                type.NumParams, type.NumIndices, ctorDecls);
+                type.NumParams, type.NumIndices, ctorDecls, type.Features);
         }
 
         return new GeneratedFamilyPlan(declarations, recursorNames, recursors);
@@ -2413,7 +2435,7 @@ public static class CheckExport
         if (stated.NumMotives != derived.NumMotives) return "its motive count differs";
         if (stated.NumMinors != derived.NumMinors) return "its minor premise count differs";
         if (stated.K != derived.IsK) return "its K flag differs";
-        if (stated.Rules.Length != derived.CtorNames.Length) return "its rule count differs";
+        if (stated.Rules.Length != derived.RuleRightHandSides.Length) return "its rule count differs";
         for (int i = 0; i < stated.Rules.Length; i++)
         {
             if (stated.Rules[i].Ctor != derived.CtorNames[i]) return "its rules name other constructors";

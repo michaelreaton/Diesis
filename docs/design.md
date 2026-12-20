@@ -26,10 +26,17 @@ is marked AOT-compatible.
 
 ## 2. Terms and levels
 
+**Names.** V5 stores name ids in an open-addressed index. A hit requires
+the same prefix and the same component, including its kind. String
+comparison is ordinal and numeric comparison uses all 64 bits. Resizing
+rebuilds the index from cached hashes while preserving the order of
+entries. The anonymous root occupies entry zero and has no index slot.
+This leaves room for an empty slot even at the maximum array length.
+
 **Terms.** An `ExprId` is a 32-bit index into an `ExprArena`. A node is a 20-byte struct with no
 managed references: a kind tag, binder info, four trait flags (has free variable, has metavariable,
 has level parameter, has level metavariable), the loose bound variable range (one past the largest
-loose de Bruijn index, zero when closed) and three 32-bit operands. Nodes live in fixed-size blocks,
+loose de Bruijn index, zero when closed) and three 32-bit operands. The arena appends nodes in fixed-size blocks,
 so the store grows without copying and the garbage collector never traces into it.
 
 A rollback takes out the blocks that lie wholly past its mark and keeps them in reserve for the
@@ -87,6 +94,15 @@ This is a complete decision procedure for level inequality. Lean's kernel uses a
 normal-form comparison, so Diesis can accept a universe equation that Lean rejects. We have not
 measured how often that happens in practice.
 
+Each immutable level node records the second argument of the first `imax` in preorder.
+An `imax` supplies its own argument, a successor inherits its child's choice and a maximum
+prefers its left child. Zero denotes absence because construction simplifies `imax a 0` to zero.
+The recorded id is used only on normalized levels, where the checker verifies that the argument
+is atomic before splitting. This saves a search of both subtrees at each comparison step.
+The id refers to a descendant in the same arena. Frozen parent nodes refer only to parent
+levels. A fork keeps its own nodes and their ids together, including across round reuse.
+Two forks can assign the same number to different nodes without sharing a split decision.
+
 **Locals.** The checker is locally nameless. Entering a binder opens its body with a free variable
 whose type is stored in a per-declaration list. Free variable ids only grow within one declaration.
 
@@ -143,9 +159,11 @@ cannot disturb a suspended parent. This holds after an exception as well.
 A node whose loose range or largest free variable excludes every target needs no memo
 entry because the same test will always return that node. Other results, including lifted
 arguments, are memoised only once complete, by node and depth for this traversal alone.
-The memo starts empty by stamp, immediately for several arguments and after 4,096 visits
-otherwise. No frame or memo entry can be read by a subsequent substitution, even after
-rollback reuses a term id.
+The memo starts empty by stamp. Instantiating several arguments uses it
+immediately. In V5, abstracting two or more free variables starts using
+it after 32 visits. Other adaptive traversals wait for 4,096 visits.
+No frame or memo entry can be read by a subsequent substitution, even
+after rollback reuses a term id.
 
 **Scratch.** `AddDeclaration` marks the arena before checking and rolls back to the mark when the
 terms made above it are no longer wanted; the caches keyed by term id are emptied at the same
@@ -224,6 +242,32 @@ export id, skipping
 load-time interning avoids millions of hash-table probes and resizes while keeping `SameLeaf` and
 `StructurallyEqual` exact across any duplicate loaded nodes. Terms created during checking are
 still interned as usual.
+
+**Contiguous storage after a bulk read.** After a successful bulk
+read the reader drops its index tables and calls
+`ExprArena.CompactLoadedBlocks`. The arena copies whole blocks in id
+order into one array and clears their node directory entries. Each id
+still indexes the same 20 bytes. A partial last block stays writable.
+The support and free-variable directories retain their original block
+numbers. Retained storage counts the complete blocks once. The copy
+temporarily costs another 20 bytes per node moved. Budgeted loads keep
+the original layout. So do loads where the array would exceed the
+runtime array length or reported heap headroom, or allocation fails.
+Reported headroom is an estimate and cannot guarantee process memory.
+
+The array length never exceeds the live node count. Checking an id
+against that length suffices on the fast path. All other reads still
+check the count before indexing a block. Compaction happens before
+publication. A fork shares the frozen array and starts writing at or
+past its end. Recycling a spent fork takes only private blocks.
+Ordinary marks and fork rollbacks cannot cut the prefix. An explicit
+earlier position in the parent first restores ordinary blocks for
+the surviving nodes. Rollback detaches the array as it reduces the
+count, drops discarded side tables and expands a packed support tail
+as usual. Reusing a discarded id therefore reads the new node. No
+checker verdict or environment entry is stored in the array.
+`FastReaderTests` exercises these boundaries, including regrowth from
+zero, cuts at and between block boundaries, and a budgeted load.
 
 **Packed support on completed blocks.** Only overflow nodes read the
 side array. During bulk loading the first append to a new block seals the
@@ -540,7 +584,8 @@ recursor.
 
 **Definitional equality.** `IsDefEq` first compares ids, then consults a memo that holds positive
 answers for the current run of declarations (section 2) and negative answers for the current
-declaration. Otherwise it applies these rules in the order of
+declaration. A failure found during early argument comparison can only answer another
+early comparison. Otherwise it applies these rules in the order of
 Lean 4.36's `is_def_eq_core` and `lazy_delta_reduction`, with one comparison made earlier than
 Lean makes it, described after the list:
 
@@ -615,8 +660,9 @@ that runs out of stack is given up in the same way. Giving up concludes nothing:
 to rule 2 as if it had not been tried, and it is not entered among the argument failures of rule
 5.3, where a pair compared to the end and not found equal is. A comparison is given up by an
 exception raised where steps are counted and caught where the comparison began; every memo is
-written only when the comparison, reduction or inference it records has returned, so nothing a
-comparison had in hand when it was given up is remembered. The allowance is not a limit on
+written only when the comparison, reduction or inference it records has returned. A completed
+subcomparison can therefore be reused even if its caller later gives up. If it failed, it
+can only make another early attempt fall back to the usual rules. The allowance is not a limit on
 what can be checked. It chooses between two routes to an answer, both of which only ever apply
 the rules above, and it bounds what the earlier route can add to a declaration's time. Its value
 was measured, and so were the alternatives (none, one for each comparison, and one in proportion
@@ -811,6 +857,50 @@ reads values back into `ExprArena` using a scoped readback binder map. Every dua
 is guarded by `ValueKernelClassGuard` (`DualKernelTestBase`), asserting that every value-kernel test
 class variant records non-zero `ValueChecker` operations and every classic variant records zero.
 
+**Application prefixes.** While walking from an application to its head,
+`InferApp` collects the arguments from right to left in a 32-entry stack
+buffer. A checked prefix supplies the function type for just the arguments
+already collected. If more than 32 arguments remain, `InferAppLarge`
+collects them from the original expression using the same stopping point.
+
+A worker records one bit for each expression id modulo the bit count
+when inserting an open checked type. A clear bit rules out a checked
+prefix in both the exact and support tables. A set bit only requests
+the ordinary lookup, including the substitution, environment, visibility
+and universe checks. Inference without checking can also use a separate
+table, so it always probes. The walk still stops at a closed prefix
+with empty substitution. A full-size store uses 64 KiB for the bits.
+Session reset and scratch compaction clear them. Rebuilding a table
+within a session preserves the bits for all its entries.
+
+**Matching argument types.** After checking an argument, the checker can
+compare its inferred type directly with the domain in the constant's
+telescope. `MatchesValRev` follows one path through the syntax. It checks
+the arity and every leaf of an application, keeping at most one compound
+argument for the next iteration. If it keeps one, the head must match
+as a leaf. A projection checks its structure and field before continuing
+with its target. A nondependent function type must have a closed leaf
+as its codomain to continue with its domain. Variables refer to the
+current reversed argument slice. Sorts and constants use the current
+universe substitution.
+
+Any unsupported shape, second compound branch or mismatch sends the
+original domain to `EvalRev` and the ordinary conversion check. Failure
+of the shortcut alone cannot reject an argument. Traversing both branches
+in the shortcut would visit a shared subtree once per incoming path,
+bypassing the evaluator's memo and traversal accounting.
+
+**Collisions in reverse evaluation.** One epoch identifies a constant
+application and its universe substitution. During inference its argument
+slice grows by appending values, so the slice length identifies a fixed
+prefix within that epoch. For an open application or projection,
+`EvalRev` reuses a slot only when epoch, length and expression id all
+match. When another expression occupies the slot for the same slice,
+the checker materializes the bindings used by the competing expression
+and calls `Eval` with the same substitution. The ordinary open evaluation
+table can then remember both sides of a shared graph. This avoids
+repeatedly evicting the other child while walking a nested pair.
+
 **Constant evaluation.** A constant expression has no loose term variables.
 Its value is its name paired with the result of applying its pending universe
 substitution to the level list stored in that expression. The worker-local
@@ -861,13 +951,350 @@ and `Whnf_preserves_a_free_variable_after_zeta_reduction` cover both direct kern
 
 Instead of rebuilding syntax terms during beta-reduction, level instantiation, inference, and
 definitional equality, `ValueChecker` evaluates syntax in an environment and pending universe
-substitution into a session-scoped `ValueStore` of unmanaged 20-byte `ValNode` values with
-parallel 16-byte `ValMemo` slots (`WhnfCorePlus1`, `WhnfPlus1`, `TypePlus1`, `UnfoldPlus2`),
-support-trimmed `EnvFrame` closures, and canonical locals keyed by `(depth, typeValId)`.
+substitution into a session-scoped `ValueStore` of unmanaged `ValNode` values (20 bytes by
+default, 16 in V3) with parallel 16-byte `ValMemo` slots (`WhnfCorePlus1`, `WhnfPlus1`,
+`TypePlus1`, `DeltaOrDomain`),
+support-trimmed `EnvFrame` closures, and canonical locals keyed by `(slot, typeValId)`.
 Evaluation, weak-head reduction, type inference, and definitional equality all share these same
 interned value identities without quoting values back to syntax terms.
 
-**Interning and reset.** Values and 12-byte environment nodes keep their
+**Naming bound locals.** During declaration checking, unrelated binders can
+change a variable's depth without changing its type or the work done with it.
+For example, in contexts `(x : A)` and `(y : B) (x : A)`, with different
+domain ids for A and B, both occurrences of x can use slot zero for A.
+`OpenLocal` counts earlier live binders with the exact same domain value id.
+Two live locals with the same domain therefore have different slots. Different
+domains are already distinguished by the key. The count examines at most 63
+earlier binders. Starting at depth 64 the slot is the depth itself, beyond
+every slot the count can produce. This bounds the scan for deep telescopes.
+
+A closed check that restarts at depth zero saves its caller's live prefix
+and uses the next segment of the domain array. It restores the caller's base
+and depth together, including on exceptions. Direct readback relies on absolute
+depth, and reductions in separate scratch stores use depth throughout. Those
+stores never share live local identities with the declaration being checked.
+
+**Experimental closure graph.** Building with `-p:DiesisGraph=true` gives
+open evaluation and verification a common node for the source expression,
+captured environment and effective universe substitution. A pushed binding
+is interned by its parent and value. A node with a different environment
+can be used only after comparing all the free slots of the expression,
+including those beyond the inline support mask. Children are implicit in
+the source expression. Recursive calls carry node numbers across array growth.
+
+The node's evaluated value and checked type have independent presence flags.
+Reduction can discard a malformed argument. Only successful verification
+without absent reads can record a checked type. Reuse still requires the
+declaration order and universe parameter guards, and propagates the maximum
+order to the caller. An application that needs an argument's value after
+checking it can force the same node directly. Session reset and scratch
+compaction invalidate both the binding and closure indices before reusing ids.
+
+**Experimental compiled calls.** Building with `-p:DiesisV2=true` enables
+the graph and a second execution path for dependent applications. It
+compiles small instructions from the declaration's type as each binder
+is reached. Partial applications pay only for binders they consume.
+V2 uses three direct-mapped tables of 4,096 entries each, about
+192 KiB of payload. V5 gives each of the binder and application
+tables 16,384 entries. A collision can only cause recomputation.
+
+* A link records the substitution for a checked constant whose type
+  begins with a universal quantifier. It requires the same expression,
+  session generation and declared parameter set when the head contains
+  universe parameters. Only a declaration check in the main store with
+  the empty input substitution can use a link. Every hit calls
+  `RequireConstant` to check visibility, read state and maximum order.
+  Resetting the store advances the generation. Through V4 it also
+  clears the syntax tables. Generation wrap clears every link before
+  reusing the number.
+* A binder instruction holds the domain, the next expression, whether
+  the tail needs the argument's value, and the register number for a
+  variable domain. Register zero is the most recent argument. Every
+  argument is checked, including proofs whose values can be discarded.
+  When the parent needs the value of an open application with a constant
+  head and every argument was materialized, the checker interns those
+  arguments in source order and records the value on its closure. A
+  discarded argument disables this shortcut for the entire application.
+* A constant applied to bound variables can be represented by its head
+  and a word of one-based byte offsets in source order. A zero byte ends
+  the list. Longer lists, larger offsets and other argument forms go to
+  the ordinary evaluator. The same instruction can build a neutral value
+  or compare a domain with an inferred type. Comparison requires the same
+  head, universe instance and arity, and each pair of operands must be
+  identical or already known definitionally equal. Any missed comparison
+  still goes through ordinary evaluation and conversion.
+
+The two syntax tables contain no captured values. A link refers to the
+main store's substitution table and cannot be used in a scratch store.
+As with graph nodes, a main-arena rollback invalidates the session and
+worker forks read the frozen parent syntax. The default and graph-only
+builds remain available as independent controls for this experiment.
+
+**Experimental compact values and conversion.** Building with
+`-p:DiesisV3=true` includes the graph and compiled calls. Each value
+and its memo together occupy 32 bytes, down from 36, excluding the
+separate argument and index tables. All ids retain their full width.
+The value kind determines the interpretation of the fourth memo word.
+
+| Kind | Meaning of `DeltaOrDomain` in V3 |
+| --- | --- |
+| `Forall`, `ForallLam` | Domain value id, part of the interning key |
+| `Lam` | Zero until forced, then domain id plus one, outside the key |
+| `NeuConst`, `NeuApp` | Zero for unknown, one for stuck, otherwise unfolded id plus two |
+| Other | Unused |
+
+When a checked open application extends a closed constant application,
+V3 can resume the binder program for the entire spine. The ordinary
+checker verifies the closed prefix first, including its visibility and
+level parameters. The program reconstructs the prefix values required
+by later binders and checks every suffix argument. This works only with
+an empty universe substitution and a spine that fits the existing stack
+buffer. A longer prefix leaves the original suffix and fallback intact.
+Checking the prefix as a unit preserves sharing even when the result
+type no longer mentions some arguments.
+
+Unfolding checks the kind on every step. A definition can unfold to
+a product, so checking only the initial kind could turn a domain id
+into an unrelated reduct. Scratch compaction copies product domains
+recursively, leaves lambda domains to be forced again, and transfers
+the stuck marker only for constants and applications. Insertion
+initializes the memo even when a reset has recycled the value id.
+
+Conversion keeps both 32-bit value ids in one ordered 64-bit key.
+A single table lookup can give a successful comparison, a failure,
+a speculative failure or no answer. A positive answer requires the
+session stamp. Both failures require the declaration stamp, and a
+speculative failure can answer only a speculative check. Eager
+reduction ignores failures. A comparison records its answer only
+after returning without an absent read. Recursion can replace a
+slot, so the caller retains just the key and looks up the slot again
+to write the result. Stamp wrap clears the table. The bucket index
+uses the high half of a 64-bit product. Only an exact key match can
+return an answer, even when the hash is zero.
+
+Applications with identical interned heads and equal arities can
+finish by congruence if each pair of arguments is identical or has
+a recorded successful comparison. Otherwise a visible inductive
+family with the right universe arity and a result known to be a
+non-proof can go directly to ordinary argument comparison. Such a
+head has no computation rule and the comparison still includes the
+fallbacks for stuck terms. Other pairs take the general reduction
+path. These rules operate on values during conversion. They never
+establish that a source expression has passed type checking.
+
+**Open applications in V5.** When the interned head and argument count
+agree, conversion can read both slices of the spine pool directly.
+It resolves the visible declaration once and reuses it for the proof
+mask and the non-proof test. A rigid family compares from the first
+argument. An unfoldable definition tries the last argument first under
+the existing speculative deadline. A failed attempt still permits
+unfolding, since a definition may discard the differing argument.
+The slices are immutable throughout the call, including if nested
+comparisons grow the pool. Neither the declaration nor a slice is
+retained for the next comparison.
+
+A constant application without a recursor or quotient rule cannot
+take a core step. The checker charges the step and checks visibility
+before recording that fact. Projections and possible eliminators go
+through ordinary reduction. If lazy delta chooses an unfolding, it
+passes the resolved declaration into the same unfolding code used by
+weak head reduction. Only the single unfolding goes into the delta
+memo. The following cheap projection step can leave a different value.
+
+**Open lambda arguments in V5.** In the short constant telescope loop,
+an open lambda is checked against the domain in the earlier register
+or against the domain evaluated under the arguments supplied so far.
+The lambda checker still checks the written domain and body. Its memo
+includes the expected type and tracks visibility and universe parameters.
+A closed lambda keeps its independently inferred type so callers under
+different binders can share the judgment.
+
+When a nondependent arrow ends in a direct reference to an earlier
+argument, the matcher reads that register with the index shifted by
+one for the arrow binder. A reference to the binder itself, a missing
+register or a different value falls back to ordinary conversion.
+
+**Comparing function types in V5.** Each side of a comparison can be
+a value, a type expression to evaluate, or a lambda whose type is needed.
+When two binders are available, compare their domains and open one
+local for the bodies that use it. An unused slot still gets the dummy
+value. A shared suffix can finish the comparison only in the same mode
+with the same expression, universe substitution and values for every
+captured variable. If either side stops exposing binders, materialize
+the remaining expressions and use ordinary conversion. The loop
+charges traversal and restores the caller's depth on every exit.
+
+**Comparing lambda bodies in V5.** After checking the domains and
+opening the binders, the checker can compare two application bodies
+under the same universe substitution before evaluating them. Shared
+syntax requires equal captures. Different variable indices must
+resolve to the same actual value. At most one argument per spine
+can require another application walk, which keeps the work linear
+in the path visited. A failed comparison resumes ordinary evaluation.
+
+When delta reduction selects the admitted `Nat.add` opposite a
+successor or a positive literal, the checker can compare the left
+operand directly to the predecessor if the right operand reduces to
+the literal one. This follows from the checked successor and zero
+equations for addition.
+
+**Inductive scans in V5.** Each checker reuses separate workspaces
+for nested walks and their occurrence memo. Starting a walk empties
+the pending stack and advances a generation, clearing the stamps
+before reuse on wrap. Lookups compare the full key, including the
+binder depth for uniformity checks.
+
+**Recursor domains and rules in V5.** Closing a recursor type and
+its computation rules repeats the same abstraction for the parameters,
+motives and minor premises. One family keeps the closed domains from
+the first telescope. Reuse stops at the first different free variable
+id or domain. Each binder keeps its own name and annotation.
+
+After checking visibility, the major premise and its constructor,
+the checker can read a simple rule directly from the derived right-hand
+side. The rule must apply a minor premise to the fields in order,
+then to recursive calls on fields with the same recursor, universes
+and prefix. Every other shape uses ordinary rule evaluation. When
+applying the minor premise, an unused binder can skip constructing
+its recursive call. A neutral head still receives all remaining
+arguments, including any after the major premise. The decoded positions
+belong to one checker and are cleared at session reset and environment
+invalidation.
+
+**Demand for a single field in V3.** Conversion leaves definitions folded
+until the ordinary reduction rules request unfolding. Two shortcuts can
+then avoid intermediate values.
+
+* For a visible definition of the form `fun x₀ … xₙ => xᵢ.field`, a fully
+  supplied call can build a projection of the argument directly. The
+  decoder converts the de Bruijn index to a position in the supplied
+  arguments. It retains the syntax id, arity, position, structure and
+  field in a session-local table. The current declaration and universe
+  arity must pass the usual checks before consulting this table. Any
+  trailing arguments apply to the projection in their original order.
+* When a full projection needs the value of its target, an applied
+  definition may expose a constructor after exactly the supplied lambdas
+  and zero or more lets. The visible constructor must belong to the
+  requested inductive and have exactly its parameters and fields supplied.
+  The checker instantiates the universe substitution, binds the arguments
+  and lets in order, and evaluates only the selected field. A bit outside
+  the interning key sends a second demand on that application through
+  ordinary reduction, which can share the whole record. This bounds the
+  extra scan of the constructor spine to one per application in a store.
+  A fresh value clears the bit. Cheap projections never enter this path.
+
+These rules only change reduction. Definition bodies and all application
+arguments still require ordinary verification. The closure graph in V3
+tries the most recent entry before searching the full index. A differing
+environment still requires exact agreement on all captured values. The
+judgment and its visibility and universe checks remain separate from
+the evaluated value.
+
+**Compiled calls and cache lifetimes in V5.** Building with
+`-p:DiesisV5=true` selects the experimental kernel. The JIT specializes
+checking and type inference separately. As a call consumes its argument
+expressions in order, it can replace each expression id with a value id in
+the same stack slot. Both occupy one 32-bit word. A computed function type
+can end the binder program early, so the unread suffix must stay intact.
+Sort domains use the current universe substitution. Monomorphic constant
+domains require the exact name and empty level list. An unsuccessful
+comparison still goes to conversion.
+
+The four tables of decoded binders, applications, calls and projections
+hold only syntax. At store reset the checker keeps them if the arena
+object and its rollback epoch are unchanged. Workers that continue a
+session across forks read only frozen parent syntax. Links containing
+substitutions still expire with the store generation.
+
+Two additional caches refer to live store ids and expire **on every
+store reset**, even when decoded syntax survives.
+
+* Evaluation of an open application in argument registers can reuse a
+  result from another call for the same expression, effective universe
+  substitution and all captured values. Only one or two exact inline
+  support bits qualify. Scratch evaluation cannot supply a reusable key.
+  This answers a value query only.
+* A checked application under extra binders may have different variable
+  indices. The checker looks for an earlier closure with the same ordered
+  captures and compares the application trees. Corresponding variables
+  must select the same capture, and closed subtrees must have identical
+  ids. Unsupported syntax or an exhausted comparison budget returns to
+  ordinary checking. A successful match carries over the checked type,
+  maximum declaration order and parameter set. The usual visibility and
+  universe guards apply before reuse.
+
+The V5 value interner uses CRC32C to choose buckets. For two-word
+keys the store rotates the first word by 16 bits before combining it
+with the second. Every hit still requires the complete key. The value,
+canonical local, frame, level list, substitution and closed evaluation
+tables grow at half occupancy while another doubling fits. Sessions
+with the default cache size have four times as many slots for conversion,
+constants and universe substitutions as before. Smaller scratch stores
+keep their existing cache sizes.
+
+Growing an append-only pool copies the live
+prefix and leaves the tail uninitialized. Each insertion writes its
+whole slot, including the memo for a newly allocated value. Tables that
+read empty slots for lookup still require initialization.
+
+For a closed Boolean application, V5 normally uses ordinary value
+reduction. Calls headed by `Decidable.decide` retain the V3 evaluator
+selection so that unused proofs can stay unevaluated. The name selects
+an evaluator only. The result must reduce to the requested Boolean.
+
+V5 gives opaque inductives, constructors and recursors height zero.
+This can lower the computed height of a definition referring to them
+when the caller omits a height. Explicit export heights still apply.
+
+**Applications of constants.** The expression arena derives each application's
+head from its function when it builds the node. If that head is a constant,
+evaluation produces a neutral constant even for a definition. Unfolding is a
+separate operation. All arguments are therefore evaluated, from left to right,
+and the result goes through the same application interner. For one to three
+arguments the evaluator reads them directly. For longer spines it collects
+expression ids backwards and overwrites them with values forwards. When the
+stack buffer fills, the general evaluator takes over before any head or
+argument traversal is charged. Other heads retain the general rules, including
+discarding unused lambda arguments. Inference still checks those arguments.
+
+An application is open if its head or any argument is open. The interner
+computes that flag only on insertion, stopping at the first open value.
+A hit requires the same head, length and ordered argument ids, even after
+a hash collision. Each id's open flag is fixed for its lifetime, so the
+stored flag applies to the new request too. Each worker owns its store.
+Both session reset and scratch compaction clear the interning table before
+reusing ids.
+
+**Excluding proofs.** For a local with a nondependent function type, the
+classifier follows successive codomains to the terminal type. Each codomain
+was allocated before its function node, so the walk terminates. For a
+constant it traverses the full telescope and caches the arity as an integer,
+with −1 for an inconclusive result. The maximum arity is bounded by the
+number of expression nodes. Neither walk requires an independent depth
+limit. An inconclusive result leaves the ordinary proof check in place.
+
+**Looking up bound variables.** The parent and value of a pushed binding
+are immutable until the store resets. V5 records the first child id on
+each parent, including the empty environment and dense or sparse frames.
+An equal value reuses this child. Other children use the binding index
+keyed by parent and value. Allocating a child can resize the node array,
+so the store writes through the current array after allocation.
+
+V5 caches reads from pushes for small de Bruijn indices. A given
+environment maps each eligible index to a different slot. Comparing
+the stored environment id therefore checks the full key. A failed
+lookup cannot populate a slot. Session reset and scratch compaction
+clear these reads before reusing ids, even when every parent has
+only one child and the sibling index is empty. Each new node starts
+with an empty child link.
+
+Required reads from pushes at indices of 1,024 or more use the deep
+lookup table. Earlier kernels use this table from index two. A hit
+requires the same environment, index and store epoch. Session reset
+and scratch compaction advance the epoch and clear the table on wrap.
+
+**Interning and reset.** Environment nodes occupy 16 bytes in V5 and
+12 bytes in earlier builds. Values and environment nodes keep their
 payloads. The hash lives in the probe table alone. Substitutions and level
 lists also dispense with their redundant hash copies. A value slot contains
 a 32-bit hash and a 32-bit id. Zero is the dummy value, reserved at
@@ -929,9 +1356,11 @@ short by one.
    skipping domain comparison.
 4. **Negative equality and eager-reduce isolation.** Negative definitional-equality entries
    (`_defEqNegSlots`) and per-declaration argument-comparison failures (`_argFailSlots`) are both
-   stamped with `_declEpoch` (bumped on every declaration and cleared on wrap), and `_defEqNegSlots`
-   is never populated while `_eagerReduce` is active, under an early-argument step deadline, after
-   an absent-constant read, or when either side is a `Lam`.
+   stamped with `_declEpoch` (bumped on every declaration and cleared on wrap). A completed
+   failure under an early-argument deadline carries `SpeculativeOnly`. Ordinary conversion
+   ignores that entry even when both value ids match. An interrupted comparison writes no
+   result for its own pair. Eager mode bypasses the negative equality table entirely.
+   An absent-constant read or a `Lam` on either side prevents a negative equality write.
 5. **Conservative static non-proof classification and Prop-major recursors.** `StaticallyNotProof`
    skips proof-irrelevance type checks only for `Sort` terms (of any universe including `Prop`,
    since a proposition has type `Sort 1` and is never a proof), fully applied
@@ -954,14 +1383,19 @@ short by one.
      When validated `Bool` built-ins are active (`_nat is not null`) and `IsDefEqBody` compares a
      closed term against `Bool.true` or `Bool.false` (either orientation), `TryDefEqClosedBool`
      first handles 0-step syntactic identity/inequality (`Bool.true` vs `Bool.false`), cached WHNF,
-     and 1-step native `Nat` predicates (`TryReduceNatOp`), and otherwise reduces the closed term
-     on the call-by-name Krivine closure stack (`TypeChecker.TryWhnfClosedIsConst`). This is a
+     and 1-step native `Nat` predicates (`TryReduceNatOp`). In V3, a non-speculative call
+     with at least two arguments can reuse ordinary value reduction when its final argument
+     is a fully applied visible constructor with fields and no inductive parameters.
+     This shape is common when checking a proposed arithmetic result. Reduction has to
+     produce the requested Boolean constructor. The shape alone proves nothing.
+     Other calls continue on the call-by-name Krivine closure stack
+     (`TypeChecker.TryWhnfClosedIsConst`). This is a
      principled evaluation-strategy split: a call-by-value interned `ValueStore` eagerly evaluates
      discarded proof/type/instance arguments (such as `Nat.mod_lt` inside `Fin.mk` in
      `magma-list-deep-n36`) and appends every ephemeral spine to permanent arrays, whereas the
      call-by-name closure stack leaves unused arguments unevaluated and reclaims intermediate frames
-     in O(1) stack rollback. Selection depends purely on the syntactic shape of the pair, never on
-     store size, budgets, thread count, or declaration order. Soundness is preserved because
+     in O(1) stack rollback. The V3 rule leaves speculative comparisons on the original
+     evaluator. Neither path chooses based on store size or thread count. Soundness is preserved because
      validated `Bool` is a 2-constructor `Type 0` inductive (so `t = Bool.true`/`Bool.false` iff
      `Whnf(t)` is that constructor), `TryWhnfClosedIsConst` increments `_classicDepth`, preserves
      `_visibleBelow` (parallel visibility), synchronizes `_fuel`/`_fuelBurned`/`_traverseSteps`/
@@ -988,7 +1422,8 @@ short by one.
      accepts this invalid implication in both directions.
    - *In-kernel 2-space copying scratch compaction (`ReduceClosedInScratch`).* For general closed
      weak-head reductions in `Whnf` or `WhnfCore` (and when `UseClosedBoolMachine = false`), once
-     a closed reduction exceeds `ClosedScratchSwitchSteps` (1,024 steps at scratch depth 0;
+     a closed reduction exceeds `ClosedScratchSwitchSteps` (8,192 steps at depth zero in V5,
+     1,024 in other builds,
      depth-scaled `32,768 << min((d - 1) * 2, 8)` when nested), `ReduceClosedInScratch` copies the
      closed root into a pooled pair of compact scratch `ValueStore` spaces and runs the exact same
      reduction loop (`includeDelta` matching `Whnf` vs `WhnfCore`). Whenever the active scratch
@@ -1031,7 +1466,8 @@ short by one.
    `_notProofSlots`, `_proofArgMaskSlots`) are pure bounded caches whose eviction only costs time
    and never alters a verdict (`ValueCheckerTests.Overflowing_session_budget_uparam_table_and_direct_mapped_caches_preserves_verdicts`).
    `SessionValueBudget` is derived from `RunTerms / 8` on one thread and `ForkRunTerms / 8` on
-   worker forks (total across workers invariant to thread count); growable `ValueStore` pools start
+   worker forks. By default each value worker can retain the same number of values as a
+   sequential checker. The shared input stays in one arena. Growable `ValueStore` pools start
    below the 85 KiB LOH threshold, trim independently back to SOH sizes after spikes (triggering
    one-shot LOH compaction immediately in `ResetSession` when a declaration spike releases 32 MiB
    or more of large arrays, or on the next natural Gen2 GC otherwise), and trim eagerly on budget
@@ -1080,10 +1516,23 @@ recursors. The rules follow `inductive.cpp` of Lean 4.36, and each one is tested
 - each constructor, read as written, ends in its own type applied to the parameters themselves,
   with indices that do not mention the family;
 - each field's universe is at most the family's, unless the family is in `Prop`;
-- strict positivity: a field's type is reduced, the family may not occur in the domain of any of
-  its binders, and where the family occurs in its conclusion it must be a member applied to the
-  parameters with indices that do not mention the family;
+- strict positivity requires that the family occur in no binder domain of a reduced field
+  type. Where it occurs in the conclusion, it must be a member applied to the parameters
+  with indices that do not mention the family;
 - all members of a mutual or nested family live in one universe.
+
+V5 checks whether a constructor field or an opened codomain mentions a family member
+before reducing it for positivity. Unfolding an earlier declaration cannot introduce
+these fresh names. A field with a mention still goes through reduction and the usual
+positivity checks, even if reduction subsequently erases the mention. This leaves the
+separate syntactic tests for uniformity and structure eta unchanged.
+
+The V5 occurrence memo records a Boolean for each expression id visited.
+It belongs to one checker and one dictionary of family names. During
+admission the dictionary can grow, and an existing member is never
+removed or replaced. A different dictionary, a different member count
+or an arena rollback invalidates the memo. This keeps a reused expression
+id from inheriting the answer for an earlier term or family.
 
 **Nested occurrences.** When a constructor mentions the family inside the parameters of an existing
 inductive `J`, the application `J As` becomes an extra member of the family whose constructors are
@@ -1158,11 +1607,17 @@ Recursors are named by the caller. The driver uses `<Type>.rec` for declared typ
 file order. The reader accepts `lean4export` format `3.1.0` only. The checking driver also
 requires a single leading header matching the [build profile](lean-versions.md).
 The diagnostic `--show` can inspect other toolchains without checking declarations.
-It decodes compact application records with three plain decimal indices directly from UTF-8. Records in other layouts go through
-`Utf8JsonReader`. Both paths resolve references and check the table index before defining it.
-A check on several threads splits the lines and reads those indices on a second thread, ahead of
-the thread that defines them ([section 11](#11-checking-on-several-threads)); what is defined, and
-what is refused, is the same.
+The reader decodes common records in the writer's exact layout directly from UTF-8.
+These include applications, names, binders and constants. When decoding ahead,
+workers can extract indices without reading the tables. The thread that owns the tables
+resolves references in file order ([section 11](#11-checking-on-several-threads)).
+
+Only that thread decodes declarations. It recognizes a compact theorem or safe definition
+with one entry in `all`. A definition must have an `abbrev` hint or a regular height
+that fits a nonnegative Int32. It counts the level parameters and checks that each name
+exists before allocating the array. It resolves the member of `all` independently of
+`name`, just as the general reader does. It appends a declaration only after matching the
+whole line and resolving every reference. Other layouts go through `Utf8JsonReader`.
 The reader rejects unknown properties, references to indices that are not yet defined, and
 declarations marked `unsafe` or `partial`. Table indices need not be consecutive.
 
@@ -1177,6 +1632,12 @@ types allowed to differ up to definitional equality; its body is compared as a t
 definitional equality. A difference is a rejection, and the family is withdrawn: the driver
 holds an admission open around the kernel's checks and its own. The kernel still reduces with its
 own derived recursors in every case and never uses a stated rule.
+
+When the first structural comparison fails, V5 compares the two rule expressions
+again with binder annotations ignored. The walk remembers pairs of subterms so
+that shared bodies stay shared. It checks every expression kind, domain, body
+and leaf. If the walk cannot establish agreement, the checker opens the binders
+and compares their types by conversion as before.
 
 A recursor type that is not identical but is definitionally equal is counted as differing in form.
 On `Init` (Lean 4.36) three do, each in one binder annotation: `Lean.Order.PartialOrder.rec` and
@@ -1256,7 +1717,7 @@ and none is needed for a normal run.
 | `DIESIS_INFERONLY=0` | Inference inside reduction and equality checks arguments too | Lean's unchecked inference |
 | `DIESIS_WHNFCORECACHE=0` | Do not cache reduction without delta | Cached |
 | `DIESIS_CLCACHE=0` | Do not cache a constant's value at its universe arguments | Cached |
-| `DIESIS_RUN_TERMS` | Terms a run of consecutive declarations may keep, with the memos about them, for its next declaration (section 2). 0: every declaration starts with what was loaded and empty memos | 1,048,576 |
+| `DIESIS_RUN_TERMS` | Terms a run of consecutive declarations may keep, with the memos about them, for its next declaration (section 2). 0: every declaration starts with what was loaded and empty memos | 1,048,576 or 4,194,304 for the V5 value kernel |
 | `DIESIS_VALUE_CHECKER=0` | Disable the interned value kernel (`ValueChecker`) and check all declarations with the term-based `TypeChecker` (section 3) | Enabled |
 | `DIESIS_INTERN_LOAD=1` | Intern every expression node into the main term table during export loading instead of bulk-loading (section 2) | Bulk-loaded |
 | `DIESIS_SCOPEDLOCALS=0` | A new free variable every time a binder is entered (section 2, Locals) | The variable of the last entry in the same place with the same type |
@@ -1299,10 +1760,21 @@ It is run in three places:
 
 ## 7. Recursion
 
-`Whnf`, `IsDefEq` and inference recurse on the CLR stack, in both checkers. Each call asks the
-runtime whether enough stack remains (`RuntimeHelpers.TryEnsureSufficientExecutionStack`) and
-declines the declaration when it does not, so the bound is the stack the thread actually has and not
-a count. Lean's kernel bounds its recursion by stack space in the same way. The depth needed can be
+`Whnf`, `IsDefEq` and inference recurse on the CLR stack in both checkers.
+The runtime reports whether enough stack remains through
+`RuntimeHelpers.TryEnsureSufficientExecutionStack`. V5's step check
+uses a fixed, non-inlined frame on a downward-growing thread stack.
+It asks the runtime on first use and at every new deepest address.
+A successful check covers shallower frames during that synchronous
+call. Each new declaration or direct query resets the saved address.
+
+V5 compares the running step count with the earlier of the fuel
+limit and the speculative conversion deadline. With a resource
+budget installed, it reports every attempted step before charging
+the allowance. If that callback throws, the attempted step remains
+in the count and the caller retains the unspent fuel.
+
+Lean's kernel bounds its recursion by stack space in the same way. The depth needed can be
 large on valid input: evaluating a numeral built by `n` nested `+ 1` nests `Whnf` `n` deep, in
 Lean's kernel as here, because arithmetic normalises each operand in full. The Arena's
 `perf/unfold-before-literal` tests evaluate one with `n` = 2^19, a `Whnf` nesting of 524,291. On 10
@@ -1336,9 +1808,9 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 | Process memory | none | `--memory-limit` or `DIESIS_MEMORY_LIMIT_BYTES` | Exit 75, no verdict | Caller's choice |
 | Declarations processed | all | `DIESIS_LIMIT` | The rest are "not reached": declined | Diagnostic |
 | Memo entries per cache | 4,000,000 | `DIESIS_CACHE` | Cache emptied and refilled. No effect on answers | Memory policy, not a limit on checking |
-| Value-store session retention budget | `RunTerms / 8` (1 thread: 131,072 when `DIESIS_RUN_TERMS=1048576`) / `ForkRunTerms / 8` (worker fork: 16,384 when `ForkRunTerms=131072`) | derived from `DIESIS_RUN_TERMS` (or `ValueSessionBudget` property) | Between declarations, clears the value slots, advances epochs and trims oversized growable arrays back to SOH sizes. Never triggers a kernel switch or interrupts checking; no effect on answers | Memory / L3-cache policy derived from `DIESIS_RUN_TERMS`, not a limit on checking; tested with `ValueSessionBudget = 1` |
+| Value-store session retention budget | 131,072 per value worker, including a sequential run (524,288 for the V5 CLI) | `DIESIS_RUN_TERMS`, `DIESIS_FORK_RUN_TERMS` or the `ValueSessionBudget` property (section 11) | Between declarations, clears the value slots, advances epochs and trims oversized growable arrays back to SOH sizes. Never triggers a kernel switch or interrupts checking; no effect on answers | Memory / L3-cache policy derived from `DIESIS_RUN_TERMS`, not a limit on checking; tested with `ValueSessionBudget = 1` |
 | Steps a declaration spends comparing arguments ahead of Lean's order of rules without finding them equal | 131,072 | `DIESIS_EARLY_ARGUMENT_STEPS` | The comparison is given up and the declaration goes on in Lean's order alone | Not a limit on checking: it chooses between two routes to an answer (section 3). A measured value, not a rule's |
-| Terms a run of declarations keeps for its next declaration | 1,048,576 | `DIESIS_RUN_TERMS` | The run ends: memos emptied, arena rolled back, and the next declaration starts a new run. No effect on answers | Memory policy, not a limit on checking. A measured value: 65,536, 1,048,576, 16,777,216 and no bound side by side in [performance](performance.md) |
+| Terms a run of declarations keeps for its next declaration | 1,048,576 or 4,194,304 for the V5 value kernel | `DIESIS_RUN_TERMS` | The run ends: memos emptied, arena rolled back, and the next declaration starts a new run. No effect on answers | Memory policy, not a limit on checking. A measured value: 65,536, 1,048,576, 16,777,216 and no bound side by side in [performance](performance.md) |
 | Reference checker steps | none | `ResetFuel(n)` | Counted separately in the cross-check | Caller's choice |
 
 A value of `DIESIS_FUEL`, `DIESIS_WORK`, `DIESIS_CACHE`, `DIESIS_LIMIT`, `DIESIS_TARGET_FUEL` or
@@ -1727,21 +2199,41 @@ Only when `ReusedForkLevelsFrom(spent)` is true does `TypeChecker.Fork` call
 `MaxConstOrder < _visibleBelow`); on any parent-level overlap, `ForkReusable` declines reuse and
 the worker starts a fresh value session.
 
-**Single-pass sequential scan and parallel chunk decoding.** On one thread, `ExportReader`
-scans canonical plain records (`app`, `forallE`, `lam`, `const`, `bvar`, `sort`, `proj`, `in`)
-directly in place from the streaming read buffer (`ReadChunkBytes`, default 2 MiB; lines longer
-than the buffer grow it up to `MaxLineBytes`, and `FastReaderTests.Small_read_chunk_buffer_matches_default_buffer_on_sequential_and_parallel_readers`
-verifies identical output at 64-byte chunks) without double-scanning for newlines, falling back to
-`Utf8JsonReader` with zero side effects on any non-canonical layout or buffer boundary. On several
-threads (`DecodeAhead = true`, `DecodeWorkers = max(1, jobs - 1)` so one thread enters records
-while the remaining threads decode), raw file chunks (256 KiB per parallel chunk, bounded to
+**Single-pass sequential scan and parallel chunk decoding.** The CLI uses the single-pass
+reader for a bulk load without a resource budget when 256-bit vectors are hardware
+accelerated, even with several checking threads. This avoids writing an intermediate
+decoded record for each line. It saves instructions but can increase elapsed time.
+The single-thread reference also uses this reader on scalar machines. It scans canonical
+plain records in place in the streaming read buffer. The default buffer is 2 MiB. Lines
+longer than the buffer grow it up to `MaxLineBytes`.
+
+The in-place reader and parallel decoders share `TryScanApp`. For the exact writer's
+application prefix, the first digit is at byte 14. With 64 bytes available the scanner
+can classify the next 48 bytes without a partial load. Three nonnegative Int32 indices,
+even at ten digits each, and the intervening and closing punctuation fit in 45 bytes.
+Only bytes between ASCII 0 and 9 qualify as digits. After validating the width and
+leading digit, the scanner combines up to eight digits in a word, including a separate
+hundred-millions digit for a nine-digit number. A mask zeroes every byte preceding a
+short field. Wider fields use the scalar overflow check. The scanner still matches each
+delimiter and the final newline exactly. Bytes read ahead from the next record cannot
+change where a decimal field ends. A failed scan consumes nothing. The ordinary line
+splitter and parser handle other layouts and buffer boundaries. The owner still checks
+the line length, index order and references.
+
+When decoding ahead with more than one decoder, raw file chunks (256 KiB per parallel chunk, bounded to
 `workerCount + 2` chunks in flight with initial `DecodedChunk(8192)` arrays) are decoded
 concurrently by worker threads into per-chunk record buffers containing only parsed integers and
 byte slices (touching no shared tables) and applied in strict file order by the owning thread via
 ordered completion handoff, preserving identical arena contents, error codes, and line numbers.
 
-**Runs on worker forks.** Within a round, when `ForkRunTerms > 0` (the driver sets it via
-`DIESIS_FORK_RUN_TERMS`, defaulting to `RunTerms / jobs`), a worker fork keeps its scratch
+**Runs on worker forks.** The V5 CLI retains up to 524,288 values per worker by default,
+corresponding to 4,194,304 terms. The value kernel defaults to the same session size on every
+worker as on one thread. This increases the amount of private memory workers can retain.
+The term kernel divides the default term budget among workers. An explicit
+`DIESIS_RUN_TERMS` still divides that budget among workers in either kernel, and
+`DIESIS_FORK_RUN_TERMS` still overrides the per-worker setting.
+
+Within a round, when `ForkRunTerms > 0`, a worker fork keeps its scratch
 terms and term memos across consecutive accepted declarations on the same fork, just as the
 single-threaded checker does for runs of `AddDeclaration` (section 2), under four invariants:
 
@@ -1761,9 +2253,18 @@ single-threaded checker does for runs of `AddDeclaration` (section 2), under fou
    block before the round ends and the shared arena and environment are thawed, and `TakeStorageOf`
    closes and clears any spent fork before reusing its empty containers.
 
-Large rounds distribute declarations to workers in bounded contiguous chunks (`DIESIS_FORK_CHUNK`,
-tapering down toward 1 near the end of a round) so each worker receives local sequences of
-adjacent declarations from the file rather than strided singletons.
+Each worker claims a consecutive range, taking a quarter of its share of the remaining
+declarations, rounded down with a minimum of one. The term kernel limits a claim to 16 by
+default. `DIESIS_FORK_CHUNK` sets an explicit maximum for either kernel. A large range lets
+the value kernel reuse checked types across adjacent declarations.
+
+`CheckExport.TryClaimRange` advances the shared index from the observed start to the
+exclusive end with a single compare-and-exchange. A worker that loses the race recomputes
+both endpoints. Because every successful claim advances by at least one and at most the
+remaining count, ranges cover the round without overlap or integer wrap. Cancellation can
+leave a range unfinished only when the parallel result is discarded. The driver waits for
+all workers before confirming the round or replaying the file on one thread. Each worker
+still visits its declarations in order and alone owns its caches.
 
 The first thread checks a small round with the checker that admits. That checker has the whole
 environment in view and keeps types and equalities from one admission to the next; for a
@@ -1842,11 +2343,11 @@ substitution visits 17% above the single-threaded run: the single-threaded check
 memos across a run of declarations (section 2) and a thread does not. Before there were runs
 the two figures were 2.2% and 1.5%.
 
-**Reading on two threads.** For a check on several threads the reader splits the file into
+**Reading on two threads.** With decoding ahead and one decoder the reader splits the file into
 lines and reads the numbers out of them on a second thread (`ExportReaderOptions.DecodeAhead`,
 `ExportReader.DecodeLines`), ahead of the thread that enters them into the tables. That part
-is about two fifths of the time reading takes and needs none of the tables: the direct readers
-of [section 5](#5-the-driver) read a line and nothing else. The entering thread does what it
+is about two fifths of the time reading takes and needs none of the tables. The decoder
+leaves declaration lines intact for the entering thread. The entering thread does what it
 does on one thread with what comes out: every line in file order, counted, the term table
 sized, the budget asked, the record entered, all by the same code. So the file that is read is
 the same id for id, and a file that is refused is refused at the same line with the same error.

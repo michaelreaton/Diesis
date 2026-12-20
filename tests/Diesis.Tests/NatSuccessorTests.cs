@@ -163,6 +163,73 @@ public abstract class NatSuccessorTestsBase(ValueKernelClassGuard guard) : DualK
         Assert.False(f.Tc.IsDefEq(f.Arena.App(succ, x), f.Arena.NatLit(3UL)));
     }
 
+    /// <summary>Adding one agrees with successor in both directions.</summary>
+    [Fact]
+    public void A_sum_with_a_positive_numeral_meets_a_successor()
+    {
+        var f = NewFixture();
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("y"), [], f.C("Nat"), null);
+        ExprId succ = f.C(f.Sub("Nat", "succ"));
+        ExprId x = f.C("x");
+        ExprId y = f.C("y");
+        ExprId One(ExprId e) => f.Arena.App(succ, e);
+
+        Assert.True(f.Tc.IsDefEq(f.Add(x, f.Arena.NatLit(1UL)), One(x)));
+        Assert.True(f.Tc.IsDefEq(One(x), f.Add(x, f.Arena.NatLit(1UL))));
+        Assert.True(f.Tc.IsDefEq(f.Add(x, f.Arena.NatLit(2UL)), One(One(x))));
+        Assert.True(f.Tc.IsDefEq(f.Add(x, f.Arena.NatLit(2UL)), One(f.Add(x, f.Arena.NatLit(1UL)))));
+        Assert.True(f.Tc.IsDefEq(One(f.Add(x, f.Arena.NatLit(1UL))), f.Add(x, f.Arena.NatLit(2UL))));
+        Assert.True(f.Tc.IsDefEq(f.WrappedAdd(x, f.Arena.NatLit(3UL)), One(One(One(x)))));
+        Assert.True(f.Tc.IsDefEq(f.Add(x, One(y)), One(f.Add(x, y))));
+        Assert.True(f.Tc.IsDefEq(One(f.Add(x, y)), f.Add(x, One(y))));
+
+        Assert.False(f.Tc.IsDefEq(f.Add(x, f.Arena.NatLit(1UL)), One(y)));
+        Assert.False(f.Tc.IsDefEq(f.Add(x, f.Arena.NatLit(2UL)), One(x)));
+        Assert.False(f.Tc.IsDefEq(One(x), f.Add(x, f.Arena.NatLit(2UL))));
+        Assert.False(f.Tc.IsDefEq(f.Add(x, f.Arena.NatLit(1UL)), x));
+        Assert.False(f.Tc.IsDefEq(f.Add(x, One(y)), One(x)));
+        Assert.False(f.Tc.IsDefEq(f.Add(x, One(y)), One(f.Add(y, x))));
+        Assert.False(f.Tc.IsDefEq(f.Add(x, f.Arena.NatLit(1UL)), f.Arena.NatLit(0UL)));
+        Assert.False(f.Tc.IsDefEq(f.Add(x, f.Arena.NatLit(1UL)), f.Arena.NatLit(5UL)));
+    }
+
+#if DIESIS_V5
+    [Fact]
+    public void Adding_a_computed_one_is_a_successor_but_adding_two_is_not()
+    {
+        var f = NewFixture();
+        ExprId x = f.C("x");
+        ExprId succX = f.Arena.App(f.C(f.Sub("Nat", "succ")), x);
+        ExprId one = f.Arena.NatLit(1UL);
+        ExprId sumOne = f.Add(x, f.Add(f.Arena.NatLit(0UL), one));
+        ExprId sumTwo = f.Add(x, f.Add(one, one));
+        Assert.False(f.Tc.IsDefEq(sumTwo, succX));
+        Assert.False(f.Tc.IsDefEq(succX, sumTwo));
+        Assert.True(f.Tc.IsDefEq(succX, sumOne));
+        Assert.True(f.Tc.IsDefEq(sumOne, succX));
+    }
+
+    /// <summary>Other numerals retain the ordinary unfolding rules.</summary>
+    [Fact]
+    public void A_sum_with_a_large_numeral_still_meets_its_successor_form()
+    {
+        if (!UseValueChecker) return;
+        var f = NewFixture();
+        ExprId succ = f.C(f.Sub("Nat", "succ"));
+        ExprId x = f.C("x");
+
+        DriverStack.Run(() =>
+        {
+            Assert.True(f.Tc.IsDefEq(
+                f.Add(x, f.Arena.NatLit(500UL)),
+                f.Arena.App(succ, f.Add(x, f.Arena.NatLit(499UL)))));
+            Assert.False(f.Tc.IsDefEq(
+                f.Add(x, f.Arena.NatLit(500UL)),
+                f.Arena.App(succ, f.Add(x, f.Arena.NatLit(498UL)))));
+        });
+    }
+#endif
+
     /// <summary>Different literal tails on an opaque sum are different terms.</summary>
     /// <remarks>
     /// <c>(x + 57344) + 2</c> is <c>x + 57346</c>, not <c>x + 57345</c>: with <c>x</c> opaque, no

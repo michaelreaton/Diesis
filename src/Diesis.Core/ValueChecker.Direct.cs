@@ -38,6 +38,9 @@ internal sealed partial class ValueChecker
         NameId stringName,
         long currentFuel)
     {
+#if DIESIS_V5
+        _stackFloor = nuint.MaxValue;
+#endif
         long withdrawals = _env.Withdrawals;
         if (withdrawals != _lastWithdrawals)
         {
@@ -397,7 +400,7 @@ internal sealed partial class ValueChecker
             case ValKind.Forall:
             {
                 ExprId bodySyntax = new ExprId(n.A);
-                uint domVal = n.D;
+                uint domVal = _store.BinderWord(valId);
                 ExprId domExpr = ReadbackVal(domVal, readbackDepth);
                 uint loc = PushReadbackLocal(readbackDepth, domVal, out uint localId, out bool hadPrev, out uint prevDepth);
                 ExprId bodyOut;
@@ -421,7 +424,7 @@ internal sealed partial class ValueChecker
 
             case ValKind.ForallLam:
             {
-                uint domVal = n.D;
+                uint domVal = _store.BinderWord(valId);
                 ExprId domExpr = ReadbackVal(domVal, readbackDepth);
                 uint loc = PushReadbackLocal(readbackDepth, domVal, out uint localId, out bool hadPrev, out uint prevDepth);
                 uint savedDepth = _depth;
@@ -441,7 +444,12 @@ internal sealed partial class ValueChecker
             }
 
             default:
+#if DIESIS_V5
+                ThrowReadbackValue(n.Kind);
+                return default;
+#else
                 throw new InvalidOperationException($"Cannot read back value kind {n.Kind}.");
+#endif
         }
     }
 
@@ -520,7 +528,12 @@ internal sealed partial class ValueChecker
             }
 
             default:
+#if DIESIS_V5
+                ThrowReadbackExpr(node.Tag);
+                return default;
+#else
                 throw new InvalidOperationException($"Cannot read back expression kind {node.Tag}.");
+#endif
         }
     }
 

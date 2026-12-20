@@ -161,6 +161,27 @@ public sealed class FastReaderTests
         Assert.Equal((1u << 17) | 1u, a.SupportMask(second));
     }
 
+#if DIESIS_V5
+    [Fact]
+    public void Bulk_binding_drops_the_wide_marker_when_the_last_variable_is_bound()
+    {
+        var a = new ExprArena(new LevelArena(), blockShift: 8);
+        a.BeginBulkLoad();
+        ExprId domain = a.Sort(LevelArena.Zero);
+        ExprId term = a.BVar(31);
+        while (a.Count < 256) a.BVar(0);
+        for (int i = 0; i < 31; i++)
+            term = a.AppendBinderBulk(ExprKind.ForallE, BinderInfo.Default, default, domain, term);
+        Assert.Equal(1u, a.LooseBVars(term));
+        Assert.Equal(ExprArena.SupportWideBit, a.SupportMask(term));
+        ExprId closed = a.AppendBinderBulk(ExprKind.ForallE, BinderInfo.Default, default, domain, term);
+        ExprId open = a.AppendAppBulk(closed, a.BVar(11));
+        a.EndBulkLoad();
+        Assert.Equal(0u, a.SupportMask(closed));
+        Assert.Equal(1u << 11, a.SupportMask(open));
+    }
+#endif
+
     [Fact]
     public void Packed_support_preserves_every_mask_across_groups_blocks_and_forks()
     {
@@ -225,6 +246,90 @@ public sealed class FastReaderTests
         }
         if (duringLoad) a.EndBulkLoad();
         Assert.Equal(1u << 20, a.SupportMask(new ExprId(191)));
+    }
+
+    [Fact]
+    public void Compact_blocks_keep_ids_masks_and_accounting_across_forks()
+    {
+        var levels = new LevelArena();
+        var a = new ExprArena(levels, blockShift: 8);
+        a.BeginBulkLoad();
+        for (uint i = 0; i < 513; i++)
+            a.BVar(i % 32 == 31 ? 20u : i % 11);
+        Assert.False(a.CompactLoadedBlocks());
+        a.EndBulkLoad();
+
+        ArenaRetention before = a.RetainedBytes;
+        Assert.True(a.CompactLoadedBlocks());
+        Assert.False(a.CompactLoadedBlocks());
+        Assert.Equal(before, a.RetainedBytes);
+        Assert.Equal(3 * 256, a.AllocatedNodes);
+        Assert.Throws<ArgumentOutOfRangeException>(() => a.Kind(new ExprId(513)));
+        a.Freeze();
+        Assert.Throws<InvalidOperationException>(() => a.CompactLoadedBlocks());
+        var fork = a.Fork(levels.Fork());
+        for (uint i = 0; i < 513; i++)
+        {
+            uint variable = i % 32 == 31 ? 20u : i % 11;
+            var id = new ExprId(i);
+            Assert.Equal(variable, a.BVarIndex(id));
+            Assert.Equal(variable, fork.BVarIndex(id));
+            Assert.Equal(1u << (int)variable, fork.SupportMask(id));
+        }
+        var mark = fork.Mark();
+        var app = fork.App(new ExprId(31), new ExprId(256));
+        Assert.Equal((1u << 20) | (1u << (256 % 11)), fork.SupportMask(app));
+        fork.RollbackTo(mark);
+        Assert.Throws<ArgumentOutOfRangeException>(() => fork.Kind(app));
+        Assert.Throws<ArgumentOutOfRangeException>(() => fork.RollbackTo(mark with { Nodes = 256 }));
+        a.Thaw();
+        ExprId tail = a.App(new ExprId(511), new ExprId(512));
+        Assert.Equal(513u, tail.Value);
+        Assert.Equal((1u << 20) | (1u << (512 % 11)), a.SupportMask(tail));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(200)]
+    [InlineData(256)]
+    [InlineData(456)]
+    [InlineData(768)]
+    public void Compact_blocks_release_discarded_ids_and_allow_regrowth(int keep)
+    {
+        var a = new ExprArena(new LevelArena(), blockShift: 8);
+        a.BeginBulkLoad();
+        for (int i = 0; i < 769; i++)
+            a.BVar(i % 32 == 31 ? 20u : 0u);
+        a.EndBulkLoad();
+        Assert.True(a.CompactLoadedBlocks());
+        a.RollbackTo(new ExprArena.ArenaMark(keep, 0, 1, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => a.Kind(new ExprId((uint)keep)));
+        Assert.Equal((keep + 255) / 256 * 256, a.AllocatedNodes);
+        for (uint i = (uint)keep; i < 800; i++)
+        {
+            ExprId id = a.BVar(32 + i);
+            Assert.Equal(i, id.Value);
+            Assert.Equal(32 + i, a.BVarIndex(id));
+            Assert.Equal(ExprArena.SupportWideBit, a.SupportMask(id));
+        }
+        for (uint i = 0; i < keep; i++)
+            Assert.Equal(i % 32 == 31 ? 1u << 20 : 1u, a.SupportMask(new ExprId(i)));
+    }
+
+    private sealed class Budget : IResourceBudget
+    {
+        public void Check(string phase, long progress) { }
+    }
+
+    [Fact]
+    public void Budgeted_load_keeps_ordinary_blocks()
+    {
+        var a = new ExprArena(new LevelArena(), blockShift: 8, resourceBudget: new Budget());
+        a.BeginBulkLoad();
+        for (int i = 0; i < 512; i++) a.BVar((uint)i);
+        a.EndBulkLoad();
+        Assert.False(a.CompactLoadedBlocks());
+        Assert.Equal(511u, a.BVarIndex(new ExprId(511)));
     }
 
     // ---- single-pass sequential & parallel chunk reader equivalence -----
@@ -304,6 +409,65 @@ public sealed class FastReaderTests
         }
 
         Assert.True(secondSeen, "the second long name was not read");
+    }
+
+    [Fact]
+    public void Inline_applications_preserve_each_decimal_width_and_stop_before_the_next_record()
+    {
+        int[] indices = [0, 3, 98, 105, 4567, 65536, 123456, 7890123, 98765432, 123456789, 999999999, int.MaxValue];
+        foreach (int arg in indices)
+        foreach (int fn in indices)
+        foreach (int ie in indices)
+        {
+            string line = "{\"app\":{\"arg\":" + arg + ",\"fn\":" + fn + "},\"ie\":" + ie + "}";
+            byte[] buffer = Encoding.ASCII.GetBytes(line + "\n" + new string('9', 64));
+            Assert.True(ExportReader.TryScanApp(buffer, out int a, out int f, out int id, out int length));
+            Assert.Equal((arg, fn, ie, line.Length), (a, f, id, length));
+        }
+    }
+
+    [Fact]
+    public void Inline_applications_require_exact_delimiters_decimal_digits_and_newline()
+    {
+        const string line = "{\"app\":{\"arg\":123456789,\"fn\":98765432},\"ie\":2147483647}\n";
+        byte[] bytes = Encoding.ASCII.GetBytes(line.PadRight(64));
+        Assert.True(ExportReader.TryScanApp(bytes, out _, out _, out _, out _));
+        for (int i = 0; i < line.Length; i++)
+        {
+            byte original = bytes[i];
+            // Include high bytes with the same low nibble as a valid digit.
+            foreach (byte invalid in new byte[] { 0, (byte)' ', (byte)'/', (byte)':', (byte)(original | 128) })
+            {
+                if (invalid == original) continue;
+                bytes[i] = invalid;
+                Assert.False(ExportReader.TryScanApp(bytes, out _, out _, out _, out _));
+            }
+            bytes[i] = original;
+        }
+    }
+
+    [Theory]
+    [InlineData("00")]
+    [InlineData("01")]
+    [InlineData("02147483647")]
+    [InlineData("2147483648")]
+    [InlineData("4294967296")]
+    [InlineData("99999999999999999999")]
+    [InlineData("-1")]
+    [InlineData("")]
+    public void Invalid_indices_never_reach_the_inline_application_consumer(string bad)
+    {
+        const string valid = "123456789";
+        foreach (string line in new[]
+        {
+            "{\"app\":{\"arg\":" + bad + ",\"fn\":" + valid + "},\"ie\":" + valid + "}\n",
+            "{\"app\":{\"arg\":" + valid + ",\"fn\":" + bad + "},\"ie\":" + valid + "}\n",
+            "{\"app\":{\"arg\":" + valid + ",\"fn\":" + valid + "},\"ie\":" + bad + "}\n",
+        })
+        {
+            byte[] bytes = Encoding.ASCII.GetBytes(line.PadRight(64));
+            Assert.False(ExportReader.TryScanApp(bytes, out _, out _, out _, out _));
+        }
     }
 
     [Fact]

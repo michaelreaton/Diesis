@@ -538,11 +538,28 @@ public sealed partial class TypeChecker
         if (FuelBurned > _earlyDeadline)
             throw EarlyComparisonAbandoned.Instance;
 
+#if DIESIS_V5
+        // No long exceeds NoLimit, so without a ceiling the comparison is
+        // always false. Skip the thread-local counter read it needs. The
+        // message is formatted out of line: inline, its handler was a local
+        // with references zeroed in this method's prolog on every step.
+        long ceiling = MaxTraverseStepsPerDeclaration;
+        if (ceiling != NoLimit && Subst.TraverseSteps - _traverseBase > ceiling)
+            ThrowTraverseCeiling(ceiling);
+    }
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowTraverseCeiling(long ceiling)
+        => throw new BudgetExceededException(
+            $"The type checker reached the traversal ceiling set for this run, " +
+            $"{ceiling:N0} nodes.");
+#else
         if (Subst.TraverseSteps - _traverseBase > MaxTraverseStepsPerDeclaration)
             throw new BudgetExceededException(
                 $"The type checker reached the traversal ceiling set for this run, " +
                 $"{MaxTraverseStepsPerDeclaration:N0} nodes.");
     }
+#endif
 
     /// <summary>
     /// Traversal nodes one declaration may visit before it is declined.

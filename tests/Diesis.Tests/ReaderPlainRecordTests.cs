@@ -175,6 +175,79 @@ public sealed class ReaderPlainRecordTests
         return reader.Read(ms);
     }
 
+    private const string Theorem =
+        """{"thm":{"all":[3],"levelParams":[2,1],"name":1,"type":0,"value":1}}""";
+    private const string Definition =
+        """{"def":{"all":[2],"hints":{"regular":17},"levelParams":[],"name":3,"safety":"safe","type":1,"value":0}}""";
+
+    private static string Declarations(string declaration) => string.Join('\n',
+        Header,
+        """{"in":1,"str":{"pre":0,"str":"A"}}""",
+        """{"in":2,"str":{"pre":0,"str":"B"}}""",
+        """{"in":3,"str":{"pre":0,"str":"C"}}""",
+        """{"ie":0,"sort":0}""",
+        """{"bvar":0,"ie":1}""",
+        declaration);
+
+    [Fact]
+    public void Direct_declarations_preserve_each_reference_and_hint()
+    {
+        string text = Declarations(string.Join('\n', Theorem, Definition,
+            Definition.Replace("""{"regular":17}""", "\"abbrev\"").Replace("Params\":[]", "Params\":[1]")));
+        ExportFile direct = Read(true, text, out ExportReader reader);
+        ExportFile general = Read(false, text, out _);
+        Assert.Equal(6, reader.PlainRecords); // three name records and three declarations
+        Assert.Equal(3, direct.Declarations.Count);
+        for (int i = 0; i < direct.Declarations.Count; i++)
+        {
+            var a = general.Declarations[i];
+            var b = direct.Declarations[i];
+            Assert.Equal(a.Name, b.Name);
+            Assert.Equal(a.LevelParams, b.LevelParams);
+            if (a is ExportedTheorem thm)
+            {
+                var actual = Assert.IsType<ExportedTheorem>(b);
+                Assert.Equal(thm.All, actual.All);
+                Assert.Equal((thm.Type, thm.Value), (actual.Type, actual.Value));
+            }
+            else
+            {
+                var def = Assert.IsType<ExportedDefinition>(a);
+                var actual = Assert.IsType<ExportedDefinition>(b);
+                Assert.Equal(def.All, actual.All);
+                Assert.Equal((def.Type, def.Value, def.Hints, def.Safety),
+                    (actual.Type, actual.Value, actual.Hints, actual.Safety));
+            }
+        }
+    }
+
+    [Fact]
+    public void A_direct_declaration_must_be_complete_and_safe()
+    {
+        foreach (string line in new[]
+        {
+            Theorem + Theorem,
+            Theorem[..^1] + ",\"def\":{}}",
+            Theorem.Replace("[3]", "[4]").Replace("[2,1]", "[7,]"),
+            Theorem.Replace("[3]", "[4]"),
+            Theorem.Replace("[2,1]", "[2,4]"),
+            Theorem.Replace("name\":1", "name\":4"),
+            Theorem.Replace("type\":0", "type\":3"),
+            Theorem.Replace("value\":1", "value\":3"),
+            Theorem.Replace("value\":1", "value\":01"),
+            Definition.Replace("safe", "unsafe"),
+            Definition.Replace("safe", "partial"),
+            Definition.Replace("17", "2147483648"),
+            Definition[..^1],
+        })
+        {
+            string text = Declarations(line);
+            var expected = Assert.Throws<ExportFormatException>(() => Read(false, text, out _));
+            var actual = Assert.Throws<ExportFormatException>(() => Read(true, text, out _));
+            Assert.Equal((expected.Code, expected.Line, expected.Message), (actual.Code, actual.Line, actual.Message));
+        }
+    }
+
     [Fact]
     public void Leans_own_declarations_read_the_same_with_and_without_the_direct_readers()
     {

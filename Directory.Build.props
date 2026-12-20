@@ -4,15 +4,20 @@
        compiler intermediates, binaries and publish directory, even in a single checkout. -->
   <PropertyGroup>
     <LeanVersion Condition="'$(LeanVersion)' == ''">4.36.0</LeanVersion>
-    <ArtifactsPath Condition="'$(LeanVersion)' == '4.37.0' or '$(LeanVersion)' == '4.37.1'">$(MSBuildThisFileDirectory)artifacts/lean-$(LeanVersion)</ArtifactsPath>
+    <ArtifactsPath Condition="'$(LeanVersion)' == '4.37.0' or '$(LeanVersion)' == '4.37.1' or '$(LeanVersion)' == '4.38.0-rc1'">$(MSBuildThisFileDirectory)artifacts/lean-$(LeanVersion)</ArtifactsPath>
   </PropertyGroup>
 
   <Target Name="ValidateLeanVersion" BeforeTargets="PrepareForBuild;Restore">
-    <Error Condition="'$(LeanVersion)' != '4.36.0' and '$(LeanVersion)' != '4.37.0' and '$(LeanVersion)' != '4.37.1'"
-           Text="Unsupported LeanVersion '$(LeanVersion)'. Choose 4.36.0, 4.37.0 or 4.37.1." />
+    <Error Condition="'$(LeanVersion)' != '4.36.0' and '$(LeanVersion)' != '4.37.0' and '$(LeanVersion)' != '4.37.1' and '$(LeanVersion)' != '4.38.0-rc1'"
+           Text="Unsupported LeanVersion '$(LeanVersion)'. Choose 4.36.0, 4.37.0, 4.37.1 or 4.38.0-rc1." />
   </Target>
 
   <PropertyGroup>
+    <DefineConstants Condition="'$(DiesisGraph)' == 'true'">$(DefineConstants);DIESIS_GRAPH</DefineConstants>
+    <DefineConstants Condition="'$(DiesisV2)' == 'true'">$(DefineConstants);DIESIS_GRAPH;DIESIS_V2</DefineConstants>
+    <DefineConstants Condition="'$(DiesisV3)' == 'true'">$(DefineConstants);DIESIS_GRAPH;DIESIS_V2;DIESIS_V3</DefineConstants>
+    <DefineConstants Condition="'$(DiesisV4)' == 'true'">$(DefineConstants);DIESIS_GRAPH;DIESIS_V2;DIESIS_V3;DIESIS_V4</DefineConstants>
+    <DefineConstants Condition="'$(DiesisV5)' == 'true'">$(DefineConstants);DIESIS_GRAPH;DIESIS_V2;DIESIS_V3;DIESIS_V4;DIESIS_V5</DefineConstants>
     <TargetFramework>net11.0</TargetFramework>
     <!-- Manifests pin the DLL bytes. Map checkout paths out of Release debug records. -->
     <ContinuousIntegrationBuild Condition="'$(Configuration)' == 'Release'">true</ContinuousIntegrationBuild>

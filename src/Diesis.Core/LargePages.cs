@@ -38,13 +38,34 @@ internal static class LargePages
 
     /// <summary>A zeroed array of the given length, advised for 2 MB pages when large enough.</summary>
     public static T[] Allocate<T>(int length) where T : unmanaged
+#if DIESIS_V5
+        => Allocate<T>(length, zeroed: true);
+
+    /// <summary>
+    /// As <see cref="Allocate{T}(int)"/>, but the contents are unspecified: for a caller that
+    /// writes every element before reading any.
+    /// </summary>
+    public static T[] AllocateUninitialized<T>(int length) where T : unmanaged
+        => Allocate<T>(length, zeroed: false);
+
+    private static T[] Allocate<T>(int length, bool zeroed) where T : unmanaged
+#endif
     {
         long bytes = (long)length * Unsafe.SizeOf<T>();
 
+#if DIESIS_V5
+        if (_unavailable || bytes < 2 * PageBytes)
+            return zeroed ? new T[length] : GC.AllocateUninitializedArray<T>(length);
+
+        T[] array = zeroed
+            ? GC.AllocateArray<T>(length, pinned: true)
+            : GC.AllocateUninitializedArray<T>(length, pinned: true);
+#else
         // Below two pages the aligned interior may be empty, and the pinned heap is not worth it.
         if (_unavailable || bytes < 2 * PageBytes) return new T[length];
 
         T[] array = GC.AllocateArray<T>(length, pinned: true);
+#endif
         long start = Marshal.UnsafeAddrOfPinnedArrayElement(array, 0);
         long from = (start + PageBytes - 1) & ~(PageBytes - 1);
         long to = (start + bytes) & ~(PageBytes - 1);

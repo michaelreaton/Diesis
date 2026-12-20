@@ -504,7 +504,11 @@ public static class Subst
             c,
             e,
             new Abstractor(fvarIds, minFVar, c),
+#if DIESIS_V5
+            memoizeAfterVisits: fvarIds.Length >= 2 ? 32 : AdaptiveMemoVisitThreshold);
+#else
             memoizeAfterVisits: AdaptiveMemoVisitThreshold);
+#endif
         c.StepsAbstract += c.TraverseSteps - before;
         c.AbstractMemoHits += c.TraverseMemoHits - memoBefore;
         return r;
@@ -514,6 +518,14 @@ public static class Subst
     // Second are its result slots, each zero until filled, then one plus the child id.
     // Every valid id is below the arena's int-sized count, so even term zero is distinct
     // from an empty slot. The last child is always in the running result.
+#if DIESIS_V5
+    // Formatted out of line so the traversal loops carry no interpolation
+    // handler local, which the JIT would zero on every call.
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static ExprId CannotRebuild(ExprKind tag)
+        => throw new InvalidOperationException($"Cannot rebuild kind {tag}.");
+
+#endif
     private struct Frame
     {
         public ExprId Parent;
@@ -742,7 +754,11 @@ public static class Subst
                     ExprKind.Proj => result.Value == p.C
                         ? parent
                         : a.Proj(new NameId((int)p.A), p.B, result),
+#if DIESIS_V5
+                    _ => CannotRebuild(pTag)
+#else
                     _ => throw new InvalidOperationException($"Cannot rebuild kind {pTag}.")
+#endif
                 };
                 memo?.Set(parent, f.Depth, result);
             }

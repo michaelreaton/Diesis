@@ -4366,3 +4366,4594 @@ checked, four axioms and no failures. Hardware instruction counts were unavailab
 The new reduction tests failed on the previous code with both checkers, for majors
 in both `Prop` and `Type`. The full suite passed, including the tests for rejected
 projections and for proof fields used by a branch.
+
+
+## 18 December 2026 — work shared by consecutive declarations
+
+The [Arena results](https://arena.lean-lang.org/results.json) at revision
+[`62ad0696`](https://github.com/leanprover/lean-kernel-arena/commit/62ad06967bb0ce352b2797d59c81f16b7057e462)
+put Diesis `7990954` at 1,329,833,224,625 instructions on Mathlib. The first entry,
+`lean-jl`, used 292,585,874,888. The Arena divides by six billion instructions per
+second to rank checkers with the same correctness scores. Elapsed time rewards
+parallelism more directly. All measurements below are local.
+
+On the first 100,000 declarations, the submitted build spent 7.5 of 86.2 sampled
+seconds reading on one CPU. Of the checking samples, 9.9% were in `EvalApp` itself,
+8.5% in `InferApp` and 7.8% in `Eval`. These include inlined callees. On `408e1ec`,
+one worker checked that prefix in 139.6 billion instructions, eight in 172.1 and
+175.3 billion. The single worker started 210 value sessions. Eight started 2,396 in
+the first run. Each reset discards session-local results.
+
+The value driver now gives each worker the same default retention budget as the
+sequential run and lets it claim a quarter of its share of the remaining work,
+down to a single declaration. Previously it divided the budget by the worker
+count and capped claims at 16. See [the scheduling invariants](design.md#11-checking-on-several-threads)
+for the explicit overrides, cancellation and cache lifetime. The change trades
+more private cache capacity for fewer repeated checks. No cache crosses workers.
+
+### Full Mathlib
+
+I ran the three Release builds consecutively on CPUs 0–7 with eight workers,
+counting retired instructions with `perf stat -e instructions` on the entire
+command, including the reader and runtime. The input's SHA-256 was
+`f749dfd084fc0727d107c7aaded7d492cebfc0b517cfaa7337d8a7578a6c0dec`.
+These are separate observations from the official Arena run.
+
+| Build | Instructions | CPU s | Wall s | Peak RSS, GiB |
+| --- | ---: | ---: | ---: | ---: |
+| Submitted source `7990954` | 1,347,762,659,636 | 495.75 | 98.50 | 5.01 |
+| Base `408e1ec` | 1,348,205,875,932 | 592.94 | 103.12 | 5.08 |
+| Longer runs on value workers | 1,246,902,744,786 | 521.91 | 97.78 | 4.88 |
+
+The change saved 7.5% of the base instructions. Fuel fell from 515,462,397
+to 470,861,197 and runs of declarations from 16,934 to 4,480. Counts vary
+with scheduling. Setting just the two environment overrides on the base
+(`DIESIS_FORK_CHUNK=2147483647 DIESIS_FORK_RUN_TERMS=1048576`) gave
+1,264,559,361,960 instructions with the old range allocator. Neither result
+approaches first place.
+
+I timed the base and new builds separately from the instruction runs, starting
+them together on disjoint sets of eight physical cores on one NUMA node. The
+second pair swapped the even and odd cores in 16–31.
+
+| Pair | Load at start | Wall s, base → new | CPU s, base → new | Peak RSS, GiB, base → new |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 58.57 | 109.94 → 107.38 | 573.58 → 558.96 | 5.24 → 4.80 |
+| 2 | 63.50 | 97.11 → 94.81 | 539.94 → 506.01 | 5.10 → 4.78 |
+
+Both pairs finished about 2.3% sooner. The spread between repeats was larger
+than this, so the reason for keeping the change is instruction count. The
+larger per-worker allowance can raise memory use on other inputs.
+
+### Where the remaining instructions go
+
+With four workers on the same eight CPUs, the new build used 1,237,293,138,777
+instructions in 128.29 seconds (454.21 CPU seconds, 4.64 GiB peak RSS).
+That is less than 1% below the eight-worker instruction count.
+
+A separate program called `ExportReader.ReadFile` on the same input with the
+value driver's reader options and exited after reading 721,845 declarations
+and 107,037,712 terms. It issued no proof verdict. With seven decoders and one
+owner it used 142,337,807,041 instructions in 17.34 seconds. With one reader
+it used 117,763,788,963 in 22.40 seconds. These include process startup and
+are estimates of the cost inside the full run. Even subtracting the whole
+parallel read leaves about 1.10 trillion instructions for the rest of the run.
+
+### Verification
+
+All 278 archived Arena exports matched the SHA-256 sums in Arena revision
+`62ad0696`. On eight workers, exits, verdicts and the counts for declarations,
+recursors, structures and built-ins matched both the archived and published
+reports for all 270 small inputs and eight libraries.
+The 30 corner cases all completed. With a 16 GiB cgroup limit and swap disabled,
+the eight libraries peaked at 4.8 GiB. Mathlib checked 714,712 declarations
+with four axioms and zero failures. Init checked 57,938 with 604 recursors
+matching exactly, three by definitional equality and all 24 built-ins validated.
+
+All three Lean profiles built in Release with warnings treated as errors and
+passed all 1,847 tests each. The new tests cover competing range claims,
+the last claim near `int.MaxValue` and single-threaded replay on a bad
+declaration inside a large round or at its end. A mutation leaving the
+last declaration unclaimed failed all four range tests.
+
+### Experiments left out
+
+- Removing the 16-declaration maximum alone took 174.5 billion instructions
+  on the prefix. Setting the per-worker term budget to 524,288 alone took
+  178.4 billion. The full default budget with uncapped claims took 163.4
+  billion, so I tested that combination on all of Mathlib.
+- I tried stopping inference at shared partial applications, as in
+  [Lean.jl](https://github.com/tani/Lean.jl/blob/3b04e6eb00129ae84e9868561b979ae11b3081d8/src/infer.jl#L153).
+  In a four-worker prefix pair the prototype increased fuel from 50.94 to 56.51
+  million steps and elapsed time from 21.57 to 23.43 seconds.
+- With eight workers, filtering open-expression cache lookups by expression id
+  took 171.0 billion instructions. Moving the filters before the calls and
+  filtering evaluation too took 169.5 billion. Checking the last environment
+  first with a bit mask for earlier environments took 179.1 billion. Splitting
+  the application dispatch and moving its stack check to misses took 191.0
+  billion. I found no reliable win across the paired and reversed CPU timings.
+- Reading up to eight decimal digits in one word took 172.1 billion instructions.
+  Combining it with sequential decoding took 178.2 billion. The same combination
+  with the new worker settings took 158.6 billion. I kept parallel loading for its
+  lower elapsed time on the full file in the reader experiment.
+- On the same prefix, NativeAOT optimized for speed took 161.8 billion, disabling
+  tiered compilation took 163.2 billion, disabling tiered PGO took 168.2 billion
+  and workstation GC took 175.3 billion. Short runs include startup costs.
+  With the new worker settings, disabling tiering looked promising on the prefix
+  (151.6 versus 163.4 billion) but cost 1,342 versus 1,265 billion on full Mathlib.
+  The release configuration is unchanged.
+
+## 18 December 2026 — open applications
+
+On the first 100,000 declarations on one worker at `07936e0`, I counted
+6,041,966 calls of `InferApp` and 18,368,407 misses in `EvalApp`. Of those
+misses 18,160,384 were open expressions, including 10,247,954 with a
+nonempty universe substitution. Unfolding 2,780,823 definitions accounted
+for 4,847,833 application misses. The most expensive single definition,
+`Semiring.toNonAssocSemiring`, accounted for 96,351, only 0.52% of all
+misses. On the fast constant application path, 2,843,044 of 18,086,548
+argument types failed the initial structural match. Checking the mismatches
+outside the eager-reduction override accounted for 9,089,174 misses.
+These categories overlap. An eight-worker sampled-thread-time trace put
+17.94% of all samples below `ValueChecker.IsDefEq` and 37.56% anywhere
+inside a value checker or store, including inlined work. Other samples
+include waiting threads.
+
+### Trials on the same prefix
+
+I compared each variant to `07936e0` on the same host. Instruction counts
+include startup, runtime compilation and input. With eight workers on
+CPUs 0–7, three unmodified runs took 175.2, 171.7 and 182.4 billion
+instructions. Small differences in this test do not establish a gain.
+
+| Experiment | Billions of instructions |
+| --- | ---: |
+| CRC32C for fixed-size value store keys | 186.1 |
+| Keep just the recent environment for open evaluation | 187.7 |
+| Stop probing inferred types of open application prefixes | 175.0 |
+| Recognize a universe substitution that maps every parameter to itself | 171.8 |
+| Return evaluated constant applications from inference when it already has every argument | 166.9 |
+| Keep exact open evaluation results after a second visit | 170.6 |
+| Recent environment only with CRC32C and a mixed substitution id | 189.1 |
+| Second visit with CRC32C and a mixed substitution id | 182.2 |
+
+The CRC32C and substitution experiments were suggested by
+[Lean.jl's value store](https://github.com/tani/Lean.jl/blob/3b04e6eb00129ae84e9868561b979ae11b3081d8/src/values.jl)
+and [its evaluator](https://github.com/tani/Lean.jl/blob/3b04e6eb00129ae84e9868561b979ae11b3081d8/src/evaluate.jl).
+I also tried much larger caches. On four workers I multiplied the normal
+direct-mapped capacities and worker session budget by 16 and the main
+session budget by 64. Fuel fell from 46.6 to 44.0 million, but elapsed
+seconds in two simultaneous pairs with CPUs exchanged rose from 17.33
+to 20.45 and from 16.64 to 19.03. Peak RSS rose from about 0.95 to
+2.6 GiB. The larger caches stayed out.
+
+On one thread with the larger tables and a 256-fold increase in the main
+session budget, the checker started 53 runs of declarations instead of 210.
+Fuel fell from 45.00 to 40.38 million. The pairs took 70.48 → 73.02 and
+72.88 → 73.65 seconds. Peak RSS rose from 654 to 1,735 MiB.
+
+### Full-file checks
+
+I reran the unmodified code on the complete Mathlib file, then the second-visit
+evaluation cache, then the baseline as NativeAOT with `OptimizationPreference=Speed`.
+All used eight workers, CPUs 0–7 and the same instruction-count procedure as
+above. Only the default instruction set built with NativeAOT. Selecting
+`IlcInstructionSet=native` failed in the SDK with `NotSupportedException: Vector256`.
+
+| Version | Instructions | CPU s | Elapsed s | Peak RSS MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Base | 1,245,727,062,303 | 473.63 | 85.00 | 4,845 |
+| Second-visit evaluation cache | 1,248,777,273,827 | 526.19 | 101.39 | 4,680 |
+| NativeAOT | 1,371,771,086,215 | 524.91 | 95.04 | 4,632 |
+
+### Delaying the arguments of neutral applications
+
+In a separate copy, I delayed open applications used as arguments. The first
+version missed two argument slices in the recursive recursor path. It rejected
+`Nat.succ_pred` and many declarations depending on it. With every path forcing
+its arguments as needed, the prefix was accepted, but fuel went from 47.5
+to 64.5 million. Delayed arguments meant some applications that used to
+intern to the same value now needed comparison. Two eight-worker timing
+pairs took 16.07 → 18.49 and 15.97 → 16.85 seconds. Dropped.
+
+### Other full runs
+
+The same eight-worker test with the adaptive policy applied to both
+inference and evaluation used 1,247,119,273,660 instructions. Combining
+inference and evaluation for some constant applications used
+1,233,959,607,215. The latter needed extra state to distinguish a
+checked type from a checked type with an evaluated argument list.
+Neither prefix result carried over as a convincing full-file gain.
+
+| Constant-headed application evaluation | Instructions | CPU s | Elapsed s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Base first | 1,245,727,062,303 | 473.63 | 85.00 | 4,961,140 |
+| Specialized first | 1,226,268,676,249 | 463.02 | 89.92 | 5,047,644 |
+| Specialized second | 1,237,010,623,654 | 450.21 | 79.93 | 5,039,048 |
+| Base second | 1,260,931,516,314 | 423.36 | 77.72 | 5,022,740 |
+
+A constant always evaluates to a neutral value before unfolding. This
+lets evaluation collect the arguments once, then overwrite each argument
+id with its value in the same stack buffer. The prototype used separate
+cases for one and two arguments. The larger path repeated the visit to
+the head on overflow of its stack buffer. Those measurements are for
+the prototype only. Combining this idea with storing a bound-variable
+index in the otherwise unused binder byte gave mixed results on 100k
+(14.33 → 15.57 and 17.12 → 16.27 seconds). I dropped that representation.
+
+A single-worker count on the prefix recorded 57,922,221 variable lookups,
+with 293,264,487 links followed through the persistent environment. There
+were 17,646,689 reads ending in a frame. Only 43,774,165 of the links were
+in walks whose environment ids were contiguous.
+
+The variable lookup cache keyed by environment and de Bruijn index, with
+the worker's session epoch, took 1,229,195,949,279 instructions. The two
+timing pairs on the prefix took 18.11 → 18.39 and 15.26 → 15.74 seconds.
+An earlier timing pair accidentally invoked the large-cache wrapper and
+was discarded. The second prototype of neutral application evaluation
+used a single loop for all arities and waited to visit the head until it
+knew the arguments would fit in the buffer. It took 1,221,069,115,989
+instructions. Moving the loop into the existing multi-argument evaluator
+took 19.69 → 21.28 and 16.35 → 17.04 seconds on the prefix.
+
+I also tried using the same universe parameter at each position in each
+ordinary declaration, as in the [Leck checker](https://github.com/Goldbach-Proofs/leck/blob/091210930832fdd5ee3df20ffb74b290037abb38/kernel/src/check/infer.rs).
+The experiment checked the original names and duplicates before admitting
+any result. Fuel on the prefix fell from 47.50 and 47.49 million to 45.91
+and 45.80 million. Elapsed times were 17.86 → 18.17 and 21.62 → 21.66 seconds.
+I left this out.
+
+A counter trial on the same prefix found a previously visited intermediate
+application with identical expression, environment, substitution and mode
+in 758,808 of 6,041,966 application inferences. Those prefixes covered
+2,028,266 of 21,058,635 argument positions. These observations alone
+would not establish visibility or valid universe parameters for reuse.
+
+### Scanning application records
+
+I measured an in-place reader against the default of seven decoders and
+one owner with eight checking threads in both cases. Two simultaneous
+pairs on the full file swapped the even and odd CPUs in 16–31, with
+a shared 16 GiB cgroup limit and swap disabled.
+
+| Load at start | Base → new read s | Base → new elapsed s | Base → new CPU s | Base → new peak KiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 40.83 | 19.9 → 29.0 | 89.28 → 103.69 | 498.65 → 514.46 | 5,007,980 → 5,018,904 |
+| 45.81 | 16.3 → 20.5 | 87.41 → 87.92 | 516.48 → 463.03 | 4,856,964 → 4,995,908 |
+
+In both pairs reading took longer. The first prototype, with vector
+decoding on parallel workers, used 1,239,369,929,081 instructions on
+the full file. That is within the observed variation of the base.
+
+The first word-based prototype shifted short numbers instead of masking
+the preceding bytes. It rejected the file at line 22. Restoring the
+fault in the shared scanner made the new width test read the indices
+(0, 0, 0) as (11, 0, 13). The fixed scanner matched an independent
+decimal and layout check on 568,280 cases both with and without
+hardware acceleration. These included corrupting each individual byte
+of four example buffers to each of the 256 possible byte values.
+
+In a second pair I measured just reading, with one decoder in each
+process, on the same sets of CPUs. A separate program read and printed
+the counts of declarations and terms. It issued no verdict. Both readers
+loaded 721,845 declarations and 107,037,712 terms. Times changed from
+29.07 to 24.60 seconds (load 54.73) and from 31.83 to 28.73 (load 50.46).
+This isolates the faster parsing from the cost of doing more work on the
+critical path when seven decoder threads are available.
+
+The previous reader with decoding ahead disabled and eight checking
+threads used 1,211,909,807,351 instructions in 103.10 seconds. The first
+in-place vector version used 1,195,810,723,373 and 1,190,934,304,631
+instructions in 86.21 and 101.78 seconds. For comparison, the old reader
+and checker on one worker throughout used 1,192,620,668,491 instructions
+in 434.48 seconds. Reducing checking concurrency has little to offer here.
+
+I kept the shared scanner and in-place loading for vector-capable bulk
+checks. Here are the full-file instruction counts on CPUs 0–7, including
+the reference measurements above. CPU seconds include system time.
+
+| Version | Instructions | CPU s | Elapsed s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Base first | 1,245,727,062,303 | 473.63 | 85.00 | 4,961,140 |
+| Shared scanner first | 1,207,075,371,458 | 482.61 | 95.88 | 4,988,336 |
+| Base second | 1,260,931,516,314 | 423.36 | 77.72 | 5,022,740 |
+| Shared scanner second | 1,194,176,127,890 | 472.59 | 105.19 | 4,997,884 |
+
+The two comparisons save 3.1% and 5.3% of instructions. The choice trades
+elapsed time for fewer retired instructions. A separate measurement of
+reading alone gives a similar difference. With parallel decoding the
+reader went from 144.70 to 123.98 billion instructions. With a single
+decoder it went from 114.45 to 95.96 billion. Switching from the old
+parallel reader to the new in-place one saves 48.74 billion in this test.
+
+All 278 archived exports matched the SHA-256 sums of Arena revision
+`62ad0696`. The exit codes, verdicts and counts of the shared scanner
+build agreed with both published and archived reports for all 270
+small inputs and eight libraries. All 30 corner cases completed. Under
+a 16 GiB cgroup limit with swap disabled the library suite peaked at
+4.8 GiB. Mathlib checked 714,712 declarations with four axioms and no
+failures. Init checked 57,938, matched 604 recursors exactly and three
+by definitional equality, and admitted all 24 built-ins.
+
+Each of the three profiles passed all 1,857 tests with warnings treated
+as errors. The suppression check passed.
+
+### Other argument trials on the prefix
+
+- Collecting argument ids while looking for already checked prefixes and
+  carrying bound-variable values over from inference gave 18.64 → 17.67 and
+  18.10 → 18.21 seconds. No consistent improvement.
+- Omitting open evaluation memoization for applications seen just once as
+  operands in the bulk loader gave 15.48 → 15.79 and 16.31 → 17.38 seconds.
+  Rejected.
+- Checking a lambda argument against the expected domain directly gave
+  23.79 → 20.19 and 24.38 → 23.37 seconds. This is a change in the order
+  of checking and would need separate evidence before adoption.
+- For a projection whose target unfolded immediately to a fully applied
+  constructor, I evaluated just the selected field. On the prefix the two
+  pairs took 21.81 → 21.58 and 16.47 → 16.33 seconds. On the full file the
+  experiment took 1,213,980,235,893 instructions. Its interaction with other
+  reductions of the target needs investigation.
+
+### Neutral application evaluation
+
+Of 18,368,407 application misses on the 100k prefix, 16,650,210 had
+a syntactic constant head. The head id is already in the application
+node. Its value cannot be a lambda until reduction. I specialized this
+case and kept the original path for all other heads. The general path
+also handles overflow of the stack buffer, before any head is evaluated.
+
+| Eight workers, full Mathlib | Instructions | CPU s | Elapsed s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Scanner alone, first | 1,207,075,371,458 | 482.61 | 95.88 | 4,988,336 |
+| New evaluator, first | 1,179,499,810,530 | 466.00 | 112.66 | 5,010,584 |
+| Scanner alone, second | 1,194,176,127,890 | 472.59 | 105.19 | 4,997,884 |
+| New evaluator, second | 1,184,048,053,180 | 484.67 | 98.15 | 4,960,952 |
+| Scanner alone, third | 1,202,122,777,984 | 508.22 | 115.47 | 4,948,392 |
+| New evaluator, third | 1,184,347,659,490 | 523.12 | 108.80 | 5,046,436 |
+
+On CPUs 0–7, the mean instruction count fell 1.5%. In two separate
+simultaneous pairs with CPUs exchanged and a shared 16 GiB limit,
+elapsed seconds went from 108.20 to 103.60 and 104.32 to 97.58
+(load 47.72 and 64.21). CPU seconds went from 496.46 to 507.40
+and 510.69 to 485.04. The CPU-time difference is inconclusive.
+
+All 278 archived verdicts and counts matched, including all eight
+libraries and 30 corner cases. Each of the three Lean profiles passed
+all 1,863 tests and the suppression check passed. A fault reversing
+the order of the arguments in the stack buffer failed both the 31-
+and 32-argument cases. Longer spines used the general path.
+
+### How much checked syntax repeats?
+
+On one thread on the 100k prefix I evaluated 4,870,566 applications
+on the constant telescope path in a counting build. Of these, 1,785,554
+gave a value already seen on that path in that session. Reusing a
+judgment on that basis would be unsound. Reductions can erase ill-typed
+arguments. A more restrictive comparison found 1,743,900 matches. It
+required identical syntax with agreeing captures, matching bound values
+or matching application trees with the same head. It visited 3,221,597,707
+nodes across the candidate tables. Remembering visited pairs cut this
+to 167,198,247 with identical counts. One declaration in the first trial
+took 83.2 seconds.
+
+I tried a separate checked-inference table indexed by the application
+head and first captured value. Hits also needed the syntax comparison,
+the same store epoch, visible constants and sufficient universe parameters.
+The 100k pairs went from 17.79 to 17.08 and 16.53 to 17.58 seconds. Full
+Mathlib took 1,173,100,452,404 instructions against the scanner alone.
+The prototype needs an extra judgment cache and a second traversal of
+open terms. I left it out pending a cheaper comparison.
+
+I also tried indexing one evaluation table by the expression, substitution
+and a hash of the captured values, checking the actual captures on each
+hit. Two 100k pairs took 18.56 → 18.86 and 18.04 → 17.89 seconds. CPU time
+increased in both. The earlier lambda-domain trial on the old reader
+took 1,223,662,372,749 instructions on the full file. I dropped both.
+
+### Remembering deep variable reads
+
+The evaluator above still follows links for a variable in a captured
+environment. I added a 16 KiB direct-mapped table per value store. Two
+entries can map to the same position. Only a matching store epoch,
+environment id and index can supply a value. Both missing-key mutations
+failed the collision test. Removing the epoch check returned an old
+local after session reset. A separate case covers scratch compaction.
+
+| Eight workers, full Mathlib | Evaluator only, instructions | With cache, instructions | With cache CPU s | Elapsed s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First | 1,179,499,810,530 | 1,145,936,172,446 | 447.41 | 95.82 | 4,987,060 |
+| Second | 1,184,048,053,180 | 1,159,314,098,188 | 431.69 | 97.21 | 4,965,020 |
+| Third | 1,184,347,659,490 | 1,154,001,448,797 | 520.06 | 123.15 | 4,979,204 |
+
+The mean instruction count fell another 2.5%. In simultaneous pairs
+on the same file, the scanner alone versus the scanner with both
+evaluator changes took 100.22 → 97.26 and 106.06 → 102.83 seconds
+(load 48.04 and 71.99). CPU seconds were 516.92 → 508.37 and
+492.91 → 471.75. The two processes together peaked at 9.4 GiB under
+a 16 GiB limit without swap. These measurements used a literal slot
+mask. The final version derives it from the array length.
+
+With the derived mask the checker took 1,156,174,945,502 instructions,
+503.01 CPU seconds, 102.66 elapsed seconds and 4,966,956 KiB peak RSS.
+All 278 local Arena exports had matching exit statuses and counts. Each
+profile passed all 1,866 tests with no build warnings. The suppression
+check passed. The same 278 hashes and published Diesis reports still
+matched at Arena revision `24c0fa46`.
+
+### Remove two cutoffs in the proof classifier
+
+The static test for a type above Prop stopped at 32 nondependent arrows.
+The corresponding constant check stopped after 32,767 binders to fit the
+arity in a signed short. The two new tests first failed on 64 arrows and
+32,768 binders respectively. These were missed shortcuts. The kernel
+still had the ordinary proof test available. Following the codomain to
+the end and storing an integer arity in the same space fixed both misses.
+
+On eight workers the preceding build took 1,156,174,945,502 instructions
+on Mathlib. The first run with both limits removed took 1,140,975,234,151
+instructions, 524.77 CPU seconds, 112.33 elapsed seconds and 5,015,952 KiB
+peak RSS. This difference alone is too small to claim a speedup. All 278
+archived results matched and all 1,868 tests passed on each of the three
+profiles. The Release builds and suppression check were clean.
+
+### Compound operations on the full file
+
+On eight workers a sampled trace of the preceding build put 51.6% of
+the time sampled inside the value checker and store under definitional
+equality. Comparing argument types in application inference accounted
+for 46.6% of the total. These are inclusive sample shares, and they
+overlap. They do not measure retired instructions.
+
+I counted 26,365,408 uncached unfoldings in a separate run. After
+consuming the supplied arguments up to the last leading lambda,
+13,629,741 bodies were projections. Another 11,024,329 were applications
+headed by a constant. The latter accounted for 39,758,699 of the
+48,266,930 application evaluation misses during unfolding. In particular,
+`Semiring.toNonAssocSemiring` builds a nested structure, while
+`DFunLike.coe` projects a field of one argument and applies the result
+to any arguments remaining. These examples came from the export itself.
+
+Among the comparisons on the fast constant inference path outside the
+eager override, 1,210,391 had an actual type headed by `Eq`. They
+accounted for 23,292,735 of 84,370,570 application misses in those
+comparisons. The largest callers by this measure were `congrArg` and
+`id`. Special-casing either name would need an independent check of
+the declaration, and their arguments would still require checking.
+
+All figures below include loading and startup on the full Mathlib export,
+with eight workers on CPUs 0–7. Each trial is a separate change to
+`98015eb` unless noted. The reference pair was 1,141.0 and 1,156.8
+billion instructions.
+
+| Trial | Billions of instructions |
+| --- | ---: |
+| Memoize reverse-environment evaluation with one or two captures | 1,134.7, 1,130.5 |
+| Recognize more types above Prop from a binder's type | 1,132.8 |
+| Compile repeated application trees to postfix instructions | 1,170.2 |
+| One row per open expression for evaluation and inference | 1,162.8, 1,153.0 |
+| Apply an unfolded lambda telescope directly to a slice of supplied values | 1,149.3 |
+| Also select a constructor field directly in reduction and comparison | 1,118.6, 1,130.3 |
+| Select just the requested field during reduction, including a leading let alias | 1,143.1 |
+| Omit unused arguments during same-head comparison | 1,191.6 |
+| Evaluate projection definitions early and select constructor fields during reduction | 1,088.8, 1,076.4 |
+| Leave unary and binary ordinary applications on the old path, with let alias handling | 1,102.1 |
+
+The broader proof classifier cut proof-irrelevance checks from 8.64
+to 6.22 million. Neither it nor the small-capture memo separated clearly
+from the spread on the prefix. Remembering the type of a local and
+skipping the evaluation of unused forall domains after checking them
+took 17.84 → 18.29 and 18.73 → 19.30 seconds on that prefix.
+I left all three out.
+
+The shared row experiment, informed by
+[Alien's evaluator](https://github.com/tani/alien/blob/dd5fa6cc8483f5e3827de7bdd0757acea429a085/src/nbe/eval.lisp),
+replaced two pairs of tables with a paged index and dense worker-local
+rows. It lost the ability to retain all exact environments for a shared
+term. Its two peak RSS readings rose to 7,750,104 and 7,655,680 KiB.
+A separate counting build observed 119.6 million distinct interned
+applications across stores that reset, and 256.3 million requests for
+them. Counting selected uses of those handles cannot establish which
+arguments may safely be discarded.
+
+For the unused-argument experiment, I inspected the body under the
+supplied binders as in
+[Lean.jl's conversion code](https://github.com/tani/Lean.jl/blob/3b04e6eb00129ae84e9868561b979ae11b3081d8/src/convert.jl).
+A proof skipped by proof irrelevance kept all earlier arguments live.
+This reduced the step count but raised the instruction count. I dropped it.
+
+### Why projection definitions stay folded
+
+The promising case in the table was a definition with a body of the
+form `fun x₀ … xₙ => xᵢ.field`. When supplied with all the arguments,
+it reduces to the indicated field without evaluating the others.
+Inference must still check every argument. The first experiments above
+measured the opportunity before adding all the eligibility checks.
+A version using an environment for the field took 1,082.5 billion
+instructions.
+
+I then tested a version which checked the visible declaration record,
+the number of universe arguments and the projection syntax. It kept
+the application folded for opaque constants and partial applications.
+In ordinary evaluation and when instantiating types from the argument
+buffer, it applied any remaining arguments to the projection. Full
+Mathlib took 1,103.4 and 1,087.5 billion instructions. In simultaneous
+pairs with cores swapped (load 42 and 49), elapsed time went from
+91.75 to 89.49 and 100.15 to 96.29 seconds. CPU time went from 470.11
+to 440.30 and 429.01 to 458.82 seconds.
+
+The 270 small exports passed, but `con-leche` was still running after
+about 288 seconds, compared with 19.33 seconds and 1,926,656 KiB peak
+RSS on the reference build. I stopped the experiment. The service
+running Cedar followed by `con-leche` peaked at 11.6 GiB. A diagnostic
+replay using the reference run's largest reported declaration step
+count as a budget first exhausted it at
+`ConLeche.Expr.fvarLeavesGoC_spec`. That was a resource stop. No
+default budget was added.
+
+Leaving the definition folded lets conversion compare applications of
+the same definition before exposing the record. A bound variable alone
+does not make that record cheap to reduce. Restricting the shortcut to
+syntactic variables still exhausted the diagnostic budget. Restricting
+it to values known to be locals or bare axioms completed `con-leche`
+in 15.50 seconds but used 1,160.1 billion instructions on Mathlib.
+Using the shortcut only in the argument buffer took 1,253.7 billion,
+and requiring extra arguments took 1,154.1 billion. I dropped all
+variants. The tests retain the cases for selecting a different field
+after withdrawal, checking unused arguments, preserving trailing
+arguments and respecting opacity.
+Disabling withdrawal detection in the value checker's session setup
+made both field replacement tests fail on the replacement proof.
+
+### Measuring repeated comparisons
+
+I instrumented the checker to group values connected by cached
+positive comparisons, full weak-head reductions or unfoldings. The
+groups predicted an answer without supplying it to the checker.
+After the usual pair cache checks, I counted a prediction only when
+there was no enclosing prediction, so nested comparisons did not
+inflate the work attributed to the shortcut.
+
+On full Mathlib, 1,260,990 comparisons were within one group. The
+checker returned false for five of them. These were internal
+comparisons, and the whole export passed. The observation does not
+establish that these groups can safely supply kernel verdicts.
+Another 4,750,744 comparisons involved applications whose heads and
+corresponding arguments were in the same groups. Together the two
+sets accounted for 25,070,683 of 470,514,872 fuel steps, about 5.3%.
+Fuel is a count of checker operations, not retired instructions.
+I left out this shortcut.
+
+### Reusing applications under extra binders
+
+The same application can occur under more binders with all its loose
+variable indices shifted by the same amount. I indexed these applications
+in a pass over the loaded terms, keeping the original syntax. I matched
+the two children by their earlier representatives and checked the relative
+shift of the open children. The prototype retried inference and evaluation
+with an earlier representative only when it could drop the corresponding
+links from the environment without entering a captured frame.
+
+The index found 13,140,434 shifted applications among 89,978,264 open
+applications on Mathlib. It reduced fuel from about 471 million to 463
+million steps. Two full runs took 1,119.0 and 1,122.7 billion instructions,
+about 2.4% below the mean of the two reference runs. Peak RSS rose from
+4.78 and 4.68 GiB to 5.19 and 5.15 GiB. In simultaneous eight-worker
+runs on the 100,000 declaration prefix, with cores swapped, elapsed time
+went from 25.37 to 28.09 and 24.23 to 28.65 seconds. CPU seconds went
+from 74.19 to 75.42 and 73.84 to 75.31. I left out the additional index
+and the change to the expression and environment used for checking.
+
+### Cost before the last parallel round
+
+I timed a separate build on eight workers that stopped just before
+`ScheduleRest`, printed its unchecked count and exited 2. It issued no
+verdict. It read the full Mathlib file, registered 714,690 declarations,
+admitted 7,162 inductive types and checked the 100,915 declarations
+needed before those admissions. It still had 613,775 declarations to
+check. The counts agreed in both runs.
+
+| Local run | Retired instructions | CPU s | Elapsed s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| First | 264,635,342,211 | 105.71 | 52.60 | 4,281,932 |
+| Second | 274,439,443,401 | 110.75 | 57.66 | 4,305,392 |
+
+For scale, the [Arena](https://arena.lean-lang.org/) reported
+292,585,874,888 instructions for `lean-jl` on the whole file at
+[revision c0f29fcd](https://github.com/leanprover/lean-kernel-arena/commit/c0f29fcd45ee4b79eb045647bad2058aa804d046).
+These measurements come from different machines. The local figures
+include startup, loading, scheduling, kernel checks and runtime
+compilation. A change confined to the last round would leave all of
+that cost in place.
+
+With the regular Release build all 278 local input digests, exit codes
+and reported counts matched that revision's exports and Diesis reports.
+All eight libraries passed under a 16 GiB limit with swap disabled.
+Each Lean profile passed all 1,871 tests. The four test classes changed
+in this series also passed separately with read-only source files.
+
+### Read the writer's common theorem and definition records directly
+
+On the full Mathlib export the general JSON parser handled a large
+part of the input that remained after scanning applications. I added
+a direct reader for the layouts described in [design §5](design.md#5-the-driver).
+A counting build parsed every recognized declaration again with the
+general reader and compared every field. All 524,565 theorems and
+181,921 definitions matched. The same comparison on three example
+records with sparse indices, truncations, single-byte substitutions,
+insertions and deletions gave 388 matching declarations, 411 matching
+errors and 155,977 fallbacks. No fallback appended a declaration.
+
+I measured the reader in isolation, including startup. Both builds
+loaded 721,845 declarations and 107,037,712 terms without checking
+them. On CPUs 0–7 the reference took 90.50 and 91.88 billion
+instructions. Collecting parameter indices in a scratch list took
+80.88 billion. Counting and rescanning them took 81.31 billion.
+The version kept checks that the names exist before allocating
+the final array. It took 80.42 and 80.67 billion, 11.7% fewer on
+average than the reference.
+
+Two simultaneous reader pairs swapped even and odd CPUs in 16–31,
+with a shared 16 GiB memory limit and no swap. At loads 66 and 72,
+elapsed seconds went from 28.36 to 27.15 and 22.65 to 21.80. CPU
+seconds went from 31.88 to 29.36 and 27.25 to 23.98.
+
+Here are the full checks on eight workers on CPUs 0–7, in run order.
+
+| Build | Retired instructions | CPU s | Elapsed s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Reference | 1,139,105,590,160 | 516.73 | 104.19 | 4,980,544 |
+| Direct | 1,135,750,819,951 | 543.31 | 123.63 | 4,962,300 |
+| Direct | 1,132,357,862,611 | 472.02 | 97.29 | 5,027,908 |
+| Reference | 1,148,573,783,422 | 462.23 | 98.30 | 4,978,020 |
+
+The full-run means differ by 0.86%, about the spread between reference
+runs. The evidence for the saving comes from the isolated reader.
+Full-run elapsed times are inconclusive.
+
+I also tried decoding all three application indices together with AVX2
+when they fit in eight digits each. That covered 85,855,325 of 91,561,354
+applications. Isolated read times fell from 29.54 to 26.35 and 26.62
+to 23.99 seconds, but the instruction totals of 91.76 and 91.23 billion
+were within the reference spread. I left this variant out.
+
+All 278 input hashes, verdicts and reported counts matched the published
+Diesis results at Arena revision `c0f29fcd`. The eight libraries passed
+under a 16 GiB limit with no swap, peaking at 4.7 GiB. All three Lean
+profiles passed 1,873 tests each with read-only source files, zero
+build warnings and a clean suppression check.
+
+### Compare individual arguments of an expected inductive type
+
+In a separate trial against `eee3643`, I tried to avoid building the
+whole expected domain in application inference. After an exact match
+failed, the trial required the same inductive head, universe arguments
+and spine length. It compared the arguments in order and evaluated
+only the ones that failed the structural match. An inconclusive result
+fell through to the usual domain comparison.
+
+With eight workers on the 100k prefix, steps fell from 47.53 to 46.75
+million and from 47.55 to 46.85 million. Elapsed seconds were 19.70
+to 19.82 and 19.82 to 19.64 with cores exchanged. On full Mathlib this
+used 1,152,152,975,084 instructions, compared with 1,139,105,590,160
+and 1,148,573,783,422 for the reference. I dropped the change.
+
+### Where the work in a value session repeats
+
+At `4480777` I set both `DIESIS_RUN_TERMS` and `DIESIS_FORK_RUN_TERMS`
+to 8,388,608 for the experiment. This keeps up to eight times the
+usual number of values between declarations without changing the
+sizes of the direct-mapped tables. Both processes checked Mathlib
+on eight workers, exchanging even and odd cores in 16–31. They
+shared a 16 GiB cgroup with no swap. The tail of the second pair
+overlapped another prefix test on the same CPUs.
+
+| Load | Steps, millions | CPU s | Elapsed s | Peak RSS KiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 75.19 | 470.61 → 448.80 | 567.28 → 587.33 | 127.84 → 128.60 | 5,032,464 → 6,191,624 |
+| 80.92 | 470.42 → 448.72 | 555.03 → 582.66 | 134.09 → 138.09 | 4,985,764 → 6,214,604 |
+
+I left the retention settings alone. Both larger runs required more
+CPU time and memory despite the smaller step count.
+
+I measured the effect of eviction separately. A diagnostic build kept
+a set of all pairs put in each store's positive equality table until
+the store reset. It consulted this set only after the normal cache
+checks and never used it to determine a verdict. On full Mathlib
+159,626 comparisons repeated such a pair. None returned false.
+Counting only the outermost repeated pair on each path gave 1,429,378
+steps out of 321,539,030 under equality checks, about 0.44%.
+This estimates work directly reachable by retaining those results.
+It does not include the cost of maintaining a larger table.
+
+The same diagnostic counted 117,799,180 application evaluation
+misses inside equality checks out of 171,621,621 counted at the end of ordinary
+declarations. The 4,009,734 successful outer probes comparing
+arguments of a common head accounted for 52,016,746 misses. Another
+141,945 probes finished without proving equality and 123 exhausted
+their allowance. Those two groups took 3,964,819 and 467,409 misses
+respectively. The work within a successful probe can be necessary
+to establish equality.
+
+I tested four changes separately in simultaneous eight-worker pairs
+on the first 100,000 declarations. Each pair swapped the even and odd
+CPUs in 16–31 for its second run. The first two timings for the
+checked-type experiment overlap the end of the retention comparison
+above, so I do not use those times to infer a speedup.
+
+| Trial | First elapsed s | Second elapsed s |
+| --- | ---: | ---: |
+| Reuse checked types of applications built only from constants, sorts, literals and bound locals | 32.94 → 32.02 | 21.23 → 22.24 |
+| Compare already reduced values and check the cached equalities of corresponding arguments during conversion | 18.94 → 19.52 | 19.71 → 18.51 |
+| Compare selected fields during a same-head probe when both targets expose constructors | 20.38 → 18.05 | 19.59 → 19.92 |
+| Keep the latest scope directly, moving displaced entries into the exact tables | 19.66 → 19.46 | 18.51 → 17.90 |
+
+The first trial was inspired by [Leck's inference over values](https://github.com/Goldbach-Proofs/leck/blob/091210930832fdd5ee3df20ffb74b290037abb38/kernel/src/check/infer.rs).
+A value produced by reducing a lambda or a let can erase an invalid
+argument. I limited the trial to applications with constant heads
+throughout, no universe substitution and environments containing only
+locals. The cache also required the original visibility and universe
+checks. Steps fell by about 4% on this prefix. The extra traversal
+and storage did not produce a clear time benefit.
+
+The middle two trials were suggested by [Lean.jl's comparison rules](https://github.com/tani/Lean.jl/blob/3b04e6eb00129ae84e9868561b979ae11b3081d8/src/convert.jl).
+The last trial increased the sizes of both direct tables eightfold
+to hold more entries before a collision. The differences were smaller
+than the spread between runs.
+
+I repeated the reduced-value comparison on all of Mathlib, exchanging
+even and odd cores in 0–15, with eight workers per process. At loads
+65.79 and 61.45, steps in millions fell from 470.53 to 463.99 and
+471.03 to 464.12. Elapsed seconds were 108.55 → 109.48 and 91.79 →
+91.21. CPU seconds rose in both pairs, 506.51 → 515.26 and 457.11 →
+464.68. I dropped all four changes. These tests measured kernel steps
+and times. Hardware instruction counts were unavailable for this batch.
+
+### Rechecking the five disagreements
+
+I repeated the earlier diagnostic grouping of values, adding projections
+of the same field from targets in the same group. A separate table in
+each store tracked the groups and reset with it. The predictions did
+not change the checker's decisions. On full Mathlib the 6,039,070
+outermost predictions accounted for 4,315,088 of the 117,843,567 application
+misses inside equality checks, out of 171,693,359 counted across ordinary
+declarations. They used 25,365,195 of 470,792,152 steps. Five predictions
+again disagreed with the checker. All five pairs were projections of field
+index 1 of `CategoryTheory.Comma`, two during speculative same-head
+checks and three outside them. The file passed. This identifies where
+the internal comparisons differed, without establishing that either
+comparison could replace the other.
+
+### Work under implicit arguments
+
+I counted misses in `EvalApp` during evaluation of arguments of
+constant-headed applications in `EvalNeutral`. The instrumentation
+followed the visible constant's syntactic forall binders, with the
+existing proof argument mask identifying proofs. Within each category
+I counted only the outermost argument on a path. One miss can belong
+to more than one category. Calls that take the large-spine fallback
+do not start a measurement.
+
+On full Mathlib with eight workers, the diagnostic counted 171,751,249
+application misses across ordinary declarations. Of these, 61,699,875
+were under implicit arguments, including 49,037,143 under instance
+arguments. Proof arguments accounted for 9,522,247. The largest
+individual instance counts were 2,702,710 for `OfNat.ofNat`,
+1,950,826 for `HSMul.hSMul` and 1,788,373 for `Quiver.Hom`.
+Inference must still establish the type of every supplied argument.
+
+I also counted all nested misses below each constant application,
+including those under explicit arguments. These counts overlap even
+within a single head. For `ite` I counted 1,102,502 across 204,223
+applications. That places a small ceiling on the number of these
+misses that selecting a single branch early could save, as in
+[Lean.jl's evaluator](https://github.com/tani/Lean.jl/blob/3b04e6eb00129ae84e9868561b979ae11b3081d8/src/evaluate.jl).
+
+A second replay recorded each result with its source expression id
+and effective universe substitution. Each value store had separate
+tables cleared at reset. I marked an id as pre-existing if it was below
+the store's value count before evaluation of the missed application.
+The rows overlap. Each column within a row is disjoint.
+
+| Application misses | New id during evaluation | Existing id, first observed for this expression | Seen with this expression, new substitution | Seen with both |
+| --- | ---: | ---: | ---: | ---: |
+| All | 95,182,704 | 58,268,599 | 5,359,573 | 12,945,191 |
+| Under implicit arguments | 24,268,894 | 27,350,431 | 3,605,804 | 6,471,595 |
+| Under instance arguments | 20,967,566 | 21,426,991 | 2,936,623 | 3,702,846 |
+| Under proof arguments | 7,932,552 | 1,169,309 | 148,900 | 270,450 |
+
+Of 49,034,026 misses under instance arguments, 57.2% returned a value
+that already existed. Only 7.6% had returned that value before from
+the same expression and substitution in this store. Even then the
+environments might differ. These figures measure duplicate construction
+and give no authority to reuse a result before establishing that the
+inputs agree.
+
+### Can the caller identify a cheap projection?
+
+I revisited the projection trial on `c579777`. One version kept the
+direct constructor-field reduction and expanded a projection definition
+during evaluation only if its source parameter was marked as an instance
+implicit in the declared type. The syntax and visibility checks from the
+earlier trial still applied. The binder annotation was a scheduling hint.
+Inference still checked every argument.
+
+All 278 archived exports matched the SHA-256 digests, verdicts and counts
+at Arena revision `c0f29fcd`. In particular, `con-leche` passed in 19.38
+seconds with peak RSS 1,880,100 KiB on eight workers. A separate run also
+passed with the earlier diagnostic budget of 23,068,981 steps per
+declaration. The default Lean profile passed 1,876 tests including three
+additional cases using the instance annotation.
+
+I ran two simultaneous pairs on full Mathlib under a shared 16 GiB limit
+with no swap. Each process used eight workers, exchanging even and odd
+CPUs in 16–31 for the second run.
+
+| Load | Steps, millions | CPU s | Elapsed s | Peak RSS KiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 36.08 | 470.84 → 455.34 | 490.94 → 460.53 | 91.70 → 88.69 | 4,985,020 → 5,051,048 |
+| 50.14 | 470.79 → 455.20 | 481.61 → 476.67 | 93.91 → 91.85 | 4,984,004 → 5,032,172 |
+
+An exporter can change this annotation without changing the meaning of
+a projection. The two elapsed differences were small compared with the
+spread between runs. Hardware instruction counts were unavailable.
+
+I tested three variations without the direct constructor-field reduction.
+
+* Expanding only projections whose source followed at least one other
+  argument still exhausted the diagnostic budget at
+  `ConLeche.Expr.fvarLeavesGoC_spec`.
+* Keeping the instance annotation test alone passed that replay. On the
+  100,000 declaration prefix, eight-worker elapsed seconds rose from
+  17.68 to 17.84 and 15.78 to 16.71 with CPUs exchanged.
+* Looking for another syntactic forall in the result type after peeling
+  one binder for each lambda also passed that replay. This can recognize
+  a function-valued field before its arguments are supplied. On the same
+  prefix, elapsed seconds went from 17.09 to 16.76 and 17.83 to 15.77.
+  CPU seconds went from 64.59 to 66.62 and 69.31 to 62.76.
+
+The function-valued variant completed both full Mathlib pairs under the
+same conditions as the instance trial.
+
+| Load | Steps, millions | CPU s | Elapsed s | Peak RSS KiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 38.36 | 470.67 → 462.05 | 476.06 → 467.82 | 90.82 → 88.49 | 4,964,108 → 5,036,596 |
+| 43.64 | 470.86 → 462.19 | 392.76 → 395.08 | 78.41 → 78.38 | 5,028,572 → 5,067,140 |
+
+In the second pair the elapsed difference was 0.03 seconds and CPU
+time increased. I left all four variants out of the kernel.
+
+### Predicting and forwarding application results
+
+At `b3cf341` I measured how often the previous result for a function
+would predict the next one. The diagnostic consulted separate tables
+per value store after the normal application cache missed. It recorded
+the candidate on entry and compared it to the actual result on return.
+It cleared both tables at store resets. No prediction decided equality
+or supplied a type.
+
+Of 171,694,231 application misses on full Mathlib, 158,339,148 had a
+constant head. One table kept the last application result per constant
+name. Another added the value of the lowest numbered loose variable
+read by the expression, using zero for closed expressions and wide
+support masks. The counts include all eight workers. The last column
+counts misses inside each successful prediction, including the miss
+itself and counting overlapping subtrees only once.
+
+| Candidate | Available | Correct value id | Misses covered |
+| --- | ---: | ---: | ---: |
+| Last result for the function | 150,789,833 | 28,922,714 | 33,409,277 |
+| Function and local | 92,422,609 | 44,241,828 | 47,545,526 |
+| Either correct | | 48,030,514 | 51,721,429 |
+
+I then tried returning the predicted application only after matching
+the exact head value including its universe levels, the argument count
+and each argument value. The check used the current environment for
+variables, evaluated constants and required a cache hit for other
+arguments. I also tried two candidates per set with the most recent
+first. Each trial still inferred the types of all arguments. The timing
+trials used fixed tables with collision replacement, so the diagnostic
+counts above measure the opportunity before conflicts and validation.
+
+A separate trial forwarded a recently evaluated argument to the next
+use from a 1,024-entry direct-mapped buffer. A hit required the same
+expression, environment, substitution and store epoch. I tested both
+scalar comparisons and a single 128-bit SIMD comparison of that key.
+Another trial fused hashing with argument evaluation for constant
+applications with at least three arguments in the stack buffer. It
+waited until an intern miss to inspect whether the arguments contained
+locals.
+
+On the first 100,000 declarations each pair used eight workers per
+process, with even and odd CPUs exchanged for the second pair. The
+function-and-local, two-way, SIMD and fused trials ran on 0–15, the
+others on 16–31. Each pair shared a 16 GiB limit with no swap.
+
+| Trial | Elapsed s, first | Elapsed s, swapped | CPU s, first | CPU s, swapped |
+| --- | ---: | ---: | ---: | ---: |
+| Last result for the function | 16.78 → 15.85 | 15.99 → 15.73 | 65.42 → 59.81 | 67.00 → 61.00 |
+| Function and local | 20.60 → 21.80 | 19.34 → 19.19 | 75.70 → 81.22 | 74.51 → 75.42 |
+| Two ways per set | 20.23 → 22.09 | 19.89 → 19.77 | 71.51 → 77.69 | 69.52 → 77.84 |
+| Exact result forwarding | 17.97 → 17.50 | 17.49 → 17.15 | 67.24 → 66.57 | 65.08 → 63.72 |
+| Forward applications only | 18.13 → 18.18 | 15.81 → 15.83 | 62.31 → 62.13 | 58.34 → 55.71 |
+| SIMD tag comparison | 21.07 → 21.64 | 19.51 → 19.57 | 69.88 → 71.47 | 68.64 → 71.38 |
+| Compute hash during evaluation | 17.16 → 18.08 | 18.58 → 17.72 | 66.03 → 68.51 | 72.34 → 73.38 |
+
+On full Mathlib the two most promising prefix results did not carry
+over consistently. Each trial used two pairs on CPUs 16–31.
+I discarded one earlier swapped pair for the function predictor and
+both earlier prefix pairs for forwarding because they ran on the
+same CPUs at the same time.
+The tables show the replacements.
+
+| Trial | Load | Elapsed s | CPU s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Last result for the function | 34.31 | 86.71 → 92.16 | 461.04 → 508.02 | 4,970,288 → 4,989,916 |
+| Last result for the function | 60.58 | 98.78 → 99.19 | 515.22 → 521.42 | 4,982,536 → 5,012,852 |
+| Exact result forwarding | 69.02 | 96.76 → 96.43 | 476.15 → 484.64 | 5,005,368 → 5,020,640 |
+| Exact result forwarding | 58.94 | 99.69 → 97.16 | 516.07 → 509.38 | 5,026,312 → 4,987,364 |
+
+The forwarding trial saved 0.33 and 2.53 seconds on the full file.
+CPU time rose in the first pair and fell in the second. A separate
+instrumented replay saw 60,062,842 hits in 606,348,488 argument reads.
+Only 207,905,725 reads were applications. Restricting the lookup to
+those reads avoided probing for bound variables, constants and other
+arguments, but did not improve elapsed time in either prefix pair.
+
+I also counted the memory cleared by resetting the value intern table.
+Across 6,649 resets on full Mathlib, including 48 compaction resets,
+`_valSlots` clears accounted for 8,383,201,280 bytes. That is only
+8.4 billion iterations even at one iteration per byte. It does not
+explain the gap of hundreds of billions of retired instructions to the
+Arena leader.
+
+I left all of these trials out. Hardware instruction counts were
+unavailable for this batch, and no full-file timing gain exceeded
+the spread between the corresponding reference runs.
+
+### Following a sequence of field selections
+
+At `3f86556` I counted the work done to expose the target of a
+projection on full Mathlib. For nested calls the outermost one gets
+all the work. The counts stop before reducing the selected field.
+The three rows after the first cover full reduction only.
+
+| Target reduction | Calls | Application cache misses | Unfoldings |
+| --- | ---: | ---: | ---: |
+| Cheap | 5,847,749 | 717,783 | 14,494 |
+| No constructor field found | 802,087 | 2,573,145 | 1,485,982 |
+| Field found, target already reduced | 796,775 | 0 | 0 |
+| Field found, target needed reduction | 3,637,439 | 38,257,295 | 9,135,333 |
+
+The last row accounts for 22% of the 171,666,659 ordinary application
+misses. I tried following successive projections back to the expression
+that constructs the record, then evaluating only the field in demand.
+I restricted this to full reduction outside scratch and direct
+evaluation, when the target lacked a cached weak head normal form.
+The trial recognized explicit projections and visible definitions
+whose body projects from one of their arguments. It checked the
+constructor's family, arity and field index at each step. Any remaining
+projections went back on the result in their original order.
+
+The first trial evaluated the selected expression directly against the
+arguments. On full Mathlib it found a field in 3,586,235 of 7,870,319
+attempts, made 996,914 additional selections and left at least one
+projection on 720,447 results. It also accepted all 36,275 declarations
+of con-leche with one worker under the same 23,068,981-step diagnostic
+budget used for the earlier eager trial.
+
+A second trial materialized the ordinary evaluation environment and
+followed leading let bindings too. It found a field 4,494,410 times
+and made 1,517,849 additional selections. Separate instrumented
+replays of the reference and this trial gave the following counts.
+Work distribution across eight workers varies slightly between runs.
+
+| Operation | Reference | With let bindings |
+| --- | ---: | ---: |
+| Ordinary application misses | 171,743,437 | 156,887,329 |
+| Open applications missed in reverse evaluation | 83,647,080 | 83,594,967 |
+| Compound evaluations | 392,992,812 | 373,181,025 |
+| Unfoldings | 26,365,675 | 21,501,077 |
+
+Each uninstrumented pair ran on even and odd CPUs 16–31 with eight
+workers per process, a shared 16 GiB limit and no swap. The second
+pair exchanged CPUs. On the first 100,000 declarations the first
+trial took 16.23 and 15.63 seconds against 17.03 and 15.71. A separate
+trial borrowed the immutable slice of application arguments directly
+in `ApplySpineFromPool` to avoid copying them. It took 18.77 and
+20.88 seconds against 18.09 and 20.94. I dropped that change.
+
+| Full Mathlib | Load | Elapsed s | CPU s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Direct | 43.39 | 97.40 → 95.75 | 499.76 → 489.72 | 4,967,800 → 4,993,188 |
+| Direct | 58.70 | 98.63 → 95.70 | 476.86 → 461.17 | 5,039,076 → 4,998,320 |
+| With lets | 59.22 | 99.95 → 97.86 | 512.55 → 496.53 | 5,002,284 → 5,100,428 |
+| With lets | 71.84 | 101.23 → 99.31 | 501.66 → 491.96 | 5,016,916 → 5,051,832 |
+
+The second trial matched the published exit statuses, verdicts and
+declaration counts on all 278 inputs after checking their SHA-256
+digests. Both versions saved about 2% elapsed time. Without retired
+instruction measurements I left both shortcuts out of the kernel.
+I kept tests for nested projections through a let, both with a named
+selector and with explicit projections. Both tests failed under each
+of four separate faults in the prototype. The faults selected the
+wrong row, selected the wrong column, read the wrong local and
+unfolded an opaque constant.
+
+### Reusing the insertion position after a cache miss
+
+I tried carrying the first empty slot and table mask from a failed
+open evaluation or checked inference lookup to the write. Nested
+calls can grow the table or occupy the slot. If the mask changed,
+the write recomputed the hash. Otherwise it resumed probing at
+the saved slot, checking occupancy and all key fields as usual.
+
+In a separate trial I dispatched applications directly from `Eval`
+and entered the stack-checked evaluation path only after a cache
+miss. Both trials used the 100,000 declaration prefix with eight
+workers, a shared 16 GiB per pair and no swap. The first trial ran
+on CPUs 16–31 and the second on 0–15, swapping CPUs for each repeat.
+
+| Trial | Elapsed s, first | Elapsed s, swapped | CPU s, first | CPU s, swapped |
+| --- | ---: | ---: | ---: | ---: |
+| Saved slot | 16.56 → 17.00 | 16.94 → 16.44 | 66.28 → 70.20 | 71.90 → 66.27 |
+| Direct application lookup | 17.37 → 17.50 | 15.03 → 15.22 | 67.65 → 63.60 | 61.27 → 61.07 |
+
+Both trials accepted the prefix. Neither reduced elapsed time in
+both pairs, so I left them out.
+
+### How much can earlier argument comparisons save?
+
+On full Mathlib I grouped the domain checks in the constant application
+path of `InferApp` that uses a stack buffer. The counts start after the
+argument's type has been inferred. They include instantiating the domain
+when the initial structural comparison fails, then comparing the types.
+An ordinary miss is a miss in `EvalApp`. A reverse miss is an open
+application evaluated on a miss in `EvalRev`, where the arguments
+supply the bound variables directly.
+
+| Outcome or expected domain | Checks | Fuel | Ordinary misses | Reverse misses |
+| --- | ---: | ---: | ---: | ---: |
+| Initial structural match | 132,213,008 | 0 | 0 | 0 |
+| Same value after instantiation | 2,669,820 | 228,981 | 487,709 | 2,043,583 |
+| Bound variable | 1,551,173 | 42,873,840 | 14,521,154 | 65,332 |
+| Forall | 2,363,619 | 28,069,623 | 16,347,240 | 130,586 |
+| Constant application, same head value | 4,960,210 | 106,907,992 | 39,093,468 | 12,920,917 |
+| Other constant application | 7,934,597 | 39,421,645 | 12,182,346 | 6,695,425 |
+| Application of a bound variable | 227,211 | 4,942,610 | 3,326,749 | 283,605 |
+| Other | 5,000,921 | 23,199,594 | 26,923 | 125 |
+| Total | 156,920,559 | 245,644,285 | 85,985,589 | 22,139,573 |
+
+A second instrumented run tried two extra matches after a structural
+miss. It looked for a cached positive equality at a bound variable.
+It also matched a variable supplying a partial application against
+the head and leading arguments of a longer application. Both probes
+were diagnostic only. The checker still evaluated and compared the
+types normally.
+
+| Match | Cases | Fuel | Ordinary misses | Reverse misses |
+| --- | ---: | ---: | ---: | ---: |
+| Cached equality only | 2,882,848 | 875,482 | 1,739 | 2,863,754 |
+| Partial application only | 19,587 | 0 | 14 | 24,196 |
+| Both | 1,071 | 2,201 | 52 | 1,700 |
+| Neither | 21,808,122 | 244,775,799 | 86,007,530 | 19,256,255 |
+
+Together these probes covered just 1,805 ordinary misses and under
+0.4% of the fuel spent checking those domains. They reached about
+13% of the reverse misses there. Most reverse misses occurred
+elsewhere. In the first run, instantiating the resulting type after
+the arguments took 61,650,470 of the 83,644,879 reverse misses across
+the file. I left the structural comparison unchanged.
+
+I also tried reusing the argument buffer in `EvalRevAppMulti` for
+the values in that order. A second version additionally read bound
+variables directly from the argument span and dispatched constants
+directly to `EvalConst`, preserving the traversal count in both cases.
+Each trial used two pairs on the 100,000 declaration prefix with eight
+workers on even and odd CPUs in 16–31, a shared 16 GiB limit and no
+swap. The second pair exchanged CPUs.
+
+| Trial | Elapsed s, first | Elapsed s, swapped | CPU s, first | CPU s, swapped |
+| --- | ---: | ---: | ---: | ---: |
+| Reuse the buffer | 16.56 → 17.16 | 16.35 → 16.31 | 67.50 → 68.89 | 64.99 → 65.99 |
+| Also read variables and constants directly | 16.77 → 16.82 | 15.14 → 15.73 | 59.56 → 58.75 | 63.40 → 64.30 |
+
+All runs accepted the prefix. I dropped both changes.
+
+### Checking a result type before building it
+
+I followed application results from `InferApp` to the enclosing
+argument check at `a11cad3`. Both ends used the fast constant path
+with a stack buffer. On full Mathlib, 23,813,514 calls consumed all
+the supplied arguments and had an application as the remaining type
+expression. Instantiating these types accounted for 61,197,654 open
+application misses in `EvalRev`. Of these calls, 20,789,211 returned
+to a domain check on that same path. Here is where the result was
+used immediately.
+
+| Expected domain | First structural match | Results | Reverse misses building the results |
+| --- | --- | ---: | ---: |
+| Application | Yes | 14,088,516 | 26,664,969 |
+| Application | No | 3,823,156 | 18,352,605 |
+| Bound variable | Yes | 2,362,788 | 5,038,799 |
+| Bound variable | No | 469,301 | 2,155,106 |
+
+The other domains accounted for 45,450 results. These counts cover
+only new inferences, excluding reads of an already inferred type.
+
+In a second run I tagged cache entries on insertion, using the same
+tag for the exact and support-based copies of a result. I recorded
+reads after the visibility and universe checks. Of 14,082,557 direct
+application matches, 4,195,706 results were read again a total of
+13,868,297 times. Building those reused results accounted for 7,014,778
+of the 26,652,594 reverse misses in this group.
+
+I tried passing the expected type down when its value was already
+available. If the result expression matched that value in the callee's
+argument environment, the trial returned the existing value. The
+caller still compared the result with its domain.
+
+I also tried comparing two application expressions directly, each
+with its own arguments and universe substitution. The check compared
+constant heads by name and instantiated level list, matched arguments
+in order from the end, and looked up bound variables in the appropriate
+argument span. When that failed the ordinary inference and comparison
+ran. Each argument still underwent type checking.
+
+On a separate full run I used the comparison only as a prediction
+and let the usual code decide every case. Of 17,919,015 attempts,
+13,408,779 predicted a match. Every prediction agreed with the
+existing structural check after evaluation. Those results took
+96,539,019 calls to `EvalRev`, including 24,293,349 open application
+misses, but only 9,015 ordinary application misses. All three
+instrumented runs accepted the file. These measurements give the
+work in the predicted cases before paying for the comparison or
+repeating any uncached inference.
+
+I then tried using a successful match to finish the check without
+producing a value to cache. In the first pair this raised the work
+on the prefix from 47.42 to 51.33 million steps. With CPUs exchanged
+the increase was from 47.44 to 51.34 million. I tried three ways
+of restricting these comparisons.
+
+- A bit per expression id modulo 524,288 permitted just the first
+  attempt in a session. Collisions disabled the shortcut.
+- A second version tried the comparison only when the argument
+  expression immediately preceded its enclosing application in
+  the arena.
+- The loader marked open applications used exactly once as an
+  operand during bulk application loading. I tried comparing just
+  those expressions. A single edge in the file can still have
+  many uses while checking a shared parent.
+
+All pairs below checked the 100,000 declaration prefix with eight
+workers per process, exchanging even and odd CPUs in 16–31 for
+the second pair. The adjacent-id trial used 0–15 instead. Each
+pair shared a 16 GiB limit without swap.
+
+| Trial | Elapsed s, first | Elapsed s, swapped | CPU s, first | CPU s, swapped |
+| --- | ---: | ---: | ---: | ---: |
+| Pass down a value | 19.62 → 19.14 | 16.62 → 16.84 | 66.85 → 65.92 | 62.23 → 63.92 |
+| Compare expressions | 20.99 → 20.81 | 20.95 → 21.59 | 74.28 → 73.42 | 70.42 → 71.65 |
+| First visit only | 18.08 → 16.51 | 15.34 → 17.78 | 72.81 → 67.96 | 62.22 → 69.28 |
+| Adjacent expression ids | 15.79 → 16.54 | 15.22 → 15.11 | 61.04 → 65.09 | 63.44 → 60.37 |
+| One use as an operand | 18.36 → 18.37 | 18.46 → 17.54 | 71.07 → 69.65 | 71.25 → 69.03 |
+
+A small shared proof demonstrates the risk. Let `P : Prop → Prop`
+and `join : (x : Prop) → P x → P x → P x` be axioms. Starting with
+`h : P x`, build each layer as `join x previous previous`, referencing
+the same proof twice. With a fixed `x` and `h` the proof is closed.
+Abstracting them gives the open case. I counted the increase in
+`FuelBurned` for the declaration alone.
+
+| Layers | Closed, reference | Closed, compare expressions | Open, reference | Open, compare expressions |
+| ---: | ---: | ---: | ---: | ---: |
+| 6 | 21 | 192 | 15 | 67 |
+| 8 | 27 | 768 | 19 | 259 |
+| 10 | 33 | 3,072 | 23 | 1,027 |
+| 12 | 39 | 12,288 | 27 | 4,099 |
+| 14 | 45 | 49,152 | 31 | 16,387 |
+
+The unrestricted version repeated both subproofs at every level.
+Limiting comparison to a first visit brought the two 14-layer counts
+down to 84 and 55. The new tests check that both 12-layer cases take
+fewer steps than there are leaves in the fully expanded tree. They
+both failed on the unrestricted comparison and passed on the reference.
+
+The loader variant was the only one to use less CPU time in both
+prefix pairs. I repeated it on full Mathlib with the same setup.
+
+| Load | Elapsed s | CPU s | Peak RSS KiB |
+| ---: | ---: | ---: | ---: |
+| 45.91 | 92.14 → 97.99 | 475.09 → 469.76 | 5,022,136 → 5,084,028 |
+| 48.36 | 96.45 → 97.49 | 520.61 → 511.55 | 5,007,696 → 5,077,584 |
+
+All four runs accepted Mathlib. Elapsed time, peak memory and
+checker steps rose in both pairs. The CPU time differences were
+smaller than the spread of the reference runs. Hardware instruction
+counts were unavailable. I left all five variants out.
+
+I also tried calling the ordinary application comparison early
+for equal-length applications headed by the same visible inductive
+constant with the right number of universe levels. An unsuccessful
+comparison fell through to the usual rule order. On the same prefix
+on CPUs 0–15, steps fell from 47.49 to 46.57 million and 47.53 to
+46.58 million. Elapsed seconds went from 17.76 to 18.41 and 18.13
+to 17.87. CPU seconds rose from 68.89 to 70.90 and 69.92 to 71.39.
+I dropped the change.
+
+### How much conversion work repeats across value stores?
+
+At `544f90d` I instrumented `IsDefEq` on full Mathlib with eight
+workers. After the ordinary identity and cache checks missed, I
+looked for the same unordered pair of structural digests in a table
+shared by the process. I recorded successful comparisons that
+completed without an absent declaration read. The table classified
+work only. The kernel ran every comparison as usual.
+
+Each digest followed the application arguments, projection indices
+and targets, the names and universe levels of constants, literals
+and the types and positions of locals. For closures it included the
+body expression id, captures and universe substitution. I memoized
+digests separately in each value store and cleared them on reset
+and scratch compaction. A pair of 64-bit digests cannot establish
+equality. Local contexts, expression ids and the declarations visible
+at each point can differ across checks. The figures below estimate
+the opportunity before checking those conditions or paying for a cache.
+
+There were 8,634,782 outer comparison misses, consuming 321,717,334
+of 470,961,209 checker steps. They included 117,845,768 of 171,688,729
+ordinary application misses. I classified a repeat by the most recent
+store and session to report success. Only the outermost repeat along
+each call path contributed to the table. Open means that at least one
+of the two values was marked open.
+
+| Previous success | Values | Repeats | Steps | Ordinary misses |
+| --- | --- | ---: | ---: | ---: |
+| Same session | Closed | 21,895 | 528,347 | 3,729 |
+| Same session | Open | 73,345 | 195,082 | 54,030 |
+| Earlier session of this store | Closed | 129,023 | 7,738,312 | 1,266,060 |
+| Earlier session of this store | Open | 343,081 | 6,226,328 | 3,136,194 |
+| Other store | Closed | 1,080,512 | 58,671,178 | 8,805,648 |
+| Other store | Open | 2,177,874 | 35,437,548 | 17,878,380 |
+
+The last four rows account for 22.9% of all steps and 18.1% of
+ordinary application misses. These are work counts. They say
+nothing directly about retired instructions. The normal comparison
+never returned false on a predicted match in this run. A separate
+diagnostic omitted local types and treated all universe parameter
+names alike. Including nested predictions, the checker returned
+false 902 times within a session, 61,624 times across sessions in
+one store and 492,737 times after a match in another store. Both
+runs accepted Mathlib.
+
+I repeated the first experiment, restricting both reads and writes
+to workers in the same freeze of the environment, with the same
+validated built-ins and a previous visibility bound no higher than
+the current one. I excluded direct checks and scratch stores and kept
+the earliest visibility bound for each pair. Across sessions and
+workers there were 3,074,758 outermost matches accounting for
+90,911,652 of 470,856,908 steps (19.3%) and 26,252,746 of 171,703,615
+ordinary misses (15.3%). No match disagreed in this run. I left out
+cross-worker reuse. Even under these restrictions, a hit would need
+an exact comparison of the values and their contexts.
+
+In another run I grouped the cross-session matches by the heads of
+the two values. Among closed pairs, two sorts accounted for 277,375
+matches and 18,475,922 steps without a single ordinary application
+miss. This suggested looking directly at universe comparison.
+
+### Finding a universe split without searching the level again
+
+I tried a 4,096-slot direct-mapped cache in each value checker. It
+stored an unordered pair of distinct level ids in one 64-bit word
+only after a successful comparison. In a separate run I repeated
+every comparison, including the predicted hits. The checker agreed
+on all 194,957 hits for sorts and 664,176 for constant universes.
+These hits accounted for 10,604,316 and 10,424,752 steps respectively.
+
+The second trial recorded the first split at level construction,
+as described in [design §2](design.md#2-terms-and-levels). Even
+without the cache this removes a quadratic search. To compare the
+last of 128 parameters with their normalized maximum, the old code
+repeatedly searched the shrinking tree for an `imax` before applying
+the maximum rule. It took 17,019 steps after normalization. The new
+code visits each of the 255 nodes once. Splitting itself can still
+take exponential work in the number of independent parameters.
+
+I ran each trial beside the reference with eight workers each, then
+swapped their even and odd CPUs. The cache and split trials used
+16–31 and the combined trial used 0–15. Each pair shared a 16 GiB
+limit with swap disabled. The split and combined trials ran
+concurrently on disjoint CPU sets.
+
+| Trial | Load | Steps, millions | CPU s | Elapsed s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cache | 48.93 | 470.95 → 449.56 | 499.57 → 447.62 | 100.30 → 85.86 | 4,992,876 → 5,009,772 |
+| Cache | 43.56 | 470.90 → 449.99 | 453.72 → 466.34 | 84.71 → 87.80 | 4,989,244 → 5,003,340 |
+| Split | 39.88 | 470.84 → 438.27 | 511.95 → 494.14 | 95.91 → 92.91 | 4,983,260 → 4,974,192 |
+| Split | 55.01 | 470.82 → 438.05 | 534.38 → 529.49 | 107.09 → 106.99 | 4,984,652 → 5,007,172 |
+| Both | 40.45 | 470.81 → 433.41 | 514.24 → 525.86 | 97.77 → 100.38 | 5,009,692 → 5,020,152 |
+| Both | 57.00 | 470.71 → 433.20 | 532.90 → 526.16 | 101.96 → 103.03 | 4,984,144 → 5,035,596 |
+| Final | 56.34 | 470.76 → 438.16 | 505.75 → 505.61 | 97.60 → 99.66 | 5,015,688 → 5,029,476 |
+| Final | 63.80 | 470.84 → 438.31 | 456.19 → 439.33 | 93.75 → 86.07 | 5,040,832 → 5,053,948 |
+
+I kept just the precomputed split. The final version reads the
+children once to collect both flags and the split id and costs four
+extra bytes per level. Its paired runs used CPUs 0–15. On Mathlib
+the work reduction is consistent. Elapsed times vary too much to
+infer a whole-file speedup. In separate instrumented runs I summed
+elapsed time across workers inside the two universe comparison
+sites in the value checker. The reference spent 4.43 and 3.98 seconds
+there, the combined trial 2.12 and 1.53. These intervals include
+descheduling. Even saving every comparison would cover only a small
+part of the run. I could not measure retired instructions for these
+trials.
+
+To isolate the effect of the split lookup, I timed the comparison
+from the regression test on CPUs 16 and 17, exchanged in the second
+pair. For each size I constructed a maximum of distinct parameters
+in increasing id order, normalized it once, checked the last parameter
+against it with a step counter and warmed up with eight more calls.
+For a maximum of size `n`, I timed `262144 / n` calls to `Leq`
+without a counter and with tiering disabled. Times below are
+microseconds per comparison. They exclude building and normalizing
+the levels.
+
+| Parameters | Steps | First pair, µs | Second pair, µs |
+| ---: | ---: | ---: | ---: |
+| 8 | 99 → 15 | 4.04 → 1.41 | 4.41 → 1.44 |
+| 32 | 1,179 → 63 | 47.37 → 5.87 | 53.53 → 5.93 |
+| 128 | 17,019 → 255 | 669.59 → 23.74 | 572.08 → 23.88 |
+| 512 | 264,699 → 1,023 | 9,693.73 → 97.81 | 12,362.08 → 96.13 |
+| 1,024 | 1,053,691 → 2,047 | 46,494.02 → 195.27 | 47,146.67 → 193.34 |
+
+Two fork tests use the same numeric ids for different expressions.
+Ignoring a split in the right branch of a maximum failed both tests.
+Dropping it at a successor passed the case where the successor wraps
+the maximum. The checker can strip that successor first. Distributing
+the successor over both branches exposed the fault.
+
+All 278 input hashes, exit codes and reported counts agreed with
+the published Diesis results at Arena revision `f4fb1316`. All eight
+libraries passed under a 16 GiB limit with swap disabled. The Mathlib
+replay checked 714,712 declarations with four axioms and zero failures
+or declines. It took 99.02 seconds on eight CPUs and peaked at
+5,011,648 KiB RSS. Release builds of all three Lean profiles had
+zero warnings and passed 1,880 tests each. The suppression check passed.
+
+### Repeated partial applications during inference
+
+In a separate diagnostic at `544f90d`, I recorded the last environment
+for each proper application prefix after checking the corresponding
+argument on the fast constant path. I cleared the table whenever the
+value store reset. The probe was restricted to checked inference
+without universe substitution, outside scratch and direct calls.
+It chose the longest previously recorded prefix whose environment
+agreed on every variable the prefix uses. The checker still verified
+the entire application. This estimate ignores the cost of checking
+visibility and universe declarations and of retaining argument values.
+
+On full Mathlib, 11,123,768 of 42,197,351 calls found such a prefix.
+Counting the covered argument checks only once along a nested path
+gave 28,358,027 arguments, 14,742,194 of 470,853,461 steps (3.1%) and
+185,586 of 171,705,413 ordinary application misses (0.11%). Those
+prefixes accounted for just 248 definition unfoldings. I left out
+the extra table.
+
+### Sharing delayed arguments with ordinary evaluation
+
+At `8e6cc38` I revisited the delayed argument trial. I wanted to
+know whether a single cache entry could serve both ordinary evaluation
+and a request that could wait. [Kefir's evaluator](https://github.com/dmitrykorolev/kefir/blob/ab4ae3149a11333bb8fa207de5956d46c2b79d7e/src/check/environment/kernel/eval.rs)
+uses this approach. I tried storing a pending application in the open
+evaluation cache, using its existing expression, environment and
+universe substitution checks. The first strict read evaluated it and
+saved its result in the pending node. The trial kept these nodes within
+one value store and excluded scratch evaluation and direct calls.
+Argument type checking still ran.
+
+On the first 100,000 declarations, I delayed open applications supplied
+to constant heads in open environments. Of 13,239,094 pending entries,
+2,590,075 never ran. The result depended strongly on the effective
+universe substitution. With an empty substitution just 185,983 of
+4,229,789 went unused (4.4%). With a nonempty one the fraction was
+2,404,092 of 9,009,305 (26.7%). Different pending expressions can
+stand for the same value. The number of attempts to compare arguments
+of a common definition rose from 1,460,683 to 6,197,837. Unfoldings
+rose from 3,056,536 to 4,459,428 and total fuel from 44.53 to 63.28
+million steps. Both runs accepted the prefix.
+
+I then restricted the trial to fully supplied constructors with more
+than one field, on the path for three to 32 arguments under a nonempty
+substitution. I tested three versions.
+
+- **Fields** kept the parameters eager and used the shared pending
+  nodes only for open applications in field positions.
+- **Packed** delayed every argument of an open constructor application
+  in an open environment. It stored the environment and substitution
+  once per constructor and used tagged offsets into the argument pool.
+  Each offset located either the expression to evaluate or its result.
+- **Open parameter** used the first representation, required visible
+  constructor metadata and delayed fields only when a parameter value
+  already made the constructor open. Otherwise, even a closed result
+  could be marked open just because some unrelated binding was open.
+
+On full Mathlib the first version created 14,020,299 pending entries
+and left 8,312,981 unused. The packed version stored 33,203,450
+argument positions across 5,535,181 constructors. Only 11,458,815
+positions were read, with another 7,096,604 reads of those positions.
+Of the 19,268,797 application arguments, 6,711,900 were read.
+
+| Full file, eight workers | Ordinary application evaluations on misses | Reverse application misses | Unfoldings |
+| --- | ---: | ---: | ---: |
+| Reference | 171,660,347 | 83,642,466 | 26,355,153 |
+| Fields | 161,704,965 | 83,634,332 | 26,380,566 |
+| Packed | 157,298,008 | 83,622,371 | 26,380,931 |
+
+The counts came from separate instrumented builds. For timing, each
+pair ran simultaneously on disjoint sets of eight CPUs with a shared
+16 GiB limit and no swap, exchanging even and odd CPUs in the second
+run. Fields used CPUs 16–31 and Packed used 0–15. I ran Open parameter
+first on 16–31 and then on 0–15.
+
+| Trial | Load | Steps, millions | CPU s | Elapsed s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fields | 32.68 | 438.08 → 438.93 | 436.30 → 427.94 | 83.59 → 82.67 | 5,038,444 → 5,078,252 |
+| Fields | 38.29 | 438.34 → 438.89 | 480.74 → 470.87 | 92.21 → 88.72 | 4,980,356 → 4,997,888 |
+| Packed | 37.54 | 438.47 → 439.25 | 462.47 → 462.33 | 87.80 → 87.81 | 4,985,740 → 5,062,444 |
+| Packed | 46.70 | 437.99 → 439.29 | 463.93 → 449.75 | 88.87 → 87.62 | 5,041,248 → 5,118,388 |
+| Open parameter | 46.76 | 438.45 → 438.83 | 418.55 → 400.05 | 81.34 → 80.13 | 4,998,336 → 5,052,088 |
+| Open parameter | 39.96 | 438.36 → 438.64 | 418.66 → 407.66 | 81.13 → 79.91 | 5,018,424 → 5,058,484 |
+| Open parameter | 37.28 | 438.10 → 438.70 | 430.20 → 419.21 | 83.08 → 80.82 | 5,058,980 → 5,025,800 |
+| Open parameter | 38.94 | 438.35 → 438.63 | 413.98 → 439.53 | 81.72 → 84.68 | 5,006,600 → 4,993,960 |
+
+All timed pairs accepted Mathlib. Open parameter also accepted
+con-leche in 17.17 seconds. On CPUs 0–15 the elapsed and CPU time
+differences reversed sign after the swap. Even the largest reduction
+in ordinary application misses (8.4% with Packed) left almost all
+reverse misses in place and increased the step count. I dropped all
+three trials. The small timing differences do not justify teaching
+every consumer of an argument list, including recursor reduction and
+scratch storage, how to handle pending entries. I could not measure
+retired instructions for these trials.
+
+### Passing a window of bound variables
+
+Some applications take consecutive bound variables in the same order
+as their values in the reverse environment. A slice of that environment
+can serve as the argument list, much as a register window can pass
+arguments to a callee. I counted argument positions on full Mathlib
+with eight workers. The last two columns count positions only when
+the entire list has the indicated property. Consecutive indices
+descend in application order. A single variable qualifies.
+
+| Path | Lists | Positions | Bound variables | All variables | Consecutive variables |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Constant head, ordinary evaluation | 158,315,690 | 606,461,396 | 340,948,434 | 185,062,254 | 97,858,697 |
+| Reverse evaluation | 63,244,396 | 219,526,162 | 143,353,009 | 81,305,560 | 41,620,723 |
+| Application inference | 52,424,888 | 183,058,270 | 73,941,394 | 29,328,512 | 12,952,839 |
+
+The counts cover the paths for up to 32 arguments, starting at two
+for reverse evaluation. Reverse evaluation and inference include
+all head kinds. Inference can stop at a cached prefix.
+
+In the reverse evaluator I tried passing the slice directly for
+constant heads, checking bounds and order and preserving the traversal
+charge. The 19.0% in the last column for that evaluator is an upper
+bound on eligible positions before checking the head. On the first
+100,000 declarations, eight workers exchanged even and odd CPUs in
+16–31 as above. At loads 37.26 and 39.07, elapsed seconds went from
+15.30 to 15.95 and from 15.52 to 15.46. CPU seconds went from 59.84
+to 60.31 and from 61.79 to 61.62. Both pairs accepted the prefix.
+I dropped the extra scan.
+
+### How often closures capture the same bindings
+
+[Lean.jl](https://github.com/tani/Lean.jl/blob/3b04e6eb00129ae84e9868561b979ae11b3081d8/src/evaluate.jl#L227)
+remembers the result of trimming a linked environment, including
+each suffix. I counted repeated pairs of environment id and variable
+mask in `TrimEnvByMask`, clearing the sets with the store epoch.
+For the suffix count I advanced one link at a time, stopping at a
+frame. I counted only the first repeated suffix of each request,
+including an exact repeat at the start.
+
+On full Mathlib, 13,676,399 of 47,115,602 requests repeated exactly.
+They covered 97,667,161 of 322,982,463 binding positions. Allowing
+suffix matches raised those figures to 31,650,673 requests and
+181,923,365 positions. Summing elapsed intervals around the original
+trim operation across eight workers gave 13.00 seconds. That includes
+clock overhead and descheduling, and the preceding probe can warm the
+data. The instrumented run took 93.11 seconds elapsed and 496.96 CPU
+seconds. I left out the extra table. A suffix hit would still have to
+combine the saved bindings with the prefix in our flat frames.
+
+### Do the two evaluators reconstruct the same applications?
+
+I added a process-wide observation table with 2²⁵ slots, replacing
+on collision. The key was a 64-bit digest of the expression id,
+the effective universe substitution and the values of the variables
+used by that expression. I hashed values as in the conversion
+experiment above. I sampled misses with narrow variable masks,
+excluding scratch and direct checks. The ordinary and reverse
+evaluators both continued to compute their answers. I compared a
+digest of each result with the one recorded for the same key.
+
+On full Mathlib with eight workers I sampled 167,578,568 ordinary
+and 83,556,576 reverse misses. There were 115,881,138 matching keys,
+including nested matches. All matched the earlier result digest.
+To estimate the work under them, I counted the outermost match on
+each call path and included the miss itself. A session ends when a
+value store resets. Different sessions include different workers.
+
+| Previous and current sessions | Outermost matches | Ordinary misses covered | Reverse misses covered | Checker steps covered |
+| --- | ---: | ---: | ---: | ---: |
+| Same | 27,983,244 | 11,992,696 | 40,556,001 | 1,046,663 |
+| Different | 30,219,195 | 53,551,510 | 15,196,319 | 4,463,618 |
+
+That covers 47.5% of 255,254,775 application misses but only 1.26%
+of 438,153,892 checker steps. Many evaluations charge traversal
+separately. Neither measure predicts the retired instruction count.
+A digest match cannot establish equality. Sharing across sessions
+would also need a way to validate scope and visibility and to represent
+results whose original store has been reused. I kept this table
+strictly diagnostic.
+
+Within one session the largest group was a reverse evaluation
+repeating another reverse evaluation. Those outer matches covered
+38,907,253 reverse misses. I tested a direct-mapped table per store
+that handled the entire narrow variable mask. The key included the
+store epoch, expression id, effective substitution id and every
+referenced argument value in mask order. Indexing by the expression,
+substitution and first used value left the full comparison for hits.
+
+The instrumented trial accepted full Mathlib. It had 23,105,416 hits
+and cut reverse application misses from 83,642,466 to 43,527,566
+(48.0%), including nested calls avoided. Ordinary misses went from
+171,660,347 to 171,535,285. Of the hits, 22,973,832 needed at most
+12 captured values. I also tried fitting each entry into 64 bytes
+by keeping four words for the key metadata and result, and twelve
+for captures. Larger sets of captures took the existing path.
+
+For timing I removed the counters. Each pair shared 16 GiB with no
+swap and ran eight workers per side, exchanging even and odd CPUs
+on the second run. The 144-byte entries used CPUs 16–31 and the
+64-byte entries used 0–15. The full-file trials overlapped on
+different CPUs.
+
+| Entry and input | Load | Steps, millions | CPU s | Elapsed s | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 144 B, 100k | 65.14 | 44.49 → 44.48 | 71.82 → 72.63 | 20.28 → 21.09 | 1,125,512 → 1,143,344 |
+| 144 B, 100k | 69.89 | 44.52 → 44.57 | 74.12 → 69.45 | 19.98 → 19.48 | 1,128,956 → 1,151,112 |
+| 144 B, full | 72.44 | 437.81 → 437.81 | 517.49 → 518.95 | 111.78 → 115.86 | 4,973,620 → 5,018,140 |
+| 144 B, full | 78.91 | 437.90 → 438.01 | 529.21 → 513.70 | 111.24 → 110.22 | 4,998,648 → 5,005,472 |
+| 64 B, full | 71.04 | 437.95 → 437.93 | 541.76 → 544.75 | 119.50 → 120.46 | 5,020,964 → 4,959,172 |
+| 64 B, full | 88.15 | 438.05 → 437.97 | 530.69 → 518.92 | 113.56 → 111.36 | 5,038,772 → 4,969,336 |
+
+Every pair accepted its input. For each table layout the CPU and
+elapsed differences changed sign when the CPUs were exchanged.
+I left out both versions. The reduction in reverse misses alone
+does not establish an instruction saving. Hardware counters were
+unavailable for these comparisons.
+
+### How much evaluation consists of constant applications?
+
+At `00afef5` I counted a tree if every application in it had a
+constant head and its leaves were constants, bound variables, sorts
+or literals. Such a tree can be evaluated without deciding whether
+to apply a lambda at each node. It still needs the values of its
+variables and the universe arguments of its constants.
+
+On full Mathlib, 196,049,670 of 255,330,831 application misses
+(76.8%) qualified on parallel workers. I counted only applications
+with a narrow variable mask and excluded direct and scratch checks.
+That included 122,016,162 ordinary and 74,033,508 reverse evaluations.
+Only 2,955,060 qualifying requests had no captured variables.
+In total the requests captured 671,061,737 values, counting each
+used variable once per request.
+
+I repeated the process-wide digest experiment for these trees. Both
+the environment freeze and the set of validated built-ins had to
+match. A previous entry needed a visibility bound no later than
+the current bound. Among matching keys I kept the earlier bound.
+The checker evaluated every tree. None of the 97,079,484 matching
+keys led to a different result digest. These are diagnostic counts
+only. Equal digests cannot authorize reuse.
+
+I measured allocations by subtracting the starting value and argument
+pool counts from the ending counts at each outermost match. A new
+root means its id was allocated during the call. Nested misses are
+included once in the work columns.
+
+| Previous session | Outermost matches | Ordinary misses | Reverse misses | New values | New argument slots | New roots |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Same | 13,821,040 | 6,933,904 | 21,994,307 | 0 | 0 | 0 |
+| Different | 37,368,417 | 42,120,255 | 29,563,660 | 33,506,350 | 76,463,098 | 13,032,852 |
+
+The cross-session matches used 89,156,332 captures. A shared cache
+would need to validate those captures and remap returned values
+to the current store. In 30,723,349 of the matches the result was
+open. I tried specializing the evaluator locally instead.
+
+I recorded the arity of qualifying applications during bulk loading,
+using the byte that normally holds binder information. Zero meant
+use the original path, including for arities that did not fit. Both
+evaluators retained their own memo checks. The ordinary evaluator
+could dispatch nested applications directly. The first trial read
+arguments from last to first, filling the value array as it went.
+The second collected argument ids and evaluated them in source order.
+On the prefix the first trial exposed the marker in the raw binder
+field. The remaining packed trials used a property to hide the
+marker from callers, a change to the binary interface.
+A separate trial used no metadata and evaluated arguments of
+constant heads from last to first, falling back to a rented buffer
+for long lists.
+
+I also tried a separate array of arity bytes in each block of loaded
+terms. The workers read those arrays from the frozen arena. This kept
+the original node fields and required a second read to find an arity.
+
+I timed each trial against the same Release build on the first
+100,000 declarations or all of Mathlib. Each pair ran concurrently
+on disjoint sets of eight CPUs with a shared 16 GiB limit and no
+swap. I exchanged even and odd CPUs in the second run. The packed
+right-to-left trials ran on CPUs 16–31 and the others on 0–15.
+Some pairs overlapped on different CPUs. Elapsed time includes the
+reader, whose own elapsed time appears in the last column.
+
+| Trial | Load | Steps, millions | CPU s | Elapsed s | Peak RSS KiB | Read s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Packed, reverse order, 100k | 30.31 | 44.56 → 44.68 | 65.17 → 61.78 | 15.65 → 15.44 | 1,141,504 → 1,180,972 | 3.6 → 3.4 |
+| Packed, reverse order, 100k | 30.94 | 44.53 → 44.64 | 67.45 → 60.86 | 16.49 → 16.53 | 1,139,300 → 1,212,740 | 3.5 → 3.7 |
+| Packed, source order, 100k | 39.59 | 44.57 → 44.56 | 70.09 → 71.95 | 17.14 → 17.96 | 1,138,096 → 1,135,424 | 3.8 → 4.2 |
+| Packed, source order, 100k | 43.44 | 44.59 → 44.56 | 69.57 → 69.44 | 17.66 → 16.65 | 1,153,732 → 1,132,116 | 5.0 → 3.8 |
+| Packed, reverse order, full | 49.21 | 438.40 → 438.07 | 476.63 → 445.85 | 90.31 → 88.20 | 5,007,808 → 5,026,608 | 20.5 → 22.0 |
+| Packed, reverse order, full | 48.73 | 438.29 → 438.27 | 481.42 → 463.21 | 92.06 → 91.01 | 4,985,848 → 5,046,188 | 20.3 → 19.8 |
+| Packed, reverse order, full repeat | 47.73 | 438.11 → 438.26 | 466.82 → 498.55 | 91.91 → 102.60 | 4,996,228 → 4,995,404 | 21.1 → 27.1 |
+| Packed, reverse order, full repeat | 52.46 | 438.18 → 438.18 | 475.21 → 408.09 | 89.91 → 83.01 | 4,999,776 → 4,963,628 | 20.1 → 20.6 |
+| No metadata, full | 49.81 | 438.49 → 438.17 | 487.90 → 489.83 | 95.85 → 97.40 | 5,018,328 → 4,992,980 | 23.2 → 24.0 |
+| No metadata, full | 52.54 | 438.30 → 438.45 | 498.66 → 498.87 | 96.00 → 98.22 | 5,045,560 → 5,044,368 | 20.9 → 23.8 |
+| Separate array, full | 42.83 | 438.30 → 438.16 | 415.29 → 442.97 | 85.48 → 87.75 | 5,001,540 → 5,154,992 | 22.5 → 22.3 |
+| Separate array, full | 40.73 | 438.22 → 438.07 | 432.17 → 414.17 | 83.09 → 82.70 | 5,028,656 → 5,125,036 | 18.6 → 21.5 |
+
+All pairs accepted their inputs. The first two full runs of the
+packed trial saved 6.5% and 3.8% of CPU time. On repetition, CPU
+time increased by 6.8% and fell by 14.1% with the CPUs swapped.
+The separate array added 94–150 MiB of peak RSS. The version without
+metadata took longer in both pairs. I could not measure retired
+instructions. I left out all three representations given the mixed
+timings and the extra work needed to establish the effect of changing
+argument order on errors, stack use and resource accounting.
+
+### Which proof operations account for checking time?
+
+On full Mathlib at `d6c7dfa` I timed 714,690 ordinary declarations
+on eight workers, including session setup. Of 417.62 summed worker
+seconds, 376.86 went to theorems. Statements across all kinds took
+78.89 seconds, included in the total. I grouped declarations in
+source order by the expression ids of the statement and body,
+separating theorems from other declarations. The 59,923 later
+occurrences cost only 5.23 seconds (1.25%). Even grouping by tree
+shape, ignoring names, levels, variable and field indices and literal
+payloads, gave 210,331 later occurrences costing 27.58 seconds.
+These groups ignore context and cannot justify reusing a verdict.
+
+For 51,993 bodies the first operation after the leading lambdas was
+`Eq.mpr`. Their declarations cost 61.75 seconds including all subterms.
+A second run timed individual calls to `InferApp` by the syntactic
+head. I subtracted inference of immediate arguments and nonconstant
+prefixes and excluded the large-spine fallback from the times. The
+comparison column includes structural matching, instantiating the
+expected domain when needed and testing definitional equality.
+
+| Head | Calls, millions | Time after subtraction, s | Of which comparisons, s |
+| --- | ---: | ---: | ---: |
+| All | 52.42 | 413.38 | 247.88 |
+| `congrArg` | 0.98 | 23.43 | 16.16 |
+| `id` | 0.49 | 17.16 | 16.11 |
+| `Eq.trans` | 0.71 | 14.75 | 9.02 |
+| `Eq.mpr` | 0.34 | 6.56 | 4.27 |
+
+These are sums of elapsed intervals. They include descheduling and
+instrumentation, which differed between runs. In the second run
+comparisons took 60% of the measured time across heads. Even the
+largest single head accounted for under 6%. I tested a layout change
+that affects the values used by all these comparisons.
+
+Both trials reused the unfolding slot for binder domains, since only
+constants and applications need an unfolding result. One kept a
+16-byte value and a separate 16-byte memo. The other stored both in
+a single 32-byte record. The reference uses 20 and 16 bytes respectively.
+Each trial ran beside the reference with eight workers per process
+under a shared 16 GiB limit with swap disabled. The separate arrays
+ran on CPUs 16–31 and the combined record on 0–15, concurrently.
+The second pair exchanged even and odd CPUs in each set.
+
+| Layout | Load | Steps, millions | CPU s | Elapsed s | Peak RSS KiB | Read s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Separate | 63.45 | 437.83 → 437.94 | 543.37 → 539.19 | 122.88 → 122.36 | 4,990,560 → 5,018,712 | 28.4 → 29.0 |
+| Separate | 102.13 | 437.89 → 437.95 | 539.05 → 532.17 | 119.15 → 117.74 | 5,061,804 → 5,027,776 | 28.6 → 28.2 |
+| Together | 71.18 | 437.98 → 437.96 | 544.94 → 544.30 | 121.38 → 118.47 | 5,006,560 → 4,959,348 | 29.2 → 28.8 |
+| Together | 100.79 | 438.10 → 437.78 | 532.34 → 525.02 | 117.76 → 115.84 | 4,990,884 → 5,020,352 | 28.6 → 28.3 |
+
+All eight runs checked 714,712 declarations with four axioms, zero
+failures and zero declines. The combined record saved 1.6–2.4% of
+elapsed time, less than the 3.0% spread between its reference runs.
+Neither layout consistently reduced peak RSS. I could not measure
+retired instructions. I kept the existing representation, which
+keeps immutable forall domains independent of the unfolding cache.
+
+### How many fields does a proof read?
+
+On full Mathlib at `fc52b85`, I counted distinct field selections per
+constructor value within each value store, at session resets and
+scratch compactions. Of 6,316,884 values with a successful projection,
+5,609,350 supplied just one distinct field. Altogether 8,305,973
+projections selected 7,215,592 distinct fields out of 18,990,604.
+
+I also recorded the call tree for ordinary application evaluation
+and replayed it off the checking path. The completed sessions covered
+171,102,342 of 171,601,078 misses. Removing parameter and unselected
+field subtrees of projected constructors on the constant fast path
+left 17,957,060 misses unreachable. Following each surviving cache
+hit back to the most recent miss returning that value reduced this to
+16,467,389. Retaining every argument when another call to `Whnf`
+also returned the constructor left 16,389,248 (9.58%). This estimates
+the opportunity. Different expressions can produce the same value,
+and the trace does not model all uses outside ordinary evaluation.
+The checker still performed every evaluation.
+
+I tried recognizing definitions of the form `fun x₀ … xₙ => xᵢ.field`
+at the point where reduction already unfolds them. The trial read
+the source argument directly, built a projection and applied any
+trailing arguments. It kept partial applications and opaque constants
+on the normal path. A second trial combined this with the earlier
+field selection through let bindings. Each worker remembered the
+decoded selector and the syntax of the requested field, checking the
+visible declaration or constructor and the arena epoch on reuse.
+The combined trial accepted con-leche in 18.63 seconds on eight CPUs.
+
+I separately counted 256,900,266 requests to intern applications.
+Only 6,887,323 extended an existing application. The prefix supplied
+26,655,182 of 897,259,479 argument positions. I tried an incremental
+CRC32C hash as in
+[Lean.jl](https://github.com/tani/Lean.jl/blob/3b04e6eb00129ae84e9868561b979ae11b3081d8/src/evaluate.jl).
+The trial hashed just the added arguments, compared both ranges
+exactly and copied them only on insertion.
+The trial also checked whether a value mentions locals only when
+inserting it. The next section measures that change separately.
+
+Each pair shared a 16 GiB limit with no swap. Each process used eight
+workers, swapping even and odd physical CPUs for the second pair.
+The combined trial and its repeat used CPUs 16–31. The other trials
+used 0–15. Some pairs overlapped on disjoint CPU sets.
+
+| Trial | Load | CPU s | Elapsed s | Peak RSS KiB | Read s | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Selector | 50.33 | 497.94 → 477.43 | 100.04 → 100.08 | 5,002,348 → 5,054,900 | 23.0 → 24.8 | 438.37 → 437.79 |
+| Selector | 52.86 | 500.46 → 490.83 | 96.66 → 96.45 | 4,986,684 → 5,032,304 | 21.8 → 22.6 | 438.18 → 438.07 |
+| Combined | 51.17 | 477.64 → 464.88 | 101.90 → 100.10 | 5,019,860 → 5,043,124 | 27.6 → 27.5 | 438.26 → 437.86 |
+| Combined | 52.96 | 509.29 → 475.97 | 102.82 → 97.98 | 5,013,188 → 5,046,088 | 24.1 → 23.9 | 438.03 → 437.77 |
+| Combined repeat | 44.69 | 469.60 → 455.51 | 97.40 → 94.17 | 4,998,696 → 5,051,052 | 27.9 → 26.5 | 438.04 → 437.82 |
+| Combined repeat | 46.74 | 460.28 → 462.42 | 86.96 → 88.26 | 5,077,724 → 5,017,088 | 19.2 → 19.4 | 438.20 → 438.04 |
+| CRC32C | 53.15 | 465.53 → 464.46 | 91.96 → 92.37 | 4,999,412 → 5,014,916 | 22.1 → 23.7 | 438.18 → 438.13 |
+| CRC32C | 49.98 | 455.43 → 458.02 | 87.05 → 87.99 | 5,031,160 → 5,036,956 | 19.5 → 20.1 | 438.27 → 438.41 |
+
+The combined trial cut ordinary application misses from 171,601,078
+to 156,593,154 in separate instrumented runs. It finished sooner in
+three of four pairs. Both elapsed and CPU time increased in the last
+pair. I left out the two new caches given that reversal and the
+absence of retired instruction counts. The selector alone made
+little difference to elapsed time. CRC32C took longer in both pairs.
+
+### Read the open flag only when inserting an application
+
+In a counting build I evaluated both ways of computing the open flag
+on full Mathlib. The old interner read the head and argument flags
+while hashing, even on hits. The new one hashes only the ids. After
+a miss it checks the head, then stops at the first open argument.
+The unary and binary paths already stopped early. Their checks now
+also run only on misses. The hash, exact comparison, allocation order
+and stored flag are unchanged. See [design §3](design.md#3-the-checker)
+for why a hit can use the stored flag.
+
+The number of flag reads in these methods fell from 1,074,505,548
+to 301,480,076 (71.9% fewer). Of the 773,025,472 avoided reads,
+261,928,409 came from stopping early on insertion in `MkAppFlat`.
+The diagnostic checked the two flag results against each other on
+every insertion through that path.
+
+I inspected the x64 code generated for Init Prelude with tiering off.
+The main hash loop in `MkAppFlat` went from 12 or 13 instructions per
+argument to five. On an insertion there is now a second loop of
+up to 14 instructions per argument inspected. In the counting run
+the hash loop processed 691,641,264 arguments. The new second loop
+would have inspected 136,645,283. This comparison describes two
+loops under one JIT configuration. I could not measure retired
+instructions for the full run.
+
+In the first trial the general path relied on the argument allocator
+to ensure space. I restored the earlier capacity check so a failed
+growth still precedes allocation of a value id. All pairs used full
+Mathlib, eight workers per process, a shared 16 GiB limit without
+swap and exchanged CPU sets. The first trial used CPUs 0–15. The
+final code ran on 16–31 and concurrently on 0–15 for the repeat.
+
+| Trial | Load | CPU s | Elapsed s | Peak RSS KiB | Read s | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Open on miss | 44.65 | 441.77 → 449.74 | 88.81 → 88.27 | 5,006,496 → 4,978,648 | 21.8 → 21.3 | 438.14 → 438.21 |
+| Open on miss | 43.53 | 431.51 → 415.05 | 84.10 → 80.69 | 5,039,644 → 5,004,572 | 19.2 → 19.3 | 438.34 → 438.07 |
+| Preserve order | 33.37 | 480.83 → 463.65 | 90.84 → 87.69 | 5,046,036 → 4,989,608 | 19.0 → 19.5 | 438.39 → 438.29 |
+| Preserve order | 47.11 | 500.10 → 485.02 | 97.73 → 98.10 | 5,002,344 → 5,013,372 | 24.8 → 27.1 | 438.12 → 438.33 |
+| Preserve order repeat | 32.42 | 500.67 → 505.75 | 97.07 → 95.71 | 4,998,904 → 5,042,728 | 22.1 → 20.3 | 438.26 → 438.16 |
+| Preserve order repeat | 46.72 | 498.11 → 484.62 | 94.39 → 93.13 | 4,978,320 → 4,990,216 | 20.2 → 21.3 | 438.46 → 438.26 |
+
+I kept the change for the reduction in flag reads. CPU time fell
+in three of the four final pairs. The timing differences were within
+the spread between runs. This establishes no whole-file speedup.
+Both new tests detected a fault that skipped the last argument,
+one with a session reset and one with scratch compaction.
+
+### How often conversion follows the same reductions
+
+I traced full Mathlib at `77e6c41` with eight workers after identity
+and the usual equality caches missed. Each comparison recorded its
+uncached definition unfoldings, successful constructor field selections
+and recursor reductions in `TryWhnfCoreStep`, and one marker per direct
+child comparison that also missed. I subtracted each child's full cost
+from its parent. The 8,635,385 roots and 38,773,971 child calls accounted
+for 288,841,370 checker steps and 117,848,487 ordinary application
+evaluation misses. The entire file took 438,097,992 steps and
+171,701,235 ordinary misses.
+
+Of those comparisons, 6,698,274 unfolded at least one definition.
+They accounted for 77,516,581 ordinary misses. I ranked their event
+sequences by these misses, grouping them by a 64-bit hash. The
+sequence includes the event kind, arity or field index, and, where
+indicated, declaration name. For the initial heads I used constant
+names where available and value kinds otherwise.
+
+| Grouping | Distinct hashes | Misses in top 10 | Top 100 | Top 1,000 |
+| --- | ---: | ---: | ---: | ---: |
+| Initial heads and named sequence | 738,552 | 3,354,358 | 8,805,031 | 20,790,866 |
+| Named sequence alone | 562,287 | 3,800,072 | 9,738,667 | 23,433,335 |
+| Sequence without names | 325,894 | 4,853,926 | 14,176,599 | 30,577,615 |
+
+Even the 100 heaviest named sequences together covered only 5.7% of
+ordinary misses on the file. Hash collisions can merge groups.
+Repeated events do not imply equal arguments or results. A shortcut
+would still need to validate the current definitions and compute the
+result on the actual arguments. I left out a table of specialized
+reduction sequences.
+
+In a second run I counted application misses while the checker
+evaluated two lambda bodies or instantiated two forall bodies.
+I classified each pair by whether both operations returned the
+same value id, before any further comparison. The counts can include
+work inside a body that itself compares binders.
+
+| Bodies | Same id | First side misses | Second side misses |
+| --- | ---: | ---: | ---: |
+| Lambda | Yes | 4,143,552 | 3,606,670 |
+| Lambda | No | 4,775,250 | 4,554,475 |
+| Forall | Yes | 2,117,765 | 3,709,585 |
+| Forall | No | 3,445,718 | 8,801,941 |
+
+An exact match against the first result could at best avoid the
+second side's 7,316,255 misses on successes, before paying for the
+match on all pairs. This run had 171,651,052 ordinary misses.
+
+### Computing the type of a value in one pass
+
+For an already evaluated application, `TypeOfCore` normally computes
+the type of the head, then instantiates one forall per argument. I tried
+walking the visible constant's declared type past as many syntactic
+foralls as there were arguments. The shortcut required matching universe
+arity and a binder for every argument. I evaluated the remaining type
+with the application's arguments, either directly with `EvalRev` or by
+building a trimmed frame and calling `Eval`. Argument checking in
+`InferApp` stayed in place. A separate diagnostic ran both the frame
+calculation and the original path. Both returned the same value id on
+all 5,521,954 completed comparisons on Mathlib.
+
+The direct version reduced ordinary application misses from 171.70 to
+160.79 million in separate counting runs, while reverse misses rose
+from 83.66 to 89.14 million. These runs accepted the file. For timings
+I used simultaneous uninstrumented pairs on full Mathlib with eight
+workers apiece, exchanging even and odd CPUs within 0–15 for the
+direct path and 16–31 for the frame path. Each pair shared a 16 GiB
+limit without swap. The frame trial overlapped the direct repeat.
+CPU seconds include user and system time.
+
+| Trial | Load | CPU s | Elapsed s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Direct | 32.24 | 459.61 → 447.36 | 94.21 → 88.97 | 5,029,020 → 4,996,368 | 438.19 → 423.39 |
+| Direct | 41.58 | 455.29 → 442.02 | 87.78 → 85.51 | 4,954,592 → 4,998,032 | 438.18 → 423.63 |
+| Direct repeat | 41.06 | 457.69 → 454.41 | 88.74 → 88.84 | 5,005,644 → 5,009,916 | 438.20 → 423.42 |
+| Direct repeat | 45.58 | 467.31 → 458.25 | 91.38 → 91.03 | 5,059,004 → 4,991,800 | 438.18 → 423.39 |
+| Frame | 42.55 | 448.07 → 446.74 | 84.97 → 86.21 | 5,043,896 → 5,034,760 | 438.14 → 423.44 |
+| Frame | 46.76 | 476.81 → 431.14 | 90.96 → 84.05 | 5,005,260 → 5,001,832 | 438.51 → 423.28 |
+
+The reduction in steps repeated. The first two elapsed savings nearly
+disappeared on the repeat, and the frame timings went in opposite
+directions. I could not measure retired instructions. I left both out,
+particularly because the direct version would send additional nested
+types through the recursive reverse evaluator without the ordinary
+evaluator's stack checks.
+
+### Retaining environment pushes and measuring repeat checks
+
+I added an exact table behind the direct cache for `EnvPush`. Every
+store had its own table, cleared on both epoch changes. A hit required
+both the same parent environment id and the same value id. On full
+Mathlib with eight workers, 104,676,010 of 202,851,591 pushes missed
+the direct cache. Only 2,502,024 of those found an earlier environment
+in the extra table. The run accepted the file with 437.58 million steps,
+170.62 million ordinary application misses and 83.52 million reverse
+misses. The binder counting build above saw 438.15, 171.65 and 83.63
+million respectively. This small difference in work did not justify
+another growable table for each worker.
+
+I also instrumented the checked branch of `Infer` after its closed
+cache missed. For applications and projections in the shared part
+of the arena, I recorded the expression id after a successful check
+with no absent declaration read. I excluded direct calls and scratch
+reduction. No observation supplied a verdict. Each row counts only
+the outermost repeat on each path under that row's filter. The last
+two rows split the repeats with no universe parameters by the thread
+that recorded the earlier check.
+
+| Match required | Calls | Steps | Ordinary misses | Reverse misses |
+| --- | ---: | ---: | ---: | ---: |
+| Expression id alone | 1,525,982 | 12,507,762 | 2,953,916 | 2,743,064 |
+| Same freeze and built-ins, previous visibility bound no higher | 1,166,851 | 10,347,940 | 2,571,978 | 2,329,409 |
+| Also no universe parameters, same thread | 124,618 | 1,237,743 | 304,016 | 293,935 |
+| Also no universe parameters, other thread | 825,835 | 8,060,891 | 1,959,114 | 1,844,631 |
+
+The second row covered 2.36% of 438,026,248 steps on full Mathlib.
+It omits validation of universe parameters and includes the cost
+of computing a type that the caller would still need. A mark lasting
+past a freeze would also need protection against withdrawal and
+replacement of declarations. I did not add shared marks.
+
+### Repeated Boolean computations
+
+In a full eight-worker run, all 67,350 readbacks in
+`TryWhnfClosedIsConst` succeeded. None yielded a root id in a fork's
+shared arena. Across workers, elapsed intervals summed to 0.97 seconds
+for preparation and readback, 27.21 for the call to the classic
+checker and 0.15 for clearing the readback memo and rolling back.
+These intervals include descheduling. The classic call accounted
+for 53,839,627 of 438,132,442 checker steps.
+
+In a separate replay I grouped readbacks by a 64-bit digest of their
+syntax and the target Boolean constant. I deliberately omitted universe
+arguments, sort levels and binder annotations to estimate the scope
+for reuse. Of 67,588 calls, 39,089 repeated a key in the same environment
+freeze and accounted for 17,614,113 of 438,134,071 steps. An additional
+1,681 repeated a key across freezes and accounted for 709,998 steps.
+All comparisons still ran. This gives no basis for accepting a proof
+from a digest. I left readback and rollback unchanged.
+
+### Assigning common ids to closed values
+
+I revisited cross-worker equality after the universe split change.
+The earlier experiment grouped pairs of structural digests. This time
+I assigned ids by interning tuples in shared dictionaries with locks.
+For example, a constant starts with its name, then adds each universe
+level in order. An application starts with its head, then adds each
+argument id. Closures include the syntax id, universe substitution and
+captured values at their positions. Forall closures also include the
+domain value. I excluded open values, unsupported literal references,
+syntax and levels outside the shared base, scratch reductions and
+direct checks. Each worker memoized these ids until the store reset.
+
+After the local equality caches missed, the diagnostic looked for a
+previous successful comparison without an absent read, in the same
+environment freeze with matching built-ins and a visibility bound no
+higher than the current one. Every lookup still ran the normal checker.
+On full Mathlib with eight workers, 4,145,344 of 4,344,609 candidate
+pairs obtained ids on both sides. The experiment interned 1,764,623
+tuples. No predicted match returned false.
+
+| Earlier check | Outermost matches | Steps | Ordinary misses |
+| --- | ---: | ---: | ---: |
+| Same session | 4,618 | 26,856 | 1,950 |
+| Earlier session in this store | 143,000 | 5,361,426 | 1,267,449 |
+| Another store | 958,783 | 34,472,410 | 8,131,015 |
+
+The last two rows covered 9.09% of 438,412,207 steps and 5.47% of
+171,741,286 ordinary misses. These are gross figures. A comparison
+can also populate local caches used later on.
+
+I timed a second replay with eight workers. The outermost predicted
+hits occupied 20.40 summed worker-seconds after subtracting nested
+instrumented table operations. Computing ids, probing and recording
+entries outside those hits took 10.81 summed worker-seconds. These
+intervals include timing overhead and descheduling. The process used
+425.75 CPU seconds and finished in 89.45 seconds. The difference
+between the intervals does not establish an elapsed or instruction
+saving. I left out this shared state. Using it to decide equality would
+require proofs of context and lifetime isolation, including invalidation
+on withdrawal, and tests of the effects on resource limits.
+
+### Reducing expression lookups on full Mathlib
+
+At `ccfa0b7`, an instrumented run with eight workers counted
+8,008,478,620 indexer calls on loaded nodes after bulk loading and
+444,614,738 on other nodes. The public support-mask method separately
+read 678,731,275 loaded and 2,851,780 other nodes. These are calls
+in the source. The JIT can combine accesses.
+
+I tried three ways to remove calls.
+
+* **Binder.** In the short constant application loop, keep the reference
+  to the next forall node and forward a bound variable from the type
+  check into the substitution, still charging its traversal. A counting
+  run saw 156,925,913 argument checks, including 101,401,290 dependent
+  arguments and 50,055,037 opportunities to forward a variable. The
+  modified checker made 7,656,548,984 indexer calls on loaded nodes.
+* **Signature.** Add a worker-local decoded signature to the binder trial.
+  It matched by declaration object and arena epoch. The shapes included
+  a variable, a sort and a unary constant applied to a variable. The
+  counting run saw 33,995,481 checks in the last category.
+* **References.** Pass the node by reference through evaluation, inference
+  and support queries. The count for loaded nodes fell to 6,518,818,322
+  indexer calls and 78,127,541 separate support reads. Neither CPU nor
+  elapsed time improved consistently. I left out all three changes.
+
+I also tried shortening the lookup itself. **Inline** forced the
+existing block lookup into callers with a separate throw helper.
+**Fixed shift** specialized the lookup for blocks of 2^18 nodes,
+the reader's layout. **Overlay** added a contiguous copy of every
+loaded node and kept the original blocks. This diagnostic did not
+support cutting the prefix on rollback. **Compact** copied whole
+blocks only, dropped the original references and restored blocks on
+a cut. **Final** checks reported heap headroom before copying and
+restores only the blocks a cut retains.
+
+Each row compares concurrent Release builds on the same input,
+each with eight workers, with a shared 16 GiB limit and no swap.
+I exchanged even and odd CPUs for the second row of each pair.
+Binder, Inline and Fixed shift used CPUs 0–15, the others 16–31.
+Some trials overlapped on disjoint CPUs. Load is the one-minute
+average at launch. CPU includes system time. Each run includes
+loading and accepted all 714,712 declarations with all 24 built-ins.
+
+| Trial | Load | CPU s | Elapsed s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Binder | 42.43 | 465.86 → 474.56 | 97.87 → 97.93 | 5,037,852 → 4,985,636 | 438.16 → 438.03 |
+| Binder | 53.56 | 534.14 → 521.88 | 111.44 → 110.52 | 5,039,088 → 5,034,668 | 438.30 → 437.83 |
+| Signature | 54.96 | 504.00 → 505.42 | 104.44 → 105.54 | 4,969,764 → 5,055,120 | 438.17 → 437.85 |
+| Signature | 62.63 | 509.61 → 514.67 | 110.79 → 109.44 | 5,004,656 → 5,038,432 | 437.99 → 438.09 |
+| References | 69.13 | 472.25 → 475.78 | 106.46 → 104.37 | 4,989,732 → 5,020,184 | 437.92 → 438.09 |
+| References | 62.57 | 465.37 → 451.80 | 94.03 → 95.02 | 4,975,256 → 4,977,236 | 438.31 → 438.02 |
+| Inline | 64.95 | 530.19 → 533.09 | 109.37 → 112.52 | 4,964,116 → 4,989,596 | 437.95 → 438.02 |
+| Inline | 84.00 | 519.55 → 501.93 | 103.65 → 101.10 | 5,017,088 → 4,982,448 | 438.12 → 438.07 |
+| Fixed shift | 48.29 | 525.60 → 522.85 | 112.60 → 110.55 | 4,970,244 → 5,046,520 | 437.90 → 438.05 |
+| Fixed shift | 78.12 | 519.71 → 502.50 | 102.26 → 97.80 | 4,989,836 → 5,032,508 | 438.39 → 438.28 |
+| Overlay | 84.16 | 512.23 → 487.32 | 106.33 → 105.35 | 4,950,896 → 7,046,008 | 438.21 → 437.84 |
+| Overlay | 91.45 | 512.21 → 489.74 | 112.46 → 112.23 | 4,971,224 → 7,073,560 | 438.03 → 437.85 |
+| Compact | 43.79 | 458.25 → 428.77 | 101.09 → 93.09 | 4,989,432 → 6,359,456 | 437.89 → 438.06 |
+| Compact | 56.05 | 484.12 → 448.39 | 111.00 → 107.44 | 4,952,048 → 6,271,144 | 437.73 → 437.94 |
+| Final | 48.45 | 423.04 → 420.41 | 82.35 → 81.27 | 5,030,640 → 6,401,448 | 438.50 → 438.27 |
+| Final | 44.58 | 476.72 → 442.41 | 89.04 → 86.37 | 5,022,944 → 6,366,488 | 438.03 → 438.28 |
+| Final repeat | 43.63 | 492.06 → 429.17 | 108.14 → 102.64 | 5,006,144 → 6,382,596 | 438.24 → 438.15 |
+| Final repeat | 52.60 | 412.34 → 388.14 | 91.75 → 91.05 | 4,991,688 → 6,373,480 | 438.26 → 438.25 |
+
+I kept the final layout. Median paired reductions across the four
+final comparisons were 6.5% CPU and 2.2% elapsed. The individual CPU
+reductions ranged from 0.6% to 12.8%. Peak RSS rose by about 1.3 GiB
+during the run. The complete blocks briefly exist in two copies during
+the copy. The original arrays become collectible before checking.
+The layout keeps the original blocks for budgeted loads.
+
+I compared x64 full-optimization JIT listings with tiering disabled
+on Init Prelude. At the first lookup in `ValueChecker.Eval`, from the
+load of the arena reference up to the read of the tag, the old path
+takes 28 instructions including the call and return. The contiguous
+path takes seven. The generated body of `InferApp` grew from 4,795
+bytes to 5,331, compared with 6,202 for forced inlining of ordinary
+block indexing. These are counts from specific listings. They cannot
+establish a total instruction saving or an Arena rank. Hardware
+counters were unavailable.
+
+The three Linux Release builds each passed 1,889 tests. In a separate
+build I left the contiguous array attached across rollback. The four
+cases that cut it caught a discarded id still resolving. The case at
+its end continued to pass. On the default profile I verified all 278
+input hashes at Arena revision `f4fb1316` and replayed them under a
+16 GiB limit without swap. All exit codes and declaration, recursor
+and built-in counts matched, including the 30 corner cases and all
+eight libraries.
+
+### How many environments does each open term need?
+
+At `5bbade2` I counted lookups on full Mathlib with eight workers.
+The growable table stores every exact triple of expression id,
+environment id and universe substitution id. The direct-mapped
+table holds one candidate for an expression and substitution. A
+candidate with a different environment requires an agreement check
+on the variables used in that expression. Inference also checks
+declaration visibility and universe parameters before reuse.
+
+| Operation | Lookups | Exact hits | Exact hits also in the direct slot | Writes | New triples |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Evaluation | 367,421,829 | 94,520,431 | 85,407,398 | 209,766,796 | 209,766,796 |
+| Checked inference | 235,910,890 | 36,189,596 | 35,439,516 | 55,147,232 | 55,115,740 |
+
+A second counting run grouped triples by expression and substitution
+in each store, clearing both indices on session reset and scratch
+compaction. I estimated the cost of searching a list of environments
+in reverse insertion order, with no collisions between groups. A hit
+costs one inspection for the matching entry plus one for each newer
+entry. A miss inspects the entire list. Updates keep the old position.
+
+| Operation | Groups | With only one environment | Reads with no group yet | List entries inspected on reads |
+| --- | ---: | ---: | ---: | ---: |
+| Evaluation | 100,553,770 | 76,998,944 | 100,554,543 | 8,046,027,995 |
+| Checked inference | 51,585,921 | 49,719,849 | 176,663,561 | 84,443,221 |
+
+The long lists make a linear search particularly costly for evaluation.
+I tried storing the latest result in a growable table indexed by the
+group. As soon as a second environment appeared, I also stored both
+results and all subsequent writes in a table indexed by the full triple.
+The second table is consulted only for a group with several environments
+when the latest environment differs. I tested each operation separately.
+
+For inference I also tried a single table. The first entry for a group
+is found by hashing the pair. Additional environments use a second
+probe sequence starting from the hash of the triple. The first entry
+provides the candidate for the agreement check after an exact miss.
+Rehashing can change which environment is first. All three trials
+kept the support, visibility and universe checks.
+
+Each pair ran concurrently on full Mathlib with eight workers per
+process, a shared 16 GiB limit and no swap. I exchanged even and odd
+CPUs on the second run. Inference trials used CPUs 16–31 and evaluation
+used 0–15. Some trials overlapped on disjoint CPUs.
+
+| Trial | Load | CPU s | Elapsed s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Inference, two tables | 40.95 | 412.97 → 393.70 | 93.21 → 92.24 | 6,379,844 → 6,306,272 | 438.29 → 436.87 |
+| Inference, two tables | 61.82 | 445.38 → 464.67 | 100.89 → 100.06 | 6,431,888 → 6,372,844 | 438.27 → 436.91 |
+| Evaluation, two tables | 48.26 | 504.70 → 506.29 | 107.42 → 108.07 | 6,365,528 → 6,375,600 | 438.13 → 438.23 |
+| Evaluation, two tables | 64.50 | 486.96 → 478.96 | 100.60 → 96.93 | 6,412,904 → 6,367,496 | 438.14 → 438.20 |
+| Inference, one table | 59.82 | 444.88 → 445.49 | 97.47 → 96.54 | 6,359,592 → 6,363,044 | 438.02 → 437.44 |
+| Inference, one table | 54.65 | 366.68 → 362.18 | 81.57 → 82.31 | 6,430,912 → 6,439,120 | 438.05 → 437.24 |
+
+Every run accepted all 714,712 declarations and matched the archived
+verdict counts. Using two tables for inference cut steps by about
+0.3%. For every design the CPU difference changed sign when the
+CPUs were exchanged. I dropped all three. Hardware instruction
+counts were unavailable.
+
+### Do comparisons converge on the same pair during reduction?
+
+I recorded unordered pairs of value ids in each store on full Mathlib
+with eight workers. The diagnostic ran after the existing equality
+cache checks, after a change during cheap weak-head reduction and
+after an unfolding step in ordinary lazy delta reduction. I excluded
+the delta steps comparing projection targets. Equal fields need not
+come from equal records. I also excluded direct and scratch checks.
+
+A successful comparison with no absent declaration read recorded
+its initial and intermediate pairs until session reset or scratch
+compaction. A later visit only measured work. The checker still
+ran the comparison. I counted the rest of the comparison after
+its first match, including nested calls once, for successful checks
+with no absent read.
+
+| First match in the later comparison | Matches | Remaining steps | Ordinary application misses | Reverse application misses |
+| --- | ---: | ---: | ---: | ---: |
+| Entry | 232,478 | 963,738 | 97,067 | 1,435 |
+| Cheap weak-head reduction | 27,762 | 111,599 | 4,193 | 29 |
+| Lazy delta reduction | 568,429 | 1,549,163 | 26,993 | 1,551 |
+
+These intervals covered 2,624,500 of 438,293,218 steps (0.60%) and
+128,253 of 171,684,619 ordinary application misses (0.075%). There
+were no false predictions in this run. I left out the extra tables.
+The coverage was small even before paying for the lookups or proving
+that an intermediate pair could safely supply an equality verdict.
+
+### Where can the checker avoid a lookup?
+
+At `c8a9757` I ran three diagnostics on full Mathlib with eight
+workers. All three made predictions and let the original checker
+compute every answer.
+
+**Partial applications.** When the checker walks an application
+toward its head, it can reuse the checked type of a prefix. I kept
+an exact set of expression ids passed to the open checked-type cache
+for insertion, clearing it on every store reset and compaction.
+
+| Prefix probes | Lookups | Hits |
+| --- | ---: | ---: |
+| Checking, id absent from the set | 123,841,515 | 0 |
+| Checking, id present | 673,347 | 460,527 |
+| Inference without checking | 1,073,226 | 331 |
+
+I tried a bitset in front of just the first two cases. Each worker
+used one 64-bit word per slot in its open inference support table,
+64 KiB in the main store. Insertion sets the bit for the low bits of
+the expression id. The store clears the bits together on reset or
+compaction. Collisions only send extra requests to the usual cache,
+which still checks the expression, substitution, environment,
+visibility and universe parameters. The walk still stops at a closed
+prefix with no universe substitution.
+
+**Nested applications.** In the same run I counted incoming child
+edges in the contiguous loaded expression array. I looked at ordinary
+evaluation of a constant-headed application as an argument to another
+constant-headed application on the stack path. I required one edge
+to the child and one to each intervening partial application, equal
+narrow variable masks for child and parent, and the same flag for
+universe parameters. Of 30,301,138 such child lookups, 29,727,027
+missed. That still leaves 574,111 hits. Counting edges misses other
+entry points such as a separate request from inference or a use in
+the final partial block. I kept memoization at these children.
+
+**Complex result types.** On the short constant path in `InferApp`,
+10,066,294 result expressions were constant applications with at
+least one argument other than a variable, constant or sort.
+Instantiating these results accounted for 213,272,668 of 391,196,974
+calls to `EvalRev` and 47,669,342 of 83,646,461 reverse application
+misses. I tried the earlier reverse evaluation cache only at the
+root of these results. Each store keyed entries by epoch, expression,
+effective universe substitution and every variable in the narrow
+support mask, with no references to the caller's stack buffer.
+
+Of 10,045,055 eligible lookups, 3,508,212 predicted a value. All
+matched the eventual id. Together they covered 56,485,354 calls and
+13,180,467 reverse application misses. These are counts inside the
+original evaluations. A hit also omits any entries that the original
+evaluation would have added to other caches.
+
+I timed both the partial application filter and the result cache
+against the same Release build. Each pair ran concurrently under
+a shared 16 GiB limit without swap, with eight CPUs per process.
+The result cache started on CPUs 16–31 and the filter on 0–15.
+I switched even and odd CPUs in the second pair, then exchanged
+the two CPU sets for a repeat of each experiment. The experiments
+overlapped. CPU seconds include user and system time.
+
+| Trial | Load | CPU s | Elapsed s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Result | 44.83 | 417.80 → 412.99 | 106.78 → 106.50 | 6,460,208 → 6,420,236 | 437.88 → 438.11 |
+| Result | 86.57 | 431.96 → 407.53 | 93.76 → 96.45 | 6,371,760 → 6,354,160 | 437.98 → 438.09 |
+| Result repeat | 52.49 | 433.52 → 428.95 | 86.85 → 87.00 | 6,368,372 → 6,355,332 | 438.28 → 438.25 |
+| Result repeat | 60.10 | 442.72 → 454.09 | 88.81 → 89.86 | 6,386,580 → 6,423,840 | 438.31 → 438.15 |
+| Filter | 49.65 | 429.46 → 425.77 | 89.06 → 88.65 | 6,338,300 → 6,398,604 | 438.10 → 438.22 |
+| Filter | 82.18 | 438.77 → 418.83 | 88.81 → 85.58 | 6,361,004 → 6,436,224 | 438.18 → 438.12 |
+| Filter repeat | 52.49 | 430.70 → 403.26 | 97.10 → 91.37 | 6,378,256 → 6,363,304 | 438.16 → 438.11 |
+| Filter repeat | 61.14 | 406.82 → 410.56 | 94.20 → 95.56 | 6,378,804 → 6,446,176 | 438.08 → 438.25 |
+
+The result cache took longer in three pairs. The filter finished
+sooner in three pairs. For each trial, both CPU and elapsed time
+increased in the last pair. I left both changes out. All 19 full
+runs, including the three diagnostics, accepted the file and
+matched the archived counts. Hardware instruction counters were
+unavailable.
+
+### Do gaps between bound variables hide repeated checks?
+
+For example, the same function applied to variables 1 and 7 can
+be applied instead to variables 0 and 3 in a different context.
+The indices no longer differ by a uniform shift. I tested how
+often this generalization helped predict the result of a checked
+inference cache miss on an open application without universe
+substitution. Direct and scratch calls were excluded.
+
+Within each checker session I assigned one template id to all
+bound variables and used the original expression id for a closed
+subtree. For open constant applications with narrow support, I
+interned the pair of child templates and the positions of each
+child's variables in the parent's ordered set of variables. This
+preserves argument order and repeated occurrences. The diagnostic
+matched the template and the exact list of captured value ids,
+checking the earlier entry's visibility and universe requirements.
+It recorded the latest eligible result with no absent read.
+
+Of 45,570,204 candidate misses, 32,175,031 qualified. The diagnostic
+visited 140,971,516 distinct expression ids summed over sessions
+and looked up 120,524,324 captures. I classified predictions by the
+latest matching entry and counted nested work only at the outermost
+prediction. Every predicted type id matched the result in this run.
+
+| Relationship to earlier expression | Predictions | Outermost | Steps | Ordinary misses | Reverse misses |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Same expression id | 194,771 | 144,678 | 235,644 | 19,253 | 132,850 |
+| Different id, same spacing | 13,654,058 | 6,011,919 | 19,040,921 | 2,452,565 | 19,562,296 |
+| Different spacing | 103,655 | 64,883 | 352,573 | 50,326 | 222,775 |
+
+The last row covered 0.08% of 438,012,234 steps. This classification
+does not rule out an older match with the same spacing. I left out
+the more general index.
+
+### Comparing function types during application checking
+
+At `df626ba` I counted arguments on the short constant path in
+`InferApp` on full Mathlib. For a syntactic forall in the expected
+domain there were 3,567,492 lambda arguments and 3,541,085 other
+arguments. After inferring the argument's type, matching and checking
+it cost 20,740,030 steps for the lambdas and 5,907,773 for the rest.
+The file used 438,087,341 steps.
+
+I tested a structural comparison after the normal match failed.
+The trial still inferred and cached the checked type of each argument.
+Given a function type on each side, it matched the actual domain
+against the expected domain expression, then opened both bodies with
+the same local. The expected side used the earlier arguments extended
+with that local. The trial used the ordinary path if the match failed
+or the existing argument buffer size would have been exceeded.
+
+A counting build ran the comparison and then always evaluated the
+expected type and ran the original check. The comparison can populate
+caches used by that check, so the steps in the final column do not
+predict a saving.
+
+| Argument | Prediction | Calls | Steps in probe | Steps in subsequent check |
+| --- | --- | ---: | ---: | ---: |
+| Lambda | Match | 847,458 | 427,834 | 375,449 |
+| Lambda | Inconclusive | 1,047,578 | 754,822 | 19,143,704 |
+| Other | Match | 2,090,620 | 83,174 | 182,978 |
+| Other | Inconclusive | 395,792 | 14,925 | 5,637,399 |
+
+I ran two simultaneous pairs of uninstrumented Release builds with
+eight CPUs each and a shared 16 GiB limit without swap. I exchanged
+even and odd CPUs within 0–15 in the second pair. Other diagnostics
+ran on disjoint CPUs.
+
+| Load | CPU s | Elapsed s | Peak RSS KiB | Steps, millions |
+| ---: | ---: | ---: | ---: | ---: |
+| 30.47 | 441.26 → 390.94 | 87.50 → 80.01 | 6,423,324 → 6,325,156 | 438.54 → 437.64 |
+| 34.04 | 413.09 → 429.54 | 83.76 → 84.65 | 6,411,256 → 6,382,184 | 438.29 → 437.81 |
+
+The timing reversed with placement. Steps fell by less than 0.3% in
+both pairs. I left out the extra comparison.
+
+A separate diagnostic split the work of `IsDefEqForall` across all
+callers. It counted work in nested function-type comparisons in the
+phase of the outermost call. The last four rows concern the results
+after opening the binders. They distinguish identical ids, applications
+with the same head value, applications with different heads and other
+pairs. The numbers cover completed phases only. An abandoned comparison
+can interrupt a phase.
+
+| Phase | Occurrences | Steps | Ordinary application misses |
+| --- | ---: | ---: | ---: |
+| Compare domains | 4,857,018 | 6,634,894 | 2,834,955 |
+| Instantiate a type inferred from a lambda closure | 2,109,453 | 2,009,880 | 94,312 |
+| Other instantiations | 7,494,803 | 1,786,424 | 15,756,670 |
+| Identical results | 1,714,859 | 0 | 0 |
+| Applications with the same head | 889,048 | 39,942,537 | 17,346,581 |
+| Applications with different heads | 82,784 | 4,646,470 | 2,022,690 |
+| Other results | 84,093 | 960,748 | 402,696 |
+
+Comparing different applications of the same head took 71% of
+the 55,980,953 steps in these phases. Even an exact match on
+every binder domain would leave these comparisons to do.
+
+### What happens to early comparisons of projection arguments?
+
+I measured the outermost calls that start an early argument comparison.
+A nested call runs under its parent's allowance and its work is included
+there. I grouped the heads by syntax, leaving the checking path unchanged.
+The projection group consists of definitions whose body under its leading
+lambdas selects a field of one of the bound variables, with at least as
+many arguments as lambdas. The table gives one full Mathlib run with
+eight workers. It covers all early argument comparisons, including
+those outside function-type comparison.
+
+| Result | Heads | Calls | Steps | Ordinary application misses |
+| --- | --- | ---: | ---: | ---: |
+| Equal | Projection definitions | 2,573,919 | 60,014,352 | 30,467,574 |
+| Equal | Other | 1,436,547 | 31,706,877 | 21,595,473 |
+| Finished without establishing equality | Projection definitions | 106,108 | 12,154,020 | 3,479,230 |
+| Finished without establishing equality | Other | 35,479 | 2,223,654 | 478,212 |
+| Abandoned | Projection definitions | 106 | 13,159,696 | 415,477 |
+| Abandoned | Other | 15 | 1,726,462 | 45,155 |
+
+The 121 abandoned comparisons accounted for 14,886,158 steps but
+only 460,632 ordinary misses out of 171,702,615. I checked whether
+the classic closed Boolean machine was responsible. Its calls took
+56,029,109 steps overall and zero in the abandoned comparisons.
+The syntax test also selects many successful comparisons, so I left
+the early comparison and its allowance unchanged.
+
+All nine runs in these two experiments accepted Mathlib and matched
+the archived counts. Hardware instruction counts were unavailable.
+
+### Full Mathlib against the Arena submission
+
+I compared the submitted revision `79909545` with `df626ba` on the
+export with the SHA-256 recorded above. I verified the hash against
+[Arena results](https://arena.lean-lang.org/results.json) at
+`f4fb1316`. Both builds used Release publish with SDK 11.0.100 and
+ran through `dotnet diesis.dll --check-export FILE --jobs 8`.
+Each process had a separate 16 GiB memory limit with swap disabled.
+
+I ran two simultaneous pairs at a time, one per NUMA node, then
+swapped even and odd physical CPUs on each node. The submitted
+build started on even CPUs within 0–15 and odd CPUs within 16–31.
+Figures run from submitted to current. CPU time is user plus system
+time. The reader interval is included in elapsed time.
+
+| CPUs | Load | Elapsed s | CPU s | Reader s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0–15 | 33.44 | 97.53 → 93.61 | 570.58 → 468.70 | 16.1 → 21.0 | 5,243,588 → 6,394,068 | 515.22 → 438.39 |
+| 16–31 | 33.44 | 92.62 → 89.40 | 529.20 → 445.10 | 16.5 → 20.5 | 5,467,368 → 6,457,636 | 515.37 → 438.16 |
+| 0–15 swapped | 45.96 | 94.44 → 94.02 | 533.33 → 461.74 | 16.7 → 21.4 | 5,384,372 → 6,383,420 | 515.42 → 438.17 |
+| 16–31 swapped | 46.82 | 95.46 → 93.83 | 523.73 → 458.62 | 16.4 → 21.2 | 5,116,248 → 6,414,752 | 515.50 → 438.02 |
+
+All eight runs accepted the file and matched the official declaration,
+recursor and built-in counts. The median of the four paired reductions
+was 2.6% for elapsed time and 14.7% for CPU time. Subtracting the
+reported reading interval from each elapsed time gives a median paired
+reduction of 8.8% for the rest of the command. Retired instruction
+counts were unavailable. Neither time ratio establishes an Arena score.
+
+### Checking application prefixes in one pass
+
+I compared Release builds against `5c72558` on full Mathlib. In
+`InferApp`, the checker follows an application back to its head or a
+prefix whose type it already knows. The trial collected the arguments
+during this walk, keeping the existing fallback for more than 32.
+It also used the bit filter described in [design §3](design.md#3-the-checker)
+to skip known misses in the open checked-type tables.
+
+A diagnostic still ran every lookup. The filter ruled out 121,676,984
+of 125,577,354 probes without dropping any of the 461,180 hits.
+It also compared the collected arguments and stopping point against
+the old second walk. All 183,027,045 arguments in 52,411,020 short
+applications agreed.
+
+I inspected the x64 JIT output on Init Prelude with tiering disabled.
+For an open expression in the contiguous array, inline support and
+an empty first bucket in both tables, I counted 145 instructions in
+`TryLookupCachedInfer` from entry to return on a checked miss. The
+clear-bit path in the trial's caller took 16 instructions from the
+mode test to the jump over the lookup. This comparison excludes
+insertion, clearing the bitset, and the rest of the caller. Hardware
+instruction counters were unavailable.
+
+I also tried three independent changes.
+
+* **Early comparison** tried the usual forward argument comparison
+  on applications of the same inductive at identical levels and arity.
+  A failure went through ordinary conversion again.
+* **Direct comparison** also required the existing test that the
+  application cannot be a proof. It recorded both applications as
+  already reduced in the core reduction cache when no declaration
+  read was absent. It went directly to the ordinary application
+  comparison and its fallbacks, avoiding a repeat after failure.
+* **Deferred support** read the variable mask for open evaluation
+  and checked inference only when the second table produced a
+  candidate in a different environment.
+
+In a diagnostic on the original conversion path, 6,868,270 pairs
+of applications of the same inductive reached argument comparison
+unchanged. Between the shared-head test and comparison the checker
+spent 16,273,516 steps and made 36,874,674 constant lookups. Of these
+pairs 6,062,746 passed argument comparison and 805,401 failed it.
+The rest did not return normally from that comparison.
+
+Each pair ran concurrently with eight physical cores per process
+under a shared 16 GiB limit without swap. The second run exchanged
+even and odd CPUs. Early and direct comparison and the final
+prefix build used CPUs 0–15. The first prefix trial and deferred
+support used 16–31. Other experiments, tests and builds overlapped
+on this shared host. CPU is user plus system time.
+
+| Trial | Load | CPU s | Elapsed s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Early comparison | 56.46 | 454.05 → 418.63 | 90.04 → 85.20 | 6,391,136 → 6,480,464 | 438.15 → 433.50 |
+| Early comparison | 49.38 | 458.65 → 491.31 | 92.98 → 94.63 | 6,358,152 → 6,383,232 | 438.16 → 433.55 |
+| Direct comparison | 41.68 | 470.01 → 450.51 | 94.59 → 92.33 | 6,401,984 → 6,481,220 | 438.39 → 422.36 |
+| Direct comparison | 62.59 | 468.57 → 480.43 | 100.68 → 103.71 | 6,343,284 → 6,432,224 | 438.15 → 422.15 |
+| Deferred support | 47.88 | 397.52 → 428.07 | 99.13 → 88.38 | 6,363,620 → 6,329,484 | 438.26 → 438.08 |
+| Deferred support | 44.26 | 466.99 → 439.24 | 107.47 → 108.26 | 6,418,912 → 6,426,324 | 438.21 → 437.98 |
+| One pass | 49.94 | 467.97 → 446.32 | 95.36 → 93.24 | 6,384,428 → 6,359,436 | 438.02 → 437.98 |
+| One pass | 53.50 | 450.86 → 434.88 | 99.02 → 98.29 | 6,340,208 → 6,369,184 | 438.14 → 438.08 |
+| One pass, final | 67.38 | 480.52 → 437.49 | 101.08 → 92.44 | 6,411,472 → 6,375,676 | 438.24 → 438.12 |
+| One pass, final | 52.37 | 433.63 → 438.14 | 86.72 → 86.41 | 6,388,380 → 6,341,248 | 438.42 → 438.32 |
+
+Median paired reductions for the two one-pass builds together were
+4.1% in CPU time and 1.5% in elapsed time.
+Elapsed time fell in all four pairs. CPU time rose by 1.0% in the last
+pair. I kept the single walk and filter because they remove the
+second traversal on short applications and avoid almost all prefix
+probes. I left out the other changes. Their timing differences changed
+sign when I swapped CPUs, even though direct comparison saved about
+16 million checker steps in both pairs.
+
+All three Linux profiles built with zero warnings and passed 1,895
+tests apiece. The first runs on 4.36.0 and 4.37.0 placed the binaries
+outside their checkout, so five tests could not locate the measurement
+script. The same test assemblies passed under their checkout. A fault
+build omitted the filter insertion and collected the last argument in
+place of earlier ones. Both filter tests and all four argument order
+cases caught these faults. The suppression check passed.
+
+On the default profile I verified all 278 input hashes at Arena
+revision `f4fb1316` and replayed them with eight workers and a 16 GiB
+limit without swap. All exit codes and declaration, built-in and
+recursor counts matched. This includes 150 required acceptances,
+98 required rejections and 30 corner cases. The separate full Mathlib
+replay took 82.28 seconds and peaked at 6,374,680 KiB RSS.
+
+### Evaluator dispatch and a software instruction count
+
+On full Mathlib at `b3f4273`, a diagnostic counted 336,149,227 visits
+to application nodes in `Eval`, 336,874,872 in `EvalCompound` (including
+let bodies) and 207,735,082 in `EvalArg`. Passing a node by reference
+through all three paths could remove about 881 million repeated source
+reads. The JIT can already combine some of these reads. Of 336,874,872
+application evaluations, 171,485,727 missed the cache.
+
+I compared four experiments against that build on the same file. Each
+row gives two pairs, swapping even and odd physical CPUs between pairs.
+The two processes used eight workers apiece and shared a 16 GiB limit
+without swap. Other jobs ran on this host, including instrumentation on
+sibling threads during the second direct pair. All 16 timed runs and the
+diagnostic accepted Mathlib with the expected counts.
+
+| Change | CPUs | CPU s, pair 1 | CPU s, pair 2 | Elapsed s, pair 1 | Elapsed s, pair 2 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Pass application nodes directly | 0–15 | 437.80 → 446.87 | 475.87 → 475.58 | 89.24 → 93.15 | 96.50 → 97.36 |
+| Combine cache handling for applications, projections and foralls | 16–31 | 433.93 → 425.95 | 423.12 → 426.52 | 102.03 → 98.65 | 94.72 → 94.63 |
+| Also share the dispatch for nonvariables | 0–15 | 452.33 → 449.03 | 454.64 → 463.80 | 94.25 → 92.80 | 93.76 → 96.66 |
+| Inline variable cases in reverse evaluation and matching | 16–31 | 468.83 → 463.57 | 421.88 → 430.91 | 107.29 → 104.71 | 97.77 → 98.28 |
+
+**Correction.** The JIT fell back to minimal optimization in a reproduction
+of this Cachegrind setup. Disregard the table below for performance
+decisions. See [the corrected measurements](#checking-the-jit-under-cachegrind).
+
+I also counted guest instructions with Cachegrind 3.26.0 on the first
+855,711 lines of the same export (10,000 declarations). A temporary
+driver ran `CheckExport.Run` twice with one worker, collecting garbage in
+between. I disabled tiering and enabled instrumentation only around the
+second call, including its reader. Ten attempts with the default
+generated-code tracking aborted before measurement. Six native control
+checks passed. With `--smc-check=all`, both passes matched the native
+verdict and counts for every build below.
+
+| Build | Guest instructions, billions |
+| --- | ---: |
+| Submission `79909545` | 9.496 |
+| Direct record reader `3dbb398` | 9.244 |
+| Before the prefix filter `5c72558` | 9.346 |
+| With the filter `b3f4273` | 9.073 |
+| Pass nodes directly | 8.880 |
+| Combine cache handling | 8.844 |
+| Also share dispatch | 8.872 |
+| Inline variable cases | 9.065 |
+| Direct inductive argument comparison from the preceding experiment | 9.031 |
+
+The submission, direct record reader and filter figures are means of
+two runs each. Within each pair the counts differed by less than 0.01%.
+The other builds ran once each. Combining cache handling saved 2.5% on
+this sample. I left the experiments out because CPU results on full
+Mathlib were mixed and the sample was a poor predictor of whole-file
+savings. For example, from the submission to the direct record reader
+the sample saved 2.7%. The earlier full-file hardware counts above
+fell from 1,347.76 billion to a mean of 1,134.05 billion, a 15.9%
+reduction. The prefix also misses much of the change in checker work.
+It went from 1.59 to 1.56 million steps between the submission and
+`b3f4273`, compared with roughly 515 to 438 million on the full file.
+
+### Full Mathlib after the prefix change
+
+I repeated the [submission comparison](#full-mathlib-against-the-arena-submission)
+with `79909545` and `b3f4273`. I verified the input hash and the submitted
+commit against Arena revision `f4fb1316`. Both builds used Release
+publish with SDK 11.0.100, eight workers and a separate 16 GiB memory
+limit per process with swap disabled. Figures run from submission to
+candidate. Each pair started together. On each node I exchanged cores
+for the second pair. The first four pairs overlapped software profiling
+on sibling threads. I repeated the comparison on CPUs 16–31 without
+that overlap. Other workloads remained active throughout.
+
+| CPUs | Load | Elapsed s | CPU s | Reader s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0–15 | 48.54 | 133.20 → 123.70 | 623.65 → 526.33 | 24.7 → 30.6 | 5,386,540 → 6,360,292 | 514.85 → 437.97 |
+| 16–31 | 48.54 | 141.58 → 136.60 | 613.05 → 519.24 | 24.0 → 28.1 | 5,389,872 → 6,328,376 | 514.62 → 438.08 |
+| 0–15 swapped | 101.85 | 117.73 → 113.28 | 589.57 → 498.41 | 23.3 → 27.0 | 5,249,888 → 6,385,700 | 515.15 → 438.00 |
+| 16–31 swapped | 101.78 | 120.89 → 112.99 | 579.77 → 486.24 | 21.0 → 26.2 | 5,450,208 → 6,389,964 | 514.98 → 437.77 |
+| 16–31 repeat | 83.91 | 96.49 → 96.35 | 518.30 → 424.82 | 20.1 → 26.0 | 5,297,128 → 6,408,724 | 515.28 → 438.23 |
+| 16–31 repeat swapped | 59.82 | 102.70 → 93.81 | 541.40 → 437.58 | 16.9 → 22.3 | 5,544,248 → 6,395,876 | 514.97 → 438.02 |
+
+All 12 runs accepted Mathlib and matched the official declaration,
+recursor and built-in counts. The median paired reduction was 5.2%
+for elapsed time and 15.9% for CPU time. The reader took 24.3% longer.
+The rest of the command finished 10.9% sooner. Peak RSS rose by 17.7%.
+The last two pairs alone saved 4.4% elapsed and 18.6% CPU.
+
+At that Arena revision Diesis placed 13th with 1,329.83 billion retired
+instructions. To move past `kefir` at 980.85 billion would take over a 26.24%
+reduction. If instruction count fell in proportion to CPU time, the
+candidate would use about 1,119 billion and remain 13th. Scaling by
+elapsed time gives 1,261 billion and the same place. These are scenarios.
+Hardware counters were unavailable for this comparison.
+
+### Counting work in Diesis and Leck on the same export
+
+Leck placed third at Arena revision `f4fb1316` with 307.91 billion
+instructions, close to the leader's 292.59 billion. I added temporary
+per-worker counters to the Arena's Leck revision `0912109` and to the
+Diesis code at `b3f4273`. Both ran the full Mathlib export locally on
+eight workers. Leck normally uses four on the Arena. The following
+figures are millions of events in the main value engines.
+
+| Event | Leck | Diesis | Diesis / Leck |
+| --- | ---: | ---: | ---: |
+| Requests to intern an application spine | 213.40 | 256.63 | 1.20 |
+| New application values | 114.22 | 119.76 | 1.05 |
+| Arguments stored in those applications | 450.57 | 472.73 | 1.05 |
+| New values of all kinds | 186.81 | 215.93 | 1.16 |
+| Environment pushes | 410.85 | 203.24 | 0.49 |
+| Checked application inferences | 28.79 | 52.13 | 1.81 |
+| Arguments in checked application inferences | 125.18 | 181.80 | 1.45 |
+| Arguments in application inferences without checking | 46.12 | 27.20 | 0.59 |
+| Entries into the comparison body | 32.98 | 47.39 | 1.44 |
+| Full weak-head reduction calls | 11.99 | 97.01 | 8.09 |
+| Weak-head calls leaving definitions folded | 104.73 | 190.50 | 1.82 |
+
+For applications I counted `reg` and the flat spine probes in
+`MkApp1`, `MkApp2` and `MkAppFlat`. Leck counts the full argument
+vector at `infer_app`. Diesis counts the suffix after any cached
+prefix in `InferApp` and includes `TypeOfCore` applications in the
+unchecked row. Comparisons count `compare` and `IsDefEqBody`. The
+engines have different boundaries for admission, the separate machines
+for scalar computations and the work within a call. These counts
+cannot assign instructions to methods. They do show that a fourfold
+difference in the number of newly built applications cannot explain
+the score gap.
+
+In a second Leck run with four workers, 46.72 million of 72.87 million
+calls to `check` on applications found a verified type. For 37.76
+million the type id already equalled the expected id. Leck preserves
+let values and beta arguments through this check.
+
+I measured a related opportunity in Diesis without making any checking
+decision from it. The short constant application path checked 77.08
+million arguments that were themselves applications. Of those, 41.97
+million also needed a value for substitution. In a temporary table
+cleared with each store, 32.26 million repeated a previous value and
+inferred type. Only 3.65 million of the repeats entered checked
+application inference again. Counting the work under the outermost
+matching arguments through the domain comparison, before evaluating
+the argument for substitution, gave 41.17 million of 438.14 million
+steps and 13.17 million of 256.86 million application probes.
+
+Another 1,200 repeats of a value had a different inferred type id.
+Even agreement on both ids would be insufficient evidence that the
+argument was checked. Evaluation can erase an ill-typed argument of
+a constant function or a let. A checked-type cache keyed by values
+would need a representation that preserves these obligations.
+
+### Avoiding weak-head reduction on values already in normal form
+
+The largest apparent discrepancy in the table came from asking for
+weak-head normal forms. A separate Diesis run counted 97.14 million
+full calls. In 79.41 million the input was neither a constant, an
+application nor a projection. None of those calls changed the value.
+Of the remaining calls, 9.85 million missed the memo. The four-worker
+Leck run had 8.68 million full misses. For reduction with definitions
+folded, excluding everything except applications and projections left
+60.89 million misses in Diesis. Leck recorded 62.23 million misses.
+
+The value checker now returns immediately for kinds without a rule.
+Evaluation already handles beta and let reduction. Core reduction can
+act on applications and projections, and full reduction can also
+unfold a constant. The existing reduction loops still check the stack,
+fuel, cancellation and memory budget. A declaration whose type needs
+no steps to infer and recognize as a sort is charged one step so it
+also observes cancellation. The first prototype missed this case and
+failed the fork cancellation test on all three profiles.
+
+These local timings compare `b3f4273` with three separate prototypes on
+the full file. Each pair shared a 16 GiB memory limit without swap,
+used eight workers per build and exchanged CPU sets on the second run.
+All twelve runs matched the Arena verdict and counts. Other jobs ran
+on this host.
+
+| Prototype | CPU s, pair 1 | CPU s, pair 2 | Elapsed s, pair 1 | Elapsed s, pair 2 |
+| --- | ---: | ---: | ---: | ---: |
+| Filter exact open evaluation lookups by previous environments | 503.70 → 517.23 | 489.26 → 494.38 | 118.82 → 120.55 | 114.86 → 114.73 |
+| Also defer exact table insertion until the first conflict | 523.98 → 511.55 | 480.98 → 473.35 | 132.47 → 128.81 | 128.71 → 133.35 |
+| Skip trivial weak-head calls, before the cancellation fix | 433.73 → 418.21 | 401.32 → 386.93 | 98.02 → 87.82 | 81.43 → 82.79 |
+
+I left both table experiments out. The second complicates session
+accounting for a small CPU reduction and mixed elapsed results.
+The weak-head change saved 3.6% CPU in each pair and reduced steps
+from about 438 million to 413 million.
+
+### Checking the JIT under Cachegrind
+
+I repeated the [10,000-declaration experiment](#evaluator-dispatch-and-a-software-instruction-count)
+with `DOTNET_JitDisasm` enabled for `Eval`, `InferApp`, the expression
+indexer and `CountTraverse`. At Valgrind's default minimum guest
+address, the listings showed the JIT retrying all four with
+`MinOpts`. That reproduced the old result of 9.073 billion guest
+instructions for `b3f4273`.
+
+With `--aspace-minaddr=0x100000000` in addition to `--smc-check=all`,
+the final listings for `Eval` and `InferApp` showed `FullOpts` in
+every run. I kept tiering off and measured the second invocation
+of the checker in the same process, including the reader. Each row
+gives the mean of two runs. The largest difference within a pair was
+0.004%. All passes matched the reference verdict and counts.
+
+| Build | Guest instructions, billions | Change from submission |
+| --- | ---: | ---: |
+| Submission `79909545` | 5.2271 | — |
+| Before the weak-head change, `b3f4273` | 4.3538 | −16.71% |
+| Weak-head change including the cancellation fix | 4.3156 | −17.44% |
+| Separate experiment combining evaluation cache handling on `b3f4273` | 4.2590 | −18.52% |
+
+The weak-head change alone saved 0.88% on this sample. Combining
+cache handling saved 2.18% and remains an experiment. The sample uses
+one worker and omits startup and most of Mathlib. A full-file hardware
+measurement is still needed to compare with Arena scores.
+
+### Full Mathlib after the weak-head change
+
+I compared the corrected build with the submitted `79909545` using
+Release builds on SDK 11.0.100. Each pair started together on CPUs
+0–15, eight workers and a 16 GiB memory limit without swap per process.
+I exchanged CPU sets for the second pair. The first pair overlapped
+the rest of the Arena replay and profiling on sibling threads.
+Other workloads remained active. The input hash and all four reports
+matched Arena revision `f4fb1316`.
+
+| Pair | Elapsed s | CPU s | Reader s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First | 87.28 → 82.15 | 498.66 → 406.86 | 16.3 → 20.8 | 5,282,992 → 6,364,264 | 515.28 → 412.85 |
+| Swapped | 79.51 → 76.48 | 453.03 → 372.69 | 16.3 → 20.3 | 5,533,636 → 6,441,468 | 515.21 → 412.74 |
+
+The median paired reduction was 18.1% in CPU time and 4.8% in elapsed
+time. Peak RSS rose by 18.4%. Applying the CPU ratio to the submission
+gives a hypothetical 1,090 billion instructions. The elapsed ratio
+gives 1,265 billion. Both would place 13th on the board checked at
+00:50 UTC on 19 December 2026. Hardware counters were unavailable.
+
+The corrected build passed all 1,896 tests on each of the three Lean
+profiles. Disabling full reduction of projections in a test build
+caused the new applied-field test to fail. On all 278 Arena inputs
+the corrected build matched the published exit codes and counts,
+including 150 required accepts, 98 required rejections and 30 cases
+where the Arena permits either result.
+
+### Six experiments on application checking and lookups
+
+I tested six separate Release builds from `1a538bf` on SDK 11.0.100.
+The two prefix columns use the warm Cachegrind procedure above, including
+the reader. I checked the optimized JIT listings and both passes on each
+prefix. The 10,000-declaration prefix has 784,177 terms. The longer one
+ends at line 2,622,453 and has 2,438,940 terms.
+
+Each experiment in the last two columns ran once on full
+Mathlib using four workers, normal tiering and a 16 GiB memory limit
+without swap. CPU includes system time. The control row gives medians
+of three runs on CPUs 28–31. The experiments used CPUs 0–3 through
+20–23 in table order under varying load, so these times cannot
+isolate a change's effect.
+
+| Build | 10,000 declarations | 25,000 declarations | Full CPU s | Full elapsed s |
+| --- | ---: | ---: | ---: | ---: |
+| Control, guest instructions | 4,315,816,835 | 16,327,304,994 | 370.15 | 118.54 |
+| Use inline arrays for short application buffers | +0.20% | +0.20% | 341.87 | 114.86 |
+| Remember declared universe checks by level and parameter set | −1.35% | −0.63% | 383.22 | 123.78 |
+| Check application heads first and reuse constant and closed matches | −0.58% | −0.63% | 392.52 | 125.59 |
+| Intern environment pushes exactly | +0.28% | −0.30% | 429.30 | 137.66 |
+| Read a universe node in one checked lookup | −1.61% | −1.28% | 413.39 | 136.29 |
+| Inline expression block lookup, read level flags directly and reuse constant matches | −2.72% | −1.44% | 387.92 | 130.10 |
+
+The constant match alone saved 0.47% on the shorter prefix. A separate
+lookup for closed compound patterns cost 0.17%. Neither variant was
+timed on the full file. Exact interning reduced full-file steps from a
+median of 410.81 million to 410.18 million. Its instruction change
+switched sign between prefixes. The inline array experiment aimed to
+enable dynamic profiling on methods with loops and `stackalloc`. The
+prefix runs disabled tiering, so they measure only the buffer change.
+
+I repeated the last two experiments alongside the control and exchanged
+CPU sets for the second pair. The universe node runs used CPUs 8, 10–12
+and 13–16. The combined lookup runs used 20–23 and 19, 24, 26–27.
+Other jobs ran on this machine throughout.
+
+| Experiment | CPU s, first pair | CPU s, swapped | Elapsed s, first pair | Elapsed s, swapped |
+| --- | ---: | ---: | ---: | ---: |
+| Universe node | 387.97 → 366.99 | 342.69 → 371.59 | 124.17 → 122.27 | 115.64 → 118.19 |
+| Combined lookups | 359.12 → 342.25 | 349.34 → 324.26 | 115.03 → 109.35 | 112.42 → 105.81 |
+
+I kept the combined lookup change. Both pairs used less CPU (4.7%
+and 7.2%) and elapsed time (4.9% and 5.9%) for similar work. The
+universe node change alone reversed direction in the second pair.
+All six builds matched the published Mathlib counts and exit code.
+
+The expression indexer still checks the live count before accessing
+a block. The level flag lookup reads a node in place only in the
+main arena or in the shared part below the fork boundary. Other ids
+use the existing checked lookup. For a constant in an argument type,
+the matcher can reuse an evaluation only when the expression,
+effective universe substitution and session all match. A test build
+that always used the empty substitution accepted a proof of
+`P.{u} → Q` that applied a function of type `P.{0} → Q` to its premise.
+The new regression test caught that fault.
+
+A separate experiment combined evaluation cache handling, reuse of
+argument slots and faster pattern matching. It saved 3.28% and 3.37%
+on the two prefixes. Its single full run took 374.02 CPU seconds and
+119.79 seconds elapsed. I left it out. These experiments overlap,
+so their percentage changes cannot be added.
+
+### Inline arrays under tiered compilation
+
+With tiering on, the JIT listings for `InferApp`, `EvalNeutral`,
+`EvalAppMulti` and `EvalRevAppMulti` changed from immediate
+`FullOpts` to instrumented code followed by Tier 1 with synthesized
+profile data. On the 10,000-declaration sample, the first comparison
+gave 11.064 billion guest instructions for the control and 8.054
+billion for inline arrays. The number of compilations varied during
+the measured window. In three fresh comparisons the control used
+8.263–8.604 billion and the trial used 7.455–9.036 billion. The
+paired changes were −1.04%, +5.02% and −9.77%. The first saving
+of 27.2% did not reproduce.
+
+Two native four-worker pairs on CPUs 16–19 and 20–23 also changed
+direction after swapping CPU sets. CPU time went from 469.16 to
+451.61 seconds, then from 456.32 to 464.98 seconds. Elapsed time
+went from 148.53 to 141.61 seconds, then from 143.15 to 144.99
+seconds. I left the inline arrays out.
+
+### Comparing the combined lookups with the Arena submission
+
+I kept only the three changes in the combined lookup build. I repeated
+the eight-worker comparison against `79909545` on CPUs 0–15, alternating
+even and odd CPU sets. The first pair overlapped the Arena replay and
+the second overlapped testing. All four reports matched the published
+Mathlib counts. Each process had a 16 GiB limit without swap.
+
+| Pair | Elapsed s | CPU s | Reader s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First | 94.08 → 85.67 | 504.74 → 379.71 | 16.5 → 20.7 | 5,496,676 → 6,307,480 | 515.07 → 412.66 |
+| Swapped | 94.48 → 90.32 | 498.08 → 409.29 | 17.4 → 21.2 | 5,303,844 → 6,450,588 | 514.80 → 412.56 |
+
+The median paired reductions were 21.3% in CPU time and 6.7% in elapsed
+time. Peak RSS increased 18.2%. Multiplying the submission's instruction
+count by the respective time ratios gives 1,047 billion and 1,241 billion.
+Both estimates would rank 13th at `f4fb1316`. Hardware instruction
+counts were unavailable. The Arena still ranks the submitted build.
+
+The build matched all 278 published exit codes and counts on inputs
+verified by SHA-256, including the 98 required rejections. All 1,897
+tests passed on Lean 4.36.0, 4.37.0 and 4.37.1.
+
+### Where the instructions differ from Leck
+
+I compared `915b3ce` with a local Release build of Leck `0912109` on
+the same two prefixes of the Mathlib export. Both used one worker.
+I copied the input through declaration 10,000 and 25,000 respectively
+without changing any proof. The two files contain 784,177 and 2,438,940
+terms. Diesis ran the checker twice in one process with tiering off.
+I counted the second invocation, including loading, with Cachegrind.
+For Leck I counted the whole command with Callgrind. Both tools were
+Valgrind 3.26.0. The different starting points favor Diesis. These
+are local guest instruction counts. They omit most of Mathlib and
+cannot establish a hardware score or a rank.
+
+| Declarations | Diesis | Leck | Ratio |
+| ---: | ---: | ---: | ---: |
+| 10,000 | 4,198,754,737 | 1,660,357,942 | 2.53 |
+| 25,000 | 16,092,472,269 | 6,340,391,884 | 2.54 |
+
+I repeated the shorter comparison using Callgrind with instruction
+addresses on both sides. I summed the execution counts at each address,
+excluding the inclusive cost lines after `calls=`. The sums matched
+each run's reported total. I matched addresses against disassembly of
+the Leck executable and the code records in the runtime JIT dump whose
+names contain `Diesis.`. The table gives millions of executed x64
+instructions, classified by mnemonic. It includes the final evaluator
+experiment described below.
+
+| Instruction group | Leck | Diesis before | Diesis after |
+| --- | ---: | ---: | ---: |
+| Push, pop, call and return | 172.45 | 472.11 | 376.03 |
+| Moves (`mov*` and `vmov*`) | 565.47 | 1,410.13 | 1,338.93 |
+| Address calculation (`lea`) | 61.97 | 258.18 | 235.02 |
+| Compare, test and jumps | 441.69 | 1,038.62 | 1,050.97 |
+| Other classified instructions | 371.21 | 578.72 | 544.17 |
+| Outside the disassembly matched above | 47.55 | 424.81 | 424.21 |
+| Total | 1,660.34 | 4,182.56 | 3,969.33 |
+
+Moves, comparisons and jumps together accounted for 1,442 million
+of the 2,522 million extra instructions in the original comparison.
+The groups describe guest instructions. A move can serve many
+purposes, and many comparisons are required by the kernel. The counts
+do not say how much work can safely be removed.
+
+The original Diesis profile attributed 1,818 million instructions to
+`ValueChecker` methods and 659 million to `ValueStore` methods,
+counting only instructions in the methods themselves. The largest
+individual method was `InferApp` at 205 million, or 4.9% of the run.
+The more useful clue was the 44.60 million calls across the matched
+Diesis code, against 15.95 million across Leck's executable. For
+example, `Eval`, `EvalCompound` and `EvalApp` each saved six registers
+and looked up the same expression on the path through all three.
+
+### Sharing argument lists and reducing evaluator calls
+
+I tested three ways to reduce the work per application.
+
+* **Shared argument lists.** During loading I decoded short applications
+  of constants into reverse argument lists. A partial application can
+  use a suffix of a longer list. Negative entries encode bound variables
+  directly. Ordinary evaluation, reverse evaluation and structural
+  matching read the same lists. A diagnostic stopped counting around
+  the preparation pass only, keeping the lists for checking.
+* **Combined evaluation.** Pass the node by reference and use one cache
+  lookup and insertion path for applications, projections and function
+  types. A separate variant kept the newest result in the direct slot
+  and inserted only displaced results into the exact table. A bit filter
+  ruled out probes for environments that could not have been displaced.
+* **Fewer calls.** On top of combined evaluation I asked the JIT to inline
+  expression access, environment lookup and evaluation dispatch, moved
+  exceptions out of two hot paths and compared bound variables directly
+  inside the argument matcher. Let bodies still use the current stack
+  frame. The evaluator retains the depth guard, checks the same cache
+  keys and evaluates arguments in their original order.
+
+Each row compares the second invocation with the Cachegrind control
+above. The preparation diagnostic omits work and measures only the
+potential benefit of having the lists available.
+
+| Change | 10,000 declarations | 25,000 declarations |
+| --- | ---: | ---: |
+| Shared argument lists | +0.31% | +0.82% |
+| Shared lists excluding preparation | −1.33% | −0.24% |
+| Combined evaluation | −2.18% | −2.41% |
+| Combined evaluation with displacement | −2.38% | −2.42% |
+| Fewer calls | −5.05% | −5.33% |
+
+All passes agreed on verdicts and counts. The fuel totals stayed at
+1,451,863 and 6,678,238. The diagnostic attributed about 69 million
+and 172 million instructions to preparing the lists. Even free
+preparation would save only 0.24% on the larger sample. The extra
+displacement logic saved 2.33 million instructions over combined
+evaluation alone on that sample, about 0.015%.
+
+I also ran concurrent pairs of eight-worker Release builds with tiering
+enabled on full Mathlib. Each process had 16 GiB and no swap. I used
+CPUs 16–23 and 24–31 for the lists, 0–7 and 8–15 for the other two
+experiments and swapped sets on the second run. Other measurements ran
+on this host. All twelve runs matched the published Mathlib verdict and
+counts. CPU includes system time.
+
+| Change | CPU s, first | CPU s, swapped | Elapsed s, first | Elapsed s, swapped |
+| --- | ---: | ---: | ---: | ---: |
+| Shared lists | 479.09 → 492.85 | 487.81 → 508.81 | 103.25 → 112.09 | 109.20 → 119.26 |
+| Combined evaluation with displacement | 461.60 → 470.23 | 430.39 → 403.74 | 118.60 → 116.56 | 96.91 → 95.06 |
+| Fewer calls | 414.25 → 418.25 | 456.10 → 437.15 | 83.96 → 84.71 | 90.82 → 89.41 |
+
+I kept the version with fewer calls based on both prefix instruction
+counts and the simpler cache handling. It reduced calls in matched
+code to 38.21 million. The change in pushes, pops, calls and returns
+accounted for 96 million of the 213 million guest instructions saved
+in Callgrind. The tradeoff is code size. With tiering off, the JIT
+listing for `InferApp` grew from 6,490 to 11,134 bytes. The two native
+pairs changed direction, so a speedup on the full input remains
+unconfirmed. Full-file retired instruction counters were unavailable.
+
+The new regression test supplies a proof of `P Y` where a function
+expects `P X` under two binders. A fault that always selected the
+most recent argument made the checker accept the ill-typed application
+and the test failed. With the correct index, all 1,898 tests passed on
+each of Lean 4.36.0, 4.37.0 and 4.37.1. I also verified all 278 input
+hashes against the published results and matched every exit code and
+count, including all 98 required rejections.
+
+### Full Mathlib against the submission after reducing calls
+
+I repeated the eight-worker comparison against `79909545`, swapping
+the even and odd CPUs within 0–15. Each process had 16 GiB without
+swap. Both pairs overlapped other work, including tests. All four
+runs matched the published counts.
+
+| Pair | Elapsed s | CPU s | Reader s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First | 91.76 → 86.64 | 509.99 → 405.48 | 17.6 → 23.4 | 5,349,408 → 6,470,540 | 515.40 → 412.57 |
+| Swapped | 105.39 → 100.01 | 546.82 → 462.39 | 22.0 → 25.9 | 5,418,640 → 6,401,840 | 515.15 → 412.67 |
+
+The median paired reduction was 18.0% for CPU time and 5.3% for
+elapsed time. Peak RSS increased 19.6%. Scaling the submission's
+1,329.83 billion instructions by those time ratios gives 1,091 billion
+and 1,259 billion respectively. Both would place 13th on the board at
+`f4fb1316`. The CPU estimate changed from 3.58 to 3.73 times the leader
+between sets of runs. Timing varies enough that these estimates cannot
+resolve the effect of the evaluator change. The official entry remains
+`79909545`.
+
+### Reusing checks between declaration signatures
+
+I measured how often the result of one constant application supplies
+an argument to another at `aaa3f1f`. The diagnostic ran on full Mathlib
+with eight workers. It considered newly inferred results in the short
+constant path where the result and the expected domain were both
+applications. It tracked later reads of the same checked result through
+both cache routes after the visibility and universe checks. A result
+with no later hit might still have another use after eviction.
+
+There were 17,908,972 cases. Grouping by producer name and arity,
+consumer name and argument position gave 711,369 keys. Of those,
+388,584 occurred once. The 233 keys seen at least 10,000 times
+accounted for 8,005,028 cases. A key describes a potential program
+for comparing types. It cannot establish that two instances agree.
+
+Of 14,085,511 structural matches, 4,196,373 cached results had another
+13,865,581 reads. I split the remaining matches by whether walking the
+two expressions in parallel reached only pairs of bound variables,
+sorts or constants with the same name, descending through applications
+headed by constants. This classification ignores the actual argument
+values and universe comparisons. It only estimates which checks might
+reduce to a list of slot and level comparisons.
+
+| Matched results without another cache hit | Cases | Calls to `EvalRev` building results | Open application misses |
+| --- | ---: | ---: | ---: |
+| Paired syntax as above | 6,611,695 | 23,266,275 | 6,824,265 |
+| Other shapes | 3,277,443 | 54,749,506 | 12,814,642 |
+| Whole run, all uses of `EvalRev` | | 391,172,617 | 83,640,907 |
+
+In the first row only 64,576 cases had no level pairs to consider.
+The second row accounted for 70% of the calls in these two groups.
+The 100 expected domain expression ids with the most such work
+covered 39,027,269 calls, compared with 17,977,808 for the top 100
+pairs of result and domain expression ids.
+
+That concentration suggested reversing the comparison. For instance,
+when a consumer expects `Eq α x y` with all three arguments in its
+environment, the values of those arguments are already available.
+Walk the producer's result arguments against these values in the
+producer's environment. Check the constant name, arity and instantiated
+levels. An unsupported case or a mismatch requires the usual path.
+
+I tested this as a prediction in a second full run. The ordinary
+checker still built and checked every result. Of 17,911,202 cases,
+15,221,031 expected a constant applied to bound variables. The reverse
+comparison predicted 12,194,342 matches. Every positive prediction
+agreed with the ordinary structural check on this input. The support
+masks of these results indicated 21,270,950 argument slots to capture,
+an average of 1.74 per prediction, before storing the expression,
+substitution and cache metadata.
+
+Among the positive predictions, 8,478,843 had no later cache hit.
+Constructing them accounted for 52,080,070 of 391,160,509 reverse
+calls (13.31%) and 13,679,774 of 83,639,743 reverse application
+misses (16.36%). These are shares of evaluator work before the cost
+of matching and retaining a deferred type. The experiment measures
+neither an instruction saving nor soundness on other inputs. Any
+implementation would still need to check every argument and preserve
+the cached judgment, including visibility and universe checks, so a
+shared proof cannot cause exponential rechecking.
+
+I tried two changes to the common argument checks independently in
+scratch builds. The first cached a decoded rule for a binder in the
+loaded part of the arena. It handled variable domains and applications
+of a constant to one or two variables, keeping the usual head and
+universe checks. The second recognized just a variable domain directly
+and read the body once to decide whether the argument was needed.
+Neither trial deferred results or changed how checked types were stored.
+
+| Version | Warm 10k guest instructions | Warm 25k guest instructions |
+| --- | ---: | ---: |
+| Baseline | 3,986,414,588 | 15,233,533,151 |
+| Cached binder rule | 3,997,216,454 (+0.27%) | 15,263,206,651 (+0.19%) |
+| Direct variable check | 3,982,871,566 (−0.09%) | 15,224,711,256 (−0.06%) |
+
+These were single-worker second passes under Cachegrind with tiering
+off, including the reader. All six passed with identical fuel within
+each prefix. I also ran each trial against the baseline with eight
+workers per process, swapping CPUs 0–7 and 8–15 for the second pair.
+Each had 16 GiB without swap on a busy host. CPU includes system time.
+
+| Change | CPU s, first | CPU s, swapped | Elapsed s, first | Elapsed s, swapped |
+| --- | ---: | ---: | ---: | ---: |
+| Cached binder rule | 408.35 → 422.60 | 422.86 → 413.83 | 85.65 → 87.02 | 85.45 → 85.87 |
+| Direct variable check | 392.92 → 395.08 | 394.36 → 394.42 | 82.19 → 82.40 | 82.27 → 83.56 |
+
+All eight paired runs and both diagnostics matched the published
+Mathlib verdict and counts. I dropped both changes. The rules cost
+more guest instructions on both prefixes and the direct check saved
+less than 0.1% on either. Full Mathlib retired instruction counts
+remain unavailable.
+
+### Caching the judgment after a reverse match
+
+I tested two implementations of the preceding prediction on scratch
+copies of `0bbd150`. Both passed the expected domain, its argument span
+and the universe substitution into inference. When the expected domain
+was a constant applied to bound variables, the checker tried to match
+each producer result argument against the corresponding consumer value.
+The head, arity and instantiated universes also had to agree. Both
+trials checked the producer's arguments first and retained the ordinary
+fallback, including for spines longer than the stack buffer.
+
+* The immediate version interned the producer head applied to those
+  consumer values. The caller still checked the resulting type.
+* The deferred version stored a tagged index in the checked type slot.
+  A successful match completed the caller's comparison. The index
+  referred to the head and a copy of the argument values in the same
+  store. A later cache hit after the normal scope checks interned the
+  application once and retained its id for both cache routes. Session
+  reset and compaction discarded the records.
+
+Both passed all 1,898 tests on Lean 4.36.0. I also repeated the
+shared proof test at nine depths from 6 to 24. Both matched the
+baseline throughout. At depth 14 the closed proof cost 45 steps
+and the open proof 31, compared with 49,152 and 16,387 in the older
+trial that dropped the judgment. At depth 24 the costs were 75 and
+51. Preserving the judgment addressed the exponential rechecking.
+
+A separate eight-worker diagnostic ran the ordinary reverse evaluator
+on every successful match and compared its value id with the interned
+head and arguments from the deferred record. All 12,190,200 matches
+in 27,284,937 attempts agreed. In that run 3,715,207 records were
+requested later, with 12,111,744 reads. The other 8,474,993 had no
+later read. Each record held three words plus its arguments. They
+used 18.48 bytes on average, 214.85 MiB cumulatively and at most
+315.47 KiB of live entries in one store. These figures exclude spare
+capacity. The diagnostic itself constructed the values for verification.
+
+I measured guest instructions with the same single-worker warm
+Cachegrind setup as above, including the reader.
+
+| Version | 10k declarations | 25k declarations |
+| --- | ---: | ---: |
+| Baseline | 3,986,418,095 | 15,233,325,388 |
+| Immediate | 4,022,612,206 (+0.91%) | 15,351,372,720 (+0.77%) |
+| Deferred | 4,010,756,629 (+0.61%) | 15,321,896,731 (+0.58%) |
+
+A control passed the same expectation as the immediate trial and
+called a non-inlined helper that always fell back. It used 4,010,003,052
+instructions (+0.59%) on the 10k prefix. This includes the call, the
+new branches and any differences in generated code. That alone cost
+almost as much as the net increase for the deferred trial. Deferred
+construction changed fuel from 1,451,863 to 1,451,799 on the shorter
+prefix and from 6,678,238 to 6,679,159 on the longer one. The immediate
+version matched baseline fuel on both.
+
+On full Mathlib I ran the three builds concurrently, rotating through
+CPUs 0–7, 8–15 and 16–23. Each used eight workers and had 16 GiB
+without swap. These are means of the three runs per build. CPU
+includes system time.
+
+| Build | CPU s | Elapsed s | Peak RSS KiB | Steps, millions |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline | 467.65 | 113.02 | 6,391,920 | 412.55 |
+| Immediate | 481.41 | 111.53 | 6,401,064 | 412.66 |
+| Deferred | 473.48 | 111.43 | 6,367,205 | 412.49 |
+
+All nine runs and the diagnostic matched the published verdict and
+counts. Other work overlapped the comparisons, including the diagnostic
+on sibling CPUs 32–39 during parts of the last two rotations. The
+timing differences changed sign. Hardware counters were unavailable.
+I dropped both implementations because neither reduced instructions
+on either prefix. Any further trial would need to avoid carrying the
+expected domain through the common inference path and check how
+delayed value construction affects traversal limits and cache lifetimes.
+
+### Checking open cache candidates
+
+At `44bff06` the checker read an expression's support mask before
+looking for an open cache entry. The mask says which bound variables
+the two environments must agree on. It is needed only when the
+expression and substitution match but the environment ids differ.
+
+In an eight-worker full Mathlib diagnostic with the original indexing,
+166,636,720 of 482,733,708 lookups found no candidate and 130,594,426
+matched the environment id. Together these account for 61.57% of
+lookups. Of the other 185,502,562 candidates, 82,209,046 passed the
+agreement test. These are counts of table queries. Some inference
+queries previously shared a mask read.
+
+I made three cumulative changes. The store returns a candidate and
+the checker tests environment agreement before using it. The comparison
+shifts the mask as it consumes pushes and visits only the indicated
+entries in a pair of dense frames. Finally, the index for a triple
+starts with the hash of the expression and substitution, which is
+also the key for the direct table. Both tables still verify their keys.
+Changing the index changes which direct entries collide and can change
+the number of steps.
+
+| Warm Cachegrind run, one worker | 10k declarations | 25k declarations |
+| --- | ---: | ---: |
+| Baseline | 3,986,667,024 | 15,233,990,310 |
+| Defer support lookup | 3,939,786,672 (−1.18%) | 15,058,579,550 (−1.15%) |
+| Also simplify agreement | 3,912,845,466 (−1.85%) | 14,927,591,924 (−2.01%) |
+| Also share the hash calculation | 3,884,583,807 (−2.56%) | 14,807,528,685 (−2.80%) |
+
+On full Mathlib the first two variants and baseline rotated through
+CPUs 0–7, 8–15 and 16–23. Mean CPU seconds including system time
+were 470.49, 475.38 and 476.00 respectively. With all three changes
+the two pairs on 0–7 and 8–15 gave 477.62 → 467.48 and 429.68 → 434.88
+CPU seconds. Elapsed seconds were 108.35 → 108.59 and 90.49 → 91.83.
+Each process used eight workers with 16 GiB and no swap. Other work
+overlapped these measurements. I kept the changes on the strength of
+the two instruction samples. They establish no full-file speedup or
+hardware instruction count.
+
+Both versions with the simpler comparison passed 1,905 tests on
+each of Lean 4.36.0, 4.37.0 and 4.37.1 and matched the published
+exit codes and counts on all 278 hash-verified Arena inputs, including
+98 required rejections. Omitting the inferred type's environment check
+in a faulty build let ill-typed applications through at six binding
+depths. A second fault lost the offset when one side reached a frame
+first. The new tests caught all seven cases.
+
+### Which application values need a second representation?
+
+I instrumented the entire eight-worker Mathlib check at `44bff06`.
+The normal checker decided every case and matched the published
+verdict and counts. Each newly interned application got two kinds
+of observations for its lifetime in the store.
+
+* Did another application interning request find this same value?
+* Which parts of the checker accessed its value node? I counted
+  direct node accesses in the value checker, the store's kind accessor
+  and the application builder's head checks. A kind test counts even
+  if no argument is read. Reads through the checker files for reduction
+  and definitional equality form the conversion group below.
+
+The store created 119,998,591 applications holding 473,516,094 argument
+slots. There were 136,995,772 subsequent interning hits, concentrated
+on 34,549,478 of those applications. The table partitions the new
+applications by recorded use.
+
+| Node access | No later interning hit | At least one later interning hit |
+| --- | ---: | ---: |
+| None recorded | 18,434,422 | 12,151,503 |
+| Conversion only | 47,075,276 | 10,673,931 |
+| Any other access | 19,939,415 | 11,724,044 |
+
+The first two rows of the first column account for 65,509,698
+applications and 276,980,388 argument slots. This suggests testing
+a conversion engine that works on a source expression, environment
+and universe substitution together. It could inspect the head and
+follow an argument without interning the whole application first.
+It would have to represent both sides this way through unfolding
+and reduction to reach the second row.
+
+These are retrospective counts. They do not show that the checker
+can identify the group in advance or save the same fraction of
+instructions. The diagnostic did not count uses of ids alone, memo
+lookups, openness bits or the effects on interning of parent terms.
+An alternative representation still needs a way to recognize shared
+results and must preserve checking of erased arguments.
+
+### Reducing and comparing applications straight from the export
+
+At `7f87ebc` I tested the design suggested by the preceding counts.
+On an ordinary evaluation miss for an open application of a constant,
+the prototype kept the evaluated head, source argument ids, environment
+and universe substitution together. It used this representation for
+up to 32 arguments in open environments outside scratch and direct
+calls. Other cases used the existing evaluator. A projection could
+read one slot and an unfolded lambda could skip an unused binding.
+Argument comparison, recursors and the other readers evaluated each
+requested slot once and wrote the result back. Argument type checking
+still ran.
+
+The open evaluation table continued to share the same expression under
+equivalent environments. Different expressions that evaluated to the
+same application could now acquire separate ids. I tested two ways
+of recovering that sharing.
+
+* **Merge on comparison.** Before general conversion, look for identical
+  heads and arities and recursively check every argument for exact
+  agreement. Link matching applications to a common representative.
+* **Remember demand.** Record which source expressions reached argument
+  comparison or the conversion body. On a later evaluation miss for
+  such an expression, use the original eager evaluator and interner.
+
+All four instrumented runs matched the verdict and counts on the first
+100,000 declarations with eight workers. Records include newly interned
+applications and deferred applications. Comparisons count entries into
+`IsDefEqBody`. The table gives millions of events.
+
+| Version | Records | Deferred slots | Slots never evaluated | Comparisons | Fuel |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original | 13.53 | 0 | 0 | 5.07 | 41.90 |
+| Source arguments | 36.84 | 104.53 | 22.96 | 22.79 | 88.15 |
+| Merge on comparison | 33.22 | 95.61 | 18.83 | 12.66 | 69.13 |
+| Remember demand | 25.13 | 37.88 | 12.19 | 14.93 | 67.12 |
+
+With the counters removed, the source argument version used 4,569,370,148
+guest instructions against 3,883,752,623 on the 10k prefix (+17.65%)
+and 18,363,429,256 against 14,807,447,088 on 25k (+24.01%). These
+were warm single-worker Cachegrind measurements with tiering off,
+including loading. They precede the copy fix below.
+
+The first prototype passed all 1,905 tests on Lean 4.36.0 but failed
+on full Mathlib. The single-worker retry reported an internal error
+at `ModularGroup.T_S_rel`, declaration 247,252. Reduction of an initially
+closed term could reach a deferred application before switching stores.
+Marking the application open at construction did not prevent the copy.
+I changed the prototype to resolve its arguments in the source store
+before transferring the application.
+
+The corrected build passed the same 1,905 tests. On full Mathlib
+the eight-worker pass fell back to one worker after reporting 400,000
+checks. The retry passed the earlier failure and exhausted its stack
+on `Int64.ofInt_eq_ofNat`, declaration 282,634, after 281,373,387
+traversal steps on that declaration. I stopped the experiment there.
+The original checker matched the published Mathlib verdict and counts.
+Its most expensive accepted declaration took 7,125,669 traversal steps.
+
+I dropped all three variants. The 22.96 million untouched slots on the
+100k prefix came with 23.31 million extra application records. Recovering
+sharing during comparison or on a later evaluation left substantial
+repeated work. The next design should recognize identical applications
+before using their ids as keys for other computations.
+
+### Returning a canonical term together with its checked type
+
+At `7b8fb94` I asked inference to produce a value wherever a later
+argument or the result type would need it. An earlier trial could do
+this when the signature already required every argument. In this trial
+the request propagated through nested applications. Inference checked
+every argument as usual, filled the complete argument buffer on demand
+and interned the head and arguments through the ordinary value store.
+It recorded the optional value alongside the checked type, keeping the
+existing visibility, universe, absent-read and environment checks.
+Other cases fell back to ordinary evaluation.
+
+The first build kept separate evaluation and inference tables. A second
+build combined their exact entries for open expressions. An evaluation
+entry alone could never establish a type. Inference could reuse the
+value while still checking the expression. The direct tables for
+different environments remained separate.
+
+| Instrumented full Mathlib, millions of events | Original | Type and value | Combined table |
+| --- | ---: | ---: | ---: |
+| Ordinary evaluation calls | 1,042.42 | 944.22 | 916.10 |
+| Compound evaluation calls | 392.92 | 354.40 | 337.30 |
+| Reverse evaluation calls | 391.07 | 390.94 | 391.15 |
+| New application values | 119.95 | 119.82 | 120.09 |
+| Application interning hits | 136.95 | 148.72 | 142.04 |
+| Entries into the conversion body | 47.46 | 47.41 | 47.45 |
+
+Each run used eight workers and matched the published Mathlib counts.
+A separate run compared all 101,581,525 values supplied by the first
+build at argument positions with ordinary evaluation. All ids agreed.
+In another run 8,582,369 of 15,700,894 applications built by inference
+were already interned. Just 300,541 of the 15,700,894 were available
+through the ordinary evaluation lookup at construction time.
+
+| Warm Cachegrind, one worker | 10k declarations | 25k declarations |
+| --- | ---: | ---: |
+| Original | 3,884,527,744 | 14,807,382,270 |
+| Type and value | 3,865,383,635 (−0.49%) | 14,759,216,044 (−0.33%) |
+| Combined table | 3,843,810,690 (−1.05%) | Unmeasured |
+
+These local guest counts include loading and use the second invocation
+with tiering disabled. Both builds passed 1,905 tests on Lean 4.36.0.
+I also verified the 278 input hashes and replayed all inputs on the
+first build. Every exit code and count matched, including the 98
+required rejections. I left both versions out. Even the combined
+table changed little of the work in reverse evaluation or conversion
+and required a second way to obtain a term value. The samples do
+not establish a full-file instruction gain.
+
+### How much of conversion repeats after checking the arguments?
+
+I ran the original checker with a diagnostic table cleared on each
+store reset. For each completed short constant application outside
+direct and scratch calls I recorded the constant name, instantiated
+level list, every inferred argument type id and the exact values used
+by the dependent signature. Unused positions held the ordinary dummy
+value. I counted the work of comparing each argument after inference
+and of instantiating the result. The table made no decisions.
+
+| Full Mathlib | First occurrence | Repeat |
+| --- | ---: | ---: |
+| Applications | 19,489,144 | 22,465,096 |
+| Argument positions | 82,862,830 | 72,870,899 |
+| Fuel comparing arguments | 200,805,364 | 156,314 |
+| Ordinary application misses comparing arguments | 83,673,297 | 12,229 |
+| Reverse evaluation calls instantiating results | 180,795,569 | 95,940,232 |
+
+All repeated keys gave the same result type id. They accounted for
+53.55% of applications but only 0.078% of argument comparison fuel.
+Much of their remaining work went into building result types. Across
+comparison and result construction together they accounted for
+27,083,710 of 256,855,061 application interning requests on the file.
+These figures exclude the cost of producing the key and validating
+reuse. They also leave the work of checking each argument in place.
+
+### Can one reduction justify a whole family of comparisons?
+
+At `7b8fb94` I grouped pairs of values at the outermost conversion
+cache miss, outside direct and scratch checks. I walked application
+and projection edges on both sides. Each nonconstant value shared
+between the two sides became a slot. Repeated references to a slot
+had to agree. The key included arities, field selectors, constant
+names and universe argument counts. Other leaves contributed only
+their kind and sharing. The table spanned all eight workers and
+never supplied a verdict.
+
+Of 8,631,940 completed comparisons on Mathlib, 7,523,996 repeated
+a shape. The repeats covered 164,580,294 of 274,335,442 conversion
+steps (59.99%) and 72,811,671 of 117,865,641 ordinary application
+misses under conversion (61.78%). The latter were 42.41% of the
+file's 171,697,864 ordinary misses. These keys deliberately hid
+information that could change the result.
+
+In a second full run I included the actual universe ids in each key
+and excluded keys containing fork-local levels from reuse. I rebuilt
+each pair in a separate store, replacing the slots and other unsupported
+leaves with distinct opaque variables. I tried equality by reduction
+and congruence, with the original comparison's fuel as the deadline.
+The trial could unfold definitions and reduce projections. It stopped
+on a call to ordinary conversion and disabled K reduction and structure
+eta expansion in the recursor path. The original checker still decided
+every comparison.
+
+| Outcome on a repeated key | Comparisons | Original fuel |
+| --- | ---: | ---: |
+| Stuck or missing a required declaration | 4,459,994 | 107,959,831 |
+| Solved on the abstract pair | 538,649 | 10,124,303 |
+| Abandoned | 2,013,065 | 31,858,559 |
+
+A repeat means an earlier concrete success on that key. It does
+not require an earlier abstract success. The solved repeats covered
+3.69% of the 274,350,843 conversion steps and 2.45% of the 412,663,705
+steps on the file, before the cost of matching. Both runs matched the
+published verdict and counts. I did not introduce a cache. Using such
+a result would require proving that the reductions remain valid under
+substitution and checking the current universes, visibility and
+dependencies. Neither run measured an instruction saving.
+
+### Compiling recurring application trees for both evaluators
+
+I tried compiling a sequence of operations for a tree of open
+constant-headed applications in the compacted part of the expression
+arena. A sequence reads variables and constants, checks the original
+memo entries for nested applications, jumps past a subtree on a hit
+and interns each result on a miss. Both evaluators use the same code
+with their own variable lookup, traversal counts and memo rules.
+The program contains syntax ids. All universe substitutions and
+argument values come from the current evaluation. If an expression
+does not fit the temporary buffers or has unsupported syntax, the
+ordinary evaluator handles it.
+
+At `b0b7266` the first trial compiled on the second sighting in a
+16,384-slot table per checker. The second used a larger table shared
+by forks of the same compacted arena. It waited for about six visits
+before compilation. The visit counters were hints. A hit required
+an exact root id in the published immutable program. Rolling the arena
+back into its compacted prefix detached the table.
+
+| Instrumented full Mathlib | Per checker | Shared |
+| --- | ---: | ---: |
+| Compilation attempts | 21,997,917 | 1,449,803 |
+| Successful compilations | 12,619,307 | 756,023 |
+| Executions | 70,434,286 | 79,696,260 |
+| Interning requests from programs | 122,067,452 | 140,147,121 |
+| All application interning requests | 256,755,923 | 256,790,269 |
+| Ordinary evaluator calls | 754,800,478 | 714,524,212 |
+| Reverse evaluator calls | 179,229,864 | 163,929,935 |
+
+These runs used eight workers on CPUs 25–31. Sharing and delaying
+compilation raised the average from 5.58 to 105.42 executions per
+successful compilation. The shared version issued 54.58% of the
+file's application interning requests from these programs. On average
+each execution made only 1.76 such requests. Both builds matched the
+published verdict and counts.
+
+I removed the instrumentation and counted guest instructions under
+Cachegrind with one worker, tiering off, second invocation including
+the reader. The control came from `7b8fb94`, with identical checker
+and test sources.
+
+| Version | 10k declarations | 25k declarations |
+| --- | ---: | ---: |
+| Original | 3,884,527,744 | 14,807,382,270 |
+| Per checker | 4,010,183,162 (+3.23%) | Unmeasured |
+| Shared | 3,951,493,331 (+1.72%) | 15,300,175,961 (+3.33%) |
+
+Fuel was unchanged on each prefix. I ran the control, the shared
+version twice and the control again on all of Mathlib with eight
+workers on CPUs 24–31, 16 GiB per process and no swap. In run order
+CPU time including system time was 444.48, 473.04, 462.23 and
+450.16 seconds. Elapsed time was 99.51, 105.38, 102.58 and 106.80
+seconds. All four matched the published verdict and counts. The shared
+version used 4.54% more CPU on average. The elapsed differences changed
+sign. Hardware instruction counters were unavailable.
+
+The first version passed 1,905 tests on Lean 4.36.0. The shared
+version passed those and a new scratch test. The test repeatedly
+applied a term of type `∀ x y : Prop, R (T x) y`, alternating the
+two arguments and using a fresh checker each time. It then required
+rejection of three wrong conclusions. A fault that read the last
+argument for every variable in the reverse program failed this test
+on a valid application. I dropped both versions. Fewer calls into
+the recursive evaluators still left the variable reads, memo lookups
+and interning work inside an extra interpreter.
+
+### Repeated failures inside early argument comparisons
+
+I matched Leck `0912109` and Diesis `e0dc70d` by export name id and
+name on full Mathlib, using eight workers each. The 714,690 matched
+declarations accounted for 411,065,885 of Diesis's 412,649,636 steps.
+The comparison omits inductive groups, quotient declarations and 22
+definitions outside the value checker. The two kernels count steps
+differently, so I compared calls to corresponding operations.
+
+Leck entered comparison 32,926,075 times and Diesis entered
+`IsDefEqBody` 47,434,385 times. For each declaration I counted only
+the excess calls where Diesis made more. Just 1,000 declarations
+accounted for 9,530,207 of 17,320,867 excess calls (55%). In contrast,
+the top 1,000 by excess checked application inferences accounted for
+only 9.5% of that gap. The comparison ratio was 1.09 in the first
+25,000 export groups and 1.45 thereafter.
+
+The checker was retrying the same failed comparison under many
+different parents. For example, let `K x y := x`. Comparing
+`K x (Uⁿ P)` with `K x (Uⁿ Q)` first tries the unequal second
+arguments. Unfolding then proves the two applications equal. With
+`n` distinct first arguments and the same shared second arguments,
+we could walk two chains of length `n` for each application.
+
+I tried reducing the allowance to 3,072 steps per early attempt
+within the usual declaration allowance. Matched steps fell to
+391,455,839 but abandoned attempts rose from 118 to 3,649 across
+the file. I dropped that trial. Instead, a completed failure under
+the early deadline can now answer another early comparison of the
+same two value ids in this declaration. Ordinary conversion ignores
+the new entries. Interruptions never record the interrupted pair.
+The explicit flag costs 32 KiB per main store.
+
+An instrumented trial encoded the flag by pair order. Of the
+33,522,186 matched steps saved, 29,339,973 came from the 1,000
+declarations with the largest original comparison excess.
+
+| Calls on matched declarations | Original | Reuse |
+| --- | ---: | ---: |
+| Comparison body | 47,434,385 | 37,869,564 |
+| Weak head core | 171,734,736 | 114,755,868 |
+| Try to unfold a head | 64,415,971 | 42,326,966 |
+| Intern an application | 256,822,458 | 256,185,328 |
+
+With the explicit flag I also ran Mathlib ignoring the new cache
+answers and recomputing them. Of 8,145,909 predictions, 8,144,573
+again failed to establish equality and none established equality.
+The early comparison interrupted the remaining 1,336, including
+nested comparisons, so those predictions remain unverified.
+
+For the following runs I removed the instrumentation. The control
+was built at `7b8fb94`, with the same checker sources as `e0dc70d`.
+On a generated export with two declarations using the example above,
+at sizes 8, 16, 32, 64 and 128, fuel went from 329, 913, 2,849,
+9,793 and 35,969 to 203, 403, 803, 1,603 and 3,203. Changing one
+retained argument caused both versions to reject at every size.
+Cachegrind counted the second invocation with one worker, tiering
+off and the reader included.
+
+| Guest instructions | Original | Reuse |
+| --- | ---: | ---: |
+| Generated export, size 128 | 34,180,981 | 6,701,047 |
+| First 10k declarations | 3,884,527,744 | 3,883,922,482 |
+| First 25k declarations | 14,807,382,270 | 14,797,705,379 |
+
+I ran the full file on CPUs 56–63 with eight workers, 16 GiB per
+process and no swap. All four runs checked 714,712 declarations,
+assumed four and had no failures or declines.
+
+| Run order | Fuel | CPU seconds including system | Elapsed seconds |
+| --- | ---: | ---: | ---: |
+| Original | 412,663,804 | 392.50 | 81.34 |
+| Reuse | 379,148,708 | 377.84 | 76.44 |
+| Reuse | 378,997,778 | 373.47 | 82.80 |
+| Original | 412,730,356 | 351.20 | 73.03 |
+
+Average fuel fell 8.15%. Average CPU time rose 1.02% and both
+timing differences changed sign between pairs on this busy host.
+The early samples saved less than 0.1% of guest instructions.
+Hardware instruction counters were unavailable. I kept the change
+for the repeatable reduction in work on shared arguments. The
+5.10-fold instruction ratio applies only to the generated example.
+
+All 278 archived inputs matched the expected exit codes and counts,
+including the 98 required rejections. All 1,909 tests passed on each
+of Lean 4.36.0, 4.37.0 and 4.37.1. A fault build that allowed ordinary
+use of speculative failures and disabled recording them in the
+checker failed all three isolation cases and the shared proof test.
+
+### What survives the changes to open prefixes and constant matching?
+
+I checked the recorded builds at `c8a9757`, `cbcf0c7` and `beafb86`
+against the source hashes in their debug symbols. On the first
+100,000 declarations a one-worker Cachegrind run including startup,
+with tiering off, went from 112,474,043,813 to 108,932,761,979 to
+108,032,123,057 guest instructions. The first change removed open
+prefix lookups and read cached constant values in the argument
+matcher. The second wrote back successful constant matches. The
+first change also saved 2.97% on a modified export retaining every
+sixteenth theorem proof. That sample assumed the other theorems.
+Only the separate native runs checked all of Mathlib.
+
+By `88d59c3` the checker already filtered open prefix lookups and
+read cached values of constants with universe arguments. I rebuilt
+the control and isolated the remaining choices. Here and below the
+meter counts the second invocation under Cachegrind with one worker,
+tiering off, the reader included and optimized JIT code.
+
+| Version | First 10k | First 25k |
+| --- | ---: | ---: |
+| Control | 3,884,102,980 | 14,798,074,737 |
+| Skip the remaining open prefix probes | 3,875,106,558 | Unmeasured |
+| Read and write matched constants as at `beafb86` | 3,869,147,535 | 14,759,174,387 |
+| Both | 3,860,202,065 | Unmeasured |
+| Use `EvalConst` for a matching name with universe arguments | 3,870,743,230 | 14,761,911,866 |
+
+I kept the prefix filter. An axiom type can use a function on
+`n` arguments as a partial application, then apply that same prefix
+to `n` different final arguments. I used a bound function, repeated
+one bound proposition as its argument, and made the final arguments
+successive applications of a unary function. Replacing one of them
+with a sort made both versions reject at sizes 8 through 256.
+
+| Size | Fuel in either version | Control | Skip open prefix lookups |
+| ---: | ---: | ---: | ---: |
+| 64 | 261 | 3,109,702 | 4,388,393 |
+| 128 | 517 | 3,624,557 | 8,640,633 |
+| 256 | 1,029 | 4,640,862 | 24,483,442 |
+
+The 0.23% saving on the short prefix hid a 5.28-fold cost at size
+256. Rechecking shared prefixes cost instructions even though it
+hardly needed reduction.
+
+### Preserving shared types during argument matching
+
+Let `B : Prop → Prop → Prop`, `T₀ x := x`, and `Tₙ₊₁ x := B (Tₙ x) (Tₙ x)`.
+Here each repeated child is the same expression id. I generated an
+export with five axioms including `take : (x : Prop) → Tₙ x → Q`
+and `h : Tₙ P`, and checked the theorem `take P h : Q`. Changing
+the type of `h` to `Tₙ Q` must fail. Both builds gave the expected
+verdicts at depths 8, 12, 16, 18, 20 and 22.
+
+The original structural matcher visited both children recursively
+without sharing their work or charging traversal steps. The new
+matcher checks leaves and follows at most one compound child in a
+loop. A branch that would require a second descent goes back to
+ordinary evaluation and conversion. The evaluator remembers results
+and charges for node visits. Constants with universe arguments go
+through `EvalConst` after the name check, avoiding a second
+implementation of level-list substitution.
+
+| Depth | Fuel in either version | Original guest instructions | One path |
+| ---: | ---: | ---: | ---: |
+| 12 | 58 | 4,131,708 | 2,811,331 |
+| 16 | 74 | 24,267,120 | 2,874,591 |
+| 20 | 90 | 345,769,278 | 2,882,427 |
+
+I instrumented the original matcher separately on full Mathlib with
+eight workers. Of 157,046,167 top-level attempts, 610,645 revisited
+at least one application, projection or function type by expression
+id within the same attempt. Those attempts accounted for 28,465,570
+of 278,646,610 matcher calls. A repeated syntax id need not have
+the same value, and these totals include work the evaluator now
+performs instead. They measure exposure, not savings.
+
+The new matcher used 3,880,464,251 guest instructions on the first
+10k declarations and 14,794,331,413 on the first 25k, reductions of
+0.094% and 0.025%. The roughly 120-fold ratio at depth 20 is specific
+to the generated example. Hardware counts for full Mathlib remain
+unavailable. I kept the change because the matcher can no longer
+expand both branches recursively outside traversal accounting.
+
+The uninstrumented build matched all 278 archived verdicts and
+counts, including 98 required rejections. Mathlib checked 714,712
+declarations, assumed four and had zero failures or declines. All
+1,911 tests passed on each of Lean 4.36.0, 4.37.0 and 4.37.1.
+The previous implementation and a fault that reported a match upon
+seeing a second compound child both failed the two new traversal
+budget cases. With enough budget the tests also require rejection
+of an incorrect left or right branch.
+
+### How much can one change to conversion save?
+
+I compared two local Callgrind 3.26.0 profiles on the first 25,000
+declarations of Mathlib. Each used one worker. Leck at `0912109`
+used 6,340,391,884 guest instructions including startup. Diesis at
+`7b8fb94` used 14,753,628,517 on the second invocation with tiering
+off, including the reader. I checked the four assembly hashes against
+the baseline and summed the costs at the instruction addresses,
+excluding the inclusive lines after `calls=`. The sum matched the
+profile total. I used the JIT address map for the calls below.
+
+| Call in Diesis | Calls | Guest instructions including callees |
+| --- | ---: | ---: |
+| `CheckExport.RunCore` to `ExportReader.ReadFile` | 1 | 1,750,735,522 |
+| `TypeChecker.AddChecked` to `ValueChecker.CheckDeclaration` | 24,026 | 11,362,281,624 |
+| `ValueChecker.InferApp` to `IsDefEq` | 273,335 | 5,609,054,530 |
+
+The third row is nested inside checking. Holding the rest of the
+trace fixed and subtracting the entire third row still leaves
+9,144,573,987 instructions, 1.44 times Leck's total. If the same call
+appears recursively, this subtraction can count its savings twice.
+The calculation covers direct calls from `InferApp` to `IsDefEq`.
+It leaves the structural matcher, preparation of expected types and
+other conversion sites in place. Matching Leck by changing only
+the second row would require cutting that row by 74%. A different
+representation could also change the work outside these calls.
+These figures apply to the prefix, with the different startup
+conditions above.
+
+### Dependency walks and the choice of sample theorem
+
+One trial at `7b8fb94` reused a stack and an open-addressed visited
+set across walks for constant references and inductive occurrence
+checks. A new walk advanced a stamp. It saved 1.56% on the 10k
+prefix and 1.39% on the 25k prefix under warm Cachegrind. Fuel was
+unchanged. The Lean 4.36.0 suite passed 1,909 tests. On full Mathlib
+the baseline, trial, trial and baseline used 338.37, 346.96, 332.27
+and 323.89 CPU seconds including system time, respectively. All
+four accepted with the expected counts. The baseline timings alone
+differed by more than either paired difference on the shared host.
+
+At `3dfcc08` I counted first visits per walk across those paths.
+The CLI also asks for the dependencies of one sample theorem after
+checking. The last column counts each distinct expression id just
+once across all the declarations reached by that query.
+
+| Input | Walks | First visits | Of which in the axiom query | Distinct in the query |
+| --- | ---: | ---: | ---: | ---: |
+| 10k | 10,227 | 153,033 | 4,813 | 2,940 |
+| 25k | 26,875 | 507,815 | 206,633 | 99,540 |
+| Full | 324,614 | 5,640,035 | 1,257,471 | 562,591 |
+
+I tried sharing a standard visited set and stack within the axiom
+query alone. The 10k run fell from 3,880,464,251 to 3,879,992,288
+guest instructions (0.012%). The 25k run fell from 14,794,331,413
+to 14,676,628,523 (0.80%). Both matched the original fuel and
+verdicts. The theorem sampled on the 25k prefix has a much larger
+dependency graph than the one at 10k. On the full file there were
+only 11 times as many first visits as at 25k, while checker fuel
+grew by a factor of 57. I left both trials out. The custom set needs
+careful collision and stamp handling to avoid missing a dependency. The
+query-wide set retains every reachable expression id until the end
+of the query. Neither trial established a full-file instruction gain.
+
+### Indexing evaluations by the bindings an expression uses
+
+I tried indexing open evaluations by the expression, universe
+substitution and a hash of just the values bound to the expression's
+loose variables. Two environments can then find an older result even
+if the latest evaluation of the same expression used different
+bindings. A hit still required the same expression and substitution
+and either the same environment or exact agreement on all the used
+variables. No hash established equality. The hash occupied one extra
+word per slot so a resize could reuse it.
+
+The first trial used this index for expressions with one variable
+in the narrow support mask. The second used it for every narrow
+mask. Both kept the original pair of tables for other expressions.
+I used the same one-worker warm Cachegrind setup with tiering off.
+
+| Build | 10k guest instructions | 25k guest instructions | 25k fuel | Full Mathlib fuel |
+| --- | ---: | ---: | ---: | ---: |
+| Control at `3dfcc08` | 3,880,464,251 | 14,794,331,413 | 6,657,065 | 378,989,984 |
+| One variable | 3,947,917,200 | 15,088,004,850 | 6,661,659 | 378,652,497 |
+| All narrow masks | 4,045,170,661 | 15,397,941,180 | 6,456,029 | 377,601,207 |
+
+The full-file control included the dependency walk counters above.
+Those counters did not charge fuel. Each full run used eight workers,
+checked 714,712 declarations, assumed four and reported zero failures
+or declines. Scheduling affects fuel. On the 25k prefix the broader
+index saved 3.02% of fuel but cost 4.08% more instructions. Even the
+one-variable version cost 1.99% more. I dropped both. Hardware
+instruction counters were unavailable for the full file.
+
+### Separating repeated work from the cost of evaluation
+
+I grouped the **exclusive** instructions from the same two 25k
+Callgrind profiles used above. I counted each instruction once.
+The placement of inlined code differs between kernels. These groups
+locate work in the compiled programs and only approximately match
+operations between them.
+
+| Group | Diesis at `7b8fb94` | Leck at `0912109` |
+| --- | ---: | ---: |
+| Evaluation and value storage | 6,397,582,844 | 3,318,317,638 |
+| Inference and argument matching | 1,878,460,763 | 609,199,033 |
+| All other work | 6,477,584,910 | 2,412,875,213 |
+| Total | 14,753,628,517 | 6,340,391,884 |
+
+The first row includes `ValueStore`, evaluation, application, environment
+trimming, support and instantiation in the value checker. For Leck I
+included evaluation, capture, instantiation, the index, environment
+and value construction. The second includes the inference and checking
+methods, direct matching in Diesis, and known type and sort lookups
+in Leck. In both programs a caller's group excludes the cost of any
+out-of-line callee. The first two rows account for 52% of the gap.
+Eliminating that entire difference would still leave Diesis at 10.41
+billion guest instructions. Both runs included the reader. Only the
+Diesis run used a warm second invocation with tiering off.
+
+For comparison, I matched eight-worker full Mathlib event logs from
+Diesis at `329ee7f` and Leck by declaration order and name. The 714,690
+common ordinary declarations exclude inductive groups, four quotient
+operations and 22 other entries. Diesis requested 268,451,171 application
+internings against 211,804,048 in Leck, yet created only 119,558,080
+applications against 113,419,832. The ratio of checked application
+inferences was larger at 52,173,683 against 28,644,427. The counters
+have different boundaries. They do not measure instruction shares.
+
+### Keeping results longer
+
+I verified a trial on the older `7b8fb94` baseline. It raised the CLI
+run size from 2²⁰ to 2²³ terms and made the direct-mapped tables in
+each main store 16 times larger. The scratch stores kept their sizes.
+Warm one-worker Cachegrind counts with tiering off were as follows.
+
+| Prefix | Control | Longer runs and larger tables | Change |
+| ---: | ---: | ---: | ---: |
+| 10k | 3,884,527,744 | 3,874,743,378 | −0.25% |
+| 25k | 14,807,382,270 | 13,558,179,103 | −8.44% |
+| 100k | 94,500,789,392 | 88,821,665,400 | −6.01% |
+
+Separate 25k Callgrind runs isolate the two effects. From 14,753,628,517
+instructions, larger tables alone reached 14,646,906,418, longer runs
+alone 13,765,402,878 and both together 13,504,748,796. Of the 988,225,639
+saved by longer runs alone, 572,269,382 were in evaluation and storage.
+I also tried longer runs alone on the experimental matcher below.
+At 10k the count rose 0.69% and at 25k it fell 6.70%.
+
+The older combined trial passed 1,905 tests on Lean 4.36.0 and matched
+the control on 228 small exports. Both rejected three mutations of
+the 25k input with the same failure counts on one and eight workers.
+Full Mathlib ran in control, trial, trial, control order on eight
+workers. CPU seconds including system time were 384.36, 402.75, 388.95
+and 358.16. Mean peak RSS rose from 6.36 to 7.11 million KiB. Mean
+fuel fell 5.46%. All four runs accepted with the expected counts.
+I left the defaults unchanged. The extra memory is substantial, and
+full-file hardware instruction counts remain unavailable.
+
+### Widening the memo tables on demand
+
+A second trial at `7b8fb94` doubled the previous trial's session
+budget to 2,097,152 values per worker for up to eight workers. It
+widened the main store's direct-mapped tables 16-fold between
+declarations once the store held 16,384 values. Each old slot was
+copied to all 16 possible positions under the wider mask. Lookups
+still checked the key and stamp.
+
+| Prefix | Repeated control | Widen on demand | Change |
+| ---: | ---: | ---: | ---: |
+| 10k | 3,884,625,358 | 3,920,681,655 | +0.93% |
+| 25k | 14,807,251,467 | 13,596,655,235 | −8.18% |
+| 100k | 94,499,642,882 | 88,791,867,203 | −6.04% |
+
+These warm one-worker Cachegrind counts include copying and clearing
+the tables. At 25k, longer sessions alone saved 6.68%. Starting with
+wide tables alone saved 0.71%. The 100k saving differs by only 0.03
+percentage points from the simpler trial above. Both use the same
+reuse mechanism, so their savings overlap.
+
+On full Mathlib the eight-worker sequence was control, trial, trial,
+control. Mean fuel fell 7.27% from 412.92 to 382.90 million. Mean CPU
+time rose from 450.38 to 496.91 seconds (+10.33%), elapsed time from
+92.79 to 99.28 seconds and peak RSS from 6.12 to 8.31 GiB. The host
+was busy. Across all five controls and four trials mean CPU time rose
+8.41%. One pair with one worker used 6.16% more CPU time. All these
+runs accepted with the expected counts. Full-file instructions were
+unavailable.
+
+The trial passed 1,940 tests on Lean 4.36.0. Five deliberately faulty
+variants failed 19, 1, 1, 2 and 2 of the 35 new cases. I dropped
+the trial before the other profiles and the 278-input replay. The
+extra memory bought little on the measured prefixes. An explicit
+memory limit also restored only the original session budget. The
+tables could still widen under that limit.
+
+### Preserving sharing when reverse evaluation slots collide
+
+Use the same `take P h` test as above with a different family of types.
+Set `T₀ x := x` and `Tₙ₊₁ x := B (B P (Tₙ x)) (Tₙ x)`. Insert unused
+expressions so each layer and its inner application have the same
+low eight expression id bits. In one argument slice they all address
+the same entry in the 256-slot reverse evaluation memo. Evaluating the
+inner application used to evict its shared child just before the
+other argument needed it.
+
+On a conflict in the current slice the new code sends the competing
+expression to ordinary evaluation with its used bindings and the same
+universe substitution. Only an exact key match can return a cached
+value. I ran the good and wrong-leaf versions at depths 6, 10, 14,
+18 and 20. Both builds accepted the good proofs and rejected the bad
+ones. Warm one-worker Cachegrind counts include the padding and reader.
+
+| Depth | Original traversals in the theorem | With fallback | Original guest instructions | With fallback |
+| ---: | ---: | ---: | ---: | ---: |
+| 14 | 147,542 | 312 | 33,806,502 | 11,715,470 |
+| 18 | 2,359,406 | 400 | 368,764,909 | 14,384,937 |
+| 20 | 9,437,306 | 444 | 1,433,350,051 | 15,719,822 |
+
+The 91-fold reduction at depth 20 is specific to this generated input.
+On the 714,690 matched Mathlib declarations the instrumented fallback
+ran 648,820 times across 94,578 declarations. Traversals fell from
+2,133,565,383 to 2,130,303,177, about 0.15%. Worker scheduling also
+affects these counts.
+
+The fallback alone used 3,880,965,745 and 14,794,885,415 guest
+instructions on the 10k and 25k prefixes, up 0.013% and 0.004% from
+`329ee7f`. Both new regression cases exceeded their traversal budget
+on the original code. With the fallback, each checks a valid proof
+within budget and rejects a wrong leaf on the chosen side.
+
+I also tried matching each additional compound argument along a single
+path. This avoided 35,759,794 of 441,836,026 calls to `EvalRev` on the
+matched declarations, but saved only 0.040% on the 25k meter. With
+the collision fallback included it saved 0.042%. A separate worklist
+trial cost 0.073% more than the control.
+
+The single-path extension still allows quadratic work. Define a long
+side branch by applying `B P` to `x` repeatedly, then apply `B` with
+that same side branch as its first argument at each layer of a second
+chain starting at `x`. Give both chains length *n*. The extended
+matcher with collision fallback visited 33,290, 132,106 and 526,346
+nodes at *n* equal to 128, 256 and 512. The fallback alone visited
+1,931, 4,365 and 8,717. I kept only the collision fallback.
+
+The retained build matched all 278 archived inputs by exit status and
+counts, including 98 required rejections. Mathlib checked 714,712,
+assumed four and had zero failures or declines. All 1,913 tests
+passed on Lean 4.36.0 and 4.37.0. On 4.37.1 the two-argument
+substitution allocation test first reported 7,704 bytes instead of
+zero. This test has failed intermittently before. It passed alone
+and all 1,913 passed in two further full runs of the same binaries.
+The cause of the initial allocation remains unconfirmed.
+
+### Counting calls earlier and compiling fewer methods on .NET 11
+
+The CLI now asks the runtime to start counting calls immediately
+(`System.Runtime.TieredCompilation.CallCountingDelayMs` set to 0)
+and raises `System.Runtime.TieredCompilation.CallCountThreshold` to
+4,096. This lets hot methods start collecting counts earlier while
+reducing recompilation of less frequently called methods. These are
+undocumented runtime tuning options. The tested .NET 11.0.0 runtime
+honored them. A different runtime may ignore them or behave differently.
+The project and runtime configuration use decimal values. The equivalent
+threshold in `DOTNET_TC_CallCountThreshold` on this runtime is the
+hexadecimal string `1000`.
+
+#### Whole-process guest instructions
+
+I checked the raw Cachegrind totals and JIT summaries for the earlier
+trial. Its control assemblies matched the `7b8fb94` control. The
+settings-only measurements used those same assemblies with the delay
+in the runtime configuration and the threshold in the environment.
+Each run included startup, the reader, eight workers, the JIT and other
+runtime threads. Tiering stayed on throughout. This differs from the
+warm second-pass meter, which disables the very feature under test.
+
+| Delay and threshold | 100k, billions | 250k, billions |
+| --- | ---: | ---: |
+| Runtime defaults | 124.96 | 336.42 |
+| Zero delay, default threshold | 119.86 | 331.88 |
+| Zero delay, 768 | 110.48 | 321.58 |
+| Zero delay, 4,096 | 108.60 | 320.98 |
+| Zero delay, 12,288 | 110.21 | 322.83 |
+
+The first, second and fourth 100k rows average two runs each. The
+other cells are single runs. The savings for 4,096 were 16.36 billion
+at 100k and 15.44 billion at 250k. The percentage therefore fell
+from 13.09% to 4.59%. Cachegrind serializes the workers and slows
+the program while runtime timers continue to use real time. These
+are guest instruction counts. Full-file retired instructions remain
+unavailable.
+
+A separate build replaced stack allocations with inline arrays in
+`InferApp`, `EvalNeutral`, `MkApp1` and `MkApp2` to enable profile-guided
+optimization. With the same settings the 250k count reached 319.79
+billion, another 0.37% below the settings alone. I kept only the
+runtime settings given the small incremental gain and the variation
+between runs.
+
+#### Native checks on the current branch
+
+I built the CLI at `0ae8e24` with the two settings. The control used
+a copy of that build with only the original runtime configuration
+restored. I verified identical executable and assembly bytes and
+checked the two differences in the generated JSON. Each run used
+eight workers.
+
+On the first 100k declarations, the control, trial, trial and control
+used 47.88, 42.30, 41.75 and 51.40 CPU seconds including system time.
+Mean elapsed time fell from 13.38 to 10.88 seconds. For full Mathlib
+the two arms ran together and exchanged CPU groups for the second
+pair. Other jobs shared the host.
+
+| CPU group | Control CPU s | Trial CPU s | Control elapsed s | Trial elapsed s |
+| --- | ---: | ---: | ---: | ---: |
+| 0–7 | 311.63 | 311.93 | 65.95 | 64.41 |
+| 8–15 | 315.75 | 307.24 | 101.06 | 98.33 |
+
+Mean CPU time fell 1.31%. The change had opposite signs on the two
+groups. In a separate diagnostic pair with four CPUs per process,
+`DOTNET_JitDisasmSummary=1` recorded 7,638 compilation events for the
+control and 6,140 for the trial. The mechanism persists on full Mathlib,
+but the timings are too noisy to establish an exact speedup.
+
+The CLI with the new configuration matched all 278 archived input
+hashes, exit statuses and result counts, including the 98 required
+rejections. Full Mathlib checked 714,712 declarations, assumed four
+and reported zero failures or declines. All 1,913 tests passed on
+each of Lean 4.36.0, 4.37.0 and 4.37.1.
+
+### Local identity and a lazy closure graph, 19 December 2026
+
+Leck's treatment of local variables suggested that a binder's absolute depth
+can prevent useful sharing. Diesis now numbers shallow binders within each
+exact domain, keeps the outer scope intact during nested closed checks and
+uses depth for deeper binders. The evaluator also handles three arguments
+directly, takes the short path for reverse variable and constant lookups,
+and reuses a bound argument after checking its type.
+
+The experimental build adds a shared node for evaluating and verifying an
+open term. It also interns pushed bindings and carries the checked node
+into argument evaluation. The type and the reduced value are independent.
+See [the design](design.md#3-the-checker) for the invariants.
+Build the two versions in separate output directories with the .NET 11 SDK.
+
+```sh
+dotnet build src/Diesis.Cli -c Release --artifacts-path artifacts/locals
+dotnet build src/Diesis.Cli -c Release --artifacts-path artifacts/graph -p:DiesisGraph=true
+```
+
+#### Guest instructions
+
+Control was the unmodified CLI at `db33bf6`. All three used SDK 11.0.100,
+the 4.36.0 profile and the same one-worker warm second pass with tiering
+off. Cachegrind 3.26 counted the entire second invocation of
+`CheckExport.Run`, including reading the export. Each invocation checked
+9,541 declarations on the short prefix and 24,049 on the longer one.
+
+| Input | Control | Default | With graph |
+| --- | ---: | ---: | ---: |
+| 10k | 3,879,911,391 | 3,762,434,900 | 3,727,915,859 |
+| 10k repeat | 3,880,955,763 | 3,762,496,683 | 3,727,814,104 |
+| 25k | 14,794,980,128 | 14,459,575,474 | 14,383,922,910 |
+| Four selected proofs and dependencies | 1,638,781,858 | 1,138,419,089 | 1,138,911,740 |
+| Same export with their statements assumed | 1,001,922,179 | 996,815,341 | 998,521,703 |
+| Difference between the two exports | 636,859,679 | 141,603,748 | 140,390,037 |
+
+The default saved 3.03% and 2.27% on the prefixes. With the graph the
+savings reached 3.92% and 2.78%. Adding the graph to the new default
+saved a further 0.92% and 0.52%. The first graph prototype alone
+increased both counts by 0.23% and 0.90%. Carrying a node between
+checking and evaluation, specializing common paths and changing local
+identity mattered more than combining two tables.
+
+The last three rows concern four previously selected `lp` outliers
+(declaration indices 444507, 444508, 444510 and 705487). The two small
+exports assume other theorems. Subtraction estimates the incremental cost
+of enabling those four proofs, including effects on the surrounding
+caches. Its ratio was 4.50× for the default and 4.54× with the graph.
+The entire proof export improved 1.44× in both cases. Selection makes
+these poor predictors for Mathlib. They also cannot validate correctness.
+
+#### Native Mathlib runs
+
+Each comparison used two eight-worker processes at once, exchanging CPU
+groups for the second run. Each process had a 16 GiB ceiling and no swap.
+Rows pair observations from the same CPU group across the two runs.
+CPU times include system time. Other jobs shared the host.
+
+| Comparison | CPU group | First CPU s | Second CPU s | First elapsed s | Second elapsed s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Control to default | 24–31 | 483.13 | 455.50 | 105.50 | 97.91 |
+| Control to default | 32–39 | 456.27 | 392.86 | 93.57 | 82.84 |
+| Control to graph | 24–31 | 476.02 | 458.20 | 105.36 | 97.01 |
+| Control to graph | 32–39 | 434.13 | 390.26 | 90.38 | 77.51 |
+| Default to graph | 24–31 | 446.32 | 401.98 | 93.67 | 83.07 |
+| Default to graph | 32–39 | 346.36 | 306.63 | 72.85 | 65.37 |
+
+Mean elapsed time fell from 99.54 to 90.38 seconds for the default
+and from 97.87 to 87.26 seconds for the graph against its own control.
+In the separate direct comparison the means were 83.26 and 74.22 seconds.
+The same build's time changed substantially between comparisons. Two runs
+per arm on a busy host establish neither a stable timing ratio nor a
+full-file instruction saving. Hardware counters were unavailable. The graph
+remains opt-in because its incremental instruction saving on the measured
+prefixes was below 1%, and its full-file instruction cost remains unknown.
+
+All twelve runs checked 714,712 declarations with four assumed, zero
+failures and zero declines. Both builds matched the exit statuses and
+result counts for all 278 archived inputs after verifying input hashes,
+including the 98 required rejections. The default passed 1,923 tests and
+the graph passed 1,925 on each of 4.36.0, 4.37.0 and 4.37.1. A separate
+fault build let a nested closed check overwrite the live domain stack.
+Another dropped the enclosing visibility update on a verified node hit.
+Each wrongly accepted the malformed term in its corresponding new test.
+The binder test starts with the invalid term because a cached closed type
+can otherwise hide the first fault.
+
+### Second-generation kernel with compiled dependent calls, 19 December 2026
+
+V2 builds on the closure graph. It links a checked constant to its
+universe substitution, reads each dependent binder as an instruction,
+and can use the same operand list for evaluation and matching. If a
+parent needs an application that the checker has already materialized
+argument by argument, it can reuse that work. The [design](design.md#3-the-checker)
+gives the preconditions and fallback rules. Conversion, reduction and
+the generic paths still use the existing kernel.
+
+#### Reproducing the instruction comparison
+
+The control and graph-only builds were at `4dc3aab`. V2 is opt-in.
+Use the Lean 4.36.0 Arena Mathlib export, the .NET 11.0.100 SDK, Linux
+x64, a C compiler and Valgrind 3.26 with its headers. The two files
+below were compared byte for byte with the start of that export.
+
+```sh
+dotnet build src/Diesis.Cli -c Release --artifacts-path artifacts/control
+dotnet build src/Diesis.Cli -c Release --artifacts-path artifacts/v2 -p:DiesisV2=true
+control=artifacts/control/bin/Diesis.Cli/release
+v2=artifacts/v2/bin/Diesis.Cli/release
+head -n 855711 "$mathlib" > artifacts/10k.ndjson
+head -n 2622453 "$mathlib" > artifacts/25k.ndjson
+bash scripts/measure-kernels.sh artifacts/10k.ndjson "$control" "$v2"
+bash scripts/measure-kernels.sh artifacts/25k.ndjson "$control" "$v2"
+```
+
+Each process checks the export twice with one worker and tiering off.
+Cachegrind counts guest instructions during the second pass, including
+reading the export. The script builds the probe outside the checker and
+compares the two reports. The recorded runs also pinned each process to
+one logical CPU and checked the JIT listing for full optimization.
+
+| Checked | Run | Default | Graph only | V2 |
+| ---: | ---: | ---: | ---: | ---: |
+| 9,541 | 1 | 3,761,603,666 | 3,727,846,709 | 3,680,743,305 |
+| 9,541 | 2 | 3,762,703,448 | 3,749,979,027 | 3,680,587,591 |
+| 24,049 | 1 | 14,459,510,231 | 14,383,158,333 | 14,256,361,690 |
+| 24,049 | 2 | 14,459,656,140 | 14,383,772,579 | 14,256,028,922 |
+
+Comparing means, V2 saved 2.17% and 1.41% against the default, and
+1.56% and 0.88% against the graph alone. Compiling application shapes
+eagerly in the first prototype increased the two counts to 3,790,882,196
+and 14,536,935,493. Fusing checking with construction and using only
+existing instructions in ordinary evaluation brought them to 3,744,268,786
+and 14,464,422,888. Linking checked heads accounted for most of the
+remaining improvement. Trying the most recent closure before the exact
+lookup and changing environment access together lost ground on both.
+
+#### Full Mathlib with eight workers
+
+Native runs used the CLI's normal tiering, eight workers, 16 GiB per
+process and no swap. Each row in the first experiment ran both builds
+at once. CPU time includes system time. The host was shared.
+
+| Run | Default CPUs | V2 CPUs | Default CPU s | V2 CPU s | Default elapsed s | V2 elapsed s |
+| ---: | --- | --- | ---: | ---: | ---: | ---: |
+| 1 | 24–31 | 32–39 | 448.71 | 428.62 | 95.22 | 84.85 |
+| 2 | 32–39 | 24–31 | 435.20 | 428.63 | 94.79 | 89.57 |
+| 3 | 24–31 | 32–39 | 445.26 | 369.56 | 94.74 | 77.97 |
+| 4 | 32–39 | 24–31 | 349.15 | 433.24 | 73.19 | 94.93 |
+
+Mean elapsed time fell 2.97% from 89.49 to 86.83 seconds. CPU time fell
+1.09% from 419.58 to 415.01 seconds. The fourth pair reversed direction.
+
+The second experiment ran one process at a time on CPUs 32–39, using
+`taskset -c 32-39 /usr/bin/time -f 'cpu %U sys %S wall %e KB %M status %x' "$v2/diesis" --check-export "$mathlib" --jobs 8`
+and the equivalent command for the control. The rows are in execution order.
+
+| Build | CPU s | Elapsed s | Peak RSS KiB |
+| --- | ---: | ---: | ---: |
+| Default | 344.48 | 72.50 | 6,307,456 |
+| V2 | 321.30 | 66.59 | 6,271,860 |
+| V2 | 302.18 | 64.27 | 6,284,408 |
+| Default | 311.76 | 68.10 | 6,368,892 |
+
+Mean elapsed time fell 6.93% from 70.30 to 65.43 seconds. Mean CPU
+time fell 4.99% from 328.12 to 311.74 seconds. Both V2 runs finished
+sooner than either control in this sequence. The two controls differed
+by 4.40 seconds, close to the 4.87-second difference between means.
+These observations support a small local speedup. The shared host and
+small sample leave the magnitude uncertain. Hardware counters were
+unavailable. Full-file retired instructions and the Arena score remain
+unknown. The earlier 4.50× applied to the incremental cost of four
+selected proofs and does not generalize to this experiment.
+
+#### Verification
+
+Every one of the twelve timed checks accepted Mathlib with 714,712
+checked, four assumed and zero failures or declines. V2 matched all
+278 archived input hashes, exit codes and result counts, including all
+98 required rejections. V2 passed 1,937 tests on each of 4.36.0, 4.37.0
+and 4.37.1. The default and graph builds passed 1,935 and 1,937 tests
+respectively on 4.36.0. For each of the three builds the method bodies
+in the four measured assemblies matched those used in the 4.36.0 tests.
+
+A fault that ignored the link's universe context accepted a call with
+an undeclared parameter. A second fault read the last register for every
+operand. Distinct arguments alone missed that fault because a mismatch
+could fall through to ordinary conversion. A new case supplying a proof
+of `P y y` where `P x y` was required exposed the false match. Both tests
+failed on the corresponding fault builds and passed on the final builds.
+
+### Compact values and a single conversion table, 19 December 2026
+
+V3 builds on V2. It stores a binder's domain in the memo word that
+holds a delta result for constants and applications. The node shrinks
+from 20 to 16 bytes and the memo stays at 16. This saves four bytes
+per allocated slot in the value arrays. The reader, expression arena,
+argument pool and closure graph have separate costs.
+
+One lookup by the complete pair of value ids replaces separate positive
+and negative probes. The result determines the required epoch and whether
+a speculative caller can use it. Congruence can reuse previously proved
+operand equalities. The checker compares applications of a visible
+inductive family directly when the type rules establish that they are
+already stuck and cannot be proofs. See [the design](design.md#3-the-checker)
+for the guard conditions.
+
+#### Instruction measurements
+
+The control was V2 at `f4ea849`. To reproduce, use the same 4.36.0
+prefixes, SDK 11.0.100 and Cachegrind 3.26 as in the preceding experiment.
+Build the two versions separately. Set `mathlib` to the Arena export.
+
+```sh
+dotnet build src/Diesis.Cli -c Release --artifacts-path artifacts/v2 -p:DiesisV2=true
+dotnet build src/Diesis.Cli -c Release --artifacts-path artifacts/v3 -p:DiesisV3=true
+v2=artifacts/v2/bin/Diesis.Cli/release
+v3=artifacts/v3/bin/Diesis.Cli/release
+head -n 855711 "$mathlib" > artifacts/10k.ndjson
+head -n 2622453 "$mathlib" > artifacts/25k.ndjson
+bash scripts/measure-kernels.sh artifacts/10k.ndjson "$v2" "$v3"
+bash scripts/measure-kernels.sh artifacts/25k.ndjson "$v2" "$v3"
+```
+
+These are guest instructions for the warm second check, including loading,
+on one worker with tiering disabled. Each measurement used one pinned
+logical CPU. The JIT listings confirmed full optimization.
+
+| Build | 10k prefix | 25k prefix |
+| --- | ---: | ---: |
+| V2 | 3,680,673,323 | 14,256,448,469 |
+| Compact values alone | 3,680,388,311 | 14,262,210,363 |
+| Also combine conversion tables and dispatch inductive families directly | 3,654,294,471 | 14,132,777,746 |
+| Also reuse operand comparisons and change value fingerprints | 3,641,724,206 | 14,075,994,144 |
+| Extend multiply-high indexing to the remaining store hash helpers | 3,620,731,942 | 13,983,701,739 |
+| Final V3 | 3,620,699,581 | 13,983,580,355 |
+| V2 repeat | 3,680,565,962 | 14,256,530,854 |
+| Final V3 repeat | 3,620,628,456 | 13,983,207,809 |
+
+Comparing means, V3 saved 1.63% and 1.92%. The compact layout alone
+had little effect on this metric. Both checks accepted 9,541 and 24,049
+declarations respectively. On the longer prefix the step count fell
+from 6,494,892 to 6,260,486. A step and a guest instruction measure
+different things.
+
+On the earlier four selected proofs and their dependencies, V2 used
+1,138,179,658 instructions and V3 used 1,132,743,036. With those proofs
+assumed they used 997,576,123 and 993,399,596. The incremental difference
+fell from 140,603,535 to 139,343,440, a further 0.90%. These deliberately
+selected cases are a regression check on the previous gain.
+
+#### Full Mathlib
+
+Each CLI ran with normal tiering, eight workers, 16 GiB per process
+and no swap. CPU time includes system time. Other jobs shared the host,
+including test builds, the replay and the instruction experiments.
+Hardware counters were blocked. These timings cannot establish a
+full-file retired instruction count or an Arena score.
+
+In four simultaneous pairs, the builds exchanged even and odd CPUs
+between 0 and 15 each round. V2 used the even group first.
+
+| Round | V2 CPU s | V3 CPU s | V2 elapsed s | V3 elapsed s |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 450.59 | 437.79 | 119.04 | 124.62 |
+| 2 | 402.77 | 401.34 | 102.62 | 96.06 |
+| 3 | 449.96 | 436.19 | 96.74 | 88.16 |
+| 4 | 339.24 | 332.49 | 72.00 | 70.76 |
+| Mean | 410.64 | 401.95 | 97.60 | 94.90 |
+
+V3 used less CPU time in all four pairs, averaging 2.12% less.
+It finished sooner in three pairs, averaging 2.77% less elapsed time.
+
+The other experiment used CPUs 24–31 with one timed process at a
+time. The first sequence overlapped the other experiments. It went
+the other way, with 4.82% more elapsed time for V3. The second sequence
+reversed the order after all other jobs from this experiment finished.
+The host was still shared. Each row lists the runs in execution order.
+
+| Sequence | Build | CPU s | Elapsed s | Peak RSS KiB |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | V2 | 447.60 | 89.37 | 6,226,776 |
+| 1 | V3 | 449.97 | 97.08 | 6,275,428 |
+| 1 | V3 | 435.74 | 87.68 | 6,298,680 |
+| 1 | V2 | 419.47 | 86.89 | 6,280,396 |
+| 2 | V3 | 316.85 | 66.98 | 6,221,136 |
+| 2 | V2 | 321.60 | 66.79 | 6,284,696 |
+| 2 | V2 | 380.08 | 77.98 | 6,272,944 |
+| 2 | V3 | 370.98 | 75.08 | 6,248,576 |
+
+In sequence 2 mean elapsed time fell 1.87%, from 72.385 to 71.03
+seconds. Its two controls differed by 11.19 seconds. Across all eight
+runs per build, mean elapsed time was 88.93 seconds for V2 and 88.30
+for V3, a 0.70% reduction. Mean CPU time fell 0.93% from 401.41 to
+397.67 seconds. Mean peak RSS fell 0.35%. Variation and the reversal
+between sequences leave a full-file speedup unresolved.
+
+The work counter changed more consistently. V2 used 368.16–368.69
+million checker steps and V3 used 353.73–354.15 million. The means
+differed by 3.94%. All sixteen timed runs checked 714,712 declarations,
+assumed four and reported no failures or declines. V3 remains opt-in.
+
+#### Correctness checks
+
+V3 reproduced the reference exit codes and result counts for all 278
+archived inputs after verifying the input hashes. These included 150
+required accepts, 98 required rejections and 30 corner cases. The three
+V3 builds passed 1,943 tests each on Lean 4.36.0, 4.37.0 and 4.37.1.
+The default and V2 builds passed 1,939 and 1,941 tests on 4.36.0.
+The method bodies in the four measured V3 assemblies matched those
+used in the final 4.36.0 tests.
+
+Removing the binder guard in a fault build made a definition unfold
+back to itself. I stopped the looping fault run, bounded the test with
+fuel and confirmed that only the fault exhausted it. Two other fault
+builds accepted an unequal inductive argument or treated a conversion
+table collision as evidence. The new tests caught both.
+
+The original constant cache test used keys chosen for the old index.
+They occupied separate buckets under V3, so the test's eviction check
+failed. The V3 fixture now uses three keys in bucket 1486. It checks
+the same failed lookups, evictions and resets. Separate builds ignoring
+the expression id or the substitution id each failed the corrected test.
+
+### Computing one field on demand in V3, 19 December 2026
+
+The control is `0540400` with `-p:DiesisV3=true`. The candidate uses
+the same build option. The default kernel is unchanged. Both builds
+leave a definition folded until conversion or reduction requests it.
+This preserves same-head comparisons, which mattered on con-leche
+in the earlier experiment with eager projections.
+
+I instrumented separate eight-worker builds to count events on the
+complete Mathlib export. The middle build implements just the two
+projection rules. The final build also searches the recent closure
+before the exact index and uses ordinary reduction on a second demand
+for a record. The runs all accepted with 714,712 checked, four assumed
+and zero failed or declined. Worker scheduling can affect the counts.
+
+| Event | Control | Projections | Final |
+| --- | ---: | ---: | ---: |
+| Unfoldings through the general body evaluator | 24,495,981 | 9,697,458 | 9,923,222 |
+| Unfoldings projecting a supplied argument directly | 0 | 12,095,263 | 12,091,453 |
+| Fields selected from a definition without building its record | 0 | 3,009,378 | 2,650,114 |
+| Open application misses in ordinary evaluation | 146,865,951 | 137,946,988 | 138,797,076 |
+| Closure requests answered by the recent entry | 76,451,480 | 75,834,683 | 192,408,710 |
+| Closure requests answered by the exact index | 128,031,070 | 122,903,350 | 6,697,977 |
+| Calls entering the body of definitional equality | 36,405,108 | 36,323,444 | 36,283,570 |
+
+The open application counter covers ordinary evaluation requests that
+look up a closure and find no forced value. It excludes closed terms
+and calls that already have a closure from checking. The recent entry
+can match the exact environment or different environments that agree
+on all free variables. Changing the order moves many hits between
+the two rows. A hit in the recent entry now avoids the full probe.
+
+General unfolding fell 59.5%. Most of the difference comes from
+executing selectors directly. Open application misses fell 5.5% and
+calls into definitional equality fell 0.33%. These counts overlap.
+A reduction in one of them cannot be applied to the instruction total.
+
+#### Isolating the discarded field
+
+I defined a two-field record of propositions and a checked function
+`build x := mk x (opⁿ x)` for an uninterpreted `op : Prop → Prop`.
+After warming up with a distinct argument, I measured 1,000 calls
+to `Whnf` projecting field zero from `build Pᵢ` for different axioms
+`Pᵢ : Prop`. Each answer had to be the original expression id.
+Cachegrind measured just that loop with tiering disabled. Construction
+and validation of the definition were outside the loop.
+
+| Applications in the unused field | Control instructions | Final instructions | Control traversals | Final traversals |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 9,955,704 | 6,943,926 | 12,000 | 8,000 |
+| 8 | 19,494,782 | 6,944,100 | 28,000 | 8,000 |
+| 128 | 108,362,353 | 6,944,685 | 268,001 | 8,000 |
+
+The 15.6× ratio at depth 128 is specific to selecting a cheap field
+beside an expensive one. The regression test exercises both field
+orders, then demands the other field and verifies its entire result.
+
+#### Warm instruction counts
+
+I used the same .NET 11, one-worker, tiering-off Cachegrind procedure
+as above, including reading the export on the second pass. The 10k
+and 25k inputs checked 9,541 and 24,049 declarations respectively.
+
+| Build | 10k instructions | 25k instructions |
+| --- | ---: | ---: |
+| Control | 3,620,540,263 | 13,983,143,136 |
+| Control bypassing the reverse memo for compiled variable operands | 3,619,594,477 | 13,978,942,041 |
+| Projections | 3,584,769,260 | 13,894,070,645 |
+| Projections and recent closure first | 3,571,932,265 | 13,853,033,361 |
+| Final, with the second-demand guard | 3,574,416,611 | 13,863,965,997 |
+| Control repeat | 3,620,542,059 | 13,983,218,825 |
+| Final repeat | 3,574,328,275 | 13,863,568,588 |
+
+Comparing means, the final build saved 1.28% at 10k and 0.85% at
+25k. The guard costs less than 0.1% on each input and prevents
+repeated scans when a caller needs many fields of one record.
+
+The reverse evaluator handled 48,081,394 open constant applications
+whose arguments were all variables in the full-file control. Of these,
+7,184,120 were memo hits. Bypassing the memo for the subset that fits
+the existing operand encoding saved just 0.03% on each prefix. I
+dropped the bypass.
+
+I also tested longer sessions separately. On the 25k input the
+projection prototype used 13,364,456,680 guest instructions at
+`DIESIS_RUN_TERMS=2097152` and 12,958,270,886 at twice that setting.
+At `4194304`, the control used 13,031,310,928 and the final build
+12,925,323,876. The combined change saved 7.56% relative to the
+original control, with just 0.81% attributable to this patch at
+equal retention. I kept the ordinary retention settings. Earlier
+full-file experiments with longer sessions cost CPU time and memory.
+
+#### Full Mathlib timings
+
+Both builds used normal tiering, eight workers and separate 16 GiB
+limits without swap. CPU includes system time. The host was shared,
+including some overlap with test builds and the replay. Four pairs
+ran simultaneously on even and odd CPUs 0–15, starting with the control
+on the even group and swapping each round.
+
+| Pair | Control CPU s | Final CPU s | Control elapsed s | Final elapsed s |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 425.11 | 420.44 | 98.83 | 99.01 |
+| 2 | 457.87 | 436.03 | 105.60 | 101.73 |
+| 3 | 408.22 | 389.01 | 90.54 | 88.58 |
+| 4 | 354.16 | 348.40 | 73.66 | 72.97 |
+| Mean | 411.34 | 398.47 | 92.16 | 90.57 |
+
+The candidate used less CPU in four pairs and finished earlier in
+three. Mean CPU fell 3.13% and mean elapsed time fell 1.72%. Mean
+peak RSS changed by less than 0.02%. A second sequence used CPUs
+16–23 with one timed process at a time.
+
+| Run | Build | CPU s | Elapsed s | Peak RSS KiB |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Control | 391.00 | 85.25 | 6,230,888 |
+| 2 | Final | 283.62 | 61.62 | 6,225,080 |
+| 3 | Final | 273.54 | 59.29 | 6,218,044 |
+| 4 | Control | 290.45 | 62.48 | 6,331,496 |
+
+The host load average fell from 72.63 to 27.95 between the first and
+last starts. The two control times differ by 22.77 seconds. Both
+candidate runs beat the faster control, but that changing load makes
+the size of the advantage uncertain. The simultaneous pairs give the
+more useful comparison here.
+
+All twelve full checks verified 714,712 declarations, assumed four
+and reported no failures or declines. Mean checker steps fell from
+353.95 million to 352.28 million. Hardware counters were inaccessible,
+so these runs cannot establish a full-file retired instruction count
+or a new Arena score. The evidence supports a small improvement and
+falls far short of a 4.5× library-wide speedup.
+
+#### Correctness checks
+
+After SHA-256 verification the final build matched the published
+exit codes and result counts for all 278 archived inputs, including
+150 required accepts, 98 required rejections and 30 corner cases.
+V3 passed 1,947 tests on each of Lean 4.36.0, 4.37.0 and 4.37.1.
+The default build passed 1,939 and V2 passed 1,941 on 4.36.0.
+All method bodies in the four measured assemblies matched those in
+the V3 test run on 4.36.0.
+
+Four separate fault builds exercised the tests. Disabling field
+selection broke the traversal check in both field orders. Always
+selecting field zero broke the result check for field one. Reading
+the last argument instead of the source binder broke both selector
+tests. Carrying the demand bit to a recycled id failed the tests
+for both session reset and scratch compaction.
+
+### Screening V3 kernel edits before counting instructions
+
+See the [V3 experiment log](experiment-log.md) for individual trials and
+[progress since submission](submission-progress.md) for cumulative effects.
+Use `python3 -B scripts/submission-progress.py` to compare each retained
+build with the submitted checker on matched runs.
+
+On Linux with Python 3.11+, taskset and the repository .NET SDK, freeze
+a control **before editing**. Use a fresh private directory outside the
+checkout. With a compact lean4export 3.1 file, `--prefix` copies through
+the specified declaration. Omit it for an already prepared input.
+
+```sh
+lab=$(mktemp -d)
+python3 scripts/screen-kernels.py "$lab/v3" --init "$export" --prefix 25000
+# Edit src/Diesis.Core, then repeat this command for each experiment.
+python3 scripts/screen-kernels.py "$lab/v3"
+# For a promising trial, warm up once and report medians of three new checks.
+python3 scripts/screen-kernels.py "$lab/v3" --repeats 3
+# If the two CPUs see uneven contention, time-share one allowed logical CPU.
+cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+python3 scripts/screen-kernels.py "$lab/v3" --repeats 3 --cpu "$cpu"
+```
+
+The screen builds Release V3 by default. Pass `--kernel v4` or `--kernel v5`
+with `--init` to use that kernel for the control and every subsequent trial.
+Both builds use analyzers and warnings as errors. The screen
+rebuilds only Core after setup, running the same benchmark driver against
+each assembly. Use it for compatible internal changes. Initialize again
+for changes to assembly interfaces, other projects or build settings.
+Use a trusted local workspace, unset DIESIS_* overrides and keep inputs
+and sources stable during a run. Each invocation saves build and checker
+logs. The session can be discarded after the experiment.
+
+Each arm checks the same SHA-256 verified file in a separate process,
+with one worker and tiering off. The first allowed CPU and one of its
+hardware siblings run the two arms simultaneously. If the latter is
+unavailable both share the first CPU. With `--cpu`, both processes
+share the requested logical CPU while the build retains its normal
+affinity. This can reduce timing bias at the cost of longer checks.
+The screen reports each arm's
+ratio of process CPU time to elapsed time. A large imbalance can make
+even identical binaries look different. Treat opposing CPU and elapsed
+time changes as inconclusive. The default pass
+includes JIT work. The warm option excludes the initial check from
+timing. Both include reading and checking the export. Every pass must
+accept and agree on checked, assumed, failed and declined counts. Fuel
+must repeat within each arm. Run the parser tests with
+`python3 -B scripts/test_screen_kernels.py`.
+
+#### Time to get feedback on 19 December 2026
+
+I replayed three edits against V3 at `124043d` on the same 25,000
+declarations. The control and candidate Core DLLs were byte-identical
+to their counterparts in the earlier Cachegrind runs. Every pass checked
+24,049 declarations and assumed three. The previous time adds the CLI
+build and the slower of two concurrent warm instruction runs (10k and
+25k), with the control count already available. The native time includes
+input verification, the Core build and a cold check of **both** builds
+on 25k. Times are seconds on a shared Xeon Gold 6130.
+
+| Experimental change | Build + Cachegrind | Native screen | Native CPU change | Fuel change | 25k guest instructions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Control | | | | | 13,863,737,530 |
+| Bypass core reduction for ordinary constant applications | 260.68 | 17.25 | −0.02% | −4.4% | 13,794,612,001 |
+| Apply remaining arguments to a previously reduced field | 255.83 | 17.47 | −0.53% | −1.6% | 13,816,077,254 |
+| Follow nested projections and compare selected fields | 243.97 | 19.08 | +0.03% | +0.3% | 13,865,750,639 |
+
+Total feedback time fell from 760.48 to 53.80 seconds, a factor of
+14.1 per batch after initialization. Including 45.01 seconds of setup
+once gives 7.7× for these three trials. These numbers measure the
+experiment loop. None of these kernel changes shipped with the tool.
+
+Calibration matters. Scheduling identical binaries freely gave a
+spurious 61% CPU difference on 10k. On sibling CPUs 0 and 32 the same
+warm comparison gave 1,960.7 and 1,960.9 ms. A cold same-build check on
+25k differed by 0.06%. Forcing a new session for every declaration
+raised CPU by 21% and fuel by 61%. This demonstrates sensitivity to a
+large regression. A single pair cannot reliably rank small edits.
+Sibling threads share resources, and the slower arm may speed up
+when the faster one exits.
+
+Use this screen to decide which hypotheses deserve longer experiments.
+A large change in work with little CPU movement merits investigation,
+especially if it targets later declarations missing from the prefix.
+Confirm promising edits with [the instruction meter](../scripts/measure-kernels.sh),
+representative later workloads, paired full Mathlib checks and the
+correctness suite and replay. Neither fuel nor native time measures
+retired instructions.

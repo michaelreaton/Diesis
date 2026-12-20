@@ -5,7 +5,7 @@ cd "$(git rev-parse --show-toplevel)"
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 
-versions=(4.36.0 4.37.0 4.37.1)
+versions=(4.36.0 4.37.0 4.37.1 4.38.0-rc1)
 if dotnet build src/Diesis.Core -c Release --no-restore -p:LeanVersion=unknown > "$tmp/unknown.log" 2>&1; then
     echo 'Unknown Lean version built successfully' >&2
     exit 1
@@ -29,11 +29,14 @@ for v in "${versions[@]:1}"; do
     bash scripts/smoke-memory-ceiling.sh "$(profile_cli "$v")" "$v"
 done
 
-# GateFixture has identical bodies on the three toolchains. Check the actual build
-# identity, then try to admit those very same declarations across profile boundaries.
+# Use the same theorem across all profiles. The 3.2 export has new inductive records.
 for v in "${versions[@]}"; do
-    cat "tests/fixtures/profiles/$v.json" > "$tmp/$v.ndjson"
-    tail -n +2 tests/fixtures/gate/gate-a.ndjson >> "$tmp/$v.ndjson"
+    if [[ $v == 4.38.0-rc1 ]]; then
+        gzip -dc tests/fixtures/profiles/438-gate-a.ndjson.gz > "$tmp/$v.ndjson"
+    else
+        cat "tests/fixtures/profiles/$v.json" > "$tmp/$v.ndjson"
+        tail -n +2 tests/fixtures/gate/gate-a.ndjson >> "$tmp/$v.ndjson"
+    fi
     dotnet "$(profile_cli "$v")" --check-export "$tmp/$v.ndjson" --write-manifest "$tmp/$v.json"
     grep -Fq " lean $v build sha256:" "$tmp/$v.json"
 done

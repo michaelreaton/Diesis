@@ -91,7 +91,7 @@ public sealed class ExportedQuot(NameId name, NameId[] levelParams, ExprId type,
 
 public sealed class InductiveType(
     NameId name, NameId[] levelParams, ExprId type, uint numParams, uint numIndices,
-    NameId[] all, NameId[] ctors, uint numNested, bool isRec, bool isUnsafe, bool isReflexive)
+    NameId[] all, NameId[] ctors, uint numNested, bool isRec, bool isUnsafe, bool isReflexive, InductiveFeatures? features = null)
 {
     public NameId Name { get; } = name;
     public NameId[] LevelParams { get; } = levelParams;
@@ -104,6 +104,7 @@ public sealed class InductiveType(
     public bool IsRec { get; } = isRec;
     public bool IsUnsafe { get; } = isUnsafe;
     public bool IsReflexive { get; } = isReflexive;
+    public InductiveFeatures? Features { get; } = features;
 }
 
 public sealed class ConstructorInfo(

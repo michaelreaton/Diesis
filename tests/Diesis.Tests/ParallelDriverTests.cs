@@ -67,7 +67,10 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
     private string WriteExport(string name, params string[] lines)
     {
         string path = Path.Combine(_dir, name);
-        File.WriteAllText(path, string.Join('\n', lines) + "\n");
+        string text = string.Join('\n', lines) + "\n";
+        if (LeanProfile.Renovated)
+            text = text.Replace("\"isReflexive\":false", "\"isImpredicative\":false,\"isK\":false,\"hasProjections\":false,\"hasEta\":false,\"hasLargeElim\":true", StringComparison.Ordinal);
+        File.WriteAllText(path, text);
         return path;
     }
 
@@ -125,6 +128,29 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
         Assert.Equal(0, single);
         Assert.DoesNotContain("threads", reference, StringComparison.Ordinal);
         Assert.Equal(Results(reference), Results(output));
+    }
+
+    [Theory]
+    [InlineData(17)]
+    [InlineData(1024)]
+    public void A_bad_declaration_in_a_large_round_forces_sequential_replay(int bad)
+    {
+        var lines = new List<string>(Prefix);
+        for (int i = 0; i <= 1024; i++)
+        {
+            int name = i + 5;
+            lines.Add($$$"""{"in":{{{name}}},"str":{"pre":0,"str":"d{{{i}}}"}}""");
+            int value = i == bad ? 1 : 2; // A : Type is not an inhabitant of A.
+            lines.Add($$$"""{"def":{"all":[{{{name}}}],"hints":"abbrev","levelParams":[],"name":{{{name}}},"safety":"safe","type":1,"value":{{{value}}} }}""");
+        }
+        string path = WriteExport("large-round.ndjson", [.. lines]);
+        (int single, string reference, _) = Run("--check-export", path);
+        (int exit, string output, _) = Run("--check-export", path, "--jobs", "4");
+
+        Assert.Equal(1, single);
+        Assert.Contains("VERDICT   rejected: 1 declaration(s) are not valid", reference, StringComparison.Ordinal);
+        Assert.Equal(single, exit);
+        Assert.Equal(Results(reference), Results(AfterTheSecondStart(output)));
     }
 
     [Theory]
@@ -452,7 +478,11 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
             """{"ie":5,"bvar":1}""",
             """{"ie":6,"forallE":{"binderInfo":"default","body":2,"name":3,"type":5}}""",
             """{"ie":7,"forallE":{"binderInfo":"default","body":6,"name":3,"type":4}}""",
-            """{"ie":8,"forallE":{"binderInfo":"default","body":3,"name":3,"type":7}}""",
+            """{"il":3,"max":[1,2]}""",
+            """{"ie":10,"sort":3}""",
+            LeanProfile.Renovated
+                ? """{"ie":8,"forallE":{"binderInfo":"default","body":10,"name":3,"type":7}}"""
+                : """{"ie":8,"forallE":{"binderInfo":"default","body":3,"name":3,"type":7}}""",
             """{"ie":9,"forallE":{"binderInfo":"implicit","body":8,"name":3,"type":3}}""",
             """{"def":{"all":[1],"hints":"abbrev","levelParams":[],"name":1,"safety":"safe","type":1,"value":0}}""",
             """{"quot":{"kind":"type","levelParams":[3],"name":2,"type":9}}""",

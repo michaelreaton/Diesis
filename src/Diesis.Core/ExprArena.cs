@@ -120,10 +120,9 @@ public sealed class ArenaCapacityException(string message, long currentBytes, lo
 /// </summary>
 /// <remarks>
 /// <para>
-/// Chunked rather than one array because Mathlib's expression table reaches ~10^8 entries,
-/// about 2 GB of nodes. A single array that size needs gcAllowVeryLargeObjects and one
-/// enormous large-object-heap allocation; chunking costs a shift and a mask per access and
-/// removes the requirement entirely, while allowing growth without copying.
+/// Blocks let the arena grow without copying and without requiring a single large array.
+/// After a successful bulk read the complete blocks can move to a single read-only array
+/// to save a directory lookup on every access. Growth still uses ordinary blocks.
 /// </para>
 /// <para>
 /// Hash-consing makes physical equality — an integer compare — a complete test for
@@ -143,6 +142,9 @@ public sealed class ExprArena
     private readonly int _blockSize;
     private readonly uint _blockMask;
 
+    // Whole blocks only. Entries below _loaded.Length are always live, even in forks.
+    // Their node directory slots are null, but their side tables keep the same numbering.
+    private Node[] _loaded = [];
     private Node[][] _blocks;
 
     // One array per node block, holding each node's largest free variable plus one, or null
@@ -346,6 +348,7 @@ public sealed class ExprArena
     private ExprArena(ExprArena parent, LevelArena levels)
     {
         _levels = levels;
+        _loaded = parent._loaded;
         _maxInternSlots = parent._maxInternSlots;
         _blockShift = parent._blockShift;
         _blockSize = parent._blockSize;
@@ -630,14 +633,27 @@ public sealed class ExprArena
     /// </summary>
     public ref readonly Node this[ExprId id]
     {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get
         {
+            Node[] loaded = _loaded;
             uint v = id.Value;
-            if (v >= (uint)_count)
-                throw new ArgumentOutOfRangeException(nameof(id), v, "ExprId is not in this arena.");
+            if (v < (uint)loaded.Length) return ref loaded[v];
+            if (v >= (uint)_count) ThrowNotInArena(v);
             return ref _blocks[v >> _blockShift][v & _blockMask];
         }
     }
+
+    // V5 lets the JIT read this body, see that it always throws and mark
+    // every call no-return. The indexer's block path then keeps nothing
+    // live across the call and its hundreds of inlined copies stop
+    // forcing spills around the loaded fast path.
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+#if !DIESIS_V5
+    [MethodImpl(MethodImplOptions.NoInlining)]
+#endif
+    private static void ThrowNotInArena(uint id)
+        => throw new ArgumentOutOfRangeException(nameof(id), id, "ExprId is not in this arena.");
 
     // ---- accessors -------------------------------------------------------
 
@@ -693,6 +709,30 @@ public sealed class ExprArena
     }
 
     /// <summary>Binder type of a lambda or pi.</summary>
+#if DIESIS_V5
+    // The message is built in a helper the JIT knows never returns, which
+    // leaves these two small enough to inline at every reducer site.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ExprId BindingDomain(ExprId e)
+    {
+        ref readonly Node n = ref this[e];
+        if (n.Tag is not (ExprKind.Lam or ExprKind.ForallE)) ThrowNotBinder(n.Tag);
+        return new ExprId(n.A);
+    }
+
+    /// <summary>Body of a lambda or pi, under the binder.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ExprId BindingBody(ExprId e)
+    {
+        ref readonly Node n = ref this[e];
+        if (n.Tag is not (ExprKind.Lam or ExprKind.ForallE)) ThrowNotBinder(n.Tag);
+        return new ExprId(n.B);
+    }
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowNotBinder(ExprKind tag)
+        => throw new InvalidOperationException($"Expression of kind {tag} is not a binder.");
+#else
     public ExprId BindingDomain(ExprId e)
     {
         ref readonly Node n = ref this[e];
@@ -709,6 +749,7 @@ public sealed class ExprArena
             throw new InvalidOperationException($"Expression of kind {n.Tag} is not a binder.");
         return new ExprId(n.B);
     }
+#endif
 
     public ExprId LetType(ExprId e) => new(Field(e, ExprKind.LetE).A);
 
@@ -750,13 +791,22 @@ public sealed class ExprArena
             : NameId.Anonymous;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ref readonly Node Field(ExprId e, ExprKind expected)
     {
         ref readonly Node n = ref this[e];
         if (n.Tag != expected)
-            throw new InvalidOperationException($"Expected {expected}, found {n.Tag}.");
+            ThrowFieldKind(expected, n.Tag);
         return ref n;
     }
+
+#if DIESIS_V5
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+#else
+    [MethodImpl(MethodImplOptions.NoInlining)]
+#endif
+    private static void ThrowFieldKind(ExprKind expected, ExprKind found)
+        => throw new InvalidOperationException($"Expected {expected}, found {found}.");
 
     // ---- constructors ----------------------------------------------------
 
@@ -875,6 +925,52 @@ public sealed class ExprArena
         _internOrigin = (uint)_count;
     }
 
+    // Called only after the reader has finished and dropped its temporary index tables.
+    // A partial last block must stay writable. Never charge a budgeted run for a second
+    // copy, and keep the original blocks if the runtime cannot fit the contiguous array.
+    internal bool CompactLoadedBlocks()
+    {
+        RequireWritable();
+        RequireOwnMainTable();
+        int length = _count & ~(int)_blockMask;
+        if (_resourceBudget is not null || _bulkLoading || _internOrigin != (uint)_count
+            || _loaded.Length != 0 || length == 0 || length > Array.MaxLength)
+            return false;
+        long available = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes - GC.GetTotalMemory(false);
+        if ((long)length * NodeBytes > available) return false;
+
+        Node[] loaded;
+#if DIESIS_V5
+        // Every element is overwritten by the block copies below.
+        try { loaded = LargePages.AllocateUninitialized<Node>(length); }
+#else
+        try { loaded = LargePages.Allocate<Node>(length); }
+#endif
+        catch (OutOfMemoryException) { return false; }
+
+        int blocks = length >> _blockShift;
+        for (int b = 0; b < blocks; b++)
+            Array.Copy(_blocks[b], 0, loaded, b << _blockShift, _blockSize);
+        _loaded = loaded;
+        Array.Clear(_blocks, 0, blocks);
+        return true;
+    }
+
+    // Only an explicit mark can cut the loaded prefix. Prepare the surviving blocks
+    // before changing the arena, so even an allocation failure leaves the prefix intact.
+    private void RestoreLoadedBlocks(int keep)
+    {
+        int surviving = (int)(((long)keep + _blockMask) >> _blockShift);
+        var restored = (Node[][])_blocks.Clone();
+        for (int b = 0; b < surviving; b++)
+        {
+            restored[b] = LargePages.Allocate<Node>(_blockSize);
+            Array.Copy(_loaded, b << _blockShift, restored[b], 0, _blockSize);
+        }
+        _blocks = restored;
+        BlocksAllocated += surviving;
+    }
+
     /// <summary>Bytes retained by the parallel loose-bvar support-mask blocks.</summary>
     public long SupportBlockBytes
     {
@@ -912,11 +1008,15 @@ public sealed class ExprArena
         uint v = e.Value;
         if (v >= (uint)_count)
             throw new ArgumentOutOfRangeException(nameof(e), v, "ExprId is not in this arena.");
-        ref readonly Node n = ref _blocks[v >> _blockShift][v & _blockMask];
+        ref readonly Node n = ref this[e];
         ushort f = (ushort)n.Flags;
         if ((f & (ushort)ExprTraits.InlineSupportOverflow) == 0)
             return (uint)(f >> 4);
+#if DIESIS_V5
+        return OverflowSupport(v);
+#else
         return SupportAt(v);
+#endif
     }
 
     /// <summary>Whether <c>BVar(0)</c> may occur loose in <paramref name="e"/>.</summary>
@@ -945,7 +1045,11 @@ public sealed class ExprArena
         uint support = 0u;
         if ((combined & (ushort)ExprTraits.InlineSupportOverflow) != 0)
         {
+#if DIESIS_V5
+            support = SupportAt(a, fn.Flags) | SupportAt(b, arg.Flags);
+#else
             support = (fn.LooseBVars == 0 ? 0u : SupportAt(a)) | (arg.LooseBVars == 0 ? 0u : SupportAt(b));
+#endif
             combined = (ushort)((combined & (ushort)ExprTraits.PublicMask) | PackInlineSupport(support));
         }
         var id = new ExprId((uint)_count);
@@ -985,8 +1089,13 @@ public sealed class ExprArena
         }
         else
         {
+#if DIESIS_V5
+            support = SupportAt(a, dom.Flags)
+                | (bodyUnder == 0 ? 0u : ShiftSupportUnder(SupportAt(b, body.Flags)));
+#else
             support = (dom.LooseBVars == 0 ? 0u : SupportAt(a))
                 | (bodyUnder == 0 ? 0u : ShiftSupportUnder(SupportAt(b)));
+#endif
             combined = (ushort)(lowTraits | PackInlineSupport(support));
         }
         var id = new ExprId((uint)_count);
@@ -1103,6 +1212,9 @@ public sealed class ExprArena
     public bool StructurallyEqual(ExprId a, ExprId b)
     {
         if (a == b) return true;
+#if DIESIS_V5
+        return StructurallyEqualWalk(a, b);
+#else
         var stack = new Stack<(ExprId, ExprId)>();
         var visited = new HashSet<(uint, uint)>();
         stack.Push((a, b));
@@ -1146,7 +1258,151 @@ public sealed class ExprArena
             }
         }
         return true;
+#endif
     }
+
+#if DIESIS_V5
+    // One pair table and one stack per thread, kept between calls. A new
+    // stamp empties the table without clearing it, so a pair remembered by
+    // an earlier comparison, which may have stopped before expanding it,
+    // never counts as visited in a later one. Only compound pairs are
+    // remembered: comparing a leaf pair again costs less than looking it up.
+    [ThreadStatic] private static ulong[]? t_equalStack;
+    [ThreadStatic] private static ulong[]? t_equalPairs;
+    [ThreadStatic] private static uint[]? t_equalStamps;
+    [ThreadStatic] private static uint t_equalStamp;
+    private const int EqualTableKeep = 1 << 16;
+
+    /// <summary>
+    /// Alpha-equality that also ignores <see cref="BinderInfo"/>. Neither the names nor the
+    /// annotations of a binder take part in typing or reduction, so two terms that differ only
+    /// there are definitionally equal.
+    /// </summary>
+    internal bool StructurallyEqualIgnoringBinderInfo(ExprId a, ExprId b)
+        => a == b || StructurallyEqualWalk(a, b, ignoreBinderInfo: true);
+
+    private bool StructurallyEqualWalk(ExprId a, ExprId b, bool ignoreBinderInfo = false)
+    {
+        ulong[] stack = t_equalStack ??= new ulong[64];
+        ulong[] pairs = t_equalPairs ??= new ulong[256];
+        uint[] stamps = t_equalStamps ??= new uint[256];
+        uint stamp = unchecked(++t_equalStamp);
+        if (stamp == 0)
+        {
+            Array.Clear(stamps);
+            stamp = t_equalStamp = 1;
+        }
+
+        int remembered = 0;
+        int top = 0;
+        stack[top++] = PairKey(a, b);
+        bool equal = true;
+        while (top > 0)
+        {
+            ulong pair = stack[--top];
+            var x = new ExprId((uint)(pair >> 32));
+            var y = new ExprId((uint)pair);
+            if (x == y) continue;
+            ref readonly Node nx = ref this[x];
+            ref readonly Node ny = ref this[y];
+            if (nx.Tag != ny.Tag || (!ignoreBinderInfo && nx.Binder != ny.Binder)) { equal = false; break; }
+
+            int children;
+            switch (nx.Tag)
+            {
+                case ExprKind.BVar:
+                case ExprKind.FVar:
+                case ExprKind.MVar:
+                case ExprKind.Sort:
+                case ExprKind.Lit:
+                    if (nx.A != ny.A) { equal = false; goto done; }
+                    continue;
+                case ExprKind.Const:
+                    if (nx.A != ny.A || nx.B != ny.B) { equal = false; goto done; }
+                    continue;
+                case ExprKind.App:
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    children = 2;
+                    break;
+                case ExprKind.LetE:
+                    children = 3;
+                    break;
+                case ExprKind.Proj:
+                    if (nx.A != ny.A || nx.B != ny.B) { equal = false; goto done; }
+                    children = 1;
+                    break;
+                default:
+                    equal = false;
+                    goto done;
+            }
+
+            // Each compound pair is expanded at most once per comparison.
+            if (!RememberPair(ref pairs, ref stamps, stamp, ref remembered, pair)) continue;
+            if (top + 3 > stack.Length)
+            {
+                Array.Resize(ref stack, stack.Length * 2);
+                t_equalStack = stack;
+            }
+            if (children == 1)
+            {
+                stack[top++] = PairKey(new ExprId(nx.C), new ExprId(ny.C));
+                continue;
+            }
+            stack[top++] = PairKey(new ExprId(nx.A), new ExprId(ny.A));
+            stack[top++] = PairKey(new ExprId(nx.B), new ExprId(ny.B));
+            if (children == 3) stack[top++] = PairKey(new ExprId(nx.C), new ExprId(ny.C));
+        }
+
+    done:
+        // A rare very large comparison must not pin its tables to the thread.
+        if (pairs.Length > EqualTableKeep)
+        {
+            t_equalPairs = null;
+            t_equalStamps = null;
+        }
+        if (stack.Length > EqualTableKeep) t_equalStack = null;
+        return equal;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong PairKey(ExprId x, ExprId y) => ((ulong)x.Value << 32) | y.Value;
+
+    // Open addressing over a power-of-two table. Returns false when the
+    // pair was already present under this stamp.
+    private static bool RememberPair(ref ulong[] pairs, ref uint[] stamps, uint stamp, ref int remembered, ulong pair)
+    {
+        uint mask = (uint)pairs.Length - 1;
+        uint slot = (uint)((pair * 0x9E3779B97F4A7C15UL) >> 32) & mask;
+        while (stamps[slot] == stamp)
+        {
+            if (pairs[slot] == pair) return false;
+            slot = (slot + 1) & mask;
+        }
+        pairs[slot] = pair;
+        stamps[slot] = stamp;
+        if (++remembered * 2 > pairs.Length) GrowPairs(ref pairs, ref stamps, stamp);
+        return true;
+    }
+
+    private static void GrowPairs(ref ulong[] pairs, ref uint[] stamps, uint stamp)
+    {
+        var nextPairs = new ulong[pairs.Length * 2];
+        var nextStamps = new uint[pairs.Length * 2];
+        uint mask = (uint)nextPairs.Length - 1;
+        for (int i = 0; i < pairs.Length; i++)
+        {
+            if (stamps[i] != stamp) continue;
+            ulong pair = pairs[i];
+            uint slot = (uint)((pair * 0x9E3779B97F4A7C15UL) >> 32) & mask;
+            while (nextStamps[slot] == stamp) slot = (slot + 1) & mask;
+            nextPairs[slot] = pair;
+            nextStamps[slot] = stamp;
+        }
+        pairs = t_equalPairs = nextPairs;
+        stamps = t_equalStamps = nextStamps;
+    }
+#endif
 
     private ExprId Mk(
         ExprKind tag,
@@ -1555,10 +1811,25 @@ public sealed class ExprArena
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint SupportAt(uint raw)
     {
-        ref readonly Node n = ref _blocks[raw >> _blockShift][raw & _blockMask];
+        ref readonly Node n = ref this[new ExprId(raw)];
+#if DIESIS_V5
+        return SupportAt(raw, n.Flags);
+    }
+
+    // Use the flags from the node already read at raw. Looking it up again
+    // on overflow repeats the arena block lookup before reading the mask.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal uint SupportAt(uint raw, ExprTraits flags)
+        => (flags & ExprTraits.InlineSupportOverflow) == 0 ? (uint)flags >> 4 : OverflowSupport(raw);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint OverflowSupport(uint raw)
+    {
+#else
         ushort f = (ushort)n.Flags;
         if ((f & (ushort)ExprTraits.InlineSupportOverflow) == 0)
             return (uint)(f >> 4);
+#endif
         uint[]? block = _supportBlocks[raw >> _blockShift];
         uint offset = raw & _blockMask;
         if (block is null) return 0u;
@@ -1693,11 +1964,12 @@ public sealed class ExprArena
         return f;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ref readonly Node At(uint raw)
     {
         if (raw >= (uint)_count)
             throw new ArgumentOutOfRangeException(nameof(raw), raw, "Child ExprId is not in this arena.");
-        return ref _blocks[raw >> _blockShift][raw & _blockMask];
+        return ref this[new ExprId(raw)];
     }
 
     private uint MaxFVarAt(uint raw)
@@ -1709,8 +1981,9 @@ public sealed class ExprArena
     private int ActiveBlockCount()
     {
         int blocks = (_count + _blockSize - 1) >> _blockShift;
-        int active = 0;
-        for (int i = 0; i < blocks; i++)
+        int loaded = _loaded.Length >> _blockShift;
+        int active = loaded;
+        for (int i = loaded; i < blocks; i++)
             if (_blocks[i] is not null) active++;
         return active;
     }
@@ -1886,6 +2159,8 @@ public sealed class ExprArena
             throw new ArgumentOutOfRangeException(nameof(mark),
                 "A forked arena cannot roll back into the arena it was forked from.");
 
+        if (mark.Nodes < _loaded.Length) RestoreLoadedBlocks(mark.Nodes);
+
         // Intern entries first, while the nodes they describe can still be read. Hash-consing
         // guarantees each node owns exactly one slot: a term structurally equal to an earlier
         // one was never appended in the first place.
@@ -1952,6 +2227,7 @@ public sealed class ExprArena
 
         int oldCount = _count;
         _count = mark.Nodes;
+        if (_count < _loaded.Length) _loaded = [];
 
         // Take out whole blocks that are now entirely past the mark, and keep them in reserve
         // for the nodes made next. Most declarations do not fill a block, so this is usually a
@@ -1982,11 +2258,10 @@ public sealed class ExprArena
             Node[]? nodes = _blocks[b];
             uint[]? maxFVar = _maxFVarBlocks[b];
             uint[]? support = _supportBlocks[b];
-            if (nodes is null) continue;
-
             _blocks[b] = null!;
             _maxFVarBlocks[b] = null;
             _supportBlocks[b] = null;
+            if (nodes is null) continue; // Discarded part of the contiguous prefix.
             _spareNodes.Push(nodes);
             if (maxFVar is not null) _spareMaxFVar.Push(maxFVar);
             if (support?.Length == _blockSize) _spareSupport.Push(support);

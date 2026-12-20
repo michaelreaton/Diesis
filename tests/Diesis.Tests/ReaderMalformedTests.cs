@@ -26,6 +26,24 @@ public sealed class ReaderMalformedTests
 {
     private const string Header = ReaderTests.Header;
 
+    [Theory]
+    [InlineData("""{"ie":0,"strVal":"\ud800"}""")]
+    [InlineData("""{"in":1,"str":{"pre":0,"str":"\udfff"}}""")]
+    public void Unpaired_surrogates_are_malformed_input(string record)
+        => RejectWith(ExportErrorCode.MalformedJson, Header, record);
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("AF")]
+    [InlineData("0x01")]
+    [InlineData("gg")]
+    public void Byte_literals_require_lowercase_hex_pairs(string digits)
+    {
+        string record = $$$"""{"ie":0,"byteArrayVal":"{{{digits}}}"}""";
+        Assert.Equal(LeanProfile.Renovated ? ExportErrorCode.InvalidLiteral : ExportErrorCode.UnknownProperty,
+            ReaderTests.ReadExpectingError(ProfileFixtures.Header, record).Code);
+    }
+
     private static ExportFormatException Reject(ExportReaderOptions? options, params string[] lines)
     {
         string text = string.Join('\n', lines);

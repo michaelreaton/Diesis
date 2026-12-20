@@ -323,6 +323,36 @@ public sealed class LevelSemanticTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_split_under_successor_and_max_uses_the_parameter_of_each_fork(bool distribute)
+    {
+        (LevelArena parent, _, LevelId[] ps) = Setup(2);
+        LevelId u = ps[0], v = ps[1];
+        LevelId next = parent.Succ(u);
+        LevelId fallback = parent.Succ(v);
+        parent.Freeze();
+        LevelArena first = parent.ForkReusable();
+        LevelArena second = parent.ForkReusable();
+        LevelId Right(LevelArena arena, LevelId parameter)
+        {
+            LevelId conditional = arena.IMax(next, parameter);
+            return distribute
+                ? arena.Max(arena.Succ(fallback), arena.Succ(conditional))
+                : arena.Succ(arena.Max(fallback, conditional));
+        }
+
+        // Both forks allocate the same ids. For parameter u, either u is zero
+        // and v+1 covers u+1, or imax supplies u+1. With v instead, u=1,
+        // v=0 is a counterexample. The split must precede either max branch.
+        LevelId a = Right(first, u);
+        LevelId b = Right(second, v);
+        Assert.Equal(a, b);
+        Assert.True(first.Leq(first.Succ(next), a));
+        Assert.False(second.Leq(second.Succ(next), b));
+    }
+
     [Fact]
     public void Deeply_nested_imax_is_decided_and_agrees_with_the_semantics()
     {

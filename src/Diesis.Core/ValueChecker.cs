@@ -14,7 +14,7 @@ namespace Diesis;
 /// inference, and definitional equality, all three operations share one session-scoped
 /// interned store of semantic values (<see cref="ValueStore"/>) with O(1) parallel per-value
 /// memos (<see cref="ValMemo"/>), support-trimmed closure environments, and canonical locals
-/// keyed by <c>(depth, typeValId)</c>.
+/// keyed by domain and a fresh slot.
 /// </para>
 /// <para>
 /// Soundness invariants for session sharing across declarations:
@@ -22,10 +22,10 @@ namespace Diesis;
 ///    and the validated built-in bitmask is unchanged. Any failure, absent constant lookup,
 ///    withdrawal, built-in validation, backwards order, or session budget overrun resets the
 ///    store by clearing its value slots and advancing its epochs.
-/// 2. Canonical locals are keyed by <c>(depth, typeValId)</c> where <c>_depth</c> strictly
-///    increments on every binder entry and is restored in <c>finally</c>, so two live binders
-///    never collide while independent branches share identical local values.
-/// 3. Checked closed-expression memos record both <c>MaxConstOrder</c> and <c>UParamSetId</c>,
+/// 2. Canonical locals with equal domains get distinct slots while live. OpenLocal counts
+///    earlier binders of that domain in the current scope. Deeper binders use a disjoint
+///    range of depth slots. Direct readback and scratch stores use depth throughout.
+/// 3. Checked expression memos record both <c>MaxConstOrder</c> and <c>UParamSetId</c>,
 ///    admitting a hit only when <c>MaxConstOrder &lt; _visibleBelow</c> and the cached universe
 ///    parameter set is a subset of the current declaration's declared parameters.
 /// 4. Negative definitional-equality results and argument-comparison failures are stamped with
@@ -64,15 +64,84 @@ internal sealed partial class ValueChecker
     private byte _readableState;
     private CheckCancellation? _cancellation;
     private IResourceBudget? _resourceBudget;
+#if DIESIS_V5
+    // Every step counts once in _fuelBurned. The allowance and the early
+    // deadline are both bounds on that one counter, so an ordinary step
+    // compares it with the nearer of the two. The remaining allowance is
+    // derived from the count at the last assignment. Assigning either bound
+    // refreshes the limit. A resource budget wants every step reported, so
+    // the limit is then below every count. Assign the budget before the fuel.
+    private long _fuelGranted;
+    private long _fuelGrantedAt;
+    private long _deadline = long.MaxValue;
+    private long _burnLimit;
+
+    private long _fuel
+    {
+        get => _fuelGranted - (_fuelBurned - _fuelGrantedAt);
+        set
+        {
+            _fuelGranted = value;
+            _fuelGrantedAt = _fuelBurned;
+            RefreshBurnLimit();
+        }
+    }
+
+    private long _earlyDeadline
+    {
+        get => _deadline;
+        set
+        {
+            _deadline = value;
+            RefreshBurnLimit();
+        }
+    }
+
+    private void RefreshBurnLimit()
+    {
+        // The last count the allowance covers. It never passes long.MaxValue.
+        long covered = _fuelGranted > long.MaxValue - _fuelGrantedAt
+            ? long.MaxValue
+            : _fuelGrantedAt + _fuelGranted;
+        _burnLimit = _resourceBudget is not null ? long.MinValue : Math.Min(covered, _deadline);
+    }
+#else
     private long _fuel;
+#endif
     private long _fuelBurned;
     private long _traverseSteps;
     private long _maxTraverseSteps = TypeChecker.NoLimit;
     private long _earlyStepsSpent;
+#if !DIESIS_V5
     private long _earlyDeadline = long.MaxValue;
+#endif
     private bool _eagerReduce;
     private bool _proofArgumentsMasked;
     private uint _depth;
+
+    // Bound the cost of a linear scan, never the number of binders.
+    private const uint OrdinalDepth = 64;
+    private uint[] _binderDomains = new uint[OrdinalDepth];
+    private int _binderBase;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint OpenLocal(uint domain)
+    {
+        uint depth = _depth++;
+        // Unrelated binders need not perturb the identity of a local. Its
+        // domain is part of the intern key, so only count live binders of
+        // that same domain. Deeper binders occupy disjoint slots by depth.
+        if (!_lastWasDirect && _scratchDepth == 0 && depth < OrdinalDepth)
+        {
+            int index = _binderBase + (int)depth;
+            if (index >= _binderDomains.Length)
+                Array.Resize(ref _binderDomains, checked(_binderDomains.Length * 2));
+            _binderDomains[index] = domain;
+            depth = (uint)_binderDomains.AsSpan(_binderBase, (int)depth).Count(domain);
+        }
+        return _store.GetOrCreateCanonicalLocal(depth, domain);
+    }
+
     private int _subtreeMaxOrder = -1;
 
     // Declared universe parameters for the declaration currently being checked.
@@ -109,8 +178,7 @@ internal sealed partial class ValueChecker
     {
         public uint Epoch;
         public int NameRaw;
-        public short MaxArity;
-        public byte State; // 1 = statically not proof, 2 = may be proof
+        public int MaxArity; // -1 when the constant might be a proof
     }
 
     private struct ProofArgMaskSlot
@@ -145,16 +213,21 @@ internal sealed partial class ValueChecker
     public const int DefaultSessionValueBudget = 131_072;
     internal bool UseClosedBoolMachine { get; set; } = true;
 
-    // L1-resident direct-mapped memo for EvalRev within a single InferApp Const-head telescope.
+    // Direct-mapped memo for EvalRev over a constant's telescope.
     private struct RevMemoSlot
     {
         public uint Epoch;
         public uint ExprId;
         public uint Len;
         public uint Val;
+#if DIESIS_V5
+        // An exact key for reusing a result outside its original call.
+        // A substitution id is an array index, so uint.MaxValue is free.
+        public uint First, Last, Sub;
+#endif
     }
 
-    private const int RevMemoMask = 255; // 256 slots * 16 B = 4 KiB (L1 cache)
+    private const int RevMemoMask = 255;
     private readonly RevMemoSlot[] _revMemo = new RevMemoSlot[RevMemoMask + 1];
     private uint _revEpoch;
 
@@ -222,6 +295,9 @@ internal sealed partial class ValueChecker
     public void InvalidateEnvironmentCaches()
     {
         BumpEnvCacheEpoch();
+#if DIESIS_V5
+        ClearRuleShapes();
+#endif
         _sessionDirty = true;
     }
 
@@ -247,6 +323,16 @@ internal sealed partial class ValueChecker
 
     private void ResetSessionStore()
     {
+#if DIESIS_V2
+        ResetPrograms();
+#if DIESIS_V5
+        // Value and substitution ids can be reused even if the syntax
+        // programs survive. Neither cache can cross a store reset.
+        Array.Clear(_revMemo);
+        Array.Clear(_shifted);
+        ClearRuleShapes();
+#endif
+#endif
         _store.ResetSession(SessionValueBudget);
         _scratchPool.Clear();
         ClearDirectLocalMaps();
@@ -343,7 +429,11 @@ internal sealed partial class ValueChecker
             if (!_a.HasInternRoom)
                 throw _a.CreateArenaCapacityException();
 
+            // A sort can be inferred without reduction. Even a declaration
+            // that takes no other steps must check cancellation and budgets.
+            long startFuel = _fuelBurned;
             LevelId typeLevel = EnsureSort(type, ValueStore.EmptyEnv, ValueStore.EmptySub, checkMode: true);
+            if (_fuelBurned == startFuel) Burn();
             if (kind == ConstantKind.Theorem && !_lv.IsZero(_lv.Normalize(typeLevel, _levelStep)))
                 throw new TypeCheckException($"The type of theorem #{name.Value} is not a proposition.");
 
@@ -381,7 +471,7 @@ internal sealed partial class ValueChecker
                             throw new TypeCheckException($"The value of #{name.Value} does not have its declared type.");
                     }
 
-                    uint loc = _store.GetOrCreateCanonicalLocal(_depth++, domVal);
+                    uint loc = OpenLocal(domVal);
                     envId = _store.EnvPush(envId, loc);
                     curV = new ExprId(vn.B);
                     curT = new ExprId(tn.B);
@@ -427,9 +517,140 @@ internal sealed partial class ValueChecker
         }
     }
 
+#if DIESIS_V5
+    /// <summary>
+    /// Checks that each closed term is a type, for a declaration of an inductive family, in the
+    /// session the surrounding declarations share. The steps come from the caller's allowance.
+    /// </summary>
+    /// <remarks>
+    /// The family admitted so far is in the environment, and nothing admitted later can change
+    /// a type, a reduct or a positive equality found here. A negative one ends with this call.
+    /// The caller decides and reports any failure itself, so a refusal here only ends the session.
+    /// </remarks>
+    public void CheckClosedTypes(
+        ReadOnlySpan<ExprId> types,
+        LevelId[]?[]? binderLevels,
+        NameId[] levelParams,
+        int order,
+        uint builtinsMask,
+        byte[]? checkState,
+        byte readableState,
+        CheckCancellation? cancellation,
+        IResourceBudget? resourceBudget,
+        NatOps? nat,
+        StringOps? str,
+        NameId natName,
+        NameId stringName,
+        ref long fuel)
+    {
+        // A generated motive can repeat a family level name. Let the
+        // caller fall back before changing any state in the shared session.
+        CheckNoDuplicateLevelParams(levelParams);
+        PrepareSession(order, int.MaxValue, builtinsMask, nat, str, natName, stringName);
+
+        _visibleBelow = int.MaxValue;
+        _checkState = checkState;
+        _readableState = readableState;
+        _cancellation = cancellation;
+        _resourceBudget = resourceBudget;
+        _fuel = fuel;
+        _traverseSteps = 0;
+        _maxTraverseSteps = _owner.MaxTraverseStepsPerDeclaration;
+        _earlyStepsSpent = _owner.EarlyStepsSpent;
+        _earlyDeadline = long.MaxValue;
+        _eagerReduce = false;
+        _depth = 0;
+        _absentRead = false;
+        _subtreeMaxOrder = -1;
+
+        _currentLevelParams = levelParams;
+        _currentUParamSetId = InternUParamSet(levelParams);
+        _checkDeclaredLevels = true;
+
+        bool outerMask = _proofArgumentsMasked;
+        _proofArgumentsMasked = _owner.MaskProofArguments;
+        bool ok = false;
+        try
+        {
+            if (!_a.HasInternRoom)
+                throw _a.CreateArenaCapacityException();
+            for (int i = 0; i < types.Length; i++)
+            {
+                long startFuel = _fuelBurned;
+                if (binderLevels is null)
+                    EnsureSort(types[i], ValueStore.EmptyEnv, ValueStore.EmptySub, checkMode: true);
+                else
+                    binderLevels[i] = TelescopeLevels(types[i]);
+                if (_fuelBurned == startFuel) Burn();
+            }
+            ok = true;
+        }
+        finally
+        {
+            fuel = _fuel;
+            _owner.EarlyStepsSpent = _earlyStepsSpent;
+            _proofArgumentsMasked = outerMask;
+            _eagerReduce = false;
+            _earlyDeadline = long.MaxValue;
+            _depth = 0;
+            _currentLevelParams = [];
+            _currentUParamSetId = 0;
+            if (_scratchPool.Count > 0)
+                _scratchPool.Clear();
+
+            bool overBudget = _store.ValueCount >= SessionValueBudget
+                || _store.EvalOpenExactCount >= SessionValueBudget
+                || _store.InferCheckOpenExactCount >= SessionValueBudget;
+            if (!ok || _absentRead || overBudget)
+            {
+                _sessionDirty = true;
+                if (overBudget || _store.ExceedsRetention(SessionValueBudget))
+                    ResetSessionStore();
+            }
+            else
+            {
+                _lastOrder = order;
+                _lastBuiltinsMask = builtinsMask;
+                _lastArenaEpoch = _a.Epoch;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Checks that a closed term is a type, as <see cref="InferForall"/> does, and returns
+    /// the universe of each domain written out at its head, outermost first.
+    /// </summary>
+    private LevelId[] TelescopeLevels(ExprId type)
+    {
+        int count = 0;
+        for (ExprId walk = type; _a.Kind(walk) == ExprKind.ForallE; walk = _a.BindingBody(walk))
+            count++;
+
+        var levels = new LevelId[count];
+        uint envId = ValueStore.EmptyEnv;
+        ExprId cur = type;
+        _depth = 0;
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                uint domVal = EvaluateDomain(_a.BindingDomain(cur), envId, ValueStore.EmptySub, true, out levels[i]);
+                envId = _store.EnvPush(envId, OpenLocal(domVal));
+                cur = _a.BindingBody(cur);
+            }
+            EnsureSort(cur, envId, ValueStore.EmptySub, checkMode: true);
+        }
+        finally { _depth = 0; }
+        return levels;
+    }
+
+#endif
     private void PrepareSession(
         int order, int visibleBelow, uint builtinsMask, NatOps? nat, StringOps? str, NameId natName, NameId stringName)
     {
+#if DIESIS_V5
+        _stackFloor = nuint.MaxValue;
+#endif
         long withdrawals = _env.Withdrawals;
         if (withdrawals != _lastWithdrawals)
         {
@@ -485,7 +706,13 @@ internal sealed partial class ValueChecker
             ThrowTraverseCeiling();
     }
 
+#if DIESIS_V5
+    // Without NoInlining the JIT reads this body, sees it always throws and
+    // marks each call no-return: callers keep nothing live across it.
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+#else
     [MethodImpl(MethodImplOptions.NoInlining)]
+#endif
     private void ThrowTraverseCeiling()
         => throw new BudgetExceededException(
             $"The type checker reached the traversal ceiling set for this run, {_maxTraverseSteps:N0} nodes.");
@@ -493,6 +720,9 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Burn()
     {
+#if DIESIS_V5
+        CheckStack();
+#else
         if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
         {
             if (_earlyDeadline != long.MaxValue)
@@ -501,6 +731,11 @@ internal sealed partial class ValueChecker
                 "The type checker ran out of stack space: the recursion is too deep for this thread.");
         }
 
+#endif
+#if DIESIS_V5
+        if (++_fuelBurned > _burnLimit) BurnAtLimit();
+        if (_cancellation is { Requested: true }) ThrowCancelled();
+#else
         _fuelBurned++;
         _resourceBudget?.Check("type-check", _fuelBurned);
         if (--_fuel < 0)
@@ -512,9 +747,115 @@ internal sealed partial class ValueChecker
         if (_fuelBurned > _earlyDeadline)
             throw EarlyAbandoned.Instance;
 
+#endif
         if (++_traverseSteps > _maxTraverseSteps)
             ThrowTraverseCeiling();
     }
+
+#if DIESIS_V5
+    // Each entry into the checker resets the watermark. On a descending
+    // stack, a successful probe covers the same depth or a shallower one.
+    // Keep the marker and runtime call in one fixed frame, independent
+    // of caller locals, dynamic stack allocations and tier changes.
+    private nuint _stackFloor = nuint.MaxValue;
+
+    internal long StackChecksWithRuntime { get; private set; }
+
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private void CheckStack()
+    {
+        byte marker = 0;
+        nuint here = (nuint)Unsafe.ByteOffset(ref Unsafe.NullRef<byte>(), ref marker);
+        if (here >= _stackFloor) return;
+        StackChecksWithRuntime++;
+        if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) ThrowStackLimit();
+        _stackFloor = here;
+    }
+
+    // The step just counted passed the nearer bound, or a resource budget
+    // is watching. Make every check of an ordinary step, in its order.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void BurnAtLimit()
+    {
+        try
+        {
+            _resourceBudget?.Check("type-check", _fuelBurned);
+        }
+        catch
+        {
+            // A budget failure counts the attempted step but precedes
+            // the charge against the caller's remaining allowance.
+            _fuelGrantedAt++;
+            throw;
+        }
+        if (_fuel < 0) ThrowFuelLimit();
+        if (_cancellation is { Requested: true }) ThrowCancelled();
+        if (_fuelBurned > _deadline) AbandonEarly();
+    }
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private void ThrowStackLimit()
+    {
+        if (_earlyDeadline != long.MaxValue) throw EarlyAbandoned.Instance;
+        throw new BudgetExceededException(
+            "The type checker ran out of stack space: the recursion is too deep for this thread.");
+    }
+
+    // Failure messages are formatted here rather than at the throw site.
+    // An interpolated message builds its handler in a stack local holding
+    // references, and the JIT zeroes such a local in the prolog of every
+    // call to the method that contains it, success path included.
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowArgumentType(int index)
+        => throw new TypeCheckException($"Argument {index} has the wrong type.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowNotFunction(int index)
+        => throw new TypeCheckException($"Applied a term of non-function type at argument {index}.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowNotInContext(uint fvarId)
+        => throw new TypeCheckException($"Free variable {fvarId} is not in the local context.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowLooseBound(long index)
+        => throw new TypeCheckException($"Loose bound variable #{index} reached inference; the term is not closed.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowCannotInferValue(ValKind kind)
+        => throw new TypeCheckException($"Cannot infer the type of value kind {kind}.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowCannotEvaluate(ExprKind tag)
+        => throw new TypeCheckException($"Cannot evaluate expression kind {tag}.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowReadbackValue(ValKind kind)
+        => throw new InvalidOperationException($"Cannot read back value kind {kind}.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowNotForall(ValKind kind)
+        => throw new InvalidOperationException($"Expected a Forall value, found {kind}.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowUndeclaredUniverse(NameId p)
+        => throw new TypeCheckException($"Reference to undeclared universe parameter #{p.Value}.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowReadbackExpr(ExprKind tag)
+        => throw new InvalidOperationException($"Cannot read back expression kind {tag}.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowFuelLimit()
+        => throw new BudgetExceededException("The type checker reached the step ceiling set for this run.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowCancelled()
+        => throw new OperationCanceledException("The check was stopped: the run is being checked again single-threaded.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void AbandonEarly() => throw EarlyAbandoned.Instance;
+#endif
 
     // ---- constant lookup & visibility ------------------------------------
 
@@ -529,15 +870,40 @@ internal sealed partial class ValueChecker
         }
 
         if (_checkState is { } state && (uint)c.Order < (uint)state.Length && state[c.Order] > _readableState)
+#if DIESIS_V5
+            ThrowUnreadable(name);
+#else
             throw new InvalidOperationException(
                 $"Constant #{name.Value} is registered and has not been checked, and a check was about to read it.");
 
+#endif
         if (c.Order > _subtreeMaxOrder) _subtreeMaxOrder = c.Order;
         return c;
     }
 
+#if DIESIS_V5
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowUnreadable(NameId name)
+        => throw new InvalidOperationException(
+            $"Constant #{name.Value} is registered and has not been checked, and a check was about to read it.");
+#endif
+
+#if DIESIS_V5
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ConstantInfo RequireConstant(NameId name)
+    {
+        ConstantInfo? found = FindConstant(name);
+        if (found is null) ThrowUnknownConstant(name);
+        return found;
+    }
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowUnknownConstant(NameId name)
+        => throw new TypeCheckException($"Unknown constant #{name.Value}.");
+#else
     private ConstantInfo RequireConstant(NameId name)
         => FindConstant(name) ?? throw new TypeCheckException($"Unknown constant #{name.Value}.");
+#endif
 
     internal ValueStore StoreForTesting => _store;
 
@@ -624,12 +990,23 @@ internal sealed partial class ValueChecker
         return id;
     }
 
+#if DIESIS_V5
+    // A cached judgment usually has no universe parameters or was found
+    // under the current declaration's own set. Compare names only otherwise.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool UParamSetIsSubset(uint subSetId, uint superSetId)
+        => subSetId == 0 || subSetId == superSetId || (superSetId != 0 && NamesAreSubset(subSetId, superSetId));
+
+    private bool NamesAreSubset(uint subSetId, uint superSetId)
+    {
+#else
     private bool UParamSetIsSubset(uint subSetId, uint superSetId)
     {
         if (subSetId == 0) return true;
         if (subSetId == superSetId) return true;
         if (superSetId == 0) return false;
 
+#endif
         NameId[] sub = _uparamSets[(int)subSetId];
         NameId[] sup = _uparamSets[(int)superSetId];
         if (sub.Length > sup.Length) return false;
@@ -678,7 +1055,12 @@ internal sealed partial class ValueChecker
                     NameId[] declared = _currentLevelParams;
                     for (int i = 0; i < declared.Length; i++)
                         if (declared[i] == p) return;
+#if DIESIS_V5
+                    ThrowUndeclaredUniverse(p);
+                    return;
+#else
                     throw new TypeCheckException($"Reference to undeclared universe parameter #{p.Value}.");
+#endif
                 }
                 case LevelKind.MVar:
                     throw new TypeCheckException("A universe metavariable reached the kernel.");
@@ -768,6 +1150,14 @@ internal sealed partial class ValueChecker
         ConstantInfo? c = FindConstant(name);
         if (c is null) return 0;
 
+#if DIESIS_V5
+        return VisibleProofMask(c);
+    }
+
+    private ulong VisibleProofMask(ConstantInfo c)
+    {
+        NameId name = c.Name;
+#endif
         int raw = name.Value;
         uint slotIdx = ValueStore.Mix((uint)raw) & EnvConstCacheMask;
         ref ProofArgMaskSlot s = ref _proofArgMaskSlots[slotIdx];
@@ -822,11 +1212,12 @@ internal sealed partial class ValueChecker
     /// Returns true only when <paramref name="typeVal"/> is guaranteed to inhabit a universe
     /// strictly above <c>Prop</c> (<c>Sort (Succ _)</c>), so any inhabitant of it is not a proof.
     /// </summary>
-    private bool TypeValIsStaticallyNotProp(uint typeVal)
+    internal bool TypeValIsStaticallyNotProp(uint typeVal)
     {
         uint cur = typeVal;
-        int guard = 0;
-        while (guard++ < 32)
+        // Each ForallConst points to its already allocated codomain. The
+        // descent is finite even when the type is a long chain of arrows.
+        while (true)
         {
             ref readonly ValNode n = ref _store.Nodes[cur];
             switch (n.Kind)
@@ -861,7 +1252,6 @@ internal sealed partial class ValueChecker
                     return false;
             }
         }
-        return false;
     }
 
     /// <summary>
@@ -890,26 +1280,33 @@ internal sealed partial class ValueChecker
         ConstantInfo? c = FindConstant(name);
         if (c is null) return false;
 
+#if DIESIS_V5
+        return VisibleNotProof(c, argCount);
+    }
+
+    private bool VisibleNotProof(ConstantInfo c, int argCount)
+    {
+        NameId name = c.Name;
+#endif
         int raw = name.Value;
         uint slotIdx = ValueStore.Mix((uint)raw) & EnvConstCacheMask;
         ref NotProofSlot s = ref _notProofSlots[slotIdx];
         if (s.Epoch == _envCacheEpoch && s.NameRaw == raw)
-            return s.State == 1 && argCount <= s.MaxArity;
+            return s.MaxArity >= 0 && argCount <= s.MaxArity;
 
-        bool notProof = ComputeConstStaticallyNotProof(c, out short maxArity);
+        bool notProof = ComputeConstStaticallyNotProof(c, out int maxArity);
         s.Epoch = _envCacheEpoch;
         s.NameRaw = raw;
-        s.State = notProof ? (byte)1 : (byte)2;
-        s.MaxArity = maxArity;
+        s.MaxArity = notProof ? maxArity : -1;
         return notProof && argCount <= maxArity;
     }
 
-    private bool ComputeConstStaticallyNotProof(ConstantInfo c, out short maxArity)
+    private bool ComputeConstStaticallyNotProof(ConstantInfo c, out int maxArity)
     {
         maxArity = 0;
         ExprId cur = c.Type;
         int binders = 0;
-        while (_a.Kind(cur) == ExprKind.ForallE && binders < short.MaxValue)
+        while (_a.Kind(cur) == ExprKind.ForallE)
         {
             cur = _a.BindingBody(cur);
             binders++;
@@ -921,7 +1318,7 @@ internal sealed partial class ValueChecker
         // a type or proposition (or family thereof), NEVER a proof.
         if (_a.Kind(cur) == ExprKind.Sort)
         {
-            maxArity = (short)binders;
+            maxArity = binders;
             return true;
         }
 
@@ -938,7 +1335,7 @@ internal sealed partial class ValueChecker
         }
         if (_a.Kind(retHead) == ExprKind.Const && InductiveFamilyIsType(_a.ConstName(retHead), retArgs))
         {
-            maxArity = (short)binders;
+            maxArity = binders;
             return true;
         }
 

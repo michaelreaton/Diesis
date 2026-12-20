@@ -42,10 +42,24 @@ public sealed partial class TypeChecker
     /// </summary>
     private HashSet<(uint, uint)> _argumentFailures = [];
 
+    // For b >= 2, b^n has at least n+1 bits. This can disprove a
+    // comparison even when the exponent is too large for native reduction.
+    private bool PowerExceedsLiteral(ExprId power, ExprId other)
+    {
+        if (_a.Kind(power) != ExprKind.App) return false;
+        ExprId fn = _a.AppFn(power);
+        return _a.Kind(fn) == ExprKind.App && IsConstant(_a.AppFn(fn), _nat!.Pow)
+            && TryNatValue(_a.AppArg(power), out BigInteger exponent) && exponent > uint.MaxValue
+            && TryNatValue(_a.AppArg(fn), out BigInteger radix) && radix > 1
+            && TryNatValue(other, out BigInteger literal) && exponent >= literal.GetBitLength();
+    }
+
     private bool IsDefEqBody(ExprId t, ExprId s)
     {
         Verdict quick = QuickIsDefEq(t, s);
         if (quick != Verdict.Unknown) return quick == Verdict.Equal;
+        if (LeanProfile.Renovated && _nat is { Pow.IsAnonymous: false }
+            && (PowerExceedsLiteral(t, s) || PowerExceedsLiteral(s, t))) return false;
 
         if (SameDefinitionApplied(t, s) && ArgumentsEqualWithinSteps(t, s))
             return true;
@@ -108,6 +122,7 @@ public sealed partial class TypeChecker
 
         if (TryEtaExpansion(tn, sn) || TryEtaExpansion(sn, tn)) return true;
 
+        if (LeanProfile.Renovated && (TryPartialRecursor(tn, sn) || TryPartialRecursor(sn, tn))) return true;
         if (TryEtaStruct(tn, sn) || TryEtaStruct(sn, tn)) return true;
 
         Verdict text = TryStringLitExpansion(tn, sn);

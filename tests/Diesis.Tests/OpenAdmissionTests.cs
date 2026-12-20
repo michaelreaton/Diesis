@@ -114,7 +114,7 @@ public sealed class OpenAdmissionTests
         NameId u = w.N("v");
         ExprId sortU = a.Sort(w.Levels.Param(u));
         ExprId relation = a.Forall(w.N("_"), a.BVar(0), a.Forall(w.N("_"), a.BVar(1), w.Prop));
-        ExprId quotType = a.Forall(w.N("α"), sortU, a.Forall(w.N("_"), relation, sortU));
+        ExprId quotType = a.Forall(w.N("α"), sortU, a.Forall(w.N("_"), relation, LeanProfile.Renovated ? a.Sort(w.Levels.Max(w.Levels.Literal(1), w.Levels.Param(u))) : sortU));
         var names = new QuotNames(w.N("Quot"), w.N("mk"), w.N("lift"), w.N("ind"), w.N("Eq"), w.N("refl"));
 
         using (w.Tc.OpenAdmission())

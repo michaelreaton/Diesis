@@ -13,14 +13,14 @@
     <AssemblyName>diesis</AssemblyName>
     <IsPackable>true</IsPackable>
     <PackAsTool>true</PackAsTool>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <PackageId>Diesis.Lean.$(LeanVersion)</PackageId>
     <ToolCommandName>diesis-$(LeanVersion)</ToolCommandName>
     <PackageId Condition="'$(LeanVersion)' == '4.36.0'">Diesis</PackageId>
     <ToolCommandName Condition="'$(LeanVersion)' == '4.36.0'">diesis</ToolCommandName>
     <Authors>Diesis contributors</Authors>
-    <Description>Independent proof checker for Lean $(LeanVersion). Check lean4export 3.1.0 environments, audit axioms and verify theorem statements.</Description>
-    <PackageTags>Lean;Lean4;proof-checker;theorem-proving;formal-verification</PackageTags>
+    <Description>Verify Lean $(LeanVersion) proofs with an independent kernel written in C#. Run $(ToolCommandName) to check exports from the matching Lean toolchain, from a single theorem's dependencies to all of Mathlib. Pin the exact theorem statement with SHA-256, audit its axioms and get a JSON verdict for CI or AI proof agents. A .NET 11 command-line tool.</Description>
+    <PackageTags>Lean;Lean4;Mathlib;lean4export;proof-checker;proof-verification;theorem-proving;formal-verification;axioms;dotnet-tool;CI;AI-agents</PackageTags>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <RepositoryType>git</RepositoryType>
@@ -51,6 +51,13 @@
   -->
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="33554432" />
+  </ItemGroup>
+
+  <!-- Begin counting calls immediately, but promote only frequently called methods.
+       These .NET 11 runtime settings are decimal. See docs/performance.md for the trials. -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.Runtime.TieredCompilation.CallCountingDelayMs" Value="0" />
+    <RuntimeHostConfigurationOption Include="System.Runtime.TieredCompilation.CallCountThreshold" Value="4096" />
   </ItemGroup>
 
   <ItemGroup>
