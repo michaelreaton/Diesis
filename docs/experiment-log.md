@@ -3536,3 +3536,77 @@ units and cost 23,092,737 extra instructions. Restricting the walk
 reduced this penalty but also reduced the saving on arithmetic.
 None of the six versions reduced mean instructions across the three
 samples. Leave them out of the combination.
+
+### Where argument conversion spends fuel across Mathlib
+
+Search 103 found a small number of slow argument comparisons on
+arithmetic. To check how well this generalizes, I measured fuel inside
+the two calls to `ConvertArgument` in the V5 binder loop at `8b11835`.
+This includes recursive conversion work and excludes evaluation of
+the expected type before the call. No call contained another. The first
+build failed CA2211. The next two builds grouped results by head and
+then by differing operands. Their totals agreed for every head, cost
+range and open or closed pair on all three samples.
+
+The table gives each group’s percentage of total checker fuel on one
+worker. Groups overlap. A comparison qualifies for the last two columns
+when the types have the same `Eq` head and universe instance, identical
+type argument and one identical endpoint by value id. The other
+endpoint differs. The pair is open if either differing value carries
+the store’s open flag. A closed pair can occur inside an open type.
+
+| Input | All argument conversions | Calls burning ≥32 | Both headed by the same `Eq` | One open pair | One closed pair |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10k | 27.58% | 18.49% | 16.13% | 11.19% | 1.61% |
+| 25k | 37.64% | 30.45% | 26.48% | 20.91% | 3.14% |
+| Arithmetic | 38.96% | 31.22% | 29.44% | 11.36% | 9.79% |
+| Full Mathlib | 43.52% | 31.85% | 19.58% | 7.64% | 6.57% |
+
+Full Mathlib accepted with 714,712 checked, 4 assumed and no failures
+or budget declines. Of 22,532,470 argument conversions, 733,096 burned at
+least 32 fuel units. They used 90,328,054 of 123,437,714 argument conversion
+fuel units and 419,247,922 of 534,127,126 traversal steps within those calls.
+The full checker burned 283,624,857 fuel units.
+
+Grouping calls that burn at least 32 units selects 3.25% of the calls,
+which account for 73.18% of fuel within argument conversion. On
+arithmetic, comparisons between applications of the same `Eq` constant
+used 386,174 of 456,839 fuel units in this bin and above (84.53%).
+The share fell to 53.28% on full Mathlib. Of the 90,328,054 units,
+
+- 48,127,473 went to pairs with the same `Eq` head,
+- 23,865,445 to other pairs with a common constant head, and
+- 18,335,136 to the remaining comparisons.
+
+That makes the cost of reductions shared across different heads
+worth measuring. The 6.57% in the last column
+includes the entire enclosing comparison. Fuel measures checker
+steps and gives no direct estimate of retired instruction savings.
+
+### Combining searches 99 and 100
+
+I kept the inlining changes from 99 and narrowed 100 to a single
+equation. Once lazy delta selects the visible, admitted `Nat.add`
+on one side and the other side has a predecessor, `Nat.add x 1`
+can be compared as `Nat.succ x`. This removes the trial's cutoff of 64
+and leaves all other offsets to ordinary unfolding. The shortcut
+runs after eager arithmetic and stays out of projection comparisons.
+
+| Guest instruction change from `8b11835` | 10k | 25k | Arithmetic | Mean |
+| --- | ---: | ---: | ---: | ---: |
+| Inlining alone | −0.297% | −0.283% | −0.268% | −0.283% |
+| Also recognize literal one | −0.268% | −0.247% | −0.226% | −0.247% |
+| Inlining plus reduction before testing for one | −0.387% | −0.300% | −0.315% | −0.334% |
+
+Both combinations matched counts and verdicts on both passes and
+passed the same 93 focused tests on Lean 4.36.0. Checking only for
+a literal saved 109, 134 and 14 fuel units. Reducing the operand to
+weak head normal form saved 2,289, 4,249 and 2,383. That version
+saved 0.051% more instructions on average than inlining alone.
+
+I added a case with a computed one and a computed two. Both directions
+must accept the former and reject the latter. All 95 focused tests
+passed. A fault that treated every positive 32-bit numeral as one
+broke five tests, including the new case. Keep the version that reduces
+the operand for integration trials. These are local sample measurements.
+The full Mathlib diagnostic above ran on the control.
