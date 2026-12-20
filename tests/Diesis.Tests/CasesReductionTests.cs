@@ -81,6 +81,55 @@ public sealed class CasesReductionTests
             => Assert.Throws<TypeCheckException>(() => Accept(name, goal, proof));
     }
 
+#if DIESIS_V5
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Selecting_an_open_alternative_keeps_the_delta_slot_for_one_unfolding(bool wrapped)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.AddCases("cases", f.Prop);
+        if (wrapped)
+        {
+            // wrapper t p := cases t p (fun x => x) (fun _ x => x)
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N("wrapper"), [],
+                f.Arrow(f.Tree, f.Arrow(f.Prop, f.Prop)),
+                f.Lam(f.Tree, f.Lam(f.Prop, f.Apps(f.C("cases"), a.BVar(1), a.BVar(0),
+                    f.Lam(f.Prop, a.BVar(0)), f.Lam(f.Tree, f.Lam(f.Prop, a.BVar(0)))))));
+        }
+
+        // An open, unused alternative keeps comparison on the lazy delta path.
+        ExprId major = f.Tip(f.C("P"));
+        ExprId call = wrapped ? f.Apps(f.C("wrapper"), major, a.BVar(0))
+            : f.Apps(f.C("cases"), major, a.BVar(0), f.Lam(f.Prop, a.BVar(0)),
+                f.Lam(f.Tree, f.Lam(f.Prop, a.BVar(0))));
+        var vc = new ValueChecker(f.Tc, f.Env, a, f.Levels);
+        long fuel = TypeChecker.NoLimit;
+        Assert.True(vc.DirectIsDefEq(call, f.C("P"), f.Env.NextOrder, 0, null, 0,
+            null, null, null, null, NameId.Anonymous, NameId.Anonymous, ref fuel));
+        ValueStore store = vc.StoreForTesting;
+        uint Delta(string name)
+        {
+            uint head = store.MkConstMono(f.N(name));
+            for (uint i = 0; i < store.ValueCount; i++)
+                if (store.Nodes[i].Kind == ValKind.NeuApp && store.Nodes[i].A == head)
+                    return store.Memos[i].DeltaOrDomain;
+            throw new InvalidOperationException("Expected a saturated application of " + name);
+        }
+        Assert.Equal(0u, Delta("cases"));
+        if (wrapped)
+        {
+            uint delta = Delta("wrapper");
+            Assert.True(delta >= 2);
+            Assert.Equal(ValKind.NeuApp, store.Nodes[delta - 2].Kind);
+            Assert.Equal(store.MkConstMono(f.N("cases")), store.Nodes[delta - 2].A);
+        }
+        Assert.False(vc.DirectIsDefEq(call, f.C("Q"), f.Env.NextOrder, 0, null, 0,
+            null, null, null, null, NameId.Anonymous, NameId.Anonymous, ref fuel));
+    }
+#endif
+
     [Fact]
     public void Cases_selects_the_constructor_alternative_and_its_fields()
     {

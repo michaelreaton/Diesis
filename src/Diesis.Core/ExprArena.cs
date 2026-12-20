@@ -644,8 +644,14 @@ public sealed class ExprArena
         }
     }
 
+    // V5 lets the JIT read this body, see that it always throws and mark
+    // every call no-return. The indexer's block path then keeps nothing
+    // live across the call and its hundreds of inlined copies stop
+    // forcing spills around the loaded fast path.
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+#if !DIESIS_V5
     [MethodImpl(MethodImplOptions.NoInlining)]
+#endif
     private static void ThrowNotInArena(uint id)
         => throw new ArgumentOutOfRangeException(nameof(id), id, "ExprId is not in this arena.");
 
@@ -703,6 +709,30 @@ public sealed class ExprArena
     }
 
     /// <summary>Binder type of a lambda or pi.</summary>
+#if DIESIS_V5
+    // The message is built in a helper the JIT knows never returns, which
+    // leaves these two small enough to inline at every reducer site.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ExprId BindingDomain(ExprId e)
+    {
+        ref readonly Node n = ref this[e];
+        if (n.Tag is not (ExprKind.Lam or ExprKind.ForallE)) ThrowNotBinder(n.Tag);
+        return new ExprId(n.A);
+    }
+
+    /// <summary>Body of a lambda or pi, under the binder.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ExprId BindingBody(ExprId e)
+    {
+        ref readonly Node n = ref this[e];
+        if (n.Tag is not (ExprKind.Lam or ExprKind.ForallE)) ThrowNotBinder(n.Tag);
+        return new ExprId(n.B);
+    }
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowNotBinder(ExprKind tag)
+        => throw new InvalidOperationException($"Expression of kind {tag} is not a binder.");
+#else
     public ExprId BindingDomain(ExprId e)
     {
         ref readonly Node n = ref this[e];
@@ -719,6 +749,7 @@ public sealed class ExprArena
             throw new InvalidOperationException($"Expression of kind {n.Tag} is not a binder.");
         return new ExprId(n.B);
     }
+#endif
 
     public ExprId LetType(ExprId e) => new(Field(e, ExprKind.LetE).A);
 
@@ -769,7 +800,11 @@ public sealed class ExprArena
         return ref n;
     }
 
+#if DIESIS_V5
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+#else
     [MethodImpl(MethodImplOptions.NoInlining)]
+#endif
     private static void ThrowFieldKind(ExprKind expected, ExprKind found)
         => throw new InvalidOperationException($"Expected {expected}, found {found}.");
 

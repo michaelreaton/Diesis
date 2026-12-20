@@ -353,8 +353,12 @@ internal sealed partial class ValueChecker
 
                 ConstantInfo info = RequireConstant(new NameId((int)node.A));
                 if (us.Length != info.LevelParams.Length)
+#if DIESIS_V5
+                    ThrowUniverseArity(info, us.Length);
+#else
                     throw new TypeCheckException(
                         $"Constant #{info.Name.Value} takes {info.LevelParams.Length} universe parameters, given {us.Length}.");
+#endif
 
                 uint listId = EvalConstLevelList(expr, subId);
                 return GetConstType(info, listId);
@@ -396,11 +400,28 @@ internal sealed partial class ValueChecker
                 return InferProj(new NameId((int)node.A), node.B, new ExprId(node.C), envId, subId, checkMode);
 
             default:
+#if DIESIS_V5
+                ThrowCannotInfer(node.Tag);
+                return 0;
+#else
                 throw new TypeCheckException($"Cannot infer the type of kind {node.Tag}.");
+#endif
         }
     }
 
 #if DIESIS_V5
+    // Messages are formatted in helpers the JIT knows never return. Inline,
+    // each interpolation's handler is a local with references that every
+    // call zeroes in its prolog, on the success path too.
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowUniverseArity(ConstantInfo info, int given)
+        => throw new TypeCheckException(
+            $"Constant #{info.Name.Value} takes {info.LevelParams.Length} universe parameters, given {given}.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowCannotInfer(ExprKind tag)
+        => throw new TypeCheckException($"Cannot infer the type of kind {tag}.");
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint InferApp(ExprId expr, in Node rootNode, uint envId, uint subId, bool checkMode, int demand = 0)
         => checkMode
@@ -650,7 +671,11 @@ internal sealed partial class ValueChecker
                                         equal = IsDefEq(actualVal, domVal);
                                     }
                                     if (!equal)
+#if DIESIS_V5
+                                        ThrowArgumentType(i);
+#else
                                         throw new TypeCheckException($"Argument {i} has the wrong type.");
+#endif
                                 }
                             }
 #endif
@@ -733,7 +758,11 @@ internal sealed partial class ValueChecker
         {
             fnType = Whnf(fnType);
             if (!IsForallKind(_store.Nodes[fnType].Kind))
+#if DIESIS_V5
+                ThrowNotFunction(FullArgIndex(cur, i));
+#else
                 throw new TypeCheckException($"Applied a term of non-function type at argument {FullArgIndex(cur, i)}.");
+#endif
 
             uint domVal = ForallDomain(fnType);
             if (checkMode)
@@ -757,7 +786,11 @@ internal sealed partial class ValueChecker
                         equal = IsDefEq(actualVal, domVal);
                     }
                     if (!equal)
+#if DIESIS_V5
+                        ThrowArgumentType(_a.Kind(cur) == ExprKind.App ? FullArgIndex(cur, i) : i);
+#else
                         throw new TypeCheckException($"Argument {(_a.Kind(cur) == ExprKind.App ? FullArgIndex(cur, i) : i)} has the wrong type.");
+#endif
                 }
             }
 
@@ -862,7 +895,11 @@ internal sealed partial class ValueChecker
                                             equal = IsDefEq(actualVal, domVal);
                                         }
                                         if (!equal)
+#if DIESIS_V5
+                                            ThrowArgumentType(i);
+#else
                                             throw new TypeCheckException($"Argument {i} has the wrong type.");
+#endif
                                     }
                                 }
                             }
@@ -895,7 +932,11 @@ internal sealed partial class ValueChecker
             {
                 fnType = Whnf(fnType);
                 if (!IsForallKind(_store.Nodes[fnType].Kind))
+#if DIESIS_V5
+                    ThrowNotFunction(FullArgIndex(cur, i));
+#else
                     throw new TypeCheckException($"Applied a term of non-function type at argument {FullArgIndex(cur, i)}.");
+#endif
 
                 uint domVal = ForallDomain(fnType);
                 if (checkMode)
@@ -919,7 +960,11 @@ internal sealed partial class ValueChecker
                             equal = IsDefEq(actualVal, domVal);
                         }
                         if (!equal)
+#if DIESIS_V5
+                            ThrowArgumentType(_a.Kind(cur) == ExprKind.App ? FullArgIndex(cur, i) : i);
+#else
                             throw new TypeCheckException($"Argument {(_a.Kind(cur) == ExprKind.App ? FullArgIndex(cur, i) : i)} has the wrong type.");
+#endif
                     }
                 }
 
@@ -1131,7 +1176,11 @@ internal sealed partial class ValueChecker
         return prefix + suffixIndex;
     }
 
+#if DIESIS_V5
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+#else
     [MethodImpl(MethodImplOptions.NoInlining)]
+#endif
     private static void ThrowMismatch(string? mismatchMessage, int argIndex)
         => throw new TypeCheckException(mismatchMessage ?? $"Argument {argIndex} has the wrong type.");
 
@@ -1303,7 +1352,7 @@ internal sealed partial class ValueChecker
             finally { _eagerReduce = false; }
         }
         else equal = IsDefEq(actual, expected);
-        if (!equal) throw new TypeCheckException($"Argument {index} has the wrong type.");
+        if (!equal) ThrowArgumentType(index);
     }
 #endif
 
@@ -1390,9 +1439,17 @@ internal sealed partial class ValueChecker
                 if (n.B == ValueStore.DummyVal)
                 {
                     if (_externalFVarByLocalId.TryGetValue(n.A, out uint fvarId))
+#if DIESIS_V5
+                        ThrowNotInContext(fvarId);
+#else
                         throw new TypeCheckException($"Free variable {fvarId} is not in the local context.");
+#endif
                     if (_looseBVarByLocalId.TryGetValue(n.A, out uint looseIdx))
+#if DIESIS_V5
+                        LooseArgument(looseIdx);
+#else
                         throw new TypeCheckException($"Loose bound variable #{looseIdx} reached inference; the term is not closed.");
+#endif
                 }
                 return n.B;
 
@@ -1423,8 +1480,12 @@ internal sealed partial class ValueChecker
             {
                 ConstantInfo info = RequireConstant(new NameId((int)n.A));
                 if (_store.LevelListLen[n.B] != info.LevelParams.Length)
+#if DIESIS_V5
+                    ThrowUniverseArity(info, _store.LevelListLen[n.B]);
+#else
                     throw new TypeCheckException(
                         $"Constant #{info.Name.Value} takes {info.LevelParams.Length} universe parameters, given {_store.LevelListLen[n.B]}.");
+#endif
                 return GetConstType(info, n.B);
             }
 
@@ -1489,7 +1550,11 @@ internal sealed partial class ValueChecker
                 {
                     headType = Whnf(headType);
                     if (!IsForallKind(_store.Nodes[headType].Kind))
+#if DIESIS_V5
+                        ThrowNotFunction(i);
+#else
                         throw new TypeCheckException($"Applied a term of non-function type at argument {i}.");
+#endif
                     headType = InstForall(headType, _store.SpinePool[spineStart + i]);
                 }
                 return headType;
@@ -1505,7 +1570,12 @@ internal sealed partial class ValueChecker
             }
 
             default:
+#if DIESIS_V5
+                ThrowCannotInferValue(n.Kind);
+                return default;
+#else
                 throw new TypeCheckException($"Cannot infer the type of value kind {n.Kind}.");
+#endif
         }
     }
 
@@ -1614,19 +1684,38 @@ internal sealed partial class ValueChecker
         }
         else
         {
+#if DIESIS_V5
+            ThrowProjectionTarget(structName);
+            return 0;
+#else
             throw new TypeCheckException($"projection expects a value of the structure it names (#{structName.Value})");
+#endif
         }
 
         ref readonly ValNode hn = ref _store.Nodes[head];
         if (hn.Kind != ValKind.NeuConst || new NameId((int)hn.A) != structName)
+#if DIESIS_V5
+            ThrowProjectionTarget(structName);
+#else
             throw new TypeCheckException($"projection expects a value of the structure it names (#{structName.Value})");
+#endif
 
         if (!TryVisibleStructureConstructor(structName, out NameId ctorName))
+#if DIESIS_V5
+            ThrowNotStructure(structName);
+#else
             throw new TypeCheckException($"#{structName.Value} is not a single-constructor type and has no projections");
+#endif
 
         ConstantInfo ctor = RequireConstant(ctorName);
+#if DIESIS_V5
+        ConstructorMeta? found = FindVisibleConstructor(ctorName);
+        if (found is null) ThrowNotStructure(structName);
+        ConstructorMeta meta = found;
+#else
         ConstructorMeta meta = FindVisibleConstructor(ctorName)
             ?? throw new TypeCheckException($"#{structName.Value} is not a single-constructor type and has no projections");
+#endif
 
         if (spineLen < (int)meta.NumParams)
             throw new TypeCheckException("the structure type is not fully applied to its parameters");
@@ -1651,13 +1740,21 @@ internal sealed partial class ValueChecker
             for (uint j = 0; j < fieldIdx; j++)
             {
                 if (_a.Kind(fieldBinder) != ExprKind.ForallE)
+#if DIESIS_V5
+                    ThrowNoField(fieldIdx);
+#else
                     throw new TypeCheckException($"the structure has no field {fieldIdx}");
+#endif
                 pEnv = _store.EnvPush(pEnv, _store.MkProj(structName, j, targetVal));
                 fieldBinder = _a.BindingBody(fieldBinder);
             }
 
             if (_a.Kind(fieldBinder) != ExprKind.ForallE)
+#if DIESIS_V5
+                ThrowNoField(fieldIdx);
+#else
                 throw new TypeCheckException($"the structure has no field {fieldIdx}");
+#endif
 
             uint ctorSub = _store.InternSub(ctor.LevelParams, structLevels);
             return Eval(_a.BindingDomain(fieldBinder), pEnv, ctorSub);
@@ -1676,13 +1773,21 @@ internal sealed partial class ValueChecker
         {
             uint w = Whnf(ctorType);
             if (!IsForallKind(_store.Nodes[w].Kind))
+#if DIESIS_V5
+                ThrowNoField(fieldIdx);
+#else
                 throw new TypeCheckException($"the structure has no field {fieldIdx}");
+#endif
 
             if (ForallUsesArg(w))
             {
                 if (!_lv.IsZero(_lv.Normalize(EnsureSortVal(ForallDomain(w)), _levelStep)))
+#if DIESIS_V5
+                    ThrowFieldDependsOnData(fieldIdx, j);
+#else
                     throw new TypeCheckException(
                         $"field {fieldIdx} of a proposition depends on field {j}, which is not a proof");
+#endif
                 ctorType = InstForall(w, _store.MkProj(structName, j, targetVal));
             }
             else
@@ -1693,13 +1798,43 @@ internal sealed partial class ValueChecker
 
         uint fieldPi = Whnf(ctorType);
         if (!IsForallKind(_store.Nodes[fieldPi].Kind))
+#if DIESIS_V5
+            ThrowNoField(fieldIdx);
+#else
             throw new TypeCheckException($"the structure has no field {fieldIdx}");
+#endif
 
         uint fieldType = ForallDomain(fieldPi);
         if (!_lv.IsZero(_lv.Normalize(EnsureSortVal(fieldType), _levelStep)))
+#if DIESIS_V5
+            ThrowFieldNotProof(fieldIdx);
+#else
             throw new TypeCheckException(
                 $"field {fieldIdx} of a proposition is not a proof and cannot be projected");
+#endif
 
         return fieldType;
     }
+
+#if DIESIS_V5
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowProjectionTarget(NameId structName)
+        => throw new TypeCheckException($"projection expects a value of the structure it names (#{structName.Value})");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowNotStructure(NameId structName)
+        => throw new TypeCheckException($"#{structName.Value} is not a single-constructor type and has no projections");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowNoField(uint fieldIdx)
+        => throw new TypeCheckException($"the structure has no field {fieldIdx}");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowFieldDependsOnData(uint fieldIdx, uint j)
+        => throw new TypeCheckException($"field {fieldIdx} of a proposition depends on field {j}, which is not a proof");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowFieldNotProof(uint fieldIdx)
+        => throw new TypeCheckException($"field {fieldIdx} of a proposition is not a proof and cannot be projected");
+#endif
 }

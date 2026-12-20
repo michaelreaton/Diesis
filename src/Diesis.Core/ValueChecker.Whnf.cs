@@ -150,7 +150,11 @@ internal sealed partial class ValueChecker
                 }
 
 #endif
+#if DIESIS_V5
+                if (TryUnfoldHead(cur, out uint unfolded, full: true))
+#else
                 if (TryUnfoldHead(cur, out uint unfolded))
+#endif
                 {
                     cur = unfolded;
                     continue;
@@ -205,7 +209,11 @@ internal sealed partial class ValueChecker
                 }
 
 #endif
+#if DIESIS_V5
+                if (TryUnfoldHead(cur, out uint unfolded, full: true))
+#else
                 if (TryUnfoldHead(cur, out uint unfolded))
+#endif
                 {
                     cur = unfolded;
                     continue;
@@ -771,7 +779,11 @@ internal sealed partial class ValueChecker
 
     // ---- delta unfolding -------------------------------------------------
 
+#if DIESIS_V5
+    private bool TryUnfoldHead(uint val, out uint result, bool full = false)
+#else
     private bool TryUnfoldHead(uint val, out uint result)
+#endif
     {
 #if DIESIS_V3
         // A previous delta step can leave a binder here, even when
@@ -829,8 +841,91 @@ internal sealed partial class ValueChecker
         }
 
 #if DIESIS_V5
+        if (full && spineLen >= 2 && TryUnfoldIntoCases(info, levelListId, spineStart, spineLen, out result))
+            return true;
         result = UnfoldVisible(val, info, levelListId, spineStart, spineLen);
         return true;
+    }
+
+    // A definition whose body applies a cases-shaped definition. Full
+    // reduction would unfold the call, build that application with every
+    // alternative and the motive, then select one alternative. Select it
+    // from the body instead, evaluating arguments only as the selection
+    // reads them, in the frame the unfolding would bind. Any other outcome
+    // leaves the ordinary unfolding, which stays the one-step delta memo.
+    private readonly struct CasesBody(ExprId root, int count, ConstantInfo? owner, ExprId[]? args, NameId callee, uint levels)
+    {
+        internal readonly ExprId Root = root;
+        internal readonly int Count = count;
+        internal readonly ConstantInfo? Owner = owner;
+        internal readonly ExprId[]? Args = args;
+        internal readonly NameId Callee = callee;
+        internal readonly uint Levels = levels;
+    }
+
+    private readonly CasesBody[] _casesBodies = new CasesBody[4096];
+
+    private bool TryUnfoldIntoCases(ConstantInfo info, uint levelListId, int spineStart, int spineLen, out uint result)
+    {
+        result = 0;
+        uint fn = GetConstValue(info, levelListId);
+        ref readonly ValNode lam = ref _store.Nodes[fn];
+        if (lam.Kind != ValKind.Lam || lam.B != ValueStore.EmptyEnv) return false;
+        ExprId root = new(lam.A);
+        uint sub = lam.C;
+        CallCode call = Call(root, spineLen);
+        if (call.Count < 2) return false;
+
+        ref CasesBody entry = ref _casesBodies[(root.Value ^ (uint)call.Count * 0x9E3779B9u) & (uint)(_casesBodies.Length - 1)];
+        if (entry.Root != root || entry.Count != call.Count || !ReferenceEquals(entry.Owner, info))
+            entry = DecodeCasesBody(root, call, info);
+        CasesBody body = entry;
+        if (body.Args is null || CasesFor(body.Callee) is not { } code || body.Args.Length < code.Arity)
+            return false;
+
+        uint frame = BindCall(call, _store.SpinePool.AsSpan(spineStart, spineLen));
+        int argc = body.Args.Length;
+        uint[]? rented = argc <= 32 ? null : ArrayPool<uint>.Shared.Rent(argc);
+        Span<uint> values = rented is null ? stackalloc uint[argc] : rented.AsSpan(0, argc);
+        values.Clear();
+        int tailLen = spineLen - call.Count;
+        uint[]? rentedTail = tailLen <= 16 ? null : ArrayPool<uint>.Shared.Rent(tailLen);
+        Span<uint> tail = rentedTail is null ? stackalloc uint[tailLen] : rentedTail.AsSpan(0, tailLen);
+        try
+        {
+            _store.SpinePool.AsSpan(spineStart + call.Count, tailLen).CopyTo(tail);
+            var args = new BodyCaseArgs(body.Args, frame, sub, values);
+            return TryReduceCasesCore(body.Callee, body.Levels, ref args, tail, out result);
+        }
+        finally
+        {
+            if (rented is not null) ArrayPool<uint>.Shared.Return(rented);
+            if (rentedTail is not null) ArrayPool<uint>.Shared.Return(rentedTail);
+        }
+    }
+
+    // Syntax only: the application under the bound lambdas and its head.
+    private CasesBody DecodeCasesBody(ExprId root, CallCode call, ConstantInfo info)
+    {
+        ExprId body = call.Body;
+        int count = 0;
+        ExprId head = body;
+        while (_a.Kind(head) == ExprKind.App)
+        {
+            head = _a.AppFn(head);
+            count++;
+        }
+        if (count == 0 || _a.Kind(head) != ExprKind.Const)
+            return new CasesBody(root, call.Count, info, null, default, 0);
+        var args = new ExprId[count];
+        ExprId walk = body;
+        for (int i = count - 1; i >= 0; i--)
+        {
+            args[i] = _a.AppArg(walk);
+            walk = _a.AppFn(walk);
+        }
+        return new CasesBody(root, call.Count, info, args, new NameId((int)_a[head].A),
+            (uint)_a.ConstLevels(head).Length);
     }
 
     private uint UnfoldVisible(uint val, ConstantInfo info, uint levelListId, int spineStart, int spineLen)
@@ -1070,10 +1165,21 @@ internal sealed partial class ValueChecker
 
         major = Whnf(major);
 
+#if DIESIS_V5
+        // A constructor found here is the one read again below for the
+        // same value. Literal and structure expansions read afresh.
+        ConstructorMeta? seen = null;
+        if (TryExpandNatLit(major, out uint expNat)) major = expNat;
+        else if (TryExpandStrLit(major, out uint expStr)) major = Whnf(expStr);
+        else if ((seen = ConstructorHead(major)) is null
+            && TryEtaExpandStructure(rec.InductiveName, major, out uint reassembled))
+            major = reassembled;
+#else
         if (TryExpandNatLit(major, out uint expNat)) major = expNat;
         else if (TryExpandStrLit(major, out uint expStr)) major = Whnf(expStr);
         else if (!IsConstructorVal(major) && TryEtaExpandStructure(rec.InductiveName, major, out uint reassembled))
             major = reassembled;
+#endif
 
         // Extract constructor head & spine from major.
         ref readonly ValNode mn = ref _store.Nodes[major];
@@ -1102,7 +1208,11 @@ internal sealed partial class ValueChecker
         }
 
         NameId ctorName = new NameId((int)_store.Nodes[ctorHead].A);
+#if DIESIS_V5
+        ConstructorMeta? ctor = seen ?? FindVisibleConstructor(ctorName);
+#else
         ConstructorMeta? ctor = FindVisibleConstructor(ctorName);
+#endif
         if (ctor is null || ctor.InductiveName != rec.InductiveName
             || (uint)ctorSpineLen != ctor.NumParams + ctor.NumFields)
         {
@@ -1214,8 +1324,14 @@ internal sealed partial class ValueChecker
 
     private readonly Dictionary<RecursorMeta, RuleShape?[]> _ruleShapes = new(ReferenceEqualityComparer.Instance);
 
+    // The last row read. Consecutive steps usually use the same recursor.
+    private RecursorMeta? _shapeRec;
+    private RuleShape?[]? _shapeRow;
+
     private void ClearRuleShapes()
     {
+        _shapeRec = null;
+        _shapeRow = null;
         if (_ruleShapes.Count > 0) _ruleShapes.Clear();
     }
 
@@ -1230,10 +1346,16 @@ internal sealed partial class ValueChecker
 
     private RuleShape? GetRuleShape(RecursorMeta rec, int ruleIdx, ConstantInfo recInfo)
     {
-        if (!_ruleShapes.TryGetValue(rec, out RuleShape?[]? shapes))
+        RuleShape?[]? shapes = _shapeRow;
+        if (!ReferenceEquals(rec, _shapeRec) || shapes is null)
         {
-            shapes = new RuleShape?[rec.RuleRightHandSides.Length];
-            _ruleShapes[rec] = shapes;
+            if (!_ruleShapes.TryGetValue(rec, out shapes))
+            {
+                shapes = new RuleShape?[rec.RuleRightHandSides.Length];
+                _ruleShapes[rec] = shapes;
+            }
+            _shapeRec = rec;
+            _shapeRow = shapes;
         }
         RuleShape? shape = shapes[ruleIdx];
         if (shape is null)
@@ -1401,6 +1523,18 @@ internal sealed partial class ValueChecker
     }
 #endif
 
+#if DIESIS_V5
+    // The visible constructor heading a value, or null, with the reads of
+    // IsConstructorVal. A caller can reuse it for the unchanged value.
+    private ConstructorMeta? ConstructorHead(uint val)
+    {
+        ref readonly ValNode n = ref _store.Nodes[val];
+        uint head = n.Kind == ValKind.NeuApp ? n.A : val;
+        ref readonly ValNode hn = ref _store.Nodes[head];
+        return hn.Kind == ValKind.NeuConst ? FindVisibleConstructor(new NameId((int)hn.A)) : null;
+    }
+
+#endif
     private bool IsConstructorVal(uint val)
     {
         ref readonly ValNode n = ref _store.Nodes[val];

@@ -61,8 +61,23 @@ internal struct ValNode
     public uint D;
 #endif
 
+#if DIESIS_V5
+    // Inline even after a large caller has exhausted its inlining budget.
+    public readonly ValKind Kind
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => (ValKind)(Meta & KindMask);
+    }
+
+    public readonly bool IsOpen
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => (Meta & OpenBit) != 0;
+    }
+#else
     public readonly ValKind Kind => (ValKind)(Meta & KindMask);
     public readonly bool IsOpen => (Meta & OpenBit) != 0;
+#endif
 }
 
 /// <summary>
@@ -452,7 +467,7 @@ internal sealed partial class ValueStore
         if (s == 0) sharedShift = -2;
 #endif
         EvalOpenMask = (1 << (14 - s)) - 1;
-        CheckedExprMask = (1 << (14 - s)) - 1;
+        CheckedExprMask = (1 << (14 - sharedShift)) - 1;
         InferOnlyMask = (1 << (13 - s)) - 1;
         InferCheckOpenSupMask = (1 << (13 - s)) - 1;
         InferOnlyOpenMask = (1 << (12 - s)) - 1;
@@ -787,6 +802,16 @@ internal sealed partial class ValueStore
 
     // ---- hash helpers ----------------------------------------------------
 
+    // Dense expression and level-list ids already distinguish neighbors.
+    // Only the full id and epoch establish a hit.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint IdBucket(uint id, uint salt = 0)
+#if DIESIS_V5
+        => id;
+#else
+        => Mix(id ^ salt);
+#endif
+
 #if DIESIS_V3
     // Use the upper half of the product for the bucket. Zero is valid.
     // Occupancy comes from the id or epoch, and every hit checks the key.
@@ -819,9 +844,7 @@ internal sealed partial class ValueStore
         unchecked
         {
 #if DIESIS_V5
-            // Put the low bits of adjacent ids in different halves before
-            // CRC32C combines them. Every probe still checks both keys.
-            return BitOperations.Crc32C(BitOperations.RotateLeft(a, 16), b);
+            return StartHash(a, b);
 #elif DIESIS_V3
             return BucketHash(((ulong)a << 32) | b);
 #else
@@ -1083,7 +1106,7 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetIdentLevelList(uint srcListId, out uint dstListId)
     {
-        ref readonly MonoSlot s = ref _identLevelListSlots[Mix(srcListId) & IdentLevelListMask];
+        ref readonly MonoSlot s = ref _identLevelListSlots[IdBucket(srcListId) & IdentLevelListMask];
         if (s.Epoch == _epoch && s.Key == srcListId)
         {
             dstListId = s.ValId;
@@ -1096,7 +1119,7 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void PutIdentLevelList(uint srcListId, uint dstListId)
     {
-        _identLevelListSlots[Mix(srcListId) & IdentLevelListMask] = new MonoSlot
+        _identLevelListSlots[IdBucket(srcListId) & IdentLevelListMask] = new MonoSlot
         {
             Epoch = _epoch,
             Key = srcListId,
@@ -1112,15 +1135,21 @@ internal sealed partial class ValueStore
 
     public uint MkApp1(uint headValId, uint arg0)
     {
-        if (Nodes[headValId].Kind == ValKind.NeuApp)
-        {
-            Span<uint> one = stackalloc uint[1];
-            one[0] = arg0;
-            return MkApp(headValId, one);
-        }
-
 #if DIESIS_V5
+        if (Nodes[headValId].Kind == ValKind.NeuApp) return ExtendApp(headValId, arg0, 0, 1);
         return InternApp1(headValId, arg0);
+    }
+
+    // Appending to an existing spine needs a stack buffer, and a stack
+    // buffer needs a cookie checked on every return. Keep both out of the
+    // flat paths of MkApp1 and MkApp2.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint ExtendApp(uint headValId, uint arg0, uint arg1, int count)
+    {
+        Span<uint> args = stackalloc uint[2];
+        args[0] = arg0;
+        args[1] = arg1;
+        return ExtendSpine(headValId, args[..count]);
     }
 
     // The caller has already established that the head is flat.
@@ -1131,6 +1160,13 @@ internal sealed partial class ValueStore
         key.Add(arg0);
         uint hash = key.Finish();
 #else
+        if (Nodes[headValId].Kind == ValKind.NeuApp)
+        {
+            Span<uint> one = stackalloc uint[1];
+            one[0] = arg0;
+            return MkApp(headValId, one);
+        }
+
         uint hash;
         unchecked
         {
@@ -1188,15 +1224,8 @@ internal sealed partial class ValueStore
 
     public uint MkApp2(uint headValId, uint arg0, uint arg1)
     {
-        if (Nodes[headValId].Kind == ValKind.NeuApp)
-        {
-            Span<uint> two = stackalloc uint[2];
-            two[0] = arg0;
-            two[1] = arg1;
-            return MkApp(headValId, two);
-        }
-
 #if DIESIS_V5
+        if (Nodes[headValId].Kind == ValKind.NeuApp) return ExtendApp(headValId, arg0, arg1, 2);
         return InternApp2(headValId, arg0, arg1);
     }
 
@@ -1209,6 +1238,14 @@ internal sealed partial class ValueStore
         key.Add(arg1);
         uint hash = key.Finish();
 #else
+        if (Nodes[headValId].Kind == ValKind.NeuApp)
+        {
+            Span<uint> two = stackalloc uint[2];
+            two[0] = arg0;
+            two[1] = arg1;
+            return MkApp(headValId, two);
+        }
+
         uint hash;
         unchecked
         {
@@ -1271,6 +1308,9 @@ internal sealed partial class ValueStore
     {
         if (args.Length == 0) return headValId;
 
+#if DIESIS_V5
+        if (Nodes[headValId].Kind == ValKind.NeuApp) return ExtendSpine(headValId, args);
+#else
         if (Nodes[headValId].Kind == ValKind.NeuApp)
         {
             ref readonly ValNode hn = ref Nodes[headValId];
@@ -1288,6 +1328,7 @@ internal sealed partial class ValueStore
                 if (rented is not null) System.Buffers.ArrayPool<uint>.Shared.Return(rented);
             }
         }
+#endif
 
         return MkAppFlat(headValId, args);
     }
@@ -1389,6 +1430,9 @@ internal sealed partial class ValueStore
                 ref readonly ValNode n = ref Nodes[s.Id];
                 if (n.Kind == ValKind.NeuApp && n.A == headValId && n.C == (uint)args.Length)
                 {
+#if DIESIS_V5
+                    if (SameWords(SpinePool.AsSpan((int)n.B, args.Length), args)) return s.Id;
+#else
                     int b = (int)n.B;
                     if (args.Length == 1)
                     {
@@ -1402,6 +1446,7 @@ internal sealed partial class ValueStore
                     {
                         return s.Id;
                     }
+#endif
                 }
             }
 
@@ -1409,6 +1454,87 @@ internal sealed partial class ValueStore
         }
     }
 
+#if DIESIS_V5
+    // Both spans have the same length. Most interned keys have at most
+    // four words, so compare those without the general vector routine.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool SameWords(ReadOnlySpan<uint> stored, ReadOnlySpan<uint> key)
+    {
+        switch (key.Length)
+        {
+            case 1: return stored[0] == key[0];
+            case 2: return stored[0] == key[0] && stored[1] == key[1];
+            case 3: return stored[0] == key[0] && stored[1] == key[1] && stored[2] == key[2];
+            case 4: return stored[0] == key[0] && stored[1] == key[1] && stored[2] == key[2] && stored[3] == key[3];
+            default: return stored.SequenceEqual(key);
+        }
+    }
+
+    /// <summary>The application <paramref name="partial"/> extended by <paramref name="args"/>.</summary>
+    /// <remarks>
+    /// Same key and fingerprint as interning the flattened spine, without staging
+    /// the combined spine. The existing slice is read in place, compared in two
+    /// parts, and copied only when the extension is new. The pool can move when
+    /// the new slice is reserved, so the prefix is sliced again after that.
+    /// </remarks>
+    private uint ExtendSpine(uint partial, ReadOnlySpan<uint> args)
+    {
+        ValNode p = Nodes[partial];
+        uint head = p.A;
+        int prefixLength = (int)p.C;
+        int total = prefixLength + args.Length;
+        var key = new SpineHash(head, total);
+        foreach (uint arg in SpinePool.AsSpan((int)p.B, prefixLength)) key.Add(arg);
+        foreach (uint arg in args) key.Add(arg);
+        uint hash = key.Finish();
+        uint mask = (uint)_valSlots.Length - 1;
+        uint slot = hash & mask;
+        while (true)
+        {
+            ref ValueSlot s = ref _valSlots[slot];
+            if (s.Id == 0)
+            {
+                // The partial application is open exactly when its head or
+                // one of its arguments is.
+                bool open = p.IsOpen;
+                for (int i = 0; !open && i < args.Length; i++)
+                    open = Nodes[args[i]].IsOpen;
+                EnsureSpineCapacity((long)SpinePoolCount + total);
+                uint id = AllocVal();
+                int start = SpinePoolCount;
+                Span<uint> target = SpinePool.AsSpan(start, total);
+                SpinePool.AsSpan((int)p.B, prefixLength).CopyTo(target);
+                args.CopyTo(target[prefixLength..]);
+                SpinePoolCount = start + total;
+                Nodes[id] = new ValNode
+                {
+                    Meta = (uint)ValKind.NeuApp | (open ? ValNode.OpenBit : 0u),
+                    A = head,
+                    B = (uint)start,
+                    C = (uint)total,
+                };
+                Memos[id] = default;
+                PublishValue(ref s, hash, id);
+                return id;
+            }
+
+            if (s.Hash == hash)
+            {
+                ref readonly ValNode n = ref Nodes[s.Id];
+                if (n.Kind == ValKind.NeuApp && n.A == head && n.C == (uint)total)
+                {
+                    int b = (int)n.B;
+                    if (SameWords(SpinePool.AsSpan(b, prefixLength), SpinePool.AsSpan((int)p.B, prefixLength))
+                        && SameWords(SpinePool.AsSpan(b + prefixLength, args.Length), args))
+                        return s.Id;
+                }
+            }
+
+            slot = (slot + 1) & mask;
+        }
+    }
+
+#endif
     private uint InternSimple(ValKind kind, bool isOpen, uint a, uint b, uint c, uint d)
     {
         uint keyD = kind == ValKind.Lam ? 0u : d;
@@ -1797,7 +1923,11 @@ internal sealed partial class ValueStore
             {
                 ref readonly EnvNode n = ref Envs[s.Id];
                 if (n.IsFrame && !n.IsSparse && n.B == (uint)slots.Length
+#if DIESIS_V5
+                    && SameWords(EnvPool.AsSpan((int)n.A, slots.Length), slots))
+#else
                     && EnvPool.AsSpan((int)n.A, (int)n.B).SequenceEqual(slots))
+#endif
                 {
                     return s.Id;
                 }
@@ -2062,7 +2192,11 @@ internal sealed partial class ValueStore
         }
     }
 
+#if DIESIS_V5
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+#else
     [MethodImpl(MethodImplOptions.NoInlining)]
+#endif
     private static uint LooseVariable(uint bvarIdx)
         => throw new TypeCheckException($"Loose bound variable #{bvarIdx} reached inference; the term is not closed.");
 
@@ -2204,16 +2338,35 @@ internal sealed partial class ValueStore
     private uint AllocEnv()
     {
         int id = EnvCount;
+#if DIESIS_V5
+        // Envs.Length never exceeds Array.MaxLength, so one compare covers both.
+        if (id >= Envs.Length) GrowEnvs(id);
+#else
         if (id >= Array.MaxLength)
             throw StoreFull("environments", Array.MaxLength);
-#if DIESIS_V5
-        if (id >= Envs.Length) Envs = GrownPrefix(Envs, NextPoolCapacity(Envs.Length, id + 1), id);
-#else
         if (id >= Envs.Length) Array.Resize(ref Envs, NextPoolCapacity(Envs.Length, id + 1));
 #endif
         EnvCount = id + 1;
         return (uint)id;
     }
+
+#if DIESIS_V5
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GrowEnvs(int id)
+    {
+        if (id >= Array.MaxLength)
+            throw StoreFull("environments", Array.MaxLength);
+        Envs = GrownPrefix(Envs, NextPoolCapacity(Envs.Length, id + 1), id);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GrowEnvPool(long required, int start)
+    {
+        if (required > Array.MaxLength)
+            throw StoreFull("environment pool", Array.MaxLength);
+        EnvPool = GrownPrefix(EnvPool, NextPoolCapacity(EnvPool.Length, (int)required), start);
+    }
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int AllocEnvPool(ReadOnlySpan<uint> slots)
@@ -2222,11 +2375,11 @@ internal sealed partial class ValueStore
         long required = (long)start + slots.Length;
         if (required > EnvPool.Length)
         {
+#if DIESIS_V5
+            GrowEnvPool(required, start);
+#else
             if (required > Array.MaxLength)
                 throw StoreFull("environment pool", Array.MaxLength);
-#if DIESIS_V5
-            EnvPool = GrownPrefix(EnvPool, NextPoolCapacity(EnvPool.Length, (int)required), start);
-#else
             Array.Resize(ref EnvPool, NextPoolCapacity(EnvPool.Length, (int)required));
 #endif
         }
@@ -3014,7 +3167,7 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetCheckedExpr(ExprId expr, out CheckedExprSlot found)
     {
-        ref readonly CheckedExprSlot s = ref _checkedExprSlots[Mix(expr.Value) & CheckedExprMask];
+        ref readonly CheckedExprSlot s = ref _checkedExprSlots[IdBucket(expr.Value) & CheckedExprMask];
         if (s.Epoch == _epoch && s.ExprId == expr.Value)
         {
             found = s;
@@ -3027,7 +3180,7 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void PutCheckedExpr(ExprId expr, uint typeVal, int maxConstOrder, uint uparamSetId)
     {
-        ref CheckedExprSlot s = ref _checkedExprSlots[Mix(expr.Value) & CheckedExprMask];
+        ref CheckedExprSlot s = ref _checkedExprSlots[IdBucket(expr.Value) & CheckedExprMask];
         s.Epoch = _epoch;
         s.ExprId = expr.Value;
         s.TypeVal = typeVal;
@@ -3038,7 +3191,7 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetInferOnly(ExprId expr, int visibleBelow, out uint typeVal)
     {
-        ref readonly InferOnlySlot s = ref _inferOnlySlots[Mix(expr.Value ^ 0xA5A5A5A5u) & InferOnlyMask];
+        ref readonly InferOnlySlot s = ref _inferOnlySlots[IdBucket(expr.Value, 0xA5A5A5A5u) & InferOnlyMask];
         if (s.Epoch == _epoch && s.ExprId == expr.Value && s.MaxConstOrder < visibleBelow)
         {
             typeVal = s.TypeVal;
@@ -3051,7 +3204,7 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void PutInferOnly(ExprId expr, uint typeVal, int maxConstOrder)
     {
-        ref InferOnlySlot s = ref _inferOnlySlots[Mix(expr.Value ^ 0xA5A5A5A5u) & InferOnlyMask];
+        ref InferOnlySlot s = ref _inferOnlySlots[IdBucket(expr.Value, 0xA5A5A5A5u) & InferOnlyMask];
         s.Epoch = _epoch;
         s.ExprId = expr.Value;
         s.TypeVal = typeVal;

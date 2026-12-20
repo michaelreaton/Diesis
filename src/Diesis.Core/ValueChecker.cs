@@ -706,7 +706,13 @@ internal sealed partial class ValueChecker
             ThrowTraverseCeiling();
     }
 
+#if DIESIS_V5
+    // Without NoInlining the JIT reads this body, sees it always throws and
+    // marks each call no-return: callers keep nothing live across it.
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+#else
     [MethodImpl(MethodImplOptions.NoInlining)]
+#endif
     private void ThrowTraverseCeiling()
         => throw new BudgetExceededException(
             $"The type checker reached the traversal ceiling set for this run, {_maxTraverseSteps:N0} nodes.");
@@ -787,7 +793,7 @@ internal sealed partial class ValueChecker
         if (_fuelBurned > _deadline) AbandonEarly();
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
     private void ThrowStackLimit()
     {
         if (_earlyDeadline != long.MaxValue) throw EarlyAbandoned.Instance;
@@ -795,15 +801,59 @@ internal sealed partial class ValueChecker
             "The type checker ran out of stack space: the recursion is too deep for this thread.");
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    // Failure messages are formatted here rather than at the throw site.
+    // An interpolated message builds its handler in a stack local holding
+    // references, and the JIT zeroes such a local in the prolog of every
+    // call to the method that contains it, success path included.
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowArgumentType(int index)
+        => throw new TypeCheckException($"Argument {index} has the wrong type.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowNotFunction(int index)
+        => throw new TypeCheckException($"Applied a term of non-function type at argument {index}.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowNotInContext(uint fvarId)
+        => throw new TypeCheckException($"Free variable {fvarId} is not in the local context.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowLooseBound(long index)
+        => throw new TypeCheckException($"Loose bound variable #{index} reached inference; the term is not closed.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowCannotInferValue(ValKind kind)
+        => throw new TypeCheckException($"Cannot infer the type of value kind {kind}.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowCannotEvaluate(ExprKind tag)
+        => throw new TypeCheckException($"Cannot evaluate expression kind {tag}.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowReadbackValue(ValKind kind)
+        => throw new InvalidOperationException($"Cannot read back value kind {kind}.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowNotForall(ValKind kind)
+        => throw new InvalidOperationException($"Expected a Forall value, found {kind}.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowUndeclaredUniverse(NameId p)
+        => throw new TypeCheckException($"Reference to undeclared universe parameter #{p.Value}.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowReadbackExpr(ExprKind tag)
+        => throw new InvalidOperationException($"Cannot read back expression kind {tag}.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
     private static void ThrowFuelLimit()
         => throw new BudgetExceededException("The type checker reached the step ceiling set for this run.");
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
     private static void ThrowCancelled()
         => throw new OperationCanceledException("The check was stopped: the run is being checked again single-threaded.");
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
     private static void AbandonEarly() => throw EarlyAbandoned.Instance;
 #endif
 
@@ -832,7 +882,7 @@ internal sealed partial class ValueChecker
     }
 
 #if DIESIS_V5
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
     private static void ThrowUnreadable(NameId name)
         => throw new InvalidOperationException(
             $"Constant #{name.Value} is registered and has not been checked, and a check was about to read it.");
@@ -848,7 +898,6 @@ internal sealed partial class ValueChecker
     }
 
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ThrowUnknownConstant(NameId name)
         => throw new TypeCheckException($"Unknown constant #{name.Value}.");
 #else
@@ -1006,7 +1055,12 @@ internal sealed partial class ValueChecker
                     NameId[] declared = _currentLevelParams;
                     for (int i = 0; i < declared.Length; i++)
                         if (declared[i] == p) return;
+#if DIESIS_V5
+                    ThrowUndeclaredUniverse(p);
+                    return;
+#else
                     throw new TypeCheckException($"Reference to undeclared universe parameter #{p.Value}.");
+#endif
                 }
                 case LevelKind.MVar:
                     throw new TypeCheckException("A universe metavariable reached the kernel.");

@@ -1442,6 +1442,41 @@ public sealed class ValueCheckerTests
             ConstantKind.Theorem, f.N("bad"), [u], type, Proof(LevelArena.Zero)));
     }
 
+#if DIESIS_V5
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Dense_buckets_require_the_full_id_and_epoch(bool compact)
+    {
+        var store = new ValueStore();
+        var a = new ExprId(1);
+        var b = new ExprId(a.Value + (1u << 16));
+        uint type = store.MkConstMono(new NameId(1));
+        store.PutCheckedExpr(a, type, 10, 1);
+        store.PutInferOnly(a, type, 10);
+        store.PutIdentLevelList(a.Value, 7);
+        Assert.True(store.TryGetCheckedExpr(a, out _));
+        Assert.True(store.TryGetInferOnly(a, 11, out _));
+        Assert.False(store.TryGetInferOnly(a, 10, out _));
+        Assert.True(store.TryGetIdentLevelList(a.Value, out _));
+        Assert.False(store.TryGetCheckedExpr(b, out _));
+        Assert.False(store.TryGetInferOnly(b, 11, out _));
+        Assert.False(store.TryGetIdentLevelList(b.Value, out _));
+
+        store.PutCheckedExpr(b, type, 10, 1);
+        store.PutInferOnly(b, type, 10);
+        store.PutIdentLevelList(b.Value, 8);
+        Assert.False(store.TryGetCheckedExpr(a, out _));
+        Assert.False(store.TryGetInferOnly(a, 11, out _));
+        Assert.False(store.TryGetIdentLevelList(a.Value, out _));
+        if (compact) store.ResetForCompaction();
+        else store.ResetSession();
+        Assert.False(store.TryGetCheckedExpr(b, out _));
+        Assert.False(store.TryGetInferOnly(b, 11, out _));
+        Assert.False(store.TryGetIdentLevelList(b.Value, out _));
+    }
+#endif
+
     [Fact]
     public void Constant_evaluation_cache_checks_both_keys_and_session_on_a_collision()
     {
@@ -1449,8 +1484,8 @@ public sealed class ValueCheckerTests
         var expr = new ExprId(1);
         const uint sub = 1;
 #if DIESIS_V5
-        // All three keys use bucket 13007 with the rotated CRC32C index.
-        var other = new ExprId(11218);
+        // All three keys use bucket 7811 with the multiplicatively seeded CRC32C index.
+        var other = new ExprId(1185);
         const uint differentSub = 12333;
 #elif DIESIS_V3
         // All three keys use bucket 1486 with the multiply-high index.

@@ -228,7 +228,11 @@ internal sealed partial class ValueChecker
                 int start = (int)n.A;
                 int rem = needed - idx;
                 if (rem > avail)
+#if DIESIS_V5
+                    ThrowLooseBound(idx + avail);
+#else
                     throw new TypeCheckException($"Loose bound variable #{idx + avail} reached inference; the term is not closed.");
+#endif
                 for (int k = 0; k < rem; k++)
                 {
                     if (((mask >> (idx + k)) & 1u) != 0)
@@ -252,7 +256,11 @@ internal sealed partial class ValueChecker
                     if (((mask >> (idx + k)) & 1u) != 0)
                     {
                         if (!_store.TryLookupSparseFrame(in n, (uint)k, out uint v))
+#if DIESIS_V5
+                            ThrowLooseBound(idx + k);
+#else
                             throw new TypeCheckException($"Loose bound variable #{idx + k} reached inference; the term is not closed.");
+#endif
                         slots[idx + k] = v;
                         lastUsed = idx + k;
                         usedCount++;
@@ -347,7 +355,11 @@ internal sealed partial class ValueChecker
                     int start = (int)n.A;
                     int rem = limit - idx;
                     if (rem > avail)
+#if DIESIS_V5
+                        ThrowLooseBound(idx + avail);
+#else
                         throw new TypeCheckException($"Loose bound variable #{idx + avail} reached inference; the term is not closed.");
+#endif
                     for (int k = 0; k < rem; k++)
                     {
                         int b = idx + k + bitOffset;
@@ -377,7 +389,11 @@ internal sealed partial class ValueChecker
                         if (used)
                         {
                             if (!_store.TryLookupSparseFrame(in n, (uint)k, out uint v))
+#if DIESIS_V5
+                                ThrowLooseBound(idx + k);
+#else
                                 throw new TypeCheckException($"Loose bound variable #{idx + k} reached inference; the term is not closed.");
+#endif
                             if (useSparse)
                             {
                                 buf[writePos++] = (uint)(idx + k);
@@ -421,7 +437,11 @@ internal sealed partial class ValueChecker
 #endif
         if (loose == 0) return ValueStore.EmptyEnv;
         if (loose > (uint)n)
+#if DIESIS_V5
+            ThrowLooseBound(n);
+#else
             throw new TypeCheckException($"Loose bound variable #{n} reached inference; the term is not closed.");
+#endif
 
 #if DIESIS_V5
         uint support = _a.SupportAt(expr.Value, syntax.Flags);
@@ -1043,7 +1063,12 @@ internal sealed partial class ValueChecker
             }
 
             default:
+#if DIESIS_V5
+                ThrowCannotEvaluate(node.Tag);
+                return default;
+#else
                 throw new TypeCheckException($"Cannot evaluate expression kind {node.Tag}.");
+#endif
         }
     }
 
@@ -1138,7 +1163,11 @@ internal sealed partial class ValueChecker
         }
     }
 
+#if DIESIS_V5
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+#else
     [MethodImpl(MethodImplOptions.NoInlining)]
+#endif
     private void ThrowEvalDepth()
     {
         if (_earlyDeadline != long.MaxValue) throw EarlyAbandoned.Instance;
@@ -1242,6 +1271,15 @@ internal sealed partial class ValueChecker
             fn = EvalConst(head, in headNode, sub);
             return _store.InternApp2(fn, source.Read(this, prev.B, sub), source.Read(this, node.B, sub));
         }
+        return EvalNeutralSpine(expr, in node, in prev, head, in headNode, source, sub);
+    }
+
+    // Three or more arguments. Its own frame keeps the stack buffer and
+    // the cookie that guards it off the one- and two-argument paths.
+    private uint EvalNeutralSpine<T>(ExprId expr, in Node node, in Node prev, ExprId head, in Node headNode, T source, uint sub)
+        where T : struct, IArguments, allows ref struct
+    {
+        uint fn;
         Span<uint> args = stackalloc uint[32];
         int first = args.Length;
         args[--first] = node.B;
@@ -1571,7 +1609,12 @@ internal sealed partial class ValueChecker
             }
 
             default:
+#if DIESIS_V5
+                ThrowNotForall(n.Kind);
+                return 0;
+#else
                 throw new InvalidOperationException($"Expected a Forall value, found {n.Kind}.");
+#endif
         }
 
         _store.PutInstForall(forallValId, argValId, result);

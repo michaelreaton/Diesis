@@ -97,8 +97,20 @@ internal sealed partial class ValueChecker
         Verdict quick = QuickIsDefEq(t, s);
 #endif
         if (quick != Verdict.Unknown) return quick == Verdict.Equal;
+#if DIESIS_V5
+        // A power is an application. A numeral is a literal or Nat.zero.
+        // Only mixed pairs need the check, and only in one orientation.
+        if (LeanProfile.Renovated)
+        {
+            bool leftApp = _store.Nodes[t].Kind == ValKind.NeuApp;
+            if (leftApp != (_store.Nodes[s].Kind == ValKind.NeuApp)
+                && _nat is { Pow.IsAnonymous: false }
+                && (leftApp ? PowerExceedsLiteral(t, s) : PowerExceedsLiteral(s, t))) return false;
+        }
+#else
         if (LeanProfile.Renovated && _nat is { Pow.IsAnonymous: false }
             && (PowerExceedsLiteral(t, s) || PowerExceedsLiteral(s, t))) return false;
+#endif
 
         uint wt = _store.Memos[t].WhnfPlus1;
         if (wt != 0 && wt == _store.Memos[s].WhnfPlus1) return true;
@@ -946,6 +958,10 @@ internal sealed partial class ValueChecker
         ref readonly ValNode node = ref _store.Nodes[val];
         bool app = node.Kind == ValKind.NeuApp;
         uint head = app ? node.A : val;
+        // One delta followed by core reduction can select a direct
+        // recursor branch. Keep that result out of the delta slot.
+        if (app && MaySelectBranch(target) && TryReduceCases(val, out uint selected, oneDelta: true))
+            return WhnfCore(selected, cheapProj: true);
         uint next = UnfoldVisible(val, target, _store.Nodes[head].B,
             app ? (int)node.B : 0, app ? (int)node.C : 0);
         return WhnfCore(next, cheapProj: true);

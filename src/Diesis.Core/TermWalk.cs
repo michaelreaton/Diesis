@@ -145,11 +145,16 @@ internal sealed class TermWalk
     }
 
     /// <summary>Puts a key on the stack.</summary>
+    // Growth sits out of line so the push itself is small enough to inline.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Push(ulong key)
     {
-        if (_top == _stack.Length) Array.Resize(ref _stack, _stack.Length * 2);
+        if (_top == _stack.Length) GrowStack();
         _stack[_top++] = key;
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GrowStack() => Array.Resize(ref _stack, _stack.Length * 2);
 
     /// <summary>Takes the key last put on the stack.</summary>
     public ulong Pop() => _stack[--_top];

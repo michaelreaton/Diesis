@@ -145,7 +145,14 @@ public sealed class RecursorMeta(
     public Dictionary<int, MutualRecursorCase>? MutualCases { get; init; }
 
     /// <summary>Index of the major premise within the recursor's argument list.</summary>
+#if DIESIS_V5
+    // Stored rather than summed on each read: the sum of four getters was
+    // too large to inline once a big reducer had spent its inlining budget,
+    // and TryReduceRec called it out of line at eight sites.
+    public int MajorPosition { get; } = (int)(numParams + numMotives + numMinors + numIndices);
+#else
     public int MajorPosition => (int)(NumParams + NumMotives + NumMinors + NumIndices);
+#endif
 
     /// <summary>Total arguments the recursor needs before it can reduce.</summary>
     public int Arity => MajorPosition + 1;

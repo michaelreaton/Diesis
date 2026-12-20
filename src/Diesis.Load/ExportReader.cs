@@ -1574,6 +1574,16 @@ public sealed class ExportReader
             return;
         }
 
+#if DIESIS_V5
+        // The remaining records in the writer's own layout. Not counted in PlainRecords,
+        // which measures the six original direct readers.
+        if (_options.ReadPlainRecords && TryReadDirectV5(line))
+        {
+            DirectRecords++;
+            return;
+        }
+#endif
+
         var r = new Utf8JsonReader(line, isFinalBlock: true, state: default);
 
         if (!r.Read() || r.TokenType != JsonTokenType.StartObject)
@@ -2447,6 +2457,10 @@ public sealed class ExportReader
         {
             if (Consume(ref line, ",\"hints\":\"abbrev\""u8))
                 hint = ReducibilityHint.Abbrev;
+#if DIESIS_V5
+            else if (Consume(ref line, ",\"hints\":\"opaque\""u8))
+                hint = ReducibilityHint.Opaque;
+#endif
             else if (TryReadIndex(ref line, ",\"hints\":{\"regular\":"u8, out int height) && Consume(ref line, "}"u8))
                 hint = ReducibilityHint.Regular((uint)height);
             else
@@ -2495,6 +2509,410 @@ public sealed class ExportReader
             return true;
         }
     }
+
+#if DIESIS_V5
+    // ---- direct readers for the rest of the writer's layout ----------------
+    //
+    // The general reader below scans each line twice (once for the record kind, once for the
+    // payload) through a JSON tokenizer and decodes property names. On a library that is a
+    // quarter of the reading time for about one line in a hundred and fifty: inductive
+    // declarations, let terms, universe levels, names whose text is not ASCII and literals.
+    //
+    // Each reader here first recognizes the whole line, byte for byte, in the exact layout
+    // lean4export writes (keys sorted, no white space, plain decimal numbers in the range the
+    // general reader accepts, strings with no escape and no control character and valid UTF-8).
+    // Recognition reads no table and changes nothing; any difference returns false and the line
+    // goes to the general reader, which then owns every error. A recognized line is
+    // syntactically valid and names one record kind, so the general reader could fail on it
+    // only while resolving references or checking indices and safety. Those steps are then
+    // taken in the very order the general reader takes them, so the same error, line and
+    // message come out, and the same tables, terms and declarations otherwise.
+
+    /// <summary>How many lines these readers took, for tests of their coverage.</summary>
+    internal long DirectRecords { get; private set; }
+
+    private bool TryReadDirectV5(ReadOnlySpan<byte> line)
+    {
+        if (line.Length < 8 || line[0] != (byte)'{' || line[1] != (byte)'"') return false;
+        switch (line[2])
+        {
+            case (byte)'i' when line[3] == (byte)'e':
+                return TryReadDirectExprV5(line);
+            case (byte)'i' when line[3] == (byte)'l':
+                return TryReadDirectLevelV5(line);
+            case (byte)'i' when line[3] == (byte)'n':
+                return line[4] == (byte)'"'
+                    ? TryReadDirectNameV5(line)
+                    : line.StartsWith("{\"inductive\":{\"ctors\":["u8) && TryReadDirectInductiveV5(line);
+            default:
+                return false;
+        }
+    }
+
+    // A JSON string body that decodes to its own UTF-8 bytes: no quote, no backslash, no control
+    // character, and valid UTF-8 (which also excludes encoded surrogates). Returns the number of
+    // bytes up to the closing quote, or -1.
+    private static int PlainStringLength(ReadOnlySpan<byte> s, out bool ascii)
+    {
+        ascii = true;
+        int i = 0;
+        while (i < s.Length)
+        {
+            byte b = s[i];
+            if (b == (byte)'"')
+            {
+                if (!ascii && !System.Text.Unicode.Utf8.IsValid(s[..i])) return -1;
+                return i;
+            }
+            if (b < 0x20 || b == (byte)'\\') return -1;
+            if (b >= 0x80) ascii = false;
+            i++;
+        }
+        return -1;
+    }
+
+    private static string PlainStringText(ReadOnlySpan<byte> s, bool ascii)
+        => ascii ? Encoding.ASCII.GetString(s) : Encoding.UTF8.GetString(s);
+
+    private bool TryReadDirectNameV5(ReadOnlySpan<byte> line)
+    {
+        // Only string components reach here: ASCII ones and numeric ones are taken earlier.
+        int p = "{\"in\":".Length;
+        if (!line.StartsWith("{\"in\":"u8) || !TryParsePlainIntAt(line, ref p, out int index)
+            || !line[p..].StartsWith(",\"str\":{\"pre\":"u8))
+            return false;
+        p += ",\"str\":{\"pre\":".Length;
+        if (!TryParsePlainIntAt(line, ref p, out int pre) || !line[p..].StartsWith(",\"str\":\""u8)) return false;
+        p += ",\"str\":\"".Length;
+        int length = PlainStringLength(line[p..], out bool ascii);
+        if (length < 0 || !line[(p + length)..].SequenceEqual("\"}}"u8)) return false;
+        string text = PlainStringText(line.Slice(p, length), ascii);
+
+        CheckIndex(index, _nameTable, "name");
+        NameId prefix = ResolveName(pre);
+        _nameTable.Define(index, _names.Str(prefix, text));
+        return true;
+    }
+
+    private bool TryReadDirectLevelV5(ReadOnlySpan<byte> line)
+    {
+        int p = "{\"il\":".Length;
+        if (!line.StartsWith("{\"il\":"u8) || !TryParsePlainIntAt(line, ref p, out int index)) return false;
+        ReadOnlySpan<byte> rest = line[p..];
+        int a, b = 0;
+        int kind;
+        if (rest.StartsWith(",\"succ\":"u8)) { kind = 0; p += ",\"succ\":".Length; }
+        else if (rest.StartsWith(",\"param\":"u8)) { kind = 1; p += ",\"param\":".Length; }
+        else if (rest.StartsWith(",\"max\":["u8)) { kind = 2; p += ",\"max\":[".Length; }
+        else if (rest.StartsWith(",\"imax\":["u8)) { kind = 3; p += ",\"imax\":[".Length; }
+        else return false;
+        if (!TryParsePlainIntAt(line, ref p, out a)) return false;
+        if (kind >= 2)
+        {
+            if (p >= line.Length || line[p] != (byte)',') return false;
+            p++;
+            if (!TryParsePlainIntAt(line, ref p, out b) || p >= line.Length || line[p] != (byte)']') return false;
+            p++;
+        }
+        if (p != line.Length - 1 || line[p] != (byte)'}') return false;
+
+        LevelId result = kind switch
+        {
+            0 => _levels.Succ(ResolveLevel(a)),
+            1 => _levels.Param(ResolveName(a)),
+            2 => _levels.Max(ResolveLevel(a), ResolveLevel(b)),
+            _ => _levels.IMax(ResolveLevel(a), ResolveLevel(b)),
+        };
+        CheckIndex(index, _levelTable, "level");
+        _levelTable.Define(index, result);
+        return true;
+    }
+
+    private bool TryReadDirectExprV5(ReadOnlySpan<byte> line)
+    {
+        int p = "{\"ie\":".Length;
+        if (!line.StartsWith("{\"ie\":"u8) || !TryParsePlainIntAt(line, ref p, out int index)) return false;
+        ReadOnlySpan<byte> rest = line[p..];
+
+        if (rest.StartsWith(",\"letE\":{\"body\":"u8))
+        {
+            p += ",\"letE\":{\"body\":".Length;
+            if (!TryParsePlainIntAt(line, ref p, out int body) || !line[p..].StartsWith(",\"name\":"u8)) return false;
+            p += ",\"name\":".Length;
+            if (!TryParsePlainIntAt(line, ref p, out int name)) return false;
+            rest = line[p..];
+            if (rest.StartsWith(",\"nondep\":false,\"type\":"u8)) p += ",\"nondep\":false,\"type\":".Length;
+            else if (rest.StartsWith(",\"nondep\":true,\"type\":"u8)) p += ",\"nondep\":true,\"type\":".Length;
+            else return false;
+            if (!TryParsePlainIntAt(line, ref p, out int type) || !line[p..].StartsWith(",\"value\":"u8)) return false;
+            p += ",\"value\":".Length;
+            if (!TryParsePlainIntAt(line, ref p, out int value) || !line[p..].SequenceEqual("}}"u8)) return false;
+
+            DefineExpr(index, _exprs.Let(ResolveName(name), ResolveExpr(type), ResolveExpr(value), ResolveExpr(body)));
+            return true;
+        }
+
+        if (rest.StartsWith(",\"strVal\":\""u8))
+        {
+            p += ",\"strVal\":\"".Length;
+            int length = PlainStringLength(line[p..], out bool ascii);
+            if (length < 0 || !line[(p + length)..].SequenceEqual("\"}"u8)) return false;
+            DefineExpr(index, _exprs.StrLit(PlainStringText(line.Slice(p, length), ascii)));
+            return true;
+        }
+
+        if (rest.StartsWith(",\"natVal\":\""u8))
+        {
+            p += ",\"natVal\":\"".Length;
+            int start = p;
+            while (p < line.Length && (uint)(line[p] - (byte)'0') <= 9u) p++;
+            if (p == start || !line[p..].SequenceEqual("\"}"u8)) return false;
+            BigInteger value = BigInteger.Parse(Encoding.ASCII.GetString(line[start..p]),
+                System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture);
+            DefineExpr(index, _exprs.NatLit(value));
+            return true;
+        }
+
+        return false;
+    }
+
+    // ---- inductive declarations --------------------------------------------
+
+    // The numbers and flags of a recognized inductive line, in the order they occur. An array is
+    // its length followed by its elements.
+    private int[] _tape = new int[256];
+    private int _tapeCount;
+
+    private ref struct Canon(ReadOnlySpan<byte> line)
+    {
+        private readonly ReadOnlySpan<byte> _s = line;
+        public int P;
+
+        public readonly bool AtEnd => P == _s.Length;
+
+        public bool Lit(ReadOnlySpan<byte> text)
+        {
+            if (!_s[P..].StartsWith(text)) return false;
+            P += text.Length;
+            return true;
+        }
+
+        public bool Next(byte b)
+        {
+            if (P >= _s.Length || _s[P] != b) return false;
+            P++;
+            return true;
+        }
+
+        public bool Int(out int value) => TryParsePlainIntAt(_s, ref P, out value);
+
+        public bool Bool(out int value)
+        {
+            if (Lit("false"u8)) { value = 0; return true; }
+            if (Lit("true"u8)) { value = 1; return true; }
+            value = 0;
+            return false;
+        }
+    }
+
+    private void Push(int value)
+    {
+        if (_tapeCount == _tape.Length) Array.Resize(ref _tape, _tape.Length * 2);
+        _tape[_tapeCount++] = value;
+    }
+
+    private bool TapeInt(ref Canon c, ReadOnlySpan<byte> key)
+    {
+        if (!c.Lit(key) || !c.Int(out int v)) return false;
+        Push(v);
+        return true;
+    }
+
+    private bool TapeBool(ref Canon c, ReadOnlySpan<byte> key)
+    {
+        if (!c.Lit(key) || !c.Bool(out int v)) return false;
+        Push(v);
+        return true;
+    }
+
+    private bool TapeArray(ref Canon c, ReadOnlySpan<byte> key)
+    {
+        if (!c.Lit(key) || !c.Next((byte)'[')) return false;
+        int at = _tapeCount;
+        Push(0);
+        if (c.Next((byte)']')) return true;
+        int count = 0;
+        do
+        {
+            if (!c.Int(out int v)) return false;
+            Push(v);
+            count++;
+        }
+        while (c.Next((byte)','));
+        _tape[at] = count;
+        return c.Next((byte)']');
+    }
+
+    private bool TapeConstructor(ref Canon c)
+        => TapeInt(ref c, "{\"cidx\":"u8) && TapeInt(ref c, ",\"induct\":"u8)
+            && TapeBool(ref c, ",\"isUnsafe\":"u8) && TapeArray(ref c, ",\"levelParams\":"u8)
+            && TapeInt(ref c, ",\"name\":"u8) && TapeInt(ref c, ",\"numFields\":"u8)
+            && TapeInt(ref c, ",\"numParams\":"u8) && TapeInt(ref c, ",\"type\":"u8) && c.Next((byte)'}');
+
+    private bool TapeRule(ref Canon c)
+        => TapeInt(ref c, "{\"ctor\":"u8) && TapeInt(ref c, ",\"nfields\":"u8)
+            && TapeInt(ref c, ",\"rhs\":"u8) && c.Next((byte)'}');
+
+    private bool TapeRecursor(ref Canon c)
+    {
+        if (!(TapeArray(ref c, "{\"all\":"u8) && TapeBool(ref c, ",\"isUnsafe\":"u8)
+            && TapeBool(ref c, ",\"k\":"u8) && TapeArray(ref c, ",\"levelParams\":"u8)
+            && TapeInt(ref c, ",\"name\":"u8) && TapeInt(ref c, ",\"numIndices\":"u8)
+            && TapeInt(ref c, ",\"numMinors\":"u8) && TapeInt(ref c, ",\"numMotives\":"u8)
+            && TapeInt(ref c, ",\"numParams\":"u8) && c.Lit(",\"rules\":["u8)))
+            return false;
+        int at = _tapeCount;
+        Push(0);
+        if (!c.Next((byte)']'))
+        {
+            int count = 0;
+            do
+            {
+                if (!TapeRule(ref c)) return false;
+                count++;
+            }
+            while (c.Next((byte)','));
+            _tape[at] = count;
+            if (!c.Next((byte)']')) return false;
+        }
+        return TapeInt(ref c, ",\"type\":"u8) && c.Next((byte)'}');
+    }
+
+    private bool TapeType(ref Canon c, bool features)
+    {
+        if (!(TapeArray(ref c, "{\"all\":"u8) && TapeArray(ref c, ",\"ctors\":"u8))) return false;
+        if (features)
+        {
+            if (!(TapeBool(ref c, ",\"hasEta\":"u8) && TapeBool(ref c, ",\"hasLargeElim\":"u8)
+                && TapeBool(ref c, ",\"hasProjections\":"u8) && TapeBool(ref c, ",\"isImpredicative\":"u8)
+                && TapeBool(ref c, ",\"isK\":"u8) && TapeBool(ref c, ",\"isRec\":"u8)))
+                return false;
+        }
+        else if (!(TapeBool(ref c, ",\"isRec\":"u8) && TapeBool(ref c, ",\"isReflexive\":"u8)))
+        {
+            return false;
+        }
+        return TapeBool(ref c, ",\"isUnsafe\":"u8) && TapeArray(ref c, ",\"levelParams\":"u8)
+            && TapeInt(ref c, ",\"name\":"u8) && TapeInt(ref c, ",\"numIndices\":"u8)
+            && TapeInt(ref c, ",\"numNested\":"u8) && TapeInt(ref c, ",\"numParams\":"u8)
+            && TapeInt(ref c, ",\"type\":"u8) && c.Next((byte)'}');
+    }
+
+    // Reads a list of objects after its opening bracket. Kind 0 is constructors, 1 recursors
+    // and 2 types; the count is returned rather than taped.
+    private bool TapeList(ref Canon c, int kind, bool features, out int count)
+    {
+        count = 0;
+        if (c.Next((byte)']')) return true;
+        do
+        {
+            bool ok = kind switch
+            {
+                0 => TapeConstructor(ref c),
+                1 => TapeRecursor(ref c),
+                _ => TapeType(ref c, features),
+            };
+            if (!ok) return false;
+            count++;
+        }
+        while (c.Next((byte)','));
+        return c.Next((byte)']');
+    }
+
+    private bool TryReadDirectInductiveV5(ReadOnlySpan<byte> line)
+    {
+        bool features = HasFeatures;
+        _tapeCount = 0;
+        var c = new Canon(line) { P = "{\"inductive\":{\"ctors\":[".Length };
+        if (!TapeList(ref c, 0, features, out int ctorCount)
+            || !c.Lit(",\"recs\":["u8) || !TapeList(ref c, 1, features, out int recCount)
+            || !c.Lit(",\"types\":["u8) || !TapeList(ref c, 2, features, out int typeCount)
+            || typeCount == 0 || !c.Lit("}}"u8) || !c.AtEnd)
+            return false;
+
+        // Resolve in the general reader's order: the objects in line order; within each, the
+        // name arrays as they occur, then the safety check, then the trailing references.
+        int t = 0;
+        int[] tape = _tape;
+        var ctors = new ConstructorInfo[ctorCount];
+        for (int i = 0; i < ctorCount; i++)
+        {
+            int cidx = tape[t++], induct = tape[t++];
+            bool isUnsafe = tape[t++] != 0;
+            NameId[] lp = TapeNames(tape, ref t);
+            int name = tape[t++], numFields = tape[t++], numParams = tape[t++], type = tape[t++];
+            CheckSafety(isUnsafe);
+            ctors[i] = new ConstructorInfo(ResolveName(name), lp, ResolveExpr(type), ResolveName(induct),
+                (uint)cidx, (uint)numParams, (uint)numFields, isUnsafe);
+        }
+
+        var recs = new RecursorInfo[recCount];
+        for (int i = 0; i < recCount; i++)
+        {
+            NameId[] all = TapeNames(tape, ref t);
+            bool isUnsafe = tape[t++] != 0, k = tape[t++] != 0;
+            NameId[] lp = TapeNames(tape, ref t);
+            int name = tape[t++], numIndices = tape[t++], numMinors = tape[t++], numMotives = tape[t++], numParams = tape[t++];
+            var rules = new RecursorRule[tape[t++]];
+            for (int j = 0; j < rules.Length; j++)
+            {
+                int ctor = tape[t++], nfields = tape[t++], rhs = tape[t++];
+                rules[j] = new RecursorRule(ResolveName(ctor), (uint)nfields, ResolveExpr(rhs));
+            }
+            int type = tape[t++];
+            CheckSafety(isUnsafe);
+            recs[i] = new RecursorInfo(ResolveName(name), lp, ResolveExpr(type), all,
+                (uint)numParams, (uint)numIndices, (uint)numMotives, (uint)numMinors, rules, k, isUnsafe);
+        }
+
+        var types = new InductiveType[typeCount];
+        for (int i = 0; i < typeCount; i++)
+        {
+            NameId[] all = TapeNames(tape, ref t);
+            NameId[] ctorNames = TapeNames(tape, ref t);
+            bool eta = false, large = false, projections = false, imp = false, kFlag = false, isReflexive = false;
+            bool isRec;
+            if (features)
+            {
+                eta = tape[t++] != 0; large = tape[t++] != 0; projections = tape[t++] != 0;
+                imp = tape[t++] != 0; kFlag = tape[t++] != 0; isRec = tape[t++] != 0;
+            }
+            else
+            {
+                isRec = tape[t++] != 0; isReflexive = tape[t++] != 0;
+            }
+            bool isUnsafe = tape[t++] != 0;
+            NameId[] lp = TapeNames(tape, ref t);
+            int name = tape[t++], numIndices = tape[t++], numNested = tape[t++], numParams = tape[t++], type = tape[t++];
+            CheckSafety(isUnsafe);
+            InductiveFeatures? flags = features ? new InductiveFeatures(imp, kFlag, projections, eta, large) : null;
+            types[i] = new InductiveType(ResolveName(name), lp, ResolveExpr(type), (uint)numParams, (uint)numIndices,
+                all, ctorNames, (uint)numNested, isRec, isUnsafe, isReflexive, flags);
+        }
+
+        _decls.Add(new ExportedInductive(types, ctors, recs));
+        return true;
+    }
+
+    private NameId[] TapeNames(int[] tape, ref int t)
+    {
+        int count = tape[t++];
+        if (count == 0) return [];
+        var names = new NameId[count];
+        for (int i = 0; i < count; i++) names[i] = ResolveName(tape[t++]);
+        return names;
+    }
+#endif
 
     private void ReadDeclaration(ref Utf8JsonReader r, string discriminator)
     {

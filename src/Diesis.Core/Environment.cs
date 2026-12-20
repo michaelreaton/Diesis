@@ -176,6 +176,16 @@ public sealed class Env
         uint id = (uint)name.Value;
         ConstantInfo?[] dense = _dense;
         if (id < (uint)dense.Length) return dense[id];
+#if DIESIS_V5
+        return FindSparse(name);
+    }
+
+    // Out of line, so callers that inline Find carry neither the dictionary
+    // call nor the address-taken out local it needs, zeroed in their prolog.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ConstantInfo? FindSparse(NameId name)
+    {
+#endif
         return _sparse is not null && _sparse.TryGetValue(name.Value, out ConstantInfo? c) ? c : null;
     }
 

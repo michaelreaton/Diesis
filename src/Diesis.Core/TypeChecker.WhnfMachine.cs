@@ -177,8 +177,20 @@ public sealed partial class TypeChecker
             cur = f.Parent;
         }
 
+#if DIESIS_V5
+        ThrowEnvDepth(index);
+        return 0;
+    }
+
+    // Formatted out of line: inlined, the message handler became a local
+    // with references that each reducer zeroed in its prolog on every call.
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowEnvDepth(uint index)
+        => throw new InvalidOperationException($"Bound variable #{index} exceeded environment depth.");
+#else
         throw new InvalidOperationException($"Bound variable #{index} exceeded environment depth.");
     }
+#endif
 
     private int PushLevelEnv(NameId[] ps, ReadOnlySpan<LevelId> rawArgs, int outerLEnv)
     {

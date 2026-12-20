@@ -46,6 +46,12 @@ internal sealed partial class ValueChecker
     // decoded shape. The declaration identity is always verified.
     private readonly CasesEntry[] _cases = new CasesEntry[4096];
 
+    private bool MaySelectBranch(ConstantInfo target)
+    {
+        ref readonly CasesEntry entry = ref _cases[target.Name.Value & (_cases.Length - 1)];
+        return !ReferenceEquals(entry.Owner, target) || entry.Code?.Chain.Length == 1;
+    }
+
     private ConstantInfo? CasesDeclaration(NameId name)
     {
         ConstantInfo? info = _env.Find(name);
@@ -231,23 +237,60 @@ internal sealed partial class ValueChecker
     /// recursor step and the beta steps through the wrappers would produce. Any
     /// other outcome leaves the ordinary unfolding to the caller.
     /// </summary>
-    private bool TryReduceCases(uint val, out uint result)
+    private bool TryReduceCases(uint val, out uint result, bool oneDelta = false)
     {
         result = 0;
         ref readonly ValNode n = ref _store.Nodes[val];
         if (n.Kind != ValKind.NeuApp) return false;
         uint headVal = n.A;
-        int spineStart = (int)n.B;
-        int spineLen = (int)n.C;
         ref readonly ValNode hn = ref _store.Nodes[headVal];
         if (hn.Kind != ValKind.NeuConst) return false;
-        NameId name = new((int)hn.A);
+        var args = new SpineCaseArgs((int)n.B, (int)n.C);
+        return TryReduceCasesCore(new NameId((int)hn.A), (uint)_store.LevelListLen[hn.B], ref args, [], out result, oneDelta);
+    }
+
+    // The arguments of a cases-shaped call, read by position.
+    private interface ICaseArgs
+    {
+        int Count { get; }
+        uint Get(ValueChecker checker, int index);
+    }
+
+    private readonly struct SpineCaseArgs(int start, int count) : ICaseArgs
+    {
+        public int Count => count;
+        public uint Get(ValueChecker checker, int index) => checker._store.SpinePool[start + index];
+    }
+
+    // Arguments still in a definition body. Each is evaluated at most once,
+    // in its frame, when the selection first needs it.
+    private ref struct BodyCaseArgs(ExprId[] exprs, uint env, uint sub, Span<uint> values) : ICaseArgs
+    {
+        private readonly Span<uint> _values = values;
+        public readonly int Count => exprs.Length;
+        public readonly uint Get(ValueChecker checker, int index)
+        {
+            uint known = _values[index];
+            if (known != 0) return known - 1;
+            uint value = checker.Eval(exprs[index], env, sub);
+            _values[index] = value + 1;
+            return value;
+        }
+    }
+
+    // The selection made by TryReduceCases. Trailing arguments of an
+    // enclosing unfolded call follow the call's own extra arguments.
+    private bool TryReduceCasesCore<T>(NameId name, uint levels, ref T args, ReadOnlySpan<uint> tail, out uint result, bool oneDelta = false)
+        where T : ICaseArgs, allows ref struct
+    {
+        result = 0;
+        int spineLen = args.Count;
         CasesCode? code = CasesFor(name);
-        if (code is null || spineLen < code.Arity) return false;
+        if (code is null || spineLen < code.Arity || (oneDelta && code.Chain.Length != 1)) return false;
 
         // The same reads as the unfoldings and the recursor step.
         ConstantInfo? info = FindConstant(name);
-        if (info is null || !ReferenceEquals(info, code.Chain[0]) || _store.LevelListLen[hn.B] != info.LevelParams.Length)
+        if (info is null || !ReferenceEquals(info, code.Chain[0]) || levels != (uint)info.LevelParams.Length)
             return false;
         for (int i = 1; i < code.Chain.Length; i++)
         {
@@ -271,16 +314,18 @@ internal sealed partial class ValueChecker
         if (rec.ConstantMinorArity != 0 && last >= 0 && code.Binders[last] < 0)
         {
             if (code.Chain.Length != 1) return false;
-            ValNode minor = _store.Nodes[_store.SpinePool[spineStart + code.Alts[last]]];
+            ValNode minor = _store.Nodes[args.Get(this, code.Alts[last])];
             if (minor.Kind == ValKind.Lam && rec.TryConstantMinor(_a, new ExprId(minor.A), out _))
                 return false;
         }
 
         foreach (ConstantInfo _ in code.Chain) Burn();
-        uint major = Whnf(_store.SpinePool[spineStart + code.Major]);
+        uint major = Whnf(args.Get(this, code.Major));
+        ConstructorMeta? seen = null;
         if (TryExpandNatLit(major, out uint expNat)) major = expNat;
         else if (TryExpandStrLit(major, out uint expStr)) major = Whnf(expStr);
-        else if (!IsConstructorVal(major) && TryEtaExpandStructure(rec.InductiveName, major, out uint reassembled))
+        else if ((seen = ConstructorHead(major)) is null
+            && TryEtaExpandStructure(rec.InductiveName, major, out uint reassembled))
             major = reassembled;
 
         ref readonly ValNode mn = ref _store.Nodes[major];
@@ -297,7 +342,7 @@ internal sealed partial class ValueChecker
         }
         else return false;
 
-        ConstructorMeta? ctor = FindVisibleConstructor(new NameId((int)_store.Nodes[ctorHead].A));
+        ConstructorMeta? ctor = seen ?? FindVisibleConstructor(new NameId((int)_store.Nodes[ctorHead].A));
         if (ctor is null || ctor.InductiveName != rec.InductiveName
             || (uint)ctorLen != ctor.NumParams + ctor.NumFields)
             return false;
@@ -313,8 +358,8 @@ internal sealed partial class ValueChecker
         ExprId[] closed = code.Closed[c];
         int fieldStart = ctorStart + (int)ctor.NumParams;
         int extra = spineLen - code.Arity;
-        int total = program.Length + extra;
-        uint alt = _store.SpinePool[spineStart + code.Alts[c]];
+        int total = program.Length + extra + tail.Length;
+        uint alt = args.Get(this, code.Alts[c]);
         if (total == 0)
         {
             result = alt;
@@ -325,8 +370,9 @@ internal sealed partial class ValueChecker
         Span<uint> callArgs = rented is null ? stackalloc uint[total] : rented.AsSpan(0, total);
         try
         {
-            if (extra > 0)
-                _store.SpinePool.AsSpan(spineStart + code.Arity, extra).CopyTo(callArgs[program.Length..]);
+            for (int i = 0; i < extra; i++)
+                callArgs[program.Length + i] = args.Get(this, code.Arity + i);
+            tail.CopyTo(callArgs[(program.Length + extra)..]);
             for (int i = 0; i < program.Length; i++)
             {
                 int source = program[i];

@@ -444,7 +444,12 @@ internal sealed partial class ValueChecker
             }
 
             default:
+#if DIESIS_V5
+                ThrowReadbackValue(n.Kind);
+                return default;
+#else
                 throw new InvalidOperationException($"Cannot read back value kind {n.Kind}.");
+#endif
         }
     }
 
@@ -523,7 +528,12 @@ internal sealed partial class ValueChecker
             }
 
             default:
+#if DIESIS_V5
+                ThrowReadbackExpr(node.Tag);
+                return default;
+#else
                 throw new InvalidOperationException($"Cannot read back expression kind {node.Tag}.");
+#endif
         }
     }
 
