@@ -7,6 +7,11 @@ type itself, and reports whether it accepts the file, rejects it, or could not d
 
 ## Lean Kernel Arena benchmarks
 
+The [Lean 4.38.0-rc1 replay](docs/arena-438/README.md) matched all 465
+Arena inputs locally. V5 used 534.08 billion retired instructions on the new
+Mathlib export. The performance target remains roughly 293 billion, the
+previous round's winning count. The published results below cover Lean 4.36.0.
+
 **Diesis was the fastest C# checker on full Mathlib** in the
 [Lean Kernel Arena](https://arena.lean-lang.org/) at 19:51 UTC on 18 December 2026.
 It finished in **40.45 seconds**, compared with **383.33 seconds** for Tenet,
@@ -91,15 +96,16 @@ dotnet src/Diesis.Cli/bin/Release/net11.0/diesis.dll --check-export <file.ndjson
 dotnet src/Diesis.Cli/bin/Release/net11.0/diesis.dll --check-export <file.ndjson> --jobs 8
 ```
 
-The default build targets **Lean 4.36.0** and the Arena. For **Lean 4.37.1**, use
+The default build targets **Lean 4.36.0**. For **Lean 4.37.1**, use
 `dotnet build src/Diesis.Cli -c Release -p:LeanVersion=4.37.1` and run
 `dotnet artifacts/lean-4.37.1/bin/Diesis.Cli/release/diesis.dll --check-export <file.ndjson>`.
-Use `4.37.0` in both places for the earlier patch. Each build has fixed kernel rules.
+Use `4.37.0` or `4.38.0-rc1` in both places for the other profiles.
+Each build has fixed kernel rules.
 Use the matching toolchain's bundled `leanexport`. Unknown or mismatched toolchains
 are declined, with explicit exceptions for historical Arena inputs in the default build.
 See [Lean versions and releases](docs/lean-versions.md) for exact pins and checks.
 
-The input must be `lean4export` format 3.1.0. When the check runs to its end, the last line of
+Lean 4.38.0-rc1 uses `lean4export` format 3.2.0. Earlier profiles use 3.1.0. When the check runs to its end, the last line of
 output is `VERDICT accepted`, `rejected` or `declined` (or, with gate options, `refused`), and the
 exit code follows the Lean Kernel Arena's convention. Every other outcome has a status from the
 `sysexits` range, so it cannot be read as a verdict, and prints no `VERDICT` line:

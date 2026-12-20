@@ -244,7 +244,7 @@ public sealed class ClosedDeclarationTests
         {
             ExprId sortU = a.Sort(w.Levels.Param(u));
             ExprId relation = w.Arrow(a.BVar(0), w.Arrow(a.BVar(1), prop));
-            return a.Forall(w.N("α"), sortU, w.Arrow(relation, sortU));
+            return a.Forall(w.N("α"), sortU, w.Arrow(relation, LeanProfile.Renovated ? a.Sort(w.Levels.Max(w.Levels.Literal(1), w.Levels.Param(u))) : sortU));
         }
 
         // Prop spelt as a function applied to a variable: equal to Quot's own type by

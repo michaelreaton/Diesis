@@ -1046,7 +1046,7 @@ internal sealed partial class ValueChecker
 
 #endif
         ConstantInfo? recInfo = FindConstant(rec.Name);
-        if (recInfo is null || _store.LevelListLen[recLevelListId] != recInfo.LevelParams.Length)
+        if ((LeanProfile.Renovated && rec.RuleRightHandSides.Length == 0) || recInfo is null || _store.LevelListLen[recLevelListId] != recInfo.LevelParams.Length)
         {
             result = 0;
             return false;
@@ -1484,7 +1484,7 @@ internal sealed partial class ValueChecker
         if (hn.Kind != ValKind.NeuConst || new NameId((int)hn.A) != inductiveName) return false;
         if (spineLen < (int)meta.NumParams) return false;
 
-        if (IsPropVal(type)) return false;
+        if (_owner.FindInductive(inductiveName)?.Features is not { Eta: true } && IsPropVal(type)) return false;
 
         uint ctorHead = _store.MkConst(ctorName, hn.B);
         int total = (int)(meta.NumParams + meta.NumFields);

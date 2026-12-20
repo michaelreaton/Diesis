@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.IO.Compression;
 
 namespace Diesis.Tests;
 
@@ -10,7 +11,14 @@ internal static class ProfileFixtures
     public static string Header { get; } =
         File.ReadAllText(Path.Combine(DirectoryPath, LeanProfile.Version + ".json")).TrimEnd();
 
-    // The gate bodies are byte-identical across the three real exports. Keep one copy.
+    internal static string Read438(string name)
+    {
+        using var file = File.OpenRead(Path.Combine(DirectoryPath, "438-" + name + ".ndjson.gz"));
+        using var reader = new StreamReader(new GZipStream(file, CompressionMode.Decompress));
+        return reader.ReadToEnd();
+    }
+
+    // The gate bodies are byte-identical across the 3.1 exports. Keep one copy.
     // Historical built-in bodies are also replayed as synthetic inputs on the new lines.
     public static string ForBuild(string text) => LeanProfile.Version == "4.36.0"
         ? text : Header + text[text.IndexOf('\n')..];
@@ -23,7 +31,8 @@ internal static class ProfileFixtures
         if (LeanProfile.Version == "4.36.0") return source;
         string target = Directory.CreateDirectory(Path.Combine(DirectoryPath, "gate")).FullName;
         foreach (string path in Directory.EnumerateFiles(source, "*.ndjson"))
-            File.WriteAllText(Path.Combine(target, Path.GetFileName(path)), ForBuild(File.ReadAllText(path)));
+            File.WriteAllText(Path.Combine(target, Path.GetFileName(path)), LeanProfile.Renovated
+                ? Read438(Path.GetFileNameWithoutExtension(path)) : ForBuild(File.ReadAllText(path)));
         return target;
     }
 }

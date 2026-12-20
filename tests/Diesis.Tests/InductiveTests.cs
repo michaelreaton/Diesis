@@ -814,7 +814,7 @@ public abstract class InductiveTestsBase(ValueKernelClassGuard guard) : DualKern
         ExprArena a = f.Arena;
         ExprId sortU = a.Sort(f.Levels.Param(u));
         ExprId relation = f.Arrow(a.BVar(0), f.Arrow(a.BVar(1), f.Prop));
-        return a.Forall(f.N("α"), sortU, f.Arrow(relation, sortU));
+        return a.Forall(f.N("α"), sortU, f.Arrow(relation, LeanProfile.Renovated ? a.Sort(f.Levels.Max(f.Levels.Literal(1), f.Levels.Param(u))) : sortU));
     }
 
     [Fact]

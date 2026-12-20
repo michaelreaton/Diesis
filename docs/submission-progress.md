@@ -1,9 +1,20 @@
 # Cumulative progress since the Arena submission
 
+## Current target on the 4.38.0-rc1 Arena
+
+Track **292,585,874,888 retired instructions** independently of rank. The
+[new full Mathlib baseline](arena-438/README.md) is 534,076,667,851 on
+this host. The remaining gap is **241,490,792,963 instructions (45.22%)**.
+Use `python3 scripts/arena-progress.py results.json` for that workload.
+The old submission cannot read format 3.2.0, so keep the paired 4.36.0
+comparisons below separate.
+
+## Last paired measurement on 4.36.0
+
 The opt-in V5 kernel at `40b71b86` used **51.19% less CPU time**
 and finished **36.40% sooner** (1.572×) on full Mathlib than
 submission `79909545`. Mean peak memory rose 16.04%. Full-file
-retired instructions and the resulting Arena rank remain unknown.
+retired instructions for this paired campaign remain unknown.
 
 ## Round 13 · Reusing occurrence results
 

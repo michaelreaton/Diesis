@@ -10,6 +10,10 @@ public sealed class ConstructorDecl(NameId name, ExprId type)
     public ExprId Type { get; } = type;
 }
 
+/// <summary>The explicit choices of rules in a format 3.2 export. Validated during admission.</summary>
+public readonly record struct InductiveFeatures(
+    bool Impredicative, bool K, bool Projections, bool Eta, bool LargeElim);
+
 /// <summary>An inductive family as declared, before checking.</summary>
 public sealed class InductiveDecl(
     NameId name,
@@ -17,7 +21,7 @@ public sealed class InductiveDecl(
     ExprId type,
     uint numParams,
     uint numIndices,
-    ConstructorDecl[] ctors)
+    ConstructorDecl[] ctors, InductiveFeatures? features = null)
 {
     public NameId Name { get; } = name;
     public NameId[] LevelParams { get; } = levelParams;
@@ -25,6 +29,7 @@ public sealed class InductiveDecl(
     public uint NumParams { get; } = numParams;
     public uint NumIndices { get; } = numIndices;
     public ConstructorDecl[] Ctors { get; } = ctors;
+    public InductiveFeatures? Features { get; } = features;
 }
 
 /// <summary>What the kernel remembers about a constructor after checking.</summary>
@@ -56,7 +61,7 @@ public sealed record InductiveMeta(
     uint NumIndices,
     NameId[] All,
     NameId[] Constructors,
-    uint NumNested);
+    uint NumNested, InductiveFeatures? Features = null);
 
 /// <summary>
 /// What the kernel needs to perform iota reduction for a recursor.

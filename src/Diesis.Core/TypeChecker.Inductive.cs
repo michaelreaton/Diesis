@@ -518,7 +518,7 @@ public sealed partial class TypeChecker
         if (rec is null) return false;
 
         using Spine args = SpineOf(e);
-        if (args.Count < rec.Arity) return false;
+        if ((LeanProfile.Renovated && rec.RuleRightHandSides.Length == 0) || args.Count < rec.Arity) return false;
 
         // As many universe levels as the recursor declares, or no reduction (Lean's
         // inductive_reduce_rec makes the same check).
@@ -638,7 +638,7 @@ public sealed partial class TypeChecker
         // shaped like a structure, but reassembling `h : ∃ x, p x` as `⟨h.1, h.2⟩` would put a
         // witness on the table that no rule allows anyone to extract. Any two proofs of one
         // proposition are equal already, so nothing is lost by leaving a proof whole.
-        if (IsProp(type)) return false;
+        if (FindInductive(inductiveName)?.Features is not { Eta: true } && IsProp(type)) return false;
 
         ExprId result = _a.Const(ctorName, _a.ConstLevels(head));
         for (int i = 0; i < meta.NumParams; i++) result = _a.App(result, spine[i]);
@@ -1123,7 +1123,11 @@ public sealed partial class TypeChecker
             if (!_lv.Equiv(family[i].Level, familyLevel, _levelStep))
                 throw new InductiveException(InductiveErrorCode.BadElimination,
                     "the members of a family, including the inductives it is nested in, must live in one universe");
-        bool familyIsProp = _lv.IsZero(familyLevel);
+        InductiveFeatures? flags = members[0].Features;
+        foreach (InductiveDecl member in members)
+            if (member.Features?.Impredicative != flags?.Impredicative || member.Features?.LargeElim != flags?.LargeElim)
+                throw new InductiveException(InductiveErrorCode.MalformedRecord, "inconsistent mutual inductive flags");
+        bool familyIsProp = flags?.Impredicative ?? _lv.IsZero(familyLevel);
 
         // Check every constructor, the auxiliary members' included. A container that is not
         // positive in its parameter is caught here, on the constructor that makes it so.
@@ -1133,6 +1137,12 @@ public sealed partial class TypeChecker
         for (int owner = 0; owner < family.Count; owner++)
         {
             FamilyMember member = family[owner];
+            // An auxiliary copies projections and K from the container, but
+            // impredicativity and elimination from the enclosing family.
+            if (member.IsAuxiliary && flags is { } outer
+                && ((outer.Impredicative && TryStructureConstructor(member.InductiveName, out _))
+                    || _inductives[member.InductiveName.Value].Features is { K: true }))
+                throw new InductiveException(InductiveErrorCode.MalformedRecord, "invalid nested inductive flags");
             for (int cidx = 0; cidx < member.Constructors.Count; cidx++)
             {
                 FamilyConstructor ctor = member.Constructors[cidx];
@@ -1189,7 +1199,9 @@ public sealed partial class TypeChecker
         // A family of more than one type eliminates into every universe only when it is
         // certainly not a proposition: subsingleton elimination is never granted to several
         // types at once, and an auxiliary member counts as one.
-        bool largeElim = IsNeverZero(family[0].Level);
+        foreach (InductiveDecl member in members)
+            ValidateFeatures(member, familyLevel, familyIsRecursive, true, false);
+        bool largeElim = flags?.LargeElim ?? IsNeverZero(family[0].Level);
         NameId motiveUniverse = largeElim ? MotiveUniverseName() : NameId.Anonymous;
         LevelId motiveLevel = largeElim ? _lv.Param(motiveUniverse) : LevelArena.Zero;
         NameId[] recLevels = largeElim ? Prepend(motiveUniverse, levelParams) : levelParams;
@@ -1298,13 +1310,13 @@ public sealed partial class TypeChecker
             if (!member.IsAuxiliary)
             {
                 InductiveDecl decl = members[i];
-                if (decl.Ctors.Length == 1 && decl.NumIndices == 0)
-                    RegisterStructure(decl.Name, decl.Ctors[0].Name, supportsEta: !familyIsRecursive);
+                if (decl.Features?.Projections ?? (decl.Ctors.Length == 1 && decl.NumIndices == 0))
+                    RegisterStructure(decl.Name, decl.Ctors[0].Name, supportsEta: decl.Features?.Eta ?? !familyIsRecursive);
 
                 var memberNames = new NameId[members.Length];
                 for (int m = 0; m < members.Length; m++) memberNames[m] = members[m].Name;
                 _inductives[decl.Name.Value] = new InductiveMeta(decl.Name, levelParams, decl.NumParams,
-                    decl.NumIndices, memberNames, [.. ownNames[i]], (uint)auxiliaryCount);
+                    decl.NumIndices, memberNames, [.. ownNames[i]], (uint)auxiliaryCount, decl.Features);
             }
 
             var rec = new RecursorMeta(allRecursorNames[i], member.InductiveName, (uint)nParams,
@@ -1313,7 +1325,7 @@ public sealed partial class TypeChecker
                 majorTypeParameterCount: member.TypeParameterCount)
             {
                 MutualCases = cases[i],
-                RuleRightHandSides = [.. ownRules[i]],
+                RuleRightHandSides = flags is { LargeElim: false } ? [] : [.. ownRules[i]],
             };
             Admit(new ConstantInfo(ConstantKind.Recursor, allRecursorNames[i], recLevels,
                 recType, null, ReducibilityKind.Opaque, FamilyHeight(recType)));
@@ -1792,6 +1804,12 @@ public sealed partial class TypeChecker
 
             ExprId type = InstantiateLeadingBinders(
                 InstantiateLevelsIn(info.Type, info.LevelParams, levels), in occurrence, np);
+            // The auxiliary type former must be well formed *before* any
+            // member of the new block is in scope. Substituting T for A in
+            // Fam (A : Type) : A → Type would make the index range over T.
+            if (OccursAny(context.Declared, type))
+                throw new InductiveException(InductiveErrorCode.BadTelescope,
+                    "a nested auxiliary type depends on a member of the family being declared");
             (List<Binder> indices, LevelId level) = OpenIndicesAndSort(type, meta.NumIndices);
             var member = new FamilyMember(name, isAuxiliary: true, head, applied, indices, level, (uint)np);
             foreach (NameId ctorName in meta.Constructors)
@@ -1959,6 +1977,20 @@ public sealed partial class TypeChecker
     }
 
 #endif
+    private void ValidateFeatures(InductiveDecl decl, LevelId level, bool recursive, bool mutual, bool noFields)
+    {
+        if (decl.Features is not { } f) return;
+        bool prop = _lv.IsZero(_lv.Normalize(level, _levelStep));
+        bool one = decl.Ctors.Length == 1;
+        if (!LeanProfile.Renovated || (f.Impredicative && !prop)
+            || (f.K && (mutual || !prop || !one || !noFields))
+            || (f.Projections && (!one || decl.NumIndices != 0 || f.Impredicative))
+            || (f.Eta && (!f.Projections || recursive))
+            || (f.LargeElim && (f.Impredicative || (!IsNeverZero(level)
+                && (mutual || (decl.Ctors.Length != 0 && !f.K && !f.Eta))))))
+            throw new InductiveException(InductiveErrorCode.MalformedRecord, "invalid inductive feature flags");
+    }
+
     private RecursorMeta AddInductiveSingle(InductiveDecl decl, NameId recursorName)
     {
         ArgumentNullException.ThrowIfNull(decl);
@@ -2067,7 +2099,7 @@ public sealed partial class TypeChecker
             {
                 ExprId fieldType = fields[fi].Domain;
 
-                if (!indIsProp)
+                if (!(decl.Features?.Impredicative ?? indIsProp))
                 {
 #if DIESIS_V5
                     LevelId fieldLevel = fieldLevels is null ? EnsureSort(fieldType) : fieldLevels[nParams + fi];
@@ -2114,7 +2146,9 @@ public sealed partial class TypeChecker
 
         // A family that is certainly not a proposition eliminates into every universe. One that
         // is, or may be for some universe assignment, does so only when it is a subsingleton.
-        bool largeElim = IsNeverZero(indLevel) || IsSubsingleton(decl, ctorFieldBinders, ctorIndexArgs);
+        ValidateFeatures(decl, indLevel, isRec, false, ctorFieldBinders.Count == 1 && ctorFieldBinders[0].Count == 0);
+        bool largeElim = decl.Features?.LargeElim
+            ?? (IsNeverZero(indLevel) || IsSubsingleton(decl, ctorFieldBinders, ctorIndexArgs));
         NameId motiveUniverse = largeElim ? MotiveUniverseName() : NameId.Anonymous;
         LevelId motiveLevel = largeElim ? _lv.Param(motiveUniverse) : LevelArena.Zero;
 
@@ -2219,12 +2253,12 @@ public sealed partial class TypeChecker
         var ownCtorNames = new NameId[decl.Ctors.Length];
         for (int i = 0; i < ownCtorNames.Length; i++) ownCtorNames[i] = decl.Ctors[i].Name;
         _inductives[decl.Name.Value] = new InductiveMeta(decl.Name, decl.LevelParams, decl.NumParams,
-            decl.NumIndices, [decl.Name], ownCtorNames, NumNested: 0);
+            decl.NumIndices, [decl.Name], ownCtorNames, NumNested: 0, Features: decl.Features);
 
         // A single-constructor family without indices supports projections, and eta when no
         // field mentions it (Lean's `is_non_rec_structure`).
-        if (decl.Ctors.Length == 1 && nIndices == 0)
-            RegisterStructure(decl.Name, decl.Ctors[0].Name, supportsEta: !isRec);
+        if (decl.Features?.Projections ?? (decl.Ctors.Length == 1 && nIndices == 0))
+            RegisterStructure(decl.Name, decl.Ctors[0].Name, supportsEta: decl.Features?.Eta ?? !isRec);
 
         var recMeta = new RecursorMeta(recursorName, decl.Name, decl.NumParams, decl.NumIndices,
             1, (uint)decl.Ctors.Length, ctorNames, fieldCounts, [.. ctorRecursive],
@@ -2235,15 +2269,15 @@ public sealed partial class TypeChecker
             // constructor applied to the parameters, which is only a well-formed term when
             // the constructor has no fields to supply. Checked against Lean's own k flag,
             // which disagreed on 22 recursors before this.
-            isK: indIsProp
+            isK: decl.Features?.K ?? (indIsProp
                  && decl.Ctors.Length == 1
-                 && ctorFieldBinders[0].Count == 0)
+                 && ctorFieldBinders[0].Count == 0))
         {
             // For a possible proposition without indices, large elimination guarantees
             // that every field is a proof. In particular this excludes Exists.
-            ConstantMinorArity = largeElim && !isRec && nIndices == 0 && decl.Ctors.Length == 1
+            ConstantMinorArity = largeElim && (decl.Features?.Eta ?? !isRec) && nIndices == 0 && decl.Ctors.Length == 1
                 ? ctorFieldBinders[0].Count : 0,
-            RuleRightHandSides = rules,
+            RuleRightHandSides = decl.Features is { LargeElim: false } ? [] : rules,
         };
 
         Admit(new ConstantInfo(ConstantKind.Recursor, recursorName, recLevelParams,

@@ -117,7 +117,7 @@ internal sealed partial class ValueChecker
         RecursorMeta? rec = _owner.FindRecursor(headName);
         if (rec is not null)
         {
-            if (rec.IsK || rec.MutualCases is not null || rec.NumMotives != 1
+            if ((LeanProfile.Renovated && rec.RuleRightHandSides.Length == 0) || rec.IsK || rec.MutualCases is not null || rec.NumMotives != 1
                 || count != rec.Arity || rec.NumMinors != (uint)rec.CtorNames.Length)
                 return null;
             if (!TryOuter(args[rec.MajorPosition], 0, arity, out int major)) return null;

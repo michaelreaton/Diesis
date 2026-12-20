@@ -67,7 +67,10 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
     private string WriteExport(string name, params string[] lines)
     {
         string path = Path.Combine(_dir, name);
-        File.WriteAllText(path, string.Join('\n', lines) + "\n");
+        string text = string.Join('\n', lines) + "\n";
+        if (LeanProfile.Renovated)
+            text = text.Replace("\"isReflexive\":false", "\"isImpredicative\":false,\"isK\":false,\"hasProjections\":false,\"hasEta\":false,\"hasLargeElim\":true", StringComparison.Ordinal);
+        File.WriteAllText(path, text);
         return path;
     }
 
@@ -475,7 +478,11 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
             """{"ie":5,"bvar":1}""",
             """{"ie":6,"forallE":{"binderInfo":"default","body":2,"name":3,"type":5}}""",
             """{"ie":7,"forallE":{"binderInfo":"default","body":6,"name":3,"type":4}}""",
-            """{"ie":8,"forallE":{"binderInfo":"default","body":3,"name":3,"type":7}}""",
+            """{"il":3,"max":[1,2]}""",
+            """{"ie":10,"sort":3}""",
+            LeanProfile.Renovated
+                ? """{"ie":8,"forallE":{"binderInfo":"default","body":10,"name":3,"type":7}}"""
+                : """{"ie":8,"forallE":{"binderInfo":"default","body":3,"name":3,"type":7}}""",
             """{"ie":9,"forallE":{"binderInfo":"implicit","body":8,"name":3,"type":3}}""",
             """{"def":{"all":[1],"hints":"abbrev","levelParams":[],"name":1,"safety":"safe","type":1,"value":0}}""",
             """{"quot":{"kind":"type","levelParams":[3],"name":2,"type":9}}""",

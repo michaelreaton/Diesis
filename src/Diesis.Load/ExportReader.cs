@@ -39,6 +39,10 @@ public sealed class ExportReaderOptions
     /// <summary>Require the checker build's inputs. Format-only readers can inspect other toolchains.</summary>
     public bool RequireMatchingToolchain { get; init; }
 
+    // Only the isolated Arena command may opt in. Manifests and gates
+    // still require the release header of their own profile.
+    internal bool ArenaHeaders { get; init; }
+
     /// <summary>Rejects declarations the exporter marked unsafe.</summary>
     public bool RejectUnsafe { get; init; } = true;
 
@@ -100,7 +104,7 @@ public sealed class ExportReaderOptions
     internal int ReadChunkBytes { get; init; } = DefaultReadChunkBytes;
 
     /// <summary>Format versions this reader has been validated against real output for.</summary>
-    public static readonly string[] SupportedFormatVersions = ["3.1.0"];
+    public static readonly string[] SupportedFormatVersions = LeanProfile.Renovated ? ["3.1.0", "3.2.0"] : ["3.1.0"];
 }
 
 /// <summary>
@@ -1972,7 +1976,7 @@ public sealed class ExportReader
     private static readonly string[] NamePayloads = ["str", "num"];
     private static readonly string[] LevelPayloads = ["succ", "max", "imax", "param"];
     private static readonly string[] ExprPayloads =
-        ["bvar", "sort", "const", "app", "lam", "forallE", "letE", "proj", "natVal", "strVal", "mdata"];
+        ["bvar", "sort", "const", "app", "lam", "forallE", "letE", "proj", "natVal", "strVal", "byteArrayVal", "mdata"];
     private static readonly string[] DeclPayloads =
         ["axiom", "def", "thm", "opaque", "quot", "inductive"];
 
@@ -2078,6 +2082,12 @@ public sealed class ExportReader
             }
         }
 
+        _metadata = new ExportMetadata(exporterName, exporterVersion, formatVersion, leanVersion, githash);
+        if (_options.RequireMatchingToolchain && (formatVersion != LeanProfile.ExportVersion
+            || !MatchesToolchain(_metadata, _options.ArenaHeaders)))
+            throw Error(ExportErrorCode.BadHeader,
+                $"Expected Lean {LeanProfile.Version} ({LeanProfile.GitHash}) with lean4export {LeanProfile.ExportVersion}.");
+
         if (_options.RequireKnownFormatVersion)
         {
             bool known = false;
@@ -2090,11 +2100,6 @@ public sealed class ExportReader
                     $"validated against ({string.Join(", ", ExportReaderOptions.SupportedFormatVersions)}). " +
                     "The format has changed shape between versions before, so this is refused rather than guessed.");
         }
-
-        _metadata = new ExportMetadata(exporterName, exporterVersion, formatVersion, leanVersion, githash);
-        if (_options.RequireMatchingToolchain && !MatchesToolchain(_metadata))
-            throw Error(ExportErrorCode.BadHeader,
-                $"Expected Lean {LeanProfile.Version} ({LeanProfile.GitHash}) with lean4export 3.1.0.");
     }
 
     private bool NextHeaderProperty(ref Utf8JsonReader r, HashSet<string> seen, out string property)
@@ -2105,10 +2110,26 @@ public sealed class ExportReader
         return true;
     }
 
-    private static bool MatchesToolchain(ExportMetadata m)
+    private static bool MatchesToolchain(ExportMetadata m, bool arena)
     {
-        bool bundled = m.ExporterName == "lean4export" && m.ExporterVersion == "3.1.0";
+        bool bundled = m.ExporterName == "lean4export" && m.ExporterVersion == LeanProfile.ExportVersion;
         if (m.LeanVersion == LeanProfile.Version) return bundled && m.LeanGitHash == LeanProfile.GitHash;
+
+        // The Arena converted hand-written inputs to format 3.2, keeping
+        // the version of the exporter from which each example was derived.
+        // Format and build always agree. No header can switch kernel rules.
+        if (LeanProfile.Renovated && arena && m.ExporterName is "lean4export" or "hand-crafted")
+        {
+            if (m.ExporterVersion == "3.2.0")
+                return m.LeanVersion == "4.38.0, commit a8ad4dbebef375bdba9a6233afdb8ad52dbb16cd"
+                    && m.LeanGitHash == "a8ad4dbebef375bdba9a6233afdb8ad52dbb16cd";
+            return m.ExporterVersion == "3.1.0" && (m.LeanVersion switch
+            {
+                "4.36.0" => m.LeanGitHash == "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9",
+                "4.37.0" => m.LeanGitHash == "8ace68f13a4e75a6379035dc8cb6366221ca8c1d",
+                _ => HistoricalVersion(m),
+            });
+        }
 
         // Arena revision 83450d67 includes historical libraries and synthetic cases.
         // They always get the original rules, never the new structure eta rule.
@@ -2117,6 +2138,11 @@ public sealed class ExportReader
             return m is { ExporterName: "handcrafted", ExporterVersion: "0.1.0", LeanVersion: "4.29.1",
                           LeanGitHash: "2fcce7258eeb6e324366bc25f9058293b04b7547" };
 
+        return HistoricalVersion(m);
+    }
+
+    private static bool HistoricalVersion(ExportMetadata m)
+    {
         const string Synthetic = "0000000000000000000000000000000000000000";
         return m.LeanVersion switch
         {
@@ -2240,6 +2266,7 @@ public sealed class ExportReader
                 case "bvar": result = _exprs.BVar((uint)ReadInt(ref r)); break;
                 case "sort": result = _exprs.Sort(ResolveLevel(ReadInt(ref r))); break;
                 case "natVal": result = _exprs.NatLit(ReadBigInteger(ref r)); break;
+                case "byteArrayVal" when HasFeatures: result = ReadByteArray(ref r); break;
                 case "strVal": result = _exprs.StrLit(ReadString(ref r)); break;
 
                 case "const":
@@ -2648,12 +2675,15 @@ public sealed class ExportReader
         return new ExportedInductive([.. types], [.. ctors], [.. recs]);
     }
 
+    private bool HasFeatures => LeanProfile.Renovated && _metadata?.FormatVersion == "3.2.0";
+
     private InductiveType ReadInductiveType(ref Utf8JsonReader r)
     {
         int name = -1, type = -1;
         long numParams = -1, numIndices = -1, numNested = 0;
         NameId[] lp = [], all = [], ctors = [];
         bool isRec = false, isUnsafe = false, isReflexive = false;
+        bool? imp = null, k = null, projections = null, eta = null, large = null;
 
         while (NextProperty(ref r, out string p))
         {
@@ -2669,7 +2699,12 @@ public sealed class ExportReader
                 case "numNested": numNested = ReadInt(ref r); break;
                 case "isRec": isRec = ReadBool(ref r); break;
                 case "isUnsafe": isUnsafe = ReadBool(ref r); break;
-                case "isReflexive": isReflexive = ReadBool(ref r); break;
+                case "isImpredicative" when HasFeatures: imp = ReadBool(ref r); break;
+                case "isK" when HasFeatures: k = ReadBool(ref r); break;
+                case "hasProjections" when HasFeatures: projections = ReadBool(ref r); break;
+                case "hasEta" when HasFeatures: eta = ReadBool(ref r); break;
+                case "hasLargeElim" when HasFeatures: large = ReadBool(ref r); break;
+                case "isReflexive" when !HasFeatures: isReflexive = ReadBool(ref r); break;
                 default: throw Error(ExportErrorCode.UnknownProperty, $"Unexpected '{p}' on an inductive type.");
             }
         }
@@ -2677,8 +2712,15 @@ public sealed class ExportReader
         Require(name >= 0 && type >= 0 && numParams >= 0 && numIndices >= 0,
             "An inductive type is missing a required field.");
         CheckSafety(isUnsafe);
+        InductiveFeatures? features = null;
+        if (HasFeatures)
+        {
+            Require(imp.HasValue && k.HasValue && projections.HasValue && eta.HasValue && large.HasValue,
+                "An inductive type is missing a feature flag.");
+            features = new InductiveFeatures(imp == true, k == true, projections == true, eta == true, large == true);
+        }
         return new InductiveType(ResolveName(name), lp, ResolveExpr(type), (uint)numParams, (uint)numIndices,
-            all, ctors, (uint)numNested, isRec, isUnsafe, isReflexive);
+            all, ctors, (uint)numNested, isRec, isUnsafe, isReflexive, features);
     }
 
     private ConstructorInfo ReadConstructor(ref Utf8JsonReader r)
@@ -2797,7 +2839,7 @@ public sealed class ExportReader
     /// </remarks>
     private string PropertyName(ref Utf8JsonReader r)
     {
-        if (r.ValueIsEscaped || r.HasValueSequence) return r.GetString()!;
+        if (r.ValueIsEscaped || r.HasValueSequence) return DecodeText(ref r);
 
         ReadOnlySpan<byte> raw = r.ValueSpan;
         uint hash = 2166136261;
@@ -2806,7 +2848,7 @@ public sealed class ExportReader
         ref PropertyNameSlot slot = ref _propertyNames[hash & (PropertyNameSlots - 1)];
         if (slot.Text is not null && raw.SequenceEqual(slot.Utf8)) return slot.Text;
 
-        string text = r.GetString()!;
+        string text = DecodeText(ref r);
         slot = new PropertyNameSlot(raw.ToArray(), text);
         return text;
     }
@@ -2873,11 +2915,48 @@ public sealed class ExportReader
         return (a, b);
     }
 
+    private static readonly SearchValues<char> HexDigits = SearchValues.Create("0123456789abcdef");
+
+    // Lean's byte_array_lit_data is Array.mk (List.cons (UInt8.ofNat b) ...).
+    // Elaborate to ordinary checked terms, with no reduction rule for an
+    // unverified primitive. The annotation also checks the literal's type.
+    private ExprId ReadByteArray(ref Utf8JsonReader r)
+    {
+        string hex = ReadString(ref r);
+        if ((hex.Length & 1) != 0 || hex.AsSpan().ContainsAnyExcept(HexDigits))
+            throw Error(ExportErrorCode.InvalidLiteral, "Expected pairs of lowercase hexadecimal digits.");
+
+        ExprId u8 = _exprs.Const(_names.FromParts("UInt8"), []);
+        ExprId ofNat = _exprs.Const(_names.FromParts("UInt8", "ofNat"), []);
+        ExprId AtByte(string type, string ctor) =>
+            _exprs.App(_exprs.Const(_names.FromParts(type, ctor), [LevelArena.Zero]), u8);
+        ExprId cons = AtByte("List", "cons");
+        ExprId bytes = AtByte("List", "nil");
+        static int Digit(char c) => c <= '9' ? c - '0' : c - 'a' + 10;
+        for (int i = hex.Length - 2; i >= 0; i -= 2)
+        {
+            int b = Digit(hex[i]) * 16 + Digit(hex[i + 1]);
+            bytes = _exprs.App(_exprs.App(cons, _exprs.App(ofNat, _exprs.NatLit(b))), bytes);
+        }
+        ExprId data = _exprs.App(AtByte("Array", "mk"), bytes);
+        ExprId value = _exprs.App(_exprs.Const(_names.FromParts("ByteArray", "mk"), []), data);
+        return _exprs.Let(NameId.Anonymous, _exprs.Const(_names.FromParts("ByteArray"), []), value, _exprs.BVar(0));
+    }
+
+    private string DecodeText(ref Utf8JsonReader r)
+    {
+        try { return r.GetString()!; }
+        catch (InvalidOperationException) when (r.TokenType is JsonTokenType.PropertyName or JsonTokenType.String)
+        {
+            throw Error(ExportErrorCode.MalformedJson, "Invalid UTF-8 or unpaired surrogate in JSON text.");
+        }
+    }
+
     private string ReadString(ref Utf8JsonReader r)
     {
         if (!r.Read() || r.TokenType != JsonTokenType.String)
             throw Error(ExportErrorCode.WrongPropertyType, "Expected a string.");
-        return r.GetString()!;
+        return DecodeText(ref r);
     }
 
     private bool ReadBool(ref Utf8JsonReader r)
@@ -2911,7 +2990,7 @@ public sealed class ExportReader
 
         if (r.TokenType == JsonTokenType.String)
         {
-            string s = r.GetString()!;
+            string s = DecodeText(ref r);
             return s switch
             {
                 "opaque" => ReducibilityHint.Opaque,

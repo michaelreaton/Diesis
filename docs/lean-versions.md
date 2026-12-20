@@ -2,7 +2,7 @@
 
 Maintain one kernel on the main development line. A Release build fixes the upstream
 rules and input pins for one Lean patch. A change to reduction, allocation or parallel
-checking goes into the shared implementation once. CI builds all three targets and
+checking goes into the shared implementation once. CI builds all four targets and
 runs the full suite and CLI smoke tests on each. Pull requests run on Linux. Pushes
 to main and manual runs with all platforms also cover Windows and macOS. Release
 any subset after verification. Parallel maintenance branches would require repeated backports
@@ -15,6 +15,7 @@ and separate fixes whenever a performance change also affects a verdict.
 | 4.36.0 (default) | [611c117](https://github.com/leanprover/lean4/tree/611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9) | `src/Diesis.Cli/bin/Release/net11.0/diesis.dll` |
 | 4.37.0 | [8ace68f](https://github.com/leanprover/lean4/tree/8ace68f13a4e75a6379035dc8cb6366221ca8c1d) | `artifacts/lean-4.37.0/bin/Diesis.Cli/release/diesis.dll` |
 | 4.37.1 | [6be762c](https://github.com/leanprover/lean4/tree/6be762c4573d467cf3159beda61a8e74cc269a36) | `artifacts/lean-4.37.1/bin/Diesis.Cli/release/diesis.dll` |
+| 4.38.0-rc1 | [4b0b4e9](https://github.com/leanprover/lean4/tree/4b0b4e960f459d46bcc702df65fcda065cba602f) | `artifacts/lean-4.38.0-rc1/bin/Diesis.Cli/release/diesis.dll` |
 
 Use SDK 11.0.100 as pinned in `global.json`. Pass the same property to restore, build
 and test. The default paths stay unchanged. Other builds have separate intermediate
@@ -26,11 +27,11 @@ dotnet build Diesis.slnx -c Release -p:LeanVersion="$v" -warnaserror
 dotnet test tests/Diesis.Tests -c Release -p:LeanVersion="$v" --no-build
 ```
 
-Use `bin/leanexport` from the corresponding Lean distribution. It identifies itself as
-`lean4export` 3.1.0 and writes NDJSON format 3.1.0. The [standalone
+Use `bin/leanexport` from the corresponding Lean distribution. Lean 4.38.0-rc1
+uses exporter and format 3.2.0. Lean 4.36 and 4.37 use 3.1.0. The [standalone
 exporter](https://github.com/leanprover/lean4export/tree/26cd00e9c7aee06dffe313226ada0edafb58a717)
 is deprecated. The bundled exporter and parser sources are identical across the three
-releases. An unchanged format alone says nothing about kernel rules.
+earlier releases. An unchanged format alone says nothing about kernel rules.
 
 The caller chooses an executable. [LeanProfile](../src/Diesis.Core/LeanProfile.cs)
 fixes the rules in its core assembly. The checking driver requires one header on
@@ -50,6 +51,13 @@ using other metadata must regenerate with a pinned toolchain or retain their
 previous checker. Editing an input header cannot establish compatibility.
 
 ## What differs and how to verify it
+
+The 4.38.0-rc1 profile validates five explicit inductive feature flags.
+It supports byte array literals, the changed universe of `Quot`, nested
+unit-like types and eta for partially applied recursors. The ordinary checker
+and gate enforce the exact build identity. See the [Arena replay](arena-438/README.md)
+for the separate historical input mode and measurements. The release candidate
+is a source build only.
 
 The [4.36 to 4.37 comparison](https://github.com/leanprover/lean4/compare/v4.36.0...v4.37.0)
 changes structure eta and the order of proof irrelevance in `src/kernel/type_checker.cpp`.

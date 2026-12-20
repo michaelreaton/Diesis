@@ -3,6 +3,9 @@ namespace Diesis;
 /// <summary>The upstream kernel this assembly implements. Export metadata never selects a rule.</summary>
 public static class LeanProfile
 {
+#if LEAN_438_RC1 && (LEAN_436_0 || LEAN_437_0 || LEAN_437_1)
+#error Conflicting Lean kernel profiles
+#endif
 #if (LEAN_436_0 && (LEAN_437_0 || LEAN_437_1)) || (LEAN_437_0 && LEAN_437_1)
 #error Conflicting Lean kernel profiles
 #endif
@@ -15,11 +18,17 @@ public static class LeanProfile
 #elif LEAN_437_1
     public static string Version => "4.37.1";
     public static string GitHash => "6be762c4573d467cf3159beda61a8e74cc269a36";
+#elif LEAN_438_RC1
+    public static string Version => "4.38.0-rc1";
+    public static string GitHash => "4b0b4e960f459d46bcc702df65fcda065cba602f";
 #else
 #error Missing Lean kernel profile
 #endif
 
-#if LEAN_437_0 || LEAN_437_1
+    public static bool Renovated => Version == "4.38.0-rc1";
+    public static string ExportVersion => Renovated ? "3.2.0" : "3.1.0";
+
+#if LEAN_437_0 || LEAN_437_1 || LEAN_438_RC1
     public static bool PartialStructureEta => true;
     internal static bool EarlyProofIrrelevance => true;
 #else

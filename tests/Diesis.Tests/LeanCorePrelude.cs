@@ -43,7 +43,7 @@ internal sealed class LeanCorePrelude
     public LevelArena Levels => File.Levels;
 
     /// <summary>The export text, decompressed.</summary>
-    public static string Text() => ResourceText(Resource);
+    public static string Text() => LeanProfile.Renovated ? ProfileFixtures.Read438("all") : ResourceText(Resource);
 
     /// <summary>
     /// The same part of Lean 4.34's library, decompressed: <c>tests/fixtures/lean-4.34-builtins.ndjson.gz</c>,
@@ -60,7 +60,7 @@ internal sealed class LeanCorePrelude
         using Stream compressed = typeof(LeanCorePrelude).Assembly.GetManifestResourceStream(resource)
             ?? throw new InvalidOperationException($"The test assembly carries no resource {resource}.");
         using var text = new StreamReader(new GZipStream(compressed, CompressionMode.Decompress));
-        return ProfileFixtures.ForBuild(text.ReadToEnd());
+        return LeanProfile.Renovated ? text.ReadToEnd() : ProfileFixtures.ForBuild(text.ReadToEnd());
     }
 
     /// <summary>Reads the fixture and admits every declaration in it, built-ins reserved first.</summary>

@@ -229,6 +229,29 @@ public abstract class NestedInductiveTestsBase(ValueKernelClassGuard guard) : Du
     }
 
     [Fact]
+    public void Nested_index_cannot_range_over_a_member_of_the_block()
+    {
+        var f = NewFixture();
+        ExprArena a = f.Arena;
+        // Fam (A : Type) : A → Type
+        f.Tc.AddInductive(new InductiveDecl(f.N("Fam"), [], f.Arrow(f.Type0, f.Arrow(a.BVar(0), f.Type0)), 1, 1,
+        [
+            new ConstructorDecl(f.Sub("Fam", "mk"), f.Arrow(f.Type0,
+                f.Arrow(a.BVar(0), f.App(f.C("Fam"), a.BVar(1), a.BVar(0))))),
+        ]), f.Sub("Fam", "rec"));
+
+        ExprId t = f.C("T");
+        var bad = new InductiveDecl(f.N("T"), [], f.Type0, 0, 0,
+        [
+            new ConstructorDecl(f.Sub("T", "leaf"), t),
+            new ConstructorDecl(f.Sub("T", "node"), f.Arrow(t, f.Arrow(f.App(f.C("Fam"), t, a.BVar(0)), t))),
+        ]);
+        var ex = Assert.Throws<InductiveException>(() =>
+            f.Tc.AddInductiveFamily([bad], [f.Sub("T", "rec")], k => f.AuxiliaryRecursor("T", k)));
+        Assert.Equal(InductiveErrorCode.BadTelescope, ex.Code);
+    }
+
+    [Fact]
     public void A_nested_family_is_rejected_when_its_extra_recursors_cannot_be_named()
     {
         var f = NewFixture();

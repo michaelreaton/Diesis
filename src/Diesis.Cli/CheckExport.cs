@@ -365,12 +365,12 @@ public static class CheckExport
         return RunOnWorker(() => RunWithJobs(path, reportTop, resourceBudget, gate, jobs));
     }
 
-    internal static int RunCli(string path, GateOptions? gate, int jobs, long? memoryLimit)
+    internal static int RunCli(string path, GateOptions? gate, int jobs, long? memoryLimit, bool arena = false)
     {
         // Reserve the worker stack before sizing RLIMIT_AS from the process footprint.
         // The stack's untouched virtual pages are not resident memory.
         return RunOnWorker(() => ResourceGuard.TryEnter(Console.Error, out IResourceBudget? budget, memoryLimit)
-            ? RunWithJobs(path, 10, budget, gate, jobs)
+            ? RunWithJobs(path, 10, budget, gate, jobs, arena)
             : ResourceGuard.ResourceLimitExitCode);
     }
 
@@ -642,7 +642,7 @@ public static class CheckExport
     /// single-threaded check's and no other's (docs/design.md, section 11).
     /// </remarks>
     private static int RunWithJobs(
-        string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs)
+        string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs, bool arena = false)
     {
         if (jobs > 1)
         {
@@ -655,7 +655,7 @@ public static class CheckExport
             }
             else
             {
-                if (RunCore(path, reportTop, null, null, jobs) is { } accepted)
+                if (RunCore(path, reportTop, null, null, jobs, arena) is { } accepted)
                     return accepted;
 
                 Console.WriteLine();
@@ -666,7 +666,7 @@ public static class CheckExport
             }
         }
 
-        return RunCore(path, reportTop, resourceBudget, gateOptions, jobs: 1)
+        return RunCore(path, reportTop, resourceBudget, gateOptions, jobs: 1, arena)
                ?? throw new InvalidOperationException("The single-threaded check ended without a result.");
     }
 
@@ -1054,12 +1054,12 @@ public static class CheckExport
     /// on several threads decided nothing and the file must be checked on one.
     /// </summary>
     private static int? RunCore(
-        string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs)
+        string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs, bool arena)
     {
         var roundThreads = new RoundThreadsOwner();
         try
         {
-            return RunCore(path, reportTop, resourceBudget, gateOptions, jobs, roundThreads);
+            return RunCore(path, reportTop, resourceBudget, gateOptions, jobs, roundThreads, arena);
         }
         finally
         {
@@ -1069,7 +1069,7 @@ public static class CheckExport
 
     private static int? RunCore(
         string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs,
-        RoundThreadsOwner roundThreads)
+        RoundThreadsOwner roundThreads, bool arena)
     {
         if (ReadLimitSettings(Console.Error) is not { } limits)
             return ExitUsage;
@@ -1126,6 +1126,7 @@ public static class CheckExport
                 {
                     ResourceBudget = resourceBudget,
                     RequireMatchingToolchain = true,
+                    ArenaHeaders = arena,
                     RequireSequentialIndices = false,
                     TermTableSlots = TermTableSlotsForTesting,
 
@@ -1625,7 +1626,7 @@ public static class CheckExport
                         {
                             bool projectionCapable = type.Ctors.Length == 1 && type.NumIndices == 0;
                             bool etaCapable = tc.TryEtaStructureConstructor(type.Name, out _);
-                            if (etaCapable != (projectionCapable && !type.IsRec))
+                            if (etaCapable != (type.Features?.Eta ?? (projectionCapable && !type.IsRec)))
                             {
                                 etaFlagMismatches++;
                                 if (etaMismatchNames.Count < reportTop)
@@ -2410,7 +2411,7 @@ public static class CheckExport
                 ctorDecls[c] = new ConstructorDecl(type.Ctors[c], constructors[type.Ctors[c].Value].Type);
 
             declarations[i] = new InductiveDecl(type.Name, type.LevelParams, type.Type,
-                type.NumParams, type.NumIndices, ctorDecls);
+                type.NumParams, type.NumIndices, ctorDecls, type.Features);
         }
 
         return new GeneratedFamilyPlan(declarations, recursorNames, recursors);
@@ -2434,7 +2435,7 @@ public static class CheckExport
         if (stated.NumMotives != derived.NumMotives) return "its motive count differs";
         if (stated.NumMinors != derived.NumMinors) return "its minor premise count differs";
         if (stated.K != derived.IsK) return "its K flag differs";
-        if (stated.Rules.Length != derived.CtorNames.Length) return "its rule count differs";
+        if (stated.Rules.Length != derived.RuleRightHandSides.Length) return "its rule count differs";
         for (int i = 0; i < stated.Rules.Length; i++)
         {
             if (stated.Rules[i].Ctor != derived.CtorNames[i]) return "its rules name other constructors";

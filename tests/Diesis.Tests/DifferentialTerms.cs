@@ -566,7 +566,7 @@ internal sealed class DiffWorld
         Tm Rel(Tm al) => b.Arrow(al, b.Arrow(al, prop));
         Tm QuotOf(Tm al, Tm r) => Tm.Ap(Tm.C("Quot", u), al, r);
         Tc.AddQuot(quot, QuotConstant.Type, quot.Quot, NamesOf(justU),
-            Compile(b.Pi(sortU, al => b.Arrow(Rel(al), sortU))));
+            Compile(b.Pi(sortU, al => b.Arrow(Rel(al), LeanProfile.Renovated ? new Tm.Sort(Lv.M(one, u)) : sortU))));
         Tc.AddQuot(quot, QuotConstant.Mk, quot.Mk, NamesOf(justU),
             Compile(b.Pi(sortU, al => b.Pi(Rel(al), r => b.Arrow(al, QuotOf(al, r))))));
         Tc.AddQuot(quot, QuotConstant.Lift, quot.Lift, NamesOf(uv),

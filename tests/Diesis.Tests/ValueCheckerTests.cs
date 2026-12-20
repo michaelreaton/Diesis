@@ -2518,7 +2518,8 @@ public sealed class ValueCheckerTests
 
         var qNames = new QuotNames(f.N("Quot"), f.N("Quot.mk"), f.N("Quot.lift"), f.N("Quot.ind"), f.N("Eq"), f.N("Eq.refl"));
         ExprId quotType = f.Arena.Forall(f.N("a"), sortU,
-            f.Arena.Forall(f.N("r"), f.Arrow(f.Arena.BVar(0), f.Arrow(f.Arena.BVar(1), f.Prop)), sortU));
+            f.Arena.Forall(f.N("r"), f.Arrow(f.Arena.BVar(0), f.Arrow(f.Arena.BVar(1), f.Prop)),
+                LeanProfile.Renovated ? f.Arena.Sort(f.Levels.Max(f.Levels.Literal(1), f.Levels.Param(u))) : sortU));
         f.Tc.AddQuot(qNames, QuotConstant.Type, f.N("Quot"), [u], quotType);
         ExprId mkType = f.Arena.Forall(f.N("a"), sortU,
             f.Arena.Forall(f.N("r"), f.Arrow(f.Arena.BVar(0), f.Arrow(f.Arena.BVar(1), f.Prop)),

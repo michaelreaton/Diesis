@@ -168,7 +168,7 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         if (_a.Kind(head) != ExprKind.Const) return false;
 
         RecursorMeta? rec = _meta.FindRecursor(_a.ConstName(head));
-        if (rec is null || args.Count < rec.Arity) return false;
+        if (rec is null || args.Count < rec.Arity || (LeanProfile.Renovated && rec.RuleRightHandSides.Length == 0)) return false;
         if (_env.Find(rec.Name) is not { } recInfo || _a.ConstLevels(head).Length != recInfo.LevelParams.Length)
             return false;
 
@@ -242,7 +242,7 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
                     (ExprId th3, List<ExprId> ta3) = Spine(majorType);
                     if (_a.Kind(th3) == ExprKind.Const && _a.ConstName(th3) == rec.InductiveName
                         && ta3.Count >= sm.NumParams
-                        && !IsProposition(majorType))
+                        && (_meta.FindInductive(rec.InductiveName)?.Features is { Eta: true } || !IsProposition(majorType)))
                     {
                         ExprId rebuilt = _a.Const(sole, _a.ConstLevels(th3));
                         for (int i = 0; i < sm.NumParams; i++) rebuilt = _a.App(rebuilt, ta3[i]);
@@ -568,12 +568,37 @@ public sealed class RefChecker(Env env, ExprArena arena, TypeChecker metadata)
         return true;
     }
 
+    private bool UnitLike(ExprId type, HashSet<ExprId> seen)
+    {
+        Burn();
+        if (seen.Contains(type)) return true;
+        ExprId target = Whnf(type);
+        while (_a.Kind(target) == ExprKind.ForallE)
+        {
+            Burn();
+            target = Whnf(Subst.Instantiate1(_a, _a.BindingBody(target), PushLocal(_a.BindingDomain(target))));
+        }
+        (ExprId head, List<ExprId> args) = Spine(target);
+        if (_a.Kind(head) != ExprKind.Const || !_meta.TryEtaStructureConstructor(_a.ConstName(head), out NameId ctor))
+            return false;
+        ExprId fields = Infer(Apply(_a.Const(ctor, _a.ConstLevels(head)), args));
+        while (_a.Kind(fields) == ExprKind.ForallE)
+        {
+            ExprId field = _a.BindingDomain(fields);
+            if (!IsProposition(field) && !UnitLike(field, seen)) return false;
+            fields = Subst.Instantiate1(_a, _a.BindingBody(fields), PushLocal(field));
+        }
+        seen.Add(type);
+        return true;
+    }
+
     private bool IsDefEqUnitLike(ExprId x, ExprId y)
     {
         ExprId xType;
         try { xType = Whnf(Infer(x)); }
         catch (TypeCheckException) { return false; }
 
+        if (LeanProfile.Renovated) return UnitLike(xType, []) && IsDefEq(xType, Infer(y));
         (ExprId head, List<ExprId> _) = Spine(xType);
         if (_a.Kind(head) != ExprKind.Const
             || !_meta.TryEtaStructureConstructor(_a.ConstName(head), out NameId sole))

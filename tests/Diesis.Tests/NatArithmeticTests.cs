@@ -51,6 +51,16 @@ public class NatArithmeticTests(NatArithmeticTests.Fixture f) : IClassFixture<Na
 
     private static readonly BigInteger TwoTo64 = BigInteger.Pow(2, 64);
 
+    [Fact]
+    public void Enormous_power_is_distinct_from_a_small_numeral_in_either_order()
+    {
+        if (!LeanProfile.Renovated) return;
+        ExprId power = f.Apply("pow", 2, TwoTo64);
+        ExprId zero = f.Arena.NatLit(0);
+        Assert.False(f.Tc.IsDefEq(power, zero));
+        Assert.False(f.Tc.IsDefEq(zero, power));
+    }
+
     [Theory]
     [InlineData("land", "12", "10", "8")]
     [InlineData("lor", "12", "10", "14")]

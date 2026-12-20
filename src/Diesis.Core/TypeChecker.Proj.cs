@@ -105,7 +105,8 @@ public sealed partial class TypeChecker
         {
             case QuotConstant.Type:
                 // {α : Sort u} → (α → α → Prop) → Sort u
-                expected = _a.Forall(none, sortU, _a.Forall(none, relation, sortU));
+                expected = _a.Forall(none, sortU, _a.Forall(none, relation,
+                    LeanProfile.Renovated ? _a.Sort(_lv.Max(_lv.Succ(LevelArena.Zero), u)) : sortU));
                 break;
 
             case QuotConstant.Mk:

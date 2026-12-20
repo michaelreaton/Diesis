@@ -1169,7 +1169,7 @@ public sealed partial class TypeChecker
 
         int outerArgTop = _argTop;
         int argCount = outerArgTop - argBase;
-        if (argCount < rec.Arity) return false;
+        if ((LeanProfile.Renovated && rec.RuleRightHandSides.Length == 0) || argCount < rec.Arity) return false;
 
         if (FindConstant(rec.Name) is not { } recInfo
             || _a.ConstLevels(recHead).Length != recInfo.LevelParams.Length)

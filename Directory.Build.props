@@ -4,12 +4,12 @@
        compiler intermediates, binaries and publish directory, even in a single checkout. -->
   <PropertyGroup>
     <LeanVersion Condition="'$(LeanVersion)' == ''">4.36.0</LeanVersion>
-    <ArtifactsPath Condition="'$(LeanVersion)' == '4.37.0' or '$(LeanVersion)' == '4.37.1'">$(MSBuildThisFileDirectory)artifacts/lean-$(LeanVersion)</ArtifactsPath>
+    <ArtifactsPath Condition="'$(LeanVersion)' == '4.37.0' or '$(LeanVersion)' == '4.37.1' or '$(LeanVersion)' == '4.38.0-rc1'">$(MSBuildThisFileDirectory)artifacts/lean-$(LeanVersion)</ArtifactsPath>
   </PropertyGroup>
 
   <Target Name="ValidateLeanVersion" BeforeTargets="PrepareForBuild;Restore">
-    <Error Condition="'$(LeanVersion)' != '4.36.0' and '$(LeanVersion)' != '4.37.0' and '$(LeanVersion)' != '4.37.1'"
-           Text="Unsupported LeanVersion '$(LeanVersion)'. Choose 4.36.0, 4.37.0 or 4.37.1." />
+    <Error Condition="'$(LeanVersion)' != '4.36.0' and '$(LeanVersion)' != '4.37.0' and '$(LeanVersion)' != '4.37.1' and '$(LeanVersion)' != '4.38.0-rc1'"
+           Text="Unsupported LeanVersion '$(LeanVersion)'. Choose 4.36.0, 4.37.0, 4.37.1 or 4.38.0-rc1." />
   </Target>
 
   <PropertyGroup>

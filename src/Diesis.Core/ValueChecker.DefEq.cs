@@ -72,6 +72,18 @@ internal sealed partial class ValueChecker
         return equal;
     }
 
+    // For b >= 2, b^n has at least n+1 bits. This can disprove a
+    // comparison even when the exponent is too large for native reduction.
+    private bool PowerExceedsLiteral(uint power, uint other)
+    {
+        ValNode app = _store.Nodes[power];
+        return app.Kind == ValKind.NeuApp && app.C == 2 && IsConstVal(app.A, _nat!.Pow)
+            && TryNatValue(_store.SpinePool[app.B + 1], out BigInteger exponent)
+            && exponent > uint.MaxValue
+            && TryNatValue(_store.SpinePool[app.B], out BigInteger radix) && radix > 1
+            && TryNatValue(other, out BigInteger literal) && exponent >= literal.GetBitLength();
+    }
+
     private bool IsDefEqBody(uint t, uint s)
     {
         Burn();
@@ -85,6 +97,8 @@ internal sealed partial class ValueChecker
         Verdict quick = QuickIsDefEq(t, s);
 #endif
         if (quick != Verdict.Unknown) return quick == Verdict.Equal;
+        if (LeanProfile.Renovated && _nat is { Pow.IsAnonymous: false }
+            && (PowerExceedsLiteral(t, s) || PowerExceedsLiteral(s, t))) return false;
 
         uint wt = _store.Memos[t].WhnfPlus1;
         if (wt != 0 && wt == _store.Memos[s].WhnfPlus1) return true;
@@ -280,6 +294,7 @@ internal sealed partial class ValueChecker
 
         if (TryEtaExpansion(tn, sn) || TryEtaExpansion(sn, tn)) return true;
 
+        if (LeanProfile.Renovated && (TryPartialRecursor(tn, sn) || TryPartialRecursor(sn, tn))) return true;
         if (TryEtaStruct(tn, sn) || TryEtaStruct(sn, tn)) return true;
 
         Verdict text = TryStringLitExpansion(tn, sn);
@@ -1243,6 +1258,9 @@ internal sealed partial class ValueChecker
         uint xType;
         try { xType = Whnf(TypeOf(x)); }
         catch (TypeCheckException) { return false; }
+
+        if (LeanProfile.Renovated)
+            return UnitLike(xType, []) && IsDefEq(xType, TypeOf(y));
 
         ref readonly ValNode xt = ref _store.Nodes[xType];
         uint head = xt.Kind == ValKind.NeuApp ? xt.A : xType;

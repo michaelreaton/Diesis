@@ -69,6 +69,41 @@ public abstract class DriverExitStatusTestsBase(ValueKernelClassGuard guard) : D
         Assert.DoesNotContain("VERDICT", output, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("\"hasEta\":true,", "")]
+    [InlineData("\"hasProjections\":true", "\"hasProjections\":false")]
+    [InlineData("\"isImpredicative\":false", "\"isImpredicative\":true")]
+    [InlineData("\"isK\":false", "\"isK\":true")]
+    [InlineData("\"hasLargeElim\":true", "\"hasLargeElim\":false")]
+    public void Renovated_inductives_must_declare_compatible_features(string field, string replacement)
+    {
+        if (!LeanProfile.Renovated) return;
+        string valid = ProfileFixtures.Read438("gate-a");
+        int start = valid.IndexOf(field, StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        string broken = valid.Remove(start, field.Length).Insert(start, replacement);
+        Assert.Equal(CheckExport.ExitRejected, Run("--check-export", WriteExport("bad-flags.ndjson", broken)).Exit);
+    }
+
+    [Fact]
+    public void Arena_headers_do_not_authorize_gate_operations()
+    {
+        string historical = Header.Replace(LeanProfile.GitHash, "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9", StringComparison.Ordinal)
+            .Replace(LeanProfile.Version, "4.36.0", StringComparison.Ordinal)
+            .Replace("\"lean4export\",\"version\":\"3.2.0\"", "\"hand-crafted\",\"version\":\"3.1.0\"", StringComparison.Ordinal);
+        string path = WriteExport("historical.ndjson", historical);
+        string manifest = Path.Combine(_dir, "never.json");
+        Assert.Equal(CheckExport.ExitUsage, Run("--arena-export", path, "--write-manifest", manifest).Exit);
+        Assert.False(File.Exists(manifest));
+        if (LeanProfile.Renovated)
+        {
+            Assert.Equal(CheckExport.ExitDeclined, Run("--check-export", path).Exit);
+            Assert.Equal(CheckExport.ExitAccepted, Run("--arena-export", path).Exit);
+            string unknown = WriteExport("unknown.ndjson", historical.Replace("611c117b", "bad", StringComparison.Ordinal));
+            Assert.Equal(CheckExport.ExitDeclined, Run("--arena-export", unknown).Exit);
+        }
+    }
+
     // ---- verdicts -------------------------------------------------------
 
     [Fact]
@@ -403,6 +438,7 @@ public abstract class DriverExitStatusTestsBase(ValueKernelClassGuard guard) : D
     [InlineData("4.36.0")]
     [InlineData("4.37.0")]
     [InlineData("4.37.1")]
+    [InlineData("4.38.0-rc1")]
     public void Only_the_built_toolchain_is_selected(string version)
     {
         string path = Path.Combine(ProfileFixtures.DirectoryPath, version + ".json");
@@ -432,7 +468,7 @@ public abstract class DriverExitStatusTestsBase(ValueKernelClassGuard guard) : D
             Header.Replace(LeanProfile.Version, LeanProfile.Version + "-rc1", StringComparison.Ordinal),
             Header.Replace(LeanProfile.GitHash, "wrong", StringComparison.Ordinal),
             Header.Replace("lean4export", "other", StringComparison.Ordinal),
-            Header.Replace("\"lean4export\",\"version\":\"3.1.0\"", "\"lean4export\",\"version\":\"3.1.1\"", StringComparison.Ordinal),
+            Header.Replace("\"lean4export\",\"version\":\"" + LeanProfile.ExportVersion + "\"", "\"lean4export\",\"version\":\"3.1.1\"", StringComparison.Ordinal),
             Header.Replace("\"lean\":", "\"missing\":", StringComparison.Ordinal),
             Header.Replace("\"lean\":", "\"lean\":{},\"lean\":", StringComparison.Ordinal),
             Header.Replace("\"githash\":", "\"githash\":\"bad\",\"githash\":", StringComparison.Ordinal),
@@ -463,13 +499,13 @@ public abstract class DriverExitStatusTestsBase(ValueKernelClassGuard guard) : D
     [InlineData("extra", "tooManyLevels", false)]
     public void Kernel_replay_matches_Lean(string fixture, string declaration, bool acceptedBy437)
     {
-        using var archive = File.OpenRead(Path.Combine(ProfileFixtures.DirectoryPath, fixture + ".ndjson.gz"));
+        using var archive = File.OpenRead(Path.Combine(ProfileFixtures.DirectoryPath, (LeanProfile.Renovated ? "438-" : "") + fixture + ".ndjson.gz"));
         using var reader = new StreamReader(new GZipStream(archive, CompressionMode.Decompress));
         _ = reader.ReadLine();
         string path = WriteExport("replay.ndjson", Header, reader.ReadToEnd());
         (int exit, string output, _) = Run("--check-export", path, "--target", declaration,
             "--expect-kind", declaration + (fixture == "etaCtor" ? "=definition" : "=theorem"));
-        if (acceptedBy437 && LeanProfile.Version is "4.37.0" or "4.37.1")
+        if (acceptedBy437 && LeanProfile.PartialStructureEta)
         {
             Assert.Equal(CheckExport.ExitAccepted, exit);
             Assert.Contains("target " + declaration, output, StringComparison.Ordinal);
@@ -486,7 +522,7 @@ public abstract class DriverExitStatusTestsBase(ValueKernelClassGuard guard) : D
     [Fact]
     public void An_unknown_format_version_is_declined()
     {
-        string header = Header.Replace("\"format\":{\"version\":\"3.1.0\"}", "\"format\":{\"version\":\"9.0.0\"}", StringComparison.Ordinal);
+        string header = Header.Replace("\"format\":{\"version\":\"" + LeanProfile.ExportVersion + "\"}", "\"format\":{\"version\":\"9.0.0\"}", StringComparison.Ordinal);
         (int exit, string output, _) = Run("--check-export", WriteExport("future.ndjson", header));
 
         Assert.Equal(2, exit);

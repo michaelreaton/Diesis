@@ -302,6 +302,9 @@ public sealed partial class TypeChecker
         try { xType = Whnf(InferOnly(x)); }
         catch (TypeCheckException) { return false; }
 
+        if (LeanProfile.Renovated)
+            return UnitLike(xType, []) && IsDefEq(xType, InferOnly(y));
+
         using Spine spine = SpineOf(xType);
         ExprId head = spine.Head;
         if (_a.Kind(head) != ExprKind.Const) return false;
