@@ -3514,6 +3514,71 @@ and needs confirmation in combination.
 The narrower version passed all 57 tests in the natural successor,
 lazy delta and randomized differential groups on Lean 4.36.0.
 
+### Search 101 · one limit per step and fewer helper calls
+
+A warm 25k pass made 4,835,957 calls to `Burn`, created 2,515,855
+closure nodes and requested 2.74 million application interns. Of
+921,864 open application verification misses, about 85% were first
+visits to a proof node. A probe that evaluated rigid terms before
+verification found only 111,000 possible judgment hits. The final
+entry targeted work paid on first visits as well as on cache hits.
+
+- Compare the running step count to the nearer of the caller's
+  allowance and the speculative reduction deadline. Saturate the
+  upper bound for an unlimited allowance. An installed resource
+  budget still receives every step. The closed machine borrows the
+  remaining allowance and returns it even on failure.
+- Inline closure, application and constant helpers, including the
+  two memo checks from search 99. The JIT declined to inline the
+  generic neutral evaluator.
+- Grow the two syntax tables from 4,096 to 16,384 slots. The original
+  tables recompiled 256,000 binder and 193,000 application entries.
+- Try the closed case one call earlier in the reverse evaluator.
+
+The 24 rows include a cold dump, an identical control, event counters,
+timing probes and a sampler. Probes covered conversion heads, repeated
+environments, resource checks, table misses and inductive admission.
+The inductive timing probe missed some phases. The first equality
+probe failed definite assignment and two sampler builds mishandled
+conditional compilation and generic constraints. Five JIT listings
+interfered with the timing parser. The final binary averaged 0.36%
+less warm CPU across 55 pairs, with a 0.27 percentage point standard
+error. The 25k instruction count gives a clearer signal.
+
+All 2,160 tests passed on each profile. Three faults in the allowance,
+resource callback and speculative deadline failed 3, 3 and 13 tests.
+A new test exposed a separate error. When the resource callback
+throws on the first step, the control counts one attempt and returns
+all 10 units to the caller. The original entry returned 9. Seven
+affected screens are marked invalid. The repair moves the starting
+count forward one step on this exception path before rethrowing.
+The test passed on the control, failed on the proposed code and
+passed with the fix. The corrected combination passed 364 focused
+tests including this case.
+
+| Guest instruction change from `8b11835` | 10k | 25k | Arithmetic | Mean |
+| --- | ---: | ---: | ---: | ---: |
+| Combined step limit, original | −0.392% | −0.478% | −0.481% | −0.450% |
+| Inline helpers | −1.085% | −1.134% | −1.034% | −1.084% |
+| Larger tables | −0.289% | +0.185% | −0.359% | −0.154% |
+| Earlier closed case | +0.083% | +0.082% | +0.066% | +0.077% |
+| All four, original entry, excluded | −1.668% | −1.287% | −1.760% | −1.572% |
+| All four with budget fix | −1.660% | −1.284% | −1.752% | −1.565% |
+| Previous combination from 98–100 and 102 | −2.008% | −1.652% | −1.784% | −1.815% |
+| Combined with original entry, excluded | −3.291% | −3.293% | −3.267% | −3.284% |
+| Combined with budget fix | −3.291% | −3.292% | −3.271% | −3.285% |
+| Also drop the earlier closed case | −3.388% | −3.412% | −3.349% | −3.383% |
+| Also restore the original tables | −3.616% | −2.966% | −3.014% | −3.199% |
+
+All measurements matched the reference verdicts and declaration
+counts in both passes. The standalone changes kept fuel unchanged.
+All combinations retained the fuel counts from the previous
+combination. Keep the corrected limit, inlining and larger tables.
+They lowered instructions another 1.597% over the combination
+from searches 98–100 and 102. The early closed case lost on every
+input, both alone and with the other changes. Restoring the original
+tables helped 10k but cost more on both other samples.
+
 ### Search 102 · comparing lambda bodies before evaluation
 
 On 25k the diagnostic walk succeeded for 34,178 of 47,606 lambda
