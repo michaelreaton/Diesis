@@ -3348,6 +3348,57 @@ lookup primes the binding cache. Drop this version before full
 validation. A broader design would need to eliminate source walks
 or graph operations as well.
 
+### Search 97 · recursor rules and occurrences
+
+The original entry changed four parts of inductive admission.
+
+1. Check a stated recursor rule against the derived syntax while
+   ignoring binder annotations. Every node kind, domain, body and
+   leaf must agree. Different spellings of a domain still go through
+   the existing conversion check. Reduction uses only derived rules.
+2. Memoize mentions of declared names by expression id, family
+   dictionary, number of members and arena rollback epoch. Skip
+   subtrees without mentions during uniformity and nesting checks.
+3. Before normalizing a constructor field or an opened codomain,
+   test whether it mentions any family member. Earlier definitions
+   cannot introduce the fresh names when unfolded. Still check
+   positivity on the reduced form whenever a member is mentioned.
+4. Collect free variables for each domain queried by implicit binder
+   inference in place of one occurrence walk per pair of binders.
+
+The 25k screen counted 948 inductive admissions. Warm timing probes
+placed this phase near 13% of CPU time. The final two paired screens
+used 1.47% and 1.56% more CPU, with 7.56% more allocation and 2.64%
+less fuel. The rule check alone increased allocation by 11.02% on
+that screen. The cause remains unresolved. The largest 1,000
+declarations accounted for about 75% of sampled declaration time.
+The timing probes include their own overhead.
+
+The 59 recorded runs cover the individual changes, combinations,
+paired controls, JIT warmup, GC, per-declaration and per-method
+timers, built-in checks and session reuse. Quadrupling lossy caches
+barely changed fuel. Growing the syntax tables to 65,536 slots and
+preallocating the store increased CPU time. Disabling the stack
+probe invalidated one diagnostic. Seven further attempts had no
+usable pair. One set the repeat count to zero, five failed to compile
+the instrumentation and a change to the instrumented method
+signature broke the benchmark caller.
+
+The first test run was interrupted. Later attempts caught an analyzer
+error and two failures in a new fixture. After repair, each profile
+passed 2,160 tests. Ignoring expression kinds broke one test on
+shared syntax. Removing the set identity check initially went
+undetected. Adding a check for structure eta caught that fault
+in both kernels.
+
+| Guest instruction change from `8b11835` | 10k | 25k | Arithmetic | Mean |
+| --- | ---: | ---: | ---: | ---: |
+| Check rule annotations separately | +0.011% | −2.216% | −1.560% | −1.255% |
+| Memoize family mentions | −0.981% | −0.017% | −0.355% | −0.451% |
+| Check for a mention before reduction | −0.073% | −0.052% | −0.063% | −0.063% |
+| One free variable set per domain | +0.101% | −0.126% | +0.096% | +0.024% |
+| Original entry | −0.961% | −3.342% | −1.892% | −2.065% |
+
 ### Search 98 · stack checks, table resets and inductive scans
 
 The 25k probe counted 4.84 million calls to `Burn` per pass. The
@@ -3850,3 +3901,38 @@ On Lean 4.36.0, 4.37.0 and 4.37.1, each Release V5 suite passed
 exit statuses, verdicts and declaration counts matched the archived
 results. These include 150 required acceptances, 98 required rejections
 and 30 cases allowing either verdict.
+
+### Sonnet and Fable in round 13
+
+Each entrant started at `8b11835`. Positive scores mean fewer warm
+Cachegrind instructions, averaged over the three unrounded percentage
+savings. All eight entrants delivered tested patches. One original
+per team failed a correctness check. Repairs are credited separately
+to avoid scoring work on different baselines.
+
+| Team | Paired screens | Scored finals | Mean saving | Median saving | Improved all three |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sonnet 5.5 | 131 | 3/4 | +0.694% | +0.167% | 2/4 |
+| Fable 5.2 | 92 | 3/4 | −0.367% | −0.373% | 0/4 |
+
+| Search | Team | Mean saving | Main finding |
+| --- | --- | ---: | --- |
+| 97 | Sonnet | +2.065% | A structural comparison can settle recursor rules that differ only in binder annotations |
+| 99 | Sonnet | +0.167% | Inline the common memo hits |
+| 102 | Fable | −0.096% | Following just one application path recovered a small gain |
+| 100 | Sonnet | −0.151% | Restrict the sum shortcut to addition of one |
+| 103 | Fable | −0.373% | A second structural walk duplicated evaluation work |
+| 104 | Fable | −0.633% | The shifted closure comparison and five variants lost |
+| 98 | Sonnet | Excluded | A delayed stack probe left a gap of 16 KiB |
+| 101 | Fable | Excluded | A throwing resource callback incorrectly consumed one unit of fuel |
+
+Sonnet won eight of the nine pairwise comparisons of eligible finals.
+The sample is small, the inputs overlap and admission of inductive
+types takes a larger share on these prefixes than on full Mathlib.
+
+The repairs matter to the integrated result. The revised stack probe
+and reused scans from 98 saved another 1.452% over the first
+combination of 99, 100 and 102. The repaired counter, inlining and
+syntax tables from 101 then saved another 1.597%. Search 99 and
+search 101 shared two changes. The combined benchmark counts them
+once.
