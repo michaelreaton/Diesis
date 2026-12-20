@@ -3430,6 +3430,77 @@ and needs confirmation in combination.
 The narrower version passed all 57 tests in the natural successor,
 lazy delta and randomized differential groups on Lean 4.36.0.
 
+### Search 102 · comparing lambda bodies before evaluation
+
+On 25k the diagnostic walk succeeded for 34,178 of 47,606 lambda
+comparisons. Caching by the two syntax ids alone would be unsafe.
+In a separate diagnostic, 3,918 of 28,700 successful walks and 3,269
+of 23,119 unsuccessful walks repeated an earlier pair of ids on the
+first pass. The same ids gave a different answer on 52 occasions.
+
+The final entry opens matching lambda binders as usual, then compares
+the remaining bodies if their syntax differs and at least one needs
+evaluation. The walk checks captures, nested binders and universe
+instances. A table tracks pairs already seen at the same binder depth
+during this walk. At 1,024 visits ordinary conversion takes over.
+An earlier version tried both lambdas and function types with 256
+visits. That version and the first lambda-only trial both cost about
+0.2% more warm CPU. The final entry used 1.56% less in another run.
+
+Instrumented runs of the control and final mechanism on 25k showed
+that 18,198 of 27,879 walks succeeded. The walk made 1,009,536 visits
+to avoid 69,036 evaluation misses, or 14.6 visits per miss. Conversion
+calls fell from 561,082 to 530,164 but traversal steps rose from
+19,078,020 to 19,665,801. A declaration near its traversal ceiling
+could therefore run out of budget sooner.
+
+I also tested a single path through applications. Each operand must
+be identical under its captures, resolve to the same variable value,
+or be the one application argument left to visit next. Both versions
+require the same universe substitution. The second checks whether
+both bodies can already be evaluated from leaves or cached values
+before attempting the walk.
+
+| Guest instruction change from `8b11835` | 10k | 25k | Arithmetic | Mean |
+| --- | ---: | ---: | ---: | ---: |
+| Original final entry | +0.143% | +0.060% | +0.084% | +0.096% |
+| Single path | −0.035% | −0.024% | −0.005% | −0.022% |
+| Single path after checking both caches | +0.047% | +0.102% | +0.059% | +0.069% |
+| Inlining and addition from 99 and 100 | −0.387% | −0.300% | −0.315% | −0.334% |
+| Single path with inlining and addition | −0.426% | −0.330% | −0.350% | −0.369% |
+
+Both single-path variants saved the same 718, 452 and 618 fuel units
+relative to the control. Looking in the cache first cost more than
+it saved. Adding just the single path to the combination from 99 and
+100 saved a further 0.035% on average. These small differences are
+from single guest instruction counts. Keep the single path for the
+combined trial. All four new builds matched the control's verdicts
+and declaration counts on both passes.
+
+The combination passed 108 focused tests on Lean 4.36.0. The new
+cases check shifted captures at application depths 1, 3 and 2,000
+and a shared body with two compound arguments at each of 18 levels.
+Ignoring the difference between two variable values broke all three
+wrong-capture cases on single paths and two randomized differential
+tests. The shared case still fell back to ordinary conversion.
+
+The original entry passed 2,166 tests on each of Lean 4.36.0, 4.37.0
+and 4.37.1. Ignoring capture identity broke four tests initially.
+A declaration test used identical syntax on both sides and missed
+the new path. Changing it to use two syntax ids exposed two more
+failures. The large case still used the ordinary fallback.
+
+The log adds 24 paired measurements including two identical-binary
+controls. Only alpha256, alphapeek, c1build and final measured
+uninstrumented candidates. JIT disassembly interrupted parsing of
+the first listing, and the third JIT diagnostic produced no inlining
+listing. The proof probe itself raised fuel by 14.76% because it
+inferred arguments in advance. It identified 8,844 proofs among
+710,287 compound arguments whose values were needed. The reset probe
+found 238,000 live values across 37 session starts, compared with
+about 2.1 million values created during a pass. Neither measurement
+supports a large saving on this input.
+
 ### Search 103 · a second walk over argument types
 
 The arithmetic log adds 26 paired measurements including two
