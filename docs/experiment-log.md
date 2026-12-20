@@ -4193,3 +4193,33 @@ the embedded symbol paths. The method-body hashes matched in all
 four assemblies for each profile. Running the recipe on all 457
 non-library inputs matched the recorded exits and report counts.
 These are preliminary results before the full submission replay.
+
+### Search 106 · checked argument types and recent closures
+
+The 33 paired runs include instrumentation of the binder loop and
+conversion. Treat the diagnostic timings as instrumentation costs.
+The candidate filled an empty type memo with the inferred type of a
+checked argument when evaluation materialized it. It also grew the
+recent closure table to half the graph capacity. A hit still required
+agreement on the expression, substitution and captured bindings.
+
+The 25k native screen saved 1.201% of fuel but cost 1.983% in warm CPU
+and 9.663% in allocations. Profiling attributed most of the allocation
+increase to the backing value arrays crossing a growth threshold.
+The patch passed all 2,230 V5 tests on both endpoint profiles. Existing
+tests caught incorrect type writes. The new tests detected reuse with
+a mismatched captured binding after growth.
+
+| Guest instruction change from cac2cb0 | 10k | 25k | Arithmetic | Mean | 4.38 holdout |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Record checked types | +0.196% | +0.277% | +0.222% | +0.232% | — |
+| Grow recent closures | +0.263% | −0.245% | +0.202% | +0.073% | — |
+| Both | +0.450% | +0.018% | +0.391% | +0.287% | +0.108% |
+| Leading combination plus both | −3.758% | −4.136% | −5.654% | −4.516% | −3.178% |
+| Leading combination plus closure growth alone | −4.103% | −4.507% | −5.990% | −4.866% | −3.506% |
+
+On the combined build, growing the table alone saved 30,146,466 guest
+instructions at 25k but added 37,805,985 at 10k, 5,944,273 on arithmetic
+and 3,396,161 on the holdout. All counts and verdicts still matched.
+Keep the preceding combination. Less repeated work can still cost
+more overall when it changes which buffers grow.
