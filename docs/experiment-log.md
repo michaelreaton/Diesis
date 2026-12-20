@@ -3318,3 +3318,70 @@ These increments include integration work on different baselines.
 The first-child binding in `a2a581e` also appears in search 9 and
 the earlier V4 trials, so it receives no exclusive team credit.
 The combined round result includes independent work and older ideas.
+
+## Round 13 · V5 at 8b11835
+
+### Reusing captures when evaluating an application
+
+The graph lookup already reads the first and last bound variables
+when an expression depends on one or two small indices. I tried
+reading operands for unary and binary constant applications and
+unary neutral variable applications directly from that entry. I
+kept traversal charges, fallback on lambda heads, spine flattening
+and the independent type judgment. All three one-worker samples
+matched the control's verdict, declaration counts and fuel on both
+passes. The warm pass with tiering off cost more guest instructions
+in every case.
+
+| Input | Control | Reuse | Change | Direct cases / application evaluations after cache misses |
+| --- | ---: | ---: | ---: | ---: |
+| 10k | 2,595,182,908 | 2,604,003,166 | +0.34% | 16,560 / 353,116 |
+| 25k | 9,116,750,237 | 9,154,758,124 | +0.42% | 68,543 / 1,417,514 |
+| Arithmetic | 2,805,399,017 | 2,816,682,007 | +0.40% | 25,678 / 443,718 |
+
+The last column comes from a separate instrumented native run of
+the ordinary evaluator. It excludes the reverse evaluator and
+applications already forced in inference. On 25k the new path
+inspected 339,243 tagged entries, yet only 20.2% qualified. The
+same argument ids become cheap to read after the initial graph
+lookup primes the binding cache. Drop this version before full
+validation. A broader design would need to eliminate source walks
+or graph operations as well.
+
+### Search 99 · inlining and exception handling
+
+The arithmetic screen added 22 paired records, including a calibration.
+One profiler build failed CA1822. Instrumentation suggested that about
+half of sampled constant-headed evaluation misses came from reduction.
+Fewer than 1% of arguments evaluated in the inference probe occupied
+proof positions. Those observations concern this arithmetic workload.
+The timings include instrumentation overhead.
+
+Five experiments removed or replaced the runtime stack check. They are
+marked invalid for performance comparisons. Removing the depth cleanup
+in the evaluator also failed to improve the native screen. Neither
+change appears in the final entry.
+
+The session experiment changed a library default that the CLI overrides.
+I reran the control with explicit `DIESIS_RUN_TERMS` settings. At
+1,048,576, 4,194,304 and 16,777,216 terms, the one-worker arithmetic
+runs used 1,498,018, 1,463,352 and 1,463,352 fuel respectively. The
+current setting already captures the saving here.
+
+The final entry removed two exception handlers that only updated a
+local and split out cache misses in `TypeOf` and the general universe
+set comparison. The production patch and assembly hash matched the
+earlier `inl1` screen. Native CPU time moved from −0.65% to +0.51%
+between those comparisons. I rebuilt the two changes separately.
+Each variant matched declaration counts and fuel on both passes.
+
+| Guest instruction change from `8b11835` | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Original final entry | −0.180% | −0.161% | −0.160% |
+| Remove exception handlers alone | +0.131% | +0.126% | +0.117% |
+| Inline frequent cases alone | −0.297% | −0.283% | −0.268% |
+
+The original final entry passed 2,159 tests on each of Lean 4.36.0,
+4.37.0 and 4.37.1. Allowing reuse under any other nonempty universe
+parameter set broke three new tests and one existing test. Keep the
+inlining change alone for combination trials.
