@@ -1516,10 +1516,16 @@ recursors. The rules follow `inductive.cpp` of Lean 4.36, and each one is tested
 - each constructor, read as written, ends in its own type applied to the parameters themselves,
   with indices that do not mention the family;
 - each field's universe is at most the family's, unless the family is in `Prop`;
-- strict positivity: a field's type is reduced, the family may not occur in the domain of any of
-  its binders, and where the family occurs in its conclusion it must be a member applied to the
-  parameters with indices that do not mention the family;
+- strict positivity requires that the family occur in no binder domain of a reduced field
+  type. Where it occurs in the conclusion, it must be a member applied to the parameters
+  with indices that do not mention the family;
 - all members of a mutual or nested family live in one universe.
+
+V5 checks whether a constructor field or an opened codomain mentions a family member
+before reducing it for positivity. Unfolding an earlier declaration cannot introduce
+these fresh names. A field with a mention still goes through reduction and the usual
+positivity checks, even if reduction subsequently erases the mention. This leaves the
+separate syntactic tests for uniformity and structure eta unchanged.
 
 **Nested occurrences.** When a constructor mentions the family inside the parameters of an existing
 inductive `J`, the application `J As` becomes an extra member of the family whose constructors are
@@ -1619,6 +1625,12 @@ types allowed to differ up to definitional equality; its body is compared as a t
 definitional equality. A difference is a rejection, and the family is withdrawn: the driver
 holds an admission open around the kernel's checks and its own. The kernel still reduces with its
 own derived recursors in every case and never uses a stated rule.
+
+When the first structural comparison fails, V5 compares the two rule expressions
+again with binder annotations ignored. The walk remembers pairs of subterms so
+that shared bodies stay shared. It checks every expression kind, domain, body
+and leaf. If the walk cannot establish agreement, the checker opens the binders
+and compares their types by conversion as before.
 
 A recursor type that is not identical but is definitionally equal is counted as differing in form.
 On `Init` (Lean 4.36) three do, each in one binder annotation: `Lean.Order.PartialOrder.rec` and

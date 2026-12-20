@@ -669,6 +669,94 @@ public abstract class InductiveConformanceTestsBase(ValueKernelClassGuard guard)
         Assert.Empty(rec.RecursiveFields[0]);
         Assert.False(f.Tc.TryEtaStructureConstructor(f.N("S"), out _));
     }
+
+    /// <summary>
+    /// A stated rule that is the derived one with other binder annotations is the same rule, and
+    /// the annotations do not let a different rule through.
+    /// </summary>
+    /// <remarks>
+    /// Annotations take no part in typing or reduction, and the export writes one term for terms
+    /// that differ only there. The comparison has to accept them without a conversion check and
+    /// still refuse a body, a constant or a binder kind that is not the derived one.
+    /// </remarks>
+    [Fact]
+    public void A_stated_rule_with_other_binder_annotations_is_the_derived_rule()
+    {
+        var f = NewFixture();
+        f.AddNat();
+        RecursorMeta rec = f.Tc.FindRecursor(f.Sub("Nat", "rec"))!;
+        ExprArena a = f.Arena;
+        LevelId u = f.Levels.Param(f.N("u"));
+        ExprId nat = f.C("Nat");
+        ExprId succ = f.C(f.Sub("Nat", "succ"));
+        ExprId natRec = a.Const(f.Sub("Nat", "rec"), [u]);
+
+        ExprId motiveType = f.Arrow(nat, a.Sort(u));
+        ExprId zeroType = f.App(f.V(0), f.C(f.Sub("Nat", "zero")));
+        // The binder of the successor case's type, written implicit and strict implicit.
+        ExprId succType(BinderInfo info, BinderInfo domainInfo) => a.Forall(f.N("n"), nat,
+            a.Forall(f.N("_"), f.App(f.V(2), f.V(0)), f.App(f.V(3), f.App(succ, f.V(1))), domainInfo), info);
+        ExprId rule(BinderInfo motiveInfo, BinderInfo succInfo, BinderInfo succDomainInfo, ExprId body)
+            => a.Lam(f.N("motive"), motiveType,
+                a.Lam(f.N("zero"), zeroType,
+                    a.Lam(f.N("succ"), succType(succInfo, succDomainInfo), body, succInfo), BinderInfo.Implicit),
+                motiveInfo);
+        ExprId succBody(ExprId inner) => a.Lam(f.N("n"), nat, inner, BinderInfo.StrictImplicit);
+        ExprId recursiveCall(ExprId major) => f.App(natRec, f.V(3), f.V(2), f.V(1), major);
+
+        ExprId respelledZero = rule(BinderInfo.Implicit, BinderInfo.Default, BinderInfo.Default, f.V(1));
+        Assert.True(f.Tc.RuleMatches(rec, 0, respelledZero));
+        Assert.True(f.Tc.RuleMatches(rec, 0,
+            rule(BinderInfo.InstImplicit, BinderInfo.StrictImplicit, BinderInfo.Implicit, f.V(1))));
+
+        ExprId derivedSucc = succBody(f.App(f.V(1), f.V(0), recursiveCall(f.V(0))));
+        Assert.True(f.Tc.RuleMatches(rec, 1,
+            rule(BinderInfo.Implicit, BinderInfo.StrictImplicit, BinderInfo.Implicit, derivedSucc)));
+
+        // The same annotations around a rule that is not the derived one.
+        Assert.False(f.Tc.RuleMatches(rec, 1,
+            rule(BinderInfo.Implicit, BinderInfo.StrictImplicit, BinderInfo.Implicit, succBody(f.V(2)))));
+        Assert.False(f.Tc.RuleMatches(rec, 1,
+            rule(BinderInfo.Implicit, BinderInfo.StrictImplicit, BinderInfo.Implicit,
+                succBody(f.App(f.V(1), f.V(0), recursiveCall(f.C(f.Sub("Nat", "zero"))))))));
+        Assert.False(f.Tc.RuleMatches(rec, 0,
+            rule(BinderInfo.Implicit, BinderInfo.Default, BinderInfo.Default, f.V(0))));
+    }
+
+    /// <summary>
+    /// What an earlier admission found out about the terms that mention a type must not carry
+    /// over to the next one, which declares other types.
+    /// </summary>
+    [Fact]
+    public void A_term_that_mentioned_an_earlier_family_does_not_make_a_later_field_recursive()
+    {
+        var f = NewFixture();
+        f.AddNat();
+        ExprId earlier = f.C("A");
+        ExprId arrow = f.Arrow(earlier, earlier);
+        f.Tc.AddInductive(new InductiveDecl(f.N("A"), [], f.Type0, 0, 0,
+            [new ConstructorDecl(f.Sub("A", "mk"), arrow)]), f.Sub("A", "rec"));
+
+        // The field A -> A mentions A, which is not being declared here.
+        RecursorMeta rec = f.Tc.AddInductive(new InductiveDecl(f.N("B"), [], f.Type0, 0, 0,
+            [new ConstructorDecl(f.Sub("B", "mk"), f.Arrow(arrow, f.C("B")))]), f.Sub("B", "rec"));
+        Assert.Empty(rec.RecursiveFields[0]);
+        // Nor does it make the structure recursive, which would take away its eta.
+        Assert.True(f.Tc.TryEtaStructureConstructor(f.N("B"), out _));
+
+        // And an occurrence behind a definition that unfolds to the type is still found.
+        f.Define("Id", f.Arrow(f.Type0, f.Type0), f.Lam("T", f.Type0, f.V(0)));
+        RecursorMeta viaDefinition = f.Tc.AddInductive(new InductiveDecl(f.N("C"), [], f.Type0, 0, 0,
+            [new ConstructorDecl(f.Sub("C", "mk"), f.Arrow(f.App(f.C("Id"), f.C("C")), f.C("C")))]), f.Sub("C", "rec"));
+        Assert.Equal(0, Assert.Single(viaDefinition.RecursiveFields[0]));
+
+        // Under an arrow, behind the same definition, it is not strictly positive.
+        var ex = Assert.Throws<InductiveException>(() => f.Tc.AddInductive(
+            new InductiveDecl(f.N("D"), [], f.Type0, 0, 0,
+                [new ConstructorDecl(f.Sub("D", "mk"),
+                    f.Arrow(f.App(f.C("Id"), f.Arrow(f.C("D"), f.C("Nat"))), f.C("D")))]), f.Sub("D", "rec")));
+        Assert.Equal(InductiveErrorCode.NotStrictlyPositive, ex.Code);
+    }
 }
 
 public sealed class InductiveConformanceTests(ValueKernelClassGuard guard) : InductiveConformanceTestsBase(guard)

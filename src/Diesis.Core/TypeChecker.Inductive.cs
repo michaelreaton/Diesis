@@ -420,6 +420,11 @@ public sealed partial class TypeChecker
         uint[] memberIndexCounts,
         List<Binder> parameters)
     {
+#if DIESIS_V5
+        // Reduction cannot bring in a type being declared: no constant it unfolds was
+        // declared with those names, so a term that does not name them now never will.
+        if (!OccursAny(members, fieldType)) return -1;
+#endif
         ExprId cur = Whnf(fieldType);
         if (!OccursAny(members, cur)) return -1;
 
@@ -432,7 +437,13 @@ public sealed partial class TypeChecker
                     "the inductive occurs to the left of an arrow in a constructor argument");
 
             ExprId fv = PushLocal(dom);
+#if DIESIS_V5
+            ExprId opened = Subst.Instantiate1(_a, _a.BindingBody(cur), fv);
+            if (!OccursAny(members, opened)) return -1;
+            cur = Whnf(opened);
+#else
             cur = Whnf(Subst.Instantiate1(_a, _a.BindingBody(cur), fv));
+#endif
             if (!OccursAny(members, cur)) return -1;
         }
 
@@ -1842,6 +1853,9 @@ public sealed partial class TypeChecker
     /// <returns>The member the field recurses on, or -1 for a non-recursive field.</returns>
     private int CheckFamilyFieldPositivity(FamilyContext context, ExprId fieldType)
     {
+#if DIESIS_V5
+        if (!OccursAny(context.Declared, fieldType)) return -1;
+#endif
         ExprId cur = Whnf(fieldType);
         if (!OccursAny(context.Declared, cur)) return -1;
 
@@ -1854,7 +1868,13 @@ public sealed partial class TypeChecker
                     "the inductive occurs to the left of an arrow in a constructor argument");
 
             ExprId fv = PushLocal(dom);
+#if DIESIS_V5
+            ExprId opened = Subst.Instantiate1(_a, _a.BindingBody(cur), fv);
+            if (!OccursAny(context.Declared, opened)) return -1;
+            cur = Whnf(opened);
+#else
             cur = Whnf(Subst.Instantiate1(_a, _a.BindingBody(cur), fv));
+#endif
             if (!OccursAny(context.Declared, cur)) return -1;
         }
 
@@ -2312,6 +2332,11 @@ public sealed partial class TypeChecker
 
     private bool SameUpToBinderTypes(ExprId x, ExprId y)
     {
+#if DIESIS_V5
+        // One walk over the shared terms settles a pair that differs only in binder
+        // annotations. Anything else takes the comparison below.
+        if (_a.StructurallyEqualIgnoringBinderInfo(x, y)) return true;
+#endif
         var pending = new Stack<(ExprId, ExprId)>();
         pending.Push((x, y));
         while (pending.Count > 0)

@@ -135,6 +135,56 @@ public sealed class StructuralEqualityTests
         Assert.True(a.StructurallyEqual(left, right));
     }
 
+#if DIESIS_V5
+    [Fact]
+    public void Ignoring_binder_annotations_changes_nothing_else_and_still_shares_work()
+    {
+        var a = new ExprArena(new LevelArena());
+        var names = new NameTable();
+        NameId x = names.FromParts("x");
+
+        a.BeginBulkLoad();
+        ExprId domain = Const(a, names.FromParts("T"));
+        ExprId otherDomain = Const(a, names.FromParts("U"));
+        ExprId body = a.AppendAppBulk(Const(a, names.FromParts("k")), a.BVar(0));
+        ExprId lam = a.AppendBinderBulk(ExprKind.Lam, BinderInfo.Default, x, domain, body);
+        ExprId lamImplicit = a.AppendBinderBulk(ExprKind.Lam, BinderInfo.Implicit, names.FromParts("y"), domain, body);
+        ExprId lamInstance = a.AppendBinderBulk(ExprKind.Lam, BinderInfo.InstImplicit, x, domain, body);
+        ExprId lamOtherDomain = a.AppendBinderBulk(ExprKind.Lam, BinderInfo.Implicit, x, otherDomain, body);
+        ExprId pi = a.AppendBinderBulk(ExprKind.ForallE, BinderInfo.Implicit, x, domain, body);
+
+        // Two doubling terms, 2^40 leaves unshared, whose only difference is one annotation
+        // at the leaf, and one that differs in a constant at the leaf.
+        ExprId same = lam;
+        ExprId respelled = lamImplicit;
+        ExprId different = lamOtherDomain;
+        for (int i = 0; i < 40; i++)
+        {
+            same = a.AppendAppBulk(same, same);
+            respelled = a.AppendAppBulk(respelled, respelled);
+            different = a.AppendAppBulk(different, different);
+        }
+        a.EndBulkLoad();
+
+        Assert.False(a.StructurallyEqual(lam, lamImplicit));
+        Assert.True(a.StructurallyEqualIgnoringBinderInfo(lam, lamImplicit));
+        Assert.True(a.StructurallyEqualIgnoringBinderInfo(lamImplicit, lamInstance));
+        Assert.True(a.StructurallyEqualIgnoringBinderInfo(lam, lam));
+
+        // The kind of binder, its domain and its body still count.
+        Assert.False(a.StructurallyEqualIgnoringBinderInfo(lam, pi));
+        Assert.False(a.StructurallyEqualIgnoringBinderInfo(lam, lamOtherDomain));
+        ExprId otherBody = a.AppendBinderBulk(ExprKind.Lam, BinderInfo.Implicit, x, domain,
+            a.AppendAppBulk(Const(a, names.FromParts("k")), Const(a, names.FromParts("z"))));
+        Assert.False(a.StructurallyEqualIgnoringBinderInfo(lam, otherBody));
+
+        Assert.False(a.StructurallyEqual(same, respelled));
+        Assert.True(a.StructurallyEqualIgnoringBinderInfo(same, respelled));
+        Assert.False(a.StructurallyEqualIgnoringBinderInfo(same, different));
+        Assert.False(a.StructurallyEqualIgnoringBinderInfo(respelled, different));
+    }
+#endif
+
     private sealed class Fixture
     {
         public NameTable Names { get; } = new();

@@ -1238,7 +1238,15 @@ public sealed class ExprArena
     [ThreadStatic] private static uint t_equalStamp;
     private const int EqualTableKeep = 1 << 16;
 
-    private bool StructurallyEqualWalk(ExprId a, ExprId b)
+    /// <summary>
+    /// Alpha-equality that also ignores <see cref="BinderInfo"/>. Neither the names nor the
+    /// annotations of a binder take part in typing or reduction, so two terms that differ only
+    /// there are definitionally equal.
+    /// </summary>
+    internal bool StructurallyEqualIgnoringBinderInfo(ExprId a, ExprId b)
+        => a == b || StructurallyEqualWalk(a, b, ignoreBinderInfo: true);
+
+    private bool StructurallyEqualWalk(ExprId a, ExprId b, bool ignoreBinderInfo = false)
     {
         ulong[] stack = t_equalStack ??= new ulong[64];
         ulong[] pairs = t_equalPairs ??= new ulong[256];
@@ -1262,7 +1270,7 @@ public sealed class ExprArena
             if (x == y) continue;
             ref readonly Node nx = ref this[x];
             ref readonly Node ny = ref this[y];
-            if (nx.Tag != ny.Tag || nx.Binder != ny.Binder) { equal = false; break; }
+            if (nx.Tag != ny.Tag || (!ignoreBinderInfo && nx.Binder != ny.Binder)) { equal = false; break; }
 
             int children;
             switch (nx.Tag)
