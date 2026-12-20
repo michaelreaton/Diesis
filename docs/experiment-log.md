@@ -3430,6 +3430,53 @@ and needs confirmation in combination.
 The narrower version passed all 57 tests in the natural successor,
 lazy delta and randomized differential groups on Lean 4.36.0.
 
+### Search 103 · a second walk over argument types
+
+The arithmetic log adds 26 paired measurements including two
+calibrations. The duplicate diagnostic name in prof5 prevented a
+build. Profiling a name from the wrong table in prof7 aborted the
+run at declaration 118. The detailed timers themselves increased
+CPU time by as much as 102%. Their region timings are approximate.
+
+The checker could often have used a result it already knew. Of
+68,603 binder matches that failed, evaluating the expected type
+produced an identical value in 12,823 cases and a known equal pair
+in 38,085. A second walk over the general patterns tried to establish
+agreement directly. It could visit multiple compound children and
+compare function bodies under binders, checking each capture and
+universe substitution. After 64 visits it fell back to ordinary
+evaluation and conversion.
+
+On arithmetic, requiring identical leaves resolved 11,081 cases.
+Allowing a previously successful conversion at a leaf raised this to
+30,524 of 55,379 attempts. Fuel fell from 1,463,352 to 1,457,905 but
+traversal steps rose from 6,743,017 to 6,903,716. The warm CPU change
+of −0.48% was smaller than the −1.00% identical-build calibration.
+
+I tried consulting the positive conversion cache in the original walk
+when a register value differed. A second variant also treated a closed
+compound argument as a leaf if the store already had its evaluated
+value for the current universe substitution.
+
+| Guest instruction change from `8b11835` | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Original final entry | +0.394% | +0.486% | +0.238% |
+| Register comparisons in the first walk | +0.007% | +0.014% | +0.041% |
+| Also reuse closed operands | −0.003% | +0.015% | −0.006% |
+
+All three versions matched verdicts and declaration counts on both
+passes. None reduced mean instructions. The final entry passed 2,169
+tests on each of Lean 4.36.0, 4.37.0 and 4.37.1. Ignoring capture
+identity broke six tests. Treating a failed comparison as evidence
+of equality initially passed because the positive control had already
+cached a judgment. Running the two cases separately caught that fault.
+
+Two other trials explored retention. Increasing the session budget
+eightfold left fuel and allocation unchanged. Replacing exact sharing
+inside reductions with a direct-mapped cache cost 0.57% more fuel and
+0.23% more CPU. Exclude it from consideration because eviction could
+cause repeated evaluation of shared terms.
+
 ### Search 104 · matching closures at different binder depths
 
 The arithmetic input contributed 18 paired measurements including
