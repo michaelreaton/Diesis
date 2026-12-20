@@ -4152,3 +4152,44 @@ of which the change outside named libc copy and clear routines was
 The first combination passed all 2,256 V5 tests on each of 4.36.0
 and 4.38.0-rc1. These prefix measurements do not estimate a
 full-file hardware instruction count.
+
+### Search 112 · reading more export records directly
+
+The arithmetic sample sent roughly one line in 150 to the general JSON
+reader. Sampling attributed about 24% of reader time to that path.
+It scans a line for the record kind before decoding the payload.
+The new readers recognize the writer's exact layout for lets, levels,
+non-ASCII name components, string and number literals, opaque hints
+and inductives. The inductive reader records the fields before
+resolving references in the general reader's order. A layout mismatch
+falls back before defining any table entry. The Lean profile and export
+header jointly select the inductive layout.
+
+The ledger adds three paired screens. The last two saved 1.454% and
+1.477% in warm CPU time. Batching application lines and reducing buffer
+sizes did not improve the reader bench. The final patch passed 2,347
+V5 tests on both profiles, including comparisons with the general
+reader on malformed lines, sparse indices and invalid UTF-8. After
+replacing a fault that made no change, 13 injected faults each failed
+at least one test. The feature-order fault required the 4.38 profile.
+
+| Guest instruction change from cac2cb0 | 10k | 25k | Arithmetic | Mean | 4.38 holdout |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Reader alone | −2.210% | −1.612% | −3.270% | −2.364% | −1.148% |
+| Add reader to the wider combination with 107, 108 and 111 | −5.612% | −4.156% | −6.212% | −5.327% | −3.541% |
+
+Adding the reader kept fuel and declaration counts unchanged on
+all four samples. The new holdout used 9,233,828,646 guest instructions.
+The combined 4.36 counts were 2,365,247,576, 8,245,380,424 and
+2,504,340,747. Against the previous submission's warm sample counts
+these are savings of 54.75%, 58.97% and 63.71%, respectively.
+
+The combined builds passed all 2,380 V5 tests on each profile.
+I ran the draft checker recipe through the Arena build function at
+`b9da16e8` using a local copy of this candidate. The SDK archive
+matched the published SHA-512. The build and the benchmark used
+different output paths. Their assembly files differed, including
+the embedded symbol paths. The method-body hashes matched in all
+four assemblies for each profile. Running the recipe on all 457
+non-library inputs matched the recorded exits and report counts.
+These are preliminary results before the full submission replay.
