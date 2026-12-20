@@ -1527,6 +1527,13 @@ these fresh names. A field with a mention still goes through reduction and the u
 positivity checks, even if reduction subsequently erases the mention. This leaves the
 separate syntactic tests for uniformity and structure eta unchanged.
 
+The V5 occurrence memo records a Boolean for each expression id visited.
+It belongs to one checker and one dictionary of family names. During
+admission the dictionary can grow, and an existing member is never
+removed or replaced. A different dictionary, a different member count
+or an arena rollback invalidates the memo. This keeps a reused expression
+id from inheriting the answer for an earlier term or family.
+
 **Nested occurrences.** When a constructor mentions the family inside the parameters of an existing
 inductive `J`, the application `J As` becomes an extra member of the family whose constructors are
 `J`'s at those parameters. Occurrences are collected by walking each constructor type outside in and

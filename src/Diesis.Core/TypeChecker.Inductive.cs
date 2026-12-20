@@ -2454,42 +2454,25 @@ public sealed partial class TypeChecker
         return true;
     }
 
+#if DIESIS_V5
+    private Dictionary<int, int>? _mentionSet;
+    private int _mentionCount;
+    private int _mentionEpoch;
+    private TermWalk? _fieldMemo;
+#endif
+
     private bool OccursAny(Dictionary<int, int> members, ExprId root)
 #if DIESIS_V5
     {
-        TermWalk walk = (_walkA ??= new()).Begin();
-        walk.Push(root.Value);
-        while (walk.Pending > 0)
+        if (!ReferenceEquals(_mentionSet, members) || _mentionCount != members.Count || _mentionEpoch != _a.Epoch)
         {
-            ExprId e = new((uint)walk.Pop());
-            if (!walk.Add(e.Value)) continue;
-            switch (_a.Kind(e))
-            {
-                case ExprKind.Const:
-                    if (members.ContainsKey(_a.ConstName(e).Value)) { walk.End(); return true; }
-                    break;
-                case ExprKind.App:
-                    walk.Push(_a.AppFn(e).Value);
-                    walk.Push(_a.AppArg(e).Value);
-                    break;
-                case ExprKind.Lam:
-                case ExprKind.ForallE:
-                    walk.Push(_a.BindingDomain(e).Value);
-                    walk.Push(_a.BindingBody(e).Value);
-                    break;
-                case ExprKind.LetE:
-                    walk.Push(_a.LetType(e).Value);
-                    walk.Push(_a.LetValue(e).Value);
-                    walk.Push(_a.LetBody(e).Value);
-                    break;
-                case ExprKind.Proj:
-                    walk.Push(_a.ProjExpr(e).Value);
-                    break;
-            }
+            _mentionSet = members;
+            _mentionCount = members.Count;
+            _mentionEpoch = _a.Epoch;
+            _fieldMemo?.End();
+            (_fieldMemo ??= new()).Begin();
         }
-
-        walk.End();
-        return false;
+        return MentionsAny(members, root, _fieldMemo!);
     }
 #else
     {
