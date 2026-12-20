@@ -3385,3 +3385,47 @@ The original final entry passed 2,159 tests on each of Lean 4.36.0,
 4.37.0 and 4.37.1. Allowing reuse under any other nonempty universe
 parameter set broke three new tests and one existing test. Keep the
 inlining change alone for combination trials.
+
+### Search 100 · peeling successors from natural number sums
+
+Arithmetic profiling traced several costly conversions through
+structural recursion, including `Nat.add` and projections from the
+recursion result. The log adds 21 paired screens, including one
+calibration. Two diagnostic builds and the first attempt to replace
+checked array access failed to compile. The second array trial used
+unchecked indexing and is excluded from performance comparisons.
+
+The candidate uses the equations checked when admitting `Nat.add`.
+When comparing `Nat.add x (k + 1)` with a successor it compares
+`Nat.add x k` with the predecessor. At offset one the left side of
+the new comparison is just `x`. The first trial ran ahead of eager
+arithmetic and exhausted the step budget in an existing test. A new
+test using an offset above 2⁶⁴ exhausted the stack budget. The
+revised version lets ordinary numeric reduction run first and applies
+the shortcut to positive small literals up to 64 or a successor.
+The final large-offset test uses 500 and exercises the fallback.
+It does not establish behavior above 2⁶⁴.
+
+The final version passed 2,159 tests on each of Lean 4.36.0, 4.37.0
+and 4.37.1. Using `x` as the predecessor at every literal offset
+broke a new successor test and an existing randomized differential
+test. The arithmetic screen saved 3,244 fuel units out of 1,463,352.
+The two native screens with the same production binary differed in
+CPU savings, 0.74% and 0.08%.
+
+I also tried recognizing addition after looking up the two declarations
+for unfolding. This limits the new check to cases with one visible
+definition and leaves projection comparisons alone.
+
+| Guest instruction change from `8b11835` | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Original final entry | +0.096% | +0.184% | +0.172% |
+| Reuse the declaration lookup | −0.076% | −0.034% | −0.031% |
+
+Both versions saved exactly 3,177, 6,443 and 3,244 fuel units on
+these inputs. Both matched the control's declaration counts and
+verdicts on both passes. Moving the check changed how often the
+engine paid to recognize a sum. The instruction advantage is small
+and needs confirmation in combination.
+The narrower version passed all 57 tests in the natural successor,
+lazy delta and randomized differential groups on Lean 4.36.0.
