@@ -26,6 +26,13 @@ is marked AOT-compatible.
 
 ## 2. Terms and levels
 
+**Names.** V5 stores name ids in an open-addressed index. A hit requires
+the same prefix and the same component, including its kind. String
+comparison is ordinal and numeric comparison uses all 64 bits. Resizing
+rebuilds the index from cached hashes while preserving the order of
+entries. The anonymous root occupies entry zero and has no index slot.
+This leaves room for an empty slot even at the maximum array length.
+
 **Terms.** An `ExprId` is a 32-bit index into an `ExprArena`. A node is a 20-byte struct with no
 managed references: a kind tag, binder info, four trait flags (has free variable, has metavariable,
 has level parameter, has level metavariable), the loose bound variable range (one past the largest
@@ -152,9 +159,11 @@ cannot disturb a suspended parent. This holds after an exception as well.
 A node whose loose range or largest free variable excludes every target needs no memo
 entry because the same test will always return that node. Other results, including lifted
 arguments, are memoised only once complete, by node and depth for this traversal alone.
-The memo starts empty by stamp, immediately for several arguments and after 4,096 visits
-otherwise. No frame or memo entry can be read by a subsequent substitution, even after
-rollback reuses a term id.
+The memo starts empty by stamp. Instantiating several arguments uses it
+immediately. In V5, abstracting two or more free variables starts using
+it after 32 visits. Other adaptive traversals wait for 4,096 visits.
+No frame or memo entry can be read by a subsequent substitution, even
+after rollback reuses a term id.
 
 **Scratch.** `AddDeclaration` marks the arena before checking and rolls back to the mark when the
 terms made above it are no longer wanted; the caches keyed by term id are emptied at the same
@@ -1193,8 +1202,16 @@ store reset**, even when decoded syntax survives.
   maximum declaration order and parameter set. The usual visibility and
   universe guards apply before reuse.
 
-The value interner uses CRC32C to choose buckets. Every hit still
-requires the complete key. Growing an append-only pool copies the live
+The V5 value interner uses CRC32C to choose buckets. For two-word
+keys the store rotates the first word by 16 bits before combining it
+with the second. Every hit still requires the complete key. The value,
+canonical local, frame, level list, substitution and closed evaluation
+tables grow at half occupancy while another doubling fits. Sessions
+with the default cache size have four times as many slots for conversion,
+constants and universe substitutions as before. Smaller scratch stores
+keep their existing cache sizes.
+
+Growing an append-only pool copies the live
 prefix and leaves the tail uninitialized. Each insertion writes its
 whole slot, including the memo for a newly allocated value. Tables that
 read empty slots for lookup still require initialization.
@@ -1235,16 +1252,28 @@ with −1 for an inconclusive result. The maximum arity is bounded by the
 number of expression nodes. Neither walk requires an independent depth
 limit. An inconclusive result leaves the ordinary proof check in place.
 
-**Looking up bound variables.** An environment node is immutable until the
-store resets. If a lookup would follow at least two links from a push node,
-a small table remembers the result of the full walk. Its address combines
-the environment id and de Bruijn index. The entry must match both fields
-exactly and carry the current store epoch. A collision only evicts a result.
-A throwing walk cannot populate a slot. The table belongs to one worker's
-store. Session reset and scratch compaction advance the epoch before reusing
-ids. Both paths clear the table before wrapping the epoch back to one.
+**Looking up bound variables.** The parent and value of a pushed binding
+are immutable until the store resets. V5 records the first child id on
+each parent, including the empty environment and dense or sparse frames.
+An equal value reuses this child. Other children use the binding index
+keyed by parent and value. Allocating a child can resize the node array,
+so the store writes through the current array after allocation.
 
-**Interning and reset.** Values and 12-byte environment nodes keep their
+V5 caches reads from pushes for small de Bruijn indices. A given
+environment maps each eligible index to a different slot. Comparing
+the stored environment id therefore checks the full key. A failed
+lookup cannot populate a slot. Session reset and scratch compaction
+clear these reads before reusing ids, even when every parent has
+only one child and the sibling index is empty. Each new node starts
+with an empty child link.
+
+Required reads from pushes at indices of 1,024 or more use the deep
+lookup table. Earlier kernels use this table from index two. A hit
+requires the same environment, index and store epoch. Session reset
+and scratch compaction advance the epoch and clear the table on wrap.
+
+**Interning and reset.** Environment nodes occupy 16 bytes in V5 and
+12 bytes in earlier builds. Values and environment nodes keep their
 payloads. The hash lives in the probe table alone. Substitutions and level
 lists also dispense with their redundant hash copies. A value slot contains
 a 32-bit hash and a 32-bit id. Zero is the dummy value, reserved at

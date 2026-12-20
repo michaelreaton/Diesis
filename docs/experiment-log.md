@@ -3070,3 +3070,251 @@ tests without skips. All 278 replays matched the archived exit
 and report, including all 98 required rejections. The 14 new
 instruction comparisons above are separate from the paired native
 screens in the CSV ledger.
+
+### Binding and value tables
+
+Longer sessions changed the tradeoff between cache capacity and the
+cost of a miss. These are whole-checker guest instruction changes from
+`f4d1441` with one worker and tiering disabled. Each sample ran twice
+and the count covers the second pass. Three invalid builds are excluded
+from the table. These counts and the later retests are separate from the
+paired native screens in the CSV ledger.
+
+Search 9's hint became a permanent first child on each parent. A hit
+requires the same value and a sibling still uses both parent and value
+as its key. The initial packed version, the wider node and the packed
+version with a half-full sibling table each rejected 290 valid
+declarations on 25k, starting at `Filter.generate` (14,555). The
+sibling table could be empty while old binding reads survived. The
+existing test without a closure failed on both reset paths before the
+fix. Both passed after invalidating reads independently of that table.
+
+Search 30 suggested growing the probe tables earlier. Search 87's CRC32C
+work suggested trying the same primitive on pairs. The first 22 rows
+are small trials, followed by four combinations and four full Release
+publishes. The constant group covers constant values and types, constant
+evaluation, substitutions and level lists. The targeted session cache changes
+keep the scratch cache sizes unchanged.
+
+| Change | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Linked binding chains | −0.175% | −0.309% | −0.375% |
+| Binding index at 50% | +0.093% | +0.040% | −0.199% |
+| 4× binding reads and agreement entries | −0.003% | −0.056% | +0.003% |
+| 4× recent closure slots | +0.066% | −0.309% | +0.073% |
+| 4× binder and reverse memo slots | +0.033% | −0.104% | +0.075% |
+| 4× main session caches | −0.035% | −0.943% | +0.896% |
+| 4× conversion slots | −0.057% | −0.122% | −0.094% |
+| Halve main session caches | +1.335% | +0.317% | +0.221% |
+| First child in a 16-byte node | −0.468% | −0.706% | −0.641% |
+| Pack first child into spare bits | −0.234% | −0.479% | −0.335% |
+| 16-byte node and half-full sibling table | −0.526% | −0.684% | −0.622% |
+| Value table at 50% | −0.474% | −0.202% | −0.467% |
+| Value and related tables at 50% | −0.518% | −0.319% | −0.518% |
+| Value table at 40% | −0.506% | −0.915% | +1.278% |
+| First child and 4× conversion slots | −0.494% | −0.822% | +0.091% |
+| Also grow the value table at 50% | −0.967% | −1.046% | −0.358% |
+| Hash both words as one 64-bit input | −0.054% | +0.220% | −0.054% |
+| Rotate the first word before CRC32C | −0.392% | −0.416% | −0.394% |
+| 4× constant group | −0.239% | −0.182% | −0.166% |
+| 4× judgment group | +0.035% | +0.085% | −0.027% |
+| 4× lambda checks only | −0.045% | −0.046% | +0.014% |
+| 4× checked expressions only | −0.027% | −0.052% | −0.047% |
+| First child, rotated hash and 4× constant group | −1.015% | −1.263% | −0.287% |
+| Also 4× conversions and earlier growth throughout | −1.610% | −1.754% | −0.825% |
+| First combination plus earlier value growth only | −1.505% | −1.487% | −0.744% |
+| Previous row without rotated hash | −1.199% | −1.139% | −0.443% |
+| Release with earlier value growth only | −1.502% | −1.484% | −0.744% |
+| Also 4× conversions | −1.564% | −1.624% | −0.780% |
+| Also earlier growth of related tables | −1.593% | −1.754% | −0.818% |
+| Use the existing multiplicative seed instead of rotation, value growth only | −1.562% | −1.556% | −0.808% |
+
+The first child costs four bytes per environment. A lower load factor
+can increase peak memory. Four single full-file screens with eight
+workers accepted with the same declaration counts. The control, first
+combination, combination with wider conversions and earlier growth, and
+combination with earlier value growth alone used 291.31, 291.40, 290.01
+and 291.46 million fuel units.
+
+V5 adopted the Release build with wider conversions and earlier growth
+in `a2a581e`. [Campaign 20261219k](submission-progress.md#round-12--binding-and-value-tables)
+measured 1.59% less mean CPU time and 2.45% more peak memory than
+`f4d1441`. The original eviction test used keys that now hit three
+different buckets. All three V5 suites caught this. New V5 keys collide
+in bucket 13,007 and retain every eviction assertion. The final
+4.36.0, 4.37.0 and 4.37.1 runs each passed 2,154 V5 and 2,033 default
+tests. All 278 archived reports and exits matched, including 98 required
+rejections.
+
+### Names and abstraction
+
+Search 90 bundled a new name index, earlier abstraction memoization and
+changes to the evaluator. Isolating the first two worked on top of
+`a2a581e`. The rows below use that commit as the control.
+
+| Change | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Original name index | −1.296% | −1.353% | −1.149% |
+| Memoize after 32 visits when abstracting multiple variables | −0.176% | −0.331% | −0.110% |
+| Bulk arena and level-list changes | −0.011% | +0.070% | +0.002% |
+| Single dictionary probe with CollectionsMarshal | −0.349% | −0.244% | −0.319% |
+| Index ids with a multiplicative hash | −1.235% | −1.822% | −1.093% |
+| Index ids with CRC32C | −1.231% | −1.820% | −1.092% |
+| CRC32C index and earlier abstraction memoization | −1.400% | −1.904% | −1.193% |
+
+The original index stopped growing at its largest power of two even
+though the entry array could keep growing. A full index could then
+probe forever. The adopted version keeps the existing list and stores
+only ids in the index. It scales the hash into the actual array length,
+including the last partial doubling. Numeric components use all 64
+bits. An intentional hash-only comparison failed the new collision
+test. The two hashing variants gave similar counts. CRC32C avoids
+folding numeric components to the XOR of their halves.
+
+V5 adopted the combination in `35902fb`. All three profiles passed
+2,155 V5 and 2,034 default tests each. All 278 archived reports and
+exits matched, including the 98 required rejections.
+[Campaign 20261219l](submission-progress.md#round-12--names-and-abstraction)
+measured 2.50% less mean CPU time, 0.15% more elapsed time and 1.55%
+less peak memory than `a2a581e`. On the three instruction samples the
+two commits together saved 2.97%, 3.62% and 2.00% against `f4d1441`.
+
+### Retesting the double-digit CPU savings from searches 89–92
+
+Searches 90 and 92 added 19 and 22 paired measurements, bringing
+the ledger to 1,500. These include one calibration and six newly
+identified invalid checker results. The remaining 34 include diagnostic
+builds. The ledger preserves the timings of invalid versions to
+explain their exclusion.
+
+Nine Neon screens reported at least 10% lower warm CPU time.
+Search 90's `clean1` and `final` had identical production diffs and
+the same original Core assembly hash. That leaves eight distinct
+versions. I reapplied each production patch to `2dda0b0` and built
+the Release CLI with V5 enabled.
+
+For each row, the original control, rebuilt trial and current V5
+(`35902fb`) shared one logical CPU. Each used its own CLI defaults.
+Two launches in opposite start orders each warmed up once and ran
+three measured passes. The new CPU result is the median of six
+observations per build. Fuel matched the original native screens.
+Host load and the number of concurrent builds differed from the
+original comparisons. Guest instructions are from a separate warm
+second pass with the same assemblies. Both measurements used one
+worker with tiering disabled. Percentages use the round control.
+The sample for 89 and 90 is 25k. The sample for 91 and 92 is arithmetic.
+
+| Search and version | Original CPU | Retest CPU | Guest instructions | Result on other inputs |
+| --- | ---: | ---: | ---: | --- |
+| 89 lazy4 | −10.22% | −7.73% | −4.47% | Accepted 10k and arithmetic, sharing concerns remain |
+| 90 cbn2 | −11.55% | −9.16% | +5.11% | 77 failures on arithmetic |
+| 90 graph2 | −12.14% | −10.93% | −2.34% | 77 failures on arithmetic |
+| 90 indmatch1 | −12.47% | −11.90% | −2.50% | 77 failures on arithmetic |
+| 90 lazy8b | −10.25% | −10.16% | −0.21% | 77 failures on arithmetic |
+| 90 clean1 / final | −17.43% / −12.41% | −11.68% | −2.98% | 77 failures on arithmetic |
+| 91 head4c | −13.39% | −6.96% | +0.37% | Accepted 10k |
+| 92 lazy_delta2 | −10.09% | −8.53% | −0.21% | Accepted 10k |
+
+All four double-digit CPU retests rejected valid arithmetic declarations
+starting at `Function.Embedding.min_injective` (8,379). None of the
+eight versions saved 10% of instructions on its original sample.
+The largest instruction saving was 4.47% in 89. Even removing
+the counts attributed to libc memory copies, moves and fills in
+both arms left that result at 4.31%.
+
+#### Where the failures came from
+
+I replaced parts of 90's final build with their original implementations,
+one at a time. Reverting inference, core reduction or multi-step delta
+unfolding left the same 77 failures. Restoring ordinary full weak-head
+reduction made the arithmetic sample pass. Restoring all three reduction
+paths also passed it. Their 25k CPU savings fell to 5.40% and 6.43%.
+Current V5 saved 5.15% and 6.57% respectively in the same comparisons.
+
+The first repair passed 2,150 tests on each of the three Lean profiles,
+all 270 small replays, `cedar` and `con-leche`. It then rejected 7,303
+declarations on `cslib`. Independently, the first full Mathlib rotation
+retried on one thread, reported the first failure at `SSet.boundary._proof_1`
+(129,460) and exited 70 at declaration 423,860 with an index exception
+in `ReduceLazy` during projection. Both campaigns ended on these errors.
+No full timing result for this patch is valid.
+
+The second repair restored full and core weak-head reduction and
+ordinary delta unfolding. It kept lazy evaluation for closed Boolean
+comparisons. With eight workers it checked 397,608 declarations on
+`cslib` and 714,712 on Mathlib. Each run assumed four axioms and had
+zero failures. These were single correctness runs. This version still
+uses the original name index with the growth limit described above.
+
+| Guest instruction change from `2dda0b0` | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Search 90 with ordinary full weak-head reduction, excluded | −4.60% | −5.17% | −2.88% |
+| Search 90 with all three reduction paths restored | −5.93% | −6.73% | −4.77% |
+| Accepted V5 at `35902fb` | −6.40% | −11.03% | −7.66% |
+
+The second repair used 2,608,114,610, 9,557,097,287 and 2,893,417,802
+guest instructions. That is 0.50%, 4.83% and 3.13% more work than
+accepted V5. It did not advance to a complete replay.
+
+The current build already checks open lambda arguments directly and
+shares recursor domains. I separately tried avoiding local values for
+unused binders on top of `35902fb`. The domain checks stayed in place.
+
+| Additional change | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Skip unused local values in forall and telescope checking | +0.038% | +0.079% | +0.021% |
+| Extend that to matching declaration binders | +0.071% | +0.101% | +0.049% |
+| Extend both to lambda and let checking | +0.066% | +0.258% | +0.003% |
+
+#### Search 92's final build
+
+The initial test source had a missing helper. The revised test log
+ended without a verdict. I ran its saved patch separately on all
+three profiles. All three sampled test hosts were processing
+`Different_literal_tails_on_an_opaque_sum_are_unequal` with repeated
+calls through `LazyWhnfCore` and `ForceWhnfSlot`. The 25k guest run
+had reached about 4 GiB resident and one proof alone had used
+2,888,709 steps. I stopped these four diagnostic processes after
+identifying the regression. The completed checks accepted 10k
+and arithmetic. Against the round control, arithmetic used 2.76%
+fewer instructions and 10k used 4.19% fewer. The first-child binding
+idea from this search was independently recovered in `a2a581e`.
+
+### Neon and Fable in round 12
+
+I used the [rounds 10 and 11 scoring method](#opus-55-and-astra-in-rounds-10-and-11).
+For each original final patch, average the percentage of guest
+instructions saved against `2dda0b0` on 10k, 25k and arithmetic.
+Positive scores mean savings. Each team mean gives equal weight to
+each final patch that completed all three samples with matching
+verdicts and counts. The [standalone measurements](#independent-instruction-checks)
+precede the repairs and combinations. A score does not imply that
+the patch passed the subsequent sharing and full-library checks.
+
+| Team | Paired screens | Scored finals | Mean saving | Median saving | Improved all three |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fable 5.2 | 88 | 3/4 | +0.47% | −0.02% | 1/4 |
+| Neon | 67 | 2/4 | −1.76% | −1.76% | 0/4 |
+
+| Search | Team | Mean saving | What carried forward |
+| --- | --- | ---: | --- |
+| 96 | Fable | +1.66% | Direct checks for open lambda arguments and a narrower arrow matcher |
+| 95 | Fable | −0.02% | Measuring uses helped identify sharing costs |
+| 93 | Fable | −0.24% | Carrying closed comparisons across resets cost instructions on all samples |
+| 89 | Neon | −0.41% | Best single sample at +2.43% on 25k, lost sharing in the budget test |
+| 91 | Neon | −3.10% | Fewer allocations accompanied more instructions on all samples |
+| 90 | Neon | Unscored | 77 false rejections, recovered name indexing and earlier abstraction memoization separately |
+| 92 | Neon | Unscored | Incomplete 25k and test runs, first-child binding independently recovered |
+| 94 | Fable | Unscored | Conversion and retention diagnostics only |
+
+Fable won all six pairwise comparisons of scored finals. Its lead
+depended on 96, the only original final to save instructions on all
+three inputs. The sample is small, and the inputs overlap.
+
+After integration, the changes adapted from 96 in `89bc57c` saved
+1.85% on average against their immediate predecessor. The changes
+adapted from 90 in `35902fb` saved 1.50% by the same measure.
+These increments include integration work on different baselines.
+The first-child binding in `a2a581e` also appears in search 9 and
+the earlier V4 trials, so it receives no exclusive team credit.
+The combined round result includes independent work and older ideas.
