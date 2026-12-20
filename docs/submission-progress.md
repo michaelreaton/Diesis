@@ -9,6 +9,31 @@ Use `python3 scripts/arena-progress.py results.json` for that workload.
 The old submission cannot read format 3.2.0, so keep the paired 4.36.0
 comparisons below separate.
 
+## Round 14 · combined V5 result at `02d53a2`
+
+The [experiment log](experiment-log.md#round-14--v5-at-cac2cb0)
+records the controls and rejected combinations. Each row measures
+the combined build on one worker after warm-up. Percentages compare
+counts directly with the corresponding control.
+
+| Sample | Submitted `79909545` | Before round 14 | Combined | Round saving | Since submission |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4.36 Mathlib 10k | 5,227,273,535 | 2,505,867,716 | 2,365,247,576 | 5.61% | 54.75% |
+| 4.36 Mathlib 25k | 20,094,107,211 | 8,602,946,062 | 8,245,380,424 | 4.16% | 58.97% |
+| 4.36 arithmetic | 6,901,362,301 | 2,670,218,692 | 2,504,340,747 | 6.21% | 63.71% |
+| 4.38.0-rc1 Mathlib 25k | — | 9,572,819,939 | 9,233,828,646 | 3.54% | — |
+
+The three 4.36 percentage savings average 5.33% this round. The
+samples overlap and arithmetic is deliberately overrepresented.
+These are Cachegrind guest instructions. The full 4.38 hardware
+measurement above predates this change.
+
+The 4.36.0, 4.37.0, 4.37.1 and 4.38.0-rc1 suites passed with 2,080
+tests per default build and 2,380 per V5 build. The combined V5
+binaries matched all [465 recorded Arena inputs](arena-438/verdicts.tsv)
+by SHA-256, exit status and checker counts. Full Mathlib checked
+812,809 declarations and assumed four axioms with zero failures.
+
 ## Last paired measurement on 4.36.0
 
 The opt-in V5 kernel at `40b71b86` used **51.19% less CPU time**
