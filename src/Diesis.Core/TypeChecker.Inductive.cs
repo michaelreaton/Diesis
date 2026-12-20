@@ -126,9 +126,22 @@ public sealed partial class TypeChecker
     /// modulo weak head normal form; see <see cref="OpenIndicesAndSort"/>.
     /// </remarks>
     private (List<Binder> Binders, ExprId Body) OpenManifestTelescope(ExprId type, int max = int.MaxValue)
+#if DIESIS_V5
+        => OpenManifestTelescope(type, [], max);
+
+    /// <summary>
+    /// Opens the leading foralls of a type as written, whose loose bound variables beyond
+    /// them are <paramref name="outer"/>, innermost last.
+    /// </summary>
+    private (List<Binder> Binders, ExprId Body) OpenManifestTelescope(ExprId type, List<ExprId> outer, int max = int.MaxValue)
+    {
+        var binders = new List<Binder>();
+        var locals = new List<ExprId>(outer);
+#else
     {
         var binders = new List<Binder>();
         var locals = new List<ExprId>();
+#endif
         ExprId cur = type;
 
         // A substitution of fresh locals cannot expose a new forall. Open each
@@ -202,8 +215,10 @@ public sealed partial class TypeChecker
     /// types are written. An occurrence applied to more arguments than the parameters is
     /// searched inside, so that its indices are checked too; one applied to fewer is invalid.
     /// </remarks>
-    private void CheckUniformOccurrences(InductiveDecl[] members, int nParams, LevelId[] levels)
 #if DIESIS_V5
+    // With the family's set of names, a subterm that mentions none of them
+    // holds no occurrence, and the answer is shared with the other scans.
+    private void CheckUniformOccurrences(InductiveDecl[] members, int nParams, LevelId[] levels, Dictionary<int, int> mentions)
     {
         var declared = new HashSet<int>();
         foreach (InductiveDecl member in members) declared.Add(member.Name.Value);
@@ -219,7 +234,7 @@ public sealed partial class TypeChecker
             ulong key = walk.Pop();
             ExprId e = new((uint)key);
             int depth = (int)(key >> 32);
-            if (!walk.Add(key)) continue;
+            if (!walk.Add(key) || !OccursAny(mentions, e)) continue;
 
             switch (_a.Kind(e))
             {
@@ -261,6 +276,7 @@ public sealed partial class TypeChecker
         walk.End();
     }
 #else
+    private void CheckUniformOccurrences(InductiveDecl[] members, int nParams, LevelId[] levels)
     {
         var declared = new HashSet<int>();
         foreach (InductiveDecl member in members) declared.Add(member.Name.Value);
@@ -978,8 +994,16 @@ public sealed partial class TypeChecker
         {
             using InductiveAdmission admission = OpenAdmission();
             int firstAdmitted = _admitted.Count;
+#if DIESIS_V5
+            // One set of names for the scans of a single type, so that they share what
+            // they find out about which subterms mention it.
+            var single = new Dictionary<int, int> { [members[0].Name.Value] = 0 };
+            RecursorMeta[] result = members.Length == 1 && !HasNestedOccurrence(members[0], single)
+                ? [AddInductiveSingle(members[0], recursorNames[0], single)]
+#else
             RecursorMeta[] result = members.Length == 1 && !HasNestedOccurrence(members[0])
                 ? [AddInductiveSingle(members[0], recursorNames[0])]
+#endif
                 : AddInductiveFamilyCore(members, recursorNames, auxiliaryRecursorName);
 
             // A reserved name is admitted only as the built-in it is reserved for.
@@ -1027,7 +1051,11 @@ public sealed partial class TypeChecker
 
         var indLevels = new LevelId[levelParams.Length];
         for (int i = 0; i < indLevels.Length; i++) indLevels[i] = _lv.Param(levelParams[i]);
+#if DIESIS_V5
+        CheckUniformOccurrences(members, nParams, indLevels, declared);
+#else
         CheckUniformOccurrences(members, nParams, indLevels);
+#endif
 
         // One parameter telescope for the whole family, taken from the first member as
         // written. Every other type must begin with the same parameters up to definitional
@@ -1498,18 +1526,16 @@ public sealed partial class TypeChecker
     /// once. A term that does not mention the declared type has none inside it. An application
     /// is taken with its whole spine: a prefix of it has the same head and parameters.
     /// </remarks>
-    private bool HasNestedOccurrence(InductiveDecl decl)
+    private bool HasNestedOccurrence(InductiveDecl decl, Dictionary<int, int> declared)
     {
-        var declared = new Dictionary<int, int> { [decl.Name.Value] = 0 };
         TermWalk walk = (_walkB ??= new()).Begin();
-        TermWalk memo = (_walkC ??= new()).Begin();
         var args = new List<ExprId>();
         foreach (ConstructorDecl ctor in decl.Ctors) walk.Push(ctor.Type.Value);
 
         while (walk.Pending > 0)
         {
             ExprId e = new((uint)walk.Pop());
-            if (!walk.Add(e.Value) || !MentionsAny(declared, e, memo)) continue;
+            if (!walk.Add(e.Value) || !OccursAny(declared, e)) continue;
             if (_a.Kind(e) != ExprKind.App)
             {
                 PushChildren(walk, e);
@@ -1534,10 +1560,9 @@ public sealed partial class TypeChecker
                     && _a.ConstLevels(head).Length == meta.LevelParams.Length)
                 {
                     for (int i = 0; i < meta.NumParams; i++)
-                        if (MentionsAny(declared, args[i], memo))
+                        if (OccursAny(declared, args[i]))
                         {
                             walk.End();
-                            memo.End();
                             return true;
                         }
                 }
@@ -1548,7 +1573,6 @@ public sealed partial class TypeChecker
         }
 
         walk.End();
-        memo.End();
         return false;
     }
 
@@ -1675,9 +1699,9 @@ public sealed partial class TypeChecker
     }
 
     // The storage of the walks over a term that these checks make, taken again by each walk. A
-    // walk that runs inside another takes a different one: the leaf scans use A, the walks that
-    // call them B, and the memo of the nested-occurrence test is C.
-    private TermWalk? _walkA, _walkB, _walkC;
+    // walk that runs inside another takes a different one: the leaf scans use A and the walks
+    // that call them B. The mention memo of OccursAny has its own.
+    private TermWalk? _walkA, _walkB;
 #endif
 
     /// <summary>Pushes a term's children so that they are visited left to right.</summary>
@@ -1991,7 +2015,11 @@ public sealed partial class TypeChecker
             throw new InductiveException(InductiveErrorCode.MalformedRecord, "invalid inductive feature flags");
     }
 
+#if DIESIS_V5
+    private RecursorMeta AddInductiveSingle(InductiveDecl decl, NameId recursorName, Dictionary<int, int> members)
+#else
     private RecursorMeta AddInductiveSingle(InductiveDecl decl, NameId recursorName)
+#endif
     {
         ArgumentNullException.ThrowIfNull(decl);
         ResetFuel();
@@ -2012,7 +2040,11 @@ public sealed partial class TypeChecker
         var indLevels = new LevelId[decl.LevelParams.Length];
         for (int i = 0; i < decl.LevelParams.Length; i++)
             indLevels[i] = _lv.Param(decl.LevelParams[i]);
+#if DIESIS_V5
+        CheckUniformOccurrences([decl], nParams, indLevels, members);
+#else
         CheckUniformOccurrences([decl], nParams, indLevels);
+#endif
 
         // The type former must be a type: its parameters written out, then exactly the indices
         // it claims and a universe, each found after weak head normalisation.
@@ -2031,7 +2063,9 @@ public sealed partial class TypeChecker
 
         ExprId indConst = _a.Const(decl.Name, indLevels);
         bool indIsProp = _lv.IsZero(_lv.Normalize(indLevel, _levelStep));
+#if !DIESIS_V5
         var members = new Dictionary<int, int> { [decl.Name.Value] = 0 };
+#endif
         ExprId[] memberConstants = [indConst];
         uint[] memberIndexCounts = [decl.NumIndices];
 
@@ -2045,6 +2079,9 @@ public sealed partial class TypeChecker
         // array supplies exactly the parameters in scope at each domain.
         var parameters = new ExprId[nParams];
         for (int i = 0; i < nParams; i++) parameters[nParams - 1 - i] = paramBinders[i].FVar;
+#if DIESIS_V5
+        List<ExprId> parameterLocals = FVarsOf(paramBinders);
+#endif
 
 #if DIESIS_V5
         var ctorTypes = new ExprId[decl.Ctors.Length];
@@ -2083,8 +2120,14 @@ public sealed partial class TypeChecker
                 body = _a.BindingBody(body);
             }
 
+#if DIESIS_V5
+            // Open the fields with the parameters already in scope: one substitution
+            // per domain, the same terms as instantiating the parameters first.
+            (List<Binder> fields, ExprId conclusion) = OpenManifestTelescope(body, parameterLocals);
+#else
             body = Subst.Instantiate(_a, body, parameters);
             (List<Binder> fields, ExprId conclusion) = OpenManifestTelescope(body);
+#endif
             isRec |= MentionsDeclaredType(members, fields);
 #if DIESIS_V5
             // After a nontrivial parameter conversion, check each field
