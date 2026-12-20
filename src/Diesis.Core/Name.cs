@@ -40,18 +40,32 @@ public sealed class NameTable
         public readonly string? Str;   // null iff this is a numeric component
         public readonly long Num;
 
+#if DIESIS_V5
+        public readonly uint Hash;
+
+        public Entry(NameId prefix, string? str, long num, uint hash = 0)
+#else
         public Entry(NameId prefix, string? str, long num)
+#endif
         {
             Prefix = prefix;
             Str = str;
             Num = num;
+#if DIESIS_V5
+            Hash = hash;
+#endif
         }
     }
 
-    private readonly record struct Key(int Prefix, string? Str, long Num);
-
     private readonly List<Entry> _entries = new();
+#if DIESIS_V5
+    // A slot holds only a name id. Zero is the anonymous root, which is
+    // never inserted, so even a maximum-sized table has an empty slot.
+    private int[] _slots = new int[128];
+#else
+    private readonly record struct Key(int Prefix, string? Str, long Num);
     private readonly Dictionary<Key, NameId> _intern = new();
+#endif
 
     public NameTable()
     {
@@ -66,14 +80,22 @@ public sealed class NameTable
     {
         ArgumentNullException.ThrowIfNull(s);
         CheckId(prefix);
+#if DIESIS_V5
+        return Intern(prefix, s, 0);
+#else
         return Intern(new Key(prefix.Value, s, 0), new Entry(prefix, s, 0));
+#endif
     }
 
     /// <summary>Appends a numeric component: <c>prefix.n</c>.</summary>
     public NameId Num(NameId prefix, long n)
     {
         CheckId(prefix);
+#if DIESIS_V5
+        return Intern(prefix, null, n);
+#else
         return Intern(new Key(prefix.Value, null, n), new Entry(prefix, null, n));
+#endif
     }
 
     /// <summary>Builds a dotted name from string components, rooted at anonymous.</summary>
@@ -86,6 +108,50 @@ public sealed class NameTable
         return id;
     }
 
+#if DIESIS_V5
+    // Scale into the actual array length so the final growth can reach
+    // Array.MaxLength even when it is not a power of two.
+    private static int Bucket(uint hash, int length) => (int)(((ulong)hash * (uint)length) >> 32);
+
+    private NameId Intern(NameId prefix, string? str, long num)
+    {
+        uint seed = unchecked((uint)prefix.Value * 0x9E3779B1u);
+        uint hash = str is null
+            ? System.Numerics.BitOperations.Crc32C(seed, unchecked((ulong)num))
+            : System.Numerics.BitOperations.Crc32C(seed, unchecked((uint)str.GetHashCode(StringComparison.Ordinal)));
+        int[] slots = _slots;
+        int bucket = Bucket(hash, slots.Length);
+        while (slots[bucket] != 0)
+        {
+            int id = slots[bucket];
+            Entry e = _entries[id];
+            if (e.Hash == hash && e.Prefix == prefix && e.Num == num && e.Str == str)
+                return new NameId(id);
+            if (++bucket == slots.Length) bucket = 0;
+        }
+
+        int fresh = _entries.Count;
+        _entries.Add(new Entry(prefix, str, num, hash));
+        slots[bucket] = fresh;
+        if (fresh >= slots.Length / 2 && slots.Length < Array.MaxLength)
+            GrowIndex();
+        return new NameId(fresh);
+    }
+
+    private void GrowIndex()
+    {
+        int length = (int)Math.Min(Array.MaxLength, 2L * _slots.Length);
+        var next = new int[length];
+        for (int id = 1; id < _entries.Count; id++)
+        {
+            int bucket = Bucket(_entries[id].Hash, length);
+            while (next[bucket] != 0)
+                if (++bucket == length) bucket = 0;
+            next[bucket] = id;
+        }
+        _slots = next;
+    }
+#else
     private NameId Intern(Key key, Entry entry)
     {
         if (_intern.TryGetValue(key, out NameId existing))
@@ -96,6 +162,7 @@ public sealed class NameTable
         _intern.Add(key, id);
         return id;
     }
+#endif
 
     /// <summary>
     /// The last component of a name and the name it extends: a string component in

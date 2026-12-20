@@ -504,7 +504,11 @@ public static class Subst
             c,
             e,
             new Abstractor(fvarIds, minFVar, c),
+#if DIESIS_V5
+            memoizeAfterVisits: fvarIds.Length >= 2 ? 32 : AdaptiveMemoVisitThreshold);
+#else
             memoizeAfterVisits: AdaptiveMemoVisitThreshold);
+#endif
         c.StepsAbstract += c.TraverseSteps - before;
         c.AbstractMemoHits += c.TraverseMemoHits - memoBefore;
         return r;
