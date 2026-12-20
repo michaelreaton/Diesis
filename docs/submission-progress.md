@@ -9,6 +9,21 @@ Use `python3 scripts/arena-progress.py results.json` for that workload.
 The old submission cannot read format 3.2.0, so keep the paired 4.36.0
 comparisons below separate.
 
+## Round 14 · final V5 result at `096d246`
+
+Keeping the two inductive traversal improvements from [search 110](experiment-log.md#search-110--generated-recursors)
+saved another 0.58%, 0.26%, 0.40% and 0.30% respectively over
+`02d53a2`. All four profiles passed 2,384 V5 and 2,084 default
+tests each. The three historical samples averaged 5.72% fewer guest
+instructions this round.
+
+| Sample | Warm guest instructions | Round saving | Since submission |
+| --- | ---: | ---: | ---: |
+| 4.36 Mathlib 10k | 2,351,553,037 | 6.16% | 55.01% |
+| 4.36 Mathlib 25k | 8,224,050,421 | 4.40% | 59.07% |
+| 4.36 arithmetic | 2,494,444,069 | 6.58% | 63.86% |
+| 4.38.0-rc1 Mathlib 25k | 9,205,692,091 | 3.84% | — |
+
 ## Round 14 · combined V5 result at `02d53a2`
 
 The [experiment log](experiment-log.md#round-14--v5-at-cac2cb0)

@@ -4223,3 +4223,58 @@ instructions at 25k but added 37,805,985 at 10k, 5,944,273 on arithmetic
 and 3,396,161 on the holdout. All counts and verdicts still matched.
 Keep the preceding combination. Less repeated work can still cost
 more overall when it changes which buffers grow.
+
+### Search 110 · generated recursors
+
+The ledger adds 42 paired native screens. The two incomplete diagnostic
+builds failed with CS0103 and CS0162. Timing probes attributed 8–10%
+of the warm 25k pass to inductive admission. Checking the type of the
+generated recursor took 37–54 ms in the original and 15–18 ms when
+the checker reused previously checked binder types. The candidate also
+shared the family occurrence memo and opened fields directly against
+parameter locals. Its whole-pass warm CPU median changed by +0.106%,
+close to the +0.101% calibration result. Fuel fell by 847.
+
+The candidate passed 2,245 tests on each endpoint profile. Three
+injected errors together failed 14 new cases. An additional test
+exposed a different gap. In the generated recursor for `Pair α`,
+replace the result sort of the motive with `α` or `Pair α`. Either
+replacement is a type. Applying that motive now gives data where a
+type is required. The nested telescope check validated the replacement
+but kept the original motive local when checking the later domains.
+All four corruptions (two replacements in two engine configurations)
+passed admission unexpectedly. This used a test hook to simulate faulty
+generation. It does not establish a way to produce that error from an
+export. The ledger flags variants with that unchecked nested call.
+
+The repair compares the whole instantiated domain with the type of the
+local before reusing it. On mismatch the complete ordinary check decides.
+A second comparison kept only the shared occurrence scan and direct
+opening of fields, leaving generated type checking untouched.
+
+| Guest instruction change from cac2cb0 | 10k | 25k | Arithmetic | Mean | 4.38 holdout |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original 110 alone, failed the new tests | −0.555% | −0.361% | +0.468% | −0.149% | −0.583% |
+| Add original 110 to 02d53a2, same defect | −6.117% | −4.488% | −5.484% | −5.363% | −4.018% |
+| Add repaired 110 | −5.939% | −4.400% | −5.356% | −5.232% | −3.961% |
+| Add only shared scans and field opening | −6.158% | −4.404% | −6.583% | −5.715% | −3.835% |
+
+The repaired version passed 2,406 V5 and 2,084 default tests on each
+profile. It cost 22.86 million instructions on arithmetic relative to
+`02d53a2`. The smaller variant improved all four measurements relative
+to that build and preserved the existing recursor type check. Its
+4.38 count was 9,205,692,091. The 25k, arithmetic and 4.38 runs spent
+156, 48 and 4 more fuel units respectively. Each saved instructions.
+The first attempt to extract the shorter test patch had an incorrect
+line count and stopped before building. The final tests cover a
+dependent constructor and a bad occurrence in a mutual family.
+
+### Round 14 result
+
+Two of eight entries cleared the 1% challenge on their own. Search
+112 saved 2.364% by recognizing more export records and 111 saved
+1.583% by moving exceptional paths out of hot code and improving
+inlining. The combined version includes those two, 107, 108, the
+smaller part of 110 and the parent experiments. All other trials
+remain in the ledger or the notes above. See the [direct comparison
+with the submission](submission-progress.md).
