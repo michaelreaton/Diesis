@@ -64,12 +64,57 @@ internal sealed partial class ValueChecker
     private byte _readableState;
     private CheckCancellation? _cancellation;
     private IResourceBudget? _resourceBudget;
+#if DIESIS_V5
+    // Every step counts once in _fuelBurned. The allowance and the early
+    // deadline are both bounds on that one counter, so an ordinary step
+    // compares it with the nearer of the two. The remaining allowance is
+    // derived from the count at the last assignment. Assigning either bound
+    // refreshes the limit. A resource budget wants every step reported, so
+    // the limit is then below every count. Assign the budget before the fuel.
+    private long _fuelGranted;
+    private long _fuelGrantedAt;
+    private long _deadline = long.MaxValue;
+    private long _burnLimit;
+
+    private long _fuel
+    {
+        get => _fuelGranted - (_fuelBurned - _fuelGrantedAt);
+        set
+        {
+            _fuelGranted = value;
+            _fuelGrantedAt = _fuelBurned;
+            RefreshBurnLimit();
+        }
+    }
+
+    private long _earlyDeadline
+    {
+        get => _deadline;
+        set
+        {
+            _deadline = value;
+            RefreshBurnLimit();
+        }
+    }
+
+    private void RefreshBurnLimit()
+    {
+        // The last count the allowance covers. It never passes long.MaxValue.
+        long covered = _fuelGranted > long.MaxValue - _fuelGrantedAt
+            ? long.MaxValue
+            : _fuelGrantedAt + _fuelGranted;
+        _burnLimit = _resourceBudget is not null ? long.MinValue : Math.Min(covered, _deadline);
+    }
+#else
     private long _fuel;
+#endif
     private long _fuelBurned;
     private long _traverseSteps;
     private long _maxTraverseSteps = TypeChecker.NoLimit;
     private long _earlyStepsSpent;
+#if !DIESIS_V5
     private long _earlyDeadline = long.MaxValue;
+#endif
     private bool _eagerReduce;
     private bool _proofArgumentsMasked;
     private uint _depth;
@@ -603,6 +648,9 @@ internal sealed partial class ValueChecker
     private void PrepareSession(
         int order, int visibleBelow, uint builtinsMask, NatOps? nat, StringOps? str, NameId natName, NameId stringName)
     {
+#if DIESIS_V5
+        _stackFloor = nuint.MaxValue;
+#endif
         long withdrawals = _env.Withdrawals;
         if (withdrawals != _lastWithdrawals)
         {
@@ -667,7 +715,7 @@ internal sealed partial class ValueChecker
     private void Burn()
     {
 #if DIESIS_V5
-        if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) ThrowStackLimit();
+        CheckStack();
 #else
         if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
         {
@@ -678,13 +726,12 @@ internal sealed partial class ValueChecker
         }
 
 #endif
+#if DIESIS_V5
+        if (++_fuelBurned > _burnLimit) BurnAtLimit();
+        if (_cancellation is { Requested: true }) ThrowCancelled();
+#else
         _fuelBurned++;
         _resourceBudget?.Check("type-check", _fuelBurned);
-#if DIESIS_V5
-        if (--_fuel < 0) ThrowFuelLimit();
-        if (_cancellation is { Requested: true }) ThrowCancelled();
-        if (_fuelBurned > _earlyDeadline) AbandonEarly();
-#else
         if (--_fuel < 0)
             throw new BudgetExceededException("The type checker reached the step ceiling set for this run.");
 
@@ -700,6 +747,46 @@ internal sealed partial class ValueChecker
     }
 
 #if DIESIS_V5
+    // Each entry into the checker resets the watermark. On a descending
+    // stack, a successful probe covers the same depth or a shallower one.
+    // Keep the marker and runtime call in one fixed frame, independent
+    // of caller locals, dynamic stack allocations and tier changes.
+    private nuint _stackFloor = nuint.MaxValue;
+
+    internal long StackChecksWithRuntime { get; private set; }
+
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private void CheckStack()
+    {
+        byte marker = 0;
+        nuint here = (nuint)Unsafe.ByteOffset(ref Unsafe.NullRef<byte>(), ref marker);
+        if (here >= _stackFloor) return;
+        StackChecksWithRuntime++;
+        if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) ThrowStackLimit();
+        _stackFloor = here;
+    }
+
+    // The step just counted passed the nearer bound, or a resource budget
+    // is watching. Make every check of an ordinary step, in its order.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void BurnAtLimit()
+    {
+        try
+        {
+            _resourceBudget?.Check("type-check", _fuelBurned);
+        }
+        catch
+        {
+            // A budget failure counts the attempted step but precedes
+            // the charge against the caller's remaining allowance.
+            _fuelGrantedAt++;
+            throw;
+        }
+        if (_fuel < 0) ThrowFuelLimit();
+        if (_cancellation is { Requested: true }) ThrowCancelled();
+        if (_fuelBurned > _deadline) AbandonEarly();
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ThrowStackLimit()
     {
@@ -751,8 +838,23 @@ internal sealed partial class ValueChecker
             $"Constant #{name.Value} is registered and has not been checked, and a check was about to read it.");
 #endif
 
+#if DIESIS_V5
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ConstantInfo RequireConstant(NameId name)
+    {
+        ConstantInfo? found = FindConstant(name);
+        if (found is null) ThrowUnknownConstant(name);
+        return found;
+    }
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowUnknownConstant(NameId name)
+        => throw new TypeCheckException($"Unknown constant #{name.Value}.");
+#else
     private ConstantInfo RequireConstant(NameId name)
         => FindConstant(name) ?? throw new TypeCheckException($"Unknown constant #{name.Value}.");
+#endif
 
     internal ValueStore StoreForTesting => _store;
 
@@ -839,12 +941,23 @@ internal sealed partial class ValueChecker
         return id;
     }
 
+#if DIESIS_V5
+    // A cached judgment usually has no universe parameters or was found
+    // under the current declaration's own set. Compare names only otherwise.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool UParamSetIsSubset(uint subSetId, uint superSetId)
+        => subSetId == 0 || subSetId == superSetId || (superSetId != 0 && NamesAreSubset(subSetId, superSetId));
+
+    private bool NamesAreSubset(uint subSetId, uint superSetId)
+    {
+#else
     private bool UParamSetIsSubset(uint subSetId, uint superSetId)
     {
         if (subSetId == 0) return true;
         if (subSetId == superSetId) return true;
         if (superSetId == 0) return false;
 
+#endif
         NameId[] sub = _uparamSets[(int)subSetId];
         NameId[] sup = _uparamSets[(int)superSetId];
         if (sub.Length > sup.Length) return false;

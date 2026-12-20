@@ -1124,6 +1124,7 @@ internal sealed partial class ValueStore
     }
 
     // The caller has already established that the head is flat.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal uint InternApp1(uint headValId, uint arg0)
     {
         var key = new SpineHash(headValId, 1);
@@ -1200,6 +1201,7 @@ internal sealed partial class ValueStore
     }
 
     // The caller has already established that the head is flat.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal uint InternApp2(uint headValId, uint arg0, uint arg1)
     {
         var key = new SpineHash(headValId, 2);
@@ -1323,6 +1325,7 @@ internal sealed partial class ValueStore
 
     // The head must be flat and the hash must include every argument
     // in order. No slot or node references survive operand evaluation.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal uint InternSpine(uint headValId, ReadOnlySpan<uint> args, SpineHash key)
     {
         uint hash = key.Finish();

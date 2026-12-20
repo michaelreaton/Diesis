@@ -38,6 +38,9 @@ internal sealed partial class ValueChecker
         NameId stringName,
         long currentFuel)
     {
+#if DIESIS_V5
+        _stackFloor = nuint.MaxValue;
+#endif
         long withdrawals = _env.Withdrawals;
         if (withdrawals != _lastWithdrawals)
         {

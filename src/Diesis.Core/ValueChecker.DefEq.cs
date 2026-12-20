@@ -315,6 +315,67 @@ internal sealed partial class ValueChecker
         return Verdict.Unknown;
     }
 
+#if DIESIS_V5
+    // Match application bodies under their own environments. At most one
+    // argument needs descent. Other operands must read identical values
+    // from the same syntax or from two variable positions.
+    private bool SameBody(ExprId left, uint lEnv, ExprId right, uint rEnv)
+    {
+        while (true)
+        {
+            ExprId nextLeft = default, nextRight = default;
+            bool pending = false;
+            while (true)
+            {
+                CountTraverse();
+                ref readonly Node a = ref _a[left];
+                ref readonly Node b = ref _a[right];
+                if (left == right)
+                {
+                    if (a.LooseBVars != 0 && !EnvsAgreeOnExprSupport(left, lEnv, rEnv)) return false;
+                    break;
+                }
+                if (a.Tag != b.Tag) return false;
+                if (a.Tag == ExprKind.BVar)
+                {
+                    if (!_store.TryEnvLookup(lEnv, a.A, out uint x) || x == ValueStore.DummyVal
+                        || !_store.TryEnvLookup(rEnv, b.A, out uint y) || x != y) return false;
+                    break;
+                }
+                if (a.Tag != ExprKind.App) return false;
+                ExprId arg = new(a.B);
+                ref readonly Node child = ref _a[arg];
+                if (a.B == b.B)
+                {
+                    if (child.LooseBVars != 0 && !EnvsAgreeOnExprSupport(arg, lEnv, rEnv)) return false;
+                }
+                else
+                {
+                    ref readonly Node other = ref _a[new ExprId(b.B)];
+                    if (child.Tag != other.Tag) return false;
+                    if (child.Tag == ExprKind.BVar)
+                    {
+                        if (!_store.TryEnvLookup(lEnv, child.A, out uint x) || x == ValueStore.DummyVal
+                            || !_store.TryEnvLookup(rEnv, other.A, out uint y) || x != y) return false;
+                    }
+                    else
+                    {
+                        if (pending || child.Tag != ExprKind.App) return false;
+                        nextLeft = arg;
+                        nextRight = new ExprId(b.B);
+                        pending = true;
+                    }
+                }
+                left = new ExprId(a.A);
+                right = new ExprId(b.A);
+            }
+            if (!pending) return true;
+            left = nextLeft;
+            right = nextRight;
+        }
+    }
+
+#endif
     private bool IsDefEqLam(uint t, uint s)
     {
         uint savedDepth = _depth;
@@ -388,6 +449,11 @@ internal sealed partial class ValueChecker
                     sExpr = sBody;
                 }
 
+#if DIESIS_V5
+                if (tExpr != sExpr && tSub == sSub
+                    && SameBody(tExpr, tEnv, sExpr, sEnv))
+                    return true;
+#endif
                 t = Eval(tExpr, tEnv, tSub);
                 s = Eval(sExpr, sEnv, sSub);
                 if (t == s) return true;
@@ -769,13 +835,21 @@ internal sealed partial class ValueChecker
                 if (TryReduceNatOp(sn, out uint sv)) return Decided(IsDefEq(tn, sv));
             }
 
+#if DIESIS_V5
+            Verdict step = LazyDeltaReductionStep(ref tn, ref sn, out bool stuck, offsets: true);
+#else
             Verdict step = LazyDeltaReductionStep(ref tn, ref sn, out bool stuck);
+#endif
             if (step != Verdict.Unknown) return step;
             if (stuck) return Verdict.Unknown;
         }
     }
 
+#if DIESIS_V5
+    private Verdict LazyDeltaReductionStep(ref uint tn, ref uint sn, out bool stuck, bool offsets = false)
+#else
     private Verdict LazyDeltaReductionStep(ref uint tn, ref uint sn, out bool stuck)
+#endif
     {
         stuck = false;
         ConstantInfo? dt = DeltaTarget(tn);
@@ -789,12 +863,22 @@ internal sealed partial class ValueChecker
 
         if (dt is not null && ds is null)
         {
+#if DIESIS_V5
+            if (offsets && _nat is not null && dt.Name == _nat.Add && !_nat.Add.IsAnonymous
+                && TryNatPredecessorVal(sn, out uint sp) && TryAddOne(tn, out uint term))
+                return Decided(IsDefEq(term, sp));
+#endif
             if (TryUnfoldProjApp(sn, out uint sNew)) sn = sNew;
             else if (!_store.IsOpen(tn) && IsIrreducibleWhnf(sn)) tn = Whnf(tn);
             else tn = UnfoldAndCheapWhnf(tn, dt!);
         }
         else if (dt is null && ds is not null)
         {
+#if DIESIS_V5
+            if (offsets && _nat is not null && ds.Name == _nat.Add && !_nat.Add.IsAnonymous
+                && TryNatPredecessorVal(tn, out uint tp) && TryAddOne(sn, out uint term))
+                return Decided(IsDefEq(tp, term));
+#endif
             if (TryUnfoldProjApp(tn, out uint tNew)) tn = tNew;
             else if (!_store.IsOpen(sn) && IsIrreducibleWhnf(tn)) sn = Whnf(sn);
             else sn = UnfoldAndCheapWhnf(sn, ds!);
@@ -974,6 +1058,21 @@ internal sealed partial class ValueChecker
             return Decided(IsDefEq(tp, sp));
         return Verdict.Unknown;
     }
+
+#if DIESIS_V5
+    // Delta selected the admitted Nat.add. Its successor and zero rules
+    // give Nat.add x 1 = Nat.succ x without constructing a smaller sum.
+    private bool TryAddOne(uint val, out uint term)
+    {
+        term = 0;
+        ref readonly ValNode n = ref _store.Nodes[val];
+        if (n.Kind != ValKind.NeuApp || n.C != 2) return false;
+        term = _store.SpinePool[n.B];
+        uint rhs = Whnf(_store.SpinePool[n.B + 1]);
+        ref readonly ValNode value = ref _store.Nodes[rhs];
+        return value.Kind == ValKind.LitNatSmall && value.A == 1 && value.B == 0;
+    }
+#endif
 
     // ---- lazy delta projection -------------------------------------------
 
@@ -1227,6 +1326,32 @@ internal sealed partial class ValueChecker
                 return false;
             }
 
+#if DIESIS_V5
+            // The other machine counts both numbers itself. Hand it the
+            // remaining allowance and take back what it leaves, even when
+            // it stops on a ceiling.
+            long fuel = _fuel;
+            bool absentRead, earlyAbandoned;
+            try
+            {
+                matches = _owner.TryWhnfClosedIsConst(
+                    expr,
+                    targetConst,
+                    _visibleBelow,
+                    ref fuel,
+                    ref _fuelBurned,
+                    ref _traverseSteps,
+                    _earlyDeadline,
+                    ref _earlyStepsSpent,
+                    _eagerReduce,
+                    out absentRead,
+                    out earlyAbandoned);
+            }
+            finally
+            {
+                _fuel = fuel;
+            }
+#else
             matches = _owner.TryWhnfClosedIsConst(
                 expr,
                 targetConst,
@@ -1239,6 +1364,7 @@ internal sealed partial class ValueChecker
                 _eagerReduce,
                 out bool absentRead,
                 out bool earlyAbandoned);
+#endif
             if (absentRead) _absentRead = true;
             if (earlyAbandoned) throw EarlyAbandoned.Instance;
             if (_traverseSteps > _maxTraverseSteps) ThrowTraverseCeiling();

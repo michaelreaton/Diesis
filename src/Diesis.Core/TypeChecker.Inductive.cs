@@ -203,6 +203,64 @@ public sealed partial class TypeChecker
     /// searched inside, so that its indices are checked too; one applied to fewer is invalid.
     /// </remarks>
     private void CheckUniformOccurrences(InductiveDecl[] members, int nParams, LevelId[] levels)
+#if DIESIS_V5
+    {
+        var declared = new HashSet<int>();
+        foreach (InductiveDecl member in members) declared.Add(member.Name.Value);
+
+        // A key is a term and the binder depth it is met at, the depth above its identity.
+        TermWalk walk = (_walkB ??= new()).Begin();
+        foreach (InductiveDecl member in members)
+            foreach (ConstructorDecl ctor in member.Ctors)
+                walk.Push(ctor.Type.Value);
+
+        while (walk.Pending > 0)
+        {
+            ulong key = walk.Pop();
+            ExprId e = new((uint)key);
+            int depth = (int)(key >> 32);
+            if (!walk.Add(key)) continue;
+
+            switch (_a.Kind(e))
+            {
+                case ExprKind.Const:
+                case ExprKind.App:
+                    ExprId head = SpineHead(e, out int argCount);
+                    if (_a.Kind(head) == ExprKind.Const && declared.Contains(_a.ConstName(head).Value)
+                        && argCount <= nParams)
+                    {
+                        if (!IsUniformOccurrence(e, head, argCount, nParams, depth, levels))
+                            throw new InductiveException(InductiveErrorCode.NonUniformOccurrence,
+                                "a type being declared occurs in a constructor without being applied to " +
+                                "the declaration's parameters and universe parameters");
+                        continue;
+                    }
+
+                    if (_a.Kind(e) == ExprKind.App)
+                    {
+                        walk.Push(((ulong)(uint)depth << 32) | _a.AppArg(e).Value);
+                        walk.Push(((ulong)(uint)depth << 32) | _a.AppFn(e).Value);
+                    }
+                    break;
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    walk.Push(((ulong)(uint)(depth + 1) << 32) | _a.BindingBody(e).Value);
+                    walk.Push(((ulong)(uint)depth << 32) | _a.BindingDomain(e).Value);
+                    break;
+                case ExprKind.LetE:
+                    walk.Push(((ulong)(uint)(depth + 1) << 32) | _a.LetBody(e).Value);
+                    walk.Push(((ulong)(uint)depth << 32) | _a.LetValue(e).Value);
+                    walk.Push(((ulong)(uint)depth << 32) | _a.LetType(e).Value);
+                    break;
+                case ExprKind.Proj:
+                    walk.Push(((ulong)(uint)depth << 32) | _a.ProjExpr(e).Value);
+                    break;
+            }
+        }
+
+        walk.End();
+    }
+#else
     {
         var declared = new HashSet<int>();
         foreach (InductiveDecl member in members) declared.Add(member.Name.Value);
@@ -255,6 +313,7 @@ public sealed partial class TypeChecker
             }
         }
     }
+#endif
 
     /// <summary>
     /// Whether <paramref name="e"/> is a declared type applied to exactly the declaration's
@@ -655,6 +714,44 @@ public sealed partial class TypeChecker
 
     /// <summary>True when a constant occurs anywhere in a term.</summary>
     private bool Occurs(NameId name, ExprId root)
+#if DIESIS_V5
+    {
+        TermWalk walk = (_walkA ??= new()).Begin();
+        walk.Push(root.Value);
+        while (walk.Pending > 0)
+        {
+            ExprId e = new((uint)walk.Pop());
+            if (!walk.Add(e.Value)) continue;
+
+            switch (_a.Kind(e))
+            {
+                case ExprKind.Const:
+                    if (_a.ConstName(e) == name) { walk.End(); return true; }
+                    break;
+                case ExprKind.App:
+                    walk.Push(_a.AppFn(e).Value);
+                    walk.Push(_a.AppArg(e).Value);
+                    break;
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    walk.Push(_a.BindingDomain(e).Value);
+                    walk.Push(_a.BindingBody(e).Value);
+                    break;
+                case ExprKind.LetE:
+                    walk.Push(_a.LetType(e).Value);
+                    walk.Push(_a.LetValue(e).Value);
+                    walk.Push(_a.LetBody(e).Value);
+                    break;
+                case ExprKind.Proj:
+                    walk.Push(_a.ProjExpr(e).Value);
+                    break;
+            }
+        }
+
+        walk.End();
+        return false;
+    }
+#else
     {
         var seen = new HashSet<uint>();
         var stack = new Stack<ExprId>();
@@ -692,6 +789,7 @@ public sealed partial class TypeChecker
 
         return false;
     }
+#endif
 
     // ---- admission -------------------------------------------------------
 
@@ -1380,26 +1478,18 @@ public sealed partial class TypeChecker
     private bool HasNestedOccurrence(InductiveDecl decl)
     {
         var declared = new Dictionary<int, int> { [decl.Name.Value] = 0 };
-        var mentions = new Dictionary<uint, bool>();
-        var seen = new HashSet<uint>();
-        var stack = new Stack<ExprId>();
+        TermWalk walk = (_walkB ??= new()).Begin();
+        TermWalk memo = (_walkC ??= new()).Begin();
         var args = new List<ExprId>();
-#if DIESIS_V5
-        var pending = new Stack<(ExprId Term, bool Expanded)>();
-#endif
-        foreach (ConstructorDecl ctor in decl.Ctors) stack.Push(ctor.Type);
+        foreach (ConstructorDecl ctor in decl.Ctors) walk.Push(ctor.Type.Value);
 
-        while (stack.Count > 0)
+        while (walk.Pending > 0)
         {
-            ExprId e = stack.Pop();
-#if DIESIS_V5
-            if (!seen.Add(e.Value) || !MentionsAny(declared, e, mentions, pending)) continue;
-#else
-            if (!seen.Add(e.Value) || !MentionsAny(declared, e, mentions)) continue;
-#endif
+            ExprId e = new((uint)walk.Pop());
+            if (!walk.Add(e.Value) || !MentionsAny(declared, e, memo)) continue;
             if (_a.Kind(e) != ExprKind.App)
             {
-                PushChildren(stack, e);
+                PushChildren(walk, e);
                 continue;
             }
 
@@ -1421,91 +1511,98 @@ public sealed partial class TypeChecker
                     && _a.ConstLevels(head).Length == meta.LevelParams.Length)
                 {
                     for (int i = 0; i < meta.NumParams; i++)
-#if DIESIS_V5
-                        if (MentionsAny(declared, args[i], mentions, pending)) return true;
-#else
-                        if (MentionsAny(declared, args[i], mentions)) return true;
-#endif
+                        if (MentionsAny(declared, args[i], memo))
+                        {
+                            walk.End();
+                            memo.End();
+                            return true;
+                        }
                 }
             }
 
-            for (int i = args.Count - 1; i >= 0; i--) stack.Push(args[i]);
-            stack.Push(head);
+            for (int i = args.Count - 1; i >= 0; i--) walk.Push(args[i].Value);
+            walk.Push(head.Value);
         }
 
+        walk.End();
+        memo.End();
         return false;
     }
 
-#if DIESIS_V5
     /// <summary>
     /// What <see cref="OccursAny"/> answers, remembered for every subterm it visits. The
-    /// caller's work stack is empty on entry and again on return.
+    /// pending list of <paramref name="memo"/> is empty on entry and again on return.
     /// </summary>
-    private bool MentionsAny(
-        Dictionary<int, int> members, ExprId root, Dictionary<uint, bool> memo, Stack<(ExprId Term, bool Expanded)> stack)
+    private bool MentionsAny(Dictionary<int, int> members, ExprId root, TermWalk memo)
     {
-        if (memo.TryGetValue(root.Value, out bool known)) return known;
-#else
-    /// <summary>What <see cref="OccursAny"/> answers, remembered for every subterm it visits.</summary>
-    private bool MentionsAny(Dictionary<int, int> members, ExprId root, Dictionary<uint, bool> memo)
-    {
-        if (memo.TryGetValue(root.Value, out bool known)) return known;
-        var stack = new Stack<(ExprId Term, bool Expanded)>();
-#endif
-        stack.Push((root, false));
-        while (stack.Count > 0)
+        if (memo.TryGet(root.Value, out bool known)) return known;
+
+        // A key is a term, and the top bit says that its children have been looked at.
+        const ulong Expanded = 1UL << 63;
+        memo.Push(root.Value);
+        while (memo.Pending > 0)
         {
-            (ExprId e, bool expanded) = stack.Pop();
-            if (!expanded && memo.ContainsKey(e.Value)) continue;
+            ulong key = memo.Pop();
+            bool expanded = (key & Expanded) != 0;
+            ExprId e = new((uint)key);
+            if (!expanded && memo.TryGet(e.Value, out _)) continue;
             switch (_a.Kind(e))
             {
                 case ExprKind.Const:
-                    memo[e.Value] = members.ContainsKey(_a.ConstName(e).Value);
+                    memo.Set(e.Value, members.ContainsKey(_a.ConstName(e).Value));
                     break;
                 case ExprKind.App:
-                    if (expanded) memo[e.Value] = memo[_a.AppFn(e).Value] || memo[_a.AppArg(e).Value];
+                    if (expanded) memo.Set(e.Value, Known(memo, _a.AppFn(e)) || Known(memo, _a.AppArg(e)));
                     else
                     {
-                        stack.Push((e, true));
-                        stack.Push((_a.AppFn(e), false));
-                        stack.Push((_a.AppArg(e), false));
+                        memo.Push(e.Value | Expanded);
+                        memo.Push(_a.AppFn(e).Value);
+                        memo.Push(_a.AppArg(e).Value);
                     }
                     break;
                 case ExprKind.Lam:
                 case ExprKind.ForallE:
-                    if (expanded) memo[e.Value] = memo[_a.BindingDomain(e).Value] || memo[_a.BindingBody(e).Value];
+                    if (expanded) memo.Set(e.Value, Known(memo, _a.BindingDomain(e)) || Known(memo, _a.BindingBody(e)));
                     else
                     {
-                        stack.Push((e, true));
-                        stack.Push((_a.BindingDomain(e), false));
-                        stack.Push((_a.BindingBody(e), false));
+                        memo.Push(e.Value | Expanded);
+                        memo.Push(_a.BindingDomain(e).Value);
+                        memo.Push(_a.BindingBody(e).Value);
                     }
                     break;
                 case ExprKind.LetE:
                     if (expanded)
-                        memo[e.Value] = memo[_a.LetType(e).Value] || memo[_a.LetValue(e).Value] || memo[_a.LetBody(e).Value];
+                        memo.Set(e.Value, Known(memo, _a.LetType(e)) || Known(memo, _a.LetValue(e)) || Known(memo, _a.LetBody(e)));
                     else
                     {
-                        stack.Push((e, true));
-                        stack.Push((_a.LetType(e), false));
-                        stack.Push((_a.LetValue(e), false));
-                        stack.Push((_a.LetBody(e), false));
+                        memo.Push(e.Value | Expanded);
+                        memo.Push(_a.LetType(e).Value);
+                        memo.Push(_a.LetValue(e).Value);
+                        memo.Push(_a.LetBody(e).Value);
                     }
                     break;
                 case ExprKind.Proj:
-                    if (expanded) memo[e.Value] = memo[_a.ProjExpr(e).Value];
+                    if (expanded) memo.Set(e.Value, Known(memo, _a.ProjExpr(e)));
                     else
                     {
-                        stack.Push((e, true));
-                        stack.Push((_a.ProjExpr(e), false));
+                        memo.Push(e.Value | Expanded);
+                        memo.Push(_a.ProjExpr(e).Value);
                     }
                     break;
                 default:
-                    memo[e.Value] = false;
+                    memo.Set(e.Value, false);
                     break;
             }
         }
-        return memo[root.Value];
+
+        return Known(memo, root);
+    }
+
+    /// <summary>The answer already remembered for a subterm that was visited.</summary>
+    private static bool Known(TermWalk memo, ExprId e)
+    {
+        if (!memo.TryGet(e.Value, out bool bit)) throw new InvalidOperationException("A subterm was left unvisited.");
+        return bit;
     }
 #else
     /// <summary>Whether any constructor of a declared type mentions it inside another inductive.</summary>
@@ -1526,6 +1623,38 @@ public sealed partial class TypeChecker
 
         return false;
     }
+#endif
+
+#if DIESIS_V5
+    /// <summary>Pushes a term's children so that they are visited left to right.</summary>
+    private void PushChildren(TermWalk walk, ExprId e)
+    {
+        switch (_a.Kind(e))
+        {
+            case ExprKind.App:
+                walk.Push(_a.AppArg(e).Value);
+                walk.Push(_a.AppFn(e).Value);
+                break;
+            case ExprKind.Lam:
+            case ExprKind.ForallE:
+                walk.Push(_a.BindingBody(e).Value);
+                walk.Push(_a.BindingDomain(e).Value);
+                break;
+            case ExprKind.LetE:
+                walk.Push(_a.LetBody(e).Value);
+                walk.Push(_a.LetValue(e).Value);
+                walk.Push(_a.LetType(e).Value);
+                break;
+            case ExprKind.Proj:
+                walk.Push(_a.ProjExpr(e).Value);
+                break;
+        }
+    }
+
+    // The storage of the walks over a term that these checks make, taken again by each walk. A
+    // walk that runs inside another takes a different one: the leaf scans use A, the walks that
+    // call them B, and the memo of the nested-occurrence test is C.
+    private TermWalk? _walkA, _walkB, _walkC;
 #endif
 
     /// <summary>Pushes a term's children so that they are visited left to right.</summary>
@@ -1564,6 +1693,42 @@ public sealed partial class TypeChecker
     /// several declared together, all of them become members, in their declared order.
     /// </remarks>
     private void RegisterNestedOccurrences(FamilyContext context, ExprId root)
+#if DIESIS_V5
+    {
+        TermWalk walk = (_walkB ??= new()).Begin();
+        walk.Push(root.Value);
+
+        while (walk.Pending > 0)
+        {
+            Burn();
+            ExprId e = new((uint)walk.Pop());
+            if (!walk.Add(e.Value)) continue;
+
+            if (_a.Kind(e) == ExprKind.App
+                && IsNestedOccurrence(context.Declared, e, out InductiveMeta? container))
+            {
+                using Spine args = SpineOf(e);
+                int np = (int)container!.NumParams;
+
+                // The parameters become part of a type former shared by the whole family, so
+                // they cannot refer to the arguments of the one constructor they appear in.
+                for (int i = 0; i < np; i++)
+                    if (_a.LooseBVars(args[i]) > 0)
+                        throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
+                            "the parameters of a nested occurrence may not mention a constructor's own arguments");
+
+                ExprId key = Apply(args.Head, in args, 0, np);
+                if (!TryFindAuxiliary(context, key, out _))
+                    AddAuxiliaryMembers(context, container, in args);
+                continue;
+            }
+
+            PushChildren(walk, e);
+        }
+
+        walk.End();
+    }
+#else
     {
         var seen = new HashSet<uint>();
         var stack = new Stack<ExprId>();
@@ -1597,6 +1762,7 @@ public sealed partial class TypeChecker
             PushChildren(stack, e);
         }
     }
+#endif
 
     /// <summary>
     /// Adds <c>J As</c> to the family, together with every type <c>J</c> was declared with.
@@ -2264,6 +2430,43 @@ public sealed partial class TypeChecker
     }
 
     private bool OccursAny(Dictionary<int, int> members, ExprId root)
+#if DIESIS_V5
+    {
+        TermWalk walk = (_walkA ??= new()).Begin();
+        walk.Push(root.Value);
+        while (walk.Pending > 0)
+        {
+            ExprId e = new((uint)walk.Pop());
+            if (!walk.Add(e.Value)) continue;
+            switch (_a.Kind(e))
+            {
+                case ExprKind.Const:
+                    if (members.ContainsKey(_a.ConstName(e).Value)) { walk.End(); return true; }
+                    break;
+                case ExprKind.App:
+                    walk.Push(_a.AppFn(e).Value);
+                    walk.Push(_a.AppArg(e).Value);
+                    break;
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    walk.Push(_a.BindingDomain(e).Value);
+                    walk.Push(_a.BindingBody(e).Value);
+                    break;
+                case ExprKind.LetE:
+                    walk.Push(_a.LetType(e).Value);
+                    walk.Push(_a.LetValue(e).Value);
+                    walk.Push(_a.LetBody(e).Value);
+                    break;
+                case ExprKind.Proj:
+                    walk.Push(_a.ProjExpr(e).Value);
+                    break;
+            }
+        }
+
+        walk.End();
+        return false;
+    }
+#else
     {
         var seen = new HashSet<uint>();
         var stack = new Stack<ExprId>();
@@ -2298,6 +2501,7 @@ public sealed partial class TypeChecker
         }
         return false;
     }
+#endif
 
     /// <summary>
     /// Whether a proposition may nevertheless eliminate into any universe.
@@ -2342,6 +2546,48 @@ public sealed partial class TypeChecker
 
     /// <summary>Whether a free variable occurs in a term.</summary>
     private bool Occurs(ExprId fvar, ExprId root)
+#if DIESIS_V5
+    {
+        if (!_a.HasFVar(root)) return false;
+        uint id = _a.FVarId(fvar);
+
+        TermWalk walk = (_walkA ??= new()).Begin();
+        walk.Push(root.Value);
+
+        while (walk.Pending > 0)
+        {
+            ExprId e = new((uint)walk.Pop());
+            if (!walk.Add(e.Value) || !_a.HasFVar(e)) continue;
+
+            switch (_a.Kind(e))
+            {
+                case ExprKind.FVar:
+                    if (_a.FVarId(e) == id) { walk.End(); return true; }
+                    break;
+                case ExprKind.App:
+                    walk.Push(_a.AppFn(e).Value);
+                    walk.Push(_a.AppArg(e).Value);
+                    break;
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    walk.Push(_a.BindingDomain(e).Value);
+                    walk.Push(_a.BindingBody(e).Value);
+                    break;
+                case ExprKind.LetE:
+                    walk.Push(_a.LetType(e).Value);
+                    walk.Push(_a.LetValue(e).Value);
+                    walk.Push(_a.LetBody(e).Value);
+                    break;
+                case ExprKind.Proj:
+                    walk.Push(_a.ProjExpr(e).Value);
+                    break;
+            }
+        }
+
+        walk.End();
+        return false;
+    }
+#else
     {
         if (!_a.HasFVar(root)) return false;
         uint id = _a.FVarId(fvar);
@@ -2382,6 +2628,7 @@ public sealed partial class TypeChecker
 
         return false;
     }
+#endif
 
     /// <summary>
     /// A second copy of a telescope, with fresh free variables and dependencies re-threaded.

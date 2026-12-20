@@ -994,8 +994,9 @@ compaction invalidate both the binding and closure indices before reusing ids.
 the graph and a second execution path for dependent applications. It
 compiles small instructions from the declaration's type as each binder
 is reached. Partial applications pay only for binders they consume.
-Each checker has three direct-mapped tables of 4,096 entries each,
-about 192 KiB of payload. A collision can only cause recomputation.
+V2 uses three direct-mapped tables of 4,096 entries each, about
+192 KiB of payload. V5 gives each of the binder and application
+tables 16,384 entries. A collision can only cause recomputation.
 
 * A link records the substitution for a checked constant whose type
   begins with a universal quantifier. It requires the same expression,
@@ -1122,6 +1123,26 @@ with the same expression, universe substitution and values for every
 captured variable. If either side stops exposing binders, materialize
 the remaining expressions and use ordinary conversion. The loop
 charges traversal and restores the caller's depth on every exit.
+
+**Comparing lambda bodies in V5.** After checking the domains and
+opening the binders, the checker can compare two application bodies
+under the same universe substitution before evaluating them. Shared
+syntax requires equal captures. Different variable indices must
+resolve to the same actual value. At most one argument per spine
+can require another application walk, which keeps the work linear
+in the path visited. A failed comparison resumes ordinary evaluation.
+
+When delta reduction selects the admitted `Nat.add` opposite a
+successor or a positive literal, the checker can compare the left
+operand directly to the predecessor if the right operand reduces to
+the literal one. This follows from the checked successor and zero
+equations for addition.
+
+**Inductive scans in V5.** Each checker reuses separate workspaces
+for nested walks and their occurrence memo. Starting a walk empties
+the pending stack and advances a generation, clearing the stamps
+before reuse on wrap. Lookups compare the full key, including the
+binder depth for uniformity checks.
 
 **Recursor domains and rules in V5.** Closing a recursor type and
 its computation rules repeats the same abstraction for the parameters,
@@ -1720,10 +1741,21 @@ It is run in three places:
 
 ## 7. Recursion
 
-`Whnf`, `IsDefEq` and inference recurse on the CLR stack, in both checkers. Each call asks the
-runtime whether enough stack remains (`RuntimeHelpers.TryEnsureSufficientExecutionStack`) and
-declines the declaration when it does not, so the bound is the stack the thread actually has and not
-a count. Lean's kernel bounds its recursion by stack space in the same way. The depth needed can be
+`Whnf`, `IsDefEq` and inference recurse on the CLR stack in both checkers.
+The runtime reports whether enough stack remains through
+`RuntimeHelpers.TryEnsureSufficientExecutionStack`. V5's step check
+uses a fixed, non-inlined frame on a downward-growing thread stack.
+It asks the runtime on first use and at every new deepest address.
+A successful check covers shallower frames during that synchronous
+call. Each new declaration or direct query resets the saved address.
+
+V5 compares the running step count with the earlier of the fuel
+limit and the speculative conversion deadline. With a resource
+budget installed, it reports every attempted step before charging
+the allowance. If that callback throws, the attempted step remains
+in the count and the caller retains the unspent fuel.
+
+Lean's kernel bounds its recursion by stack space in the same way. The depth needed can be
 large on valid input: evaluating a numeral built by `n` nested `+ 1` nests `Whnf` `n` deep, in
 Lean's kernel as here, because arithmetic normalises each operand in full. The Arena's
 `perf/unfold-before-literal` tests evaluate one with `n` = 2^19, a `Whnf` nesting of 524,291. On 10

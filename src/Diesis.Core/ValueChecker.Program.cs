@@ -155,7 +155,12 @@ internal sealed partial class ValueChecker
         internal readonly uint Register = register;
     }
 
+#if DIESIS_V5
+    // A long session reads more telescopes than the earlier table kept apart.
+    private readonly BinderCode[] _binders = new BinderCode[16384];
+#else
     private readonly BinderCode[] _binders = new BinderCode[4096];
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private BinderCode Binder(ExprId pi)
@@ -221,7 +226,11 @@ internal sealed partial class ValueChecker
         internal int Arity => sizeof(ulong) - (BitOperations.LeadingZeroCount(Operands) >> 3);
     }
 
+#if DIESIS_V5
+    private readonly ApplicationCode[] _programs = new ApplicationCode[16384];
+#else
     private readonly ApplicationCode[] _programs = new ApplicationCode[4096];
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ApplicationCode Program(ExprId expr, in Node node)

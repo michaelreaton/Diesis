@@ -153,6 +153,9 @@ internal sealed partial class ValueStore
         return bucket;
     }
 
+#if DIESIS_V5
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+#endif
     internal void CheckClosure(int id, uint type, int order, uint parameters)
     {
         ref Closure n = ref Graph[id];
@@ -163,6 +166,9 @@ internal sealed partial class ValueStore
         n.Parameters = parameters;
     }
 
+#if DIESIS_V5
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+#endif
     internal void ForceClosure(int id, uint value)
     {
         ref Closure node = ref Graph[id];
@@ -347,6 +353,9 @@ internal sealed partial class ValueChecker
             : _store.EnvsAgreeOnWideSupport(env, other, words);
     }
 
+    // Both requests in DemandNode end here. A call would save the caller's
+    // registers around one exact probe on every miss of the recent slot.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int ResolveNode(ExprId expr, uint env, uint sub, bool create, ref int recent)
     {
         int id = _store.FindClosure(expr, env, sub, out uint bucket);

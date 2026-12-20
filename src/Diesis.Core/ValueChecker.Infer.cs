@@ -1357,11 +1357,24 @@ internal sealed partial class ValueChecker
 
     // ---- value-level TypeOf & projection typing --------------------------
 
+#if DIESIS_V5
+    // Nearly every request reads the memo. Keep that read in the caller.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint TypeOf(uint val)
+    {
+        uint cached = _store.Memos[val].TypePlus1;
+        return cached != 0 ? cached - 1 : TypeOfUnknown(val);
+    }
+
+    private uint TypeOfUnknown(uint val)
+    {
+#else
     private uint TypeOf(uint val)
     {
         uint cached = _store.Memos[val].TypePlus1;
         if (cached != 0) return cached - 1;
 
+#endif
         uint res = TypeOfCore(val);
         if (!_absentRead) _store.Memos[val].TypePlus1 = res + 1;
         return res;
