@@ -4043,3 +4043,112 @@ almost as many computations as there were misses. A counter in
 Growing the binding cache eightfold removed only about 4% of misses.
 A new layout for these paths would need to make hits cheaper while
 retaining reuse.
+
+### Backlog retests during round 14
+
+I filtered the 1,734 paired screens through 109 for at least two warm
+repeats, a CPU saving of at least 0.7% and lower elapsed time. The 188
+matches include adopted changes, overlapping variants and timing noise.
+The new trials below use the round 14 guest instruction protocol.
+They are separate from the paired native screens in the CSV ledger.
+
+| Guest instruction change | 10k | 25k | Arithmetic | Mean | 4.38 holdout |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Multiplicative seed for pair fingerprints | −0.072% | −0.062% | −0.073% | −0.069% | −0.061% |
+| Four times as many checked expression slots | +0.010% | −0.073% | −0.016% | −0.026% | |
+| Mask single ids directly | −0.060% | −0.082% | −0.055% | −0.066% | |
+| Select a direct recursor branch during comparison | −0.159% | −0.125% | −0.476% | −0.253% | |
+| Also skip known ineligible definitions | −0.290% | −0.272% | −0.639% | −0.401% | −0.176% |
+| Filtered selection, seed, direct ids and power guard | −0.394% | −0.410% | −0.754% | −0.519% | −0.659% |
+| Also widen the checked expression table | −1.689% | −0.490% | −0.752% | −0.977% | −0.687% |
+
+The seed and table size came from the earlier binding experiments.
+The seed cost one extra fuel unit on 25k. The single-id trial kept
+the xor on inference ids. The combinations omit it on V5 because it
+only permutes the slots. Epoch, full key, visibility and universe checks
+still apply. The pair eviction test uses three keys in bucket 7,811.
+The new single-id tests use distinct keys 65,536 apart and exercise
+both reset paths.
+
+The 10k change from widening the table repeated on the same core.
+The two combinations took 2,496,225,838 and 2,463,563,836 instructions
+on the repeat. In the original comparison, the difference outside
+named libc copy and clear routines was 32,511,676 instructions.
+This effect varied sharply by input. The holdout saved only another
+2,618,555 instructions from widening. A wider session table costs
+49,152 additional entries per worker. Scratch tables stay unchanged.
+
+Search 89 found cases applications on the comparison path. V5 can
+select a branch when one unfolding exposes the recursor directly.
+A wrapper calling another definition still unfolds normally. A negative
+cache entry only skips the attempt for the same declaration object.
+Neither the selected value nor its weak head result goes into the
+single-step delta slot. Two tests check that distinction with an open
+alternative and a wrapper. The filtered trial saved 6,217, 22,206 and
+12,633 fuel units on the three samples, identical to unfiltered selection.
+
+The smaller combination passed 2,227 V5 tests on each of 4.36.0 and
+4.38.0-rc1. All 457 non-library Arena reports matched, including exits
+and counts. The first seed-only test assembly was outside the source
+tree, preventing five tests from finding the measurement script. All
+2,223 passed when I ran that assembly inside its source tree. An initial
+combination patch had an incorrect hunk length and failed before building.
+
+### Searches 105, 107, 108 and 111
+
+| Guest instruction change | 10k | 25k | Arithmetic | Mean | V5 tests per profile |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 105 · compare closures across binder layouts | −0.095% | +0.477% | −0.472% | −0.030% | 2,237 |
+| 107 · extend spines without staging the prefix | −0.189% | −0.260% | −0.322% | −0.257% | 2,242 |
+| 108 · select a branch from an unfolded body | +0.037% | −0.362% | −0.370% | −0.232% | 2,228 |
+| 111 · move cold paths out of hot methods | −1.611% | −1.550% | −1.588% | −1.583% | 2,228 |
+
+The four searches add 61 native records. Each final patch passed its
+tests on both 4.36.0 and 4.38.0-rc1. The scoring builds were independent
+Release publishes. All matched the verdicts and declaration counts.
+
+- **105** extended search 104 to compare constants and sorts under
+  different substitutions. Ignoring escaping variables, universes or
+  bound indices broke 10, two and six tests respectively. On 25k the
+  final patch saved 32,137 fuel units but added 41,029,186 instructions.
+  An early diagnostic found that one session crossed 524,288 values
+  even as the total number of values fell. This is the same allocation
+  effect as in 109.
+- **107** compared the existing prefix and new arguments separately,
+  copying only on insertion. The native CPU screen moved by +0.091%.
+  A first test missed a fault that skipped the prefix comparison. A
+  collision confined to the prefix exposed it. Split-point tests
+  compare against flat applications through 40 arguments.
+- **108** delayed evaluation of case arguments during full reduction.
+  Reversing the order of extra arguments broke the new test. A swapped
+  binder initially failed 49 existing tests. The revised suite also
+  caught it with a dedicated test. Native CPU rose 2.586% and 0.602%
+  on two screens despite lower allocation and fuel.
+- **111** moved growth, stack buffers and exception paths out of common
+  calls, encouraged inlining and cached the recursor major position.
+  A traversal countdown and an inline array did not help. The second
+  final build failed definite assignment. The third passed both suites
+  and saved over 1% on every input without changing fuel.
+
+### Combining the first four finalists with the backlog
+
+Two edits overlapped. I kept 111's separate stack buffer for the
+extension path and routed it to the split-spine lookup from 107.
+The cases code from 108 now takes the one-step restriction when
+comparison calls it. Full reduction can still consume the complete
+wrapper chain. The first attempt to apply the spine changes stopped
+at a patch conflict before any build.
+
+| Candidate | 10k | 25k | Arithmetic | Mean | 4.38 holdout |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Wider table combination plus 107, 108 and 111 | −3.410% | −2.546% | −2.917% | −2.958% | −2.395% |
+| Also 105 | −3.500% | −2.265% | −3.313% | −3.026% | −1.319% |
+
+Both combinations returned the expected counts on all four inputs.
+On 4.38 the first took 9,343,551,469 guest instructions. Adding 105
+saved another 20,031 fuel units but cost 102,987,723 instructions,
+of which the change outside named libc copy and clear routines was
++106,107,713. Prefer the first combination for the new Arena.
+The first combination passed all 2,256 V5 tests on each of 4.36.0
+and 4.38.0-rc1. These prefix measurements do not estimate a
+full-file hardware instruction count.
