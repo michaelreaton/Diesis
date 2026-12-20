@@ -3348,6 +3348,90 @@ lookup primes the binding cache. Drop this version before full
 validation. A broader design would need to eliminate source walks
 or graph operations as well.
 
+### Search 98 · stack checks, table resets and inductive scans
+
+The 25k probe counted 4.84 million calls to `Burn` per pass. The
+control asks the runtime about remaining stack space on every call.
+The entrant also estimated 284 MB of value index clears and 142 MB
+of closure index clears. The original entry combined three ideas.
+
+- Delay the next runtime stack check until the stack grows another
+  16 KiB beyond a successful check.
+- Tag value and closure ids with a three-bit session counter so a
+  reset only clears the index when the counter wraps.
+- Reuse the visited set, memo and pending nodes across inductive
+  occurrence checks. Nested scans use separate storage.
+
+The original entry saved 1.76% warm CPU and 4.84% allocation on 25k.
+It passed 2,176 tests on each of Lean 4.36.0, 4.37.0 and 4.37.1.
+The stack change can defer a decline past the runtime's safety
+threshold. Exclude that entry from scoring and integration. The ledger
+adds 29 paired screens, including two identical-binary controls and
+17 runs marked invalid because they used that delayed check.
+
+The guest instruction estimate of 6% on 25k counted each byte cleared
+as an instruction. The current control spent 144,567,160 guest
+instructions in functions named for `memset` across the entire pass.
+Epoch tags saved 24,724,352 of those instructions. Work elsewhere
+increased by 63,470,232 instructions, leaving a net cost of 38,745,880.
+The extra work includes decoding entries during lookups. Discard the
+index changes. Counts for bulk memory operations can differ between
+Cachegrind and hardware.
+
+I tried caching only the deepest stack position already approved by
+the runtime. The runtime check and address marker share a non-inlined
+frame. Every new low address requires a successful runtime check
+before updating the saved position. Both session entry points reset
+it. This assumes a downward-growing, fixed thread stack, as on the
+Linux x64 host used here.
+
+| Guest instruction change from `8b11835` | 10k | 25k | Arithmetic | Mean |
+| --- | ---: | ---: | ---: | ---: |
+| Original entry with delayed stack checks, excluded | −2.142% | −1.484% | −1.577% | −1.734% |
+| Epochs in both indexes | +0.402% | +0.425% | +0.455% | +0.428% |
+| Reuse inductive walk storage | −1.293% | −0.430% | −0.591% | −0.772% |
+| Probe at each new stack depth | −0.715% | −0.893% | −0.845% | −0.818% |
+| Storage reuse and checks at each new depth | −2.001% | −1.324% | −1.427% | −1.584% |
+| Previous combination from 99, 100 and 102 | −0.426% | −0.330% | −0.350% | −0.369% |
+| Previous combination plus both changes | −2.008% | −1.652% | −1.784% | −1.815% |
+
+All six new builds matched the control's verdicts and declaration
+counts on both passes. The two retained changes saved 1.452% on
+average against the previous combination. Fuel stayed identical to
+that combination on all three inputs. The result needs full-file
+validation. The checker processed 456 inductives in the first 10,000
+declarations and 7,162 in the full 721,845.
+
+Of the original seven stack tests, the three acceptance, rejection
+and recovery tests passed on the revised guard. Four tests expected
+the delayed check's call counts. The revised guard made two or three
+runtime calls on shallow terms and 2,001 on a chain of 2,000 nested
+applications. New tests require reuse at shallow depths, a fresh check
+per session, a check on a different thread and checks as depth grows.
+Removing session resets broke two tests. Reintroducing the delay
+reduced 2,001 calls to 201 and failed the deep chain test.
+
+The combined trial passed 312 focused tests on Lean 4.36.0. A separate
+diagnostic checked every reused answer against the runtime. It passed
+286 focused tests and all three sample files with baseline fuel.
+No reused answer contradicted the runtime on these runs.
+
+The entrant's fault builds also caught missing session resets and
+unconditional runtime calls. A stale-entry fault failed to build
+with CA1822. Its replacement combined three faults and failed five
+epoch tests before the run was stopped. Skipping the clear on wrap
+failed two randomized differential tests before that run was stopped.
+Neither interrupted run established a final failure count.
+
+Other attempts included dropping a forced collection, retaining
+dictionary capacity, reserving larger initial arrays and asking the
+runtime to postpone collections. The first reservation run failed
+at declaration 17. The revision increased working set from about
+304 to 534 MB. The collection experiment covered only a fixed
+allocation window. Two other probes failed to compile with CS1503
+and CS0133. Instrumenting the checker with detailed timers added
+54.96% CPU, so use those profiles only to locate work.
+
 ### Search 99 · inlining and exception handling
 
 The arithmetic screen added 22 paired records, including a calibration.
