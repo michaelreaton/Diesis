@@ -1,9 +1,44 @@
 # Cumulative progress since the Arena submission
 
-The opt-in V5 kernel at `b14f0204` used **47.59% less CPU time**
-and finished **34.40% sooner** (1.524×) on full Mathlib than
-submission `79909545`. Mean peak memory changed by +12.79%. Full-file
+The opt-in V5 kernel at `40b71b86` used **51.19% less CPU time**
+and finished **36.40% sooner** (1.572×) on full Mathlib than
+submission `79909545`. Mean peak memory rose 16.04%. Full-file
 retired instructions and the resulting Arena rank remain unknown.
+
+## Round 13 · Reusing occurrence results
+
+Campaign `20261219o` compares the submission, V5 at `b14f020`
+and the [occurrence memo](experiment-log.md#integrating-search-97).
+All three Release builds rotated through CPUs 24–31, 32–39 and 40–47
+with eight workers, 16 GiB and no swap. Each of the nine runs
+checked 714,712 declarations, assumed four and recorded zero
+failures or declines. See the [individual runs](submission-progress.csv).
+
+| Full Mathlib mean | Submitted | Prior V5 | Combined | vs submission | vs prior |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CPU seconds | 574.10 | 277.78 | 280.22 | −51.19% | +0.88% |
+| Elapsed seconds | 100.06 | 60.85 | 63.64 | −36.40% | +4.60% |
+| Reader seconds | 19.93 | 21.73 | 24.10 | +20.90% | +10.89% |
+| Peak GiB | 5.13 | 5.84 | 5.96 | +16.04% | +2.05% |
+| Fuel, millions | 515.57 | 290.27 | 290.19 | −43.71% | −0.03% |
+
+The memo build took 4.60% longer than its predecessor on average.
+It finished later in one rotation and earlier in two. Host load
+varied, and the unchanged reader alone took 2.37 seconds longer
+on average. These timings do not establish a full-file speedup
+from the memo. Compare revisions within each campaign. A change
+in the submission baseline can shift the cumulative percentage.
+
+The table uses the same one-worker warm Cachegrind protocol and
+reuses the measurements for the unchanged binaries from
+`20261219n`. The small instruction savings repeated on all three
+samples with both binaries measured again on different CPUs.
+
+| Guest instructions | Submitted | Prior V5 | Combined | vs submission | vs prior |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10k | 5,227,273,535 | 2,506,317,040 | 2,505,675,923 | −52.07% | −0.03% |
+| 25k | 20,094,107,211 | 8,602,837,020 | 8,602,073,724 | −57.19% | −0.01% |
+| Arithmetic | 6,901,362,301 | 2,670,421,221 | 2,669,931,925 | −61.31% | −0.02% |
 
 ## Round 13 · Recursor rules and field types
 

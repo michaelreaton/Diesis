@@ -3975,3 +3975,17 @@ and arena epoch. The first comparison against `b14f020` saved 0.026%,
 0.009% and 0.018%. Repeating both binaries on different cores saved
 0.024%, 0.011% and 0.009%. The cache makes a small difference even
 on inputs rich in inductive declarations.
+
+I kept the occurrence memo in `40b71b8` for the repeatable guest
+instruction savings. Removing the family identity check caused the
+stale-family regression test to fail on both kernel routes. The
+restored build passed 2,200 V5 and 2,052 default tests on each
+of Lean 4.36.0, 4.37.0 and 4.37.1. All 278 archived results and
+counts matched, including all 98 required rejections.
+
+The final build used 4.641% fewer guest instructions than the
+round control on the equal-weight sample mean. In the last
+[full Mathlib campaign](submission-progress.md#round-13--reusing-occurrence-results)
+the memo build used 0.88% more CPU and took 4.60% longer than its
+predecessor. The warm guest result does not establish a full-file
+instruction saving or a leaderboard position.
