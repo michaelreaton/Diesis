@@ -1,9 +1,38 @@
 # Cumulative progress since the Arena submission
 
-The opt-in V5 kernel at `14cfc44a` used **48.19% less CPU time**
-and finished **34.11% sooner** (1.518×) on full Mathlib than
-submission `79909545`. Mean peak memory changed by +16.07%. Full-file
+The opt-in V5 kernel at `b14f0204` used **47.59% less CPU time**
+and finished **34.40% sooner** (1.524×) on full Mathlib than
+submission `79909545`. Mean peak memory changed by +12.79%. Full-file
 retired instructions and the resulting Arena rank remain unknown.
+
+## Round 13 · Recursor rules and field types
+
+Campaign `20261219n` compares the submission, V5 at `14cfc44`
+and the [recursor and field checks](experiment-log.md#integrating-search-97).
+All three builds rotated across CPUs 24–31, 32–39 and 40–47. Each
+used eight workers, 16 GiB and no swap. All nine full runs checked
+714,712 declarations with four assumed and zero failures or declines.
+Host load was high. The timing differences between the two V5 builds
+were smaller than the variation across rotations.
+
+| Full Mathlib mean | Submitted | Prior V5 | Combined | vs submission | vs prior |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CPU seconds | 625.83 | 325.84 | 327.97 | −47.59% | +0.65% |
+| Elapsed seconds | 118.68 | 77.41 | 77.86 | −34.40% | +0.57% |
+| Reader seconds | 24.30 | 28.17 | 28.00 | +15.23% | −0.59% |
+| Peak GiB | 5.15 | 5.97 | 5.81 | +12.79% | −2.67% |
+| Fuel, millions | 515.03 | 290.02 | 289.95 | −43.70% | −0.02% |
+
+For guest instructions the campaign reuses the submitted and prior
+V5 counts from `20261219m` with the same binaries, inputs and
+one-worker warm Cachegrind protocol. The 25k run of `b14f020` moved
+from CPU 16 to 60 under load. No timing result uses that run.
+
+| Guest instructions | Submitted | Prior V5 | Combined | vs submission | vs prior |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10k | 5,227,273,535 | 2,507,270,175 | 2,506,317,040 | −52.05% | −0.04% |
+| 25k | 20,094,107,211 | 8,805,710,693 | 8,602,837,020 | −57.19% | −2.30% |
+| Arithmetic | 6,901,362,301 | 2,711,452,085 | 2,670,421,221 | −61.31% | −1.51% |
 
 ## Round 13 · Step checks, inductive scans and conversion
 

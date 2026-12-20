@@ -3936,3 +3936,42 @@ combination of 99, 100 and 102. The repaired counter, inlining and
 syntax tables from 101 then saved another 1.597%. Search 99 and
 search 101 shared two changes. The combined benchmark counts them
 once.
+
+### Integrating search 97
+
+I kept the rule comparison internal to V5 and tested the field
+shortcut separately. I also replaced the per-domain sets in the
+implicit binder trial with one backward walk. A later domain
+contributes its free variables when its binder is explicit or
+reaches an explicit binder. One visited set handles the telescope.
+All 236 focused tests matched the old binder algorithm. A fault
+that ignored reachability broke two recursor tests. The backward
+walk lost on two samples, so I left it out.
+
+| Guest instruction change from `14cfc44` | 10k | 25k | Arithmetic | Mean |
+| --- | ---: | ---: | ---: | ---: |
+| One backward walk | +0.080% | −0.060% | +0.073% | +0.031% |
+| Backward walk and rule check | +0.103% | −2.311% | −1.375% | −1.194% |
+| Add the field shortcut | +0.042% | −2.362% | −1.445% | −1.255% |
+| Rule check only | +0.007% | −2.252% | −1.446% | −1.230% |
+| Rule check and field shortcut | −0.038% | −2.304% | −1.513% | −1.285% |
+| Add a memo for field occurrences | −0.064% | −2.313% | −1.531% | −1.302% |
+
+| Guest instruction change from `8b11835` | 10k | 25k | Arithmetic | Mean |
+| --- | ---: | ---: | ---: | ---: |
+| Earlier combination | −3.388% | −3.412% | −3.349% | −3.383% |
+| Rule check and field shortcut | −3.424% | −5.637% | −4.811% | −4.624% |
+| Also memoize field occurrences | −3.449% | −5.645% | −4.829% | −4.641% |
+
+The rule and field checks in `b14f020` passed 2,200 V5 tests
+and 2,052 default tests on each supported profile. All 278 archived
+exits and counts matched. The rule comparison saves the most on
+25k. The much smaller change in full-file fuel is consistent with
+how infrequently recursors occur in later declarations.
+
+For the last row I reused the occurrence walk from search 98 and
+memoized its answer per expression for the same family, member count
+and arena epoch. The first comparison against `b14f020` saved 0.026%,
+0.009% and 0.018%. Repeating both binaries on different cores saved
+0.024%, 0.011% and 0.009%. The cache makes a small difference even
+on inputs rich in inductive declarations.
