@@ -3830,3 +3830,23 @@ passed. A fault that treated every positive 32-bit numeral as one
 broke five tests, including the new case. Keep the version that reduces
 the operand for integration trials. These are local sample measurements.
 The full Mathlib diagnostic above ran on the control.
+
+### Combined V5 changes at 14cfc44
+
+The combined build reuses inductive walk storage, checks the runtime
+at each new stack depth, compares step limits together, inlines common
+helpers and keeps larger syntax tables. It compares a single path in
+lambda bodies and treats addition of a computed one as successor.
+The two helpers from search 99 occur only once in the build.
+
+Compared with the round control, the warm instruction counts fell
+3.388%, 3.412% and 3.349% on 10k, 25k and arithmetic. Adding the
+standalone percentages would count overlap twice. The
+[full-file comparison](submission-progress.md#round-13--step-checks-inductive-scans-and-conversion)
+could not resolve a timing gain over prior V5.
+
+On Lean 4.36.0, 4.37.0 and 4.37.1, each Release V5 suite passed
+2,195 tests and each default suite passed 2,048. All 278 input hashes,
+exit statuses, verdicts and declaration counts matched the archived
+results. These include 150 required acceptances, 98 required rejections
+and 30 cases allowing either verdict.

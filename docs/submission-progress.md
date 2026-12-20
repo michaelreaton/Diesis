@@ -1,9 +1,49 @@
 # Cumulative progress since the Arena submission
 
-The opt-in V5 kernel at `35902fb6` used **46.29% less CPU time**
-and finished **30.66% sooner** (1.442×) on full Mathlib than
-submission `79909545`. Mean peak memory changed by +12.41%. Full-file
+The opt-in V5 kernel at `14cfc44a` used **48.19% less CPU time**
+and finished **34.11% sooner** (1.518×) on full Mathlib than
+submission `79909545`. Mean peak memory changed by +16.07%. Full-file
 retired instructions and the resulting Arena rank remain unknown.
+
+## Round 13 · Step checks, inductive scans and conversion
+
+Campaign `20261219m` compares the submission, V5 at `8b11835` and
+the [combined changes](experiment-log.md#combined-v5-changes-at-14cfc44).
+Each build used eight workers with 16 GiB and no swap. In three
+concurrent rotations each ran once on the even CPUs in 0–14, the
+odd CPUs in 1–15 and the even CPUs in 16–30. All nine runs accepted
+714,712 checked and four assumed declarations, with zero failures
+or declines. The [raw results](submission-progress.csv) give the
+hashes, CPU assignments and measurements.
+
+| Full Mathlib mean | Submitted | Prior V5 | Combined | vs submission | vs prior |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CPU seconds | 463.93 | 236.97 | 240.34 | −48.19% | +1.42% |
+| Elapsed seconds | 77.57 | 51.37 | 51.11 | −34.11% | −0.51% |
+| Reader seconds | 14.50 | 17.50 | 16.70 | +15.17% | −4.57% |
+| Peak GiB | 5.08 | 5.94 | 5.90 | +16.07% | −0.70% |
+| Fuel, millions | 515.41 | 290.33 | 290.27 | −43.68% | −0.02% |
+
+Elapsed time ranged from 45.19 to 59.55 seconds for prior V5 and
+45.72 to 59.13 seconds for the combined build. The CPU and elapsed
+differences between them are too small to resolve. Compare builds
+within the same campaign. The submission alone averaged 106.33
+seconds in the preceding campaign and 77.57 here. Changes in that
+baseline affect the cumulative percentages.
+
+The same binaries ran on one worker with tiering off under Cachegrind.
+These counts cover the warm second pass. The inputs overlap, so the
+three percentages describe separate samples.
+
+| Guest instructions | Submitted | Prior V5 | Combined | vs submission | vs prior |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10k | 5,227,273,535 | 2,595,203,667 | 2,507,270,175 | −52.03% | −3.39% |
+| 25k | 20,094,107,211 | 9,115,985,370 | 8,805,710,693 | −56.18% | −3.40% |
+| Arithmetic | 6,901,362,301 | 2,805,395,709 | 2,711,452,085 | −60.71% | −3.35% |
+
+Both passes matched verdicts and counts. The prior V5 column uses
+a separate recount of the competition control. Its three counts
+differ by less than 0.01% from those used in the search log.
 
 ## Round 12 · Names and abstraction
 
