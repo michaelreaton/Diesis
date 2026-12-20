@@ -3989,3 +3989,57 @@ round control on the equal-weight sample mean. In the last
 the memo build used 0.88% more CPU and took 4.60% longer than its
 predecessor. The warm guest result does not establish a full-file
 instruction saving or a leaderboard position.
+
+## Round 14 · V5 at cac2cb0
+
+Eight Opus 5.5 entrants tackled different sources of work. The challenge
+was to save over 1% of warm guest instructions, averaged across 10k, 25k
+and arithmetic. Each score uses the unrounded percentage on each input,
+weighted equally. The parent rebuilt each measured trial and checked
+verdict and declaration counts on both passes. The 4.36.0 control used
+2,505,867,716, 8,602,946,062 and 2,670,218,692 instructions respectively.
+
+The [full 4.38.0-rc1 baseline](arena-438/README.md) remains a separate
+hardware measurement. A new 25k prefix of that export has SHA-256
+`3ecc466b27e2b18099b0aa843a0f99409475f4a71c8d1bf184c413adfd4e67a2`.
+It checked 24,379 declarations, assumed three and had zero failures
+or declines. This sample gives an independent check on the new rules.
+
+### Comparing powers against numerals
+
+On 4.38, the enormous-power shortcut can only apply if one side is an
+application and the other a literal or `Nat.zero`. Checking these shapes
+before choosing an orientation cut the new prefix from 9,572,819,939 to
+9,536,196,986 guest instructions (−0.383%). Fuel stayed at 4,844,221.
+Both builds rejected `bugs/nat-pow-huge` and `other/nested-index-type-param`.
+All 49 focused arithmetic tests passed with the change, including both
+orientations against small and large numerals and the zero constructor.
+This experiment sits outside the competition score.
+
+### Search 109 · Reusing environments
+
+The agent withdrew both trials after the native screen. I rebuilt the
+saved patches to check whether timing had obscured an instruction win.
+The following are experimental measurements. Neither trial completed
+the two required test suites.
+
+| Change in guest instructions | 10k | 25k | Arithmetic | Mean |
+| --- | ---: | ---: | ---: | ---: |
+| subcap1 · exact key for one capture under universe substitution | +0.158% | +0.176% | +0.156% | +0.163% |
+| leafcall1 · bypass the closure graph for simple constant calls | +0.781% | +0.660% | +0.707% | +0.716% |
+
+Both cost more on every input despite small fuel savings. The 25k
+native screens each allocated about 32 MiB extra. Separate .NET
+GC allocation traces showed each trial growing both the value and
+memo arrays, with a 16,777,248-byte allocation for each array.
+The control avoided that growth. The smaller samples also regressed,
+so the 25k allocation alone cannot explain the results.
+
+The nine instrumented trials in the ledger (`diag1` through `diag9`)
+are for event counts only. On 25k, `diag9` found 351,473 memo hits
+and 355,538 misses for the simple calls. Skipping the memo restored
+almost as many computations as there were misses. A counter in
+`diag8` shared a timer slot, so use `diag9` for these counts.
+Growing the binding cache eightfold removed only about 4% of misses.
+A new layout for these paths would need to make hits cheaper while
+retaining reuse.
