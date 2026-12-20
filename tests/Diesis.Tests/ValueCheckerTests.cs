@@ -1014,6 +1014,91 @@ public sealed class ValueCheckerTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void Pushed_bindings_keep_their_identity_across_resize_and_reset(bool compact)
+    {
+        var store = new ValueStore(initialCapacity: 16);
+        for (int pass = 0; pass < 2; pass++)
+        {
+            uint a = store.MkConst(new NameId(1), ValueStore.EmptyLevelList);
+            uint b = store.MkConst(new NameId(2), ValueStore.EmptyLevelList);
+            uint x = pass == 0 ? a : b;
+            uint y = pass == 0 ? b : a;
+            uint dense = store.EnvFrame([x, y]);
+            uint sparse = store.EnvFrameSparse([0u, x, 28u, y, 32u, x]);
+            uint root = store.EnvPush(ValueStore.EmptyEnv, x);
+            uint[] parents = [ValueStore.EmptyEnv, root, dense, sparse];
+            var children = new List<(uint Parent, uint Value, uint Id)>();
+            foreach (uint parent in parents)
+            {
+                uint first = store.EnvPush(parent, x);
+                uint next = store.EnvPush(parent, y);
+                Assert.NotEqual(first, next);
+                children.Add((parent, x, first));
+                children.Add((parent, y, next));
+            }
+
+            // Grow both the node array and the index for siblings. Parents
+            // can themselves be pushes whose first child causes a resize.
+            uint chain = root;
+            for (int i = 0; i < 4096; i++)
+            {
+                uint local = store.GetOrCreateCanonicalLocal((uint)i, x);
+                uint parent = parents[i % parents.Length];
+                uint sibling = store.EnvPush(parent, local);
+                children.Add((parent, local, sibling));
+                uint child = store.EnvPush(chain, local);
+                children.Add((chain, local, child));
+                chain = child;
+            }
+            int count = store.EnvCount;
+            children.Reverse();
+            foreach (var (parent, value, id) in children)
+            {
+                Assert.Equal(id, store.EnvPush(parent, value));
+                Assert.Equal(value, store.EnvLookup(id, 0));
+                Assert.Equal(parent, store.Envs[id].A);
+            }
+            Assert.Equal(count, store.EnvCount);
+            Assert.Equal(y, store.EnvLookup(sparse, 28));
+            Assert.Equal(x, store.EnvLookup(sparse, 32));
+            Assert.False(store.TryEnvLookup(sparse, 1, out _));
+            Assert.Equal(dense, store.EnvFrame([x, y]));
+            Assert.Equal(sparse, store.EnvFrameSparse([0u, x, 28u, y, 32u, x]));
+            if (compact) store.ResetForCompaction();
+            else store.ResetSession();
+        }
+    }
+
+    [Fact]
+    public void Colliding_pairs_keep_their_full_expression_and_substitution_keys()
+    {
+        var store = new ValueStore();
+        // Rotating the expression id by 16 and XORing the substitution
+        // gives the same CRC input for both pairs.
+        var a = new ExprId(1);
+        var b = new ExprId(2);
+        const uint sub = 3u << 16;
+        uint x = store.MkConst(new NameId(1), ValueStore.EmptyLevelList);
+        uint y = store.MkConst(new NameId(2), ValueStore.EmptyLevelList);
+        store.PutEvalConst(a, 0, x);
+        Assert.False(store.TryGetEvalConst(b, sub, out _));
+        store.PutEvalConst(b, sub, y);
+        Assert.True(store.TryGetEvalConst(b, sub, out uint hit));
+        Assert.Equal(y, hit);
+
+        store.PutEvalClosed(a, 0, x);
+        store.PutEvalClosed(b, sub, y);
+        for (uint i = 3; i < 8192; i++)
+            store.PutEvalClosed(new ExprId(i), 0, x);
+        Assert.True(store.TryGetEvalClosed(a, 0, out uint first));
+        Assert.Equal(x, first);
+        Assert.True(store.TryGetEvalClosed(b, sub, out uint second));
+        Assert.Equal(y, second);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void Captured_and_required_bindings_reset_even_without_a_closure(bool compact)
     {
         var store = new ValueStore();
@@ -1363,7 +1448,11 @@ public sealed class ValueCheckerTests
         var store = new ValueStore();
         var expr = new ExprId(1);
         const uint sub = 1;
-#if DIESIS_V3
+#if DIESIS_V5
+        // All three keys use bucket 13007 with the rotated CRC32C index.
+        var other = new ExprId(11218);
+        const uint differentSub = 12333;
+#elif DIESIS_V3
         // All three keys use bucket 1486 with the multiply-high index.
         var other = new ExprId(4097);
         const uint differentSub = 7038;

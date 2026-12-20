@@ -172,12 +172,35 @@ internal sealed partial class ValueStore
 
     // Every pushed binding has one identity for this session. Frames are
     // already interned by content. An id can only be reused after a reset.
+    // V5 keeps the first child on its parent and indexes only siblings.
     private uint[] _pushIndex = new uint[2048];
     private int _pushCount;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint InternBinding(uint parent, uint value)
     {
+#if DIESIS_V5
+        // The first binding below each parent lives outside the overflow
+        // index. It never moves until the session ends.
+        uint first = Envs[parent].FirstChild;
+        if (first == 0)
+        {
+            uint id = AllocEnv();
+            Envs[id] = new EnvNode
+            {
+                Meta = Envs[parent].IsOpen || Nodes[value].IsOpen ? EnvNode.OpenBit : 0u,
+                A = parent, B = value,
+            };
+            Envs[parent].FirstChild = id;
+            return id;
+        }
+        if (Envs[first].B == value) return first;
+        return InternOverflow(parent, value);
+    }
+
+    private uint InternOverflow(uint parent, uint value)
+    {
+#endif
         uint mask = (uint)_pushIndex.Length - 1;
         uint bucket = Hash2(parent, value) & mask;
         while (true)
@@ -250,12 +273,12 @@ internal sealed partial class ValueStore
         {
             _pushCount = 0;
             Array.Clear(_pushIndex);
-#if DIESIS_V5
-            // Push ids can be reused after either kind of store reset,
-            // including when no closure was ever allocated.
-            Array.Clear(_bindingReads);
-#endif
         }
+#if DIESIS_V5
+        // First children bypass the index. Their cached reads must expire
+        // even when no parent acquired a second child.
+        if (EnvCount > 1) Array.Clear(_bindingReads);
+#endif
         if (_graphCount == 0) return;
         _graphCount = 0;
         Array.Clear(_graphIndex);

@@ -80,7 +80,7 @@ internal struct ValMemo
 }
 
 /// <summary>
-/// Unmanaged 12-byte closure environment node.
+/// Closure environment node, 16 bytes in V5 and 12 in earlier builds.
 /// </summary>
 internal struct EnvNode
 {
@@ -88,6 +88,9 @@ internal struct EnvNode
     public const uint OpenBit = 2u;
     public const uint SparseBit = 4u;
 #if DIESIS_V5
+    // One child is stored here. Other pushes use the binding index.
+    public uint FirstChild;
+
     // The other bits of a sparse frame index the first 29 positions.
     public const int SparseShift = 3;
     public const int SparseWidth = 32 - SparseShift;
@@ -139,7 +142,11 @@ internal sealed partial class ValueStore
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool NeedsGrowth(int count, int slots)
+#if DIESIS_V5
+        => slots < MaxTableSlots && count >= slots / 2;
+#else
         => slots < MaxTableSlots && (long)count * 10 >= (long)slots * 7;
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool HasRoom(int count, int slots) => count < slots - 1;
@@ -243,12 +250,13 @@ internal sealed partial class ValueStore
     private int _valTableCount;
 #if DIESIS_V5
     // All five value constructors insert at most one key per value id.
-    // Grow at the first count reaching 70%. At the final table size
+    // Grow at the first count reaching 50%. At the final table size
     // the node ceiling keeps the table at most half full.
     private int _growValuesAt;
 
     private void SetValueThreshold()
-        => _growValuesAt = (int)((7L * _valSlots.Length + 9) / 10);
+        => _growValuesAt = _valSlots.Length == MaxTableSlots
+            ? int.MaxValue : _valSlots.Length / 2;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void PublishValue(ref ValueSlot slot, uint hash, uint id)
@@ -437,6 +445,12 @@ internal sealed partial class ValueStore
     {
         _maxValues = maxValues > 0 ? Math.Min(maxValues, DefaultMaxValues) : DefaultMaxValues;
         int s = Math.Clamp(cacheShift, 0, 5);
+        int sharedShift = s;
+#if DIESIS_V5
+        // Longer V5 sessions reuse conversions, constants and substitutions
+        // across declarations. Keep the smaller scratch stores unchanged.
+        if (s == 0) sharedShift = -2;
+#endif
         EvalOpenMask = (1 << (14 - s)) - 1;
         CheckedExprMask = (1 << (14 - s)) - 1;
         InferOnlyMask = (1 << (13 - s)) - 1;
@@ -444,22 +458,22 @@ internal sealed partial class ValueStore
         InferOnlyOpenMask = (1 << (12 - s)) - 1;
         InferOnlyOpenSupMask = (1 << (12 - s)) - 1;
         LamCheckMask = (1 << (11 - s)) - 1;
-        DefEqPosMask = (1 << (15 - s)) - 1;
+        DefEqPosMask = (1 << (15 - sharedShift)) - 1;
 #if !DIESIS_V3
         DefEqNegMask = (1 << (13 - s)) - 1;
 #endif
         ArgFailMask = (1 << (12 - s)) - 1;
         InstForallMask = (1 << (13 - s)) - 1;
-        ConstCacheMask = (1 << (13 - s)) - 1;
-        SubFastMask = (1 << (11 - s)) - 1;
+        ConstCacheMask = (1 << (13 - sharedShift)) - 1;
+        SubFastMask = (1 << (11 - sharedShift)) - 1;
         RecRuleMask = (1 << (10 - s)) - 1;
-        LevelSubstMask = (1 << (12 - s)) - 1;
-        LevelListSubstMask = (1 << (12 - s)) - 1;
-        EvalConstMask = (1 << (12 - s)) - 1;
-        IdentLevelListMask = (1 << (12 - s)) - 1;
+        LevelSubstMask = (1 << (12 - sharedShift)) - 1;
+        LevelListSubstMask = (1 << (12 - sharedShift)) - 1;
+        EvalConstMask = (1 << (12 - sharedShift)) - 1;
+        IdentLevelListMask = (1 << (12 - sharedShift)) - 1;
 
 #if DIESIS_V5
-        // Graph builds already intern every push in the binding index.
+        // Graph builds already intern every push in InternBinding.
         _lambdaSlots = new TripleKeySlot[1 << (12 - s)];
         _sortSlots = new MonoSlot[1 << (10 - s)];
 #else
@@ -804,7 +818,11 @@ internal sealed partial class ValueStore
     {
         unchecked
         {
-#if DIESIS_V3
+#if DIESIS_V5
+            // Put the low bits of adjacent ids in different halves before
+            // CRC32C combines them. Every probe still checks both keys.
+            return BitOperations.Crc32C(BitOperations.RotateLeft(a, 16), b);
+#elif DIESIS_V3
             return BucketHash(((ulong)a << 32) | b);
 #else
             uint h = (a * 0x9E3779B1u) ^ (b * 0x85EBCA77u);
