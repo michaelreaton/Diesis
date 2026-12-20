@@ -3429,3 +3429,63 @@ engine paid to recognize a sum. The instruction advantage is small
 and needs confirmation in combination.
 The narrower version passed all 57 tests in the natural successor,
 lazy delta and randomized differential groups on Lean 4.36.0.
+
+### Search 104 · matching closures at different binder depths
+
+The arithmetic input contributed 18 paired measurements including
+two identical-build calibrations. An earlier calibration produced no
+measurement. Two profiling builds failed with CS0246 and CS0106.
+The five-repeat calibration moved CPU time by −1.60%, larger than
+the final candidate's −0.26%. The eightfold retention trial left
+fuel and allocation unchanged on this input.
+
+One diagnostic found 26,568 of 72,084 outermost binder comparisons
+had matching syntax after accounting for different capture indices.
+These comparisons used 424,564 of 2,274,604 traversal steps in the
+binder comparisons. This includes 21,372 lambda pairs and 5,196 pairs
+of function types. A bound variable can move to another index under
+additional binders while still referring to the same value.
+
+The shortcut first requires the same universe substitution and, for
+dependent function types, identical domains. It walks both expressions
+together, matching terms that read no captures by id and checking each
+capture by value. Projection names and field indices must agree. A
+mismatch, unsupported form or exhausted allowance leaves the question
+to ordinary conversion. Each visit counts against the traversal budget.
+
+On arithmetic, allowances of 48, 128, 256, 512 and 4,096 visits saved
+3,403, 5,066, 6,318, 6,378 and 6,420 fuel units. The final entry used
+256. It also read bound operands directly in neutral applications and
+removed four exception handlers that only updated local variables.
+Two of those handlers also appeared in search 99.
+
+I measured each part separately and then tried the closure comparison
+only on lambdas with nonempty environments, different syntax and
+identical universe substitutions. Both narrower trials used 64 visits.
+One visited the function first at each application. The other checked
+the argument first and then continued down the function spine.
+
+| Guest instruction change from `8b11835` | 10k | 25k | Arithmetic |
+| --- | ---: | ---: | ---: |
+| Original final entry | +0.531% | +0.916% | +0.452% |
+| Closure comparison alone | −0.023% | +0.253% | −0.217% |
+| Bound operand reads alone | +0.445% | +0.552% | +0.578% |
+| Remove four exception handlers alone | +0.132% | +0.136% | +0.125% |
+| Captured lambdas only, function first | −0.045% | +0.170% | −0.069% |
+| Captured lambdas only, argument first | −0.045% | +0.159% | −0.074% |
+
+The original final entry passed 2,179 tests on each of Lean 4.36.0,
+4.37.0 and 4.37.1. Ten initial tests used placeholder traversal counts.
+Running the revised tests against the control confirmed all four
+operand charge counts and failed six closure shortcut counts as
+expected. The large fallback case used 3,920 traversal steps against
+3,664 on the control, exactly 256 extra. Ignoring capture identity
+broke five tests. Ignoring the universe substitution and projection
+index together broke three.
+
+All six builds matched the control's verdicts and declaration counts
+on both passes. On 25k the closure walk alone saved 23,692 fuel
+units and cost 23,092,737 extra instructions. Restricting the walk
+reduced this penalty but also reduced the saving on arithmetic.
+None of the six versions reduced mean instructions across the three
+samples. Leave them out of the combination.
