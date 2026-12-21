@@ -469,6 +469,49 @@ a different workload from the warm meter and have no Arena calibration.
 The [Init comparison](experiment-log.md#round-24-measurement-check-on-the-full-init-export)
 shows how far even an eight-worker cold measurement can miss.
 
+### Audit old verdicts and replay only the failures
+
+Use `verdict-matrix.py` to test competing builds on both good and bad
+exports before committing to a longer measurement. Each build must be a
+trusted measured slot from the same session. Pick the first build as
+the reference. Slots may come from different batches, including batches
+where an unrelated slot failed. No build or Valgrind invocation is needed.
+
+Supply a tab-separated file with a header. Use columns `test` (unique
+name), `expected` (`accept`, `reject` or `either`), `sha256` (lowercase
+export digest) and `path` (export file). For an offline audit include
+two more columns, `exit` (actual process status) and `log` (combined
+stdout and stderr of one process). Relative paths start beside the TSV.
+
+```sh
+python3 -B scripts/verdict-matrix.py audit "$work/archive.tsv" "$work/audit"
+```
+
+The audit reads the recorded logs and statuses only. Use it on one build
+at a time. A mismatch returns 1 and produces `failures.tsv` with just
+the affected cases. Replay that list on the relevant Lean profile, or
+supply the original TSV to run every case.
+
+```sh
+python3 -B scripts/verdict-matrix.py replay "$session" "$work/audit/failures.tsv" "$work/recheck" \
+  --build release "$work/a/measure" 001 --build candidate "$work/b/measure" 002 --jobs 4
+```
+
+Replay verifies the original measurement, restores the measured DLLs
+and checks each copied export against its digest. It runs the CLI
+directly in a fresh process per cell. Use `--only name1 name2` to select
+specific cases, `--jobs` for concurrent exports and `--workers` for
+threads per checker (default eight). Group exports by profile. A
+declined header fails the check. Each build must agree with the expected
+verdict and the reference's declaration counts. Parser rejections and
+failed judgments are distinguished even though both return 1. An
+`either` case still flags a change from the reference for review.
+
+Inspect `plan.json`, `results.jsonl` and the per-build logs. The audit
+can find a broken launcher after a valid verdict has been printed.
+Replaying directly isolates the checker. Verify the launcher separately
+before using it for a full run. Each output directory must be fresh.
+
 ### See which trials are ready while others run
 
 ```sh
