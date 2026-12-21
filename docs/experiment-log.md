@@ -7108,3 +7108,84 @@ still overstated the official saving by 28.93 percentage points.
 Use [cold replay](kernel-tracing.md#check-whether-a-warm-gain-survives-a-cold-start)
 to investigate surprises. Never substitute cold guest counts for
 hardware counts in the Mathlib model.
+
+## Round 24 on the 1.2.0 baseline
+
+The [paired runs](arena-progress.csv) use the same 4.38.0-rc1 inputs,
+one worker and Cachegrind 3.26.0. The [calibration](kernel-tracing.md#calibrate-the-prefix-measurements-against-arena)
+keeps the historical leader at 249,792,264,360 retired instructions.
+All percentages in the table use 1.2.0 as the denominator. These are
+single warm observations. The 100k column reuses the exact runner from
+25k, with input, runner, probe, counts and verdicts verified again.
+
+| Entry | Change | 25k saved | 100k saved | 100k guest instructions |
+| --- | --- | ---: | ---: | ---: |
+| 1.2.0 | Release at `41071dc` | 0% | 0% | 27,115,936,629 |
+| 181 | Evaluation and environments | 1.208% | 1.066% | 26,826,857,151 |
+| 182 | Unfolding and conversion | 1.391% | 1.297% | 26,764,295,656 |
+| 183 | Reader and arena | 0.615% | 0.383% | 27,012,122,069 |
+| 184 | Storage and interning | 2.079% | 1.848% | 26,614,780,804 |
+| 186 | Reduction dispatch | 0.626% | 0.588% | 26,956,519,104 |
+| 187 | Captured application shapes | 1.473% | 1.106% | 26,815,934,092 |
+| 188 | Stack guard and cache hits | 1.405% | 0.697% | 26,926,947,035 |
+| Joint 15 | Final shape guard, before 182 | 5.544% | 4.630% | 25,860,391,301 |
+| Joint 17 | Combined at `9e6beb8` | 6.386% | 5.428% | 25,644,134,095 |
+
+Entry 185's nine group-cache variants lost the short screen. Two
+changes in the other entries overlapped on the projection fast path
+and on local interning. Keep one implementation of each. An early
+shape table could reuse a stale judgment after a rollback followed by
+a direct request. The selected version synchronizes with the loaded
+array on both entry paths and bounds the work on shared subgraphs.
+Its fixed tables add about 19 MB per checker using them. Joint 16
+failed to compile because two cache helpers disagreed on writable
+references. Joint 17 preserves read-only access throughout the lookup.
+
+The model extrapolates 311.31 billion retired instructions from Joint
+17's 100k run, 3.92% below 1.2.0. Reaching historical first would
+require a further 19.76% reduction from that estimate.
+Full Mathlib checked 812,809 declarations with four axioms and no
+failures or budget declines. No hardware count was available for this
+build. The [published result](https://github.com/leanprover/lean-kernel-arena/actions/runs/50823290959/job/156852322652)
+remains 324.01 billion.
+
+### Rechecking old losses
+
+These reruns changed one feature at a time on Joint 11. Its counts
+were 4,753,184,846 and 25,908,395,601. Positive differences mean extra
+instructions. Only the first three were replayed at 100k.
+
+| Change from Joint 11 | 25k difference | 100k difference |
+| --- | ---: | ---: |
+| Remove telescope level-list shortcut | +3,367,085 | +7,191,784 |
+| Increase program table from 16 to 18 bits | −3,769,880 | +893,770 |
+| Grow environment frames and closed evaluation tables faster | −2,351,915 | +2,856,606 |
+| Larger positive equality cache | +38,820,908 | |
+| Earlier domain, lambda and reverse dispatch | +335,898 | |
+| Same-environment lambda shortcut | +1,118,215 | |
+| Compact constant cache | +17,257,011 | |
+| Resize inference tables | +1,204,997 | |
+| Combine node reads and environment checks | −678,875 | |
+| Closed matching and reverse application | −501,927 | |
+| Alternate matching fallback | +7,443,116 | |
+| Change closure admission | +1,001,362 | |
+
+Keeping the telescope shortcut saved work at both sizes. The program
+table and growth changes both reversed direction individually. Adding
+both to a later build saved only 5,554,525 instructions at 100k, so the
+combined result above retains the existing capacities.
+
+### Diagnosing a failed run without a rebuild
+
+The launcher changed while four processes were reading it in the Joint
+13 run. Bash reported syntax errors after the expected verdicts. The
+[offline audit](kernel-tracing.md#audit-old-verdicts-and-replay-only-the-failures)
+isolated all four contradictory statuses among 488 logs in 0.70 seconds.
+Replaying its four-case manifest against the 1.2.0, Joint 13, Joint 15
+and Joint 17 binaries took 3.68 seconds with four concurrent inputs.
+All 16 checks passed. A second experiment with one wrong expected
+verdict and one export from the wrong Lean profile isolated exactly
+those two cases. Joint 17 used a fixed launcher for the complete local
+suite. All 488 statuses matched, and the audit found zero inconsistencies.
+Four local performance fixtures differ from the published suite, and
+one case required rejection where the Arena allowed either verdict.
