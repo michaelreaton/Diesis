@@ -7,13 +7,22 @@ import unittest
 tracker = runpy.run_path(str(Path(__file__).with_name("submission-progress.py")))
 compare = tracker["comparisons"]
 BASE = dict(campaign="a", cpus="0-7", input="mathlib", sha256="a" * 64, method="native", jobs="8", run="1",
-            revision=tracker["SUBMISSION"], kernel="default", checked="714712", assumed="4",
+            revision=tracker["RELEASE"][0], kernel=tracker["RELEASE"][1], checked="714712", assumed="4",
             failed="0", budget="0", verdict="accepted", fuel="300", cpu_s="120", wall_s="30",
             reader_s="5", peak_kib="100", guest_instructions="", retired_instructions="")
 TRIAL = dict(BASE, revision="b" * 40, kernel="v3", cpu_s="60")
 
 
 class TrackerTests(unittest.TestCase):
+    def test_release_is_required_unless_historical_is_requested(self):
+        revision, kernel = tracker["HISTORICAL"]
+        old = dict(BASE, revision=revision, kernel=kernel)
+        for wrong in (old, dict(BASE, kernel="v5"), dict(BASE, revision=revision)):
+            with self.assertRaises(ValueError):
+                list(compare([wrong, TRIAL]))
+        self.assertEqual(next(compare([old, TRIAL], tracker["HISTORICAL"]))[-2], -50)
+        self.assertEqual(next(compare([BASE, TRIAL, old]))[-2], -50)
+
     def test_summary_never_merges_two_builds_with_the_same_short_revision(self):
         other = dict(TRIAL, revision="b" * 8 + "c" * 32, cpu_s="90")
         _, first, second = tracker["summary"](compare([BASE, TRIAL, other]))

@@ -56,6 +56,10 @@ public sealed partial class TypeChecker
     /// to give each declaration it checks the built-ins of that declaration's place in the file.
     /// </summary>
     private int[] _validatedAt = NeverValidated();
+#if DIESIS_V5
+    private int _reservedMaxRaw = -1;
+    private uint _currentBuiltinsMask;
+#endif
 
     private static int[] NeverValidated()
     {
@@ -112,6 +116,9 @@ public sealed partial class TypeChecker
             if (_env.Contains(new NameId(reserved)))
             {
                 _reservedNames.Clear();
+#if DIESIS_V5
+                _reservedMaxRaw = -1;
+#endif
                 throw new InvalidOperationException(
                     $"Name #{reserved} is a built-in's and was declared before the built-ins were reserved, so it was never checked.");
             }
@@ -125,10 +132,20 @@ public sealed partial class TypeChecker
         if (name.IsAnonymous) return;
         if (!_reservedNames.TryAdd(name.Value, builtin))
             throw new ArgumentException($"Name #{name.Value} is given to two built-ins.", nameof(name));
+#if DIESIS_V5
+        if (name.Value < 0) _reservedMaxRaw = int.MaxValue;
+        else if (name.Value > _reservedMaxRaw) _reservedMaxRaw = name.Value;
+#endif
     }
 
     /// <summary>Whether <paramref name="name"/> is reserved for a built-in.</summary>
-    public bool IsReservedName(NameId name) => _reservedNames.ContainsKey(name.Value);
+    public bool IsReservedName(NameId name)
+    {
+#if DIESIS_V5
+        if (_reservedMaxRaw < 0 || (name.Value >= 0 && name.Value > _reservedMaxRaw)) return false;
+#endif
+        return _reservedNames.ContainsKey(name.Value);
+    }
 
     /// <summary>
     /// Whether <paramref name="name"/> is reserved and its declaration has been admitted as the
@@ -156,8 +173,14 @@ public sealed partial class TypeChecker
     {
         _validated[(int)b] = true;
         _validatedAt[(int)b] = _env.NextOrder;
+#if DIESIS_V5
+        _currentBuiltinsMask |= 1u << (int)b;
+#endif
         RefreshTrustedBuiltins();
         _valueChecker?.InvalidateSession();
+#if DIESIS_V5
+        _directChecker?.InvalidateSession();
+#endif
     }
 
     /// <summary>Called when a constant is withdrawn: a built-in that is withdrawn is no longer trusted.</summary>
@@ -167,8 +190,14 @@ public sealed partial class TypeChecker
         {
             _validated[(int)b] = false;
             _validatedAt[(int)b] = int.MaxValue;
+#if DIESIS_V5
+            _currentBuiltinsMask &= ~(1u << (int)b);
+#endif
             RefreshTrustedBuiltins();
             _valueChecker?.InvalidateSession();
+#if DIESIS_V5
+            _directChecker?.InvalidateSession();
+#endif
         }
     }
 

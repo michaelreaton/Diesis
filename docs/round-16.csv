@@ -1,0 +1,65 @@
+trial,method,sample,guest_instructions,change_pct,fuel,fuel_delta,use
+base,Round 15 control,p10000,2164368250,0.0,1148119,0,control
+base,Round 15 control,p25000,7677368727,0.0,4655538,0,control
+base,Round 15 control,uses100000,2307768654,0.0,1393187,0,control
+base,Round 15 control,p438,8512991569,0.0,4767262,0,control
+s121,Congruence for visible constructors,p10000,2163206689,-0.053667,1143103,-5016,screen
+s121,Congruence for visible constructors,p25000,7692508025,0.197194,4652405,-3133,screen
+s121,Congruence for visible constructors,uses100000,2306104719,-0.072101,1388517,-4670,screen
+s121,Congruence for visible constructors,p438,8512661035,-0.003883,4749717,-17545,screen
+s122,Recursive domain matcher,p10000,2165445745,0.049783,1148165,46,screen
+s122,Recursive domain matcher,p25000,7682924344,0.072364,4655304,-234,screen
+s122,Recursive domain matcher,uses100000,2309092725,0.057375,1393153,-34,screen
+s122,Recursive domain matcher,p438,8508771111,-0.049577,4766481,-781,screen
+s123,First slot interning,p10000,2165102970,0.033946,1148119,0,screen
+s123,First slot interning,p25000,7676145705,-0.01593,4655538,0,screen
+s123,First slot interning,uses100000,2306341450,-0.061843,1393187,0,screen
+s123,First slot interning,p438,8535518925,0.264623,4767262,0,screen
+s124,Project fields during full reduction,p10000,2167008957,0.122008,1148993,874,screen
+s124,Project fields during full reduction,p25000,7680349316,0.038823,4657646,2108,screen
+s124,Project fields during full reduction,uses100000,2312198940,0.191973,1395133,1946,screen
+s124,Project fields during full reduction,p438,8540302802,0.320818,4775635,8373,screen
+s125,Small application frames and reverse memo probe,p10000,2159515036,-0.224232,1148119,0,component
+s125,Small application frames and reverse memo probe,p25000,7659956271,-0.226802,4655538,0,component
+s125,Small application frames and reverse memo probe,uses100000,2301244081,-0.282722,1393187,0,component
+s125,Small application frames and reverse memo probe,p438,8500092948,-0.151517,4767262,0,component
+s126,Reuse inductive telescopes,p10000,2167612951,0.149914,1148148,29,screen
+s126,Reuse inductive telescopes,p25000,7677143010,-0.00294,4655382,-156,screen
+s126,Reuse inductive telescopes,uses100000,2310786072,0.13075,1393172,-15,screen
+s126,Reuse inductive telescopes,p438,8518168299,0.06081,4767293,31,screen
+s127,Paired capture lookup,p10000,2169016806,0.214777,1148119,0,screen
+s127,Paired capture lookup,p25000,7698170870,0.270954,4655538,0,screen
+s127,Paired capture lookup,uses100000,2313553444,0.250666,1393187,0,screen
+s127,Paired capture lookup,p438,8533911291,0.245739,4767262,0,screen
+s128,Staged reader,p10000,2171741232,0.340653,1148119,0,screen
+s128,Staged reader,p25000,7711637264,0.446358,4655538,0,screen
+s128,Staged reader,uses100000,2315099489,0.317659,1393187,0,screen
+s128,Staged reader,p438,8547429111,0.404529,4767262,0,screen
+lists,Universe list lookup,p10000,2160250034,-0.190273,1148119,0,component
+lists,Universe list lookup,p25000,7670457285,-0.090024,4655538,0,component
+lists,Universe list lookup,uses100000,2304387870,-0.146496,1393187,0,component
+lists,Universe list lookup,p438,8485179380,-0.326703,4767262,0,component
+shorthash,Hash short lists directly,p10000,2162941858,-0.065903,1148119,0,component
+shorthash,Hash short lists directly,p25000,7674307733,-0.03987,4655538,0,component
+shorthash,Hash short lists directly,uses100000,2306188590,-0.068467,1393187,0,component
+shorthash,Hash short lists directly,p438,8509328476,-0.043029,4767262,0,component
+bulklist,Cache short lists during bulk load,p10000,2159015797,-0.247299,1148119,0,component
+bulklist,Cache short lists during bulk load,p25000,7667109987,-0.133623,4655538,0,component
+bulklist,Cache short lists during bulk load,uses100000,2303246834,-0.195939,1393187,0,component
+bulklist,Cache short lists during bulk load,p438,8498694869,-0.16794,4767262,0,component
+parent,Combined universe changes with linking,p10000,2154266861,-0.466713,1148119,0,component
+parent,Combined universe changes with linking,p25000,7658133704,-0.250542,4655538,0,component
+parent,Combined universe changes with linking,uses100000,2299444733,-0.360691,1393187,0,component
+parent,Combined universe changes with linking,p438,8467458837,-0.534862,4767262,0,component
+mixa,Universe changes plus 125,p10000,2149457287,-0.688929,1148119,0,component
+mixa,Universe changes plus 125,p25000,7640500365,-0.480221,4655538,0,component
+mixa,Universe changes plus 125,uses100000,2292902369,-0.644184,1393187,0,component
+mixa,Universe changes plus 125,p438,8455805444,-0.671751,4767262,0,component
+digits,SSSE3 digit conversion from 128,p10000,2151781699,-0.581535,1148119,0,component
+digits,SSSE3 digit conversion from 128,p25000,7641844077,-0.462719,4655538,0,component
+digits,SSSE3 digit conversion from 128,uses100000,2296174769,-0.502385,1393187,0,component
+digits,SSSE3 digit conversion from 128,p438,8473405205,-0.465011,4767262,0,component
+mixb,Combined with SSSE3,p10000,2137869475,-1.224319,1148119,0,combined
+mixb,Combined with SSSE3,p25000,7605437847,-0.936921,4655538,0,combined
+mixb,Combined with SSSE3,uses100000,2281630891,-1.132599,1393187,0,combined
+mixb,Combined with SSSE3,p438,8416484623,-1.133643,4767262,0,combined

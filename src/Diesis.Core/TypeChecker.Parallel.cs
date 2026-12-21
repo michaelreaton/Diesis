@@ -180,6 +180,9 @@ public sealed partial class TypeChecker
 
     internal uint BuiltinsMaskAsOf(int order)
     {
+#if DIESIS_V5
+        if (order == int.MaxValue) return _currentBuiltinsMask;
+#endif
         uint mask = 0;
         for (int b = 0; b < BuiltinCount; b++)
             if (_validatedAt[b] != int.MaxValue && _validatedAt[b] <= order) mask |= 1u << b;
@@ -194,6 +197,9 @@ public sealed partial class TypeChecker
     {
         if (_isFork && _runIdle) EndRun();
         _valueChecker?.TrimIfOversized();
+#if DIESIS_V5
+        _directChecker?.TrimIfOversized();
+#endif
     }
     /// <see cref="CheckRegistered"/> to check later, on any thread.
     /// </summary>
@@ -869,6 +875,10 @@ public sealed partial class TypeChecker
         _reservedNames = parent._reservedNames;
         _builtinNames = parent._builtinNames;
         _validatedAt = parent._validatedAt;
+#if DIESIS_V5
+        _reservedMaxRaw = parent._reservedMaxRaw;
+        _currentBuiltinsMask = parent._currentBuiltinsMask;
+#endif
 
         // Which built-ins are trusted is the fork's own, set for each declaration it checks
         // (ViewAsOf). Until then none is.

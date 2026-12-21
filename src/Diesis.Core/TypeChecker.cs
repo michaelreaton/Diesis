@@ -769,7 +769,7 @@ public sealed partial class TypeChecker
         if (_runIdle) EndRun();
         if (UseValueChecker && _classicDepth == 0)
         {
-            ValueChecker vc = GetValueChecker();
+            ValueChecker vc = GetDirectValueChecker();
             long prevFuel = vc.FuelBurned;
             long prevPi = vc.ProofIrrelevanceChecks;
             long prevShc = vc.SameHeadArgumentChecks;
@@ -1473,7 +1473,7 @@ public sealed partial class TypeChecker
         if (_runIdle) EndRun();
         if (UseValueChecker && _classicDepth == 0)
         {
-            ValueChecker vc = GetValueChecker();
+            ValueChecker vc = GetDirectValueChecker();
             long prevFuel = vc.FuelBurned;
             long prevPi = vc.ProofIrrelevanceChecks;
             long prevShc = vc.SameHeadArgumentChecks;
@@ -1846,7 +1846,7 @@ public sealed partial class TypeChecker
         if (_runIdle) EndRun();
         if (UseValueChecker && _classicDepth == 0)
         {
-            ValueChecker vc = GetValueChecker();
+            ValueChecker vc = GetDirectValueChecker();
             long prevFuel = vc.FuelBurned;
             long prevPi = vc.ProofIrrelevanceChecks;
             long prevShc = vc.SameHeadArgumentChecks;
@@ -2108,6 +2108,8 @@ public sealed partial class TypeChecker
     /// </summary>
     internal bool UseClosedBoolMachine { get; set; } = true;
 
+    internal ValueChecker? ValueCheckerForTesting => _valueChecker;
+
     private ValueChecker GetValueChecker()
     {
         if (_valueChecker is null)
@@ -2123,6 +2125,34 @@ public sealed partial class TypeChecker
         }
         return _valueChecker;
     }
+
+#if DIESIS_V5
+    // Whnf, Infer and IsDefEq asked of this checker from outside a declaration evaluate with
+    // the caller's local context, so they cannot share values with the declarations checked
+    // in order. Their sessions live in a checker of their own: the run of declarations is
+    // then not discarded each time the admission of a family, or its caller, asks one such
+    // question. A fork keeps the one checker whose store the next round inherits.
+    private ValueChecker? _directChecker;
+
+    private ValueChecker GetDirectValueChecker()
+    {
+        if (_isFork || ValueSessionBudget <= 0) return GetValueChecker();
+        if (_directChecker is null)
+            _directChecker = new ValueChecker(this, _env, _a, _lv, maxValues: ValueStoreMaxValuesForTesting)
+            {
+                SessionValueBudget = ValueSessionBudget,
+                UseClosedBoolMachine = UseClosedBoolMachine,
+            };
+        else
+        {
+            _directChecker.SessionValueBudget = ValueSessionBudget;
+            _directChecker.UseClosedBoolMachine = UseClosedBoolMachine;
+        }
+        return _directChecker;
+    }
+#else
+    private ValueChecker GetDirectValueChecker() => GetValueChecker();
+#endif
 
     /// <summary>
     /// Evaluates a closed arena expression <paramref name="expr"/> to weak head normal form using

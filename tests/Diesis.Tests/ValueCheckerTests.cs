@@ -16,6 +16,154 @@ namespace Diesis.Tests;
 public sealed class ValueCheckerTests
 {
 #if DIESIS_V5
+    [Fact]
+    public void FlatEnv_deep_push_multi_pop_alternation_and_dense_frame_tail_stay_exact()
+    {
+        var store = new ValueStore();
+        var vals = new uint[80];
+        for (int i = 0; i < vals.Length; i++)
+            vals[i] = store.MkNatSmall((ulong)(i + 1));
+
+        // Build a 72-deep push chain (> initial 64 capacity) and record every intermediate EnvId.
+        var chainA = new uint[73];
+        chainA[0] = ValueStore.EmptyEnv;
+        for (int i = 0; i < 72; i++)
+            chainA[i + 1] = store.EnvPush(chainA[i], vals[i]);
+
+        // Direct lookup on deepest env, then multi-level ancestor pops (72 -> 40 -> 5).
+        Assert.Equal(vals[71], store.EnvLookup(chainA[72], 0));
+        Assert.Equal(vals[0], store.EnvLookup(chainA[72], 71));
+#if DIESIS_V5
+        Assert.True(store.TryEnvLookup2(chainA[72], 3, 70, out uint v0, out uint v1));
+        Assert.Equal(vals[68], v0);
+        Assert.Equal(vals[1], v1);
+#endif
+        Assert.False(store.TryEnvLookup(chainA[72], 72, out _));
+        Assert.Throws<TypeCheckException>(() => store.EnvLookup(chainA[72], 72));
+
+        // Multi-level pop to depth 40, then depth 5.
+        Assert.Equal(vals[39], store.EnvLookup(chainA[40], 0));
+        Assert.Equal(vals[0], store.EnvLookup(chainA[40], 39));
+        Assert.False(store.TryEnvLookup(chainA[40], 40, out _));
+        Assert.Equal(vals[4], store.EnvLookup(chainA[5], 0));
+        Assert.Equal(vals[0], store.EnvLookup(chainA[5], 4));
+
+        // Build a second distinct push chain chainB (depth 12) and alternate lookups (exercises _altBuf + EnvsAgreeOnSupport).
+        uint envB = ValueStore.EmptyEnv;
+        for (int i = 0; i < 12; i++)
+            envB = store.EnvPush(envB, i < 6 ? vals[i] : vals[79 - i]);
+
+        Assert.Equal(vals[79 - 11], store.EnvLookup(envB, 0));
+        Assert.Equal(vals[0], store.EnvLookup(envB, 11));
+        Assert.Equal(vals[71], store.EnvLookup(chainA[72], 0));
+        Assert.Equal(vals[79 - 6], store.EnvLookup(envB, 5));
+        // Agree on bottom bits where chainA[12] and envB match (indices 6..11 -> vals[5..0]), disagree on index 0..5.
+        Assert.True(store.EnvsAgreeOnSupport(chainA[12], envB, 0b111111_000000u));
+        Assert.False(store.EnvsAgreeOnSupport(chainA[12], envB, 0b000000_000001u));
+
+        // 1-deep and 3-deep push over a dense EnvFrame must read both pushed and frame slots accurately.
+        uint frame = store.EnvFrame([vals[10], vals[11], vals[12], vals[13]]);
+        uint push1 = store.EnvPush(frame, vals[20]);
+        Assert.Equal(vals[20], store.EnvLookup(push1, 0));
+        Assert.Equal(vals[10], store.EnvLookup(push1, 1));
+        Assert.Equal(vals[13], store.EnvLookup(push1, 4));
+        Assert.False(store.TryEnvLookup(push1, 5, out _));
+#if DIESIS_V5
+        Assert.True(store.TryEnvLookup2(push1, 1, 4, out uint fp0, out uint fp1));
+        Assert.Equal(vals[10], fp0);
+        Assert.Equal(vals[13], fp1);
+#endif
+
+        uint push3 = store.EnvPush(store.EnvPush(push1, vals[21]), vals[22]);
+        Assert.Equal(vals[22], store.EnvLookup(push3, 0));
+        Assert.Equal(vals[20], store.EnvLookup(push3, 2));
+        Assert.Equal(vals[10], store.EnvLookup(push3, 3));
+        Assert.Equal(vals[13], store.EnvLookup(push3, 6));
+        Assert.False(store.TryEnvLookup(push3, 7, out _));
+#if DIESIS_V5
+        Assert.True(store.TryEnvLookup2(push3, 0, 6, out uint fp2, out uint fp3));
+        Assert.Equal(vals[22], fp2);
+        Assert.Equal(vals[13], fp3);
+#endif
+
+        // Session reset clears flat env caches cleanly.
+        store.ResetSession();
+        Assert.False(store.TryEnvLookup(ValueStore.EmptyEnv, 0, out _));
+    }
+
+    [Fact]
+    public void Push_lookups_match_a_reference_at_every_depth_after_reuse()
+    {
+        var store = new ValueStore();
+        for (int pass = 0; pass < 3; pass++)
+        {
+            if (pass > 0) store.ResetSession();
+            uint[] values = new uint[133];
+            for (int i = 0; i < values.Length; i++)
+                values[i] = store.MkNatSmall((ulong)(pass * 256 + i));
+            var ids = new uint[values.Length + 1];
+            ids[0] = ValueStore.EmptyEnv;
+            for (int i = 0; i < values.Length; i++)
+                ids[i + 1] = store.EnvPush(ids[i], values[(i + pass) % values.Length]);
+
+            for (int k = 0; k < values.Length; k++)
+            {
+                int depth = (k * 37) % values.Length + 1;
+                uint env = ids[depth];
+                for (int i = 0; i < depth; i++)
+                {
+                    uint expected = values[(depth - i - 1 + pass) % values.Length];
+                    Assert.Equal(expected, store.EnvLookup(env, (uint)i));
+                    Assert.True(store.TryEnvLookup(env, (uint)i, out uint found));
+                    Assert.Equal(expected, found);
+                    if (i > 0)
+                    {
+                        Assert.True(store.TryEnvLookup2(env, 0, (uint)i, out uint first, out uint last));
+                        Assert.Equal(values[(depth - 1 + pass) % values.Length], first);
+                        Assert.Equal(expected, last);
+                    }
+                }
+                Assert.False(store.TryEnvLookup(env, (uint)depth, out _));
+                Assert.False(store.TryEnvLookup(env, uint.MaxValue, out _));
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_register_call_finishing_after_wrap_cannot_publish_into_the_next_store(bool wrap)
+    {
+        var f = new Fixture();
+        var store = new ValueStore();
+        var checker = new ValueChecker(f.Tc, f.Env, f.Arena, f.Levels, store);
+        ExprId app = f.Arena.App(f.C("F"), f.Arena.BVar(0));
+        // Drive the real evaluator on both sides of the counter boundary
+        // without executing four billion calls. Resume the suspended caller
+        // with its original epoch, as a recursive evaluation would.
+        const System.Reflection.BindingFlags flags =
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        Type type = typeof(ValueChecker);
+        var next = type.GetMethod("NextRevEpoch", flags)!.CreateDelegate<Func<uint>>(checker);
+        var reset = type.GetMethod("ResetSessionStore", flags)!.CreateDelegate<Action>(checker);
+        var eval = type.GetMethod("EvalRev", flags)!
+            .CreateDelegate<Func<ExprId, ReadOnlySpan<uint>, uint, uint, uint>>(checker);
+        if (wrap) type.GetField("_revEpoch", flags)!.SetValue(checker, uint.MaxValue - 1);
+        uint outer = next();
+        Assert.Equal(wrap ? 1u : 2u, next());
+        uint arg = store.MkNatSmall(1);
+        uint old = eval(app, [arg], ValueStore.EmptySub, outer);
+
+        reset();
+        Assert.Equal(arg, store.MkNatSmall(2));
+        // Recycle the result slot for a different value.
+        uint filler = store.MkNatSmall(3);
+        Assert.Equal(old, store.MkNatSmall(4));
+        uint result = eval(app, [arg], ValueStore.EmptySub, next());
+        Assert.Equal(store.MkApp1(store.MkConstMono(f.N("F")), arg), result);
+        Assert.NotEqual(filler, result);
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(5)]
@@ -1444,13 +1592,16 @@ public sealed class ValueCheckerTests
 
 #if DIESIS_V5
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Dense_buckets_require_the_full_id_and_epoch(bool compact)
+    [InlineData(false, 0, 18)]
+    [InlineData(true, 0, 18)]
+    [InlineData(false, 1, 17)]
+    [InlineData(true, 1, 17)]
+    public void Dense_buckets_require_the_full_id_and_epoch(bool compact, int shift, int bit)
     {
-        var store = new ValueStore();
+        var store = new ValueStore(cacheShift: shift);
         var a = new ExprId(1);
-        var b = new ExprId(a.Value + (1u << 16));
+        // The full session uses 18 low bits. Scratch stores still collide at bit 17.
+        var b = new ExprId(a.Value + (1u << bit));
         uint type = store.MkConstMono(new NameId(1));
         store.PutCheckedExpr(a, type, 10, 1);
         store.PutInferOnly(a, type, 10);
@@ -1475,19 +1626,49 @@ public sealed class ValueCheckerTests
         Assert.False(store.TryGetInferOnly(b, 11, out _));
         Assert.False(store.TryGetIdentLevelList(b.Value, out _));
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    public void Conversion_collisions_preserve_pair_and_declaration_scope(int shift)
+    {
+        var store = new ValueStore(cacheShift: shift);
+        // Changing bit 20 of the high word leaves the low 20 bucket
+        // bits of the multiply-high hash unchanged. Keep both pairs sorted.
+        const uint a = 1, b = a + (1u << 20), c = b + 1;
+        store.PutDefEqPos(a, c);
+        store.NextDeclaration();
+        Assert.True(store.HasDefEqPos(c, a));
+        Assert.False(store.HasDefEqPos(b, c));
+        store.PutDefEqNeg(c, b);
+        Assert.False(store.HasDefEqPos(a, c));
+        Assert.True(store.HasDefEqNeg(b, c));
+        Assert.False(store.HasDefEqNeg(a, c));
+        store.NextDeclaration();
+        Assert.False(store.HasDefEqNeg(b, c));
+        store.PutDefEqPos(c, b);
+        Assert.True(store.HasDefEqPos(b, c));
+        store.ResetSession();
+        Assert.False(store.HasDefEqPos(b, c));
+    }
 #endif
 
+#if DIESIS_V5
+    [Theory]
+    [InlineData(0, 1244567u, 188608u)]
+    [InlineData(1, 1185u, 54986u)]
+    public void Constant_evaluation_cache_checks_both_keys_and_session_on_a_collision(
+        int shift, uint otherId, uint differentSub)
+    {
+        var store = new ValueStore(cacheShift: shift);
+        // The first triple shares 20 low bits (89731), the second shares 15 (24195).
+        var other = new ExprId(otherId);
+#else
     [Fact]
     public void Constant_evaluation_cache_checks_both_keys_and_session_on_a_collision()
     {
         var store = new ValueStore();
-        var expr = new ExprId(1);
-        const uint sub = 1;
-#if DIESIS_V5
-        // All three keys use bucket 7811 with the multiplicatively seeded CRC32C index.
-        var other = new ExprId(1185);
-        const uint differentSub = 12333;
-#elif DIESIS_V3
+#if DIESIS_V3
         // All three keys use bucket 1486 with the multiply-high index.
         var other = new ExprId(4097);
         const uint differentSub = 7038;
@@ -1496,6 +1677,9 @@ public sealed class ValueCheckerTests
         var other = new ExprId(1105);
         const uint differentSub = 3316;
 #endif
+#endif
+        var expr = new ExprId(1);
+        const uint sub = 1;
         uint value = store.MkConstMono(new NameId(1));
 
         store.PutEvalConst(expr, sub, value);
@@ -2828,7 +3012,12 @@ public sealed class ValueCheckerTests
     [InlineData(true)]
     public void Conversion_requires_the_full_pair_and_the_correct_generation(bool compact)
     {
+#if DIESIS_V5
+        // V5 keeps each value's memo inside its node.
+        Assert.Equal(32, System.Runtime.InteropServices.Marshal.SizeOf<ValNode>());
+#else
         Assert.Equal(16, System.Runtime.InteropServices.Marshal.SizeOf<ValNode>());
+#endif
         Assert.Equal(16, System.Runtime.InteropServices.Marshal.SizeOf<ValMemo>());
         var store = new ValueStore(cacheShift: 5);
         uint a = store.MkNatSmall(0);
@@ -2919,6 +3108,59 @@ public sealed class ValueCheckerTests
     }
 
 #if DIESIS_V5
+    [Fact]
+    public void Application_program_follows_the_new_head_after_an_arena_rollback()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        void Axiom(string name, ExprId type) =>
+            f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], type, null);
+        Axiom("p", f.Prop);
+        Axiom("F", f.Arrow(f.Prop, f.Prop));
+        Axiom("G", f.Arrow(f.Prop, f.Prop));
+        ExprId x = a.BVar(0), p = f.C("p"), first = f.C("first"), second = f.C("second");
+        ExprId left = f.C("F"), right = f.C("G"), expected = a.App(left, p);
+        ExprArena.ArenaMark mark = a.Mark();
+        ExprId old = a.App(left, x);
+        Axiom("first", f.Arrow(f.Prop, old));
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("good"), [], expected, a.App(first, p));
+
+        f.Env.Withdraw(f.N("good"));
+        f.Env.Withdraw(f.N("first"));
+        a.RollbackTo(mark);
+        ExprId replacement = a.App(right, x);
+        Assert.Equal(old, replacement);
+        Axiom("second", f.Arrow(f.Prop, replacement));
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("wrong"), [], expected, a.App(second, p)));
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("ok"), [], a.App(right, p), a.App(second, p));
+    }
+
+    [Fact]
+    public void Family_classification_tracks_visibility_arity_and_environment_changes()
+    {
+        var f = new Fixture();
+        NameId name = f.N("family");
+        var vc = new ValueChecker(f.Tc, f.Env, f.Arena, f.Levels);
+        vc.SetVisibilityForTesting(int.MaxValue);
+        var store = vc.StoreForTesting;
+        uint family = store.MkConst(name, ValueStore.EmptyLevelList);
+        uint applied = store.MkApp1(family, store.MkSort(LevelArena.Zero));
+        void Register(ExprId result) => f.Env.Add(new ConstantInfo(ConstantKind.Inductive, name,
+            [], f.Arrow(f.Type0, result), null, ReducibilityKind.Opaque, 0));
+
+        Register(f.Type0);
+        Assert.True(vc.TypeValIsStaticallyNotProp(applied));
+        Assert.False(vc.TypeValIsStaticallyNotProp(family));
+        vc.SetVisibilityForTesting(0);
+        Assert.False(vc.TypeValIsStaticallyNotProp(applied));
+        vc.SetVisibilityForTesting(int.MaxValue);
+        f.Env.Withdraw(name);
+        Register(f.Prop);
+        vc.InvalidateEnvironmentCaches();
+        Assert.False(vc.TypeValIsStaticallyNotProp(applied));
+    }
+
     [Fact]
     public void A_rolled_back_binder_cannot_supply_the_domain_of_a_new_call()
     {
@@ -3164,16 +3406,17 @@ public sealed class ValueCheckerTests
         ExprId b = f.C("B"), p = f.C("P"), q = f.C("Q");
         ExprId Pair(ExprId x, ExprId y) => a.App(a.App(b, x), y);
 
-        // The memo slot depends on the argument count and the low eight id
-        // bits. Arrange for each layer and its left child to use the same
-        // slot as the shared term, without changing the terms themselves.
+        // At equal argument counts, matching the low ten id bits forces
+        // a collision in both the 1024-slot V5 memo and the 256-slot memo.
+        // Arrange for each layer and its left child to collide with x.
+        const int mask = 1023;
         ExprId x = a.BVar(0);
         ExprId Collide(ExprId left, ExprId right)
         {
             ExprId fn = a.App(b, left);
-            while ((a.Count & 255) != (x.Value & 255)) a.BVar((uint)a.Count + 100);
+            while ((a.Count & mask) != (x.Value & mask)) a.BVar((uint)a.Count + 100);
             ExprId result = a.App(fn, right);
-            Assert.Equal(x.Value & 255, result.Value & 255);
+            Assert.Equal(x.Value & mask, result.Value & mask);
             return result;
         }
 

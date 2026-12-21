@@ -1,0 +1,113 @@
+trial,method,sample,guest_instructions,change_pct,fuel,fuel_delta,use,change_vs_1_1_0_pct
+base,Round 16 V5 control,p10000,2138041908,0.0,1148119,0,control,-9.083699
+base,Round 16 V5 control,p25000,7605833079,0.0,4655538,0,control,-7.523511
+base,Round 16 V5 control,uses100000,2281862264,0.0,1393187,0,control,-8.515268
+base,Round 16 V5 control,p438,8416870855,0.0,4767262,0,control,-8.567126
+s130,Reuse demanded application spines,p10000,2136928679,-0.052068,1148133,14,component,-9.131037
+s130,Reuse demanded application spines,p25000,7599034901,-0.089381,4655686,148,component,-7.606167
+s130,Reuse demanded application spines,uses100000,2279727515,-0.093553,1393189,2,component,-8.600854
+s130,Reuse demanded application spines,p438,8412381012,-0.053343,4767032,-230,component,-8.615899
+s131,Adjacent node memos and spine extension,p10000,2135904751,-0.099959,1148119,0,component,-9.174577
+s131,Adjacent node memos and spine extension,p25000,7593664991,-0.159984,4655538,0,component,-7.671458
+s131,Adjacent node memos and spine extension,uses100000,2278460988,-0.149057,1393187,0,component,-8.651632
+s131,Adjacent node memos and spine extension,p438,8402568006,-0.169931,4767262,0,component,-8.722498
+node,Adjacent node memos alone,p10000,2136016365,-0.094738,1148119,0,screen,-9.169831
+node,Adjacent node memos alone,p25000,7598934309,-0.090704,4655538,0,screen,-7.60739
+node,Adjacent node memos alone,uses100000,2279404981,-0.107688,1393187,0,screen,-8.613786
+node,Adjacent node memos alone,p438,8408213052,-0.102862,4767262,0,screen,-8.661176
+tail,Extend the newest spine alone,p10000,2138938297,0.041926,1148119,0,screen,-9.045581
+tail,Extend the newest spine alone,p25000,7606404069,0.007507,4655538,0,screen,-7.516568
+tail,Extend the newest spine alone,uses100000,2282944884,0.047445,1393187,0,screen,-8.471863
+tail,Extend the newest spine alone,p438,8416950678,0.000948,4767262,0,screen,-8.566259
+s132,Full weak head reduction chains,p10000,2137443233,-0.028001,1146372,-1747,component,-9.109156
+s132,Full weak head reduction chains,p25000,7592942994,-0.169476,4638870,-16668,component,-7.680237
+s132,Full weak head reduction chains,uses100000,2275918581,-0.260475,1382676,-10511,component,-8.753563
+s132,Full weak head reduction chains,p438,8412840221,-0.047888,4761542,-5720,component,-8.610911
+levelcheck,Universe declaration lookup,p10000,2135965623,-0.097112,1148119,0,screen,-9.171989
+levelcheck,Universe declaration lookup,p25000,7601281552,-0.059843,4655538,0,screen,-7.578851
+levelcheck,Universe declaration lookup,uses100000,2280056593,-0.079131,1393187,0,screen,-8.587661
+levelcheck,Universe declaration lookup,p438,8407521125,-0.111083,4767262,0,screen,-8.668692
+leveltree,Read universe flags and payload together,p10000,2134473275,-0.166911,1148119,0,component,-9.235448
+leveltree,Read universe flags and payload together,p25000,7598550137,-0.095755,4655538,0,component,-7.612061
+leveltree,Read universe flags and payload together,uses100000,2278700382,-0.138566,1393187,0,component,-8.642034
+leveltree,Read universe flags and payload together,p438,8399529813,-0.206027,4767262,0,component,-8.755502
+reduct,Common unfolding before congruence,p10000,2138526686,0.022674,1148118,-1,screen,-9.063084
+reduct,Common unfolding before congruence,p25000,7607108621,0.016771,4655524,-14,screen,-7.508002
+reduct,Common unfolding before congruence,uses100000,2281719743,-0.006246,1393186,-1,screen,-8.520982
+reduct,Common unfolding before congruence,p438,8419121453,0.026739,4767261,-1,screen,-8.542677
+exact,Four times as many exact conversion slots,p10000,2143013885,0.232548,1147503,-616,screen,-8.872274
+exact,Four times as many exact conversion slots,p25000,7598398498,-0.097748,4651140,-4398,screen,-7.613905
+exact,Four times as many exact conversion slots,uses100000,2286469542,0.201909,1392571,-616,screen,-8.330552
+exact,Four times as many exact conversion slots,p438,8463517552,0.554205,4760331,-6931,screen,-8.0604
+narrow,Common unfolding after checking definition visibility,p10000,2138171806,0.006076,1148118,-1,component,-9.078175
+narrow,Common unfolding after checking definition visibility,p25000,7606506635,0.008856,4655524,-14,component,-7.515321
+narrow,Common unfolding after checking definition visibility,uses100000,2281989311,0.005568,1393186,-1,component,-8.510174
+narrow,Common unfolding after checking definition visibility,p438,8418279070,0.016731,4767261,-1,component,-8.551828
+pos,Positive-only conversion lookup,p10000,2137995342,-0.002178,1148119,0,component,-9.085679
+pos,Positive-only conversion lookup,p25000,7605835346,3e-05,4655538,0,component,-7.523483
+pos,Positive-only conversion lookup,uses100000,2281609941,-0.011058,1393187,0,component,-8.525384
+pos,Positive-only conversion lookup,p438,8416038483,-0.009889,4767262,0,component,-8.576168
+joint,130 + 131 + 132 + leveltree,p10000,2128879027,-0.428564,1146358,-1761,screen,-9.473333
+joint,130 + 131 + 132 + leveltree,p25000,7565145106,-0.534957,4639264,-16274,screen,-8.018221
+joint,130 + 131 + 132 + leveltree,uses100000,2266344291,-0.680057,1382661,-10526,screen,-9.137417
+joint,130 + 131 + 132 + leveltree,p438,8374938257,-0.498197,4761510,-5752,screen,-9.022642
+guarded,joint plus common unfolding using adjacent memos,p10000,2129406278,-0.403904,1146357,-1762,screen,-9.450913
+guarded,joint plus common unfolding using adjacent memos,p25000,7566280812,-0.520025,4639253,-16285,screen,-8.004412
+guarded,joint plus common unfolding using adjacent memos,uses100000,2266273755,-0.683149,1382660,-10527,screen,-9.140244
+guarded,joint plus common unfolding using adjacent memos,p438,8376757544,-0.476582,4761503,-5759,screen,-9.002879
+shared,guarded plus shared closed checks and chain restoration and positive lookup,p10000,2131643785,-0.299252,1146357,-1762,screen,-9.355767
+shared,guarded plus shared closed checks and chain restoration and positive lookup,p25000,7576522808,-0.385366,4639253,-16285,screen,-7.879884
+shared,guarded plus shared closed checks and chain restoration and positive lookup,uses100000,2269887817,-0.524766,1382660,-10527,screen,-8.995349
+shared,guarded plus shared closed checks and chain restoration and positive lookup,p438,8382431544,-0.40917,4761503,-5759,screen,-8.941242
+s133,Specialized evaluator with closed prefixes,p10000,2108267849,-1.392585,1148087,-32,component,-10.349786
+s133,Specialized evaluator with closed prefixes,p25000,7474615997,-1.725216,4650911,-4627,component,-9.11893
+s133,Specialized evaluator with closed prefixes,uses100000,2245689065,-1.585249,1392959,-228,component,-9.965529
+s133,Specialized evaluator with closed prefixes,p438,8304454316,-1.33561,4767380,118,component,-9.788312
+s134,Raw inductive binders and structural comparisons,p10000,2086893376,-2.392307,1124525,-23594,component,-11.258696
+s134,Raw inductive binders and structural comparisons,p25000,7429953928,-2.312425,4629191,-26347,component,-9.66196
+s134,Raw inductive binders and structural comparisons,uses100000,2230244702,-2.262081,1373530,-19657,component,-10.584726
+s134,Raw inductive binders and structural comparisons,p438,8279552147,-1.63147,4749844,-17418,component,-10.058826
+s135,Code generation changes,p10000,2172844098,1.62776,1148119,0,screen,-7.603799
+s135,Code generation changes,p25000,7611988581,0.080931,4655538,0,screen,-7.448668
+s135,Code generation changes,uses100000,2303935307,0.967326,1393187,0,screen,-7.630312
+s135,Code generation changes,p438,8421591133,0.056081,4767262,0,screen,-8.515849
+arena135,Outline node access and retain table arrays,p10000,2187103733,2.294708,1148119,0,screen,-6.997435
+arena135,Outline node access and retain table arrays,p25000,7655564337,0.653857,4655538,0,screen,-6.918847
+arena135,Outline node access and retain table arrays,uses100000,2318172665,1.591262,1393187,0,screen,-7.059506
+arena135,Outline node access and retain table arrays,p438,8472129626,0.656524,4767262,0,screen,-7.966847
+frames135,Exception handling and struct changes,p10000,2158673761,0.964988,1148119,0,screen,-8.206367
+frames135,Exception handling and struct changes,p25000,7679525461,0.968893,4655538,0,screen,-6.627513
+frames135,Exception handling and struct changes,uses100000,2305078967,1.017445,1393187,0,screen,-7.584461
+frames135,Exception handling and struct changes,p438,8502383782,1.015971,4767262,0,screen,-7.638195
+burn135,Budget and store changes,p10000,2172449901,1.609323,1148119,0,screen,-7.620562
+burn135,Budget and store changes,p25000,7737847839,1.735704,4655538,0,screen,-5.918393
+burn135,Budget and store changes,uses100000,2320476171,1.69221,1393187,0,screen,-6.967154
+burn135,Budget and store changes,p438,8587423009,2.026313,4767262,0,screen,-6.71441
+s136,Batched reader and support masks,p10000,2076102468,-2.897017,1148119,0,component,-11.717559
+s136,Batched reader and support masks,p25000,7424982673,-2.377786,4655538,0,component,-9.722404
+s136,Batched reader and support masks,uses100000,2222781157,-2.589162,1393187,0,component,-10.883956
+s136,Batched reader and support masks,p438,8214540435,-2.403867,4767262,0,component,-10.765051
+bulk136,Bulk support storage alone,p10000,2126619331,-0.534254,1148119,0,screen,-9.569423
+bulk136,Bulk support storage alone,p25000,7570268425,-0.467597,4655538,0,screen,-7.955928
+bulk136,Bulk support storage alone,uses100000,2270304351,-0.506512,1393187,0,screen,-8.978649
+bulk136,Bulk support storage alone,p438,8376866438,-0.475288,4767262,0,screen,-9.001696
+app136,Bulk support and paired application digits,p10000,2121184753,-0.788439,1148119,0,screen,-9.800518
+app136,Bulk support and paired application digits,p25000,7557395251,-0.636851,4655538,0,screen,-8.112448
+app136,Bulk support and paired application digits,uses100000,2265708043,-0.70794,1393187,0,screen,-9.162925
+app136,Bulk support and paired application digits,p438,8359500998,-0.681606,4767262,0,screen,-9.190337
+mix,shared plus revised reader,p10000,2070143194,-3.175743,1146357,-1762,screen,-11.970967
+mix,shared plus revised reader,p25000,7395793580,-2.761558,4639253,-16285,screen,-10.077303
+mix,shared plus revised reader,uses100000,2210620976,-3.122068,1382660,-10527,screen,-11.371483
+mix,shared plus revised reader,p438,8180174263,-2.812169,4761503,-5759,screen,-11.138372
+fast,mix plus specialized evaluation without recursive prefix hints,p10000,2040609844,-4.55707,1146317,-1802,screen,-13.226818
+fast,mix plus specialized evaluation without recursive prefix hints,p25000,7279726874,-4.28758,4634540,-20998,screen,-11.488515
+fast,mix plus specialized evaluation without recursive prefix hints,uses100000,2175780086,-4.64893,1382628,-10559,screen,-12.768329
+fast,mix plus specialized evaluation without recursive prefix hints,p438,8057355501,-4.271366,4762065,-5197,screen,-12.472558
+plus,fast plus submitted inductive changes,p10000,1991302960,-6.86324,1123137,-24982,screen,-15.323503
+plus,fast plus submitted inductive changes,p25000,7108289396,-6.541607,4608520,-47018,screen,-13.572959
+plus,fast plus submitted inductive changes,uses100000,2124223943,-6.908319,1363141,-30046,screen,-14.835325
+plus,fast plus submitted inductive changes,p438,7917408653,-5.93406,4738201,-29061,screen,-13.992808
+keptb,Final V5 with telescope checks and original public comparison path,p10000,1961588372,-8.253044,1146322,-1797,combined,-16.587061
+keptb,Final V5 with telescope checks and original public comparison path,p25000,7119711312,-6.391434,4633763,-21775,combined,-13.434084
+keptb,Final V5 with telescope checks and original public comparison path,uses100000,2112047895,-7.44192,1382449,-10738,combined,-15.323489
+keptb,Final V5 with telescope checks and original public comparison path,p438,7952841977,-5.513081,4761835,-5427,combined,-13.607894

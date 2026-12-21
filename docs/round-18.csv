@@ -1,0 +1,113 @@
+trial,method,sample,guest_instructions,change_pct,fuel,fuel_delta,use,change_vs_1_1_0_pct
+base,Round 17 V5,p10000,1961674050,0.0,1146322,0,control,-16.580737
+base,Round 17 V5,p25000,7119354653,0.0,4633763,0,control,-13.439239
+base,Round 17 V5,uses100000,2111783484,0.0,1382449,0,control,-15.336429
+base,Round 17 V5,p438,7952874823,0.0,4761835,0,control,-13.613581
+instlevel,Single level inspection and checked recursion,p10000,1960926516,-0.038107,1146322,0,component,-16.612526
+instlevel,Single level inspection and checked recursion,p25000,7117872810,-0.020814,4633763,0,component,-13.457256
+instlevel,Single level inspection and checked recursion,uses100000,2111404750,-0.017934,1382449,0,component,-15.351613
+instlevel,Single level inspection and checked recursion,p438,7944594214,-0.104121,4761835,0,component,-13.703528
+instshort,Single level inspection only,p10000,1961115937,-0.028451,1146322,0,screen,-16.604471
+instshort,Single level inspection only,p25000,7118370255,-0.013827,4633763,0,screen,-13.451208
+instshort,Single level inspection only,uses100000,2111468027,-0.014938,1382449,0,screen,-15.349076
+instshort,Single level inspection only,p438,7947479518,-0.067841,4761835,0,screen,-13.672187
+q139t6,Compact interning and environment lookups,p10000,1958852062,-0.143856,1146317,-5,component,-16.700741
+q139t6,Compact interning and environment lookups,p25000,7092388263,-0.378776,4633678,-85,component,-13.76711
+q139t6,Compact interning and environment lookups,uses100000,2105746404,-0.285876,1382437,-12,component,-15.578462
+q139t6,Compact interning and environment lookups,p438,7939746111,-0.165081,4761787,-48,component,-13.756189
+q139t7,Extended interning fast paths,p10000,1977398442,0.80158,1146322,0,screen,-15.912065
+q139t7,Extended interning fast paths,p25000,7083261511,-0.506972,4633763,0,screen,-13.878078
+q139t7,Extended interning fast paths,uses100000,2114089662,0.109205,1382449,0,screen,-15.243972
+q139t7,Extended interning fast paths,p438,7904656608,-0.606299,4761835,0,screen,-14.137342
+q139t11,Final split interning tables,p10000,1986720791,1.276804,1146322,0,screen,-15.515636
+q139t11,Final split interning tables,p25000,7137427879,0.25386,4633763,0,screen,-13.219495
+q139t11,Final split interning tables,uses100000,2124226603,0.589223,1382449,0,screen,-14.837572
+q139t11,Final split interning tables,p438,7971956306,0.239932,4761835,0,screen,-13.406313
+sparse139,Sparse reset alone,p10000,1959731021,-0.09905,1146322,0,component,-16.663364
+sparse139,Sparse reset alone,p25000,7117615874,-0.024423,4633763,0,component,-13.46038
+sparse139,Sparse reset alone,uses100000,2109628389,-0.102051,1382449,0,component,-15.422829
+sparse139,Sparse reset alone,p438,7952149800,-0.009116,4761835,0,component,-13.621457
+app3reg139,Three argument register path alone,p10000,1961406747,-0.013626,1146322,0,screen,-16.592104
+app3reg139,Three argument register path alone,p25000,7118207287,-0.016116,4633763,0,screen,-13.453189
+app3reg139,Three argument register path alone,uses100000,2111461085,-0.015267,1382449,0,screen,-15.349355
+app3reg139,Three argument register path alone,p438,7956059419,0.040043,4761835,0,screen,-13.578989
+q141cap,Capture tags and recent lambdas,p10000,2005189519,2.218282,1148335,2013,screen,-14.730262
+q141cap,Capture tags and recent lambdas,p25000,7110565964,-0.123448,4650605,16842,screen,-13.546096
+q141cap,Capture tags and recent lambdas,uses100000,2142907702,1.473836,1388662,6213,screen,-14.088627
+q141cap,Capture tags and recent lambdas,p438,8136135655,2.304334,4770401,8566,screen,-11.622949
+s142,Reduced declaration checks,p10000,1894532899,-3.422646,1097153,-49169,invalid-checker,-19.435883
+s142,Reduced declaration checks,p25000,6923690980,-2.748334,4539543,-94220,invalid-checker,-15.818218
+s142,Reduced declaration checks,uses100000,2072434185,-1.863321,1328569,-53880,invalid-checker,-16.913983
+s142,Reduced declaration checks,p438,7709350158,-3.062096,4658998,-102837,invalid-checker,-16.258817
+s144,Bulk reader with UTF-8 slabs and binder tags,p10000,1956920082,-0.242342,1146322,0,component,-16.782897
+s144,Bulk reader with UTF-8 slabs and binder tags,p25000,6949475760,-2.386156,4633763,0,component,-15.504713
+s144,Bulk reader with UTF-8 slabs and binder tags,uses100000,2074671623,-1.757371,1382449,0,component,-16.824282
+s144,Bulk reader with UTF-8 slabs and binder tags,p438,7784006011,-2.123368,4761835,0,component,-15.447883
+guard142,Restore universe and recursor checks and drop direct comparison changes,p10000,1912062356,-2.529049,1130466,-15856,screen,-18.690451
+guard142,Restore universe and recursor checks and drop direct comparison changes,p25000,7002945667,-1.635106,4592881,-40882,screen,-14.854599
+guard142,Restore universe and recursor checks and drop direct comparison changes,uses100000,2099893692,-0.563021,1347022,-35427,screen,-15.813103
+guard142,Restore universe and recursor checks and drop direct comparison changes,p438,7803124954,-1.882965,4712301,-49534,screen,-15.240208
+ind142,Guarded inductive and syntax changes alone,p10000,1953619662,-0.410587,1146291,-31,screen,-16.923246
+ind142,Guarded inductive and syntax changes alone,p25000,7105096107,-0.200279,4633366,-397,screen,-13.612602
+ind142,Guarded inductive and syntax changes alone,uses100000,2135900893,1.14204,1360029,-22420,screen,-14.369538
+ind142,Guarded inductive and syntax changes alone,p438,7927705250,-0.316484,4752629,-9206,screen,-13.886981
+checkpair,Guarded 142 and 144,p10000,1907761249,-2.748306,1130466,-15856,screen,-18.873354
+checkpair,Guarded 142 and 144,p25000,6832675138,-4.026763,4592881,-40882,screen,-16.924835
+checkpair,Guarded 142 and 144,uses100000,2055483597,-2.665988,1347022,-35427,screen,-17.59355
+checkpair,Guarded 142 and 144,p438,7634594986,-4.002073,4712301,-49534,screen,-17.070829
+triple18,Pair plus lightweight 139 and level changes,p10000,1901979434,-3.043045,1130471,-15851,screen,-19.119223
+triple18,Pair plus lightweight 139 and level changes,p25000,6803893288,-4.431039,4592857,-40906,screen,-17.27478
+triple18,Pair plus lightweight 139 and level changes,uses100000,2046394017,-3.09641,1347054,-35395,screen,-17.95796
+triple18,Pair plus lightweight 139 and level changes,p438,7619808605,-4.187998,4712183,-49652,screen,-17.231443
+q140,Fused weak head reduction,p10000,1976252277,0.743152,1148542,2220,screen,-15.960805
+q140,Fused weak head reduction,p25000,7073587698,-0.642853,4624603,-9160,screen,-13.995697
+q140,Fused weak head reduction,uses100000,2122105004,0.488758,1400475,18026,screen,-14.922629
+q140,Fused weak head reduction,p438,8090074103,1.725153,4772155,10320,screen,-12.123283
+simplepi,Single pass over matching binders,p10000,1936854670,-1.265214,1149333,3011,screen,-17.63617
+simplepi,Single pass over matching binders,p25000,7059330356,-0.843114,4641971,8208,screen,-14.169045
+simplepi,Single pass over matching binders,uses100000,2089602050,-1.050365,1384897,2448,screen,-16.225706
+simplepi,Single pass over matching binders,p438,7871416495,-1.024263,4767306,5471,screen,-14.498405
+justvc,Declaration checker portion of 142,p10000,1924627419,-1.888521,1130502,-15820,screen,-18.156128
+justvc,Declaration checker portion of 142,p25000,7027973471,-1.28356,4593208,-40555,screen,-14.550298
+justvc,Declaration checker portion of 142,uses100000,2079724330,-1.518108,1369383,-13066,screen,-16.621714
+justvc,Declaration checker portion of 142,p438,7838165837,-1.442359,4719972,-41863,screen,-14.859584
+s141,Compiled open term evaluation,p10000,2006157149,2.267609,1148287,1965,screen,-14.689114
+s141,Compiled open term evaluation,p25000,7110275269,-0.127531,4650664,16901,screen,-13.549631
+s141,Compiled open term evaluation,uses100000,2143605093,1.506859,1388636,6187,screen,-14.060668
+s141,Compiled open term evaluation,p438,8139976865,2.352634,4770314,8479,screen,-11.581225
+q138,Compiled telescopes and checked closed prefixes,p10000,1898356759,-3.227717,1087804,-58518,component,-19.273275
+q138,Compiled telescopes and checked closed prefixes,p25000,6885130948,-3.289957,4360606,-273157,component,-16.287051
+q138,Compiled telescopes and checked closed prefixes,uses100000,2044457739,-3.188099,1317035,-65414,component,-18.035588
+q138,Compiled telescopes and checked closed prefixes,p438,7739072819,-2.688361,4623023,-138812,component,-15.93596
+safeconv137,Conversion and proof classification alone,p10000,1957855961,-0.194634,1136315,-10007,screen,-16.7431
+safeconv137,Conversion and proof classification alone,p25000,7094566496,-0.34818,4581873,-51890,screen,-13.740626
+safeconv137,Conversion and proof classification alone,uses100000,2106851380,-0.233552,1371759,-10690,screen,-15.534162
+safeconv137,Conversion and proof classification alone,p438,7931840121,-0.264492,4688533,-73302,screen,-13.842066
+prefix18,Checked common declaration prefix,p10000,1927595520,-1.737217,1132803,-13519,component,-18.029911
+prefix18,Checked common declaration prefix,p25000,7033788274,-1.201884,4598730,-35033,component,-14.479599
+prefix18,Checked common declaration prefix,uses100000,2081898705,-1.415144,1370939,-11510,component,-16.534541
+prefix18,Checked common declaration prefix,p438,7845674476,-1.347945,4726115,-35720,component,-14.778023
+fix137,Projection collision repair before constant minor guard,p10000,1937735829,-1.220296,1030559,-115763,invalid-checker,-17.598699
+fix137,Projection collision repair before constant minor guard,p25000,6788236751,-4.650954,4038928,-594835,invalid-checker,-17.46514
+fix137,Projection collision repair before constant minor guard,uses100000,2047070130,-3.064393,1227149,-155300,invalid-checker,-17.930854
+fix137,Projection collision repair before constant minor guard,p438,7897696531,-0.693816,4080234,-681601,invalid-checker,-14.212944
+proj137,Repaired projection chain alone,p10000,1965584607,0.199348,1123444,-22878,screen,-16.414443
+proj137,Repaired projection chain alone,p25000,7067748018,-0.724878,4519946,-113817,screen,-14.066699
+proj137,Repaired projection chain alone,uses100000,2118074905,0.29792,1359816,-22633,screen,-15.0842
+proj137,Repaired projection chain alone,p438,7993711432,0.513482,4621458,-140377,screen,-13.170002
+fuse18,Integrated build before guarded 137,p10000,1850082347,-5.688596,1074450,-71872,screen,-21.326122
+fuse18,Integrated build before guarded 137,p25000,6592387527,-7.401895,4325037,-308726,screen,-19.846375
+fuse18,Integrated build before guarded 137,uses100000,1969530769,-6.736141,1305733,-76716,screen,-21.039487
+fuse18,Integrated build before guarded 137,p438,7434388735,-6.51948,4586770,-175065,screen,-19.245527
+q143,Two tier closure cache,p10000,1996097949,1.754823,1145405,-917,screen,-15.116877
+q143,Two tier closure cache,p25000,7293639897,2.448048,4649955,16192,screen,-11.32019
+q143,Two tier closure cache,uses100000,2159589037,2.263753,1380191,-2258,screen,-13.419856
+q143,Two tier closure cache,p438,8070722785,1.481828,4768137,6302,screen,-12.333483
+core137,Nonrecursor classification alone,p10000,1959096971,-0.131371,1084946,-61376,screen,-16.690326
+core137,Nonrecursor classification alone,p25000,7110007691,-0.131289,4398562,-235201,screen,-13.552884
+core137,Nonrecursor classification alone,uses100000,2108605408,-0.150493,1311052,-71397,screen,-15.463842
+core137,Nonrecursor classification alone,p438,7939119572,-0.172959,4414755,-347080,screen,-13.762995
+mix18,Combined V5 with guarded 137,p10000,1832083668,-6.606112,962942,-183380,accepted,-22.091507
+mix18,Combined V5 with guarded 137,p25000,6328935129,-11.102404,3774173,-859590,accepted,-23.049564
+mix18,Combined V5 with guarded 137,uses100000,1912170620,-9.452336,1155937,-226512,accepted,-23.339114
+mix18,Combined V5 with guarded 137,p438,7409926074,-6.827075,3944233,-817602,accepted,-19.511247

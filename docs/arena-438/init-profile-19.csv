@@ -1,0 +1,15 @@
+arm,component,instructions,share_percent
+aot,Other value checker,9076627621,44.231
+aot,Value storage,2424414043,11.814
+aot,Application inference,2399082770,11.691
+aot,Loading,2004536402,9.768
+aot,Other core,1947640104,9.491
+aot,"Runtime, system and unknown",1583809925,7.718
+aot,Closure verification,1084830386,5.286
+latency,Other value checker,10606131054,42.149
+latency,Loading,4418274115,17.558
+latency,Application inference,2577335888,10.242
+latency,Other core,2322736644,9.23
+latency,Value storage,2279976563,9.061
+latency,"Runtime, system and unknown",1853950172,7.368
+latency,Closure verification,1105311259,4.392

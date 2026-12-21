@@ -3,6 +3,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Diesis;
@@ -29,11 +30,16 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint WhnfCore(uint val, bool cheapProj = false)
     {
+#if DIESIS_V5
+        // The memo shares the node's record. Index the store once.
+        ref readonly ValNode node = ref Unsafe.Add(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_store.Nodes), (nuint)val);
+        if (node.Kind is not (ValKind.NeuApp or ValKind.NeuProj))
+            return val;
+        uint known = node.Memo.WhnfCorePlus1;
+        if (known != 0) return known - 1;
+#else
         if (_store.Nodes[val].Kind is not (ValKind.NeuApp or ValKind.NeuProj))
             return val;
-#if DIESIS_V5
-        uint known = _store.Memos[val].WhnfCorePlus1;
-        if (known != 0) return known - 1;
 #endif
         return ReduceCoreValue(val, cheapProj);
     }
@@ -43,28 +49,6 @@ internal sealed partial class ValueChecker
 #if !DIESIS_V5
         uint cached = _store.Memos[val].WhnfCorePlus1;
         if (cached != 0) return cached - 1;
-#else
-        // Evaluation has already consumed all beta redexes. An ordinary
-        // constant application cannot take a core step. Only eliminators
-        // and projection heads need the reduction loop and scratch logic.
-        ref readonly ValNode app = ref _store.Nodes[val];
-        if (app.Kind == ValKind.NeuApp)
-        {
-            ref readonly ValNode head = ref _store.Nodes[app.A];
-            if (head.Kind == ValKind.NeuConst)
-            {
-                NameId name = new((int)head.A);
-                if (_owner.FindRecursor(name) is null && _owner.QuotPositions(name).Major < 0)
-                {
-                    Burn();
-                    FindConstant(name);
-                    if (!_absentRead) _store.Memos[val].WhnfCorePlus1 = val + 1;
-                    return val;
-                }
-            }
-        }
-#endif
-
         uint cur = val;
         bool usedCheapProj = false;
         bool isClosed = !_store.IsOpen(val);
@@ -100,6 +84,84 @@ internal sealed partial class ValueChecker
             _store.Memos[cur].WhnfCorePlus1 = cur + 1;
         }
         return cur;
+#else
+        // Evaluation has already consumed all beta redexes. An ordinary
+        // constant application cannot take a core step. Only eliminators
+        // and projection heads need the reduction loop and scratch logic.
+        ConstantInfo? firstHeadInfo = null;
+        ref ValNode nodesRef = ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_store.Nodes);
+        ref ValNode app = ref Unsafe.Add(ref nodesRef, (nuint)val);
+        if (app.Kind == ValKind.NeuApp)
+        {
+            ref readonly ValNode head = ref Unsafe.Add(ref nodesRef, (nuint)app.A);
+            if (head.Kind == ValKind.NeuConst)
+            {
+                firstHeadInfo = FindConstant(new NameId((int)head.A));
+                if (firstHeadInfo is null || firstHeadInfo.Kind is not (ConstantKind.Recursor or ConstantKind.Quot))
+                {
+                    if (!_absentRead) app.Memo.WhnfCorePlus1 = val + 1;
+                    return val;
+                }
+            }
+            else if (head.Kind != ValKind.NeuProj)
+            {
+                if (!_absentRead) app.Memo.WhnfCorePlus1 = val + 1;
+                return val;
+            }
+        }
+        return ReduceCoreLoop(val, cheapProj, firstHeadInfo);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint ReduceCoreLoop(uint val, bool cheapProj, ConstantInfo? firstHeadInfo)
+    {
+        uint cur = val;
+        bool usedCheapProj = false;
+        bool isClosed = !_store.IsOpen(val);
+        int switchSteps = ScratchSwitchSteps();
+        int startGen = _scratchGen;
+        long startFuel = _fuelBurned;
+        while (true)
+        {
+            if (cur != val)
+            {
+                uint curCached = Unsafe.Add(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_store.Nodes), (nuint)cur).Memo.WhnfCorePlus1;
+                if (curCached != 0)
+                {
+                    cur = curCached - 1;
+                    break;
+                }
+            }
+            if (isClosed)
+            {
+                if (_scratchGen != startGen)
+                {
+                    startGen = _scratchGen;
+                    startFuel = _fuelBurned;
+                }
+                else if ((_fuelBurned - startFuel) >= switchSteps)
+                {
+                    cur = ReduceClosedInScratch(cur, includeDelta: false, cheapProj, out bool scratchCheapProj);
+                    if (scratchCheapProj) usedCheapProj = true;
+                    break;
+                }
+            }
+
+            if (!TryWhnfCoreStep(cur, cheapProj, out uint next, ref usedCheapProj, firstHeadInfo))
+                break;
+            firstHeadInfo = null;
+
+            cur = next;
+        }
+
+        if (!usedCheapProj && !_absentRead)
+        {
+            ref ValNode nodesRef = ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_store.Nodes);
+            Unsafe.Add(ref nodesRef, (nuint)val).Memo.WhnfCorePlus1 = cur + 1;
+            Unsafe.Add(ref nodesRef, (nuint)cur).Memo.WhnfCorePlus1 = cur + 1;
+        }
+        return cur;
+#endif
     }
 
     // Full reduction can also unfold a bare constant. Arithmetic rules
@@ -107,11 +169,15 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint Whnf(uint val)
     {
+#if DIESIS_V5
+        ref readonly ValNode node = ref Unsafe.Add(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_store.Nodes), (nuint)val);
+        if (node.Kind is not (ValKind.NeuConst or ValKind.NeuApp or ValKind.NeuProj))
+            return val;
+        uint known = node.Memo.WhnfPlus1;
+        if (known != 0) return known - 1;
+#else
         if (_store.Nodes[val].Kind is not (ValKind.NeuConst or ValKind.NeuApp or ValKind.NeuProj))
             return val;
-#if DIESIS_V5
-        uint known = _store.Memos[val].WhnfPlus1;
-        if (known != 0) return known - 1;
 #endif
         return ReduceValue(val);
     }
@@ -123,12 +189,67 @@ internal sealed partial class ValueChecker
         if (cached != 0) return cached - 1;
 #endif
 
+#if DIESIS_V5
+        // Every value the reduction passes through has the same weak head
+        // normal form as the start. Remember them all with it, so a later
+        // chain that joins this one anywhere stops at the junction.
+        int chainBase = _chainTop;
+        try
+        {
+            return ReduceChain(val, chainBase);
+        }
+        finally
+        {
+            _chainTop = chainBase;
+        }
+    }
+
+    private uint ReduceChain(uint val, int chainBase)
+    {
+        int chainEnd = chainBase;
+#endif
         uint cur = val;
+#if DIESIS_V5
+        bool isOpen = _store.IsOpen(val);
+        int switchSteps = isOpen ? 0 : ScratchSwitchSteps();
+        int startGen = isOpen ? 0 : _scratchGen;
+        long startFuel = isOpen ? 0 : _fuelBurned;
+        while (true)
+        {
+            uint curCached = _store.Memos[cur].WhnfPlus1;
+            if (curCached != 0)
+            {
+                cur = curCached - 1;
+                break;
+            }
+
+            if (!isOpen)
+            {
+                if (_scratchGen != startGen)
+                {
+                    startGen = _scratchGen;
+                    startFuel = _fuelBurned;
+                }
+                else if ((_fuelBurned - startFuel) >= switchSteps)
+                {
+                    cur = ReduceClosedInScratch(cur, includeDelta: true, cheapProj: false, out _);
+                    break;
+                }
+            }
+
+            if (!TryWhnfStep(cur, out uint next))
+                break;
+
+            NoteChain(ref chainEnd, cur, val);
+            cur = next;
+        }
+#else
         if (_store.IsOpen(val))
         {
             while (true)
             {
-                cur = WhnfCore(cur, cheapProj: false);
+                uint core = WhnfCore(cur, cheapProj: false);
+                cur = core;
                 uint curCached = _store.Memos[cur].WhnfPlus1;
                 if (curCached != 0)
                 {
@@ -136,31 +257,11 @@ internal sealed partial class ValueChecker
                     break;
                 }
 
-                if (TryReduceNatOp(cur, out uint natRed))
-                {
-                    cur = natRed;
-                    continue;
-                }
+                if (!TryReduceNatOp(cur, out uint next)
+                    && !TryUnfoldHead(cur, out next))
+                    break;
 
-#if DIESIS_V5
-                if (TryReduceCases(cur, out uint selected))
-                {
-                    cur = selected;
-                    continue;
-                }
-
-#endif
-#if DIESIS_V5
-                if (TryUnfoldHead(cur, out uint unfolded, full: true))
-#else
-                if (TryUnfoldHead(cur, out uint unfolded))
-#endif
-                {
-                    cur = unfolded;
-                    continue;
-                }
-
-                break;
+                cur = next;
             }
         }
         else
@@ -189,49 +290,252 @@ internal sealed partial class ValueChecker
                     break;
                 }
 
-                if (TryWhnfCoreStep(cur, cheapProj: false, out uint coreNext, ref unusedCheap))
-                {
-                    cur = coreNext;
-                    continue;
-                }
+                if (!TryWhnfCoreStep(cur, cheapProj: false, out uint next, ref unusedCheap)
+                    && !TryReduceNatOp(cur, out next)
+                    && !TryUnfoldHead(cur, out next))
+                    break;
 
-                if (TryReduceNatOp(cur, out uint natRed))
-                {
-                    cur = natRed;
-                    continue;
-                }
-
-#if DIESIS_V5
-                if (TryReduceCases(cur, out uint selected))
-                {
-                    cur = selected;
-                    continue;
-                }
-
-#endif
-#if DIESIS_V5
-                if (TryUnfoldHead(cur, out uint unfolded, full: true))
-#else
-                if (TryUnfoldHead(cur, out uint unfolded))
-#endif
-                {
-                    cur = unfolded;
-                    continue;
-                }
-
-                break;
+                cur = next;
             }
         }
+#endif
 
         if (!_absentRead)
         {
             _store.Memos[val].WhnfPlus1 = cur + 1;
             _store.Memos[cur].WhnfPlus1 = cur + 1;
+#if DIESIS_V5
+            uint[] chain = _chain;
+            for (int i = chainBase; i < chainEnd; i++)
+                _store.Memos[chain[i]].WhnfPlus1 = cur + 1;
+#endif
         }
         return cur;
     }
 
+#if DIESIS_V5
+    // Unified single-lookup full WHNF step: reads ValNode and ConstantInfo once
+    // and dispatches directly by ConstantKind, exiting stuck constructors,
+    // inductives, axioms, opaques and locals without redundant table lookups.
+    private bool TryWhnfStep(uint cur, out uint next)
+    {
+        Burn();
+        ref ValNode nodesRef = ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_store.Nodes);
+        ref ValNode n = ref Unsafe.Add(ref nodesRef, (nuint)cur);
+        switch (n.Kind)
+        {
+            case ValKind.NeuApp:
+            {
+                uint head = n.A;
+                int spineStart = (int)n.B;
+                int spineLen = (int)n.C;
+                ref readonly ValNode hn = ref Unsafe.Add(ref nodesRef, (nuint)head);
+
+                if (hn.Kind == ValKind.NeuConst)
+                {
+                    NameId name = new((int)hn.A);
+                    ConstantInfo? info = FindConstant(name);
+                    if (info is null) { next = cur; return false; }
+
+                    switch (info.Kind)
+                    {
+                        case ConstantKind.Definition:
+                        case ConstantKind.Theorem:
+                        {
+                            if (_nat is not null && spineLen == 2 && IsAcceleratedNatOp(name)
+                                && ReduceBinary(name, spineStart, out next))
+                                return true;
+                            uint delta = n.Memo.DeltaOrDomain;
+                            if (delta == 1) { next = cur; return false; }
+                            if (MayReduceCasesFull(info)
+                                && TryReduceCasesWithInfo(cur, head, info, hn.B, spineStart, spineLen, out next))
+                                return true;
+                            if (delta >= 2)
+                            {
+                                next = delta - 2;
+                                return true;
+                            }
+                            if (!info.IsDeltaCandidate || _store.LevelListLen[hn.B] != info.LevelParams.Length)
+                            {
+                                if (!_absentRead) n.Memo.DeltaOrDomain = 1;
+                                next = cur;
+                                return false;
+                            }
+                            ExprId defRoot = info.Value!.Value;
+                            if (_a[defRoot].Tag == ExprKind.Lam)
+                            {
+                                if (TryProjectArgument(defRoot, spineStart, spineLen, fuseFull: true, out next, out bool skipDeltaMemo))
+                                {
+                                    if (!skipDeltaMemo && !_absentRead)
+                                        Unsafe.Add(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_store.Nodes), (nuint)cur).Memo.DeltaOrDomain = next + 2;
+                                    return true;
+                                }
+                                if (TryUnfoldIntoCases(info, defRoot, hn.B, spineStart, spineLen, out next))
+                                    return true;
+                            }
+                            next = UnfoldVisible(cur, info, hn.B, spineStart, spineLen, tryProj: false);
+                            return true;
+                        }
+
+                        case ConstantKind.Constructor:
+                            if (_nat is not null && spineLen == 1 && name == _nat.Succ
+                                && ReduceSuccessor(spineStart, out next))
+                                return true;
+                            next = cur;
+                            return false;
+
+                        case ConstantKind.Recursor:
+                        {
+                            uint wc = n.Memo.WhnfCorePlus1;
+                            if (wc != 0)
+                            {
+                                if (wc - 1 == cur) { next = cur; return false; }
+                                next = wc - 1;
+                                return true;
+                            }
+                            RecursorMeta? rec = _owner.FindRecursor(name);
+                            if (rec is not null && spineLen >= rec.Arity
+                                && TryReduceRec(head, spineStart, spineLen, rec, out next, info))
+                                return true;
+                            if (!_absentRead)
+                                Unsafe.Add(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_store.Nodes), (nuint)cur).Memo.WhnfCorePlus1 = cur + 1;
+                            next = cur;
+                            return false;
+                        }
+
+                        case ConstantKind.Quot:
+                        {
+                            uint wc = n.Memo.WhnfCorePlus1;
+                            if (wc != 0)
+                            {
+                                if (wc - 1 == cur) { next = cur; return false; }
+                                next = wc - 1;
+                                return true;
+                            }
+                            (int major, int fn) = VisibleQuotPositions(name);
+                            if (major >= 0 && spineLen > major
+                                && TryReduceQuot(major, fn, spineStart, spineLen, out next))
+                                return true;
+                            if (!_absentRead)
+                                Unsafe.Add(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_store.Nodes), (nuint)cur).Memo.WhnfCorePlus1 = cur + 1;
+                            next = cur;
+                            return false;
+                        }
+
+                        default:
+                            next = cur;
+                            return false;
+                    }
+                }
+
+                if (hn.Kind == ValKind.NeuProj)
+                {
+                    uint wc = n.Memo.WhnfCorePlus1;
+                    if (wc != 0)
+                    {
+                        if (wc - 1 == cur) { next = cur; return false; }
+                        next = wc - 1;
+                        return true;
+                    }
+                    uint headRed = WhnfCore(head, cheapProj: false);
+                    if (headRed != head)
+                    {
+                        next = ApplySpineFromPool(headRed, spineStart, spineLen);
+                        return true;
+                    }
+                    if (!_absentRead)
+                        Unsafe.Add(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_store.Nodes), (nuint)cur).Memo.WhnfCorePlus1 = cur + 1;
+                }
+
+                next = cur;
+                return false;
+            }
+
+            case ValKind.NeuConst:
+            {
+                uint delta = n.Memo.DeltaOrDomain;
+                if (delta != 0)
+                {
+                    if (delta == 1) { next = cur; return false; }
+                    next = delta - 2;
+                    return true;
+                }
+                ConstantInfo? info = FindConstant(new NameId((int)n.A));
+                if (info is null || !info.IsDeltaCandidate || _store.LevelListLen[n.B] != info.LevelParams.Length)
+                {
+                    if (!_absentRead) n.Memo.DeltaOrDomain = 1;
+                    next = cur;
+                    return false;
+                }
+                next = UnfoldVisible(cur, info, n.B, 0, 0, tryProj: false);
+                return true;
+            }
+
+            case ValKind.NeuProj:
+            {
+                uint wc = n.Memo.WhnfCorePlus1;
+                if (wc != 0)
+                {
+                    if (wc - 1 == cur) { next = cur; return false; }
+                    next = wc - 1;
+                    return true;
+                }
+                NameId structName = new((int)n.A);
+                uint fieldIdx = n.B;
+                uint target = n.C;
+                if (TryProjectDefinition(target, structName, fieldIdx, out next, out bool stuckRecProj))
+                    return true;
+                if (stuckRecProj && !_absentRead)
+                {
+                    Unsafe.Add(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_store.Nodes), (nuint)cur).Memo.WhnfCorePlus1 = cur + 1;
+                    next = cur;
+                    return false;
+                }
+                uint targetRed = Whnf(target);
+                if (TryConstructorField(targetRed, structName, fieldIdx, out uint fieldVal))
+                {
+                    next = fieldVal;
+                    return true;
+                }
+                if (!_absentRead)
+                    Unsafe.Add(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_store.Nodes), (nuint)cur).Memo.WhnfCorePlus1 = cur + 1;
+                next = cur;
+                return false;
+            }
+
+            default:
+                next = cur;
+                return false;
+        }
+    }
+#endif
+
+#if DIESIS_V5
+    // Intermediate values of the reductions in progress, innermost last.
+    // Each frame owns the entries from its base to its own end. A nested
+    // reduction restores the top even when a speculative check unwinds.
+    // A full buffer only stops caching. Reduction still runs to completion.
+    private readonly uint[] _chain = new uint[4096];
+    private int _chainTop;
+
+    internal int ChainDepthForTesting => _chainTop;
+    internal int ChainCapacityForTesting => _chain.Length;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void NoteChain(ref int end, uint value, uint start)
+    {
+        uint[] chain = _chain;
+        if (value == start || (uint)end >= (uint)chain.Length) return;
+        chain[end++] = value;
+        _chainTop = end;
+    }
+#endif
+
+#if DIESIS_V5
+    private bool TryWhnfCoreStep(uint cur, bool cheapProj, out uint next, ref bool usedCheapProj, ConstantInfo? knownHeadInfo = null)
+#else
     private bool TryWhnfCoreStep(uint cur, bool cheapProj, out uint next, ref bool usedCheapProj)
+#endif
     {
         Burn();
         ref readonly ValNode n = ref _store.Nodes[cur];
@@ -242,7 +546,18 @@ internal sealed partial class ValueChecker
                 NameId structName = new NameId((int)n.A);
                 uint fieldIdx = n.B;
                 uint target = n.C;
-#if DIESIS_V3
+#if DIESIS_V5
+                if (!cheapProj)
+                {
+                    if (TryProjectDefinition(target, structName, fieldIdx, out next, out bool stuckRecProj))
+                        return true;
+                    if (stuckRecProj && !_absentRead)
+                    {
+                        next = cur;
+                        return false;
+                    }
+                }
+#elif DIESIS_V3
                 if (!cheapProj && TryProjectDefinition(target, structName, fieldIdx, out next))
                     return true;
 #endif
@@ -280,30 +595,45 @@ internal sealed partial class ValueChecker
                 if (hk == ValKind.NeuConst)
                 {
 #if DIESIS_V5
-                    // Only enter a reduction frame for a saturated eliminator.
-                    // Visibility reads here are part of the caller's judgment.
+                    // Single visibility lookup dispatching directly on ConstantKind.
                     NameId name = new((int)_store.Nodes[head].A);
-                    RecursorMeta? rec = FindVisibleRecursor(name);
-                    if (rec is not null && spineLen >= rec.Arity
-                        && TryReduceRec(head, spineStart, spineLen, rec, out uint recRed))
+                    ConstantInfo? info = knownHeadInfo ?? FindConstant(name);
+                    if (info is not null)
+                    {
+                        if (info.Kind == ConstantKind.Recursor)
+                        {
+                            RecursorMeta? rec = _owner.FindRecursor(name);
+                            if (rec is not null && spineLen >= rec.Arity
+                                && TryReduceRec(head, spineStart, spineLen, rec, out uint recRed, info))
+                            {
+                                next = recRed;
+                                return true;
+                            }
+                        }
+                        else if (info.Kind == ConstantKind.Quot)
+                        {
+                            (int major, int fn) = VisibleQuotPositions(name);
+                            if (major >= 0 && spineLen > major
+                                && TryReduceQuot(major, fn, spineStart, spineLen, out uint quotRed))
+                            {
+                                next = quotRed;
+                                return true;
+                            }
+                        }
+                    }
 #else
                     if (TryReduceRec(head, spineStart, spineLen, out uint recRed))
-#endif
                     {
                         next = recRed;
                         return true;
                     }
 
-#if DIESIS_V5
-                    (int major, int fn) = VisibleQuotPositions(name);
-                    if (major >= 0 && spineLen > major && TryReduceQuot(major, fn, spineStart, spineLen, out uint quotRed))
-#else
                     if (TryReduceQuot(head, spineStart, spineLen, out uint quotRed))
-#endif
                     {
                         next = quotRed;
                         return true;
                     }
+#endif
                 }
 
                 next = cur;
@@ -376,6 +706,14 @@ internal sealed partial class ValueChecker
                         sCur = curCached - 1;
                         break;
                     }
+#if DIESIS_V5
+                    if (TryWhnfStep(sCur, out uint stepNext))
+                    {
+                        sCur = stepNext;
+                        continue;
+                    }
+                    break;
+#endif
                 }
 
                 if (TryWhnfCoreStep(sCur, cheapProj, out uint coreNext, ref usedCheapProj))
@@ -387,25 +725,19 @@ internal sealed partial class ValueChecker
                 if (!includeDelta)
                     break;
 
+#if !DIESIS_V5
                 if (TryReduceNatOp(sCur, out uint natRed))
                 {
                     sCur = natRed;
                     continue;
                 }
 
-#if DIESIS_V5
-                if (TryReduceCases(sCur, out uint selected))
-                {
-                    sCur = selected;
-                    continue;
-                }
-
-#endif
                 if (TryUnfoldHead(sCur, out uint unfolded))
                 {
                     sCur = unfolded;
                     continue;
                 }
+#endif
 
                 break;
             }
@@ -427,7 +759,7 @@ internal sealed partial class ValueChecker
             _boolFalseValPlus1 = savedFalse;
             _natZeroValPlus1 = savedZero;
             _natSuccValPlus1 = savedSucc;
-            BumpRevEpoch();
+            NextRevEpoch();
 
             ReturnScratchStore(scratchA);
             ReturnScratchStore(scratchB);
@@ -462,16 +794,7 @@ internal sealed partial class ValueChecker
         _boolFalseValPlus1 = 0;
         _natZeroValPlus1 = 0;
         _natSuccValPlus1 = 0;
-        BumpRevEpoch();
-    }
-
-    private void BumpRevEpoch()
-    {
-        if (++_revEpoch == 0)
-        {
-            _revEpoch = 1;
-            Array.Clear(_revMemo);
-        }
+        NextRevEpoch();
     }
 
     private uint CopyClosedValue(ValueStore src, ValueStore dst, uint rootVal, bool followWhnf)
@@ -779,11 +1102,8 @@ internal sealed partial class ValueChecker
 
     // ---- delta unfolding -------------------------------------------------
 
-#if DIESIS_V5
-    private bool TryUnfoldHead(uint val, out uint result, bool full = false)
-#else
+#if !DIESIS_V5
     private bool TryUnfoldHead(uint val, out uint result)
-#endif
     {
 #if DIESIS_V3
         // A previous delta step can leave a binder here, even when
@@ -840,98 +1160,6 @@ internal sealed partial class ValueChecker
             return false;
         }
 
-#if DIESIS_V5
-        if (full && spineLen >= 2 && TryUnfoldIntoCases(info, levelListId, spineStart, spineLen, out result))
-            return true;
-        result = UnfoldVisible(val, info, levelListId, spineStart, spineLen);
-        return true;
-    }
-
-    // A definition whose body applies a cases-shaped definition. Full
-    // reduction would unfold the call, build that application with every
-    // alternative and the motive, then select one alternative. Select it
-    // from the body instead, evaluating arguments only as the selection
-    // reads them, in the frame the unfolding would bind. Any other outcome
-    // leaves the ordinary unfolding, which stays the one-step delta memo.
-    private readonly struct CasesBody(ExprId root, int count, ConstantInfo? owner, ExprId[]? args, NameId callee, uint levels)
-    {
-        internal readonly ExprId Root = root;
-        internal readonly int Count = count;
-        internal readonly ConstantInfo? Owner = owner;
-        internal readonly ExprId[]? Args = args;
-        internal readonly NameId Callee = callee;
-        internal readonly uint Levels = levels;
-    }
-
-    private readonly CasesBody[] _casesBodies = new CasesBody[4096];
-
-    private bool TryUnfoldIntoCases(ConstantInfo info, uint levelListId, int spineStart, int spineLen, out uint result)
-    {
-        result = 0;
-        uint fn = GetConstValue(info, levelListId);
-        ref readonly ValNode lam = ref _store.Nodes[fn];
-        if (lam.Kind != ValKind.Lam || lam.B != ValueStore.EmptyEnv) return false;
-        ExprId root = new(lam.A);
-        uint sub = lam.C;
-        CallCode call = Call(root, spineLen);
-        if (call.Count < 2) return false;
-
-        ref CasesBody entry = ref _casesBodies[(root.Value ^ (uint)call.Count * 0x9E3779B9u) & (uint)(_casesBodies.Length - 1)];
-        if (entry.Root != root || entry.Count != call.Count || !ReferenceEquals(entry.Owner, info))
-            entry = DecodeCasesBody(root, call, info);
-        CasesBody body = entry;
-        if (body.Args is null || CasesFor(body.Callee) is not { } code || body.Args.Length < code.Arity)
-            return false;
-
-        uint frame = BindCall(call, _store.SpinePool.AsSpan(spineStart, spineLen));
-        int argc = body.Args.Length;
-        uint[]? rented = argc <= 32 ? null : ArrayPool<uint>.Shared.Rent(argc);
-        Span<uint> values = rented is null ? stackalloc uint[argc] : rented.AsSpan(0, argc);
-        values.Clear();
-        int tailLen = spineLen - call.Count;
-        uint[]? rentedTail = tailLen <= 16 ? null : ArrayPool<uint>.Shared.Rent(tailLen);
-        Span<uint> tail = rentedTail is null ? stackalloc uint[tailLen] : rentedTail.AsSpan(0, tailLen);
-        try
-        {
-            _store.SpinePool.AsSpan(spineStart + call.Count, tailLen).CopyTo(tail);
-            var args = new BodyCaseArgs(body.Args, frame, sub, values);
-            return TryReduceCasesCore(body.Callee, body.Levels, ref args, tail, out result);
-        }
-        finally
-        {
-            if (rented is not null) ArrayPool<uint>.Shared.Return(rented);
-            if (rentedTail is not null) ArrayPool<uint>.Shared.Return(rentedTail);
-        }
-    }
-
-    // Syntax only: the application under the bound lambdas and its head.
-    private CasesBody DecodeCasesBody(ExprId root, CallCode call, ConstantInfo info)
-    {
-        ExprId body = call.Body;
-        int count = 0;
-        ExprId head = body;
-        while (_a.Kind(head) == ExprKind.App)
-        {
-            head = _a.AppFn(head);
-            count++;
-        }
-        if (count == 0 || _a.Kind(head) != ExprKind.Const)
-            return new CasesBody(root, call.Count, info, null, default, 0);
-        var args = new ExprId[count];
-        ExprId walk = body;
-        for (int i = count - 1; i >= 0; i--)
-        {
-            args[i] = _a.AppArg(walk);
-            walk = _a.AppFn(walk);
-        }
-        return new CasesBody(root, call.Count, info, args, new NameId((int)_a[head].A),
-            (uint)_a.ConstLevels(head).Length);
-    }
-
-    private uint UnfoldVisible(uint val, ConstantInfo info, uint levelListId, int spineStart, int spineLen)
-    {
-        uint result;
-#endif
 #if DIESIS_V3
         if (spineLen == 0 || !TryProjectArgument(info.Value!.Value, spineStart, spineLen, out result))
 #endif
@@ -940,12 +1168,171 @@ internal sealed partial class ValueChecker
             result = spineLen == 0 ? bodyVal : ApplySpineFromPool(bodyVal, spineStart, spineLen);
         }
         _store.Memos[val].DeltaOrDomain = result + 2;
-#if DIESIS_V5
-        return result;
-#else
         return true;
-#endif
     }
+#else
+    // A definition whose body applies a cases-shaped definition. Full
+    // reduction would unfold the call, build that application with every
+    // alternative and the motive, then select one alternative. Select it
+    // from the body instead, evaluating arguments lazily directly off the
+    // caller's spine slice via EvalRev (zero GetConstValue / BindCall / EnvFrame).
+    private readonly struct CasesBody(
+        ExprId root, int arity, ConstantInfo? owner, ExprId[]? args,
+        NameId callee, uint srcLevelListId, bool hasLevelParam)
+    {
+        internal readonly ExprId Root = root;
+        internal readonly int Arity = arity;
+        internal readonly ConstantInfo? Owner = owner;
+        internal readonly ExprId[]? Args = args;
+        internal readonly NameId Callee = callee;
+        internal readonly uint SrcLevelListId = srcLevelListId;
+        internal readonly bool HasLevelParam = hasLevelParam;
+    }
+
+    private readonly CasesBody[] _casesBodies = new CasesBody[16384];
+
+    private bool TryUnfoldIntoCases(
+        ConstantInfo info, ExprId root, uint levelListId, int spineStart, int spineLen, out uint result)
+    {
+        result = 0;
+        int slot = (int)(root.Value & (uint)(_casesBodies.Length - 1));
+        CasesBody body = _casesBodies[slot];
+        if (body.Root != root || !ReferenceEquals(body.Owner, info))
+        {
+            body = DecodeCasesBody(root, info);
+            _casesBodies[slot] = body;
+        }
+        if (body.Args is null || spineLen < body.Arity)
+            return false;
+        ConstantInfo? calleeInfo = FindConstant(body.Callee);
+        if (calleeInfo is null || !MayReduceCasesFull(calleeInfo)
+            || CasesForInfo(calleeInfo) is not { } code || body.Args.Length < code.MinArity)
+            return false;
+
+        return RunUnfoldIntoCases(info, in body, calleeInfo, levelListId, spineStart, spineLen, out result);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool RunUnfoldIntoCases(
+        ConstantInfo info, in CasesBody body, ConstantInfo calleeInfo, uint levelListId,
+        int spineStart, int spineLen, out uint result)
+    {
+        uint sub = body.HasLevelParam && levelListId != ValueStore.EmptyLevelList
+            ? _store.InternSubForConst(info.Name, info.LevelParams, levelListId)
+            : ValueStore.EmptySub;
+        uint calleeLevels = EvalList(body.SrcLevelListId, sub);
+        int argc = body.Args!.Length;
+        uint[]? rented = argc <= 32 ? null : ArrayPool<uint>.Shared.Rent(argc);
+        Span<uint> values = rented is null ? stackalloc uint[argc] : rented.AsSpan(0, argc);
+        values.Clear();
+        int tailLen = spineLen - body.Arity;
+        uint[]? rentedTail = tailLen <= 16 ? null : ArrayPool<uint>.Shared.Rent(tailLen);
+        Span<uint> tail = rentedTail is null ? stackalloc uint[tailLen] : rentedTail.AsSpan(0, tailLen);
+        try
+        {
+            if (tailLen > 0)
+                _store.SpinePool.AsSpan(spineStart + body.Arity, tailLen).CopyTo(tail);
+            var args = new SpineBodyCaseArgs(body.Args, spineStart, body.Arity, sub, values);
+            return TryReduceCasesCore(calleeInfo, calleeLevels, ref args, tail, out result);
+        }
+        finally
+        {
+            if (rented is not null) ArrayPool<uint>.Shared.Return(rented);
+            if (rentedTail is not null) ArrayPool<uint>.Shared.Return(rentedTail);
+        }
+    }
+
+    // Syntax only: peel all leading lambdas and check whether the body directly
+    // applies a cases-shaped definition. Cache misses negatively to avoid per-call
+    // environment lookups and array allocations on ordinary definitions.
+    private CasesBody DecodeCasesBody(ExprId root, ConstantInfo info)
+    {
+        ExprId body = root;
+        int arity = 0;
+        while (_a[body].Tag == ExprKind.Lam)
+        {
+            body = new ExprId(_a[body].B);
+            arity++;
+        }
+        ref readonly Node bn = ref _a[body];
+        if (bn.Tag != ExprKind.App)
+            return new CasesBody(root, arity, info, null, default, 0, false);
+        ExprId head = new(bn.C);
+        ref readonly Node hn = ref _a[head];
+        if (hn.Tag != ExprKind.Const)
+            return new CasesBody(root, arity, info, null, default, 0, false);
+
+        NameId callee = new((int)hn.A);
+        ConstantInfo? calleeInfo = CasesDeclaration(callee);
+        if (calleeInfo is null || !calleeInfo.IsDeltaCandidate
+            || CasesForInfo(calleeInfo) is not { } calleeCode)
+            return new CasesBody(root, arity, info, null, default, 0, false);
+
+        int count = 0;
+        ExprId walk = body;
+        while (_a.Kind(walk) == ExprKind.App)
+        {
+            walk = _a.AppFn(walk);
+            count++;
+        }
+        if (count < calleeCode.MinArity)
+            return new CasesBody(root, arity, info, null, default, 0, false);
+
+        var args = new ExprId[count];
+        walk = body;
+        for (int i = count - 1; i >= 0; i--)
+        {
+            args[i] = _a.AppArg(walk);
+            walk = _a.AppFn(walk);
+        }
+        bool hasLevelParam = (bn.Flags & ExprTraits.HasLevelParam) != 0;
+        return new CasesBody(root, arity, info, args, callee, hn.B, hasLevelParam);
+    }
+
+    private uint UnfoldVisible(uint val, ConstantInfo info, uint levelListId, int spineStart, int spineLen, bool tryProj = true)
+    {
+        uint result;
+        bool skipDeltaMemo = false;
+        ExprId defRoot = info.Value!.Value;
+        bool appliedLambda = spineLen != 0 && _a[defRoot].Tag == ExprKind.Lam;
+        if (!appliedLambda || !tryProj
+            || !TryProjectArgument(defRoot, spineStart, spineLen, fuseFull: false, out result, out skipDeltaMemo))
+        {
+            // The definition is closed. Its leading lambdas bind exactly the
+            // consumed prefix, in EvalRev order. Keep the ordinary delta memo
+            // on the whole application so repeated calls share this reduction.
+            if (appliedLambda && Call(defRoot, spineLen) is { Count: > 0 } code)
+            {
+                ref readonly Node bn = ref _a[code.Body];
+                if (bn.Tag == ExprKind.BVar && bn.A < (uint)code.Count)
+                {
+                    CountTraverse();
+                    result = _store.SpinePool[spineStart + code.Count - 1 - (int)bn.A];
+                }
+                else
+                {
+                    uint sub = (bn.Flags & ExprTraits.HasLevelParam) != 0
+                        ? _store.InternSubForConst(info.Name, info.LevelParams, levelListId)
+                        : ValueStore.EmptySub;
+#if DIESIS_V5
+                    result = EvalUnfoldBody(defRoot, code, _store.SpinePool.AsSpan(spineStart, code.Count), sub);
+#else
+                    result = EvalRev(code.Body, _store.SpinePool.AsSpan(spineStart, code.Count), sub, NextRevEpoch());
+#endif
+                }
+                if (code.Count < spineLen)
+                    result = ApplySpineFromPool(result, spineStart + code.Count, spineLen - code.Count);
+            }
+            else
+            {
+                uint bodyVal = GetConstValue(info, levelListId);
+                result = spineLen == 0 ? bodyVal : ApplySpineFromPool(bodyVal, spineStart, spineLen);
+            }
+        }
+        if (!skipDeltaMemo && !_absentRead) _store.Memos[val].DeltaOrDomain = result + 2;
+        return result;
+    }
+#endif
 
     private uint GetConstValue(ConstantInfo info, uint levelListId)
     {
@@ -975,7 +1362,24 @@ internal sealed partial class ValueChecker
     // Decode syntax only. Never retain values, substitutions or metadata across
     // calls. The same definition can be used at different universe instances.
     private readonly record struct ProjectionCode(uint Key, int Arity, int Source, NameId Structure, uint Field);
-    private readonly ProjectionCode[] _projections = new ProjectionCode[4096];
+    private readonly ProjectionCode[] _projections = new ProjectionCode[16384];
+
+#if DIESIS_V5
+    // Return a copy so nested reductions can safely evict this slot. Scratch
+    // syntax expires on rollback and must never enter the persistent table.
+    private ProjectionCode ProjectionFor(ExprId root, int supplied)
+    {
+        ref ProjectionCode slot = ref _projections[root.Value & (uint)(_projections.Length - 1)];
+        if (slot.Key == root.Value + 1) return slot;
+        ProjectionCode code = DecodeProjection(root, supplied);
+        if (root.Value < (uint)_a.ScratchStart)
+        {
+            RecordCodeId(root);
+            slot = code;
+        }
+        return code;
+    }
+#endif
 
     private ProjectionCode DecodeProjection(ExprId root, int supplied)
     {
@@ -998,6 +1402,195 @@ internal sealed partial class ValueChecker
         return new(root.Value + 1, 0, 0, default, 0);
     }
 
+#if DIESIS_V5
+    private bool TryExtractProjectedField(
+        uint target, NameId structure, uint field, bool allowDef, bool allowWhnf,
+        ref int restStart, ref int rest, out uint fieldVal, out bool usedWhnf)
+    {
+        usedWhnf = false;
+        ref readonly ValNode tn = ref _store.Nodes[target];
+        ValKind tk = tn.Kind;
+        if (tk is not (ValKind.NeuConst or ValKind.NeuApp or ValKind.NeuProj or ValKind.LitRef))
+        {
+            fieldVal = 0;
+            return false;
+        }
+        if (tk == ValKind.NeuApp && _store.Nodes[tn.A].Kind == ValKind.NeuLocal)
+        {
+            fieldVal = 0;
+            return false;
+        }
+        if (TryConstructorField(target, structure, field, out fieldVal))
+            return true;
+        if (!allowDef) return false;
+
+        uint tw = _store.Nodes[target].Memo.WhnfPlus1;
+        if (tw != 0)
+        {
+            if (tw - 1 != target && TryConstructorField(tw - 1, structure, field, out fieldVal))
+                return true;
+            // Already reduced to WHNF and not a matching constructor.
+            return false;
+        }
+
+        if (TryProjectDefinition(target, structure, field, out fieldVal, restStart, rest, allowWhnf, out int consumedRest, out bool defUsedWhnf, out bool stuckRecProj))
+        {
+            restStart += consumedRest;
+            rest -= consumedRest;
+            if (defUsedWhnf) usedWhnf = true;
+            return true;
+        }
+        if (stuckRecProj && !_absentRead) return false;
+
+        if (allowWhnf)
+        {
+            uint reduced = Whnf(target);
+            if (reduced != target && TryConstructorField(reduced, structure, field, out fieldVal))
+            {
+                usedWhnf = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryProjectArgument(ExprId root, int start, int length, bool fuseFull, out uint result, out bool skipDeltaMemo)
+    {
+        skipDeltaMemo = false;
+        ProjectionCode code = ProjectionFor(root, length);
+        if (code.Arity == 0 || length < code.Arity)
+        {
+            result = 0;
+            return false;
+        }
+        return TryProjectArgumentHit(code, start, length, fuseFull, out result, out skipDeltaMemo);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryProjectArgumentHit(ProjectionCode code, int start, int length, bool fuseFull, out uint result, out bool skipDeltaMemo)
+    {
+        skipDeltaMemo = false;
+
+        // Snapshot decoded fields before any recursive evaluation can evict the slot.
+        int initArity = code.Arity;
+        int initSource = code.Source;
+        NameId initStruct = code.Structure;
+        uint initField = code.Field;
+
+        CountTraverse();
+        CountTraverse();
+        uint target = _store.SpinePool[start + initSource];
+        int restStart = start + initArity;
+        int rest = length - initArity;
+
+        if (TryExtractProjectedField(target, initStruct, initField, allowDef: fuseFull || rest > 0, allowWhnf: fuseFull, ref restStart, ref rest, out uint fieldVal, out bool usedWhnf))
+        {
+            if (usedWhnf) skipDeltaMemo = true;
+
+            // Chain through consecutive Abbrev (or any visible in full Whnf) projection wrappers
+            // such as HAdd.hAdd -> instHAdd -> Add.add -> Int.instAdd -> Int.add without
+            // interning intermediate projection or wrapper applications.
+            while (rest > 0 || fuseFull || _store.Nodes[fieldVal].Kind == ValKind.NeuApp)
+            {
+                ref readonly ValNode fn = ref _store.Nodes[fieldVal];
+                if (fn.Kind == ValKind.Lam)
+                {
+                    if (rest == 0) break;
+                    fieldVal = ApplySpineFromPool(fieldVal, restStart, rest);
+                    rest = 0;
+                    fn = ref _store.Nodes[fieldVal];
+                }
+
+                uint fHead;
+                int fStart = 0;
+                int fLen = 0;
+                if (fn.Kind == ValKind.NeuConst)
+                {
+                    fHead = fieldVal;
+                }
+                else if (fn.Kind == ValKind.NeuApp && _store.Nodes[fn.A].Kind == ValKind.NeuConst)
+                {
+                    fHead = fn.A;
+                    fStart = (int)fn.B;
+                    fLen = (int)fn.C;
+                }
+                else break;
+
+                ref readonly ValNode hn = ref _store.Nodes[fHead];
+                ConstantInfo? nextInfo = FindConstant(new NameId((int)hn.A));
+                if (nextInfo is null || !nextInfo.IsDeltaCandidate
+                    || (!fuseFull && nextInfo.Reducibility != ReducibilityKind.Abbrev)
+                    || _store.LevelListLen[hn.B] != nextInfo.LevelParams.Length)
+                    break;
+
+                int combined = fLen + rest;
+                ExprId nextRoot = nextInfo.Value!.Value;
+                ProjectionCode nextCode = ProjectionFor(nextRoot, combined);
+                if (nextCode.Arity == 0 || combined < nextCode.Arity)
+                    break;
+
+                // Field reduction can evict this projection's direct-mapped slot.
+                // Snapshot all decoded fields before re-entering the evaluator.
+                int nextArity = nextCode.Arity;
+                int nextSource = nextCode.Source;
+                NameId nextStruct = nextCode.Structure;
+                uint nextField = nextCode.Field;
+
+                if (nextArity < fLen)
+                {
+                    // `fieldVal` already carries trailing args beyond `nextArity` (e.g. Add.add α inst x y).
+                    int innerRestStart = fStart + nextArity;
+                    int innerRest = fLen - nextArity;
+                    if (!fuseFull && innerRest + rest == 0) break;
+                    uint nextTarget = _store.SpinePool[fStart + nextSource];
+                    if (!TryExtractProjectedField(nextTarget, nextStruct, nextField, allowDef: true, allowWhnf: fuseFull, ref innerRestStart, ref innerRest, out uint nextFieldVal, out bool nextUsedWhnf))
+                        break;
+
+                    Burn();
+                    if (nextUsedWhnf || nextInfo.Reducibility != ReducibilityKind.Abbrev) skipDeltaMemo = true;
+                    if (rest == 0)
+                    {
+                        fieldVal = nextFieldVal;
+                        restStart = innerRestStart;
+                        rest = innerRest;
+                    }
+                    else
+                    {
+                        fieldVal = innerRest == 0 ? nextFieldVal : ApplySpineFromPool(nextFieldVal, innerRestStart, innerRest);
+                    }
+                }
+                else
+                {
+                    int consumed = nextArity - fLen;
+                    int nextRest = rest - consumed;
+                    if (!fuseFull && nextRest == 0) break;
+
+                    uint nextTarget = nextSource < fLen
+                        ? _store.SpinePool[fStart + nextSource]
+                        : _store.SpinePool[restStart + (nextSource - fLen)];
+                    int curRestStart = restStart + consumed;
+                    int curRest = nextRest;
+                    if (!TryExtractProjectedField(nextTarget, nextStruct, nextField, allowDef: true, allowWhnf: fuseFull, ref curRestStart, ref curRest, out uint nextFieldVal, out bool nextUsedWhnf))
+                        break;
+
+                    Burn();
+                    if (nextUsedWhnf || nextInfo.Reducibility != ReducibilityKind.Abbrev) skipDeltaMemo = true;
+                    restStart = curRestStart;
+                    rest = curRest;
+                    fieldVal = nextFieldVal;
+                }
+            }
+
+            result = rest == 0 ? fieldVal : ApplySpineFromPool(fieldVal, restStart, rest);
+            return true;
+        }
+
+        uint projection = _store.MkProj(initStruct, initField, target);
+        result = rest == 0 ? projection : ApplySpineFromPool(projection, restStart, rest);
+        return true;
+    }
+#else
     private bool TryProjectArgument(ExprId root, int start, int length, out uint result)
     {
         ref ProjectionCode code = ref _projections[root.Value & (uint)(_projections.Length - 1)];
@@ -1015,21 +1608,159 @@ internal sealed partial class ValueChecker
         result = rest == 0 ? projection : ApplySpineFromPool(projection, start + code.Arity, rest);
         return true;
     }
+#endif
 
     // A projection can consume one field of a definition returning a
     // constructor without first computing the entire record. Only a full
     // projection may unfold its target. Cheap projections must stay folded.
+#if DIESIS_V5
+    private bool TryProjectDefinition(uint target, NameId structure, uint field, out uint result, out bool stuckRecProj)
+        => TryProjectDefinition(target, structure, field, out result, restStart: 0, restLen: 0, fuseFull: false, out _, out _, out stuckRecProj);
+
+    private bool TryProjectDefinition(
+        uint target, NameId structure, uint field, out uint result,
+        int restStart, int restLen, bool fuseFull,
+        out int consumedRest, out bool usedWhnf, out bool stuckRecProj)
+    {
+        result = 0;
+        consumedRest = 0;
+        usedWhnf = false;
+        stuckRecProj = false;
+#else
     private bool TryProjectDefinition(uint target, NameId structure, uint field, out uint result)
     {
         result = 0;
+#endif
         ref readonly ValNode app = ref _store.Nodes[target];
+#if DIESIS_V5
+        bool isApp = app.Kind == ValKind.NeuApp;
+        if ((!isApp && app.Kind != ValKind.NeuConst) || (app.Meta & ValNode.ProjectedBit) != 0
+            || app.Memo.WhnfPlus1 != 0 || app.Memo.DeltaOrDomain != 0)
+            return false;
+        uint arity = isApp ? app.C : 0u;
+#else
         if (app.Kind != ValKind.NeuApp || (app.Meta & ValNode.ProjectedBit) != 0
             || _store.Memos[target].WhnfPlus1 != 0 || _store.Memos[target].DeltaOrDomain != 0)
             return false;
+        uint arity = app.C;
+#endif
         ConstantInfo? info = DeltaTarget(target);
         if (info is null) return false;
+#if DIESIS_V5
+        DefProjEntry entry = DefProjFor(info);
+        if (entry.Rec is { } recCode)
+        {
+            if (!isApp || _lastWasDirect) return false;
+            RecProjResult r = TryProjectRecDefinition(in app, info, recCode, structure, field, out result);
+            if (r == RecProjResult.StuckMajor) stuckRecProj = true;
+            return r == RecProjResult.Reduced;
+        }
+        if (entry.Ctor is not { } ctorCode
+            || arity != (uint)ctorCode.Arity
+            || ctorCode.Structure != structure
+            || field >= (uint)ctorCode.Fields.Length)
+            return false;
+        if (!ReferenceEquals(FindConstant(ctorCode.CtorInfo.Name), ctorCode.CtorInfo)
+            || !ReferenceEquals(FindConstant(ctorCode.IndInfo.Name), ctorCode.IndInfo))
+        {
+            if (!ReferenceEquals(_env.Find(ctorCode.CtorInfo.Name), ctorCode.CtorInfo)
+                || !ReferenceEquals(_env.Find(ctorCode.IndInfo.Name), ctorCode.IndInfo))
+                _defProjs[info.Name.Value & (_defProjs.Length - 1)] = default;
+            return false;
+        }
+
+        ExprId selected = ctorCode.Fields[field];
+        Burn();
+        uint headVal = isApp ? app.A : target;
+        if (!ctorCode.HasLet)
+        {
+            ref readonly Node selNode = ref _a[selected];
+            if (selNode.Tag == ExprKind.BVar && selNode.A < arity)
+            {
+                result = _store.SpinePool[(int)app.B + (int)(arity - 1 - selNode.A)];
+                return true;
+            }
+            if (selNode.Tag == ExprKind.Const && selNode.B == 0)
+            {
+                result = _store.MkConstMono(new NameId((int)selNode.A));
+                return true;
+            }
+
+            uint sub = ctorCode.FieldHasLevelParam[field]
+                ? _store.InternSubForConst(info.Name, info.LevelParams, _store.Nodes[headVal].B)
+                : ValueStore.EmptySub;
+
+            if (restLen > 0 && selNode.Tag == ExprKind.Lam)
+            {
+                // Peel leading lambdas of a projected function field (e.g. instHAdd's
+                // `fun x y => Add.add α inst x y`) directly against `rest` without
+                // allocating an intermediate Lam closure or EnvFrame.
+                ExprId inner = selected;
+                int peeled = 0;
+                while (peeled < restLen && _a[inner].Tag == ExprKind.Lam)
+                {
+                    inner = new ExprId(_a[inner].B);
+                    peeled++;
+                }
+                int totalRegs = (int)arity + peeled;
+                uint[]? rentedRegs = totalRegs <= 32 ? null : ArrayPool<uint>.Shared.Rent(totalRegs);
+                Span<uint> revEnv = rentedRegs is null ? stackalloc uint[totalRegs] : rentedRegs.AsSpan(0, totalRegs);
+                try
+                {
+                    if (arity > 0)
+                        _store.SpinePool.AsSpan((int)app.B, (int)arity).CopyTo(revEnv);
+                    _store.SpinePool.AsSpan(restStart, peeled).CopyTo(revEnv[(int)arity..]);
+
+                    // Fast chain: if the peeled body directly applies a projection wrapper
+                    // (e.g. instHAdd's `Add.add α inst x y`), project `inst` directly
+                    // without interning the intermediate `NeuApp(Add.add, ...)`.
+                    if (TryProjectPeeledApp(inner, revEnv, sub, fuseFull, restLen - peeled, out uint chainedVal, out bool chainWhnf))
+                    {
+                        result = chainedVal;
+                        usedWhnf = chainWhnf;
+                        consumedRest = peeled;
+                        return true;
+                    }
+
+                    result = EvalRev(inner, revEnv, sub, NextRevEpoch());
+                    consumedRest = peeled;
+                    return true;
+                }
+                finally
+                {
+                    if (rentedRegs is not null) ArrayPool<uint>.Shared.Return(rentedRegs);
+                }
+            }
+
+            // Trivial Const fields never duplicate work; compound fields share the
+            // materialized record on a second demand.
+            if (selNode.Tag != ExprKind.Const)
+                _store.Nodes[target].Meta |= ValNode.ProjectedBit;
+            result = arity == 0
+                ? Eval(selected, ValueStore.EmptyEnv, sub)
+                : EvalRev(selected, _store.SpinePool.AsSpan((int)app.B, (int)arity), sub, NextRevEpoch());
+            return true;
+        }
+
+        _store.Nodes[target].Meta |= ValNode.ProjectedBit;
+        uint letSub = _store.InternSubForConst(info.Name, info.LevelParams, _store.Nodes[headVal].B);
+        ExprId body = ctorCode.Body;
+        ExprId record = ctorCode.Record;
+        uint env = ValueStore.EmptyEnv;
+        for (uint i = 0; i < arity; i++)
+            env = _store.EnvPush(env, _store.SpinePool[app.B + i]);
+        while (body != record)
+        {
+            ref readonly Node let = ref _a[body];
+            body = new ExprId(let.C);
+            uint value = _a.UsesBVar0(body) ? Eval(new ExprId(let.B), env, letSub) : ValueStore.DummyVal;
+            env = _store.EnvPush(env, value);
+        }
+        result = Eval(selected, env, letSub);
+        return true;
+#else
         ExprId body = info.Value!.Value;
-        for (uint i = 0; i < app.C; i++)
+        for (uint i = 0; i < arity; i++)
         {
             ref readonly Node lambda = ref _a[body];
             if (lambda.Tag != ExprKind.Lam) return false;
@@ -1041,7 +1772,8 @@ internal sealed partial class ValueChecker
         if (root.Tag != ExprKind.App) return false;
         ref readonly Node head = ref _a[new ExprId(root.C)];
         if (head.Tag != ExprKind.Const) return false;
-        ConstructorMeta? ctor = FindVisibleConstructor(new NameId((int)head.A));
+        NameId headName = new((int)head.A);
+        ConstructorMeta? ctor = FindVisibleConstructor(headName);
         if (ctor is null || ctor.InductiveName != structure || field >= ctor.NumFields) return false;
 
         // Count from the right. Require exactly parameters + fields.
@@ -1062,7 +1794,7 @@ internal sealed partial class ValueChecker
         Burn();
         uint sub = _store.InternSub(info.LevelParams, _store.Nodes[app.A].B);
         uint env = ValueStore.EmptyEnv;
-        for (uint i = 0; i < app.C; i++)
+        for (uint i = 0; i < arity; i++)
             env = _store.EnvPush(env, _store.SpinePool[app.B + i]);
         while (body != record)
         {
@@ -1073,28 +1805,128 @@ internal sealed partial class ValueChecker
         }
         result = Eval(selected, env, sub);
         return true;
+#endif
     }
+
+#if DIESIS_V5
+    // Directly reduce `inner = App(Const(projWrapper), args...)` inside a peeled
+    // lambda field (such as `instHAdd`'s `Add.add α inst x y`) without interning
+    // the intermediate `NeuApp(Add.add, ...)`.
+    private bool TryProjectPeeledApp(
+        ExprId inner, ReadOnlySpan<uint> revEnv, uint sub, bool fuseFull, int outerRemRest,
+        out uint result, out bool usedWhnf)
+    {
+        result = 0;
+        usedWhnf = false;
+        ref readonly Node rootNode = ref _a[inner];
+        if (rootNode.Tag != ExprKind.App) return false;
+        ExprId headExpr = new(rootNode.C);
+        ref readonly Node hn = ref _a[headExpr];
+        if (hn.Tag != ExprKind.Const) return false;
+
+        ConstantInfo? nextInfo = FindConstant(new NameId((int)hn.A));
+        if (nextInfo is null || !nextInfo.IsDeltaCandidate
+            || (!fuseFull && nextInfo.Reducibility != ReducibilityKind.Abbrev)
+            || _a.ConstLevels(headExpr).Length != nextInfo.LevelParams.Length)
+            return false;
+
+        Span<ExprId> argBuf = stackalloc ExprId[16];
+        int first = 16;
+        ExprId walk = inner;
+        while (true)
+        {
+            ref readonly Node wn = ref _a[walk];
+            if (wn.Tag != ExprKind.App) break;
+            if (first == 0) return false;
+            argBuf[--first] = new ExprId(wn.B);
+            walk = new ExprId(wn.A);
+        }
+        int argCount = 16 - first;
+        ReadOnlySpan<ExprId> argExprs = argBuf[first..];
+
+        ExprId nextRoot = nextInfo.Value!.Value;
+        ProjectionCode nextCode = ProjectionFor(nextRoot, argCount);
+        if (nextCode.Arity == 0 || argCount < nextCode.Arity) return false;
+
+        // Snapshot decoded fields before any recursive evaluation can evict the slot.
+        int nextArity = nextCode.Arity;
+        int nextSource = nextCode.Source;
+        NameId nextStruct = nextCode.Structure;
+        uint nextField = nextCode.Field;
+        int remCount = argCount - nextArity;
+        if (!fuseFull && remCount + outerRemRest == 0) return false;
+
+        uint epoch = NextRevEpoch();
+        uint nextTarget = EvalRev(argExprs[nextSource], revEnv, sub, epoch);
+        int dummyStart = 0, dummyRest = 0;
+        if (!TryExtractProjectedField(nextTarget, nextStruct, nextField, allowDef: true, allowWhnf: fuseFull,
+            ref dummyStart, ref dummyRest, out uint fieldVal, out bool nextWhnf))
+            return false;
+
+        Burn();
+        usedWhnf = nextWhnf || nextInfo.Reducibility != ReducibilityKind.Abbrev;
+        if (remCount == 0)
+        {
+            result = fieldVal;
+            return true;
+        }
+        // Re-acquire a fresh epoch because TryExtractProjectedField may have bumped _revEpoch.
+        uint argEpoch = NextRevEpoch();
+        if (remCount == 1)
+        {
+            result = Apply1(fieldVal, EvalRev(argExprs[nextArity], revEnv, sub, argEpoch));
+            return true;
+        }
+        Span<uint> remVals = stackalloc uint[remCount];
+        for (int i = 0; i < remCount; i++)
+            remVals[i] = EvalRev(argExprs[nextArity + i], revEnv, sub, argEpoch);
+        result = ApplyMany(fieldVal, remVals);
+        return true;
+    }
+#endif
 #endif
 
     private bool TryConstructorField(uint val, NameId structName, uint fieldIdx, out uint fieldVal)
     {
-        if (TryExpandStrLit(val, out uint asStr))
-            val = Whnf(asStr);
-
-        ref readonly ValNode n = ref _store.Nodes[val];
-        uint headVal;
+        ref ValNode nodesBase = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
+        ref readonly ValNode n = ref Unsafe.Add(ref nodesBase, (nint)val);
+        NameId ctorName;
         int spineStart = 0;
         int spineLen = 0;
-        if (n.Kind == ValKind.NeuConst)
+        if (n.Kind == ValKind.NeuApp)
         {
-            headVal = val;
-        }
-        else if (n.Kind == ValKind.NeuApp)
-        {
-            headVal = n.A;
+            ref readonly ValNode hn = ref Unsafe.Add(ref nodesBase, (nint)n.A);
+            if (hn.Kind != ValKind.NeuConst)
+            {
+                fieldVal = 0;
+                return false;
+            }
+            ctorName = new NameId((int)hn.A);
             spineStart = (int)n.B;
             spineLen = (int)n.C;
-            if (_store.Nodes[headVal].Kind != ValKind.NeuConst)
+        }
+        else if (n.Kind == ValKind.NeuConst)
+        {
+            ctorName = new NameId((int)n.A);
+        }
+        else if (n.Kind == ValKind.LitRef && TryExpandStrLit(val, out uint asStr))
+        {
+            val = Whnf(asStr);
+            nodesBase = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
+            n = ref Unsafe.Add(ref nodesBase, (nint)val);
+            if (n.Kind == ValKind.NeuApp)
+            {
+                ref readonly ValNode hn = ref Unsafe.Add(ref nodesBase, (nint)n.A);
+                if (hn.Kind != ValKind.NeuConst) { fieldVal = 0; return false; }
+                ctorName = new NameId((int)hn.A);
+                spineStart = (int)n.B;
+                spineLen = (int)n.C;
+            }
+            else if (n.Kind == ValKind.NeuConst)
+            {
+                ctorName = new NameId((int)n.A);
+            }
+            else
             {
                 fieldVal = 0;
                 return false;
@@ -1106,7 +1938,6 @@ internal sealed partial class ValueChecker
             return false;
         }
 
-        NameId ctorName = new NameId((int)_store.Nodes[headVal].A);
         ConstructorMeta? meta = FindVisibleConstructor(ctorName);
         if (meta is null || meta.InductiveName != structName
             || (uint)spineLen != meta.NumParams + meta.NumFields || fieldIdx >= meta.NumFields)
@@ -1115,16 +1946,17 @@ internal sealed partial class ValueChecker
             return false;
         }
 
-        fieldVal = _store.SpinePool[spineStart + (int)(meta.NumParams + fieldIdx)];
+        fieldVal = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.SpinePool), spineStart + (int)(meta.NumParams + fieldIdx));
         return true;
     }
 
     // ---- iota (recursor) reduction ---------------------------------------
 
 #if DIESIS_V5
-    private bool TryReduceRec(uint headVal, int spineStart, int spineLen, RecursorMeta rec, out uint result)
+    private bool TryReduceRec(uint headVal, int spineStart, int spineLen, RecursorMeta rec, out uint result, ConstantInfo? recInfo = null)
     {
         uint recLevelListId = _store.Nodes[headVal].B;
+        recInfo ??= FindConstant(rec.Name);
 #else
     private bool TryReduceRec(uint headVal, int spineStart, int spineLen, out uint result)
     {
@@ -1139,8 +1971,8 @@ internal sealed partial class ValueChecker
             return false;
         }
 
-#endif
         ConstantInfo? recInfo = FindConstant(rec.Name);
+#endif
         if ((LeanProfile.Renovated && rec.RuleRightHandSides.Length == 0) || recInfo is null || _store.LevelListLen[recLevelListId] != recInfo.LevelParams.Length)
         {
             result = 0;
@@ -1166,6 +1998,21 @@ internal sealed partial class ValueChecker
         major = Whnf(major);
 
 #if DIESIS_V5
+        // Fast zero path for Nat.rec without allocating Nat.zero or looking up its constructor.
+        if (_nat is not null && rec.InductiveName == _natName
+            && rec.CtorNames.Length == 2 && rec.CtorNames[0] == _nat.Zero && rec.CtorFieldCounts[0] == 0
+            && rec.RecursiveFields[0].Length == 0 && rec.MutualCases is null)
+        {
+            ref readonly ValNode natNode = ref _store.Nodes[major];
+            if (natNode.Kind == ValKind.LitNatSmall && natNode.A == 0 && natNode.B == 0)
+            {
+                uint minorVal = _store.SpinePool[spineStart + (int)(rec.NumParams + rec.NumMotives)];
+                int extra = spineLen - rec.Arity;
+                result = extra == 0 ? minorVal : ApplySpineFromPool(minorVal, spineStart + rec.Arity, extra);
+                return true;
+            }
+        }
+
         // A constructor found here is the one read again below for the
         // same value. Literal and structure expansions read afresh.
         ConstructorMeta? seen = null;
@@ -1333,6 +2180,7 @@ internal sealed partial class ValueChecker
         _shapeRec = null;
         _shapeRow = null;
         if (_ruleShapes.Count > 0) _ruleShapes.Clear();
+        ClearRecProjs();
     }
 
     private sealed class RuleShape(int prefix, int fields, int minor, int[] hypFields)

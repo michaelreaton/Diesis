@@ -75,8 +75,12 @@ public sealed partial class TypeChecker
         int raw = n.Value;
         ConstructorMeta?[] d = _ctorDense;
         if ((uint)raw < (uint)d.Length) return d[raw];
-        return _ctorMeta.TryGetValue(raw, out ConstructorMeta? m) ? m : null;
+        return FindConstructorSparse(raw);
     }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private ConstructorMeta? FindConstructorSparse(int raw)
+        => _ctorMeta.TryGetValue(raw, out ConstructorMeta? m) ? m : null;
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public RecursorMeta? FindRecursor(NameId n)
@@ -84,13 +88,30 @@ public sealed partial class TypeChecker
         int raw = n.Value;
         RecursorMeta?[] d = _recDense;
         if ((uint)raw < (uint)d.Length) return d[raw];
-        return _recMeta.TryGetValue(raw, out RecursorMeta? m) ? m : null;
+        return FindRecursorSparse(raw);
     }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private RecursorMeta? FindRecursorSparse(int raw)
+        => _recMeta.TryGetValue(raw, out RecursorMeta? m) ? m : null;
 
     // ---- telescopes ------------------------------------------------------
 
     private readonly record struct Binder(ExprId FVar, ExprId Domain, NameId Name, BinderInfo Info);
 
+#if DIESIS_V5
+    private readonly record struct RawBinder(ExprId Domain, NameId Name, BinderInfo Info);
+#endif
+
+#if DIESIS_V5
+    /// <summary>
+    /// <see cref="Whnf"/>, except that a pi or a sort is returned as it is: no rule applies
+    /// to either, and the call would only look the term up and remember it.
+    /// </summary>
+    private ExprId WhnfUnlessBinderOrSort(ExprId e)
+        => _a.Kind(e) is ExprKind.ForallE or ExprKind.Sort ? e : Whnf(e);
+
+#endif
     /// <summary>
     /// Opens up to <paramref name="max"/> leading pi binders, replacing each bound variable
     /// with a fresh free variable.
@@ -103,7 +124,11 @@ public sealed partial class TypeChecker
         while (binders.Count < max)
         {
             Burn();
+#if DIESIS_V5
+            ExprId w = WhnfUnlessBinderOrSort(cur);
+#else
             ExprId w = Whnf(cur);
+#endif
             if (_a.Kind(w) != ExprKind.ForallE) { cur = w; break; }
 
             ExprId dom = _a.BindingDomain(w);
@@ -216,13 +241,76 @@ public sealed partial class TypeChecker
     /// searched inside, so that its indices are checked too; one applied to fewer is invalid.
     /// </remarks>
 #if DIESIS_V5
+    private void CheckUniformOccurrencesSingle(InductiveDecl decl, int nParams, LevelId[] levels)
+    {
+        uint targetRaw = (uint)decl.Name.Value;
+        TermWalk walk = (_walkB ??= new()).Begin();
+        foreach (ConstructorDecl ctor in decl.Ctors)
+            walk.Push(ctor.Type.Value);
+
+        while (walk.Pending > 0)
+        {
+            ulong key = walk.Pop();
+            ExprId e = new((uint)key);
+            int depth = (int)(key >> 32);
+            if (!walk.Add(key) || !OccursSingle(decl.Name, e)) continue;
+
+            ref readonly Node n = ref _a[e];
+            switch (n.Tag)
+            {
+                case ExprKind.Const:
+                    if (n.A == targetRaw)
+                    {
+                        if (!IsUniformOccurrence(e, e, 0, nParams, depth, levels))
+                            throw new InductiveException(InductiveErrorCode.NonUniformOccurrence,
+                                "a type being declared occurs in a constructor without being applied to " +
+                                "the declaration's parameters and universe parameters");
+                    }
+                    break;
+                case ExprKind.App:
+                    ExprId head = new ExprId(n.C);
+                    ref readonly Node hn = ref _a[head];
+                    if (hn.Tag == ExprKind.Const && hn.A == targetRaw)
+                    {
+                        int argCount = 0;
+                        for (ExprId cur = e; _a.Kind(cur) == ExprKind.App; cur = _a.AppFn(cur))
+                            argCount++;
+                        if (argCount <= nParams)
+                        {
+                            if (!IsUniformOccurrence(e, head, argCount, nParams, depth, levels))
+                                throw new InductiveException(InductiveErrorCode.NonUniformOccurrence,
+                                    "a type being declared occurs in a constructor without being applied to " +
+                                    "the declaration's parameters and universe parameters");
+                            continue;
+                        }
+                    }
+
+                    walk.Push(((ulong)(uint)depth << 32) | n.B);
+                    walk.Push(((ulong)(uint)depth << 32) | n.A);
+                    break;
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                    walk.Push(((ulong)(uint)(depth + 1) << 32) | n.B);
+                    walk.Push(((ulong)(uint)depth << 32) | n.A);
+                    break;
+                case ExprKind.LetE:
+                    walk.Push(((ulong)(uint)(depth + 1) << 32) | n.C);
+                    walk.Push(((ulong)(uint)depth << 32) | n.B);
+                    walk.Push(((ulong)(uint)depth << 32) | n.A);
+                    break;
+                case ExprKind.Proj:
+                    walk.Push(((ulong)(uint)depth << 32) | n.C);
+                    break;
+            }
+        }
+
+        walk.End();
+    }
+
     // With the family's set of names, a subterm that mentions none of them
     // holds no occurrence, and the answer is shared with the other scans.
     private void CheckUniformOccurrences(InductiveDecl[] members, int nParams, LevelId[] levels, Dictionary<int, int> mentions)
     {
-        var declared = new HashSet<int>();
-        foreach (InductiveDecl member in members) declared.Add(member.Name.Value);
-
         // A key is a term and the binder depth it is met at, the depth above its identity.
         TermWalk walk = (_walkB ??= new()).Begin();
         foreach (InductiveDecl member in members)
@@ -236,39 +324,51 @@ public sealed partial class TypeChecker
             int depth = (int)(key >> 32);
             if (!walk.Add(key) || !OccursAny(mentions, e)) continue;
 
-            switch (_a.Kind(e))
+            ref readonly Node n = ref _a[e];
+            switch (n.Tag)
             {
                 case ExprKind.Const:
-                case ExprKind.App:
-                    ExprId head = SpineHead(e, out int argCount);
-                    if (_a.Kind(head) == ExprKind.Const && declared.Contains(_a.ConstName(head).Value)
-                        && argCount <= nParams)
+                    if (mentions.ContainsKey((int)n.A))
                     {
-                        if (!IsUniformOccurrence(e, head, argCount, nParams, depth, levels))
+                        if (!IsUniformOccurrence(e, e, 0, nParams, depth, levels))
                             throw new InductiveException(InductiveErrorCode.NonUniformOccurrence,
                                 "a type being declared occurs in a constructor without being applied to " +
                                 "the declaration's parameters and universe parameters");
-                        continue;
+                    }
+                    break;
+                case ExprKind.App:
+                    ExprId head = new ExprId(n.C);
+                    ref readonly Node hn = ref _a[head];
+                    if (hn.Tag == ExprKind.Const && mentions.ContainsKey((int)hn.A))
+                    {
+                        int argCount = 0;
+                        for (ExprId cur = e; _a.Kind(cur) == ExprKind.App; cur = _a.AppFn(cur))
+                            argCount++;
+                        if (argCount <= nParams)
+                        {
+                            if (!IsUniformOccurrence(e, head, argCount, nParams, depth, levels))
+                                throw new InductiveException(InductiveErrorCode.NonUniformOccurrence,
+                                    "a type being declared occurs in a constructor without being applied to " +
+                                    "the declaration's parameters and universe parameters");
+                            continue;
+                        }
                     }
 
-                    if (_a.Kind(e) == ExprKind.App)
-                    {
-                        walk.Push(((ulong)(uint)depth << 32) | _a.AppArg(e).Value);
-                        walk.Push(((ulong)(uint)depth << 32) | _a.AppFn(e).Value);
-                    }
+                    walk.Push(((ulong)(uint)depth << 32) | n.B);
+                    walk.Push(((ulong)(uint)depth << 32) | n.A);
                     break;
                 case ExprKind.Lam:
                 case ExprKind.ForallE:
-                    walk.Push(((ulong)(uint)(depth + 1) << 32) | _a.BindingBody(e).Value);
-                    walk.Push(((ulong)(uint)depth << 32) | _a.BindingDomain(e).Value);
+                    walk.Push(((ulong)(uint)(depth + 1) << 32) | n.B);
+                    walk.Push(((ulong)(uint)depth << 32) | n.A);
                     break;
                 case ExprKind.LetE:
-                    walk.Push(((ulong)(uint)(depth + 1) << 32) | _a.LetBody(e).Value);
-                    walk.Push(((ulong)(uint)depth << 32) | _a.LetValue(e).Value);
-                    walk.Push(((ulong)(uint)depth << 32) | _a.LetType(e).Value);
+                    walk.Push(((ulong)(uint)(depth + 1) << 32) | n.C);
+                    walk.Push(((ulong)(uint)depth << 32) | n.B);
+                    walk.Push(((ulong)(uint)depth << 32) | n.A);
                     break;
                 case ExprKind.Proj:
-                    walk.Push(((ulong)(uint)depth << 32) | _a.ProjExpr(e).Value);
+                    walk.Push(((ulong)(uint)depth << 32) | n.C);
                     break;
             }
         }
@@ -377,6 +477,9 @@ public sealed partial class TypeChecker
     /// </remarks>
     internal bool IsNeverZero(LevelId level)
     {
+#if DIESIS_V5
+        return _lv.IsAlwaysPositive(level);
+#else
         switch (_lv.Kind(level))
         {
             case LevelKind.Succ:
@@ -388,6 +491,7 @@ public sealed partial class TypeChecker
             default:
                 return false;
         }
+#endif
     }
 
     /// <summary>
@@ -395,6 +499,65 @@ public sealed partial class TypeChecker
     /// member of the family occurring inside its indices.
     /// </summary>
     /// <returns>The member's position in the family, or -1.</returns>
+#if DIESIS_V5
+    private bool ValidSingleApplication(
+        ExprId term,
+        NameId targetName,
+        ExprId memberConstant,
+        uint indexCount,
+        List<Binder> parameters)
+    {
+        using Spine args = SpineOf(term);
+        ExprId head = args.Head;
+        if (_a.Kind(head) != ExprKind.Const
+            || _a.ConstName(head) != targetName
+            || !_a.SameLeaf(head, memberConstant)
+            || args.Count != parameters.Count + indexCount)
+            return false;
+
+        for (int i = 0; i < parameters.Count; i++)
+            if (args[i] != parameters[i].FVar) return false;
+
+        for (int i = parameters.Count; i < args.Count; i++)
+            if (OccursSingle(targetName, args[i])) return false;
+
+        return true;
+    }
+
+    private bool CheckSingleFieldPositivity(
+        ExprId fieldType,
+        NameId targetName,
+        ExprId memberConstant,
+        uint indexCount,
+        List<Binder> parameters)
+    {
+        // Reduction cannot bring in a type being declared: no constant it unfolds was
+        // declared with that name, so a term that does not name it now never will.
+        if (!OccursSingle(targetName, fieldType)) return false;
+        ExprId cur = WhnfUnlessBinderOrSort(fieldType);
+        if (!OccursSingle(targetName, cur)) return false;
+
+        while (_a.Kind(cur) == ExprKind.ForallE)
+        {
+            Burn();
+            ExprId dom = _a.BindingDomain(cur);
+            if (OccursSingle(targetName, dom))
+                throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
+                    "the inductive occurs to the left of an arrow in a constructor argument");
+
+            ExprId fv = PushLocal(dom);
+            ExprId opened = Subst.Instantiate1(_a, _a.BindingBody(cur), fv);
+            if (!OccursSingle(targetName, opened)) return false;
+            cur = WhnfUnlessBinderOrSort(opened);
+            if (!OccursSingle(targetName, cur)) return false;
+        }
+
+        if (!ValidSingleApplication(cur, targetName, memberConstant, indexCount, parameters))
+            throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
+                "the inductive occurs in a position that is not strictly positive");
+        return true;
+    }
+#else
     private int ValidFamilyApplication(
         ExprId term,
         Dictionary<int, int> members,
@@ -440,8 +603,10 @@ public sealed partial class TypeChecker
         // Reduction cannot bring in a type being declared: no constant it unfolds was
         // declared with those names, so a term that does not name them now never will.
         if (!OccursAny(members, fieldType)) return -1;
-#endif
+        ExprId cur = WhnfUnlessBinderOrSort(fieldType);
+#else
         ExprId cur = Whnf(fieldType);
+#endif
         if (!OccursAny(members, cur)) return -1;
 
         while (_a.Kind(cur) == ExprKind.ForallE)
@@ -456,7 +621,7 @@ public sealed partial class TypeChecker
 #if DIESIS_V5
             ExprId opened = Subst.Instantiate1(_a, _a.BindingBody(cur), fv);
             if (!OccursAny(members, opened)) return -1;
-            cur = Whnf(opened);
+            cur = WhnfUnlessBinderOrSort(opened);
 #else
             cur = Whnf(Subst.Instantiate1(_a, _a.BindingBody(cur), fv));
 #endif
@@ -469,6 +634,7 @@ public sealed partial class TypeChecker
                 "the inductive occurs in a position that is not strictly positive");
         return target;
     }
+#endif
 
     /// <summary>Rebuilds a lambda telescope around a body.</summary>
     private ExprId MkLambda(List<Binder> binders, ExprId body, ClosedDomains? shared = null)
@@ -916,7 +1082,13 @@ public sealed partial class TypeChecker
         EmptyCache(ref _unfoldHits);
         EmptySet(ref _projSeenOnce);
         _proofArgumentMasks.Clear();
+#if DIESIS_V5
+        _lastRuleRec = null;
+#endif
         _valueChecker?.InvalidateEnvironmentCaches();
+#if DIESIS_V5
+        _directChecker?.InvalidateEnvironmentCaches();
+#endif
         DropKeptCaches();
     }
 
@@ -995,11 +1167,8 @@ public sealed partial class TypeChecker
             using InductiveAdmission admission = OpenAdmission();
             int firstAdmitted = _admitted.Count;
 #if DIESIS_V5
-            // One set of names for the scans of a single type, so that they share what
-            // they find out about which subterms mention it.
-            var single = new Dictionary<int, int> { [members[0].Name.Value] = 0 };
-            RecursorMeta[] result = members.Length == 1 && !HasNestedOccurrence(members[0], single)
-                ? [AddInductiveSingle(members[0], recursorNames[0], single)]
+            RecursorMeta[] result = members.Length == 1 && !HasNestedOccurrenceSingle(members[0])
+                ? [AddInductiveSingle(members[0], recursorNames[0])]
 #else
             RecursorMeta[] result = members.Length == 1 && !HasNestedOccurrence(members[0])
                 ? [AddInductiveSingle(members[0], recursorNames[0])]
@@ -1520,71 +1689,181 @@ public sealed partial class TypeChecker
     }
 
 #if DIESIS_V5
-    /// <summary>Whether any constructor of a declared type mentions it inside another inductive.</summary>
-    /// <remarks>
-    /// The same occurrences as <see cref="IsNestedOccurrence"/> finds, each subterm visited
-    /// once. A term that does not mention the declared type has none inside it. An application
-    /// is taken with its whole spine: a prefix of it has the same head and parameters.
-    /// </remarks>
-    private bool HasNestedOccurrence(InductiveDecl decl, Dictionary<int, int> declared)
+    /// <summary>
+    /// Single-pass bottom-up check for nested occurrences of a single declared type,
+    /// populating the shared mention memo for every compound subterm visited.
+    /// </summary>
+    private bool HasNestedOccurrenceSingle(InductiveDecl decl)
     {
-        TermWalk walk = (_walkB ??= new()).Begin();
-        var args = new List<ExprId>();
-        foreach (ConstructorDecl ctor in decl.Ctors) walk.Push(ctor.Type.Value);
+        _mentionSet = null;
+        _mentionSingle = decl.Name;
+        _mentionCount = 1;
+        _mentionEpoch = _a.Epoch;
+        _fieldMemo?.End();
+        TermWalk memo = (_fieldMemo ??= new()).Begin();
 
-        while (walk.Pending > 0)
+        uint targetRaw = (uint)decl.Name.Value;
+        const ulong Expanded = 1UL << 63;
+
+        foreach (ConstructorDecl ctor in decl.Ctors)
         {
-            ExprId e = new((uint)walk.Pop());
-            if (!walk.Add(e.Value) || !OccursAny(declared, e)) continue;
-            if (_a.Kind(e) != ExprKind.App)
+            memo.Push(ctor.Type.Value);
+            while (memo.Pending > 0)
             {
-                PushChildren(walk, e);
-                continue;
-            }
-
-            args.Clear();
-            ExprId head = e;
-            while (_a.Kind(head) == ExprKind.App)
-            {
-                args.Add(_a.AppArg(head));
-                head = _a.AppFn(head);
-            }
-            args.Reverse();
-
-            if (_a.Kind(head) == ExprKind.Const)
-            {
-                NameId name = _a.ConstName(head);
-                if (!declared.ContainsKey(name.Value)
-                    && _inductives.TryGetValue(name.Value, out InductiveMeta? meta)
-                    && args.Count >= meta.NumParams
-                    && _a.ConstLevels(head).Length == meta.LevelParams.Length)
+                ulong key = memo.Pop();
+                bool expanded = (key & Expanded) != 0;
+                ExprId e = new((uint)key);
+                ref readonly Node n = ref _a[e];
+                if (!expanded)
                 {
-                    for (int i = 0; i < meta.NumParams; i++)
-                        if (OccursAny(declared, args[i]))
+                    switch (n.Tag)
+                    {
+                        case ExprKind.Const:
+                            memo.PushBit(n.A == targetRaw);
+                            break;
+                        case ExprKind.App:
+                        case ExprKind.Lam:
+                        case ExprKind.ForallE:
+                            if (memo.TryGet(e.Value, out bool known2)) memo.PushBit(known2);
+                            else
+                            {
+                                memo.Push(e.Value | Expanded);
+                                memo.Push(n.B);
+                                memo.Push(n.A);
+                            }
+                            break;
+                        case ExprKind.LetE:
+                            if (memo.TryGet(e.Value, out bool known3)) memo.PushBit(known3);
+                            else
+                            {
+                                memo.Push(e.Value | Expanded);
+                                memo.Push(n.C);
+                                memo.Push(n.B);
+                                memo.Push(n.A);
+                            }
+                            break;
+                        case ExprKind.Proj:
+                            if (memo.TryGet(e.Value, out bool known1)) memo.PushBit(known1);
+                            else
+                            {
+                                memo.Push(e.Value | Expanded);
+                                memo.Push(n.C);
+                            }
+                            break;
+                        default:
+                            memo.PushBit(false);
+                            break;
+                    }
+                    continue;
+                }
+
+                bool res;
+                switch (n.Tag)
+                {
+                    case ExprKind.App:
+                    {
+                        bool b = memo.PopBit();
+                        bool a = memo.PopBit();
+                        res = a | b;
+                        memo.Set(e.Value, res);
+                        memo.PushBit(res);
+                        if (res)
                         {
-                            walk.End();
-                            return true;
+                            ExprId head = new ExprId(n.C);
+                            ref readonly Node hn = ref _a[head];
+                            if (hn.Tag == ExprKind.Const
+                                && hn.A != targetRaw
+                                && _inductives.TryGetValue((int)hn.A, out InductiveMeta? meta)
+                                && meta.NumParams > 0
+                                && _a.ConstLevels(head).Length == meta.LevelParams.Length)
+                            {
+                                int argCount = 0;
+                                for (ExprId cur = e; _a.Kind(cur) == ExprKind.App; cur = _a.AppFn(cur))
+                                    argCount++;
+                                if (argCount >= meta.NumParams)
+                                {
+                                    ExprId cur = e;
+                                    for (int skip = argCount - (int)meta.NumParams; skip > 0; skip--)
+                                        cur = _a.AppFn(cur);
+                                    for (int i = 0; i < meta.NumParams; i++)
+                                    {
+                                        if (MentionsKnownSingle(targetRaw, _a.AppArg(cur), memo))
+                                        {
+                                            _mentionEpoch = -1;
+                                            memo.ClearStacks();
+                                            return true;
+                                        }
+                                        cur = _a.AppFn(cur);
+                                    }
+                                }
+                            }
                         }
+                        break;
+                    }
+                    case ExprKind.Lam:
+                    case ExprKind.ForallE:
+                    {
+                        bool b = memo.PopBit();
+                        bool a = memo.PopBit();
+                        res = a | b;
+                        memo.Set(e.Value, res);
+                        memo.PushBit(res);
+                        break;
+                    }
+                    case ExprKind.LetE:
+                    {
+                        bool c = memo.PopBit();
+                        bool b = memo.PopBit();
+                        bool a = memo.PopBit();
+                        res = a | b | c;
+                        memo.Set(e.Value, res);
+                        memo.PushBit(res);
+                        break;
+                    }
+                    default:
+                    {
+                        res = memo.PopBit();
+                        memo.Set(e.Value, res);
+                        memo.PushBit(res);
+                        break;
+                    }
                 }
             }
-
-            for (int i = args.Count - 1; i >= 0; i--) walk.Push(args[i].Value);
-            walk.Push(head.Value);
+            memo.PopBit();
         }
 
-        walk.End();
         return false;
     }
 
-    /// <summary>
-    /// What <see cref="OccursAny"/> answers, remembered for every subterm it visits. The
-    /// pending list of <paramref name="memo"/> is empty on entry and again on return.
-    /// </summary>
-    private bool MentionsAny(Dictionary<int, int> members, ExprId root, TermWalk memo)
+    private bool MentionsKnownSingle(uint targetRaw, ExprId e, TermWalk memo)
     {
-        if (memo.TryGet(root.Value, out bool known)) return known;
+        ref readonly Node n = ref _a[e];
+        return n.Tag switch
+        {
+            ExprKind.Const => n.A == targetRaw,
+            ExprKind.App or ExprKind.Lam or ExprKind.ForallE or ExprKind.LetE or ExprKind.Proj => Known(memo, e),
+            _ => false,
+        };
+    }
 
-        // A key is a term, and the top bit says that its children have been looked at.
+    private bool MentionsSingle(uint targetRaw, ExprId root, TermWalk memo)
+    {
+        ref readonly Node rn = ref _a[root];
+        switch (rn.Tag)
+        {
+            case ExprKind.Const:
+                return rn.A == targetRaw;
+            case ExprKind.App:
+            case ExprKind.Lam:
+            case ExprKind.ForallE:
+            case ExprKind.LetE:
+            case ExprKind.Proj:
+                if (memo.TryGet(root.Value, out bool known)) return known;
+                break;
+            default:
+                return false;
+        }
+
         const ulong Expanded = 1UL << 63;
         memo.Push(root.Value);
         while (memo.Pending > 0)
@@ -1592,60 +1871,185 @@ public sealed partial class TypeChecker
             ulong key = memo.Pop();
             bool expanded = (key & Expanded) != 0;
             ExprId e = new((uint)key);
-            if (!expanded && memo.TryGet(e.Value, out _)) continue;
-            switch (_a.Kind(e))
+            ref readonly Node n = ref _a[e];
+            if (!expanded)
             {
-                case ExprKind.Const:
-                    memo.Set(e.Value, members.ContainsKey(_a.ConstName(e).Value));
-                    break;
+                switch (n.Tag)
+                {
+                    case ExprKind.Const:
+                        memo.PushBit(n.A == targetRaw);
+                        break;
+                    case ExprKind.App:
+                    case ExprKind.Lam:
+                    case ExprKind.ForallE:
+                        if (memo.TryGet(e.Value, out bool known2)) memo.PushBit(known2);
+                        else
+                        {
+                            memo.Push(e.Value | Expanded);
+                            memo.Push(n.B);
+                            memo.Push(n.A);
+                        }
+                        break;
+                    case ExprKind.LetE:
+                        if (memo.TryGet(e.Value, out bool known3)) memo.PushBit(known3);
+                        else
+                        {
+                            memo.Push(e.Value | Expanded);
+                            memo.Push(n.C);
+                            memo.Push(n.B);
+                            memo.Push(n.A);
+                        }
+                        break;
+                    case ExprKind.Proj:
+                        if (memo.TryGet(e.Value, out bool known1)) memo.PushBit(known1);
+                        else
+                        {
+                            memo.Push(e.Value | Expanded);
+                            memo.Push(n.C);
+                        }
+                        break;
+                    default:
+                        memo.PushBit(false);
+                        break;
+                }
+                continue;
+            }
+
+            bool res;
+            switch (n.Tag)
+            {
                 case ExprKind.App:
-                    if (expanded) memo.Set(e.Value, Known(memo, _a.AppFn(e)) || Known(memo, _a.AppArg(e)));
-                    else
-                    {
-                        memo.Push(e.Value | Expanded);
-                        memo.Push(_a.AppFn(e).Value);
-                        memo.Push(_a.AppArg(e).Value);
-                    }
-                    break;
                 case ExprKind.Lam:
                 case ExprKind.ForallE:
-                    if (expanded) memo.Set(e.Value, Known(memo, _a.BindingDomain(e)) || Known(memo, _a.BindingBody(e)));
-                    else
-                    {
-                        memo.Push(e.Value | Expanded);
-                        memo.Push(_a.BindingDomain(e).Value);
-                        memo.Push(_a.BindingBody(e).Value);
-                    }
+                {
+                    bool b = memo.PopBit();
+                    bool a = memo.PopBit();
+                    res = a | b;
                     break;
+                }
                 case ExprKind.LetE:
-                    if (expanded)
-                        memo.Set(e.Value, Known(memo, _a.LetType(e)) || Known(memo, _a.LetValue(e)) || Known(memo, _a.LetBody(e)));
-                    else
-                    {
-                        memo.Push(e.Value | Expanded);
-                        memo.Push(_a.LetType(e).Value);
-                        memo.Push(_a.LetValue(e).Value);
-                        memo.Push(_a.LetBody(e).Value);
-                    }
+                {
+                    bool c = memo.PopBit();
+                    bool b = memo.PopBit();
+                    bool a = memo.PopBit();
+                    res = a | b | c;
                     break;
-                case ExprKind.Proj:
-                    if (expanded) memo.Set(e.Value, Known(memo, _a.ProjExpr(e)));
-                    else
-                    {
-                        memo.Push(e.Value | Expanded);
-                        memo.Push(_a.ProjExpr(e).Value);
-                    }
-                    break;
+                }
                 default:
-                    memo.Set(e.Value, false);
+                    res = memo.PopBit();
                     break;
             }
+            memo.Set(e.Value, res);
+            memo.PushBit(res);
         }
 
-        return Known(memo, root);
+        return memo.PopBit();
     }
 
-    /// <summary>The answer already remembered for a subterm that was visited.</summary>
+    /// <summary>
+    /// What <see cref="OccursAny"/> answers, remembered for every compound subterm it visits.
+    /// </summary>
+    private bool MentionsAny(Dictionary<int, int> members, ExprId root, TermWalk memo)
+    {
+        ref readonly Node rn = ref _a[root];
+        switch (rn.Tag)
+        {
+            case ExprKind.Const:
+                return members.ContainsKey((int)rn.A);
+            case ExprKind.App:
+            case ExprKind.Lam:
+            case ExprKind.ForallE:
+            case ExprKind.LetE:
+            case ExprKind.Proj:
+                if (memo.TryGet(root.Value, out bool known)) return known;
+                break;
+            default:
+                return false;
+        }
+
+        const ulong Expanded = 1UL << 63;
+        memo.Push(root.Value);
+        while (memo.Pending > 0)
+        {
+            ulong key = memo.Pop();
+            bool expanded = (key & Expanded) != 0;
+            ExprId e = new((uint)key);
+            ref readonly Node n = ref _a[e];
+            if (!expanded)
+            {
+                switch (n.Tag)
+                {
+                    case ExprKind.Const:
+                        memo.PushBit(members.ContainsKey((int)n.A));
+                        break;
+                    case ExprKind.App:
+                    case ExprKind.Lam:
+                    case ExprKind.ForallE:
+                        if (memo.TryGet(e.Value, out bool known2)) memo.PushBit(known2);
+                        else
+                        {
+                            memo.Push(e.Value | Expanded);
+                            memo.Push(n.B);
+                            memo.Push(n.A);
+                        }
+                        break;
+                    case ExprKind.LetE:
+                        if (memo.TryGet(e.Value, out bool known3)) memo.PushBit(known3);
+                        else
+                        {
+                            memo.Push(e.Value | Expanded);
+                            memo.Push(n.C);
+                            memo.Push(n.B);
+                            memo.Push(n.A);
+                        }
+                        break;
+                    case ExprKind.Proj:
+                        if (memo.TryGet(e.Value, out bool known1)) memo.PushBit(known1);
+                        else
+                        {
+                            memo.Push(e.Value | Expanded);
+                            memo.Push(n.C);
+                        }
+                        break;
+                    default:
+                        memo.PushBit(false);
+                        break;
+                }
+                continue;
+            }
+
+            bool res;
+            switch (n.Tag)
+            {
+                case ExprKind.App:
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                {
+                    bool b = memo.PopBit();
+                    bool a = memo.PopBit();
+                    res = a | b;
+                    break;
+                }
+                case ExprKind.LetE:
+                {
+                    bool c = memo.PopBit();
+                    bool b = memo.PopBit();
+                    bool a = memo.PopBit();
+                    res = a | b | c;
+                    break;
+                }
+                default:
+                    res = memo.PopBit();
+                    break;
+            }
+            memo.Set(e.Value, res);
+            memo.PushBit(res);
+        }
+
+        return memo.PopBit();
+    }
+
+    /// <summary>The answer already remembered for a compound subterm that was visited.</summary>
     private static bool Known(TermWalk memo, ExprId e)
     {
         if (!memo.TryGet(e.Value, out bool bit)) throw new InvalidOperationException("A subterm was left unvisited.");
@@ -1897,8 +2301,10 @@ public sealed partial class TypeChecker
     {
 #if DIESIS_V5
         if (!OccursAny(context.Declared, fieldType)) return -1;
-#endif
+        ExprId cur = WhnfUnlessBinderOrSort(fieldType);
+#else
         ExprId cur = Whnf(fieldType);
+#endif
         if (!OccursAny(context.Declared, cur)) return -1;
 
         while (_a.Kind(cur) == ExprKind.ForallE)
@@ -1913,7 +2319,7 @@ public sealed partial class TypeChecker
 #if DIESIS_V5
             ExprId opened = Subst.Instantiate1(_a, _a.BindingBody(cur), fv);
             if (!OccursAny(context.Declared, opened)) return -1;
-            cur = Whnf(opened);
+            cur = WhnfUnlessBinderOrSort(opened);
 #else
             cur = Whnf(Subst.Instantiate1(_a, _a.BindingBody(cur), fv));
 #endif
@@ -2016,10 +2422,576 @@ public sealed partial class TypeChecker
     }
 
 #if DIESIS_V5
-    private RecursorMeta AddInductiveSingle(InductiveDecl decl, NameId recursorName, Dictionary<int, int> members)
+    private RecursorMeta AddInductiveSingle(InductiveDecl decl, NameId recursorName)
+    {
+        ArgumentNullException.ThrowIfNull(decl);
+        ResetFuel();
+
+        // Sizes in an export are claims. Allocate storage only as we encounter
+        // binders, including when a definition hides the remaining indices.
+        if (decl.NumParams > int.MaxValue || decl.NumIndices > int.MaxValue)
+            throw new InductiveException(InductiveErrorCode.BadTelescope,
+                "the declared binder count cannot fit in a telescope");
+        int nParams = (int)decl.NumParams;
+        int nIndices = (int)decl.NumIndices;
+
+        CheckNoDuplicateLevelParams(decl.LevelParams);
+        RefuseFreeVariables(decl.Type, null);
+        CheckLevelParamsDeclared(decl.LevelParams, decl.Type);
+        foreach (ConstructorDecl ctorDecl in decl.Ctors)
+        {
+            RefuseFreeVariables(ctorDecl.Type, null);
+            CheckLevelParamsDeclared(decl.LevelParams, ctorDecl.Type);
+        }
+        CheckSingleNamesAreNew(decl, recursorName);
+
+        var indLevels = new LevelId[decl.LevelParams.Length];
+        for (int i = 0; i < decl.LevelParams.Length; i++)
+            indLevels[i] = _lv.Param(decl.LevelParams[i]);
+        CheckUniformOccurrencesSingle(decl, nParams, indLevels);
+
+        // The type former must be a type: its parameters written out, then exactly the indices
+        // it claims and a universe, each found after weak head normalisation.
+        if (!ValueKernelChecksTypes([decl.Type], decl.LevelParams))
+            EnsureSort(decl.Type);
+
+        // Read the parameter telescope directly without allocating free variables unless
+        // a later step needs an open local context (hidden indices, nontrivial parameter
+        // conversion, fallback universe check, recursive field positivity, or fallback Prop).
+        var rawParams = new List<RawBinder>();
+        ExprId typeCur = decl.Type;
+        for (int i = 0; i < nParams; i++)
+        {
+            if (_a.Kind(typeCur) != ExprKind.ForallE)
+                throw new InductiveException(InductiveErrorCode.BadTelescope,
+                    $"declared {nParams} parameters but the type has {i} leading binders");
+            Burn();
+            rawParams.Add(new RawBinder(_a.BindingDomain(typeCur), _a.BinderName(typeCur), _a.Binder(typeCur)));
+            typeCur = _a.BindingBody(typeCur);
+        }
+        ExprId rawAfterParams = typeCur;
+
+        List<Binder>? paramBinders = null;
+        List<ExprId>? paramLocals = null;
+        ExprId[]? paramArgsRev = null;
+
+        void EnsureParamBinders()
+        {
+            if (paramBinders is not null) return;
+            paramBinders = new List<Binder>(nParams);
+            paramLocals = new List<ExprId>(nParams);
+            for (int i = 0; i < nParams; i++)
+            {
+                ExprId dom = InstantiateRev(rawParams[i].Domain, paramLocals);
+                ExprId fv = PushLocal(dom);
+                paramBinders.Add(new Binder(fv, dom, rawParams[i].Name, rawParams[i].Info));
+                paramLocals.Add(fv);
+            }
+            paramArgsRev = new ExprId[nParams];
+            for (int i = 0; i < nParams; i++) paramArgsRev[nParams - 1 - i] = paramBinders[i].FVar;
+        }
+
+        // Manifest indices ending in a Sort need no WHNF or FVar round-trip. Any hidden
+        // index, extra binder, or reducible result falls back to OpenIndicesAndSort.
+        var indices = new List<RawBinder>();
+        LevelId indLevel;
+        bool manifestIndices = true;
+        ExprId idxCur = rawAfterParams;
+        for (int i = 0; i < nIndices; i++)
+        {
+            if (_a.Kind(idxCur) != ExprKind.ForallE) { manifestIndices = false; break; }
+            indices.Add(new RawBinder(ConsumeTypeAnnotations(_a.BindingDomain(idxCur)),
+                _a.BinderName(idxCur), _a.Binder(idxCur)));
+            idxCur = _a.BindingBody(idxCur);
+        }
+        if (manifestIndices && _a.Kind(idxCur) == ExprKind.Sort)
+        {
+            for (int i = 0; i <= nIndices; i++) Burn();
+            indLevel = _a.SortLevel(idxCur);
+        }
+        else
+        {
+            EnsureParamBinders();
+            ExprId afterParams = InstantiateRev(rawAfterParams, paramLocals!);
+            (List<Binder> indexBinders, indLevel) = OpenIndicesAndSort(afterParams, decl.NumIndices);
+            indices.Clear();
+            int totalIdxIds = checked(nParams + nIndices);
+            Span<uint> idxIds = totalIdxIds <= 64 ? stackalloc uint[totalIdxIds] : new uint[totalIdxIds];
+            for (int i = 0; i < nParams; i++) idxIds[i] = _a.FVarId(paramBinders![i].FVar);
+            for (int i = 0; i < nIndices; i++)
+            {
+                idxIds[nParams + i] = _a.FVarId(indexBinders[i].FVar);
+                ExprId domain = Subst.Abstract(_a, ConsumeTypeAnnotations(indexBinders[i].Domain), idxIds[..(nParams + i)]);
+                indices.Add(new RawBinder(domain, indexBinders[i].Name, indexBinders[i].Info));
+            }
+        }
+
+        // The inductive itself is admitted before its constructors are checked, because their
+        // types refer to it. Nothing is trusted by this: the constructors are checked against
+        // the type just validated, and positivity is what rules out the vicious cases.
+        Admit(new ConstantInfo(ConstantKind.Inductive, decl.Name, decl.LevelParams,
+            decl.Type, null, ReducibilityKind.Opaque, FamilyHeight(decl.Type)));
+
+        ExprId indConst = _a.Const(decl.Name, indLevels);
+        bool indIsProp = _lv.IsZero(_lv.Normalize(indLevel, _levelStep));
+
+        int nCtors = decl.Ctors.Length;
+        var ctorMetas = new ConstructorMeta[nCtors];
+        var rawCtorFields = new List<RawBinder>[nCtors];
+        var openCtorFields = new List<Binder>?[nCtors];
+        var rawCtorIndices = new List<ExprId>[nCtors];
+        var ctorRecursive = new int[nCtors][];
+        var ctorFieldLevels = new LevelId[]?[nCtors];
+        bool isRec = false;
+
+        List<Binder> EnsureOpenFields(int ci)
+        {
+            if (openCtorFields[ci] is { } existing) return existing;
+            EnsureParamBinders();
+            List<RawBinder> raw = rawCtorFields[ci];
+            var opened = new List<Binder>(raw.Count);
+            var locals = new List<ExprId>(nParams + raw.Count);
+            locals.AddRange(paramLocals!);
+            for (int j = 0; j < raw.Count; j++)
+            {
+                ExprId dom = InstantiateRev(raw[j].Domain, locals);
+                ExprId fv = PushLocal(dom);
+                opened.Add(new Binder(fv, dom, raw[j].Name, raw[j].Info));
+                locals.Add(fv);
+            }
+            openCtorFields[ci] = opened;
+            return opened;
+        }
+
+        var ctorTypes = new ExprId[nCtors];
+        for (int ci = 0; ci < nCtors; ci++) ctorTypes[ci] = decl.Ctors[ci].Type;
+        var ctorLevels = new LevelId[]?[nCtors];
+        bool ctorTypesChecked = ValueKernelChecksTypes(ctorTypes, decl.LevelParams, ctorLevels);
+
+        for (int ci = 0; ci < nCtors; ci++)
+        {
+            ConstructorDecl ctor = decl.Ctors[ci];
+            if (!ctorTypesChecked)
+                EnsureSort(ctor.Type);
+
+            ExprId body = ctor.Type;
+            bool sameParameterDomains = true;
+            for (int i = 0; i < nParams; i++)
+            {
+                if (_a.Kind(body) != ExprKind.ForallE)
+                    throw new InductiveException(InductiveErrorCode.ParameterMismatch,
+                        $"constructor has fewer than {nParams} parameter binders");
+
+                if (_a.BindingDomain(body) == rawParams[i].Domain)
+                {
+                    body = _a.BindingBody(body);
+                    continue;
+                }
+
+                EnsureParamBinders();
+                ExprId domain = Subst.Instantiate(_a, _a.BindingDomain(body), paramArgsRev.AsSpan(nParams - i));
+                sameParameterDomains &= domain == paramBinders![i].Domain;
+                if (!IsDefEq(domain, paramBinders[i].Domain))
+                    throw new InductiveException(InductiveErrorCode.ParameterMismatch,
+                        $"parameter {i} of the constructor does not match the inductive's");
+
+                body = _a.BindingBody(body);
+            }
+
+            // Read manifest field binders directly without instantiating FVars.
+            // Substituting FVars for BVars cannot expose a new ForallE or introduce a Const.
+            var rawFields = new List<RawBinder>();
+            ExprId fieldCur = body;
+            while (_a.Kind(fieldCur) == ExprKind.ForallE)
+            {
+                Burn();
+                rawFields.Add(new RawBinder(_a.BindingDomain(fieldCur), _a.BinderName(fieldCur), _a.Binder(fieldCur)));
+                fieldCur = _a.BindingBody(fieldCur);
+            }
+            ExprId rawConclusion = fieldCur;
+            rawCtorFields[ci] = rawFields;
+
+            // After a nontrivial parameter conversion, check each field
+            // again in the new context. Conversion need not be transitive.
+            LevelId[]? fieldLevels = sameParameterDomains && ctorTypesChecked && ctorLevels[ci] is { } found
+                && found.Length == nParams + rawFields.Count ? found : null;
+            ctorFieldLevels[ci] = fieldLevels;
+
+            // Every field must respect strict positivity and the universe bound.
+            var recursive = new List<int>();
+            bool checkFieldUniverse = !(decl.Features?.Impredicative ?? indIsProp);
+            for (int fi = 0; fi < rawFields.Count; fi++)
+            {
+                ExprId rawFieldDom = rawFields[fi].Domain;
+                bool fieldMentions = OccursSingle(decl.Name, rawFieldDom);
+                isRec |= fieldMentions;
+
+                if (checkFieldUniverse)
+                {
+                    LevelId fieldLevel = fieldLevels is null
+                        ? EnsureSort(EnsureOpenFields(ci)[fi].Domain)
+                        : fieldLevels[nParams + fi];
+                    if (!_lv.Leq(fieldLevel, indLevel, _levelStep))
+                        throw new InductiveException(InductiveErrorCode.UniverseTooLarge,
+                            $"field {fi} of a constructor lives above the inductive's universe");
+                }
+
+                if (fieldMentions)
+                {
+                    List<Binder> openFields = EnsureOpenFields(ci);
+                    if (CheckSingleFieldPositivity(openFields[fi].Domain, decl.Name, indConst, decl.NumIndices, paramBinders!))
+                        recursive.Add(fi);
+                }
+            }
+
+            // The conclusion must be, as written, this inductive applied to exactly the
+            // declared parameters and to indices that do not mention the inductive itself.
+            // Because ctor.Type has no FVars, an argument instantiates to param[i] iff it
+            // is literally BVar(fieldCount + nParams - 1 - i).
+            using Spine conclArgs = SpineOf(rawConclusion);
+            ExprId conclHead = conclArgs.Head;
+            if (_a.Kind(conclHead) != ExprKind.Const
+                || _a.ConstName(conclHead) != decl.Name
+                || !_a.SameLeaf(conclHead, indConst)
+                || conclArgs.Count != nParams + nIndices)
+                throw new InductiveException(InductiveErrorCode.BadConclusion,
+                    "a constructor must conclude in the inductive being declared, applied to its " +
+                    "parameters and to indices that do not mention the inductive");
+
+            for (int i = 0; i < nParams; i++)
+                if (_a.Kind(conclArgs[i]) != ExprKind.BVar
+                    || _a.BVarIndex(conclArgs[i]) != (uint)(rawFields.Count + nParams - 1 - i))
+                    throw new InductiveException(InductiveErrorCode.BadConclusion,
+                        "a constructor must conclude in the inductive being declared, applied to its " +
+                        "parameters and to indices that do not mention the inductive");
+
+            for (int i = nParams; i < conclArgs.Count; i++)
+                if (OccursSingle(decl.Name, conclArgs[i]))
+                    throw new InductiveException(InductiveErrorCode.BadConclusion,
+                        "a constructor must conclude in the inductive being declared, applied to its " +
+                        "parameters and to indices that do not mention the inductive");
+
+            rawCtorIndices[ci] = nIndices == 0 ? [] : Slice(in conclArgs, nParams, nIndices);
+            ctorMetas[ci] = new ConstructorMeta(ctor.Name, decl.Name, (uint)ci, decl.NumParams, (uint)rawFields.Count);
+            ctorRecursive[ci] = recursive.Count == 0 ? [] : [.. recursive];
+        }
+
+        // As in Lean, no constructor exists until every constructor has been checked, so a
+        // constructor type cannot mention one.
+        for (int ci = 0; ci < nCtors; ci++)
+        {
+            ConstructorDecl ctor = decl.Ctors[ci];
+            Admit(new ConstantInfo(ConstantKind.Constructor, ctor.Name, decl.LevelParams,
+                ctor.Type, null, ReducibilityKind.Opaque, FamilyHeight(ctor.Type)));
+            SetCtorMeta(ctor.Name, ctorMetas[ci]);
+        }
+
+        // ---- eliminating universe ----
+
+        ValidateFeatures(decl, indLevel, isRec, false, nCtors == 1 && rawCtorFields[0].Count == 0);
+        bool largeElim;
+        if (decl.Features?.LargeElim is { } explicitLargeElim)
+            largeElim = explicitLargeElim;
+        else if (IsNeverZero(indLevel))
+            largeElim = true;
+        else if (nCtors == 0)
+            largeElim = true;
+        else if (nCtors > 1)
+            largeElim = false;
+        else
+        {
+            List<RawBinder> fields0 = rawCtorFields[0];
+            List<ExprId> indices0 = rawCtorIndices[0];
+            LevelId[]? fieldLevels0 = ctorFieldLevels[0];
+            largeElim = true;
+            for (int fi = 0; fi < fields0.Count; fi++)
+            {
+                bool fieldIsProp = fieldLevels0 is not null
+                    ? _lv.IsZero(_lv.Normalize(fieldLevels0[nParams + fi], _levelStep))
+                    : IsProp(EnsureOpenFields(0)[fi].Domain);
+                if (fieldIsProp) continue;
+
+                uint fieldBVar = (uint)(fields0.Count - 1 - fi);
+                bool isAnIndex = false;
+                for (int k = 0; k < indices0.Count; k++)
+                    if (_a.Kind(indices0[k]) == ExprKind.BVar && _a.BVarIndex(indices0[k]) == fieldBVar)
+                    { isAnIndex = true; break; }
+
+                if (!isAnIndex) { largeElim = false; break; }
+            }
+        }
+
+        NameId motiveUniverse = largeElim ? MotiveUniverseName() : NameId.Anonymous;
+        LevelId motiveLevel = largeElim ? _lv.Param(motiveUniverse) : LevelArena.Zero;
+
+        NameId[] recLevelParams = largeElim
+            ? Prepend(motiveUniverse, decl.LevelParams)
+            : decl.LevelParams;
+
+        // ---- recursor type (built directly in closed BVar form) ----
+
+        // Closed parameter domains: ConsumeTypeAnnotations on raw parameter domains preserves
+        // the original ExprIds and avoids FVar instantiation/abstraction round-trips.
+        var closedParamDoms = nParams == 0 ? [] : new ExprId[nParams];
+        for (int i = 0; i < nParams; i++)
+            closedParamDoms[i] = ConsumeTypeAnnotations(rawParams[i].Domain);
+
+        // Closed motive domain under params: ∀ (indices) (t : I params indices), Sort motiveLevel
+        ExprId motiveMajor = indConst;
+        for (int k = 0; k < nParams + nIndices; k++)
+            motiveMajor = _a.App(motiveMajor, _a.BVar((uint)(nParams + nIndices - 1 - k)));
+        ExprId closedMotiveDom = _a.Forall(decl.Name, motiveMajor, _a.Sort(motiveLevel), BinderInfo.Default);
+        for (int k = nIndices - 1; k >= 0; k--)
+            closedMotiveDom = _a.Forall(indices[k].Name, indices[k].Domain, closedMotiveDom, indices[k].Info);
+
+        // Closed minor premise domains, one per constructor.
+        var closedMinorDoms = new ExprId[nCtors];
+        var consumedFieldDoms = new ExprId[nCtors][];
+        var recFieldAnalyses = new (List<Binder> Ys, List<ExprId> Indices)[]?[nCtors];
+        uint[]? recIdBuf = null;
+
+        for (int ci = 0; ci < nCtors; ci++)
+        {
+            List<RawBinder> rawFields = rawCtorFields[ci];
+            int fCount = rawFields.Count;
+            int[] recFields = ctorRecursive[ci];
+            int rCount = recFields.Length;
+            int shift = 1 + ci;
+
+            var consumed = fCount == 0 ? [] : new ExprId[fCount];
+            for (int j = 0; j < fCount; j++)
+                consumed[j] = ConsumeTypeAnnotations(rawFields[j].Domain);
+            consumedFieldDoms[ci] = consumed;
+
+            ExprId[]? ihDoms = null;
+            if (rCount > 0)
+            {
+                List<Binder> openFields = openCtorFields[ci]!;
+                var analyses = new (List<Binder> Ys, List<ExprId> Indices)[rCount];
+                recFieldAnalyses[ci] = analyses;
+                ihDoms = new ExprId[rCount];
+
+                for (int r = 0; r < rCount; r++)
+                {
+                    int fi = recFields[r];
+                    (List<Binder> ys, ExprId rfBody) = OpenTelescope(openFields[fi].Domain);
+                    using Spine rfArgs = SpineOf(Whnf(rfBody));
+                    ExprId rfHead = rfArgs.Head;
+                    if (_a.Kind(rfHead) != ExprKind.Const || _a.ConstName(rfHead) != decl.Name)
+                        throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
+                            "a recursive field must conclude in the inductive");
+
+                    List<ExprId> ihIndices = nIndices == 0 && rfArgs.Count == nParams
+                        ? []
+                        : Slice(in rfArgs, nParams, rfArgs.Count - nParams);
+                    analyses[r] = (ys, ihIndices);
+
+                    int yCount = ys.Count;
+                    int totalIds = nParams + shift + fCount + r + yCount;
+                    if (recIdBuf is null || recIdBuf.Length < totalIds) recIdBuf = new uint[totalIds];
+                    Span<uint> ids = recIdBuf.AsSpan(0, totalIds);
+                    for (int i = 0; i < nParams; i++) ids[i] = _a.FVarId(paramBinders![i].FVar);
+                    for (int i = 0; i < shift; i++) ids[nParams + i] = uint.MaxValue;
+                    for (int i = 0; i < fCount; i++) ids[nParams + shift + i] = _a.FVarId(openFields[i].FVar);
+                    for (int i = 0; i < r; i++) ids[nParams + shift + fCount + i] = uint.MaxValue;
+                    for (int i = 0; i < yCount; i++) ids[nParams + shift + fCount + r + i] = _a.FVarId(ys[i].FVar);
+
+                    ExprId ihTerm = _a.BVar((uint)(yCount + r + fCount + ci));
+                    for (int m = 0; m < ihIndices.Count; m++)
+                        ihTerm = _a.App(ihTerm, Subst.Abstract(_a, ihIndices[m], ids));
+                    ExprId appliedField = _a.BVar((uint)(yCount + r + fCount - 1 - fi));
+                    for (int m = 0; m < yCount; m++)
+                        appliedField = _a.App(appliedField, _a.BVar((uint)(yCount - 1 - m)));
+                    ihTerm = _a.App(ihTerm, appliedField);
+
+                    for (int m = yCount - 1; m >= 0; m--)
+                    {
+                        ExprId yDom = Subst.Abstract(_a, ConsumeTypeAnnotations(ys[m].Domain),
+                            ids[..(nParams + shift + fCount + r + m)]);
+                        ihTerm = _a.Forall(ys[m].Name, yDom, ihTerm, ys[m].Info);
+                    }
+                    ihDoms[r] = ihTerm;
+                }
+            }
+
+            ExprId ctorApp = _a.Const(decl.Ctors[ci].Name, indLevels);
+            for (int k = 0; k < nParams; k++)
+                ctorApp = _a.App(ctorApp, _a.BVar((uint)(rCount + fCount + shift + nParams - 1 - k)));
+            for (int j = 0; j < fCount; j++)
+                ctorApp = _a.App(ctorApp, _a.BVar((uint)(rCount + fCount - 1 - j)));
+
+            ExprId minorBody = _a.BVar((uint)(rCount + fCount + ci));
+            List<ExprId> ctorIndices = rawCtorIndices[ci];
+            for (int m = 0; m < ctorIndices.Count; m++)
+            {
+                ExprId idx = Subst.LiftAt(_a, ctorIndices[m], fCount, shift);
+                if (rCount > 0) idx = Subst.Lift(_a, idx, rCount);
+                minorBody = _a.App(minorBody, idx);
+            }
+            minorBody = _a.App(minorBody, ctorApp);
+
+            for (int r = rCount - 1; r >= 0; r--)
+                minorBody = _a.Forall(decl.Ctors[ci].Name, ihDoms![r], minorBody, BinderInfo.Default);
+            for (int j = fCount - 1; j >= 0; j--)
+                minorBody = _a.Forall(rawFields[j].Name, Subst.LiftAt(_a, consumed[j], j, shift), minorBody, rawFields[j].Info);
+            closedMinorDoms[ci] = minorBody;
+        }
+
+        // For a single declared inductive, the major premise is explicit and applies the
+        // inductive to every parameter and every trailing index. Thus InferImplicit always
+        // marks every Default parameter and trailing index Implicit, marks the motive Implicit
+        // iff there is at least one minor premise, and leaves every minor and major Default.
+        int tailShift = 1 + nCtors;
+        ExprId recType = _a.BVar((uint)(1 + nIndices + nCtors));
+        for (int k = 0; k < nIndices; k++)
+            recType = _a.App(recType, _a.BVar((uint)(nIndices - k)));
+        recType = _a.App(recType, _a.BVar(0));
+
+        ExprId majorDom = indConst;
+        for (int k = 0; k < nParams; k++)
+            majorDom = _a.App(majorDom, _a.BVar((uint)(nIndices + tailShift + nParams - 1 - k)));
+        for (int k = 0; k < nIndices; k++)
+            majorDom = _a.App(majorDom, _a.BVar((uint)(nIndices - 1 - k)));
+        recType = _a.Forall(decl.Name, majorDom, recType, BinderInfo.Default);
+
+        for (int k = nIndices - 1; k >= 0; k--)
+        {
+            BinderInfo info = indices[k].Info == BinderInfo.Default ? BinderInfo.Implicit : indices[k].Info;
+            recType = _a.Forall(indices[k].Name, Subst.LiftAt(_a, indices[k].Domain, k, tailShift), recType, info);
+        }
+        for (int ci = nCtors - 1; ci >= 0; ci--)
+            recType = _a.Forall(decl.Ctors[ci].Name, closedMinorDoms[ci], recType, BinderInfo.Default);
+        recType = _a.Forall(decl.Name, closedMotiveDom, recType, nCtors > 0 ? BinderInfo.Implicit : BinderInfo.Default);
+        for (int i = nParams - 1; i >= 0; i--)
+        {
+            BinderInfo info = rawParams[i].Info == BinderInfo.Default ? BinderInfo.Implicit : rawParams[i].Info;
+            recType = _a.Forall(rawParams[i].Name, closedParamDoms[i], recType, info);
+        }
+
+        // The generated type must itself be a type. A generation bug that produced garbage
+        // would otherwise be admitted silently and only surface much later, in whatever
+        // proof happened to use the eliminator.
+        if (IsReservedName(decl.Name) || IsReservedName(recursorName)
+            || !ValueKernelChecksTypes([recType], recLevelParams))
+            EnsureSort(recType);
+
+        // The computation rules, as Lean states them, so that the ones an export states can be
+        // compared with them. Reduction does not use these: it builds the same reduct itself.
+        ExprId[] rules;
+        if (decl.Features is { LargeElim: false })
+        {
+            rules = [];
+        }
+        else
+        {
+            int prefixLen = nParams + 1 + nCtors;
+            var recLevelArgs = new LevelId[recLevelParams.Length];
+            for (int l = 0; l < recLevelParams.Length; l++) recLevelArgs[l] = _lv.Param(recLevelParams[l]);
+            ExprId recConst = _a.Const(recursorName, recLevelArgs);
+            rules = new ExprId[nCtors];
+
+            for (int ci = 0; ci < nCtors; ci++)
+            {
+                List<RawBinder> rawFields = rawCtorFields[ci];
+                int fCount = rawFields.Count;
+                int[] recFields = ctorRecursive[ci];
+
+                ExprId ruleBody = _a.BVar((uint)(fCount + (nCtors - 1 - ci)));
+                for (int j = 0; j < fCount; j++)
+                    ruleBody = _a.App(ruleBody, _a.BVar((uint)(fCount - 1 - j)));
+
+                if (recFields.Length > 0)
+                {
+                    List<Binder> openFields = openCtorFields[ci]!;
+                    (List<Binder> Ys, List<ExprId> Indices)[] analyses = recFieldAnalyses[ci]!;
+                    for (int r = 0; r < recFields.Length; r++)
+                    {
+                        int fi = recFields[r];
+                        (List<Binder> ys, List<ExprId> ihIndices) = analyses[r];
+                        int yCount = ys.Count;
+                        int totalIds = prefixLen + fCount + yCount;
+                        if (recIdBuf is null || recIdBuf.Length < totalIds) recIdBuf = new uint[totalIds];
+                        Span<uint> ids = recIdBuf.AsSpan(0, totalIds);
+                        for (int i = 0; i < nParams; i++) ids[i] = _a.FVarId(paramBinders![i].FVar);
+                        for (int i = nParams; i < prefixLen; i++) ids[i] = uint.MaxValue;
+                        for (int i = 0; i < fCount; i++) ids[prefixLen + i] = _a.FVarId(openFields[i].FVar);
+                        for (int i = 0; i < yCount; i++) ids[prefixLen + fCount + i] = _a.FVarId(ys[i].FVar);
+
+                        ExprId call = recConst;
+                        for (int q = 0; q < prefixLen; q++)
+                            call = _a.App(call, _a.BVar((uint)(yCount + fCount + prefixLen - 1 - q)));
+                        for (int m = 0; m < ihIndices.Count; m++)
+                            call = _a.App(call, Subst.Abstract(_a, ihIndices[m], ids));
+                        ExprId appliedField = _a.BVar((uint)(yCount + fCount - 1 - fi));
+                        for (int m = 0; m < yCount; m++)
+                            appliedField = _a.App(appliedField, _a.BVar((uint)(yCount - 1 - m)));
+                        call = _a.App(call, appliedField);
+
+                        for (int m = yCount - 1; m >= 0; m--)
+                        {
+                            ExprId yDom = Subst.Abstract(_a, ConsumeTypeAnnotations(ys[m].Domain),
+                                ids[..(prefixLen + fCount + m)]);
+                            call = _a.Lam(ys[m].Name, yDom, call, ys[m].Info);
+                        }
+                        ruleBody = _a.App(ruleBody, call);
+                    }
+                }
+
+                ExprId[] consumed = consumedFieldDoms[ci];
+                for (int j = fCount - 1; j >= 0; j--)
+                    ruleBody = _a.Lam(rawFields[j].Name, Subst.LiftAt(_a, consumed[j], j, tailShift), ruleBody, rawFields[j].Info);
+                for (int k = nCtors - 1; k >= 0; k--)
+                    ruleBody = _a.Lam(decl.Ctors[k].Name, closedMinorDoms[k], ruleBody, BinderInfo.Default);
+                ruleBody = _a.Lam(decl.Name, closedMotiveDom, ruleBody, BinderInfo.Default);
+                for (int i = nParams - 1; i >= 0; i--)
+                    ruleBody = _a.Lam(rawParams[i].Name, closedParamDoms[i], ruleBody, rawParams[i].Info);
+                rules[ci] = ruleBody;
+            }
+        }
+
+        var fieldCounts = new uint[nCtors];
+        var ctorNames = new NameId[nCtors];
+        for (int i = 0; i < nCtors; i++)
+        {
+            fieldCounts[i] = (uint)rawCtorFields[i].Count;
+            ctorNames[i] = decl.Ctors[i].Name;
+        }
+
+        var ownCtorNames = new NameId[nCtors];
+        for (int i = 0; i < ownCtorNames.Length; i++) ownCtorNames[i] = decl.Ctors[i].Name;
+        _inductives[decl.Name.Value] = new InductiveMeta(decl.Name, decl.LevelParams, decl.NumParams,
+            decl.NumIndices, [decl.Name], ownCtorNames, NumNested: 0, Features: decl.Features);
+
+        // A single-constructor family without indices supports projections, and eta when no
+        // field mentions it (Lean's `is_non_rec_structure`).
+        if (decl.Features?.Projections ?? (nCtors == 1 && nIndices == 0))
+            RegisterStructure(decl.Name, decl.Ctors[0].Name, supportsEta: decl.Features?.Eta ?? !isRec);
+
+        var recMeta = new RecursorMeta(recursorName, decl.Name, decl.NumParams, decl.NumIndices,
+            1, (uint)nCtors, ctorNames, fieldCounts, ctorRecursive,
+            isK: decl.Features?.K ?? (indIsProp
+                 && nCtors == 1
+                 && rawCtorFields[0].Count == 0))
+        {
+            // For a possible proposition without indices, large elimination guarantees
+            // that every field is a proof. In particular this excludes Exists.
+            ConstantMinorArity = largeElim && (decl.Features?.Eta ?? !isRec) && nIndices == 0 && nCtors == 1
+                ? rawCtorFields[0].Count : 0,
+            RuleRightHandSides = rules,
+        };
+
+        Admit(new ConstantInfo(ConstantKind.Recursor, recursorName, recLevelParams,
+            recType, null, ReducibilityKind.Opaque, FamilyHeight(recType)));
+        SetRecMeta(recursorName, recMeta);
+        // Preserve an open local context for subsequent rule comparisons
+        // even when no fields needed opening. Use the first actual recursor
+        // binder (a parameter or the motive), whose domain is closed.
+        if (LocalCount == 0) PushLocal(_a.BindingDomain(recType));
+
+        return recMeta;
+    }
 #else
     private RecursorMeta AddInductiveSingle(InductiveDecl decl, NameId recursorName)
-#endif
     {
         ArgumentNullException.ThrowIfNull(decl);
         ResetFuel();
@@ -2040,17 +3012,10 @@ public sealed partial class TypeChecker
         var indLevels = new LevelId[decl.LevelParams.Length];
         for (int i = 0; i < decl.LevelParams.Length; i++)
             indLevels[i] = _lv.Param(decl.LevelParams[i]);
-#if DIESIS_V5
-        CheckUniformOccurrences([decl], nParams, indLevels, members);
-#else
         CheckUniformOccurrences([decl], nParams, indLevels);
-#endif
 
         // The type former must be a type: its parameters written out, then exactly the indices
         // it claims and a universe, each found after weak head normalisation.
-#if DIESIS_V5
-        if (!ValueKernelChecksTypes([decl.Type], decl.LevelParams))
-#endif
             EnsureSort(decl.Type);
         (List<Binder> paramBinders, ExprId afterParams) = OpenFirstTypeParameters(decl.Type, nParams);
         (List<Binder> indexBinders, LevelId indLevel) = OpenIndicesAndSort(afterParams, decl.NumIndices);
@@ -2063,9 +3028,7 @@ public sealed partial class TypeChecker
 
         ExprId indConst = _a.Const(decl.Name, indLevels);
         bool indIsProp = _lv.IsZero(_lv.Normalize(indLevel, _levelStep));
-#if !DIESIS_V5
         var members = new Dictionary<int, int> { [decl.Name.Value] = 0 };
-#endif
         ExprId[] memberConstants = [indConst];
         uint[] memberIndexCounts = [decl.NumIndices];
 
@@ -2079,30 +3042,15 @@ public sealed partial class TypeChecker
         // array supplies exactly the parameters in scope at each domain.
         var parameters = new ExprId[nParams];
         for (int i = 0; i < nParams; i++) parameters[nParams - 1 - i] = paramBinders[i].FVar;
-#if DIESIS_V5
-        List<ExprId> parameterLocals = FVarsOf(paramBinders);
-#endif
 
-#if DIESIS_V5
-        var ctorTypes = new ExprId[decl.Ctors.Length];
-        for (int ci = 0; ci < ctorTypes.Length; ci++) ctorTypes[ci] = decl.Ctors[ci].Type;
-        var ctorLevels = new LevelId[]?[ctorTypes.Length];
-        bool ctorTypesChecked = ValueKernelChecksTypes(ctorTypes, decl.LevelParams, ctorLevels);
-#endif
         for (uint ci = 0; ci < decl.Ctors.Length; ci++)
         {
             ConstructorDecl ctor = decl.Ctors[ci];
-#if DIESIS_V5
-            if (!ctorTypesChecked)
-#endif
                 EnsureSort(ctor.Type);
 
             // Replace the constructor's own parameter binders with the inductive's, so that
             // everything downstream speaks about the same parameters.
             ExprId body = ctor.Type;
-#if DIESIS_V5
-            bool sameParameterDomains = true;
-#endif
             for (int i = 0; i < nParams; i++)
             {
                 if (_a.Kind(body) != ExprKind.ForallE)
@@ -2110,9 +3058,6 @@ public sealed partial class TypeChecker
                         $"constructor has fewer than {nParams} parameter binders");
 
                 ExprId domain = Subst.Instantiate(_a, _a.BindingDomain(body), parameters.AsSpan(nParams - i));
-#if DIESIS_V5
-                sameParameterDomains &= domain == paramBinders[i].Domain;
-#endif
                 if (!IsDefEq(domain, paramBinders[i].Domain))
                     throw new InductiveException(InductiveErrorCode.ParameterMismatch,
                         $"parameter {i} of the constructor does not match the inductive's");
@@ -2120,21 +3065,9 @@ public sealed partial class TypeChecker
                 body = _a.BindingBody(body);
             }
 
-#if DIESIS_V5
-            // Open the fields with the parameters already in scope: one substitution
-            // per domain, the same terms as instantiating the parameters first.
-            (List<Binder> fields, ExprId conclusion) = OpenManifestTelescope(body, parameterLocals);
-#else
             body = Subst.Instantiate(_a, body, parameters);
             (List<Binder> fields, ExprId conclusion) = OpenManifestTelescope(body);
-#endif
             isRec |= MentionsDeclaredType(members, fields);
-#if DIESIS_V5
-            // After a nontrivial parameter conversion, check each field
-            // again in the new context. Conversion need not be transitive.
-            LevelId[]? fieldLevels = sameParameterDomains && ctorTypesChecked && ctorLevels[ci] is { } found
-                && found.Length == nParams + fields.Count ? found : null;
-#endif
 
             // Every field must respect strict positivity and the universe bound.
             var recursive = new List<int>();
@@ -2144,11 +3077,7 @@ public sealed partial class TypeChecker
 
                 if (!(decl.Features?.Impredicative ?? indIsProp))
                 {
-#if DIESIS_V5
-                    LevelId fieldLevel = fieldLevels is null ? EnsureSort(fieldType) : fieldLevels[nParams + fi];
-#else
                     LevelId fieldLevel = EnsureSort(fieldType);
-#endif
                     if (!_lv.Leq(fieldLevel, indLevel, _levelStep))
                         throw new InductiveException(InductiveErrorCode.UniverseTooLarge,
                             $"field {fi} of a constructor lives above the inductive's universe");
@@ -2248,11 +3177,7 @@ public sealed partial class TypeChecker
         // premises and the major premise explicit -- `Eq.rec` reads
         // `{a} {motive} (refl case) {b} (t : a = b)`. Inheriting the inductive's annotations
         // instead was the single systematic difference against Lean's exported recursors.
-#if DIESIS_V5
-        var sharedPrefix = new ClosedDomains(paramBinders.Count + 1 + minorBinders.Count);
-#else
         ClosedDomains? sharedPrefix = null;
-#endif
         List<Binder> recParams = RecursorParams(paramBinders);
         var recTelescope = new List<Binder>(recParams) { motiveBinder };
         recTelescope.AddRange(minorBinders);
@@ -2264,10 +3189,6 @@ public sealed partial class TypeChecker
         // The generated type must itself be a type. A generation bug that produced garbage
         // would otherwise be admitted silently and only surface much later, in whatever
         // proof happened to use the eliminator.
-#if DIESIS_V5
-        if (IsReservedName(decl.Name) || IsReservedName(recursorName)
-            || !ValueKernelChecksTypes([recType], recLevelParams))
-#endif
             EnsureSort(recType);
 
         // The computation rules, as Lean states them, so that the ones an export states can be
@@ -2329,6 +3250,7 @@ public sealed partial class TypeChecker
 
         return recMeta;
     }
+#endif
 
     /// <summary>
     /// The induction hypothesis a computation rule passes for a recursive field
@@ -2379,6 +3301,15 @@ public sealed partial class TypeChecker
     /// <summary>Rules whose stated right-hand side differed from the derived one only in binder types.</summary>
     public int RulesEqualUpToBinderTypes { get; private set; }
 
+#if DIESIS_V5
+    private RecursorMeta? _lastRuleRec;
+    private int _lastRuleEpoch = -1;
+    private int _lastRulePrefixLen;
+    private ExprId[] _lastRulePrefixMine = [];
+    private ExprId[] _lastRulePrefixStated = [];
+    private byte[] _lastRulePrefixDiff = [];
+#endif
+
     /// <summary>
     /// Whether the right-hand side an export states for a recursor's rule is the one derived.
     /// </summary>
@@ -2396,6 +3327,112 @@ public sealed partial class TypeChecker
         ArgumentNullException.ThrowIfNull(derived);
         if (_runIdle) EndRun();
         ExprId mine = derived.RuleRightHandSides[rule];
+#if DIESIS_V5
+        if (mine == stated)
+        {
+            RulesIdentical++;
+            return true;
+        }
+
+        int prefixLen = (int)(derived.NumParams + derived.NumMotives + derived.NumMinors);
+        if (prefixLen > 0 && prefixLen <= 4096 && derived.RuleRightHandSides.Length > 1
+            && _a.Kind(mine) == ExprKind.Lam && _a.Kind(stated) == ExprKind.Lam)
+        {
+            bool sameRec = ReferenceEquals(_lastRuleRec, derived) && _lastRuleEpoch == _a.Epoch;
+            if (!sameRec)
+            {
+                if (_lastRulePrefixMine.Length < prefixLen)
+                {
+                    _lastRulePrefixMine = new ExprId[prefixLen];
+                    _lastRulePrefixStated = new ExprId[prefixLen];
+                    _lastRulePrefixDiff = new byte[prefixLen];
+                }
+                _lastRuleRec = derived;
+                _lastRuleEpoch = _a.Epoch;
+                _lastRulePrefixLen = 0;
+            }
+
+            ExprId curMine = mine;
+            ExprId curStated = stated;
+            bool anyBinderDiff = false;
+            bool structuralFailed = false;
+            bool walkedPrefix = true;
+            for (int i = 0; i < prefixLen; i++)
+            {
+                if (_a.Kind(curMine) != ExprKind.Lam || _a.Kind(curStated) != ExprKind.Lam)
+                {
+                    walkedPrefix = false;
+                    break;
+                }
+
+                if (_a.Binder(curMine) != _a.Binder(curStated)) anyBinderDiff = true;
+                ExprId dm = _a.BindingDomain(curMine);
+                ExprId ds = _a.BindingDomain(curStated);
+                if (sameRec && i < _lastRulePrefixLen && _lastRulePrefixMine[i] == dm && _lastRulePrefixStated[i] == ds)
+                {
+                    if (_lastRulePrefixDiff[i] != 0) anyBinderDiff = true;
+                }
+                else
+                {
+                    ExprArena.StructuralMatch domMatch = _a.StructurallyEqualMatch(dm, ds);
+                    if (domMatch == ExprArena.StructuralMatch.Different)
+                    {
+                        structuralFailed = true;
+                        break;
+                    }
+                    byte diff = domMatch == ExprArena.StructuralMatch.IgnoringBinderInfo ? (byte)1 : (byte)0;
+                    if (diff != 0) anyBinderDiff = true;
+                    _lastRulePrefixMine[i] = dm;
+                    _lastRulePrefixStated[i] = ds;
+                    _lastRulePrefixDiff[i] = diff;
+                    if (i >= _lastRulePrefixLen) _lastRulePrefixLen = i + 1;
+                }
+
+                curMine = _a.BindingBody(curMine);
+                curStated = _a.BindingBody(curStated);
+            }
+
+            if (walkedPrefix && !structuralFailed)
+            {
+                ExprArena.StructuralMatch bodyMatch = _a.StructurallyEqualMatch(curMine, curStated);
+                if (bodyMatch == ExprArena.StructuralMatch.Exact && !anyBinderDiff)
+                {
+                    RulesIdentical++;
+                    return true;
+                }
+                if (bodyMatch != ExprArena.StructuralMatch.Different)
+                {
+                    RulesEqualUpToBinderTypes++;
+                    return true;
+                }
+                if (!SameUpToBinderTypes(mine, stated, skipStructural: true)) return false;
+                RulesEqualUpToBinderTypes++;
+                return true;
+            }
+            if (structuralFailed)
+            {
+                if (!SameUpToBinderTypes(mine, stated, skipStructural: true)) return false;
+                RulesEqualUpToBinderTypes++;
+                return true;
+            }
+        }
+
+        ExprArena.StructuralMatch match = _a.StructurallyEqualMatch(mine, stated);
+        if (match == ExprArena.StructuralMatch.Exact)
+        {
+            RulesIdentical++;
+            return true;
+        }
+        if (match == ExprArena.StructuralMatch.IgnoringBinderInfo)
+        {
+            RulesEqualUpToBinderTypes++;
+            return true;
+        }
+
+        if (!SameUpToBinderTypes(mine, stated, skipStructural: true)) return false;
+        RulesEqualUpToBinderTypes++;
+        return true;
+#else
         if (_a.StructurallyEqual(mine, stated))
         {
             RulesIdentical++;
@@ -2405,14 +3442,16 @@ public sealed partial class TypeChecker
         if (!SameUpToBinderTypes(mine, stated)) return false;
         RulesEqualUpToBinderTypes++;
         return true;
+#endif
     }
 
+#if DIESIS_V5
+    private bool SameUpToBinderTypes(ExprId x, ExprId y, bool skipStructural = false)
+    {
+        if (!skipStructural && _a.StructurallyEqualIgnoringBinderInfo(x, y)) return true;
+#else
     private bool SameUpToBinderTypes(ExprId x, ExprId y)
     {
-#if DIESIS_V5
-        // One walk over the shared terms settles a pair that differs only in binder
-        // annotations. Anything else takes the comparison below.
-        if (_a.StructurallyEqualIgnoringBinderInfo(x, y)) return true;
 #endif
         var pending = new Stack<(ExprId, ExprId)>();
         pending.Push((x, y));
@@ -2500,6 +3539,37 @@ public sealed partial class TypeChecker
         return MkForall(Consumed(ys), conclusion);
     }
 
+#if DIESIS_V5
+    private void CheckSingleNamesAreNew(InductiveDecl decl, NameId recursorName)
+    {
+        int total = decl.Ctors.Length + 2;
+        if (total <= 16)
+        {
+            Span<int> seen = stackalloc int[total];
+            int n = 0;
+            void ClaimSmall(NameId name, Span<int> buf, ref int count)
+            {
+                int raw = name.Value;
+                if (_env.Contains(name))
+                    throw new InductiveException(InductiveErrorCode.BadTelescope,
+                        $"constant #{raw} is already declared");
+                for (int i = 0; i < count; i++)
+                    if (buf[i] == raw)
+                        throw new InductiveException(InductiveErrorCode.BadTelescope,
+                            $"constant #{raw} is already declared");
+                buf[count++] = raw;
+            }
+
+            ClaimSmall(decl.Name, seen, ref n);
+            foreach (ConstructorDecl ctor in decl.Ctors) ClaimSmall(ctor.Name, seen, ref n);
+            ClaimSmall(recursorName, seen, ref n);
+            return;
+        }
+
+        CheckFamilyNamesAreNew([decl], [recursorName]);
+    }
+#endif
+
     /// <summary>
     /// Requires every name a family introduces (types, constructors, recursors) to be new
     /// and distinct, before anything is admitted.
@@ -2533,9 +3603,24 @@ public sealed partial class TypeChecker
 
 #if DIESIS_V5
     private Dictionary<int, int>? _mentionSet;
+    private NameId _mentionSingle;
     private int _mentionCount;
-    private int _mentionEpoch;
+    private int _mentionEpoch = -1;
     private TermWalk? _fieldMemo;
+
+    private bool OccursSingle(NameId target, ExprId root)
+    {
+        if (_mentionSet is not null || _mentionSingle != target || _mentionEpoch != _a.Epoch)
+        {
+            _mentionSet = null;
+            _mentionSingle = target;
+            _mentionCount = 1;
+            _mentionEpoch = _a.Epoch;
+            _fieldMemo?.End();
+            (_fieldMemo ??= new()).Begin();
+        }
+        return MentionsSingle((uint)target.Value, root, _fieldMemo!);
+    }
 #endif
 
     private bool OccursAny(Dictionary<int, int> members, ExprId root)
@@ -2544,6 +3629,7 @@ public sealed partial class TypeChecker
         if (!ReferenceEquals(_mentionSet, members) || _mentionCount != members.Count || _mentionEpoch != _a.Epoch)
         {
             _mentionSet = members;
+            _mentionSingle = NameId.Anonymous;
             _mentionCount = members.Count;
             _mentionEpoch = _a.Epoch;
             _fieldMemo?.End();
@@ -2635,6 +3721,7 @@ public sealed partial class TypeChecker
     {
         if (!_a.HasFVar(root)) return false;
         uint id = _a.FVarId(fvar);
+        if (_a.MaxFVarPlus1(root) <= id) return false;
 
         TermWalk walk = (_walkA ??= new()).Begin();
         walk.Push(root.Value);
@@ -2642,7 +3729,7 @@ public sealed partial class TypeChecker
         while (walk.Pending > 0)
         {
             ExprId e = new((uint)walk.Pop());
-            if (!walk.Add(e.Value) || !_a.HasFVar(e)) continue;
+            if (!walk.Add(e.Value) || !_a.HasFVar(e) || _a.MaxFVarPlus1(e) <= id) continue;
 
             switch (_a.Kind(e))
             {

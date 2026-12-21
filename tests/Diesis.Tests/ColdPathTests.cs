@@ -117,6 +117,36 @@ public sealed class ColdPathTests
         }
     }
 
+    [Fact]
+    public void A_declared_value_mismatch_names_the_declaration_that_failed()
+    {
+        var names = new NameTable();
+        var a = new ExprArena(new LevelArena());
+        var tc = new TypeChecker(new Env(), a) { UseValueChecker = true };
+        ExprId prop = a.Sort(LevelArena.Zero);
+        NameId p = names.FromParts("P");
+        NameId q = names.FromParts("Q");
+        tc.AddDeclaration(ConstantKind.Axiom, p, [], prop, null);
+        tc.AddDeclaration(ConstantKind.Axiom, q, [], prop, null);
+        ExprId pc = a.Const(p, ReadOnlySpan<LevelId>.Empty);
+        ExprId qc = a.Const(q, ReadOnlySpan<LevelId>.Empty);
+        NameId pw = names.FromParts("pw");
+        tc.AddDeclaration(ConstantKind.Axiom, pw, [], pc, null);
+        ExprId pwc = a.Const(pw, ReadOnlySpan<LevelId>.Empty);
+
+        // `pw : P` declared as `Q`: the message carries the name of each failing declaration.
+        foreach (string label in new[] { "first", "second" })
+        {
+            NameId bad = names.FromParts("bad", label);
+            var ex = Assert.Throws<TypeCheckException>(() =>
+                tc.AddDeclaration(ConstantKind.Definition, bad, [], qc, pwc));
+            Assert.Equal($"The value of #{bad.Value} does not have its declared type.", ex.Message);
+        }
+
+        NameId good = names.FromParts("good");
+        tc.AddDeclaration(ConstantKind.Definition, good, [], pc, pwc);
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(3)]

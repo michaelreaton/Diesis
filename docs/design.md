@@ -890,16 +890,26 @@ of the shortcut alone cannot reject an argument. Traversing both branches
 in the shortcut would visit a shared subtree once per incoming path,
 bypassing the evaluator's memo and traversal accounting.
 
-**Collisions in reverse evaluation.** One epoch identifies a constant
+**Reuse in reverse evaluation.** One epoch identifies a constant
 application and its universe substitution. During inference its argument
 slice grows by appending values, so the slice length identifies a fixed
 prefix within that epoch. For an open application or projection,
-`EvalRev` reuses a slot only when epoch, length and expression id all
-match. When another expression occupies the slot for the same slice,
+`EvalRev` first checks epoch, length and expression id. When another
+expression occupies the slot for the same slice,
 the checker materializes the bindings used by the competing expression
 and calls `Eval` with the same substitution. The ordinary open evaluation
 table can then remember both sides of a shared graph. This avoids
 repeatedly evicting the other child while walking a nested pair.
+
+Outside scratch reduction, V5 can also reuse an application across calls
+when its exact inline support contains at most two registers. The expression,
+every referenced value and effective universe substitution must match.
+The 65,536 slots share an epoch floor. A store reset sets it to the
+current epoch, invalidating older entries without clearing the table.
+On wrap, clear the slots and suspend cross-call reuse until the next
+store reset clears them again. This also discards entries published by
+pre-wrap callers as they return. A hit supplies a value only. It cannot
+certify a typing judgment.
 
 **Constant evaluation.** A constant expression has no loose term variables.
 Its value is its name paired with the result of applying its pending universe
@@ -951,10 +961,16 @@ and `Whnf_preserves_a_free_variable_after_zeta_reduction` cover both direct kern
 
 Instead of rebuilding syntax terms during beta-reduction, level instantiation, inference, and
 definitional equality, `ValueChecker` evaluates syntax in an environment and pending universe
-substitution into a session-scoped `ValueStore` of unmanaged `ValNode` values (20 bytes by
-default, 16 in V3) with parallel 16-byte `ValMemo` slots (`WhnfCorePlus1`, `WhnfPlus1`,
-`TypePlus1`, `DeltaOrDomain`),
+substitution into a session-scoped `ValueStore` of unmanaged `ValNode` values,
 support-trimmed `EnvFrame` closures, and canonical locals keyed by `(slot, typeValId)`.
+The default and V3 layouts use 20-byte and 16-byte nodes respectively with a parallel
+16-byte `ValMemo` (`WhnfCorePlus1`, `WhnfPlus1`, `TypePlus1`, `DeltaOrDomain`).
+V5 puts the 16-byte key and memo together in a 32-byte node. Replacing a node clears
+the memo. Extending the newest spine in place only appends to the argument pool,
+so older nodes keep the same length and contents.
+V5 also remembers intermediate values in weak head reduction. Each nested call
+restores its own scratch position on exit, including exceptions. If the buffer
+fills, reduction continues without collecting more entries.
 Evaluation, weak-head reduction, type inference, and definitional equality all share these same
 interned value identities without quoting values back to syntax terms.
 
@@ -1100,6 +1116,18 @@ through ordinary reduction. If lazy delta chooses an unfolding, it
 passes the resolved declaration into the same unfolding code used by
 weak head reduction. Only the single unfolding goes into the delta
 memo. The following cheap projection step can leave a different value.
+
+When the chosen definition starts with lambdas, V5 can evaluate the
+body directly on the arguments of the application. This also covers
+unfolding during argument type comparison. A closed definition has no
+enclosing locals, so bound variable zero denotes the last consumed
+argument. The checker uses the current universe instance and starts
+a fresh evaluation epoch. A partial call can return a closure. An
+overapplied call passes the remaining arguments to the result. If the
+lambda prefix exceeds the call decoder's read mask, the ordinary
+evaluator handles the whole application. Projection and case reduction
+retain their priority, and the complete application still owns its
+unfolding memo.
 
 **Open lambda arguments in V5.** In the short constant telescope loop,
 an open lambda is checked against the domain in the earlier register
@@ -1604,7 +1632,8 @@ Recursors are named by the caller. The driver uses `<Type>.rec` for declared typ
 ## 5. The driver
 
 `diesis --check-export <file>` reads the whole file into memory and then checks declarations in
-file order. The reader accepts `lean4export` format `3.1.0` only. The checking driver also
+file order. The reader accepts `lean4export` format `3.1.0`. The Lean 4.38.0-rc1
+profile also accepts format `3.2.0`. The checking driver also
 requires a single leading header matching the [build profile](lean-versions.md).
 The diagnostic `--show` can inspect other toolchains without checking declarations.
 The reader decodes common records in the writer's exact layout directly from UTF-8.
@@ -1717,7 +1746,7 @@ and none is needed for a normal run.
 | `DIESIS_INFERONLY=0` | Inference inside reduction and equality checks arguments too | Lean's unchecked inference |
 | `DIESIS_WHNFCORECACHE=0` | Do not cache reduction without delta | Cached |
 | `DIESIS_CLCACHE=0` | Do not cache a constant's value at its universe arguments | Cached |
-| `DIESIS_RUN_TERMS` | Terms a run of consecutive declarations may keep, with the memos about them, for its next declaration (section 2). 0: every declaration starts with what was loaded and empty memos | 1,048,576 or 4,194,304 for the V5 value kernel |
+| `DIESIS_RUN_TERMS` | Terms a run of consecutive declarations may keep, with the memos about them, for its next declaration (section 2). 0: every declaration starts with what was loaded and empty memos | 1,048,576 or 7,340,032 for the V5 value kernel |
 | `DIESIS_VALUE_CHECKER=0` | Disable the interned value kernel (`ValueChecker`) and check all declarations with the term-based `TypeChecker` (section 3) | Enabled |
 | `DIESIS_INTERN_LOAD=1` | Intern every expression node into the main term table during export loading instead of bulk-loading (section 2) | Bulk-loaded |
 | `DIESIS_SCOPEDLOCALS=0` | A new free variable every time a binder is entered (section 2, Locals) | The variable of the last entry in the same place with the same type |
@@ -1808,9 +1837,9 @@ a ceiling the caller asks for, or a memory policy that cannot change an answer. 
 | Process memory | none | `--memory-limit` or `DIESIS_MEMORY_LIMIT_BYTES` | Exit 75, no verdict | Caller's choice |
 | Declarations processed | all | `DIESIS_LIMIT` | The rest are "not reached": declined | Diagnostic |
 | Memo entries per cache | 4,000,000 | `DIESIS_CACHE` | Cache emptied and refilled. No effect on answers | Memory policy, not a limit on checking |
-| Value-store session retention budget | 131,072 per value worker, including a sequential run (524,288 for the V5 CLI) | `DIESIS_RUN_TERMS`, `DIESIS_FORK_RUN_TERMS` or the `ValueSessionBudget` property (section 11) | Between declarations, clears the value slots, advances epochs and trims oversized growable arrays back to SOH sizes. Never triggers a kernel switch or interrupts checking; no effect on answers | Memory / L3-cache policy derived from `DIESIS_RUN_TERMS`, not a limit on checking; tested with `ValueSessionBudget = 1` |
+| Value-store session retention budget | 131,072 per value worker, including a sequential run (917,504 for the V5 CLI) | `DIESIS_RUN_TERMS`, `DIESIS_FORK_RUN_TERMS` or the `ValueSessionBudget` property (section 11) | Between declarations, clears the value slots, advances epochs and trims oversized growable arrays back to SOH sizes. Never triggers a kernel switch or interrupts checking; no effect on answers | Memory / L3-cache policy derived from `DIESIS_RUN_TERMS`, not a limit on checking; tested with `ValueSessionBudget = 1` |
 | Steps a declaration spends comparing arguments ahead of Lean's order of rules without finding them equal | 131,072 | `DIESIS_EARLY_ARGUMENT_STEPS` | The comparison is given up and the declaration goes on in Lean's order alone | Not a limit on checking: it chooses between two routes to an answer (section 3). A measured value, not a rule's |
-| Terms a run of declarations keeps for its next declaration | 1,048,576 or 4,194,304 for the V5 value kernel | `DIESIS_RUN_TERMS` | The run ends: memos emptied, arena rolled back, and the next declaration starts a new run. No effect on answers | Memory policy, not a limit on checking. A measured value: 65,536, 1,048,576, 16,777,216 and no bound side by side in [performance](performance.md) |
+| Terms a run of declarations keeps for its next declaration | 1,048,576 or 7,340,032 for the V5 value kernel | `DIESIS_RUN_TERMS` | The run ends: memos emptied, arena rolled back, and the next declaration starts a new run. No effect on answers | Memory policy, not a limit on checking. A measured value: 65,536, 1,048,576, 16,777,216 and no bound side by side in [performance](performance.md) |
 | Reference checker steps | none | `ResetFuel(n)` | Counted separately in the cross-check | Caller's choice |
 
 A value of `DIESIS_FUEL`, `DIESIS_WORK`, `DIESIS_CACHE`, `DIESIS_LIMIT`, `DIESIS_TARGET_FUEL` or
@@ -2226,9 +2255,13 @@ concurrently by worker threads into per-chunk record buffers containing only par
 byte slices (touching no shared tables) and applied in strict file order by the owning thread via
 ordered completion handoff, preserving identical arena contents, error codes, and line numbers.
 
-**Runs on worker forks.** The V5 CLI retains up to 524,288 values per worker by default,
-corresponding to 4,194,304 terms. The value kernel defaults to the same session size on every
-worker as on one thread. This increases the amount of private memory workers can retain.
+**Runs on worker forks.** The V5 CLI retains up to 917,504 values per worker by default,
+corresponding to 7,340,032 terms. The value kernel defaults to the same session size on every
+worker as on one thread. Each worker checks the threshold between declarations. The [Mathlib
+census](experiment-log.md#where-the-97-million-values-come-from) measured
+3.17% fewer value constructions on one worker at this setting. The larger
+tables can increase peak memory. To restore the previous V5 defaults, set
+both `DIESIS_RUN_TERMS` and `DIESIS_FORK_RUN_TERMS` to 4194304.
 The term kernel divides the default term budget among workers. An explicit
 `DIESIS_RUN_TERMS` still divides that budget among workers in either kernel, and
 `DIESIS_FORK_RUN_TERMS` still overrides the per-worker setting.

@@ -36,6 +36,8 @@ internal sealed class TermWalk
 
     private ulong[] _stack = new ulong[64];
     private int _top;
+    private byte[] _bitsStack = new byte[64];
+    private int _bitsTop;
 
     /// <summary>The number of keys waiting on the stack.</summary>
     public int Pending => _top;
@@ -51,7 +53,15 @@ internal sealed class TermWalk
 
         _count = 0;
         _top = 0;
+        _bitsTop = 0;
         return this;
+    }
+
+    /// <summary>Clears the work and result stacks without clearing the remembered table.</summary>
+    public void ClearStacks()
+    {
+        _top = 0;
+        _bitsTop = 0;
     }
 
     /// <summary>Ends a walk, giving up arrays that a very large one grew.</summary>
@@ -67,7 +77,9 @@ internal sealed class TermWalk
         }
 
         if (_stack.Length > RetainedSlots) _stack = new ulong[64];
+        if (_bitsStack.Length > RetainedSlots) _bitsStack = new byte[64];
         _top = 0;
+        _bitsTop = 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -158,5 +170,18 @@ internal sealed class TermWalk
 
     /// <summary>Takes the key last put on the stack.</summary>
     public ulong Pop() => _stack[--_top];
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void PushBit(bool bit)
+    {
+        if (_bitsTop == _bitsStack.Length) GrowBitsStack();
+        _bitsStack[_bitsTop++] = bit ? (byte)1 : (byte)0;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GrowBitsStack() => Array.Resize(ref _bitsStack, _bitsStack.Length * 2);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool PopBit() => _bitsStack[--_bitsTop] != 0;
 }
 #endif

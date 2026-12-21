@@ -40,12 +40,20 @@ public enum LevelTraits : byte
 /// Lean's kernel rejects. How often that happens has not been measured, and nothing here
 /// reproduces Lean's incomplete comparison.
 /// </remarks>
-public sealed class LevelArena
+public sealed partial class LevelArena
 {
+#if DIESIS_V5
+    private readonly struct LNode(LevelKind kind, LevelTraits flags, int a, int b, LevelId split, bool positive)
+#else
     private readonly struct LNode(LevelKind kind, LevelTraits flags, int a, int b, LevelId split)
+#endif
     {
         public readonly LevelKind Kind = kind;
         public readonly LevelTraits Flags = flags;
+#if DIESIS_V5
+        // True for levels strictly above zero under every substitution.
+        public readonly bool Positive = positive;
+#endif
         public readonly int A = a;
         public readonly int B = b;
         // Second argument of the first imax in preorder. Zero means none,
@@ -53,12 +61,13 @@ public sealed class LevelArena
         public readonly LevelId Split = split;
     }
 
-    private readonly record struct Key(LevelKind Kind, int A, int B);
-
     private const int ForkBit = 1 << 30;
     internal const int MaxLevelsPerSpace = ForkBit;
 
     private readonly int _maxLevels;
+#if !DIESIS_V5
+    private readonly record struct Key(LevelKind Kind, int A, int B);
+
     private readonly List<LNode> _nodes = new();
     private readonly Dictionary<Key, LevelId> _intern = new();
     private readonly Dictionary<int, LevelId> _normalCache = new();
@@ -71,6 +80,7 @@ public sealed class LevelArena
     private readonly List<LNode>? _baseNodes;
     private readonly Dictionary<Key, LevelId>? _baseIntern;
     private readonly Dictionary<int, LevelId>? _baseNormalCache;
+#endif
 
     /// <summary>
     /// For a fork, how many levels the parent arena held when this fork was made. Parent ids
@@ -84,6 +94,7 @@ public sealed class LevelArena
     private LevelArena? _reusedFrom;
     private bool _spent;
 
+#if !DIESIS_V5
     private LNode Node(int id)
     {
         if (_baseNodes is not null)
@@ -95,6 +106,7 @@ public sealed class LevelArena
         return _nodes[id];
     }
 
+#endif
     private bool _frozen;
 
     /// <summary>
@@ -108,6 +120,7 @@ public sealed class LevelArena
 
     public LevelArena() : this(MaxLevelsPerSpace) { }
 
+#if !DIESIS_V5
     internal LevelArena(int maxLevels)
     {
         if (maxLevels is < 2 or > MaxLevelsPerSpace)
@@ -152,6 +165,7 @@ public sealed class LevelArena
         _reusedFrom = spent;
     }
 
+#endif
     /// <summary>
     /// A copy that shares nothing with this arena: every level here has the same id there, and
     /// levels made in either afterwards are unknown to the other.
@@ -161,7 +175,7 @@ public sealed class LevelArena
     /// </remarks>
     public LevelArena Clone()
     {
-        if (_baseIntern is not null)
+        if (IsFork)
             throw new InvalidOperationException("A forked level arena is not copied.");
         return new(this, fork: false);
     }
@@ -187,7 +201,7 @@ public sealed class LevelArena
     {
         if (!_frozen)
             throw new InvalidOperationException("Only a frozen level arena can be forked.");
-        if (_baseIntern is not null)
+        if (IsFork)
             throw new InvalidOperationException("A forked level arena cannot be forked again.");
         return new(this, fork: true, useForkBit: false);
     }
@@ -213,16 +227,24 @@ public sealed class LevelArena
     {
         if (!_frozen)
             throw new InvalidOperationException("Only a frozen level arena can be forked.");
-        if (_baseIntern is not null)
+        if (IsFork)
             throw new InvalidOperationException("A forked level arena cannot be forked again.");
         if (spent is not null)
         {
+#if DIESIS_V5
+            if (!ReferenceEquals(spent._base, this) || !spent._useForkBit || spent._spent)
+#else
             if (spent._baseIntern is null || !spent._useForkBit || spent._spent
                 || !ReferenceEquals(spent._baseNodes, _nodes))
+#endif
             {
                 throw new ArgumentException("Only an unspent reusable fork of this level arena can be reused.", nameof(spent));
             }
+#if DIESIS_V5
+            if (spent._nodeCount >= maxForkLevels || HasParentOverlap(spent))
+#else
             if (spent._nodes.Count >= maxForkLevels || HasParentOverlap(spent))
+#endif
             {
                 spent._spent = true;
                 return new(this, fork: true, useForkBit: true, maxLevels: maxForkLevels);
@@ -232,6 +254,7 @@ public sealed class LevelArena
         return new(this, fork: true, useForkBit: true, maxLevels: maxForkLevels);
     }
 
+#if !DIESIS_V5
     /// <summary>
     /// Returns true if any level added to the parent since <paramref name="spent"/> was forked
     /// has the same structural key as a fork-local level in <paramref name="spent"/>. When false,
@@ -257,10 +280,15 @@ public sealed class LevelArena
         return Count == parent.Count;
     }
 
+#endif
     internal bool ReusedForkLevelsFrom(LevelArena spent) => ReferenceEquals(_reusedFrom, spent);
 
     /// <summary>Whether this arena was made by <see cref="Fork"/>.</summary>
+#if DIESIS_V5
+    public bool IsFork => _base is not null;
+#else
     public bool IsFork => _baseIntern is not null;
+#endif
 
     private void RequireWritable()
     {
@@ -269,6 +297,7 @@ public sealed class LevelArena
                 "The level arena is frozen while other threads read it; nothing can be added.");
     }
 
+#if !DIESIS_V5
     /// <summary>Cached properties of a level, computed once at construction.</summary>
     public LevelTraits Flags(LevelId l)
     {
@@ -338,6 +367,7 @@ public sealed class LevelArena
     public bool IsAtomicNonZero(LevelId l) => Kind(l) is LevelKind.Param or LevelKind.MVar;
 
     // ---- constructors ----------------------------------------------------
+#endif
 
     public LevelId Succ(LevelId a) => Mk(LevelKind.Succ, Check(a), 0);
 
@@ -377,6 +407,7 @@ public sealed class LevelArena
         return l;
     }
 
+#if !DIESIS_V5
     private LevelId Mk(LevelKind kind, int a, int b)
     {
         var key = new Key(kind, a, b);
@@ -471,6 +502,7 @@ public sealed class LevelArena
         return v;
     }
 
+#endif
     // ---- normalization ---------------------------------------------------
 
     /// <summary>
@@ -482,12 +514,24 @@ public sealed class LevelArena
     /// <param name="step">Charged once per step, when given.</param>
     public LevelId Normalize(LevelId l, Action? step = null)
     {
+#if DIESIS_V5
+        if (_base is null)
+        {
+            int v = l.Value;
+            if ((uint)v < (uint)_nodeCount)
+            {
+                int cached = _normalOwn[v];
+                if (cached != 0) return new LevelId(unchecked(cached - 1));
+            }
+        }
+#endif
         Action? outer = _step;
         _step = outer ?? step;
         try { return NormalizeCached(l); }
         finally { _step = outer; }
     }
 
+#if !DIESIS_V5
     private LevelId NormalizeCached(LevelId l)
     {
         Check(l);
@@ -502,6 +546,7 @@ public sealed class LevelArena
         return result;
     }
 
+#endif
     /// <summary>
     /// Every recursion over a level's structure comes through here, as <c>Burn</c> does in the
     /// type checker: the stack bounds the depth, and running out of it declines.
@@ -525,7 +570,20 @@ public sealed class LevelArena
                 return l;
 
             case LevelKind.Succ:
-                return Succ(NormalizeCached(ChildA(l)));
+            {
+                LevelId inner = NormalizeCached(ChildA(l));
+#if DIESIS_V5
+                // succ (max a b) = max (succ a) (succ b). A maximum already keeps
+                // its offsets on the operands, so spell the successor of one the
+                // same way and equal sorts intern as one value.
+                if (Kind(inner) == LevelKind.Max)
+                {
+                    LevelId raised = Succ(inner);
+                    return MaxNormalized(raised, raised);
+                }
+#endif
+                return Succ(inner);
+            }
 
             case LevelKind.Max:
                 return MaxNormalized(NormalizeCached(ChildA(l)), NormalizeCached(ChildB(l)));
@@ -556,7 +614,14 @@ public sealed class LevelArena
                 }
 
                 // b is Param or MVar: nothing more to do without a case split.
+#if DIESIS_V5
+                LevelId na = NormalizeCached(a);
+                // imax 1 b = b: zero when b is zero, and otherwise b is at least one.
+                if (Kind(na) == LevelKind.Succ && IsZero(ChildA(na))) return b;
+                return IMax(na, b);
+#else
                 return IMax(NormalizeCached(a), b);
+#endif
             }
 
             default:
@@ -564,6 +629,7 @@ public sealed class LevelArena
         }
     }
 
+#if !DIESIS_V5
     /// <summary>
     /// Normalizing <c>max</c>: flatten, decompose each operand into base + offset, keep the
     /// largest offset per base, drop numerals dominated by another operand's offset, and
@@ -640,6 +706,7 @@ public sealed class LevelArena
         }
     }
 
+#endif
     private LevelId AddOffset(LevelId l, int off)
     {
         for (int i = 0; i < off; i++) l = Succ(l);
@@ -680,6 +747,41 @@ public sealed class LevelArena
         if (ps.Length != args.Length)
             throw new ArgumentException("Parameter and argument counts differ.", nameof(args));
 
+#if DIESIS_V5
+        return InstantiateCheckedParams(l, ps, args);
+    }
+
+    // The spans are unchanged throughout the walk. Check each level id once
+    // and read its flags, tag and payload before recursing into its children.
+    private LevelId InstantiateCheckedParams(LevelId l, ReadOnlySpan<NameId> ps, ReadOnlySpan<LevelId> args)
+    {
+        LevelKind kind = Inspect(l, out LevelTraits flags, out int a, out int b);
+        Step();
+        if ((flags & LevelTraits.HasParam) == 0) return l;
+        switch (kind)
+        {
+            case LevelKind.Zero:
+            case LevelKind.MVar:
+                return l;
+            case LevelKind.Param:
+            {
+                NameId n = new NameId(a);
+                for (int i = 0; i < ps.Length; i++)
+                    if (ps[i] == n) return args[i];
+                return l;
+            }
+            case LevelKind.Succ:
+                return Succ(InstantiateCheckedParams(new LevelId(a), ps, args));
+            case LevelKind.Max:
+                return Max(InstantiateCheckedParams(new LevelId(a), ps, args),
+                           InstantiateCheckedParams(new LevelId(b), ps, args));
+            case LevelKind.IMax:
+                return IMax(InstantiateCheckedParams(new LevelId(a), ps, args),
+                            InstantiateCheckedParams(new LevelId(b), ps, args));
+            default:
+                throw new InvalidOperationException($"Unhandled level kind {kind}.");
+        }
+#else
         Check(l);
         Step();
         switch (Kind(l))
@@ -705,6 +807,7 @@ public sealed class LevelArena
             default:
                 throw new InvalidOperationException($"Unhandled level kind {Kind(l)}.");
         }
+#endif
     }
 
     // ---- comparison ------------------------------------------------------
@@ -728,7 +831,28 @@ public sealed class LevelArena
     }
 
     /// <summary>Decides <c>a = b</c> for all assignments, i.e. <c>a &lt;= b</c> and <c>b &lt;= a</c>.</summary>
+#if DIESIS_V5
+    public bool Equiv(LevelId a, LevelId b, Action? step = null)
+    {
+        if (a == b)
+        {
+            Check(a);
+            return true;
+        }
+        Action? outer = _step;
+        _step = outer ?? step;
+        try
+        {
+            LevelId na = NormalizeCached(a);
+            LevelId nb = NormalizeCached(b);
+            if (na == nb) return true;
+            return LeqCore(na, nb, 0) && LeqCore(nb, na, 0);
+        }
+        finally { _step = outer; }
+    }
+#else
     public bool Equiv(LevelId a, LevelId b, Action? step = null) => Leq(a, b, step) && Leq(b, a, step);
+#endif
 
     /// <summary>Decides <c>l &lt;= r + diff</c>. Both arguments must already be normalized.</summary>
     private bool LeqCore(LevelId l, LevelId r, int diff)

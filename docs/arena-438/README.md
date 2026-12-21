@@ -1,5 +1,38 @@
 # Mathlib on Lean 4.38.0-rc1
 
+## Prepare the next submission
+
+Include a top-level `version` string in Arena's `checkers/diesis.yaml`.
+Use the Diesis package version for the submitted source. Lean versions,
+the V5 kernel name and the .NET SDK version identify different things.
+For Diesis 1.2.0, use `version: "1.2.0"`.
+
+Use the Arena Python environment with PyYAML. Set `LKA` to its checkout,
+`REV` to the reviewed Diesis commit and `VERSION` to the intended Diesis
+version. Run these commands from Diesis.
+
+```sh
+declaration="$LKA/checkers/diesis.yaml"
+candidate="$(mktemp -d)/diesis.yaml"
+python3 scripts/arena-declaration.py "$declaration" --revision "$REV" --version "$VERSION" --output "$candidate"
+diff -u "$declaration" "$candidate"
+```
+
+Review the diff and apply the metadata changes in the submission branch.
+The generator reads the CLI project at the exact commit and stops if
+its version differs. It preserves the build and run commands. Before
+submitting, check the actual declaration and run Arena's schema checks.
+
+```sh
+python3 scripts/arena-declaration.py "$declaration" --revision "$REV" --version "$VERSION"
+```
+
+After scoring, confirm that the Diesis entry in
+[results.json](https://arena.lean-lang.org/results.json) has the same
+`version` and `rev`. The local commands do not submit anything.
+
+## Historical target
+
 **Target roughly 293 billion retired instructions.** The previous round's
 [lean-jl result](../performance.md#full-mathlib) was 292,585,874,888.
 V5 took **534,076,667,851** locally on the new export. Reaching the target
@@ -52,6 +85,12 @@ The 4.38.0-rc1 kernel, loader and reference assemblies matched the final
 V5 test build byte for byte. The CLI package description was updated
 after measurement. The measured CLI SHA-256 was
 `82184fcb7f1c81d15d791963bb930cdac0680065e562d8fd56caead152e6d44b`.
+
+## Local Init comparison
+
+The [Round 19 latency experiment](init-19.md) includes the opt-in
+NativeAOT build, timings, instruction counts and the tradeoff between
+wall time and total work. The managed invocation below is unchanged.
 
 ## Reproduce
 

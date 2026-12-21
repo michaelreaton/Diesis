@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Diesis;
 
@@ -36,17 +37,9 @@ internal sealed partial class ValueChecker
 #endif
         bool outerAbsent = _absentRead;
         _absentRead = false;
-        bool equal;
-        try
-        {
-            equal = IsDefEqBody(t, s);
-        }
-        finally
-        {
-            if (_absentRead) outerAbsent = true;
-        }
+        bool equal = IsDefEqBody(t, s);
         bool hadAbsent = _absentRead;
-        _absentRead = outerAbsent;
+        _absentRead = outerAbsent | hadAbsent;
 
 #if DIESIS_V3
         // A recursive call can have replaced the entry. Only keep the
@@ -91,63 +84,106 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
         // IsDefEq already handled identical ids. None of the remaining
         // quick rules in QuickIsDefEq applies to a neutral application.
-        ConstantInfo? definition = null;
-        Verdict quick = _store.Nodes[t].Kind == ValKind.NeuApp ? Verdict.Unknown : QuickIsDefEq(t, s);
-#else
-        Verdict quick = QuickIsDefEq(t, s);
-#endif
-        if (quick != Verdict.Unknown) return quick == Verdict.Equal;
-#if DIESIS_V5
+        ref readonly ValNode left = ref _store.Nodes[t];
+        ValKind leftKind = left.Kind;
+        if (leftKind != ValKind.NeuApp)
+        {
+            Verdict quick = QuickIsDefEq(t, s);
+            if (quick != Verdict.Unknown) return quick == Verdict.Equal;
+            left = ref _store.Nodes[t];
+            leftKind = left.Kind;
+        }
+        ref readonly ValNode right = ref _store.Nodes[s];
+        ValKind rightKind = right.Kind;
         // A power is an application. A numeral is a literal or Nat.zero.
         // Only mixed pairs need the check, and only in one orientation.
         if (LeanProfile.Renovated)
         {
-            bool leftApp = _store.Nodes[t].Kind == ValKind.NeuApp;
-            if (leftApp != (_store.Nodes[s].Kind == ValKind.NeuApp)
+            bool leftApp = leftKind == ValKind.NeuApp;
+            if (leftApp != (rightKind == ValKind.NeuApp)
                 && _nat is { Pow.IsAnonymous: false }
                 && (leftApp ? PowerExceedsLiteral(t, s) : PowerExceedsLiteral(s, t))) return false;
         }
+
+        uint wt = left.Memo.WhnfPlus1;
+        if (wt != 0 && wt == right.Memo.WhnfPlus1) return true;
 #else
+        Verdict quick = QuickIsDefEq(t, s);
+        if (quick != Verdict.Unknown) return quick == Verdict.Equal;
         if (LeanProfile.Renovated && _nat is { Pow.IsAnonymous: false }
             && (PowerExceedsLiteral(t, s) || PowerExceedsLiteral(s, t))) return false;
-#endif
-
         uint wt = _store.Memos[t].WhnfPlus1;
         if (wt != 0 && wt == _store.Memos[s].WhnfPlus1) return true;
+#endif
 
 #if DIESIS_V3
+#if !DIESIS_V5
         ref readonly ValNode left = ref _store.Nodes[t];
         ref readonly ValNode right = ref _store.Nodes[s];
+#endif
         if (left.Kind == ValKind.NeuApp && right.Kind == ValKind.NeuApp
             && left.A == right.A && left.C == right.C)
         {
-            if (KnownCongruent(in left, in right)) return true;
 #if DIESIS_V5
+            int firstDiff = FirstDiffCongruent(in left, in right);
+            if (firstDiff < 0) return true;
             ref readonly ValNode head = ref _store.Nodes[left.A];
             if (head.Kind == ValKind.NeuConst)
             {
                 ConstantInfo? info = FindConstant(new NameId((int)head.A));
-                if (info is not null && info.LevelParams.Length == _store.LevelListLen[head.B])
+                if (info is not null)
                 {
-                    if (info.Kind == ConstantKind.Inductive && VisibleNotProof(info, (int)left.C))
-                        return CompareFamily(t, s, info);
-                    if (info.IsDeltaCandidate) definition = info;
+                    if (info.LevelParams.Length == _store.LevelListLen[head.B])
+                    {
+                        if (info.Kind is ConstantKind.Inductive or ConstantKind.Constructor or ConstantKind.Axiom
+                            && VisibleNotProof(info, (int)left.C))
+                            return CompareFamily(t, s, info, firstDiff);
+                        if (info.IsDeltaCandidate)
+                        {
+                            // Only reuse the actual result of unfolding each application.
+                            // Zero and one encode missing and blocked steps. Successful
+                            // conversions through a third term need not be transitive.
+                            uint delta = left.Memo.DeltaOrDomain;
+                            if (delta >= 2 && delta == right.Memo.DeltaOrDomain) return true;
+                            if (ArgumentsEqualWithinSteps(t, s, info, firstDiff)) return true;
+                        }
+                    }
+                    if (info.Kind == ConstantKind.Recursor)
+                    {
+                        if (SameDefinitionApplied(t, s) && ArgumentsEqualWithinSteps(t, s, null, firstDiff))
+                            return true;
+                    }
                 }
             }
+            else if (head.Kind == ValKind.NeuLocal && head.B != ValueStore.DummyVal
+                && TypeValIsStaticallyNotProp(head.B))
+            {
+                return CompareLocalSpines(t, s, firstDiff);
+            }
+            else if (head.Kind == ValKind.NeuProj && ArgumentsEqualWithinSteps(t, s, null, firstDiff))
+            {
+                return true;
+            }
 #else
+            if (KnownCongruent(in left, in right)) return true;
             if (IsRigidFamily(left.A, left.C))
                 return CompareFamily(t, s);
 #endif
         }
-#endif
 #if DIESIS_V5
-        // Projections and recursors still require their own eligibility checks.
-        if ((definition is not null || SameDefinitionApplied(t, s))
-            && ArgumentsEqualWithinSteps(t, s, definition))
+        else if ((leftKind == ValKind.NeuProj && rightKind == ValKind.NeuProj && left.A == right.A && left.B == right.B)
+            || (leftKind == ValKind.NeuApp && rightKind == ValKind.NeuApp && left.C == right.C && SameDefinitionApplied(t, s)))
+        {
+            if (ArgumentsEqualWithinSteps(t, s, null)) return true;
+        }
 #else
         if (SameDefinitionApplied(t, s) && ArgumentsEqualWithinSteps(t, s))
-#endif
             return true;
+#endif
+#else
+        if (SameDefinitionApplied(t, s) && ArgumentsEqualWithinSteps(t, s))
+            return true;
+#endif
 
         // Closed ground Boolean reflection checks (`decide p = true` / `false`, both orientations):
         // selected purely by the syntactic shape of the pair (never by store fill, session budget,
@@ -155,6 +191,22 @@ internal sealed partial class ValueChecker
         // building discarded proof/type/instance arguments and reclaims intermediate frames in O(1).
         if (UseClosedBoolMachine && _nat is not null)
         {
+#if DIESIS_V5
+            if (rightKind == ValKind.NeuConst && !left.IsOpen)
+            {
+                if (IsConstVal(s, _nat.BoolTrue))
+                    return TryDefEqClosedBool(t, s, _nat.BoolTrue);
+                if (IsConstVal(s, _nat.BoolFalse))
+                    return TryDefEqClosedBool(t, s, _nat.BoolFalse);
+            }
+            if (leftKind == ValKind.NeuConst && !right.IsOpen)
+            {
+                if (IsConstVal(t, _nat.BoolTrue))
+                    return TryDefEqClosedBool(s, t, _nat.BoolTrue);
+                if (IsConstVal(t, _nat.BoolFalse))
+                    return TryDefEqClosedBool(s, t, _nat.BoolFalse);
+            }
+#else
             if (!_store.IsOpen(t))
             {
                 if (IsConstVal(s, _nat.BoolTrue))
@@ -169,6 +221,7 @@ internal sealed partial class ValueChecker
                 if (IsConstVal(t, _nat.BoolFalse))
                     return TryDefEqClosedBool(s, t, _nat.BoolFalse);
             }
+#endif
         }
 
         if (LeanProfile.EarlyProofIrrelevance)
@@ -182,8 +235,8 @@ internal sealed partial class ValueChecker
 
         if (tn != t || sn != s)
         {
-            quick = QuickIsDefEq(tn, sn);
-            if (quick != Verdict.Unknown) return quick == Verdict.Equal;
+            Verdict qn = QuickIsDefEq(tn, sn);
+            if (qn != Verdict.Unknown) return qn == Verdict.Equal;
         }
 
         if (!LeanProfile.EarlyProofIrrelevance)
@@ -224,6 +277,24 @@ internal sealed partial class ValueChecker
 
     // Read only completed positive obligations. Missing evidence
     // leaves the ordinary comparison order and budgets intact.
+#if DIESIS_V5
+    private int FirstDiffCongruent(in ValNode left, in ValNode right)
+    {
+        ref uint pool = ref MemoryMarshal.GetArrayDataReference(_store.SpinePool);
+        ref uint lPtr = ref Unsafe.Add(ref pool, (nint)left.B);
+        ref uint rPtr = ref Unsafe.Add(ref pool, (nint)right.B);
+        int count = (int)left.C;
+        for (int i = 0; i < count; i++)
+        {
+            uint a = Unsafe.Add(ref lPtr, i), b = Unsafe.Add(ref rPtr, i);
+            if (a != b && !_store.HasDefEqPos(a, b)) return i;
+        }
+        return -1;
+    }
+
+    private bool KnownCongruent(in ValNode left, in ValNode right)
+        => FirstDiffCongruent(in left, in right) < 0;
+#else
     private bool KnownCongruent(in ValNode left, in ValNode right)
     {
         uint[] args = _store.SpinePool;
@@ -234,12 +305,13 @@ internal sealed partial class ValueChecker
         }
         return true;
     }
+#endif
 
     // A visible inductive family applied within its telescope is a type.
     // It cannot unfold, perform iota reduction or be a proof. Compare
     // arguments directly, retaining all fallbacks after congruence.
 #if DIESIS_V5
-    private bool CompareFamily(uint t, uint s, ConstantInfo family)
+    private bool CompareFamily(uint t, uint s, ConstantInfo family, int start = 0)
 #else
     private bool CompareFamily(uint t, uint s)
 #endif
@@ -250,31 +322,65 @@ internal sealed partial class ValueChecker
             _store.Memos[s].WhnfCorePlus1 = s + 1;
         }
 #if DIESIS_V5
-        return CompareVisibleSpines(t, s, family, reverse: false) || CompareAfterApp(t, s);
+        return CompareVisibleSpines(t, s, family, reverse: false, start: start) || CompareAfterApp(t, s);
 #else
         return CompareStuck(t, s);
 #endif
     }
 
 #if DIESIS_V5
+    private bool CompareLocalSpines(uint t, uint s, int start = 0)
+    {
+        if (!_absentRead)
+        {
+            _store.Memos[t].WhnfCorePlus1 = t + 1;
+            _store.Memos[s].WhnfCorePlus1 = s + 1;
+        }
+        ref readonly ValNode left = ref _store.Nodes[t];
+        ref readonly ValNode right = ref _store.Nodes[s];
+        uint leftStart = left.B;
+        uint rightStart = right.B;
+        int count = (int)left.C;
+        uint[] args = _store.SpinePool;
+        for (int i = start; i < count; i++)
+        {
+            uint x = args[leftStart + (uint)i], y = args[rightStart + (uint)i];
+            if (x != y && !IsDefEq(x, y)) return CompareAfterApp(t, s);
+        }
+        return true;
+    }
+
     // Visibility and the head (including universes) have already been
     // checked. Read just the two argument slices and the declaration mask.
     // Keep the existing forward order for families and reverse order for
     // speculative checks. Both slices are immutable, so the old array
     // stays valid if a nested comparison grows the spine pool.
-    private bool CompareVisibleSpines(uint t, uint s, ConstantInfo info, bool reverse)
+    private bool CompareVisibleSpines(uint t, uint s, ConstantInfo info, bool reverse, int start = 0)
     {
         ref readonly ValNode left = ref _store.Nodes[t];
         ref readonly ValNode right = ref _store.Nodes[s];
+        uint leftStart = left.B;
+        uint rightStart = right.B;
         uint[] args = _store.SpinePool;
         int count = (int)left.C;
         ulong mask = _proofArgumentsMasked ? VisibleProofMask(info) : 0;
-        for (int i = 0; i < count; i++)
+        if (reverse)
         {
-            uint pos = (uint)(reverse ? count - 1 - i : i);
-            uint x = args[left.B + pos], y = args[right.B + pos];
+            for (int pos = count - 1; pos >= start; pos--)
+            {
+                uint x = args[leftStart + (uint)pos], y = args[rightStart + (uint)pos];
+                if (x == y) continue;
+                if (pos < 64 && ((mask >> pos) & 1) != 0)
+                    ProofArgumentsNotCompared++;
+                else if (!IsDefEq(x, y)) return false;
+            }
+            return true;
+        }
+        for (int pos = start; pos < count; pos++)
+        {
+            uint x = args[leftStart + (uint)pos], y = args[rightStart + (uint)pos];
             if (x == y) continue;
-            if (pos < 64 && ((mask >> (int)pos) & 1) != 0)
+            if (pos < 64 && ((mask >> pos) & 1) != 0)
                 ProofArgumentsNotCompared++;
             else if (!IsDefEq(x, y)) return false;
         }
@@ -343,20 +449,32 @@ internal sealed partial class ValueChecker
     }
 
 #if DIESIS_V5
-    // Match application bodies under their own environments. At most one
-    // argument needs descent. Other operands must read identical values
-    // from the same syntax or from two variable positions.
+    // Non-recursive pending worklist for SameBody, avoiding 128-byte stack zeroing.
+    private readonly (ExprId L, ExprId R)[] _sameBodyPending = new (ExprId L, ExprId R)[16];
+
+    // Match application/projection bodies under their own environments using a
+    // bounded worklist. Every operand must read identical values from the same
+    // syntax or from two bound variable positions.
     private bool SameBody(ExprId left, uint lEnv, ExprId right, uint rEnv)
     {
+        ref (ExprId L, ExprId R) pendBase = ref MemoryMarshal.GetArrayDataReference(_sameBodyPending);
+        Node[] loaded = _a.LoadedNodes;
+        uint loadedLen = (uint)loaded.Length;
+        ref Node loadedBase = ref MemoryMarshal.GetArrayDataReference(loaded);
+        int count = 0;
+        int budget = 32;
         while (true)
         {
-            ExprId nextLeft = default, nextRight = default;
-            bool pending = false;
             while (true)
             {
+                if (budget-- == 0) return false;
                 CountTraverse();
-                ref readonly Node a = ref _a[left];
-                ref readonly Node b = ref _a[right];
+                ref readonly Node a = ref (left.Value < loadedLen
+                    ? ref Unsafe.Add(ref loadedBase, (nint)left.Value)
+                    : ref _a[left]);
+                ref readonly Node b = ref (right.Value < loadedLen
+                    ? ref Unsafe.Add(ref loadedBase, (nint)right.Value)
+                    : ref _a[right]);
                 if (left == right)
                 {
                     if (a.LooseBVars != 0 && !EnvsAgreeOnExprSupport(left, lEnv, rEnv)) return false;
@@ -369,16 +487,31 @@ internal sealed partial class ValueChecker
                         || !_store.TryEnvLookup(rEnv, b.A, out uint y) || x != y) return false;
                     break;
                 }
-                if (a.Tag != ExprKind.App) return false;
-                ExprId arg = new(a.B);
-                ref readonly Node child = ref _a[arg];
-                if (a.B == b.B)
+                if (a.Tag == ExprKind.Proj)
                 {
-                    if (child.LooseBVars != 0 && !EnvsAgreeOnExprSupport(arg, lEnv, rEnv)) return false;
+                    if (a.A != b.A || a.B != b.B) return false;
+                    left = new ExprId(a.C);
+                    right = new ExprId(b.C);
+                    continue;
+                }
+                if (a.Tag != ExprKind.App) return false;
+                ExprId argL = new(a.B);
+                ExprId argR = new(b.B);
+                if (argL == argR)
+                {
+                    ref readonly Node argN = ref (argL.Value < loadedLen
+                        ? ref Unsafe.Add(ref loadedBase, (nint)argL.Value)
+                        : ref _a[argL]);
+                    if (argN.LooseBVars != 0 && !EnvsAgreeOnExprSupport(argL, lEnv, rEnv)) return false;
                 }
                 else
                 {
-                    ref readonly Node other = ref _a[new ExprId(b.B)];
+                    ref readonly Node child = ref (argL.Value < loadedLen
+                        ? ref Unsafe.Add(ref loadedBase, (nint)argL.Value)
+                        : ref _a[argL]);
+                    ref readonly Node other = ref (argR.Value < loadedLen
+                        ? ref Unsafe.Add(ref loadedBase, (nint)argR.Value)
+                        : ref _a[argR]);
                     if (child.Tag != other.Tag) return false;
                     if (child.Tag == ExprKind.BVar)
                     {
@@ -387,18 +520,16 @@ internal sealed partial class ValueChecker
                     }
                     else
                     {
-                        if (pending || child.Tag != ExprKind.App) return false;
-                        nextLeft = arg;
-                        nextRight = new ExprId(b.B);
-                        pending = true;
+                        if (count >= 16 || (child.Tag != ExprKind.App && child.Tag != ExprKind.Proj))
+                            return false;
+                        Unsafe.Add(ref pendBase, count++) = (argL, argR);
                     }
                 }
                 left = new ExprId(a.A);
                 right = new ExprId(b.A);
             }
-            if (!pending) return true;
-            left = nextLeft;
-            right = nextRight;
+            if (count == 0) return true;
+            (left, right) = Unsafe.Add(ref pendBase, --count);
         }
     }
 
@@ -423,32 +554,66 @@ internal sealed partial class ValueChecker
                 bool first = true;
                 while (true)
                 {
+#if DIESIS_V5
+                    if (tExpr == sExpr
+                        && (tSub == sSub || (_a[tExpr].Flags & ExprTraits.HasLevelParam) == 0)
+                        && EnvsAgreeOnExprSupport(tExpr, tEnv, sEnv))
+                        return true;
+#else
                     if (tExpr == sExpr && tSub == sSub && EnvsAgreeOnExprSupport(tExpr, tEnv, sEnv))
                         return true;
+#endif
 
                     ref readonly Node tn = ref _a[tExpr];
                     ref readonly Node sn = ref _a[sExpr];
                     if (tn.Tag != ExprKind.Lam || sn.Tag != ExprKind.Lam)
                         break;
 
+                    ExprId tDom = new ExprId(tn.A);
+                    ExprId sDom = new ExprId(sn.A);
                     ExprId tBody = new ExprId(tn.B);
                     ExprId sBody = new ExprId(sn.B);
+#if DIESIS_V5
+                    if (tDom == sDom && tBody == sBody
+                        && (tSub == sSub || (tn.Flags & ExprTraits.HasLevelParam) == 0)
+                        && EnvsAgreeOnExprSupport(tExpr, tEnv, sEnv))
+                        return true;
+#endif
                     bool tUses = _a.UsesBVar0(tBody);
                     bool sUses = _a.UsesBVar0(sBody);
 
                     uint dt;
                     if (first)
                     {
+#if DIESIS_V5
+                        if (tDom == sDom
+                            && (tSub == sSub || (_a[tDom].Flags & ExprTraits.HasLevelParam) == 0)
+                            && EnvsAgreeOnExprSupport(tDom, tEnv, sEnv))
+                        {
+                            dt = (tUses || sUses) ? ForceLamDomain(t) : 0u;
+                        }
+                        else
+                        {
+                            dt = ForceLamDomain(t);
+                            uint ds = ForceLamDomain(s);
+                            if (dt != ds && !IsDefEq(dt, ds)) return false;
+                        }
+#else
                         dt = ForceLamDomain(t);
                         uint ds = ForceLamDomain(s);
                         if (dt != ds && !IsDefEq(dt, ds)) return false;
+#endif
                         first = false;
                     }
                     else
                     {
-                        ExprId tDom = new ExprId(tn.A);
-                        ExprId sDom = new ExprId(sn.A);
+#if DIESIS_V5
+                        if (tDom == sDom
+                            && (tSub == sSub || (_a[tDom].Flags & ExprTraits.HasLevelParam) == 0)
+                            && EnvsAgreeOnExprSupport(tDom, tEnv, sEnv))
+#else
                         if (tDom == sDom && tSub == sSub && EnvsAgreeOnExprSupport(tDom, tEnv, sEnv))
+#endif
                         {
                             dt = (tUses || sUses) ? Eval(tDom, tEnv, tSub) : 0u;
                         }
@@ -477,7 +642,8 @@ internal sealed partial class ValueChecker
                 }
 
 #if DIESIS_V5
-                if (tExpr != sExpr && tSub == sSub
+                if (tExpr != sExpr
+                    && (tSub == sSub || ((_a[tExpr].Flags | _a[sExpr].Flags) & ExprTraits.HasLevelParam) == 0)
                     && SameBody(tExpr, tEnv, sExpr, sEnv))
                     return true;
 #endif
@@ -577,7 +743,8 @@ internal sealed partial class ValueChecker
                 {
                     if (a.Val == b.Val) return true;
                 }
-                else if (a.Mode == b.Mode && a.Expr == b.Expr && a.Sub == b.Sub
+                else if (a.Mode == b.Mode && a.Expr == b.Expr
+                    && (a.Sub == b.Sub || (_a[a.Expr].Flags & ExprTraits.HasLevelParam) == 0)
                     && EnvsAgreeOnExprSupport(a.Expr, a.Env, b.Env))
                 {
                     return true;
@@ -598,9 +765,17 @@ internal sealed partial class ValueChecker
                 uint dt;
                 if (a.Mode != PiMode.Value && b.Mode != PiMode.Value)
                 {
-                    ExprId aDom = new ExprId(_a[a.Expr].A);
-                    ExprId bDom = new ExprId(_a[b.Expr].A);
-                    if (aDom == bDom && a.Sub == b.Sub && EnvsAgreeOnExprSupport(aDom, a.Env, b.Env))
+                    ref readonly Node an = ref _a[a.Expr];
+                    ref readonly Node bn = ref _a[b.Expr];
+                    ExprId aDom = new ExprId(an.A);
+                    ExprId bDom = new ExprId(bn.A);
+                    if (a.Mode == b.Mode && aDom == bDom && an.B == bn.B
+                        && (a.Sub == b.Sub || (an.Flags & ExprTraits.HasLevelParam) == 0)
+                        && EnvsAgreeOnExprSupport(a.Expr, a.Env, b.Env))
+                        return true;
+                    if (aDom == bDom
+                        && (a.Sub == b.Sub || (_a[aDom].Flags & ExprTraits.HasLevelParam) == 0)
+                        && EnvsAgreeOnExprSupport(aDom, a.Env, b.Env))
                     {
                         dt = (aUses || bUses) ? Eval(aDom, a.Env, a.Sub) : 0u;
                     }
@@ -711,7 +886,7 @@ internal sealed partial class ValueChecker
     }
 
 #if DIESIS_V5
-    private bool ArgumentsEqualWithinSteps(uint t, uint s, ConstantInfo? definition)
+    private bool ArgumentsEqualWithinSteps(uint t, uint s, ConstantInfo? definition, int start = 0)
 #else
     private bool ArgumentsEqualWithinSteps(uint t, uint s)
 #endif
@@ -723,7 +898,7 @@ internal sealed partial class ValueChecker
             SameHeadArgumentChecks++;
 #if DIESIS_V5
             if (definition is null ? IsDefEqArgs(t, s)
-                : CompareVisibleSpines(t, s, definition, reverse: true))
+                : CompareVisibleSpines(t, s, definition, reverse: true, start: start))
 #else
             if (IsDefEqArgs(t, s))
 #endif
@@ -739,22 +914,24 @@ internal sealed partial class ValueChecker
         if (left <= 0) return false;
 
         SameHeadArgumentChecks++;
-        long start = _fuelBurned;
-        _earlyDeadline = start > long.MaxValue - left ? long.MaxValue - 1 : start + left;
+        long startFuel = _fuelBurned;
+        _earlyDeadline = startFuel > long.MaxValue - left ? long.MaxValue - 1 : startFuel + left;
 
         bool equal;
         bool finished = true;
+        bool savedAbsent = _absentRead;
         try
         {
 #if DIESIS_V5
             equal = definition is null ? IsDefEqArgs(t, s)
-                : CompareVisibleSpines(t, s, definition, reverse: true);
+                : CompareVisibleSpines(t, s, definition, reverse: true, start: start);
 #else
             equal = IsDefEqArgs(t, s);
 #endif
         }
         catch (EarlyAbandoned)
         {
+            if (savedAbsent) _absentRead = true;
             SameHeadArgumentsAbandoned++;
             equal = false;
             finished = false;
@@ -770,7 +947,7 @@ internal sealed partial class ValueChecker
             return true;
         }
 
-        _earlyStepsSpent += _fuelBurned - start;
+        _earlyStepsSpent += _fuelBurned - startFuel;
         if (finished) _store.PutArgFail(t, s);
         return false;
     }
@@ -829,13 +1006,29 @@ internal sealed partial class ValueChecker
     {
         if (StaticallyNotProof(t) || StaticallyNotProof(s))
             return Verdict.Unknown;
+#if DIESIS_V5
+        uint tc = _store.Nodes[t].Memo.TypePlus1;
+        if (tc != 0 && TypeValIsStaticallyNotProp(tc - 1)) return Verdict.Unknown;
+        uint sc = _store.Nodes[s].Memo.TypePlus1;
+        if (sc != 0 && TypeValIsStaticallyNotProp(sc - 1)) return Verdict.Unknown;
+#endif
 
         ProofIrrelevanceChecks++;
 
         uint tType;
+#if DIESIS_V5
+        if (tc != 0)
+            tType = tc - 1; // Already checked above.
+        else
+        {
+            try { tType = TypeOf(t); }
+            catch (TypeCheckException) { return Verdict.Unknown; }
+            if (TypeValIsStaticallyNotProp(tType)) return Verdict.Unknown;
+        }
+#else
         try { tType = TypeOf(t); }
         catch (TypeCheckException) { return Verdict.Unknown; }
-
+#endif
         if (!IsPropVal(tType)) return Verdict.Unknown;
 
         uint sType;
@@ -849,6 +1042,83 @@ internal sealed partial class ValueChecker
 
     private Verdict LazyDeltaReduction(ref uint tn, ref uint sn)
     {
+#if DIESIS_V5
+        ConstantInfo? dt = DeltaTarget(tn);
+        ConstantInfo? ds = DeltaTarget(sn);
+        bool tNatChecked = false;
+        bool sNatChecked = false;
+        while (true)
+        {
+            Burn();
+
+            Verdict offset = IsDefEqOffsetNat(tn, sn);
+            if (offset != Verdict.Unknown) return offset;
+
+            if (_nat is not null && ((!_store.IsOpen(tn) && !_store.IsOpen(sn)) || _eagerReduce))
+            {
+                if (!tNatChecked)
+                {
+                    if (TryReduceNatOp(tn, out uint tv)) return Decided(IsDefEq(tv, sn));
+                    tNatChecked = true;
+                }
+                if (!sNatChecked)
+                {
+                    if (TryReduceNatOp(sn, out uint sv)) return Decided(IsDefEq(tn, sv));
+                    sNatChecked = true;
+                }
+            }
+
+            if (dt is null && ds is null)
+                return Verdict.Unknown;
+
+            uint prevT = tn;
+            uint prevS = sn;
+            Verdict step = LazyDeltaReductionStepCore(ref tn, ref sn, dt, ds, offsets: true);
+            if (step != Verdict.Unknown) return step;
+            if (tn == prevT && sn == prevS) return Verdict.Unknown;
+
+            ref readonly ValNode ntn = ref _store.Nodes[tn];
+            ref readonly ValNode nsn = ref _store.Nodes[sn];
+            uint wt = ntn.Memo.WhnfPlus1;
+            if (wt != 0 && wt == nsn.Memo.WhnfPlus1) return Verdict.Equal;
+
+            if (ntn.Kind == ValKind.NeuApp && nsn.Kind == ValKind.NeuApp
+                && ntn.A == nsn.A && ntn.C == nsn.C)
+            {
+                if (KnownCongruent(in ntn, in nsn)) return Verdict.Equal;
+                uint delta = ntn.Memo.DeltaOrDomain;
+                if (delta >= 2 && delta == nsn.Memo.DeltaOrDomain) return Verdict.Equal;
+            }
+
+            if (tn != prevT)
+            {
+                dt = DeltaTarget(tn);
+                tNatChecked = false;
+            }
+            if (sn != prevS)
+            {
+                ds = DeltaTarget(sn);
+                sNatChecked = false;
+            }
+        }
+    }
+
+    private Verdict LazyDeltaReductionStep(ref uint tn, ref uint sn, out bool stuck, bool offsets = false)
+    {
+        ConstantInfo? dt = DeltaTarget(tn);
+        ConstantInfo? ds = DeltaTarget(sn);
+        if (dt is null && ds is null)
+        {
+            stuck = true;
+            return Verdict.Unknown;
+        }
+        stuck = false;
+        return LazyDeltaReductionStepCore(ref tn, ref sn, dt, ds, offsets);
+    }
+
+    private Verdict LazyDeltaReductionStepCore(ref uint tn, ref uint sn, ConstantInfo? dt, ConstantInfo? ds, bool offsets)
+    {
+#else
         while (true)
         {
             Burn();
@@ -862,21 +1132,13 @@ internal sealed partial class ValueChecker
                 if (TryReduceNatOp(sn, out uint sv)) return Decided(IsDefEq(tn, sv));
             }
 
-#if DIESIS_V5
-            Verdict step = LazyDeltaReductionStep(ref tn, ref sn, out bool stuck, offsets: true);
-#else
             Verdict step = LazyDeltaReductionStep(ref tn, ref sn, out bool stuck);
-#endif
             if (step != Verdict.Unknown) return step;
             if (stuck) return Verdict.Unknown;
         }
     }
 
-#if DIESIS_V5
-    private Verdict LazyDeltaReductionStep(ref uint tn, ref uint sn, out bool stuck, bool offsets = false)
-#else
     private Verdict LazyDeltaReductionStep(ref uint tn, ref uint sn, out bool stuck)
-#endif
     {
         stuck = false;
         ConstantInfo? dt = DeltaTarget(tn);
@@ -887,6 +1149,7 @@ internal sealed partial class ValueChecker
             stuck = true;
             return Verdict.Unknown;
         }
+#endif
 
         if (dt is not null && ds is null)
         {
@@ -897,7 +1160,11 @@ internal sealed partial class ValueChecker
 #endif
             if (TryUnfoldProjApp(sn, out uint sNew)) sn = sNew;
             else if (!_store.IsOpen(tn) && IsIrreducibleWhnf(sn)) tn = Whnf(tn);
+#if DIESIS_V5
+            else tn = UnfoldAndCheapWhnf(tn, dt!, allowMultiAbbrev: HintOf(dt!) == ReducibilityKind.Abbrev);
+#else
             else tn = UnfoldAndCheapWhnf(tn, dt!);
+#endif
         }
         else if (dt is null && ds is not null)
         {
@@ -908,18 +1175,30 @@ internal sealed partial class ValueChecker
 #endif
             if (TryUnfoldProjApp(tn, out uint tNew)) tn = tNew;
             else if (!_store.IsOpen(sn) && IsIrreducibleWhnf(tn)) sn = Whnf(sn);
+#if DIESIS_V5
+            else sn = UnfoldAndCheapWhnf(sn, ds!, allowMultiAbbrev: HintOf(ds!) == ReducibilityKind.Abbrev);
+#else
             else sn = UnfoldAndCheapWhnf(sn, ds!);
+#endif
         }
         else
         {
             int order = CompareHints(dt!, ds!);
             if (order < 0)
             {
+#if DIESIS_V5
+                tn = UnfoldAndCheapWhnf(tn, dt!, allowMultiAbbrev: HintOf(dt!) == ReducibilityKind.Abbrev);
+#else
                 tn = UnfoldAndCheapWhnf(tn, dt!);
+#endif
             }
             else if (order > 0)
             {
+#if DIESIS_V5
+                sn = UnfoldAndCheapWhnf(sn, ds!, allowMultiAbbrev: HintOf(ds!) == ReducibilityKind.Abbrev);
+#else
                 sn = UnfoldAndCheapWhnf(sn, ds!);
+#endif
             }
             else
             {
@@ -934,8 +1213,13 @@ internal sealed partial class ValueChecker
                     }
                 }
 
+#if DIESIS_V5
+                tn = UnfoldAndCheapWhnf(tn, dt!, allowMultiAbbrev: false);
+                sn = UnfoldAndCheapWhnf(sn, ds!, allowMultiAbbrev: false);
+#else
                 tn = UnfoldAndCheapWhnf(tn, dt!);
                 sn = UnfoldAndCheapWhnf(sn, ds!);
+#endif
             }
         }
 
@@ -946,29 +1230,32 @@ internal sealed partial class ValueChecker
         return QuickIsDefEq(tn, sn);
     }
 
-    private uint UnfoldAndCheapWhnf(uint val, ConstantInfo target)
-    {
 #if DIESIS_V5
+    private uint UnfoldAndCheapWhnf(uint val, ConstantInfo target, bool allowMultiAbbrev = false)
+    {
         // DeltaTarget already established visibility, reducibility and
         // universe arity for this exact value. Keep the one-step unfold
         // separate from its weak head result in the memo table.
-        uint cached = _store.Memos[val].DeltaOrDomain;
+        ref readonly ValNode node = ref _store.Nodes[val];
+        uint cached = node.Memo.DeltaOrDomain;
         if (cached > 1) return WhnfCore(cached - 2, cheapProj: true);
         if (cached == 1) return val;
-        ref readonly ValNode node = ref _store.Nodes[val];
         bool app = node.Kind == ValKind.NeuApp;
         uint head = app ? node.A : val;
-        // One delta followed by core reduction can select a direct
-        // recursor branch. Keep that result out of the delta slot.
-        if (app && MaySelectBranch(target) && TryReduceCases(val, out uint selected, oneDelta: true))
+        // One delta followed by core reduction (or multi-step Abbrev when the
+        // opposite side is non-Abbrev) can select a branch directly.
+        if (app && MaySelectBranch(target, allowMultiAbbrev)
+            && TryReduceCasesWithInfo(val, head, target, _store.Nodes[head].B, (int)node.B, (int)node.C,
+                out uint selected, deltaMode: allowMultiAbbrev ? (byte)2 : (byte)1))
             return WhnfCore(selected, cheapProj: true);
         uint next = UnfoldVisible(val, target, _store.Nodes[head].B,
             app ? (int)node.B : 0, app ? (int)node.C : 0);
         return WhnfCore(next, cheapProj: true);
-#else
-        return TryUnfoldHead(val, out uint unfolded) ? WhnfCore(unfolded, cheapProj: true) : val;
-#endif
     }
+#else
+    private uint UnfoldAndCheapWhnf(uint val, ConstantInfo target)
+        => TryUnfoldHead(val, out uint unfolded) ? WhnfCore(unfolded, cheapProj: true) : val;
+#endif
 
     private bool TryUnfoldProjApp(uint val, out uint reduced)
     {
@@ -983,16 +1270,20 @@ internal sealed partial class ValueChecker
 
     private ConstantInfo? DeltaTarget(uint val)
     {
-        ref readonly ValNode n = ref _store.Nodes[val];
-        uint head;
-        if (n.Kind == ValKind.NeuConst) head = val;
-        else if (n.Kind == ValKind.NeuApp && _store.Nodes[n.A].Kind == ValKind.NeuConst) head = n.A;
-        else return null;
+        ref ValNode nodesBase = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
+        ref readonly ValNode n = ref Unsafe.Add(ref nodesBase, (nint)val);
+        ref readonly ValNode hn = ref n;
+        if (n.Kind != ValKind.NeuConst)
+        {
+            if (n.Kind != ValKind.NeuApp) return null;
+            hn = ref Unsafe.Add(ref nodesBase, (nint)n.A);
+            if (hn.Kind != ValKind.NeuConst) return null;
+        }
 
-        ref readonly ValNode hn = ref _store.Nodes[head];
         ConstantInfo? info = FindConstant(new NameId((int)hn.A));
         if (info is null || !info.IsDeltaCandidate) return null;
-        return _store.LevelListLen[hn.B] == info.LevelParams.Length ? info : null;
+        return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.LevelListLen), (nint)hn.B) == info.LevelParams.Length
+            ? info : null;
     }
 
     private static ReducibilityKind HintOf(ConstantInfo info)
@@ -1269,6 +1560,30 @@ internal sealed partial class ValueChecker
         return Decided(IsDefEq(Whnf(expanded), s));
     }
 
+#if DIESIS_V5
+    // A complete answer for the whole type, never for a field examined
+    // under the assumption that an enclosing type is unit-like.
+    private bool UnitLikeType(uint type)
+    {
+        if (_store.TryGetTypeFact(type, ValueStore.UnitLikeFact, out bool known)) return known;
+        bool outerAbsent = _absentRead;
+        _absentRead = false;
+        bool result;
+        try
+        {
+            result = UnitLike(type, []);
+        }
+        finally
+        {
+            bool hadAbsent = _absentRead;
+            _absentRead = outerAbsent | hadAbsent;
+            outerAbsent = hadAbsent;
+        }
+        if (!outerAbsent) _store.PutTypeFact(type, ValueStore.UnitLikeFact, result);
+        return result;
+    }
+#endif
+
     private bool IsDefEqUnitLike(uint x, uint y)
     {
         uint xType;
@@ -1276,7 +1591,11 @@ internal sealed partial class ValueChecker
         catch (TypeCheckException) { return false; }
 
         if (LeanProfile.Renovated)
+#if DIESIS_V5
+            return UnitLikeType(xType) && IsDefEq(xType, TypeOf(y));
+#else
             return UnitLike(xType, []) && IsDefEq(xType, TypeOf(y));
+#endif
 
         ref readonly ValNode xt = ref _store.Nodes[xType];
         uint head = xt.Kind == ValKind.NeuApp ? xt.A : xType;
@@ -1538,9 +1857,21 @@ internal sealed partial class ValueChecker
             case ValKind.NeuApp:
             {
                 ref readonly ValNode hn = ref _store.Nodes[n.A];
+#if DIESIS_V5
+                if (hn.Kind == ValKind.NeuLocal) return true;
+                if (hn.Kind != ValKind.NeuConst) return false;
+                ConstantInfo? info = FindConstant(new NameId((int)hn.A));
+                if (info is null) return false;
+                if (info.Kind is ConstantKind.Constructor or ConstantKind.Axiom or ConstantKind.Inductive or ConstantKind.Opaque)
+                    return true;
+                if (info.Kind is ConstantKind.Recursor or ConstantKind.Quot)
+                    return n.Memo.WhnfCorePlus1 == val + 1 || n.Memo.WhnfPlus1 == val + 1;
+                return false;
+#else
                 if (hn.Kind != ValKind.NeuConst) return false;
                 ConstantInfo? info = FindConstant(new NameId((int)hn.A));
                 return info is not null && info.Kind is ConstantKind.Constructor or ConstantKind.Axiom or ConstantKind.Inductive;
+#endif
             }
 
             default:
