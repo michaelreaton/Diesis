@@ -363,40 +363,57 @@ trial fails. Inspect `checks.json` and each trial's `stdout`, `stderr`
 and `log`. Run the slower measurement only on successful candidates.
 The checks directory contains no performance scores.
 
-On the two recorded Lean 4.38.0-rc1 samples, measured batches also
-show savings against Diesis 1.1.0, a projected full Mathlib count and
-the further cut needed for hypothetical first place. The comparison
-requires the same sample SHA-256 and Valgrind version. See the
-[release measurements](experiment-log.md#round-21-discovery-campaigns-on-the-provisional-round-20-kernel).
-The projection multiplies the published 509,053,013,031 instructions
-by the candidate's warm guest count divided by the release's warm
-count on the same sample. The gap is the fraction of that estimate
-above 249,792,264,360, floored at zero. This target uses lean-jl on
-December 20, 2026. Matching it would tie first on instructions.
-These figures assume correct verdicts and full transfer from one
-worker to the entire Arena workload. They are estimates, including
-when displayed for a cached trial. See `projection` in `summary.json`.
+### Calibrate the prefix measurements against Arena
 
-The two projected ranks use the [December 20 Arena snapshot](https://arena.lean-lang.org/results.json)
-at revision `1f291293` and the [closed December round](https://arena.lean-lang.org/round/2026-12/results.json)
-at `1f5c82b5`. The meter stores both sets of scores locally.
-`rank_current` replaces Diesis in the December 20 field. `rank_combined`
-adds only checkers absent from that field, using their December scores.
-Each checker counts once, even if its older score was better. Those
-older entries used Lean 4.36.0 and a different export, so the combined
-rank is a hypothetical comparison across workloads.
+Use the warm counts to compare patches on the same input. A prefix run
+measures the second check in one process on one worker with tiering off.
+Arena counts a fresh process on the full export with eight workers and
+tiering enabled. The [1.2.0 result](experiment-log.md#round-23-on-the-arena)
+showed why the distinction matters. The 100k saving was 44.16% against
+1.1.0, while the full Mathlib saving was 36.35%.
 
-For each snapshot, include competitors whose Mathlib result was accepted
-and correct and who had no incorrect verdicts across the suite. Exclude
-the official reference. Assume the candidate has zero wrong verdicts
-and count exact instruction ties against it. The meter compares the
-unrounded projection with each score. `next_combined` names the nearest
-competitor still ahead on the combined board. `next_max_sample` and
-`first_max_sample` give the largest integer sample counts that would
-beat that competitor and the leader. For example, the 100k round 21
-result projects to second and sixth, with 37.20% saved versus 1.1.0
-and 21.87% left to cut for first. At most 29,850,019,663 instructions
-would pass alien, and at most 23,827,014,102 would pass lean-jl.
+The meter uses two measured releases on the same Lean 4.38.0-rc1 export.
+The sample SHA-256 and Valgrind version must match. The 1.2.0 row uses
+a fresh run of the shipped source, including the final CLI version.
+
+| Release | 25k warm guest | 100k warm guest | Full Mathlib retired |
+| --- | ---: | ---: | ---: |
+| [1.1.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/50600593269/job/156134830523) | 9,204,421,800 | 48,557,201,527 | 509,053,013,031 |
+| [1.2.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/50823290959/job/156852322652) | 5,017,538,283 | 27,115,936,629 | 324,008,579,481 |
+
+For sample counts `x110`, `x120` and candidate `x`, the estimate is
+`324008579481 + (x - x120) * (509053013031 - 324008579481) / (x110 - x120)`.
+It assumes that one saved guest instruction has the same average effect
+as it did between these releases. The two points determine the line
+exactly. They provide no independent test of its prediction accuracy.
+Outside that interval the meter labels the result **extrapolated**.
+Use a full Arena run to establish a new score.
+
+In the JSON `projection`, `saved_vs_110_pct` remains the measured prefix
+saving. `estimated_saved_vs_110_pct` is the estimated full Mathlib saving.
+The gap `cut_to_first_pct` is the fraction of the estimated full count
+above the frozen 249,792,264,360 target, floored at zero. It is a different
+quantity from the reduction needed on the sample itself. Rank correct candidates
+by measured results on the same sample. Confirm the strongest combinations
+on the full export.
+
+The meter compares unrounded estimates with three frozen fields.
+
+* `rank_dec21` uses the [December 21 run](https://github.com/leanprover/lean-kernel-arena/actions/runs/50823290959)
+  at revision `ebd2ad5e`. Diesis 1.2.0 placed third.
+* `rank_current` preserves the December 20 field at revision `1f291293`.
+* `rank_combined` adds the checkers absent on December 20 from the
+  [closed December round](https://arena.lean-lang.org/round/2026-12/results.json)
+  at `1f5c82b5`. These older entries used Lean 4.36.0 and a different
+  export. Each checker counts once, even if its older score was better.
+
+Include competitors whose Mathlib result was accepted and who had no
+incorrect verdicts across the suite. Exclude the official reference.
+Assume the candidate has zero wrong verdicts and count ties against it.
+`next_combined` names the nearest competitor still ahead on the combined
+board. `next_max_sample` and `first_max_sample` give the largest integer
+sample counts that would beat that competitor and the historical leader
+under the model.
 
 Omit `--prefix` to check a complete export. Replaying on the same
 session instead of a new one repeats the original measurement.
@@ -503,7 +520,10 @@ Native checks never use this option.
 ### Report progress against a round goal
 
 Freeze the previous round's accepted combined source hash and the
-percentage cut needed to tie first on its 100k projection. Give every
+target reduction in warm guest instructions on the 100k sample. When
+using the historical leader as the goal, compute that percentage as
+`100 * (1 - first_max_sample / previous_sample_count)`, provided that
+the previous count is still above the threshold. Give every
 entrant the same `ROUND_SOURCE` and `ROUND_GOAL`. Replay the previous
 source and the candidate together on the assigned sample without
 `--reuse`. Keep full results in the measurement directory.
@@ -769,8 +789,8 @@ measurement supplied via `--reuse`, setting trials reuse the runner.
   the sum of single savings. `beyond_best` compares with the best
   single. Missing subsets leave those comparisons unavailable.
 * For the two matched samples, the reference, ranked trials and fresh
-  repeats also show cumulative savings from Diesis 1.1.0 and the
-  further reduction needed to tie hypothetical first place. Each
+  repeats separate measured prefix savings from the estimated full
+  savings against Diesis 1.1.0 and the gap to hypothetical first. Each
   `projection` in `result.json` comes from the verified instruction
   count, including when using archived measurements. Other samples
   show these comparisons as unavailable. The local reference still

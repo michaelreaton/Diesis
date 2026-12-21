@@ -7045,3 +7045,33 @@ Matching the live leader at 250,031,607,785 would take a further 22.83%
 cut. The frozen target of 249,792,264,360 would take 22.91%. Use the
 short runs to select candidates and check the strongest combinations
 on the full export before making a leaderboard prediction.
+
+### How much of the miss comes from the measurement setup?
+
+The 25k and 100k screens for the shipped 1.2.0 source at `41071dc`
+used 5,017,538,283 and 27,115,936,629 warm guest instructions.
+Those savings against 1.1.0 were 45.49% and 44.16%. Increasing the
+sample size reduced the apparent saving by 1.33 percentage points.
+The 100k comparison still exceeded the full Mathlib saving by 7.81
+points. The small difference from the 7.80 above is due to measuring
+the released CLI again.
+
+To hold the input fixed, I ran both versions on **all of Init**.
+The SHA-256 of the input was
+`08ba5bcf28eed731b5861392c6e13b1a35f1ffef94d1f1872230b3f895636883`
+in both published snapshots and both local runs. The local runs used
+the same meter driver and probe, one worker, tiering off and the second
+pass under Cachegrind 3.26.0. Both passes verified 67,871 declarations
+and assumed four axioms with zero failures and zero budget declines.
+
+| Init instructions | [1.1.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/50600593269/job/156134830523) | [1.2.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/50823290959/job/156852322652) | Reduction |
+| --- | ---: | ---: | ---: |
+| Warm guest, one worker | 25,206,330,550 | 14,416,383,451 | 42.81% |
+| Arena retired, eight workers | 35,929,608,102 | 29,804,455,756 | 17.05% |
+
+The 25.76-point gap persists with no sampling. Startup, JIT tiering,
+worker count, hardware and counter choice vary together. This comparison
+cannot separate them or assign that gap to Mathlib. The
+[calibrated estimate](kernel-tracing.md#calibrate-the-prefix-measurements-against-arena)
+uses the two Mathlib scores only. Treat extrapolations as hypotheses
+until another submission provides an independent measurement.

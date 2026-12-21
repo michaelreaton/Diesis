@@ -189,10 +189,11 @@ class SearchTests(unittest.TestCase):
                 return campaign["rank"](verified, {"002": ("trial",)}, "001")[0]
 
             matched = replay(sample)
-            self.assertEqual(matched["projection"]["estimated_mathlib"], 335_484_050_582)
+            self.assertEqual(matched["projection"]["estimated_mathlib"], 366_167_457_628)
             self.assertAlmostEqual(matched["saved_pct"], 3.0275, places=4)
-            self.assertIn("+34.096% saved vs 1.1.0", campaign["comparison"](matched))
-            self.assertIn("25.54", campaign["comparison"](matched))
+            self.assertIn("+34.096% on prefix vs 1.1.0", campaign["comparison"](matched))
+            self.assertIn("+28.069% vs 1.1.0 on Mathlib", campaign["comparison"](matched))
+            self.assertIn("31.782% to hypothetical first", campaign["comparison"](matched))
             unmatched = replay("other")
             self.assertNotIn("projection", unmatched)
             self.assertIn("unavailable", campaign["comparison"](unmatched))
