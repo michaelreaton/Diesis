@@ -19,7 +19,7 @@ profiles use 3.1.0. The commands can be installed side by side.
 | 4.37.1 | `dotnet tool install --global Diesis.Lean.4.37.1` | `diesis-4.37.1 --check-export proof.ndjson` |
 | 4.38.0-rc1 | `dotnet tool install --global Diesis.Lean.4.38.0-rc1` | `diesis-4.38.0-rc1 --check-export proof.ndjson` |
 
-Diesis 1.2.0 uses the V5 checker for all four tools. It checks groups of
+Diesis 1.2.1 keeps the 1.2.0 V5 checker for all four tools. It checks groups of
 dependent arguments together, reuses verified type information and speeds
 up reading large exports. Each tool still requires its matching Lean profile.
 
@@ -70,11 +70,25 @@ a failed verification. Enforce time and memory limits for untrusted inputs.
 
 ## How fast is it?
 
-On 18 December 2026 the [Lean Kernel Arena](https://arena.lean-lang.org/)
-reported **40.45 seconds for full Mathlib** with eight workers on the Lean
-4.36.0 entry, the fastest C# checker in that run. See the
-[measured revision and comparison with Lean](https://github.com/michaelreaton/Diesis#lean-kernel-arena-benchmarks)
-for the exact build and workload. Other versions and machines can differ.
+**Diesis 1.2.0 placed 3rd of 18** in the
+[21 December 2026 Lean Kernel Arena run](https://github.com/leanprover/lean-kernel-arena/actions/runs/50823290959/job/156852322652).
+It returned a verdict on all 488 tests with no wrong answers. These
+results include startup on Lean 4.38.0-rc1 with eight workers.
+
+| Export | Retired instructions | Virtual CPU time | Wall time | Peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| Init.Prelude | 3,923,833,545 | 654 ms | 616 ms | 198.3 MiB |
+| Init | 29,804,455,756 | 4.97 s | 2.73 s | 1.89 GiB |
+| Mathlib | 324,008,579,481 | 54.00 s | 32.23 s | 6.39 GiB |
+
+The [Arena](https://arena.lean-lang.org/) ranks checkers by correctness
+first, then by Mathlib instructions. It calculates virtual CPU time at
+six billion instructions per second. Wall time measures elapsed time
+on the runner. Results can vary by machine and Lean version.
+
+Version 1.2.1 updates this documentation. The measured
+[1.2.0 checker](https://github.com/michaelreaton/Diesis/tree/41071dcf59e0c18adb3100787b0e6b77a197bb4b)
+is unchanged.
 
 See the [checker documentation](https://github.com/michaelreaton/Diesis#readme)
 for all options, exit codes and known differences from Lean.
