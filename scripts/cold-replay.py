@@ -42,9 +42,18 @@ def compare(rows, ids):
         median = statistics.median(counts)
         if key == ids[0]:
             cold_base, warm_base = median, group[0]["warm_guest"]
+            ref_min, ref_max = min(counts), max(counts)
         warm_saving = 100 * (1 - group[0]["warm_guest"] / warm_base)
         cold_saving = 100 * (1 - median / cold_base)
-        result.append(dict(id=key, warm_saved_pct=warm_saving, cold_saved_pct=cold_saving,
+        if key == ids[0]:
+            evidence = "reference"
+        elif len(counts) == 1:
+            evidence = "single pass"
+        elif min(counts) <= ref_max and max(counts) >= ref_min:
+            evidence = "overlapping ranges"
+        else:
+            evidence = "separate ranges"
+        result.append(dict(id=key, evidence=evidence, warm_saved_pct=warm_saving, cold_saved_pct=cold_saving,
                            cold_median=median, cold_min=min(counts), cold_max=max(counts),
                            reversal=cold_saving * warm_saving < 0))
     return result
@@ -114,7 +123,8 @@ def run(args):
     print(f"Local guest savings against {args.ids[0]} on the same input. No Arena projection.")
     for r in summary:
         print(f"{r['id']}  warm {r['warm_saved_pct']:+.3f}%  cold {r['cold_saved_pct']:+.3f}%  "
-              f"[{r['cold_min']:,}, {r['cold_max']:,}]" + ("  REVERSED" if r["reversal"] else ""))
+              f"[{r['cold_min']:,}, {r['cold_max']:,}]  {r['evidence']}"
+              + ("  median reversed" if r["reversal"] else ""))
 
 
 if __name__ == "__main__":

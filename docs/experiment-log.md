@@ -7075,3 +7075,36 @@ cannot separate them or assign that gap to Mathlib. The
 [calibrated estimate](kernel-tracing.md#calibrate-the-prefix-measurements-against-arena)
 uses the two Mathlib scores only. Treat extrapolations as hypotheses
 until another submission provides an independent measurement.
+
+### Round 24 measurement check on the full Init export
+
+I repeated the full Init comparison above with fresh CLI processes for
+both releases, built with V5 for Lean 4.38.0-rc1. I used the same input
+digest, the published tiering settings and eight logical processors in
+.NET. Valgrind 3.26.0 counted from process startup through exit. For each
+release I ran `dotnet diesis.dll --arena-export init.ndjson --jobs N`
+once for each worker count. All four runs verified 67,871 declarations
+and assumed four axioms with no failures or declines. The eight-worker
+runs reported parallel checking and neither retried serially.
+
+| Full Init | 1.1.0 | 1.2.0 | Instructions saved |
+| --- | ---: | ---: | ---: |
+| Cold guest, one worker | 45,042,453,569 | 51,843,185,278 | −15.10% |
+| Cold guest, eight workers | 117,239,616,652 | 63,338,992,433 | 45.97% |
+| Arena retired, eight workers | 35,929,608,102 | 29,804,455,756 | 17.05% |
+
+The one-worker runs burned 17,040,384 and 12,826,128 checker steps,
+exactly the same as their respective warm runs. With eight workers
+they burned 17,917,250 and 13,922,263. Both versions did more checker
+work in parallel. The changes in checker work alone do not explain
+the reversal in guest instructions.
+
+These are single observations under load. Valgrind schedules guest
+threads serially. They can spin while waiting for work, and JIT
+compilation can vary with scheduling. This experiment cannot attribute
+the gap to a particular cause or establish the repeatability of either
+cold result. Matching the worker count and starting from a fresh process
+still overstated the official saving by 28.93 percentage points.
+Use [cold replay](kernel-tracing.md#check-whether-a-warm-gain-survives-a-cold-start)
+to investigate surprises. Never substitute cold guest counts for
+hardware counts in the Mathlib model.

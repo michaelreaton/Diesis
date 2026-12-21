@@ -49,6 +49,12 @@ class ColdReplayTests(unittest.TestCase):
         ref, candidate = tool["compare"](rows, ids)
         self.assertFalse(ref["reversal"])
         self.assertTrue(candidate["reversal"])
+        self.assertEqual(candidate["evidence"], "separate ranges")
+        self.assertEqual(tool["compare"](rows[:2], ids)[1]["evidence"], "single pass")
+        rows[2]["cold_guest"] = 105
+        overlap = tool["compare"](rows, ids)[1]
+        self.assertTrue(overlap["reversal"])
+        self.assertEqual(overlap["evidence"], "overlapping ranges")
         self.assertAlmostEqual(candidate["cold_saved_pct"], -10)
         self.assertAlmostEqual(candidate["warm_saved_pct"], 10)
 

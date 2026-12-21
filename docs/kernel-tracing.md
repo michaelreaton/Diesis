@@ -453,13 +453,18 @@ eight workers. Use `--workers 1` in a separate output directory to isolate
 worker count while keeping eight logical processors visible to .NET.
 Each pass reverses the preceding order. The default two passes run a pair
 in ABBA order. Inspect `comparison.json` for medians, ranges and changes
-of direction between warm and cold. The individual logs and raw counts
+of direction between warm and cold. A median reversal can occur even
+when the observed ranges overlap. The report marks single passes and
+overlap separately. Separate ranges give no statistical guarantee.
+The individual logs and raw counts
 live beside `results.jsonl`.
 
 Reserve this check for finalists. Valgrind serializes threads, and the
 runtime may compile different methods or spend different amounts of time
 spinning between passes. Repeat close results. These guest counts measure
 a different workload from the warm meter and have no Arena calibration.
+The [Init comparison](experiment-log.md#round-24-measurement-check-on-the-full-init-export)
+shows how far even an eight-worker cold measurement can miss.
 
 ### See which trials are ready while others run
 
