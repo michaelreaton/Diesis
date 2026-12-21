@@ -20,12 +20,14 @@ batch = runpy.run_path(str(Path(__file__).with_name("trace-batch.py")))
 trace = batch["trace"]
 
 
-# Frozen 4.38.0-rc1 samples and Arena snapshot, see docs/experiment-log.md.
+# Warm samples for 1.1.0 and 1.2.0 on the same Lean 4.38.0-rc1 inputs.
+# See docs/kernel-tracing.md for the matched full-process measurements.
 RELEASE_SAMPLES = {
-    "3ecc466b27e2b18099b0aa843a0f99409475f4a71c8d1bf184c413adfd4e67a2": 9_204_421_800,
-    "133fc2c8aaf7f201b59a81a637eb634a6b897b5888011ea0de7dcf9fff83842f": 48_557_201_527,
+    "3ecc466b27e2b18099b0aa843a0f99409475f4a71c8d1bf184c413adfd4e67a2": (9_204_421_800, 5_017_538_283),
+    "133fc2c8aaf7f201b59a81a637eb634a6b897b5888011ea0de7dcf9fff83842f": (48_557_201_527, 27_115_936_629),
 }
-RELEASE_MATHLIB = 509_053_013_031
+MATHLIB_110 = 509_053_013_031
+MATHLIB_120 = 324_008_579_481
 # Zero wrong verdicts and an accepted Mathlib. Exclude Diesis and the
 # official reference. Keep a returning checker's current result even
 # when the archived one was faster. See docs/kernel-tracing.md.
@@ -64,30 +66,61 @@ RETURNING = {
 }
 COMBINED = CURRENT | RETURNING
 FIRST_MATHLIB = min(COMBINED.values())
+# Changes from the frozen December 20 field to Arena revision ebd2ad5e.
+DEC21 = CURRENT | {
+    "lean-jl": 250_031_607_785,
+    "hyperlean": 262_014_305_227,
+    "slean": 325_849_735_527,
+    "nano-lean": 332_509_983_593,
+    "rpylean": 371_016_459_628,
+    "sokonanoda": 449_340_404_007,
+}
 
 
 def standings(base, version, count):
-    """Project the matched prefix ratio onto the published 1.1.0 Mathlib count."""
-    release = RELEASE_SAMPLES.get(base["input"])
-    if not release or base["lean"] != "4.38.0-rc1" or version != "valgrind-3.26.0":
+    """Estimate from the change between two measured releases on this exact input."""
+    samples = RELEASE_SAMPLES.get(base["input"])
+    if not samples or base["lean"] != "4.38.0-rc1" or version != "valgrind-3.26.0":
         return None
     if type(count) is not int or count <= 0:
         raise ValueError("Expected a positive instruction count")
-    numerator = count * RELEASE_MATHLIB
-    estimate = numerator / release
+    old, new = samples
+    # Fit a line through both releases instead of assuming the warm prefix
+    # and the full process save the same percentage. Keep rank math exact.
+    span = old - new
+    change = MATHLIB_110 - MATHLIB_120
+    numerator = MATHLIB_120 * span + (count - new) * change
+    estimate = numerator / span
 
-    # Compare before rounding. Count a tie conservatively as still to beat.
     def beat(score):
-        return (score * release - 1) // RELEASE_MATHLIB
+        # Ties still have to be beaten.
+        return new + ((score - MATHLIB_120) * span - 1) // change
 
-    ahead = {name: score for name, score in COMBINED.items() if numerator >= score * release}
+    ahead = {name: score for name, score in COMBINED.items() if numerator >= score * span}
     nearest = max(ahead, key=ahead.get, default=None)
-    return dict(release_sample=release, release_mathlib=RELEASE_MATHLIB, first_mathlib=FIRST_MATHLIB,
+    return dict(release_sample=new, release_mathlib=MATHLIB_120, first_mathlib=FIRST_MATHLIB,
+                sample_110=old, mathlib_110=MATHLIB_110, sample_120=new, mathlib_120=MATHLIB_120,
+                extrapolated=not new <= count <= old,
+                rank_dec21=1 + sum(numerator >= score * span for score in DEC21.values()),
                 rank_current=1 + len(ahead.keys() & CURRENT.keys()), rank_combined=1 + len(ahead),
                 next_combined=nearest, next_max_sample=beat(ahead[nearest]) if nearest else None,
                 first_max_sample=beat(FIRST_MATHLIB),
-                saved_vs_110_pct=100 * (1 - count / release), estimated_mathlib=round(estimate),
+                saved_vs_120_pct=100 * (1 - count / new),
+                estimated_saved_vs_120_pct=100 * (1 - estimate / MATHLIB_120),
+                saved_vs_110_pct=100 * (1 - count / old), estimated_mathlib=round(estimate),
+                estimated_saved_vs_110_pct=100 * (1 - estimate / MATHLIB_110),
                 cut_to_first_pct=100 * max(0, 1 - FIRST_MATHLIB / estimate))
+
+
+def comparison(p):
+    if not p or "saved_vs_120_pct" not in p:
+        return "1.2.0 and first unavailable for this sample"
+    kind = "extrapolated" if p["extrapolated"] else "estimated"
+    return (f'{p["saved_vs_120_pct"]:+.3f}% on prefix vs 1.2.0 · '
+            f'{p["estimated_mathlib"]/1e9:.2f}B {kind} · '
+            f'{p["estimated_saved_vs_120_pct"]:+.3f}% vs 1.2.0 on Mathlib · '
+            f'{p["cut_to_first_pct"]:.3f}% to hypothetical first · '
+            f'#{p["rank_dec21"]} Dec 21 / #{p["rank_combined"]} combined Dec 20')
 
 
 def runner_files(folder):
@@ -108,18 +141,23 @@ def check_report(text, expected):
         raise ValueError("Expected a warmup and a measured check")
     fuel = expected.get("fuel")
     for report in passes:
-        if len(re.findall("^VERDICT +accepted:", report, re.M)) != 1:
-            raise ValueError("Both checks must accept")
-        for key, value in zip(("Checked", "Assumed", "Failed", "Budget", "  WORK: fuel burned"),
-                              [*expected["counts"], fuel], strict=True):
-            numbers = re.findall("^" + key + r" +([0-9,]+)", report, re.M)
-            if len(numbers) != 1:
-                raise ValueError(f"Expected one {key} count")
-            n = int(numbers[0].replace(",", ""))
-            if key == "  WORK: fuel burned" and value is None:
-                fuel = n
-            elif n != value:
-                raise ValueError(f"Different {key} from reference check")
+        fuel = check_pass(report, expected["counts"], fuel)
+    return fuel
+
+
+def check_pass(report, counts, fuel=None):
+    if re.findall(r"^VERDICT +(\S+)", report, re.M) != ["accepted:"]:
+        raise ValueError("Expected one accepted verdict per pass")
+    for key, value in zip(("Checked", "Assumed", "Failed", "Budget", "  WORK: fuel burned"),
+                          [*counts, fuel], strict=True):
+        numbers = re.findall("^" + key + r" +([0-9,]+)", report, re.M)
+        if len(numbers) != 1:
+            raise ValueError(f"Expected one {key} count")
+        n = int(numbers[0].replace(",", ""))
+        if key == "  WORK: fuel burned" and value is None:
+            fuel = n
+        elif n != value:
+            raise ValueError(f"Different {key} from reference check")
     return fuel
 
 
@@ -510,16 +548,14 @@ def main():
                 note += " [reused]"
             print(f"{r['id']} {r['instructions']:15,} {100*r['delta']['instructions']/control:+8.3f}% {r['label']}{note}")
         if "projection" in rows[0]:
-            print("Prefix savings vs Diesis 1.1.0 · projected Mathlib · further cut to first "
-                  f"({FIRST_MATHLIB / 1e9:.2f}B) · ranks on Dec 20 / with absent December entries "
-                  "· assumes full transfer and correct verdicts")
-            print(f"Beat first at or below {rows[0]['projection']['first_max_sample']:,} sample instructions")
+            print("Mathlib estimates from Diesis 1.1.0 and 1.2.0 · assumes correct verdicts · "
+                  f"hypothetical first {FIRST_MATHLIB / 1e9:.2f}B")
+            print(f"Model threshold for first is ≤{rows[0]['projection']['first_max_sample']:,} warm instructions")
             for r in rows:
                 if (p := r.get("projection")):
-                    print(f"{r['id']} {p['saved_vs_110_pct']:+.3f}%  {p['estimated_mathlib'] / 1e9:.2f}B  "
-                          f"{p['cut_to_first_pct']:.3f}%  #{p['rank_current']} / #{p['rank_combined']}"
-                          + (f"  beat {p['next_combined']} at ≤{p['next_max_sample']:,}"
-                             if p['next_combined'] else ""))
+                    target = (f" · {p['next_combined']} at ≤{p['next_max_sample']:,} warm instructions"
+                              if p["next_combined"] else "")
+                    print(r["id"], comparison(p) + target)
     data = dict(control={k: base[k] for k in ("input", "source", "binary", "instrument", "lean")},
                 version=version, results=rows)
     if args.replay:

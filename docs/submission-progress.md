@@ -1,10 +1,19 @@
-# Cumulative progress since Diesis 1.1.0
+# Cumulative progress since Diesis 1.2.0
 
-From Round 17 onward, compare accepted builds directly with the published
-**Diesis 1.1.0** tools. Report each sample's cumulative reduction and the
-change from the previous accepted build. Keep the three 4.36 samples and
-the independent 4.38 sample separate. Earlier rounds retain their original
-submission baseline.
+From Round 24 onward, measure changes against **Diesis 1.2.0**. The
+[Arena measurements](arena-progress.csv) pair the same exports and eight
+workers in the [1.2.0 run](https://github.com/leanprover/lean-kernel-arena/actions/runs/50823290959/job/156852322652)
+and [1.1.0 run](https://github.com/leanprover/lean-kernel-arena/actions/runs/50600593269/job/156134830523).
+The older build is the comparison row. Percentage changes use 1.2.0 as
+the denominator. The runs used separate hosted runners. Compare retired
+instructions here and keep [local projections](kernel-tracing.md#calibrate-the-prefix-measurements-against-arena)
+separate. The frozen first-place target of 249,792,264,360 instructions
+requires a further 22.91% reduction from 1.2.0 on Mathlib.
+
+## Historical results through Round 23
+
+Rounds 17–23 use the published **Diesis 1.1.0** tools. Earlier rounds
+retain their original submission baseline.
 
 ## Reverse evaluation and combined caches at `7ea2653` and `50c7f6a`
 
@@ -849,17 +858,19 @@ and verdict counts. Run the following from the repository root.
 ```sh
 python3 -B scripts/submission-progress.py --summary
 python3 -B scripts/submission-progress.py
+python3 -B scripts/submission-progress.py --previous --summary
 python3 -B scripts/submission-progress.py --historical --summary
 python3 -B scripts/test_submission_progress.py
 ```
 
 Use `--summary` for a row per build and campaign. Omit it to see raw
 means and ratios. Missing measurements display as a dash. Use
+`--previous` for the [1.1.0 campaigns](release-progress.csv) and
 `--historical` for the [original campaigns](submission-progress.csv)
 against `79909545`.
 
 For a new comparison, give the batch a new campaign id. Add one row
-per run for the released package (`0d9cbb2a`, kernel `nuget-1.1.0`)
+per run for the released package (`41071dcf`, kernel `nuget-1.2.0`)
 and each measured build. Pair rows
 by run id within each input, measurement method and worker count.
 Use the same SDK, runtime, input bytes and machine within a batch.

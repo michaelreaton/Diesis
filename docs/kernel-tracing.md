@@ -363,40 +363,60 @@ trial fails. Inspect `checks.json` and each trial's `stdout`, `stderr`
 and `log`. Run the slower measurement only on successful candidates.
 The checks directory contains no performance scores.
 
-On the two recorded Lean 4.38.0-rc1 samples, measured batches also
-show savings against Diesis 1.1.0, a projected full Mathlib count and
-the further cut needed for hypothetical first place. The comparison
-requires the same sample SHA-256 and Valgrind version. See the
-[release measurements](experiment-log.md#round-21-discovery-campaigns-on-the-provisional-round-20-kernel).
-The projection multiplies the published 509,053,013,031 instructions
-by the candidate's warm guest count divided by the release's warm
-count on the same sample. The gap is the fraction of that estimate
-above 249,792,264,360, floored at zero. This target uses lean-jl on
-December 20, 2026. Matching it would tie first on instructions.
-These figures assume correct verdicts and full transfer from one
-worker to the entire Arena workload. They are estimates, including
-when displayed for a cached trial. See `projection` in `summary.json`.
+### Calibrate the prefix measurements against Arena
 
-The two projected ranks use the [December 20 Arena snapshot](https://arena.lean-lang.org/results.json)
-at revision `1f291293` and the [closed December round](https://arena.lean-lang.org/round/2026-12/results.json)
-at `1f5c82b5`. The meter stores both sets of scores locally.
-`rank_current` replaces Diesis in the December 20 field. `rank_combined`
-adds only checkers absent from that field, using their December scores.
-Each checker counts once, even if its older score was better. Those
-older entries used Lean 4.36.0 and a different export, so the combined
-rank is a hypothetical comparison across workloads.
+Use the warm counts to compare patches on the same input. A prefix run
+measures the second check in one process on one worker with tiering off.
+Arena counts a fresh process on the full export with eight workers and
+tiering enabled. The [1.2.0 result](experiment-log.md#round-23-on-the-arena)
+showed why the distinction matters. The 100k saving was 44.16% against
+1.1.0, while the full Mathlib saving was 36.35%.
 
-For each snapshot, include competitors whose Mathlib result was accepted
-and correct and who had no incorrect verdicts across the suite. Exclude
-the official reference. Assume the candidate has zero wrong verdicts
-and count exact instruction ties against it. The meter compares the
-unrounded projection with each score. `next_combined` names the nearest
-competitor still ahead on the combined board. `next_max_sample` and
-`first_max_sample` give the largest integer sample counts that would
-beat that competitor and the leader. For example, the 100k round 21
-result projects to second and sixth, with 37.20% saved versus 1.1.0
-and 21.87% left to cut for first. At most 29,850,019,663 instructions
-would pass alien, and at most 23,827,014,102 would pass lean-jl.
+The meter uses two measured releases on the same Lean 4.38.0-rc1 export.
+The sample SHA-256 and Valgrind version must match. The 1.2.0 row uses
+a fresh run of the shipped source, including the final CLI version.
+
+| Release | 25k warm guest | 100k warm guest | Full Mathlib retired |
+| --- | ---: | ---: | ---: |
+| [1.1.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/50600593269/job/156134830523) | 9,204,421,800 | 48,557,201,527 | 509,053,013,031 |
+| [1.2.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/50823290959/job/156852322652) | 5,017,538,283 | 27,115,936,629 | 324,008,579,481 |
+
+For sample counts `x110`, `x120` and candidate `x`, the estimate is
+`324008579481 + (x - x120) * (509053013031 - 324008579481) / (x110 - x120)`.
+It assumes that one saved guest instruction has the same average effect
+as it did between these releases. The two points determine the line
+exactly. They provide no independent test of its prediction accuracy.
+Outside that interval the meter labels the result **extrapolated**.
+Use a full Arena run to establish a new score.
+
+The default comparison is **Diesis 1.2.0**. In the JSON `projection`,
+`release_sample` and `release_mathlib` refer to 1.2.0. The measured
+prefix saving is `saved_vs_120_pct` and the estimated full Mathlib
+saving is `estimated_saved_vs_120_pct`. Both are zero at the release.
+The explicit `110` fields retain the older calibration for historical analysis.
+The gap `cut_to_first_pct` is the fraction of the estimated full count
+above the frozen 249,792,264,360 target, floored at zero. It is a different
+quantity from the reduction needed on the sample itself. Rank correct candidates
+by measured results on the same sample. Confirm the strongest combinations
+on the full export.
+
+The meter compares unrounded estimates with three frozen fields.
+
+* `rank_dec21` uses the [December 21 run](https://github.com/leanprover/lean-kernel-arena/actions/runs/50823290959)
+  at revision `ebd2ad5e`. Diesis 1.2.0 placed third.
+* `rank_current` preserves the December 20 field at revision `1f291293`.
+* `rank_combined` adds the checkers absent on December 20 from the
+  [closed December round](https://arena.lean-lang.org/round/2026-12/results.json)
+  at `1f5c82b5`. These older entries used Lean 4.36.0 and a different
+  export. Each checker counts once, even if its older score was better.
+
+Include competitors whose Mathlib result was accepted and who had no
+incorrect verdicts across the suite. Exclude the official reference.
+Assume the candidate has zero wrong verdicts and count ties against it.
+`next_combined` names the nearest competitor still ahead on the combined
+board. `next_max_sample` and `first_max_sample` give the largest integer
+sample counts that would beat that competitor and the historical leader
+under the model.
 
 Omit `--prefix` to check a complete export. Replaying on the same
 session instead of a new one repeats the original measurement.
@@ -410,6 +430,44 @@ Each candidate must accept twice with those declaration counts and
 consistent fuel. On a new sample the candidate's first pass supplies
 its fuel reference. Replaying does not produce a new diagnostic trace.
 Use `trace-batch.py run` for detailed event counts on the new sample.
+
+### Check whether a warm gain survives a cold start
+
+Run the previous round and the strongest finalists in fresh processes.
+Use the session that supplied the warm input and put the reference first.
+
+```sh
+python3 -B scripts/cold-replay.py "$session" "$work/a/measure" "$work/native" \
+  --ids 001 002 --native-only --repeats 1
+python3 -B scripts/cold-replay.py "$session" "$work/a/measure" "$work/cold" \
+  --ids 001 002 --valgrind "$vg"
+```
+
+The native check runs the CLI without recompiling. It verifies the warm
+runner and counts, then checks the requested workers, accepted verdict
+and declaration totals. A serial fallback fails the trial. Fuel can change
+when declarations are distributed across workers. The native check records
+fuel for diagnosis and gives no speed estimate.
+
+The second command counts the entire CLI process with Cachegrind, including
+startup, JIT compilation and all workers. It uses the published runtime
+configuration saved with the warm runner and calls `--arena-export` with
+eight workers. Use `--workers 1` in a separate output directory to isolate
+worker count while keeping eight logical processors visible to .NET.
+Each pass reverses the preceding order. The default two passes run a pair
+in ABBA order. Inspect `comparison.json` for medians, ranges and changes
+of direction between warm and cold. A median reversal can occur even
+when the observed ranges overlap. The report marks single passes and
+overlap separately. Separate ranges give no statistical guarantee.
+The individual logs and raw counts
+live beside `results.jsonl`.
+
+Reserve this check for finalists. Valgrind serializes threads, and the
+runtime may compile different methods or spend different amounts of time
+spinning between passes. Repeat close results. These guest counts measure
+a different workload from the warm meter and have no Arena calibration.
+The [Init comparison](experiment-log.md#round-24-measurement-check-on-the-full-init-export)
+shows how far even an eight-worker cold measurement can miss.
 
 ### See which trials are ready while others run
 
@@ -503,7 +561,10 @@ Native checks never use this option.
 ### Report progress against a round goal
 
 Freeze the previous round's accepted combined source hash and the
-percentage cut needed to tie first on its 100k projection. Give every
+target reduction in warm guest instructions on the 100k sample. When
+using the historical leader as the goal, compute that percentage as
+`100 * (1 - first_max_sample / previous_sample_count)`, provided that
+the previous count is still above the threshold. Give every
 entrant the same `ROUND_SOURCE` and `ROUND_GOAL`. Replay the previous
 source and the candidate together on the assigned sample without
 `--reuse`. Keep full results in the measurement directory.
@@ -769,8 +830,8 @@ measurement supplied via `--reuse`, setting trials reuse the runner.
   the sum of single savings. `beyond_best` compares with the best
   single. Missing subsets leave those comparisons unavailable.
 * For the two matched samples, the reference, ranked trials and fresh
-  repeats also show cumulative savings from Diesis 1.1.0 and the
-  further reduction needed to tie hypothetical first place. Each
+  repeats separate measured prefix savings from the estimated full
+  savings against Diesis 1.2.0 and the gap to hypothetical first. Each
   `projection` in `result.json` comes from the verified instruction
   count, including when using archived measurements. Other samples
   show these comparisons as unavailable. The local reference still
@@ -934,6 +995,28 @@ marked `changed` may still contain only comments or unused code.
 Unrecognized directives, added or deleted files and other build inputs
 are marked `unknown`. This is a line-based hint. It cannot parse C#
 strings or comments, and it never excludes a patch from recovery.
+
+### Find individual edits in conflicting patches
+
+```sh
+python3 scripts/rescue-batch.py "$work/fragments" --source "$snapshot" \
+  --survey --legacy docs/experiment-log.csv "$archive" --patch earlier.diff
+```
+
+Use `--survey` to read a clean snapshot and index matching C# hunks in
+`survey.json`. The tool never applies or exports a partial patch.
+Each trial links the original patch digest and observations to fragment
+ids. Each distinct fragment records its file, current line, diff body
+and V5 hint. Search the fragment bodies for a mechanism and follow the
+ids back to all the trials that used it. Measurements in the observations
+belong to the original **whole** patch.
+
+The survey handles ordinary same-path unified diffs with LF-terminated
+lines and requires a unique full match of the old text including context.
+It ignores other files and formats. A match can still depend on missing
+edits or have different semantics in the current kernel. Review it,
+rebuild the intended change separately and measure both the short and
+long inputs against the same reference build.
 
 ## Explain instruction costs and model a change
 

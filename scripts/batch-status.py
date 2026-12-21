@@ -124,7 +124,7 @@ def display(report):
         if report["ready"]:
             line += f"  {r['saved_pct']:+8.4f}% saved  {r['fuel_saved']:+10,} fuel saved"
             if p := r["projection"]:
-                line += f"  {p['saved_vs_110_pct']:+.3f}% vs 1.1.0  {p['cut_to_first_pct']:.3f}% to first"
+                line += "  " + meter["comparison"](p)
             if r["opposite_sign"]:
                 line += "  [fuel and instructions disagree]"
         print(line, "[cached]" if r["reused"] else "", r["label"])

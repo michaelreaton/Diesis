@@ -97,7 +97,7 @@ def display(rows):
             if "increment" in trial:
                 line += f"  step {trial['increment']:+,}  net {trial['net']:+,}"
             if p := trial["projection"]:
-                line += f"  {p['saved_vs_110_pct']:.3f}% vs 1.1.0  {p['cut_to_first_pct']:.3f}% to first"
+                line += "  " + status["meter"]["comparison"](p)
             print(line, "[cached]" if trial["reused"] else "")
             if "by_cost" in trial:
                 costs = trial["by_cost"]

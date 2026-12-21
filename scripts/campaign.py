@@ -151,14 +151,7 @@ def rank(rows, groups, ref):
 
 
 def comparison(row):
-    p = row.get("projection")
-    if not p:
-        return "1.1.0 and first unavailable for this sample"
-    return (f'{p["saved_vs_110_pct"]:+.3f}% saved vs 1.1.0 · '
-            f'{p["estimated_mathlib"]/1e9:.2f}B projected · '
-            f'{p["cut_to_first_pct"]:.3f}% left to cut for first'
-            + (f' · #{p["rank_current"]} Dec 20 / #{p["rank_combined"]} with absent December entries'
-               if "rank_combined" in p else ""))
+    return meter["comparison"](row.get("projection"))
 
 
 def invoke(script, args, folder):

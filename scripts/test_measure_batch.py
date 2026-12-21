@@ -26,6 +26,41 @@ VERDICT   accepted: every declaration was checked
 
 
 class MeterTests(unittest.TestCase):
+    def test_both_published_scores_are_reproduced_on_each_prefix(self):
+        samples = [
+            ("3ecc466b27e2b18099b0aa843a0f99409475f4a71c8d1bf184c413adfd4e67a2",
+             9_204_421_800, 5_017_538_283),
+            ("133fc2c8aaf7f201b59a81a637eb634a6b897b5888011ea0de7dcf9fff83842f",
+             48_557_201_527, 27_115_936_629),
+        ]
+        for digest, old, new in samples:
+            def project(count):
+                return meter["standings"](dict(input=digest, lean="4.38.0-rc1"), "valgrind-3.26.0", count)
+
+            with self.subTest(digest=digest):
+                self.assertEqual(project(old)["estimated_mathlib"], 509_053_013_031)
+                self.assertEqual(project(old)["rank_dec21"], 8)
+                result = project(new)
+                self.assertEqual(result["estimated_mathlib"], 324_008_579_481)
+                self.assertEqual(result["rank_dec21"], 3)
+                self.assertEqual(result["release_sample"], new)
+                self.assertEqual(result["release_mathlib"], 324_008_579_481)
+                self.assertEqual(result["saved_vs_120_pct"], 0)
+                self.assertEqual(result["estimated_saved_vs_120_pct"], 0)
+                self.assertIn("+0.000% on prefix vs 1.2.0", meter["comparison"](result))
+                self.assertGreater(project(new - 1)["estimated_saved_vs_120_pct"], 0)
+                self.assertAlmostEqual(result["estimated_saved_vs_110_pct"], 36.35072, places=5)
+                self.assertAlmostEqual(result["cut_to_first_pct"], 22.90566, places=5)
+                self.assertAlmostEqual(result["saved_vs_110_pct"], 100 * (1 - new / old))
+                self.assertFalse(result["extrapolated"])
+                self.assertIn("extrapolated", meter["comparison"](project(new - 1)))
+                self.assertTrue(project(new - 1)["extrapolated"])
+                threshold = result["first_max_sample"]
+                self.assertEqual(project(threshold)["rank_combined"], 1)
+                self.assertEqual(project(threshold + 1)["rank_combined"], 2)
+                self.assertTrue(project(old + 1)["extrapolated"])
+                self.assertLess(project(new - 1)["estimated_mathlib"], result["estimated_mathlib"])
+
     def test_snapshot_ranks_and_exact_instruction_targets(self):
         sample = dict(input="133fc2c8aaf7f201b59a81a637eb634a6b897b5888011ea0de7dcf9fff83842f",
                       lean="4.38.0-rc1")
@@ -36,13 +71,13 @@ class MeterTests(unittest.TestCase):
         release = project(48_557_201_527)
         self.assertEqual((release["rank_current"], release["rank_combined"]), (5, 10))
         candidate = project(30_496_249_362)
-        self.assertEqual((candidate["rank_current"], candidate["rank_combined"]), (2, 6))
-        self.assertEqual(candidate["next_combined"], "alien")
-        self.assertEqual(candidate["next_max_sample"], 29_850_019_663)
-        self.assertEqual(project(candidate["next_max_sample"])["rank_combined"], 5)
-        self.assertEqual(project(candidate["next_max_sample"] + 1)["rank_combined"], 6)
+        self.assertEqual((candidate["rank_current"], candidate["rank_combined"]), (3, 7))
+        self.assertEqual(candidate["next_combined"], "nano-lean")
+        self.assertEqual(candidate["next_max_sample"], 27_878_866_344)
+        self.assertEqual(project(candidate["next_max_sample"])["rank_combined"], 6)
+        self.assertEqual(project(candidate["next_max_sample"] + 1)["rank_combined"], 7)
         first = candidate["first_max_sample"]
-        self.assertEqual(first, 23_827_014_102)
+        self.assertEqual(first, 18_516_425_464)
         self.assertEqual(project(first + 1)["rank_current"], 2)
         self.assertEqual(project(first)["rank_combined"], 1)
         self.assertIsNone(project(first)["next_combined"])
@@ -54,11 +89,12 @@ class MeterTests(unittest.TestCase):
         sample = dict(input="133fc2c8aaf7f201b59a81a637eb634a6b897b5888011ea0de7dcf9fff83842f",
                       lean="4.38.0-rc1")
         result = project(sample, version, 32_000_923_747)
-        self.assertEqual(result["estimated_mathlib"], 335_484_050_582)
+        self.assertEqual(result["estimated_mathlib"], 366_167_457_628)
         self.assertAlmostEqual(result["saved_vs_110_pct"], 34.09644, places=5)
-        self.assertAlmostEqual(result["cut_to_first_pct"], 25.54, places=2)
+        self.assertAlmostEqual(result["cut_to_first_pct"], 31.78196, places=5)
         self.assertEqual(project(sample, version, 48_557_201_527)["saved_vs_110_pct"], 0)
-        self.assertEqual(project(sample, version, 20_000_000_000)["cut_to_first_pct"], 0)
+        self.assertGreater(project(sample, version, 20_000_000_000)["cut_to_first_pct"], 0)
+        self.assertEqual(project(sample, version, 18_000_000_000)["cut_to_first_pct"], 0)
         self.assertIsNone(project(sample, "other", 1))
         self.assertIsNone(project(dict(sample, input="other"), version, 1))
         self.assertIsNone(project(dict(sample, lean="4.36.0"), version, 1))

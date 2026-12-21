@@ -10,15 +10,24 @@ header=
 IFS= read -r -n 4096 header < "$file" || true
 legacy='"format"[[:space:]]*:[[:space:]]*\{[[:space:]]*"version"[[:space:]]*:[[:space:]]*"3\.1\.0"'
 profile=4.38.0-rc1
-if [[ $header =~ $legacy ]]; then profile=4.36.0; fi
-status=0
-if [[ ${DIESIS_ARENA_LATENCY:-0} == 1 ]]; then
-    # NativeAOT removes cold JIT work. Keep an explicit worker budget
-    # from the caller, including zero. Never retry a different binary.
-    export DIESIS_FORK_RUN_TERMS=${DIESIS_FORK_RUN_TERMS-262144}
-    "$bin/$profile/diesis" --arena-export "$file" --jobs 8 || status=$?
-else
-    dotnet "$bin/$profile/diesis.dll" --arena-export "$file" --jobs 8 || status=$?
-fi
+if [[ $header == *3.1.0* && $header =~ $legacy ]]; then profile=4.36.0; fi
+case ${DIESIS_ARENA_LATENCY:-0} in
+    1)
+        # Explicit latency mode also changes the worker budget.
+        export DIESIS_FORK_RUN_TERMS=${DIESIS_FORK_RUN_TERMS-262144}
+        set -- "$bin/$profile/diesis"
+        ;;
+    auto)
+        if "$bin/arena-small" "$file"; then
+            set -- "$bin/$profile/native/diesis"
+        else
+            set -- dotnet "$bin/$profile/diesis.dll"
+        fi
+        ;;
+    *) set -- dotnet "$bin/$profile/diesis.dll" ;;
+esac
+# Only one checker runs, including on failure.
+"$@" --arena-export "$file" --jobs 8 && exit 0
+status=$?
 if [[ $status == 75 ]]; then exit 2; fi
 exit "$status"

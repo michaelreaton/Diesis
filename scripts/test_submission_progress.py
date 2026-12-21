@@ -23,6 +23,18 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(next(compare([old, TRIAL], tracker["HISTORICAL"]))[-2], -50)
         self.assertEqual(next(compare([BASE, TRIAL, old]))[-2], -50)
 
+    def test_bundled_release_series_and_legacy_campaigns(self):
+        import csv
+        self.assertEqual(tracker["RELEASE"][1], "nuget-1.2.0")
+        for name, key in [("arena-progress.csv", "RELEASE"), ("release-progress.csv", "PREVIOUS"),
+                          ("submission-progress.csv", "HISTORICAL")]:
+            with (tracker["DOCS"] / name).open() as stream:
+                rows = list(compare(csv.DictReader(stream), tracker[key]))
+                self.assertTrue(rows)
+            if key == "RELEASE":
+                mathlib = next(r for r in rows if r[1] == "mathlib" and r[7] == "retired_instructions")
+                self.assertEqual(mathlib[8:10], (324_008_579_481, 509_053_013_031))
+
     def test_summary_never_merges_two_builds_with_the_same_short_revision(self):
         other = dict(TRIAL, revision="b" * 8 + "c" * 32, cpu_s="90")
         _, first, second = tracker["summary"](compare([BASE, TRIAL, other]))
