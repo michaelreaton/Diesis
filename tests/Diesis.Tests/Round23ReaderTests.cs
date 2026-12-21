@@ -340,25 +340,34 @@ public sealed class Round23ReaderTests
     }
 
     [Fact]
-    public void NameTable_inline_slab_copy_boundaries_and_invalid_id_guard()
+    public void NameTable_utf8_boundaries_and_invalid_id_guard()
     {
         var names = new NameTable();
+        NameId InternUtf8(byte[] bytes)
+        {
+#if DIESIS_V5
+            return names.StrUtf8(NameId.Anonymous, bytes);
+#else
+            return names.Str(NameId.Anonymous, Encoding.UTF8.GetString(bytes));
+#endif
+        }
+
         int[] lengths = [0, 1, 2, 3, 4, 5, 7, 8, 9, 12, 15, 16, 17, 24, 32, 64];
         foreach (int len in lengths)
         {
             string s = len == 0 ? "" : new string((char)('a' + (len % 26)), len);
             byte[] utf8 = Encoding.UTF8.GetBytes(s);
-            NameId idUtf8 = names.StrUtf8(NameId.Anonymous, utf8);
+            NameId idUtf8 = InternUtf8(utf8);
             NameId idStr = names.Str(NameId.Anonymous, s);
             Assert.Equal(idStr, idUtf8);
             Assert.Equal(s, names.Format(idUtf8));
         }
 
-        // Non-ASCII UTF-8 bytes at 3, 8, 16, 17 byte lengths.
+        // Non-ASCII UTF-8 bytes at 2, 8, 16, 17 byte lengths.
         foreach (string u in new[] { "α", "αβγδ", "αβγδεζηθ", "αβγδεζηθ!" })
         {
             byte[] utf8 = Encoding.UTF8.GetBytes(u);
-            NameId id = names.StrUtf8(NameId.Anonymous, utf8);
+            NameId id = InternUtf8(utf8);
             Assert.Equal(names.Str(NameId.Anonymous, u), id);
             Assert.Equal(u, names.Format(id));
         }
