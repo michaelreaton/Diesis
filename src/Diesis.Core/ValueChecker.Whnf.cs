@@ -25,6 +25,70 @@ internal sealed partial class ValueChecker
             ? ClosedScratchSwitchSteps
             : NestedScratchSwitchSteps << Math.Min((_scratchDepth - 1) * 2, 8);
 
+#if DIESIS_V5
+    // Fused cheap WhnfCore + DeltaTarget: performs one Nodes lookup and one
+    // FindConstant lookup instead of calling ReduceCoreValue then DeltaTarget.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint WhnfCoreCheapAndDelta(uint val, out ConstantInfo? delta)
+    {
+        ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
+        ref ValNode node = ref Unsafe.Add(ref nodesRef, (nuint)val);
+        ValKind k = node.Kind;
+        if (k == ValKind.NeuApp)
+        {
+            uint known = node.Memo.WhnfCorePlus1;
+            if (known != 0)
+            {
+                uint r = known - 1;
+                delta = DeltaTarget(r);
+                return r;
+            }
+            ref readonly ValNode head = ref Unsafe.Add(ref nodesRef, (nuint)node.A);
+            if (head.Kind == ValKind.NeuConst)
+            {
+                ConstantInfo? info = FindConstant(new NameId((int)head.A));
+                if (info is null || info.Kind is not (ConstantKind.Recursor or ConstantKind.Quot))
+                {
+                    if (!_absentRead) node.Memo.WhnfCorePlus1 = val + 1;
+                    delta = info is not null && info.IsDeltaCandidate
+                        && Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.LevelListLen), (nint)head.B) == info.LevelParams.Length
+                        ? info : null;
+                    return val;
+                }
+                uint r = ReduceCoreLoop(val, cheapProj: true, info);
+                delta = DeltaTarget(r);
+                return r;
+            }
+            if (head.Kind != ValKind.NeuProj)
+            {
+                if (!_absentRead) node.Memo.WhnfCorePlus1 = val + 1;
+                delta = null;
+                return val;
+            }
+            uint rp = ReduceCoreLoop(val, cheapProj: true, null);
+            delta = DeltaTarget(rp);
+            return rp;
+        }
+        if (k == ValKind.NeuConst)
+        {
+            ConstantInfo? info = FindConstant(new NameId((int)node.A));
+            delta = info is not null && info.IsDeltaCandidate
+                && Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.LevelListLen), (nint)node.B) == info.LevelParams.Length
+                ? info : null;
+            return val;
+        }
+        if (k == ValKind.NeuProj)
+        {
+            uint known = node.Memo.WhnfCorePlus1;
+            uint r = known != 0 ? known - 1 : ReduceCoreLoop(val, cheapProj: true, null);
+            delta = DeltaTarget(r);
+            return r;
+        }
+        delta = null;
+        return val;
+    }
+#endif
+
     // Evaluation has already contracted beta and let redexes. Only
     // applications and projections have a rule in TryWhnfCoreStep.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1367,10 +1431,20 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
     // Return a copy so nested reductions can safely evict this slot. Scratch
     // syntax expires on rollback and must never enter the persistent table.
+    // The hit path is a load and compare in the caller. Decoding stays out
+    // of line, so callers do not save registers for it on every lookup.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ProjectionCode ProjectionFor(ExprId root, int supplied)
     {
         ref ProjectionCode slot = ref _projections[root.Value & (uint)(_projections.Length - 1)];
         if (slot.Key == root.Value + 1) return slot;
+        return ProjectionMiss(root, supplied);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ProjectionCode ProjectionMiss(ExprId root, int supplied)
+    {
+        ref ProjectionCode slot = ref _projections[root.Value & (uint)(_projections.Length - 1)];
         ProjectionCode code = DecodeProjection(root, supplied);
         if (root.Value < (uint)_a.ScratchStart)
         {
@@ -1408,39 +1482,114 @@ internal sealed partial class ValueChecker
         ref int restStart, ref int rest, out uint fieldVal, out bool usedWhnf)
     {
         usedWhnf = false;
-        ref readonly ValNode tn = ref _store.Nodes[target];
+        ref ValNode nodesBase = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
+        ref readonly ValNode tn = ref Unsafe.Add(ref nodesBase, (nuint)target);
         ValKind tk = tn.Kind;
-        if (tk is not (ValKind.NeuConst or ValKind.NeuApp or ValKind.NeuProj or ValKind.LitRef))
+        ConstantInfo? knownDelta = null;
+        if (tk == ValKind.NeuApp)
+        {
+            ref readonly ValNode hn = ref Unsafe.Add(ref nodesBase, (nuint)tn.A);
+            if (hn.Kind == ValKind.NeuConst)
+            {
+                NameId headName = new((int)hn.A);
+                ConstantInfo? headInfo = FindConstant(headName);
+                if (headInfo is null) { fieldVal = 0; return false; }
+                ConstantKind ck = headInfo.Kind;
+                if (ck == ConstantKind.Constructor)
+                {
+                    ConstructorMeta? meta = _owner.FindConstructor(headName);
+                    if (meta is not null && meta.InductiveName == structure
+                        && tn.C == meta.NumParams + meta.NumFields && field < meta.NumFields
+                        && FindConstant(meta.InductiveName) is not null)
+                    {
+                        fieldVal = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.SpinePool), (int)tn.B + (int)(meta.NumParams + field));
+                        return true;
+                    }
+                    fieldVal = 0;
+                    return false;
+                }
+                if (ck is ConstantKind.Inductive or ConstantKind.Axiom or ConstantKind.Opaque)
+                {
+                    fieldVal = 0;
+                    return false;
+                }
+                if (!allowDef) { fieldVal = 0; return false; }
+                if (headInfo.IsDeltaCandidate
+                    && Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.LevelListLen), (nint)hn.B) == headInfo.LevelParams.Length)
+                    knownDelta = headInfo;
+            }
+            else if (hn.Kind == ValKind.NeuLocal)
+            {
+                fieldVal = 0;
+                return false;
+            }
+            else if (!allowDef)
+            {
+                fieldVal = 0;
+                return false;
+            }
+        }
+        else if (tk == ValKind.NeuConst)
+        {
+            NameId headName = new((int)tn.A);
+            ConstantInfo? headInfo = FindConstant(headName);
+            if (headInfo is null) { fieldVal = 0; return false; }
+            ConstantKind ck = headInfo.Kind;
+            if (ck is ConstantKind.Constructor or ConstantKind.Inductive or ConstantKind.Axiom or ConstantKind.Opaque)
+            {
+                fieldVal = 0;
+                return false;
+            }
+            if (!allowDef) { fieldVal = 0; return false; }
+            if (headInfo.IsDeltaCandidate
+                && Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.LevelListLen), (nint)tn.B) == headInfo.LevelParams.Length)
+                knownDelta = headInfo;
+        }
+        else if (tk == ValKind.LitRef)
+        {
+            if (TryConstructorField(target, structure, field, out fieldVal))
+                return true;
+            if (!allowDef) return false;
+        }
+        else if (tk == ValKind.NeuProj)
+        {
+            if (!allowDef) { fieldVal = 0; return false; }
+        }
+        else
         {
             fieldVal = 0;
             return false;
         }
-        if (tk == ValKind.NeuApp && _store.Nodes[tn.A].Kind == ValKind.NeuLocal)
-        {
-            fieldVal = 0;
-            return false;
-        }
-        if (TryConstructorField(target, structure, field, out fieldVal))
-            return true;
-        if (!allowDef) return false;
 
-        uint tw = _store.Nodes[target].Memo.WhnfPlus1;
+        uint tw = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Nodes), (nuint)target).Memo.WhnfPlus1;
         if (tw != 0)
         {
             if (tw - 1 != target && TryConstructorField(tw - 1, structure, field, out fieldVal))
                 return true;
             // Already reduced to WHNF and not a matching constructor.
+            fieldVal = 0;
             return false;
         }
 
-        if (TryProjectDefinition(target, structure, field, out fieldVal, restStart, rest, allowWhnf, out int consumedRest, out bool defUsedWhnf, out bool stuckRecProj))
-        {
-            restStart += consumedRest;
-            rest -= consumedRest;
-            if (defUsedWhnf) usedWhnf = true;
+        uint td = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Nodes), (nuint)target).Memo.DeltaOrDomain;
+        if (td >= 2 && TryConstructorField(td - 2, structure, field, out fieldVal))
             return true;
+
+        if (knownDelta is not null)
+        {
+            if (TryProjectDefinitionWithInfo(target, knownDelta, structure, field, out fieldVal, restStart, rest, allowWhnf, out int consumedRest, out bool defUsedWhnf, out bool stuckRecProj))
+            {
+                restStart += consumedRest;
+                rest -= consumedRest;
+                if (defUsedWhnf) usedWhnf = true;
+                return true;
+            }
+            if (stuckRecProj && !_absentRead)
+            {
+                fieldVal = 0;
+                return false;
+            }
         }
-        if (stuckRecProj && !_absentRead) return false;
 
         if (allowWhnf)
         {
@@ -1451,6 +1600,7 @@ internal sealed partial class ValueChecker
                 return true;
             }
         }
+        fieldVal = 0;
         return false;
     }
 
@@ -1626,26 +1776,43 @@ internal sealed partial class ValueChecker
         consumedRest = 0;
         usedWhnf = false;
         stuckRecProj = false;
-#else
-    private bool TryProjectDefinition(uint target, NameId structure, uint field, out uint result)
-    {
-        result = 0;
-#endif
         ref readonly ValNode app = ref _store.Nodes[target];
-#if DIESIS_V5
         bool isApp = app.Kind == ValKind.NeuApp;
         if ((!isApp && app.Kind != ValKind.NeuConst) || (app.Meta & ValNode.ProjectedBit) != 0
             || app.Memo.WhnfPlus1 != 0 || app.Memo.DeltaOrDomain != 0)
             return false;
+        ConstantInfo? info = DeltaTarget(target);
+        if (info is null) return false;
+        return TryProjectDefinitionWithInfo(target, info, structure, field, out result, restStart, restLen, fuseFull, out consumedRest, out usedWhnf, out stuckRecProj);
+    }
+
+    private bool TryProjectDefinitionWithInfo(
+        uint target, ConstantInfo info, NameId structure, uint field, out uint result,
+        int restStart, int restLen, bool fuseFull,
+        out int consumedRest, out bool usedWhnf, out bool stuckRecProj)
+    {
+        result = 0;
+        consumedRest = 0;
+        usedWhnf = false;
+        stuckRecProj = false;
+        ref readonly ValNode app = ref _store.Nodes[target];
+        bool isApp = app.Kind == ValKind.NeuApp;
+        if ((app.Meta & ValNode.ProjectedBit) != 0
+            || app.Memo.WhnfPlus1 != 0 || app.Memo.DeltaOrDomain != 0)
+            return false;
         uint arity = isApp ? app.C : 0u;
 #else
+    private bool TryProjectDefinition(uint target, NameId structure, uint field, out uint result)
+    {
+        result = 0;
+        ref readonly ValNode app = ref _store.Nodes[target];
         if (app.Kind != ValKind.NeuApp || (app.Meta & ValNode.ProjectedBit) != 0
             || _store.Memos[target].WhnfPlus1 != 0 || _store.Memos[target].DeltaOrDomain != 0)
             return false;
         uint arity = app.C;
-#endif
         ConstantInfo? info = DeltaTarget(target);
         if (info is null) return false;
+#endif
 #if DIESIS_V5
         DefProjEntry entry = DefProjFor(info);
         if (entry.Rec is { } recCode)
@@ -1909,28 +2076,9 @@ internal sealed partial class ValueChecker
         {
             ctorName = new NameId((int)n.A);
         }
-        else if (n.Kind == ValKind.LitRef && TryExpandStrLit(val, out uint asStr))
+        else if (n.Kind == ValKind.LitRef)
         {
-            val = Whnf(asStr);
-            nodesBase = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
-            n = ref Unsafe.Add(ref nodesBase, (nint)val);
-            if (n.Kind == ValKind.NeuApp)
-            {
-                ref readonly ValNode hn = ref Unsafe.Add(ref nodesBase, (nint)n.A);
-                if (hn.Kind != ValKind.NeuConst) { fieldVal = 0; return false; }
-                ctorName = new NameId((int)hn.A);
-                spineStart = (int)n.B;
-                spineLen = (int)n.C;
-            }
-            else if (n.Kind == ValKind.NeuConst)
-            {
-                ctorName = new NameId((int)n.A);
-            }
-            else
-            {
-                fieldVal = 0;
-                return false;
-            }
+            return TryStringLiteralField(val, structName, fieldIdx, out fieldVal);
         }
         else
         {
@@ -1948,6 +2096,26 @@ internal sealed partial class ValueChecker
 
         fieldVal = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.SpinePool), spineStart + (int)(meta.NumParams + fieldIdx));
         return true;
+    }
+
+    // A string literal reaches a constructor only through its expansion.
+    // Out of line, so ordinary field reads carry no reduction in their frame.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryStringLiteralField(uint val, NameId structName, uint fieldIdx, out uint fieldVal)
+    {
+        if (!TryExpandStrLit(val, out uint asStr))
+        {
+            fieldVal = 0;
+            return false;
+        }
+        uint reduced = Whnf(asStr);
+        ref readonly ValNode n = ref _store.Nodes[reduced];
+        if (n.Kind is not (ValKind.NeuApp or ValKind.NeuConst))
+        {
+            fieldVal = 0;
+            return false;
+        }
+        return TryConstructorField(reduced, structName, fieldIdx, out fieldVal);
     }
 
     // ---- iota (recursor) reduction ---------------------------------------
@@ -2782,6 +2950,42 @@ internal sealed partial class ValueChecker
         throw new InvalidOperationException("Not an accelerated Nat operation.");
     }
 
+#if DIESIS_V5
+    // One bit per low six bits of each admitted operation name. A clear bit
+    // rules a name out, a set bit still needs the exact comparison below.
+    // The mask belongs to the NatOps record it was built from.
+    private NatOps? _natMaskOwner;
+    private ulong _natMask;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool IsAcceleratedNatOp(NameId op)
+    {
+        NatOps? nat = _nat;
+        if (nat is null || op.IsAnonymous) return false;
+        if (!ReferenceEquals(_natMaskOwner, nat)) RefreshNatMask(nat);
+        return ((_natMask >> (op.Value & 63)) & 1) != 0 && IsAcceleratedNatOpExact(nat, op);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void RefreshNatMask(NatOps nat)
+    {
+        ulong mask = 0;
+        foreach (NameId name in (ReadOnlySpan<NameId>)[nat.Add, nat.Sub, nat.Mul, nat.Div, nat.Mod, nat.Pow, nat.Gcd,
+            nat.Beq, nat.Ble, nat.Land, nat.Lor, nat.Xor, nat.ShiftLeft, nat.ShiftRight])
+        {
+            if (!name.IsAnonymous) mask |= 1UL << (name.Value & 63);
+        }
+        _natMask = mask;
+        _natMaskOwner = nat;
+    }
+
+    private static bool IsAcceleratedNatOpExact(NatOps nat, NameId op)
+        => op == nat.Add || op == nat.Sub || op == nat.Mul || op == nat.Div
+         || op == nat.Mod || op == nat.Pow || op == nat.Gcd
+         || op == nat.Beq || op == nat.Ble
+         || op == nat.Land || op == nat.Lor || op == nat.Xor
+         || op == nat.ShiftLeft || op == nat.ShiftRight;
+#else
     private bool IsAcceleratedNatOp(NameId op)
         => _nat is not null && !op.IsAnonymous
         && (op == _nat.Add || op == _nat.Sub || op == _nat.Mul || op == _nat.Div
@@ -2789,6 +2993,7 @@ internal sealed partial class ValueChecker
          || op == _nat.Beq || op == _nat.Ble
          || op == _nat.Land || op == _nat.Lor || op == _nat.Xor
          || op == _nat.ShiftLeft || op == _nat.ShiftRight);
+#endif
 
     private BigInteger SizedNat(BigInteger value)
     {

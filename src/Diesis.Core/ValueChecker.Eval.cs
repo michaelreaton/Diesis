@@ -972,6 +972,18 @@ internal sealed partial class ValueChecker
         return SubstituteList(srcListId, subId);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint EvalNonZeroList(uint srcListId, uint subId)
+    {
+        if (subId == ValueStore.EmptySub)
+            return _store.TryGetIdentLevelList(srcListId, out uint identCached)
+                ? identCached
+                : RegisterList(srcListId);
+        return _store.TryGetLevelListSubst(subId, srcListId, out uint cached)
+            ? cached
+            : SubstituteList(srcListId, subId);
+    }
+
     private uint RegisterList(uint srcListId)
     {
         ReadOnlySpan<LevelId> src = _a.LevelList((int)srcListId);
@@ -1248,7 +1260,7 @@ internal sealed partial class ValueChecker
             // An expression can read the same locals at different depths.
             // The lookup below still checks the length for hits within a call.
             slot = (int)(expr.Value & RevMemoMask);
-            ref RevMemoSlot ms = ref _revMemo[slot];
+            ref RevMemoSlot ms = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revMemo), slot);
             if (ms.Epoch == revEpoch && ms.Len == rLen)
             {
                 if (ms.ExprId == expr.Value) return ms.Val;
@@ -1284,34 +1296,42 @@ internal sealed partial class ValueChecker
 #if !DIESIS_V5
                 int slot = unchecked((int)(((expr.Value * 0x9E3779B1u) ^ (rLen * 0x85EBCA77u)) & RevMemoMask));
 #endif
-                ref RevMemoSlot ms = ref _revMemo[slot];
-#if !DIESIS_V5
-                if (ms.Epoch == revEpoch && ms.Len == rLen)
-                {
-                    if (ms.ExprId == expr.Value) return ms.Val;
-                    return Eval(expr, MaterializeRevEnv(revEnv, expr), subId);
-                }
-#endif
-
 #if DIESIS_V5
+                ref RevMemoSlot ms = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revMemo), slot);
                 // Keep the ordinary per-call collision fallback of the probe. For
-                // small exact supports we can also reuse a previous call's
-                // result by comparing every register read by this subtree.
-                // This is evaluation only and does not verify the arguments.
-                uint first = 0, last = 0, sub = uint.MaxValue;
+                // small exact supports (up to 3 inline variables, or up to 2 overflow)
+                // we can also reuse a previous call's result by comparing every
+                // register read by this subtree.
+                uint first = 0, mid = 0, last = 0, sub = uint.MaxValue;
                 if (node.LooseBVars <= rLen && _scratchDepth == 0)
                 {
                     bool smallSupport = false;
+                    ref uint revBase = ref MemoryMarshal.GetReference(revEnv);
                     if ((node.Flags & ExprTraits.InlineSupportOverflow) == 0)
                     {
                         uint mask = (uint)node.Flags >> 4;
                         if (mask != 0)
                         {
-                            uint rem = mask & (mask - 1);
-                            if ((rem & (rem - 1)) == 0)
+                            uint rem1 = mask & (mask - 1);
+                            uint rem2 = rem1 & (rem1 - 1);
+                            if ((rem2 & (rem2 - 1)) == 0)
                             {
-                                last = revEnv[revEnv.Length - (int)node.LooseBVars];
-                                first = rem == 0 ? last : revEnv[revEnv.Length - 1 - BitOperations.TrailingZeroCount(mask)];
+                                last = Unsafe.Add(ref revBase, (int)(rLen - node.LooseBVars));
+                                if (rem1 == 0)
+                                {
+                                    first = last;
+                                    mid = last;
+                                }
+                                else if (rem2 == 0)
+                                {
+                                    first = Unsafe.Add(ref revBase, (int)rLen - 1 - BitOperations.TrailingZeroCount(mask));
+                                    mid = last;
+                                }
+                                else
+                                {
+                                    first = Unsafe.Add(ref revBase, (int)rLen - 1 - BitOperations.TrailingZeroCount(mask));
+                                    mid = Unsafe.Add(ref revBase, (int)rLen - 1 - BitOperations.TrailingZeroCount(rem1));
+                                }
                                 smallSupport = true;
                             }
                         }
@@ -1321,17 +1341,18 @@ internal sealed partial class ValueChecker
                         uint ovCode = ((uint)node.Flags >> 5) & 31u;
                         if (ovCode < ExprArena.OverflowCaptureMany)
                         {
-                            last = revEnv[revEnv.Length - (int)node.LooseBVars];
+                            last = Unsafe.Add(ref revBase, (int)(rLen - node.LooseBVars));
                             first = ovCode == ExprArena.OverflowCaptureSingle
                                 ? last
-                                : revEnv[revEnv.Length - 1 - (int)ovCode];
+                                : Unsafe.Add(ref revBase, (int)rLen - 1 - (int)ovCode);
+                            mid = last;
                             smallSupport = true;
                         }
                     }
                     if (smallSupport)
                     {
                         sub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-                        if (ms.ExprId == expr.Value && ms.Sub == sub && ms.First == first && ms.Last == last
+                        if (ms.ExprId == expr.Value && ms.Sub == sub && ms.First == first && ms.Mid == mid && ms.Last == last
                             && ms.Epoch > _revFloor)
                         {
                             ms.Epoch = revEpoch;
@@ -1339,6 +1360,13 @@ internal sealed partial class ValueChecker
                             return ms.Val;
                         }
                     }
+                }
+#else
+                ref RevMemoSlot ms = ref _revMemo[slot];
+                if (ms.Epoch == revEpoch && ms.Len == rLen)
+                {
+                    if (ms.ExprId == expr.Value) return ms.Val;
+                    return Eval(expr, MaterializeRevEnv(revEnv, expr), subId);
                 }
 #endif
                 ExprId fnExpr = new ExprId(node.A);
@@ -1375,17 +1403,24 @@ internal sealed partial class ValueChecker
 #endif
                 }
 
+#if DIESIS_V5
+                ms = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revMemo), slot);
+                ms.Epoch = revEpoch;
+                ms.ExprId = expr.Value;
+                ms.Len = rLen;
+                ms.Val = res;
+                // Scratch ids, loose references and wider supports are valid
+                // only within this call. Invalidate any earlier reusable key.
+                ms.First = first;
+                ms.Mid = mid;
+                ms.Last = last;
+                ms.Sub = sub;
+#else
                 ms = ref _revMemo[slot];
                 ms.Epoch = revEpoch;
                 ms.ExprId = expr.Value;
                 ms.Len = rLen;
                 ms.Val = res;
-#if DIESIS_V5
-                // Scratch ids, loose references and wider supports are valid
-                // only within this call. Invalidate any earlier reusable key.
-                ms.First = first;
-                ms.Last = last;
-                ms.Sub = sub;
 #endif
                 return res;
             }
@@ -1796,11 +1831,15 @@ internal sealed partial class ValueChecker
         {
             if (effSub == ValueStore.EmptySub)
             {
-                closure = _store.ExactClosureFor(expr, envId);
-                if (closure == 0)
+                ref ValueStore.ExactClosure slot = ref _store.ExactClosureSlot(expr, envId);
+                if (slot.Expr == expr.Value && slot.Env == envId && slot.Epoch == _store.Epoch)
+                {
+                    closure = slot.Closure;
+                }
+                else
                 {
                     closure = DemandNode(expr, in node, envId, effSub, create: true);
-                    _store.RememberExactClosure(expr, envId, closure);
+                    slot = new ValueStore.ExactClosure { Expr = expr.Value, Env = envId, Epoch = _store.Epoch, Closure = closure };
                 }
             }
             else closure = DemandNode(expr, in node, envId, effSub, create: true);
@@ -2024,19 +2063,34 @@ internal sealed partial class ValueChecker
     // keeping the memo epoch and traversal charges of each source.
     private interface IArguments
     {
-        uint Read(ValueChecker checker, uint raw, uint sub);
+        uint Read(ValueChecker checker, uint raw, uint sub, ref Node loadedBase, uint loadedLen);
         uint Large(ValueChecker checker, ExprId expr, ExprId fn, uint sub);
-        void VisitHead(ValueChecker checker);
+        void VisitHeadAndArgs(ValueChecker checker, int arity);
     }
 
     private readonly struct FrameArgs(uint env) : IArguments
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public uint Read(ValueChecker checker, uint raw, uint sub) => checker.Eval(new ExprId(raw), env, sub);
+        public uint Read(ValueChecker checker, uint raw, uint sub, ref Node loadedBase, uint loadedLen)
+        {
+            ref readonly Node an = ref (raw < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)raw) : ref checker._a[new ExprId(raw)]);
+            ExprKind tag = an.Tag;
+            if (tag == ExprKind.BVar) return checker._store.EnvLookup(env, an.A);
+            if (tag == ExprKind.App) return checker.EvalApp(new ExprId(raw), in an, env, sub);
+            if (tag == ExprKind.Const) return checker.EvalConst(new ExprId(raw), in an, sub);
+            if (tag is ExprKind.Proj or ExprKind.ForallE or ExprKind.LetE)
+                return checker.EvalCompound(new ExprId(raw), in an, env, sub);
+            return checker.EvalLeaf(new ExprId(raw), in an, env, sub);
+        }
         public uint Large(ValueChecker checker, ExprId expr, ExprId fn, uint sub)
             => checker.EvalAppMulti(expr, fn, env, sub);
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void VisitHead(ValueChecker checker) => checker.CountTraverse();
+        public void VisitHeadAndArgs(ValueChecker checker, int arity)
+        {
+            checker._traverseSteps += arity + 1;
+            if (checker._traverseSteps > checker._maxTraverseSteps)
+                checker.ThrowTraverseCeiling();
+        }
     }
 
     private readonly ref struct RegisterArgs(ReadOnlySpan<uint> registers, uint epoch) : IArguments
@@ -2044,16 +2098,30 @@ internal sealed partial class ValueChecker
         private readonly ReadOnlySpan<uint> _registers = registers;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public uint Read(ValueChecker checker, uint raw, uint sub)
-            => checker.EvalRev(new ExprId(raw), _registers, sub, epoch);
+        public uint Read(ValueChecker checker, uint raw, uint sub, ref Node loadedBase, uint loadedLen)
+        {
+            ref readonly Node an = ref (raw < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)raw) : ref checker._a[new ExprId(raw)]);
+            if (an.Tag == ExprKind.BVar)
+            {
+                if (an.A >= (uint)_registers.Length) return LooseArgument(an.A);
+                return Unsafe.Add(ref MemoryMarshal.GetReference(_registers), _registers.Length - 1 - (int)an.A);
+            }
+            if (an.Tag == ExprKind.Const)
+            {
+                checker.CountTraverse();
+                return checker.EvalConst(new ExprId(raw), in an, sub);
+            }
+            return checker.EvalRevCompound(new ExprId(raw), in an, _registers, sub, epoch);
+        }
         public uint Large(ValueChecker checker, ExprId expr, ExprId fn, uint sub)
             => checker.EvalRevAppMulti(expr, fn, _registers, sub, epoch);
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void VisitHead(ValueChecker checker)
+        public void VisitHeadAndArgs(ValueChecker checker, int arity)
         {
-            // EvalRev charges a constant once itself and once for Eval.
-            checker.CountTraverse();
-            checker.CountTraverse();
+            // EvalRev charges a constant head twice plus one step per argument.
+            checker._traverseSteps += arity + 2;
+            if (checker._traverseSteps > checker._maxTraverseSteps)
+                checker.ThrowTraverseCeiling();
         }
     }
 #else
@@ -2069,131 +2137,130 @@ internal sealed partial class ValueChecker
     private uint EvalNeutral<T>(ExprId expr, in Node node, ExprId head, in Node headNode, T source, uint sub)
         where T : struct, IArguments, allows ref struct
     {
-        uint fn;
-        if (node.A == node.C)
-        {
-            source.VisitHead(this);
-            fn = EvalConst(head, in headNode, sub);
-            return _store.InternApp1(fn, source.Read(this, node.B, sub), headClosed: true);
-        }
         Node[] loaded = _a.LoadedNodes;
         uint loadedLen = (uint)loaded.Length;
         ref Node loadedBase = ref MemoryMarshal.GetArrayDataReference(loaded);
+        uint fn;
+        if (node.A == node.C)
+        {
+            source.VisitHeadAndArgs(this, 1);
+            fn = EvalConst(head, in headNode, sub);
+            return _store.InternApp1(fn, source.Read(this, node.B, sub, ref loadedBase, loadedLen), headClosed: true);
+        }
         ref readonly Node prev = ref (node.A < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)node.A) : ref _a[new ExprId(node.A)]);
         if (prev.A == node.C)
         {
-            source.VisitHead(this);
+            source.VisitHeadAndArgs(this, 2);
             fn = EvalConst(head, in headNode, sub);
-            return _store.InternApp2(fn, source.Read(this, prev.B, sub), source.Read(this, node.B, sub), headClosed: true);
+            return _store.InternApp2(fn,
+                source.Read(this, prev.B, sub, ref loadedBase, loadedLen),
+                source.Read(this, node.B, sub, ref loadedBase, loadedLen), headClosed: true);
         }
         ref readonly Node before = ref (prev.A < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)prev.A) : ref _a[new ExprId(prev.A)]);
         if (before.A == node.C)
-            return EvalNeutral3(in node, in prev, in before, head, in headNode, source, sub);
+            return EvalNeutral3(in node, in prev, in before, head, in headNode, source, sub, ref loadedBase, loadedLen);
         ref readonly Node fourth = ref (before.A < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)before.A) : ref _a[new ExprId(before.A)]);
         if (fourth.A == node.C)
-            return EvalNeutral4(in node, in prev, in before, in fourth, head, in headNode, source, sub);
-        return EvalNeutralSpine8(expr, in node, in prev, in before, in fourth, head, in headNode, source, sub);
+            return EvalNeutral4(in node, in prev, in before, in fourth, head, in headNode, source, sub, ref loadedBase, loadedLen);
+        return EvalNeutralSpine8(expr, in node, in prev, in before, in fourth, head, in headNode, source, sub, ref loadedBase, loadedLen);
     }
 
     // Three and four arguments stay in registers with no stack buffer or cookie.
-    private uint EvalNeutral3<T>(in Node node, in Node prev, in Node before, ExprId head, in Node headNode, T source, uint sub)
+    private uint EvalNeutral3<T>(in Node node, in Node prev, in Node before, ExprId head, in Node headNode, T source, uint sub, ref Node loadedBase, uint loadedLen)
         where T : struct, IArguments, allows ref struct
     {
         uint raw0 = before.B, raw1 = prev.B, raw2 = node.B;
-        source.VisitHead(this);
+        source.VisitHeadAndArgs(this, 3);
         uint fn = EvalConst(head, in headNode, sub);
-        uint a = source.Read(this, raw0, sub);
-        uint b = source.Read(this, raw1, sub);
-        uint c = source.Read(this, raw2, sub);
+        uint a = source.Read(this, raw0, sub, ref loadedBase, loadedLen);
+        uint b = source.Read(this, raw1, sub, ref loadedBase, loadedLen);
+        uint c = source.Read(this, raw2, sub, ref loadedBase, loadedLen);
         return _store.InternApp3(fn, a, b, c, headClosed: true);
     }
 
-    private uint EvalNeutral4<T>(in Node node, in Node prev, in Node before, in Node fourth, ExprId head, in Node headNode, T source, uint sub)
+    private uint EvalNeutral4<T>(in Node node, in Node prev, in Node before, in Node fourth, ExprId head, in Node headNode, T source, uint sub, ref Node loadedBase, uint loadedLen)
         where T : struct, IArguments, allows ref struct
     {
         uint raw0 = fourth.B, raw1 = before.B, raw2 = prev.B, raw3 = node.B;
-        source.VisitHead(this);
+        source.VisitHeadAndArgs(this, 4);
         uint fn = EvalConst(head, in headNode, sub);
-        uint a = source.Read(this, raw0, sub);
-        uint b = source.Read(this, raw1, sub);
-        uint c = source.Read(this, raw2, sub);
-        uint d = source.Read(this, raw3, sub);
+        uint a = source.Read(this, raw0, sub, ref loadedBase, loadedLen);
+        uint b = source.Read(this, raw1, sub, ref loadedBase, loadedLen);
+        uint c = source.Read(this, raw2, sub, ref loadedBase, loadedLen);
+        uint d = source.Read(this, raw3, sub, ref loadedBase, loadedLen);
         return _store.InternApp4(fn, a, b, c, d, headClosed: true);
     }
 
     // Five to eight arguments cover the bulk of wider typeclass spines in a
     // 32-byte frame rather than zeroing a 128-byte buffer.
-    private uint EvalNeutralSpine8<T>(ExprId expr, in Node node, in Node prev, in Node before, in Node fourth, ExprId head, in Node headNode, T source, uint sub)
+    private uint EvalNeutralSpine8<T>(ExprId expr, in Node node, in Node prev, in Node before, in Node fourth, ExprId head, in Node headNode, T source, uint sub, ref Node loadedBase, uint loadedLen)
         where T : struct, IArguments, allows ref struct
     {
-        Node[] loaded = _a.LoadedNodes;
-        uint loadedLen = (uint)loaded.Length;
-        ref Node loadedBase = ref MemoryMarshal.GetArrayDataReference(loaded);
         ref readonly Node fifth = ref (fourth.A < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)fourth.A) : ref _a[new ExprId(fourth.A)]);
         if (fifth.A == node.C)
         {
             uint raw0 = fifth.B, raw1 = fourth.B, raw2 = before.B, raw3 = prev.B, raw4 = node.B;
-            source.VisitHead(this);
+            source.VisitHeadAndArgs(this, 5);
             uint fn5 = EvalConst(head, in headNode, sub);
-            uint a0 = source.Read(this, raw0, sub);
-            uint a1 = source.Read(this, raw1, sub);
-            uint a2 = source.Read(this, raw2, sub);
-            uint a3 = source.Read(this, raw3, sub);
-            uint a4 = source.Read(this, raw4, sub);
+            uint a0 = source.Read(this, raw0, sub, ref loadedBase, loadedLen);
+            uint a1 = source.Read(this, raw1, sub, ref loadedBase, loadedLen);
+            uint a2 = source.Read(this, raw2, sub, ref loadedBase, loadedLen);
+            uint a3 = source.Read(this, raw3, sub, ref loadedBase, loadedLen);
+            uint a4 = source.Read(this, raw4, sub, ref loadedBase, loadedLen);
             return _store.InternApp5(fn5, a0, a1, a2, a3, a4, headClosed: true);
         }
         ref readonly Node sixth = ref (fifth.A < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)fifth.A) : ref _a[new ExprId(fifth.A)]);
         if (sixth.A == node.C)
         {
             uint raw0 = sixth.B, raw1 = fifth.B, raw2 = fourth.B, raw3 = before.B, raw4 = prev.B, raw5 = node.B;
-            source.VisitHead(this);
+            source.VisitHeadAndArgs(this, 6);
             uint fn6 = EvalConst(head, in headNode, sub);
-            uint a0 = source.Read(this, raw0, sub);
-            uint a1 = source.Read(this, raw1, sub);
-            uint a2 = source.Read(this, raw2, sub);
-            uint a3 = source.Read(this, raw3, sub);
-            uint a4 = source.Read(this, raw4, sub);
-            uint a5 = source.Read(this, raw5, sub);
+            uint a0 = source.Read(this, raw0, sub, ref loadedBase, loadedLen);
+            uint a1 = source.Read(this, raw1, sub, ref loadedBase, loadedLen);
+            uint a2 = source.Read(this, raw2, sub, ref loadedBase, loadedLen);
+            uint a3 = source.Read(this, raw3, sub, ref loadedBase, loadedLen);
+            uint a4 = source.Read(this, raw4, sub, ref loadedBase, loadedLen);
+            uint a5 = source.Read(this, raw5, sub, ref loadedBase, loadedLen);
             return _store.InternApp6(fn6, a0, a1, a2, a3, a4, a5, headClosed: true);
         }
         ref readonly Node seventh = ref (sixth.A < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)sixth.A) : ref _a[new ExprId(sixth.A)]);
         if (seventh.A == node.C)
         {
             uint raw0 = seventh.B, raw1 = sixth.B, raw2 = fifth.B, raw3 = fourth.B, raw4 = before.B, raw5 = prev.B, raw6 = node.B;
-            source.VisitHead(this);
+            source.VisitHeadAndArgs(this, 7);
             uint fn7 = EvalConst(head, in headNode, sub);
-            uint a0 = source.Read(this, raw0, sub);
-            uint a1 = source.Read(this, raw1, sub);
-            uint a2 = source.Read(this, raw2, sub);
-            uint a3 = source.Read(this, raw3, sub);
-            uint a4 = source.Read(this, raw4, sub);
-            uint a5 = source.Read(this, raw5, sub);
-            uint a6 = source.Read(this, raw6, sub);
+            uint a0 = source.Read(this, raw0, sub, ref loadedBase, loadedLen);
+            uint a1 = source.Read(this, raw1, sub, ref loadedBase, loadedLen);
+            uint a2 = source.Read(this, raw2, sub, ref loadedBase, loadedLen);
+            uint a3 = source.Read(this, raw3, sub, ref loadedBase, loadedLen);
+            uint a4 = source.Read(this, raw4, sub, ref loadedBase, loadedLen);
+            uint a5 = source.Read(this, raw5, sub, ref loadedBase, loadedLen);
+            uint a6 = source.Read(this, raw6, sub, ref loadedBase, loadedLen);
             return _store.InternApp7(fn7, a0, a1, a2, a3, a4, a5, a6, headClosed: true);
         }
         ref readonly Node eighth = ref (seventh.A < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)seventh.A) : ref _a[new ExprId(seventh.A)]);
         if (eighth.A == node.C)
         {
             uint raw0 = eighth.B, raw1 = seventh.B, raw2 = sixth.B, raw3 = fifth.B, raw4 = fourth.B, raw5 = before.B, raw6 = prev.B, raw7 = node.B;
-            source.VisitHead(this);
+            source.VisitHeadAndArgs(this, 8);
             uint fn8 = EvalConst(head, in headNode, sub);
-            uint a0 = source.Read(this, raw0, sub);
-            uint a1 = source.Read(this, raw1, sub);
-            uint a2 = source.Read(this, raw2, sub);
-            uint a3 = source.Read(this, raw3, sub);
-            uint a4 = source.Read(this, raw4, sub);
-            uint a5 = source.Read(this, raw5, sub);
-            uint a6 = source.Read(this, raw6, sub);
-            uint a7 = source.Read(this, raw7, sub);
+            uint a0 = source.Read(this, raw0, sub, ref loadedBase, loadedLen);
+            uint a1 = source.Read(this, raw1, sub, ref loadedBase, loadedLen);
+            uint a2 = source.Read(this, raw2, sub, ref loadedBase, loadedLen);
+            uint a3 = source.Read(this, raw3, sub, ref loadedBase, loadedLen);
+            uint a4 = source.Read(this, raw4, sub, ref loadedBase, loadedLen);
+            uint a5 = source.Read(this, raw5, sub, ref loadedBase, loadedLen);
+            uint a6 = source.Read(this, raw6, sub, ref loadedBase, loadedLen);
+            uint a7 = source.Read(this, raw7, sub, ref loadedBase, loadedLen);
             return _store.InternApp8(fn8, a0, a1, a2, a3, a4, a5, a6, a7, headClosed: true);
         }
-        return EvalNeutralSpine(expr, in node, in prev, head, in headNode, source, sub);
+        return EvalNeutralSpine(expr, in node, in prev, head, in headNode, source, sub, ref loadedBase, loadedLen);
     }
 
     // Nine to thirty-two arguments. Its own frame keeps the 128-byte stack
     // buffer off the shorter paths.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint EvalNeutralSpine<T>(ExprId expr, in Node node, in Node prev, ExprId head, in Node headNode, T source, uint sub)
+    private uint EvalNeutralSpine<T>(ExprId expr, in Node node, in Node prev, ExprId head, in Node headNode, T source, uint sub, ref Node loadedBase, uint loadedLen)
         where T : struct, IArguments, allows ref struct
     {
         uint fn;
@@ -2203,20 +2270,21 @@ internal sealed partial class ValueChecker
         int first = args.Length;
         Unsafe.Add(ref argBase, --first) = node.B;
         Unsafe.Add(ref argBase, --first) = prev.B;
-        ref readonly Node current = ref _a[new ExprId(prev.A)];
+        ref readonly Node current = ref (prev.A < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)prev.A) : ref _a[new ExprId(prev.A)]);
         while (true)
         {
             if (first == 0) return source.Large(this, expr, new ExprId(node.A), sub);
             Unsafe.Add(ref argBase, --first) = current.B;
             if (current.A == node.C) break;
-            current = ref _a[new ExprId(current.A)];
+            current = ref (current.A < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)current.A) : ref _a[new ExprId(current.A)]);
         }
-        source.VisitHead(this);
+        int arity = args.Length - first;
+        source.VisitHeadAndArgs(this, arity);
         fn = EvalConst(head, in headNode, sub);
-        var key = new ValueStore.SpineHash(fn, args.Length - first);
+        var key = new ValueStore.SpineHash(fn, arity);
         for (int i = first; i < args.Length; i++)
         {
-            uint value = source.Read(this, Unsafe.Add(ref argBase, i), sub);
+            uint value = source.Read(this, Unsafe.Add(ref argBase, i), sub, ref loadedBase, loadedLen);
             Unsafe.Add(ref argBase, i) = value;
             key.Add(value);
         }

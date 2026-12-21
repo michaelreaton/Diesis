@@ -235,7 +235,7 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
         // An exact key for reusing a result outside its original call.
         // A substitution id is an array index, so uint.MaxValue is free.
-        public uint First, Last, Sub;
+        public uint First, Mid, Last, Sub;
 #endif
     }
 
@@ -306,6 +306,10 @@ internal sealed partial class ValueChecker
         _owner = newOwner;
         _a = newArena;
         _lv = newLevels;
+#if DIESIS_V5
+        _shapeLoaded = [];
+        NextShapeEpoch();
+#endif
     }
 
     /// <summary>Forces a fresh session on the next declaration (e.g. after withdrawal or inductive admission).</summary>
@@ -409,6 +413,7 @@ internal sealed partial class ValueChecker
         if (_revFloor == uint.MaxValue) Array.Clear(_revMemo);
         _revFloor = _revEpoch;
         Array.Clear(_shifted);
+        NextShapeEpoch();
         ClearClosedPrefixes();
         ClearRuleShapes();
 #endif
@@ -827,7 +832,8 @@ internal sealed partial class ValueChecker
         int order, int visibleBelow, uint builtinsMask, NatOps? nat, StringOps? str, NameId natName, NameId stringName)
     {
 #if DIESIS_V5
-        _stackFloor = nuint.MaxValue;
+        ClaimStack();
+        SyncShapeLoaded();
 #endif
         long withdrawals = _env.Withdrawals;
         if (withdrawals != _lastWithdrawals)
@@ -941,11 +947,28 @@ internal sealed partial class ValueChecker
         if (here < _stackFloor) CheckStack(here);
     }
 
-    // Each entry into the checker resets the watermark. On a descending
-    // stack, a successful probe covers the same depth or a shallower one.
+    // On a descending stack, a successful probe covers the same depth or a
+    // shallower one, for as long as the thread that made it runs the checker.
     // Keep the marker and runtime call in one fixed frame, independent
     // of caller locals, dynamic stack allocations and tier changes.
     private nuint _stackFloor = nuint.MaxValue;
+
+    // The thread whose stack the watermark measured. Holding the thread
+    // object keeps its identity from being reused by a later thread.
+    private System.Threading.Thread? _stackThread;
+
+    // Each entry into the checker confirms the thread. Another thread, or
+    // the first entry, starts again from an unmeasured stack.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ClaimStack()
+    {
+        System.Threading.Thread current = System.Threading.Thread.CurrentThread;
+        if (!ReferenceEquals(current, _stackThread))
+        {
+            _stackThread = current;
+            _stackFloor = nuint.MaxValue;
+        }
+    }
 
     internal long StackChecksWithRuntime { get; private set; }
 
@@ -1391,26 +1414,54 @@ internal sealed partial class ValueChecker
         return VisibleProofMask(c);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ulong VisibleProofMask(ConstantInfo c)
     {
-        NameId name = c.Name;
-#endif
-        int raw = name.Value;
-#if DIESIS_V5
+        int raw = c.Name.Value;
         uint slotIdx = (uint)raw & EnvConstCacheMask;
-#else
-        uint slotIdx = ValueStore.Mix((uint)raw) & EnvConstCacheMask;
-#endif
         ref ProofArgMaskSlot s = ref _proofArgMaskSlots[slotIdx];
         if (s.Epoch == _envCacheEpoch && s.NameRaw == raw)
             return s.Mask;
+        return VisibleProofMaskSlow(c, raw, slotIdx);
+    }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ulong VisibleProofMaskSlow(ConstantInfo c, int raw, uint slotIdx)
+    {
         ulong mask = _owner.ProofArgumentMask(c.Type);
+        ref ProofArgMaskSlot s = ref _proofArgMaskSlots[slotIdx];
         s.Epoch = _envCacheEpoch;
         s.NameRaw = raw;
         s.Mask = mask;
         return mask;
     }
+#else
+        int raw = name.Value;
+        uint slotIdx = ValueStore.Mix((uint)raw) & EnvConstCacheMask;
+        ref ProofArgMaskSlot s = ref _proofArgMaskSlots[slotIdx];
+        if (s.Epoch == _envCacheEpoch && s.NameRaw == raw)
+            return s.Mask;
+#if DIESIS_V5
+        return VisibleProofMaskMiss(c, raw, slotIdx);
+    }
+
+    // Nearly every request hits the slot above. Compute a miss in a frame of
+    // its own, so the hit saves and restores no callee-saved registers.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ulong VisibleProofMaskMiss(ConstantInfo c, int raw, uint slotIdx)
+    {
+        ulong mask = _owner.ProofArgumentMask(c.Type);
+        ref ProofArgMaskSlot s = ref _proofArgMaskSlots[slotIdx];
+#else
+
+        ulong mask = _owner.ProofArgumentMask(c.Type);
+#endif
+        s.Epoch = _envCacheEpoch;
+        s.NameRaw = raw;
+        s.Mask = mask;
+        return mask;
+    }
+#endif
 
     /// <summary>
     /// Conservative syntactic check: returns true only when <paramref name="valId"/> is
@@ -1518,19 +1569,29 @@ internal sealed partial class ValueChecker
         return _a.Kind(retHead) == ExprKind.Const && InductiveFamilyIsType(_a.ConstName(retHead), retArgs);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool ConstAppStaticallyNotProof(NameId name, in ValNode app)
     {
         ConstantInfo? c = FindConstant(name);
-        if (c is null) return false;
-        ref readonly NotProofSlot s = ref LookupNotProofSlot(c);
+        return c is not null && ConstAppStaticallyNotProofWithInfo(c, in app);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool ConstAppStaticallyNotProofWithInfo(ConstantInfo c, in ValNode app)
+    {
+        int raw = c.Name.Value;
+        ref readonly NotProofSlot s = ref _notProofSlots[(uint)raw & EnvConstCacheMask];
+        if (s.Epoch != _envCacheEpoch || s.NameRaw != raw)
+            s = ref LookupNotProofSlot(c);
         int argCount = (int)app.C;
         if (s.MaxArity >= 0) return argCount <= s.MaxArity;
         int retIdx = s.ReturnArgIndex;
         if (retIdx >= 0 && retIdx < argCount && argCount <= s.Binders)
-            return TypeValIsStaticallyNotProp(_store.SpinePool[app.B + (uint)retIdx]);
+            return TypeValIsStaticallyNotProp(Unsafe.Add(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_store.SpinePool), (nint)(app.B + (uint)retIdx)));
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private ref readonly NotProofSlot LookupNotProofSlot(ConstantInfo c)
     {
         int raw = c.Name.Value;
@@ -1538,8 +1599,16 @@ internal sealed partial class ValueChecker
         ref NotProofSlot s = ref _notProofSlots[slotIdx];
         if (s.Epoch == _envCacheEpoch && s.NameRaw == raw)
             return ref s;
+        return ref FillNotProofSlot(c, raw, slotIdx);
+    }
 
+    // Nearly every lookup hits. Fill a miss in a frame of its own, so a hit
+    // saves no registers and clears none of the locals the analysis needs.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ref readonly NotProofSlot FillNotProofSlot(ConstantInfo c, int raw, uint slotIdx)
+    {
         bool notProof = ComputeConstStaticallyNotProof(c, out int maxArity, out short retArg, out short binders);
+        ref NotProofSlot s = ref _notProofSlots[slotIdx];
         s.Epoch = _envCacheEpoch;
         s.NameRaw = raw;
         s.MaxArity = notProof ? maxArity : -1;
@@ -1604,10 +1673,15 @@ internal sealed partial class ValueChecker
         return VisibleNotProof(c, argCount);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool VisibleNotProof(ConstantInfo c, int argCount)
     {
-        ref readonly NotProofSlot s = ref LookupNotProofSlot(c);
-        return s.MaxArity >= 0 && argCount <= s.MaxArity;
+        int raw = c.Name.Value;
+        ref readonly NotProofSlot s = ref _notProofSlots[(uint)raw & EnvConstCacheMask];
+        if (s.Epoch == _envCacheEpoch && s.NameRaw == raw)
+            return s.MaxArity >= 0 && argCount <= s.MaxArity;
+        ref readonly NotProofSlot computed = ref LookupNotProofSlot(c);
+        return computed.MaxArity >= 0 && argCount <= computed.MaxArity;
     }
 
     private bool ComputeConstStaticallyNotProof(ConstantInfo c, out int maxArity, out short returnArgIndex, out short totalBinders)

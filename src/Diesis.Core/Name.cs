@@ -167,6 +167,16 @@ public sealed class NameTable
         CheckId(prefix);
         return InternUtf8(prefix, utf8);
     }
+
+    /// <summary>
+    /// Fast path for callers (e.g. ExportReader) whose <paramref name="prefix"/> was already
+    /// produced by this <see cref="NameTable"/> and therefore guaranteed in <c>0.._entryCount-1</c>.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal NameId StrUtf8Unchecked(NameId prefix, ReadOnlySpan<byte> utf8) => InternUtf8(prefix, utf8);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal NameId NumUnchecked(NameId prefix, long n) => InternNum(prefix, n);
 #endif
 
     /// <summary>Appends a numeric component: <c>prefix.n</c>.</summary>
@@ -304,22 +314,41 @@ public sealed class NameTable
         int[] slots = _slots;
         uint mask = _slotMask;
         Entry[] entries = _entries;
-        int bucket = Bucket(hash, mask, slots.Length);
-        while (true)
+        ref int slotsBase = ref MemoryMarshal.GetArrayDataReference(slots);
+        ref Entry entriesBase = ref MemoryMarshal.GetArrayDataReference(entries);
+        int bucket;
+        if (mask != 0u)
         {
-            int id = slots[bucket];
-            if (id == 0) break;
-            ref readonly Entry e = ref entries[id];
-            if (e.Hash == hash && e.StrLen == -1 && e.Prefix == prefix && e.Data == num)
-                return new NameId(id);
-            if (++bucket == slots.Length) bucket = 0;
+            bucket = (int)(hash & mask);
+            while (true)
+            {
+                int id = Unsafe.Add(ref slotsBase, (nint)(uint)bucket);
+                if (id == 0) break;
+                ref readonly Entry e = ref Unsafe.Add(ref entriesBase, (nint)(uint)id);
+                if (e.Hash == hash && e.StrLen == -1 && e.Prefix == prefix && e.Data == num)
+                    return new NameId(id);
+                bucket = (int)(((uint)bucket + 1u) & mask);
+            }
+        }
+        else
+        {
+            bucket = Bucket(hash, mask, slots.Length);
+            while (true)
+            {
+                int id = slots[bucket];
+                if (id == 0) break;
+                ref readonly Entry e = ref entries[id];
+                if (e.Hash == hash && e.StrLen == -1 && e.Prefix == prefix && e.Data == num)
+                    return new NameId(id);
+                if (++bucket == slots.Length) bucket = 0;
+            }
         }
 
         int fresh = _entryCount;
         if (fresh == entries.Length) entries = GrowEntries();
-        entries[fresh] = new Entry(prefix, hash, -1, num);
+        Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(entries), (nint)(uint)fresh) = new Entry(prefix, hash, -1, num);
         _entryCount = fresh + 1;
-        slots[bucket] = fresh;
+        Unsafe.Add(ref slotsBase, (nint)(uint)bucket) = fresh;
         if (fresh >= (slots.Length >> 1) && slots.Length < Array.MaxLength)
             GrowIndex();
         return new NameId(fresh);
@@ -336,24 +365,44 @@ public sealed class NameTable
         int[] slots = _slots;
         uint mask = _slotMask;
         Entry[] entries = _entries;
-        int bucket = Bucket(hash, mask, slots.Length);
-        while (true)
+        ref int slotsBase = ref MemoryMarshal.GetArrayDataReference(slots);
+        ref Entry entriesBase = ref MemoryMarshal.GetArrayDataReference(entries);
+        int bucket;
+        if (mask != 0u)
         {
-            int id = slots[bucket];
-            if (id == 0) break;
-            ref readonly Entry e = ref entries[id];
-            if (e.Hash == hash && e.StrLen == len && e.Prefix == prefix
-                && SlabSpan(e.Data, len).SequenceEqual(utf8))
-                return new NameId(id);
-            if (++bucket == slots.Length) bucket = 0;
+            bucket = (int)(hash & mask);
+            while (true)
+            {
+                int id = Unsafe.Add(ref slotsBase, (nint)(uint)bucket);
+                if (id == 0) break;
+                ref readonly Entry e = ref Unsafe.Add(ref entriesBase, (nint)(uint)id);
+                if (e.Hash == hash && e.StrLen == len && e.Prefix == prefix
+                    && SlabSpan(e.Data, len).SequenceEqual(utf8))
+                    return new NameId(id);
+                bucket = (int)(((uint)bucket + 1u) & mask);
+            }
+        }
+        else
+        {
+            bucket = Bucket(hash, mask, slots.Length);
+            while (true)
+            {
+                int id = slots[bucket];
+                if (id == 0) break;
+                ref readonly Entry e = ref entries[id];
+                if (e.Hash == hash && e.StrLen == len && e.Prefix == prefix
+                    && SlabSpan(e.Data, len).SequenceEqual(utf8))
+                    return new NameId(id);
+                if (++bucket == slots.Length) bucket = 0;
+            }
         }
 
         long offset = AppendSlab(utf8);
         int fresh = _entryCount;
         if (fresh == entries.Length) entries = GrowEntries();
-        entries[fresh] = new Entry(prefix, hash, len, offset);
+        Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(entries), (nint)(uint)fresh) = new Entry(prefix, hash, len, offset);
         _entryCount = fresh + 1;
-        slots[bucket] = fresh;
+        Unsafe.Add(ref slotsBase, (nint)(uint)bucket) = fresh;
         if (fresh >= (slots.Length >> 1) && slots.Length < Array.MaxLength)
             GrowIndex();
         return new NameId(fresh);
@@ -458,19 +507,36 @@ public sealed class NameTable
         uint hash = seed;
         int len = bytes.Length;
         int i = 0;
-        while (i + 8 <= len)
+        ref byte src = ref MemoryMarshal.GetReference(bytes);
+        if (BitConverter.IsLittleEndian)
         {
-            hash = BitOperations.Crc32C(hash, BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(i, 8)));
-            i += 8;
+            while (i + 8 <= len)
+            {
+                hash = BitOperations.Crc32C(hash, Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, i)));
+                i += 8;
+            }
+            if (i + 4 <= len)
+            {
+                hash = BitOperations.Crc32C(hash, Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref src, i)));
+                i += 4;
+            }
         }
-        if (i + 4 <= len)
+        else
         {
-            hash = BitOperations.Crc32C(hash, BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(i, 4)));
-            i += 4;
+            while (i + 8 <= len)
+            {
+                hash = BitOperations.Crc32C(hash, BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(i, 8)));
+                i += 8;
+            }
+            if (i + 4 <= len)
+            {
+                hash = BitOperations.Crc32C(hash, BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(i, 4)));
+                i += 4;
+            }
         }
         ulong tail = 0;
         while (i < len)
-            tail = (tail << 8) | bytes[i++];
+            tail = (tail << 8) | Unsafe.Add(ref src, i++);
         return BitOperations.Crc32C(hash, tail | ((ulong)(uint)len << 24));
     }
 

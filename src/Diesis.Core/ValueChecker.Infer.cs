@@ -255,10 +255,10 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint VerifyOpenAppNoDemand(ExprId expr, in Node node, uint envId)
     {
-        int exact = _store.ExactClosureFor(expr, envId);
-        if (exact != 0)
+        ref ValueStore.ExactClosure slot = ref _store.ExactClosureSlot(expr, envId);
+        if (slot.Expr == expr.Value && slot.Env == envId && slot.Epoch == _store.Epoch)
         {
-            ref readonly ValueStore.Closure entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), exact);
+            ref readonly ValueStore.Closure entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), slot.Closure);
             if (entry.CheckedType != 0 && entry.MaxOrder < _visibleBelow
                 && UParamSetIsSubset(entry.Parameters, _currentUParamSetId))
             {
@@ -266,16 +266,18 @@ internal sealed partial class ValueChecker
                 return entry.CheckedType;
             }
         }
-        return VerifyOpenAppNoDemandResolve(expr, in node, envId);
+        return VerifyOpenAppNoDemandResolve(expr, in node, envId, ref slot);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint VerifyOpenAppNoDemandResolve(ExprId expr, in Node node, uint envId)
+    private uint VerifyOpenAppNoDemandResolve(ExprId expr, in Node node, uint envId, ref ValueStore.ExactClosure exactSlot)
     {
         int closure = DemandNode(expr, in node, envId, ValueStore.EmptySub, create: true);
-        _store.RememberExactClosure(expr, envId, closure);
+        exactSlot = new ValueStore.ExactClosure { Expr = expr.Value, Env = envId, Epoch = _store.Epoch, Closure = closure };
         ref readonly ValueStore.Closure entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), closure);
-        if (entry.CheckedType == 0 && (entry.Env & ValueStore.CaptureTag) != 0 && _scratchDepth == 0)
+        if (entry.Expr != expr.Value) _store.MarkCheckedOpen(expr);
+        else if (entry.CheckedType == 0 && (entry.Env & ValueStore.CaptureTag) != 0 && _scratchDepth == 0
+            && expr.Value >= (uint)_shapeLoaded.Length)
             ReuseRenamedApplication(expr, in node, closure, in entry);
         if (entry.CheckedType != 0 && entry.MaxOrder < _visibleBelow
             && UParamSetIsSubset(entry.Parameters, _currentUParamSetId))
@@ -306,9 +308,10 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint VerifyOpenAppDemand(ExprId expr, in Node node, uint envId, out int closure, out uint available)
     {
-        int exact = _store.ExactClosureFor(expr, envId);
-        if (exact != 0)
+        ref ValueStore.ExactClosure slot = ref _store.ExactClosureSlot(expr, envId);
+        if (slot.Expr == expr.Value && slot.Env == envId && slot.Epoch == _store.Epoch)
         {
+            int exact = slot.Closure;
             ref readonly ValueStore.Closure entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), exact);
             if (entry.CheckedType != 0 && entry.MaxOrder < _visibleBelow
                 && UParamSetIsSubset(entry.Parameters, _currentUParamSetId))
@@ -320,17 +323,19 @@ internal sealed partial class ValueChecker
                 return entry.CheckedType;
             }
         }
-        return VerifyOpenAppDemandResolve(expr, in node, envId, out closure, out available);
+        return VerifyOpenAppDemandResolve(expr, in node, envId, out closure, out available, ref slot);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint VerifyOpenAppDemandResolve(ExprId expr, in Node node, uint envId, out int closure, out uint available)
+    private uint VerifyOpenAppDemandResolve(ExprId expr, in Node node, uint envId, out int closure, out uint available, ref ValueStore.ExactClosure exactSlot)
     {
         available = ValueStore.DummyVal;
         closure = DemandNode(expr, in node, envId, ValueStore.EmptySub, create: true);
-        _store.RememberExactClosure(expr, envId, closure);
+        exactSlot = new ValueStore.ExactClosure { Expr = expr.Value, Env = envId, Epoch = _store.Epoch, Closure = closure };
         ref readonly ValueStore.Closure entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), closure);
-        if (entry.CheckedType == 0 && (entry.Env & ValueStore.CaptureTag) != 0 && _scratchDepth == 0)
+        if (entry.Expr != expr.Value) _store.MarkCheckedOpen(expr);
+        else if (entry.CheckedType == 0 && (entry.Env & ValueStore.CaptureTag) != 0 && _scratchDepth == 0
+            && expr.Value >= (uint)_shapeLoaded.Length)
             ReuseRenamedApplication(expr, in node, closure, in entry);
         if (entry.CheckedType != 0 && entry.MaxOrder < _visibleBelow
             && UParamSetIsSubset(entry.Parameters, _currentUParamSetId))
@@ -381,8 +386,10 @@ internal sealed partial class ValueChecker
 #endif
         ref readonly ValueStore.Closure entry = ref _store.Graph[closure];
 #if DIESIS_V5
-        if (entry.CheckedType == 0 && (entry.Env & ValueStore.CaptureTag) != 0
-            && node.Tag == ExprKind.App && subId == ValueStore.EmptySub && _scratchDepth == 0)
+        if (entry.Expr != expr.Value) _store.MarkCheckedOpen(expr);
+        else if (entry.CheckedType == 0 && (entry.Env & ValueStore.CaptureTag) != 0
+            && node.Tag == ExprKind.App && subId == ValueStore.EmptySub && _scratchDepth == 0
+            && expr.Value >= (uint)_shapeLoaded.Length)
             ReuseRenamedApplication(expr, in node, closure, in entry);
 #endif
         if (entry.CheckedType != 0 && entry.MaxOrder < _visibleBelow
@@ -561,38 +568,70 @@ internal sealed partial class ValueChecker
 
     private readonly ShiftedSlot[] _shifted = new ShiftedSlot[8192];
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void ReuseRenamedApplication(ExprId expr, in Node node, int closure, in ValueStore.Closure entry)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryArgSignature(ExprId argId, uint rootLoose, Node[] loaded, uint loadedLen, out uint argSig)
     {
-        ExprId argId = new(node.B);
-        ref readonly Node arg = ref _a[argId];
-        uint argSig;
+        ref Node loadedBase = ref MemoryMarshal.GetArrayDataReference(loaded);
+        ref readonly Node arg = ref (argId.Value < loadedLen
+            ? ref Unsafe.Add(ref loadedBase, (nint)argId.Value)
+            : ref _a[argId]);
         if (arg.LooseBVars == 0)
         {
             argSig = argId.Value;
+            return true;
         }
-        else if (arg.Tag == ExprKind.BVar)
+        if (arg.Tag == ExprKind.BVar)
         {
-            argSig = 0x8000_0000u | (arg.LooseBVars == node.LooseBVars ? 1u : 0u);
+            argSig = 0x8000_0000u | (arg.LooseBVars == rootLoose ? 1u : 0u);
+            return true;
         }
-        else if (arg.Tag == ExprKind.App)
+        if (arg.Tag == ExprKind.App)
         {
-            ref readonly Node argHead = ref _a[new ExprId(arg.C)];
-            argSig = 0x4000_0000u ^ (argHead.LooseBVars == 0 ? arg.C : (0x1000_0000u | (uint)argHead.Tag));
+            ref readonly Node argHead = ref (arg.C < loadedLen
+                ? ref Unsafe.Add(ref loadedBase, (nint)arg.C)
+                : ref _a[new ExprId(arg.C)]);
+            uint headPart = argHead.LooseBVars == 0 ? arg.C : (0x1000_0000u | (uint)argHead.Tag);
+            argSig = 0x4000_0000u ^ headPart ^ (arg.A == arg.C ? 0x0800_0000u : 0u);
+            return true;
         }
-        else if (arg.Tag == ExprKind.Proj)
+        if (arg.Tag == ExprKind.Proj)
         {
-            argSig = 0x2000_0000u ^ (arg.A * 0x9E3779B1u) ^ arg.B;
+            argSig = 0x2000_0000u ^ unchecked(arg.A * 0x9E3779B1u) ^ arg.B;
+            return true;
+        }
+        argSig = 0;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ReuseRenamedApplication(ExprId expr, in Node node, int closure, in ValueStore.Closure entry)
+    {
+        Node[] loaded = _a.LoadedNodes;
+        uint loadedLen = (uint)loaded.Length;
+        if (!TryArgSignature(new ExprId(node.B), node.LooseBVars, loaded, loadedLen, out uint argSig))
+            return;
+
+        uint sig;
+        if (node.A == node.C)
+        {
+            sig = System.Numerics.BitOperations.Crc32C(
+                System.Numerics.BitOperations.Crc32C(unchecked(node.C * 0x9E3779B1u), argSig), 1u);
         }
         else
         {
-            // SameApplication only accepts closed, BVar, App, or Proj arguments.
-            return;
+            ref readonly Node prevApp = ref (node.A < loadedLen
+                ? ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(loaded), (nint)node.A)
+                : ref _a[new ExprId(node.A)]);
+            if (!TryArgSignature(new ExprId(prevApp.B), node.LooseBVars, loaded, loadedLen, out uint arg2Sig))
+                return;
+            uint arityTag = prevApp.A == node.C ? 2u : 3u;
+            uint h = System.Numerics.BitOperations.Crc32C(unchecked(node.C * 0x9E3779B1u), argSig);
+            h = System.Numerics.BitOperations.Crc32C(h, arg2Sig);
+            sig = System.Numerics.BitOperations.Crc32C(h, arityTag);
         }
 
-        uint arity1Bit = node.A == node.C ? 1u : 0u;
-        uint sig = ValueStore.Mix((node.C * 0x9E3779B1u) ^ (argSig * 0x85EBCA77u) ^ arity1Bit);
-        uint hash = ValueStore.Mix(sig ^ (entry.Env * 0x9E3779B1u) ^ (entry.Sub * 0x85EBCA77u));
+        uint hash = System.Numerics.BitOperations.Crc32C(
+            System.Numerics.BitOperations.Crc32C(sig, entry.Env), entry.Sub);
         int idx0 = (int)(hash & (uint)(_shifted.Length - 2));
         ref ShiftedSlot slot0 = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shifted), idx0);
         ref ShiftedSlot slot1 = ref Unsafe.Add(ref slot0, 1);
@@ -716,12 +755,36 @@ internal sealed partial class ValueChecker
                         {
                             if ((argA.LooseBVars == high) != (argB.LooseBVars == oldHigh)) return false;
                         }
-                        else
+                        else if (argA.Tag == ExprKind.App)
                         {
-                            if ((argA.Tag != ExprKind.App && argA.Tag != ExprKind.Proj) || count >= 32) return false;
+                            if ((argA.A == argA.C) != (argB.A == argB.C)) return false;
+                            if (argA.C != argB.C)
+                            {
+                                ref readonly Node hcA = ref (argA.C < loadedLen
+                                    ? ref Unsafe.Add(ref loadedBase, (nint)argA.C)
+                                    : ref _a[new ExprId(argA.C)]);
+                                if (hcA.LooseBVars == 0) return false;
+                            }
+                            if (count >= 32) return false;
                             Unsafe.Add(ref pendBase, count++) = (argL, argR);
                         }
+                        else if (argA.Tag == ExprKind.Proj)
+                        {
+                            if (argA.A != argB.A || argA.B != argB.B || count >= 32) return false;
+                            Unsafe.Add(ref pendBase, count++) = (new ExprId(argA.C), new ExprId(argB.C));
+                        }
+                        else
+                        {
+                            return false;
+                        }
                     }
+                }
+                if (a.A == a.C && b.A == b.C && a.C == b.C)
+                {
+                    ref readonly Node hc = ref (a.C < loadedLen
+                        ? ref Unsafe.Add(ref loadedBase, (nint)a.C)
+                        : ref _a[new ExprId(a.C)]);
+                    if (hc.LooseBVars == 0) break;
                 }
                 left = new(a.A);
                 right = new(b.A);

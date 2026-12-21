@@ -1,4 +1,6 @@
 using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Diesis;
 
@@ -123,19 +125,24 @@ public sealed class TraversalMemo
         _usedOversized = 0;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetValue(ExprId node, int depth, out ExprId value)
     {
-        ulong key = Key(node, depth);
-        int i = Slot(key);
-        while (_stamps[i] == _stamp)
+        ulong key = ((ulong)(uint)depth << 32) | node.Value;
+        uint mask = (uint)_mask;
+        uint stamp = _stamp;
+        uint i = (uint)((key * 0x9E3779B97F4A7C15UL) >> 32) & mask;
+        ref uint stampsBase = ref MemoryMarshal.GetArrayDataReference(_stamps);
+        ref ulong keysBase = ref MemoryMarshal.GetArrayDataReference(_keys);
+        while (Unsafe.Add(ref stampsBase, (nint)i) == stamp)
         {
-            if (_keys[i] == key)
+            if (Unsafe.Add(ref keysBase, (nint)i) == key)
             {
-                value = new ExprId(_values[i]);
+                value = new ExprId(Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_values), (nint)i));
                 return true;
             }
 
-            i = (i + 1) & _mask;
+            i = (i + 1u) & mask;
         }
 
         value = default;
@@ -143,31 +150,35 @@ public sealed class TraversalMemo
     }
 
     /// <summary>Records a result, replacing any earlier one for the same key.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Set(ExprId node, int depth, ExprId value)
     {
         if ((_count + 1) * 2 > _keys.Length) Grow();
 
-        ulong key = Key(node, depth);
-        int i = Slot(key);
-        while (_stamps[i] == _stamp)
+        ulong key = ((ulong)(uint)depth << 32) | node.Value;
+        uint mask = (uint)_mask;
+        uint stamp = _stamp;
+        uint i = (uint)((key * 0x9E3779B97F4A7C15UL) >> 32) & mask;
+        ref uint stampsBase = ref MemoryMarshal.GetArrayDataReference(_stamps);
+        ref ulong keysBase = ref MemoryMarshal.GetArrayDataReference(_keys);
+        while (Unsafe.Add(ref stampsBase, (nint)i) == stamp)
         {
-            if (_keys[i] == key)
+            if (Unsafe.Add(ref keysBase, (nint)i) == key)
             {
-                _values[i] = value.Value;
+                Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_values), (nint)i) = value.Value;
                 return;
             }
 
-            i = (i + 1) & _mask;
+            i = (i + 1u) & mask;
         }
 
-        _stamps[i] = _stamp;
-        _keys[i] = key;
-        _values[i] = value.Value;
+        Unsafe.Add(ref stampsBase, (nint)i) = stamp;
+        Unsafe.Add(ref keysBase, (nint)i) = key;
+        Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_values), (nint)i) = value.Value;
         _count++;
     }
 
-    private static ulong Key(ExprId node, int depth) => ((ulong)(uint)depth << 32) | node.Value;
-
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int Slot(ulong key)
     {
         // A 64-bit multiplicative hash; the high bits are the well-mixed ones.
@@ -175,6 +186,7 @@ public sealed class TraversalMemo
         return (int)(h >> 32) & _mask;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private void Grow()
     {
         ulong[] keys = _keys;

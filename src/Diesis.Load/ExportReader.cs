@@ -1190,6 +1190,19 @@ public sealed class ExportReader
                         c2 = Unsafe.Add(ref bufBase, st.Pos + 2);
                         if (c2 == (byte)'a') continue;
                     }
+                    if (c2 == (byte)'c' && st.IdCount < st.BlockEnd)
+                    {
+                        ref byte cLine = ref Unsafe.Add(ref bufBase, st.Pos);
+                        int cUsed = ConsumeConstLine(
+                            ref cLine, st.IdCount, in st.TailExpected, in st.TailMask, st.IndexLength, ref st);
+                        if (cUsed > 0)
+                        {
+                            st.IdCount++;
+                            st.Pos += cUsed;
+                            goto carry;
+                        }
+                        if (cUsed == 0) break;
+                    }
                 }
                 else if (st.Contiguous is { } contig && st.BlockBase == (uint)contig.Length)
                 {
@@ -1531,7 +1544,8 @@ public sealed class ExportReader
             uint argLoose = argNode.LooseBVars;
             uint loose = fnLoose >= argLoose ? fnLoose : argLoose;
             uint head = fnNode.Tag == ExprKind.App ? fnNode.C : (uint)fn;
-            if ((combined & (ushort)ExprTraits.InlineSupportOverflow) != 0)
+            if ((combined & (ushort)ExprTraits.InlineSupportOverflow) != 0
+                && ((combined & 0x03E0) == 0x03E0 || (fnLoose != 0u && argLoose != 0u)))
             {
                 uint supBlockBase = st.SupBlockBase;
                 uint[]? curSupport = st.CurSupport;
@@ -1723,7 +1737,8 @@ public sealed class ExportReader
             uint argLoose = argNode.LooseBVars;
             uint loose = fnLoose >= argLoose ? fnLoose : argLoose;
             uint head = fnNode.Tag == ExprKind.App ? fnNode.C : (uint)fn;
-            if ((combined & (ushort)ExprTraits.InlineSupportOverflow) != 0)
+            if ((combined & (ushort)ExprTraits.InlineSupportOverflow) != 0
+                && ((combined & 0x03E0) == 0x03E0 || (fnLoose != 0u && argLoose != 0u)))
             {
                 uint supBlockBase = st.SupBlockBase;
                 uint[]? curSupport = st.CurSupport;
@@ -2689,10 +2704,9 @@ public sealed class ExportReader
         if (((Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref line, p)) ^ ConstUsSep) & ConstUsSepMask) != 0) return 0;
         ref ulong masksBase = ref MemoryMarshal.GetReference(DigitMasks);
         ulong wName = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref line, p - 8)) & Unsafe.Add(ref masksBase, n1 - 1);
-        uint nameIndex = (uint)LeanIndex2(wName, 0UL);
         ReadOnlySpan<NameId> denseNames = _nameTable.DenseSpan;
-        if (nameIndex >= (uint)denseNames.Length) return 0;
-        NameId nameId = Unsafe.Add(ref MemoryMarshal.GetReference(denseNames), (nint)nameIndex);
+        uint namesCount = (uint)denseNames.Length;
+        ref NameId namesBase = ref MemoryMarshal.GetReference(denseNames);
         p += 7;
 
         byte nextByte = Unsafe.Add(ref line, p);
@@ -2700,15 +2714,19 @@ public sealed class ExportReader
         {
             p++;
             if (!Avx.TestZ(Vector256.LoadUnsafe(ref line, (nuint)p) ^ tailExpected, tailMask)) return 0;
+            uint nameIndex0 = (uint)LeanIndex2(wName, 0UL);
+            if (nameIndex0 >= namesCount) return 0;
+            NameId nameId0 = Unsafe.Add(ref namesBase, (nint)nameIndex0);
             int used0 = (int)p + 9 + indexLength;
             if (idCount < st.BlockEnd)
             {
-                st.CurNodes[(uint)idCount - st.BlockBase] = new Node(ExprKind.Const, BinderInfo.Default, ExprTraits.None, 0, (uint)nameId.Value, 0, 0);
+                Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(st.CurNodes), (nint)((uint)idCount - st.BlockBase))
+                    = new Node(ExprKind.Const, BinderInfo.Default, ExprTraits.None, 0, (uint)nameId0.Value, 0, 0);
                 return used0;
             }
             _exprs.CommitBulk(idCount);
             FlushRun(idCount);
-            _exprs.AppendConstBulk(nameId, ReadOnlySpan<LevelId>.Empty);
+            _exprs.AppendConstBulk(nameId0, ReadOnlySpan<LevelId>.Empty);
             return -used0;
         }
 
@@ -2725,19 +2743,23 @@ public sealed class ExportReader
         {
             p++;
             if (!Avx.TestZ(Vector256.LoadUnsafe(ref line, (nuint)p) ^ tailExpected, tailMask)) return 0;
-            uint li0 = (uint)LeanIndex2(wL0, 0UL);
-            if (li0 >= levelsCount) return 0;
+            ulong nameAndL0 = LeanIndex2(wName, wL0);
+            uint nameIndex1 = (uint)nameAndL0;
+            uint li0 = (uint)(nameAndL0 >> 32);
+            if (nameIndex1 >= namesCount || li0 >= levelsCount) return 0;
+            NameId nameId1 = Unsafe.Add(ref namesBase, (nint)nameIndex1);
             LevelId lv0 = Unsafe.Add(ref levelsBase, (nint)li0);
             int used1 = (int)p + 9 + indexLength;
             if (idCount < st.BlockEnd)
             {
                 uint listId = _exprs.BulkConstLevels1(lv0, out ExprTraits flags);
-                st.CurNodes[(uint)idCount - st.BlockBase] = new Node(ExprKind.Const, BinderInfo.Default, flags, 0, (uint)nameId.Value, listId, 0);
+                Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(st.CurNodes), (nint)((uint)idCount - st.BlockBase))
+                    = new Node(ExprKind.Const, BinderInfo.Default, flags, 0, (uint)nameId1.Value, listId, 0);
                 return used1;
             }
             _exprs.CommitBulk(idCount);
             FlushRun(idCount);
-            _exprs.AppendConstBulk(nameId, new ReadOnlySpan<LevelId>(in lv0));
+            _exprs.AppendConstBulk(nameId1, new ReadOnlySpan<LevelId>(in lv0));
             return -used1;
         }
         if (delim0 != (byte)',') return 0;
@@ -2747,12 +2769,11 @@ public sealed class ExportReader
         if ((uint)(nl1 - 1) > 7u || (Unsafe.Add(ref line, p) == (byte)'0' && nl1 != 1)) return 0;
         p += nl1;
         ulong wL1 = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref line, p - 8)) & Unsafe.Add(ref masksBase, nl1 - 1);
-        ulong bothL = LeanIndex2(wL0, wL1);
-        uint idx0 = (uint)bothL;
-        uint idx1 = (uint)(bothL >> 32);
-        if (idx0 >= levelsCount || idx1 >= levelsCount) return 0;
-        LevelId firstLv = Unsafe.Add(ref levelsBase, (nint)idx0);
-        LevelId secondLv = Unsafe.Add(ref levelsBase, (nint)idx1);
+        IndexTriple tri = LeanIndex3(wName, wL0, wL1);
+        if (tri.A >= namesCount || tri.B >= levelsCount || tri.C >= levelsCount) return 0;
+        NameId nameId = Unsafe.Add(ref namesBase, (nint)tri.A);
+        LevelId firstLv = Unsafe.Add(ref levelsBase, (nint)tri.B);
+        LevelId secondLv = Unsafe.Add(ref levelsBase, (nint)tri.C);
 
         byte delim1 = Unsafe.Add(ref line, p);
         if (delim1 == (byte)']')
@@ -2763,7 +2784,8 @@ public sealed class ExportReader
             if (idCount < st.BlockEnd)
             {
                 uint listId = _exprs.BulkConstLevels2(firstLv, secondLv, out ExprTraits flags);
-                st.CurNodes[(uint)idCount - st.BlockBase] = new Node(ExprKind.Const, BinderInfo.Default, flags, 0, (uint)nameId.Value, listId, 0);
+                Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(st.CurNodes), (nint)((uint)idCount - st.BlockBase))
+                    = new Node(ExprKind.Const, BinderInfo.Default, flags, 0, (uint)nameId.Value, listId, 0);
                 return used2;
             }
             _exprs.CommitBulk(idCount);
@@ -2956,6 +2978,40 @@ public sealed class ExportReader
     }
 
 #if DIESIS_V5
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryParsePlainIntRef(ref byte s, int len, ref int pos, out int value)
+    {
+        int i = pos;
+        if (i >= len) { value = 0; return false; }
+        uint d = (uint)(Unsafe.Add(ref s, i) - (byte)'0');
+        if (d > 9u) { value = 0; return false; }
+        if (d == 0u)
+        {
+            if (i + 1 < len && (uint)(Unsafe.Add(ref s, i + 1) - (byte)'0') <= 9u)
+            {
+                value = 0;
+                return false;
+            }
+            pos = i + 1;
+            value = 0;
+            return true;
+        }
+
+        ulong acc = d;
+        i++;
+        while (i < len)
+        {
+            uint next = (uint)(Unsafe.Add(ref s, i) - (byte)'0');
+            if (next > 9u) break;
+            acc = acc * 10u + next;
+            if (acc > int.MaxValue) { value = 0; return false; }
+            i++;
+        }
+        pos = i;
+        value = (int)acc;
+        return true;
+    }
+
     private bool TryConsumePlainDeclInPlace(ReadOnlySpan<byte> span, ref int pos, int start, int maxLineBytes)
     {
         int len = span.Length;
@@ -2976,7 +3032,7 @@ public sealed class ExportReader
         }
 
         int p = 15;
-        if (!TryParsePlainIntAt(span, ref p, out int member)) return false;
+        if (!TryParsePlainIntRef(ref s, len, ref p, out int member)) return false;
         if (p >= len || Unsafe.Add(ref s, p) != (byte)']') return false;
         p++;
 
@@ -3015,7 +3071,7 @@ public sealed class ExportReader
                     || (Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref s, p + 7)) & 0xFFFFFFFFu) != 0x3A227261u)
                     return false;
                 p += 11;
-                if (!TryParsePlainIntAt(span, ref p, out int height) || p >= len || Unsafe.Add(ref s, p) != (byte)'}')
+                if (!TryParsePlainIntRef(ref s, len, ref p, out int height) || p >= len || Unsafe.Add(ref s, p) != (byte)'}')
                     return false;
                 p++;
                 hint = ReducibilityHint.Regular((uint)height);
@@ -3033,15 +3089,21 @@ public sealed class ExportReader
             return false;
         p += 16;
 
+        ReadOnlySpan<NameId> denseNames = _nameTable.DenseSpan;
+        uint namesCount = (uint)denseNames.Length;
+        ref NameId namesBase = ref MemoryMarshal.GetReference(denseNames);
+
         Span<NameId> lpBuf = stackalloc NameId[16];
         int lpCount = 0;
         if (p < len && Unsafe.Add(ref s, p) != (byte)']')
         {
             while (true)
             {
-                if (lpCount == 16 || !TryParsePlainIntAt(span, ref p, out int lpIdx)
-                    || !_nameTable.TryGet(lpIdx, out NameId lpId) || p >= len)
+                if (lpCount == 16 || !TryParsePlainIntRef(ref s, len, ref p, out int lpIdx) || p >= len)
                     return false;
+                NameId lpId;
+                if ((uint)lpIdx < namesCount) lpId = Unsafe.Add(ref namesBase, (nint)(uint)lpIdx);
+                else if (!_nameTable.TryGet(lpIdx, out lpId)) return false;
                 lpBuf[lpCount++] = lpId;
                 if (Unsafe.Add(ref s, p) != (byte)',') break;
                 p++;
@@ -3054,7 +3116,7 @@ public sealed class ExportReader
             || Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref s, p + 1)) != NameSep)
             return false;
         p += 9;
-        if (!TryParsePlainIntAt(span, ref p, out int nameIdx)) return false;
+        if (!TryParsePlainIntRef(ref s, len, ref p, out int nameIdx)) return false;
 
         if (theorem)
         {
@@ -3073,7 +3135,7 @@ public sealed class ExportReader
                 return false;
             p += 24;
         }
-        if (!TryParsePlainIntAt(span, ref p, out int typeIdx)) return false;
+        if (!TryParsePlainIntRef(ref s, len, ref p, out int typeIdx)) return false;
 
         // `,"value":` (9 bytes)
         if (p + 10 >= len
@@ -3081,7 +3143,7 @@ public sealed class ExportReader
             || Unsafe.Add(ref s, p + 8) != (byte)':')
             return false;
         p += 9;
-        if (!TryParsePlainIntAt(span, ref p, out int valueIdx)) return false;
+        if (!TryParsePlainIntRef(ref s, len, ref p, out int valueIdx)) return false;
 
         if (p + 2 >= len || Unsafe.Add(ref s, p) != (byte)'}'
             || Unsafe.Add(ref s, p + 1) != (byte)'}' || Unsafe.Add(ref s, p + 2) != (byte)'\n')
@@ -3091,10 +3153,14 @@ public sealed class ExportReader
         int idCount = _exprIdentityCount;
         if (_exprIdentityLocked
             || (uint)typeIdx >= (uint)idCount
-            || (uint)valueIdx >= (uint)idCount
-            || !_nameTable.TryGet(member, out NameId memberId)
-            || !_nameTable.TryGet(nameIdx, out NameId nameId))
+            || (uint)valueIdx >= (uint)idCount)
             return false;
+        NameId memberId;
+        if ((uint)member < namesCount) memberId = Unsafe.Add(ref namesBase, (nint)(uint)member);
+        else if (!_nameTable.TryGet(member, out memberId)) return false;
+        NameId nameId;
+        if ((uint)nameIdx < namesCount) nameId = Unsafe.Add(ref namesBase, (nint)(uint)nameIdx);
+        else if (!_nameTable.TryGet(nameIdx, out nameId)) return false;
 
         NameId[] all = [memberId];
         NameId[] parameters = lpCount == 0 ? [] : lpBuf[..lpCount].ToArray();
@@ -3358,13 +3424,20 @@ public sealed class ExportReader
         Vector256<sbyte> neg34 = Vector256.Create((sbyte)-34);
         Vector256<byte> quote = Vector256.Create((byte)'"');
         Vector256<byte> slash = Vector256.Create((byte)'\\');
-        for (int i = start; i + 32 <= 128; i += 32)
+        if (start + 32 <= 128)
+        {
+            Vector256<byte> v0 = Vector256.LoadUnsafe(ref line, (nuint)start);
+            uint bits0 = (Vector256.GreaterThan((v0 + add60).AsSByte(), neg34).AsByte()
+                | Vector256.Equals(v0, quote)
+                | Vector256.Equals(v0, slash)).ExtractMostSignificantBits();
+            if (bits0 != 0) return BitOperations.TrailingZeroCount(bits0);
+        }
+        for (int i = start + 32; i + 32 <= 128; i += 32)
         {
             Vector256<byte> v = Vector256.LoadUnsafe(ref line, (nuint)i);
-            Vector256<byte> bad = Vector256.GreaterThan((v + add60).AsSByte(), neg34).AsByte()
+            uint bits = (Vector256.GreaterThan((v + add60).AsSByte(), neg34).AsByte()
                 | Vector256.Equals(v, quote)
-                | Vector256.Equals(v, slash);
-            uint bits = bad.ExtractMostSignificantBits();
+                | Vector256.Equals(v, slash)).ExtractMostSignificantBits();
             if (bits != 0) return i + BitOperations.TrailingZeroCount(bits) - start;
         }
         return -1;
@@ -3443,7 +3516,7 @@ public sealed class ExportReader
                 uint pre = LeanIndexUnsafe(ref line, preAt, nPre);
                 if (!_nameTable.TryGet((int)pre, out NameId prefix)) break;
 
-                _nameTable.AppendDense(_names.StrUtf8(prefix, MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref line, p), strLen)));
+                _nameTable.AppendDense(_names.StrUtf8Unchecked(prefix, MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref line, p), strLen)));
                 lineBytes = endPos + 4;
             }
             else if (kind == (byte)'n')
@@ -3507,7 +3580,7 @@ public sealed class ExportReader
                 }
 
                 if (!_nameTable.TryGet(pre, out NameId prefix)) break;
-                _nameTable.AppendDense(_names.Num(prefix, num));
+                _nameTable.AppendDense(_names.NumUnchecked(prefix, num));
                 lineBytes = pEnd + 3;
             }
             else

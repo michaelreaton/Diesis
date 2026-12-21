@@ -39,7 +39,8 @@ internal sealed partial class ValueChecker
         long currentFuel)
     {
 #if DIESIS_V5
-        _stackFloor = nuint.MaxValue;
+        ClaimStack();
+        SyncShapeLoaded();
 #endif
         long withdrawals = _env.Withdrawals;
         if (withdrawals != _lastWithdrawals)
