@@ -7,39 +7,34 @@ type itself, and reports whether it accepts the file, rejects it, or could not d
 
 ## Lean Kernel Arena benchmarks
 
-**Diesis 1.2.0 checked all of Mathlib** on Lean 4.38.0-rc1 in a
-[local replay](docs/experiment-log.md#round-23-selection). It checked
-812,809 declarations, assumed four axioms and reported zero failures or
-budget declines. The [1.2.0 Arena submission](https://github.com/leanprover/lean-kernel-arena/pull/529)
-passed its checks. Its full Mathlib score is pending.
-
-On the first 100,000 declarations, the 1.2.0 kernel used **44.16% fewer
-guest instructions than 1.1.0** in a warm, single-worker Cachegrind run
-(27.12 billion versus 48.56 billion). If that saving carries over to the
-entire export, the projected count is 284.28 billion instructions.
-Matching the leader in the snapshot below would then require a further
-12.05% reduction.
+**Diesis 1.2.0 placed 3rd of 18** in the [21 December 2026 Arena run](https://github.com/leanprover/lean-kernel-arena/actions/runs/50823290959).
+It checked Mathlib on Lean 4.38.0-rc1 in **32.23 seconds** using eight
+workers and returned a verdict on [all 488 Arena tests](#measured-results)
+with no wrong answers.
 
 ### Published Mathlib results
 
-The [kernel shipped in Diesis 1.1.0](https://github.com/michaelreaton/Diesis/tree/77386c28a755ebc901de2631caaa1bae674f85ab)
-placed **8th of 18** in the [21 December 2026 Arena run](https://github.com/leanprover/lean-kernel-arena/actions/runs/50803113084).
-It returned a verdict on all 488 tests with no wrong answers. The table
-shows selected entries on the same [Mathlib export](https://github.com/leanprover/lean-kernel-arena/blob/1395dd5029730f0002992bc75567ca47e702026e/tests/mathlib.yaml).
+On the same [Mathlib export](https://github.com/leanprover/lean-kernel-arena/blob/ebd2ad5e136f513cebf2822aa8af7da63ac73764/tests/mathlib.yaml),
+Diesis 1.2.0 used **36.35% fewer retired instructions** than
+[1.1.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/50600593269/job/156134830523),
+which used 509.05 billion instructions and placed [8th of 18](https://github.com/leanprover/lean-kernel-arena/actions/runs/50803113084).
+Wall time increased from 25.92 to 32.23 seconds. Matching lean-jl would
+require a further 22.83% reduction in instructions.
 
 | Rank | Checker | Retired instructions | Wall time | CPU time | Peak RSS |
 | ---: | --- | ---: | ---: | ---: | ---: |
 | 1 | [lean-jl](https://github.com/leanprover/lean-kernel-arena/actions/runs/50755970318/job/156625036435) | 250.03 billion | 122.85 s | 122.51 s | 10.48 GiB |
 | 2 | [hyperlean](https://github.com/leanprover/lean-kernel-arena/actions/runs/50755970318/job/156625036404) | 262.01 billion | 83.37 s | 83.15 s | 3.53 GiB |
-| 3 | [slean](https://github.com/leanprover/lean-kernel-arena/actions/runs/50755970318/job/156625036339) | 325.85 billion | 10.80 s | 80.98 s | 3.52 GiB |
-| 4 | [nano-lean](https://github.com/leanprover/lean-kernel-arena/actions/runs/50755970318/job/156625036342) | 332.51 billion | 24.21 s | 77.52 s | 5.74 GiB |
-| 8 | [**Diesis 1.1.0**](https://github.com/leanprover/lean-kernel-arena/actions/runs/50600593269/job/156134830523) | **509.05 billion** | **25.92 s** | 111.53 s | 6.38 GiB |
+| 3 | [**Diesis 1.2.0**](https://github.com/leanprover/lean-kernel-arena/actions/runs/50823290959/job/156852322652) | **324.01 billion** | **32.23 s** | 133.35 s | 6.39 GiB |
+| 4 | [slean](https://github.com/leanprover/lean-kernel-arena/actions/runs/50755970318/job/156625036339) | 325.85 billion | 10.80 s | 80.98 s | 3.52 GiB |
+| 5 | [nano-lean](https://github.com/leanprover/lean-kernel-arena/actions/runs/50755970318/job/156625036342) | 332.51 billion | 24.21 s | 77.52 s | 5.74 GiB |
 | 16 | [Lean’s kernel](https://github.com/leanprover/lean-kernel-arena/actions/runs/50504251074/job/155834633679) | 7,244.98 billion | 649.23 s | 649.06 s | 5.73 GiB |
 
-The [live leaderboard](https://arena.lean-lang.org/checker/diesis/) reports
-virtual CPU time at six billion instructions per second. For Diesis 1.1.0
-that was 84.84 virtual seconds. Its eight workers finished in 25.92 seconds
-of wall time. See [measured results](#measured-results) for test coverage.
+The [live leaderboard](https://arena.lean-lang.org/) ranks checkers by
+correctness first, then by Mathlib instructions. It converts the count
+to virtual CPU time at six billion instructions per second. For
+[Diesis 1.2.0](https://arena.lean-lang.org/checker/diesis/) that works out
+to 54.00 virtual seconds.
 
 ## What it checks
 
@@ -181,19 +176,19 @@ export and build digests. See [the report contract](docs/design.md#94-exit-statu
 
 ## Measured results
 
-**Diesis 1.2.0.** The [Arena submission check](https://github.com/leanprover/lean-kernel-arena/actions/runs/50813226384/job/156817270005)
-returned all 467 required verdicts correctly and finished all 12 cases
-where either answer is allowed. The submission check omits nine inputs,
-including Mathlib. The selected kernel accepted all nine locally. Their
-SHA-256 digests match the [21 December snapshot](https://github.com/leanprover/lean-kernel-arena/commit/1395dd5029730f0002992bc75567ca47e702026e).
+**Diesis 1.2.0** accepted all 258 valid inputs and rejected all 218 invalid
+ones in the [published Arena results](https://arena.lean-lang.org/results.json).
+Of the 12 cases where either verdict is allowed, it accepted four and
+rejected eight. There were no declines, crashes or timeouts.
+
+On [Mathlib](https://github.com/leanprover/lean-kernel-arena/actions/runs/50823290959/job/156852322652),
+the kernel checked 812,809 declarations and admitted four axioms after
+checking their types. It reported zero failures and zero budget declines.
+The [experiment log](docs/experiment-log.md#round-23-on-the-arena) compares
+the full run with the estimate from the first 100,000 declarations.
 
 The default Release build passed 2,508 tests. The V5 build for Lean
 4.38.0-rc1 passed 2,931 tests. Both runs used .NET SDK 11.0.100 on Linux.
-
-**Published Arena verdicts.** In the same snapshot, Diesis 1.1.0 accepted
-all 258 valid inputs and rejected all 218 invalid ones. It accepted four
-of the 12 remaining cases and rejected eight. The [Arena results](https://arena.lean-lang.org/results.json)
-record zero declines, crashes or timeouts for Diesis.
 
 ### Historical results on Lean 4.36.0
 
