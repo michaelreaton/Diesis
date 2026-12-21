@@ -32,9 +32,21 @@ require a further 22.83% reduction in instructions.
 
 The [live leaderboard](https://arena.lean-lang.org/) ranks checkers by
 correctness first, then by Mathlib instructions. It converts the count
-to virtual CPU time at six billion instructions per second. For
-[Diesis 1.2.0](https://arena.lean-lang.org/checker/diesis/) that works out
-to 54.00 virtual seconds.
+to virtual CPU time at six billion instructions per second.
+
+### Diesis 1.2.0 by workload
+
+These [eight-worker measurements](https://github.com/leanprover/lean-kernel-arena/actions/runs/50823290959/job/156852322652)
+include process startup. Wall time measures how long each check took.
+
+| Export | Retired instructions | Virtual CPU time | Wall time | Peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| Init.Prelude | 3,923,833,545 | 654 ms | 616 ms | 198.3 MiB |
+| Init | 29,804,455,756 | 4.97 s | 2.73 s | 1.89 GiB |
+| Mathlib | 324,008,579,481 | 54.00 s | 32.23 s | 6.39 GiB |
+
+The 1.2.1 NuGet tools update the package documentation and keep the
+[1.2.0 checker](https://github.com/michaelreaton/Diesis/tree/41071dcf59e0c18adb3100787b0e6b77a197bb4b).
 
 ## What it checks
 
@@ -99,7 +111,7 @@ The default build targets **Lean 4.36.0**. For **Lean 4.37.1**, use
 `dotnet artifacts/lean-4.37.1/bin/Diesis.Cli/release/diesis.dll --check-export <file.ndjson>`.
 Use `4.37.0` or `4.38.0-rc1` in both places for the other profiles.
 Add `-p:DiesisV5=true` to the build and test commands to match the
-kernel used in the 1.2.0 NuGet tools and the Arena build.
+kernel used in the 1.2.x NuGet tools and the Arena build.
 Each build has fixed kernel rules.
 Use the matching toolchain's bundled `leanexport`. Unknown or mismatched toolchains
 are declined, with explicit exceptions for historical Arena inputs in the default build.
