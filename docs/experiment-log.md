@@ -7028,3 +7028,20 @@ target. That projects to second in the December 20 snapshot and third
 with the absent entries restored. Only verdicts were checked on the
 full file. Diesis 1.2.0 uses this selection. The projection predates
 the Arena submission and is independent of its official result.
+
+### Round 23 on the Arena
+
+The [1.2.0 run](https://github.com/leanprover/lean-kernel-arena/actions/runs/50823290959/job/156852322652)
+used 324,008,579,481 retired instructions on the same Mathlib export as
+[1.1.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/50600593269/job/156134830523)
+at 509,053,013,031. The measured saving was 36.35%. The warm single-worker
+100k comparison overstated it by 7.80 percentage points and underestimated
+the full count by 39.73 billion instructions. The Arena measured the whole
+process with eight workers. This pair alone cannot tell us how much of
+the discrepancy came from the sample, startup, parallelism or the counter.
+
+Diesis placed third of 18 in the [21 December standings](https://github.com/leanprover/lean-kernel-arena/actions/runs/50823290959).
+Matching the live leader at 250,031,607,785 would take a further 22.83%
+cut. The frozen target of 249,792,264,360 would take 22.91%. Use the
+short runs to select candidates and check the strongest combinations
+on the full export before making a leaderboard prediction.
