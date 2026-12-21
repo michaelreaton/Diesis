@@ -1,13 +1,225 @@
-# Cumulative progress since the Arena submission
+# Cumulative progress since Diesis 1.1.0
+
+From Round 17 onward, compare accepted builds directly with the published
+**Diesis 1.1.0** tools. Report each sample's cumulative reduction and the
+change from the previous accepted build. Keep the three 4.36 samples and
+the independent 4.38 sample separate. Earlier rounds retain their original
+submission baseline.
+
+## Reverse evaluation and combined caches at `7ea2653` and `50c7f6a`
+
+The [bundled trials](experiment-log.md#reverse-evaluation-and-bundled-trials-20-december-2026)
+cut warm guest instructions by **0.57%** in total on 4.38 Mathlib 100k.
+The release-relative reduction reached **25.18%** on that sample and
+averaged **30.93%** on the three 4.36 samples. Each step below compares
+the adjacent builds in the same campaign. All figures are one-worker
+Cachegrind counts. The native full-file timings were inconclusive.
+
+| Sample | Diesis 1.1.0 | `10aa621` | `7ea2653` | Saved in step | `50c7f6a` | Saved in step | Saved since release |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4.36 Mathlib 10k | 2,351,739,423 | 1,681,220,785 | 1,677,751,474 | 0.206% | 1,662,970,889 | 0.881% | 29.29% |
+| 4.36 Mathlib 25k | 8,224,686,377 | 5,733,141,104 | 5,718,174,134 | 0.261% | 5,695,823,112 | 0.391% | 30.75% |
+| 4.36 arithmetic | 2,494,376,089 | 1,694,867,311 | 1,690,231,291 | 0.274% | 1,677,454,082 | 0.756% | 32.75% |
+| 4.38.0-rc1 Mathlib 25k | 9,205,138,458 | 6,821,870,759 | 6,800,770,458 | 0.309% | 6,766,888,490 | 0.498% | 26.49% |
+| 4.38.0-rc1 Mathlib 100k | 48,557,258,089 | 36,538,678,618 | 36,411,190,163 | 0.349% | 36,330,883,195 | 0.221% | 25.18% |
+
+## Value retention at `f516add`
+
+The V5 CLI [reuses values across more declarations](experiment-log.md#where-the-97-million-values-come-from).
+On the 4.38 100k prefix the change saves **0.41%**, bringing the cumulative
+reduction to **24.74%** since Diesis 1.1.0. The 4.36 reductions average
+**30.28%** since release. This change was effectively flat on those three
+samples. The counts are fresh one-worker warm guest instructions. Full-file
+elapsed time did not improve in the paired runs.
+
+| Warm sample | Diesis 1.1.0 | Previous `38486fd` | New default | Saved this change | Saved since release |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4.36 Mathlib 10k | 2,351,493,541 | 1,681,432,403 | 1,681,472,259 | −0.002% | 28.49% |
+| 4.36 Mathlib 25k | 8,224,204,376 | 5,733,090,330 | 5,733,189,071 | −0.002% | 30.29% |
+| 4.36 arithmetic | 2,494,296,129 | 1,694,602,914 | 1,694,700,424 | −0.006% | 32.06% |
+| 4.38.0-rc1 Mathlib 25k | 9,204,384,398 | 6,839,547,781 | 6,821,728,790 | 0.261% | 25.89% |
+| 4.38.0-rc1 Mathlib 100k | 48,547,628,698 | 36,688,044,396 | 36,536,829,927 | 0.412% | 24.74% |
+
+## Direct unfolding at `37981d8`
+
+The [application spine change](experiment-log.md#unfold-definitions-on-the-application-spine)
+saves **1.44%** against the previous build on the 4.38 100k prefix.
+That brings the cumulative reduction to **24.45%** since Diesis 1.1.0.
+The three 4.36 reductions average **30.29%** since release.
+These are fresh warm one-worker guest instruction counts for all
+three builds. The prefixes overlap. Full-library timings and counts of
+constructed values are recorded separately in the experiment log.
+
+| Warm sample | Diesis 1.1.0 | Previous `148b8d4` | Direct unfolding | Saved this change | Saved since release |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4.36 Mathlib 10k | 2,351,655,967 | 1,689,535,639 | 1,681,278,546 | 0.49% | 28.51% |
+| 4.36 Mathlib 25k | 8,224,991,332 | 5,739,933,667 | 5,732,828,594 | 0.12% | 30.30% |
+| 4.36 arithmetic | 2,494,287,790 | 1,703,624,516 | 1,694,545,590 | 0.53% | 32.06% |
+| 4.38.0-rc1 Mathlib 25k | 9,205,027,226 | 6,937,135,467 | 6,838,995,421 | 1.41% | 25.70% |
+| 4.38.0-rc1 Mathlib 100k | 48,561,681,969 | 37,223,166,346 | 36,688,096,232 | 1.44% | 24.45% |
+
+## Round 19 with late interning changes at `717f474`
+
+The [last storage change](experiment-log.md#the-late-storage-change)
+saved a further **0.123%** on the 100k sample.
+The total reduction on that input is **23.36%**
+since Diesis 1.1.0 and **5.86%** since Round 18.
+The three 4.36 reductions average **30.02%** since release and
+**9.34%** this round. The measurements below use the same controls
+as the first accepted combination. Halving the latest 100k count would
+require 18,608,330,232 guest instructions or fewer. See the separate
+[Init latency measurements](arena-438/init-19.md) for cold-process times.
+
+| Warm sample | Diesis 1.1.0 | Round 18 | Round 19 final | Saved this round | Saved since release |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4.36 Mathlib 10k | 2,351,495,279 | 1,832,300,664 | 1,689,449,903 | 7.80% | 28.15% |
+| 4.36 Mathlib 25k | 8,224,125,898 | 6,328,985,054 | 5,739,558,091 | 9.31% | 30.21% |
+| 4.36 arithmetic | 2,494,456,927 | 1,912,328,390 | 1,703,521,391 | 10.92% | 31.71% |
+| 4.38.0-rc1 Mathlib 25k | 9,204,404,171 | 7,409,962,541 | 6,937,709,345 | 6.37% | 24.63% |
+| 4.38.0-rc1 Mathlib 100k | 48,558,837,744 | 39,534,922,549 | 37,216,660,464 | 5.86% | 23.36% |
+
+## Round 19 · combined V5 at `776585d`
+
+The first 100,000 declarations of the 4.38.0-rc1 Mathlib export took
+**23.26% fewer guest instructions than Diesis 1.1.0**, including a
+**5.75% reduction this round**. The equal-weight mean of the three
+4.36 reductions was **29.98%** since release and **9.29%** this round.
+
+| Warm sample | Diesis 1.1.0 | Round 18 | Round 19 | Saved this round | Saved since release |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4.36 Mathlib 10k | 2,351,495,279 | 1,832,300,664 | 1,690,019,847 | 7.77% | 28.13% |
+| 4.36 Mathlib 25k | 8,224,125,898 | 6,328,985,054 | 5,740,056,619 | 9.31% | 30.20% |
+| 4.36 arithmetic | 2,494,456,927 | 1,912,328,390 | 1,705,763,632 | 10.80% | 31.62% |
+| 4.38.0-rc1 Mathlib 25k | 9,204,404,171 | 7,409,962,541 | 6,953,256,520 | 6.16% | 24.46% |
+| 4.38.0-rc1 Mathlib 100k | 48,558,837,744 | 39,534,922,549 | 37,262,624,280 | 5.75% | 23.26% |
+
+[Fresh controls](release-progress.csv) use the published tools and
+`e119232` in the same one-worker, tiering-disabled second-pass meter.
+The [round log](experiment-log.md#round-19--v5-at-e119232) records
+which changes survived the combination. The 100k fuel count rose from
+21,080,340 to 21,308,930 while guest instructions fell. Halving this
+build's count again would require 18,631,312,140 or fewer on that input.
+The full Mathlib replay checks correctness. It does not measure that
+export's retired instructions or establish an Arena rank.
+
+## Round 18 · combined V5 at `ebf3e8e`
+
+The combined checker used **18.61% fewer guest instructions than 1.1.0**
+on the first 100,000 declarations of Lean 4.38.0-rc1 Mathlib. The
+[round](experiment-log.md#round-18--v5-at-a70dec9) alone saved **7.51%**
+on that input. Across the three 4.36 samples the equal-weight mean
+reduction was **22.83%** since release and **9.05%** this round.
+
+| Warm sample | Diesis 1.1.0 | Round 17 | Round 18 | Saved this round | Saved since release |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4.36 Mathlib 10k | 2,351,584,016 | 1,961,674,050 | 1,832,083,668 | 6.61% | 22.09% |
+| 4.36 Mathlib 25k | 8,224,690,442 | 7,119,354,653 | 6,328,935,129 | 11.10% | 23.05% |
+| 4.36 arithmetic | 2,494,323,672 | 2,111,783,484 | 1,912,170,620 | 9.45% | 23.34% |
+| 4.38.0-rc1 Mathlib 25k | 9,206,163,373 | 7,952,874,823 | 7,409,926,074 | 6.83% | 19.51% |
+| 4.38.0-rc1 Mathlib 100k | 48,557,191,893 | 42,728,435,157 | 39,521,117,853 | 7.51% | 18.61% |
+
+The [fresh measurements](release-progress.csv) compare the published
+tools, the Round 17 code at `a70dec9` and the accepted integration in
+one campaign. Cachegrind 3.26.0 measured the second check with one
+worker and tiering off. The 100k sample includes the 25k prefix and
+was reserved for the final comparison. All three builds checked 98,117
+and assumed three on that sample. Full Mathlib passed the correctness
+replay. The Arena measures retired instructions over the entire file,
+so these local counts cannot establish a new rank.
+
+## Round 17 · combined V5 at `e8de3fb`
+
+The combined build used **15.11% fewer guest instructions than 1.1.0**
+on the equal-weight mean of the three 4.36 samples and **13.61% fewer**
+on the 4.38 sample. The round alone saved 7.35% and 5.52% respectively.
+Each column compares [measured counts](release-progress.csv) directly.
+
+| Warm sample | Round 17 | Reduction from Round 16 | Reduction from 1.1.0 |
+| --- | ---: | ---: | ---: |
+| 4.36 Mathlib 10k | 1,961,588,372 | 8.24% | 16.59% |
+| 4.36 Mathlib 25k | 7,119,711,312 | 6.39% | 13.43% |
+| 4.36 arithmetic | 2,112,047,895 | 7.42% | 15.32% |
+| 4.38.0-rc1 Mathlib 25k | 7,952,841,977 | 5.52% | 13.61% |
+
+The [competition](experiment-log.md#round-17--v5-at-26efea1) used a
+separate run of the same Round 16 revision for screening. Here all three
+builds ran on the same CPU per sample. Full Mathlib passed the local
+correctness replay. Its retired instruction count remains unmeasured.
+
+## Starting point for Round 17
+
+The accepted V5 build at `26efea1c` used **8.39% fewer guest instructions**
+than 1.1.0 on the equal-weight mean of the three 4.36 samples. The
+independent 4.38 sample used **8.56% fewer**. The [paired runs](release-progress.csv)
+used the same CPU per input, one worker, tiering off and Cachegrind 3.26.0
+on the second check. Both builds accepted each input with matching counts.
+
+| Warm sample | Diesis 1.1.0 | Round 16 V5 | Reduction |
+| --- | ---: | ---: | ---: |
+| 4.36 Mathlib 10k | 2,351,659,575 | 2,137,766,902 | 9.10% |
+| 4.36 Mathlib 25k | 8,224,612,711 | 7,605,419,234 | 7.53% |
+| 4.36 arithmetic | 2,494,254,735 | 2,281,344,550 | 8.54% |
+| 4.38.0-rc1 Mathlib 25k | 9,205,519,272 | 8,417,163,787 | 8.56% |
+
+The meter used the DLLs and runtime configuration from the published
+packages. Verify each package's SHA-256 before using it as a control.
+
+| Package | SHA-256 |
+| --- | --- |
+| [Diesis](https://www.nuget.org/packages/Diesis/1.1.0) | `91567c0d3effa372f23eb7b1d85afaf29a84ad3478c6bfbf519693a0d637d125` |
+| [Diesis.Lean.4.38.0-rc1](https://www.nuget.org/packages/Diesis.Lean.4.38.0-rc1/1.1.0) | `76bbed2c01d5cd270312dc70f64eae788a983c6129f2baeea19376029f25343d` |
 
 ## Current target on the 4.38.0-rc1 Arena
 
-Track **292,585,874,888 retired instructions** independently of rank. The
-[new full Mathlib baseline](arena-438/README.md) is 534,076,667,851 on
-this host. The remaining gap is **241,490,792,963 instructions (45.22%)**.
+Track **292,585,874,888 retired instructions** independently of rank.
+The [Arena run](https://github.com/leanprover/lean-kernel-arena/actions/runs/50612305154)
+for the code released in 1.1.0 measured **509,053,013,031** on full
+Mathlib. Reaching the target from there takes another 216,467,138,143
+instructions (42.52%). Keep the [earlier local measurement](arena-438/README.md)
+and warm guest counts separate from official results.
 Use `python3 scripts/arena-progress.py results.json` for that workload.
 The old submission cannot read format 3.2.0, so keep the paired 4.36.0
 comparisons below separate.
+
+## Round 16 · combined V5 result at `43e22d4`
+
+The [combined build](experiment-log.md#round-16--v5-at-88bdf06)
+saved **1.10%** on the equal-weight mean of the three warm 4.36
+samples against a fresh build of `88bdf06`. The cumulative column
+compares the [measured counts](round-16.csv) directly with `79909545`.
+
+| Sample | Round 15 control | Round 16 | Round saving | Since submission |
+| --- | ---: | ---: | ---: | ---: |
+| 4.36 Mathlib 10k | 2,164,368,250 | 2,137,869,475 | 1.22% | 59.10% (2.45×) |
+| 4.36 Mathlib 25k | 7,677,368,727 | 7,605,437,847 | 0.94% | 62.15% (2.64×) |
+| 4.36 arithmetic | 2,307,768,654 | 2,281,630,891 | 1.13% | 66.94% (3.02×) |
+| 4.38.0-rc1 Mathlib 25k | 8,512,991,569 | 8,416,484,623 | 1.13% | — |
+
+The [Arena run](https://github.com/leanprover/lean-kernel-arena/actions/runs/50612305154)
+for `77386c2` recorded 509,053,013,031 retired instructions for full
+Mathlib. The Round 16 full replay measured correctness only.
+
+## Round 15 · combined V5 result at `be81747`
+
+The [combined build](experiment-log.md#round-15--v5-at-77386c2) used
+**7.36% fewer warm guest instructions** on average over the three
+4.36 samples. The round control is a fresh build of `77386c2`.
+Cumulative changes use the historical guest counts for `79909545`
+from campaign `20261219o`. Each multiplier divides the original count
+by the new count. The smaller count is better.
+
+| Sample | Round 14 control | Round 15 | Round saving | Since submission |
+| --- | ---: | ---: | ---: | ---: |
+| 4.36 Mathlib 10k | 2,351,623,408 | 2,164,705,101 | 7.95% | 58.59% (2.41×) |
+| 4.36 Mathlib 25k | 8,224,556,144 | 7,677,413,730 | 6.65% | 61.79% (2.62×) |
+| 4.36 arithmetic | 2,494,189,616 | 2,307,529,583 | 7.48% | 66.56% (2.99×) |
+| 4.38.0-rc1 Mathlib 25k | 9,206,163,642 | 8,513,376,097 | 7.53% | — |
+
+The [raw counts](round-15.csv) include the independent reader repair
+and rejected combinations. These are sample measurements. The current
+full Mathlib replay checked correctness only. The [Round 14 Arena
+submission](https://github.com/leanprover/lean-kernel-arena/pull/507)
+remains pinned to `77386c2`.
 
 ## Round 14 · final V5 result at `096d246`
 
@@ -630,21 +842,25 @@ work and include effects that did not survive integration.
 
 ## Reproducing and extending the tracker
 
-The [raw measurements](submission-progress.csv) retain the full
+The [release measurements](release-progress.csv) retain the full
 revision, configuration, input hash, worker count, run, CPU assignment
 and verdict counts. Run the following from the repository root.
 
 ```sh
 python3 -B scripts/submission-progress.py --summary
 python3 -B scripts/submission-progress.py
+python3 -B scripts/submission-progress.py --historical --summary
 python3 -B scripts/test_submission_progress.py
 ```
 
 Use `--summary` for a row per build and campaign. Omit it to see raw
-means and ratios. Missing measurements display as a dash.
+means and ratios. Missing measurements display as a dash. Use
+`--historical` for the [original campaigns](submission-progress.csv)
+against `79909545`.
 
 For a new comparison, give the batch a new campaign id. Add one row
-per run for the submitted default and each measured build. Pair rows
+per run for the released package (`0d9cbb2a`, kernel `nuget-1.1.0`)
+and each measured build. Pair rows
 by run id within each input, measurement method and worker count.
 Use the same SDK, runtime, input bytes and machine within a batch.
 Record a new input name if its bytes change. Save raw numbers and
@@ -652,12 +868,12 @@ leave unrelated metrics empty. The script rejects changed hashes or
 counts, unsuccessful checks, mixed metrics and missing controls.
 It accepts an alternative CSV path to validate new rows before adding
 them. After each accepted improvement, report the cumulative change
-against the submission and the incremental change against the previous
+against Diesis 1.1.0 and the incremental change against the previous
 build. Identify the enabled kernel and label pending full-file results.
 Keep experimental changes out of the cumulative totals.
 
-For each metric the change is `100 × (mean(current) / mean(submitted) − 1)`.
-The ratio is `mean(submitted) / mean(current)`. A negative change and
+For each metric the change is `100 × (mean(current) / mean(baseline) − 1)`.
+The ratio is `mean(baseline) / mean(current)`. A negative change and
 a ratio above one indicate a lower measurement. Only the elapsed ratio
 is the end-to-end speedup. CPU means user plus system time. Peak memory
 is the mean of per-process maximum resident sizes. Reader time comes

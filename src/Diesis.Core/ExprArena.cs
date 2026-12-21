@@ -2,6 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+#if DIESIS_V5
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
+#endif
 
 namespace Diesis;
 
@@ -145,6 +149,7 @@ public sealed class ExprArena
     // Whole blocks only. Entries below _loaded.Length are always live, even in forks.
     // Their node directory slots are null, but their side tables keep the same numbering.
     private Node[] _loaded = [];
+    internal Node[] LoadedNodes => _loaded;
     private Node[][] _blocks;
 
     // One array per node block, holding each node's largest free variable plus one, or null
@@ -173,6 +178,14 @@ public sealed class ExprArena
     private int _bulkCurBlock = -1;
     private Node[]? _bulkCurNodes;
     private uint[]? _bulkCurSupport;
+#if DIESIS_V5
+    // Pre-allocated contiguous storage for whole blocks during bulk load of a
+    // seekable export. On EndBulkLoad, filled blocks transfer directly to _loaded
+    // without allocating or copying a second buffer.
+    private Node[]? _bulkContiguous;
+    private int _bulkContiguousBlocks;
+    private bool _compacted;
+#endif
     private readonly IResourceBudget? _resourceBudget;
     private int _resourceCheckCountdown;
     private const int ResourceCheckInterval = 4096;
@@ -261,7 +274,10 @@ public sealed class ExprArena
     private int LevelPoolCount => _forkLevelPool + _levelPool.Count;
 
     /// <summary>The universes of the list with the given index.</summary>
-    private ReadOnlySpan<LevelId> LevelList(int index)
+#if DIESIS_V5
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+#endif
+    internal ReadOnlySpan<LevelId> LevelList(int index)
     {
         // The pools are append-only, so a slice is stable.
         int own = index - _forkLevelLists;
@@ -497,7 +513,13 @@ public sealed class ExprArena
         {
             if (spent._blocks[b] is { } nodes) _spareNodes.Push(nodes);
             if (_spareMaxFVar.Count == 0 && spent._maxFVarBlocks[b] is { } bounds) _spareMaxFVar.Push(bounds);
-            if (_spareSupport.Count == 0 && spent._supportBlocks[b] is { } support) _spareSupport.Push(support);
+            if (_spareSupport.Count == 0 && spent._supportBlocks[b] is { } support)
+            {
+#if DIESIS_V5
+                Array.Clear(support);
+#endif
+                _spareSupport.Push(support);
+            }
             spent._blocks[b] = null!;
             spent._maxFVarBlocks[b] = null;
             spent._supportBlocks[b] = null;
@@ -608,6 +630,10 @@ public sealed class ExprArena
                     + _levelListStart.Capacity
                     + _levelListCount.Capacity) * sizeof(int)
                 + EstimateDictionaryBytes(levelListCapacity, LevelListEntryBytes));
+#if DIESIS_V5
+            if (_bulkLevels is not null)
+                levelSideTableBytes += (long)_bulkLevels.Length * Unsafe.SizeOf<BulkLevelEntry>();
+#endif
             long literalSideTableBytes = checked(
                 (long)_literals.Capacity * Unsafe.SizeOf<LiteralValue>()
                 + EstimateDictionaryBytes(literalCapacity, LiteralEntryBytes));
@@ -640,6 +666,9 @@ public sealed class ExprArena
             uint v = id.Value;
             if (v < (uint)loaded.Length) return ref loaded[v];
             if (v >= (uint)_count) ThrowNotInArena(v);
+#if DIESIS_V5
+            if (_bulkContiguous is { } contig && v < (uint)contig.Length) return ref contig[v];
+#endif
             return ref _blocks[v >> _blockShift][v & _blockMask];
         }
     }
@@ -907,8 +936,52 @@ public sealed class ExprArena
         RequireOwnMainTable();
         if (_count != 0 || _internCount != 0 || _scratchFrom >= 0)
             throw new InvalidOperationException("Bulk load can only begin on an empty, unmarked arena.");
+#if DIESIS_V5
+        _bulkLevels = new BulkLevelEntry[2048];
+#endif
         _bulkLoading = true;
     }
+
+#if DIESIS_V5
+    /// <summary>
+    /// Enters bulk load mode and, when the projected term count covers at least one full
+    /// block in an unbudgeted shift-18 load, pre-allocates the contiguous loaded array so
+    /// nodes are written directly into their final storage without a post-load copy.
+    /// </summary>
+    internal void BeginBulkLoad(long expectedNodes)
+    {
+        BeginBulkLoad();
+        if (_resourceBudget is not null || _blockShift != 18 || expectedNodes < _blockSize)
+            return;
+
+        int maxBlocks = Array.MaxLength >> 18;
+        int preBlocks = (int)Math.Min(expectedNodes >> 18, maxBlocks);
+        if (preBlocks <= 0) return;
+
+        int preLen = preBlocks << 18;
+        long available = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes - GC.GetTotalMemory(false);
+        if ((long)preLen * NodeBytes > available / 2) return;
+
+        Node[] contig;
+        try { contig = LargePages.AllocateUninitialized<Node>(preLen); }
+        catch (OutOfMemoryException) { return; }
+
+        if (_blocks.Length <= preBlocks)
+        {
+            int newCap = _blocks.Length;
+            while (newCap <= preBlocks) newCap <<= 1;
+            Array.Resize(ref _blocks, newCap);
+            Array.Resize(ref _maxFVarBlocks, newCap);
+            Array.Resize(ref _supportBlocks, newCap);
+        }
+        _bulkContiguous = contig;
+        _bulkContiguousBlocks = preBlocks;
+        _bulkCurBlock = 0;
+        _bulkCurNodes = null;
+        _bulkCurSupport = null;
+        BlocksAllocated += preBlocks;
+    }
+#endif
 
     /// <summary>
     /// Leaves bulk load mode. Terms created afterwards are interned normally in the main or
@@ -919,6 +992,36 @@ public sealed class ExprArena
         if (!_bulkLoading)
             throw new InvalidOperationException("Bulk load is not active.");
         _bulkLoading = false;
+#if DIESIS_V5
+        _bulkLevels = null;
+        if (_bulkContiguous is { } contig)
+        {
+            _bulkContiguous = null;
+            _bulkContiguousBlocks = 0;
+            int fullBlocks = _count >> _blockShift;
+            int fullLen = fullBlocks << _blockShift;
+            if (fullLen >= contig.Length)
+            {
+                _loaded = contig;
+            }
+            else
+            {
+                if (fullLen > 0)
+                {
+                    Node[] exact = LargePages.AllocateUninitialized<Node>(fullLen);
+                    Array.Copy(contig, 0, exact, 0, fullLen);
+                    _loaded = exact;
+                }
+                int tail = _count - fullLen;
+                if (tail > 0)
+                {
+                    Node[] tailBlock = LargePages.Allocate<Node>(_blockSize);
+                    Array.Copy(contig, fullLen, tailBlock, 0, tail);
+                    _blocks[fullBlocks] = tailBlock;
+                }
+            }
+        }
+#endif
         _bulkCurBlock = -1;
         _bulkCurNodes = null;
         _bulkCurSupport = null;
@@ -933,9 +1036,20 @@ public sealed class ExprArena
         RequireWritable();
         RequireOwnMainTable();
         int length = _count & ~(int)_blockMask;
+#if DIESIS_V5
+        if (_resourceBudget is not null || _bulkLoading || _internOrigin != (uint)_count
+            || _compacted || length == 0 || length > Array.MaxLength)
+            return false;
+        if (_loaded.Length == length)
+        {
+            _compacted = true;
+            return true;
+        }
+#else
         if (_resourceBudget is not null || _bulkLoading || _internOrigin != (uint)_count
             || _loaded.Length != 0 || length == 0 || length > Array.MaxLength)
             return false;
+#endif
         long available = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes - GC.GetTotalMemory(false);
         if ((long)length * NodeBytes > available) return false;
 
@@ -949,10 +1063,20 @@ public sealed class ExprArena
         catch (OutOfMemoryException) { return false; }
 
         int blocks = length >> _blockShift;
+#if DIESIS_V5
+        int already = _loaded.Length >> _blockShift;
+        if (already > 0) Array.Copy(_loaded, 0, loaded, 0, _loaded.Length);
+        for (int b = already; b < blocks; b++)
+            Array.Copy(_blocks[b], 0, loaded, b << _blockShift, _blockSize);
+        _loaded = loaded;
+        Array.Clear(_blocks, already, blocks - already);
+        _compacted = true;
+#else
         for (int b = 0; b < blocks; b++)
             Array.Copy(_blocks[b], 0, loaded, b << _blockShift, _blockSize);
         _loaded = loaded;
         Array.Clear(_blocks, 0, blocks);
+#endif
         return true;
     }
 
@@ -984,16 +1108,61 @@ public sealed class ExprArena
         }
     }
 
+#if DIESIS_V5
+    internal const uint OverflowCaptureSingle = 30u;
+    internal const uint OverflowCaptureMany = 31u;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static uint InlineOrSmallOverflowMask(ushort flags, uint loose)
+    {
+        if ((flags & (ushort)ExprTraits.InlineSupportOverflow) == 0)
+            return (uint)(flags >> 4);
+        uint code = ((uint)flags >> 5) & 31u;
+        uint hi = 1u << (int)(loose - 1u);
+        return code == OverflowCaptureSingle ? hi : (hi | (1u << (int)code));
+    }
+#endif
+
+#if DIESIS_V5
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ushort PackInlineSupportOverflow(uint fullSupport)
+    {
+        uint bit0 = ((fullSupport & 1u) | (fullSupport >> 31)) << 4;
+        uint rem = fullSupport & (fullSupport - 1u);
+        uint code = (fullSupport & SupportWideBit) != 0u || (rem & (rem - 1u)) != 0u
+            ? OverflowCaptureMany
+            : (rem == 0u ? OverflowCaptureSingle : (uint)BitOperations.TrailingZeroCount(fullSupport));
+        return (ushort)(bit0 | (code << 5) | (uint)ExprTraits.InlineSupportOverflow);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ushort PackInlineSupport(uint fullSupport)
+#else
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ushort PackInlineSupport(uint fullSupport)
+#endif
     {
         if (fullSupport == 0u) return 0;
+        if ((fullSupport & ~0x7FFu) == 0u) return (ushort)(fullSupport << 4);
+#if DIESIS_V5
+        // Bit 4 (InlineUsesBVar0) is exact for BVar(0) and conservative when SupportWideBit is set.
+        // Bits 5..9 encode overflow capture cardinality so DemandNode/EvalRev avoid _supportBlocks:
+        //   30 = exactly 1 capture (at LooseBVars - 1),
+        //   0..29 = exactly 2 captures (first = code, last = LooseBVars - 1),
+        //   31 = 3+ captures or SupportWideBit.
+        uint bit0 = (fullSupport & (1u | SupportWideBit)) != 0u ? (uint)ExprTraits.InlineUsesBVar0 : 0u;
+        uint rem = fullSupport & (fullSupport - 1u);
+        uint code = (fullSupport & SupportWideBit) != 0u || (rem & (rem - 1u)) != 0u
+            ? OverflowCaptureMany
+            : (rem == 0u ? OverflowCaptureSingle : (uint)BitOperations.TrailingZeroCount(fullSupport));
+        return (ushort)(bit0 | (code << 5) | (uint)ExprTraits.InlineSupportOverflow);
+#else
         uint low = (fullSupport & 0x7FFu) << 4;
-        if ((fullSupport & ~0x7FFu) == 0u) return (ushort)low;
         // Conservatively set bit 4 (InlineUsesBVar0) whenever SupportWideBit is set so UsesBVar0
         // can answer from Node.Flags alone without ever touching _supportBlocks.
         uint wideBit0 = (fullSupport & SupportWideBit) != 0 ? (uint)ExprTraits.InlineUsesBVar0 : 0u;
         return (ushort)(low | wideBit0 | (uint)ExprTraits.InlineSupportOverflow);
+#endif
     }
 
     /// <summary>
@@ -1013,6 +1182,12 @@ public sealed class ExprArena
         if ((f & (ushort)ExprTraits.InlineSupportOverflow) == 0)
             return (uint)(f >> 4);
 #if DIESIS_V5
+        uint code = ((uint)f >> 5) & 31u;
+        if (code < OverflowCaptureMany)
+        {
+            uint hi = 1u << (int)(n.LooseBVars - 1u);
+            return code == OverflowCaptureSingle ? hi : (hi | (1u << (int)code));
+        }
         return OverflowSupport(v);
 #else
         return SupportAt(v);
@@ -1037,25 +1212,146 @@ public sealed class ExprArena
 
         int shift = _blockShift;
         uint mask = _blockMask;
+#if DIESIS_V5
+        Node[]? contig = _bulkContiguous;
+        ref readonly Node fn = ref (contig is not null && a < (uint)contig.Length
+            ? ref contig[a] : ref _blocks[a >> shift][a & mask]);
+        ref readonly Node arg = ref (contig is not null && b < (uint)contig.Length
+            ? ref contig[b] : ref _blocks[b >> shift][b & mask]);
+#else
         ref readonly Node fn = ref _blocks[a >> shift][a & mask];
         ref readonly Node arg = ref _blocks[b >> shift][b & mask];
-        uint loose = fn.LooseBVars >= arg.LooseBVars ? fn.LooseBVars : arg.LooseBVars;
+#endif
+        uint fnLoose = fn.LooseBVars;
+        uint argLoose = arg.LooseBVars;
+        uint loose = fnLoose >= argLoose ? fnLoose : argLoose;
         uint head = fn.Tag == ExprKind.App ? fn.C : a;
-        ushort combined = (ushort)((ushort)fn.Flags | (ushort)arg.Flags);
+        ushort fnF = (ushort)fn.Flags;
+        ushort argF = (ushort)arg.Flags;
+        ushort combined = (ushort)(fnF | argF);
         uint support = 0u;
         if ((combined & (ushort)ExprTraits.InlineSupportOverflow) != 0)
         {
 #if DIESIS_V5
-            support = SupportAt(a, fn.Flags) | SupportAt(b, arg.Flags);
+            uint sFn = (fnF & 0x83E0) == 0x83E0 ? OverflowSupport(a) : InlineOrSmallOverflowMask(fnF, fnLoose);
+            uint sArg = (argF & 0x83E0) == 0x83E0 ? OverflowSupport(b) : InlineOrSmallOverflowMask(argF, argLoose);
+            uint sup = sFn | sArg;
+            if (loose > 31u || (fnF & 0x83E0) == 0x83E0 || (argF & 0x83E0) == 0x83E0)
+            {
+                combined = (ushort)((combined & 0x001Fu) | 0x83E0u);
+                support = sup;
+            }
+            else
+            {
+                combined = (ushort)((combined & (ushort)ExprTraits.PublicMask) | PackInlineSupportOverflow(sup));
+                if ((combined & 0x03E0) == 0x03E0) support = sup;
+            }
 #else
-            support = (fn.LooseBVars == 0 ? 0u : SupportAt(a)) | (arg.LooseBVars == 0 ? 0u : SupportAt(b));
-#endif
+            support = (fnLoose == 0 ? 0u : SupportAt(a)) | (argLoose == 0 ? 0u : SupportAt(b));
             combined = (ushort)((combined & (ushort)ExprTraits.PublicMask) | PackInlineSupport(support));
+#endif
         }
         var id = new ExprId((uint)_count);
         AppendBulk(new Node(ExprKind.App, BinderInfo.Default, (ExprTraits)combined, loose, a, b, head), support);
         return id;
     }
+
+#if DIESIS_V5
+    /// <summary>
+    /// The bulk cursor may write nodes directly only in a mutable, unbudgeted load.
+    /// </summary>
+    internal bool CanAppendBulkLean => _bulkLoading && !_frozen && _resourceBudget is null;
+
+    internal readonly struct BulkCursor(
+        Node[][]? blocks, Node[]? contiguous, Node[]? curNodes, uint[]?[]? supportBlocks, uint[]? curSupport,
+        uint blockBase, uint supBlockBase, int blockEnd)
+    {
+        internal readonly Node[][]? Blocks = blocks;
+        internal readonly Node[]? Contiguous = contiguous;
+        internal readonly Node[]? CurNodes = curNodes;
+        internal readonly uint[]?[]? SupportBlocks = supportBlocks;
+        internal readonly uint[]? CurSupport = curSupport;
+        internal readonly uint BlockBase = blockBase;
+        internal readonly uint SupBlockBase = supBlockBase;
+        internal readonly int BlockEnd = blockEnd;
+    }
+
+    /// <summary>
+    /// Exposes the current bulk-load node storage and support block for a tight run of nodes when
+    /// the arena is bulk-loading, unfrozen, unbudgeted, uses block shift 18, and has allocated
+    /// storage for the current block. The caller must call <see cref="CommitBulk"/> before calling
+    /// any other arena method or returning control.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal BulkCursor GetBulkCursor()
+    {
+        if (CanAppendBulkLean && _blockShift == 18)
+        {
+            int block = _count >> 18;
+            uint supBase = (uint)block << 18;
+            int blockEnd = (block + 1) << 18;
+            if (_bulkContiguous is { } contig && block < _bulkContiguousBlocks)
+            {
+                if (block != _bulkCurBlock)
+                {
+                    if (block >= 16 && (_count & 0x3FFFF) == 0)
+                        PackSupportBlock(block - 16);
+                    _bulkCurBlock = block;
+                    _bulkCurNodes = null;
+                    _bulkCurSupport = _supportBlocks[block];
+                }
+                return new BulkCursor(_blocks, contig, contig, _supportBlocks, _bulkCurSupport,
+                    0u, supBase, blockEnd);
+            }
+            if (block == _bulkCurBlock && _bulkCurNodes is { } cur)
+                return new BulkCursor(_blocks, _bulkContiguous, cur, _supportBlocks, _bulkCurSupport,
+                    supBase, supBase, blockEnd);
+            if ((uint)block < (uint)_blocks.Length && _blocks[block] is { } existing)
+            {
+                _bulkCurBlock = block;
+                _bulkCurNodes = existing;
+                uint[]? sup = _supportBlocks[block];
+                _bulkCurSupport = sup;
+                return new BulkCursor(_blocks, _bulkContiguous, existing, _supportBlocks, sup,
+                    supBase, supBase, blockEnd);
+            }
+        }
+        return default;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void CommitBulk(int count)
+    {
+        _count = count;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal uint[] EnsureCurrentBulkSupport(int blockIndex)
+    {
+        if (_supportBlocks[blockIndex] is { } existing)
+        {
+            _bulkCurSupport = existing;
+            return existing;
+        }
+        uint[] supports = _spareSupport.TryPop(out uint[]? spare) ? spare : new uint[_blockSize];
+        _supportBlocks[blockIndex] = supports;
+        _bulkCurSupport = supports;
+        return supports;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void RecordBulkLetName(uint id, NameId name)
+    {
+        if (!name.IsAnonymous)
+        {
+            _binderNames.Add(id, name);
+            _namedLets.Add(id);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ExprTraits BulkLevelFlags(LevelId level) => LevelTraitsOf(level);
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ExprId AppendBinderBulk(ExprKind tag, BinderInfo binder, NameId name, ExprId domId, ExprId bodyId)
@@ -1072,10 +1368,20 @@ public sealed class ExprArena
 
         int shift = _blockShift;
         uint mask = _blockMask;
+#if DIESIS_V5
+        Node[]? contig = _bulkContiguous;
+        ref readonly Node dom = ref (contig is not null && a < (uint)contig.Length
+            ? ref contig[a] : ref _blocks[a >> shift][a & mask]);
+        ref readonly Node body = ref (contig is not null && b < (uint)contig.Length
+            ? ref contig[b] : ref _blocks[b >> shift][b & mask]);
+#else
         ref readonly Node dom = ref _blocks[a >> shift][a & mask];
         ref readonly Node body = ref _blocks[b >> shift][b & mask];
-        uint bodyUnder = body.LooseBVars == 0 ? 0u : body.LooseBVars - 1u;
-        uint loose = dom.LooseBVars >= bodyUnder ? dom.LooseBVars : bodyUnder;
+#endif
+        uint domLoose = dom.LooseBVars;
+        uint bodyLoose = body.LooseBVars;
+        uint bodyUnder = bodyLoose == 0 ? 0u : bodyLoose - 1u;
+        uint loose = domLoose >= bodyUnder ? domLoose : bodyUnder;
         ushort domF = (ushort)dom.Flags;
         ushort bodyF = (ushort)body.Flags;
         ushort lowTraits = (ushort)((domF | bodyF) & (ushort)ExprTraits.PublicMask);
@@ -1090,18 +1396,141 @@ public sealed class ExprArena
         else
         {
 #if DIESIS_V5
-            support = SupportAt(a, dom.Flags)
-                | (bodyUnder == 0 ? 0u : ShiftSupportUnder(SupportAt(b, body.Flags)));
+            uint sDom = (domF & 0x83E0) == 0x83E0 ? OverflowSupport(a) : InlineOrSmallOverflowMask(domF, domLoose);
+            uint sBody = bodyUnder == 0u ? 0u
+                : ShiftSupportUnder((bodyF & 0x83E0) == 0x83E0 ? OverflowSupport(b) : InlineOrSmallOverflowMask(bodyF, bodyLoose));
+            uint sup = sDom | sBody;
+            combined = (ushort)(lowTraits | PackInlineSupport(sup));
+            if ((combined & 0x83E0) == 0x83E0) support = sup;
 #else
-            support = (dom.LooseBVars == 0 ? 0u : SupportAt(a))
+            support = (domLoose == 0 ? 0u : SupportAt(a))
                 | (bodyUnder == 0 ? 0u : ShiftSupportUnder(SupportAt(b)));
-#endif
             combined = (ushort)(lowTraits | PackInlineSupport(support));
+#endif
         }
         var id = new ExprId((uint)_count);
         AppendBulk(new Node(tag, binder, (ExprTraits)combined, loose, a, b, (uint)name.Value), support);
         return id;
     }
+
+#if DIESIS_V5
+    private struct BulkLevelEntry
+    {
+        internal LevelId First, Second, Third, Fourth;
+        internal int Length;
+        internal uint Id;
+        internal ExprTraits Flags;
+    }
+    private BulkLevelEntry[]? _bulkLevels;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal uint BulkConstLevels1(LevelId first, out ExprTraits flags)
+    {
+        uint h = unchecked((uint)first.Value * 0x9E3779B1u ^ 1u);
+        ref BulkLevelEntry entry = ref _bulkLevels![(h ^ (h >> 11)) & 2047u];
+        if (entry.Length == 1 && entry.First == first)
+        {
+            InternLevelListCalls++;
+            flags = entry.Flags;
+            return entry.Id;
+        }
+        return BulkConstLevels1Miss(ref entry, first, out flags);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint BulkConstLevels1Miss(ref BulkLevelEntry entry, LevelId first, out ExprTraits flags)
+    {
+        uint id = InternLevelList(new ReadOnlySpan<LevelId>(in first));
+        ExprTraits f = LevelTraitsOf(first);
+        entry = new BulkLevelEntry
+        {
+            First = first, Second = default, Third = default, Fourth = default,
+            Length = 1, Id = id, Flags = f,
+        };
+        flags = f;
+        return id;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal uint BulkConstLevels2(LevelId first, LevelId second, out ExprTraits flags)
+    {
+        uint h = unchecked((uint)first.Value * 0x9E3779B1u ^ (uint)second.Value * 0x85EBCA77u ^ 2u);
+        ref BulkLevelEntry entry = ref _bulkLevels![(h ^ (h >> 11)) & 2047u];
+        if (entry.Length == 2 && entry.First == first && entry.Second == second)
+        {
+            InternLevelListCalls++;
+            flags = entry.Flags;
+            return entry.Id;
+        }
+        return BulkConstLevels2Miss(ref entry, first, second, out flags);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint BulkConstLevels2Miss(ref BulkLevelEntry entry, LevelId first, LevelId second, out ExprTraits flags)
+    {
+        Span<LevelId> tmp = stackalloc LevelId[2];
+        tmp[0] = first;
+        tmp[1] = second;
+        uint id = InternLevelList(tmp);
+        ExprTraits f = LevelTraitsOf(first) | LevelTraitsOf(second);
+        entry = new BulkLevelEntry
+        {
+            First = first, Second = second, Third = default, Fourth = default,
+            Length = 2, Id = id, Flags = f,
+        };
+        flags = f;
+        return id;
+    }
+
+    // Universe argument lists repeat across different constants in one export.
+    // This table shortcuts exact hits on the list interner and caches level traits during bulk load.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal uint BulkConstLevels(ReadOnlySpan<LevelId> levels, out ExprTraits flags)
+    {
+        int len = levels.Length;
+        if (len <= 4)
+        {
+            LevelId first = levels[0];
+            LevelId second = len >= 2 ? levels[1] : default;
+            LevelId third = len >= 3 ? levels[2] : default;
+            LevelId fourth = len == 4 ? levels[3] : default;
+            uint h = unchecked((uint)first.Value * 0x9E3779B1u ^ (uint)second.Value * 0x85EBCA77u
+                ^ (uint)third.Value * 0xC2B2AE3Du ^ (uint)fourth.Value * 0x27D4EB2Fu ^ (uint)len);
+            ref BulkLevelEntry entry = ref _bulkLevels![(h ^ (h >> 11)) & 2047u];
+            if (entry.Length == len && entry.First == first && entry.Second == second
+                && entry.Third == third && entry.Fourth == fourth)
+            {
+                InternLevelListCalls++;
+                flags = entry.Flags;
+                return entry.Id;
+            }
+            uint id = InternLevelList(levels);
+            ExprTraits f = LevelTraitsOf(first);
+            if (len >= 2) f |= LevelTraitsOf(second);
+            if (len >= 3) f |= LevelTraitsOf(third);
+            if (len == 4) f |= LevelTraitsOf(fourth);
+            entry = new BulkLevelEntry
+            {
+                First = first, Second = second, Third = third, Fourth = fourth,
+                Length = len, Id = id, Flags = f,
+            };
+            flags = f;
+            return id;
+        }
+        return BulkConstLevelsSlow(levels, out flags);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint BulkConstLevelsSlow(ReadOnlySpan<LevelId> levels, out ExprTraits flags)
+    {
+        uint id = InternLevelList(levels);
+        ExprTraits f = ExprTraits.None;
+        for (int i = 0; i < levels.Length; i++)
+            f |= LevelTraitsOf(levels[i]);
+        flags = f;
+        return id;
+    }
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ExprId AppendConstBulk(NameId name, ReadOnlySpan<LevelId> levels)
@@ -1109,10 +1538,24 @@ public sealed class ExprArena
         if (!_bulkLoading || _frozen)
             return Const(name, levels);
 
+#if DIESIS_V5
+        uint listId;
+        ExprTraits flags;
+        if (levels.IsEmpty)
+        {
+            listId = 0u;
+            flags = ExprTraits.None;
+        }
+        else
+        {
+            listId = BulkConstLevels(levels, out flags);
+        }
+#else
         uint listId = levels.IsEmpty ? 0u : InternLevelList(levels);
         ExprTraits flags = ExprTraits.None;
         for (int i = 0; i < levels.Length; i++)
             flags |= LevelTraitsOf(levels[i]);
+#endif
         var id = new ExprId((uint)_count);
         AppendBulk(new Node(ExprKind.Const, BinderInfo.Default, flags, 0, (uint)name.Value, listId, 0), 0u);
         return id;
@@ -1130,17 +1573,24 @@ public sealed class ExprArena
             return;
         }
 
+#if DIESIS_V5
+        if (_bulkCurNodes is { } cur) cur[offset] = node;
+        else _bulkContiguous![count] = node;
+#else
         _bulkCurNodes![offset] = node;
+#endif
         if ((support & ~0x7FFu) != 0u)
         {
             uint[]? supports = _bulkCurSupport;
             if (supports is not null) supports[offset] = support;
             else AllocSupportBlock(block, offset, support);
         }
+#if !DIESIS_V5
         else if (_bulkCurSupport is { } existingSupport)
         {
             existingSupport[offset] = 0u;
         }
+#endif
 
         _count = count + 1;
         if (_resourceBudget is IResourceBudget budget && --_resourceCheckCountdown <= 0)
@@ -1174,7 +1624,9 @@ public sealed class ExprArena
         if (_spareSupport.TryPop(out uint[]? spareSupport))
         {
             supports = spareSupport;
+#if !DIESIS_V5
             Array.Clear(supports, 0, (int)offset);
+#endif
         }
         else
         {
@@ -1273,6 +1725,13 @@ public sealed class ExprArena
     [ThreadStatic] private static uint t_equalStamp;
     private const int EqualTableKeep = 1 << 16;
 
+    internal enum StructuralMatch : byte
+    {
+        Exact = 0,
+        IgnoringBinderInfo = 1,
+        Different = 2,
+    }
+
     /// <summary>
     /// Alpha-equality that also ignores <see cref="BinderInfo"/>. Neither the names nor the
     /// annotations of a binder take part in typing or reduction, so two terms that differ only
@@ -1281,8 +1740,13 @@ public sealed class ExprArena
     internal bool StructurallyEqualIgnoringBinderInfo(ExprId a, ExprId b)
         => a == b || StructurallyEqualWalk(a, b, ignoreBinderInfo: true);
 
-    private bool StructurallyEqualWalk(ExprId a, ExprId b, bool ignoreBinderInfo = false)
+    /// <summary>
+    /// Compares two terms in a single walk, distinguishing exact structural equality from
+    /// equality up to <see cref="BinderInfo"/> annotations.
+    /// </summary>
+    internal StructuralMatch StructurallyEqualMatch(ExprId a, ExprId b)
     {
+        if (a == b) return StructuralMatch.Exact;
         ulong[] stack = t_equalStack ??= new ulong[64];
         ulong[] pairs = t_equalPairs ??= new ulong[256];
         uint[] stamps = t_equalStamps ??= new uint[256];
@@ -1297,6 +1761,7 @@ public sealed class ExprArena
         int top = 0;
         stack[top++] = PairKey(a, b);
         bool equal = true;
+        bool binderDiff = false;
         while (top > 0)
         {
             ulong pair = stack[--top];
@@ -1305,7 +1770,8 @@ public sealed class ExprArena
             if (x == y) continue;
             ref readonly Node nx = ref this[x];
             ref readonly Node ny = ref this[y];
-            if (nx.Tag != ny.Tag || (!ignoreBinderInfo && nx.Binder != ny.Binder)) { equal = false; break; }
+            if (nx.Tag != ny.Tag) { equal = false; break; }
+            if (nx.Binder != ny.Binder) binderDiff = true;
 
             int children;
             switch (nx.Tag)
@@ -1337,7 +1803,6 @@ public sealed class ExprArena
                     goto done;
             }
 
-            // Each compound pair is expanded at most once per comparison.
             if (!RememberPair(ref pairs, ref stamps, stamp, ref remembered, pair)) continue;
             if (top + 3 > stack.Length)
             {
@@ -1355,14 +1820,20 @@ public sealed class ExprArena
         }
 
     done:
-        // A rare very large comparison must not pin its tables to the thread.
         if (pairs.Length > EqualTableKeep)
         {
             t_equalPairs = null;
             t_equalStamps = null;
         }
         if (stack.Length > EqualTableKeep) t_equalStack = null;
-        return equal;
+        if (!equal) return StructuralMatch.Different;
+        return binderDiff ? StructuralMatch.IgnoringBinderInfo : StructuralMatch.Exact;
+    }
+
+    private bool StructurallyEqualWalk(ExprId a, ExprId b, bool ignoreBinderInfo = false)
+    {
+        StructuralMatch match = StructurallyEqualMatch(a, b);
+        return match == StructuralMatch.Exact || (ignoreBinderInfo && match == StructuralMatch.IgnoringBinderInfo);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1506,7 +1977,12 @@ public sealed class ExprArena
         ExprTraits packedFlags = (ExprTraits)((ushort)(flags & ExprTraits.PublicMask) | PackInlineSupport(support));
 
         var id = new ExprId((uint)_count);
+#if DIESIS_V5
+        uint storedSupport = _bulkLoading && ((ushort)packedFlags & 0x83E0) != 0x83E0 ? 0u : support;
+        Append(new Node(tag, binder, packedFlags, loose, a, b, c), maxFVar, storedSupport);
+#else
         Append(new Node(tag, binder, packedFlags, loose, a, b, c), maxFVar, support);
+#endif
         return id;
     }
 
@@ -1795,7 +2271,11 @@ public sealed class ExprArena
     };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+#if DIESIS_V5
+    internal static uint ShiftSupportUnder(uint mask)
+#else
     private static uint ShiftSupportUnder(uint mask)
+#endif
         => ((mask & ~SupportWideBit) >> 1) | (mask & SupportWideBit);
 
     private uint DeriveSupport(ExprKind tag, uint a, uint b, uint c) => tag switch
@@ -1820,7 +2300,17 @@ public sealed class ExprArena
     // on overflow repeats the arena block lookup before reading the mask.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal uint SupportAt(uint raw, ExprTraits flags)
-        => (flags & ExprTraits.InlineSupportOverflow) == 0 ? (uint)flags >> 4 : OverflowSupport(raw);
+    {
+        if ((flags & ExprTraits.InlineSupportOverflow) == 0)
+            return (uint)flags >> 4;
+        uint code = ((uint)flags >> 5) & 31u;
+        if (code < OverflowCaptureMany)
+        {
+            uint hi = 1u << (int)(this[new ExprId(raw)].LooseBVars - 1u);
+            return code == OverflowCaptureSingle ? hi : (hi | (1u << (int)code));
+        }
+        return OverflowSupport(raw);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint OverflowSupport(uint raw)
@@ -1838,7 +2328,12 @@ public sealed class ExprArena
 
     // For each group of 32 consecutive nodes store a bitmap and the start of
     // its nonzero masks. The caller already knows this node overflowed.
+#if DIESIS_V5
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static uint PackedSupportAt(uint[] packed, uint offset)
+#else
     private static uint PackedSupportAt(uint[] packed, uint offset)
+#endif
     {
         uint group = (offset >> 5) * 2;
         uint below = (1u << (int)(offset & 31)) - 1;
@@ -1852,13 +2347,75 @@ public sealed class ExprArena
     {
         if (_supportBlocks[block] is not { } dense || dense.Length != _blockSize) return;
         int directory = (_blockSize >> 5) * 2;
+#if DIESIS_V5
+        // A boundary can be crossed by either the reader cursor or a normal
+        // append. Size from the completed block itself, before clearing it.
+        int length = directory + (dense.Length - dense.AsSpan().Count(0u));
+#else
         int length = directory;
         foreach (uint mask in dense)
             if (mask != 0) length++;
+#endif
         if (length >= _blockSize) return;
 
         var packed = new uint[length];
         int next = directory;
+#if DIESIS_V5
+        if (Avx2.IsSupported && (_blockSize & 31) == 0)
+        {
+            ref uint denseRef = ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(dense);
+            Vector256<uint> zero = Vector256<uint>.Zero;
+            for (int i = 0; i < _blockSize; i += 32)
+            {
+                int group = (i >> 5) * 2;
+                packed[group + 1] = (uint)next;
+                Vector256<uint> v0 = Vector256.LoadUnsafe(ref denseRef, (nuint)i);
+                Vector256<uint> v1 = Vector256.LoadUnsafe(ref denseRef, (nuint)(i + 8));
+                Vector256<uint> v2 = Vector256.LoadUnsafe(ref denseRef, (nuint)(i + 16));
+                Vector256<uint> v3 = Vector256.LoadUnsafe(ref denseRef, (nuint)(i + 24));
+                Vector256<uint> any = (v0 | v1) | (v2 | v3);
+                if (Avx.TestZ(any, any)) continue;
+
+                uint m0 = (uint)Avx.MoveMask(Avx2.CompareEqual(v0, zero).AsSingle());
+                uint m1 = (uint)Avx.MoveMask(Avx2.CompareEqual(v1, zero).AsSingle());
+                uint m2 = (uint)Avx.MoveMask(Avx2.CompareEqual(v2, zero).AsSingle());
+                uint m3 = (uint)Avx.MoveMask(Avx2.CompareEqual(v3, zero).AsSingle());
+                uint bits = ~(m0 | (m1 << 8) | (m2 << 16) | (m3 << 24));
+                packed[group] = bits;
+
+                uint rem = bits;
+                while (rem != 0)
+                {
+                    int j = BitOperations.TrailingZeroCount(rem);
+                    packed[next++] = Unsafe.Add(ref denseRef, i + j);
+                    rem &= rem - 1;
+                }
+
+                Vector256.StoreUnsafe(zero, ref denseRef, (nuint)i);
+                Vector256.StoreUnsafe(zero, ref denseRef, (nuint)(i + 8));
+                Vector256.StoreUnsafe(zero, ref denseRef, (nuint)(i + 16));
+                Vector256.StoreUnsafe(zero, ref denseRef, (nuint)(i + 24));
+            }
+        }
+        else
+        {
+            for (int i = 0; i < _blockSize; i += 32)
+            {
+                int group = (i >> 5) * 2;
+                packed[group + 1] = (uint)next;
+                uint bits = 0;
+                for (int j = 0; j < 32; j++)
+                {
+                    uint mask = dense[i + j];
+                    if (mask == 0) continue;
+                    dense[i + j] = 0u;
+                    bits |= 1u << j;
+                    packed[next++] = mask;
+                }
+                packed[group] = bits;
+            }
+        }
+#else
         for (int i = 0; i < _blockSize; i += 32)
         {
             int group = (i >> 5) * 2;
@@ -1873,6 +2430,7 @@ public sealed class ExprArena
             }
             packed[group] = bits;
         }
+#endif
         _supportBlocks[block] = packed;
         _spareSupport.Push(dense);
     }
@@ -1884,8 +2442,17 @@ public sealed class ExprArena
         if (_supportBlocks[block] is not { } packed || packed.Length == _blockSize) return;
         var dense = new uint[_blockSize];
         for (int i = 0; i < count; i++)
+        {
+#if DIESIS_V5
+            ref readonly Node n = ref (_bulkContiguous is { } contig && block < _bulkContiguousBlocks
+                ? ref contig[(block << _blockShift) + i]
+                : ref _blocks[block][i]);
+            if (((ushort)n.Flags & 0x83E0) == 0x83E0)
+#else
             if ((_blocks[block][i].Flags & ExprTraits.InlineSupportOverflow) != 0)
+#endif
                 dense[i] = PackedSupportAt(packed, (uint)i);
+        }
         _supportBlocks[block] = dense;
     }
 
@@ -1982,6 +2549,16 @@ public sealed class ExprArena
     {
         int blocks = (_count + _blockSize - 1) >> _blockShift;
         int loaded = _loaded.Length >> _blockShift;
+#if DIESIS_V5
+        if (_bulkContiguous is not null)
+        {
+            int contigActive = Math.Min(blocks, _bulkContiguousBlocks);
+            int total = contigActive;
+            for (int i = contigActive; i < blocks; i++)
+                if (_blocks[i] is not null) total++;
+            return total;
+        }
+#endif
         int active = loaded;
         for (int i = loaded; i < blocks; i++)
             if (_blocks[i] is not null) active++;
@@ -2114,6 +2691,22 @@ public sealed class ExprArena
     /// <summary>Where the open mark is: the first id that is scratch. Negative when no mark is open.</summary>
     public int ScratchStart => _scratchFrom;
 
+    /// <summary>
+    /// The first id that some rollback since <paramref name="epoch"/> discarded. Every smaller
+    /// id still names the term it named then, exactly as <see cref="IsLive"/> answers for it.
+    /// </summary>
+    public int LiveBelow(int epoch)
+    {
+        if (epoch < 0 || epoch > _rollbackMarks.Count)
+            throw new ArgumentOutOfRangeException(nameof(epoch), "Epoch is not one this arena issued.");
+
+        int limit = _count;
+        for (int e = epoch; e < _rollbackMarks.Count; e++)
+            if (_rollbackMarks[e] < limit) limit = _rollbackMarks[e];
+
+        return limit;
+    }
+
     public bool IsLive(ExprId id, int epoch)
     {
         if (id.Value >= (uint)_count) return false;
@@ -2159,6 +2752,10 @@ public sealed class ExprArena
             throw new ArgumentOutOfRangeException(nameof(mark),
                 "A forked arena cannot roll back into the arena it was forked from.");
 
+#if DIESIS_V5
+        if (_bulkLevels is not null && mark.LevelLists < LevelListCount)
+            Array.Clear(_bulkLevels);
+#endif
         if (mark.Nodes < _loaded.Length) RestoreLoadedBlocks(mark.Nodes);
 
         // Intern entries first, while the nodes they describe can still be read. Hash-consing
@@ -2227,7 +2824,13 @@ public sealed class ExprArena
 
         int oldCount = _count;
         _count = mark.Nodes;
-        if (_count < _loaded.Length) _loaded = [];
+        if (_count < _loaded.Length)
+        {
+            _loaded = [];
+#if DIESIS_V5
+            _compacted = false;
+#endif
+        }
 
         // Take out whole blocks that are now entirely past the mark, and keep them in reserve
         // for the nodes made next. Most declarations do not fill a block, so this is usually a
@@ -2245,7 +2848,18 @@ public sealed class ExprArena
         int liveBlocks = (_count + _blockSize - 1) >> _blockShift;
         int hadBlocks = (oldCount + _blockSize - 1) >> _blockShift;
         int tail = _count & (int)_blockMask;
-        if (tail != 0 && _count > _forkBase) UnpackSupportTail(liveBlocks - 1, tail);
+        if (tail != 0 && _count > _forkBase)
+        {
+            UnpackSupportTail(liveBlocks - 1, tail);
+#if DIESIS_V5
+            if (_supportBlocks[liveBlocks - 1] is { } liveSupport && liveSupport.Length == _blockSize)
+            {
+                int oldEnd = hadBlocks == liveBlocks ? (oldCount & (int)_blockMask) : _blockSize;
+                if (oldEnd == 0) oldEnd = _blockSize;
+                if (oldEnd > tail) Array.Clear(liveSupport, tail, oldEnd - tail);
+            }
+#endif
+        }
         if (_bulkLoading)
         {
             _bulkCurBlock = -1;
@@ -2264,7 +2878,14 @@ public sealed class ExprArena
             if (nodes is null) continue; // Discarded part of the contiguous prefix.
             _spareNodes.Push(nodes);
             if (maxFVar is not null) _spareMaxFVar.Push(maxFVar);
-            if (support?.Length == _blockSize) _spareSupport.Push(support);
+            if (support?.Length == _blockSize)
+            {
+#if DIESIS_V5
+                int used = Math.Min(_blockSize, oldCount - (b << _blockShift));
+                if (used > 0) Array.Clear(support, 0, used);
+#endif
+                _spareSupport.Push(support);
+            }
             released++;
         }
 
@@ -2393,9 +3014,29 @@ public sealed class ExprArena
 
         // Counted: rollback releases blocks past the mark, so a workload that repeatedly crosses
         // a block boundary and rolls back would reallocate a 1.3 MB array each time.
-        if (_blocks[block] is null)
+#if DIESIS_V5
+        int packLag = _blockShift == 18 ? 16 : 1;
+        bool inContig = _bulkContiguous is not null && block < _bulkContiguousBlocks;
+        if (inContig)
         {
+            if (_bulkLoading && block > 0 && (_count & (int)_blockMask) == 0)
+            {
+                if (block >= packLag) PackSupportBlock(block - packLag);
+            }
+        }
+        else if (_blocks[block] is null)
+#else
+        if (_blocks[block] is null)
+#endif
+        {
+#if DIESIS_V5
+            if (_bulkLoading && block > 0)
+            {
+                if (block >= packLag) PackSupportBlock(block - packLag);
+            }
+#else
             if (_bulkLoading && block > 0) PackSupportBlock(block - 1);
+#endif
             if (_spareNodes.TryPop(out Node[]? spare))
             {
                 _blocks[block] = spare;
@@ -2404,7 +3045,11 @@ public sealed class ExprArena
             else
             {
                 BlocksAllocated++;
+#if DIESIS_V5
+                _blocks[block] = LargePages.AllocateUninitialized<Node>(_blockSize);
+#else
                 _blocks[block] = LargePages.Allocate<Node>(_blockSize);
+#endif
             }
         }
 
@@ -2436,7 +3081,9 @@ public sealed class ExprArena
             if (_spareSupport.TryPop(out uint[]? spareSupport))
             {
                 supports = spareSupport;
+#if !DIESIS_V5
                 Array.Clear(supports, 0, (int)((uint)_count & _blockMask));
+#endif
             }
             else
             {
@@ -2447,9 +3094,21 @@ public sealed class ExprArena
         }
 
         uint offset = (uint)_count & _blockMask;
+#if DIESIS_V5
+        if (inContig) _bulkContiguous![_count] = node;
+        else _blocks[block][offset] = node;
+#else
         _blocks[block][offset] = node;
+#endif
         if (maxFVars is not null) maxFVars[offset] = maxFVar;
+#if DIESIS_V5
+        if (needsSupportBlock)
+        {
+            supports![offset] = support;
+        }
+#else
         if (supports is not null) supports[offset] = needsSupportBlock ? support : 0u;
+#endif
         _count++;
 
         if (_resourceBudget is IResourceBudget budget && --_resourceCheckCountdown <= 0)
@@ -2487,6 +3146,10 @@ public sealed class ExprArena
 
         public static int GetHashCode(ReadOnlySpan<LevelId> items)
         {
+#if DIESIS_V5
+            if (items.Length == 1) return HashCode.Combine(items[0].Value);
+            if (items.Length == 2) return HashCode.Combine(items[0].Value, items[1].Value);
+#endif
             var hc = new HashCode();
             for (int i = 0; i < items.Length; i++)
                 hc.Add(items[i].Value);

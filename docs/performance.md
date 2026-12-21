@@ -8872,7 +8872,7 @@ for both session reset and scratch compaction.
 
 See the [V3 experiment log](experiment-log.md) for individual trials and
 [progress since submission](submission-progress.md) for cumulative effects.
-Use `python3 -B scripts/submission-progress.py` to compare each retained
+Use `python3 -B scripts/submission-progress.py --historical` to compare each retained
 build with the submitted checker on matched runs.
 
 On Linux with Python 3.11+, taskset and the repository .NET SDK, freeze

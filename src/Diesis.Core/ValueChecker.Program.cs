@@ -2,6 +2,7 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Diesis;
 
@@ -14,17 +15,3703 @@ internal sealed partial class ValueChecker
     private struct CallLink
     {
         internal uint Generation, Expr, Parameters, Sub;
+#if DIESIS_V5
+        internal int Order, TeleIndex;
+
+        // Bits of every universe parameter set this link was validated
+        // under, intersected. The parameters its levels mention all lie
+        // in each of those sets, so they lie in this mask as well.
+        internal ulong Proven;
+#endif
     }
 
     private uint _generation = 1;
+#if DIESIS_V5
+    private readonly CallLink[] _links = new CallLink[131072];
+#else
     private readonly CallLink[] _links = new CallLink[4096];
+#endif
+
+#if DIESIS_V5
+    // Operand tag layout in TelescopeBinder.Operand:
+    //   0 .. AppDomainBase - 1            : BVar register index
+    //   AppDomainBase .. PatDomainBase - 1: index into _teleApps (flat App(Const, BVar..))
+    //   PatDomainBase .. WrapperDomainBase - 1  : root index into _telePats (compiled pattern tree)
+    //   WrapperDomainBase .. AppGeneralDomain - 1   : index into _teleWrappers (unwrapped domain)
+    //   AppGeneralDomain                  : uncompiled App domain (compile on reuse)
+    //   AppFallbackDomain                 : uncompilable App domain (still wrapper-eligible)
+    //   GeneralDomain                     : uncompiled non-App domain (compile on reuse)
+    //   GeneralFallbackDomain             : uncompilable non-App domain
+    //   ArrowBVarBase .. +1023            : ForallE(BVar a, BVar b), a in 0..31, b in 1..32
+    //   ArrowPropBase .. +31              : ForallE(BVar a, Sort 0), a in 0..31
+    //   SortDomain .. MonoDomain - 1      : Sort(operand ^ SortDomain)
+    //   MonoDomain .. uint.MaxValue       : Const(operand ^ MonoDomain, [])
+    private const uint SortParamDomain = SortDomain + (1u << 28);
+    private const uint SortSuccParamDomain = SortParamDomain + (1u << 28);
+    private const uint SortConstDomain = SortSuccParamDomain + (1u << 28);
+    private const uint SortPayloadMask = (1u << 28) - 1u;
+    private const uint AppDomainBase = 1u << 28;
+    private const uint PatDomainBase = AppDomainBase + (1u << 26);
+    private const uint WrapperDomainBase = PatDomainBase + (1u << 26);
+    private const uint ArrowPropBase = SortDomain - 32;
+    private const uint ArrowBVarBase = ArrowPropBase - 1024;
+    private const uint GeneralFallbackDomain = ArrowBVarBase - 1;
+    private const uint GeneralSeenOnce = GeneralFallbackDomain - 1;
+    private const uint GeneralDomain = GeneralSeenOnce - 1;
+    private const uint AppFallbackDomain = GeneralDomain - 1;
+    private const uint AppSeenOnce = AppFallbackDomain - 1;
+    private const uint AppGeneralDomain = AppSeenOnce - 1;
+
+    // Syntax-only compiled telescopes for constant types (up to 32 leading
+    // ForallE binders matching InferAppSpecialized's stack spine frame).
+    // 8 bytes per binder so a typical telescope fits in one cache line.
+    // Operand is mutable so general domains can be lazily compiled in-place.
+    private struct TelescopeBinder(uint operand, uint domainAndNeed)
+    {
+        internal uint Operand = operand;
+        internal readonly uint DomainAndNeed = domainAndNeed;
+        internal ExprId Domain => new(DomainAndNeed & int.MaxValue);
+        internal bool NeedsValue => (int)DomainAndNeed < 0;
+    }
+
+    // Precompiled App(Const, BVar...) domain metadata, allocated only for
+    // binders whose domain matches ApplicationCode.
+    private readonly struct TelescopeApp
+    {
+        internal readonly ExprId Head;
+        // bits 0..29: NameId, bit 30: HasLevelParam, bit 31: zero levels (monomorphic)
+        internal readonly uint HeadNameAndFlags;
+        internal readonly ulong Operands;
+        internal readonly byte Arity;
+        internal readonly byte MaxOffset;
+
+        internal TelescopeApp(ExprId head, uint headNameAndFlags, ulong operands)
+        {
+            Head = head;
+            HeadNameAndFlags = headNameAndFlags;
+            Operands = operands;
+            Arity = (byte)(sizeof(ulong) - (BitOperations.LeadingZeroCount(operands) >> 3));
+            byte maxOff = 0;
+            for (ulong o = operands; o != 0; o >>= 8)
+            {
+                byte off = (byte)o;
+                if (off > maxOff) maxOff = off;
+            }
+            MaxOffset = maxOff;
+        }
+    }
+
+    // Compiled top-down pattern tree for general App / Arrow / Proj domains.
+    // Bounded to MaxTelePatNodes per domain so matching is O(1) even on DAGs.
+    private const int MaxTelePatNodes = 24;
+
+    private enum TelePatKind : byte
+    {
+        BVar = 0,
+        MonoConst = 1,
+        PolyConst = 2,
+        Sort = 3,
+        Lit = 4,
+        Closed = 5,
+        AppConst = 6,
+        AppBVar = 7,
+        Arrow = 8,
+        Proj = 9,
+        ExprFallback = 10,
+    }
+
+    private readonly struct TelePatNode(TelePatKind kind, byte aux, ushort extra, uint a, uint b, uint c)
+    {
+        internal readonly TelePatKind Kind = kind;
+        internal readonly byte Aux = aux;
+        internal readonly ushort Extra = extra;
+        internal readonly uint A = a;
+        internal readonly uint B = b;
+        internal readonly uint C = c;
+    }
+
+    // Precompiled wrapper domain (outParam, semiOutParam, optParam, autoParam, etc.).
+    // Soundness is re-checked on every hit via _wrapperSlots + FindConstant.
+    private readonly struct TeleWrapper(int nameRaw, int arity, int pick, uint innerOperand, ExprId headExpr, ExprId innerExpr)
+    {
+        internal readonly int NameRaw = nameRaw;
+        internal readonly int Arity = arity;
+        internal readonly int Pick = pick;
+        internal readonly uint InnerOperand = innerOperand;
+        internal readonly ExprId HeadExpr = headExpr;
+        internal readonly ExprId InnerExpr = innerExpr;
+    }
+
+    private struct TelescopeHeader
+    {
+        internal readonly ExprId RootPi;
+        internal readonly ExprId RetExpr;
+        internal readonly ExprId RetAppHead;
+        internal readonly ulong RetAppOperands;
+        internal readonly int Start;
+        // Rewritten only when the index is rebuilt.
+        internal int Previous;
+        // For BVar/Sort: node.A payload. For compiled fallback RetExpr:
+        // 0 = unseen, uint.MaxValue - 1 = seen once, uint.MaxValue = uncompilable, > 0 = _telePlans index.
+        internal uint RetPayload;
+        internal readonly ushort Arity;
+        internal readonly byte RetTag;
+        internal readonly byte RetAppMaxOffset;
+
+        internal TelescopeHeader(
+            ExprId rootPi,
+            ExprId retExpr,
+            ExprId retAppHead,
+            ulong retAppOperands,
+            int start,
+            int previous,
+            uint retPayload,
+            ushort arity,
+            byte retTag,
+            byte retAppMaxOffset = 0)
+        {
+            RootPi = rootPi;
+            RetExpr = retExpr;
+            RetAppHead = retAppHead;
+            RetAppOperands = retAppOperands;
+            Start = start;
+            Previous = previous;
+            RetPayload = retPayload;
+            Arity = arity;
+            RetTag = retTag;
+            RetAppMaxOffset = retAppMaxOffset;
+        }
+    }
+
+    private const uint RetPlanSeen1 = uint.MaxValue - 3;
+    private const uint RetPlanSeen2 = uint.MaxValue - 2;
+    private const uint RetPlanSeen3 = uint.MaxValue - 1;
+    private const uint RetPlanUncompilable = uint.MaxValue;
+    private const ulong RevPlanTag = 1UL << 63;
+    private const ulong RevPlanSeen1 = RevPlanTag | (uint.MaxValue - 3);
+    private const ulong RevPlanSeen2 = RevPlanTag | (uint.MaxValue - 2);
+    private const ulong RevPlanSeen3 = RevPlanTag | (uint.MaxValue - 1);
+    private const ulong RevPlanUncompilable = RevPlanTag | uint.MaxValue;
+    private const byte RetTagAppBVar1 = 128;
+    private const byte RetTagAppBVar2 = 129;
+
+    // Flattened linear DAG program for telescope expression evaluation.
+    // Unified signed sbyte slot encoding relative to origin = &regs[minRegs]:
+    //   0..63   (0x00..0x3F, sbyte >= 0): temp register index (origin[slot]);
+    //   0x7F    (127)                   : unbound local sentinel during compile;
+    //   0x80..0xFF (sbyte -128..-1)     : BVar register i = ~((int)(sbyte)slot) (origin[-1 - i]).
+    private const int TeleTempBase = 128;
+    private const byte UnboundLocalSlot = 0x7F;
+    private const int MaxTelePlanTemps = 64;
+    private const byte TeleFlagMono = 0x80;
+    private const byte TeleFlagHasLevelParam = 0x40;
+    private const byte TeleArityMask = 0x3F;
+
+    private enum TeleOpKind : byte
+    {
+        AppConst1 = 0,
+        AppConst2 = 1,
+        AppConst3 = 2,
+        AppConst4 = 3,
+        AppConst5 = 4,
+        AppConstN = 5,
+        AppVal1 = 6,
+        AppVal2 = 7,
+        AppValN = 8,
+        MonoConst = 9,
+        PolyConst = 10,
+        Sort = 11,
+        Lit = 12,
+        Closed = 13,
+        Proj = 14,
+        ForallConst = 15,
+        ForallDep = 16,
+        Lam = 17,
+    }
+
+    private readonly struct TeleOp(TeleOpKind kind, byte dst, byte arityOrFlags, byte arg0, uint a, uint b)
+    {
+        internal readonly TeleOpKind Kind = kind;
+        internal readonly byte Dst = dst;
+        internal readonly byte ArityOrFlags = arityOrFlags;
+        internal readonly byte Arg0 = arg0;
+        internal readonly uint A = a;
+        internal readonly uint B = b;
+    }
+
+    private readonly struct TelePlan(int opStart, ushort opCount, byte minRegs, byte resultSlot)
+    {
+        internal readonly int OpStart = opStart;
+        internal readonly ushort OpCount = opCount;
+        internal readonly byte MinRegs = minRegs;
+        internal readonly byte ResultSlot = resultSlot;
+    }
+
+    [InlineArray(32)]
+    private struct PlanRegs32
+    {
+        private uint _first;
+    }
+
+    [InlineArray(MaxTelePlanTemps)]
+    private struct PlanTemps64
+    {
+        private uint _first;
+    }
+
+    [InlineArray(MaxTelePlanTemps)]
+    private struct Seen64
+    {
+        private ulong _first;
+    }
+
+    [InlineArray(16)]
+    private struct LocalSlots16
+    {
+        private byte _first;
+    }
+
+    // A power of two. Surviving rollbacks lets the table outgrow one
+    // session, so the index doubles to keep the chains short.
+    private int[] _teleIndex = new int[65536];
+
+    /// <summary>How many telescopes this checker has compiled, including any it later dropped.</summary>
+    internal long TelescopesCompiled { get; private set; }
+    internal int TelescopeIndexSize => _teleIndex.Length;
+    private TelescopeHeader[] _telescopes = new TelescopeHeader[4096];
+    private int _telescopeCount;
+    private TelescopeBinder[] _teleBinders = new TelescopeBinder[16384];
+    private int _teleBinderCount;
+    private TelescopeApp[] _teleApps = new TelescopeApp[4096];
+    private int _teleAppCount;
+    private TelePatNode[] _telePats = new TelePatNode[8192];
+    private int _telePatCount;
+    private TeleWrapper[] _teleWrappers = new TeleWrapper[512];
+    private int _teleWrapperCount;
+    private TelePlan[] _telePlans = new TelePlan[4096];
+    private int _telePlanCount;
+    private TeleOp[] _teleOps = new TeleOp[16384];
+    private int _teleOpCount;
+    private byte[] _teleArgOps = new byte[8192];
+    private int _teleArgOpCount;
+    private ExprId[] _planArgExprs = new ExprId[128];
+    private byte[] _planArgSlots = new byte[128];
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint EvalTelescopeReturn(int teleIndex, ReadOnlySpan<uint> revEnv, uint piSub, uint revEpoch)
+    {
+        ref readonly TelescopeHeader tele = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_telescopes), teleIndex);
+        byte retTag = tele.RetTag;
+        if (retTag == (byte)ExprKind.BVar)
+        {
+            CountTraverse();
+            uint p = tele.RetPayload;
+            return p >= (uint)revEnv.Length ? LooseArgument(p) : revEnv[revEnv.Length - 1 - (int)p];
+        }
+        if (retTag == (byte)ExprKind.Sort)
+        {
+            CountTraverse();
+            uint lvl = tele.RetPayload;
+            return lvl == 0
+                ? PropVal()
+                : MkSort(EvalLevel(new LevelId((int)lvl), piSub));
+        }
+        return EvalTelescopeReturnCompound(teleIndex, revEnv, piSub, revEpoch);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalTelescopeReturnCompound(int teleIndex, ReadOnlySpan<uint> revEnv, uint piSub, uint revEpoch)
+    {
+        ref TelescopeHeader tele = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_telescopes), teleIndex);
+        ulong retOps = tele.RetAppOperands;
+        if (retOps != 0)
+        {
+            uint headInfo = tele.RetPayload;
+            if (headInfo != 0 && tele.RetAppMaxOffset <= (uint)revEnv.Length)
+                return GatherRetApp(tele.RetAppHead, headInfo, retOps, revEnv, piSub);
+            return Gather<RegisterOperand>(
+                new ApplicationCode(0, tele.RetAppHead, retOps),
+                ValueStore.EmptyEnv, piSub, revEnv);
+        }
+        byte retTag = tele.RetTag;
+        if (retTag < RetTagAppBVar1 && retTag != (byte)ExprKind.Const)
+        {
+            uint planIdx = tele.RetPayload;
+            if (planIdx - 1u < RetPlanSeen1 - 1u)
+                return ExecTelePlan(_telePlans[planIdx], tele.RetExpr, revEnv, piSub, revEpoch);
+            return EvalTelescopeReturnSlow(teleIndex, revEnv, piSub, revEpoch);
+        }
+        if (retTag == RetTagAppBVar1)
+        {
+            uint packed = tele.RetPayload;
+            uint headReg = packed & 0xFFFFu;
+            uint arg0Reg = packed >> 16;
+            if (headReg >= (uint)revEnv.Length) return LooseArgument(headReg);
+            if (arg0Reg >= (uint)revEnv.Length) return LooseArgument(arg0Reg);
+            CountTraverse();
+            CountTraverse();
+            uint headVal = revEnv[revEnv.Length - 1 - (int)headReg];
+            uint a0 = revEnv[revEnv.Length - 1 - (int)arg0Reg];
+            if (_store.Nodes[headVal].Kind == ValKind.Lam)
+            {
+                Burn();
+                ref readonly ValNode lam = ref _store.Nodes[headVal];
+                ExprId bodyExpr = _a.BindingBody(new ExprId(lam.A));
+                uint bound = _a.UsesBVar0(bodyExpr) ? a0 : ValueStore.DummyVal;
+                return EvalSingleBind(bodyExpr, lam.B, lam.C, bound);
+            }
+            return _store.MkApp1(headVal, a0);
+        }
+        if (retTag == (byte)ExprKind.Const)
+        {
+            CountTraverse();
+            return EvalConst(tele.RetExpr, in _a[tele.RetExpr], piSub);
+        }
+        {
+            uint packed = tele.RetPayload;
+            uint headReg = packed & 0xFFu;
+            uint arg0Reg = (packed >> 8) & 0xFFu;
+            uint arg1Reg = (packed >> 16) & 0xFFu;
+            uint len = (uint)revEnv.Length;
+            if (headReg >= len || arg0Reg >= len || arg1Reg >= len)
+                return LooseArgument(Math.Max(headReg, Math.Max(arg0Reg, arg1Reg)));
+            CountTraverse();
+            CountTraverse();
+            CountTraverse();
+            uint headVal = revEnv[(int)(len - 1 - headReg)];
+            uint a0 = revEnv[(int)(len - 1 - arg0Reg)];
+            uint a1 = revEnv[(int)(len - 1 - arg1Reg)];
+            return _store.Nodes[headVal].Kind == ValKind.Lam
+                ? ApplyPlanVal2(headVal, a0, a1)
+                : _store.MkApp2(headVal, a0, a1);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalTelescopeReturnSlow(int teleIndex, ReadOnlySpan<uint> revEnv, uint piSub, uint revEpoch)
+    {
+        ref TelescopeHeader tele = ref _telescopes[teleIndex];
+        ExprId retExpr = tele.RetExpr;
+        uint planIdx = tele.RetPayload;
+        if (planIdx == 0)
+        {
+            tele.RetPayload = RetPlanSeen2;
+        }
+        else if (planIdx == RetPlanSeen1 || planIdx == RetPlanSeen2)
+        {
+            int compiled = TryCompileExprPlan(retExpr);
+            uint stored = compiled > 0 ? (uint)compiled : RetPlanUncompilable;
+            _telescopes[teleIndex].RetPayload = stored;
+            if (compiled > 0)
+                return ExecTelePlan(_telePlans[compiled], retExpr, revEnv, piSub, revEpoch);
+        }
+        if (revEpoch == 0) revEpoch = NextRevEpoch();
+        return EvalRev(retExpr, revEnv, piSub, revEpoch);
+    }
+
+    private struct PlanCompiler
+    {
+        internal ExprArena Arena;
+        internal int TempCount;
+        internal int MinRegs;
+        internal int LetCount;
+        internal int ArgTop;
+        internal bool Failed;
+        internal ulong SeenBloom;
+        internal LocalSlots16 LocalSlots;
+    }
+
+    private readonly ulong[] _planSeen = new ulong[MaxTelePlanTemps];
+    private uint[] _planTempBuf = new uint[1024];
+    private int _planTempTop;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GrowPlanTempBuf(int needed)
+    {
+        int next = _planTempBuf.Length * 2;
+        while (next < needed) next *= 2;
+        _planTempBuf = new uint[next];
+    }
+
+    // A plan depends only on the syntax below its root. The telescope,
+    // unfolding and application slots that own a plan id are direct mapped
+    // and lose it to unrelated expressions. Remember the outcome for each
+    // permanent root, a refusal included, so a returning expression is not
+    // compiled again. Entries hold syntax ids, are recorded like every other
+    // code id and are pruned or cleared with the plans.
+    private struct PlanMemo
+    {
+        internal uint Expr;
+        internal int Plan;
+    }
+
+    private const uint PlanMemoMask = 32767;
+    private readonly PlanMemo[] _planMemo = new PlanMemo[PlanMemoMask + 1];
+
+    private int TryCompileExprPlan(ExprId rootExpr)
+    {
+        bool permanent = rootExpr.Value < (uint)_a.ScratchStart;
+        ref PlanMemo memo = ref _planMemo[rootExpr.Value & PlanMemoMask];
+        if (permanent && memo.Plan != 0 && memo.Expr == rootExpr.Value)
+            return memo.Plan;
+        int compiled = CompileExprPlan(rootExpr);
+        if (permanent)
+        {
+            RecordCodeId(rootExpr);
+            memo = new PlanMemo { Expr = rootExpr.Value, Plan = compiled };
+        }
+        return compiled;
+    }
+
+    private int CompileExprPlan(ExprId rootExpr)
+    {
+        int savedOps = _teleOpCount;
+        int savedArgs = _teleArgOpCount;
+        Span<ulong> seen = _planSeen;
+        PlanCompiler c = default;
+        c.Arena = _a;
+        byte resSlot = CompilePlanNode(ref c, seen, rootExpr, shift: 0, depth: 0);
+        if (c.Failed || _teleOpCount == savedOps || _teleOpCount - savedOps > ushort.MaxValue)
+        {
+            _teleOpCount = savedOps;
+            _teleArgOpCount = savedArgs;
+            return -1;
+        }
+        if (_telePlanCount + 1 == _telePlans.Length)
+            Array.Resize(ref _telePlans, _telePlans.Length * 2);
+        int planId = ++_telePlanCount;
+        _telePlans[planId] = new TelePlan(
+            savedOps,
+            (ushort)(_teleOpCount - savedOps),
+            (byte)c.MinRegs,
+            resSlot);
+        return planId;
+    }
+
+    // Most operands of a compiled application are bound variables. Such a
+    // leaf emits nothing and recurses nowhere, so resolve it in the caller.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private byte CompilePlanOperand(ref PlanCompiler c, Span<ulong> seen, ExprId expr, int shift, int depth)
+    {
+        ref readonly Node node = ref c.Arena[expr];
+        if (node.Tag == ExprKind.BVar && !c.Failed && depth <= 32)
+            return CompilePlanBVar(ref c, node.A, shift);
+        return CompilePlanNode(ref c, seen, expr, shift, depth);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static byte CompilePlanBVar(ref PlanCompiler c, uint index, int shift)
+    {
+        if (index < (uint)shift)
+        {
+            byte localSlot = c.LocalSlots[shift - 1 - (int)index];
+            if (localSlot == UnboundLocalSlot)
+            {
+                c.Failed = true;
+                return 0;
+            }
+            return localSlot;
+        }
+        uint reg = index - (uint)shift;
+        if (reg >= TeleTempBase)
+        {
+            c.Failed = true;
+            return 0;
+        }
+        if ((int)reg + 1 > c.MinRegs) c.MinRegs = (int)reg + 1;
+        return (byte)(255u - reg);
+    }
+
+    private byte CompilePlanNode(ref PlanCompiler c, Span<ulong> seen, ExprId expr, int shift, int depth)
+    {
+        EnsureStack();
+        if (c.Failed || depth > 32)
+        {
+            c.Failed = true;
+            return 0;
+        }
+        ref readonly Node node = ref c.Arena[expr];
+        if (node.Tag == ExprKind.BVar)
+            return CompilePlanBVar(ref c, node.A, shift);
+
+        ulong seenKey = c.LetCount == 0 ? (expr.Value | ((ulong)(uint)shift << 32)) : ulong.MaxValue;
+        if (c.LetCount == 0 && (c.SeenBloom & (1UL << (int)((expr.Value * 0x9E3779B1u) >> 26))) != 0)
+        {
+            int nSeen = c.TempCount;
+            ref ulong seenRef = ref MemoryMarshal.GetReference(seen);
+            for (int k = 0; k < nSeen; k++)
+            {
+                if (Unsafe.Add(ref seenRef, k) == seenKey)
+                    return (byte)k;
+            }
+        }
+
+        if (node.Tag == ExprKind.Const)
+        {
+            byte dst = AllocPlanTemp(ref c, seen, seenKey);
+            if (c.Failed) return 0;
+            if (node.B == 0)
+                EmitTeleOp(new TeleOp(TeleOpKind.MonoConst, dst, 0, 0, node.A, 0));
+            else
+                EmitTeleOp(new TeleOp(TeleOpKind.PolyConst, dst,
+                    (node.Flags & ExprTraits.HasLevelParam) != 0 ? (byte)1 : (byte)0, 0, expr.Value, 0));
+            return dst;
+        }
+
+        if (node.Tag == ExprKind.Sort)
+        {
+            byte dst = AllocPlanTemp(ref c, seen, seenKey);
+            if (c.Failed) return 0;
+            EmitTeleOp(new TeleOp(TeleOpKind.Sort, dst, 0, 0, node.A, 0));
+            return dst;
+        }
+
+        if (node.Tag == ExprKind.Lit)
+        {
+            byte dst = AllocPlanTemp(ref c, seen, seenKey);
+            if (c.Failed) return 0;
+            EmitTeleOp(new TeleOp(TeleOpKind.Lit, dst, 0, 0, expr.Value, 0));
+            return dst;
+        }
+
+        if (depth > 0 && node.LooseBVars == 0 && node.Tag is ExprKind.App or ExprKind.ForallE or ExprKind.Proj)
+        {
+            byte dst = AllocPlanTemp(ref c, seen, seenKey);
+            if (c.Failed) return 0;
+            EmitTeleOp(new TeleOp(TeleOpKind.Closed, dst,
+                (node.Flags & ExprTraits.HasLevelParam) != 0 ? (byte)1 : (byte)0, 0, expr.Value, 0));
+            return dst;
+        }
+
+        switch (node.Tag)
+        {
+            case ExprKind.App:
+            {
+                int argBase = c.ArgTop;
+                if (argBase + 32 > _planArgExprs.Length)
+                {
+                    int newLen = _planArgExprs.Length * 2;
+                    Array.Resize(ref _planArgExprs, newLen);
+                    Array.Resize(ref _planArgSlots, newLen);
+                }
+                int argCount = 0;
+                ExprId walk = expr;
+                ref ExprId argExprBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_planArgExprs), argBase);
+                while (true)
+                {
+                    ref readonly Node wn = ref c.Arena[walk];
+                    if (wn.Tag != ExprKind.App) break;
+                    if (argCount == 32) { c.Failed = true; return 0; }
+                    Unsafe.Add(ref argExprBase, argCount++) = new ExprId(wn.B);
+                    walk = new ExprId(wn.A);
+                }
+                c.ArgTop = argBase + argCount;
+                ref readonly Node hn = ref c.Arena[walk];
+                if (hn.Tag == ExprKind.Const)
+                {
+                    for (int k = 0; k < argCount; k++)
+                    {
+                        // A deeper call may resize both parallel arrays. Resolve the destination afterwards.
+                        byte argumentSlot = CompilePlanOperand(ref c, seen, _planArgExprs[argBase + argCount - 1 - k], shift, depth + 1);
+                        _planArgSlots[argBase + k] = argumentSlot;
+                        if (c.Failed) { c.ArgTop = argBase; return 0; }
+                    }
+                    byte dst = AllocPlanTemp(ref c, seen, seenKey);
+                    if (c.Failed) { c.ArgTop = argBase; return 0; }
+                    bool mono = hn.B == 0;
+                    byte flags = (byte)((mono ? TeleFlagMono : 0) | ((hn.Flags & ExprTraits.HasLevelParam) != 0 ? TeleFlagHasLevelParam : 0));
+                    uint headPayload = mono ? hn.A : walk.Value;
+                    ref byte argSlotBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_planArgSlots), argBase);
+                    switch (argCount)
+                    {
+                        case 1:
+                            EmitTeleOp(new TeleOp(TeleOpKind.AppConst1, dst, flags, argSlotBase, headPayload, 0));
+                            break;
+                        case 2:
+                            EmitTeleOp(new TeleOp(TeleOpKind.AppConst2, dst, flags, argSlotBase, headPayload, Unsafe.Add(ref argSlotBase, 1)));
+                            break;
+                        case 3:
+                            EmitTeleOp(new TeleOp(TeleOpKind.AppConst3, dst, flags, argSlotBase, headPayload,
+                                (uint)Unsafe.Add(ref argSlotBase, 1) | ((uint)Unsafe.Add(ref argSlotBase, 2) << 8)));
+                            break;
+                        case 4:
+                            EmitTeleOp(new TeleOp(TeleOpKind.AppConst4, dst, flags, argSlotBase, headPayload,
+                                (uint)Unsafe.Add(ref argSlotBase, 1) | ((uint)Unsafe.Add(ref argSlotBase, 2) << 8) | ((uint)Unsafe.Add(ref argSlotBase, 3) << 16)));
+                            break;
+                        case 5:
+                            EmitTeleOp(new TeleOp(TeleOpKind.AppConst5, dst, flags, argSlotBase, headPayload,
+                                (uint)Unsafe.Add(ref argSlotBase, 1) | ((uint)Unsafe.Add(ref argSlotBase, 2) << 8) | ((uint)Unsafe.Add(ref argSlotBase, 3) << 16) | ((uint)Unsafe.Add(ref argSlotBase, 4) << 24)));
+                            break;
+                        default:
+                        {
+                            int poolStart = AppendTeleArgOps(_planArgSlots.AsSpan(argBase, argCount));
+                            EmitTeleOp(new TeleOp(TeleOpKind.AppConstN, dst, (byte)(flags | (byte)argCount), 0, headPayload, (uint)poolStart));
+                            break;
+                        }
+                    }
+                    c.ArgTop = argBase;
+                    return dst;
+                }
+                else
+                {
+                    byte headSlot = CompilePlanOperand(ref c, seen, walk, shift, depth + 1);
+                    if (c.Failed) { c.ArgTop = argBase; return 0; }
+                    for (int k = 0; k < argCount; k++)
+                    {
+                        // A deeper call may resize both parallel arrays. Resolve the destination afterwards.
+                        byte argumentSlot = CompilePlanOperand(ref c, seen, _planArgExprs[argBase + argCount - 1 - k], shift, depth + 1);
+                        _planArgSlots[argBase + k] = argumentSlot;
+                        if (c.Failed) { c.ArgTop = argBase; return 0; }
+                    }
+                    byte dst = AllocPlanTemp(ref c, seen, seenKey);
+                    if (c.Failed) { c.ArgTop = argBase; return 0; }
+                    ref byte argSlotBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_planArgSlots), argBase);
+                    if (argCount == 1)
+                        EmitTeleOp(new TeleOp(TeleOpKind.AppVal1, dst, 0, headSlot, 0, argSlotBase));
+                    else if (argCount == 2)
+                        EmitTeleOp(new TeleOp(TeleOpKind.AppVal2, dst, 0, headSlot, 0,
+                            (uint)argSlotBase | ((uint)Unsafe.Add(ref argSlotBase, 1) << 8)));
+                    else
+                    {
+                        int poolStart = AppendTeleArgOps(_planArgSlots.AsSpan(argBase, argCount));
+                        EmitTeleOp(new TeleOp(TeleOpKind.AppValN, dst, (byte)argCount, headSlot, 0, (uint)poolStart));
+                    }
+                    c.ArgTop = argBase;
+                    return dst;
+                }
+            }
+
+            case ExprKind.Proj:
+            {
+                byte targetSlot = CompilePlanNode(ref c, seen, new ExprId(node.C), shift, depth + 1);
+                if (c.Failed) return 0;
+                byte dst = AllocPlanTemp(ref c, seen, seenKey);
+                if (c.Failed) return 0;
+                EmitTeleOp(new TeleOp(TeleOpKind.Proj, dst, 0, targetSlot, node.A, node.B));
+                return dst;
+            }
+
+            case ExprKind.ForallE:
+            {
+                ExprId bodyExpr = new(node.B);
+                byte domSlot = CompilePlanNode(ref c, seen, new ExprId(node.A), shift, depth + 1);
+                if (c.Failed) return 0;
+                if (!c.Arena.UsesBVar0(bodyExpr))
+                {
+                    if (shift >= 16) { c.Failed = true; return 0; }
+                    c.LocalSlots[shift] = UnboundLocalSlot;
+                    byte codSlot = CompilePlanNode(ref c, seen, bodyExpr, shift + 1, depth + 1);
+                    if (c.Failed) return 0;
+                    byte dst = AllocPlanTemp(ref c, seen, seenKey);
+                    if (c.Failed) return 0;
+                    EmitTeleOp(new TeleOp(TeleOpKind.ForallConst, dst, 0, domSlot, 0, codSlot));
+                    return dst;
+                }
+                if (shift != 0)
+                {
+                    c.Failed = true;
+                    return 0;
+                }
+                ref readonly Node bn = ref c.Arena[bodyExpr];
+                uint bodyNeed = bn.LooseBVars > 0 ? bn.LooseBVars - 1 : 0;
+                if (bodyNeed > 127) { c.Failed = true; return 0; }
+                if ((int)bodyNeed > c.MinRegs) c.MinRegs = (int)bodyNeed;
+                byte dstDep = AllocPlanTemp(ref c, seen, seenKey);
+                if (c.Failed) return 0;
+                byte flags = (byte)(((bn.Flags & ExprTraits.HasLevelParam) != 0 ? 1 : 0)
+                    | ((bn.Flags & NamesVariable) != 0 ? 2 : 0));
+                EmitTeleOp(new TeleOp(TeleOpKind.ForallDep, dstDep, flags, domSlot, bodyExpr.Value, 0));
+                return dstDep;
+            }
+
+            case ExprKind.LetE:
+            {
+                if (shift >= 16)
+                {
+                    c.Failed = true;
+                    return 0;
+                }
+                ExprId bodyExpr = new(node.C);
+                byte valSlot = UnboundLocalSlot;
+                if (c.Arena.UsesBVar0(bodyExpr))
+                {
+                    valSlot = CompilePlanNode(ref c, seen, new ExprId(node.B), shift, depth + 1);
+                    if (c.Failed) return 0;
+                }
+                c.LocalSlots[shift] = valSlot;
+                c.LetCount++;
+                byte res = CompilePlanNode(ref c, seen, bodyExpr, shift + 1, depth + 1);
+                c.LetCount--;
+                return res;
+            }
+
+            case ExprKind.Lam:
+            {
+                if (shift != 0 || node.LooseBVars > 127)
+                {
+                    c.Failed = true;
+                    return 0;
+                }
+                if ((int)node.LooseBVars > c.MinRegs) c.MinRegs = (int)node.LooseBVars;
+                byte dst = AllocPlanTemp(ref c, seen, seenKey);
+                if (c.Failed) return 0;
+                byte flags = (byte)(((node.Flags & ExprTraits.HasLevelParam) != 0 ? 1 : 0)
+                    | ((node.Flags & NamesVariable) != 0 ? 2 : 0));
+                EmitTeleOp(new TeleOp(TeleOpKind.Lam, dst, flags, 0, expr.Value, 0));
+                return dst;
+            }
+
+            default:
+                c.Failed = true;
+                return 0;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static byte AllocPlanTemp(ref PlanCompiler c, Span<ulong> seen, ulong seenKey)
+    {
+        if (c.TempCount >= MaxTelePlanTemps)
+        {
+            c.Failed = true;
+            return 0;
+        }
+        int idx = c.TempCount++;
+        seen[idx] = seenKey;
+        if (seenKey != ulong.MaxValue)
+            c.SeenBloom |= 1UL << (int)(((uint)seenKey * 0x9E3779B1u) >> 26);
+        return (byte)idx;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void EmitTeleOp(TeleOp op)
+    {
+        if (_teleOpCount == _teleOps.Length)
+            Array.Resize(ref _teleOps, _teleOps.Length * 2);
+        _teleOps[_teleOpCount++] = op;
+    }
+
+    private int AppendTeleArgOps(ReadOnlySpan<byte> args)
+    {
+        int start = _teleArgOpCount;
+        int next = start + args.Length;
+        if (next > _teleArgOps.Length)
+            Array.Resize(ref _teleArgOps, Math.Max(_teleArgOps.Length * 2, next));
+        args.CopyTo(_teleArgOps.AsSpan(start, args.Length));
+        _teleArgOpCount = next;
+        return start;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint ReadSlot(byte slot, ref uint origin)
+        => Unsafe.Add(ref origin, (nint)(sbyte)slot);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint ReadPlanSlot(byte slot, ReadOnlySpan<uint> revEnv, ReadOnlySpan<uint> temps)
+    {
+        int s = (sbyte)slot;
+        return s < 0
+            ? revEnv[revEnv.Length - 1 - (~s)]
+            : temps[s];
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint ReadPlanSlotUnsafe(byte slot, ref uint revLast, ref uint tmpBase)
+    {
+        int s = (sbyte)slot;
+        return s < 0
+            ? Unsafe.Subtract(ref revLast, (nint)(~s))
+            : Unsafe.Add(ref tmpBase, (nint)s);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint EvalPlanConstHead(uint payload, byte flags, uint sub)
+    {
+        if ((flags & TeleFlagHasLevelParam) != 0)
+        {
+            if (_store.TryGetEvalConst(new ExprId(payload), sub, out uint cached))
+                return cached;
+            return EvalPlanConstSlow(new ExprId(payload), sub);
+        }
+        if ((flags & TeleFlagMono) != 0)
+            return _store.MkConstMono(new NameId((int)payload));
+        if (_store.TryGetEvalConst(new ExprId(payload), ValueStore.EmptySub, out uint c0))
+            return c0;
+        return EvalPlanConstSlow(new ExprId(payload), ValueStore.EmptySub);
+    }
+
+    private uint ExecTelePlan(TelePlan plan, ExprId rootExpr, ReadOnlySpan<uint> revEnv, uint sub, uint revEpoch)
+    {
+        int minRegs = plan.MinRegs;
+        if (revEnv.Length < minRegs)
+        {
+            if (revEpoch == 0) revEpoch = NextRevEpoch();
+            return EvalRev(rootExpr, revEnv, sub, revEpoch);
+        }
+
+        int opCount = plan.OpCount;
+        _traverseSteps += opCount;
+        if (_traverseSteps > _maxTraverseSteps)
+            ThrowTraverseCeiling();
+
+        if (minRegs + opCount <= 32)
+        {
+            Unsafe.SkipInit(out PlanRegs32 regs);
+            ref uint regsBase = ref Unsafe.As<PlanRegs32, uint>(ref regs);
+            if (minRegs != 0)
+            {
+                ref uint src = ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), revEnv.Length - minRegs);
+                int k = 0;
+                for (; k + 2 <= minRegs; k += 2)
+                {
+                    Unsafe.WriteUnaligned(
+                        ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref regsBase, k)),
+                        Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref src, k))));
+                }
+                if (k < minRegs)
+                    Unsafe.Add(ref regsBase, k) = Unsafe.Add(ref src, k);
+            }
+            ref uint origin = ref Unsafe.Add(ref regsBase, minRegs);
+            return ExecTelePlanUnified(plan, revEnv, sub, ref origin);
+        }
+        return ExecTelePlanHeap(plan, revEnv, sub, minRegs, opCount);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint ExecTelePlanHeap(TelePlan plan, ReadOnlySpan<uint> revEnv, uint sub, int minRegs, int opCount)
+    {
+        int tempBase = _planTempTop;
+        int need = minRegs + opCount;
+        if (tempBase + need > _planTempBuf.Length) GrowPlanTempBuf(tempBase + need);
+        _planTempTop = tempBase + need;
+        try
+        {
+            uint[] buf = _planTempBuf;
+            ref uint regsBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(buf), tempBase);
+            if (minRegs != 0)
+            {
+                revEnv.Slice(revEnv.Length - minRegs, minRegs).CopyTo(buf.AsSpan(tempBase, minRegs));
+            }
+            ref uint origin = ref Unsafe.Add(ref regsBase, minRegs);
+            return ExecTelePlanUnified(plan, revEnv, sub, ref origin);
+        }
+        finally
+        {
+            _planTempTop = tempBase;
+        }
+    }
+
+    private uint ExecTelePlanUnified(TelePlan plan, ReadOnlySpan<uint> revEnv, uint sub, ref uint origin)
+    {
+        int opStart = plan.OpStart;
+        int opCount = plan.OpCount;
+        ref TeleOp op = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleOps), opStart);
+        for (int i = 0; i < opCount; i++, op = ref Unsafe.Add(ref op, 1))
+        {
+            TeleOpKind kind = op.Kind;
+            uint val;
+            if (kind <= TeleOpKind.AppConstN)
+            {
+                uint fn = EvalPlanConstHead(op.A, op.ArityOrFlags, sub);
+                if (kind == TeleOpKind.AppConst2)
+                {
+                    uint a0 = ReadSlot(op.Arg0, ref origin);
+                    uint a1 = ReadSlot((byte)op.B, ref origin);
+                    val = _store.InternApp2(fn, a0, a1, headClosed: true);
+                }
+                else if (kind == TeleOpKind.AppConst3)
+                {
+                    uint a0 = ReadSlot(op.Arg0, ref origin);
+                    uint b = op.B;
+                    uint a1 = ReadSlot((byte)b, ref origin);
+                    uint a2 = ReadSlot((byte)(b >> 8), ref origin);
+                    val = _store.InternApp3(fn, a0, a1, a2, headClosed: true);
+                }
+                else if (kind == TeleOpKind.AppConstN)
+                {
+                    val = ExecPlanAppConstNUnified(fn, (int)op.B, op.ArityOrFlags & TeleArityMask, ref origin);
+                }
+                else if (kind == TeleOpKind.AppConst4)
+                {
+                    uint a0 = ReadSlot(op.Arg0, ref origin);
+                    uint b = op.B;
+                    uint a1 = ReadSlot((byte)b, ref origin);
+                    uint a2 = ReadSlot((byte)(b >> 8), ref origin);
+                    uint a3 = ReadSlot((byte)(b >> 16), ref origin);
+                    val = _store.InternApp4(fn, a0, a1, a2, a3, headClosed: true);
+                }
+                else if (kind == TeleOpKind.AppConst5)
+                {
+                    uint a0 = ReadSlot(op.Arg0, ref origin);
+                    uint b = op.B;
+                    uint a1 = ReadSlot((byte)b, ref origin);
+                    uint a2 = ReadSlot((byte)(b >> 8), ref origin);
+                    uint a3 = ReadSlot((byte)(b >> 16), ref origin);
+                    uint a4 = ReadSlot((byte)(b >> 24), ref origin);
+                    val = _store.InternApp5(fn, a0, a1, a2, a3, a4, headClosed: true);
+                }
+                else // AppConst1
+                {
+                    uint a0 = ReadSlot(op.Arg0, ref origin);
+                    val = _store.InternApp1(fn, a0, headClosed: true);
+                }
+            }
+            else
+            {
+                switch (kind)
+                {
+                    case TeleOpKind.AppVal1:
+                    {
+                        uint headVal = ReadSlot(op.Arg0, ref origin);
+                        uint a0 = ReadSlot((byte)op.B, ref origin);
+                        val = ExecPlanAppVal1(headVal, a0);
+                        op = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleOps), opStart + i);
+                        break;
+                    }
+                    case TeleOpKind.Lam:
+                        val = ExecPlanLam(new ExprId(op.A), op.ArityOrFlags, revEnv, sub);
+                        break;
+                    case TeleOpKind.MonoConst:
+                        val = _store.MkConstMono(new NameId((int)op.A));
+                        break;
+                    case TeleOpKind.Sort:
+                        val = op.A == 0
+                            ? PropVal()
+                            : MkSort(EvalLevel(new LevelId((int)op.A), sub));
+                        break;
+                    case TeleOpKind.Closed:
+                    {
+                        uint effSub = op.ArityOrFlags != 0 ? sub : ValueStore.EmptySub;
+                        if (!_store.TryGetEvalClosed(new ExprId(op.A), effSub, out val))
+                        {
+                            val = Eval(new ExprId(op.A), ValueStore.EmptyEnv, effSub);
+                            op = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleOps), opStart + i);
+                        }
+                        break;
+                    }
+                    case TeleOpKind.Lit:
+                        val = EvalLiteral(new ExprId(op.A));
+                        break;
+                    case TeleOpKind.AppVal2:
+                    {
+                        uint headVal = ReadSlot(op.Arg0, ref origin);
+                        uint b = op.B;
+                        uint a0 = ReadSlot((byte)b, ref origin);
+                        uint a1 = ReadSlot((byte)(b >> 8), ref origin);
+                        val = ExecPlanAppVal2(headVal, a0, a1);
+                        op = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleOps), opStart + i);
+                        break;
+                    }
+                    case TeleOpKind.ForallConst:
+                        val = _store.MkForallConst(
+                            ReadSlot(op.Arg0, ref origin),
+                            ReadSlot((byte)op.B, ref origin));
+                        break;
+                    case TeleOpKind.ForallDep:
+                        val = ExecPlanForallDep(
+                            ReadSlot(op.Arg0, ref origin),
+                            new ExprId(op.A), op.ArityOrFlags, revEnv, sub);
+                        break;
+                    case TeleOpKind.Proj:
+                        val = _store.MkProj(new NameId((int)op.A), op.B, ReadSlot(op.Arg0, ref origin));
+                        break;
+                    case TeleOpKind.PolyConst:
+                    {
+                        uint effSub = op.ArityOrFlags != 0 ? sub : ValueStore.EmptySub;
+                        if (!_store.TryGetEvalConst(new ExprId(op.A), effSub, out val))
+                            val = EvalPlanConstSlow(new ExprId(op.A), effSub);
+                        break;
+                    }
+                    default: // AppValN
+                    {
+                        uint headVal = ReadSlot(op.Arg0, ref origin);
+                        val = ExecPlanAppValNUnified(headVal, (int)op.B, op.ArityOrFlags, ref origin);
+                        op = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleOps), opStart + i);
+                        break;
+                    }
+                }
+            }
+            Unsafe.Add(ref origin, i) = val;
+        }
+        return ReadSlot(plan.ResultSlot, ref origin);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalPlanConstSlow(ExprId ce, uint effSub)
+    {
+        ref readonly Node cn = ref _a[ce];
+        return EvalConstSlow(ce, new NameId((int)cn.A), effSub, cn.B);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint ExecPlanAppVal1(uint headVal, uint a0)
+    {
+        if (_store.Nodes[headVal].Kind == ValKind.Lam)
+        {
+            Burn();
+            ref readonly ValNode lam = ref _store.Nodes[headVal];
+            ExprId bodyExpr = _a.BindingBody(new ExprId(lam.A));
+            uint lamEnv = lam.B;
+            uint lamSub = lam.C;
+            uint bound = _a.UsesBVar0(bodyExpr) ? a0 : ValueStore.DummyVal;
+            return EvalSingleBind(bodyExpr, lamEnv, lamSub, bound);
+        }
+        return _store.MkApp1(headVal, a0);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint ExecPlanAppVal2(uint headVal, uint a0, uint a1)
+    {
+        return _store.Nodes[headVal].Kind == ValKind.Lam
+            ? ApplyPlanVal2(headVal, a0, a1)
+            : _store.MkApp2(headVal, a0, a1);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint ExecPlanForallDep(uint domVal, ExprId bodyExpr, byte flags, ReadOnlySpan<uint> revEnv, uint sub)
+    {
+        ref readonly Node bn = ref _a[bodyExpr];
+        uint bodyEnv = MaterializeRevEnvForBinderBody(revEnv, bodyExpr, in bn);
+        uint bodySub = (flags & 1) != 0 ? sub : ValueStore.EmptySub;
+        return _store.MkForall(domVal, bodyExpr, bodyEnv, bodySub, (flags & 2) != 0);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint ExecPlanLam(ExprId lamExpr, byte flags, ReadOnlySpan<uint> revEnv, uint sub)
+    {
+        uint frame = MaterializeRevEnv(revEnv, lamExpr);
+        uint effSub = (flags & 1) != 0 ? sub : ValueStore.EmptySub;
+        return _store.MkLam(lamExpr, frame, effSub, (flags & 2) != 0);
+    }
+
+    [InlineArray(32)]
+    private struct Spine32Val
+    {
+        private uint _first;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint ExecPlanAppConstNUnified(uint fn, int argStart, int arity, ref uint origin)
+    {
+        ref byte argBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleArgOps), argStart);
+        if (arity == 6)
+        {
+            uint a0 = ReadSlot(argBase, ref origin);
+            uint a1 = ReadSlot(Unsafe.Add(ref argBase, 1), ref origin);
+            uint a2 = ReadSlot(Unsafe.Add(ref argBase, 2), ref origin);
+            uint a3 = ReadSlot(Unsafe.Add(ref argBase, 3), ref origin);
+            uint a4 = ReadSlot(Unsafe.Add(ref argBase, 4), ref origin);
+            uint a5 = ReadSlot(Unsafe.Add(ref argBase, 5), ref origin);
+            return _store.InternApp6(fn, a0, a1, a2, a3, a4, a5, headClosed: true);
+        }
+        if (arity == 7)
+        {
+            uint a0 = ReadSlot(argBase, ref origin);
+            uint a1 = ReadSlot(Unsafe.Add(ref argBase, 1), ref origin);
+            uint a2 = ReadSlot(Unsafe.Add(ref argBase, 2), ref origin);
+            uint a3 = ReadSlot(Unsafe.Add(ref argBase, 3), ref origin);
+            uint a4 = ReadSlot(Unsafe.Add(ref argBase, 4), ref origin);
+            uint a5 = ReadSlot(Unsafe.Add(ref argBase, 5), ref origin);
+            uint a6 = ReadSlot(Unsafe.Add(ref argBase, 6), ref origin);
+            return _store.InternApp7(fn, a0, a1, a2, a3, a4, a5, a6, headClosed: true);
+        }
+        if (arity == 8)
+        {
+            uint a0 = ReadSlot(argBase, ref origin);
+            uint a1 = ReadSlot(Unsafe.Add(ref argBase, 1), ref origin);
+            uint a2 = ReadSlot(Unsafe.Add(ref argBase, 2), ref origin);
+            uint a3 = ReadSlot(Unsafe.Add(ref argBase, 3), ref origin);
+            uint a4 = ReadSlot(Unsafe.Add(ref argBase, 4), ref origin);
+            uint a5 = ReadSlot(Unsafe.Add(ref argBase, 5), ref origin);
+            uint a6 = ReadSlot(Unsafe.Add(ref argBase, 6), ref origin);
+            uint a7 = ReadSlot(Unsafe.Add(ref argBase, 7), ref origin);
+            return _store.InternApp8(fn, a0, a1, a2, a3, a4, a5, a6, a7, headClosed: true);
+        }
+        Unsafe.SkipInit(out Spine32Val valBuf);
+        Span<uint> vals = valBuf;
+        var key = new ValueStore.SpineHash(fn, arity);
+        ref uint dstBase = ref MemoryMarshal.GetReference(vals);
+        for (int k = 0; k < arity; k++)
+        {
+            uint v = ReadSlot(Unsafe.Add(ref argBase, k), ref origin);
+            Unsafe.Add(ref dstBase, k) = v;
+            key.Add(v);
+        }
+        return _store.InternSpine(fn, vals[..arity], key, headClosed: true);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint ExecPlanAppValNUnified(uint headVal, int argStart, int arity, ref uint origin)
+    {
+        Unsafe.SkipInit(out Spine32Val valBuf);
+        Span<uint> vals = valBuf;
+        ref byte argBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleArgOps), argStart);
+        ref uint dstBase = ref MemoryMarshal.GetReference(vals);
+        for (int k = 0; k < arity; k++)
+            Unsafe.Add(ref dstBase, k) = ReadSlot(Unsafe.Add(ref argBase, k), ref origin);
+        return _store.Nodes[headVal].Kind == ValKind.Lam
+            ? ApplyPlanVal(headVal, vals[..arity])
+            : _store.MkApp(headVal, vals[..arity]);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint ExecPlanAppConstN(uint fn, int argStart, int arity, ref uint revLast, ref uint tmpBase)
+    {
+        Unsafe.SkipInit(out Spine32Val valBuf);
+        Span<uint> vals = valBuf;
+        var key = new ValueStore.SpineHash(fn, arity);
+        ref byte argBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleArgOps), argStart);
+        ref uint dstBase = ref MemoryMarshal.GetReference(vals);
+        for (int k = 0; k < arity; k++)
+        {
+            uint v = ReadPlanSlotUnsafe(Unsafe.Add(ref argBase, k), ref revLast, ref tmpBase);
+            Unsafe.Add(ref dstBase, k) = v;
+            key.Add(v);
+        }
+        return _store.InternSpine(fn, vals[..arity], key, headClosed: true);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint ReadPlanSlotDenseUnsafe(byte slot, ref uint envBase, ref uint tmpBase)
+    {
+        int s = (sbyte)slot;
+        return s < 0
+            ? Unsafe.Add(ref envBase, (nint)(~s))
+            : Unsafe.Add(ref tmpBase, (nint)s);
+    }
+
+    private bool TryExecTelePlanFrame(TelePlan plan, uint envId, uint sub, out uint result)
+    {
+        if (envId != _store.FlatEnvId)
+        {
+            ref readonly EnvNode en = ref _store.Envs[envId];
+            if (en.IsFrame)
+            {
+                if (!en.IsSparse && (uint)plan.MinRegs <= en.B)
+                {
+                    result = ExecTelePlanDense(plan, envId, (int)en.A, sub);
+                    return true;
+                }
+                result = 0;
+                return false;
+            }
+            _store.SyncFlatEnv(envId);
+        }
+        int pushLen = _store.FlatPushLen;
+        if (plan.MinRegs <= (uint)pushLen && pushLen > 0)
+        {
+            result = ExecTelePlanFlat(plan, envId, sub);
+            return true;
+        }
+        if (plan.MinRegs <= (uint)(pushLen + _store.FlatBaseLen) && plan.MinRegs <= 32)
+        {
+            result = ExecTelePlanPushFrame(plan, envId, pushLen, _store.FlatBaseStart, sub);
+            return true;
+        }
+        result = 0;
+        return false;
+    }
+
+    private uint ExecTelePlanPushFrame(TelePlan plan, uint envId, int pushLen, int baseStart, uint sub)
+    {
+        _traverseSteps += plan.OpCount;
+        if (_traverseSteps > _maxTraverseSteps)
+            ThrowTraverseCeiling();
+        int tempBase = _planTempTop;
+        int envLen = plan.MinRegs;
+        int need = envLen + plan.OpCount;
+        if (tempBase + need > _planTempBuf.Length) GrowPlanTempBuf(tempBase + need);
+        _planTempTop = tempBase + need;
+        try
+        {
+            Span<uint> slice = _planTempBuf.AsSpan(tempBase, need);
+            ref uint dst = ref MemoryMarshal.GetReference(slice);
+            ref uint flatLast = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.FlatBuf), pushLen - 1);
+            for (int k = 0; k < pushLen; k++)
+                Unsafe.Add(ref dst, k) = Unsafe.Subtract(ref flatLast, k);
+            int baseNeed = envLen - pushLen;
+            ref uint poolSrc = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.EnvPool), baseStart);
+            for (int k = 0; k < baseNeed; k++)
+                Unsafe.Add(ref dst, pushLen + k) = Unsafe.Add(ref poolSrc, k);
+            return ExecTelePlanDenseCore(plan, envId, ref dst, sub, slice[envLen..]);
+        }
+        finally
+        {
+            _planTempTop = tempBase;
+        }
+    }
+
+    private uint ExecTelePlanFlat(TelePlan plan, uint envId, uint sub)
+    {
+        _traverseSteps += plan.OpCount;
+        if (_traverseSteps > _maxTraverseSteps)
+            ThrowTraverseCeiling();
+        int tempBase = _planTempTop;
+        int need = plan.OpCount;
+        if (tempBase + need > _planTempBuf.Length) GrowPlanTempBuf(tempBase + need);
+        _planTempTop = tempBase + need;
+        try
+        {
+            return ExecTelePlanFlatCore(plan, envId, sub, _planTempBuf.AsSpan(tempBase, need));
+        }
+        finally
+        {
+            _planTempTop = tempBase;
+        }
+    }
+
+    private uint ExecTelePlanFlatCore(TelePlan plan, uint envId, uint sub, Span<uint> temps)
+    {
+        int end = plan.OpStart + plan.OpCount;
+        ref uint revLast = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.FlatBuf), _store.FlatPushLen - 1);
+        ref uint tmpBase = ref MemoryMarshal.GetReference(temps);
+        ref TeleOp opBase = ref MemoryMarshal.GetArrayDataReference(_teleOps);
+        for (int pc = plan.OpStart; pc < end; pc++)
+        {
+            ref readonly TeleOp op = ref Unsafe.Add(ref opBase, pc);
+            switch (op.Kind)
+            {
+                case TeleOpKind.AppConst1:
+                {
+                    uint fn = EvalPlanConstHead(op.A, op.ArityOrFlags, sub);
+                    uint a0 = ReadPlanSlotUnsafe(op.Arg0, ref revLast, ref tmpBase);
+                    Unsafe.Add(ref tmpBase, op.Dst) = _store.InternApp1(fn, a0, headClosed: true);
+                    break;
+                }
+                case TeleOpKind.AppConst2:
+                {
+                    uint fn = EvalPlanConstHead(op.A, op.ArityOrFlags, sub);
+                    uint a0 = ReadPlanSlotUnsafe(op.Arg0, ref revLast, ref tmpBase);
+                    uint a1 = ReadPlanSlotUnsafe((byte)op.B, ref revLast, ref tmpBase);
+                    Unsafe.Add(ref tmpBase, op.Dst) = _store.InternApp2(fn, a0, a1, headClosed: true);
+                    break;
+                }
+                case TeleOpKind.AppConst3:
+                {
+                    uint fn = EvalPlanConstHead(op.A, op.ArityOrFlags, sub);
+                    uint a0 = ReadPlanSlotUnsafe(op.Arg0, ref revLast, ref tmpBase);
+                    uint b = op.B;
+                    uint a1 = ReadPlanSlotUnsafe((byte)b, ref revLast, ref tmpBase);
+                    uint a2 = ReadPlanSlotUnsafe((byte)(b >> 8), ref revLast, ref tmpBase);
+                    Unsafe.Add(ref tmpBase, op.Dst) = _store.InternApp3(fn, a0, a1, a2, headClosed: true);
+                    break;
+                }
+                case TeleOpKind.AppConst4:
+                {
+                    uint fn = EvalPlanConstHead(op.A, op.ArityOrFlags, sub);
+                    uint a0 = ReadPlanSlotUnsafe(op.Arg0, ref revLast, ref tmpBase);
+                    uint b = op.B;
+                    uint a1 = ReadPlanSlotUnsafe((byte)b, ref revLast, ref tmpBase);
+                    uint a2 = ReadPlanSlotUnsafe((byte)(b >> 8), ref revLast, ref tmpBase);
+                    uint a3 = ReadPlanSlotUnsafe((byte)(b >> 16), ref revLast, ref tmpBase);
+                    Unsafe.Add(ref tmpBase, op.Dst) = _store.InternApp4(fn, a0, a1, a2, a3, headClosed: true);
+                    break;
+                }
+                case TeleOpKind.AppConst5:
+                {
+                    uint fn = EvalPlanConstHead(op.A, op.ArityOrFlags, sub);
+                    uint a0 = ReadPlanSlotUnsafe(op.Arg0, ref revLast, ref tmpBase);
+                    uint b = op.B;
+                    uint a1 = ReadPlanSlotUnsafe((byte)b, ref revLast, ref tmpBase);
+                    uint a2 = ReadPlanSlotUnsafe((byte)(b >> 8), ref revLast, ref tmpBase);
+                    uint a3 = ReadPlanSlotUnsafe((byte)(b >> 16), ref revLast, ref tmpBase);
+                    uint a4 = ReadPlanSlotUnsafe((byte)(b >> 24), ref revLast, ref tmpBase);
+                    Unsafe.Add(ref tmpBase, op.Dst) = _store.InternApp5(fn, a0, a1, a2, a3, a4, headClosed: true);
+                    break;
+                }
+                case TeleOpKind.AppConstN:
+                {
+                    uint fn = EvalPlanConstHead(op.A, op.ArityOrFlags, sub);
+                    int arity = op.ArityOrFlags & TeleArityMask;
+                    Unsafe.Add(ref tmpBase, op.Dst) = ExecPlanAppConstN(fn, (int)op.B, arity, ref revLast, ref tmpBase);
+                    break;
+                }
+                case TeleOpKind.AppVal1:
+                {
+                    uint headVal = ReadPlanSlotUnsafe(op.Arg0, ref revLast, ref tmpBase);
+                    uint a0 = ReadPlanSlotUnsafe((byte)op.B, ref revLast, ref tmpBase);
+                    if (_store.Nodes[headVal].Kind == ValKind.Lam)
+                    {
+                        Burn();
+                        ref readonly ValNode lam = ref _store.Nodes[headVal];
+                        ExprId bodyExpr = _a.BindingBody(new ExprId(lam.A));
+                        uint lamEnv = lam.B;
+                        uint lamSub = lam.C;
+                        uint bound = _a.UsesBVar0(bodyExpr) ? a0 : ValueStore.DummyVal;
+                        Unsafe.Add(ref tmpBase, op.Dst) = EvalSingleBind(bodyExpr, lamEnv, lamSub, bound);
+                        if (_store.FlatEnvId != envId) _store.SyncFlatEnv(envId);
+                        revLast = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.FlatBuf), _store.FlatPushLen - 1);
+                        opBase = ref MemoryMarshal.GetArrayDataReference(_teleOps);
+                    }
+                    else
+                    {
+                        Unsafe.Add(ref tmpBase, op.Dst) = _store.MkApp1(headVal, a0);
+                    }
+                    break;
+                }
+                case TeleOpKind.AppVal2:
+                {
+                    uint headVal = ReadPlanSlotUnsafe(op.Arg0, ref revLast, ref tmpBase);
+                    uint b = op.B;
+                    uint a0 = ReadPlanSlotUnsafe((byte)b, ref revLast, ref tmpBase);
+                    uint a1 = ReadPlanSlotUnsafe((byte)(b >> 8), ref revLast, ref tmpBase);
+                    if (_store.Nodes[headVal].Kind == ValKind.Lam)
+                    {
+                        Unsafe.Add(ref tmpBase, op.Dst) = ApplyPlanVal2(headVal, a0, a1);
+                        if (_store.FlatEnvId != envId) _store.SyncFlatEnv(envId);
+                        revLast = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.FlatBuf), _store.FlatPushLen - 1);
+                        opBase = ref MemoryMarshal.GetArrayDataReference(_teleOps);
+                    }
+                    else
+                    {
+                        Unsafe.Add(ref tmpBase, op.Dst) = _store.MkApp2(headVal, a0, a1);
+                    }
+                    break;
+                }
+                case TeleOpKind.AppValN:
+                {
+                    uint headVal = ReadPlanSlotUnsafe(op.Arg0, ref revLast, ref tmpBase);
+                    Unsafe.Add(ref tmpBase, op.Dst) = ExecPlanAppValN(headVal, (int)op.B, op.ArityOrFlags,
+                        _store.FlatBuf.AsSpan(0, _store.FlatPushLen), temps);
+                    if (_store.FlatEnvId != envId) _store.SyncFlatEnv(envId);
+                    revLast = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.FlatBuf), _store.FlatPushLen - 1);
+                    opBase = ref MemoryMarshal.GetArrayDataReference(_teleOps);
+                    break;
+                }
+                case TeleOpKind.MonoConst:
+                    Unsafe.Add(ref tmpBase, op.Dst) = _store.MkConstMono(new NameId((int)op.A));
+                    break;
+                case TeleOpKind.PolyConst:
+                {
+                    uint effSub = op.ArityOrFlags != 0 ? sub : ValueStore.EmptySub;
+                    if (!_store.TryGetEvalConst(new ExprId(op.A), effSub, out uint val))
+                    {
+                        ExprId ce = new(op.A);
+                        ref readonly Node cn = ref _a[ce];
+                        val = EvalConstSlow(ce, new NameId((int)cn.A), effSub, cn.B);
+                    }
+                    Unsafe.Add(ref tmpBase, op.Dst) = val;
+                    break;
+                }
+                case TeleOpKind.Sort:
+                    Unsafe.Add(ref tmpBase, op.Dst) = op.A == 0
+                        ? PropVal()
+                        : MkSort(EvalLevel(new LevelId((int)op.A), sub));
+                    break;
+                case TeleOpKind.Lit:
+                    Unsafe.Add(ref tmpBase, op.Dst) = EvalLiteral(new ExprId(op.A));
+                    break;
+                case TeleOpKind.Closed:
+                {
+                    uint effSub = op.ArityOrFlags != 0 ? sub : ValueStore.EmptySub;
+                    if (!_store.TryGetEvalClosed(new ExprId(op.A), effSub, out uint val))
+                    {
+                        val = Eval(new ExprId(op.A), ValueStore.EmptyEnv, effSub);
+                        if (_store.FlatEnvId != envId) _store.SyncFlatEnv(envId);
+                        revLast = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.FlatBuf), _store.FlatPushLen - 1);
+                        opBase = ref MemoryMarshal.GetArrayDataReference(_teleOps);
+                    }
+                    Unsafe.Add(ref tmpBase, op.Dst) = val;
+                    break;
+                }
+                case TeleOpKind.Proj:
+                    Unsafe.Add(ref tmpBase, op.Dst) = _store.MkProj(new NameId((int)op.A), op.B, ReadPlanSlotUnsafe(op.Arg0, ref revLast, ref tmpBase));
+                    break;
+                case TeleOpKind.ForallConst:
+                    Unsafe.Add(ref tmpBase, op.Dst) = _store.MkForallConst(
+                        ReadPlanSlotUnsafe(op.Arg0, ref revLast, ref tmpBase),
+                        ReadPlanSlotUnsafe((byte)op.B, ref revLast, ref tmpBase));
+                    break;
+                case TeleOpKind.ForallDep:
+                {
+                    uint domVal = ReadPlanSlotUnsafe(op.Arg0, ref revLast, ref tmpBase);
+                    ExprId bodyExpr = new(op.A);
+                    uint bodyEnv = TrimEnvForBinderBody(envId, bodyExpr);
+                    uint bodySub = (op.ArityOrFlags & 1) != 0 ? sub : ValueStore.EmptySub;
+                    Unsafe.Add(ref tmpBase, op.Dst) = _store.MkForall(domVal, bodyExpr, bodyEnv, bodySub, (op.ArityOrFlags & 2) != 0);
+                    if (_store.FlatEnvId != envId) _store.SyncFlatEnv(envId);
+                    revLast = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.FlatBuf), _store.FlatPushLen - 1);
+                    break;
+                }
+                case TeleOpKind.Lam:
+                {
+                    ExprId lamExpr = new(op.A);
+                    uint frame = TrimEnv(envId, lamExpr);
+                    uint effSub = (op.ArityOrFlags & 1) != 0 ? sub : ValueStore.EmptySub;
+                    Unsafe.Add(ref tmpBase, op.Dst) = _store.MkLam(lamExpr, frame, effSub, (op.ArityOrFlags & 2) != 0);
+                    if (_store.FlatEnvId != envId) _store.SyncFlatEnv(envId);
+                    revLast = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.FlatBuf), _store.FlatPushLen - 1);
+                    break;
+                }
+            }
+        }
+        return ReadPlanSlotUnsafe(plan.ResultSlot, ref revLast, ref tmpBase);
+    }
+
+    private uint ExecTelePlanDense(TelePlan plan, uint envId, int envStart, uint sub)
+    {
+        _traverseSteps += plan.OpCount;
+        if (_traverseSteps > _maxTraverseSteps)
+            ThrowTraverseCeiling();
+        int tempBase = _planTempTop;
+        int need = plan.OpCount;
+        if (tempBase + need > _planTempBuf.Length) GrowPlanTempBuf(tempBase + need);
+        _planTempTop = tempBase + need;
+        try
+        {
+            ref uint envBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.EnvPool), envStart);
+            return ExecTelePlanDenseCore(plan, envId, ref envBase, sub, _planTempBuf.AsSpan(tempBase, need));
+        }
+        finally
+        {
+            _planTempTop = tempBase;
+        }
+    }
+
+    private uint ExecTelePlanDenseCore(TelePlan plan, uint envId, ref uint envBase, uint sub, Span<uint> temps)
+    {
+        int end = plan.OpStart + plan.OpCount;
+        ref uint tmpBase = ref MemoryMarshal.GetReference(temps);
+        ref TeleOp opBase = ref MemoryMarshal.GetArrayDataReference(_teleOps);
+        for (int pc = plan.OpStart; pc < end; pc++)
+        {
+            ref readonly TeleOp op = ref Unsafe.Add(ref opBase, pc);
+            switch (op.Kind)
+            {
+                case TeleOpKind.AppConst1:
+                {
+                    uint fn = EvalPlanConstHead(op.A, op.ArityOrFlags, sub);
+                    uint a0 = ReadPlanSlotDenseUnsafe(op.Arg0, ref envBase, ref tmpBase);
+                    Unsafe.Add(ref tmpBase, op.Dst) = _store.InternApp1(fn, a0, headClosed: true);
+                    break;
+                }
+                case TeleOpKind.AppConst2:
+                {
+                    uint fn = EvalPlanConstHead(op.A, op.ArityOrFlags, sub);
+                    uint a0 = ReadPlanSlotDenseUnsafe(op.Arg0, ref envBase, ref tmpBase);
+                    uint a1 = ReadPlanSlotDenseUnsafe((byte)op.B, ref envBase, ref tmpBase);
+                    Unsafe.Add(ref tmpBase, op.Dst) = _store.InternApp2(fn, a0, a1, headClosed: true);
+                    break;
+                }
+                case TeleOpKind.AppConst3:
+                {
+                    uint fn = EvalPlanConstHead(op.A, op.ArityOrFlags, sub);
+                    uint a0 = ReadPlanSlotDenseUnsafe(op.Arg0, ref envBase, ref tmpBase);
+                    uint b = op.B;
+                    uint a1 = ReadPlanSlotDenseUnsafe((byte)b, ref envBase, ref tmpBase);
+                    uint a2 = ReadPlanSlotDenseUnsafe((byte)(b >> 8), ref envBase, ref tmpBase);
+                    Unsafe.Add(ref tmpBase, op.Dst) = _store.InternApp3(fn, a0, a1, a2, headClosed: true);
+                    break;
+                }
+                case TeleOpKind.AppConst4:
+                {
+                    uint fn = EvalPlanConstHead(op.A, op.ArityOrFlags, sub);
+                    uint a0 = ReadPlanSlotDenseUnsafe(op.Arg0, ref envBase, ref tmpBase);
+                    uint b = op.B;
+                    uint a1 = ReadPlanSlotDenseUnsafe((byte)b, ref envBase, ref tmpBase);
+                    uint a2 = ReadPlanSlotDenseUnsafe((byte)(b >> 8), ref envBase, ref tmpBase);
+                    uint a3 = ReadPlanSlotDenseUnsafe((byte)(b >> 16), ref envBase, ref tmpBase);
+                    Unsafe.Add(ref tmpBase, op.Dst) = _store.InternApp4(fn, a0, a1, a2, a3, headClosed: true);
+                    break;
+                }
+                case TeleOpKind.AppConst5:
+                {
+                    uint fn = EvalPlanConstHead(op.A, op.ArityOrFlags, sub);
+                    uint a0 = ReadPlanSlotDenseUnsafe(op.Arg0, ref envBase, ref tmpBase);
+                    uint b = op.B;
+                    uint a1 = ReadPlanSlotDenseUnsafe((byte)b, ref envBase, ref tmpBase);
+                    uint a2 = ReadPlanSlotDenseUnsafe((byte)(b >> 8), ref envBase, ref tmpBase);
+                    uint a3 = ReadPlanSlotDenseUnsafe((byte)(b >> 16), ref envBase, ref tmpBase);
+                    uint a4 = ReadPlanSlotDenseUnsafe((byte)(b >> 24), ref envBase, ref tmpBase);
+                    Unsafe.Add(ref tmpBase, op.Dst) = _store.InternApp5(fn, a0, a1, a2, a3, a4, headClosed: true);
+                    break;
+                }
+                case TeleOpKind.AppConstN:
+                {
+                    uint fn = EvalPlanConstHead(op.A, op.ArityOrFlags, sub);
+                    int arity = op.ArityOrFlags & TeleArityMask;
+                    Unsafe.Add(ref tmpBase, op.Dst) = ExecPlanAppConstNDense(fn, (int)op.B, arity, ref envBase, temps);
+                    break;
+                }
+                case TeleOpKind.AppVal1:
+                {
+                    uint headVal = ReadPlanSlotDenseUnsafe(op.Arg0, ref envBase, ref tmpBase);
+                    uint a0 = ReadPlanSlotDenseUnsafe((byte)op.B, ref envBase, ref tmpBase);
+                    if (_store.Nodes[headVal].Kind == ValKind.Lam)
+                    {
+                        Burn();
+                        ref readonly ValNode lam = ref _store.Nodes[headVal];
+                        ExprId bodyExpr = _a.BindingBody(new ExprId(lam.A));
+                        uint lamEnv = lam.B;
+                        uint lamSub = lam.C;
+                        uint bound = _a.UsesBVar0(bodyExpr) ? a0 : ValueStore.DummyVal;
+                        Unsafe.Add(ref tmpBase, op.Dst) = EvalSingleBind(bodyExpr, lamEnv, lamSub, bound);
+                        opBase = ref MemoryMarshal.GetArrayDataReference(_teleOps);
+                    }
+                    else
+                    {
+                        Unsafe.Add(ref tmpBase, op.Dst) = _store.MkApp1(headVal, a0);
+                    }
+                    break;
+                }
+                case TeleOpKind.AppVal2:
+                {
+                    uint headVal = ReadPlanSlotDenseUnsafe(op.Arg0, ref envBase, ref tmpBase);
+                    uint b = op.B;
+                    uint a0 = ReadPlanSlotDenseUnsafe((byte)b, ref envBase, ref tmpBase);
+                    uint a1 = ReadPlanSlotDenseUnsafe((byte)(b >> 8), ref envBase, ref tmpBase);
+                    if (_store.Nodes[headVal].Kind == ValKind.Lam)
+                    {
+                        Unsafe.Add(ref tmpBase, op.Dst) = ApplyPlanVal2(headVal, a0, a1);
+                        opBase = ref MemoryMarshal.GetArrayDataReference(_teleOps);
+                    }
+                    else
+                    {
+                        Unsafe.Add(ref tmpBase, op.Dst) = _store.MkApp2(headVal, a0, a1);
+                    }
+                    break;
+                }
+                case TeleOpKind.AppValN:
+                {
+                    uint headVal = ReadPlanSlotDenseUnsafe(op.Arg0, ref envBase, ref tmpBase);
+                    Unsafe.Add(ref tmpBase, op.Dst) = ExecPlanAppValNDense(headVal, (int)op.B, op.ArityOrFlags, ref envBase, temps);
+                    opBase = ref MemoryMarshal.GetArrayDataReference(_teleOps);
+                    break;
+                }
+                case TeleOpKind.MonoConst:
+                    Unsafe.Add(ref tmpBase, op.Dst) = _store.MkConstMono(new NameId((int)op.A));
+                    break;
+                case TeleOpKind.PolyConst:
+                {
+                    uint effSub = op.ArityOrFlags != 0 ? sub : ValueStore.EmptySub;
+                    if (!_store.TryGetEvalConst(new ExprId(op.A), effSub, out uint val))
+                    {
+                        ExprId ce = new(op.A);
+                        ref readonly Node cn = ref _a[ce];
+                        val = EvalConstSlow(ce, new NameId((int)cn.A), effSub, cn.B);
+                    }
+                    Unsafe.Add(ref tmpBase, op.Dst) = val;
+                    break;
+                }
+                case TeleOpKind.Sort:
+                    Unsafe.Add(ref tmpBase, op.Dst) = op.A == 0
+                        ? PropVal()
+                        : MkSort(EvalLevel(new LevelId((int)op.A), sub));
+                    break;
+                case TeleOpKind.Lit:
+                    Unsafe.Add(ref tmpBase, op.Dst) = EvalLiteral(new ExprId(op.A));
+                    break;
+                case TeleOpKind.Closed:
+                {
+                    uint effSub = op.ArityOrFlags != 0 ? sub : ValueStore.EmptySub;
+                    if (!_store.TryGetEvalClosed(new ExprId(op.A), effSub, out uint val))
+                    {
+                        val = Eval(new ExprId(op.A), ValueStore.EmptyEnv, effSub);
+                        opBase = ref MemoryMarshal.GetArrayDataReference(_teleOps);
+                    }
+                    Unsafe.Add(ref tmpBase, op.Dst) = val;
+                    break;
+                }
+                case TeleOpKind.Proj:
+                    Unsafe.Add(ref tmpBase, op.Dst) = _store.MkProj(new NameId((int)op.A), op.B, ReadPlanSlotDenseUnsafe(op.Arg0, ref envBase, ref tmpBase));
+                    break;
+                case TeleOpKind.ForallConst:
+                    Unsafe.Add(ref tmpBase, op.Dst) = _store.MkForallConst(
+                        ReadPlanSlotDenseUnsafe(op.Arg0, ref envBase, ref tmpBase),
+                        ReadPlanSlotDenseUnsafe((byte)op.B, ref envBase, ref tmpBase));
+                    break;
+                case TeleOpKind.ForallDep:
+                {
+                    uint domVal = ReadPlanSlotDenseUnsafe(op.Arg0, ref envBase, ref tmpBase);
+                    ExprId bodyExpr = new(op.A);
+                    uint bodyEnv = TrimEnvForBinderBody(envId, bodyExpr);
+                    uint bodySub = (op.ArityOrFlags & 1) != 0 ? sub : ValueStore.EmptySub;
+                    Unsafe.Add(ref tmpBase, op.Dst) = _store.MkForall(domVal, bodyExpr, bodyEnv, bodySub, (op.ArityOrFlags & 2) != 0);
+                    break;
+                }
+                case TeleOpKind.Lam:
+                {
+                    ExprId lamExpr = new(op.A);
+                    uint frame = TrimEnv(envId, lamExpr);
+                    uint effSub = (op.ArityOrFlags & 1) != 0 ? sub : ValueStore.EmptySub;
+                    Unsafe.Add(ref tmpBase, op.Dst) = _store.MkLam(lamExpr, frame, effSub, (op.ArityOrFlags & 2) != 0);
+                    break;
+                }
+            }
+        }
+        return ReadPlanSlotDenseUnsafe(plan.ResultSlot, ref envBase, ref tmpBase);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint ExecPlanAppConstNDense(uint fn, int argStart, int arity, ref uint envBase, ReadOnlySpan<uint> temps)
+    {
+        Unsafe.SkipInit(out Spine32Val valBuf);
+        Span<uint> vals = valBuf;
+        var key = new ValueStore.SpineHash(fn, arity);
+        ref byte argBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleArgOps), argStart);
+        ref uint tmpBase = ref MemoryMarshal.GetReference(temps);
+        ref uint dstBase = ref MemoryMarshal.GetReference(vals);
+        for (int k = 0; k < arity; k++)
+        {
+            uint v = ReadPlanSlotDenseUnsafe(Unsafe.Add(ref argBase, k), ref envBase, ref tmpBase);
+            Unsafe.Add(ref dstBase, k) = v;
+            key.Add(v);
+        }
+        return _store.InternSpine(fn, vals[..arity], key, headClosed: true);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint ExecPlanAppValNDense(uint headVal, int argStart, int arity, ref uint envBase, ReadOnlySpan<uint> temps)
+    {
+        Unsafe.SkipInit(out Spine32Val valBuf);
+        Span<uint> vals = valBuf;
+        ref byte argBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleArgOps), argStart);
+        ref uint tmpBase = ref MemoryMarshal.GetReference(temps);
+        ref uint dstBase = ref MemoryMarshal.GetReference(vals);
+        for (int k = 0; k < arity; k++)
+            Unsafe.Add(ref dstBase, k) = ReadPlanSlotDenseUnsafe(Unsafe.Add(ref argBase, k), ref envBase, ref tmpBase);
+        return _store.Nodes[headVal].Kind == ValKind.Lam
+            ? ApplyPlanVal(headVal, vals[..arity])
+            : _store.MkApp(headVal, vals[..arity]);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint ApplyPlanVal2(uint headVal, uint a0, uint a1)
+    {
+        Span<uint> args = stackalloc uint[2];
+        args[0] = a0;
+        args[1] = a1;
+        return ApplyPlanVal(headVal, args);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint ExecPlanAppValN(uint headVal, int argStart, int arity, ReadOnlySpan<uint> revEnv, ReadOnlySpan<uint> temps)
+    {
+        Unsafe.SkipInit(out Spine32Val valBuf);
+        Span<uint> vals = valBuf;
+        byte[] argOps = _teleArgOps;
+        for (int k = 0; k < arity; k++)
+            vals[k] = ReadPlanSlot(argOps[argStart + k], revEnv, temps);
+        return _store.Nodes[headVal].Kind == ValKind.Lam
+            ? ApplyPlanVal(headVal, vals[..arity])
+            : _store.MkApp(headVal, vals[..arity]);
+    }
+
+    private uint ApplyPlanVal(uint headVal, ReadOnlySpan<uint> args)
+    {
+        int pos = 0;
+        int argCount = args.Length;
+        while (pos < argCount && _store.Nodes[headVal].Kind == ValKind.Lam)
+        {
+            ref readonly ValNode lam = ref _store.Nodes[headVal];
+            ExprId lamExpr = new(lam.A);
+            uint curEnv = lam.B;
+            uint lamSub = lam.C;
+            while (pos < argCount)
+            {
+                ref readonly Node ln = ref _a[lamExpr];
+                if (ln.Tag != ExprKind.Lam) break;
+                Burn();
+                ExprId bodyExpr = new(ln.B);
+                uint argVal = _a.UsesBVar0(bodyExpr) ? args[pos] : ValueStore.DummyVal;
+                pos++;
+                curEnv = _store.EnvPush(curEnv, argVal);
+                lamExpr = bodyExpr;
+            }
+            headVal = Eval(lamExpr, curEnv, lamSub);
+        }
+        if (pos == argCount) return headVal;
+        int rem = argCount - pos;
+        if (rem == 1) return _store.MkApp1(headVal, args[pos]);
+        if (rem == 2) return _store.MkApp2(headVal, args[pos], args[pos + 1]);
+        return _store.MkApp(headVal, args[pos..]);
+    }
+
+    private int GetOrCompileTelescope(ExprId rootPi)
+    {
+        int[] index = _teleIndex;
+        for (int id = index[rootPi.Value & (uint)(index.Length - 1)]; id != 0; id = _telescopes[id].Previous)
+        {
+            if (_telescopes[id].RootPi == rootPi) return id;
+        }
+        return CompileTelescope(rootPi);
+    }
+
+    // Links every header whose syntax lies below the limit, oldest first,
+    // so each chain keeps its order. A header at or above the limit names
+    // syntax a rollback discarded. It loses its root and is never linked
+    // again. Returns one past the highest root kept.
+    private uint LinkTelescopes(int[] index, uint limit)
+    {
+        uint top = 0;
+        uint mask = (uint)(index.Length - 1);
+        for (int i = 1; i <= _telescopeCount; i++)
+        {
+            ref TelescopeHeader header = ref _telescopes[i];
+            uint root = header.RootPi.Value;
+            if (root >= limit)
+            {
+                header = new TelescopeHeader(new ExprId(uint.MaxValue), default, default, 0, 0, 0, 0, 0, 0);
+                continue;
+            }
+            ref int bucket = ref index[root & mask];
+            header.Previous = bucket;
+            bucket = i;
+            if (root >= top) top = root + 1;
+        }
+        return top;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int CompileTelescope(ExprId rootPi)
+    {
+        int start = _teleBinderCount;
+        ExprId cur = rootPi;
+        int arity = 0;
+        while (arity < 32)
+        {
+            ref readonly Node node = ref _a[cur];
+            if (node.Tag != ExprKind.ForallE) break;
+            ExprId domain = new(node.A);
+            ExprId body = new(node.B);
+            ref readonly Node d = ref _a[domain];
+            uint operand;
+            switch (d.Tag)
+            {
+                case ExprKind.BVar when d.A < AppDomainBase:
+                    operand = d.A;
+                    break;
+                case ExprKind.Const when d.B == 0 && d.A < MonoDomain:
+                    operand = MonoDomain | d.A;
+                    break;
+                case ExprKind.Sort:
+                {
+                    LevelId lvl = new((int)d.A);
+                    if (!_lv.HasParam(lvl) && d.A < (1u << 28))
+                        operand = SortConstDomain | d.A;
+                    else if (_lv.TryGetParamOrSuccParam(lvl, out int pName, out bool isSucc) && (uint)pName < (1u << 28))
+                        operand = (isSucc ? SortSuccParamDomain : SortParamDomain) | (uint)pName;
+                    else if (d.A < (1u << 28))
+                        operand = SortDomain | d.A;
+                    else
+                        operand = GeneralDomain;
+                    break;
+                }
+                case ExprKind.App:
+                {
+                    ApplicationCode code = Program(domain, in d);
+                    if ((long)code.Operands > 0 && (uint)_teleAppCount < PatDomainBase - AppDomainBase)
+                    {
+                        ref readonly Node hn = ref _a[code.Head];
+                        if (hn.A < (1u << 30))
+                        {
+                            uint nameAndFlags = hn.A
+                                | (hn.B == 0 ? (1u << 31) : 0u)
+                                | ((hn.Flags & ExprTraits.HasLevelParam) != 0 ? (1u << 30) : 0u);
+                            if (_teleAppCount == _teleApps.Length)
+                                Array.Resize(ref _teleApps, _teleApps.Length * 2);
+                            int appIdx = _teleAppCount++;
+                            _teleApps[appIdx] = new TelescopeApp(code.Head, nameAndFlags, code.Operands);
+                            operand = AppDomainBase + (uint)appIdx;
+                            break;
+                        }
+                    }
+                    operand = AppGeneralDomain;
+                    break;
+                }
+                case ExprKind.ForallE:
+                {
+                    ref readonly Node domN = ref _a[new ExprId(d.A)];
+                    if (domN.Tag == ExprKind.BVar && domN.A < 32)
+                    {
+                        ref readonly Node codN = ref _a[new ExprId(d.B)];
+                        if (codN.Tag == ExprKind.BVar && codN.A >= 1 && codN.A <= 32)
+                        {
+                            operand = ArrowBVarBase + ((domN.A << 5) | (codN.A - 1));
+                            break;
+                        }
+                        if (codN.Tag == ExprKind.Sort && codN.A == 0)
+                        {
+                            operand = ArrowPropBase + domN.A;
+                            break;
+                        }
+                    }
+                    operand = GeneralDomain;
+                    break;
+                }
+                default:
+                    operand = GeneralDomain;
+                    break;
+            }
+            uint domainAndNeed = domain.Value | (_a.UsesBVar0(body) ? (1u << 31) : 0u);
+            if (_teleBinderCount == _teleBinders.Length)
+                Array.Resize(ref _teleBinders, _teleBinders.Length * 2);
+            _teleBinders[_teleBinderCount++] = new TelescopeBinder(operand, domainAndNeed);
+            cur = body;
+            arity++;
+        }
+
+        ref readonly Node retNode = ref _a[cur];
+        ExprId retAppHead = default;
+        ulong retAppOps = 0;
+        byte retTag = (byte)retNode.Tag;
+        byte retAppMaxOffset = 0;
+        uint retPayload = retNode.Tag is ExprKind.BVar or ExprKind.Sort ? retNode.A : 0u;
+        if (retNode.Tag == ExprKind.App)
+        {
+            ApplicationCode retCode = Program(cur, in retNode);
+            if ((long)retCode.Operands > 0)
+            {
+                retAppHead = retCode.Head;
+                retAppOps = retCode.Operands;
+                ref readonly Node hn = ref _a[retAppHead];
+                if (hn.A < (1u << 30))
+                {
+                    retPayload = hn.A
+                        | (hn.B == 0 ? (1u << 31) : 0u)
+                        | ((hn.Flags & ExprTraits.HasLevelParam) != 0 ? (1u << 30) : 0u);
+                    byte maxOff = 0;
+                    for (ulong o = retAppOps; o != 0; o >>= 8)
+                    {
+                        byte off = (byte)o;
+                        if (off > maxOff) maxOff = off;
+                    }
+                    retAppMaxOffset = maxOff;
+                }
+            }
+            else
+            {
+                ref readonly Node fnN = ref _a[new ExprId(retNode.A)];
+                ref readonly Node a1N = ref _a[new ExprId(retNode.B)];
+                if (fnN.Tag == ExprKind.BVar && a1N.Tag == ExprKind.BVar && fnN.A <= 0xFFFFu && a1N.A <= 0xFFFFu)
+                {
+                    retTag = RetTagAppBVar1;
+                    retPayload = fnN.A | (a1N.A << 16);
+                }
+                else if (fnN.Tag == ExprKind.App && a1N.Tag == ExprKind.BVar && a1N.A <= 0xFFu)
+                {
+                    ref readonly Node fn2N = ref _a[new ExprId(fnN.A)];
+                    ref readonly Node a0N = ref _a[new ExprId(fnN.B)];
+                    if (fn2N.Tag == ExprKind.BVar && a0N.Tag == ExprKind.BVar && fn2N.A <= 0xFFu && a0N.A <= 0xFFu)
+                    {
+                        retTag = RetTagAppBVar2;
+                        retPayload = fn2N.A | (a0N.A << 8) | (a1N.A << 16);
+                    }
+                }
+            }
+        }
+
+        if (_telescopeCount + 1 == _telescopes.Length)
+            Array.Resize(ref _telescopes, _telescopes.Length * 2);
+        if (_telescopeCount >= _teleIndex.Length && _teleIndex.Length < 1 << 30)
+        {
+            int[] wider = new int[_teleIndex.Length * 2];
+            LinkTelescopes(wider, uint.MaxValue);
+            _teleIndex = wider;
+        }
+        int id = ++_telescopeCount;
+        TelescopesCompiled++;
+        RecordCodeId(rootPi);
+        ref int bucket = ref _teleIndex[rootPi.Value & (uint)(_teleIndex.Length - 1)];
+        _telescopes[id] = new TelescopeHeader(
+            rootPi, cur, retAppHead, retAppOps, start, bucket, retPayload, (ushort)arity, retTag, retAppMaxOffset);
+        bucket = id;
+        return id;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool MatchesTelescopeBinder(int binderIdx, TelescopeBinder b, uint actual, ExprId argExpr, ReadOnlySpan<uint> registers, uint sub)
+    {
+        uint operand = b.Operand;
+        if (operand >= SortDomain)
+        {
+            ref readonly ValNode value = ref _store.Nodes[actual];
+            if (operand >= MonoDomain)
+                return value.Kind == ValKind.NeuConst && value.A == (operand ^ MonoDomain)
+                    && value.B == ValueStore.EmptyLevelList;
+            if (value.Kind != ValKind.Sort) return false;
+            if (operand >= SortConstDomain)
+                return value.A == (operand ^ SortConstDomain);
+            if (operand >= SortParamDomain)
+            {
+                if (sub == ValueStore.EmptySub)
+                    return value.A == _a[b.Domain].A;
+                int pName = (int)(operand & SortPayloadMask);
+                ref readonly LevelSubNode s = ref _store.Subs[sub];
+                LevelId ev;
+                if (s.Param0 == pName) ev = s.Val0;
+                else if (s.Param1 == pName) ev = s.Val1;
+                else if (s.Param2 == pName) ev = s.Val2;
+                else return MatchesSortLevelSlow(value.A, b.Domain, sub);
+                return operand >= SortSuccParamDomain
+                    ? _lv.IsSuccOf(new LevelId((int)value.A), ev) || SortLevelIsNormal(value.A, _lv.Succ(ev))
+                    : value.A == (uint)ev.Value;
+            }
+            return MatchesSortLevel(value.A, new LevelId((int)(operand ^ SortDomain)), sub);
+        }
+        if (operand - AppDomainBase < PatDomainBase - AppDomainBase)
+            return MatchBinderApp(binderIdx, (int)(operand - AppDomainBase), actual, argExpr, registers, sub);
+        return MatchBinderGeneral(binderIdx, b, actual, argExpr, registers, sub);
+    }
+
+    private bool MatchBinderGeneral(int binderIdx, TelescopeBinder b, uint actual, ExprId argExpr, ReadOnlySpan<uint> registers, uint sub)
+    {
+        uint operand = b.Operand;
+        if (operand - PatDomainBase < WrapperDomainBase - PatDomainBase)
+            return MatchPat((int)(operand - PatDomainBase), actual, registers, sub, allowIndConv: true, argExpr);
+        if (operand - WrapperDomainBase < AppGeneralDomain - WrapperDomainBase)
+            return MatchBinderWrapper((int)(operand - WrapperDomainBase), actual, argExpr, registers, sub);
+        if (operand >= ArrowBVarBase)
+        {
+            ref readonly ValNode value = ref _store.Nodes[actual];
+            if (value.Kind != ValKind.ForallConst) return false;
+            if (operand >= ArrowPropBase)
+            {
+                uint a = operand - ArrowPropBase;
+                if (a >= (uint)registers.Length || value.A != registers[registers.Length - 1 - (int)a])
+                    return false;
+                ref readonly ValNode cod = ref _store.Nodes[value.B];
+                return cod.Kind == ValKind.Sort && cod.A == 0;
+            }
+            uint code = operand - ArrowBVarBase;
+            uint domReg = code >> 5;
+            uint codReg = (code & 31u) + 1u;
+            return domReg < (uint)registers.Length && codReg <= (uint)registers.Length
+                && value.A == registers[registers.Length - 1 - (int)domReg]
+                && value.B == registers[registers.Length - (int)codReg];
+        }
+        if (operand == AppGeneralDomain)
+        {
+            if (_teleBinders[binderIdx].Operand == AppGeneralDomain)
+                _teleBinders[binderIdx].Operand = AppSeenOnce;
+            return MatchesValRev(actual, b.Domain, registers, sub);
+        }
+        if (operand == GeneralDomain)
+        {
+            if (_teleBinders[binderIdx].Operand == GeneralDomain)
+                _teleBinders[binderIdx].Operand = GeneralSeenOnce;
+            return MatchesValRev(actual, b.Domain, registers, sub);
+        }
+        if (operand == AppSeenOnce || operand == GeneralSeenOnce)
+        {
+            uint curOp = _teleBinders[binderIdx].Operand;
+            if (curOp != operand)
+            {
+                if (curOp - PatDomainBase < WrapperDomainBase - PatDomainBase)
+                    return MatchPat((int)(curOp - PatDomainBase), actual, registers, sub, allowIndConv: true, argExpr);
+                if (curOp - WrapperDomainBase < AppGeneralDomain - WrapperDomainBase)
+                    return MatchBinderWrapper((int)(curOp - WrapperDomainBase), actual, argExpr, registers, sub);
+                return MatchesValRev(actual, b.Domain, registers, sub);
+            }
+            uint compiled = TryCompileDomainOperand(b.Domain, isApp: operand == AppSeenOnce);
+            _teleBinders[binderIdx].Operand = compiled;
+            if (compiled - PatDomainBase < WrapperDomainBase - PatDomainBase)
+                return MatchPat((int)(compiled - PatDomainBase), actual, registers, sub, allowIndConv: true, argExpr);
+            if (compiled - WrapperDomainBase < AppGeneralDomain - WrapperDomainBase)
+                return MatchBinderWrapper((int)(compiled - WrapperDomainBase), actual, argExpr, registers, sub);
+        }
+        return MatchesValRev(actual, b.Domain, registers, sub);
+    }
+
+    private uint TryCompileDomainOperand(ExprId domain, bool isApp)
+    {
+        if (isApp)
+        {
+            uint wrapped = TryCompileWrapperOperand(domain);
+            if (wrapped != 0) return wrapped;
+        }
+        int patRoot = TryCompilePatTree(domain);
+        if (patRoot >= 0 && (uint)patRoot < WrapperDomainBase - PatDomainBase)
+            return PatDomainBase + (uint)patRoot;
+        return isApp ? AppFallbackDomain : GeneralFallbackDomain;
+    }
+
+    private uint TryCompileWrapperOperand(ExprId domain)
+    {
+        if ((uint)_teleWrapperCount >= AppGeneralDomain - WrapperDomainBase) return 0;
+        ref readonly Node dn = ref _a[domain];
+        if (dn.Tag != ExprKind.App) return 0;
+        ExprId head = new(dn.C);
+        ref readonly Node hn = ref _a[head];
+        if (hn.Tag != ExprKind.Const) return 0;
+        int raw = (int)hn.A;
+        ref WrapperSlot slot = ref _wrapperSlots[ValueStore.Mix((uint)raw) & WrapperCacheMask];
+        if (slot.Epoch != _envCacheEpoch || slot.NameRaw != raw)
+        {
+            ConstantInfo? found = _env.Find(new NameId(raw));
+            slot.Epoch = _envCacheEpoch;
+            slot.NameRaw = raw;
+            slot.Definition = found;
+            slot.Arity = found is null ? 0 : WrapperShape(found, out slot.Pick);
+        }
+        int arity = slot.Arity;
+        if (arity == 0) return 0;
+
+        int supplied = 0;
+        for (ExprId walk = domain; supplied <= arity && _a.Kind(walk) == ExprKind.App; walk = new(_a[walk].A))
+            supplied++;
+        if (supplied != arity) return 0;
+
+        int pick = slot.Pick;
+        ExprId argApp = domain;
+        for (int skip = arity - 1 - pick; skip > 0; skip--)
+            argApp = new(_a[argApp].A);
+        ExprId innerExpr = new(_a[argApp].B);
+        uint innerOp = CompileInnerOperand(innerExpr);
+
+        if (_teleWrapperCount == _teleWrappers.Length)
+            Array.Resize(ref _teleWrappers, _teleWrappers.Length * 2);
+        int wIdx = _teleWrapperCount++;
+        _teleWrappers[wIdx] = new TeleWrapper(raw, arity, pick, innerOp, head, innerExpr);
+        return WrapperDomainBase + (uint)wIdx;
+    }
+
+    private uint CompileInnerOperand(ExprId expr)
+    {
+        ref readonly Node d = ref _a[expr];
+        switch (d.Tag)
+        {
+            case ExprKind.BVar when d.A < AppDomainBase:
+                return d.A;
+            case ExprKind.Const when d.B == 0 && d.A < MonoDomain:
+                return MonoDomain | d.A;
+            case ExprKind.Sort when d.A < (1u << 28):
+                return SortDomain | d.A;
+            case ExprKind.App:
+            {
+                ApplicationCode code = Program(expr, in d);
+                if ((long)code.Operands > 0 && (uint)_teleAppCount < PatDomainBase - AppDomainBase)
+                {
+                    ref readonly Node hn = ref _a[code.Head];
+                    if (hn.A < (1u << 30))
+                    {
+                        uint nameAndFlags = hn.A
+                            | (hn.B == 0 ? (1u << 31) : 0u)
+                            | ((hn.Flags & ExprTraits.HasLevelParam) != 0 ? (1u << 30) : 0u);
+                        if (_teleAppCount == _teleApps.Length)
+                            Array.Resize(ref _teleApps, _teleApps.Length * 2);
+                        int appIdx = _teleAppCount++;
+                        _teleApps[appIdx] = new TelescopeApp(code.Head, nameAndFlags, code.Operands);
+                        return AppDomainBase + (uint)appIdx;
+                    }
+                }
+                int patRoot = TryCompilePatTree(expr);
+                if (patRoot >= 0 && (uint)patRoot < WrapperDomainBase - PatDomainBase)
+                    return PatDomainBase + (uint)patRoot;
+                return AppFallbackDomain;
+            }
+            case ExprKind.ForallE:
+            {
+                int patRoot = TryCompilePatTree(expr);
+                if (patRoot >= 0 && (uint)patRoot < WrapperDomainBase - PatDomainBase)
+                    return PatDomainBase + (uint)patRoot;
+                return GeneralFallbackDomain;
+            }
+            default:
+                return GeneralFallbackDomain;
+        }
+    }
+
+    private bool MatchBinderWrapper(int wrapperIdx, uint actual, ExprId argExpr, ReadOnlySpan<uint> registers, uint sub)
+    {
+        TeleWrapper w = _teleWrappers[wrapperIdx];
+        ref WrapperSlot slot = ref _wrapperSlots[ValueStore.Mix((uint)w.NameRaw) & WrapperCacheMask];
+        if (slot.Epoch != _envCacheEpoch || slot.NameRaw != w.NameRaw)
+        {
+            ConstantInfo? found = _env.Find(new NameId(w.NameRaw));
+            slot.Epoch = _envCacheEpoch;
+            slot.NameRaw = w.NameRaw;
+            slot.Definition = found;
+            slot.Arity = found is null ? 0 : WrapperShape(found, out slot.Pick);
+        }
+        if (slot.Arity != w.Arity || slot.Pick != w.Pick) return false;
+        ConstantInfo? info = FindConstant(new NameId(w.NameRaw));
+        if (info is null || !ReferenceEquals(slot.Definition, info)
+            || _a.LevelList((int)_a[w.HeadExpr].B).Length != info.LevelParams.Length)
+            return false;
+
+        uint inner = w.InnerOperand;
+        if (inner < AppDomainBase)
+        {
+            if (inner >= (uint)registers.Length) return false;
+            uint expected = registers[registers.Length - 1 - (int)inner];
+            return actual == expected || _store.HasDefEqPos(actual, expected);
+        }
+        if (inner >= SortDomain)
+        {
+            ref readonly ValNode value = ref _store.Nodes[actual];
+            if (inner >= MonoDomain)
+                return value.Kind == ValKind.NeuConst && value.A == (inner ^ MonoDomain)
+                    && value.B == ValueStore.EmptyLevelList;
+            return value.Kind == ValKind.Sort
+                && MatchesSortLevel(value.A, new LevelId((int)(inner ^ SortDomain)), sub);
+        }
+        if (inner >= AppDomainBase && inner < PatDomainBase)
+            return MatchBinderApp(-1, (int)(inner - AppDomainBase), actual, argExpr, registers, sub);
+        if (inner >= PatDomainBase && inner < WrapperDomainBase)
+            return MatchPat((int)(inner - PatDomainBase), actual, registers, sub, allowIndConv: true, argExpr);
+        return MatchesValRev(actual, w.InnerExpr, registers, sub);
+    }
+
+    private int TryCompilePatTree(ExprId root)
+    {
+        int savedCount = _telePatCount;
+        int rootIdx = AllocPatSlots(1);
+        int budget = MaxTelePatNodes;
+        if (!CompilePatInto(rootIdx, root, shift: 0, ref budget))
+        {
+            _telePatCount = savedCount;
+            return -1;
+        }
+        return rootIdx;
+    }
+
+    private int AllocPatSlots(int count)
+    {
+        int start = _telePatCount;
+        int next = start + count;
+        if (next > _telePats.Length)
+            Array.Resize(ref _telePats, Math.Max(_telePats.Length * 2, next));
+        _telePatCount = next;
+        return start;
+    }
+
+    private bool CompilePatInto(int dstIdx, ExprId expr, int shift, ref int budget)
+    {
+        if (--budget < 0) return false;
+        ref readonly Node node = ref _a[expr];
+        switch (node.Tag)
+        {
+            case ExprKind.BVar:
+                if (node.A < (uint)shift) return false;
+                _telePats[dstIdx] = new TelePatNode(TelePatKind.BVar, 0, 0, node.A - (uint)shift, 0, 0);
+                return true;
+
+            case ExprKind.Const:
+                if (node.B == 0)
+                    _telePats[dstIdx] = new TelePatNode(TelePatKind.MonoConst, TeleFlagMono, 0, node.A, 0, node.A);
+                else
+                    _telePats[dstIdx] = new TelePatNode(TelePatKind.PolyConst,
+                        (node.Flags & ExprTraits.HasLevelParam) != 0 ? TeleFlagHasLevelParam : (byte)0,
+                        0, expr.Value, 0, node.A);
+                return true;
+
+            case ExprKind.Sort:
+                _telePats[dstIdx] = new TelePatNode(TelePatKind.Sort, 0, 0, node.A, 0, 0);
+                return true;
+
+            case ExprKind.Lit:
+                _telePats[dstIdx] = new TelePatNode(TelePatKind.Lit, 0, 0, expr.Value, 0, 0);
+                return true;
+
+            case ExprKind.App:
+            {
+                if (node.LooseBVars == 0)
+                {
+                    _telePats[dstIdx] = new TelePatNode(TelePatKind.Closed,
+                        (node.Flags & ExprTraits.HasLevelParam) != 0 ? (byte)1 : (byte)0,
+                        0, expr.Value, 0, 0);
+                    return true;
+                }
+                Unsafe.SkipInit(out Spine32 argBuf);
+                Span<ExprId> argExprs = argBuf;
+                int start = 32;
+                ExprId walk = expr;
+                while (true)
+                {
+                    ref readonly Node wn = ref _a[walk];
+                    if (wn.Tag != ExprKind.App) break;
+                    if (start == 0) return false;
+                    argExprs[--start] = new ExprId(wn.B);
+                    walk = new ExprId(wn.A);
+                }
+                int arity = 32 - start;
+                if (arity > TeleArityMask) return false;
+                ref readonly Node hn = ref _a[walk];
+                if (hn.Tag == ExprKind.Const)
+                {
+                    int childStart = AllocPatSlots(arity);
+                    bool mono = hn.B == 0;
+                    byte aux = (byte)(arity | (mono ? TeleFlagMono : 0)
+                        | ((hn.Flags & ExprTraits.HasLevelParam) != 0 ? TeleFlagHasLevelParam : 0));
+                    _telePats[dstIdx] = new TelePatNode(TelePatKind.AppConst, aux, 0,
+                        mono ? hn.A : walk.Value, (uint)childStart, hn.A);
+                    for (int k = 0; k < arity; k++)
+                    {
+                        if (!CompilePatInto(childStart + k, argExprs[start + k], shift, ref budget))
+                            return false;
+                    }
+                    return true;
+                }
+                if (hn.Tag == ExprKind.BVar && hn.A >= (uint)shift)
+                {
+                    int childStart = AllocPatSlots(arity);
+                    _telePats[dstIdx] = new TelePatNode(TelePatKind.AppBVar, (byte)arity, 0,
+                        hn.A - (uint)shift, (uint)childStart, 0);
+                    for (int k = 0; k < arity; k++)
+                    {
+                        if (!CompilePatInto(childStart + k, argExprs[start + k], shift, ref budget))
+                            return false;
+                    }
+                    return true;
+                }
+                if (shift == 0)
+                {
+                    _telePats[dstIdx] = new TelePatNode(TelePatKind.ExprFallback, 0, 0, expr.Value, 0, 0);
+                    return true;
+                }
+                return false;
+            }
+
+            case ExprKind.ForallE:
+            {
+                if (node.LooseBVars == 0)
+                {
+                    _telePats[dstIdx] = new TelePatNode(TelePatKind.Closed,
+                        (node.Flags & ExprTraits.HasLevelParam) != 0 ? (byte)1 : (byte)0,
+                        0, expr.Value, 0, 0);
+                    return true;
+                }
+                ExprId bodyExpr = new(node.B);
+                if (_a.UsesBVar0(bodyExpr))
+                {
+                    // Never compile a root-level dependent ForallE as ExprFallback (pointless);
+                    // allow it as a child of an AppConst so outer inductive matching still fires.
+                    if (shift == 0 && budget < MaxTelePatNodes - 1)
+                    {
+                        _telePats[dstIdx] = new TelePatNode(TelePatKind.ExprFallback, 0, 0, expr.Value, 0, 0);
+                        return true;
+                    }
+                    return false;
+                }
+                int pair = AllocPatSlots(2);
+                _telePats[dstIdx] = new TelePatNode(TelePatKind.Arrow, 0, 0, (uint)pair, (uint)(pair + 1), 0);
+                return CompilePatInto(pair, new ExprId(node.A), shift, ref budget)
+                    && CompilePatInto(pair + 1, bodyExpr, shift + 1, ref budget);
+            }
+
+            case ExprKind.Proj:
+            {
+                if (node.LooseBVars == 0)
+                {
+                    _telePats[dstIdx] = new TelePatNode(TelePatKind.Closed,
+                        (node.Flags & ExprTraits.HasLevelParam) != 0 ? (byte)1 : (byte)0,
+                        0, expr.Value, 0, 0);
+                    return true;
+                }
+                int child = AllocPatSlots(1);
+                _telePats[dstIdx] = new TelePatNode(TelePatKind.Proj, 0, 0, node.A, node.B, (uint)child);
+                return CompilePatInto(child, new ExprId(node.C), shift, ref budget);
+            }
+
+            case ExprKind.Lam:
+            case ExprKind.LetE:
+                if (shift == 0 && budget < MaxTelePatNodes - 1)
+                {
+                    _telePats[dstIdx] = new TelePatNode(TelePatKind.ExprFallback, 0, 0, expr.Value, 0, 0);
+                    return true;
+                }
+                return false;
+
+            default:
+                return false;
+        }
+    }
+
+    private bool MatchPat(int patIdx, uint actualVal, ReadOnlySpan<uint> revEnv, uint sub, bool allowIndConv, ExprId argExpr)
+    {
+        TelePatNode p = _telePats[patIdx];
+        switch (p.Kind)
+        {
+            case TelePatKind.BVar:
+            {
+                if (p.A >= (uint)revEnv.Length) return false;
+                uint expected = revEnv[revEnv.Length - 1 - (int)p.A];
+                return actualVal == expected || _store.HasDefEqPos(actualVal, expected);
+            }
+            case TelePatKind.MonoConst:
+            {
+                ref readonly ValNode vn = ref _store.Nodes[actualVal];
+                return vn.Kind == ValKind.NeuConst && vn.A == p.A && vn.B == ValueStore.EmptyLevelList;
+            }
+            case TelePatKind.PolyConst:
+            {
+                ref readonly ValNode vn = ref _store.Nodes[actualVal];
+                if (vn.Kind != ValKind.NeuConst || vn.A != p.C) return false;
+                return EvalPlanConstHead(p.A, p.Aux, sub) == actualVal;
+            }
+            case TelePatKind.Sort:
+            {
+                ref readonly ValNode vn = ref _store.Nodes[actualVal];
+                return vn.Kind == ValKind.Sort && MatchesSortLevel(vn.A, new LevelId((int)p.A), sub);
+            }
+            case TelePatKind.Lit:
+                return actualVal == EvalLiteral(new ExprId(p.A));
+            case TelePatKind.Closed:
+            {
+                uint effSub = p.Aux != 0 ? sub : ValueStore.EmptySub;
+                if (!_store.TryGetEvalClosed(new ExprId(p.A), effSub, out uint expected))
+                    expected = Eval(new ExprId(p.A), ValueStore.EmptyEnv, effSub);
+                return actualVal == expected;
+            }
+            case TelePatKind.Arrow:
+            {
+                ref readonly ValNode vn = ref _store.Nodes[actualVal];
+                if (vn.Kind != ValKind.ForallConst) return false;
+                ref TelePatNode pats = ref MemoryMarshal.GetArrayDataReference(_telePats);
+                ref readonly TelePatNode pa = ref Unsafe.Add(ref pats, (int)p.A);
+                bool okA;
+                if (pa.Kind == TelePatKind.BVar)
+                {
+                    if (pa.A >= (uint)revEnv.Length) return false;
+                    uint exp = revEnv[revEnv.Length - 1 - (int)pa.A];
+                    okA = vn.A == exp || _store.HasDefEqPos(vn.A, exp);
+                }
+                else if (pa.Kind == TelePatKind.MonoConst)
+                {
+                    ref readonly ValNode cv = ref _store.Nodes[vn.A];
+                    okA = cv.Kind == ValKind.NeuConst && cv.A == pa.A && cv.B == ValueStore.EmptyLevelList;
+                }
+                else if (pa.Kind == TelePatKind.Sort)
+                {
+                    ref readonly ValNode cv = ref _store.Nodes[vn.A];
+                    okA = cv.Kind == ValKind.Sort && MatchesSortLevel(cv.A, new LevelId((int)pa.A), sub);
+                }
+                else
+                {
+                    okA = MatchPat((int)p.A, vn.A, revEnv, sub, allowIndConv: false, default);
+                }
+                if (!okA) return false;
+                ref readonly TelePatNode pb = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_telePats), (int)p.B);
+                if (pb.Kind == TelePatKind.BVar)
+                {
+                    if (pb.A >= (uint)revEnv.Length) return false;
+                    uint exp = revEnv[revEnv.Length - 1 - (int)pb.A];
+                    return vn.B == exp || _store.HasDefEqPos(vn.B, exp);
+                }
+                if (pb.Kind == TelePatKind.MonoConst)
+                {
+                    ref readonly ValNode cv = ref _store.Nodes[vn.B];
+                    return cv.Kind == ValKind.NeuConst && cv.A == pb.A && cv.B == ValueStore.EmptyLevelList;
+                }
+                if (pb.Kind == TelePatKind.Sort)
+                {
+                    ref readonly ValNode cv = ref _store.Nodes[vn.B];
+                    return cv.Kind == ValKind.Sort && MatchesSortLevel(cv.A, new LevelId((int)pb.A), sub);
+                }
+                return MatchPat((int)p.B, vn.B, revEnv, sub, allowIndConv: false, default);
+            }
+            case TelePatKind.Proj:
+            {
+                ref readonly ValNode vn = ref _store.Nodes[actualVal];
+                return vn.Kind == ValKind.NeuProj && vn.A == p.A && vn.B == p.B
+                    && MatchPat((int)p.C, vn.C, revEnv, sub, allowIndConv: false, default);
+            }
+            case TelePatKind.AppConst:
+            {
+                ref readonly ValNode vn = ref _store.Nodes[actualVal];
+                int arity = p.Aux & TeleArityMask;
+                if (vn.Kind != ValKind.NeuApp || vn.C != (uint)arity) return false;
+                ref readonly ValNode hv = ref _store.Nodes[vn.A];
+                if (hv.Kind != ValKind.NeuConst || hv.A != p.C) return false;
+                uint headLevels = hv.B;
+                if ((p.Aux & TeleFlagMono) != 0)
+                {
+                    if (headLevels != ValueStore.EmptyLevelList) return false;
+                }
+                else
+                {
+                    if (EvalPlanConstHead(p.A, p.Aux, sub) != vn.A) return false;
+                }
+                uint at = vn.B;
+                int childStart = (int)p.B;
+                ref uint poolPtr = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.SpinePool), (nint)at);
+                ref TelePatNode patBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_telePats), childStart);
+                uint revLen = (uint)revEnv.Length;
+                ref uint revLast = ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), (nint)revLen - 1);
+                for (int k = 0; k < arity; k++)
+                {
+                    uint left = Unsafe.Add(ref poolPtr, k);
+                    ref readonly TelePatNode ch = ref Unsafe.Add(ref patBase, k);
+                    bool ok;
+                    if (ch.Kind == TelePatKind.BVar)
+                    {
+                        if (ch.A >= revLen)
+                            ok = false;
+                        else
+                        {
+                            uint expected = Unsafe.Subtract(ref revLast, (nint)ch.A);
+                            ok = left == expected || _store.HasDefEqPos(left, expected);
+                        }
+                    }
+                    else if (ch.Kind == TelePatKind.MonoConst)
+                    {
+                        ref readonly ValNode cv = ref _store.Nodes[left];
+                        ok = cv.Kind == ValKind.NeuConst && cv.A == ch.A && cv.B == ValueStore.EmptyLevelList;
+                    }
+                    else
+                    {
+                        ok = MatchPat(childStart + k, left, revEnv, sub, allowIndConv: false, default);
+                        poolPtr = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.SpinePool), (nint)at);
+                        patBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_telePats), childStart);
+                    }
+                    if (!ok)
+                    {
+                        if (allowIndConv)
+                            return ConvertMatchedPatInductive(p.C, headLevels, arity, k, at + (uint)k, childStart, argExpr, revEnv, sub);
+                        return false;
+                    }
+                }
+                return true;
+            }
+            case TelePatKind.AppBVar:
+            {
+                if (p.A >= (uint)revEnv.Length) return false;
+                uint headVal = revEnv[revEnv.Length - 1 - (int)p.A];
+                ref readonly ValNode vn = ref _store.Nodes[actualVal];
+                if (vn.Kind != ValKind.NeuApp) return false;
+                ref readonly ValNode hn = ref _store.Nodes[headVal];
+                int arity = p.Aux;
+                uint at;
+                if (hn.Kind == ValKind.NeuApp)
+                {
+                    if (vn.A != hn.A || vn.C != hn.C + (uint)arity) return false;
+                    uint[] pool = _store.SpinePool;
+                    for (int k = 0; k < (int)hn.C; k++)
+                    {
+                        uint l = pool[vn.B + k];
+                        uint r = pool[hn.B + k];
+                        if (l != r && !_store.HasDefEqPos(l, r)) return false;
+                    }
+                    at = vn.B + hn.C;
+                }
+                else if (hn.Kind != ValKind.Lam)
+                {
+                    if (vn.A != headVal || vn.C != (uint)arity) return false;
+                    at = vn.B;
+                }
+                else return false;
+
+                int childStart = (int)p.B;
+                ref uint poolPtr = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.SpinePool), (nint)at);
+                ref TelePatNode patBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_telePats), childStart);
+                uint revLen = (uint)revEnv.Length;
+                ref uint revLast = ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), (nint)revLen - 1);
+                for (int k = 0; k < arity; k++)
+                {
+                    uint left = Unsafe.Add(ref poolPtr, k);
+                    ref readonly TelePatNode ch = ref Unsafe.Add(ref patBase, k);
+                    if (ch.Kind == TelePatKind.BVar)
+                    {
+                        if (ch.A >= revLen) return false;
+                        uint expected = Unsafe.Subtract(ref revLast, (nint)ch.A);
+                        if (left != expected && !_store.HasDefEqPos(left, expected)) return false;
+                    }
+                    else
+                    {
+                        if (!MatchPat(childStart + k, left, revEnv, sub, allowIndConv: false, default))
+                            return false;
+                        poolPtr = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.SpinePool), (nint)at);
+                        patBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_telePats), childStart);
+                    }
+                }
+                return true;
+            }
+            default:
+                return false;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool ConvertMatchedPatInductive(
+        uint headName,
+        uint headLevels,
+        int arity,
+        int pos,
+        uint at,
+        int childStart,
+        ExprId argExpr,
+        ReadOnlySpan<uint> revEnv,
+        uint sub)
+    {
+        ConstantInfo? info = FindConstant(new NameId((int)headName));
+        if (info is null || info.LevelParams.Length != _store.LevelListLen[headLevels])
+            return false;
+
+        bool isInductive = info.Kind == ConstantKind.Inductive && VisibleNotProof(info, arity);
+        if (!isInductive)
+        {
+            if (info.Kind is not (ConstantKind.Definition or ConstantKind.Axiom or ConstantKind.Quot or ConstantKind.Opaque))
+                return false;
+            return ConvertMatchedPatByCongruence(info.Kind == ConstantKind.Definition, arity, pos, at, childStart, argExpr, revEnv, sub);
+        }
+
+        ulong proofMask = _proofArgumentsMasked ? VisibleProofMask(info) : 0;
+        bool setEager = !_eagerReduce && IsEagerReduceApp(argExpr);
+        if (setEager)
+        {
+            _eagerReduce = true;
+            try { return ConvertMatchedPatInductiveArgs(arity, pos, at, childStart, revEnv, sub, proofMask); }
+            finally { _eagerReduce = false; }
+        }
+        return ConvertMatchedPatInductiveArgs(arity, pos, at, childStart, revEnv, sub, proofMask);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool ConvertMatchedPatByCongruence(
+        bool isDefinition,
+        int arity,
+        int pos,
+        uint at,
+        int childStart,
+        ExprId argExpr,
+        ReadOnlySpan<uint> revEnv,
+        uint sub)
+    {
+        bool setEager = !_eagerReduce && IsEagerReduceApp(argExpr);
+        if (setEager) _eagerReduce = true;
+        if (!isDefinition || _earlyDeadline != long.MaxValue)
+        {
+            try { return ConvertMatchedPatInductiveArgs(arity, pos, at, childStart, revEnv, sub, 0); }
+            finally { if (setEager) _eagerReduce = false; }
+        }
+
+        long left = _owner.EarlyArgumentSteps - _earlyStepsSpent;
+        if (left <= 0)
+        {
+            if (setEager) _eagerReduce = false;
+            return false;
+        }
+        long startFuel = _fuelBurned;
+        _earlyDeadline = startFuel > long.MaxValue - left ? long.MaxValue - 1 : startFuel + left;
+        bool savedAbsent = _absentRead;
+        try
+        {
+            return ConvertMatchedPatInductiveArgs(arity, pos, at, childStart, revEnv, sub, 0);
+        }
+        catch (EarlyAbandoned)
+        {
+            if (savedAbsent) _absentRead = true;
+            return false;
+        }
+        finally
+        {
+            _earlyDeadline = long.MaxValue;
+            _earlyStepsSpent += Math.Max(0L, _fuelBurned - startFuel);
+            if (setEager) _eagerReduce = false;
+        }
+    }
+
+    private bool ConvertMatchedPatInductiveArgs(
+        int arity,
+        int pos,
+        uint at,
+        int childStart,
+        ReadOnlySpan<uint> revEnv,
+        uint sub,
+        ulong proofMask)
+    {
+        for (int k = pos; k < arity; k++)
+        {
+            uint left = _store.SpinePool[at++];
+            if (k < 64 && ((proofMask >> k) & 1) != 0)
+            {
+                ProofArgumentsNotCompared++;
+                continue;
+            }
+            if (k > pos && MatchPat(childStart + k, left, revEnv, sub, allowIndConv: false, default))
+                continue;
+            uint right = EvalPat(childStart + k, revEnv, sub);
+            if (left != right && !IsDefEq(left, right))
+                return false;
+        }
+        return true;
+    }
+
+    private uint EvalPat(int patIdx, ReadOnlySpan<uint> revEnv, uint sub)
+    {
+        CountTraverse();
+        TelePatNode p = _telePats[patIdx];
+        switch (p.Kind)
+        {
+            case TelePatKind.BVar:
+                return p.A >= (uint)revEnv.Length ? LooseArgument(p.A) : revEnv[revEnv.Length - 1 - (int)p.A];
+            case TelePatKind.MonoConst:
+                return _store.MkConstMono(new NameId((int)p.A));
+            case TelePatKind.PolyConst:
+                return EvalPlanConstHead(p.A, p.Aux, sub);
+            case TelePatKind.Sort:
+                return p.A == 0 ? PropVal() : MkSort(EvalLevel(new LevelId((int)p.A), sub));
+            case TelePatKind.Lit:
+                return EvalLiteral(new ExprId(p.A));
+            case TelePatKind.Closed:
+            {
+                uint effSub = p.Aux != 0 ? sub : ValueStore.EmptySub;
+                return _store.TryGetEvalClosed(new ExprId(p.A), effSub, out uint cached)
+                    ? cached
+                    : Eval(new ExprId(p.A), ValueStore.EmptyEnv, effSub);
+            }
+            case TelePatKind.Arrow:
+                return _store.MkForallConst(EvalPat((int)p.A, revEnv, sub), EvalPat((int)p.B, revEnv, sub));
+            case TelePatKind.Proj:
+                return _store.MkProj(new NameId((int)p.A), p.B, EvalPat((int)p.C, revEnv, sub));
+            case TelePatKind.AppConst:
+            {
+                uint fn = EvalPlanConstHead(p.A, p.Aux, sub);
+                int arity = p.Aux & TeleArityMask;
+                int childStart = (int)p.B;
+                if (arity == 1) return _store.InternApp1(fn, EvalPat(childStart, revEnv, sub));
+                if (arity == 2) return _store.InternApp2(fn, EvalPat(childStart, revEnv, sub), EvalPat(childStart + 1, revEnv, sub));
+                if (arity == 3) return _store.InternApp3(fn, EvalPat(childStart, revEnv, sub), EvalPat(childStart + 1, revEnv, sub), EvalPat(childStart + 2, revEnv, sub));
+                if (arity == 4) return _store.InternApp4(fn, EvalPat(childStart, revEnv, sub), EvalPat(childStart + 1, revEnv, sub), EvalPat(childStart + 2, revEnv, sub), EvalPat(childStart + 3, revEnv, sub));
+                return EvalPatAppConstN(fn, childStart, arity, revEnv, sub);
+            }
+            case TelePatKind.AppBVar:
+            {
+                uint headVal = p.A >= (uint)revEnv.Length ? LooseArgument(p.A) : revEnv[revEnv.Length - 1 - (int)p.A];
+                int arity = p.Aux;
+                int childStart = (int)p.B;
+                if (arity == 1)
+                {
+                    uint a0 = EvalPat(childStart, revEnv, sub);
+                    if (_store.Nodes[headVal].Kind == ValKind.Lam)
+                    {
+                        Burn();
+                        ref readonly ValNode lam = ref _store.Nodes[headVal];
+                        ExprId bodyExpr = _a.BindingBody(new ExprId(lam.A));
+                        return EvalSingleBind(bodyExpr, lam.B, lam.C, _a.UsesBVar0(bodyExpr) ? a0 : ValueStore.DummyVal);
+                    }
+                    return _store.MkApp1(headVal, a0);
+                }
+                return EvalPatAppBVarN(headVal, childStart, arity, revEnv, sub);
+            }
+            default:
+                return EvalRev(new ExprId(p.A), revEnv, sub, NextRevEpoch());
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalPatAppConstN(uint fn, int childStart, int arity, ReadOnlySpan<uint> revEnv, uint sub)
+    {
+        Unsafe.SkipInit(out Spine32Val valBuf);
+        Span<uint> vals = valBuf;
+        var key = new ValueStore.SpineHash(fn, arity);
+        for (int k = 0; k < arity; k++)
+        {
+            uint v = EvalPat(childStart + k, revEnv, sub);
+            vals[k] = v;
+            key.Add(v);
+        }
+        return _store.InternSpine(fn, vals[..arity], key, headClosed: true);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalPatAppBVarN(uint headVal, int childStart, int arity, ReadOnlySpan<uint> revEnv, uint sub)
+    {
+        Unsafe.SkipInit(out Spine32Val valBuf);
+        Span<uint> vals = valBuf;
+        for (int k = 0; k < arity; k++)
+            vals[k] = EvalPat(childStart + k, revEnv, sub);
+        return _store.Nodes[headVal].Kind == ValKind.Lam
+            ? ApplyPlanVal(headVal, vals[..arity])
+            : _store.MkApp(headVal, vals[..arity]);
+    }
+
+    // Evaluate a telescope binder's domain using its compiled operand/pattern
+    // when available, avoiding EvalRev for compiled domains.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalBinderDomain(TelescopeBinder binder, ReadOnlySpan<uint> registers, uint piSub, ref uint revEpoch)
+    {
+        uint operand = binder.Operand;
+        if (operand >= SortDomain)
+        {
+            CountTraverse();
+            if (operand >= MonoDomain)
+                return _store.MkConstMono(new NameId((int)(operand ^ MonoDomain)));
+            uint lvl = _a[binder.Domain].A;
+            return lvl == 0 ? PropVal() : MkSort(EvalLevel(new LevelId((int)lvl), piSub));
+        }
+        if (operand - PatDomainBase < WrapperDomainBase - PatDomainBase)
+            return EvalPat((int)(operand - PatDomainBase), registers, piSub);
+        if (revEpoch == 0) revEpoch = NextRevEpoch();
+        return EvalRev(binder.Domain, registers, piSub, revEpoch);
+    }
+
+    // Syntax-keyed memo for CheckOpenLamAgainstForall, avoiding MkForall
+    // materialization while preserving memo hits for repeated open lambdas
+    // whose expected ForallE domain reads at most two telescope registers.
+    private struct LamPiCheckSlot
+    {
+        internal uint Generation;
+        internal uint Term;
+        internal uint Env;
+        internal uint Sub;
+        internal uint PiExpr;
+        internal uint PiSub;
+        internal uint Cap0;
+        internal uint Cap1;
+        internal int MaxOrder;
+        internal uint UParamSetId;
+    }
+
+    private const int LamPiCheckMask = 4095;
+    private readonly LamPiCheckSlot[] _lamPiSlots = new LamPiCheckSlot[LamPiCheckMask + 1];
+
+    // Check an open lambda argument directly against a syntactic ForallE
+    // binder domain in the telescope's register slice, avoiding EnvFrame
+    // materialization, MkForall/MkForallConst interning, and InstForall.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void CheckOpenLamAgainstForall(
+        int binderIdx,
+        ExprId term,
+        uint envId,
+        uint subId,
+        TelescopeBinder binder,
+        ReadOnlySpan<uint> revEnv,
+        uint piSub,
+        int argIndex)
+    {
+        ExprId rootTerm = term;
+        uint rootEnv = envId;
+        ExprId rootPi = binder.Domain;
+        int n = revEnv.Length;
+        ref readonly Node rootPiNode = ref _a[rootPi];
+        uint effLamSub = (_a.Flags(rootTerm) & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+        bool canCache = _scratchDepth == 0 && _checkDeclaredLevels
+            && (rootPiNode.Flags & ExprTraits.InlineSupportOverflow) == 0
+            && rootPiNode.LooseBVars <= (uint)n;
+        uint cap0 = 0, cap1 = 0, effPiSub = 0;
+        int cacheSlot = 0;
+        if (canCache)
+        {
+            uint mask = (uint)rootPiNode.Flags >> 4;
+            uint rem = mask & (mask - 1);
+            if ((rem & (rem - 1)) == 0)
+            {
+                if (mask != 0)
+                {
+                    cap1 = revEnv[n - (int)rootPiNode.LooseBVars];
+                    cap0 = rem == 0 ? cap1 : revEnv[n - 1 - BitOperations.TrailingZeroCount(mask)];
+                }
+                effPiSub = (rootPiNode.Flags & ExprTraits.HasLevelParam) != 0 ? piSub : ValueStore.EmptySub;
+                uint h = ValueStore.Mix(
+                    rootTerm.Value
+                    ^ (rootEnv * 0x9E3779B1u)
+                    ^ (rootPi.Value * 0x85EBCA77u)
+                    ^ (cap0 * 0xC2B2AE3Du)
+                    ^ cap1);
+                cacheSlot = (int)(h & LamPiCheckMask);
+                ref readonly LamPiCheckSlot slot = ref _lamPiSlots[cacheSlot];
+                if (slot.Generation == _generation
+                    && slot.Term == rootTerm.Value
+                    && slot.Env == rootEnv
+                    && slot.Sub == effLamSub
+                    && slot.PiExpr == rootPi.Value
+                    && slot.PiSub == effPiSub
+                    && slot.Cap0 == cap0
+                    && slot.Cap1 == cap1
+                    && slot.MaxOrder < _visibleBelow
+                    && UParamSetIsSubset(slot.UParamSetId, _currentUParamSetId))
+                {
+                    if (slot.MaxOrder > _subtreeMaxOrder)
+                        _subtreeMaxOrder = slot.MaxOrder;
+                    return;
+                }
+            }
+            else
+            {
+                canCache = false;
+            }
+        }
+
+        uint operand = binder.Operand;
+        if (operand == GeneralDomain)
+        {
+            _teleBinders[binderIdx].Operand = GeneralSeenOnce;
+        }
+        else if (operand == GeneralSeenOnce)
+        {
+            operand = TryCompileDomainOperand(rootPi, isApp: false);
+            _teleBinders[binderIdx].Operand = operand;
+        }
+
+        int outerMax = _subtreeMaxOrder;
+        bool outerAbsent = _absentRead;
+        if (canCache)
+        {
+            _subtreeMaxOrder = -1;
+            _absentRead = false;
+        }
+
+        ref readonly Node rootTn = ref _a[rootTerm];
+        ExprId lamBody = new(rootTn.B);
+        ExprKind bodyTag = _a.Kind(lamBody);
+        if (bodyTag is not (ExprKind.Lam or ExprKind.LetE))
+        {
+            if (operand >= ArrowBVarBase && operand < SortDomain)
+            {
+                if (TryCheckOpenLamSingleArrowReg(rootTerm, in rootTn, lamBody, bodyTag, operand, rootEnv, subId, revEnv, argIndex))
+                    goto StoreCache;
+            }
+            else if (operand - PatDomainBase < WrapperDomainBase - PatDomainBase)
+            {
+                int patIdx = (int)(operand - PatDomainBase);
+                if (_telePats[patIdx].Kind == TelePatKind.Arrow)
+                {
+                    CheckOpenLamSingleArrowPat(rootTerm, in rootTn, lamBody, bodyTag, patIdx, rootEnv, subId, revEnv, piSub, argIndex);
+                    goto StoreCache;
+                }
+            }
+        }
+
+        CheckOpenLamMulti(rootTerm, rootEnv, subId, rootPi, revEnv, piSub, argIndex);
+    StoreCache: ;
+
+        if (canCache)
+        {
+            int myMax = _subtreeMaxOrder;
+            _subtreeMaxOrder = Math.Max(outerMax, myMax);
+            bool hadAbsent = _absentRead;
+            _absentRead = outerAbsent | hadAbsent;
+            if (!hadAbsent)
+            {
+                uint upSet = (_a.Flags(rootTerm) & ExprTraits.HasLevelParam) != 0 && subId == ValueStore.EmptySub
+                    ? _currentUParamSetId
+                    : 0u;
+                _lamPiSlots[cacheSlot] = new LamPiCheckSlot
+                {
+                    Generation = _generation,
+                    Term = rootTerm.Value,
+                    Env = rootEnv,
+                    Sub = effLamSub,
+                    PiExpr = rootPi.Value,
+                    PiSub = effPiSub,
+                    Cap0 = cap0,
+                    Cap1 = cap1,
+                    MaxOrder = myMax,
+                    UParamSetId = upSet,
+                };
+            }
+        }
+    }
+
+    private bool TryCheckOpenLamSingleArrowReg(
+        ExprId term,
+        in Node tn,
+        ExprId bodyExpr,
+        ExprKind bodyTag,
+        uint operand,
+        uint envId,
+        uint subId,
+        ReadOnlySpan<uint> revEnv,
+        int argIndex)
+    {
+        uint expDom, expCod;
+        if (operand >= ArrowPropBase)
+        {
+            uint a = operand - ArrowPropBase;
+            if (a >= (uint)revEnv.Length) return false;
+            expDom = revEnv[revEnv.Length - 1 - (int)a];
+            expCod = PropVal();
+        }
+        else
+        {
+            uint code = operand - ArrowBVarBase;
+            uint domReg = code >> 5;
+            uint codReg = (code & 31u) + 1u;
+            if (domReg >= (uint)revEnv.Length || codReg > (uint)revEnv.Length) return false;
+            expDom = revEnv[revEnv.Length - 1 - (int)domReg];
+            expCod = revEnv[revEnv.Length - (int)codReg];
+        }
+
+        Burn();
+        if ((tn.LooseBVars == 0 || _store.MayHaveCheckedOpen(term))
+            && TryLookupCachedInfer(term, envId, subId, checkMode: true, out uint cachedLamType))
+        {
+            ref readonly ValNode cv = ref _store.Nodes[cachedLamType];
+            if (cv.Kind == ValKind.ForallConst && cv.A == expDom && cv.B == expCod)
+                return true;
+            uint expPi = _store.MkForallConst(expDom, expCod);
+            if (cachedLamType != expPi && !IsDefEq(cachedLamType, expPi))
+                ThrowArgumentType(argIndex);
+            return true;
+        }
+
+        uint domVal = EvaluateDomain(new ExprId(tn.A), envId, subId, check: true, out _);
+        if (domVal != expDom && !IsDefEq(domVal, expDom))
+            ThrowArgumentType(argIndex);
+
+        uint savedDepth = _depth;
+        try
+        {
+            uint loc = OpenLocal(domVal);
+            uint bodyEnv = _store.EnvPush(envId, loc);
+            uint actualVal = bodyTag == ExprKind.BVar
+                ? TypeOf(_store.EnvLookup(bodyEnv, _a[bodyExpr].A))
+                : Infer(bodyExpr, bodyEnv, subId, checkMode: true);
+            if (actualVal != expCod && !IsDefEq(actualVal, expCod))
+                ThrowArgumentType(argIndex);
+            return true;
+        }
+        finally
+        {
+            _depth = savedDepth;
+        }
+    }
+
+    private void CheckOpenLamSingleArrowPat(
+        ExprId term,
+        in Node tn,
+        ExprId bodyExpr,
+        ExprKind bodyTag,
+        int arrowPatIdx,
+        uint envId,
+        uint subId,
+        ReadOnlySpan<uint> revEnv,
+        uint piSub,
+        int argIndex)
+    {
+        TelePatNode arrow = _telePats[arrowPatIdx];
+        int domPat = (int)arrow.A;
+        int codPat = (int)arrow.B;
+
+        Burn();
+        if ((tn.LooseBVars == 0 || _store.MayHaveCheckedOpen(term))
+            && TryLookupCachedInfer(term, envId, subId, checkMode: true, out uint cachedLamType))
+        {
+            if (!MatchPat(arrowPatIdx, cachedLamType, revEnv, piSub, allowIndConv: false, default))
+            {
+                uint expPi = EvalPat(arrowPatIdx, revEnv, piSub);
+                if (cachedLamType != expPi && !IsDefEq(cachedLamType, expPi))
+                    ThrowArgumentType(argIndex);
+            }
+            return;
+        }
+
+        ExprId domExpr = new(tn.A);
+        uint domVal = EvaluateDomain(domExpr, envId, subId, check: true, out _);
+        if (!MatchPat(domPat, domVal, revEnv, piSub, allowIndConv: true, default))
+        {
+            uint expDom = EvalPat(domPat, revEnv, piSub);
+            if (domVal != expDom && !IsDefEq(domVal, expDom))
+                ThrowArgumentType(argIndex);
+        }
+
+        uint savedDepth = _depth;
+        try
+        {
+            uint loc = OpenLocal(domVal);
+            uint bodyEnv = _store.EnvPush(envId, loc);
+            uint actualVal = bodyTag == ExprKind.BVar
+                ? TypeOf(_store.EnvLookup(bodyEnv, _a[bodyExpr].A))
+                : Infer(bodyExpr, bodyEnv, subId, checkMode: true);
+            if (!MatchPat(codPat, actualVal, revEnv, piSub, allowIndConv: true, default))
+            {
+                uint expCod = EvalPat(codPat, revEnv, piSub);
+                if (actualVal != expCod && !IsDefEq(actualVal, expCod))
+                    ThrowArgumentType(argIndex);
+            }
+        }
+        finally
+        {
+            _depth = savedDepth;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void CheckOpenLamMulti(
+        ExprId term,
+        uint envId,
+        uint subId,
+        ExprId piExpr,
+        ReadOnlySpan<uint> revEnv,
+        uint piSub,
+        int argIndex)
+    {
+        int n = revEnv.Length;
+        if (n >= MaxTelePlanTemps)
+        {
+            uint exp = EvalRev(piExpr, revEnv, piSub, NextRevEpoch());
+            CheckTerm(term, envId, subId, exp, null, argIndex: argIndex);
+            return;
+        }
+        int tempBase = _planTempTop;
+        if (tempBase + MaxTelePlanTemps > _planTempBuf.Length) GrowPlanTempBuf(tempBase + MaxTelePlanTemps);
+        _planTempTop = tempBase + MaxTelePlanTemps;
+        Span<uint> ext = _planTempBuf.AsSpan(tempBase, MaxTelePlanTemps);
+        revEnv.CopyTo(ext);
+        uint savedDepth = _depth;
+        uint revEpoch = 0;
+        try
+        {
+            while (n < ext.Length)
+            {
+                ref readonly Node tn = ref _a[term];
+                if (tn.Tag != ExprKind.Lam) break;
+                ref readonly Node pn = ref _a[piExpr];
+                if (pn.Tag != ExprKind.ForallE) break;
+
+                Burn();
+                if ((tn.LooseBVars == 0 || _store.MayHaveCheckedOpen(term))
+                    && TryLookupCachedInfer(term, envId, subId, checkMode: true, out uint cachedLamType))
+                {
+                    if (!MatchesSyntaxRev(cachedLamType, piExpr, ext[..n], piSub))
+                    {
+                        if (revEpoch == 0) revEpoch = NextRevEpoch();
+                        uint expPi = EvalRev(piExpr, ext[..n], piSub, revEpoch);
+                        if (cachedLamType != expPi && !IsDefEq(cachedLamType, expPi))
+                            ThrowArgumentType(argIndex);
+                    }
+                    return;
+                }
+
+                ExprId domExpr = new(tn.A);
+                uint domVal = EvaluateDomain(domExpr, envId, subId, check: true, out _);
+                ExprId expDomExpr = new(pn.A);
+                if (!MatchesSyntaxRev(domVal, expDomExpr, ext[..n], piSub))
+                {
+                    if (revEpoch == 0) revEpoch = NextRevEpoch();
+                    uint expDom = EvalRev(expDomExpr, ext[..n], piSub, revEpoch);
+                    if (domVal != expDom && !IsDefEq(domVal, expDom))
+                        ThrowArgumentType(argIndex);
+                }
+
+                uint loc = OpenLocal(domVal);
+                ExprId piBody = new(pn.B);
+                ext[n++] = _a.UsesBVar0(piBody) ? loc : ValueStore.DummyVal;
+                envId = _store.EnvPush(envId, loc);
+                term = new(tn.B);
+                piExpr = piBody;
+            }
+
+            ref readonly Node remTn = ref _a[term];
+            if (remTn.Tag is ExprKind.Lam or ExprKind.LetE)
+            {
+                if (revEpoch == 0) revEpoch = NextRevEpoch();
+                uint expRem = EvalRev(piExpr, ext[..n], piSub, revEpoch);
+                CheckTermCore(term, envId, subId, expRem, null, allowEagerReduce: false, argIndex: argIndex);
+                return;
+            }
+
+            uint actualVal = remTn.Tag == ExprKind.BVar
+                ? TypeOf(_store.EnvLookup(envId, remTn.A))
+                : Infer(term, envId, subId, checkMode: true);
+            if (!MatchesSyntaxRev(actualVal, piExpr, ext[..n], piSub))
+            {
+                if (MatchesThroughWrapper(piExpr, actualVal, ext[..n], piSub))
+                    return;
+                if (revEpoch == 0) revEpoch = NextRevEpoch();
+                uint expRem = EvalRev(piExpr, ext[..n], piSub, revEpoch);
+                if (actualVal != expRem && !IsDefEq(actualVal, expRem))
+                    ThrowArgumentType(argIndex);
+            }
+        }
+        finally
+        {
+            _depth = savedDepth;
+            _planTempTop = tempBase;
+        }
+    }
+
+    // Directly convert an actual Forall* value against a dependent syntactic
+    // ForallE binder domain without materializing EnvFrame or MkForall values.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryConvertDepForallDomain(
+        uint actualVal,
+        ExprId piExpr,
+        ExprId argExpr,
+        ReadOnlySpan<uint> revEnv,
+        uint piSub)
+    {
+        if (!IsForallKind(_store.Nodes[actualVal].Kind)) return false;
+        if (_a.Kind(piExpr) != ExprKind.ForallE) return false;
+        int n = revEnv.Length;
+        if (n >= MaxTelePlanTemps) return false;
+        int tempBase = _planTempTop;
+        if (tempBase + MaxTelePlanTemps > _planTempBuf.Length) GrowPlanTempBuf(tempBase + MaxTelePlanTemps);
+        _planTempTop = tempBase + MaxTelePlanTemps;
+        Span<uint> ext = _planTempBuf.AsSpan(tempBase, MaxTelePlanTemps);
+        revEnv.CopyTo(ext);
+
+        bool setEager = !_eagerReduce && IsEagerReduceApp(argExpr);
+        if (setEager) _eagerReduce = true;
+        uint savedDepth = _depth;
+        uint revEpoch = 0;
+        try
+        {
+            while (n < ext.Length)
+            {
+                ref readonly ValNode av = ref _store.Nodes[actualVal];
+                if (!IsForallKind(av.Kind)) break;
+                ref readonly Node pn = ref _a[piExpr];
+                if (pn.Tag != ExprKind.ForallE) break;
+
+                uint actualDom = av.Kind == ValKind.ForallConst ? av.A : _store.BinderWord(actualVal);
+                ExprId expDomExpr = new(pn.A);
+                if (!MatchesSyntaxRev(actualDom, expDomExpr, ext[..n], piSub))
+                {
+                    if (revEpoch == 0) revEpoch = NextRevEpoch();
+                    uint expDom = EvalRev(expDomExpr, ext[..n], piSub, revEpoch);
+                    if (actualDom != expDom && !IsDefEq(actualDom, expDom))
+                        return false;
+                }
+
+                ExprId piBody = new(pn.B);
+                if (av.Kind == ValKind.ForallConst && !_a.UsesBVar0(piBody))
+                {
+                    actualVal = av.B;
+                    ext[n++] = ValueStore.DummyVal;
+                    piExpr = piBody;
+                    continue;
+                }
+
+                uint loc = OpenLocal(actualDom);
+                actualVal = av.Kind == ValKind.ForallConst ? av.B : InstForall(actualVal, loc);
+                ext[n++] = _a.UsesBVar0(piBody) ? loc : ValueStore.DummyVal;
+                piExpr = piBody;
+            }
+
+            if (MatchesSyntaxRev(actualVal, piExpr, ext[..n], piSub))
+                return true;
+            if (MatchesThroughWrapper(piExpr, actualVal, ext[..n], piSub))
+                return true;
+            if (revEpoch == 0) revEpoch = NextRevEpoch();
+            uint expRem = EvalRev(piExpr, ext[..n], piSub, revEpoch);
+            return actualVal == expRem || IsDefEq(actualVal, expRem);
+        }
+        finally
+        {
+            _depth = savedDepth;
+            if (setEager) _eagerReduce = false;
+            _planTempTop = tempBase;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool MatchesSyntaxRev(uint actualVal, ExprId pattern, ReadOnlySpan<uint> revEnv, uint subId)
+    {
+        ref readonly Node pn = ref _a[pattern];
+        if (pn.Tag == ExprKind.BVar)
+            return pn.A < (uint)revEnv.Length && actualVal == revEnv[revEnv.Length - 1 - (int)pn.A];
+        if (pn.Tag == ExprKind.Const && pn.B == 0)
+        {
+            ref readonly ValNode vn = ref _store.Nodes[actualVal];
+            return vn.Kind == ValKind.NeuConst && vn.A == pn.A && vn.B == ValueStore.EmptyLevelList;
+        }
+        if (pn.Tag == ExprKind.Sort)
+        {
+            ref readonly ValNode vn = ref _store.Nodes[actualVal];
+            return vn.Kind == ValKind.Sort && SortLevelIs(vn.A, EvalLevel(new LevelId((int)pn.A), subId));
+        }
+        return MatchesValRev(actualVal, pattern, revEnv, subId);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ConvertBinderMiss(
+        TelescopeBinder binder,
+        uint actualVal,
+        ExprId argExpr,
+        ReadOnlySpan<uint> registers,
+        uint piSub,
+        uint revEpoch,
+        int index)
+    {
+        ExprId domExpr = binder.Domain;
+        uint operand = binder.Operand;
+        if ((operand < WrapperDomainBase || (operand >= AppGeneralDomain && operand <= AppFallbackDomain))
+            && MatchesThroughWrapper(domExpr, actualVal, registers, piSub))
+            return;
+
+        if (operand == GeneralFallbackDomain
+            && TryConvertDepForallDomain(actualVal, domExpr, argExpr, registers, piSub))
+            return;
+
+        uint domVal;
+        if (operand >= SortDomain)
+        {
+            if (operand >= MonoDomain)
+            {
+                CountTraverse();
+                domVal = EvalConst(domExpr, in _a[domExpr], piSub);
+            }
+            else
+            {
+                CountTraverse();
+                uint lvl = _a[domExpr].A;
+                domVal = lvl == 0 ? PropVal() : MkSort(EvalLevel(new LevelId((int)lvl), piSub));
+            }
+        }
+        else if (operand - AppDomainBase < PatDomainBase - AppDomainBase)
+        {
+            ref readonly TelescopeApp app = ref _teleApps[(int)(operand - AppDomainBase)];
+            domVal = Gather<RegisterOperand>(new ApplicationCode(0, app.Head, app.Operands), ValueStore.EmptyEnv, piSub, registers);
+        }
+        else if (operand - PatDomainBase < WrapperDomainBase - PatDomainBase)
+        {
+            domVal = EvalPat((int)(operand - PatDomainBase), registers, piSub);
+        }
+        else if (operand >= ArrowBVarBase)
+        {
+            if (operand >= ArrowPropBase)
+            {
+                uint a = operand - ArrowPropBase;
+                domVal = a < (uint)registers.Length
+                    ? _store.MkForallConst(registers[registers.Length - 1 - (int)a], PropVal())
+                    : EvalRev(domExpr, registers, piSub, revEpoch == 0 ? NextRevEpoch() : revEpoch);
+            }
+            else
+            {
+                uint code = operand - ArrowBVarBase;
+                uint domReg = code >> 5;
+                uint codReg = (code & 31u) + 1u;
+                domVal = domReg < (uint)registers.Length && codReg <= (uint)registers.Length
+                    ? _store.MkForallConst(registers[registers.Length - 1 - (int)domReg], registers[registers.Length - (int)codReg])
+                    : EvalRev(domExpr, registers, piSub, revEpoch == 0 ? NextRevEpoch() : revEpoch);
+            }
+        }
+        else
+        {
+            if (revEpoch == 0) revEpoch = NextRevEpoch();
+            domVal = EvalRev(domExpr, registers, piSub, revEpoch);
+        }
+        ConvertArgument(actualVal, domVal, argExpr, index);
+    }
+
+    private bool MatchBinderApp(int binderIdx, int appIdx, uint actualVal, ExprId argExpr, ReadOnlySpan<uint> registers, uint sub)
+    {
+        ref ValNode nodesBase = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
+        ref readonly ValNode actual = ref Unsafe.Add(ref nodesBase, (nint)actualVal);
+        ref readonly TelescopeApp app = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleApps), appIdx);
+        uint nameAndFlags = app.HeadNameAndFlags;
+        uint headName = nameAndFlags & 0x3FFF_FFFFu;
+        if (actual.Kind != ValKind.NeuApp)
+            return TryUpgradeAppWrapper(binderIdx, headName, actualVal, argExpr, registers, sub);
+        ulong ops = app.Operands;
+        int arity = app.Arity;
+        if (actual.C != (uint)arity)
+            return TryUpgradeAppWrapper(binderIdx, headName, actualVal, argExpr, registers, sub);
+
+        ref readonly ValNode headVal = ref Unsafe.Add(ref nodesBase, (nint)actual.A);
+        if (headVal.Kind != ValKind.NeuConst || headVal.A != headName)
+            return TryUpgradeAppWrapper(binderIdx, headName, actualVal, argExpr, registers, sub);
+        uint headLevels = headVal.B;
+        byte maxOffset = app.MaxOffset;
+        if ((nameAndFlags >> 31) != 0)
+        {
+            if (headLevels != ValueStore.EmptyLevelList) return false;
+        }
+        else
+        {
+            ExprId appHead = app.Head;
+            uint effSub = ((nameAndFlags >> 30) & 1u) != 0 ? sub : ValueStore.EmptySub;
+            uint expectedHead = _store.TryGetEvalConst(appHead, effSub, out uint cachedHead)
+                ? cachedHead
+                : EvalConstSlow(appHead, new NameId((int)headName), effSub, _a[appHead].B);
+            if (expectedHead != actual.A) return false;
+        }
+
+        if (maxOffset > (uint)registers.Length) return false;
+        uint at = actual.B;
+        uint[] pool = _store.SpinePool;
+        ref uint poolPtr = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(pool), (nint)at);
+        ref uint regEnd = ref Unsafe.Add(ref MemoryMarshal.GetReference(registers), registers.Length);
+        int pos = 0;
+        do
+        {
+            uint left = Unsafe.Add(ref poolPtr, pos);
+            uint right = Unsafe.Subtract(ref regEnd, (nint)(byte)ops);
+            if (left != right && !_store.HasDefEqPos(left, right))
+                return ConvertMatchedInductiveApp(headName, headLevels, arity, pos, at + (uint)pos, ops, pool, argExpr, registers);
+            pos++;
+        } while ((ops >>= 8) != 0);
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryUpgradeAppWrapper(int binderIdx, uint headName, uint actualVal, ExprId argExpr, ReadOnlySpan<uint> registers, uint sub)
+    {
+        if (binderIdx < 0) return false;
+        int raw = (int)headName;
+        ref WrapperSlot slot = ref _wrapperSlots[ValueStore.Mix((uint)raw) & WrapperCacheMask];
+        if (slot.Epoch != _envCacheEpoch || slot.NameRaw != raw)
+        {
+            ConstantInfo? found = _env.Find(new NameId(raw));
+            slot.Epoch = _envCacheEpoch;
+            slot.NameRaw = raw;
+            slot.Definition = found;
+            slot.Arity = found is null ? 0 : WrapperShape(found, out slot.Pick);
+        }
+        if (slot.Arity == 0) return false;
+        uint wrapped = TryCompileWrapperOperand(_teleBinders[binderIdx].Domain);
+        if (wrapped == 0) return false;
+        _teleBinders[binderIdx].Operand = wrapped;
+        return MatchBinderWrapper((int)(wrapped - WrapperDomainBase), actualVal, argExpr, registers, sub);
+    }
+
+    // When a binder's App(Const, BVar...) domain shares the exact head and
+    // universe instance of a visible non-proof inductive family with the
+    // argument's inferred type, convert the remaining arguments directly
+    // without materializing the expected NeuApp in ValueStore.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool ConvertMatchedInductiveApp(
+        uint headName,
+        uint headLevels,
+        int arity,
+        int pos,
+        uint at,
+        ulong ops,
+        uint[] pool,
+        ExprId argExpr,
+        ReadOnlySpan<uint> registers)
+    {
+        ConstantInfo? info = FindConstant(new NameId((int)headName));
+        if (info is null || info.LevelParams.Length != _store.LevelListLen[headLevels])
+            return false;
+
+        bool isInductive = info.Kind == ConstantKind.Inductive && VisibleNotProof(info, arity);
+        if (!isInductive)
+        {
+            if (info.Kind is not (ConstantKind.Definition or ConstantKind.Axiom or ConstantKind.Quot or ConstantKind.Opaque))
+                return false;
+            return ConvertMatchedAppByCongruence(info.Kind == ConstantKind.Definition, arity, pos, at, ops, pool, argExpr, registers);
+        }
+
+        ulong proofMask = _proofArgumentsMasked ? VisibleProofMask(info) : 0;
+        bool setEager = !_eagerReduce && IsEagerReduceApp(argExpr);
+        if (setEager)
+        {
+            _eagerReduce = true;
+            try { return ConvertMatchedInductiveArgs(arity, pos, at, ops, pool, registers, proofMask); }
+            finally { _eagerReduce = false; }
+        }
+        return ConvertMatchedInductiveArgs(arity, pos, at, ops, pool, registers, proofMask);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool ConvertMatchedAppByCongruence(
+        bool isDefinition,
+        int arity,
+        int pos,
+        uint at,
+        ulong ops,
+        uint[] pool,
+        ExprId argExpr,
+        ReadOnlySpan<uint> registers)
+    {
+        bool setEager = !_eagerReduce && IsEagerReduceApp(argExpr);
+        if (setEager) _eagerReduce = true;
+        if (!isDefinition || _earlyDeadline != long.MaxValue)
+        {
+            try { return ConvertMatchedInductiveArgs(arity, pos, at, ops, pool, registers, 0); }
+            finally { if (setEager) _eagerReduce = false; }
+        }
+
+        long left = _owner.EarlyArgumentSteps - _earlyStepsSpent;
+        if (left <= 0)
+        {
+            if (setEager) _eagerReduce = false;
+            return false;
+        }
+        long startFuel = _fuelBurned;
+        _earlyDeadline = startFuel > long.MaxValue - left ? long.MaxValue - 1 : startFuel + left;
+        bool savedAbsent = _absentRead;
+        try
+        {
+            return ConvertMatchedInductiveArgs(arity, pos, at, ops, pool, registers, 0);
+        }
+        catch (EarlyAbandoned)
+        {
+            if (savedAbsent) _absentRead = true;
+            return false;
+        }
+        finally
+        {
+            _earlyDeadline = long.MaxValue;
+            _earlyStepsSpent += Math.Max(0L, _fuelBurned - startFuel);
+            if (setEager) _eagerReduce = false;
+        }
+    }
+
+    private bool ConvertMatchedInductiveArgs(
+        int arity,
+        int pos,
+        uint at,
+        ulong ops,
+        uint[] pool,
+        ReadOnlySpan<uint> registers,
+        ulong proofMask)
+    {
+        while (pos < arity)
+        {
+            int offset = (byte)ops;
+            if (offset > registers.Length) return false;
+            uint left = pool[at++];
+            uint right = registers[registers.Length - offset];
+            if (left != right)
+            {
+                if (pos < 64 && ((proofMask >> pos) & 1) != 0)
+                    ProofArgumentsNotCompared++;
+                else if (!IsDefEq(left, right))
+                    return false;
+            }
+            pos++;
+            ops >>= 8;
+        }
+        return true;
+    }
+
+    // A validated closed application prefix (c p_0 .. p_{k-1}) supplies its
+    // remaining syntactic telescope and pre-evaluated prefix registers for any
+    // open application that extends it within the same session.
+    private struct ClosedPrefixSlot
+    {
+        internal uint Generation;
+        internal uint Expr;
+        internal int TeleIndex;
+        internal uint PiSub;
+        internal int MaxOrder;
+        internal uint Parameters;
+        internal uint PoolAndMeta; // bits 0..23: PoolStart, bits 24..30: Arity, bit 31: AllMaterialized
+    }
+
+    private const int ClosedPrefixMask = 65535;
+    private readonly ClosedPrefixSlot[] _closedPrefixes = new ClosedPrefixSlot[ClosedPrefixMask + 1];
+    private uint[] _prefixPool = new uint[4096];
+    private int _prefixPoolCount;
+
+    private void ClearClosedPrefixes()
+    {
+        // Generation-stamped slots expire automatically when ResetPrograms advances _generation.
+        _prefixPoolCount = 0;
+        if (_prefixPool.Length > 65536) _prefixPool = new uint[4096];
+    }
+
+    private readonly struct ResolvedPrefix(int teleOrPrefix, uint piSub, int arity)
+    {
+        // When Arity > 0: TeleIndex = teleOrPrefix; when Arity == 0: PrefixType = (uint)teleOrPrefix.
+        internal readonly int TeleIndex = teleOrPrefix;
+        internal readonly uint PiSub = piSub;
+        internal readonly int Arity = arity;
+        internal uint PrefixType => (uint)TeleIndex;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryReuseClosedPrefixSlot(
+        ExprId prefixExpr,
+        int suffixCount,
+        int demand,
+        Span<ExprId> suffix,
+        out int arity,
+        out int teleIndex,
+        out uint piSub)
+    {
+        ref readonly ClosedPrefixSlot slot = ref _closedPrefixes[prefixExpr.Value & ClosedPrefixMask];
+        if (slot.Generation == _generation
+            && slot.Expr == prefixExpr.Value
+            && slot.MaxOrder < _visibleBelow
+            && UParamSetIsSubset(slot.Parameters, _currentUParamSetId))
+        {
+            uint meta = slot.PoolAndMeta;
+            int k = (int)((meta >> 24) & 0x7Fu);
+            if ((demand == 0 || (meta >> 31) != 0) && k + suffixCount <= suffix.Length)
+            {
+                if (slot.MaxOrder > _subtreeMaxOrder)
+                    _subtreeMaxOrder = slot.MaxOrder;
+                int poolStart = (int)(meta & 0x00FF_FFFFu);
+                Span<uint> dst = System.Runtime.InteropServices.MemoryMarshal.Cast<ExprId, uint>(
+                    suffix.Slice(suffix.Length - suffixCount - k, k));
+                uint[] pool = _prefixPool;
+                for (int j = 0; j < k; j++) dst[j] = pool[poolStart + j];
+                arity = k;
+                teleIndex = slot.TeleIndex;
+                piSub = slot.PiSub;
+                return true;
+            }
+        }
+        arity = 0;
+        teleIndex = 0;
+        piSub = 0;
+        return false;
+    }
+
+    // Evaluate a partial telescope application missing only its final non-dependent
+    // binder using the already-compiled return plan, avoiding RootPi traversal and EvalRev.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalPartialLastBinder(int teleIndex, TelescopeBinder lastBinder, ReadOnlySpan<uint> revEnv, uint piSub, ref uint revEpoch)
+    {
+        uint domVal = EvalBinderDomain(lastBinder, revEnv, piSub, ref revEpoch);
+        if (!lastBinder.NeedsValue)
+        {
+            Span<uint> ext = stackalloc uint[revEnv.Length + 1];
+            revEnv.CopyTo(ext);
+            ext[revEnv.Length] = ValueStore.DummyVal;
+            uint codVal = EvalTelescopeReturn(teleIndex, ext, piSub, revEpoch);
+            return _store.MkForallConst(domVal, codVal);
+        }
+        ExprId bodyExpr = _telescopes[teleIndex].RetExpr;
+        ref readonly Node bn = ref _a[bodyExpr];
+        uint bodyEnv = MaterializeRevEnvForBinderBody(revEnv, bodyExpr, in bn);
+        uint bodySub = (bn.Flags & ExprTraits.HasLevelParam) != 0 ? piSub : ValueStore.EmptySub;
+        return _store.MkForall(domVal, bodyExpr, bodyEnv, bodySub, (bn.Flags & NamesVariable) != 0);
+    }
+
+    // Resolve a closed application prefix into (teleIndex, piSub, arity) with its
+    // evaluated registers placed at revEnv[..arity]. Arity > 0 continues the
+    // Const-head telescope loop at index `arity`; Arity == 0 uses PrefixType.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ResolvedPrefix ResolveClosedPrefix(
+        ExprId prefixExpr,
+        in Node prefixNode,
+        int suffixCount,
+        int demand,
+        Span<ExprId> suffix)
+    {
+        if (_scratchDepth == 0)
+        {
+            ref readonly ClosedPrefixSlot slot = ref _closedPrefixes[prefixExpr.Value & ClosedPrefixMask];
+            if (slot.Generation == _generation
+                && slot.Expr == prefixExpr.Value
+                && slot.MaxOrder < _visibleBelow
+                && UParamSetIsSubset(slot.Parameters, _currentUParamSetId))
+            {
+                uint meta = slot.PoolAndMeta;
+                int k = (int)((meta >> 24) & 0x7Fu);
+                if ((demand == 0 || (meta >> 31) != 0) && k + suffixCount <= suffix.Length)
+                {
+                    if (slot.MaxOrder > _subtreeMaxOrder)
+                        _subtreeMaxOrder = slot.MaxOrder;
+                    int poolStart = (int)(meta & 0x00FF_FFFFu);
+                    Span<uint> dst = System.Runtime.InteropServices.MemoryMarshal.Cast<ExprId, uint>(
+                        suffix.Slice(suffix.Length - suffixCount - k, k));
+                    uint[] pool = _prefixPool;
+                    for (int j = 0; j < k; j++) dst[j] = pool[poolStart + j];
+                    return new ResolvedPrefix(slot.TeleIndex, slot.PiSub, k);
+                }
+            }
+        }
+        return ResolveClosedPrefixSlow(prefixExpr, in prefixNode, suffixCount, demand, suffix);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ResolvedPrefix ResolveClosedPrefixSlow(
+        ExprId prefixExpr,
+        in Node prefixNode,
+        int suffixCount,
+        int demand,
+        Span<ExprId> suffix)
+    {
+        ExprId headExpr = new ExprId(prefixNode.C);
+        if (suffixCount < suffix.Length && _a.Kind(headExpr) == ExprKind.Const)
+        {
+            ExprId walk = prefixExpr;
+            int total = suffixCount;
+            while (walk != headExpr && total < suffix.Length)
+            {
+                ref readonly Node app = ref _a[walk];
+                total++;
+                suffix[^total] = new ExprId(app.B);
+                walk = new ExprId(app.A);
+            }
+            if (walk == headExpr)
+            {
+                uint inferred = Infer(prefixExpr, ValueStore.EmptyEnv, ValueStore.EmptySub, checkMode: true);
+                int k = total - suffixCount;
+                ref readonly Node headNode = ref _a[headExpr];
+                if (TryLinkTelescope(headExpr, in headNode, ValueStore.EmptySub, check: true, out int teleIndex, out uint piSub, out _))
+                {
+                    ref readonly TelescopeHeader tele = ref _telescopes[teleIndex];
+                    if (k <= tele.Arity)
+                    {
+                        int teleStart = tele.Start;
+                        Span<ExprId> prefixArgs = suffix.Slice(suffix.Length - total, k);
+                        Span<uint> dst = System.Runtime.InteropServices.MemoryMarshal.Cast<ExprId, uint>(prefixArgs);
+                        bool allMat = true;
+                        for (int j = 0; j < k; j++)
+                        {
+                            bool needsValue = _teleBinders[teleStart + j].NeedsValue | (demand != 0);
+                            if (!needsValue)
+                            {
+                                dst[j] = ValueStore.DummyVal;
+                                allMat = false;
+                            }
+                            else
+                            {
+                                dst[j] = Eval(prefixArgs[j], ValueStore.EmptyEnv, ValueStore.EmptySub);
+                            }
+                        }
+
+                        if (!_absentRead && _scratchDepth == 0 && _checkDeclaredLevels && k <= 127
+                            && _store.TryGetCheckedExpr(prefixExpr, out ValueStore.CheckedExprSlot cs)
+                            && cs.MaxConstOrder < _visibleBelow
+                            && UParamSetIsSubset(cs.UParamSetId, _currentUParamSetId))
+                        {
+                            ref ClosedPrefixSlot slot = ref _closedPrefixes[prefixExpr.Value & ClosedPrefixMask];
+                            _store.MarkCheckedClosed(prefixExpr);
+                            int poolStart;
+                            if (slot.Generation == _generation
+                                && slot.Expr == prefixExpr.Value
+                                && (int)((slot.PoolAndMeta >> 24) & 0x7Fu) == k)
+                            {
+                                poolStart = (int)(slot.PoolAndMeta & 0x00FF_FFFFu);
+                            }
+                            else
+                            {
+                                poolStart = _prefixPoolCount;
+                                if (poolStart + k <= 0x00FF_FFFF)
+                                {
+                                    int nextCount = poolStart + k;
+                                    if (nextCount > _prefixPool.Length)
+                                        Array.Resize(ref _prefixPool, Math.Max(_prefixPool.Length * 2, nextCount));
+                                    _prefixPoolCount = nextCount;
+                                }
+                                else
+                                {
+                                    poolStart = -1;
+                                }
+                            }
+                            if (poolStart >= 0)
+                            {
+                                dst.CopyTo(_prefixPool.AsSpan(poolStart, k));
+                                slot = new ClosedPrefixSlot
+                                {
+                                    Generation = _generation,
+                                    Expr = prefixExpr.Value,
+                                    TeleIndex = teleIndex,
+                                    PiSub = piSub,
+                                    MaxOrder = cs.MaxConstOrder,
+                                    Parameters = cs.UParamSetId,
+                                    PoolAndMeta = (uint)poolStart | ((uint)k << 24) | (allMat ? (1u << 31) : 0u),
+                                };
+                            }
+                        }
+                        return new ResolvedPrefix(teleIndex, piSub, k);
+                    }
+                }
+                return new ResolvedPrefix((int)inferred, 0, 0);
+            }
+        }
+        return new ResolvedPrefix((int)Infer(prefixExpr, ValueStore.EmptyEnv, ValueStore.EmptySub, checkMode: true), 0, 0);
+    }
+#endif
 
 #if DIESIS_V5
     // The binder, application, call and projection codes hold syntax ids
-    // only. An id names another term only after a rollback, which advances
-    // the arena epoch, or in another arena, such as the next round's fork.
+    // only. Track one past the highest id stored so rollbacks that discard
+    // only newer scratch terms preserve all compiled telescopes and plans.
     private ExprArena? _codeArena;
     private int _codeEpoch = -1;
+    private uint _codeTop;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void RecordCodeId(ExprId id)
+    {
+        uint next = id.Value + 1;
+        if (next > _codeTop) _codeTop = next;
+    }
+#endif
+
+#if DIESIS_V5
+    internal int CompiledTelescopeCountForTesting => _telescopeCount;
+    internal int CompiledPlanCountForTesting => _telePlanCount;
 #endif
 
     private void ResetPrograms()
@@ -32,23 +3719,249 @@ internal sealed partial class ValueChecker
         if (++_generation == 0)
         {
             Array.Clear(_links);
+#if DIESIS_V5
+            Array.Clear(_closedPrefixes);
+            Array.Clear(_checkedLists);
+            Array.Clear(_lamPiSlots);
+#endif
             _generation = 1;
         }
 #if DIESIS_V5
-        if (ReferenceEquals(_codeArena, _a) && _codeEpoch == _a.Epoch) return;
+        if (ReferenceEquals(_codeArena, _a))
+        {
+            if (_codeEpoch == _a.Epoch) return;
+            if (_codeTop == 0 || _a.IsLive(new ExprId(_codeTop - 1), _codeEpoch))
+            {
+                _codeEpoch = _a.Epoch;
+                return;
+            }
+
+            // Some rollback reached into the compiled syntax. Every id below
+            // the lowest cut still names the term it named when compiled, and
+            // each code refers only to its root and to terms made before it.
+            PruneCode((uint)_a.LiveBelow(_codeEpoch));
+            _codeEpoch = _a.Epoch;
+            return;
+        }
         _codeArena = _a;
         _codeEpoch = _a.Epoch;
+        _codeTop = 0;
+        if (_telescopeCount != 0)
+        {
+            // Every linked bucket has a header among the entries being
+            // discarded. Repeated writes to a shared bucket are harmless.
+            if (_telescopeCount < _teleIndex.Length / 8)
+            {
+                for (int i = 1; i <= _telescopeCount; i++)
+                    _teleIndex[_telescopes[i].RootPi.Value & (uint)(_teleIndex.Length - 1)] = 0;
+            }
+            else
+                Array.Clear(_teleIndex);
+            _telescopeCount = 0;
+            _teleBinderCount = 0;
+            _teleAppCount = 0;
+            _telePatCount = 0;
+            _teleWrapperCount = 0;
+        }
+        _telePlanCount = 0;
+        _teleOpCount = 0;
+        _teleArgOpCount = 0;
+        Array.Clear(_planMemo);
 #endif
 #if DIESIS_V3
         Array.Clear(_projections);
 #endif
+#if !DIESIS_V5
         Array.Clear(_binders);
+#endif
+#if DIESIS_V5
+        if (++_programStamp > ProgramMask)
+        {
+            Array.Clear(_programs);
+            _programStamp = 1;
+        }
+#else
         Array.Clear(_programs);
+#endif
 #if DIESIS_V4
         Array.Clear(_calls);
 #endif
     }
 
+#if DIESIS_V5
+    // Drops exactly the codes whose root a rollback discarded. The plan,
+    // binder and pattern pools are append-only. What a dropped code owned
+    // there stays unreachable until the next complete reset.
+    private void PruneCode(uint limit)
+    {
+        Array.Clear(_teleIndex);
+        uint top = LinkTelescopes(_teleIndex, limit);
+
+        PlanMemo[] plans = _planMemo;
+        for (int i = 0; i < plans.Length; i++)
+        {
+            if (plans[i].Plan == 0) continue;
+            uint expr = plans[i].Expr;
+            if (expr >= limit) plans[i] = default;
+            else if (expr >= top) top = expr + 1;
+        }
+
+        ProjectionCode[] projections = _projections;
+        for (int i = 0; i < projections.Length; i++)
+        {
+            uint key = projections[i].Key;
+            if (key == 0) continue;
+            if (key > limit) projections[i] = default;
+            else if (key > top) top = key;
+        }
+
+        ApplicationCode[] programs = _programs;
+        for (int i = 0; i < programs.Length; i++)
+        {
+            uint key = programs[i].Key;
+            if ((key & ProgramMask) != _programStamp) continue;
+            uint expr = (key & ~ProgramMask) | (uint)i;
+            if (expr >= limit) programs[i] = default;
+            else if (expr >= top) top = expr + 1;
+        }
+
+        CallCode[] calls = _calls;
+        for (int i = 0; i < calls.Length; i++)
+        {
+            uint source = calls[i].Source;
+            if (source >= limit) calls[i] = default;
+            else if (calls[i].Count != 0 && source >= top) top = source + 1;
+        }
+
+        _codeTop = top;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryLinkTelescope(ExprId head, in Node node, uint sub, bool check,
+        out int teleIndex, out uint piSub, out uint fallback)
+    {
+        bool link = check && sub == ValueStore.EmptySub && _checkDeclaredLevels && _scratchDepth == 0;
+        uint parameters = (node.Flags & ExprTraits.HasLevelParam) != 0 ? _currentUParamSetId : 0;
+        ref CallLink slot = ref _links[head.Value & (uint)(_links.Length - 1)];
+        if (link && slot.Generation == _generation && slot.Expr == head.Value && slot.Parameters == parameters
+            && slot.Order < _visibleBelow)
+        {
+            int order = slot.Order;
+            if (_checkState is { } state && (uint)order < (uint)state.Length && state[order] > _readableState)
+                ThrowUnreadable(new NameId((int)node.A));
+            if (order > _subtreeMaxOrder) _subtreeMaxOrder = order;
+            teleIndex = slot.TeleIndex;
+            piSub = slot.Sub;
+            fallback = 0;
+            return true;
+        }
+        return LinkTelescopeSlow(head, in node, sub, check, link, parameters, ref slot,
+            out teleIndex, out piSub, out fallback);
+    }
+
+    private struct CheckedList
+    {
+        internal uint Generation, List, Parameters;
+        internal int Arity;
+    }
+
+    private readonly CheckedList[] _checkedLists = new CheckedList[16384];
+
+    // Only a completed validation can supply the arity. Unchecked calls
+    // and direct queries cannot establish a declaration's universe scope.
+    private int UniverseArity(in Node node, bool check)
+    {
+        uint list = node.B;
+        if (list == 0) return 0;
+        if (!check) return _a.LevelList((int)list).Length;
+        ref CheckedList slot = ref _checkedLists[list & (uint)(_checkedLists.Length - 1)];
+        if (_checkDeclaredLevels && slot.Generation == _generation &&
+            slot.List == list && slot.Parameters == _currentUParamSetId)
+            return slot.Arity;
+
+        ReadOnlySpan<LevelId> levels = _a.LevelList((int)list);
+        foreach (LevelId level in levels) CheckLevelDeclared(level);
+        if (_checkDeclaredLevels)
+            slot = new CheckedList { Generation = _generation, List = list,
+                Parameters = _currentUParamSetId, Arity = levels.Length };
+        return levels.Length;
+    }
+
+    // Use the empty action only after checking the written levels and their
+    // arity. This applies to the telescope, never to the caller's arguments.
+    private bool IsIdentityList(NameId[] parameters, uint list)
+    {
+        ReadOnlySpan<LevelId> levels = _store.LevelListSpan(list);
+        if (levels.Length != parameters.Length) return false;
+        for (int i = 0; i < levels.Length; i++)
+            if (!_lv.TryGetParamName(levels[i], out int name) || name != parameters[i].Value)
+                return false;
+        return true;
+    }
+
+    private bool LinkTelescopeSlow(ExprId head, in Node node, uint sub, bool check, bool link, uint parameters, ref CallLink slot,
+        out int teleIndex, out uint piSub, out uint fallback)
+    {
+        // The same head under another declaration's parameter set. The
+        // substitution, order and telescope never depended on that set,
+        // only the proof that its levels are declared did. A mask with
+        // the overflow bit names parameters it cannot list, so it proves
+        // nothing here. The visibility read is the one a direct hit makes.
+        ulong declared = _uparamMasks[parameters];
+        bool sameHead = link && slot.Generation == _generation && slot.Expr == head.Value;
+        if (sameHead && slot.Order < _visibleBelow
+            && (slot.Proven & (UParamOverflowBit | ~declared)) == 0)
+        {
+            int order = slot.Order;
+            if (_checkState is { } state && (uint)order < (uint)state.Length && state[order] > _readableState)
+                ThrowUnreadable(new NameId((int)node.A));
+            if (order > _subtreeMaxOrder) _subtreeMaxOrder = order;
+            slot.Parameters = parameters;
+            teleIndex = slot.TeleIndex;
+            piSub = slot.Sub;
+            fallback = 0;
+            return true;
+        }
+        ulong proven = sameHead ? slot.Proven & declared : declared;
+
+        NameId name = new((int)node.A);
+        int arity = UniverseArity(in node, check && sub == ValueStore.EmptySub);
+        ConstantInfo info = RequireConstant(name);
+        if (arity != info.LevelParams.Length)
+            ThrowUniverseArity(info, arity);
+
+        uint list = EvalList(node.B, sub);
+        ExprId type = info.Type;
+        ref readonly Node root = ref _a[type];
+        if (root.Tag != ExprKind.ForallE)
+        {
+            teleIndex = 0;
+            piSub = ValueStore.EmptySub;
+            fallback = GetConstType(info, list);
+            return false;
+        }
+        fallback = 0;
+        piSub = (root.Flags & ExprTraits.HasLevelParam) != 0
+            && !(link && IsIdentityList(info.LevelParams, list))
+            ? _store.InternSubForConst(name, info.LevelParams, list)
+            : ValueStore.EmptySub;
+        teleIndex = GetOrCompileTelescope(type);
+        if (link)
+        {
+            slot = new CallLink
+            {
+                Generation = _generation,
+                Expr = head.Value,
+                Parameters = parameters,
+                Sub = piSub,
+                Order = info.Order,
+                TeleIndex = teleIndex,
+                Proven = proven,
+            };
+        }
+        return true;
+    }
+#else
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryLink(ExprId head, in Node node, uint sub, bool check,
         out ExprId type, out uint piSub, out uint fallback)
@@ -95,12 +4008,73 @@ internal sealed partial class ValueChecker
             slot = new CallLink { Generation = _generation, Expr = head.Value, Parameters = parameters, Sub = piSub };
         return true;
     }
+#endif
 
 #if DIESIS_V4
     // Decode the lambda prefix once per source and supplied arity. No value
     // ids live in the code, so substitution and scratch stores stay separate.
-    private readonly record struct CallCode(uint Source, int Arity, ExprId Body, int Count, uint Reads);
-    private readonly CallCode[] _calls = new CallCode[4096];
+    private struct CallCode(uint source, int arity, ExprId body, int count, uint reads)
+    {
+        internal readonly uint Source = source;
+        internal readonly int Arity = arity;
+        internal readonly ExprId Body = body;
+        internal readonly int Count = count;
+        internal readonly uint Reads = reads;
+#if DIESIS_V5
+        internal uint Plan = 0;
+#endif
+    }
+    private readonly CallCode[] _calls = new CallCode[16384];
+
+#if DIESIS_V5
+    private uint EvalUnfoldBody(ExprId source, CallCode code, ReadOnlySpan<uint> revEnv, uint sub)
+    {
+        uint planIdx = code.Plan;
+        if (planIdx - 1u < RetPlanSeen1 - 1u)
+            return ExecTelePlan(_telePlans[planIdx], code.Body, revEnv, sub, revEpoch: 0);
+        if (planIdx != RetPlanUncompilable && source.Value < (uint)_a.ScratchStart)
+        {
+            ref CallCode slot = ref _calls[source.Value & (uint)(_calls.Length - 1)];
+            if (slot.Source == source.Value && slot.Arity == code.Arity)
+            {
+                {
+                    int compiled = TryCompileExprPlan(code.Body);
+                    uint stored = compiled > 0 ? (uint)compiled : RetPlanUncompilable;
+                    slot.Plan = stored;
+                    if (compiled > 0)
+                    {
+                        RecordCodeId(code.Body);
+                        return ExecTelePlan(_telePlans[compiled], code.Body, revEnv, sub, revEpoch: 0);
+                    }
+                }
+            }
+        }
+        return EvalRev(code.Body, revEnv, sub, NextRevEpoch());
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint TryCompileRevAppPlan(ExprId expr, ulong currentOps)
+    {
+        if (expr.Value >= (uint)_a.ScratchStart) return 0;
+        ref ApplicationCode slot = ref _programs[expr.Value & (uint)(_programs.Length - 1)];
+        if (slot.Key != ProgramKey(expr)) return 0;
+        if (currentOps == 0)
+        {
+            slot = new ApplicationCode(slot.Key, slot.Head, RevPlanSeen1);
+            return 0;
+        }
+        if (currentOps == RevPlanSeen1)
+        {
+            slot = new ApplicationCode(slot.Key, slot.Head, RevPlanSeen2);
+            return 0;
+        }
+        int compiled = TryCompileExprPlan(expr);
+        ulong stored = compiled > 0 ? (RevPlanTag | (uint)compiled) : RevPlanUncompilable;
+        slot = new ApplicationCode(slot.Key, slot.Head, stored);
+        if (compiled > 0) RecordCodeId(expr);
+        return compiled > 0 ? (uint)compiled : 0;
+    }
+#endif
 
     private CallCode Call(ExprId source, int arity)
     {
@@ -117,8 +4091,17 @@ internal sealed partial class ValueChecker
             reads = (reads << 1) | (_a.UsesBVar0(body) ? 1u : 0u);
             count++;
         }
-        code = new CallCode(source.Value, arity, body, count, reads);
-        return code;
+        CallCode compiled = new(source.Value, arity, body, count, reads);
+#if DIESIS_V5
+        if (source.Value < (uint)_a.ScratchStart)
+        {
+            RecordCodeId(source);
+            code = compiled;
+        }
+#else
+        code = compiled;
+#endif
+        return compiled;
     }
 
     private uint BindCall(CallCode code, ReadOnlySpan<uint> args)
@@ -140,6 +4123,12 @@ internal sealed partial class ValueChecker
     }
 #endif
 
+#if DIESIS_V5
+    // Keep small register indices unchanged. Larger indices and level
+    // ids that need the tag bits still use the general syntax matcher.
+    private const uint SortDomain = 1u << 30;
+    private const uint MonoDomain = 1u << 31;
+#else
     // Code is shared between calls with different substitutions and captures.
     // It contains syntax ids and register positions only. Compile a binder at
     // a time, so a partial application never scans the unused telescope.
@@ -155,12 +4144,7 @@ internal sealed partial class ValueChecker
         internal readonly uint Register = register;
     }
 
-#if DIESIS_V5
-    // A long session reads more telescopes than the earlier table kept apart.
-    private readonly BinderCode[] _binders = new BinderCode[16384];
-#else
     private readonly BinderCode[] _binders = new BinderCode[4096];
-#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private BinderCode Binder(ExprId pi)
@@ -178,39 +4162,7 @@ internal sealed partial class ValueChecker
         ref readonly Node d = ref _a[domain];
         uint next = node.B;
         if (_a.UsesBVar0(new ExprId(next))) next |= 1u << 31;
-#if DIESIS_V5
-        uint operand = d.Tag switch
-        {
-            ExprKind.BVar when d.A < GeneralDomain => d.A,
-            ExprKind.Const when d.B == 0 && d.A < MonoDomain => MonoDomain | d.A,
-            ExprKind.Sort when d.A < SortDomain => SortDomain | d.A,
-            _ => GeneralDomain
-        };
-        return new BinderCode(pi.Value + 1, domain, next, operand);
-#else
         return new BinderCode(pi.Value + 1, domain, next, d.Tag == ExprKind.BVar ? d.A : uint.MaxValue);
-#endif
-    }
-
-#if DIESIS_V5
-    // Keep small register indices unchanged. Larger indices and level
-    // ids that need the tag bits still use the general syntax matcher.
-    private const uint GeneralDomain = SortDomain - 1;
-    private const uint SortDomain = 1u << 30;
-    private const uint MonoDomain = 1u << 31;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool MatchesBinder(in BinderCode code, uint actual, ReadOnlySpan<uint> registers, uint sub)
-    {
-        uint operand = code.Register;
-        if (operand < SortDomain)
-            return MatchesValRev(actual, code.Domain, registers, sub);
-        ref readonly ValNode value = ref _store.Nodes[actual];
-        if (operand >= MonoDomain)
-            return value.Kind == ValKind.NeuConst && value.A == (operand ^ MonoDomain)
-                && value.B == ValueStore.EmptyLevelList;
-        return value.Kind == ValKind.Sort
-            && value.A == (uint)EvalLevel(new LevelId((int)(operand ^ SortDomain)), sub).Value;
     }
 #endif
 
@@ -227,16 +4179,40 @@ internal sealed partial class ValueChecker
     }
 
 #if DIESIS_V5
-    private readonly ApplicationCode[] _programs = new ApplicationCode[16384];
+    private const uint ProgramMask = 65535;
+    private readonly ApplicationCode[] _programs = new ApplicationCode[ProgramMask + 1];
+    private uint _programStamp = 1;
+
+    // The slot index already checks the low bits of the expression id.
+    // Use those bits for the syntax epoch and clear the table on wrap.
+    private uint ProgramKey(ExprId expr) => (expr.Value & ~ProgramMask) | _programStamp;
+#else
+#if DIESIS_V5
+    private readonly ApplicationCode[] _programs = new ApplicationCode[32768];
 #else
     private readonly ApplicationCode[] _programs = new ApplicationCode[4096];
+#endif
+    private static uint ProgramKey(ExprId expr) => expr.Value + 1;
 #endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ApplicationCode Program(ExprId expr, in Node node)
     {
         ref ApplicationCode slot = ref _programs[expr.Value & (uint)(_programs.Length - 1)];
-        if (slot.Key != expr.Value + 1) slot = CompileApplication(expr, in node);
+        if (slot.Key != ProgramKey(expr))
+        {
+            ApplicationCode compiled = CompileApplication(expr, in node);
+#if DIESIS_V5
+            if (expr.Value < (uint)_a.ScratchStart)
+            {
+                RecordCodeId(expr);
+                slot = compiled;
+            }
+#else
+            slot = compiled;
+#endif
+            return compiled;
+        }
         return slot;
     }
 
@@ -250,7 +4226,11 @@ internal sealed partial class ValueChecker
             while (true)
             {
                 ref readonly Node arg = ref _a[new ExprId(node.B)];
+#if DIESIS_V5
+                if (arg.Tag != ExprKind.BVar || arg.A >= 126u || (operands >> 56) != 0)
+#else
                 if (arg.Tag != ExprKind.BVar || arg.A >= byte.MaxValue || (operands >> 56) != 0)
+#endif
                 {
                     operands = 0;
                     break;
@@ -260,7 +4240,7 @@ internal sealed partial class ValueChecker
                 node = ref _a[new ExprId(node.A)];
             }
         }
-        return new ApplicationCode(expr.Value + 1, head, operands);
+        return new ApplicationCode(ProgramKey(expr), head, operands);
     }
 
 #if DIESIS_V5
@@ -283,7 +4263,72 @@ internal sealed partial class ValueChecker
         return registers[registers.Length - 1 - (int)index];
     }
 
-    // Both call sites require nonempty operands. The two shortest
+    [System.Runtime.CompilerServices.InlineArray(8)]
+    private struct Spine8Val
+    {
+        private uint _first;
+    }
+
+    // Fast path for flat App(Const, BVar...) telescope return types when all
+    // operand offsets fit within revEnv. Uses precomputed head metadata, one
+    // batched traversal check, and zero-bounds-check register reads.
+    private uint GatherRetApp(ExprId head, uint headNameAndFlags, ulong ops, ReadOnlySpan<uint> revEnv, uint sub)
+    {
+        int arity = sizeof(ulong) - (BitOperations.LeadingZeroCount(ops) >> 3);
+        _traverseSteps += arity + 2;
+        if (_traverseSteps > _maxTraverseSteps)
+            ThrowTraverseCeiling();
+
+        uint fn;
+        if ((headNameAndFlags >> 31) != 0)
+        {
+            fn = _store.MkConstMono(new NameId((int)(headNameAndFlags & 0x3FFF_FFFFu)));
+        }
+        else
+        {
+            uint effSub = ((headNameAndFlags >> 30) & 1u) != 0 ? sub : ValueStore.EmptySub;
+            if (!_store.TryGetEvalConst(head, effSub, out fn))
+                fn = EvalConstSlow(head, new NameId((int)(headNameAndFlags & 0x3FFF_FFFFu)), effSub, _a[head].B);
+        }
+
+        ref uint regEnd = ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), revEnv.Length);
+        uint a = Unsafe.Subtract(ref regEnd, (nint)(byte)ops);
+        if ((ops >>= 8) == 0) return _store.InternApp1(fn, a, headClosed: true);
+        uint b = Unsafe.Subtract(ref regEnd, (nint)(byte)ops);
+        if ((ops >>= 8) == 0) return _store.InternApp2(fn, a, b, headClosed: true);
+        uint c = Unsafe.Subtract(ref regEnd, (nint)(byte)ops);
+        if ((ops >>= 8) == 0) return _store.InternApp3(fn, a, b, c, headClosed: true);
+        uint d = Unsafe.Subtract(ref regEnd, (nint)(byte)ops);
+        if ((ops >>= 8) == 0) return _store.InternApp4(fn, a, b, c, d, headClosed: true);
+        return GatherRetAppRest(fn, a, b, c, d, ops, arity, ref regEnd);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint GatherRetAppRest(uint fn, uint a, uint b, uint c, uint d, ulong ops, int arity, ref uint regEnd)
+    {
+        Unsafe.SkipInit(out Spine8Val buf);
+        Span<uint> args = buf;
+        ref uint dst = ref MemoryMarshal.GetReference(args);
+        dst = a;
+        Unsafe.Add(ref dst, 1) = b;
+        Unsafe.Add(ref dst, 2) = c;
+        Unsafe.Add(ref dst, 3) = d;
+        var key = new ValueStore.SpineHash(fn, arity);
+        key.Add(a);
+        key.Add(b);
+        key.Add(c);
+        key.Add(d);
+        int count = 4;
+        do
+        {
+            uint value = Unsafe.Subtract(ref regEnd, (nint)(byte)ops);
+            key.Add(value);
+            Unsafe.Add(ref dst, count++) = value;
+        } while ((ops >>= 8) != 0);
+        return _store.InternSpine(fn, args[..count], key, headClosed: true);
+    }
+
+    // Both call sites require nonempty operands. The four shortest
     // programs can feed the interner directly without a temporary span.
     private uint Gather<T>(in ApplicationCode code, uint env, uint sub, ReadOnlySpan<uint> registers)
         where T : struct
@@ -292,24 +4337,136 @@ internal sealed partial class ValueChecker
         CountTraverse();
         uint fn = EvalConst(code.Head, in _a[code.Head], sub);
         ulong ops = code.Operands;
+        if (typeof(T) == typeof(FrameOperand))
+        {
+            ref readonly EnvNode en = ref _store.Envs[env];
+            if ((en.Meta & (EnvNode.FrameBit | EnvNode.SparseBit)) == EnvNode.FrameBit)
+                return GatherFrameDense(fn, ops, code.Arity, _store.EnvPool, (int)en.A, en.B);
+        }
         uint a = Operand<T>(ops, env, registers);
-        if ((ops >>= 8) == 0) return _store.InternApp1(fn, a);
+        if ((ops >>= 8) == 0) return _store.InternApp1(fn, a, headClosed: true);
         uint b = Operand<T>(ops, env, registers);
-        if ((ops >>= 8) == 0) return _store.InternApp2(fn, a, b);
-        Span<uint> args = stackalloc uint[sizeof(ulong)];
+        if ((ops >>= 8) == 0) return _store.InternApp2(fn, a, b, headClosed: true);
+        uint c = Operand<T>(ops, env, registers);
+        if ((ops >>= 8) == 0) return _store.InternApp3(fn, a, b, c, headClosed: true);
+        uint d = Operand<T>(ops, env, registers);
+        if ((ops >>= 8) == 0) return _store.InternApp4(fn, a, b, c, d, headClosed: true);
+        return GatherRest<T>(fn, a, b, c, d, ops, code.Arity, env, registers);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint ReadFlatEnv(uint idx, ref uint flatLast, uint pushLen, ref uint poolBase, uint baseLen, uint env)
+    {
+        if (idx < pushLen) return Unsafe.Subtract(ref flatLast, (nint)idx);
+        uint bi = idx - pushLen;
+        if (bi < baseLen) return Unsafe.Add(ref poolBase, (nint)bi);
+        return _store.EnvLookup(env, idx);
+    }
+
+    private uint GatherFrameFlat(uint fn, ulong ops, int arity, uint[] flatBuf, int pushLen, uint[] pool, int baseStart, uint baseLen, uint env)
+    {
+        ref uint flatLast = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(flatBuf), pushLen - 1);
+        ref uint poolBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(pool), baseStart);
+        uint pLen = (uint)pushLen;
+        CountTraverse();
+        uint a = ReadFlatEnv((byte)ops - 1u, ref flatLast, pLen, ref poolBase, baseLen, env);
+        if ((ops >>= 8) == 0) return _store.InternApp1(fn, a, headClosed: true);
+        CountTraverse();
+        uint b = ReadFlatEnv((byte)ops - 1u, ref flatLast, pLen, ref poolBase, baseLen, env);
+        if ((ops >>= 8) == 0) return _store.InternApp2(fn, a, b, headClosed: true);
+        CountTraverse();
+        uint c = ReadFlatEnv((byte)ops - 1u, ref flatLast, pLen, ref poolBase, baseLen, env);
+        if ((ops >>= 8) == 0) return _store.InternApp3(fn, a, b, c, headClosed: true);
+        CountTraverse();
+        uint d = ReadFlatEnv((byte)ops - 1u, ref flatLast, pLen, ref poolBase, baseLen, env);
+        if ((ops >>= 8) == 0) return _store.InternApp4(fn, a, b, c, d, headClosed: true);
+
+        Unsafe.SkipInit(out Spine8Val buf);
+        Span<uint> args = buf;
         args[0] = a;
         args[1] = b;
-        var key = new ValueStore.SpineHash(fn, code.Arity);
+        args[2] = c;
+        args[3] = d;
+        var key = new ValueStore.SpineHash(fn, arity);
         key.Add(a);
         key.Add(b);
-        int count = 2;
+        key.Add(c);
+        key.Add(d);
+        int count = 4;
+        do
+        {
+            CountTraverse();
+            uint value = ReadFlatEnv((byte)ops - 1u, ref flatLast, pLen, ref poolBase, baseLen, env);
+            key.Add(value);
+            args[count++] = value;
+        } while ((ops >>= 8) != 0);
+        return _store.InternSpine(fn, args[..count], key, headClosed: true);
+    }
+
+    private uint GatherFrameDense(uint fn, ulong ops, int arity, uint[] pool, int start, uint len)
+    {
+        CountTraverse();
+        uint idx = (byte)ops - 1u;
+        uint a = idx < len ? pool[start + (int)idx] : LooseArgument(idx);
+        if ((ops >>= 8) == 0) return _store.InternApp1(fn, a, headClosed: true);
+        CountTraverse();
+        idx = (byte)ops - 1u;
+        uint b = idx < len ? pool[start + (int)idx] : LooseArgument(idx);
+        if ((ops >>= 8) == 0) return _store.InternApp2(fn, a, b, headClosed: true);
+        CountTraverse();
+        idx = (byte)ops - 1u;
+        uint c = idx < len ? pool[start + (int)idx] : LooseArgument(idx);
+        if ((ops >>= 8) == 0) return _store.InternApp3(fn, a, b, c, headClosed: true);
+        CountTraverse();
+        idx = (byte)ops - 1u;
+        uint d = idx < len ? pool[start + (int)idx] : LooseArgument(idx);
+        if ((ops >>= 8) == 0) return _store.InternApp4(fn, a, b, c, d, headClosed: true);
+
+        Unsafe.SkipInit(out Spine8Val buf);
+        Span<uint> args = buf;
+        args[0] = a;
+        args[1] = b;
+        args[2] = c;
+        args[3] = d;
+        var key = new ValueStore.SpineHash(fn, arity);
+        key.Add(a);
+        key.Add(b);
+        key.Add(c);
+        key.Add(d);
+        int count = 4;
+        do
+        {
+            CountTraverse();
+            idx = (byte)ops - 1u;
+            uint value = idx < len ? pool[start + (int)idx] : LooseArgument(idx);
+            key.Add(value);
+            args[count++] = value;
+        } while ((ops >>= 8) != 0);
+        return _store.InternSpine(fn, args[..count], key, headClosed: true);
+    }
+
+    private uint GatherRest<T>(uint fn, uint a, uint b, uint c, uint d, ulong ops, int arity, uint env, ReadOnlySpan<uint> registers)
+        where T : struct
+    {
+        Unsafe.SkipInit(out Spine8Val buf);
+        Span<uint> args = buf;
+        args[0] = a;
+        args[1] = b;
+        args[2] = c;
+        args[3] = d;
+        var key = new ValueStore.SpineHash(fn, arity);
+        key.Add(a);
+        key.Add(b);
+        key.Add(c);
+        key.Add(d);
+        int count = 4;
         do
         {
             uint value = Operand<T>(ops, env, registers);
             key.Add(value);
             args[count++] = value;
         } while ((ops >>= 8) != 0);
-        return _store.InternSpine(fn, args[..count], key);
+        return _store.InternSpine(fn, args[..count], key, headClosed: true);
     }
 #else
     private uint RunApplication(ApplicationCode code, uint env, uint sub, ReadOnlySpan<uint> registers, bool reverse)

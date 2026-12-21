@@ -97,7 +97,10 @@ public sealed class ConstantInfo
     public int Order { get; internal set; } = -1;
 
     public bool IsDeltaCandidate
-        => Value is not null && Kind is ConstantKind.Definition or ConstantKind.Theorem;
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Value.HasValue && Kind is ConstantKind.Definition or ConstantKind.Theorem;
+    }
 
     /// <summary>
     /// Whether this constant is an assumption rather than a construction: an axiom, or one of

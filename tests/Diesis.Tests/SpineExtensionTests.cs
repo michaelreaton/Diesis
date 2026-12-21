@@ -52,10 +52,12 @@ public sealed class SpineExtensionTests
         Assert.Equal(flat, single);
 
         // Only the prefixes are new. The full application was a hit
-        // on every route and never wrote another spine.
+        // on every route and never wrote another spine. Each prefix of
+        // the one-at-a-time chain extended the newest slice in place,
+        // so the chain wrote one word per new prefix.
         int prefixes = length - 1;
         Assert.Equal(values + prefixes, store.ValueCount);
-        Assert.Equal(pool + length * (length - 1) / 2, store.SpinePoolCount);
+        Assert.Equal(pool + prefixes, store.SpinePoolCount);
         Assert.Equal(args, store.SpinePool.AsSpan((int)store.Nodes[flat].B, length).ToArray());
     }
 

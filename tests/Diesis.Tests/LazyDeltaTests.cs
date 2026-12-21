@@ -324,6 +324,59 @@ public abstract class LazyDeltaTestsBase(ValueKernelClassGuard guard) : DualKern
 public sealed class LazyDeltaTests(ValueKernelClassGuard guard) : LazyDeltaTestsBase(guard)
 {
     protected override bool UseValueChecker => true;
+#if DIESIS_V5
+
+    /// <summary>
+    /// Both applications have the same cached unfolding, even though their arguments differ.
+    /// </summary>
+    /// <remarks>
+    /// <c>const0 (spin n)</c> and <c>const0 1</c> share a head, so the direct comparison first
+    /// compares <c>spin n</c> with <c>1</c>, which normalises <c>spin n</c>. A lower alias of zero makes
+    /// lazy delta unfold each side once without asking for its full weak head normal form.
+    /// </remarks>
+    [Fact]
+    public void Matching_one_step_unfoldings_skip_expensive_argument_comparison()
+    {
+        ExprId Slow(Fixture f) => f.App(f.C("const0"), f.App(f.C("spin"), f.Lit(LongStepCount)));
+        ExprId Fast(Fixture f) => f.App(f.C("const0"), f.Lit(1));
+        Fixture Make()
+        {
+            var f = NewFixture();
+            f.DefineSpin(height: 1);
+            f.DefineNatFn("alias", _ => f.C(f.Sub("Nat", "zero")), height: 1);
+            f.DefineNatFn("const0", _ => f.C(f.Sub("Nat", "zero")), height: 2);
+            return f;
+        }
+
+        var direct = Make();
+        Assert.Throws<BudgetExceededException>(() => direct.IsDefEqCheaply(Slow(direct), Fast(direct)));
+
+        var f = Make();
+        ExprId zero = f.App(f.C("alias"), f.Lit(2));
+        Assert.True(f.IsDefEqCheaply(Slow(f), zero));
+        Assert.True(f.IsDefEqCheaply(zero, Fast(f)));
+        Assert.True(f.IsDefEqCheaply(Slow(f), Fast(f)));
+        Assert.True(f.IsDefEqCheaply(Fast(f), Slow(f)));
+    }
+
+    /// <summary>Distinct unfoldings still need a comparison.</summary>
+    [Fact]
+    public void Distinct_cached_unfoldings_do_not_imply_equality()
+    {
+        var f = NewFixture();
+        f.DefineNatFn("same", n => n, height: 1);
+        f.DefineNatFn("other", n => n, height: 2);
+
+        ExprId one = f.Lit(1), two = f.Lit(2);
+        Assert.True(f.Tc.IsDefEq(f.App(f.C("same"), one), one));
+        Assert.True(f.Tc.IsDefEq(f.App(f.C("same"), two), two));
+        Assert.False(f.Tc.IsDefEq(f.App(f.C("same"), one), f.App(f.C("same"), two)));
+        Assert.False(f.Tc.IsDefEq(one, two));
+        Assert.False(f.Tc.IsDefEq(f.App(f.C("same"), one), f.App(f.C("other"), two)));
+        Assert.False(f.Tc.IsDefEq(f.App(f.C("same"), one), two));
+        Assert.True(f.Tc.IsDefEq(f.App(f.C("other"), one), f.App(f.C("same"), one)));
+    }
+#endif
 }
 
 public sealed class LazyDeltaTests_TermKernel(ValueKernelClassGuard guard) : LazyDeltaTestsBase(guard)

@@ -93,6 +93,9 @@ internal sealed partial class ValueChecker
         _earlyDeadline = long.MaxValue;
         _eagerReduce = false;
         _depth = 0;
+#if DIESIS_V5
+        _chainTop = 0;
+#endif
         _absentRead = false;
         _subtreeMaxOrder = -1;
         _currentLevelParams = [];

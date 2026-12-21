@@ -206,6 +206,24 @@ public static class Subst
         }
     }
 
+#if DIESIS_V5
+    /// <summary>Shifts loose bvars at or above <paramref name="cutoff"/> up by <paramref name="amount"/>.</summary>
+    private readonly struct CutoffLifter(int cutoff, int amount) : INodeMap
+    {
+        public bool Skip(ExprArena a, ExprId e, in Node node, int depth)
+            => amount == 0 || node.LooseBVars <= (ulong)(uint)cutoff + (uint)depth;
+
+        public bool TryMapLeaf(ExprArena a, ExprId e, in Node node, int depth, out ExprId result)
+        {
+            if (node.Tag != ExprKind.BVar) { result = default; return false; }
+            uint index = node.A;
+            result = index < (ulong)(uint)cutoff + (uint)depth ? e : a.BVar(checked(index + (uint)amount));
+            return true;
+        }
+    }
+
+#endif
+
     /// <summary>Replaces the given free variables with bound variables.</summary>
     private readonly ref struct Abstractor(ReadOnlySpan<uint> fvars, uint minFVar, Counters counters) : INodeMap
     {
@@ -479,6 +497,30 @@ public static class Subst
         c.LiftMemoHits += c.TraverseMemoHits - memoBefore;
         return r;
     }
+
+#if DIESIS_V5
+    /// <summary>Shifts loose bound variables at or above <paramref name="cutoff"/> up by <paramref name="amount"/>.</summary>
+    internal static ExprId LiftAt(ExprArena a, ExprId e, int cutoff, int amount)
+    {
+        ArgumentNullException.ThrowIfNull(a);
+        ArgumentOutOfRangeException.ThrowIfNegative(cutoff);
+        ArgumentOutOfRangeException.ThrowIfNegative(amount);
+        if (amount == 0 || a.LooseBVars(e) <= (uint)cutoff) return e;
+
+        Counters c = Current;
+        long before = c.TraverseSteps;
+        long memoBefore = c.TraverseMemoHits;
+        ExprId r = Traverse(
+            a,
+            c,
+            e,
+            new CutoffLifter(cutoff, amount),
+            memoizeAfterVisits: 32);
+        c.StepsLift += c.TraverseSteps - before;
+        c.LiftMemoHits += c.TraverseMemoHits - memoBefore;
+        return r;
+    }
+#endif
 
     /// <summary>
     /// Replaces the listed free variables with bound variables, innermost last, ready for

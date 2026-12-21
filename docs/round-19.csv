@@ -1,0 +1,213 @@
+trial,method,sample,guest_instructions,change_pct,fuel,fuel_delta,use,change_vs_1_1_0_pct
+base,Round 18 V5,p10000,1832300664,0.0,962942,0,control,-22.079339
+base,Round 18 V5,p25000,6328985054,0.0,3774173,0,control,-23.043675
+base,Round 18 V5,uses100000,1912328390,0.0,1155937,0,control,-23.336885
+base,Round 18 V5,p438,7409962541,0.0,3944233,0,control,-19.495468
+emptylist,Bypass the empty universe list only,p10000,1832788979,0.02665,962942,0,screen,-22.058573
+emptylist,Bypass the empty universe list only,p25000,6330252637,0.020028,3774173,0,screen,-23.028262
+emptylist,Bypass the empty universe list only,uses100000,1912751417,0.022121,1155937,0,screen,-23.319926
+emptylist,Bypass the empty universe list only,p438,7412996064,0.040938,3944233,0,screen,-19.46251
+checkedlist,Validate each universe list in its exact context,p10000,1830040965,-0.123326,962942,0,component,-22.175435
+checkedlist,Validate each universe list in its exact context,p25000,6323451024,-0.087439,3774173,0,component,-23.110965
+checkedlist,Validate each universe list in its exact context,uses100000,1910453048,-0.098066,1155937,0,component,-23.412065
+checkedlist,Validate each universe list in its exact context,p438,7399539337,-0.140665,3944233,0,component,-19.608709
+revkey,Index the reverse memo by expression only,p10000,1831447924,-0.046539,962915,-27,screen,-22.115603
+revkey,Index the reverse memo by expression only,p25000,6326400833,-0.040832,3774138,-35,screen,-23.075097
+revkey,Index the reverse memo by expression only,uses100000,1911435866,-0.046672,1155953,16,screen,-23.372665
+revkey,Index the reverse memo by expression only,p438,7401553597,-0.113482,3944319,86,screen,-19.586825
+revwide,Expression index with 1024 reverse slots,p10000,1831151631,-0.06271,962757,-185,component,-22.128203
+revwide,Expression index with 1024 reverse slots,p25000,6321672128,-0.115547,3773824,-349,component,-23.132595
+revwide,Expression index with 1024 reverse slots,uses100000,1911274058,-0.055133,1155920,-17,component,-23.379152
+revwide,Expression index with 1024 reverse slots,p438,7392586305,-0.234498,3944241,8,component,-19.684249
+linkwide,Keep 32768 checked telescope links,p10000,1831425865,-0.047743,962942,0,component,-22.116541
+linkwide,Keep 32768 checked telescope links,p25000,6314439084,-0.229831,3774173,0,component,-23.220545
+linkwide,Keep 32768 checked telescope links,uses100000,1908284495,-0.211464,1155937,0,component,-23.499
+linkwide,Keep 32768 checked telescope links,p438,7391523131,-0.248846,3944233,0,component,-19.6958
+indwalk,Reverse uniformity walk and annotation arity probe,p10000,1832091671,-0.011406,962942,0,screen,-22.088227
+indwalk,Reverse uniformity walk and annotation arity probe,p25000,6328742238,-0.003837,3774173,0,screen,-23.046627
+indwalk,Reverse uniformity walk and annotation arity probe,uses100000,1912185261,-0.007485,1155937,0,screen,-23.342623
+indwalk,Reverse uniformity walk and annotation arity probe,p438,7410023730,0.000826,3944233,0,screen,-19.494803
+largesyntax,Enlarge three syntax tables together,p10000,1848917222,0.906869,962690,-252,screen,-21.372701
+largesyntax,Enlarge three syntax tables together,p25000,6333561360,0.072307,3770945,-3228,screen,-22.98803
+largesyntax,Enlarge three syntax tables together,uses100000,1927143603,0.774721,1155663,-274,screen,-22.742959
+largesyntax,Enlarge three syntax tables together,p438,7412470105,0.03384,3943691,-542,screen,-19.468224
+positive,Compute strict positivity in each level node,p10000,1830188744,-0.115261,961112,-1830,component,-22.169151
+positive,Compute strict positivity in each level node,p25000,6319513863,-0.149648,3765922,-8251,component,-23.158839
+positive,Compute strict positivity in each level node,uses100000,1909946573,-0.124551,1154146,-1791,component,-23.432369
+positive,Compute strict positivity in each level node,p438,7371869119,-0.514084,3915117,-29116,component,-19.909328
+poolone,Combine checkedlist revwide and linkwide,p10000,1828400838,-0.212838,962757,-185,screen,-22.245184
+poolone,Combine checkedlist revwide and linkwide,p25000,6301740191,-0.430478,3773824,-349,screen,-23.374955
+poolone,Combine checkedlist revwide and linkwide,uses100000,1905572971,-0.353256,1155920,-17,screen,-23.607702
+poolone,Combine checkedlist revwide and linkwide,p438,7364167084,-0.618025,3944241,8,screen,-19.993006
+pooltwo,Add positivity and share it with inductive checks,p10000,1826552537,-0.313711,961099,-1843,screen,-22.323785
+pooltwo,Add positivity and share it with inductive checks,p25000,6293054224,-0.567719,3765862,-8311,screen,-23.48057
+pooltwo,Add positivity and share it with inductive checks,uses100000,1903511011,-0.461081,1154132,-1805,screen,-23.690364
+pooltwo,Add positivity and share it with inductive checks,p438,7326151213,-1.131063,3915170,-29063,screen,-20.406024
+caseprobe,Check cases before building the reduction frame,p10000,1830648758,-0.090155,962942,0,component,-22.149588
+caseprobe,Check cases before building the reduction frame,p25000,6317170796,-0.186669,3774173,0,component,-23.187329
+caseprobe,Check cases before building the reduction frame,uses100000,1909426023,-0.151771,1155937,0,component,-23.453237
+caseprobe,Check cases before building the reduction frame,p438,7401855275,-0.10941,3944233,0,component,-19.583548
+directname,Index three caches by low name bits,p10000,1832167007,-0.007294,962942,0,component,-22.085023
+directname,Index three caches by low name bits,p25000,6328117138,-0.013713,3774173,0,component,-23.054228
+directname,Index three caches by low name bits,uses100000,1912024623,-0.015885,1155937,0,component,-23.349062
+directname,Index three caches by low name bits,p438,7406809615,-0.04255,3944233,0,component,-19.529722
+familyslot,Positive levels and cached inductive arity,p10000,1829957404,-0.127886,961112,-1830,component,-22.178989
+familyslot,Positive levels and cached inductive arity,p25000,6318522660,-0.165309,3765922,-8251,component,-23.170891
+familyslot,Positive levels and cached inductive arity,uses100000,1909675771,-0.138711,1154146,-1791,component,-23.443225
+familyslot,Positive levels and cached inductive arity,p438,7370327631,-0.534887,3915117,-29116,component,-19.926076
+bodyreuse,Reuse the function after a failed cases reduction,p10000,1831164573,-0.062004,962942,0,component,-22.127653
+bodyreuse,Reuse the function after a failed cases reduction,p25000,6322095539,-0.108857,3774173,0,component,-23.127447
+bodyreuse,Reuse the function after a failed cases reduction,uses100000,1910447748,-0.098343,1155937,0,component,-23.412278
+bodyreuse,Reuse the function after a failed cases reduction,p438,7404953412,-0.0676,3944233,0,component,-19.549889
+proofmemo,Reuse the known type and proof classification,p10000,1832024070,-0.015095,962942,0,component,-22.091102
+proofmemo,Reuse the known type and proof classification,p25000,6328528204,-0.007218,3774173,0,component,-23.04923
+proofmemo,Reuse the known type and proof classification,uses100000,1912231243,-0.00508,1155937,0,component,-23.340779
+proofmemo,Reuse the known type and proof classification,p438,7409197111,-0.01033,3944233,0,component,-19.503783
+vectors,Compare four to eight words with overlapping vectors,p10000,1830721068,-0.086208,962942,0,component,-22.146513
+vectors,Compare four to eight words with overlapping vectors,p25000,6323105520,-0.092899,3774173,0,component,-23.115166
+vectors,Compare four to eight words with overlapping vectors,uses100000,1910835852,-0.078048,1155937,0,component,-23.396719
+vectors,Compare four to eight words with overlapping vectors,p438,7402727285,-0.097642,3944233,0,component,-19.574074
+poolthree,Add caseprobe and bodyreuse to pooltwo,p10000,1824086139,-0.448318,961099,-1843,screen,-22.428671
+poolthree,Add caseprobe and bodyreuse to pooltwo,p25000,6274188873,-0.865797,3765862,-8311,screen,-23.709961
+poolthree,Add caseprobe and bodyreuse to pooltwo,uses100000,1898991282,-0.697428,1154132,-1805,screen,-23.871555
+poolthree,Add caseprobe and bodyreuse to pooltwo,p438,7313135173,-1.306719,3915170,-29063,screen,-20.547435
+poolfour,Add familyslot directname and proofmemo,p10000,1823691038,-0.469881,961099,-1843,screen,-22.445473
+poolfour,Add familyslot directname and proofmemo,p25000,6272413503,-0.893849,3765862,-8311,screen,-23.731548
+poolfour,Add familyslot directname and proofmemo,uses100000,1898419699,-0.727317,1154132,-1805,screen,-23.894469
+poolfour,Add familyslot directname and proofmemo,p438,7307806126,-1.378636,3915170,-29063,screen,-20.605332
+poolfive,Add vector comparison and boundary tests,p10000,1821977149,-0.563418,961099,-1843,screen,-22.518358
+poolfive,Add vector comparison and boundary tests,p25000,6265989695,-0.995347,3765862,-8311,screen,-23.809657
+poolfive,Add vector comparison and boundary tests,uses100000,1896758586,-0.81418,1154132,-1805,screen,-23.961061
+poolfive,Add vector comparison and boundary tests,p438,7299888568,-1.485486,3915170,-29063,screen,-20.691351
+prefixwide,Enlarge the closed prefix table alone,p10000,1832339405,0.002114,962690,-252,screen,-22.077692
+prefixwide,Enlarge the closed prefix table alone,p25000,6313613357,-0.242878,3770945,-3228,screen,-23.230585
+prefixwide,Enlarge the closed prefix table alone,uses100000,1911371374,-0.050045,1155663,-274,screen,-23.37525
+prefixwide,Enlarge the closed prefix table alone,p438,7394349171,-0.210708,3943691,-542,screen,-19.665097
+telewide,Enlarge the telescope index alone,p10000,1834098326,0.09811,962942,0,screen,-22.002891
+telewide,Enlarge the telescope index alone,p25000,6315147281,-0.218641,3774173,0,screen,-23.211933
+telewide,Enlarge the telescope index alone,uses100000,1914204178,0.098089,1155937,0,screen,-23.261686
+telewide,Enlarge the telescope index alone,p438,7411571265,0.02171,3944233,0,screen,-19.47799
+appstamp,Invalidate decoded applications with a syntax stamp,p10000,1827790786,-0.246132,962942,0,screen,-22.271127
+appstamp,Invalidate decoded applications with a syntax stamp,p25000,6326369593,-0.041325,3774173,0,screen,-23.075477
+appstamp,Invalidate decoded applications with a syntax stamp,uses100000,1907669384,-0.24363,1155937,0,screen,-23.523659
+appstamp,Invalidate decoded applications with a syntax stamp,p438,7408501051,-0.019723,3944233,0,screen,-19.511346
+stampwide,Stamp a larger decoded application table,p10000,1827343797,-0.270527,962942,0,screen,-22.290135
+stampwide,Stamp a larger decoded application table,p25000,6311135886,-0.282023,3774173,0,screen,-23.260709
+stampwide,Stamp a larger decoded application table,uses100000,1903826403,-0.444588,1155937,0,screen,-23.67772
+stampwide,Stamp a larger decoded application table,p438,7388690943,-0.287068,3944233,0,screen,-19.72657
+poolsix,Add application stamps and two invalidation tests,p10000,1817884170,-0.786797,961099,-1843,screen,-22.692417
+poolsix,Add application stamps and two invalidation tests,p25000,6263653275,-1.032263,3765862,-8311,screen,-23.838067
+poolsix,Add application stamps and two invalidation tests,uses100000,1892459868,-1.03897,1154132,-1805,screen,-24.133392
+poolsix,Add application stamps and two invalidation tests,p438,7297473694,-1.518076,3915170,-29063,screen,-20.717587
+poolseven,Stamped larger application table and wider closed prefix table,p10000,1817289308,-0.819263,960847,-2095,screen,-22.717714
+poolseven,Stamped larger application table and wider closed prefix table,p25000,6259253572,-1.10178,3762638,-11535,screen,-23.891564
+poolseven,Stamped larger application table and wider closed prefix table,uses100000,1894688559,-0.922427,1153858,-2079,screen,-24.044046
+poolseven,Stamped larger application table and wider closed prefix table,p438,7294147487,-1.562964,3914629,-29604,screen,-20.753725
+telesparse,Enlarge telescope index and clear sparse buckets selectively,p10000,1831595480,-0.038486,962942,0,screen,-22.109328
+telesparse,Enlarge telescope index and clear sparse buckets selectively,p25000,6312517510,-0.260192,3774173,0,screen,-23.24391
+telesparse,Enlarge telescope index and clear sparse buckets selectively,uses100000,1911803210,-0.027463,1155937,0,screen,-23.357939
+telesparse,Enlarge telescope index and clear sparse buckets selectively,p438,7408881387,-0.014591,3944233,0,screen,-19.507214
+pooleight,Add sparse telescope reset to poolseven,p10000,1815940251,-0.892889,960847,-2095,screen,-22.775084
+pooleight,Add sparse telescope reset to poolseven,p25000,6258742462,-1.109856,3762638,-11535,screen,-23.897779
+pooleight,Add sparse telescope reset to poolseven,uses100000,1894279344,-0.943826,1153858,-2079,screen,-24.060451
+pooleight,Add sparse telescope reset to poolseven,p438,7292684770,-1.582704,3914629,-29604,screen,-20.769616
+s145,Compile telescope returns and domains on reuse,p10000,1793201810,-2.133867,964904,1962,component,-23.742062
+s145,Compile telescope returns and domains on reuse,p25000,6176627557,-2.407297,3769127,-5046,component,-24.896243
+s145,Compile telescope returns and domains on reuse,uses100000,1867527826,-2.342723,1158448,2511,component,-25.132889
+s145,Compile telescope returns and domains on reuse,p438,7267785256,-1.918731,3951883,7650,component,-21.040133
+s149,Fuse verification and evaluation,p10000,1824385662,-0.431971,962926,-16,screen,-22.415933
+s149,Fuse verification and evaluation,p25000,6295529808,-0.528604,3773639,-534,screen,-23.450469
+s149,Fuse verification and evaluation,uses100000,1903432917,-0.465165,1156112,175,screen,-23.693494
+s149,Fuse verification and evaluation,p438,7392437424,-0.236507,3944989,756,screen,-19.685867
+s151,Evaluate neutral terms with flat environments,p10000,1807866575,-1.33352,951189,-11753,screen,-23.118426
+s151,Evaluate neutral terms with flat environments,p25000,6326663116,-0.036687,3737903,-36270,screen,-23.071908
+s151,Evaluate neutral terms with flat environments,uses100000,1915925785,0.188116,1145011,-10926,screen,-23.192669
+s151,Evaluate neutral terms with flat environments,p438,7467926251,0.78224,3913928,-30305,screen,-18.865729
+s152,Unchecked bulk reader and overloaded public binder field,p10000,1773825379,-3.191359,962769,-173,screen,-24.566067
+s152,Unchecked bulk reader and overloaded public binder field,p25000,6233710099,-1.505375,3774224,51,screen,-24.202156
+s152,Unchecked bulk reader and overloaded public binder field,uses100000,1852689335,-3.118662,1155892,-45,screen,-25.727748
+s152,Unchecked bulk reader and overloaded public binder field,p438,7286718156,-1.663225,3944082,-151,screen,-20.834439
+neutral151,Separate neutral argument fast path,p10000,1832285280,-0.00084,962942,0,screen,-22.079993
+neutral151,Separate neutral argument fast path,p25000,6328511123,-0.007488,3774173,0,screen,-23.049438
+neutral151,Separate neutral argument fast path,uses100000,1912959619,0.033008,1155937,0,screen,-23.311579
+neutral151,Separate neutral argument fast path,p438,7407887812,-0.027999,3944233,0,screen,-19.518008
+leaf151,Check variables before applications,p10000,1829712376,-0.141259,962942,0,component,-22.189409
+leaf151,Check variables before applications,p25000,6320883486,-0.128007,3774173,0,component,-23.142185
+leaf151,Check variables before applications,uses100000,1909779583,-0.133283,1155937,0,component,-23.439064
+leaf151,Check variables before applications,p438,7392929798,-0.229863,3944233,0,component,-19.680517
+flat151,Two direct buffers for active environment chains,p10000,1810154512,-1.208653,962942,0,component,-23.021129
+flat151,Two direct buffers for active environment chains,p25000,6272450982,-0.893257,3774173,0,component,-23.731092
+flat151,Two direct buffers for active environment chains,uses100000,1894110943,-0.952632,1155937,0,component,-24.067202
+flat151,Two direct buffers for active environment chains,p438,7328603100,-1.097974,3944233,0,component,-20.379386
+join151,Recover 151 buffers and leaf order with pooleight,p10000,1793544467,-2.115166,960847,-2095,screen,-23.72749
+join151,Recover 151 buffers and leaf order with pooleight,p25000,6200679440,-2.02727,3762638,-11535,screen,-24.603787
+join151,Recover 151 buffers and leaf order with pooleight,uses100000,1875755544,-1.912477,1153858,-2079,screen,-24.803049
+join151,Recover 151 buffers and leaf order with pooleight,p438,7207228227,-2.735969,3914629,-29604,screen,-21.698047
+joint,Merge compiled telescopes into join151,p10000,1764264262,-3.713168,962889,-53,screen,-24.972664
+joint,Merge compiled telescopes into join151,p25000,6082567313,-3.89348,3757062,-17111,screen,-26.039954
+joint,Merge compiled telescopes into join151,uses100000,1838715790,-3.84937,1156360,423,screen,-26.287932
+joint,Merge compiled telescopes into join151,p438,7095730013,-4.240676,3921959,-22274,screen,-22.909404
+combined,Add unchecked 152 with overlapping call paths removed,p10000,1709238507,-6.716264,962881,-61,screen,-27.312697
+combined,Add unchecked 152 with overlapping call paths removed,p25000,5980645476,-5.503877,3756951,-17222,screen,-27.279257
+combined,Add unchecked 152 with overlapping call paths removed,uses100000,1782702791,-6.778417,1156389,452,screen,-28.533431
+combined,Add unchecked 152 with overlapping call paths removed,p438,6935732562,-6.399897,3922712,-21521,screen,-24.647675
+hit149,Pass an available value through a verification hit on joint,p10000,1764008871,-3.727106,962889,-53,component,-24.983525
+hit149,Pass an available value through a verification hit on joint,p25000,6081322219,-3.913152,3757062,-17111,component,-26.055093
+hit149,Pass an available value through a verification hit on joint,uses100000,1838657012,-3.852444,1156360,423,component,-26.290288
+hit149,Pass an available value through a verification hit on joint,p438,7091629684,-4.296012,3921959,-22274,component,-22.953952
+pack152,Exact short packing in pair decoding,p10000,1832088073,-0.011602,962942,0,screen,-22.08838
+pack152,Exact short packing in pair decoding,p25000,6328697206,-0.004548,3774173,0,screen,-23.047175
+pack152,Exact short packing in pair decoding,uses100000,1912152842,-0.00918,1155937,0,screen,-23.343922
+pack152,Exact short packing in pair decoding,p438,7410312779,0.004727,3944233,0,screen,-19.491662
+outline152,Outline the bounds checked arena slow path,p10000,1876177989,2.394657,962942,0,screen,-20.213406
+outline152,Outline the bounds checked arena slow path,p25000,6406697904,1.227888,3774173,0,screen,-22.098738
+outline152,Outline the bounds checked arena slow path,uses100000,1949390920,1.938084,1155937,0,screen,-21.851089
+outline152,Outline the bounds checked arena slow path,p438,7507169354,1.311839,3944233,0,screen,-18.439377
+tail152,Append directly into the loaded arena tail,p10000,1819246571,-0.712443,962942,0,screen,-22.634479
+tail152,Append directly into the loaded arena tail,p25000,6363367724,0.543257,3774173,0,screen,-22.625604
+tail152,Append directly into the loaded arena tail,uses100000,1901600770,-0.560972,1155937,0,screen,-23.766943
+tail152,Append directly into the loaded arena tail,p438,7455855165,0.619337,3944233,0,screen,-18.996873
+s146,Failed Rat.instEncodable independently of the merge,p10000,1829947566,-0.128423,971412,8470,invalid-checker,-22.179407
+s146,Failed Rat.instEncodable independently of the merge,p25000,6237757332,-1.441427,3782173,8000,invalid-checker,-24.152945
+s146,Failed Rat.instEncodable independently of the merge,uses100000,1890113986,-1.161642,1163714,7777,invalid-checker,-24.227435
+s146,Failed Rat.instEncodable independently of the merge,p438,7308819109,-1.364965,4005700,61467,invalid-checker,-20.594327
+join146b,Inconsistent cache index in merged proof classifier,p10000,1774066380,-3.178206,975260,12318,invalid-checker,-24.555818
+join146b,Inconsistent cache index in merged proof classifier,p25000,6052329968,-4.371239,3779607,5434,invalid-checker,-26.40762
+join146b,Inconsistent cache index in merged proof classifier,uses100000,1830708315,-4.268099,1168874,12937,invalid-checker,-26.608943
+join146b,Inconsistent cache index in merged proof classifier,p438,7115896337,-3.968525,4034895,90662,invalid-checker,-22.69031
+fixed146,Correct proof index but fails Navier Stokes Euler,p10000,1761850672,-3.844893,973148,10206,invalid-checker,-25.075305
+fixed146,Correct proof index but fails Navier Stokes Euler,p25000,6016496795,-4.937415,3773989,-184,invalid-checker,-26.843328
+fixed146,Correct proof index but fails Navier Stokes Euler,uses100000,1817702263,-4.948215,1166079,10142,invalid-checker,-27.130341
+fixed146,Correct proof index but fails Navier Stokes Euler,p438,7041000732,-4.979267,4014335,70102,invalid-checker,-23.504003
+safe149,Guard compiler recursion and lambda context and zero plan buffers,p10000,1764800452,-3.683905,962889,-53,screen,-24.949862
+safe149,Guard compiler recursion and lambda context and zero plan buffers,p25000,6083474890,-3.87914,3757062,-17111,screen,-26.028918
+safe149,Guard compiler recursion and lambda context and zero plan buffers,uses100000,1839336608,-3.816906,1156360,423,screen,-26.263044
+safe149,Guard compiler recursion and lambda context and zero plan buffers,p438,7094641916,-4.255361,3921959,-22274,screen,-22.921226
+s147,Compile recursive cases and fuse projection reduction,p10000,1793432321,-2.121286,972212,9270,component,-23.732259
+s147,Compile recursive cases and fuse projection reduction,p25000,5978824590,-5.532648,3791014,16841,component,-27.301398
+s147,Compile recursive cases and fuse projection reduction,uses100000,1778290965,-7.009122,1122937,-33000,component,-28.710296
+s147,Compile recursive cases and fuse projection reduction,p438,7260270948,-2.02014,4044605,100372,component,-21.121772
+s150,Proof checking cursor and telescope returns,p10000,1822495179,-0.535146,962256,-686,screen,-22.496328
+s150,Proof checking cursor and telescope returns,p25000,6295107647,-0.535274,3772776,-1397,screen,-23.455602
+s150,Proof checking cursor and telescope returns,uses100000,1903397011,-0.467042,1155571,-366,screen,-23.694934
+s150,Proof checking cursor and telescope returns,p438,7387202699,-0.307152,3941833,-2400,screen,-19.742739
+pair147,Merge 147 into safe149 with projection rollback and reentrant guards,p10000,1692152957,-7.648729,972251,9309,component,-28.039279
+pair147,Merge 147 into safe149 with projection rollback and reentrant guards,p25000,5748175747,-9.176974,3773882,-291,component,-30.105937
+pair147,Merge 147 into safe149 with projection rollback and reentrant guards,uses100000,1707626534,-10.704326,1123196,-32741,component,-31.543154
+pair147,Merge 147 into safe149 with projection rollback and reentrant guards,p438,6959954883,-6.073009,4020398,76165,component,-24.384515
+stacked147,Add only the binder changes from 146 to pair147,p10000,1710322001,-6.657131,970648,7706,screen,-27.26662
+stacked147,Add only the binder changes from 146 to pair147,p25000,5796820676,-8.408368,3771219,-2954,screen,-29.514446
+stacked147,Add only the binder changes from 146 to pair147,uses100000,1717320071,-10.197428,1121254,-34683,screen,-31.154551
+stacked147,Add only the binder changes from 146 to pair147,p438,7053486726,-4.810764,4017945,73712,screen,-23.368351
+cursor147,Add proof cursor and visibility and closed demand from 150 to pair147,p10000,1690019847,-7.765146,971461,8519,component,-28.129992
+cursor147,Add proof cursor and visibility and closed demand from 150 to pair147,p25000,5740056619,-9.305259,3771807,-2366,component,-30.20466
+cursor147,Add proof cursor and visibility and closed demand from 150 to pair147,uses100000,1705763632,-10.801741,1122711,-33226,component,-31.617836
+cursor147,Add proof cursor and visibility and closed demand from 150 to pair147,p438,6953256520,-6.163405,4018014,73781,component,-24.457288
+s148,Structural value storage and nonmaterializing checks,p10000,1788087326,-2.412996,958321,-4621,screen,-23.959561
+s148,Structural value storage and nonmaterializing checks,p25000,6274681252,-0.858018,3750448,-23725,screen,-23.703974
+s148,Structural value storage and nonmaterializing checks,uses100000,1899812579,-0.65448,1148359,-7578,screen,-23.83863
+s148,Structural value storage and nonmaterializing checks,p438,7371130384,-0.524053,3920947,-23286,screen,-19.917354
+store148,Specialized spine extension with constant heads and lazy tables atop cursor147,p10000,1689449903,-7.796251,971461,8519,accepted,-28.154229
+store148,Specialized spine extension with constant heads and lazy tables atop cursor147,p25000,5739558091,-9.313136,3771807,-2366,accepted,-30.210722
+store148,Specialized spine extension with constant heads and lazy tables atop cursor147,uses100000,1703521391,-10.918993,1122711,-33226,accepted,-31.707725
+store148,Specialized spine extension with constant heads and lazy tables atop cursor147,p438,6937709345,-6.37322,4018014,73781,accepted,-24.626198

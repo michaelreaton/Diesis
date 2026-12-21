@@ -1,0 +1,725 @@
+#if DIESIS_V5
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+
+namespace Diesis;
+
+// Dense level ids index the nodes and their normal forms. Only a fork can
+// normalize a shared, frozen level into a new local id, so those results
+// live in a separate cache owned by the fork.
+public sealed partial class LevelArena
+{
+    private LNode[] _nodes;
+    private int _nodeCount;
+    // Open-addressed table storing (ownNodeIndex + 1); 0 means empty.
+    private int[] _internSlots;
+    // Direct-indexed normal-form cache for own nodes: stores (normalId.Value + 1); 0 means uncached.
+    private int[] _normalOwn;
+    // Lazily allocated cache on a fork for parent level ids normalized by the fork.
+    private Dictionary<int, LevelId>? _forkParentNormalCache;
+
+    private readonly LevelArena? _base;
+
+    internal LevelArena(int maxLevels)
+    {
+        if (maxLevels is < 2 or > MaxLevelsPerSpace)
+            throw new ArgumentOutOfRangeException(nameof(maxLevels), maxLevels,
+                $"Level capacity must be in 2..{MaxLevelsPerSpace}.");
+        _maxLevels = maxLevels;
+        _nodes = new LNode[32];
+        _normalOwn = new int[32];
+        _internSlots = new int[64];
+        _nodes[0] = new LNode(LevelKind.Zero, LevelTraits.None, 0, 0, Zero, false);
+        _nodeCount = 1;
+        InsertInternOwn(0, LevelKind.Zero, 0, 0);
+    }
+
+    private LevelArena(LevelArena source, bool fork, bool useForkBit = false, int? maxLevels = null)
+    {
+        _maxLevels = maxLevels ?? source._maxLevels;
+        if (fork)
+        {
+            _base = source;
+            _forkBase = source._nodeCount;
+            _useForkBit = useForkBit;
+            _nodes = new LNode[16];
+            _normalOwn = new int[16];
+            _internSlots = new int[32];
+        }
+        else
+        {
+            _nodeCount = source._nodeCount;
+            _nodes = new LNode[source._nodes.Length];
+            Array.Copy(source._nodes, _nodes, _nodeCount);
+            _normalOwn = new int[source._normalOwn.Length];
+            Array.Copy(source._normalOwn, _normalOwn, _nodeCount);
+            _internSlots = (int[])source._internSlots.Clone();
+        }
+    }
+
+    private LevelArena(LevelArena source, LevelArena spent, int? maxLevels = null)
+    {
+        _maxLevels = maxLevels ?? source._maxLevels;
+        _base = source;
+        _forkBase = source._nodeCount;
+        _useForkBit = true;
+        _nodes = spent._nodes;
+        _nodeCount = spent._nodeCount;
+        _internSlots = spent._internSlots;
+        _normalOwn = spent._normalOwn;
+        _forkParentNormalCache = spent._forkParentNormalCache;
+        spent._spent = true;
+        _reusedFrom = spent;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint HashKey(LevelKind kind, int a, int b)
+    {
+        uint h = BitOperations.Crc32C(unchecked((uint)kind * 0x9E3779B1u), unchecked((uint)a));
+        return BitOperations.Crc32C(h, unchecked((uint)b));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Bucket(uint hash, int length)
+        => (int)(((ulong)hash * (uint)length) >> 32);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private LevelId OwnId(int idx)
+        => _base is null
+            ? new LevelId(idx)
+            : (_useForkBit ? new LevelId(ForkBit | idx) : new LevelId(_forkBase + idx));
+
+    private void InsertInternOwn(int idx, LevelKind kind, int a, int b)
+    {
+        int[] slots = _internSlots;
+        int len = slots.Length;
+        int bucket = Bucket(HashKey(kind, a, b), len);
+        while (slots[bucket] != 0)
+            if (++bucket == len) bucket = 0;
+        slots[bucket] = idx + 1;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GrowIntern()
+    {
+        int newLen = (int)Math.Min(Array.MaxLength, 2L * _internSlots.Length);
+        var next = new int[newLen];
+        LNode[] nodes = _nodes;
+        int count = _nodeCount;
+        for (int i = 0; i < count; i++)
+        {
+            ref readonly LNode n = ref nodes[i];
+            int bucket = Bucket(HashKey(n.Kind, n.A, n.B), newLen);
+            while (next[bucket] != 0)
+                if (++bucket == newLen) bucket = 0;
+            next[bucket] = i + 1;
+        }
+        _internSlots = next;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GrowNodes()
+    {
+        int newLen = (int)Math.Min(_maxLevels, 2L * _nodes.Length);
+        if (newLen <= _nodes.Length) newLen = _nodes.Length + 1;
+        Array.Resize(ref _nodes, newLen);
+        Array.Resize(ref _normalOwn, newLen);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryFindOwn(LevelKind kind, int a, int b, uint hash, out int ownIdx, out int freeBucket)
+    {
+        int[] slots = _internSlots;
+        int len = slots.Length;
+        LNode[] nodes = _nodes;
+        int bucket = Bucket(hash, len);
+        while (true)
+        {
+            int entry = slots[bucket];
+            if (entry == 0)
+            {
+                ownIdx = -1;
+                freeBucket = bucket;
+                return false;
+            }
+            int idx = entry - 1;
+            ref readonly LNode n = ref nodes[idx];
+            if (n.Kind == kind && n.A == a && n.B == b)
+            {
+                ownIdx = idx;
+                freeBucket = bucket;
+                return true;
+            }
+            if (++bucket == len) bucket = 0;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref readonly LNode NodeRef(int id)
+    {
+        LevelArena? b = _base;
+        if (b is null) return ref _nodes[id];
+        if (_useForkBit)
+            return ref ((id & ForkBit) != 0 ? ref _nodes[id & ~ForkBit] : ref b._nodes[id]);
+        return ref (id < _forkBase ? ref b._nodes[id] : ref _nodes[id - _forkBase]);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref readonly LNode CheckedNodeRef(LevelId l)
+    {
+        int v = l.Value;
+        LevelArena? b = _base;
+        if (b is null)
+        {
+            if ((uint)v < (uint)_nodeCount) return ref _nodes[v];
+            ThrowOutOfRange(l);
+        }
+        return ref CheckedNodeRefFork(l);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ref readonly LNode CheckedNodeRefFork(LevelId l)
+    {
+        int v = Check(l);
+        return ref NodeRef(v);
+    }
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowOutOfRange(LevelId l)
+        => throw new ArgumentOutOfRangeException(nameof(l), l.Value, "LevelId is not in this arena.");
+
+    /// <summary>
+    /// Returns true if any level added to the parent since <paramref name="spent"/> was forked
+    /// has the same structural key as a fork-local level in <paramref name="spent"/>. When false,
+    /// parent and fork-local trees are strictly disjoint by induction on index, so hash-consing
+    /// uniqueness holds across the combined arena.
+    /// </summary>
+    private bool HasParentOverlap(LevelArena spent)
+    {
+        LNode[] nodes = _nodes;
+        int count = _nodeCount;
+        for (int i = spent._forkBase; i < count; i++)
+        {
+            ref readonly LNode n = ref nodes[i];
+            uint h = HashKey(n.Kind, n.A, n.B);
+            if (spent.TryFindOwn(n.Kind, n.A, n.B, h, out _, out _))
+                return true;
+        }
+        return false;
+    }
+
+    internal bool IsCompatibleForkOf(LevelArena parent)
+    {
+        if (ReferenceEquals(this, parent)) return false;
+        if (_base is not null)
+            return ReferenceEquals(_base, parent) && _forkBase == parent._nodeCount;
+        return Count == parent.Count;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private LNode Node(int id) => NodeRef(id);
+
+    // A declaration walk consumes the flags and the appropriate payload
+    // from the same checked node, including on a fork.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal LevelKind Inspect(LevelId level, out LevelTraits flags, out int a, out int b)
+    {
+        ref readonly LNode node = ref CheckedNodeRef(level);
+        flags = node.Flags;
+        a = node.A;
+        b = node.B;
+        return node.Kind;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public LevelTraits Flags(LevelId l) => CheckedNodeRef(l).Flags;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool HasParam(LevelId l) => (CheckedNodeRef(l).Flags & LevelTraits.HasParam) != 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryGetParamName(LevelId l, out int nameValue)
+    {
+        ref readonly LNode n = ref CheckedNodeRef(l);
+        nameValue = n.A;
+        return n.Kind == LevelKind.Param;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryGetParamOrSuccParam(LevelId l, out int nameValue, out bool isSucc)
+    {
+        ref readonly LNode n = ref CheckedNodeRef(l);
+        if (n.Kind == LevelKind.Param)
+        {
+            nameValue = n.A;
+            isSucc = false;
+            return true;
+        }
+        if (n.Kind == LevelKind.Succ)
+        {
+            ref readonly LNode inner = ref NodeRef(n.A);
+            if (inner.Kind == LevelKind.Param)
+            {
+                nameValue = inner.A;
+                isSucc = true;
+                return true;
+            }
+        }
+        nameValue = 0;
+        isSucc = false;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool IsSuccOf(LevelId l, LevelId inner)
+    {
+        int v = l.Value;
+        if (_base is null && (uint)v < (uint)_nodeCount)
+        {
+            ref readonly LNode n = ref System.Runtime.CompilerServices.Unsafe.Add(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_nodes), (nint)(uint)v);
+            return n.Kind == LevelKind.Succ && n.A == inner.Value;
+        }
+        ref readonly LNode nf = ref CheckedNodeRef(l);
+        return nf.Kind == LevelKind.Succ && nf.A == inner.Value;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool HasMVar(LevelId l) => (CheckedNodeRef(l).Flags & LevelTraits.HasMVar) != 0;
+
+    public int Count => _forkBase + _nodeCount;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public LevelKind Kind(LevelId l) => CheckedNodeRef(l).Kind;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public LevelId ChildA(LevelId l)
+    {
+        ref readonly LNode n = ref CheckedNodeRef(l);
+        if (n.Kind is not (LevelKind.Succ or LevelKind.Max or LevelKind.IMax))
+            ThrowNoChildA(n.Kind);
+        return new LevelId(n.A);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public LevelId ChildB(LevelId l)
+    {
+        ref readonly LNode n = ref CheckedNodeRef(l);
+        if (n.Kind is not (LevelKind.Max or LevelKind.IMax))
+            ThrowNoChildB(n.Kind);
+        return new LevelId(n.B);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public NameId ParamName(LevelId l)
+    {
+        ref readonly LNode n = ref CheckedNodeRef(l);
+        if (n.Kind != LevelKind.Param)
+            ThrowNotParam(n.Kind);
+        return new NameId(n.A);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int MVarId(LevelId l)
+    {
+        ref readonly LNode n = ref CheckedNodeRef(l);
+        if (n.Kind != LevelKind.MVar)
+            ThrowNotMVar(n.Kind);
+        return n.A;
+    }
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowNoChildA(LevelKind k) => throw new InvalidOperationException($"Level of kind {k} has no child A.");
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowNoChildB(LevelKind k) => throw new InvalidOperationException($"Level of kind {k} has no child B.");
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowNotParam(LevelKind k) => throw new InvalidOperationException($"Level of kind {k} is not a parameter.");
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowNotMVar(LevelKind k) => throw new InvalidOperationException($"Level of kind {k} is not a metavariable.");
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsZero(LevelId l) => CheckedNodeRef(l).Kind == LevelKind.Zero;
+
+    internal bool IsAlwaysPositive(LevelId l) => CheckedNodeRef(l).Positive;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsAtomicNonZero(LevelId l) => CheckedNodeRef(l).Kind is LevelKind.Param or LevelKind.MVar;
+
+    private LevelId Mk(LevelKind kind, int a, int b)
+    {
+        uint hash = HashKey(kind, a, b);
+        if (TryFindOwn(kind, a, b, hash, out int ownIdx, out int freeBucket))
+            return OwnId(ownIdx);
+
+        LevelArena? parent = _base;
+        if (parent is not null && parent.TryFindOwn(kind, a, b, hash, out int parentIdx, out _))
+            return new LevelId(parentIdx);
+
+        return MkSlow(kind, a, b, freeBucket);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private LevelId MkSlow(LevelKind kind, int a, int b, int freeBucket)
+    {
+        RequireWritable();
+        if (_spent)
+            throw new InvalidOperationException("A spent forked level arena cannot be written to.");
+
+        if (_base is not null)
+        {
+            if (_useForkBit)
+            {
+                if (_nodeCount >= _maxLevels)
+                    throw new BudgetExceededException(
+                        $"The forked level arena reached its capacity of {_maxLevels:N0} fork-local levels.");
+            }
+            else if (_nodeCount >= _maxLevels || (long)_forkBase + _nodeCount >= int.MaxValue)
+            {
+                throw new BudgetExceededException(
+                    $"The forked level arena reached its capacity of {_maxLevels:N0} levels.");
+            }
+        }
+        else if (_nodeCount >= _maxLevels)
+        {
+            throw new BudgetExceededException(
+                $"The level arena reached its capacity of {_maxLevels:N0} levels.");
+        }
+
+        LevelTraits flags;
+        LevelId split = Zero;
+        bool positive = false;
+        switch (kind)
+        {
+            case LevelKind.Param:
+                flags = LevelTraits.HasParam;
+                break;
+            case LevelKind.MVar:
+                flags = LevelTraits.HasMVar;
+                break;
+            case LevelKind.Succ:
+                ref readonly LNode child = ref NodeRef(a);
+                flags = child.Flags;
+                split = child.Split;
+                positive = true;
+                break;
+            case LevelKind.Max:
+            case LevelKind.IMax:
+                ref readonly LNode left = ref NodeRef(a);
+                ref readonly LNode right = ref NodeRef(b);
+                flags = left.Flags | right.Flags;
+                // imax a b is zero whenever b is zero, regardless of a.
+                positive = right.Positive || (kind == LevelKind.Max && left.Positive);
+                split = kind == LevelKind.IMax ? new LevelId(b)
+                    : left.Split != Zero ? left.Split : right.Split;
+                break;
+            default:
+                throw new InvalidOperationException($"Unhandled level kind {kind}.");
+        }
+
+        int fresh = _nodeCount;
+        if (fresh == _nodes.Length) GrowNodes();
+        _nodes[fresh] = new LNode(kind, flags, a, b, split, positive);
+        _nodeCount = fresh + 1;
+
+        _internSlots[freeBucket] = fresh + 1;
+        if ((long)_nodeCount * 2 >= _internSlots.Length && _internSlots.Length < Array.MaxLength)
+            GrowIntern();
+
+        return OwnId(fresh);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int Check(LevelId l)
+    {
+        int v = l.Value;
+        if (_base is null)
+        {
+            if ((uint)v < (uint)_nodeCount) return v;
+            ThrowOutOfRange(l);
+        }
+        return CheckFork(l);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int CheckFork(LevelId l)
+    {
+        int v = l.Value;
+        if (_useForkBit)
+        {
+            if ((v & ForkBit) != 0)
+            {
+                if ((uint)(v & ~ForkBit) >= (uint)_nodeCount) ThrowOutOfRange(l);
+                return v;
+            }
+            if ((uint)v >= (uint)_forkBase) ThrowOutOfRange(l);
+            return v;
+        }
+        if ((uint)v >= (uint)(_forkBase + _nodeCount)) ThrowOutOfRange(l);
+        return v;
+    }
+
+    private LevelId NormalizeCached(LevelId l)
+    {
+        int v = Check(l);
+        LevelArena? parent = _base;
+        if (parent is null)
+        {
+            int cached = _normalOwn[v];
+            if (cached != 0) return new LevelId(unchecked(cached - 1));
+            LevelId result = NormalizeCore(l);
+            RequireWritable();
+            _normalOwn[v] = unchecked(result.Value + 1);
+            return result;
+        }
+        return NormalizeCachedFork(l, v, parent);
+    }
+
+    private LevelId NormalizeCachedFork(LevelId l, int v, LevelArena parent)
+    {
+        bool isOwn = _useForkBit ? (v & ForkBit) != 0 : v >= _forkBase;
+        if (isOwn)
+        {
+            int idx = _useForkBit ? (v & ~ForkBit) : (v - _forkBase);
+            int cached = _normalOwn[idx];
+            if (cached != 0) return new LevelId(unchecked(cached - 1));
+            LevelId result = NormalizeCore(l);
+            RequireWritable();
+            _normalOwn[idx] = unchecked(result.Value + 1);
+            return result;
+        }
+        else
+        {
+            int parentCached = parent._normalOwn[v];
+            if (parentCached != 0) return new LevelId(unchecked(parentCached - 1));
+            if (_forkParentNormalCache is not null && _forkParentNormalCache.TryGetValue(v, out LevelId fc))
+                return fc;
+            LevelId result = NormalizeCore(l);
+            RequireWritable();
+            (_forkParentNormalCache ??= new Dictionary<int, LevelId>())[v] = result;
+            return result;
+        }
+    }
+
+    /// <summary>
+    /// Normalizing <c>max</c>: flatten, decompose each operand into base + offset, keep the
+    /// largest offset per base, drop numerals dominated by another operand's offset, and
+    /// rebuild in a canonical order.
+    /// </summary>
+    private LevelId MaxNormalized(LevelId a, LevelId b)
+    {
+        Span<int> bases = stackalloc int[16];
+        Span<int> offs = stackalloc int[16];
+        int count = 0;
+        List<(int Base, int Off)>? overflow = null;
+
+        FlattenInline(a, 0, bases, offs, ref count, ref overflow);
+        FlattenInline(b, 0, bases, offs, ref count, ref overflow);
+
+        if (overflow is not null)
+            return MaxNormalizedSlow(bases, offs, count, overflow);
+
+        // Deduplicate: keep largest offset per distinct base.
+        int unique = 0;
+        for (int i = 0; i < count; i++)
+        {
+            int bv = bases[i];
+            int ov = offs[i];
+            bool found = false;
+            for (int j = 0; j < unique; j++)
+            {
+                if (bases[j] == bv)
+                {
+                    if (ov > offs[j]) offs[j] = ov;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+            {
+                bases[unique] = bv;
+                offs[unique] = ov;
+                unique++;
+            }
+        }
+
+        // max(S, imax a p + k) = max(S, p + k) when S already bounds a + k.
+        // With p zero the operand is k, and p + k is k. Otherwise it is
+        // max(a + k, p + k), whose first part S absorbs. Each rewrite removes
+        // one imax operand, so the scan ends.
+        for (int i = 0; i < unique; i++)
+        {
+            ref readonly LNode operand = ref NodeRef(bases[i]);
+            if (operand.Kind != LevelKind.IMax) continue;
+            int first = operand.A, second = operand.B, shift = offs[i];
+            if (!BoundedByOperands(first, shift, bases[..unique], offs[..unique], i)) continue;
+            unique--;
+            bases[i] = bases[unique];
+            offs[i] = offs[unique];
+            int at = 0;
+            while (at < unique && bases[at] != second) at++;
+            if (at == unique)
+            {
+                bases[unique] = second;
+                offs[unique] = shift;
+                unique++;
+            }
+            else if (shift > offs[at]) offs[at] = shift;
+            i = -1;
+        }
+
+        // Drop the numeral (base 0) if dominated by any non-zero base with offset >= numeral.
+        int zeroIdx = -1;
+        for (int i = 0; i < unique; i++)
+        {
+            if (bases[i] == 0) { zeroIdx = i; break; }
+        }
+        if (zeroIdx >= 0)
+        {
+            int numeral = offs[zeroIdx];
+            for (int i = 0; i < unique; i++)
+            {
+                if (i != zeroIdx && offs[i] >= numeral)
+                {
+                    unique--;
+                    bases[zeroIdx] = bases[unique];
+                    offs[zeroIdx] = offs[unique];
+                    break;
+                }
+            }
+        }
+
+        if (unique == 0) return Zero;
+
+        // Insertion sort by base id ascending (identical canonical order to List<int>.Sort).
+        for (int i = 1; i < unique; i++)
+        {
+            int kb = bases[i];
+            int ko = offs[i];
+            int j = i - 1;
+            while (j >= 0 && bases[j] > kb)
+            {
+                bases[j + 1] = bases[j];
+                offs[j + 1] = offs[j];
+                j--;
+            }
+            bases[j + 1] = kb;
+            offs[j + 1] = ko;
+        }
+
+        LevelId result = AddOffset(new LevelId(bases[0]), offs[0]);
+        for (int i = 1; i < unique; i++)
+        {
+            LevelId term = AddOffset(new LevelId(bases[i]), offs[i]);
+            result = Mk(LevelKind.Max, result.Value, term.Value);
+        }
+        return result;
+    }
+
+    // True when every operand of the normalized level, raised by extra, is at
+    // most some operand of the maximum other than the one at skip. A numeral
+    // is at most any operand with that offset, as every level is at least zero.
+    private bool BoundedByOperands(int level, int extra, ReadOnlySpan<int> bases, ReadOnlySpan<int> offs, int skip)
+    {
+        Step();
+        int cur = level;
+        int off = extra;
+        while (true)
+        {
+            ref readonly LNode n = ref NodeRef(cur);
+            if (n.Kind != LevelKind.Succ) break;
+            off++;
+            cur = n.A;
+        }
+        ref readonly LNode end = ref NodeRef(cur);
+        if (end.Kind == LevelKind.Max)
+        {
+            int left = end.A, right = end.B;
+            return BoundedByOperands(left, off, bases, offs, skip)
+                && BoundedByOperands(right, off, bases, offs, skip);
+        }
+        bool numeral = end.Kind == LevelKind.Zero;
+        for (int j = 0; j < bases.Length; j++)
+        {
+            if (j != skip && offs[j] >= off && (numeral || bases[j] == cur)) return true;
+        }
+        return false;
+    }
+
+    private void FlattenInline(
+        LevelId l, int extra, Span<int> bases, Span<int> offs,
+        ref int count, ref List<(int Base, int Off)>? overflow)
+    {
+        Step();
+        int cur = l.Value;
+        int off = extra;
+        while (true)
+        {
+            ref readonly LNode n = ref NodeRef(cur);
+            if (n.Kind != LevelKind.Succ) break;
+            off++;
+            cur = n.A;
+        }
+        ref readonly LNode end = ref NodeRef(cur);
+        if (end.Kind == LevelKind.Max)
+        {
+            int left = end.A, right = end.B;
+            FlattenInline(new LevelId(left), off, bases, offs, ref count, ref overflow);
+            FlattenInline(new LevelId(right), off, bases, offs, ref count, ref overflow);
+        }
+        else if (overflow is null && count < bases.Length)
+        {
+            bases[count] = cur;
+            offs[count] = off;
+            count++;
+        }
+        else
+        {
+            overflow ??= new List<(int, int)>();
+            overflow.Add((cur, off));
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private LevelId MaxNormalizedSlow(ReadOnlySpan<int> bases, ReadOnlySpan<int> offs, int count, List<(int Base, int Off)> overflow)
+    {
+        var best = new Dictionary<int, int>(count + overflow.Count);
+        for (int i = 0; i < count; i++)
+        {
+            int bv = bases[i], ov = offs[i];
+            if (!best.TryGetValue(bv, out int cur) || ov > cur) best[bv] = ov;
+        }
+        foreach ((int bv, int ov) in overflow)
+        {
+            if (!best.TryGetValue(bv, out int cur) || ov > cur) best[bv] = ov;
+        }
+        if (best.TryGetValue(0, out int numeral))
+        {
+            foreach (KeyValuePair<int, int> kv in best)
+            {
+                if (kv.Key != 0 && kv.Value >= numeral)
+                {
+                    best.Remove(0);
+                    break;
+                }
+            }
+        }
+        if (best.Count == 0) return Zero;
+        var keys = new List<int>(best.Keys);
+        keys.Sort();
+        LevelId result = AddOffset(new LevelId(keys[0]), best[keys[0]]);
+        for (int i = 1; i < keys.Count; i++)
+        {
+            LevelId term = AddOffset(new LevelId(keys[i]), best[keys[i]]);
+            result = Mk(LevelKind.Max, result.Value, term.Value);
+        }
+        return result;
+    }
+}
+#endif

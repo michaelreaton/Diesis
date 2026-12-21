@@ -19,7 +19,10 @@ profiles use 3.1.0. The commands can be installed side by side.
 | 4.37.1 | `dotnet tool install --global Diesis.Lean.4.37.1` | `diesis-4.37.1 --check-export proof.ndjson` |
 | 4.38.0-rc1 | `dotnet tool install --global Diesis.Lean.4.38.0-rc1` | `diesis-4.38.0-rc1 --check-export proof.ndjson` |
 
-Version 1.1.0 uses the V5 checker from the [Arena submission](https://github.com/michaelreaton/Diesis/tree/77386c28a755ebc901de2631caaa1bae674f85ab).
+Diesis 1.2.0 uses the V5 checker for all four tools. It checks groups of
+dependent arguments together, reuses verified type information and speeds
+up reading large exports. Each tool still requires its matching Lean profile.
+
 To upgrade an existing installation, replace `install` with `update` in
 the matching command. Regenerate any manifests pinned to the previous build.
 

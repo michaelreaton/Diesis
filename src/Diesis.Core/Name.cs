@@ -1,7 +1,15 @@
 using System;
 using System.Collections.Generic;
 #if DIESIS_V5
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Unicode;
 #else
 using System.Text;
 #endif
@@ -37,32 +45,53 @@ public sealed class NameTable
     private readonly struct Entry
     {
         public readonly NameId Prefix;
+#if DIESIS_V5
+        public readonly uint Hash;
+        // >= 0: UTF-8 byte length in _slabs (Data is global slab offset).
+        // -1: numeric component (Data is Num).
+        // -2: valid UTF-8 component longer than SlabSize, stored in _extraStrings[(int)Data].
+        // -3: invalid UTF-16 string (unpaired surrogate), stored in _extraStrings[(int)Data].
+        public readonly int StrLen;
+        public readonly long Data;
+
+        public Entry(NameId prefix, uint hash, int strLen, long data)
+        {
+            Prefix = prefix;
+            Hash = hash;
+            StrLen = strLen;
+            Data = data;
+        }
+#else
         public readonly string? Str;   // null iff this is a numeric component
         public readonly long Num;
 
-#if DIESIS_V5
-        public readonly uint Hash;
-
-        public Entry(NameId prefix, string? str, long num, uint hash = 0)
-#else
         public Entry(NameId prefix, string? str, long num)
-#endif
         {
             Prefix = prefix;
             Str = str;
             Num = num;
-#if DIESIS_V5
-            Hash = hash;
-#endif
         }
+#endif
     }
 
-    private readonly List<Entry> _entries = new();
 #if DIESIS_V5
+    private const int SlabShift = 18;
+    private const int SlabSize = 1 << SlabShift;
+    private const int SlabMask = SlabSize - 1;
+
+    private Entry[] _entries = new Entry[128];
+    private int _entryCount;
     // A slot holds only a name id. Zero is the anonymous root, which is
     // never inserted, so even a maximum-sized table has an empty slot.
-    private int[] _slots = new int[128];
+    private int[] _slots = new int[256];
+    private uint _slotMask = 255u;
+    private byte[][] _slabs = [];
+    private byte[]? _curSlab;
+    private int _slabIndex = -1;
+    private int _slabPos;
+    private List<string>? _extraStrings;
 #else
+    private readonly List<Entry> _entries = new();
     private readonly record struct Key(int Prefix, string? Str, long Num);
     private readonly Dictionary<Key, NameId> _intern = new();
 #endif
@@ -70,10 +99,50 @@ public sealed class NameTable
     public NameTable()
     {
         // Index 0 is the anonymous root; it has no component of its own.
+#if DIESIS_V5
+        _entries[0] = new Entry(default, 0, -1, 0);
+        _entryCount = 1;
+#else
         _entries.Add(new Entry(default, null, 0));
+#endif
     }
 
+#if DIESIS_V5
+    public int Count => _entryCount;
+
+    /// <summary>Pre-sizes internal arrays before bulk-loading an export of known size.</summary>
+    internal void ExpectNames(int expected)
+    {
+        if (expected <= _entries.Length) return;
+        int entryCap = 128;
+        while (entryCap < expected && entryCap < (1 << 24)) entryCap <<= 1;
+        if (entryCap > _entries.Length) Array.Resize(ref _entries, entryCap);
+
+        int slotCap = entryCap << 1;
+        if (slotCap > _slots.Length)
+        {
+            if (_entryCount <= 1)
+            {
+                _slots = new int[slotCap];
+                _slotMask = (uint)(slotCap - 1);
+            }
+            else
+            {
+                GrowIndexTo(slotCap);
+            }
+        }
+        if (_slabIndex < 0)
+        {
+            _slabs = new byte[4][];
+            _curSlab = new byte[SlabSize];
+            _slabs[0] = _curSlab;
+            _slabIndex = 0;
+            _slabPos = 0;
+        }
+    }
+#else
     public int Count => _entries.Count;
+#endif
 
     /// <summary>Appends a string component: <c>prefix.s</c>.</summary>
     public NameId Str(NameId prefix, string s)
@@ -81,18 +150,31 @@ public sealed class NameTable
         ArgumentNullException.ThrowIfNull(s);
         CheckId(prefix);
 #if DIESIS_V5
-        return Intern(prefix, s, 0);
+        return InternString(prefix, s);
 #else
         return Intern(new Key(prefix.Value, s, 0), new Entry(prefix, s, 0));
 #endif
     }
+
+#if DIESIS_V5
+    /// <summary>
+    /// Appends a string component from validated UTF-8 bytes without allocating a managed string.
+    /// Equivalent to <see cref="Str(NameId, string)"/> on the decoded text.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal NameId StrUtf8(NameId prefix, ReadOnlySpan<byte> utf8)
+    {
+        CheckId(prefix);
+        return InternUtf8(prefix, utf8);
+    }
+#endif
 
     /// <summary>Appends a numeric component: <c>prefix.n</c>.</summary>
     public NameId Num(NameId prefix, long n)
     {
         CheckId(prefix);
 #if DIESIS_V5
-        return Intern(prefix, null, n);
+        return InternNum(prefix, n);
 #else
         return Intern(new Key(prefix.Value, null, n), new Entry(prefix, null, n));
 #endif
@@ -109,47 +191,328 @@ public sealed class NameTable
     }
 
 #if DIESIS_V5
-    // Scale into the actual array length so the final growth can reach
-    // Array.MaxLength even when it is not a power of two.
-    private static int Bucket(uint hash, int length) => (int)(((ulong)hash * (uint)length) >> 32);
+    // Scale into the actual array length when the table grows to Array.MaxLength (non-power-of-two).
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Bucket(uint hash, uint mask, int length)
+        => mask != 0u ? (int)(hash & mask) : (int)(((ulong)hash * (uint)length) >> 32);
 
-    private NameId Intern(NameId prefix, string? str, long num)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ReadOnlySpan<byte> SlabSpan(long offset, int length)
+        => _slabs[(int)(offset >> SlabShift)].AsSpan((int)(offset & SlabMask), length);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private long AppendSlab(ReadOnlySpan<byte> utf8)
+    {
+        int len = utf8.Length;
+        byte[]? cur = _curSlab;
+        int pos = _slabPos;
+        if (cur is not null && (uint)pos <= (uint)cur.Length && (uint)len <= (uint)(cur.Length - pos))
+        {
+            if (len <= 16)
+            {
+                ref byte src = ref MemoryMarshal.GetReference(utf8);
+                ref byte dst = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(cur), (nint)pos);
+                if (len >= 8)
+                {
+                    Unsafe.WriteUnaligned(ref dst, Unsafe.ReadUnaligned<ulong>(ref src));
+                    Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, len - 8), Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, len - 8)));
+                }
+                else if (len >= 4)
+                {
+                    Unsafe.WriteUnaligned(ref dst, Unsafe.ReadUnaligned<uint>(ref src));
+                    Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, len - 4), Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref src, len - 4)));
+                }
+                else if (len >= 2)
+                {
+                    Unsafe.WriteUnaligned(ref dst, Unsafe.ReadUnaligned<ushort>(ref src));
+                    Unsafe.WriteUnaligned(ref Unsafe.Add(ref dst, len - 2), Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref src, len - 2)));
+                }
+                else if (len == 1)
+                {
+                    dst = src;
+                }
+            }
+            else
+            {
+                utf8.CopyTo(cur.AsSpan(pos, len));
+            }
+            _slabPos = pos + len;
+            return ((long)_slabIndex << SlabShift) | (uint)pos;
+        }
+        return AppendSlabSlow(utf8);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private long AppendSlabSlow(ReadOnlySpan<byte> utf8)
+    {
+        int len = utf8.Length;
+        if (_slabIndex < 0)
+        {
+            int initial = 2048;
+            while (initial < len && initial < SlabSize) initial <<= 1;
+            _slabs = new byte[4][];
+            _curSlab = new byte[initial];
+            _slabs[0] = _curSlab;
+            _slabIndex = 0;
+            _slabPos = 0;
+        }
+        else if (_slabPos + len > _slabs[_slabIndex].Length)
+        {
+            if (_slabIndex == 0 && _slabs[0].Length < SlabSize)
+            {
+                int next = _slabs[0].Length;
+                while (next < _slabPos + len && next < SlabSize) next <<= 1;
+                if (_slabPos + len <= next)
+                {
+                    Array.Resize(ref _slabs[0], next);
+                    _curSlab = _slabs[0];
+                }
+                else
+                {
+                    AllocateNextSlab();
+                }
+            }
+            else
+            {
+                AllocateNextSlab();
+            }
+        }
+
+        int pos = _slabPos;
+        utf8.CopyTo(_curSlab!.AsSpan(pos, len));
+        _slabPos = pos + len;
+        return ((long)_slabIndex << SlabShift) | (uint)pos;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AllocateNextSlab()
+    {
+        int nextIdx = _slabIndex + 1;
+        if (nextIdx == _slabs.Length)
+            Array.Resize(ref _slabs, _slabs.Length * 2);
+        byte[] next = new byte[SlabSize];
+        _slabs[nextIdx] = next;
+        _curSlab = next;
+        _slabIndex = nextIdx;
+        _slabPos = 0;
+    }
+
+    private NameId InternNum(NameId prefix, long num)
     {
         uint seed = unchecked((uint)prefix.Value * 0x9E3779B1u);
-        uint hash = str is null
-            ? System.Numerics.BitOperations.Crc32C(seed, unchecked((ulong)num))
-            : System.Numerics.BitOperations.Crc32C(seed, unchecked((uint)str.GetHashCode(StringComparison.Ordinal)));
+        uint hash = BitOperations.Crc32C(seed, unchecked((ulong)num));
         int[] slots = _slots;
-        int bucket = Bucket(hash, slots.Length);
-        while (slots[bucket] != 0)
+        uint mask = _slotMask;
+        Entry[] entries = _entries;
+        int bucket = Bucket(hash, mask, slots.Length);
+        while (true)
         {
             int id = slots[bucket];
-            Entry e = _entries[id];
-            if (e.Hash == hash && e.Prefix == prefix && e.Num == num && e.Str == str)
+            if (id == 0) break;
+            ref readonly Entry e = ref entries[id];
+            if (e.Hash == hash && e.StrLen == -1 && e.Prefix == prefix && e.Data == num)
                 return new NameId(id);
             if (++bucket == slots.Length) bucket = 0;
         }
 
-        int fresh = _entries.Count;
-        _entries.Add(new Entry(prefix, str, num, hash));
+        int fresh = _entryCount;
+        if (fresh == entries.Length) entries = GrowEntries();
+        entries[fresh] = new Entry(prefix, hash, -1, num);
+        _entryCount = fresh + 1;
         slots[bucket] = fresh;
-        if (fresh >= slots.Length / 2 && slots.Length < Array.MaxLength)
+        if (fresh >= (slots.Length >> 1) && slots.Length < Array.MaxLength)
             GrowIndex();
         return new NameId(fresh);
     }
 
-    private void GrowIndex()
+    private NameId InternUtf8(NameId prefix, ReadOnlySpan<byte> utf8)
     {
-        int length = (int)Math.Min(Array.MaxLength, 2L * _slots.Length);
-        var next = new int[length];
-        for (int id = 1; id < _entries.Count; id++)
+        int len = utf8.Length;
+        if (len > SlabSize)
+            return InternLongUtf8(prefix, utf8);
+
+        uint seed = unchecked((uint)prefix.Value * 0x9E3779B1u);
+        uint hash = ByteHash(seed, utf8);
+        int[] slots = _slots;
+        uint mask = _slotMask;
+        Entry[] entries = _entries;
+        int bucket = Bucket(hash, mask, slots.Length);
+        while (true)
         {
-            int bucket = Bucket(_entries[id].Hash, length);
+            int id = slots[bucket];
+            if (id == 0) break;
+            ref readonly Entry e = ref entries[id];
+            if (e.Hash == hash && e.StrLen == len && e.Prefix == prefix
+                && SlabSpan(e.Data, len).SequenceEqual(utf8))
+                return new NameId(id);
+            if (++bucket == slots.Length) bucket = 0;
+        }
+
+        long offset = AppendSlab(utf8);
+        int fresh = _entryCount;
+        if (fresh == entries.Length) entries = GrowEntries();
+        entries[fresh] = new Entry(prefix, hash, len, offset);
+        _entryCount = fresh + 1;
+        slots[bucket] = fresh;
+        if (fresh >= (slots.Length >> 1) && slots.Length < Array.MaxLength)
+            GrowIndex();
+        return new NameId(fresh);
+    }
+
+    private NameId InternString(NameId prefix, string str)
+    {
+        if (str.Length <= 160)
+        {
+            Span<byte> buf = stackalloc byte[480];
+            OperationStatus status = Utf8.FromUtf16(str, buf, out _, out int written, replaceInvalidSequences: false);
+            if (status == OperationStatus.Done)
+                return InternUtf8(prefix, buf[..written]);
+            return InternInvalidUtf16(prefix, str);
+        }
+
+        int maxBytes = Encoding.UTF8.GetMaxByteCount(str.Length);
+        byte[] rented = ArrayPool<byte>.Shared.Rent(maxBytes);
+        try
+        {
+            OperationStatus status = Utf8.FromUtf16(str, rented, out _, out int written, replaceInvalidSequences: false);
+            if (status == OperationStatus.Done)
+                return InternUtf8(prefix, rented.AsSpan(0, written));
+            return InternInvalidUtf16(prefix, str);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private NameId InternLongUtf8(NameId prefix, ReadOnlySpan<byte> utf8)
+    {
+        string text = Encoding.UTF8.GetString(utf8);
+        uint seed = unchecked((uint)prefix.Value * 0x9E3779B1u);
+        uint hash = ByteHash(seed, utf8);
+        int[] slots = _slots;
+        uint mask = _slotMask;
+        Entry[] entries = _entries;
+        int bucket = Bucket(hash, mask, slots.Length);
+        while (true)
+        {
+            int id = slots[bucket];
+            if (id == 0) break;
+            ref readonly Entry e = ref entries[id];
+            if (e.Hash == hash && e.StrLen == -2 && e.Prefix == prefix
+                && string.Equals(_extraStrings![(int)e.Data], text, StringComparison.Ordinal))
+                return new NameId(id);
+            if (++bucket == slots.Length) bucket = 0;
+        }
+
+        _extraStrings ??= [];
+        int extraIdx = _extraStrings.Count;
+        _extraStrings.Add(text);
+        int fresh = _entryCount;
+        if (fresh == entries.Length) entries = GrowEntries();
+        entries[fresh] = new Entry(prefix, hash, -2, extraIdx);
+        _entryCount = fresh + 1;
+        slots[bucket] = fresh;
+        if (fresh >= (slots.Length >> 1) && slots.Length < Array.MaxLength)
+            GrowIndex();
+        return new NameId(fresh);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private NameId InternInvalidUtf16(NameId prefix, string str)
+    {
+        uint seed = unchecked((uint)prefix.Value * 0x9E3779B1u);
+        uint hash = CharHash(seed, str);
+        int[] slots = _slots;
+        uint mask = _slotMask;
+        Entry[] entries = _entries;
+        int bucket = Bucket(hash, mask, slots.Length);
+        while (true)
+        {
+            int id = slots[bucket];
+            if (id == 0) break;
+            ref readonly Entry e = ref entries[id];
+            if (e.Hash == hash && e.StrLen == -3 && e.Prefix == prefix
+                && string.Equals(_extraStrings![(int)e.Data], str, StringComparison.Ordinal))
+                return new NameId(id);
+            if (++bucket == slots.Length) bucket = 0;
+        }
+
+        _extraStrings ??= [];
+        int extraIdx = _extraStrings.Count;
+        _extraStrings.Add(str);
+        int fresh = _entryCount;
+        if (fresh == entries.Length) entries = GrowEntries();
+        entries[fresh] = new Entry(prefix, hash, -3, extraIdx);
+        _entryCount = fresh + 1;
+        slots[bucket] = fresh;
+        if (fresh >= (slots.Length >> 1) && slots.Length < Array.MaxLength)
+            GrowIndex();
+        return new NameId(fresh);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint ByteHash(uint seed, ReadOnlySpan<byte> bytes)
+    {
+        uint hash = seed;
+        int len = bytes.Length;
+        int i = 0;
+        while (i + 8 <= len)
+        {
+            hash = BitOperations.Crc32C(hash, BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(i, 8)));
+            i += 8;
+        }
+        if (i + 4 <= len)
+        {
+            hash = BitOperations.Crc32C(hash, BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(i, 4)));
+            i += 4;
+        }
+        ulong tail = 0;
+        while (i < len)
+            tail = (tail << 8) | bytes[i++];
+        return BitOperations.Crc32C(hash, tail | ((ulong)(uint)len << 24));
+    }
+
+    private static uint CharHash(uint seed, string str)
+    {
+        ReadOnlySpan<char> chars = str;
+        ReadOnlySpan<ulong> words = System.Runtime.InteropServices.MemoryMarshal.Cast<char, ulong>(chars);
+        uint hash = seed;
+        for (int i = 0; i < words.Length; i++)
+            hash = BitOperations.Crc32C(hash, words[i]);
+        ulong tail = 0;
+        for (int i = words.Length * 4; i < chars.Length; i++)
+            tail = (tail << 16) | chars[i];
+        return BitOperations.Crc32C(hash, tail | ((ulong)chars.Length << 48));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private Entry[] GrowEntries()
+    {
+        Array.Resize(ref _entries, (int)Math.Min(Array.MaxLength, 2L * _entries.Length));
+        return _entries;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GrowIndex()
+        => GrowIndexTo((int)Math.Min(Array.MaxLength, 2L * _slots.Length));
+
+    private void GrowIndexTo(int length)
+    {
+        var next = new int[length];
+        uint mask = BitOperations.IsPow2(length) ? (uint)(length - 1) : 0u;
+        Entry[] entries = _entries;
+        int count = _entryCount;
+        for (int id = 1; id < count; id++)
+        {
+            int bucket = Bucket(entries[id].Hash, mask, length);
             while (next[bucket] != 0)
                 if (++bucket == length) bucket = 0;
             next[bucket] = id;
         }
         _slots = next;
+        _slotMask = mask;
     }
 #else
     private NameId Intern(Key key, Entry entry)
@@ -178,8 +541,26 @@ public sealed class NameTable
         CheckId(id);
         Entry e = _entries[id.Value];
         prefix = e.Prefix;
+#if DIESIS_V5
+        if (e.StrLen >= 0)
+        {
+            str = Encoding.UTF8.GetString(SlabSpan(e.Data, e.StrLen));
+            num = 0;
+        }
+        else if (e.StrLen == -1)
+        {
+            str = null;
+            num = e.Data;
+        }
+        else
+        {
+            str = _extraStrings![(int)e.Data];
+            num = 0;
+        }
+#else
         str = e.Str;
         num = e.Num;
+#endif
         return !id.IsAnonymous;
     }
 
@@ -196,8 +577,13 @@ public sealed class NameTable
         int length = -1;
         for (NameId n = id; !n.IsAnonymous;)
         {
-            Entry e = _entries[n.Value];
-            length = checked(length + 1 + (e.Str?.Length ?? NumberLength(e.Num)));
+            ref readonly Entry e = ref _entries[n.Value];
+            int partLen = e.StrLen >= 0
+                ? Encoding.UTF8.GetCharCount(SlabSpan(e.Data, e.StrLen))
+                : e.StrLen == -1
+                    ? NumberLength(e.Data)
+                    : _extraStrings![(int)e.Data].Length;
+            length = checked(length + 1 + partLen);
             n = e.Prefix;
         }
         return string.Create(length, (Table: this, Id: id), static (span, state) =>
@@ -205,17 +591,25 @@ public sealed class NameTable
             int end = span.Length;
             for (NameId n = state.Id; !n.IsAnonymous;)
             {
-                Entry e = state.Table._entries[n.Value];
-                if (e.Str is { } s)
+                ref readonly Entry e = ref state.Table._entries[n.Value];
+                if (e.StrLen >= 0)
                 {
-                    end -= s.Length;
-                    s.CopyTo(span[end..]);
+                    ReadOnlySpan<byte> utf8 = state.Table.SlabSpan(e.Data, e.StrLen);
+                    int chars = Encoding.UTF8.GetCharCount(utf8);
+                    end -= chars;
+                    Encoding.UTF8.GetChars(utf8, span.Slice(end, chars));
+                }
+                else if (e.StrLen == -1)
+                {
+                    int digits = NumberLength(e.Data);
+                    end -= digits;
+                    e.Data.TryFormat(span.Slice(end, digits), out _, default, CultureInfo.InvariantCulture);
                 }
                 else
                 {
-                    int digits = NumberLength(e.Num);
-                    end -= digits;
-                    e.Num.TryFormat(span.Slice(end, digits), out _, default, CultureInfo.InvariantCulture);
+                    string s = state.Table._extraStrings![(int)e.Data];
+                    end -= s.Length;
+                    s.CopyTo(span[end..]);
                 }
                 n = e.Prefix;
                 if (!n.IsAnonymous) span[--end] = '.';
@@ -254,9 +648,22 @@ public sealed class NameTable
     }
 #endif
 
+#if DIESIS_V5
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void CheckId(NameId id)
+    {
+        if ((uint)id.Value >= (uint)_entryCount)
+            ThrowInvalidNameId(id.Value);
+    }
+
+    [DoesNotReturn]
+    private static void ThrowInvalidNameId(int value)
+        => throw new ArgumentOutOfRangeException(nameof(value), value, "NameId is not in this table.");
+#else
     private void CheckId(NameId id)
     {
         if ((uint)id.Value >= (uint)_entries.Count)
             throw new ArgumentOutOfRangeException(nameof(id), id.Value, "NameId is not in this table.");
     }
+#endif
 }

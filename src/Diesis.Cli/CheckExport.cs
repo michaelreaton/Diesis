@@ -107,6 +107,8 @@ public static class CheckExport
         private readonly long? _targetWork = targetWork;
         private readonly long? _targetFuel = targetFuel;
 
+        public bool HasTarget => target.Length > 0;
+
         public IDisposable ApplyTargetWork(
             string declaration,
             Func<long> getWorkLimit,
@@ -1133,7 +1135,10 @@ public static class CheckExport
                     // The vector scanner can enter bulk records directly without
                     // building a queue of decoded copies. Keep parallel decoding
                     // where we need the general reader or the scalar scanner.
+                    // The opt-in Arena latency run spends more CPU to overlap
+                    // decoding with ordered insertion on a cold process.
                     DecodeAhead = jobs > 1 && (internLoaded || resourceBudget is not null
+                        || (arena && Environment.GetEnvironmentVariable("DIESIS_ARENA_LATENCY") == "1")
                         || !System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated),
                     DecodeWorkers = jobs > 1 ? Math.Max(1, jobs - 1) : 1,
                     InternLoadedNodes = internLoaded,
@@ -1205,7 +1210,7 @@ public static class CheckExport
         // terms (TypeChecker.RunTerms). It chooses what is remembered and no answer.
         int defaultTerms = DefaultRunTerms;
 #if DIESIS_V5
-        if (useValueChecker) defaultTerms *= 4;
+        if (useValueChecker) defaultTerms *= 7;
 #endif
         tc.RunTerms = defaultTerms;
         if (limits.RunTerms is long runValue)
@@ -1461,10 +1466,15 @@ public static class CheckExport
             }
         }
 
+        bool hasTargetHooks = traced.Length > 0
+            || sharingProbe.Target.Length > 0
+            || stopper.HasTarget;
+
         foreach (ExportedDeclaration decl in file.Declarations)
         {
             long declStartMs = sw.ElapsedMilliseconds;
-            string declarationName = file.Names.Format(decl.Name);
+            string? declarationName = hasTargetHooks ? file.Names.Format(decl.Name) : null;
+            string DeclName() => declarationName ??= file.Names.Format(decl.Name);
             declarationIndex = processed;
             processed++;
             bool everythingBeforeWasChecked = budget == 0;
@@ -1472,18 +1482,22 @@ public static class CheckExport
             long sharingTraverseStart = Subst.TraverseSteps;
             long sharingRevisitedStart = Subst.RevisitedSteps;
             long fuelStart = tc.FuelBurned;
-            bool measuringTargetSharing = sharingProbe.BeginTarget(declarationName);
+            bool measuringTargetSharing = sharingProbe.Target.Length > 0 && sharingProbe.BeginTarget(declarationName!);
             bool previousRollback = tc.RollbackScratchPerDeclaration;
-            if (MatchesTarget(traced, declarationName))
+            if (traced.Length > 0 && MatchesTarget(traced, declarationName!))
                 tc.RollbackScratchPerDeclaration = false;
-            using IDisposable targetWork = stopper.ApplyTargetWork(
-                declarationName,
-                () => tc.MaxTraverseStepsPerDeclaration,
-                value => tc.MaxTraverseStepsPerDeclaration = value);
-            using IDisposable targetFuel = stopper.ApplyTargetFuel(
-                declarationName,
-                () => tc.FuelPerDeclaration,
-                value => tc.FuelPerDeclaration = value);
+            using IDisposable? targetWork = stopper.HasTarget
+                ? stopper.ApplyTargetWork(
+                    declarationName!,
+                    () => tc.MaxTraverseStepsPerDeclaration,
+                    value => tc.MaxTraverseStepsPerDeclaration = value)
+                : null;
+            using IDisposable? targetFuel = stopper.HasTarget
+                ? stopper.ApplyTargetFuel(
+                    declarationName!,
+                    () => tc.FuelPerDeclaration,
+                    value => tc.FuelPerDeclaration = value)
+                : null;
 
             if (seen > 0 && seen % HeartbeatEvery == 0 && !onThreads)
             {
@@ -1503,7 +1517,7 @@ public static class CheckExport
 
             try
             {
-                BeforeDeclarationForTesting?.Invoke(declarationName);
+                BeforeDeclarationForTesting?.Invoke(DeclName());
 
                 // A declaration the manifest vouches for is admitted without its check; every
                 // other one goes to the kernel below.
@@ -1737,46 +1751,49 @@ public static class CheckExport
             {
                 budget++;
                 declarationVerdict = DeclarationVerdict.Budgeted;
+                string nameText = DeclName();
 
                 // Named, not just counted. A declined declaration is no verdict, which is
                 // different from a rejection, and an outcome nobody can attribute to a
                 // declaration is not one anyone can act on. These also do not enter the
                 // environment, so they head their own cascades.
                 firstProblems.ReportBudget(
-                    declarationName,
+                    nameText,
                     ex.Message,
                     seen + 1,
                     file.Declarations.Count);
-                budgetNames.Add(declarationName);
+                budgetNames.Add(nameText);
             }
             catch (InductiveException ex)
             {
                 failed++;
                 if (everythingBeforeWasChecked) rejected++;
                 declarationVerdict = DeclarationVerdict.Failed;
+                string nameText = DeclName();
                 firstProblems.ReportFailure(
-                    declarationName,
+                    nameText,
                     ex.Message,
                     seen + 1,
                     file.Declarations.Count);
-                Categorize(declarationName, ex.Message);
+                Categorize(nameText, ex.Message);
                 if (failures.Count < reportTop)
-                    failures.Add((declarationName, Truncate(ex.Message) + "  <- " + TopFrame(ex)));
+                    failures.Add((nameText, Truncate(ex.Message) + "  <- " + TopFrame(ex)));
             }
             catch (TypeCheckException ex)
             {
                 failed++;
                 if (everythingBeforeWasChecked) rejected++;
                 declarationVerdict = DeclarationVerdict.Failed;
+                string nameText = DeclName();
                 firstProblems.ReportFailure(
-                    declarationName,
+                    nameText,
                     ex.Message,
                     seen + 1,
                     file.Declarations.Count);
 
                 // When a named declaration is being traced, print the two types that failed
                 // to match. The message alone never says enough to act on.
-                if (MatchesTarget(traced, declarationName))
+                if (traced.Length > 0 && MatchesTarget(traced, nameText))
                 {
                     var pp = new Printer(file.Exprs, file.Names);
                     Console.WriteLine($"TRACE {traced}: {ex.Message}");
@@ -1804,9 +1821,9 @@ public static class CheckExport
                     Console.WriteLine();
                 }
 
-                Categorize(declarationName, ex.Message);
+                Categorize(nameText, ex.Message);
                 if (failures.Count < reportTop)
-                    failures.Add((declarationName, Truncate(ex.Message) + "  <- " + TopFrame(ex)));
+                    failures.Add((nameText, Truncate(ex.Message) + "  <- " + TopFrame(ex)));
             }
             catch (Exception ex) when (ex is not (ResourceLimitException or OutOfMemoryException))
             {
@@ -1814,7 +1831,7 @@ public static class CheckExport
                 // else — an index out of range, a null reference, a broken invariant — says
                 // the checker is wrong, and counting it as a rejection would let a bug in the
                 // checker pass for a verdict on the file.
-                throw new CheckerFaultException(declarationName, seen + 1, file.Declarations.Count, ex);
+                throw new CheckerFaultException(DeclName(), seen + 1, file.Declarations.Count, ex);
             }
 
             tc.RollbackScratchPerDeclaration = previousRollback;
@@ -1841,19 +1858,20 @@ public static class CheckExport
                 slowDeclarations.Report(
                     declMs,
                     tc.TraverseStepsThisDeclaration,
-                    declarationName,
+                    DeclName(),
                     seen + 1,
                     file.Declarations.Count);
             }
 
-            sharingProbe.CompleteTarget(
-                declarationName,
-                measuringTargetSharing,
-                Subst.TraverseSteps - sharingTraverseStart,
-                Subst.RevisitedSteps - sharingRevisitedStart);
+            if (measuringTargetSharing)
+                sharingProbe.CompleteTarget(
+                    declarationName!,
+                    measuringTargetSharing,
+                    Subst.TraverseSteps - sharingTraverseStart,
+                    Subst.RevisitedSteps - sharingRevisitedStart);
 
-            if (stopper.TryStop(
-                declarationName,
+            if (stopper.HasTarget && stopper.TryStop(
+                declarationName!,
                 declarationVerdict,
                 seen + 1,
                 file.Declarations.Count,
@@ -1864,7 +1882,7 @@ public static class CheckExport
 
             // Nothing after the traced declaration can inform it, and at library scale the
             // rest is the difference between a ten-second loop and a thirteen-minute one.
-            if (MatchesTarget(traced, declarationName)) break;
+            if (traced.Length > 0 && MatchesTarget(traced, declarationName!)) break;
 
             if (++seen >= limit) break;
         }

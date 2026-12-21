@@ -1,7 +1,8 @@
 # Diesis kernel experiment log
 
-See [cumulative progress since the Arena submission](submission-progress.md)
-for direct comparisons against `79909545`. The trial percentages below
+See [cumulative progress](submission-progress.md) for direct comparisons
+against Diesis 1.1.0 from Round 17 and `79909545` for earlier rounds.
+The trial percentages below
 use different controls and cannot be added.
 
 ## 19 December 2026 · baseline 1eb4000
@@ -4278,3 +4279,2752 @@ inlining. The combined version includes those two, 107, 108, the
 smaller part of 110 and the parent experiments. All other trials
 remain in the ledger or the notes above. See the [direct comparison
 with the submission](submission-progress.md).
+
+## Round 15 · V5 at 77386c2
+
+Eight Sonnet entrants ran 173 [paired native screens](experiment-log.csv).
+Four were calibrations. The 21 excluded runs cover interrupted comparison
+state, skipped recursor checking, reduced stack checks and incomplete
+reader validation. The remaining 148 include diagnostic instrumentation.
+Five additional diagnostics failed to build (113 diag10, 118 diag1,
+diag10 and diag19, 119 diag8). The key dump from 116, counters from 117
+and two auxiliary files from 119 were not paired runs.
+
+I rebuilt the finalists against the pinned Round 14 source. The
+[72 guest counts](round-15.csv) use Cachegrind on the second check
+with one worker and tiering off. Negative changes mean fewer instructions.
+The mean gives equal weight to the two 4.36 prefixes and the arithmetic
+sample. The 4.38 25k holdout is separate. All runs matched the control's
+declaration counts on both passes. Rows marked † are diagnostic only.
+The original combination's patch changed after the build. All 61
+production files matched across the two build archives and the retained
+source. Both final builds used the same verified patch.
+
+| Search or combination | 10k | 25k | Arithmetic | Mean | 4.38 holdout |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 113 · compare binder bodies † | +0.217% | +0.207% | −0.159% | +0.088% | +0.565% |
+| 114 · wrapper domains and stack check | −0.230% | −0.385% | −0.351% | −0.322% | −0.329% |
+| 115 · sparse clearing | −0.482% | −0.022% | −0.406% | −0.303% | −0.015% |
+| 116 · cache reduction intermediates | +0.001% | −0.147% | −0.253% | −0.133% | −0.044% |
+| 117 · generation tags | +0.221% | +0.220% | +0.230% | +0.224% | +0.180% |
+| 118 · inductive parameters and binders | −0.055% | −0.034% | −0.035% | −0.041% | −0.040% |
+| 119 · cold paths and stack check, repaired | −0.774% | −0.773% | −0.862% | −0.803% | −0.734% |
+| 120 · original reader † | −5.116% | −4.305% | −4.522% | −4.648% | −4.263% |
+| 120 · complete prefix check | −5.129% | −4.313% | −4.538% | −4.660% | −4.270% |
+| Parent · universe levels | −1.946% | −1.329% | −1.720% | −1.665% | −2.675% |
+| Parent · revisit search 45 | +0.833% | +0.795% | +0.885% | +0.838% | +1.575% |
+| Parent · first reader extension † | −4.684% | −3.771% | −4.114% | −4.190% | −3.718% |
+| Combined with original reader † | −7.744% | −6.419% | −7.269% | −7.144% | −7.508% |
+| Add constant runs and flat names † | −8.188% | −6.778% | −7.677% | −7.548% | −7.822% |
+| Share level comparison rules † | −7.978% | −6.634% | −7.480% | −7.364% | −7.532% |
+| Add identity guard and regression tests † | −7.965% | −6.647% | −7.487% | −7.366% | −7.517% |
+| Final with complete prefix check | −7.948% | −6.653% | −7.484% | −7.362% | −7.525% |
+
+### What carried over
+
+* **120 won the round.** The reader consumes consecutive applications
+  and binders, checking the next index against its decimal digits.
+  It falls back for other layouts, wide indices and resource limits.
+  An original comparison skipped bytes 16 and 17 of the forall prefix.
+  All 465 published exports passed even with that error. Changing one
+  byte at a time exposed it on all four V5 profiles. Comparing the
+  complete prefix retained the gain. The final reader also takes runs
+  of constants with up to two levels and reads numeric name components.
+  An earlier extension was slower than 120 on all four inputs.
+* **Parent universe trial.** Dense level ids index normal forms directly.
+  Fork-local normalization of parent levels stays private. Small maxima
+  use stack storage with a growing fallback. The first prototype duplicated
+  the level comparison algorithm. Sharing those rules cost about 0.18
+  percentage points on the old samples. Tests cover growth, overlap
+  after reuse, invalid ids and maxima of widths 15 through 18.
+* **114 and 119 overlap.** Both inlined the stack watermark test. Keep
+  that once, with the original runtime checks and tests. The combined
+  checker delays error formatting and moves literal handling out of the
+  leaf evaluator. It recognizes a transparent definition returning a
+  bound argument only after checking visibility, definition identity,
+  universe arity and saturation. Failed matches still use conversion.
+* **116 and 118.** Keep up to three intermediate weak heads under the
+  existing successful-read guard. In inductive admission, skip reduction
+  of explicit sorts and function types and reuse identical parameter
+  domains opened under the same locals. The recursor check remains intact.
+
+### What to avoid repeating
+
+* Search 113 reduced 25k fuel by 30,981 but used more instructions there
+  and on the holdout. Its final trial also lost the guarantee of restoring
+  absent-read state on exceptional exit.
+* Sparse clearing in 115 looked favorable until removing the contributions
+  of libc copy and fill routines from both counts. The rest increased by
+  0.23–0.29% on every sample. This sensitivity check matters because
+  Cachegrind charges repeated string operations per iteration. The final
+  build still saved 8.07%, 6.70%, 7.58% and 7.55% under that adjustment.
+  Generation tags in 117 cost instructions even before the adjustment.
+* The revisit of search 45 restricted beta memoization to the intended
+  arity. Its extra lookups cost more on all four samples.
+* Reducing stack probe frequency in 119 also changed a test for deep
+  recursion. The repaired experiment kept the original test and probe
+  frequency. The final build contains no relaxed stack limit.
+
+### Round 15 result
+
+At `be81747` the default build passed 2,201 tests and V5 passed 2,506
+on each of 4.36.0, 4.37.0, 4.37.1 and 4.38.0-rc1. The [Arena
+replay](arena-438/verdicts.tsv) matched all input hashes, exit statuses,
+verdicts and declaration counts across 258 required accepts, 196
+required rejections and 11 flexible cases. Full Mathlib accepted with
+812,809 checked, four assumed, zero failed and zero budget declines.
+See [cumulative progress](submission-progress.md) for the direct
+comparison against the original submission.
+
+## Round 16 · V5 at 88bdf06
+
+Eight Sonnet entrants and the parent tested changes on the Round 15
+checker. The [native log](experiment-log.csv) adds 40 paired screens,
+including diagnostic builds. Search 127's first two trials mishandled
+a capture at position zero and are marked invalid. Every finalist passed
+the 4.36.0 and 4.38.0-rc1 V5 suites before independent measurement.
+
+The [raw counts](round-16.csv) use one worker, tiering off and a warm
+second check. Changes below are percentages of guest instructions.
+Lower is better. The mean covers the first three samples, with 4.38
+as a separate check. Fuel stayed identical in the final combination.
+
+| Trial | 10k | 25k | Arithmetic | Mean | 4.38 25k |
+|---|---:|---:|---:|---:|---:|
+| s121 | -0.054% | +0.197% | -0.072% | +0.024% | -0.004% |
+| s122 | +0.050% | +0.072% | +0.057% | +0.060% | -0.050% |
+| s123 | +0.034% | -0.016% | -0.062% | -0.015% | +0.265% |
+| s124 | +0.122% | +0.039% | +0.192% | +0.118% | +0.321% |
+| s125 | -0.224% | -0.227% | -0.283% | -0.245% | -0.152% |
+| s126 | +0.150% | -0.003% | +0.131% | +0.093% | +0.061% |
+| s127 | +0.215% | +0.271% | +0.251% | +0.245% | +0.246% |
+| s128 | +0.341% | +0.446% | +0.318% | +0.368% | +0.405% |
+| lists | -0.190% | -0.090% | -0.146% | -0.142% | -0.327% |
+| shorthash | -0.066% | -0.040% | -0.068% | -0.058% | -0.043% |
+| bulklist | -0.247% | -0.134% | -0.196% | -0.192% | -0.168% |
+| parent | -0.467% | -0.251% | -0.361% | -0.359% | -0.535% |
+| mixa | -0.689% | -0.480% | -0.644% | -0.604% | -0.672% |
+| digits | -0.582% | -0.463% | -0.502% | -0.516% | -0.465% |
+| mixb | -1.224% | -0.937% | -1.133% | -1.098% | -1.134% |
+
+### What carried over
+
+* Search 125 won among complete entries. Keep two arguments in locals,
+  three constant-headed arguments in a small inline array, and move
+  reverse evaluation misses out of the probe. Preserve the order of
+  argument evaluation, beta charges, collision handling and spine keys.
+* Search 128 staged batches of reader records. The complete change lost
+  on every input. Extracting just its SSSE3 digit conversion won on all
+  four. It groups validated digits into pairs and then groups of four,
+  with the existing scalar implementation for other CPUs. The final
+  version uses a zeroed vector and tests all eight digit widths.
+* The parent combined direct universe list access, short-list hashes
+  and a bulk-load cache. A hit requires the same arity and level ids.
+  Rollback clears entries when a list is withdrawn. The combined version
+  also passes the known constant node through linking. Trial mixa joins
+  this with 125. Trial mixb adds the digit conversion.
+
+### What did not carry over
+
+* Search 121 saved 17,545 units of conversion fuel on 4.38 but almost
+  no instructions. Search 122's recursive domain matching lost on all
+  three 4.36 samples. Its earlier sort shortcut increased fuel by 4.3%.
+* Search 123 reduced register pressure on first-slot interner hits.
+  Its 0.015% mean gain came with a 0.265% loss on 4.38. Tests caught
+  skipping the first candidate when the inline comparison was incomplete.
+* Search 124 selected projection fields during full reduction. It cost
+  more instructions on every sample. Search 126's telescope reuse was
+  neutral on 25k and slower elsewhere. Pairing capture reads in 127
+  regressed on every sample even after correcting position zero.
+* The 124 projection build first missed a caller. The 128 reader tests
+  first failed compilation on two casts. Both were repaired before
+  measurement. Diagnostic dumps and compiler listings were excluded
+  from the paired log.
+
+At `43e22d4` all four profiles passed 2,508 V5 and 2,201 default
+tests each. The 40 reader tests also passed on 4.36.0 with hardware
+intrinsics disabled. All 465 Arena inputs matched their hashes, exits,
+verdicts and declaration counts. The change is local to the performance
+branch. See [cumulative progress](submission-progress.md).
+
+## Round 17 · V5 at 26efea1
+
+Four Opus entries (129–132), four Neon entries (133–136) and the
+parent competed on the same checker. The [native log](experiment-log.csv)
+adds 37 paired screens. The [instruction log](round-17.csv) records 28
+builds including the control, the splits and the integrated build.
+Cachegrind measured the second check with one worker and tiering off.
+Negative changes mean fewer instructions. The mean gives the first
+three samples equal weight. The last column is the separate 4.38 sample.
+
+| Trial | 10k | 25k | Arithmetic | Mean | 4.38 25k |
+|---|---:|---:|---:|---:|---:|
+| base | +0.000% | +0.000% | +0.000% | +0.000% | +0.000% |
+| s130 | -0.052% | -0.089% | -0.094% | -0.078% | -0.053% |
+| s131 | -0.100% | -0.160% | -0.149% | -0.136% | -0.170% |
+| node | -0.095% | -0.091% | -0.108% | -0.098% | -0.103% |
+| tail | +0.042% | +0.008% | +0.047% | +0.032% | +0.001% |
+| s132 | -0.028% | -0.169% | -0.260% | -0.153% | -0.048% |
+| levelcheck | -0.097% | -0.060% | -0.079% | -0.079% | -0.111% |
+| leveltree | -0.167% | -0.096% | -0.139% | -0.134% | -0.206% |
+| reduct | +0.023% | +0.017% | -0.006% | +0.011% | +0.027% |
+| exact | +0.233% | -0.098% | +0.202% | +0.112% | +0.554% |
+| narrow | +0.006% | +0.009% | +0.006% | +0.007% | +0.017% |
+| pos | -0.002% | +0.000% | -0.011% | -0.004% | -0.010% |
+| joint | -0.429% | -0.535% | -0.680% | -0.548% | -0.498% |
+| guarded | -0.404% | -0.520% | -0.683% | -0.536% | -0.477% |
+| shared | -0.299% | -0.385% | -0.525% | -0.403% | -0.409% |
+| s133 | -1.393% | -1.725% | -1.585% | -1.568% | -1.336% |
+| s134 | -2.392% | -2.312% | -2.262% | -2.322% | -1.631% |
+| s135 | +1.628% | +0.081% | +0.967% | +0.892% | +0.056% |
+| arena135 | +2.295% | +0.654% | +1.591% | +1.513% | +0.657% |
+| frames135 | +0.965% | +0.969% | +1.017% | +0.984% | +1.016% |
+| burn135 | +1.609% | +1.736% | +1.692% | +1.679% | +2.026% |
+| s136 | -2.897% | -2.378% | -2.589% | -2.621% | -2.404% |
+| bulk136 | -0.534% | -0.468% | -0.507% | -0.503% | -0.475% |
+| app136 | -0.788% | -0.637% | -0.708% | -0.711% | -0.682% |
+| mix | -3.176% | -2.762% | -3.122% | -3.020% | -2.812% |
+| fast | -4.557% | -4.288% | -4.649% | -4.498% | -4.271% |
+| plus | -6.863% | -6.542% | -6.908% | -6.771% | -5.934% |
+| keptb | -8.253% | -6.391% | -7.442% | -7.362% | -5.513% |
+
+### What worked together
+
+* Neon 136 won on both the mean and 4.38. Packing support masks in
+  bulk saved 0.50% on the mean. Adding paired application digits brought
+  that to 0.71%. The complete reader, including paired and triple digit
+  conversion and a shared cursor for runs of records, saved 2.62%.
+  All four fuel counts stayed fixed.
+* Neon 134 generated recursors for single inductive families using bound
+  variables directly. Open locals remain necessary for hidden indices,
+  positivity checks and parameter conversion. The final version uses
+  one structural walk and preserves the public direct comparison path.
+  Cache hits on a rule prefix require the same recursor, arena epoch
+  and pair of domain ids. The derived rule still determines reduction.
+* Neon 133 specialized evaluation, including short beta bodies, stack
+  checks and capture reads. We kept the gains despite 118 more units
+  of fuel on 4.38. The combination omits recursive prefix hints to avoid
+  adding recursion on long spines.
+* Opus 132 led that group on the mean. It memoized intermediate weak
+  head reductions. The integration restores the scratch position even
+  on interruption. Opus 131 led that group on 4.38. Extending the last
+  spine alone lost, but it helped with the memo beside each value.
+  Opus 130 reused demanded application spines while retaining argument
+  checks. Its 25k fuel rose by 148.
+* The parent combined universe kind, flag and payload reads in
+  `leveltree`. Trial `joint` added 130–132. Trial `guarded` added
+  restricted unfolding reuse. Trial `shared` also consolidated closed
+  checks, restored chain state on exceptions and specialized the lookup
+  of successful comparisons. Trial `mix` added the reader, `fast` the
+  evaluator, `plus` the original recursor changes and `keptb` the
+  corrected recursor implementation. The reader, evaluator and recursor
+  changes each helped on top of the previous build.
+
+### Safety failures and losses
+
+* Opus 129 withdrew the transitive conversion cache. The lambda
+  counterexample in `Shared_lambda_arguments_do_not_chain_nontransitive_conversions`
+  was wrongly accepted on both V5 profiles and again in the independent
+  reproduction. The three affected native trials are marked invalid.
+  A passing replay of one archived rejection did not expose this bug.
+* The replacement reuses only identical results of two actual one-step
+  unfolds of visible definitions with matching heads and argument counts,
+  after checking universe arity. It never composes arbitrary successful
+  comparisons. The first test passed on the unchanged control because
+  both values already had the same weak head result. A lower alias
+  isolated the intended path. The control then exceeded its budget and
+  the repaired build passed. This helps that case despite a small cost
+  on the samples. Quadrupling exact cache slots also cost instructions.
+* Four new tests for 134 reproduced two overflow and two allocation
+  errors when a malformed declaration claimed huge binder counts.
+  The final build grows storage as it encounters binders, checks index
+  arithmetic and rejects malformed telescopes. It uses a real binder
+  to preserve the open context for rule comparisons.
+* Neon 135 lost on all four samples. Separating arena access, exception
+  frames and budget changes produced three larger losses. The native
+  timings alone would have been misleading.
+* Incomplete trials included 129's first diagnostic, 133's leaneval
+  and eval5, 134's first diagnostic and bvar1, and 135's t2_eh_struct.
+  The first integration script for the binder fix matched two lift
+  sites and stopped before building. These have no paired scores.
+  Initial fixtures needed corrections for 133–136, including a universe
+  name, open context, checker construction and a self-referencing name.
+  Six layout assertions in 131 now check the exact linear pool size.
+  A deliberate erased-argument fault in 130 failed 107 tests and a
+  nested scratch overwrite in 132 failed the recursor chain test.
+
+### Verification
+
+At `e8de3fb`, each of the four profiles passed 2,562 V5 and 2,229
+default tests. Two more runs of 126 focused tests passed with hardware
+intrinsics disabled and with AVX2 disabled. All 465 pinned Arena inputs
+matched hashes, exits, verdicts and counts. There were 258 required
+acceptances, 196 required rejections and 11 either cases (4 accepted,
+7 rejected). Full Mathlib checked 812,809, assumed 4 and failed 0.
+The archived `proj-of-subst-prop` case outside that set was rejected at
+one and eight workers. Only XML comment placement changed after testing.
+
+The [release comparison](submission-progress.md) uses a separate matched
+run of the control on the same cores as Diesis 1.1.0 and the final build.
+The samples establish a local instruction reduction. Full Mathlib hardware
+counters were unavailable.
+
+## Round 18 · V5 at a70dec9
+
+Eight Neon entrants (137–144) and the parent tested changes against the
+Round 17 checker. The [native log](experiment-log.csv) adds 137 complete
+paired measurements. The [instruction log](round-18.csv) covers 28 builds
+including the control, extracted components and combined build. Cachegrind
+3.26.0 counted the second pass with one worker and tiering disabled.
+The mean weights the three 4.36 samples equally. Negative changes mean
+fewer guest instructions. Each entrant passed both V5 suites on 4.36.0
+and 4.38.0-rc1 before screening concluded.
+
+| Entry | Final design | Tests per profile | 4.36 mean | 4.38 25k |
+| --- | --- | ---: | ---: | ---: |
+| 137 | Fused cases and projections | 2,568 | Failed arithmetic | Excluded |
+| 138 | Compiled telescopes and checked prefixes | 2,581 | −3.235% | −2.688% |
+| 139 | Split interning tables | 2,575 | +0.707% | +0.240% |
+| 140 | Fused weak head reduction | 2,569 | +0.196% | +1.725% |
+| 141 | Compiled open terms | 2,574 | +1.216% | +2.353% |
+| 142 | Declaration checks | 2,583 | Skipped checks | Excluded |
+| 143 | Two tiers of closure caching | 2,569 | +2.156% | +1.482% |
+| 144 | Bulk reader and domain tags | 2,593 | −1.462% | −2.123% |
+| Combined | Guarded integration at `ebf3e8e` | 2,641 | **−9.054%** | **−6.827%** |
+
+### What combined well
+
+* **138** compiled the sequence of dependent function binders in a
+  constant's type. Common domains can be compared directly with supplied
+  arguments. Every argument still goes through inference, including
+  arguments whose values are erased. Reusing a checked prefix requires
+  the right session generation, visibility, universe parameters and
+  materialized arguments for the caller's demand. The standalone build
+  passed all 465 pinned replays.
+* **144** stored UTF-8 names in slabs and decoded batches of export
+  records. It also passed 465 replays alone. The combined patch uses
+  138's binder representation where they overlap and disables speculative
+  preallocation under resource budgets.
+* **139** improved native timings with several tables. The final version
+  matched `q139t11`, which cost instructions on every sample. The lighter
+  `q139t6` reduced the mean by 0.270% and 4.38 by 0.165%. A sparse reset
+  helped separately. The isolated three-argument path had mixed results,
+  as did the larger `q139t7`. The parent also checked the lengths of
+  universe substitution spans once and inspected each level once in
+  `instlevel`. It beat the simpler `instshort` on all four samples.
+* **142** omitted universe and recursor checks. Restoring those checks
+  and dropping the direct comparison changes gave `guard142`. Isolating
+  inductive and syntax changes in `ind142` gave mixed results. Combining
+  the guarded version with 144 in `checkpair` saved 3.147% and 4.002%.
+  Adding lightweight 139, sparse resets and level changes in `triple18`
+  saved 3.523% and 4.188% and passed all replays.
+* The parent compared a single pass over matching binders (`simplepi`)
+  and the declaration portion alone (`justvc`). The final `prefix18`
+  shares checked domains only under unrestricted visibility in the same
+  session with matching environments and universe parameters. Limited
+  checks retain the original traversal. Together with the built-in mask,
+  138, the narrowed reader, 139 and level changes, `fuse18` saved 6.609%
+  and 6.519%. Adding the repaired 137 produced `mix18`. Only this last
+  build enters the [cumulative record](submission-progress.md).
+
+### Why the original 137 failed
+
+The arithmetic sample rejected 77 declarations, starting with argument
+four of `Function.Embedding.min_injective`. Splitting the patch into
+`case137`, `conv137` and `tree137` localized the error. Disabling projection
+or chaining fixed it. Disabling recursive projections, the cases shortcut
+or delta memo writes did not. Restricting chaining to full reduction also
+failed. A nested reduction could evict the direct-mapped projection slot
+before the caller read the number of consumed arguments. Saving that
+number first fixed the arithmetic case. The new test
+`Recursive_field_reduction_can_replace_the_projection_cache_entry`
+failed on the original and passed after the repair.
+
+The repaired `fix137` still failed one of 465 replays. It forced the
+divergent major premise of `092_andMajorNoWhnf` even though a constant
+minor could return immediately. The control took 370 steps. A bounded
+reproduction exhausted 100,000 steps and the original stuck run was
+stopped. The guarded reducer defers this case to ordinary reduction,
+checks stack availability on nested trees and retains the existing
+level tests. The guard and cases probes took 367 steps, the core probe
+and combined build 366. Separate conversion, projection and nonrecursor
+probes are recorded as `safeconv137`, `proj137` and `core137`. The
+projection change alone cost 0.513% on 4.38.
+
+### Other losses and incomplete runs
+
+The last native screen for 140 saved 8.7% CPU time on arithmetic but
+increased the instruction mean. The capture-only variant of 141 also
+lost, and the smaller allocation footprint of 143 did not pay for the
+extra lookups. These are separate metrics. The native log flags 27
+trials as invalid for ranking, covering 137's unsafe slot reads, 140's
+early variants before the stack, overlay and reduction-order guards,
+and 142's missing checks. In the instruction log `s142` and `fix137`
+are invalid. The original 137 lacks a valid four-sample score.
+
+The following 26 records lacked a complete control and trial pair.
+Three were standalone statistics from 139. The others include build
+failures and diagnostic output that could not be validated.
+
+| Entry | Unpaired records |
+| --- | --- |
+| 137 | diag1, diag4 |
+| 138 | diag1, expval1 |
+| 139 | diag1_stats, diag2_stats, diag3_stats, t2_env |
+| 140 | t2_diag, t2_ruleshape, t3_whnf_fusion, t7_apply_rules, t7_apply_rules2, t8_cases_and_unify |
+| 141 | diag1 |
+| 142 | ind1b, polish6, prefix3 |
+| 143 | combo2, combo6, combo7b, diag3, evalcache2, evalcache3 |
+| 144 | contig2, run1 |
+
+An initial parent extraction placed a method inside another method
+(`app139`, CS0106). The corrected extraction ran as `app3reg139`.
+New fixtures needed corrections to universe names in 137, API use and
+type levels in 138, binder shifts in 140, and declaration kinds and
+overloads in 144. Results above use the corrected suites.
+
+### Verification at ebf3e8e
+
+All four profiles (4.36.0, 4.37.0, 4.37.1 and 4.38.0-rc1) passed
+2,641 V5 and 2,288 default tests each. Two focused runs passed 529
+tests each with hardware intrinsics disabled and AVX2 disabled
+respectively. The 465 pinned Arena inputs matched hashes, exit codes,
+verdicts and counts, with 258 required accepts, 196 required rejects and
+11 either cases (4 accepted and 7 rejected). Full Mathlib checked
+812,809, assumed 4 and failed 0. The measured source and tested source
+matched the committed files byte for byte. Full Mathlib retired
+instructions remain unmeasured.
+
+## Round 19 · V5 at e119232
+
+Eight entries supplied 138 new [paired native screens](experiment-log.csv).
+The [instruction ledger](round-19.csv) records four measurements per
+build against fresh controls. As before, a negative change means fewer
+instructions. Use the mean of the 4.36 percentages and keep 4.38
+separate. Entry 147 led the eligible individual builds on both columns.
+The 100k runs in [release progress](submission-progress.md) are additional
+checks on the combined kernel.
+
+| Entry | 4.36 mean | 4.38 25k | Decision |
+| --- | ---: | ---: | --- |
+| 145 | −2.295% | −1.919% | Compile recurring binder domains and return terms |
+| 146 | Excluded | Excluded | Wrong verdict on Navier–Stokes–Euler |
+| 147 | −4.888% | −2.020% | Compile recursive cases and combine projection and weak-head steps |
+| 148 | −1.308% | −0.524% | Isolate interning and lazy tables from conflicting inference changes |
+| 149 | −0.475% | −0.237% | Return a graph value already available after verification |
+| 150 | −0.512% | −0.307% | Carry the expected type through consecutive proof binders |
+| 151 | −0.394% | +0.782% | Recover two buffers for local environments and the variable-first check |
+| 152 | −2.605% | −1.663% | Exclude unchecked reader accesses and changes to public binder metadata |
+
+### Which ideas combined
+
+The first eight combinations recovered work from previous rounds.
+The complete `pooleight` combination saved 0.982% on the 4.36 mean,
+1.583% on 4.38 at 25k and 1.340% at 100k. They include the following
+changes.
+
+- Validate a repeated universe list once per declaration scope, preserving
+  the constant-specific arity check. Record whether a level is always
+  positive when interning it. For `imax` only the right operand can
+  establish this property. This avoids walking a shared graph again.
+- Index reverse evaluations by expression while checking the full key,
+  widen the link and prefix tables and clear only the occupied telescope
+  buckets when sparse. Widening all syntax tables together regressed.
+  Stamping the application table before widening it avoided repeated
+  bulk clears. Cachegrind can overstate the hardware cost of such clears.
+- Compare four to eight interned words with two overlapping 128-bit
+  loads. Check every lane, including the tail. Factor the cases lookup
+  out of the larger fallback and reuse the resolved function on a miss.
+
+The recovered portion of 151 took the combined reduction to 2.018%
+and 2.736%. With 145, `joint` saved 3.819% and 4.241%. The integration
+also guards stack use, restores scope after speculative checks, clears
+plan buffers and tracks the greatest referenced expression on rollback.
+The guarded build with 149 saved 3.793% and 4.255%. Adding 147 took
+that to 9.177% and 6.073%. A projection lookup copies the selected
+record before nested reduction can evict it. Scratch expressions never
+enter this cache. Adding the independent portion of 150 yielded
+`cursor147` at 9.291% and 6.163%. Its 4.38 fuel rose by 73,781
+despite the lower count. The 100k result was 5.748% below Round 18.
+
+### What the failed checks taught us
+
+The first integration of 146 mixed two index functions for the same
+classification cache. A new collision check exposed it after both suites
+had passed. Returning the actual slot fixed that error. The corrected
+build then rejected a valid argument in `Rat.instEncodable` at declaration
+30,042 of Navier–Stokes–Euler. The failure reproduced with the original
+entry and after removing its binder changes. The binder portion alone
+accepted that file but regressed on all four samples over `pair147`.
+Exclude `s146`, `join146b` and `fixed146`, including the latter's
+100k count. The native ledger excludes the identical production code in
+146's t9 and final3, the t10 fuel-accounting failure and the failed
+t5 indexer in 152.
+
+The original 151 broke the default configuration. The integration
+removed duplicate methods referring to V5 state. For 152, checked
+packing was mixed and outlining the bounds check lost on every input.
+Appending to the arena tail with public binder information intact cost
+0.543% and 0.619% on the two 25k samples. The raw entry and the
+`combined` screen are retained as measurements only.
+
+Mutation checks on the parent variants caught a missing universe scope
+check, an incorrect `imax` rule, a missing vector tail and stale syntax
+and family entries. The first stale-entry mutation failed to compile
+(CA1822). The repaired mutation failed both intended tests. An early
+merge of 146 also failed to compile. None of the mutations are candidates.
+
+The remaining 33 records lacked a complete native pair. Some were
+diagnostic counters or build failures.
+
+| Entry | Unpaired labels |
+| --- | --- |
+| 146 | diag2, diag7, diag8, t6_fused_lazy_and_spine, t6_fused_lazy_v2 |
+| 147 | diag1, s1_cases, s1_cases2, s1_cases3, s3_brecon, s3_brecon2, s4_whnf_dispatch, s8_open_irred, s8_open_irred2 |
+| 148 | t7_cap3_reuse |
+| 149 | t3_pack_split |
+| 150 | diag1, diag1_stats, diag2, diag2_stats, prof1, prof1_stats, prof2_stats, pureval1, pureval3, stack2 |
+| 151 | diag1_stats, diag2_stats, diag3_stats, envflat1, nondep1 |
+| 152 | t1_reader_arena, t2_contig_and_meta |
+
+### Verification at 776585d
+
+All four supported profiles passed 2,689 V5 and 2,328 default tests
+each. Lean 4.36.0 and 4.38.0-rc1 also passed both full V5 suites
+with hardware intrinsics disabled. All 465 pinned Arena inputs matched
+hashes, exit codes, verdicts and counts. Full Mathlib checked 812,809,
+assumed four and failed zero. The [Init experiment](arena-438/init-19.md)
+measures the opt-in cold-process configuration separately.
+
+
+### The late storage change
+
+Entry 148 overlapped the accepted inference, case and evaluation paths
+in 14 merge regions. Its storage operations could be measured separately.
+The extracted version allocates open caches on first write, specializes
+interning for two- and three-word keys, checks the tail before a shared
+prefix, and extends application spines directly for one or two arguments.
+Only known constant heads skip reading the head's openness. Every
+candidate hit still compares the full key.
+
+Against `cursor147`, the extracted `store148` used 0.034%, 0.009% and
+0.131% fewer guest instructions on the three 4.36 samples and 0.224%
+fewer on 4.38 at 25k. Fuel was unchanged on all four. The small
+differences on individual samples are sensitive to code layout.
+
+The 100k follow-up used 37,216,660,464 guest instructions, a
+0.123% reduction relative to `cursor147`.
+The combined code at `717f474` passed 2,697 V5 and 2,328 default
+tests on all four profiles. Both full V5 suites with hardware intrinsics
+disabled passed, as did both V5 suites with the latency switch available.
+Managed and NativeAOT latency replays each matched 465 inputs.
+The final Mathlib runs both checked 812,809 declarations, assumed
+four and recorded zero failures or budget stops. The managed run
+used 224,907,806 fuel and the latency run used 247,356,561. Neither
+is a full-export instruction count.
+
+## Unfold definitions on the application spine
+
+The useful place to remove a temporary lambda and its environment was
+the unfolding shared by argument checking and conversion. At this point
+the checker has resolved the declaration, checked visibility and level
+arity, and already holds the argument values in order. V5 evaluates
+the definition body on that slice. The existing evaluator constructs
+any result that must escape the call. The [design](design.md) describes
+partial calls, extra arguments and fallback.
+
+### What the alternatives cost
+
+Each entry is the percentage change in warm guest instructions from
+`148b8d4` on the same input. Negative values save instructions. Each
+process checked its input twice with one worker and tiering disabled.
+Cachegrind 3.26.0 measured the second pass. Both passes had to agree on
+the verdict, counts and fuel. Different builds could spend different
+fuel. The 4.36 columns share inputs with previous rounds.
+
+| Trial | Change | 4.36 10k | 4.36 25k | Arithmetic | 4.38 25k |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `reg` | Use registers for open applications, projections and function types in general lambda application | -0.292% | +0.050% | -0.277% | -1.153% |
+| `regfast` | Keep the existing fast paths before reg | -0.277% | +0.075% | -0.249% | -1.115% |
+| `nested` | Recurse into rigid children in compiled argument patterns | +0.002% | +0.001% | -0.001% | +0.017% |
+| `genapp` | Convert arguments of a matching rigid family before constructing the general domain | +0.067% | +0.084% | +0.050% | +0.138% |
+| `frame` | Match flat applications against an environment and reuse verified argument values | +0.001% | +0.010% | +0.001% | +0.013% |
+| `tail` | Limit frame matching to remaining arguments | +0.016% | +0.018% | +0.002% | +0.021% |
+| `ready` | Return a forced argument from a fresh verification | +0.031% | +0.014% | +0.030% | +0.004% |
+| `fuse` | Reuse consumed argument slots in local dependent applications with a shared evaluation epoch | +0.013% | +0.018% | +0.019% | +0.008% |
+| `once` | Use the argument directly when instantiating a function type with no captures | -0.016% | -0.012% | -0.011% | -0.004% |
+| `direct` | Unfold closed definition bodies on the supplied spine | -0.429% | -0.069% | -0.469% | -1.321% |
+| `fast` | Cache the universe substitution and split out variables and closed bodies | -0.468% | -0.108% | -0.511% | -1.398% |
+| `joined` | Combine fast with fuse | -0.460% | -0.087% | -0.491% | -1.400% |
+| `spine` | Use separate evaluation epochs for the local arguments in joined | -0.468% | -0.096% | -0.497% | -1.395% |
+| `simple` | Use the cached substitution and let the evaluator handle variables and closed bodies | -0.489% | -0.124% | -0.533% | -1.415% |
+| `delta` | Combine simple with once | -0.472% | -0.122% | -0.518% | -1.416% |
+
+Keep `simple`. It saves instructions on all four samples and keeps the
+ordinary closure cache for arbitrary lambdas. Search 38 showed how a
+rare cache hit there can prevent exponential work. The direct argument
+matchers cost enough extra checks to erase their savings. The small
+gain from `once` in isolation disappeared on all three 4.36 samples
+when combined with `simple`. On 4.38 that combination saved only
+another 68,583 instructions out of 6.84 billion. The 4.36 25k run of
+`simple` spent 147 more fuel while saving 7,105,073 instructions.
+
+The initial diagnostic combined `fast` and `frame`. At 100k it reduced
+value allocations from 9,697,978 to 9,588,735 and `BindCall` invocations
+from 361,219 to 20,072. The flat matcher succeeded 10,937 times. Those
+counts motivated checking how much the simpler version saved by itself.
+
+### What disappeared on Mathlib
+
+Two separate diagnostic builds counted entries to `AllocVal`, `MkLam`
+and `BindCall`. A nesting counter around `ConvertArgument` identified
+work inside argument checks, including recursive calls, counting each
+value once. These are counts of kernel operations. The runtime can
+store many values in one managed array.
+
+| Lean 4.38.0-rc1, one worker | Previous | Direct | Reduction |
+| --- | ---: | ---: | ---: |
+| 100k new values | 9,697,978 | 9,588,885 | 1.12% |
+| 100k new values inside argument conversion | 1,861,391 | 1,812,250 | 2.64% |
+| Full library new values | 98,628,026 | 97,376,989 | 1.27% |
+| Full library new values inside argument conversion | 21,768,190 | 21,245,516 | 2.40% |
+| Full library lambda constructor calls | 13,906,289 | 13,577,949 | 2.36% |
+| Full library calls to `BindCall` | 3,850,376 | 148,206 | 96.15% |
+
+Of 4,550,476 direct calls on the full export, 2,046,592 occurred
+during argument conversion. Removing nearly all calls to one frame
+builder removes only a small share of all construction. The remaining
+97.4 million values include both final results and intermediates.
+
+The uninstrumented build used **1.44% fewer guest instructions** on
+the [100k input](submission-progress.md#direct-unfolding-at-37981d8).
+The host lacks access to hardware counters. There is no new full-file
+retired instruction count or Arena result.
+
+### Full-file timing
+
+Each process checked the pinned Mathlib export on eight workers on
+CPUs 0–7 with the normal tiering settings. A is `148b8d4` and B is
+`37981d8`. Elapsed and CPU time include startup and reading. The second
+sequence reverses the order of the first. Other work ran on this host.
+
+| Run | Elapsed seconds | CPU seconds | Peak RSS GiB |
+| --- | ---: | ---: | ---: |
+| A1 | 50.28 | 208.94 | 5.41 |
+| B1 | 43.83 | 201.54 | 7.17 |
+| B2 | 47.15 | 213.05 | 5.34 |
+| A2 | 45.59 | 196.19 | 5.34 |
+| B3 | 42.48 | 183.32 | 6.45 |
+| A3 | 41.56 | 187.21 | 5.48 |
+| A4 | 42.81 | 189.93 | 5.43 |
+| B4 | 39.28 | 177.94 | 6.39 |
+
+Mean elapsed time fell from 45.06 to 43.19 seconds (4.16%) and CPU
+time from 195.57 to 193.96 seconds (0.82%). The ranges overlap, so
+the timings alone cannot establish a repeatable full-file speedup.
+Mean peak RSS rose from 5.41 to 6.34 GiB (17.06%). Three B runs
+exceeded 6 GiB. Both builds reported 11.4–11.5 GB of total managed
+allocations. The cause of the higher peaks remains open.
+
+### Regression checks
+
+The six new cases run under both kernels. They cover partial and
+surplus arguments, universe substitution, the 1, 32 and 33 binder
+cases and a dependent family whose indices are swapped. Reversing
+the consumed arguments in a separate V5 build failed three of the
+six. Dropping the universe substitution failed the level test.
+
+All four Lean profiles passed 2,709 V5 tests and 2,340 default tests
+each. The 4.36.0 and 4.38.0-rc1 V5 suites also passed with hardware
+intrinsics disabled. All 465 pinned Arena inputs matched the expected
+hashes, exit codes, verdicts and counts. Every full run checked 812,809
+declarations, assumed four and recorded zero failures or budget declines.
+
+## Where the 97 million values come from
+
+The full Lean 4.38.0-rc1 Mathlib export produced 97,376,989 interned
+values at `38486fd`. Each new node counts once, including scratch
+stores. Reusing an existing id adds nothing. These are cumulative
+constructions across the run, so the total says neither how many nodes
+were live at once nor how many were disposable.
+
+### Which values disappeared
+
+The V5 CLI at `f516add` keeps 917,504 values per worker between
+declarations, up from 524,288. With one worker this reduced the
+number of runs of declarations from 228 to 150. Fewer resets saved
+3,088,827 constructions (3.17%). Applications and constants account
+for 83% of the reduction.
+
+| Kind | Previous | Candidate | Saved |
+| --- | ---: | ---: | ---: |
+| `NeuApp` | 68,817,505 | 67,153,120 | 1,664,385 |
+| `NeuConst` | 8,571,977 | 7,666,753 | 905,224 |
+| `Lam` | 7,813,559 | 7,695,424 | 118,135 |
+| `Forall` | 3,353,016 | 3,266,863 | 86,153 |
+| `NeuProj` | 3,299,834 | 3,170,532 | 129,302 |
+| `NeuLocal` | 2,722,837 | 2,626,969 | 95,868 |
+| `ForallConst` | 1,858,350 | 1,810,335 | 48,015 |
+| `ForallLam` | 619,531 | 612,430 | 7,101 |
+| `Sort` | 257,115 | 227,074 | 30,041 |
+| `LitRef` | 32,253 | 30,830 | 1,423 |
+| `LitNatSmall` | 31,012 | 27,832 | 3,180 |
+| **Total** | **97,376,989** | **94,288,162** | **3,088,827** |
+
+### Where the applications originate
+
+The census attributes each application to the innermost active method
+among the 19 instrumented methods. These groups are disjoint. The first
+four account for 87% of all applications in the control.
+
+| Method | Previous | Candidate | Saved |
+| --- | ---: | ---: | ---: |
+| `EvalNeutral` | 34,097,821 | 33,231,749 | 866,072 |
+| `InferAppSpecialized` | 11,678,840 | 11,373,826 | 305,014 |
+| `ExecTelePlanCore` | 7,749,898 | 7,705,714 | 44,184 |
+| `EvalRev` | 6,291,327 | 6,035,130 | 256,197 |
+| `EvalTelescopeReturn` | 2,611,998 | 2,526,641 | 85,357 |
+| `ApplyMany` | 1,607,898 | 1,570,816 | 37,082 |
+| `UnfoldVisible` | 1,251,826 | 1,240,620 | 11,206 |
+| `EvalApp` | 1,021,136 | 1,000,511 | 20,625 |
+| `ConvertBinderMiss` | 887,427 | 875,963 | 11,464 |
+| Other scopes | 1,619,334 | 1,592,150 | 27,184 |
+
+The largest remaining group is evaluation of constant-headed applications
+in `EvalNeutral`. The compiled telescope interpreter changed little.
+Both are better targets for a representation change than additional
+one-sided comparisons during unfolding.
+
+### What consumes the applications
+
+The diagnostic recorded two events for each of the original 68,817,505
+application nodes. A node could appear in the argument slice of a new
+application, reach `IsDefEq`, do both, or do neither. The first event
+occurred for 41,586,122 nodes and the second for 28,681,490. Of those,
+20,138,138 did both. That leaves 18,688,031 with neither event.
+They can still serve as results, enter a closure, be looked up by id,
+or participate in reduction. The two counters cannot establish liveness.
+
+### Trials against the same build
+
+Warm guest instructions changed as follows. Each measurement used
+Cachegrind 3.26.0 on the second check with one worker and tiering
+disabled. Negative numbers indicate savings. All first and second
+passes agreed on counts, fuel and verdict within each build. Fuel
+could differ across builds.
+
+| Trial | Change | 4.36 10k | 4.36 25k | Arithmetic | 4.38 25k |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `peer` | Match the other side against a definition body before unfolding | +0.051% | +0.095% | +0.058% | +0.102% |
+| `rigid` | Extend compiled family argument conversion to constructors and axioms | -0.007% | -0.002% | -0.003% | -0.007% |
+| `pair` | Compare targets of matching projection wrappers | +0.005% | +0.023% | -0.006% | +0.049% |
+| `mask` | Compare only arguments in the exact support of the same definition body | +0.066% | +0.069% | +0.038% | +0.130% |
+| `field` | Select from a definition or cached constructor even without extra arguments | +0.032% | +0.026% | -0.102% | +0.178% |
+| `warm` | Use only the already reduced constructor for the new projection path | +0.014% | +0.008% | +0.192% | +0.059% |
+| `keep6` | Retain 786,432 values | -0.007% | -0.003% | -0.004% | +0.051% |
+| `keep7` | Retain 917,504 values | +0.002% | +0.002% | +0.006% | -0.261% |
+| `keep8` | Retain 1,048,576 values | +0.002% | +0.001% | +0.005% | -0.269% |
+| `picked` | Combine 917,504 with field selection and keep direct constructor memo writes | +0.089% | +0.095% | +0.132% | -0.0005% |
+
+The `rigid` trial left fuel unchanged and its tiny differences are
+comparable to the variation on the 4.36 retention controls. The
+projection trials show why the count of any one kind can mislead.
+On full Mathlib, the projection part of `picked` alone eliminated
+629,165 projections but added 412,088 applications and 82,662 constants.
+Total construction fell by only 128,977 values (0.13%). Fuel fell by
+1,995,284 while the combination lost on all three 4.36 samples.
+
+### Reproduction
+
+The [trace tool](kernel-tracing.md) checks the sum of the kind counts
+against a separate counter in `AllocVal`. It attributes each value to
+the innermost of 19 instrumented methods. Run the following on the
+4.38.0-rc1 export without checker overrides.
+
+```sh
+python3 scripts/trace-kernel.py "$mathlib" --revision 38486fd --save before.json
+python3 scripts/trace-kernel.py "$mathlib" --revision f516add --baseline before.json --save after.json
+```
+
+The first script prototype missed a conditional method signature and
+stopped before compiling. A diagnostic name table field failed CA2211
+and became a property. The revised census agreed on every kind with the
+original diagnostic for both session sizes. The control also matched all
+four application use counts. Use uninstrumented builds for speed claims.
+
+### How much repeated work can retention remove?
+
+With the usual visibility, order, rollback and failure checks in place,
+a diagnostic session budget of 134,217,728 values still gave 63 runs
+of declarations. That budget exceeds the original count of all constructions.
+The diagnostic produced 85,773,689 nodes including 62,391,680 applications.
+Its end-of-run working set was 6,282 MB against 3,914 MB for the control.
+This experiment saved 11.92% of value constructions. It gives no reason
+to expect a 50% instruction reduction from this policy alone.
+
+| Retention per worker | Full-file values | Full-file fuel | 4.38 100k guest instructions | Saved at 100k |
+| --- | ---: | ---: | ---: | ---: |
+| 524,288 | 97,376,989 | 216,221,099 | 36,688,044,396 | — |
+| 786,432 | Unmeasured | Unmeasured | 36,550,065,694 | 0.376% |
+| 917,504 | 94,288,162 | 213,523,658 | 36,536,829,927 | 0.412% |
+| 1,048,576 | 93,555,420 | 212,912,464 | 36,516,513,315 | 0.468% |
+| 134,217,728 | 85,773,689 | 206,651,217 | Unmeasured | — |
+
+These rows use one worker. On eight workers the first native screen
+ran the control, 917,504, 1,048,576, 786,432 and the control again.
+Peak RSS in GiB was 5.45, 5.80, 6.33, 5.91 and 6.44. Elapsed time was
+41.83, 40.98, 48.42, 67.03 and 74.13 seconds. Other work on the host
+makes these times inconclusive. Keep 917,504. It leaves headroom before
+a declaration crosses the 1,048,576-node array size and forces another
+doubling. The larger setting saved only another 0.055 percentage points
+at 100k. Explicit term budgets and all session validity checks are unchanged.
+
+
+The `picked` combination used 36,595,605,890 guest instructions at
+100k, 58,775,963 more than retention alone, despite spending 218,691
+less fuel. This is another reason to check changes without tracing.
+
+### Full-file timing and checks
+
+A is `38486fd` and B is `f516add`. Eight workers ran on CPUs 0–7 using
+normal tiering. The two sequences reverse the starting order. The host
+was shared.
+
+| Run | Elapsed seconds | CPU seconds | Peak RSS GiB |
+| --- | ---: | ---: | ---: |
+| A1 | 50.66 | 234.28 | 6.36 |
+| B1 | 47.16 | 216.01 | 5.76 |
+| B2 | 46.77 | 205.93 | 5.68 |
+| A2 | 44.62 | 205.83 | 6.39 |
+| B3 | 45.50 | 208.91 | 5.70 |
+| A3 | 44.13 | 198.39 | 5.41 |
+| A4 | 40.91 | 179.53 | 6.49 |
+| B4 | 41.79 | 192.45 | 7.49 |
+
+Mean elapsed time went from 45.08 to 45.31 seconds and mean CPU time
+from 204.51 to 205.83 seconds. Both averaged 6.16 GiB peak RSS, with
+one B run reaching 7.49 GiB. These measurements establish no full-file
+timing gain. No retired instruction measurement or Arena submission was made.
+
+All four profiles each passed 2,709 V5 tests and 2,340 default tests.
+The 4.36.0 and 4.38.0-rc1 V5 suites passed again with hardware intrinsics
+disabled. All 465 Arena replays matched hashes, counts, verdicts and exits.
+Full Mathlib checked 812,809 declarations, assumed four and declined none.
+
+### Which comparisons reach conversion?
+
+On `38486fd` the head and arity probe counted 21,021,421 distinct-id
+comparison requests with identical application heads and arities.
+12,644,997 differed in one argument and 8,038,441 differed only in the
+last. These totals include cache hits. On the retained version the
+[trace](kernel-tracing.md) splits out calls past the cache.
+
+| Full Mathlib at `f516add` | Requests with an application on the left | Entered conversion | Same head and arity | One different argument | Only the last differed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All heads | 31,882,600 | 20,360,824 | 14,821,924 | 8,439,447 | 4,877,357 |
+| Eq, arity 3 | 1,808,190 | 1,665,252 | 1,386,099 | 692,113 | 295,546 |
+| DFunLike.coe, arity 6 | 1,009,930 | 929,626 | 746,012 | 447,453 | 28,119 |
+| Subtype, arity 2 | 1,744,380 | 564,668 | 522,998 | 502,890 | 502,577 |
+
+Subtype outranks DFunLike.coe by requests but falls behind after cache
+hits. A general path that compares just one different argument would
+address 41.45% of the expanded left-application pairs. This is a count
+of opportunities. The ordinary comparison already skips identical ids
+and a shortcut would have to preserve proof masks, reduction order and
+fallback when argument comparison fails.
+
+The tracer also found 233,063,835 traversals under `EvalNeutral` to
+`EvalRev` and 177,708,938 under `EvalNeutral` to `Eval`. Those groups
+created only 8,585,501 and 2,251,678 values respectively. Many trips
+through the evaluator produce no new node. A useful next experiment
+would measure the cost of retrieving existing arguments directly.
+
+### Trials on one frozen binary
+
+Each trial checked the 25k prefix against the same control of 1,905,934
+values and 3,964,323 fuel. A digest check preceded every run.
+
+| Runtime change | Extra values | Extra fuel |
+| --- | ---: | ---: |
+| Return to the original retention setting | 59,674 | 52,113 |
+| Use closures for direct unfolding | 23,765 | 747 |
+| Disable early argument checks | 493,127 | 925,124 |
+| Limit early argument checks to 256 steps | 59,289 | 145,511 |
+| Allow 4,096 or 16,384 early steps | 0 | 0 |
+| Disable the proof argument mask | 248,997 | 347,245 |
+| Set run terms to 7,864,320, 12,582,912 or 16,777,216 | 0 | 0 |
+
+The retention switch reproduced the original 25k totals without a
+build. The trials took 6.65–7.11 seconds each after a 23.63 second
+initial build and control run. The zero deltas describe this input
+only. They do not justify lowering the early comparison allowance.
+
+## Reverse evaluation and bundled trials, 20 December 2026
+
+### Reuse across calls at `7ea2653`
+
+On the 4.38 100k sample, neutral evaluation read 8,123,439 bound
+variables through the ordinary evaluator and 5,879,950 through the
+reverse evaluator. Moving the read up one frame showed why we need
+both total and caller-specific counts. On 25k, 184,411 traversals
+disappeared from the two selected edges and reappeared elsewhere.
+Guest instructions **increased** by 0.361%.
+
+The table records each warm, one-worker Cachegrind screen against
+`10aa621` on the 4.38 25k prefix (6,821,870,759 instructions). Negative
+changes save instructions. All measurements used Valgrind 3.26.0 with
+tiering off. Each run required two accepted checks with matching counts.
+
+| Change | Instruction change |
+| --- | ---: |
+| Probe the register environment directly | +0.361% |
+| Inline the call-local probe and move closed evaluation out of line | −0.251% |
+| Gather reverse bindings early | +0.052% |
+| Specialize a unary captured value | +0.241% |
+| Compare three live registers across calls | +0.038% |
+| Three registers with 8,192 slots | +0.082% |
+| 8,192 slots alone | +0.033% |
+| Move cross-call lookup to the compound path | +0.167% |
+| 8,192 slots with an epoch floor | −0.100% |
+| Also compare three registers | −0.067% |
+| Three registers and floor with 65,536 slots | −0.097% |
+| Four registers and floor with 8,192 slots | +0.018% |
+| Inline and isolate closed evaluation with three registers | −0.209% |
+| Also use 8,192 slots and floor | −0.304% |
+| Inline and isolate with 8,192 slots, floor and two registers | −0.330% |
+| Inline without isolating closed evaluation | −0.048% |
+| Combine the epoch increment paths, incomplete wrap handling | −0.340% |
+| Guard against callers returning after wrap, retained | −0.309% |
+
+Three-register reuse removed 65,671 traversals against 41,780 for
+the retained combination. The larger key cost more than it saved.
+The first combined epoch implementation failed a test that resumes
+an old caller after wrap and recycles the same ids in the next store.
+The corrected version passes both the wrap and ordinary reset cases.
+
+On full Mathlib, the two targeted traversal counts fell from 233,063,835
+to 232,010,029 and from 177,708,938 to 176,356,258. Across all paths,
+traversals fell from 962,093,534 to 958,403,486, fuel from 213,523,658 to
+213,515,002 and new values from 94,288,162 to 94,288,125. This saves
+repeated evaluation with little change in the number of distinct values.
+
+The [five prefix and arithmetic measurements](submission-progress.md)
+all improved. The eight-worker native sequences ABBA and BAAB on CPUs
+0–7 averaged 46.96 → 46.86 seconds elapsed, 210.06 → 209.92 CPU seconds
+and 5.89 → 6.24 GiB peak RSS. The shared host makes the timing difference
+inconclusive. The four profiles each passed 2,711 V5 and 2,340 default
+tests. V5 also passed without hardware intrinsics on 4.36 and 4.38.
+All 465 Arena replays matched hashes, counts, verdicts and exit codes.
+
+### Parallel screens against the retained build
+
+The [batch tool](kernel-tracing.md#test-bundles-and-locate-regressions)
+ran four frozen settings in 31.35 and 28.06 seconds serially versus
+8.03 and 11.41 seconds with four workers. The ratio of the means is
+3.06×. Pinning to busy CPUs 12–15 gave 168.94 and 126.83 versus 57.80
+and 25.80 seconds. The counts agreed across all eight batches. Reusing
+seven successful source traces took 1.63 seconds against 64.48 seconds
+to build and run them. A mixed batch reused two and ran one new patch.
+A malformed patch failed in isolation. The first diagnostic for open
+prefixes failed to compile and was corrected before counting.
+
+* The combined runtime settings used 8,388,608 run terms, 4,096 early
+  steps, proof masks and direct unfolding. All four omissions and the
+  full combination were flat on 25k. Reducing run terms to 4,194,304
+  separately added 59,674 values. Disabling direct unfolding removed
+  469,323 traversals but added 984,322 calls and 23,765 values.
+* Reverse tables of 2,048, 4,096, 16,384, 32,768 and 65,536 slots
+  changed traversals by +19,974, +8,449, −6,234, −11,211 and −15,216.
+  The two largest saved 0.049% and 0.053% of 25k instructions.
+  Splitting the ordinary closed path cost 0.007%. Population count
+  saved 0.004% with the single-register branch and 0.015% without it.
+* Widening checked expressions, conversions, all shared tables or
+  closed prefixes alone removed 690, 3,609, 4,303 or 654 traversals.
+  The measurements below test related combinations.
+* Of 3,244,239 arguments in the open-prefix diagnostic, 274,478
+  repeated with identical environments. Ignoring environments counted
+  666,272, an invalid reuse rule. With one or three trailing arguments,
+  exact-environment reuse saved 123,689 or 223,152 traversals. Comparing
+  the bindings actually referenced saved 215,849 or 379,167. These
+  experimental prefixes lacked generation-wrap validation and remain
+  outside the kernel.
+
+### Why the best traversal count lost
+
+Bundle A combines the three-argument open-prefix cache, wider syntax
+tables (call links, closed prefixes and checked universe lists), doubled
+shared tables, 32,768 reverse slots and the branchless two-register
+test. The 4.38 control at `7ea2653` took 6,800,770,458 instructions.
+
+| Trial | Traversal change | Warm instructions |
+| --- | ---: | ---: |
+| A | −392,574 | 6,915,378,736 |
+| Omit open prefixes | −13,386 | 6,769,866,544 |
+| Omit syntax tables | −392,427 | 6,922,014,033 |
+| Omit shared tables | −390,357 | 6,939,703,713 |
+| Omit reverse table growth | −381,258 | 6,923,021,547 |
+| Omit branchless test | −392,574 | 6,916,388,666 |
+
+Bundle B uses one trailing argument, 65,536 reverse slots, population
+count with the single-register branch, and eight times as many conversion
+slots. An independent batch measured 6,801,391,827 for its 25k control.
+
+| Trial | Traversal change | Warm instructions |
+| --- | ---: | ---: |
+| B | −236,488 | 6,824,324,417 |
+| Omit open prefixes | −19,004 | 6,729,069,243 |
+| Omit reverse table growth | −221,172 | 6,824,441,601 |
+| Omit population count | −236,488 | 6,824,590,477 |
+| Omit conversion table growth | −231,421 | 6,887,118,458 |
+
+That batch repeated A at 6,915,317,705 and A without open prefixes at
+6,770,405,295. On 1k, A, A without open prefixes and B without open
+prefixes cost 2.82%, 1.49% and 1.47% more respectively. The small input
+is sensitive to setup. A separate 1k smoke test combining doubled shared
+tables and 32,768 reverse slots also cost 1.47% more.
+
+### Where instructions moved
+
+Each row uses a separate warm Callgrind pass on the same 25k binaries.
+The control used 6,779,590,313 guest instructions. The reporter excluded
+inclusive call arcs and checked every exclusive sum against both totals.
+Costs of inlined methods appear in the caller. Stripped libraries retain
+their object-relative offsets.
+
+| Trial | Saved across cheaper methods | Added across costlier methods | Net |
+| --- | ---: | ---: | ---: |
+| A | 128,999,382 | 244,611,223 | +115,611,841 |
+| A without open prefixes | 33,377,666 | 3,135,227 | −30,242,439 |
+| B without open prefixes | 72,922,036 | 1,902,022 | −71,020,014 |
+
+A saved 19,320,018 instructions in `VerifyClosure` and 11,362,021
+in `MatchBinderApp`. It added 89,093,107 in `InferAppSpecialized`,
+74,278,030 in `ResumeRun`, 35,561,728 in `StoreRun` and 30,447,726
+at unmapped addresses. Removing open prefixes saved 144,912,410
+instructions in the second Cachegrind batch relative to A.
+
+B without open prefixes saved 55,466,873 instructions in CoreCLR,
+8,759,310 in Diesis and 6,833,059 in libc. Its largest runtime saving
+was 18,251,439 at `libcoreclr.so+0x49a1b0` on this machine. Increases
+included 484,195 in `EvalNeutralSpine` and 214,689 in `EvalRevMiss`.
+The control had 69,617,784 unmapped instructions against 68,951,606 in
+this trial. The host runtime and sample choice matter for this result.
+
+### Larger samples and the accepted combination
+
+The table gives **changes** in warm guest instructions against `7ea2653`.
+Each row is measured as a unit. The two inputs on 4.38 are overlapping
+prefixes. No percentages are added.
+
+| V5 change | 4.36 10k | 4.36 25k | Arithmetic | 4.38 25k | 4.38 100k |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A without open prefixes | — | — | — | −0.454% | +0.219% |
+| Doubled shared tables and 32,768 reverse slots | −0.674% | +0.406% | −0.580% | −0.340% | −0.353% |
+| Wider syntax, doubled shared tables, 65,536 reverse slots and population count | −0.669% | +0.300% | −0.626% | −0.461% | −0.407% |
+| Eightfold conversion table, 65,536 reverse slots and population count | −0.456% | +0.443% | −0.375% | −1.065% | +0.276% |
+| Combined, `50c7f6a` | −0.881% | −0.391% | −0.756% | −0.498% | −0.221% |
+
+Keep the last row. It improves all five samples. It keeps the single
+register branch, doubles the shared tables and uses 1,048,576 conversion
+slots in the main store. The conversion table alone costs an extra
+14 MiB per unshifted store. Scratch sizes, key checks, epoch tests
+and visibility rules stay the same. Fuel changed by −499, −5,568,
+−480, −12,227 and −77,540 in column order.
+
+The original wider-table trial failed three eviction cases per V5
+profile. The old test ids stopped colliding after growth. The revised
+ids agree in the additional bucket bit as well. Two more tests force
+positive and negative conversions to compete in the same slot in main
+and scratch stores. All four profiles on the retained build passed
+2,713 V5 and 2,340 default cases each. Both software fallback runs
+passed, as did all 465 Arena replays.
+
+Eight workers checked full Mathlib in two ABC-CBA sequences on CPUs
+0–7. In the first, control, doubled tables with 32,768 reverse slots,
+and the wider syntax combination averaged 61.54, 67.83 and 62.10
+seconds elapsed. In the second, control, conversion combination and
+retained combination averaged 70.95, 84.88 and 61.28 seconds. CPU
+means in the second sequence were 266.07, 284.21 and 257.98 seconds,
+with mean peak RSS of 5.90, 5.84 and 5.98 GiB. All runs checked
+812,809 declarations with four assumed and no failures or declines.
+Concurrent jobs and the spread between repeats preclude a native
+speed claim.
+
+The [published snapshot](https://github.com/leanprover/lean-kernel-arena/commit/de6d958a1924e94481f427882831dd4b60ba3512)
+at 15:17 UTC lists 509,053,013,031 instructions for Diesis at
+`77386c2` and 249,792,264,360 for lean-jl. None of the prefix counts
+establish a new Arena score. No submission was made.
+
+### Savings and regressions in the retained combination
+
+The [profiler](kernel-tracing.md#count-instructions-and-explain-both-directions)
+reused the measured 4.38 25k binaries. The separate Callgrind run
+fell from 6,778,986,369 to 6,746,532,500 guest instructions. Cheaper
+methods saved 38,036,178 and costlier ones added 5,582,309, leaving
+**32,453,869 fewer**. Diesis accounted for 27,628,000 of the net saving.
+
+| Diesis method | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| `EvalConstSlow` | 47,577,512 | 43,070,444 | −4,507,068 |
+| `InternSimple2` | 52,927,359 | 49,033,393 | −3,893,966 |
+| `InstantiateCheckedParams` | 28,491,172 | 26,608,974 | −1,882,198 |
+| `EvalNeutralSpine` | 56,431,427 | 56,907,858 | +476,431 |
+| `EvalRevMiss` | 186,807,266 | 187,015,911 | +208,645 |
+| `UniverseArity` | 8,591,261 | 8,743,296 | +152,035 |
+
+Outside Diesis, libc's `memset` saved 4,503,008. The largest increase
+was 1,540,922 at `libcoreclr.so+0x19ecb0`, even though CoreCLR as a
+whole saved 37,974. Unmapped instructions rose by 706,387. Attribution
+stops at the symbols available on this host.
+
+An offline comparison of A against A without open prefixes isolated
+the cost of restoring that member. It saved 97,245,354 but added
+243,099,634, a net increase of 145,854,280. `InferAppSpecialized`,
+`ResumeRun` and `StoreRun` together added 199,067,211. The traversal
+reduction concealed the cost of checking and storing prefixes.
+
+## Mining and replaying past experiments, 20 December 2026
+
+The [offline search](kernel-tracing.md#find-useful-parts-of-past-experiments)
+at `8f6d939` reconstructed seven V5 trials measured against `7ea2653` on
+the 4.38 25k export. It took 2.11 seconds on this host without running
+a compiler or checker. Inside a bundle that cost 0.337% more than its
+control, adding the conversion change saved 62,794,041 guest instructions
+compared with the same bundle without it. The search combined five edits
+from two cheaper bundles, skipping two conflicts.
+
+A fresh Cachegrind pass took 6,801,348,184 instructions for `7ea2653`,
+6,766,891,117 for the retained `50c7f6a` source and 6,684,957,910 for
+the proposal. Against the retained source, the proposal removed 271
+traversals and 1,142 fuel. In V5, combining the cache shifts effectively
+doubled the main conversion table to 2,097,152 slots.
+
+A separate warm Callgrind run on these binaries saved 83,234,327
+instructions and added 1,608,671. Of the 81,625,656 net saving,
+76,642,480 came from CoreCLR and 4,475,731 from libc. Diesis itself
+saved 437,342 net. `IsDefEqBody` saved 62,953, while
+`EvalNeutralSpine8` and `InternFrame` added 23,906 and 16,165.
+
+### Isolated V5 conversion table change
+
+Starting at `50c7f6a`, change only the main V5 conversion exponent
+from 20 to 21. Each row is a warm second check with one worker,
+Valgrind 3.26.0, tiering off, matching declaration counts and two
+accepted verdicts. The release column uses the Diesis 1.1.0 tools.
+
+| Input | Release | Retained | Larger table | Change vs retained | Fuel change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4.36 10k | 2,351,512,371 | 1,662,689,687 | 1,661,593,165 | −0.066% | −43 |
+| 4.36 25k | 8,224,110,626 | 5,695,889,062 | 5,748,113,579 | +0.917% | −275 |
+| 4.36 arithmetic | 2,494,146,241 | 1,677,579,193 | 1,676,402,775 | −0.070% | −29 |
+| 4.38 25k | 9,204,421,800 | 6,766,848,653 | 6,684,884,525 | −1.211% | −1,142 |
+| 4.38 100k | 48,557,201,527 | 36,352,636,432 | 36,339,791,881 | −0.035% | −6,021 |
+
+Keep the current table. The larger one adds 16 MiB per main store,
+regresses on 4.36 25k and shows little benefit on 4.38 100k. The
+retained build used 25.13% fewer instructions than 1.1.0 on this
+100k repeat. No full-file speed or Arena score follows from this test.
+
+### No-build repeat
+
+An earlier two-patch trial doubled the shared tables and used 32,768
+reverse slots. On 1k it increased guest instructions by 1.469%.
+On a new 2k sample, the same saved runners decreased them by 2.389%
+and 2.364%. Mining both samples withheld the mixed proposal.
+
+The archived runner had a managed digest only. A private copy of its
+manifest recorded the native probe digest, checked against the freshly
+built probes. The first wrapper let the shell replace itself under
+Valgrind and produced no count. The corrected wrapper passed the real
+.NET host directly to Valgrind and allowed only the saved meter.
+Preparing the 2k sample took 4.97 seconds and the first successful
+paired replay took 80.19 seconds on a busy host. No compiler ran.
+
+### Round 20 · fresh comparisons and failed candidates
+
+The V5 builds use the source at `50c7f6a` and the first 25,000
+declarations of Lean 4.38.0-rc1 Mathlib. Each run counts the warm
+second check on one worker with tiering off under Cachegrind 3.26.0.
+The source hashes identify the applied build inputs from the trace tool.
+Each batch built and measured its own control.
+
+| First comparison | Source | Guest instructions | Fuel change |
+| --- | --- | ---: | ---: |
+| Control | `017b8a6d2a91` | 6,771,543,360 | 0 |
+| 153 compiled plans, reader and tables | `3a8c7ffbe4d8` | 6,495,864,400 | −2,254 |
+| 155 batch 6, first variant | `ebe070398111` | 6,254,226,930 | −9,556 |
+| 155 with lazy CLI declaration names from 156 | `ddebab63b931` | 6,212,642,962 | −9,556 |
+
+All accepted this input. The CLI change saved 41,583,968 instructions
+relative to the same variant without it. Nine of the ten files from 153
+conflicted with 155. Both variants that went through the test suite
+failed two tests each. Exclude these results from cumulative gains.
+
+* The larger open-expression filter in 153 made the test keys stop
+  colliding. Restore the original filter size and unconditional reset.
+* In the combined variant, `SameWords` compared three words for an
+  empty key, reading outside its slice. Restore the checked comparison.
+  Preallocating a larger environment also stopped the growth test from
+  exercising enough doublings. Restore the original environment capacity
+  independently of the value table.
+* The combined repair also restores the original level-instantiation
+  step charges and evaluates the test hook's name at invocation time.
+  Neither change altered the sample's fuel or traversal totals.
+
+| Fresh comparison after repairs | Source | Guest instructions | Reduction |
+| --- | --- | ---: | ---: |
+| Control | `017b8a6d2a91` | 6,766,869,705 | — |
+| 153 repaired | `d63c0c1a5f93` | 6,511,711,051 | 3.77% |
+| 155 plus 156 CLI repaired | `3e77eefdc3b4` | 6,205,622,028 | 8.29% |
+
+Both repairs passed all 2,713 tests on V5 with Lean 4.38.0-rc1,
+then passed all 2,713 again with hardware intrinsics disabled. The test
+files matched commit `27fcbff`. The second candidate saved 561,247,677
+guest instructions. Its many new unchecked memory accesses still need
+review and larger samples before acceptance.
+
+The independent final variant from 156 used 6,344,855,922 against its
+own fresh control of 6,766,865,760, a 6.24% reduction with unchanged
+fuel. This includes the CLI change. The 157 reader and inference patch
+saved 104,765,171 against 6,767,492,197, or 1.55%. Both its files
+conflicted with the earlier combination. These are separate experiments.
+No change to the 1.1.0 comparison or Arena rank follows from this batch.
+
+### Round 20 · scratch storage and the export reader
+
+On the same Lean 4.38.0-rc1 Mathlib 25k sample, the last 155 submission
+screened at 6,183,661,027 instructions against a reused 6,766,826,479
+control. It inherited the empty-key read, environment capacity and level
+accounting issues above. Its scratch cursors could also stay advanced
+when a speculative check caught an exception. Exclude that result.
+
+For the fresh runs below, all variants include the lazy declaration
+names from 156. The first four use the repairs above on the 155 core.
+Each group has its own fresh control. The measurement is again one warm
+pass with tiering off. The source hashes refer to the uninstrumented
+inputs. The last column gives the change in fuel.
+
+| Trial | Source | Control | Guest instructions | Saved | Fuel |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Batch 7 core | `e82cadedc25e` | 6,767,478,880 | 6,177,294,348 | 8.721% | −9,556 |
+| Batch 8 with checked slices and cursor restoration in finally | `d80325ef7523` | 6,766,823,773 | 6,168,436,900 | 8.843% | −9,556 |
+| Batch 8 with stack storage | `7a083cd474ab` | 6,766,823,773 | 6,175,305,166 | 8.741% | −9,556 |
+| Batch 7 with reader from 160 | `7d546758c0b5` | 6,772,943,241 | 6,274,017,653 | 7.366% | −9,556 |
+| Reader from 160, successor cache from 155 and lazy names | `d0b3d76ac270` | 6,772,943,241 | 6,620,541,036 | 2.250% | 0 |
+
+The buffer comparison isolates a difference of 6,868,266 instructions
+in favor of reuse, about 0.10% of the control. The first attempt to
+generate both variants left an extra closing brace. Both failed to
+compile and supplied no counts. The corrected versions and batch 7
+each passed 2,713 tests on V5, then passed again with hardware
+intrinsics disabled.
+
+The alternative reader groups runs of application lines to keep fewer
+values live in the inner loop. It retained bounds checks on the input.
+Both reader combinations passed 2,720 tests in each mode, including
+seven new comparisons with the general reader across index carries,
+noncanonical layouts and forward references. The smaller combination
+saved 152,402,205 instructions with unchanged traced work. The larger
+one still uses unchecked accesses inside the kernel. Its result and
+the original batch 7 result came from different runs.
+
+The miner matched all eight measurement directories from 155 and six
+from 160 to their trace batches using `--discover`. In particular,
+measurement 6 from 155 belongs to trace 10. Trace 6 was an earlier
+variant. Each fresh result above was verified against the raw counts,
+both verdicts, runner and probe hashes and the reconstructed test and
+checker inputs. These are candidates for further review. They do not
+change the accepted comparison against Diesis 1.1.0.
+
+### Round 20 · where the reader savings came from
+
+Entrant 160 isolated two changes on the same 4.38.0-rc1 25k sample.
+Both checks accepted for each variant and fuel stayed constant. The
+source patches for the first and third trials below matched the final
+handoff byte for byte.
+
+| Trial | Warm guest instructions | Saved against 6,770,996,409 |
+| --- | ---: | ---: |
+| Application-line reader loop | 6,669,109,400 | 1.505% |
+| SkipLocalsInit on seven checker methods | 6,726,275,638 | 0.660% |
+| Both | 6,631,463,591 | 2.061% |
+
+The first loop returned to the general scanner at every tens carry and
+cost 0.005% extra. Handling tens carries inside the loop saved 1.156%.
+Specializing for the first block with a separate overflow helper saved
+only 0.790%. Inlining that helper saved 1.407% in the same batch and
+1.505% on the fresh comparison above. The profile of the tens-carry
+variant put the old loop at 573.7 million instructions and the two
+replacement loops together at 486.4 million. Count both loops when
+judging a split. Five garbage collector settings changed total
+instructions by less than 0.06% each.
+
+The incremental saving from skipping local initialization on top of
+the reader was 37,645,809 instructions. That experiment enabled
+`AllowUnsafeBlocks` in the trusted checker. The two reader combinations
+above kept that setting off and included the seven new boundary cases.
+The reader variants replace the same code, so their savings overlap.
+
+### Round 20 · combining reader, evaluator and inference changes
+
+The first combination to clear 10% paired the kernel and reader from
+154 with the CLI change from 156. The CLI defers formatting declaration
+names until diagnostics, tracing or test hooks need them. Formatting
+was wasted on ordinary successful declarations. The kernel compiles
+more reverse evaluations, caches environment comparisons and moves cold
+paths out of recursive methods. The reader processes consecutive
+application and binder lines, including support overflow, in tight loops.
+
+The next two tables show warm guest instructions on the 4.38.0-rc1 25k
+Mathlib prefix under Cachegrind 3.26.0, one worker, tiering off. Each
+batch ran its own control. The control input and source match the
+earlier round 20 batches. Every measured pass accepted the same 24,379
+declarations with three assumptions and no failures or budget declines.
+
+| Batch | Change | Control | Trial | Saved |
+| --- | --- | ---: | ---: | ---: |
+| 154 final | Kernel and reader alone | 6,770,204,123 | 6,132,240,246 | 9.423% |
+| Mix | Add lazy names | 6,767,996,347 | 6,087,658,209 | 10.052% |
+| Mix | Also change name storage, level successor cache, environment and expression access | 6,767,996,347 | 6,104,651,789 | 9.801% |
+| Mix | Also preallocate graph and value tables | 6,767,996,347 | 6,117,909,589 | 9.605% |
+| Mix | Also substitute the 155 reader | 6,767,996,347 | 6,173,960,929 | 8.777% |
+| Mix | 155 repaired buffers with the 154 reader instead | 6,767,996,347 | 6,111,281,604 | 9.703% |
+| Repeat | Same lazy names binaries, fresh counts | 6,767,536,428 | 6,087,480,122 | 10.049% |
+
+The repeated counts saved 680,338,138 and 680,056,306 instructions.
+The name storage, cache and access changes cost 16,993,580 more than
+lazy names alone. The graph preallocation cost another 13,257,800.
+Adding every change was counterproductive.
+
+The next batches tried parts of the 155 value interner and weak-head
+reducer. Fusion starts with the graph variant above. Narrow restores
+the original checked-expression and constant evaluation table sizes.
+Lean also removes the extra cache, arena and graph changes from Mix.
+
+| Batch | Change | Control | Trial | Saved |
+| --- | --- | ---: | ---: | ---: |
+| Fusion | Graph and interner | 6,767,682,898 | 6,110,047,942 | 9.717% |
+| Fusion | Also split weak-head reduction | 6,767,682,898 | 6,106,483,701 | 9.770% |
+| Fusion | Also use cached arities and the 155 reader | 6,767,682,898 | 6,161,844,284 | 8.952% |
+| Narrow | Cache and arena changes | 6,767,522,707 | 6,124,413,138 | 9.503% |
+| Narrow | Also preallocate graph and values | 6,767,522,707 | 6,132,273,956 | 9.387% |
+| Narrow | Also change the interner | 6,767,522,707 | 6,120,775,246 | 9.557% |
+| Narrow | Also split weak-head reduction | 6,767,522,707 | 6,124,200,265 | 9.506% |
+| Lean | Lazy names and original two table sizes | 6,767,595,918 | 6,104,172,895 | 9.803% |
+| Lean | Also change the interner | 6,767,595,918 | 6,094,848,306 | 9.941% |
+| Lean | Also split weak-head reduction | 6,767,595,918 | 6,089,934,029 | 10.013% |
+| Lean | Split application lookups only on top of lazy names | 6,767,595,918 | 6,119,597,803 | 9.575% |
+
+Widening two tables broke three collision tests in the original Mix
+and Fusion suites. The previous key pairs no longer collided. The
+Narrow and Lean builds restored those two sizes. The first three Lean builds each passed 2,725
+tests both normally and with hardware intrinsics disabled. The wider builds
+keep the old key pairs on scratch stores and add pairs that collide on
+all 18 low bits in session stores. All hit, miss, eviction and reset
+assertions remain in effect.
+
+### Round 20 · two finalists on five inputs
+
+The pair combines 154 and lazy names from 156. The triple adds only
+the selected interner and weak-head changes from 155. Both use the
+wider tables. The fresh 4.38 25k batch ran both against the same control.
+The triple saved a further 7,623,838 instructions, or 0.113 percentage
+points of the control. Both saved 84,648 fuel.
+
+At 100k we replayed each 25k binary with its own control and verified
+the runner, probe and source hashes. Both saved 537,987 fuel and both
+checked 98,117 declarations with three assumptions. The 4.36 samples
+use the retained round controls. The last column compares each candidate
+directly to the corresponding Diesis 1.1.0 count.
+
+| Input | Build | 1.1.0 | Control | Trial | Saved vs control | Saved vs 1.1.0 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 4.38 25k | Pair | 9,204,421,800 | 6,771,861,504 | 6,092,345,183 | 10.034% | 33.811% |
+| 4.38 25k | Triple | 9,204,421,800 | 6,771,861,504 | 6,084,721,345 | 10.147% | 33.893% |
+| 4.38 100k | Pair | 48,557,201,527 | 36,463,836,314 | 33,544,357,080 | 8.007% | 30.918% |
+| 4.38 100k | Triple | 48,557,201,527 | 36,471,545,600 | 33,443,194,767 | 8.303% | 31.126% |
+| 4.36 10k | Pair | 2,351,512,371 | 1,662,689,687 | 1,562,999,620 | 5.996% | 33.532% |
+| 4.36 10k | Triple | 2,351,512,371 | 1,662,689,687 | 1,559,538,166 | 6.204% | 33.679% |
+| 4.36 25k | Pair | 8,224,110,626 | 5,695,889,062 | 5,198,582,308 | 8.731% | 36.789% |
+| 4.36 25k | Triple | 8,224,110,626 | 5,695,889,062 | 5,190,249,283 | 8.877% | 36.890% |
+| 4.36 arithmetic | Pair | 2,494,146,241 | 1,677,579,193 | 1,576,640,094 | 6.017% | 36.786% |
+| 4.36 arithmetic | Triple | 2,494,146,241 | 1,677,579,193 | 1,576,749,741 | 6.010% | 36.782% |
+
+Only the 4.38 25k sample cleared 10%. On the 4.36 arithmetic sample
+the triple cost 109,647 more instructions than the pair. That difference
+is small enough to warrant a repeat before choosing by this sample.
+
+Both patches apply to `31a45c6`. The pair has trace source id
+`201d0aa09f93` and patch SHA-256 prefix `7c08c597e8f8`. The triple
+has source id `6f99305a716d` and patch prefix `904307a3f85e`.
+Both passed 2,728 V5 tests on 4.38.0-rc1 in each mode and matched all
+465 local Arena cases by verdict, exit status and report digest.
+Full Mathlib checked 812,809 declarations, assumed four axioms and
+reported zero failures or budget declines for both.
+
+On the triple's 100k binaries the fast and general readers agreed on
+13,409,849 node records and support masks and 630,014 nonanonymous
+names. A separate check compared the capture cache to the original
+binding arrays over 40,000 pairs of environments with 64 bindings
+each. Seed 6020 gave 2,430,893 equal and 1,569,107 unequal queries.
+Both directions matched for every query in both hardware modes.
+
+Keep these results provisional. The new unchecked array accesses in
+the reader and checker still need a bounds review. The full file was
+a correctness check. We measured no full-file instruction count or
+Arena score. The accepted release comparison remains unchanged.
+
+### Round 21 · measuring additions against the previous winner
+
+All eight entrants start from the provisional Round 20 triple. To test
+the new `--base-patch` option, remove either or both of the changes from
+155. Every variant below includes the reader and kernel changes from
+154 and lazy names from 156. These are warm guest instruction counts
+for Lean 4.38.0-rc1 on the 25k Mathlib prefix, one worker, tiering off
+under Cachegrind 3.26.0.
+
+| Components retained from 155 | Source | Screen | Fresh replay |
+| --- | --- | ---: | ---: |
+| Interner and weak-head reduction | `6f99305a716d` | 6,084,721,345 | 6,077,001,027 |
+| Neither | `201d0aa09f93` | 6,092,345,183 | 6,087,897,950 |
+| Weak-head reduction alone | `2e98cad3d276` | 6,085,579,149 | 6,087,019,226 |
+| Interner alone | `824872ffa4e9` | 6,078,875,355 | 6,079,124,047 |
+
+The screen reused the first two rows from Round 20. The fresh replay
+remeasured every binary without recompiling. Runner, probe, source and
+binary hashes matched across runs. All four candidates accepted both
+passes and used 3,867,080 fuel apiece. The pre-round control used
+6,771,861,504 instructions in the screen and 6,769,072,511 on replay.
+
+Removing weak-head changes from the triple appeared to save 5,845,990
+instructions, then cost 2,123,020 on replay. The interner saved work
+in both comparisons with and without the weak-head changes. Keep the
+triple as the common starting point. The weak-head result is too small
+and inconsistent to credit as a separate gain. No change to the
+accepted comparison against Diesis 1.1.0.
+
+### Round 21 · offline recovery of file changes
+
+The archive search found all 17 requested sources in five Round 20
+batches (Mix, Lean, the finalists, Narrow and Fusion). Applying the
+patches, retrieving the traces and verifying the saved counts took
+5.76 seconds with four workers. A separate run with only Git on the
+executable search path recovered two hits and reported the deliberate
+miss in each step. The Python interpreter was invoked by absolute path.
+
+Searching six original batches separately found 12 pairs where only
+one file changed. These included the 56,051,340 instruction difference
+between the two readers in Mix and 41,583,968 for lazy names in the
+first comparison. The five pooled batches yielded 27 pairs for
+screening. That includes comparisons across different runs.
+
+Across the two measurements of the interner and reducer above, the
+miner extracted eight directional patches and flagged the two opposite
+directions for the same weak-head change. Reapplying all 47 extracted
+patches to their respective starting trees reproduced every target
+source hash. The sets overlap. These are archived results and add no
+new kernel savings.
+
+### Round 21 · searching older losses against the joined build
+
+The timing ledger has 2,398 rows. Exclude the 136 invalid-checker and
+34 calibration records. Of the remaining 2,228, 17 have no matching
+per-label diff and 30 have empty patches. Deduplicating the others by
+file digest left 1,944 patches. Three lacked source edits. A name filter
+set aside 814 likely diagnostics. Of the remaining 1,127, 67 passed a
+source-only Git application check against the joined candidate. The
+other 1,060 need at least some adaptation. A clean application can
+still select an inactive branch. For example, the old projection
+shortcut from 27 would change the non-V5 path. The current V5 path
+already tries to extract the field before building the projection.
+
+The separate round 15–19 tables have 572 instruction measurements,
+including 48 marked invalid. The recent batch archive supplied another
+65 unambiguous trace and measurement pairs in five groups. The new
+inventory took 11.8 seconds to reproduce the original manual pairing,
+leaving three ambiguous and four unmatched or unusable measurements.
+Mining verified the raw results and isolated 60 one-file comparisons.
+These counts overlap earlier reports. They do not count independent
+new trials. The miner's suggestions included the existing joined build,
+a module-wide change to local initialization requiring unsafe compilation,
+a change to definition lookup from 159 and two GC settings. The GC
+changes had each moved the original 25k count by less than 0.06%.
+
+The following screens compare additions to the same saved joined build
+(`6f99305a716d`, 6,084,721,345 instructions). Each trial checked 24,379
+declarations with three assumptions on the Lean 4.38.0-rc1 Mathlib 25k
+prefix. We used Cachegrind 3.26.0, one worker, tiering off and a warm
+second pass. Positive savings indicate fewer guest instructions.
+
+| Addition | Source | Instructions | Saved | Fuel change |
+| --- | --- | ---: | ---: | ---: |
+| 141 empty environment with a stack check | `72a816ace91f` | 6,076,072,436 | +8,648,909 | -106 |
+| 141 dense environment adaptation | `0ff5537c5f6b` | 6,296,662,297 | -211,940,952 | +8,427 |
+| Both single binder changes | `68a40e12a93a` | 6,297,794,951 | -213,073,606 | +8,279 |
+| Support masks and 159 | `cc4d04bc8a29` | 6,075,623,085 | +9,098,260 | +0 |
+| Support masks and recent closure | `028e634d72f3` | 6,075,200,649 | +9,520,696 | -88 |
+| 148 and 151 refresh the recent closure on an exact hit | `b5a208c71dd1` | 6,077,500,271 | +7,221,074 | -88 |
+| Both 153 changes | `3258e40591a3` | 6,076,396,179 | +8,325,166 | +0 |
+| 153 pack support masks with AVX2 | `df7975429f9a` | 6,072,791,904 | +11,929,441 | +0 |
+| 153 inline universe list access | `ba82b1468cba` | 6,081,376,639 | +3,344,706 | +0 |
+| 141 multiple arguments and 159 | `9d3c5461f74b` | 6,085,584,925 | -863,580 | +25 |
+| 159 reuse visible definition | `cfceedf2ceb9` | 6,074,684,397 | +10,036,948 | +0 |
+| 141 reverse evaluation of multiple arguments | `b60c02158e34` | 6,075,117,513 | +9,603,832 | +25 |
+
+Inlining universe list access helped in isolation but cost 3,604,275
+instructions on top of vector packing. Likewise the pair of reverse
+evaluation and definition reuse cost 863,580 over the saved starting
+point despite both screening well individually. The multiple argument
+path spent 25 extra fuel. Dense single binder evaluation cut 385,308
+calls but added 150,982 traversals and 211,940,952 instructions. Keep
+the dense version out. A first attempt to extract the packing change
+also took unrelated reader and conversion hunks. Two applications
+failed before compilation. The corrected trial uses just the two
+relevant hunks from the arena file.
+
+#### Rechecking support packing
+
+Instead of testing the 32 elements of every nonempty group one at a
+time, use the four existing AVX2 loads to construct its bitmap. Visit
+the set bits in order, copying and clearing the corresponding entries.
+The indexed reads and writes keep their bounds checks. The scalar path
+is unchanged. This adapts the checked version in 153, separate from
+its filter changes. Entry 156 also used a bitmap with unchecked loads.
+
+With no compilation or reused counts, the same runners measured
+6,076,323,438 for the joined build and 6,072,835,401 for packing,
+a reduction of 3,488,037 (0.0574%). Both used 3,867,080 fuel.
+The latter is 34.023% below the retained Diesis 1.1.0 count of
+9,204,421,800 for this input.
+
+A separate Callgrind comparison on those binaries located the entire
+net saving in Diesis code in `ExprArena.PackSupportBlock`. It fell
+from 21,315,612 to 19,170,025, or 2,145,587 fewer instructions.
+Including the runtime, savings of 3,110,826 and regressions of 44,382
+left a net reduction of 3,066,444. The biggest regression was 24,425
+instructions in CoreCLR. The whole-process difference varies more
+than the cost of the specific code change.
+
+The packing variant passed 2,729 V5 tests on 4.38.0-rc1 and all 43
+fast reader tests with intrinsics off. The additional test checks
+each lane, alternating dense and empty words, and reuse of a cleared
+block. Its combined source and test patch has SHA-256 prefix
+`31a3242e6ef6`. The measured binary used the joined baseline.
+
+The second fresh replay used the same runner hashes for all shared
+sources and changed the ranking. The joined build took 6,074,991,719
+instructions. Reusing the visible definition cost 82,199 extra, support
+packing cost 6,759,054 extra and the pair cost 4,316,298 extra. The
+packing result was 33.926% below 1.1.0. Cachegrind grouped 6,761,689
+of the extra instructions under an unknown symbol, so this replay
+cannot attribute the increase to any specific method. The miner
+flagged both reversals. Updating the recent closure on an exact hit,
+an edit common to older trials from 148 and 151, also screened worse
+on top of packing than packing alone.
+
+Keep the tested bitmap change available for combination with other
+reader work. We have evidence of a cheaper method and mixed results
+on the entire prefix. None of these 12 trials changes the accepted
+comparison to 1.1.0. We did not measure new full Mathlib or Arena
+results in this search.
+
+### Round 21 discovery campaigns on the provisional round 20 kernel
+
+The [discovery tools](kernel-tracing.md#search-combinations-in-one-command)
+at 31db6b8 screened two groups of three source changes on Lean
+4.38.0-rc1. The [trial ledger](round-21-discovery.csv) includes all
+14 subsets, matched replays and the comparison with the retained
+Diesis 1.1.0 binaries. Positive percentages mean fewer warm second-pass
+Cachegrind guest instructions, one worker, tiering off. A screen has
+a cached count on at least one side. The source field is the first
+12 digits of the source fingerprint. The checkout kernel remains
+unchanged. These prototypes still need soundness and integration review.
+
+The first campaign used snapshots of three entrant experiments.
+These snapshots are independent of the eventual competition entries.
+
+* **165** kept direct calls separate from the session for declarations
+  and avoided preparing an empty constructor list.
+* **168** remembered the exact environment of an open closure and
+  preserved compiled code below an arena rollback.
+* **161** encoded small overflow captures inline and used them in
+  demand lookup and reverse evaluation.
+
+Together they removed 197,903,917 instructions in the 25k screen.
+Adding their individual savings would overstate this by 48,509,521.
+The first two fresh pairs saved 3.017% and 3.008%. A separate confirmation
+scheduled six fresh pairs with a one percentage point threshold. All
+six exceeded it. Median savings were 3.106%, range 3.075–3.183%, median
+absolute deviation 0.026 percentage points. The two-sided sign test
+gives 0.03125 under independent signs. The pairs ran concurrently on
+one host and share binaries. They test repeatability on this input.
+The same candidate saved 3.776% at 100k. Entrant 165 alone saved
+0.996% there. No cached count or duplicate search contributed a vote.
+
+The diagnostic probe found 1,423,207 repeated keys among 4,115,384
+Eval calls on the joined round 20 kernel. Of these repeats, 839,098
+were bound variables. Only 480 of 506,668 ordered conversion bodies
+repeated. All 36,392 repeated MkApp1 and MkApp2 keys returned the same
+ID. Among 2,881,019 argument slots, 576,903 were erased. A value was
+available in 224,104 of those slots. Only 6,571 of those had any
+allocation during their processing, including nested work. None of
+these counts justifies skipping argument verification.
+
+The second campaign started at the three-change result. The profiler
+identified 155,365,411 stack accesses and stores in InferAppSpecialized
+on the earlier joined build. Assuming 70% coverage, half the stack
+operations removed and a single extra instruction per entry modeled
+0.885% overall. That optimistic scenario motivated a smaller edit.
+
+* **register** uses the same register reference for the expression and
+  the completed value, hoists the demand flag and drops a redundant
+  assignment. An erased slot already implies zero demand.
+* **frame** uses entrant 161's fast parent frame lookup and promotes
+  an alternate environment on a hit.
+* **packing** retries the earlier AVX2 support packing change.
+
+Register and frame together saved 0.612% on the screen and 0.713%
+on a fresh pair at 25k, with unchanged fuel. A separate Callgrind
+profile showed 35,606,658 fewer instructions in total. The two slow
+environment lookup methods fell by 37,872,089 and InferAppSpecialized
+by 15,165,185. In the latter, stack accesses fell by 7,247,274 and
+stack stores by 4,673,400, while register moves rose by 2,552,391 and
+branches by 1,735,711. EvalNeutralSpine8 rose by 5,440,855. These are
+exclusive deltas, with inlined work charged to its enclosing method.
+
+Packing raised the count in two contexts and lowered it in two.
+On top of register and frame it saved only 509,731 in the 25k
+Cachegrind screen. Callgrind again showed exactly 2,145,587 fewer
+instructions in PackSupportBlock while the process rose by 4,510,288.
+That explains why the small local gain alone is weak evidence.
+
+The three-, five- and six-change test builds each passed 2,735 V5
+tests, including the session regressions supplied by entrant 165.
+Both passes of each recorded run agreed on the verdict, declaration
+counts and kernel report. The local instruction proxy excludes startup
+and cannot determine the Arena rank or the full Mathlib result.
+
+Offline validation reproduced the seven first-campaign rankings.
+A partial search retained one result and reported four cache misses
+and one patch conflict. The history importer found 2,061 distinct
+changes across the old CPU ledger and one mined plan. Seventeen
+screen records lacked a patch. An overflow query found 336 overlaps,
+only five of which applied cleanly. The event importer reproduced
+12,810,706 excess checked application inferences on 345,400 matched
+late theorems in the historical Diesis db33bf6 and Leck comparison.
+This is a historical work count. It says nothing about the relative
+speed of the current kernels.
+
+A separate 500-declaration smoke test reused one runner for all three
+runtime combinations. Control, proof arguments off, a 1,048,576 term
+budget and the combined settings counted 57,445,597, 57,372,323,
+57,342,561 and 58,431,951 instructions respectively. The proof setting
+added 16 fuel. The sample is for exercising the tool only.
+
+On the second 100k replay the three-change reference took
+32,174,129,980 instructions. The five-change candidate took
+32,000,923,747, saving another 0.538% at identical fuel. Including
+packing took 31,990,800,125. Its 0.032% lead over five is a single
+observation. The five-change candidate is the better supported choice
+for further review. Its 100k count is 34.096% below the retained Diesis
+1.1.0 count of 48,557,201,527, and 4.308% below the first batch's
+round 20 count. The latter comparison spans two batches. The original
+three-change count moved 0.015% between the two batches. The 25k
+fresh pair put five at 36.438% below 1.1.0. No percentage in the
+ledger comes from adding the effects of separate changes.
+
+## Round 21 compiler repair and application evaluation
+
+The [trial ledger](round-21-recovery.csv) records the two comparisons
+from the same instruction total. Positive savings mean fewer warm
+guest instructions than Diesis 1.1.0 on that exact prefix. To estimate
+the full score, multiply the candidate-to-release ratio by the
+[release's Arena result](https://arena.lean-lang.org/checker/diesis/)
+of 509,053,013,031. The further percentage to cut is the difference
+between that estimate and 249,792,264,360, divided by the estimate
+and floored at zero. That target would tie lean-jl on the December 20
+snapshot. The arithmetic assumes the prefix ratio carries through
+startup and parallel checking. Actual Arena placement remains unknown.
+
+### The invalid plan
+
+Entrant 164's original compiled return plans accepted the first
+25,000 declarations but rejected HasMFDerivWithinAt.comp at 32,546.
+The 100k check reported 65 failures. An 18-run comparison ending at
+that declaration isolated the plan compiler. The expression
+`slots[i] = CompileChild()` selects the destination array before
+the recursive call. When the child grows the buffer, the parent
+writes to the abandoned array. Saving the return value in a local
+and then indexing the current array fixes both compilation paths.
+
+A regression uses four calls to an axiom whose result nests fourteen
+eight-argument applications. The faulty compiler rejected the correct
+depth and accepted a result of depth one. The depth-thirteen negative
+control was rejected as expected. The original and mixed prototypes
+each failed two of six tests. The repaired entry and both repaired
+combinations passed all six. This defect was in an experimental
+patch. The 25k results of affected builds are excluded from scoring.
+
+The old percentage in the entrant report measured the entire stack
+of changes against the tool control. It included the entire round 20
+starting build. The resize-only trial isolates the repair and still
+has the entrant's altered stack probes. The guarded trials restore
+the original recursive compiler and universe-level checks. We also
+kept those checks in the combined build.
+
+### What transferred
+
+* The first mix split compilation, verification and data access.
+  Two trials failed to build without the LoadedNodes accessor.
+  The repair batch supplied the dependency. The original plan bug
+  still invalidated all variants containing that compiler.
+* The graph search tried all seven combinations of a syntax memo,
+  an exact lookup during prefix matching and an exact lookup during
+  application evaluation. Only the last was useful by itself. It
+  reuses a graph node for the same expression and environment with
+  an empty effective substitution. The existing demand path still
+  handles misses. The other two changes weakened the combination.
+* The optimized search tested the repaired plan alone, specialized
+  inference alone, their combination with verification and reader
+  changes, and that combination without specialization. Splitting
+  checked inference on empty substitution and materialization lets
+  the JIT remove branches in the common case. The plus batch added
+  the graph lookup to both versions. Large and plus100 replayed
+  those binaries on the longer sample with fresh reference runs.
+* The augment search reused the combined build and tried all seven
+  subsets of entrant 163's binder matching and interning changes and
+  a version of its AVX2 support packing with checked output writes.
+  Its 25k results are exploratory.
+
+The combined source with specialization and graph reuse passed all
+2,751 V5 tests on Lean 4.38.0-rc1 both normally and with hardware
+intrinsics disabled. The 465 hash-verified local Arena inputs matched
+every recorded exit, including 258 required accepts, 196 required
+rejects and 11 cases allowing either verdict. Legacy inputs used
+the 4.36.0 build. The full Mathlib run checked 812,809 declarations,
+assumed four and had zero failures or budget declines. The variant
+without graph reuse returned the same full-file verdict and counts.
+These checks establish agreement on those inputs. They do not
+measure full-file hardware instructions or establish soundness.
+
+### Open prefixes
+
+Entrant 167 found that looking up an already checked open prefix
+can force the remaining arguments through a slower path. The late
+batch tried removing that lookup, combining the removal with a
+direct check of the recorded spine head, and retaining the lookup
+after filling the inline argument buffer. All three still check the
+arguments. The 25k trial with removal and the direct head check took
+5,565,487,116 instructions, saving 39.53% against the release and
+leaving 18.85% to cut for hypothetical first. It used 3,795,893 fuel
+against 3,773,704 on the same combined source before the change.
+
+This version matched all 465 Arena exits again, including full Mathlib.
+All 2,761 tests passed normally and with hardware intrinsics disabled.
+The ten extra cases checked open prefixes under both kernels at arities
+2, 31, 32, 33 and 65, with invalid arguments at the start, middle and
+end. The principal risk is increased work on very long chains where
+every prefix is checked separately. A 100k replay also measures the
+variant that resumes lookups at the inline buffer boundary.
+
+The ledger identifies source fingerprints, not individual builds.
+Repeated measurements share the same fingerprint. A reused reference
+is marked separately. Invalid and build-failed trials have no score.
+Stack-review rows omit the projection pending restoration of the
+original probes. Resize-only rows are diagnostic, retained to isolate
+the compiler fix. The guarded rows include the restored probes. Both
+guarded variants and the submitted trial binaries from entrants 162, 163,
+166, 167 and 168 passed the native 100k check. Only rows with a
+measured instruction total on that sample can support a 100k estimate.
+
+### Matched 100k results
+
+| Candidate | Warm guest instructions | Saved vs 1.1.0 | Projected Mathlib | Further cut to first |
+| --- | ---: | ---: | ---: | ---: |
+| Diesis 1.1.0 | 48,557,201,527 | 0.00% | 509.05B published | 50.93% |
+| Five earlier changes | 31,999,692,804 | 34.10% | 335.47B | 25.54% |
+| Repaired combination with specialization and graph reuse | 31,034,708,850 | 36.09% | 325.35B | 23.22% |
+| Resume lookup at the inline limit and check the head | 30,587,312,498 | 37.01% | 320.66B | 22.10% |
+| Skip open prefix lookup and check the head | 30,499,489,741 | 37.19% | 319.74B | 21.88% |
+
+The last three rows are from one fresh replay. The last two used
+20,183,541 fuel each, against 20,060,782 for their reference. The
+five-change row is from plus100, where the specialized combination
+with graph reuse took 31,027,794,336 instructions, saving 36.10%
+against the release and leaving 23.21% to cut. Totals are verified
+against both Cachegrind outputs. These are research candidates
+pending review. No new Arena score or package was published.
+
+## Round 21 final replay
+
+The [finalist ledger](round-21-finalists.csv) records all eight entries,
+the joined round 20 build, the original measurement control and the
+independent combination. Each entrant's original 25k batch supplied
+a saved runner. Two trials required corrections before the replay.
+Entrant 163 used the original level and recursive compiler probes again.
+Entrant 164 used those probes and the array growth fix described above.
+Their corrected builds appear in the table for comparison. The original
+164 submission failed the correctness requirement.
+
+All eleven binaries ran in a fresh batch on the same 100k input with
+one worker per runner. Selection rechecked the source IDs, DLLs, native
+probes, raw counts and verdicts. Each score uses its own input's matched
+Diesis 1.1.0 count. The primary comparison for close results is the
+longer sample. Each of the eight entries passed its full V5 suite with
+the workspace growth and open prefix regressions added. All eight
+accepted full Mathlib with 812,809 checked, four assumed, zero failed
+and zero budget declines. The full checks measured verdicts only.
+
+The last entry independently removed open prefix probes, encoded
+overflow captures inline and sped up environment lookup. Those ideas
+were already in the combined build. The [seven additional trials](round-21-recovery.csv)
+under lastparts measured its binder matching, constructor extraction
+and vectorized support packing with checked output writes. Together,
+the three changes took 5,556,591,991 instructions at 25k, 39.63%
+below the release with 18.72% left to cut. The previous combination
+took 5,565,487,116, 39.53% below release with 18.85% left. Only the
+previous combination had full validation. The small difference
+needs a fresh longer comparison before integration.
+
+The lowest 100k counts among the entries were 162 and 167 in their
+respective groups. They advance. Entry 161 led 162 at 25k but 162
+used 31,696,936 fewer instructions at 100k. This is a close result
+from a single longer comparison. The [round history](round-progress.md)
+compares both reference scores for each round and examines how much
+the tools helped.
+
+### Round 22 opening experiments
+
+All entrants start at the validated round 21 combination. A separate
+100k replay measured the last two candidates from the
+[recovery screen](round-21-recovery.csv) against that same source.
+Each checked the sample twice with 20,183,541 fuel per pass. These
+are single warm Cachegrind measurements. The
+[projections](kernel-tracing.md) assume the ratio transfers to Mathlib.
+
+| 100k build | Guest instructions | Saved vs 1.1.0 | Cut to first |
+| --- | ---: | ---: | ---: |
+| Round 21 replay | 30,496,164,688 | 37.195% | 21.869% |
+| Vector support packing | 30,444,194,903 | 37.302% | 21.735% |
+| Packing, binder matching and constructor extraction | 30,441,935,828 | 37.307% | 21.730% |
+
+Packing alone removed 51,969,785 instructions. Both other changes
+together removed a further 2,259,075 in this replay. The margin is too
+small to attribute to those changes from a single run. All three
+builds project to second on the December 20 board and sixth after
+adding absent December checkers. The packing variant passed all
+2,761 tests with default settings and again with hardware intrinsics
+disabled. It remains a candidate for combination. The competition
+control is unchanged.
+
+Four independent 25k trials preserved all traced calls, traversals,
+values created and fuel totals. Sharing the slow path of open and
+closed application evaluation added a call on every miss. Asking the
+JIT to inline the application evaluator made things worse. Shifting
+wide support masks by whole words with a carry across binder boundaries
+saved 506,714 instructions in one screen against a reused control.
+That difference needs confirmation before use.
+
+| 25k build | Guest instructions | Saved vs 1.1.0 | Cut to first |
+| --- | ---: | ---: | ---: |
+| Round 21 | 5,565,487,116 | 39.535% | 18.846% |
+| Shared application evaluation | 5,591,688,774 | 39.250% | 19.226% |
+| Shared with aggressive inlining | 5,745,385,462 | 37.580% | 21.387% |
+| Aggressive inlining alone | 5,750,706,411 | 37.522% | 21.460% |
+| Wide support shift | 5,564,980,402 | 39.540% | 18.839% |
+
+### Round 22 recovery from earlier experiments
+
+A fresh paired 100k replay cut 94,862,046 instructions from round 21
+(30,496,419,847 to 30,401,557,801, or 0.3111%). Both used 20,183,541
+fuel. This changes the projection from 37.20% below Diesis 1.1.0 and
+21.87% left for first to **37.39% below 1.1.0 and 21.63% left**. At
+318.72 billion projected instructions the estimated position stays
+second in the December 20 field and sixth with the absent December
+checkers included. This is a single warm Cachegrind pair. The full
+Mathlib test below measured correctness only.
+
+The [trial ledger](round-22-recovery.csv) separates reused and fresh
+measurements. The history search covered 2,064 distinct patches from
+the old CPU ledger and two instruction archives. Seventeen CPU rows
+lacked files. Of the patches, 127 applied directly to the combined
+source, one applied in reverse and 1,936 conflicted. An applicable
+patch can still change an inactive kernel or contain diagnostic code.
+We also read the individual round 21 reports for ideas omitted from
+the earlier combination.
+
+Three changes to the application compiler worked together.
+
+* Adapt the plan caches in 166 and 167 to the partial rollback code
+  from 168. A cache entry records the exact permanent expression id
+  and a plan or compilation refusal. Pruning forgets discarded roots
+  and includes live entries in the highest id retained. A complete
+  reset clears all 16,384 slots. Storage costs 128 KiB per checker.
+* Split variable operands out of the larger compiler method. Retain
+  the stack probe and nesting check at entry, including on a variable.
+  The two writes after recursive descent still use the current arrays.
+* Combine the universe subset check from 166 with revalidation from
+  168. For the same linked head in the same session, a superset of the
+  previously checked universe names suffices. Other scopes recheck
+  every written level. Visibility, readable state and the maximum
+  order read still apply.
+
+The first test run exposed two stale test preconditions. The combined
+compiler waits for four uses. The old fixtures only supplied two or
+three distinct calls. Adding distinct arguments reached compilation
+without relaxing assertions. The three changes with the test accessors
+passed 2,791 tests on 4.38.0-rc1. A stale plan mutation failed the
+rollback test. Omitting level revalidation allowed an undeclared
+universe and failed an existing lambda test. The measured modern runner
+and a legacy build of the same changes matched all 465 local Arena
+outcomes, including 812,809 checked, four assumed, zero failures and
+zero budget declines on Mathlib.
+
+Other screens illustrate how work counters can overstate a gain.
+The revision of 122 matched a second child only through a compiled
+application with variable arguments. It saved 32,122 traversals but
+only 642,787 instructions against a reused baseline (0.012%). A closed
+child memo hit from 35 and reverse evaluation from 141 both saved
+fuel but lost instructions. A narrower retry of 147 used an existing
+weak head equal to the other side, avoiding any new eager reduction.
+It cost 3,243,398 instructions. None of these four entered the trio.
+
+A fresh 25k replay measured the trio with and without the earlier
+vector packing change. Together they saved 27,213,118 instructions
+(0.489% of round 21), or 39.83% below the release with 18.45% left
+to cut. That is 858,231 fewer instructions saved than adding the two
+separate savings. The combined screen is pending longer validation.
+The 100k projection above includes only the trio.
+
+### Round 22 tool check
+
+The [direct screen](kernel-tracing.md#screen-first-and-trace-the-interesting-cases)
+rebuilt the trio plus packing once on the frozen 25k input. Both native
+preflight passes and both Cachegrind passes accepted with 3,795,893 fuel.
+The new runner counted 5,537,921,127 instructions with a reused reference
+of 5,565,487,116. This screen was 39.83% below 1.1.0 with 18.44% left
+to hypothetical first. The source matched the earlier paired replay
+(`183fe8cfdaea`). The rebuilt runner digest differed, so the screen
+does not count as another replay of the same binary.
+
+A separate cache-only search recovered both singles and the pair from
+the original fresh archive. Mining reproduced the 858,231 overlap.
+Including two 100k transfer archives took 19 seconds locally without
+a build or checker execution. The tool matched the trio from slot 002
+to 005 and packing from 003 to 004. On 100k they separately saved
+37.39% and 37.30% against 1.1.0 with 21.63% and 21.74% left to first.
+Neither archive contained a paired result for the combination.
+
+### Round 22 file diagnosis and patch recovery
+
+[File diagnosis](kernel-tracing.md#find-a-regression-in-one-multi-file-diff)
+took the two-file combined diff as one input. A cache-only search
+against the earlier fresh 25k archive reproduced both omission costs.
+Including ExprArena saved 7,667,115 instructions with the compiler edits
+present. Including ValueChecker.Program saved 18,687,772 with packing
+present. The exported whole patch reproduced source `183fe8cfdaea`
+(39.83% below 1.1.0, 18.45% left to first). The frozen control, patched
+reference and winning runner all passed both native checks.
+
+A negative case used round 20 slot 159, batch m2. The old summary
+lacked probe hashes, so reuse failed. For this offline test only, a
+private copy recorded the retained probes after every one matched the
+known round 22 probe and the managed runner hashes verified. Omitting
+ValueChecker.DefEq from the five-file patch reproduced the archived
+improvement of 1,601,862 instructions. The best measured subset matched
+source `ace326e9b811` (27.50% below 1.1.0, 32.32% left to first).
+The other four omissions were missing. The tool reported those effects
+as unknown and exited with partial results. This checks the tool against
+past evidence. Neither case adds a new kernel saving.
+
+[Patch recovery](kernel-tracing.md#recover-a-stale-patch-from-another-checkout)
+checked 17 distinct patches from search 37 and two current controls
+against the round 21 combined source. Three applied directly and 15
+conflicted. The original projhop1 patch failed ordinary application.
+The recovered patch applied and its Git tree matched the three-way
+merge. Its code is conditional on DIESIS_V3 and has no new speed claim.
+
+### Round 22 recovery of identity substitutions
+
+A fresh 25k Cachegrind run on 4.38.0-rc1 saved 154,299,506 guest
+instructions against the round 21 combination. The 2.7724% reduction
+covers 12.68% of the round's 21.87% target. That target was fixed
+from the earlier 100k projection. The 25k result is a screen for
+transfer. It does not change the accepted 100k reference.
+
+| Fresh 25k build | Instructions | Saved vs 1.1.0 | Cut to first |
+| --- | ---: | ---: | ---: |
+| Round 21 | 5,565,504,593 | 39.534% | 18.846% |
+| Normalize levels in values (176, repaired) | 5,420,669,699 | 41.108% | 16.678% |
+| Identity substitution only | 5,551,092,571 | 39.691% | 18.636% |
+| Both | 5,411,205,087 | 41.211% | 16.532% |
+
+The idea came from round 21 searches 166 and 168. Some constants are
+instantiated with exactly their own formal universe parameters. On
+a checked call eligible for a link, the new path checks the written
+levels, visibility and arity as before. When every level in the
+evaluated list is the parameter at that same position, the telescope
+can use the empty substitution. The caller's arguments still use
+their original substitution. A permutation, a repeated parameter or
+a successor that changes the level must take the ordinary path.
+
+With normalization already present, identity elimination saved
+9,464,612 instructions. The two changes overlapped by 4,947,410
+instructions. The [ledger](round-22-recovery.csv) keeps the initial
+screen (levels), its fresh replay (paired) and the corrected factorial
+run (repaired2) separate. Only the last includes the budget fix.
+
+The original combination passed the 100k and full Mathlib checks but
+failed one of 2,776 unit tests. Normalizing the type of Prop spent the
+fuel intended for a one-step retry after cancellation. Levels zero and
+one are already canonical. Interning those directly preserved the
+original test and budget. All 2,776 tests passed after the fix. Ignoring
+the final universe parameter in a faulty build failed the new repeated
+parameter test. The repaired runner checked 812,809 declarations on
+Mathlib with four assumptions, zero failures and zero budget declines.
+That run measured verdicts only.
+
+The first attempt to measure the repaired version could not compile
+the probe with the system include path. Supplying the header directory
+from the pinned Valgrind 3.26.0 installation fixed the build.
+
+### More archive screens
+
+Of 210 distinct older patches selected from conflicts against the
+round 21 source, 194 still conflicted, 13 could not be resolved and one
+had unsupported paths or modes. Two merged. One wrote diagnostic files
+and was excluded. The other, search 82, affected only an older kernel.
+The [guard check](kernel-tracing.md#recover-a-stale-patch-from-another-checkout)
+flagged it and 11 of the 127 directly applicable archived patches as
+having identical selected V5 lines. It distinguished the port to V5
+from the inactive original.
+
+* Updating the recent entry on an exact graph hit (148 and 151) saved
+  138 fuel units but cost 722,280 instructions against a reused control.
+  Skipping the binding comparison in closed environments cost 7,647,149
+  instructions. Combining them still cost 5,622,647.
+* Search 82's inactive version differed by 21,417 instructions, with
+  unchanged fuel. Bypassing graph admission in closed environments in
+  V5 cost 22,161,556 instructions. Restricting it to compound terms
+  outside applications cost 1,443,455. Restricting it to applications
+  with a substitution cost 7,853,146. Keep the existing graph lookups.
+* Search 105 compared closures by walking their syntax. The new trials
+  used the existing application comparator only with equal universe
+  substitutions. For remaining Pi bodies in evaluation mode it saved
+  1,514 fuel units but cost 7,260,435 instructions. For lambda and Pi
+  domains it saved 489 fuel units but cost 4,124,110 instructions.
+  Neither change entered the candidate.
+
+## Round 22 rolling integration
+
+We combined changes as each entrant finished. Each batch compares
+complete binaries against the same round 21 source `9fd190548e30`.
+The [ledger](round-22-rolling.csv) records source, patch and runner
+digests, fuel and second-pass guest instructions. We checked both
+verdicts, the declaration counts and the raw Cachegrind totals.
+The ledger marks reused measurements.
+The percentage of the goal uses the fixed 21.87% reduction needed on
+100k at the start of the round. A 25k result is a screen. The projected
+Mathlib count scales the published 1.1.0 count of 509,053,013,031 by
+the matched prefix ratio. Hypothetical first is 249,792,264,360.
+
+### How the combinations changed
+
+* W1 started with the repaired universe pair, the compiler and support
+  packing changes, 169's evaluation and environment changes and 175's
+  exact closure lookup. A nested plan can grow the temporary array
+  without copying live registers. Retain the original span throughout
+  that plan. The raw 169 rewrite could switch to the replacement array
+  after recursion. No incorrect verdict was demonstrated. W1 also
+  tested 175's intersection of validated parameter sets in place of
+  rechecking the written levels, a version with the old two closure
+  probes, and omissions of 169 or the independent changes.
+* W2 added 174's wider constant, level-list and closure tables and a
+  fast rejection when two environments disagree on a used innermost
+  binding. On eight workers the W1 and W2 mask variants both accepted
+  Mathlib with 812,809 checked, four assumed and no failures or budget
+  declines. Peak RSS rose from 7,262,452 to 7,500,728 KiB. These were
+  single native runs under load. The timing difference cannot establish
+  a speedup.
+* W3 replaced the compiler memo and bound-operand handling with 173's.
+  Its standalone 5,552,836,934 count was for the version without three
+  test accessors. Both W3 binaries include the accessors and the
+  compiler tests cover rollback. Four variants trying to share judgments
+  across binder depths had already lost despite cutting fuel. Computing
+  the new keys and comparing their contents cost more than they saved.
+* The W1 all-changes build failed the existing 32,768-binder test once.
+  The eager sort normalizer recursed down a long chain assembled by a
+  loop. The same test passed on another build without a fix. Starting
+  at W4, normalize each suffix while folding a rented array of domains
+  so the next step can reuse it. The stack check and test are unchanged.
+  The repaired 173 build passed 2,822 tests and 110 scalar tests.
+* W4 used 170's reader, then congruence, then a checked name and level
+  list key on both fast and slow link lookups. Changing the key cost
+  422,600 instructions on top of congruence. The overlap with the
+  parameter mask matters. The final W4 build passed 2,807 tests and
+  95 with hardware intrinsics disabled.
+* W5 kept frame offsets as integers until indexing, avoiding a managed
+  reference before the pool on a push followed by a dense frame. The
+  first staging script assumed only one frame comparison had the same
+  expression and stopped. W5 adjusted the existing one. W6 adjusts
+  both. On top of the W5 baseline, 171's reader saved 10,071,060
+  instructions. Its binder and unfolding changes together gave back
+  463,907. Adding 170's congruence saved 1,870,872. These are successive
+  differences within W5.
+* W6 paired the two cache sizes on fresh controls. Both use the repaired
+  sort and frame paths, 173's plan compiler, 175's parameter mask,
+  169's closure probes, 174's binding check, 170's congruence and 171's
+  reader and binder changes. W7 investigates 171's wider support and
+  unused arguments separately. The latter memo now checks the generation
+  and excludes scratch expressions. The combined candidates retain the
+  cleanup on exceptional exits from compiled plans.
+
+### Correctness changed the shortlist
+
+The [individual measurements](round-22-entrants.csv) preserve each
+entrant's proposed source and paired 25k result, including candidates
+that subsequently needed repair. The [combined runs](round-22-rolling.csv)
+use different source IDs for those repairs. The two ledgers should never
+be added together.
+
+* W8 combined all eight entries. The wider tables in 172 saved
+  19,308,951 instructions on 25k against W7 with the argument
+  mask, across separate runs. Adding its bulk reader cost 2,549,307. The complete build passed
+  all 465 local Arena cases, yet failed 17 of 2,859 V5 tests on 4.38.
+  Fifteen failures concerned the allowance for comparing arguments
+  before unfolding. The others covered the step ceiling and parallel
+  checking. On 4.36 it also failed two tests that used a fixed 4.38
+  export header.
+* W9 disabled the mask for definitions that ignore all their arguments.
+  Fourteen early comparison tests and one step limit test still failed.
+  For example, `first x y := x` ignores just one of two operands. The
+  checker has to attempt congruence on both before unfolding and account
+  for that attempt. Passing a file is insufficient evidence for this
+  contract. Exclude the masked versions from W7 through W9 and slots
+  003, 006 and 007 in the leaders batch.
+* W10 kept the one-word representation for support sets of up to 64
+  binders, the reader and binder changes, ordinary argument comparison,
+  and 172's sizing changes. W10 passed 2,859 tests with each of the
+  4.36 and 4.38 V5 profiles and 147 targeted tests without intrinsics.
+  The new export fixtures now use the selected profile's header. The
+  default kernel also exposed an assumption in a new normal form test.
+  Both builds must preserve level equivalence. Only V5 distributes
+  successors over maxima and absorbs bounded imax operands to make
+  these particular normalized ids equal. The final tests check the
+  semantic result on both builds and additionally require equal ids on V5.
+* In the first fresh 100k comparison, the W6 build with smaller tables
+  took 29,311,300,686 instructions. The larger version took
+  29,331,489,452. The difference was smaller than the variation between
+  measurements of round 21. W11 repeated W10 alongside a build that
+  changed only three table sizes back to their round 21 values. Both
+  retain 174's innermost binding check. The collision test uses keys
+  that collide under the mask of the build being tested.
+
+### Init latency
+
+The independent Init patch trades the large tables for compact worker
+tables and changes the parallel reader. It needs a separate build. In
+particular, a preallocated node array can have an unused tail. The
+combined trial uses the live count at the additional spine reads. The
+first attempt dropped two sort methods along with the table edits and
+failed compilation. The corrected build keeps the methods and uses the
+Init table sizes. It combines the Init changes with the W5 binder build.
+The Mathlib candidate is measured separately.
+
+[Four rotations](arena-438/init-22.csv) ran on CPUs 24–31 with eight jobs
+and a warm file cache, starting a fresh process for every run. All
+16 accepted 67,871 declarations with four assumptions and zero failures
+or budget declines. The 1.1.0 CLI used the managed runtime, the three
+other builds used the [NativeAOT setup](arena-438/init-19.md) including
+the launcher. Times and peak memory are arithmetic means.
+
+| Build | Wall s | CPU s | Peak KiB | Wall saved vs 1.1.0 | Scaled wall s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1.1.0 | 8.863 | 24.483 | 1,398,798 | 0% | 2.126 |
+| Round 21 | 5.853 | 16.925 | 1,238,470 | 33.96% | 1.404 |
+| Init alone | 3.930 | 12.010 | 663,531 | 55.66% | 0.943 |
+| Combined Init | 3.283 | 11.878 | 626,927 | 62.96% | 0.788 |
+
+The combined build beat round 21 four times and the Init-only build
+three times. The scaled figure is 14.48% below the snapshot leader's
+0.920929 s. It is sensitive to scheduling. The independent six-rotation
+series on a more heavily loaded host gave 1.035 s for Init alone,
+versus 0.943 s here. Neither series establishes an Arena placement.
+
+### Round 22 selection on 100k
+
+The [eight finalists](round-22-finalists.csv) all passed their V5
+suites and accepted full Mathlib with 812,809 checked, four assumed,
+no failures and no budget declines. We checked the measured runners
+against their recorded digests. The 171 full check used the same
+source built for the shorter batch. The unit suite for 173 used its
+measured patch. Its extra test accessors and rollback tests were
+checked in the combined builds.
+
+Entries 171 and 176 advance, one per family. The repaired 171 used
+29,854,350,171 instructions, 38.52% below 1.1.0 with 20.19% left
+to first. Despite its label `readerOnly`, this version includes the
+binder and one-word support changes. It excludes argument masking.
+The repaired 176 used 29,869,655,071, 38.49% below 1.1.0 with 20.23%
+left. The difference between those two is smaller than the observed
+range of the round 21 control. Their family leads were larger.
+The leaders and field100 batches use the saved round 21 reference.
+The two combined comparisons below each use a fresh reference.
+
+| 100k batch | Round 21 | W10 joint | Round saving | Saved vs 1.1.0 | Cut to first |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| final100 | 30,496,239,900 | 28,453,455,539 | 6.6985% | 41.4022% | 16.2597% |
+| compact100 | 30,569,168,093 | 28,452,422,669 | 6.9244% | 41.4043% | 16.2566% |
+
+Keep W10 as the research baseline. It beat the compact version by
+16,931,817 instructions in the same 100k batch, and by 3,085,321 on
+25k. The memory trade remains relevant. The primary final100 result
+covers 30.63% of the fixed 21.87% round goal. Its projected 298.29
+billion instructions would rank second on the December 20 board and
+third with earlier entries included. The projections scale warm
+guest instructions. Full Mathlib runs established acceptance only.
+
+Both table sizes passed all 2,859 tests on each V5 profile, 147
+targeted tests with intrinsics off, and all 465 local Arena cases
+with exactly the recorded exits. The two configurations differ only
+under V5. All 2,441 default tests passed on 4.38. The joint build is
+a research candidate pending review, including its unchecked indexing.
+
+### Where the work moved
+
+A separate 25k Callgrind replay attributed 5,536,898,128 exclusive
+instructions to the round 21 run and 5,249,013,614 to W10. Grouping
+overloads by declaring type and method counted 440,279,256 removed
+and 152,394,742 added. The full process includes native and unmapped
+work. Inlining changes where work is counted.
+
+The large drops in ConsumeRun and ConsumeAppRunFast together came
+to 96,741,043 instructions. AppendAppOverflow and ConsumeAppLineSlow
+appeared with 92,340,540 between them. Across all ExportReader
+methods the net saving was only 5,469,692. Across ValueChecker
+methods it was 200,683,086. Check the cost of a whole operation
+when a change extracts helpers.
+
+## Round 23 diagnostics on the round 22 winner
+
+### Which inference visits can a cache catch?
+
+On the warm 25k Callgrind run above, InferAppSpecialized cost
+591,900,575 exclusive instructions and VerifyClosureResolve cost
+254,636,022. Together they used 16.128% of the run. This measures
+two methods in ValueChecker.Infer.cs, including inlined work.
+The 16.26% target comes from the separate 100k projection. The
+percentages are on different samples.
+
+We counted entries in a separate one-worker V5 build of W10
+(source fingerprint `b9acd37dc496`). At InferAppSpecialized entry
+we counted repeated expression ids, then repeated tuples of store,
+epoch, expression id, environment id, substitution id and checking
+mode. The second counter still ignores visibility, universe parameter
+sets, demand and failed lookups. A repeat need not be safe to reuse.
+Both runs accepted with three assumptions and zero failures or budget
+declines. These source counters include entries missed by call-edge
+profiling.
+
+| Counter | 25k | 100k |
+| --- | ---: | ---: |
+| Exact verified closure hits before resolution | 698,466 | 3,819,311 |
+| VerifyClosureResolve entries | 1,127,911 | 5,944,591 |
+| Resolved from graph, including renaming | 304,036 | 1,625,608 |
+| Of those, newly found through renaming | 90,408 | 446,292 |
+| Resolutions entering application inference | 781,462 | 4,108,880 |
+| Resolutions checking other forms | 42,413 | 210,103 |
+| All application inference entries | 807,498 | 4,300,451 |
+| Repeated expression numbers | 70,395 | 573,644 |
+| Repeated tuples | 829 | 5,604 |
+
+Only 0.13% of the 100k application inference entries repeated that
+tuple after earlier caches. The cost per repeated visit is unknown.
+The most common path to target is the first visit from closure
+resolution. Preserve the graph hits, the checks of each
+argument against its domain and the propagation of visibility and
+absent reads. Evaluate a fused path on the whole run because moving
+an inlined helper can shift the apparent cost between methods.
+
+Replaying the same two-method query from saved `explain` output took
+a median 0.233 s over five new Python processes versus 2.884 s to
+parse both raw profiles once on this host. All six outputs matched.
+
+### Three cache edits in one file
+
+Switching all three W10 settings to compact sizes added 3,085,321
+instructions on 25k. The separate Callgrind profile recorded 27,822
+more calls to EvalConstSlow. Pricing those calls at the W10 mean
+suggested 2,208,537 extra instructions in that method. The hypothesis
+that keeping the large constant cache alone would help failed the
+whole-run test.
+
+The warm 25k campaign used `--diagnose tables.diff --by-edit` on
+ValueStore.cs, reusing W10 and compact and measuring three new builds.
+Each row restores one large table in the compact build. A positive
+number in the last column means shrinking that table helped with the other
+two already small.
+
+| Table restored | Small to large exponent | Instructions | Saving from shrinking |
+| --- | ---: | ---: | ---: |
+| LevelListSubstMask | 17 to 19 | 5,275,580,413 | 665,225 |
+| EvalConstMask | 18 to 20 | 5,278,019,064 | 3,103,876 |
+| Exact closures | 16 to 18 | 5,271,418,584 | −3,496,604 |
+
+The effects depend on the other settings and cannot be added. Replaying
+the campaign with `--cache-only` took 4.75 s and reproduced the same
+source fingerprints, instruction counts, diagnoses and winning patch.
+
+Keeping large exact closures and shrinking both other tables saved
+0.0078% on the screen and 0.0345% on a fresh pair (5,271,841,506
+to 5,270,023,847). The latter is 42.745% below 1.1.0 with 14.296%
+still needed for projected first on that sample. Keep this small
+effect as a candidate for the larger comparison.
+
+### First combinations
+
+The 25k screen reused the 5,271,829,867 reference. We applied each
+checkpoint to W10 and checked its source hash against its measured
+build before merging. These are provisional results pending tests
+and the 100k comparison.
+
+| Checkpoints | Guest instructions | Saved vs W10 | Saved vs 1.1.0 | Cut to first |
+| --- | ---: | ---: | ---: | ---: |
+| 177 and 178 | 5,191,134,106 | 1.5307% | 43.602% | 12.994% |
+| 177, 178 and 179 | 5,182,548,939 | 1.6935% | 43.695% | 12.850% |
+
+### Direct checking of open application arguments
+
+A child whose value the enclosing telescope does not need must still
+be type checked. We tried returning the child's inferred type straight
+to the parent without inserting a graph node. When the parent needs a
+value too, some versions pass back the neutral spine if the child builds
+one. Applications with substitutions keep the original path.
+
+To bound repeated work we allowed a direct check only on a clear bit
+in the existing checked-expression filter and set that bit before
+descending. A collision sends more requests through the normal graph
+lookup. A bit alone never authorizes reuse. Direct checks retain the
+ordinary burn, stack and cancellation checks, argument comparisons,
+and the enclosing visibility and absent-read tracking.
+
+On 100k the unmodified kernel made 7,828,728 open application argument
+requests inside the linked telescope loop. A separate diagnostic
+tracked the first subsequent verification hit on each returned graph
+handle within the same store and epoch. It recorded a handle only if
+the filter bit had been clear and the child burned additional fuel.
+The rates below divide by all clear-bit requests. They omit other
+consumers such as evaluation and later inference without verification.
+
+| Parent request | Clear bit | No additional burn | Later verification hit | Hit / clear bit |
+| --- | ---: | ---: | ---: | ---: |
+| Type only | 1,017,761 | 157,616 | 92,281 | 9.07% |
+| Type and value | 1,437,885 | 339,118 | 469,811 | 32.67% |
+
+The clear bit can also precede a successful reuse under renaming.
+This is why a direct check can do extra work even on a first visit.
+
+The warm 25k screens used the same W10 reference as above. Each
+candidate ran a native preflight followed by two passes under
+Cachegrind. All accepted. Positive savings mean fewer instructions.
+
+| Trial | Source | Instructions | Extra fuel | Saved vs W10 | Saved vs 1.1.0 | Cut to first |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| last | 44f57d75c695 | 5,337,334,641 | +124,454 | -1.2425% | 42.013% | 15.377% |
+| adjacent | 77f819973723 | 5,326,333,914 | +119,576 | -1.0339% | 42.133% | 15.202% |
+| erased | d3b112fbaa19 | 5,295,070,060 | +89,907 | -0.4408% | 42.473% | 14.702% |
+| wide | f8b4e5447084 | 5,481,053,499 | +299,320 | -3.9687% | 40.452% | 17.596% |
+| table | 55015d85fd0f | 5,264,035,393 | +17,884 | +0.1479% | 42.810% | 14.199% |
+| tableAll | 50db6fd4a613 | 5,295,774,267 | +33,155 | -0.4542% | 42.465% | 14.713% |
+| skipwide | cc453b3c942e | 5,289,504,726 | +63,751 | -0.3353% | 42.533% | 14.612% |
+| endwide | 083a9ac72cc4 | 5,267,241,084 | +22,927 | +0.0870% | 42.775% | 14.251% |
+
+* `last` selects the final argument. `adjacent` selects an expression
+  immediately preceding the parent in the arena. `erased` selects
+  type-only requests. `wide` selects a population count of at least
+  three in the upper twelve flag bits. This is a heuristic because
+  the overflow encoding also occupies these bits.
+* `skipwide` requires both type-only and wide. `endwide` also requires
+  adjacency. Neither stores the result.
+* `table` uses the same selection as `skipwide` but remembers the
+  verified type in a direct-mapped table indexed by expression id.
+  The session table costs 768 KiB per worker. Reuse requires the same
+  expression, store epoch, visible constant order, compatible universe
+  parameters and identical environment or agreement on all captures.
+  Failed or absent reads cannot publish a result. `tableAll` extends
+  the same design to requests for values too.
+
+A fresh replay of the two leading binaries and W10 confirmed both
+small reductions. Each measurement counts the second pass in a fresh process.
+
+| Trial | Guest instructions | Saved vs W10 | Saved vs 1.1.0 | Cut to first |
+| --- | ---: | ---: | ---: | ---: |
+| W10 | 5,271,835,563 | 0% | 42.725% | 14.326% |
+| table | 5,264,019,599 | 0.1483% | 42.810% | 14.198% |
+| endwide | 5,266,984,626 | 0.0920% | 42.778% | 14.247% |
+
+The 100k native replay of W10, both variants and the initial four
+checkpoints accepted twice with 98,117 checked, three assumed, zero
+failures and zero budget declines. W10 used 19,451,779 fuel and table
+used 19,566,837. This run did not count instructions.
+
+The table build passed 2,865 Release V5 tests for 4.38.0-rc1. The
+six added cases exercise nested spines, an unused ill-typed argument,
+a local head and a proof under different bindings. A deliberate
+mutation allowing reuse when the environments disagreed accepted
+the invalid proof. The last new case caught it. The earlier skipwide
+trial passed 89 focused tests.
+
+### Interaction with the first four checkpoints
+
+Adding 180 to the three original checkpoints used 5,178,206,056
+instructions on 25k, 43.742% below 1.1.0 with 12.777% left to first.
+Both the table and the type-fact memo added members in the same
+locations in ValueStore. The automatic merge withheld the table.
+After inserting the members separately and verifying both ways of
+reconstructing the source, the five-part build used 5,170,497,380,
+43.826% below 1.1.0 with 12.647% left. That is a further 0.1489%
+saving on the initial four. Keep the type-only table for larger
+trials. The direct checks alone did not yield a large reduction.
+
+Replacing the original 178 reader with its second version, keeping
+the other three checkpoints and leaving out the type-only table,
+used 5,121,037,544 instructions. This is 2.8603% below W10,
+44.363% below 1.1.0 and 11.803% short of projected first on 25k.
+This combination still needs the larger comparison. Its result
+does not include the saving from the type-only table.
+
+## Round 23 · Corrected first lap and contribution of the leading entry
+
+**Qualification update.** The first-lap reader passed the prefix checks
+but later failed on full Mathlib. All combinations using it below are
+diagnostic until the section on repairing delayed support packing.
+The [25k experiment ledger](round-23-screens.csv) records the 54
+campaigns, including 104 measurements, 18 cached counts and seven failed
+slots. The ledger uses a common W10 reference. A measured row means an
+instruction count was obtained. It does not imply a passing full check.
+The failed and cached rows carry no separate credit.
+
+The original 180 checkpoint failed six traversal-count cases in
+`Mixed_spines_share_the_same_value_across_registers_frames_and_flattening`.
+This invalidates the four-checkpoint combinations recorded above,
+including the apparent gain from adding the type-only table to them.
+Keep those results as diagnostics. The corrected 180 patch changes
+the compilation thresholds for telescope returns and unfolded bodies
+and leaves application plans alone.
+
+All four individual patches applied to frozen W10 and reproduced the
+source fingerprints of their respective fresh 25k measurements. We
+replayed the four binaries and W10 together on the pinned 4.38.0-rc1
+100k sample, Valgrind 3.26.0, one worker, warm second pass. Each passed
+both checks. The rank among the two readers reversed on this input.
+
+| 100k trial | Instructions | Saved vs W10 | Saved vs 1.1.0 | Cut to first |
+| --- | ---: | ---: | ---: | ---: |
+| W10 | 28,459,087,438 | 0.0000% | 41.391% | 16.276% |
+| 177 | 27,870,105,649 | 2.0696% | 42.604% | 14.507% |
+| 178 | 27,946,272,862 | 1.8019% | 42.447% | 14.740% |
+| 179 | 28,411,432,616 | 0.1675% | 41.489% | 16.136% |
+| 180 | 28,403,101,153 | 0.1967% | 41.506% | 16.111% |
+
+The combined build used 177's sparse frame and closure verification
+changes, 178's reader, 179's type facts and level handling, and 180's
+corrected plan thresholds. The two readers overlap. We held the reader
+choice fixed to measure what 177 added to the combination. All 2,903
+Release V5 tests passed with the four entrants' extra tests on the
+combined build, source `0d3602628844`.
+
+| 25k trial | Instructions | Saved vs W10 | Saved vs 1.1.0 | Cut to first |
+| --- | ---: | ---: | ---: | ---: |
+| W10 | 5,271,829,867 | 0% | 42.725% | 14.326% |
+| 178, 179 and corrected 180 | 5,138,657,452 | 2.5261% | 44.172% | 12.105% |
+| Add both compatible 177 changes | 5,079,942,617 | 3.6399% | 44.810% | 11.089% |
+
+The two changes saved 58,714,835 guest instructions together, 1.1426%
+of the build without them and 30.60% of the combined reduction from
+W10. This is the marginal contribution at that insertion point. The
+release comparison and gap are sample projections using the December
+20 snapshot and the published 1.1.0 Mathlib baseline.
+
+On 100k the same combined build used 27,472,017,865 instructions,
+3.468% below W10 in the common individual replay. That projects to
+43.423% below 1.1.0 with a 13.268% cut to first. The 11.089% figure
+above is specific to 25k. Adding the earlier type-only table to
+the corrected combination increased the 25k count to 5,085,391,009,
+44.751% below 1.1.0 with 11.185% left. We excluded it.
+
+## Round 23 · Checking consecutive arguments together
+
+### Where grouping can apply
+
+On the 4.38.0-rc1 25k sample, a diagnostic run of W10 recorded
+768,482 calls to linked constant telescopes with at least one argument
+remaining, checking enabled, empty outer substitution and no scratch
+store. The probe recorded each argument's syntax, binder domain, operand,
+value demand and local binding if any. The added environment lookups make
+this a frequency study. Its 3,639,059 fuel matched the original.
+
+Of 2,907,110 arguments, 1,184,811 were direct local variables. Runs of
+two or more accounted for 823,692 of them. The first two remaining
+arguments were locals in 198,114 calls. These initial runs covered
+676,838 arguments. This includes calls resuming after a closed prefix.
+
+An offline simulation of an 8,192-slot cache for mixed arguments found
+428,565 matching arguments across 610,612 probes but needed 573,548
+writes. Restricting it to groups of at least five in nonempty environments
+raised coverage from 0.70 to 1.26 arguments per probe. These figures use
+trace entry order. Real hits can skip nested work, and recursive calls
+can replace a slot before its caller publishes a result.
+
+### Experiments
+
+The two local loops consumed consecutive variables in order. Direct
+moved only the variable case. Pair stored the first two verified local
+arguments. The other caches admitted mixed arguments even across
+different functions. Each function was linked independently. Reuse
+required the same session, environment, universe substitution and
+parameter set, matching argument and binder domain expressions, and a
+visible maximum constant order. Hits propagated that order. A missing
+read prevented publication. The first changed binder or unavailable
+value resumed ordinary checking. Erased arguments still had to type
+check. The suffix and return type were checked normally.
+
+The first mixed design copied the original argument ids before the
+checker wrote register values over them. All8 saved up to eight.
+Open6 started at three arguments on open calls, long8 at five.
+Apps6 required an application in the first position. Fixed variants
+separated the input and output buffers to avoid that initial copy.
+Packed variants kept the original buffer and saved the first few
+expressions in an inline array. Type6 restricted that to calls where
+the whole value was not demanded.
+
+Each screen ran the uninstrumented V5 kernel on the same sample.
+The cache supplied W10 at 5,271,829,867 warm guest instructions,
+42.725% below 1.1.0 and 14.326% from projected first place. The last
+two batches disabled build analyzers for screening. Positive savings
+mean fewer instructions. Fuel deltas are candidate minus W10.
+
+| Trial | Instructions | Fuel change | Saved vs W10 | Saved vs 1.1.0 | Cut to first |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| run | 5,306,105,933 | +0 | -0.6502% | 42.353% | 14.879% |
+| resume | 5,307,953,310 | +0 | -0.6852% | 42.333% | 14.909% |
+| direct | 5,275,620,267 | +0 | -0.0719% | 42.684% | 14.387% |
+| pair | 5,317,738,489 | +0 | -0.8708% | 42.226% | 15.065% |
+| all8 | 5,360,381,907 | -161,892 | -1.6797% | 41.763% | 15.741% |
+| open6 | 5,333,623,423 | -125,550 | -1.1721% | 42.054% | 15.318% |
+| long8 | 5,285,227,964 | -97,582 | -0.2541% | 42.579% | 14.543% |
+| apps6 | 5,341,093,773 | -81,777 | -1.3138% | 41.973% | 15.437% |
+| fixed4 | 5,281,833,577 | -97,785 | -0.1898% | 42.616% | 14.488% |
+| fixed6 | 5,272,916,533 | -71,344 | -0.0206% | 42.713% | 14.343% |
+| fixed8 | 5,289,983,847 | -16,314 | -0.3444% | 42.528% | 14.620% |
+| packed6 | 5,268,089,193 | -71,344 | +0.0710% | 42.766% | 14.265% |
+| packed4 | 5,272,400,719 | -97,785 | -0.0108% | 42.719% | 14.335% |
+| packed5 | 5,264,378,714 | -90,767 | +0.1413% | 42.806% | 14.204% |
+| type6 | 5,276,718,412 | -22,945 | -0.0927% | 42.672% | 14.405% |
+
+### Confirmation
+
+A fresh paired replay reused only the unrelated harness control. It
+ran all three numbered trials again. The two packed caches saved
+instructions while checking fewer arguments from scratch. Six slots
+in the earlier separate buffers and six in the inline record saved the
+same 71,344 fuel. Changing the storage and lookup code reversed the
+instruction result. Fuel alone could not distinguish those two builds.
+
+| 25k replay | Instructions | Saved vs W10 | Saved vs 1.1.0 | Cut to first |
+| --- | ---: | ---: | ---: | ---: |
+| W10 | 5,272,140,512 | 0% | 42.722% | 14.331% |
+| Packed six | 5,267,100,717 | 0.0956% | 42.776% | 14.249% |
+| Packed five | 5,264,052,331 | 0.1534% | 42.810% | 14.199% |
+
+W10 and the two packed builds also accepted both passes of a native
+100k replay. Packed five reduced fuel from 19,451,779 to 19,012,639.
+That replay measured no instructions.
+
+Ten new test cases changed each expected domain individually, checked
+dependent arguments in a different order, and required a value after
+an erased use. The broad all8 prototype passed 2,869 tests. A mutant
+that ignored changed binder domains accepted invalid calls and failed
+seven cases at lengths 2, 3, 5, 6, 8, 9 and 32. Length 33 uses the
+ordinary large application path.
+
+On top of the corrected combination, packed five reduced the 25k count
+from 5,079,942,617 to 5,063,675,368, a further 0.3202% saving.
+The result was 3.9484% below W10 and 44.986% below 1.1.0, leaving
+10.804% to projected first. The measured combined source was
+`d2829efb028e`.
+
+### How much of the saving carries over
+
+The four-entrant build took 27,472,017,865 guest instructions on
+100k. Adding the packed group of five brought that to 27,404,435,068.
+The extra 67,582,797 instructions saved on this input compare with
+16,267,249 on 25k. The longer run therefore saved an additional
+51,315,548 instructions. This difference includes changes in cache
+behaviour and runtime overhead. The new `prefix-gains.py` command
+verified strict byte-prefix containment and matching runners for the
+two samples. Both checks accepted on each sample.
+
+| 100k trial | Instructions | Saved vs W10 | Saved vs 1.1.0 | Cut to first |
+| --- | ---: | ---: | ---: | ---: |
+| W10 | 28,459,087,438 | 0% | 41.391% | 16.276% |
+| Four entrants | 27,472,017,865 | 3.4684% | 43.423% | 13.268% |
+| Add packed five | 27,404,435,068 | 3.7059% | 43.563% | 13.054% |
+
+Packed five passed 2,869 tests alone and 2,913 with the four entrants.
+The combined 100k run used 18,936,127 fuel, down from 19,374,692.
+
+## Round 23 · Second lap
+
+Entry 180 gave the direct checker its own smaller memo tables. Forks
+and normal sessions keep their existing tables. A new collision test
+interleaves 18,000 positive and negative comparisons, then checks that
+normal declaration handling still works. The candidate passed 2,860
+tests alone and 2,914 with the previous combination. The final table
+sizes need checking on workloads with many direct questions.
+
+On 25k the same change saved 4,961,871 instructions alone, 8,538,962
+on the four entrants and 24,528,545 after grouping. The change depends
+on where it is applied. The savings in these three trials overlap.
+Source `8120ba0f5190` is the combination with grouping and the
+smaller direct store.
+
+### Init with a separate NativeAOT build
+
+The [three rotations](arena-438/init-23.csv) used the same input on CPUs
+24–31, eight jobs and a new process for every arm. All nine runs checked
+67,871 declarations with four assumptions, zero failures and zero
+budget declines. The input, statuses, time and memory records were checked
+against the logs. The comparison uses the same anchors as
+[the earlier Init study](arena-438/init-19.md). Scale each wall-time
+mean by 2.126470 seconds divided by the local 1.1.0 mean. The target
+is 0.920929 seconds.
+
+| Build | Wall s | CPU s | Mean peak KiB | Wall saved vs 1.1.0 | Scaled s | Cut to first |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1.1.0 | 28.830 | 24.907 | 1,259,276 | 0% | 2.126 | 56.69% |
+| Round 22 Init rebuilt | 15.283 | 11.683 | 654,607 | 46.99% | 1.127 | 18.31% |
+| Round 23 Init | 13.070 | 11.383 | 505,725 | 54.67% | 0.964 | 4.47% |
+
+The new build moves more canonical decoding to reader workers, reuses
+fork storage, schedules heavy blocks earlier, and includes compatible
+first-lap changes. Its launcher defaults to 524,288 fork terms when
+the caller supplies no setting. Concurrent GC, pinning the name array,
+sorting all blocks by weight, smaller worker tables and a further cut
+to 393,216 terms lost on wall time, CPU or allocation pressure.
+
+Relative to the rebuilt Init baseline this saved 14.48% wall time and
+2.57% CPU, at a cost of 5.02% more fuel. CPU improved in every rotation.
+Wall time improved in two, with one 0.08 s loss. Load averages of
+213–252 make the wall scaling particularly uncertain. The same prior
+build had projected below the target in the earlier series. Treat the
+two series separately. No Arena placement follows from either series.
+
+The two Lean profiles each passed 2,779 Release V5 tests plus five
+measurement tests. Both also built with V5 disabled. Seven negative
+CLI cases matched the previous Init build, including the explicit
+128 MiB guard. The separate Init configuration contributes no credit
+to the Mathlib instruction results.
+
+### Direct-store reversal
+
+The compact store added 74,566,907 instructions on 100k, reversing the
+25k saving. The 100k count of 27,479,001,975 was 43.409% below 1.1.0
+with 13.290% left to first. Both versions burned 18,936,127 fuel.
+Cachegrind charged the compact build 11,533,254 fewer instructions in
+`memset` but 85,844,655 more in unattributed code. The extra cost cannot
+be assigned to a specific managed method from this run. Prefer the
+grouped build on this input and isolate the store again on the next
+combination.
+
+### Repairing delayed support packing
+
+The 25k and 100k samples both accepted, as did the first 456 individual
+Arena cases. On the full export the sequential reader threw
+`IndexOutOfRangeException` in `ExprArena.PackSupportBlock`. In particular
+the 25k projection with a 9.601% remaining cut to first and 45.718%
+saved versus 1.1.0 was from an ineligible build.
+
+The reader delayed packing for 16 blocks of 262,144 nodes. An ordinary
+append crossing a boundary saved the old active count and reset it
+without advancing the reader cursor. Reacquiring that cursor could
+overwrite the saved count with the next block's count. A sparse block
+could then get a packed array too small for its actual masks.
+
+The regression starts a contiguous arena, puts one wide variable in
+block zero, crosses the first boundary with ordinary appends and
+reacquires the cursor. It fills through the first delayed pack and
+checks both support masks. The old combination fails at the same
+packing operation in 757 ms. The repair drops the separate counters
+from the arena, cursor and reader loops. On packing a dense block, it
+counts the zero words in the actual array before clearing or recycling
+it. The scalar and AVX2 writers keep the same layout.
+
+### Interpreter and matching
+
+The second lap of 177 represents plan operands as signed offsets into a
+single register area. A negative offset addresses an environment entry.
+A nonnegative offset addresses a temporary produced by an earlier
+instruction. The compiler rejects an unbound local, a variable offset
+past 128 entries or more than 64 temporaries. The interpreter first
+checks that the environment has enough entries. The small path uses
+32 stack words, the large path reserves the whole range in the existing
+temporary buffer. An extra compilation change skips unnecessary lookup
+work for common return expressions.
+
+Entry 178 also changed plan iteration. We kept 177's version in the
+overlapping loop. The second combination adds 178's flat and dense
+loops and compares the evaluated universe list after the constant name
+has matched. A list index too large for a compact pattern still uses
+the original comparison. Entry 179's extra closure hint lost on the
+screen. Entry 180's first-lap compilation changes remain included.
+Both repaired builds leave the direct store at W10 sizes.
+
+| Repaired 25k build | Instructions | Saved vs W10 | Saved vs 1.1.0 | Cut to first |
+| --- | ---: | ---: | ---: | ---: |
+| Grouping and interpreter, 79bfcaa35eae | 5,017,207,638 | 4.8299% | 45.491% | 9.978% |
+| Add compatible 178 changes, 97bbbfb57898 | 5,015,352,327 | 4.8651% | 45.511% | 9.944% |
+
+The two builds burned the same 3,535,081 fuel. The difference of
+1,855,311 guest instructions is only 0.037% of the first count.
+Use the longer measurement to choose between them.
+
+### Round 23 selection
+
+Both repaired builds matched all 465 pinned Arena cases, including
+full Mathlib with 812,809 checked, four assumed, zero failures and
+zero budget declines. The measured runner hashes matched the gate
+identities. The Release V5 suites passed 2,931 and 2,937 tests
+respectively, including the new delayed-packing regression. The
+three earlier combinations tested on the full set each matched 464
+cases and failed on Mathlib alone.
+
+| 100k build | Instructions | Saved vs W10 | Saved vs 1.1.0 | Cut to first |
+| --- | ---: | ---: | ---: | ---: |
+| W10 | 28,459,087,438 | 0% | 41.391% | 16.276% |
+| Selected, 79bfcaa35eae | 27,116,500,186 | 4.7176% | 44.156% | 12.131% |
+| Add compatible 178 changes, 97bbbfb57898 | 27,137,776,092 | 4.6428% | 44.112% | 12.200% |
+
+Use the first repaired combination as the next reference. It saves
+1,342,587,252 instructions against W10, meeting 29.01% of the round's
+fixed 16.26% reduction goal. Of the saving, 7,316,356 instructions
+came from named copy and fill routines, 556,815 from other named
+functions and 1,334,714,081 from code Cachegrind could not name.
+This is the sum from the two raw counts. We have no method-level
+attribution for the unnamed share.
+
+The second build added 21,275,906 guest instructions on 100k despite
+a small 25k saving. Both consumed 18,936,127 fuel on 100k. These are
+single warm measurements with a shared measured W10 reference. The
+small difference between the two builds may be sensitive to layout and
+runtime effects. Keep 178's repaired first-lap reader in the selection,
+and keep the later loop and matching changes as an alternative.
+The first-lap results favour 177 and 180 for advancement in their
+respective families.
+
+Scaling the selected 100k ratio to the published 1.1.0 Mathlib score
+gives 284.28 billion instructions against the 249.79 billion first-place
+target. That projects to second in the December 20 snapshot and third
+with the absent entries restored. Only verdicts were checked on the
+full file. Diesis 1.2.0 uses this selection. The projection predates
+the Arena submission and is independent of its official result.

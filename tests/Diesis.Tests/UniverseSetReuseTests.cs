@@ -96,4 +96,46 @@ public sealed class UniverseSetReuseTests
         Assert.Throws<TypeCheckException>(() => f.Check("bad", [v], term, order: 1));
         f.Check("again", [u, v], term, order: 2);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Shared_universe_list_is_validated_in_each_declaration_scope(bool applied)
+    {
+        var f = new Fixture();
+        NameId u = f.N("u"), v = f.N("v");
+        NameId first = f.N("firstAx"), second = f.N("secondAx");
+        ExprId type = applied ? f.Arena.Forall(f.N("_"), f.Type0, f.Type0) : f.Type0;
+        f.Tc.AddDeclaration(ConstantKind.Axiom, first, [u], type, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, second, [u], type, null);
+
+        // A different head keeps both expression and call-link memos out of the way.
+        LevelId actual = f.Levels.Succ(f.Levels.Param(u));
+        ExprId Instance(NameId name)
+        {
+            ExprId head = f.Arena.Const(name, [actual]);
+            return applied ? f.Arena.App(head, f.Prop) : head;
+        }
+
+        ExprId left = Instance(first), right = Instance(second);
+        f.Check("valid", [u], left, order: 2);
+        var error = Assert.Throws<TypeCheckException>(() => f.Check("invalid", [v], right, order: 3));
+        Assert.Contains("undeclared universe parameter", error.Message, StringComparison.OrdinalIgnoreCase);
+        f.Check("recovered", [u], right, order: 4);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Missing_universe_arguments_are_rejected_for_bare_and_applied_heads(bool applied)
+    {
+        var f = new Fixture();
+        NameId name = f.N("requiresLevel");
+        ExprId type = applied ? f.Arena.Forall(f.N("_"), f.Type0, f.Type0) : f.Type0;
+        f.Tc.AddDeclaration(ConstantKind.Axiom, name, [f.N("u")], type, null);
+        ExprId head = f.Arena.Const(name, []);
+        ExprId value = applied ? f.Arena.App(head, f.Prop) : head;
+        var error = Assert.Throws<TypeCheckException>(() => f.Check("invalid", [], value, order: 1));
+        Assert.Contains("universe", error.Message, StringComparison.OrdinalIgnoreCase);
+    }
 }

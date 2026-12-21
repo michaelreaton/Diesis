@@ -16,6 +16,55 @@ public sealed class FastReaderTests
 {
     private const string Header = ReaderTests.Header;
 
+#if DIESIS_V5
+    [Fact]
+    public void Numbers_read_by_the_digit_parse_are_the_numbers_written()
+    {
+        var random = new Random(11);
+        for (int count = 1; count <= 8; count++)
+        {
+            for (int trial = 0; trial < 300; trial++)
+            {
+                long low = count == 1 ? 0 : (long)Math.Pow(10, count - 1);
+                long high = (long)Math.Pow(10, count) - 1;
+                long value = trial == 0 ? low : trial == 1 ? high : random.NextInt64(low, high + 1);
+                byte[] buffer = new byte[24];
+                Array.Fill(buffer, (byte)'7');
+                int start = 8 + trial % 5;
+                Encoding.ASCII.GetBytes(value.ToString(System.Globalization.CultureInfo.InvariantCulture)).CopyTo(buffer, start);
+                buffer[start + count] = (byte)',';
+                Assert.Equal((uint)value, ExportReader.LeanIndex(buffer, start, count));
+            }
+        }
+    }
+
+    [Fact]
+    public void Bulk_level_lists_distinguish_arity_and_forget_rolled_back_ids()
+    {
+        var lv = new LevelArena();
+        var a = new ExprArena(lv);
+        LevelId zero = LevelArena.Zero;
+        LevelId one = lv.Succ(zero);
+        NameId name = new NameTable().FromParts("a");
+        a.BeginBulkLoad();
+        ExprId single = a.AppendConstBulk(name, [zero]);
+        ExprId pair = a.AppendConstBulk(name, [zero, zero]);
+        Assert.NotEqual(a.ConstLevelsId(single), a.ConstLevelsId(pair));
+        Assert.Equal(a.ConstLevelsId(single), a.ConstLevelsId(a.AppendConstBulk(name, [zero])));
+        Assert.Equal(a.ConstLevelsId(single), a.ConstLevelsId(a.AppendConstBulk(name, [zero])));
+        Assert.Equal(4L, a.InternLevelListCalls);
+
+        // Reuse the id for a different list before requesting the old key.
+        a.RollbackTo(new ExprArena.ArenaMark(0, 0, 1, 0));
+        ExprId replacement = a.AppendConstBulk(name, [one]);
+        ExprId again = a.AppendConstBulk(name, [zero]);
+        a.EndBulkLoad();
+        Assert.NotEqual(a.ConstLevelsId(replacement), a.ConstLevelsId(again));
+        Assert.Equal(one, Assert.Single(a.ConstLevels(replacement).ToArray()));
+        Assert.Equal(zero, Assert.Single(a.ConstLevels(again).ToArray()));
+    }
+#endif
+
     // ---- inline 12-bit support mask & overflow --------------------------
 
     [Fact]
@@ -570,4 +619,131 @@ public sealed class FastReaderTests
         Assert.Equal(reference.Declarations.Count, seqTiny.Declarations.Count);
         Assert.Equal(reference.Declarations.Count, parTiny.Declarations.Count);
     }
+
+#if DIESIS_V5
+    [Fact]
+    public void Paired_and_triple_digit_conversions_match_all_digit_widths()
+    {
+        static ulong PackDigits(uint value, out int count)
+        {
+            string s = value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            count = s.Length;
+            byte[] buf = new byte[16];
+            Array.Fill(buf, (byte)'9');
+            Encoding.ASCII.GetBytes(s).CopyTo(buf, 8);
+            ulong word = System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(buf.AsSpan(count, 8));
+            return word & (0x0F0F0F0F0F0F0F0FUL << ((8 - count) << 3));
+        }
+
+        uint[] edges = [0, 1, 9, 10, 19, 99, 100, 999, 1000, 9999, 10000, 99999, 123456, 999999, 1000000, 9999999, 10000000, 99999999];
+        var rng = new Random(136);
+
+        if (System.Runtime.Intrinsics.X86.Sse41.IsSupported)
+        {
+            foreach (uint a in edges)
+            {
+                ulong wa = PackDigits(a, out _);
+                foreach (uint b in edges)
+                {
+                    ulong wb = PackDigits(b, out _);
+                    ulong both = ExportReader.LeanIndex2(wa, wb);
+                    Assert.Equal(a, (uint)both);
+                    Assert.Equal(b, (uint)(both >> 32));
+                }
+            }
+
+            for (int t = 0; t < 2000; t++)
+            {
+                int ca = 1 + rng.Next(8);
+                int cb = 1 + rng.Next(8);
+                uint a = (uint)rng.NextInt64(ca == 1 ? 0 : (long)Math.Pow(10, ca - 1), (long)Math.Pow(10, ca));
+                uint b = (uint)rng.NextInt64(cb == 1 ? 0 : (long)Math.Pow(10, cb - 1), (long)Math.Pow(10, cb));
+                ulong both = ExportReader.LeanIndex2(PackDigits(a, out _), PackDigits(b, out _));
+                Assert.Equal(a, (uint)both);
+                Assert.Equal(b, (uint)(both >> 32));
+            }
+        }
+
+        if (System.Runtime.Intrinsics.X86.Avx2.IsSupported)
+        {
+            for (int t = 0; t < 2000; t++)
+            {
+                int ca = 1 + rng.Next(8);
+                int cb = 1 + rng.Next(8);
+                int cc = 1 + rng.Next(8);
+                uint a = (uint)rng.NextInt64(ca == 1 ? 0 : (long)Math.Pow(10, ca - 1), (long)Math.Pow(10, ca));
+                uint b = (uint)rng.NextInt64(cb == 1 ? 0 : (long)Math.Pow(10, cb - 1), (long)Math.Pow(10, cb));
+                uint c = (uint)rng.NextInt64(cc == 1 ? 0 : (long)Math.Pow(10, cc - 1), (long)Math.Pow(10, cc));
+                ExportReader.IndexTriple res = ExportReader.LeanIndex3(
+                    PackDigits(a, out _), PackDigits(b, out _), PackDigits(c, out _));
+                Assert.Equal(a, res.A);
+                Assert.Equal(b, res.B);
+                Assert.Equal(c, res.C);
+            }
+        }
+    }
+
+    [Fact]
+    public void Support_block_zero_invariant_holds_across_packing_rollback_and_fork_reuse()
+    {
+        var levels = new LevelArena();
+        var arena = new ExprArena(levels, blockShift: 8);
+        arena.BeginBulkLoad();
+
+        // Block 0: sparse wide-support nodes at specific positions -> packed into _spareSupport on block 1.
+        ExprId sort0 = arena.Sort(LevelArena.Zero);
+        ExprId bv15 = arena.BVar(15);
+        for (int i = 2; i < 256; i++)
+        {
+            if (i is 33 or 100 or 255) arena.AppendAppBulk(sort0, bv15);
+            else arena.AppendAppBulk(sort0, sort0);
+        }
+
+        // Block 1: reuses cleared _spareSupport from block 0; positions 33/100/255 are now closed!
+        for (int i = 0; i < 256; i++)
+        {
+            if (i == 10) arena.AppendAppBulk(sort0, bv15);
+            else arena.AppendAppBulk(sort0, sort0);
+        }
+
+        // Block 2: force packing of block 1; verify no stale bits leaked from block 0 into block 1.
+        arena.AppendAppBulk(sort0, sort0);
+        arena.EndBulkLoad();
+
+        for (int i = 0; i < 513; i++)
+        {
+            var id = new ExprId((uint)i);
+            uint expected = i is 1 or 33 or 100 or 255 or (256 + 10) ? (1u << 15) : 0u;
+            Assert.Equal(expected, arena.SupportMask(id));
+        }
+
+        // Rollback mid-block and across full blocks after wide support writes, then overwrite with closed terms.
+        var mark = arena.Mark();
+        for (int i = 0; i < 300; i++)
+            arena.App(sort0, arena.BVar(20));
+        arena.RollbackTo(mark);
+
+        var closedIds = new ExprId[300];
+        for (int i = 0; i < 300; i++)
+            closedIds[i] = arena.App(arena.Sort(levels.Literal(i % 5)), sort0);
+        for (int i = 0; i < 300; i++)
+            Assert.Equal(0u, arena.SupportMask(closedIds[i]));
+        arena.RollbackTo(mark);
+
+        // Fork reuse (TakeBlockOf): spent fork writes wide support, next fork takes its block and writes closed terms.
+        arena.Freeze();
+        ExprArena spent = arena.Fork(levels.Fork());
+        for (int i = 0; i < 64; i++)
+            spent.App(sort0, spent.BVar(22));
+        ExprArena nextFork = arena.Fork(levels.Fork(), spent);
+        var forkClosed = new ExprId[64];
+        for (int i = 0; i < 64; i++)
+            forkClosed[i] = nextFork.App(nextFork.Sort(nextFork.Levels.Literal(i % 5)), sort0);
+        ExprId forkWide = nextFork.App(sort0, nextFork.BVar(24));
+        for (int i = 0; i < 64; i++)
+            Assert.Equal(0u, nextFork.SupportMask(forkClosed[i]));
+        Assert.Equal(1u << 24, nextFork.SupportMask(forkWide));
+        arena.Thaw();
+    }
+#endif
 }

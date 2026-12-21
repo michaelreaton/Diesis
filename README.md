@@ -7,10 +7,12 @@ type itself, and reports whether it accepts the file, rejects it, or could not d
 
 ## Lean Kernel Arena benchmarks
 
-The [Lean 4.38.0-rc1 replay](docs/arena-438/README.md) matched all 465
-Arena inputs locally. V5 used 534.08 billion retired instructions on the new
-Mathlib export. The performance target remains roughly 293 billion, the
-previous round's winning count. The published results below cover Lean 4.36.0.
+The V5 checker in Diesis 1.2.0 matched all 465 inputs in the local
+[Lean 4.38.0-rc1 replay](docs/arena-438/README.md). It checked 812,809
+declarations on the full Mathlib export with four assumed axioms and no
+failures or budget declines. The [experiment log](docs/experiment-log.md)
+records the local measurements. The published results below cover an
+earlier build on Lean 4.36.0.
 
 **Diesis was the fastest C# checker on full Mathlib** in the
 [Lean Kernel Arena](https://arena.lean-lang.org/) at 19:51 UTC on 18 December 2026.
@@ -102,6 +104,8 @@ The default build targets **Lean 4.36.0**. For **Lean 4.37.1**, use
 `dotnet build src/Diesis.Cli -c Release -p:LeanVersion=4.37.1` and run
 `dotnet artifacts/lean-4.37.1/bin/Diesis.Cli/release/diesis.dll --check-export <file.ndjson>`.
 Use `4.37.0` or `4.38.0-rc1` in both places for the other profiles.
+Add `-p:DiesisV5=true` to the build and test commands to match the
+kernel used in the 1.2.0 NuGet tools and the Arena build.
 Each build has fixed kernel rules.
 Use the matching toolchain's bundled `leanexport`. Unknown or mismatched toolchains
 are declined, with explicit exceptions for historical Arena inputs in the default build.
@@ -443,7 +447,7 @@ has not had an independent review.
   that thread; the closure machine and the lazy type checks cannot. Several measured
   numbers steer how much work is saved and bound nothing that can be checked: 131,072 steps of
   early comparison per declaration, 1,048,576 terms kept by a run of declarations
-  (4,194,304 for the opt-in V5 value kernel), the ones
+  (7,340,032 for the opt-in V5 value kernel), the ones
   behind `DIESIS_POLY_CACHE`, `DIESIS_FORK_CHUNK` and `DIESIS_FORK_RUN_TERMS`
   ([docs/design.md](docs/design.md), section 5), the collector's young generation of 32 MB a
   heap, and the eight batches of 4,096 lines between the two reading threads.
@@ -532,6 +536,7 @@ accordingly: the measurements above are the evidence there is.
 | [docs/kernel-spec.md](docs/kernel-spec.md) | The type theory and the export format, independent of implementation language |
 | [docs/findings.md](docs/findings.md) | Seven defects and differences found while scaling over Lean 4.33 libraries, July and August 2026 |
 | [docs/calibration.md](docs/calibration.md) | How the adversarial unit tests are written and checked |
+| [docs/kernel-tracing.md](docs/kernel-tracing.md) | Profile V5 and compare experiments against a frozen control |
 | [docs/performance.md](docs/performance.md) | Speed and memory against Lean's kernel as measured in July and December 2026 |
 | [docs/dotnet-gate.md](docs/dotnet-gate.md) | Checking a .NET method's Lean certificate with the gate: what is shown, what is trusted |
 | [examples/dotnet-gate](examples/dotnet-gate) | The re-runnable demonstration behind it |

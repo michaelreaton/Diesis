@@ -1,4 +1,4 @@
-"""Report each measured build against the submitted checker on the same input."""
+"""Compare measured builds with Diesis 1.1.0 on the same input."""
 
 import argparse
 from collections import defaultdict
@@ -8,13 +8,14 @@ from pathlib import Path
 import re
 from statistics import mean
 
-SUBMISSION = "79909545d04f46b3d272158dc49e0e3017534d5c"
-DATA = Path(__file__).resolve().parents[1] / "docs" / "submission-progress.csv"
+DOCS = Path(__file__).resolve().parents[1] / "docs"
+RELEASE = ("0d9cbb2ad5a0b0508a9885f9b600656afb8b7ec3", "nuget-1.1.0")
+HISTORICAL = ("79909545d04f46b3d272158dc49e0e3017534d5c", "default")
 NATIVE = ("cpu_s", "wall_s", "reader_s", "peak_kib")
 COUNTERS = ("guest_instructions", "retired_instructions")
 
 
-def comparisons(rows):
+def comparisons(rows, baseline=RELEASE):
     """Require a fresh baseline and balanced runs within each measurement group."""
     groups = defaultdict(dict)
     identities = {}
@@ -49,9 +50,9 @@ def comparisons(rows):
     revisions = {rev for builds in groups.values() for rev, _ in builds}
     width = 8 if len({rev[:8] for rev in revisions}) == len(revisions) else 40
     for group, builds in groups.items():
-        base = builds.pop((SUBMISSION, "default"), None)
+        base = builds.pop(baseline, None)
         if not base or not builds:
-            raise ValueError(f"Need submitted default and a comparison in {group}")
+            raise ValueError(f"Need {baseline[0][:8]} {baseline[1]} and a comparison in {group}")
         for (revision, kernel), runs in builds.items():
             if runs.keys() != base.keys():
                 raise ValueError(f"Unpaired runs for {revision} {kernel} in {group}")
@@ -82,20 +83,23 @@ def summary(results):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("csv", nargs="?", type=Path, default=DATA)
+    parser.add_argument("csv", nargs="?", type=Path)
+    parser.add_argument("--historical", action="store_true", help="Compare with the original Arena submission")
     parser.add_argument("--summary", action="store_true", help="Show cumulative changes by build")
     args = parser.parse_args()
     try:
-        with args.csv.open(newline="") as stream:
-            results = list(comparisons(csv.DictReader(stream)))
+        baseline = HISTORICAL if args.historical else RELEASE
+        data = args.csv or DOCS / ("submission-progress.csv" if args.historical else "release-progress.csv")
+        with data.open(newline="") as stream:
+            results = list(comparisons(csv.DictReader(stream), baseline))
     except (KeyError, OSError, TypeError, ValueError) as error:
         parser.error(str(error))
+    print(f"Change from {baseline[1]} ({baseline[0][:8]}) in each campaign (lower is better)")
     if args.summary:
-        print(f"Change from submitted default {SUBMISSION[:8]} in each campaign (lower is better)")
         for row in summary(results):
             print(" | ".join(row))
         return
-    print("Campaign  Input  Method  Jobs  Revision  Kernel  Runs  Metric  Submitted  Observed  Change  Baseline/observed")
+    print("Campaign  Input  Method  Jobs  Revision  Kernel  Runs  Metric  Baseline  Observed  Change  Baseline/observed")
     for *label, start, end, change, ratio in results:
         precision = 0 if label[-1] in COUNTERS and label[-2] == 1 else 3
         print(*label, f"{start:,.{precision}f}", f"{end:,.{precision}f}",

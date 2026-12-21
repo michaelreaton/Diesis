@@ -1,0 +1,73 @@
+trial,method,sample,guest_instructions,change_pct,fuel,fuel_delta,use
+base,Round 14 control,p10000,2351623408,0.0,1154039,0,control
+base,Round 14 control,p25000,8224556144,0.0,4690134,0,control
+base,Round 14 control,uses100000,2494189616,0.0,1409669,0,control
+base,Round 14 control,p438,9206163642,0.0,4803502,0,control
+c113,Binder comparison,p10000,2356718588,0.216666,1149105,-4934,invalid-checker
+c113,Binder comparison,p25000,8241543509,0.206544,4659153,-30981,invalid-checker
+c113,Binder comparison,uses100000,2490231654,-0.158687,1404037,-5632,invalid-checker
+c113,Binder comparison,p438,9258219067,0.565441,4787088,-16414,invalid-checker
+c114,Wrapper and stack check,p10000,2346226005,-0.229518,1153451,-588,trial
+c114,Wrapper and stack check,p25000,8192887582,-0.385049,4688312,-1822,trial
+c114,Wrapper and stack check,uses100000,2485443849,-0.350646,1408994,-675,trial
+c114,Wrapper and stack check,p438,9175897154,-0.328763,4800640,-2862,trial
+c115,Sparse clearing,p10000,2340285165,-0.482145,1154039,0,trial
+c115,Sparse clearing,p25000,8222722759,-0.022292,4690134,0,trial
+c115,Sparse clearing,uses100000,2484062086,-0.406045,1409669,0,trial
+c115,Sparse clearing,p438,9204757061,-0.015279,4803502,0,trial
+c116,Reduction chain,p10000,2351657158,0.001435,1151256,-2783,trial
+c116,Reduction chain,p25000,8212441408,-0.1473,4662905,-27229,trial
+c116,Reduction chain,uses100000,2487885871,-0.252737,1397115,-12554,trial
+c116,Reduction chain,p438,9202074023,-0.044423,4793349,-10153,trial
+c117,Generation tags,p10000,2356816607,0.220835,1154039,0,trial
+c117,Generation tags,p25000,8242666193,0.220195,4690134,0,trial
+c117,Generation tags,uses100000,2499918999,0.229709,1409669,0,trial
+c117,Generation tags,p438,9222705895,0.179687,4803502,0,trial
+c118,Inductive parameters,p10000,2350320381,-0.05541,1153550,-489,trial
+c118,Inductive parameters,p25000,8221784911,-0.033695,4689121,-1013,trial
+c118,Inductive parameters,uses100000,2493317068,-0.034983,1409220,-449,trial
+c118,Inductive parameters,p438,9202480928,-0.040003,4802827,-675,trial
+c119clean,Cold paths and stack check,p10000,2333433104,-0.773521,1154039,0,trial
+c119clean,Cold paths and stack check,p25000,8160980088,-0.773003,4690134,0,trial
+c119clean,Cold paths and stack check,uses100000,2472700934,-0.86155,1409669,0,trial
+c119clean,Cold paths and stack check,p438,9138597550,-0.733922,4803502,0,trial
+c120,Original reader,p10000,2231313885,-5.11602,1154039,0,invalid-checker
+c120,Original reader,p25000,7870455127,-4.305412,4690134,0,invalid-checker
+c120,Original reader,uses100000,2381406242,-4.521844,1409669,0,invalid-checker
+c120,Original reader,p438,8813671262,-4.263365,4803502,0,invalid-checker
+fix120,Repaired reader,p10000,2231010304,-5.128929,1154039,0,trial
+fix120,Repaired reader,p25000,7869867019,-4.312563,4690134,0,trial
+fix120,Repaired reader,uses100000,2381010322,-4.537718,1409669,0,trial
+fix120,Repaired reader,p438,8813052097,-4.270091,4803502,0,trial
+plevel,Universe levels,p10000,2305865313,-1.945809,1151943,-2096,trial
+plevel,Universe levels,p25000,8115241375,-1.329127,4685685,-4449,trial
+plevel,Universe levels,uses100000,2451299832,-1.719588,1406733,-2936,trial
+plevel,Universe levels,p438,8959854360,-2.675482,4780704,-22798,trial
+pbeta45,Beta memo,p10000,2371215768,0.833142,1153879,-160,trial
+pbeta45,Beta memo,p25000,8289942380,0.795012,4686513,-3621,trial
+pbeta45,Beta memo,uses100000,2516255193,0.884679,1410357,688,trial
+pbeta45,Beta memo,p438,9351147332,1.574855,4804255,753,trial
+preader2,First reader extension,p10000,2241462207,-4.684475,1154039,0,invalid-checker
+preader2,First reader extension,p25000,7914370410,-3.771459,4690134,0,invalid-checker
+preader2,First reader extension,uses100000,2391574378,-4.114171,1409669,0,invalid-checker
+preader2,First reader extension,p438,8863877486,-3.718011,4803502,0,invalid-checker
+combo1,Combined original reader,p10000,2169525437,-7.743501,1148119,-5920,invalid-checker
+combo1,Combined original reader,p25000,7696626405,-6.418945,4655538,-34596,invalid-checker
+combo1,Combined original reader,uses100000,2312888848,-7.268925,1393187,-16482,invalid-checker
+combo1,Combined original reader,p438,8514959780,-7.508055,4767262,-36240,invalid-checker
+preader3,Constant runs and flat names,p10000,2159079607,-8.187697,1148119,-5920,invalid-checker
+preader3,Constant runs and flat names,p25000,7667069392,-6.77832,4655538,-34596,invalid-checker
+preader3,Constant runs and flat names,uses100000,2302716979,-7.676747,1393187,-16482,invalid-checker
+preader3,Constant runs and flat names,p438,8486084241,-7.82171,4767262,-36240,invalid-checker
+slim,Shared comparison rules,p10000,2164021788,-7.977537,1148119,-5920,invalid-checker
+slim,Shared comparison rules,p25000,7678973821,-6.633578,4655538,-34596,invalid-checker
+slim,Shared comparison rules,uses100000,2307612060,-7.480488,1393187,-16482,invalid-checker
+slim,Shared comparison rules,p438,8512730978,-7.532265,4767262,-36240,invalid-checker
+final15,Identity guard and new tests,p10000,2164313234,-7.965143,1148119,-5920,invalid-checker
+final15,Identity guard and new tests,p25000,7677876346,-6.646922,4655538,-34596,invalid-checker
+final15,Identity guard and new tests,uses100000,2307447272,-7.487095,1393187,-16482,invalid-checker
+final15,Identity guard and new tests,p438,8514104315,-7.517348,4767262,-36240,invalid-checker
+checked15,Final combined build,p10000,2164705101,-7.94848,1148119,-5920,accepted
+checked15,Final combined build,p25000,7677413730,-6.652546,4655538,-34596,accepted
+checked15,Final combined build,uses100000,2307529583,-7.483795,1393187,-16482,accepted
+checked15,Final combined build,p438,8513376097,-7.525258,4767262,-36240,accepted
