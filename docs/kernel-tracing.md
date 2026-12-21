@@ -389,8 +389,11 @@ exactly. They provide no independent test of its prediction accuracy.
 Outside that interval the meter labels the result **extrapolated**.
 Use a full Arena run to establish a new score.
 
-In the JSON `projection`, `saved_vs_110_pct` remains the measured prefix
-saving. `estimated_saved_vs_110_pct` is the estimated full Mathlib saving.
+The default comparison is **Diesis 1.2.0**. In the JSON `projection`,
+`release_sample` and `release_mathlib` refer to 1.2.0. The measured
+prefix saving is `saved_vs_120_pct` and the estimated full Mathlib
+saving is `estimated_saved_vs_120_pct`. Both are zero at the release.
+The explicit `110` fields retain the older calibration for historical analysis.
 The gap `cut_to_first_pct` is the fraction of the estimated full count
 above the frozen 249,792,264,360 target, floored at zero. It is a different
 quantity from the reduction needed on the sample itself. Rank correct candidates
@@ -828,7 +831,7 @@ measurement supplied via `--reuse`, setting trials reuse the runner.
   single. Missing subsets leave those comparisons unavailable.
 * For the two matched samples, the reference, ranked trials and fresh
   repeats separate measured prefix savings from the estimated full
-  savings against Diesis 1.1.0 and the gap to hypothetical first. Each
+  savings against Diesis 1.2.0 and the gap to hypothetical first. Each
   `projection` in `result.json` comes from the verified instruction
   count, including when using archived measurements. Other samples
   show these comparisons as unavailable. The local reference still

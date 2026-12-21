@@ -1,4 +1,4 @@
-"""Compare measured builds with Diesis 1.1.0 on the same input."""
+"""Compare measured builds with Diesis 1.2.0 on the same input."""
 
 import argparse
 from collections import defaultdict
@@ -9,7 +9,8 @@ import re
 from statistics import mean
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
-RELEASE = ("0d9cbb2ad5a0b0508a9885f9b600656afb8b7ec3", "nuget-1.1.0")
+RELEASE = ("41071dcf59e0c18adb3100787b0e6b77a197bb4b", "nuget-1.2.0")
+PREVIOUS = ("0d9cbb2ad5a0b0508a9885f9b600656afb8b7ec3", "nuget-1.1.0")
 HISTORICAL = ("79909545d04f46b3d272158dc49e0e3017534d5c", "default")
 NATIVE = ("cpu_s", "wall_s", "reader_s", "peak_kib")
 COUNTERS = ("guest_instructions", "retired_instructions")
@@ -84,12 +85,18 @@ def summary(results):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("csv", nargs="?", type=Path)
-    parser.add_argument("--historical", action="store_true", help="Compare with the original Arena submission")
+    release = parser.add_mutually_exclusive_group()
+    release.add_argument("--previous", action="store_true", help="Compare with Diesis 1.1.0")
+    release.add_argument("--historical", action="store_true", help="Compare with the original Arena submission")
     parser.add_argument("--summary", action="store_true", help="Show cumulative changes by build")
     args = parser.parse_args()
     try:
-        baseline = HISTORICAL if args.historical else RELEASE
-        data = args.csv or DOCS / ("submission-progress.csv" if args.historical else "release-progress.csv")
+        baseline, archive = RELEASE, "arena-progress.csv"
+        if args.previous:
+            baseline, archive = PREVIOUS, "release-progress.csv"
+        elif args.historical:
+            baseline, archive = HISTORICAL, "submission-progress.csv"
+        data = args.csv or DOCS / archive
         with data.open(newline="") as stream:
             results = list(comparisons(csv.DictReader(stream), baseline))
     except (KeyError, OSError, TypeError, ValueError) as error:

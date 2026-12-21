@@ -98,24 +98,27 @@ def standings(base, version, count):
 
     ahead = {name: score for name, score in COMBINED.items() if numerator >= score * span}
     nearest = max(ahead, key=ahead.get, default=None)
-    return dict(release_sample=old, release_mathlib=MATHLIB_110, first_mathlib=FIRST_MATHLIB,
-                sample_120=new, mathlib_120=MATHLIB_120, extrapolated=not new <= count <= old,
+    return dict(release_sample=new, release_mathlib=MATHLIB_120, first_mathlib=FIRST_MATHLIB,
+                sample_110=old, mathlib_110=MATHLIB_110, sample_120=new, mathlib_120=MATHLIB_120,
+                extrapolated=not new <= count <= old,
                 rank_dec21=1 + sum(numerator >= score * span for score in DEC21.values()),
                 rank_current=1 + len(ahead.keys() & CURRENT.keys()), rank_combined=1 + len(ahead),
                 next_combined=nearest, next_max_sample=beat(ahead[nearest]) if nearest else None,
                 first_max_sample=beat(FIRST_MATHLIB),
+                saved_vs_120_pct=100 * (1 - count / new),
+                estimated_saved_vs_120_pct=100 * (1 - estimate / MATHLIB_120),
                 saved_vs_110_pct=100 * (1 - count / old), estimated_mathlib=round(estimate),
                 estimated_saved_vs_110_pct=100 * (1 - estimate / MATHLIB_110),
                 cut_to_first_pct=100 * max(0, 1 - FIRST_MATHLIB / estimate))
 
 
 def comparison(p):
-    if not p:
-        return "1.1.0 and first unavailable for this sample"
+    if not p or "saved_vs_120_pct" not in p:
+        return "1.2.0 and first unavailable for this sample"
     kind = "extrapolated" if p["extrapolated"] else "estimated"
-    return (f'{p["saved_vs_110_pct"]:+.3f}% on prefix vs 1.1.0 · '
+    return (f'{p["saved_vs_120_pct"]:+.3f}% on prefix vs 1.2.0 · '
             f'{p["estimated_mathlib"]/1e9:.2f}B {kind} · '
-            f'{p["estimated_saved_vs_110_pct"]:+.3f}% vs 1.1.0 on Mathlib · '
+            f'{p["estimated_saved_vs_120_pct"]:+.3f}% vs 1.2.0 on Mathlib · '
             f'{p["cut_to_first_pct"]:.3f}% to hypothetical first · '
             f'#{p["rank_dec21"]} Dec 21 / #{p["rank_combined"]} combined Dec 20')
 

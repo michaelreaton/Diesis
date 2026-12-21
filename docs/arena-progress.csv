@@ -1,0 +1,7 @@
+campaign,input,sha256,method,jobs,run,cpus,revision,kernel,verdict,checked,assumed,failed,budget,fuel,cpu_s,wall_s,reader_s,peak_kib,guest_instructions,retired_instructions
+arena-438,init-prelude,7a146beac19250762fc384ef3327ae69b59101536e013eda55661f729db75619,retired_instructions,8,1,arena-runner,41071dcf59e0c18adb3100787b0e6b77a197bb4b,nuget-1.2.0,accepted,1881,3,0,0,67469,,,,,,3923833545
+arena-438,init,08ba5bcf28eed731b5861392c6e13b1a35f1ffef94d1f1872230b3f895636883,retired_instructions,8,1,arena-runner,41071dcf59e0c18adb3100787b0e6b77a197bb4b,nuget-1.2.0,accepted,67871,4,0,0,13962215,,,,,,29804455756
+arena-438,mathlib,69b9d2463f562f5aef126a74b64629fe55922370edccbbf00540c9c25a46c290,retired_instructions,8,1,arena-runner,41071dcf59e0c18adb3100787b0e6b77a197bb4b,nuget-1.2.0,accepted,812809,4,0,0,202122816,,,,,,324008579481
+arena-438,init-prelude,7a146beac19250762fc384ef3327ae69b59101536e013eda55661f729db75619,retired_instructions,8,1,arena-runner,0d9cbb2ad5a0b0508a9885f9b600656afb8b7ec3,nuget-1.1.0,accepted,1881,3,0,0,76783,,,,,,3231773741
+arena-438,init,08ba5bcf28eed731b5861392c6e13b1a35f1ffef94d1f1872230b3f895636883,retired_instructions,8,1,arena-runner,0d9cbb2ad5a0b0508a9885f9b600656afb8b7ec3,nuget-1.1.0,accepted,67871,4,0,0,18113140,,,,,,35929608102
+arena-438,mathlib,69b9d2463f562f5aef126a74b64629fe55922370edccbbf00540c9c25a46c290,retired_instructions,8,1,arena-runner,0d9cbb2ad5a0b0508a9885f9b600656afb8b7ec3,nuget-1.1.0,accepted,812809,4,0,0,266040023,,,,,,509053013031
