@@ -198,6 +198,7 @@ internal sealed partial class ValueChecker
         return !ReferenceEquals(entry.Owner, target) || entry.Code is not null;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool MaySelectBranch(ConstantInfo target, bool allowMultiAbbrev = false)
     {
         ref readonly CasesEntry entry = ref _cases[target.Name.Value & (_cases.Length - 1)];
@@ -217,7 +218,18 @@ internal sealed partial class ValueChecker
 
     // Lookup an already-visibility-checked ConstantInfo directly in _cases without a
     // redundant _env.Find call.
+    // The ordinary hit is read in the caller. Direct lookups, decoding and
+    // eviction stay out of line.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private CasesCode? CasesForInfo(ConstantInfo info, bool directOnly = false)
+    {
+        ref CasesEntry entry = ref _cases[info.Name.Value & (_cases.Length - 1)];
+        if (!directOnly && ReferenceEquals(entry.Owner, info)) return entry.Code;
+        return CasesForInfoSlow(info, directOnly);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private CasesCode? CasesForInfoSlow(ConstantInfo info, bool directOnly)
     {
         ref CasesEntry entry = ref _cases[info.Name.Value & (_cases.Length - 1)];
         if (ReferenceEquals(entry.Owner, info))
@@ -2041,12 +2053,19 @@ internal sealed partial class ValueChecker
         return word < wide.Length && ((wide[word] >> (int)(bvar & 63u)) & 1UL) != 0;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private DefProjEntry DefProjFor(ConstantInfo info)
     {
         int slot = info.Name.Value & (_defProjs.Length - 1);
         DefProjEntry cached = _defProjs[slot];
         if (ReferenceEquals(cached.Owner, info))
             return cached;
+        return DefProjForSlow(info, slot);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private DefProjEntry DefProjForSlow(ConstantInfo info, int slot)
+    {
         DefProjEntry decoded = DecodeDefProj(info);
         _defProjs[slot] = decoded;
         _defProjsDirty = true;

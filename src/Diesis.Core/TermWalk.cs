@@ -1,6 +1,7 @@
 #if DIESIS_V5
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Diesis;
 
@@ -87,22 +88,44 @@ internal sealed class TermWalk
         => (int)(((key * 0x9E3779B97F4A7C15UL) >> 32) & (uint)mask);
 
     /// <summary>Marks a key seen. False when it already was.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Add(ulong key)
     {
-        int slot = Find(key);
-        if (_stamps[slot] == _epoch) return false;
-        Insert(slot, key, 0);
+        if (_count * 2 >= _keys.Length) Grow();
+        uint mask = (uint)_keys.Length - 1u;
+        uint epoch = _epoch;
+        uint slot = (uint)((key * 0x9E3779B97F4A7C15UL) >> 32) & mask;
+        ref uint stampsBase = ref MemoryMarshal.GetArrayDataReference(_stamps);
+        ref ulong keysBase = ref MemoryMarshal.GetArrayDataReference(_keys);
+        while (Unsafe.Add(ref stampsBase, (nint)slot) == epoch)
+        {
+            if (Unsafe.Add(ref keysBase, (nint)slot) == key) return false;
+            slot = (slot + 1u) & mask;
+        }
+        Unsafe.Add(ref stampsBase, (nint)slot) = epoch;
+        Unsafe.Add(ref keysBase, (nint)slot) = key;
+        Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_bits), (nint)slot) = 0;
+        _count++;
         return true;
     }
 
     /// <summary>The bit remembered for a key, when one was.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGet(ulong key, out bool bit)
     {
-        int slot = Find(key);
-        if (_stamps[slot] == _epoch)
+        uint mask = (uint)_keys.Length - 1u;
+        uint epoch = _epoch;
+        uint slot = (uint)((key * 0x9E3779B97F4A7C15UL) >> 32) & mask;
+        ref uint stampsBase = ref MemoryMarshal.GetArrayDataReference(_stamps);
+        ref ulong keysBase = ref MemoryMarshal.GetArrayDataReference(_keys);
+        while (Unsafe.Add(ref stampsBase, (nint)slot) == epoch)
         {
-            bit = _bits[slot] != 0;
-            return true;
+            if (Unsafe.Add(ref keysBase, (nint)slot) == key)
+            {
+                bit = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_bits), (nint)slot) != 0;
+                return true;
+            }
+            slot = (slot + 1u) & mask;
         }
 
         bit = false;
@@ -110,31 +133,31 @@ internal sealed class TermWalk
     }
 
     /// <summary>Remembers a bit for a key, replacing the one it had.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Set(ulong key, bool bit)
     {
-        int slot = Find(key);
-        if (_stamps[slot] == _epoch) _bits[slot] = bit ? (byte)1 : (byte)0;
-        else Insert(slot, key, bit ? (byte)1 : (byte)0);
-    }
-
-    /// <summary>The slot of a key: its own when it is in use, else the first free one that its probe reaches.</summary>
-    private int Find(ulong key)
-    {
         if (_count * 2 >= _keys.Length) Grow();
-        int mask = _keys.Length - 1;
-        int slot = Home(key, mask);
-        while (_stamps[slot] == _epoch && _keys[slot] != key) slot = (slot + 1) & mask;
-        return slot;
-    }
-
-    private void Insert(int slot, ulong key, byte bit)
-    {
-        _stamps[slot] = _epoch;
-        _keys[slot] = key;
-        _bits[slot] = bit;
+        uint mask = (uint)_keys.Length - 1u;
+        uint epoch = _epoch;
+        uint slot = (uint)((key * 0x9E3779B97F4A7C15UL) >> 32) & mask;
+        ref uint stampsBase = ref MemoryMarshal.GetArrayDataReference(_stamps);
+        ref ulong keysBase = ref MemoryMarshal.GetArrayDataReference(_keys);
+        while (Unsafe.Add(ref stampsBase, (nint)slot) == epoch)
+        {
+            if (Unsafe.Add(ref keysBase, (nint)slot) == key)
+            {
+                Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_bits), (nint)slot) = bit ? (byte)1 : (byte)0;
+                return;
+            }
+            slot = (slot + 1u) & mask;
+        }
+        Unsafe.Add(ref stampsBase, (nint)slot) = epoch;
+        Unsafe.Add(ref keysBase, (nint)slot) = key;
+        Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_bits), (nint)slot) = bit ? (byte)1 : (byte)0;
         _count++;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private void Grow()
     {
         ulong[] keys = _keys;

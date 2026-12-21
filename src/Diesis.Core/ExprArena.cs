@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 #if DIESIS_V5
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -1747,6 +1748,10 @@ public sealed class ExprArena
     internal StructuralMatch StructurallyEqualMatch(ExprId a, ExprId b)
     {
         if (a == b) return StructuralMatch.Exact;
+        uint count = (uint)_count;
+        if (a.Value >= count) ThrowNotInArena(a.Value);
+        if (b.Value >= count) ThrowNotInArena(b.Value);
+
         ulong[] stack = t_equalStack ??= new ulong[64];
         ulong[] pairs = t_equalPairs ??= new ulong[256];
         uint[] stamps = t_equalStamps ??= new uint[256];
@@ -1757,19 +1762,38 @@ public sealed class ExprArena
             stamp = t_equalStamp = 1;
         }
 
+        Node[] flat = _loaded.Length != 0 ? _loaded : (_bulkContiguous ?? _loaded);
+        uint flatLen = (uint)flat.Length;
+        ref Node flatBase = ref MemoryMarshal.GetArrayDataReference(flat);
+        Node[][] blocks = _blocks;
+        int blockShift = _blockShift;
+        uint blockMask = _blockMask;
+
+        ref ulong stackBase = ref MemoryMarshal.GetArrayDataReference(stack);
+        ref ulong pairsBase = ref MemoryMarshal.GetArrayDataReference(pairs);
+        ref uint stampsBase = ref MemoryMarshal.GetArrayDataReference(stamps);
+        uint pairMask = (uint)pairs.Length - 1u;
+
         int remembered = 0;
         int top = 0;
-        stack[top++] = PairKey(a, b);
+        Unsafe.Add(ref stackBase, top++) = PairKey(a, b);
         bool equal = true;
         bool binderDiff = false;
         while (top > 0)
         {
-            ulong pair = stack[--top];
-            var x = new ExprId((uint)(pair >> 32));
-            var y = new ExprId((uint)pair);
-            if (x == y) continue;
-            ref readonly Node nx = ref this[x];
-            ref readonly Node ny = ref this[y];
+            ulong pair = Unsafe.Add(ref stackBase, --top);
+            uint xv = (uint)(pair >> 32);
+            uint yv = (uint)pair;
+            if (xv == yv) continue;
+
+            // Every child of a valid arena node has id < count; a and b were validated at entry.
+            ref readonly Node nx = ref (xv < flatLen
+                ? ref Unsafe.Add(ref flatBase, (nint)xv)
+                : ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(blocks[xv >> blockShift]), (nint)(xv & blockMask)));
+            ref readonly Node ny = ref (yv < flatLen
+                ? ref Unsafe.Add(ref flatBase, (nint)yv)
+                : ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(blocks[yv >> blockShift]), (nint)(yv & blockMask)));
+
             if (nx.Tag != ny.Tag) { equal = false; break; }
             if (nx.Binder != ny.Binder) binderDiff = true;
 
@@ -1803,20 +1827,38 @@ public sealed class ExprArena
                     goto done;
             }
 
-            if (!RememberPair(ref pairs, ref stamps, stamp, ref remembered, pair)) continue;
+            uint slot = (uint)((pair * 0x9E3779B97F4A7C15UL) >> 32) & pairMask;
+            bool alreadySeen = false;
+            while (Unsafe.Add(ref stampsBase, (nint)slot) == stamp)
+            {
+                if (Unsafe.Add(ref pairsBase, (nint)slot) == pair) { alreadySeen = true; break; }
+                slot = (slot + 1u) & pairMask;
+            }
+            if (alreadySeen) continue;
+            Unsafe.Add(ref pairsBase, (nint)slot) = pair;
+            Unsafe.Add(ref stampsBase, (nint)slot) = stamp;
+            if (++remembered * 2 > pairs.Length)
+            {
+                GrowPairs(ref pairs, ref stamps, stamp);
+                pairsBase = ref MemoryMarshal.GetArrayDataReference(pairs);
+                stampsBase = ref MemoryMarshal.GetArrayDataReference(stamps);
+                pairMask = (uint)pairs.Length - 1u;
+            }
+
             if (top + 3 > stack.Length)
             {
                 Array.Resize(ref stack, stack.Length * 2);
                 t_equalStack = stack;
+                stackBase = ref MemoryMarshal.GetArrayDataReference(stack);
             }
             if (children == 1)
             {
-                stack[top++] = PairKey(new ExprId(nx.C), new ExprId(ny.C));
+                Unsafe.Add(ref stackBase, top++) = ((ulong)nx.C << 32) | ny.C;
                 continue;
             }
-            stack[top++] = PairKey(new ExprId(nx.A), new ExprId(ny.A));
-            stack[top++] = PairKey(new ExprId(nx.B), new ExprId(ny.B));
-            if (children == 3) stack[top++] = PairKey(new ExprId(nx.C), new ExprId(ny.C));
+            Unsafe.Add(ref stackBase, top++) = ((ulong)nx.A << 32) | ny.A;
+            Unsafe.Add(ref stackBase, top++) = ((ulong)nx.B << 32) | ny.B;
+            if (children == 3) Unsafe.Add(ref stackBase, top++) = ((ulong)nx.C << 32) | ny.C;
         }
 
     done:
@@ -1961,6 +2003,7 @@ public sealed class ExprArena
     }
 
     /// <summary>Whether an operand of a node of this kind is a subterm at or after an id.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool HasSubtermFrom(ExprKind tag, uint a, uint b, uint c, uint from) => tag switch
     {
         ExprKind.App or ExprKind.Lam or ExprKind.ForallE => a >= from || b >= from,
@@ -1971,11 +2014,130 @@ public sealed class ExprArena
 
     private ExprId AppendNew(ExprKind tag, BinderInfo binder, uint a, uint b, uint c)
     {
-        (ExprTraits flags, uint loose) = Derive(tag, a, b, ref c);
-        uint maxFVar = DeriveMaxFVar(tag, a, b, c);
-        uint support = loose == 0 ? 0u : DeriveSupport(tag, a, b, c);
-        ExprTraits packedFlags = (ExprTraits)((ushort)(flags & ExprTraits.PublicMask) | PackInlineSupport(support));
+        ExprTraits flags;
+        uint loose;
+        uint maxFVar;
+        uint support;
+        switch (tag)
+        {
+            case ExprKind.App:
+            {
+                ref readonly Node fn = ref At(a);
+                ref readonly Node arg = ref At(b);
+                c = fn.Tag == ExprKind.App ? fn.C : a;
+                ExprTraits fnF = fn.Flags;
+                ExprTraits argF = arg.Flags;
+                flags = fnF | argF;
+                loose = Math.Max(fn.LooseBVars, arg.LooseBVars);
+                maxFVar = (flags & ExprTraits.HasFVar) == 0 ? 0u : Math.Max(MaxFVarAt(a), MaxFVarAt(b));
+#if DIESIS_V5
+                support = loose == 0u ? 0u : (SupportAt(a, fnF) | SupportAt(b, argF));
+#else
+                support = loose == 0u ? 0u : (SupportAt(a) | SupportAt(b));
+#endif
+                break;
+            }
+            case ExprKind.Lam:
+            case ExprKind.ForallE:
+            {
+                ref readonly Node dom = ref At(a);
+                ref readonly Node body = ref At(b);
+                ExprTraits domF = dom.Flags;
+                ExprTraits bodyF = body.Flags;
+                flags = domF | bodyF;
+                uint bodyUnder = Under(body.LooseBVars);
+                loose = Math.Max(dom.LooseBVars, bodyUnder);
+                maxFVar = (flags & ExprTraits.HasFVar) == 0 ? 0u : Math.Max(MaxFVarAt(a), MaxFVarAt(b));
+#if DIESIS_V5
+                support = loose == 0u ? 0u
+                    : (SupportAt(a, domF) | (bodyUnder == 0u ? 0u : ShiftSupportUnder(SupportAt(b, bodyF))));
+#else
+                support = loose == 0u ? 0u
+                    : (SupportAt(a) | (bodyUnder == 0u ? 0u : ShiftSupportUnder(SupportAt(b))));
+#endif
+                break;
+            }
+            case ExprKind.LetE:
+            {
+                ref readonly Node ty = ref At(a);
+                ref readonly Node val = ref At(b);
+                ref readonly Node body = ref At(c);
+                ExprTraits tyF = ty.Flags;
+                ExprTraits valF = val.Flags;
+                ExprTraits bodyF = body.Flags;
+                flags = tyF | valF | bodyF;
+                uint bodyUnder = Under(body.LooseBVars);
+                loose = Math.Max(Math.Max(ty.LooseBVars, val.LooseBVars), bodyUnder);
+                maxFVar = (flags & ExprTraits.HasFVar) == 0 ? 0u
+                    : Math.Max(Math.Max(MaxFVarAt(a), MaxFVarAt(b)), MaxFVarAt(c));
+#if DIESIS_V5
+                support = loose == 0u ? 0u
+                    : (SupportAt(a, tyF) | SupportAt(b, valF) | (bodyUnder == 0u ? 0u : ShiftSupportUnder(SupportAt(c, bodyF))));
+#else
+                support = loose == 0u ? 0u
+                    : (SupportAt(a) | SupportAt(b) | (bodyUnder == 0u ? 0u : ShiftSupportUnder(SupportAt(c))));
+#endif
+                break;
+            }
+            case ExprKind.Proj:
+            {
+                ref readonly Node v = ref At(c);
+                flags = v.Flags;
+                loose = v.LooseBVars;
+                maxFVar = (flags & ExprTraits.HasFVar) == 0 ? 0u : MaxFVarAt(c);
+#if DIESIS_V5
+                support = loose == 0u ? 0u : SupportAt(c, flags);
+#else
+                support = loose == 0u ? 0u : SupportAt(c);
+#endif
+                break;
+            }
+            case ExprKind.BVar:
+                flags = ExprTraits.None;
+                loose = a + 1u;
+                maxFVar = 0u;
+                support = a < 31u ? (1u << (int)a) : SupportWideBit;
+                break;
+            case ExprKind.FVar:
+                flags = ExprTraits.HasFVar;
+                loose = 0u;
+                maxFVar = a + 1u;
+                support = 0u;
+                break;
+            case ExprKind.Const:
+            {
+                ExprTraits f = ExprTraits.None;
+                foreach (LevelId level in LevelList((int)b))
+                    f |= LevelTraitsOf(level);
+                flags = f;
+                loose = 0u;
+                maxFVar = 0u;
+                support = 0u;
+                break;
+            }
+            case ExprKind.Sort:
+                flags = LevelTraitsOf(new LevelId((int)a));
+                loose = 0u;
+                maxFVar = 0u;
+                support = 0u;
+                break;
+            case ExprKind.MVar:
+                flags = ExprTraits.HasMVar;
+                loose = 0u;
+                maxFVar = 0u;
+                support = 0u;
+                break;
+            case ExprKind.Lit:
+                flags = ExprTraits.None;
+                loose = 0u;
+                maxFVar = 0u;
+                support = 0u;
+                break;
+            default:
+                throw new InvalidOperationException($"Unhandled expression kind {tag}.");
+        }
 
+        ExprTraits packedFlags = (ExprTraits)((ushort)(flags & ExprTraits.PublicMask) | PackInlineSupport(support));
         var id = new ExprId((uint)_count);
 #if DIESIS_V5
         uint storedSupport = _bulkLoading && ((ushort)packedFlags & 0x83E0) != 0x83E0 ? 0u : support;
@@ -1995,6 +2157,8 @@ public sealed class ExprArena
         out bool found)
     {
         uint i = hash & mask;
+        ref uint slotsBase = ref MemoryMarshal.GetArrayDataReference(slots);
+        uint tagBits = hash & ~mask;
         while (true)
         {
             // Steps, not calls. A call count says how often the table is consulted; a step count
@@ -2003,12 +2167,13 @@ public sealed class ExprArena
             // to the machine noise that makes timing here unusable.
             ProbeSteps++;
 
-            uint entry = slots[i];
+            // mask == (uint)slots.Length - 1 (power of two), so i < slots.Length always holds.
+            uint entry = Unsafe.Add(ref slotsBase, (nint)i);
             if (entry == 0) { found = false; return i; }
 
             // Different high bits exclude a match without fetching a node at a random
             // address. Equal bits prove nothing. Only the entire key can give a hit.
-            if (((entry ^ hash) & ~mask) == 0)
+            if ((entry & ~mask) == tagBits)
             {
                 ref readonly Node n = ref At(origin + (entry & mask) - 1);
                 if (n.Tag == tag && n.Binder == binder && n.A == a && n.B == b && KeyC(tag, n.C) == keyC)
@@ -2026,8 +2191,10 @@ public sealed class ExprArena
     // the main table and at _scratchFrom in scratch (including on a fork). Thus offset + 1
     // fits in the low k bits and is never zero. Use the other bits for the part of the
     // hash that did not select the home slot. Changing the table size re-packs every entry.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint Pack(uint offset, uint hash, uint mask) => (offset + 1) | (hash & ~mask);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint Hash(ExprKind tag, BinderInfo binder, uint a, uint b, uint c)
     {
         // FNV-1a over the five key fields. Cheap, and the avalanche is good enough that
@@ -2145,16 +2312,19 @@ public sealed class ExprArena
     {
         uint[] grown = LargePages.Allocate<uint>(slots);
         uint mask = (uint)slots - 1;
+        uint oldMask = (uint)old.Length - 1;
+        ref uint oldBase = ref MemoryMarshal.GetArrayDataReference(old);
+        ref uint grownBase = ref MemoryMarshal.GetArrayDataReference(grown);
         for (int i = 0; i < old.Length; i++)
         {
-            uint entry = old[i];
+            uint entry = Unsafe.Add(ref oldBase, i);
             if (entry == 0) continue;
 
-            uint offset = (entry & ((uint)old.Length - 1)) - 1;
+            uint offset = (entry & oldMask) - 1;
             uint hash = HashOf(in At(origin + offset));
             uint j = hash & mask;
-            while (grown[j] != 0) j = (j + 1) & mask;
-            grown[j] = Pack(offset, hash, mask);
+            while (Unsafe.Add(ref grownBase, (nint)j) != 0) j = (j + 1) & mask;
+            Unsafe.Add(ref grownBase, (nint)j) = Pack(offset, hash, mask);
         }
 
         return grown;
@@ -2176,17 +2346,29 @@ public sealed class ExprArena
         if ((long)_internCount + _scratchCount >= _maxInternSlots - 1)
             throw InternTableFull();
 
+        uint[] slots = _internSlots;
+        uint mask = _internMask;
+        ref uint slotsBase = ref MemoryMarshal.GetArrayDataReference(slots);
+        uint origin = _internOrigin;
+        int internCount = _internCount;
         for (uint id = (uint)_scratchFrom; id < (uint)_count; id++)
         {
             ref readonly Node n = ref At(id);
             uint hash = HashOf(in n);
-            uint j = hash & _internMask;
-            while (_internSlots[j] != 0) j = (j + 1) & _internMask;
-            _internSlots[j] = Pack(id - _internOrigin, hash, _internMask);
-            _internCount++;
-            if (InternNeedsGrowth(_internCount, _internSlots.Length, _maxInternSlots))
+            uint j = hash & mask;
+            while (Unsafe.Add(ref slotsBase, (nint)j) != 0) j = (j + 1) & mask;
+            Unsafe.Add(ref slotsBase, (nint)j) = Pack(id - origin, hash, mask);
+            internCount++;
+            if (InternNeedsGrowth(internCount, slots.Length, _maxInternSlots))
+            {
+                _internCount = internCount;
                 GrowIntern();
+                slots = _internSlots;
+                mask = _internMask;
+                slotsBase = ref MemoryMarshal.GetArrayDataReference(slots);
+            }
         }
+        _internCount = internCount;
 
         EmptyScratch();
         // Freeze can seal without opening another mark. Lookups and rollbacks must

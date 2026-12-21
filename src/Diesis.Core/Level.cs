@@ -551,6 +551,7 @@ public sealed partial class LevelArena
     /// Every recursion over a level's structure comes through here, as <c>Burn</c> does in the
     /// type checker: the stack bounds the depth, and running out of it declines.
     /// </summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private void Step()
     {
         if (!System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
@@ -771,13 +772,27 @@ public sealed partial class LevelArena
                 return l;
             }
             case LevelKind.Succ:
-                return Succ(InstantiateCheckedParams(new LevelId(a), ps, args));
+            {
+                LevelId ca = new(a);
+                LevelId na = InstantiateCheckedParams(ca, ps, args);
+                return na == ca ? l : Succ(na);
+            }
             case LevelKind.Max:
-                return Max(InstantiateCheckedParams(new LevelId(a), ps, args),
-                           InstantiateCheckedParams(new LevelId(b), ps, args));
+            {
+                LevelId ca = new(a);
+                LevelId cb = new(b);
+                LevelId na = InstantiateCheckedParams(ca, ps, args);
+                LevelId nb = InstantiateCheckedParams(cb, ps, args);
+                return na == ca && nb == cb ? l : Max(na, nb);
+            }
             case LevelKind.IMax:
-                return IMax(InstantiateCheckedParams(new LevelId(a), ps, args),
-                            InstantiateCheckedParams(new LevelId(b), ps, args));
+            {
+                LevelId ca = new(a);
+                LevelId cb = new(b);
+                LevelId na = InstantiateCheckedParams(ca, ps, args);
+                LevelId nb = InstantiateCheckedParams(cb, ps, args);
+                return na == ca && nb == cb ? l : IMax(na, nb);
+            }
             default:
                 throw new InvalidOperationException($"Unhandled level kind {kind}.");
         }

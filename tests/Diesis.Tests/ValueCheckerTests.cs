@@ -4437,4 +4437,220 @@ public sealed class ValueCheckerTests
         _ = fnTyBad;
         _ = lamOkDom;
     }
+
+    [Fact]
+    public void Fused_delta_and_quick_defeq_accepts_unfolded_equality_and_rejects_mismatch()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("A"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a1"), [], f.C("A"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a2"), [], f.C("A"), null);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("idA"), [],
+            f.Arrow(f.C("A"), f.C("A")),
+            a.Lam(f.N("x"), f.C("A"), a.BVar(0)));
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("pick"), [],
+            f.Arrow(f.C("A"), f.Arrow(f.C("A"), f.C("A"))),
+            a.Lam(f.N("x"), f.C("A"), a.Lam(f.N("y"), f.C("A"), a.BVar(1))));
+
+        ExprId eqAType = a.Forall(f.N("x"), f.C("A"), f.Arrow(f.C("A"), f.Prop));
+        ExprId reflAType = a.Forall(f.N("x"), f.C("A"),
+            a.App(a.App(f.C("EqA"), a.BVar(0)), a.BVar(0)));
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("EqA"), [], eqAType, 1, 1, [new ConstructorDecl(f.N("EqA.refl"), reflAType)]),
+            f.N("EqA.rec"));
+
+        ExprId pick12 = a.App(a.App(f.C("pick"), f.C("a1")), f.C("a2"));
+        ExprId pickId11 = a.App(a.App(f.C("pick"), a.App(f.C("idA"), f.C("a1"))), f.C("a1"));
+        ExprId pick21 = a.App(a.App(f.C("pick"), f.C("a2")), f.C("a1"));
+
+        // Positive: same-head Definition with differing args fails early arg check, reuses knownSameDelta, unfolds to equal values.
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("pick_unfold_ok"), [],
+            a.App(a.App(f.C("EqA"), pick12), pickId11),
+            a.App(f.C("EqA.refl"), pick12));
+
+        // Negative: same-head Definition with differing args that unfolds to distinct axioms must be rejected.
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("pick_unfold_bad"), [],
+                a.App(a.App(f.C("EqA"), pick12), pick21),
+                a.App(f.C("EqA.refl"), pick12)));
+
+        // Lambda with non-App/Proj/BVar body (Const): exercises SameBody tag guard in IsDefEqLam.
+        ExprId fnTy = f.Arrow(f.C("A"), f.C("A"));
+        ExprId eqFnType = a.Forall(f.N("x"), fnTy, f.Arrow(fnTy, f.Prop));
+        ExprId reflFnType = a.Forall(f.N("x"), fnTy,
+            a.App(a.App(f.C("EqFn"), a.BVar(0)), a.BVar(0)));
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("EqFn"), [], eqFnType, 1, 1, [new ConstructorDecl(f.N("EqFn.refl"), reflFnType)]),
+            f.N("EqFn.rec"));
+
+        ExprId lamA1 = a.Lam(f.N("_"), f.C("A"), f.C("a1"));
+        ExprId lamIdA1 = a.Lam(f.N("_"), f.C("A"), a.App(f.C("idA"), f.C("a1")));
+        ExprId lamA2 = a.Lam(f.N("_"), f.C("A"), f.C("a2"));
+
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("lam_const_body_ok"), [],
+            a.App(a.App(f.C("EqFn"), lamA1), lamIdA1),
+            a.App(f.C("EqFn.refl"), lamA1));
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("lam_const_body_bad"), [],
+                a.App(a.App(f.C("EqFn"), lamA1), lamA2),
+                a.App(f.C("EqFn.refl"), lamA1)));
+    }
+
+    [Fact]
+    public void Fused_projection_unfolds_theorem_and_definition_and_rejects_rigid_or_wrong_field()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("A"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a1"), [], f.C("A"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a2"), [], f.C("A"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Q"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("hp"), [], f.C("P"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("hq"), [], f.C("Q"), null);
+
+        // Prop-valued structure: projecting a Theorem of this type must still unfold ConstantKind.Theorem.
+        ExprId pAndType = f.Arrow(f.Prop, f.Arrow(f.Prop, f.Prop));
+        ExprId pAndIntroType = a.Forall(f.N("p"), f.Prop,
+            a.Forall(f.N("q"), f.Prop,
+                f.Arrow(a.BVar(1), f.Arrow(a.BVar(1),
+                    a.App(a.App(f.C("PAnd"), a.BVar(3)), a.BVar(2))))));
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("PAnd"), [], pAndType, 2, 0, [new ConstructorDecl(f.N("PAnd.intro"), pAndIntroType)]),
+            f.N("PAnd.rec"));
+
+        ExprId pAndPQ = a.App(a.App(f.C("PAnd"), f.C("P")), f.C("Q"));
+        ExprId pAndIntroVal = a.App(a.App(a.App(a.App(f.C("PAnd.intro"), f.C("P")), f.C("Q")), f.C("hp")), f.C("hq"));
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("thAnd"), [], pAndPQ, pAndIntroVal);
+
+        // Type-valued structure with Definition, Opaque, and Axiom targets.
+        ExprId pairIntroType = f.Arrow(f.C("A"), f.Arrow(f.C("A"), f.C("Pair")));
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("Pair"), [], f.Type0, 0, 0, [new ConstructorDecl(f.N("Pair.mk"), pairIntroType)]),
+            f.N("Pair.rec"));
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("mkPair"), [],
+            f.Arrow(f.C("A"), f.Arrow(f.C("A"), f.C("Pair"))),
+            a.Lam(f.N("x"), f.C("A"), a.Lam(f.N("y"), f.C("A"),
+                a.App(a.App(f.C("Pair.mk"), a.BVar(1)), a.BVar(0)))));
+        f.Tc.AddDeclaration(ConstantKind.Opaque, f.N("opPair"), [], f.C("Pair"),
+            a.App(a.App(f.C("Pair.mk"), f.C("a1")), f.C("a2")));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("axPair1"), [], f.C("Pair"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("axPair2"), [], f.C("Pair"), null);
+
+        ExprId eqAType = a.Forall(f.N("x"), f.C("A"), f.Arrow(f.C("A"), f.Prop));
+        ExprId reflAType = a.Forall(f.N("x"), f.C("A"),
+            a.App(a.App(f.C("EqA"), a.BVar(0)), a.BVar(0)));
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("EqA"), [], eqAType, 1, 1, [new ConstructorDecl(f.N("EqA.refl"), reflAType)]),
+            f.N("EqA.rec"));
+
+        // Positive: projecting field 0 of a Theorem unfolds the theorem body to hp.
+        Assert.Equal(f.C("hp"), f.Tc.Whnf(a.Proj(f.N("PAnd"), 0, f.C("thAnd"))));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("toA"), [], f.Arrow(f.C("P"), f.C("A")), null);
+        ExprId projTh = a.App(f.C("toA"), a.Proj(f.N("PAnd"), 0, f.C("thAnd")));
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("proj_theorem_ok"), [],
+            a.App(a.App(f.C("EqA"), projTh), a.App(f.C("toA"), f.C("hp"))),
+            a.App(f.C("EqA.refl"), projTh));
+
+        // Positive: projecting Definition target reduces to the first field.
+        ExprId mk12 = a.App(a.App(f.C("mkPair"), f.C("a1")), f.C("a2"));
+        ExprId projDef0 = a.Proj(f.N("Pair"), 0, mk12);
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("proj_def_ok"), [],
+            a.App(a.App(f.C("EqA"), projDef0), f.C("a1")),
+            a.App(f.C("EqA.refl"), f.C("a1")));
+
+        // Negative: wrong field on Definition target must be rejected.
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("proj_def_wrong_field_bad"), [],
+                a.App(a.App(f.C("EqA"), projDef0), f.C("a2")),
+                a.App(f.C("EqA.refl"), projDef0)));
+
+        // Negative: rigid Opaque target must NOT unfold to constructor field.
+        ExprId projOp0 = a.Proj(f.N("Pair"), 0, f.C("opPair"));
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("proj_opaque_bad"), [],
+                a.App(a.App(f.C("EqA"), projOp0), f.C("a1")),
+                a.App(f.C("EqA.refl"), projOp0)));
+
+        // Negative: distinct rigid Axiom targets must NOT compare equal under projection.
+        ExprId projAx1 = a.Proj(f.N("Pair"), 0, f.C("axPair1"));
+        ExprId projAx2 = a.Proj(f.N("Pair"), 0, f.C("axPair2"));
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("proj_axiom_bad"), [],
+                a.App(a.App(f.C("EqA"), projAx1), projAx2),
+                a.App(f.C("EqA.refl"), projAx1)));
+    }
+
+    [Fact]
+    public void CompareVisibleSpines_last_arg_and_MatchBinderAppMismatch_accept_defeq_and_reject_mismatch()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("A"), [], f.Type0, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a1"), [], f.C("A"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("a2"), [], f.C("A"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("hp1"), [], f.C("P"), null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("hp2"), [], f.C("P"), null);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("idA"), [],
+            f.Arrow(f.C("A"), f.C("A")),
+            a.Lam(f.N("x"), f.C("A"), a.BVar(0)));
+
+        // Inductive family Fam (x y : A) : Type 0 (last arg non-proof).
+        ExprId famType = f.Arrow(f.C("A"), f.Arrow(f.C("A"), f.Type0));
+        f.Tc.AddInductive(new InductiveDecl(f.N("Fam"), [], famType, 2, 0, []), f.N("Fam.rec"));
+
+        // Inductive family Sub (x : A) (p : P) : Type 0 (last arg proof-masked).
+        ExprId subType = f.Arrow(f.C("A"), f.Arrow(f.C("P"), f.Type0));
+        f.Tc.AddInductive(new InductiveDecl(f.N("Sub"), [], subType, 2, 0, []), f.N("Sub.rec"));
+
+        // Binder domain `Fam x y` compiles to MatchBinderApp; arg 0 matches, arg 1 differs -> MatchBinderAppMismatch.
+        ExprId useFamType = a.Forall(f.N("x"), f.C("A"),
+            a.Forall(f.N("y"), f.C("A"),
+                f.Arrow(a.App(a.App(f.C("Fam"), a.BVar(1)), a.BVar(0)), f.C("A"))));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("useFam"), [], useFamType, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("v12"), [],
+            a.App(a.App(f.C("Fam"), f.C("a1")), f.C("a2")), null);
+
+        ExprId useSubType = a.Forall(f.N("x"), f.C("A"),
+            a.Forall(f.N("p"), f.C("P"),
+                f.Arrow(a.App(a.App(f.C("Sub"), a.BVar(1)), a.BVar(0)), f.C("A"))));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("useSub"), [], useSubType, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("s1"), [],
+            a.App(a.App(f.C("Sub"), f.C("a1")), f.C("hp1")), null);
+
+        // Positive: last arg differs syntactically (a2 vs idA a2) but is defeq -> accepted.
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("useFam_ok"), [], f.C("A"),
+            a.App(a.App(a.App(f.C("useFam"), f.C("a1")), a.App(f.C("idA"), f.C("a2"))), f.C("v12")));
+
+        // Positive: last arg differs syntactically (hp1 vs hp2) and is a masked proof -> accepted.
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("useSub_proof_mask_ok"), [], f.C("A"),
+            a.App(a.App(a.App(f.C("useSub"), f.C("a1")), f.C("hp2")), f.C("s1")));
+
+        // Negative: last arg differs and is NOT defeq (a2 vs a1) -> must be rejected (and exercises negative conversion cache).
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N("useFam_bad"), [], f.C("A"),
+                a.App(a.App(a.App(f.C("useFam"), f.C("a1")), f.C("a1")), f.C("v12"))));
+
+        // Direct family comparison with last-arg-only mismatch (CompareVisibleSpines start == count - 1) must reject.
+        ExprId eqTType = a.Forall(f.N("x"), f.Type0, f.Arrow(f.Type0, f.Prop));
+        ExprId reflTType = a.Forall(f.N("x"), f.Type0,
+            a.App(a.App(f.C("EqT"), a.BVar(0)), a.BVar(0)));
+        f.Tc.AddInductive(
+            new InductiveDecl(f.N("EqT"), [], eqTType, 1, 1, [new ConstructorDecl(f.N("EqT.refl"), reflTType)]),
+            f.N("EqT.rec"));
+
+        ExprId fam12 = a.App(a.App(f.C("Fam"), f.C("a1")), f.C("a2"));
+        ExprId fam1Id2 = a.App(a.App(f.C("Fam"), f.C("a1")), a.App(f.C("idA"), f.C("a2")));
+        ExprId fam11 = a.App(a.App(f.C("Fam"), f.C("a1")), f.C("a1"));
+
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("fam_last_arg_ok"), [],
+            a.App(a.App(f.C("EqT"), fam12), fam1Id2),
+            a.App(f.C("EqT.refl"), fam12));
+        Assert.Throws<TypeCheckException>(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("fam_last_arg_bad"), [],
+                a.App(a.App(f.C("EqT"), fam12), fam11),
+                a.App(f.C("EqT.refl"), fam12)));
+    }
 }

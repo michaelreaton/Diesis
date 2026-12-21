@@ -74,37 +74,79 @@ public sealed class StackProbeTests
     }
 
     [Fact]
-    public void Each_session_asks_the_runtime_again_before_its_first_step()
+    public void Later_sessions_on_the_same_thread_keep_the_measured_depth()
     {
         var f = new Fixture();
         ExprId term = f.WideApplication(64);
         var vc = new ValueChecker(f.Tc, f.Env, f.Arena, f.Levels);
 
-        for (int session = 1; session <= 3; session++)
+        DirectInfer(vc, term);
+        Assert.True(vc.StackChecksWithRuntime > 0);
+        long after = vc.StackChecksWithRuntime;
+        for (int session = 2; session <= 3; session++)
         {
-            long before = vc.StackChecksWithRuntime;
             DirectInfer(vc, term);
-            Assert.True(vc.StackChecksWithRuntime > before);
+            Assert.Equal(after, vc.StackChecksWithRuntime);
         }
     }
 
     [Fact]
-    public void A_declaration_asks_the_runtime_again_before_its_first_step()
+    public void Later_declarations_on_the_same_thread_keep_the_measured_depth()
     {
         var f = new Fixture();
         ExprId term = f.WideApplication(64);
         ExprId type = f.C("T");
         var vc = new ValueChecker(f.Tc, f.Env, f.Arena, f.Levels);
 
+        long first = 0;
         for (int i = 1; i <= 3; i++)
         {
-            long before = vc.StackChecksWithRuntime;
             vc.CheckDeclaration(ConstantKind.Definition, f.N("d" + i), [], type, term,
                 order: f.Env.NextOrder + i, visibleBelow: int.MaxValue, builtinsMask: 0, checkState: null,
                 readableState: 0, cancellation: null, resourceBudget: null, nat: null, str: null,
                 natName: default, stringName: default);
-            Assert.True(vc.StackChecksWithRuntime > before);
+            if (i == 1)
+            {
+                first = vc.StackChecksWithRuntime;
+                Assert.True(first > 0);
+            }
+            else Assert.Equal(first, vc.StackChecksWithRuntime);
         }
+    }
+
+    [Fact]
+    public void Returning_from_another_thread_asks_the_runtime_again()
+    {
+        var f = new Fixture();
+        ExprId term = f.WideApplication(64);
+        var vc = new ValueChecker(f.Tc, f.Env, f.Arena, f.Levels);
+
+        DirectInfer(vc, term);
+        long here = vc.StackChecksWithRuntime;
+        Assert.Null(OnStackOf(1024 * 1024, () => DirectInfer(vc, term)));
+        long there = vc.StackChecksWithRuntime;
+        Assert.True(there > here);
+
+        // The watermark now describes the other thread's stack. The first
+        // thread measures its own again before relying on any depth.
+        DirectInfer(vc, term);
+        Assert.True(vc.StackChecksWithRuntime > there);
+    }
+
+    [Fact]
+    public void A_deep_check_on_a_small_stack_after_a_large_one_is_still_declined()
+    {
+        var f = new Fixture();
+        var vc = new ValueChecker(f.Tc, f.Env, f.Arena, f.Levels);
+        ExprId shallow = f.WideApplication(64);
+        ExprId deep = f.Nested(300_000);
+
+        // Measure a deep watermark on a large stack first. A later thread with a
+        // much smaller stack must not inherit it.
+        Assert.Null(OnStackOf(256 * 1024 * 1024, () => DirectInfer(vc, f.Nested(20_000))));
+        Exception? thrown = OnStackOf(1024 * 1024, () => DirectInfer(vc, deep));
+        Assert.IsType<BudgetExceededException>(thrown);
+        Assert.Null(OnStackOf(1024 * 1024, () => DirectInfer(vc, shallow)));
     }
 
     [Fact]

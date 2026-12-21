@@ -34,7 +34,7 @@ internal sealed partial class ValueStore
     // the empty substitution. Within one epoch environments are append-only
     // and a node is never removed, so the handle stays one that DemandNode
     // may return for the pair. Every reset advances the epoch.
-    private struct ExactClosure
+    internal struct ExactClosure
     {
         internal uint Expr, Env, Epoch;
         internal int Closure;
@@ -50,22 +50,25 @@ internal sealed partial class ValueStore
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal int ExactClosureFor(ExprId expr, uint env)
+    internal ref ExactClosure ExactClosureSlot(ExprId expr, uint env)
     {
         ExactClosure[] slots = _exactClosures;
-        ref readonly ExactClosure slot = ref Unsafe.Add(
+        return ref Unsafe.Add(
             ref MemoryMarshal.GetArrayDataReference(slots),
             (nint)(ExactClosureHash(expr.Value, env) & (uint)(slots.Length - 1)));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int ExactClosureFor(ExprId expr, uint env)
+    {
+        ref readonly ExactClosure slot = ref ExactClosureSlot(expr, env);
         return slot.Expr == expr.Value && slot.Env == env && slot.Epoch == _epoch ? slot.Closure : 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void RememberExactClosure(ExprId expr, uint env, int closure)
     {
-        ExactClosure[] slots = _exactClosures;
-        Unsafe.Add(
-            ref MemoryMarshal.GetArrayDataReference(slots),
-            (nint)(ExactClosureHash(expr.Value, env) & (uint)(slots.Length - 1))) =
+        ExactClosureSlot(expr, env) =
             new ExactClosure { Expr = expr.Value, Env = env, Epoch = _epoch, Closure = closure };
     }
 
@@ -148,6 +151,88 @@ internal sealed partial class ValueStore
 #endif
 
 #if DIESIS_V5
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int FindOrAddClosureNoRecent(ExprId expr, uint env, uint sub)
+    {
+        int[] index = _graphIndex;
+        uint bucket = ClosureHash(expr.Value, env, sub) & (uint)(index.Length - 1);
+        ref int idxSlot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(index), (nint)bucket);
+        int head = idxSlot;
+        Closure[] graph = Graph;
+        ref Closure graphBase = ref MemoryMarshal.GetArrayDataReference(graph);
+        int id = head;
+        while (id != 0)
+        {
+            ref readonly Closure n = ref Unsafe.Add(ref graphBase, (nuint)(uint)id);
+            if (n.Expr == expr.Value && n.Env == env && n.Sub == sub) return id;
+            id = n.Previous;
+        }
+        int next = _graphCount + 1;
+        if (next < graph.Length)
+        {
+            _graphCount = next;
+            Unsafe.Add(ref graphBase, (nuint)(uint)next) =
+                new Closure { Expr = expr.Value, Env = env, Sub = sub, Previous = head };
+            idxSlot = next;
+            return next;
+        }
+        return AddClosureGrowNoRecent(expr, env, sub);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int AddClosureGrowNoRecent(ExprId expr, uint env, uint sub)
+    {
+        uint bucket = GrowGraph(expr, env, sub);
+        int id = ++_graphCount;
+        ref int idxSlot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_graphIndex), (nint)bucket);
+        Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Graph), (nuint)(uint)id) =
+            new Closure { Expr = expr.Value, Env = env, Sub = sub, Previous = idxSlot };
+        idxSlot = id;
+        return id;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int FindOrAddClosure(ExprId expr, uint env, uint sub, ref int recent)
+    {
+        int[] index = _graphIndex;
+        uint bucket = ClosureHash(expr.Value, env, sub) & (uint)(index.Length - 1);
+        ref int idxSlot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(index), (nint)bucket);
+        int head = idxSlot;
+        Closure[] graph = Graph;
+        ref Closure graphBase = ref MemoryMarshal.GetArrayDataReference(graph);
+        int id = head;
+        while (id != 0)
+        {
+            ref readonly Closure n = ref Unsafe.Add(ref graphBase, (nuint)(uint)id);
+            if (n.Expr == expr.Value && n.Env == env && n.Sub == sub) return id;
+            id = n.Previous;
+        }
+        int next = _graphCount + 1;
+        if (next < graph.Length)
+        {
+            _graphCount = next;
+            Unsafe.Add(ref graphBase, (nuint)(uint)next) =
+                new Closure { Expr = expr.Value, Env = env, Sub = sub, Previous = head };
+            idxSlot = next;
+            recent = next;
+            return next;
+        }
+        return AddClosureGrow(expr, env, sub, ref recent);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int AddClosureGrow(ExprId expr, uint env, uint sub, ref int recent)
+    {
+        uint bucket = GrowGraph(expr, env, sub);
+        int id = ++_graphCount;
+        ref int idxSlot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_graphIndex), (nint)bucket);
+        Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Graph), (nuint)(uint)id) =
+            new Closure { Expr = expr.Value, Env = env, Sub = sub, Previous = idxSlot };
+        idxSlot = id;
+        recent = id;
+        return id;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal int AddClosureNoRecent(ExprId expr, uint env, uint sub, uint bucket)
     {
@@ -286,21 +371,28 @@ internal sealed partial class ValueStore
     // Every pushed binding has one identity for this session. Frames are
     // already interned by content. An id can only be reused after a reset.
     // V5 keeps the first child on its parent and indexes only siblings.
-    private uint[] _pushIndex;
-    private int _pushCount;
-
 #if DIESIS_V5
+    private Key2ValSlot[] _pushSlots;
+    private int _pushCount;
+    private int _growPushAt;
+
+    private void SetPushThreshold()
+        => _growPushAt = _pushSlots.Length == MaxTableSlots ? int.MaxValue : _pushSlots.Length / 2;
+
     // Store push depth above the base frame in bits 3..31 of Meta (0 on overflow).
     // SyncFlatEnv uses this to allocate and fill the flat view in a single pass.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private uint PushMeta(uint parent, uint value)
+    private uint PushMetaFrom(in EnvNode p, uint value)
     {
-        ref readonly EnvNode p = ref Envs[parent];
-        uint open = (p.Meta & EnvNode.OpenBit) | ((Nodes[value].Meta & ValNode.OpenBit) != 0 ? EnvNode.OpenBit : 0u);
+        uint open = (p.Meta & EnvNode.OpenBit)
+            | ((Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Nodes), (nuint)value).Meta & ValNode.OpenBit) != 0 ? EnvNode.OpenBit : 0u);
         uint pd = p.Meta >> 3;
         uint depth = p.IsFrame ? 1u : (pd != 0 && pd < (1u << 29) - 1u ? pd + 1u : 0u);
         return open | (depth << 3);
     }
+#else
+    private uint[] _pushIndex;
+    private int _pushCount;
 #endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -309,21 +401,24 @@ internal sealed partial class ValueStore
 #if DIESIS_V5
         // The first binding below each parent lives outside the overflow
         // index. It never moves until the session ends.
-        uint first = Envs[parent].FirstChild;
+        ref EnvNode envBase = ref MemoryMarshal.GetArrayDataReference(Envs);
+        ref EnvNode parentNode = ref Unsafe.Add(ref envBase, (nuint)parent);
+        uint first = parentNode.FirstChild;
         if (first == 0)
         {
-            uint meta = PushMeta(parent, value);
+            uint meta = PushMetaFrom(in parentNode, value);
             uint id = AllocEnv();
-            Envs[id] = new EnvNode
+            ref EnvNode newBase = ref MemoryMarshal.GetArrayDataReference(Envs);
+            Unsafe.Add(ref newBase, (nuint)id) = new EnvNode
             {
                 Meta = meta,
                 A = parent, B = value,
             };
-            Envs[parent].FirstChild = id;
+            Unsafe.Add(ref newBase, (nuint)parent).FirstChild = id;
             AdvanceFlatEnv(parent, id, value);
             return id;
         }
-        if (Envs[first].B == value)
+        if (Unsafe.Add(ref envBase, (nuint)first).B == value)
         {
             AdvanceFlatEnv(parent, first, value);
             return first;
@@ -331,9 +426,71 @@ internal sealed partial class ValueStore
         return InternOverflow(parent, value);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private uint InternOverflow(uint parent, uint value)
     {
-#endif
+        uint epoch = _epoch;
+        Key2ValSlot[] slots = _pushSlots;
+        ref Key2ValSlot slotsRef = ref MemoryMarshal.GetArrayDataReference(slots);
+        uint mask = (uint)slots.Length - 1;
+        uint bucket = Hash2(parent, value) & mask;
+        while (true)
+        {
+            ref Key2ValSlot s = ref Unsafe.Add(ref slotsRef, (nuint)bucket);
+            if (s.Epoch != epoch)
+            {
+                if (!HasRoom(_pushCount, slots.Length))
+                    throw StoreFull("binding index", slots.Length);
+                ref readonly EnvNode parentNode = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Envs), (nuint)parent);
+                uint meta = PushMetaFrom(in parentNode, value);
+                uint fresh = AllocEnv();
+                Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Envs), (nuint)fresh) = new EnvNode
+                {
+                    Meta = meta,
+                    A = parent, B = value,
+                };
+                AdvanceFlatEnv(parent, fresh, value);
+                s.Epoch = epoch;
+                s.KeyA = parent;
+                s.KeyB = value;
+                s.Val = fresh;
+                if (++_pushCount >= _growPushAt) GrowPushIndex();
+                return fresh;
+            }
+            if (s.KeyA == parent && s.KeyB == value)
+            {
+                AdvanceFlatEnv(parent, s.Val, value);
+                return s.Val;
+            }
+            bucket = (bucket + 1) & mask;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GrowPushIndex()
+    {
+        int oldLen = _pushSlots.Length;
+        if (oldLen >= MaxTableSlots) throw StoreFull("binding index", MaxTableSlots);
+        int newLen = oldLen < 262_144 ? oldLen * 4 : oldLen * 2;
+        if (newLen > MaxTableSlots || newLen <= 0) newLen = MaxTableSlots;
+        var next = new Key2ValSlot[newLen];
+        uint mask = (uint)newLen - 1;
+        uint epoch = _epoch;
+        Key2ValSlot[] old = _pushSlots;
+        ref Key2ValSlot oldBase = ref MemoryMarshal.GetArrayDataReference(old);
+        ref Key2ValSlot nextBase = ref MemoryMarshal.GetArrayDataReference(next);
+        for (int i = 0; i < old.Length; i++)
+        {
+            Key2ValSlot entry = Unsafe.Add(ref oldBase, i);
+            if (entry.Epoch != epoch) continue;
+            uint bucket = Hash2(entry.KeyA, entry.KeyB) & mask;
+            while (Unsafe.Add(ref nextBase, (nuint)bucket).Epoch == epoch) bucket = (bucket + 1) & mask;
+            Unsafe.Add(ref nextBase, (nuint)bucket) = entry;
+        }
+        _pushSlots = next;
+        SetPushThreshold();
+    }
+#else
         uint mask = (uint)_pushIndex.Length - 1;
         uint bucket = Hash2(parent, value) & mask;
         while (true)
@@ -342,31 +499,15 @@ internal sealed partial class ValueStore
             if (id == 0) break;
             ref readonly EnvNode n = ref Envs[id];
             if (n.A == parent && n.B == value)
-            {
-#if DIESIS_V5
-                AdvanceFlatEnv(parent, id, value);
-#endif
                 return id;
-            }
             bucket = (bucket + 1) & mask;
         }
-#if DIESIS_V5
-        uint meta = PushMeta(parent, value);
-        uint fresh = AllocEnv();
-        Envs[fresh] = new EnvNode
-        {
-            Meta = meta,
-            A = parent, B = value,
-        };
-        AdvanceFlatEnv(parent, fresh, value);
-#else
         uint fresh = AllocEnv();
         Envs[fresh] = new EnvNode
         {
             Meta = Envs[parent].IsOpen || Nodes[value].IsOpen ? EnvNode.OpenBit : 0u,
             A = parent, B = value,
         };
-#endif
         _pushIndex[bucket] = fresh;
         if (++_pushCount * 10L >= _pushIndex.Length * 7L) GrowPushIndex();
         return fresh;
@@ -387,6 +528,7 @@ internal sealed partial class ValueStore
         }
         _pushIndex = next;
     }
+#endif
 
 #if DIESIS_V5
     // Different expressions can ask about the same pair of immutable
@@ -404,7 +546,10 @@ internal sealed partial class ValueStore
     // single exact word. Bit 31 here denotes an actual variable.
     internal bool AgreeOnCaptures(uint env, uint other, ulong support)
     {
-        ref CaptureAgreement row = ref _agreements[Hash2(env, other) & (uint)(_agreements.Length - 1)];
+        CaptureAgreement[] agreements = _agreements;
+        ref CaptureAgreement row = ref Unsafe.Add(
+            ref MemoryMarshal.GetArrayDataReference(agreements),
+            (nint)(Hash2(env, other) & (uint)(agreements.Length - 1)));
         ulong knownEq = 0;
         ulong knownDiff = 0;
         if (row.Epoch == _epoch && row.Env == env && row.Other == other)
@@ -412,9 +557,15 @@ internal sealed partial class ValueStore
             knownDiff = row.Differ;
             if ((support & knownDiff) != 0) return false;
             knownEq = row.Equal;
+            if ((support & ~knownEq) == 0) return true;
         }
+        return AgreeOnCapturesMiss(env, other, support, ref row, knownEq, knownDiff);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool AgreeOnCapturesMiss(uint env, uint other, ulong support, ref CaptureAgreement row, ulong knownEq, ulong knownDiff)
+    {
         ulong missing = support & ~knownEq;
-        if (missing == 0) return true;
         bool equal = missing < ExprArena.SupportWideBit
             ? EnvsAgreeOnSupportDiff(env, other, (uint)missing, out int diffBit)
             : EnvsAgreeOnWideSupportDiff(env, other, missing, out diffBit);
@@ -441,11 +592,15 @@ internal sealed partial class ValueStore
 
     private void ResetGraph()
     {
+#if DIESIS_V5
+        _pushCount = 0;
+#else
         if (_pushCount != 0)
         {
             _pushCount = 0;
             Array.Clear(_pushIndex);
         }
+#endif
 #if DIESIS_V5
         ClearFlatEnvs();
 #endif
@@ -505,11 +660,14 @@ internal sealed partial class ValueChecker
     {
         // Check the complete support. A large index shifted down under
         // binders can leave conservative bits even when LooseBVars is small.
-        uint mask = (uint)syntax.Flags >> 4;
         if (sub == ValueStore.EmptySub)
         {
+            uint capEnv = 0;
+            uint capSub = 0;
+            bool captured = false;
             if ((syntax.Flags & ExprTraits.InlineSupportOverflow) == 0)
             {
+                uint mask = (uint)syntax.Flags >> 4;
                 if (mask != 0)
                 {
                     uint rem = mask & (mask - 1);
@@ -518,14 +676,14 @@ internal sealed partial class ValueChecker
                         uint last = syntax.LooseBVars - 1;
                         if (rem == 0)
                         {
-                            if (_store.TryEnvLookup(env, last, out uint a))
-                                return ResolveCaptured(expr, a | ValueStore.CaptureTag, a, create);
+                            long a = _store.TryEnvLookupPacked(env, last);
+                            if (a >= 0) { capEnv = (uint)a | ValueStore.CaptureTag; capSub = (uint)a; captured = true; }
                         }
                         else
                         {
                             uint first = (uint)BitOperations.TrailingZeroCount(mask);
-                            if (_store.TryEnvLookup2(env, first, last, out uint a, out uint b))
-                                return ResolveCaptured(expr, a | ValueStore.CaptureTag, b, create);
+                            long pair = _store.TryEnvLookup2Packed(env, first, last);
+                            if (pair >= 0) { capEnv = (uint)pair | ValueStore.CaptureTag; capSub = (uint)(pair >> 32); captured = true; }
                         }
                     }
                 }
@@ -538,15 +696,22 @@ internal sealed partial class ValueChecker
                     uint last = syntax.LooseBVars - 1;
                     if (code == ExprArena.OverflowCaptureSingle)
                     {
-                        if (_store.TryEnvLookup(env, last, out uint a))
-                            return ResolveCaptured(expr, a | ValueStore.CaptureTag, a, create);
+                        long a = _store.TryEnvLookupPacked(env, last);
+                        if (a >= 0) { capEnv = (uint)a | ValueStore.CaptureTag; capSub = (uint)a; captured = true; }
                     }
                     else
                     {
-                        if (_store.TryEnvLookup2(env, code, last, out uint a, out uint b))
-                            return ResolveCaptured(expr, a | ValueStore.CaptureTag, b, create);
+                        long pair = _store.TryEnvLookup2Packed(env, code, last);
+                        if (pair >= 0) { capEnv = (uint)pair | ValueStore.CaptureTag; capSub = (uint)(pair >> 32); captured = true; }
                     }
                 }
+            }
+            if (captured)
+            {
+                ExprId key = ShapeOf(expr, in syntax);
+                return create
+                    ? _store.FindOrAddClosureNoRecent(key, capEnv, capSub)
+                    : _store.FindClosure(key, capEnv, capSub, out _);
             }
         }
 
@@ -556,12 +721,199 @@ internal sealed partial class ValueChecker
         int id = recent;
         if (id != 0)
         {
-            ref readonly ValueStore.Closure entry = ref _store.Graph[id];
+            ref readonly ValueStore.Closure entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), (nuint)(uint)id);
             if (entry.Expr == expr.Value && entry.Sub == sub &&
                 (entry.Env == env
                  || (!TopBindingsDiffer(in syntax, env, entry.Env) && SameBindings(expr, in syntax, env, entry.Env)))) return id;
         }
-        return ResolveNode(expr, env, sub, create, ref recent);
+        return create
+            ? _store.FindOrAddClosure(expr, env, sub, ref recent)
+            : _store.FindClosure(expr, env, sub, out _);
+    }
+
+    // A captured node is keyed by its capture values, never by the slots
+    // that held them. Two loaded applications or projections whose bound
+    // variables differ only by a shift denote the same term once the outermost
+    // capture and the other capture receive the same values. ShapeOf maps
+    // each such node to one representative loaded node of its class.
+    //
+    // Label each variable of a node H if it is the outermost loose index,
+    // otherwise L. With at most two captures every L variable is the same
+    // index. Two nodes get one representative only if they have the same
+    // kind and fields, and each pair of children has the same key and the
+    // same relation to its parent's outermost index. A child key k for c
+    // means c equals node k up to that labeling: a closed or unshaped child
+    // keys by its own id, a bare variable by ShapeVar, and an application
+    // or projection by its representative. A child whose outermost index
+    // is below its parent's contains only the parent's L variable, so the
+    // relation bit relabels it consistently. By induction a representative
+    // equals the node under every pair of capture values, so the closure,
+    // its judgment, scope, parameters and value are those of the node.
+    //
+    // Only loaded nodes take part. Their ids survive every rollback a
+    // checker performs. Both tables are lossy caches stamped with the
+    // session, so a replaced entry only gives a new representative.
+    private struct ShapeMemo
+    {
+        internal uint Expr, Rep, Epoch;
+    }
+
+    private struct ShapeEntry
+    {
+        internal uint Meta, X, Y, Z, Rep, Epoch;
+    }
+
+    private const int ShapeBits = 19;
+    private const uint ShapeVar = uint.MaxValue;
+    private const int ShapeDepth = 48;
+    // Shared subterms of a DAG can be revisited when their memo slots are
+    // replaced. Each top-level request may visit at most this many children
+    // by recursion. Past it a child keys by its own id, which stays sound.
+    private const int ShapeVisits = 128;
+    private int _shapeBudget;
+    private ShapeMemo[] _shapeMemo = [];
+    private ShapeEntry[] _shapeTable = [];
+    private uint _shapeEpoch = 1;
+    private Node[] _shapeLoaded = [];
+
+    // Shape classes name nodes of the loaded array they were read from. Only
+    // a rollback that cuts the loaded prefix or a new arena replaces that
+    // array, and a rollback inside a check never reaches below the node
+    // count. Every entry into checking, by declaration or by direct request,
+    // calls this before reading a shape.
+    private void SyncShapeLoaded()
+    {
+        if (ReferenceEquals(_a.LoadedNodes, _shapeLoaded)) return;
+        _shapeLoaded = _a.LoadedNodes;
+        NextShapeEpoch();
+    }
+
+    private void NextShapeEpoch()
+    {
+        if (++_shapeEpoch == 0)
+        {
+            Array.Clear(_shapeMemo);
+            Array.Clear(_shapeTable);
+            _shapeEpoch = 1;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ExprId ShapeOf(ExprId expr, in Node syntax)
+    {
+        if (syntax.Tag is not (ExprKind.App or ExprKind.Proj)) return expr;
+        ShapeMemo[] memo = _shapeMemo;
+        if (memo.Length != 0)
+        {
+            ref readonly ShapeMemo m = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(memo),
+                (nint)(ShapeMemoHash(expr.Value) & (uint)(memo.Length - 1)));
+            if (m.Expr == expr.Value && m.Epoch == _shapeEpoch) return new ExprId(m.Rep);
+        }
+        _shapeBudget = ShapeVisits;
+        return ShapeOfSlow(expr, in syntax, 0);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint ShapeMemoHash(uint expr)
+    {
+        uint h = expr * 0x9E3779B1u;
+        return h ^ (h >> 16);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ExprId ShapeOfSlow(ExprId expr, in Node syntax, int depth)
+    {
+        Node[] loaded = _shapeLoaded;
+        if (expr.Value >= (uint)loaded.Length) return expr;
+        if (_shapeMemo.Length == 0)
+        {
+            _shapeMemo = new ShapeMemo[1 << ShapeBits];
+            _shapeTable = new ShapeEntry[1 << ShapeBits];
+        }
+        uint slot = ShapeMemoHash(expr.Value) & ((1u << ShapeBits) - 1);
+        ref ShapeMemo m = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeMemo), (nint)slot);
+        if (m.Expr == expr.Value && m.Epoch == _shapeEpoch) return new ExprId(m.Rep);
+
+        uint rep;
+        if (syntax.Tag == ExprKind.App)
+        {
+            rep = ShapeSpine(expr, in syntax, depth, loaded);
+        }
+        else
+        {
+            uint z = ShapeChild(new ExprId(syntax.C), syntax.LooseBVars, depth, out uint cl, loaded);
+            rep = InternShape(2u | (cl << 2), syntax.A, syntax.B, z, expr.Value);
+        }
+        // Recursion over children may have replaced the memo slot.
+        Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeMemo), (nint)slot) =
+            new ShapeMemo { Expr = expr.Value, Rep = rep, Epoch = _shapeEpoch };
+        return new ExprId(rep);
+    }
+
+    // An application's key is that of its function child and argument. Walk
+    // the open prefixes of the spine instead of recursing into each of them.
+    // Each prefix gets exactly the representative the recursive definition
+    // gives it, but only the requested node enters the memo.
+    private uint ShapeSpine(ExprId expr, in Node syntax, int depth, Node[] loaded)
+    {
+        ref Node nodes = ref MemoryMarshal.GetArrayDataReference(loaded);
+        Span<uint> spine = stackalloc uint[16];
+        int n = 0;
+        uint cur = expr.Value;
+        while (true)
+        {
+            spine[n++] = cur;
+            uint fn = Unsafe.Add(ref nodes, (nint)cur).A;
+            ref readonly Node fnNode = ref Unsafe.Add(ref nodes, (nint)fn);
+            if (fnNode.Tag != ExprKind.App || fnNode.LooseBVars == 0 || n == spine.Length) break;
+            cur = fn;
+        }
+
+        ref readonly Node inner = ref Unsafe.Add(ref nodes, (nint)spine[n - 1]);
+        uint key = ShapeChild(new ExprId(inner.A), inner.LooseBVars, depth, out uint rel, loaded);
+        uint prevLoose = inner.LooseBVars;
+        for (int i = n - 1; i >= 0; i--)
+        {
+            ref readonly Node p = ref Unsafe.Add(ref nodes, (nint)spine[i]);
+            if (i != n - 1) rel = prevLoose == p.LooseBVars ? 1u : 2u;
+            uint arg = ShapeChild(new ExprId(p.B), p.LooseBVars, depth, out uint argRel, loaded);
+            key = InternShape(1u | (rel << 2) | (argRel << 4), key, arg, 0, spine[i]);
+            prevLoose = p.LooseBVars;
+        }
+        return key;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint InternShape(uint meta, uint x, uint y, uint z, uint candidate)
+    {
+        uint h = ValueStore.Mix(meta ^ (x * 0x9E3779B1u) ^ (y * 0x85EBCA77u) ^ (z * 0xC2B2AE3Du));
+        ref ShapeEntry e = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeTable),
+            (nint)(h & ((1u << ShapeBits) - 1)));
+        if (e.Epoch == _shapeEpoch && e.Meta == meta && e.X == x && e.Y == y && e.Z == z)
+            return e.Rep;
+        e = new ShapeEntry { Meta = meta, X = x, Y = y, Z = z, Rep = candidate, Epoch = _shapeEpoch };
+        return candidate;
+    }
+
+    // Relation: 0 closed, 1 shares the parent's outermost index, 2 lies below it.
+    // Children of a loaded node precede it, so they are loaded too.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint ShapeChild(ExprId child, uint parentLoose, int depth, out uint relation, Node[] loaded)
+    {
+        ref readonly Node c = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(loaded), (nint)child.Value);
+        if (c.LooseBVars == 0)
+        {
+            relation = 0;
+            return child.Value;
+        }
+        relation = c.LooseBVars == parentLoose ? 1u : 2u;
+        if (c.Tag == ExprKind.BVar) return ShapeVar;
+        if (c.Tag is not (ExprKind.App or ExprKind.Proj) || depth >= ShapeDepth || --_shapeBudget < 0)
+            return child.Value;
+        ref readonly ShapeMemo m = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeMemo),
+            (nint)(ShapeMemoHash(child.Value) & ((1u << ShapeBits) - 1)));
+        if (m.Expr == child.Value && m.Epoch == _shapeEpoch) return m.Rep;
+        return ShapeOfSlow(child, in c, depth + 1).Value;
     }
 
     // Most failed comparisons differ in the innermost binding. When the
@@ -572,9 +924,9 @@ internal sealed partial class ValueChecker
     {
         if ((syntax.Flags & ExprTraits.InlineSupportOverflow) != 0 || (((uint)syntax.Flags >> 4) & 1u) == 0)
             return false;
-        EnvNode[] envs = _store.Envs;
-        ref readonly EnvNode a = ref envs[env];
-        ref readonly EnvNode b = ref envs[other];
+        ref EnvNode envBase = ref MemoryMarshal.GetArrayDataReference(_store.Envs);
+        ref readonly EnvNode a = ref Unsafe.Add(ref envBase, (nint)env);
+        ref readonly EnvNode b = ref Unsafe.Add(ref envBase, (nint)other);
         return ((a.Meta | b.Meta) & EnvNode.FrameBit) == 0 && a.B != b.B;
     }
 
@@ -584,6 +936,14 @@ internal sealed partial class ValueChecker
         // the agreement table for terms with more distant captures.
         if ((syntax.Flags & ExprTraits.InlineSupportOverflow) == 0)
             return _store.EnvsAgreeOnSupport(env, other, (uint)syntax.Flags >> 4);
+        return SameBindingsOverflow(expr, in syntax, env, other);
+    }
+
+    // Most terms keep their support inline and need only the call above.
+    // Keep the overflow cases out of line so that call needs no saved registers.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool SameBindingsOverflow(ExprId expr, in Node syntax, uint env, uint other)
+    {
         uint support = _a.SupportAt(expr.Value, syntax.Flags);
         if ((support & ExprArena.SupportWideBit) == 0)
             return _store.AgreeOnCaptures(env, other, support);
@@ -594,24 +954,6 @@ internal sealed partial class ValueChecker
         return words.Length == 1
             ? _store.AgreeOnCaptures(env, other, words[0])
             : _store.EnvsAgreeOnWideSupport(env, other, words);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int ResolveCaptured(ExprId expr, uint env, uint sub, bool create)
-    {
-        int id = _store.FindClosure(expr, env, sub, out uint bucket);
-        if (id != 0) return id;
-        return create ? _store.AddClosureNoRecent(expr, env, sub, bucket) : 0;
-    }
-
-    // Both requests in DemandNode end here. A call would save the caller's
-    // registers around one exact probe on every miss of the recent slot.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int ResolveNode(ExprId expr, uint env, uint sub, bool create, ref int recent)
-    {
-        int id = _store.FindClosure(expr, env, sub, out uint bucket);
-        if (id != 0) return id;
-        return create ? _store.AddClosure(expr, env, sub, bucket, ref recent) : 0;
     }
 #else
     {

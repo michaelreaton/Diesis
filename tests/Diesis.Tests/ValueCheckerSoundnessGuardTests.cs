@@ -600,6 +600,44 @@ public abstract class ValueCheckerSoundnessGuardTestsBase(ValueKernelClassGuard 
                 b.ReflOf(l1, b.C("RecBox"), b.C("rb"))));
     }
 
+    [Fact]
+    public void Nat_offset_rules_apply_to_every_admitted_left_side()
+    {
+        EnvBuilder b = NewBuilder();
+        b.AddCoreBuiltinsAndEq();
+        LevelId l1 = b.Levels.Literal(1);
+        ExprId two = b.Arena.NatLit(2);
+        ExprId succSuccZero = b.Ap(b.C("Nat.succ"), b.Ap(b.C("Nat.succ"), b.C("Nat.zero")));
+        b.Tc.AddDeclaration(ConstantKind.Axiom, b.N("n0"), [], b.C("Nat"), null);
+        b.Tc.AddDeclaration(ConstantKind.Axiom, b.N("pairOf"), [], b.Arrow(b.C("Nat"), b.Arrow(b.C("Nat"), b.C("Nat"))), null);
+
+        // A one-argument application, a small literal and Nat.zero each begin a rule.
+        b.Tc.AddDeclaration(ConstantKind.Theorem, b.N("succVsLit"), [],
+            b.EqOf(l1, b.C("Nat"), succSuccZero, two), b.ReflOf(l1, b.C("Nat"), two));
+        b.Tc.AddDeclaration(ConstantKind.Theorem, b.N("litVsSucc"), [],
+            b.EqOf(l1, b.C("Nat"), two, succSuccZero), b.ReflOf(l1, b.C("Nat"), succSuccZero));
+        b.Tc.AddDeclaration(ConstantKind.Theorem, b.N("zeroVsLit"), [],
+            b.EqOf(l1, b.C("Nat"), b.C("Nat.zero"), b.Arena.NatLit(0)), b.ReflOf(l1, b.C("Nat"), b.Arena.NatLit(0)));
+        b.Tc.AddDeclaration(ConstantKind.Theorem, b.N("succOpen"), [],
+            b.EqOf(l1, b.C("Nat"), b.Ap(b.C("Nat.succ"), b.C("n0")), b.Ap(b.C("Nat.succ"), b.C("n0"))),
+            b.ReflOf(l1, b.C("Nat"), b.Ap(b.C("Nat.succ"), b.C("n0"))));
+
+        // Unequal offsets still fail, whichever side starts.
+        Assert.Throws<TypeCheckException>(() =>
+            b.Tc.AddDeclaration(ConstantKind.Theorem, b.N("badLitVsSucc"), [],
+                b.EqOf(l1, b.C("Nat"), b.Arena.NatLit(3), succSuccZero), b.ReflOf(l1, b.C("Nat"), succSuccZero)));
+        Assert.Throws<TypeCheckException>(() =>
+            b.Tc.AddDeclaration(ConstantKind.Theorem, b.N("badSuccVsLit"), [],
+                b.EqOf(l1, b.C("Nat"), succSuccZero, b.Arena.NatLit(1)), b.ReflOf(l1, b.C("Nat"), b.Arena.NatLit(1))));
+        // A left side outside the rules, here an opaque two-argument application,
+        // is not identified with a numeral.
+        Assert.Throws<TypeCheckException>(() =>
+            b.Tc.AddDeclaration(ConstantKind.Theorem, b.N("badPairVsLit"), [],
+                b.EqOf(l1, b.C("Nat"), b.Ap(b.C("pairOf"), b.C("n0"), b.C("n0")), two), b.ReflOf(l1, b.C("Nat"), two)));
+        Assert.False(b.Tc.IsDefEq(b.Ap(b.C("pairOf"), b.C("n0"), b.C("n0")), two));
+        Assert.False(b.Tc.IsDefEq(b.C("n0"), b.Arena.NatLit(0)));
+    }
+
     // =====================================================================
     // 7. Systematic Infer / ProjType / Declaration guards
     // =====================================================================
