@@ -428,6 +428,39 @@ consistent fuel. On a new sample the candidate's first pass supplies
 its fuel reference. Replaying does not produce a new diagnostic trace.
 Use `trace-batch.py run` for detailed event counts on the new sample.
 
+### Check whether a warm gain survives a cold start
+
+Run the previous round and the strongest finalists in fresh processes.
+Use the session that supplied the warm input and put the reference first.
+
+```sh
+python3 -B scripts/cold-replay.py "$session" "$work/a/measure" "$work/native" \
+  --ids 001 002 --native-only --repeats 1
+python3 -B scripts/cold-replay.py "$session" "$work/a/measure" "$work/cold" \
+  --ids 001 002 --valgrind "$vg"
+```
+
+The native check runs the CLI without recompiling. It verifies the warm
+runner and counts, then checks the requested workers, accepted verdict
+and declaration totals. A serial fallback fails the trial. Fuel can change
+when declarations are distributed across workers. The native check records
+fuel for diagnosis and gives no speed estimate.
+
+The second command counts the entire CLI process with Cachegrind, including
+startup, JIT compilation and all workers. It uses the published runtime
+configuration saved with the warm runner and calls `--arena-export` with
+eight workers. Use `--workers 1` in a separate output directory to isolate
+worker count while keeping eight logical processors visible to .NET.
+Each pass reverses the preceding order. The default two passes run a pair
+in ABBA order. Inspect `comparison.json` for medians, ranges and changes
+of direction between warm and cold. The individual logs and raw counts
+live beside `results.jsonl`.
+
+Reserve this check for finalists. Valgrind serializes threads, and the
+runtime may compile different methods or spend different amounts of time
+spinning between passes. Repeat close results. These guest counts measure
+a different workload from the warm meter and have no Arena calibration.
+
 ### See which trials are ready while others run
 
 ```sh

@@ -138,18 +138,23 @@ def check_report(text, expected):
         raise ValueError("Expected a warmup and a measured check")
     fuel = expected.get("fuel")
     for report in passes:
-        if len(re.findall("^VERDICT +accepted:", report, re.M)) != 1:
-            raise ValueError("Both checks must accept")
-        for key, value in zip(("Checked", "Assumed", "Failed", "Budget", "  WORK: fuel burned"),
-                              [*expected["counts"], fuel], strict=True):
-            numbers = re.findall("^" + key + r" +([0-9,]+)", report, re.M)
-            if len(numbers) != 1:
-                raise ValueError(f"Expected one {key} count")
-            n = int(numbers[0].replace(",", ""))
-            if key == "  WORK: fuel burned" and value is None:
-                fuel = n
-            elif n != value:
-                raise ValueError(f"Different {key} from reference check")
+        fuel = check_pass(report, expected["counts"], fuel)
+    return fuel
+
+
+def check_pass(report, counts, fuel=None):
+    if re.findall(r"^VERDICT +(\S+)", report, re.M) != ["accepted:"]:
+        raise ValueError("Expected one accepted verdict per pass")
+    for key, value in zip(("Checked", "Assumed", "Failed", "Budget", "  WORK: fuel burned"),
+                          [*counts, fuel], strict=True):
+        numbers = re.findall("^" + key + r" +([0-9,]+)", report, re.M)
+        if len(numbers) != 1:
+            raise ValueError(f"Expected one {key} count")
+        n = int(numbers[0].replace(",", ""))
+        if key == "  WORK: fuel burned" and value is None:
+            fuel = n
+        elif n != value:
+            raise ValueError(f"Different {key} from reference check")
     return fuel
 
 
