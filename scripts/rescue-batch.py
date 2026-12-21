@@ -65,6 +65,71 @@ def v5_hint(before, after):
     return "same" if a == b else "changed"
 
 
+def survey(source, changes):
+    """Find reviewable fragments even when the rest of a patch is obsolete.
+
+    This is a read-only index, never a set of automatically applicable patches.
+    Only consider ordinary, same-path C# edits with complete LF-delimited hunks.
+    """
+    files = {str(path): data for path, (data, _) in combine["files"](source).items()
+             if path.suffix == ".cs"}
+    # A leading newline lets find() match the first line and interior
+    # lines identically without matching suffixes of more-indented lines.
+    padded = {k: b"\n" + v for k, v in files.items()}
+    active = {k: v5_lines(v) for k, v in files.items()}
+    header = re.compile(rb"^--- a/(src/[^\t\n]+\.cs)(?:\t[^\n]*)?\n"
+                        rb"\+\+\+ b/\1(?:\t[^\n]*)?\n", re.M)
+    location = re.compile(rb"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@[^\n]*\n")
+    stats = Counter()
+    fragments, trials = {}, []
+    for key, (raw, origins) in changes.items():
+        if sha(raw) != key:
+            raise ValueError("Changed input patch")
+        matches = []
+        for section in re.split(rb"(?m)(?=^--- |^diff )", raw):
+            file = header.match(section)
+            if not file:
+                continue
+            path = os.fsdecode(file[1])
+            if path not in files:
+                stats["missing_file"] += 1
+                continue
+            current = files[path]
+            for part in re.split(rb"(?m)(?=^@@ )", section)[1:]:
+                hunk = location.match(part)
+                if not hunk or not part.endswith(b"\n"):
+                    stats["unsupported"] += 1
+                    continue
+                lines = part[hunk.end():-1].split(b"\n")
+                before = b"".join(x[1:] + b"\n" for x in lines if x[:1] in (b" ", b"-"))
+                after = b"".join(x[1:] + b"\n" for x in lines if x[:1] in (b" ", b"+"))
+                if (not before or before == after or any(x[:1] not in (b" ", b"-", b"+") for x in lines)
+                        or before.count(b"\n") != int(hunk[1] or 1) or after.count(b"\n") != int(hunk[2] or 1)):
+                    stats["unsupported"] += 1
+                    continue
+                search = b"\n" + before
+                start = padded[path].find(search)
+                if start < 0:
+                    stats["unmatched"] += 1
+                    continue
+                if padded[path].find(search, start + 1) >= 0:
+                    stats["ambiguous"] += 1
+                    continue
+                identity = sha(file[1] + b"\0" + before + b"\0" + after)
+                if identity not in fragments:
+                    updated = current[:start] + after + current[start + len(before):]
+                    a = active[path]
+                    b = v5_lines(updated) if a is not None else None
+                    hint = "unknown" if b is None else "same" if a == b else "changed"
+                    fragments[identity] = dict(path=path, line=1 + current.count(b"\n", 0, start),
+                                               v5=hint,
+                                               body=part[hunk.end():].decode(errors="replace"))
+                matches.append(identity)
+                stats["matched"] += 1
+        trials.append(dict(sha256=key, origins=origins, fragments=matches))
+    return dict(source=trace["fingerprint"](source), states=dict(stats), trials=trials, fragments=fragments)
+
+
 def recover(source, output, changes, repository):
     """Each attempt starts at the exact same index. Never export part of a failed merge."""
     if output.resolve().is_relative_to(source.resolve()) or output.resolve().is_relative_to(trace["ROOT"]):
@@ -156,6 +221,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--source", type=Path, required=True, help="clean build inputs to target")
+    parser.add_argument("--survey", action="store_true", help="index matching C# hunks for manual review only")
     parser.add_argument("--patch", type=Path, nargs="+", default=[])
     parser.add_argument("--plan", type=Path, action="append", default=[])
     parser.add_argument("--legacy", type=Path, nargs=2, metavar=("LEDGER", "ARCHIVE"))
@@ -169,6 +235,14 @@ def main():
         changes.setdefault(sha(raw), (raw, []))[1].append(dict(origin=str(path.resolve())))
     if not changes:
         parser.error("Supply available --patch, --plan or --legacy inputs")
+    if args.survey:
+        if any(args.output.resolve().is_relative_to(p) for p in (args.source.resolve(), trace["ROOT"])):
+            parser.error("Use fresh output outside the checkout and source")
+        report = survey(args.source, changes)
+        args.output.mkdir(mode=0o700)
+        (args.output / "survey.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+        print(report["states"], "·", len(report["fragments"]), "distinct fragments for review")
+        return
     result = recover(args.source, args.output, changes, trace["ROOT"])
     print(result["states"], "·", result["unique_outputs"], "distinct patches ·",
           records["missing"] + records["distinct"] - len(contents), "missing archive entries")

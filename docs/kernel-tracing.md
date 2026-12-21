@@ -993,6 +993,28 @@ Unrecognized directives, added or deleted files and other build inputs
 are marked `unknown`. This is a line-based hint. It cannot parse C#
 strings or comments, and it never excludes a patch from recovery.
 
+### Find individual edits in conflicting patches
+
+```sh
+python3 scripts/rescue-batch.py "$work/fragments" --source "$snapshot" \
+  --survey --legacy docs/experiment-log.csv "$archive" --patch earlier.diff
+```
+
+Use `--survey` to read a clean snapshot and index matching C# hunks in
+`survey.json`. The tool never applies or exports a partial patch.
+Each trial links the original patch digest and observations to fragment
+ids. Each distinct fragment records its file, current line, diff body
+and V5 hint. Search the fragment bodies for a mechanism and follow the
+ids back to all the trials that used it. Measurements in the observations
+belong to the original **whole** patch.
+
+The survey handles ordinary same-path unified diffs with LF-terminated
+lines and requires a unique full match of the old text including context.
+It ignores other files and formats. A match can still depend on missing
+edits or have different semantics in the current kernel. Review it,
+rebuild the intended change separately and measure both the short and
+long inputs against the same reference build.
+
 ## Explain instruction costs and model a change
 
 ```sh
