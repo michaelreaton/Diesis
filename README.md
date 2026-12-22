@@ -58,8 +58,9 @@ instructions than 1.3.0 in a local measurement.
 compilation ran out of stack could later be mistaken for the plan of another
 term. We have not found an export that reaches this through the command line.
 
-The tables above report the published 1.3.0 run. The Arena has not scored
-1.3.1 yet. See the [release measurements](docs/performance.md#diesis-131).
+1.3.1 is a source release. The NuGet tools are still 1.2.1. The tables above
+report the published 1.3.0 run, and the Arena has not scored 1.3.1 yet. See
+the [release measurements](docs/performance.md#diesis-131).
 
 ## What it checks
 
