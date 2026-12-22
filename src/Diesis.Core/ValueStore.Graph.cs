@@ -114,10 +114,14 @@ internal sealed partial class ValueStore
     // A support has one bit for each value.
     private const int MaxCaptures = 64;
 
+    // Room behind the count: the hash, all values, and the rest of a block
+    // that a comparison reads past the last one.
+    private const int CaptureRoom = MaxCaptures + 1 + 8;
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void GrowCaptures()
     {
-        long required = (long)_captureCount + MaxCaptures + 2;
+        long required = (long)_captureCount + CaptureRoom + 1;
         if (required > Array.MaxLength) throw StoreFull("closure captures", Array.MaxLength);
         uint[] old = _captures;
         _captures = GrownPrefix(old, NextPoolCapacity(old.Length, (int)required), _captureCount);
@@ -135,7 +139,7 @@ internal sealed partial class ValueStore
     internal int FindOrAddCaptured(uint expr, uint env, ulong support, bool create)
     {
         int start = _captureCount;
-        if (_captures.Length - start <= MaxCaptures + 1) GrowCaptures();
+        if (_captures.Length - start <= CaptureRoom) GrowCaptures();
         if (env != _flat.EnvId && !Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Envs), (nint)env).IsFrame) SyncFlatEnv(env);
         ref uint pool = ref MemoryMarshal.GetArrayDataReference(_captures);
         ref uint staged = ref Unsafe.Add(ref pool, start + 1);
@@ -184,14 +188,21 @@ internal sealed partial class ValueStore
             ref readonly Closure n = ref Unsafe.Add(ref graph, (nuint)(uint)id);
             if (n.Expr == expr && n.Sub == CaptureTag)
             {
-                // The shape fixes the number of values.
+                // The shape fixes the number of values. What a block holds
+                // past the last one does not count.
                 ref uint stored = ref Unsafe.Add(ref pool, (nint)(n.Env & ~CaptureTag) + 1);
-                ref uint wanted = ref staged;
-                while (stored == wanted)
+                nint count = Unsafe.ByteOffset(ref staged, ref end) >>> 2;
+                nint i = 0;
+                while (true)
                 {
-                    wanted = ref Unsafe.Add(ref wanted, 1);
-                    if (Unsafe.AreSame(ref wanted, ref end)) return id;
-                    stored = ref Unsafe.Add(ref stored, 1);
+                    uint differ = Vector256.ExtractMostSignificantBits(
+                        Vector256.Equals(Vector256.LoadUnsafe(ref stored, (nuint)i), Vector256.LoadUnsafe(ref staged, (nuint)i))) ^ 0xFF;
+                    if (differ != 0)
+                    {
+                        if (i + BitOperations.TrailingZeroCount(differ) >= count) return id;
+                        break;
+                    }
+                    if ((i += 8) >= count) return id;
                 }
             }
             id = n.Previous;
@@ -1300,43 +1311,59 @@ internal sealed partial class ValueChecker
 
     // The pool holds the rows without the rest of their last block. Whole
     // blocks are read and written, and the pool keeps room for them.
+    //
+    // The table is probed, and no entry gives way to another. If one did, its
+    // members would keep their representative in the memo while the next copy
+    // got a new one, and every term above them would be split in two as well.
+    // A row has at least three words, so the pool starts over, and with it
+    // the table and the memo, before two thirds of the slots are in use.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint InternShape(ref ulong row, ref ulong last, uint kind, uint hash, uint candidate)
     {
+        // The first word holds the length, so a row that agrees over its own
+        // length is equal.
         nint length = (Unsafe.ByteOffset(ref row, ref last) >>> 3) + 1;
         row = kind | ((ulong)length << 32);
-        ref ShapeEntry e = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeTable),
-            (nint)(hash & ((1u << ShapeBits) - 1)));
-        if (e.Hash == hash && e.Epoch == _shapeEpoch)
+        // This can begin a new epoch, so it comes before the search.
+        int start = _shapeWordCount;
+        if (_shapeWords.Length - start < ShapeRow) start = GrowShapeWords();
+        ref ulong words = ref MemoryMarshal.GetArrayDataReference(_shapeWords);
+        ref ShapeEntry table = ref MemoryMarshal.GetArrayDataReference(_shapeTable);
+        uint epoch = _shapeEpoch;
+        uint slot = hash & ((1u << ShapeBits) - 1);
+        ref ShapeEntry e = ref Unsafe.Add(ref table, (nint)slot);
+        while (e.Epoch == epoch)
         {
-            // The first word holds the length, so a row that agrees over its
-            // own length is equal.
-            ref ulong known = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeWords), e.Start);
-            nint i = 0;
-            while (true)
+            if (e.Hash == hash && SameRow(ref Unsafe.Add(ref words, e.Start), ref row, length))
             {
-                uint differ = Vector256.ExtractMostSignificantBits(
-                    Vector256.Equals(Vector256.LoadUnsafe(ref known, (nuint)i), Vector256.LoadUnsafe(ref row, (nuint)i))) ^ 15;
-                if (differ != 0)
-                {
-                    if (i + BitOperations.TrailingZeroCount(differ) < length) break;
-                }
-                else if ((i += 4) < length) continue;
                 // Another member came first, so a check of this term may
                 // find a judgment. The bit is a hint that only asks for a
                 // lookup by the full key.
                 _store.MarkCheckedOpen(new ExprId(candidate));
                 return e.Rep;
             }
+            slot = (slot + 1) & ((1u << ShapeBits) - 1);
+            e = ref Unsafe.Add(ref table, (nint)slot);
         }
-        int start = _shapeWordCount;
-        if (_shapeWords.Length - start < ShapeRow) start = GrowShapeWords();
-        ref ulong target = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeWords), start);
+        ref ulong target = ref Unsafe.Add(ref words, start);
         for (nint i = 0; i < length; i += 4)
             Vector256.LoadUnsafe(ref row, (nuint)i).StoreUnsafe(ref target, (nuint)i);
         _shapeWordCount = start + (int)length;
-        e = new ShapeEntry { Hash = hash, Epoch = _shapeEpoch, Rep = candidate, Start = start };
+        e = new ShapeEntry { Hash = hash, Epoch = epoch, Rep = candidate, Start = start };
         return candidate;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool SameRow(ref ulong known, ref ulong row, nint length)
+    {
+        nint i = 0;
+        while (true)
+        {
+            uint differ = Vector256.ExtractMostSignificantBits(
+                Vector256.Equals(Vector256.LoadUnsafe(ref known, (nuint)i), Vector256.LoadUnsafe(ref row, (nuint)i))) ^ 15;
+            if (differ != 0) return i + BitOperations.TrailingZeroCount(differ) >= length;
+            if ((i += 4) >= length) return true;
+        }
     }
 
     // Twice the room, or a new epoch at the limit. Returns the first free word.

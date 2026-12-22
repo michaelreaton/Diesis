@@ -685,6 +685,7 @@ internal sealed partial class ValueStore
 #if DIESIS_V5
         // Graph builds already intern every push in InternBinding.
         _lambdaSlots = new TripleKeySlot[1 << (12 - s)];
+        _copiedLambdaSlots = new TripleKeySlot[1 << (12 - s)];
 #if DIESIS_GRAPH
         _exactClosures = new ExactClosure[1 << (s == 0 ? 18 : 10 - s)];
 #endif
@@ -1175,6 +1176,7 @@ internal sealed partial class ValueStore
         Array.Clear(_constPolySlots);
         Array.Clear(_lvlList1Slots);
         Array.Clear(_lambdaSlots);
+        Array.Clear(_copiedLambdaSlots);
         Array.Clear(_sortSlots);
         Array.Clear(_agreements);
 #if DIESIS_GRAPH
@@ -1497,10 +1499,22 @@ internal sealed partial class ValueStore
         ValueChecker? shapes = Shapes;
         if (shapes is not null && trimmedEnvId != EmptyEnv && !canonical && shapes.MayBeCopy(lamExpr))
         {
+            // The table above knows such a function only by the representative.
+            // This one keeps the last answers for the exact request.
+            ref TripleKeySlot copy = ref CopiedLambda(hash);
+            if (copy.Epoch == _epoch && copy.ExprId == lamExpr.Value && copy.EnvId == trimmedEnvId && copy.SubId == subId)
+                return copy.Val;
             uint env = trimmedEnvId;
             ExprId rep = shapes.Representative(this, lamExpr, ref env);
             if (rep != lamExpr)
-                return MkLamSlow(rep, env, subId, namesVariable, Hash4((uint)ValKind.Lam, rep.Value, env, subId), canonical: true);
+            {
+                uint value = MkLamSlow(rep, env, subId, namesVariable, Hash4((uint)ValKind.Lam, rep.Value, env, subId), canonical: true);
+                CopiedLambda(hash) = new TripleKeySlot
+                {
+                    Epoch = _epoch, ExprId = lamExpr.Value, SubId = subId, EnvId = trimmedEnvId, Val = value,
+                };
+                return value;
+            }
         }
         int id = ValueCount;
         if (id >= _nodesLimit)
@@ -1556,6 +1570,13 @@ internal sealed partial class ValueStore
     }
 
 #if DIESIS_V5
+    // Every id in an entry is one of this session, and so is the value.
+    private readonly TripleKeySlot[] _copiedLambdaSlots;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref TripleKeySlot CopiedLambda(uint hash)
+        => ref _copiedLambdaSlots[(hash ^ (hash >> 16)) & (uint)(_copiedLambdaSlots.Length - 1)];
+
     // The mask must describe the complete support of this lambda,
     // including variables used only by its domain.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
