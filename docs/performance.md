@@ -2,21 +2,24 @@
 
 ## Changes after 1.3.0 (not released)
 
-These changes were measured one by one and then together, against the 1.3.0
-source, with the [warm instruction counter](kernel-tracing.md).
+These changes were made in two steps. Every change was measured alone, then
+all of them together, against the 1.3.0 source, with the
+[warm instruction counter](kernel-tracing.md).
 
-| Lean 4.38.0-rc1 Mathlib sample | Diesis 1.3.0 | With the changes | Reduction |
-| --- | ---: | ---: | ---: |
-| First 25,000 declarations | 4,118,636,288 | 4,028,041,577 | 2.20% |
-| First 100,000 declarations | 23,062,321,479 | 22,620,256,477 | 1.92% |
+| Lean 4.38.0-rc1 Mathlib sample | Diesis 1.3.0 | First step | Both steps | Reduction |
+| --- | ---: | ---: | ---: | ---: |
+| First 25,000 declarations | 4,118,636,288 | 4,028,041,577 | 3,730,475,069 | 9.42% |
+| First 100,000 declarations | 23,062,321,479 | 22,620,256,477 | 20,596,674,609 | 10.69% |
 
-The 100,000-declaration sample projects to 3.82 billion fewer instructions
-on full Mathlib, 1.32% of the total for 1.3.0. The combined build accepted
+The 100,000-declaration sample projects to 21.28 billion fewer instructions
+on full Mathlib, 7.36% of the total for 1.3.0. The combined build accepted
 full Mathlib and gave the expected verdict on all 488 local Arena inputs,
 but its instructions on full Mathlib were not counted.
 
-Each row was measured alone at 100,000 declarations. The gains overlap, so
-the rows do not add up to the combined result.
+### First step
+
+Each row was measured alone at 100,000 declarations, against 1.3.0. The gains
+overlap, so the rows do not add up to the combined result.
 
 | Change | Reduction alone |
 | --- | ---: |
@@ -53,6 +56,42 @@ and 392 MB before, 389 and 394 MB after). With eight workers it rose from
 * Compiling environment plans after 2 misses instead of 8 cost 1.9%, and after
   24 or 128 misses 0.06% and 0.31%.
 * Skipping the closure memo for small applications cost 0.8% to 1.3%.
+
+### Second step
+
+Each row was measured alone at 100,000 declarations, against the first step.
+
+| Change | Reduction alone |
+| --- | ---: |
+| Key closures by the shape of their term and the values they capture, and share equal functions | 7.48% |
+| Compare captured values before opening two closures, and skip proof fields in structure eta | 1.28% |
+| Read names, declarations and parameter lists in one pass, with a small table for universe lists | 1.19% |
+| Hold the binder table across an argument loop | 0.09% |
+
+The [design notes](design.md) describe the shapes and why sharing them is
+sound. Together the four changes save 8.95% of what the first step used.
+
+**Memory.** On the first sample, three runs each, peak RSS with one worker was
+391 to 393 MB after the first step and 385 to 395 MB after both. With eight
+workers the mean was 1,295 MB and 1,270 MB.
+
+**Tried and dropped.**
+
+* Reusing the judgment of a whole application under other binders saved 225
+  million instructions on the first sample and spent 460 million on finding
+  the match. Eight variants cost 6% to 18% more in total.
+* Reusing leading arguments by value, without the same environment, skipped
+  more than twice as many steps and still cost 0.3% to 1.0%. The steps it
+  skips are mostly constants and variables, which are cheap to check.
+* Numbering shapes piece by piece cost 8% to 11%. Describing a whole
+  application spine as one row made it pay.
+* Finding a candidate closure first and comparing it exactly on demand cost
+  31%.
+* Walking two closures without comparing captured values first saved much
+  less, and an early version was wrong for terms that read variable 30
+  together with a later one. The final walk gives up on such terms.
+* A prefix table four times as large saved 0.05%, within the noise of code
+  placement.
 
 ## Diesis 1.3.0
 

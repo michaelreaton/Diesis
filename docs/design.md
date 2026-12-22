@@ -1242,14 +1242,45 @@ store reset**, even when decoded syntax survives.
   substitution and all captured values. Only one or two exact inline
   support bits qualify. Scratch evaluation cannot supply a reusable key.
   This answers a value query only.
-* A checked application under extra binders may have different variable
-  indices. The checker looks for an earlier closure with the same ordered
-  captures and compares the application trees. Corresponding variables
-  must select the same capture, and closed subtrees must have identical
-  ids. Unsupported syntax or an exhausted comparison budget returns to
-  ordinary checking. A successful match carries over the checked type,
-  maximum declaration order and parameter set. The usual visibility and
-  universe guards apply before reuse.
+* A closure is keyed by the shape of its term and the values it captures.
+  Two loaded terms have one shape if they are equal up to an
+  order-preserving renaming of their loose variables, through binders too.
+  A checked term under extra binders, whose variable indices differ, then
+  finds the earlier closure and takes over its type, maximum declaration
+  order and parameter set. The usual visibility and universe guards apply
+  before reuse. Terms that depend on a universe substitution keep their
+  exact key.
+
+**Shapes.** Each application, projection, function and function type gets the
+id of a representative. Its description lists the parts as pairs: the
+representative of the part, and the ranks of the variables it reads within
+the variables of the whole term. A binder adds one bit for its own variable.
+An application is described as one row for its whole spine. Kind, fields,
+binder name and binder info belong to the description. A hash selects the
+slot, and a hit compares every word of the row and every captured value.
+
+This needs exact variable sets. A term that reaches past index 63, or one
+with more than 31 captures, represents itself. So does a part past 48 levels
+or 1,024 visits. Such a term is shared less, never wrongly. Shapes speak only
+of loaded terms, so they survive a store reset and end when the loaded array
+is replaced or released. If the pool of descriptions starts over in the
+middle of a description, the tables are marked as used again, because that
+description goes on to fill them.
+
+A function value whose term is a copy of its representative is built from the
+representative, over a frame that gives each of its variables the value the
+copy reads in the same place. Equal functions written at different depths
+then have one value id. Scratch stores do not share functions this way.
+
+**Comparing closures without opening them.** Before conversion opens two
+functions, or two function types with equal domains, it walks both terms and
+reads each captured variable as the value it holds. The walk answers yes only
+for one and the same term: closed parts must have one id, captured variables
+one value id, and bound variables one index. Universe substitutions must
+agree if the term has universe parameters. A `let`, an inexact variable set
+or a full buffer ends the walk without an answer, and the full comparison
+follows. The walk uses no earlier conversion result, so conversion stays
+non-transitive.
 
 The V5 value interner uses CRC32C to choose buckets. For two-word
 keys the store rotates the first word by 16 bits before combining it
