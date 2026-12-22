@@ -104,9 +104,9 @@ Each row was measured alone at 100,000 declarations, against the second step.
 | Probe the shape table instead of overwriting it, and remember copied functions | 1.40% |
 | Reuse a judgment when only the declaration's list of universe names differs, and stop searching for judgments of open functions | 0.73% |
 | Find the digits of an application line with one comparison and a table of layouts | 0.58% |
+| End eta after a failed comparison of one constructor's arguments, and drop the comparison of captured values | 0.46% |
 | Read one field of a record without building the record | 0.44% |
 | Make a copied function from its representative at once | 0.35% |
-| End eta after a failed comparison of one constructor's arguments, and drop the comparison of captured values | 0.46% |
 | Compare outside questions as terms first, and lift each field type once for two uses | 0.19% |
 
 Together they save 5.61% of what the second step used. That includes making
