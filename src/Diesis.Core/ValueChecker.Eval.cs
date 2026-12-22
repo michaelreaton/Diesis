@@ -23,13 +23,21 @@ internal sealed partial class ValueChecker
     private readonly Wide1Slot[] _wide1Slots = new Wide1Slot[16384];
     private uint _wide1Epoch = 1;
 
+    // How many prefixes of an application one visit reads through.
+    private const int SpinePrefixes = 8;
+
     private ulong GetWide1Support(ExprId expr)
     {
         uint idx = ValueStore.Mix(expr.Value) & 16383u;
         ref Wide1Slot slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_wide1Slots), (nint)idx);
-        if (slot.Epoch == _wide1Epoch && slot.Expr == expr.Value)
-            return slot.Mask;
+        return slot.Epoch == _wide1Epoch && slot.Expr == expr.Value ? slot.Mask : ReadWide1Support(expr, idx);
+    }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ulong ReadWide1Support(ExprId expr, uint idx)
+    {
+        ulong numbered = NumberedSupport(expr.Value);
+        if (numbered != 0) return numbered;
         ref readonly Node node = ref _a[expr];
         uint loose = node.LooseBVars;
         if (loose == 0) return 0UL;
@@ -42,8 +50,22 @@ internal sealed partial class ValueChecker
                 break;
 
             case ExprKind.App:
-                mask = ChildWide1Mask(new ExprId(node.A), 0) | ChildWide1Mask(new ExprId(node.B), 0);
+            {
+                // A prefix of an application is rarely asked for by itself, so
+                // read the arguments of a few prefixes here. The next one is
+                // remembered again, which bounds the work on shared prefixes.
+                mask = ChildWide1Mask(new ExprId(node.B), 0);
+                uint fn = node.A;
+                for (int i = 0; i < SpinePrefixes; i++)
+                {
+                    ref readonly Node prefix = ref _a[new ExprId(fn)];
+                    if (prefix.Tag != ExprKind.App || (prefix.Flags & ExprTraits.InlineSupportOverflow) == 0) break;
+                    mask |= ChildWide1Mask(new ExprId(prefix.B), 0);
+                    fn = prefix.A;
+                }
+                mask |= ChildWide1Mask(new ExprId(fn), 0);
                 break;
+            }
 
             case ExprKind.Lam:
             case ExprKind.ForallE:
@@ -209,7 +231,7 @@ internal sealed partial class ValueChecker
 #if DIESIS_GRAPH
     {
 #if DIESIS_V5
-        if (!_store.MayHaveCheckedOpen(expr))
+        if (!MayHaveCheckedOpen(expr))
         {
             found = default;
             return false;
@@ -911,6 +933,38 @@ internal sealed partial class ValueChecker
         => actualLevelVal == (uint)written.Value;
 #endif
 
+#if DIESIS_V5
+    // What InstantiateParams gives for as many parameters as values. Most
+    // levels are a maximum of two parameters, and the substitution holds the
+    // first three in line. The limit on the depth spares the look at the
+    // stack. Below it the general method takes over, which has one.
+    private const int LevelWalk = 6;
+
+    private LevelId LevelUnder(LevelId level, in LevelSubNode by, ReadOnlySpan<LevelId> values, int depth)
+    {
+        LevelKind kind = _lv.Inspect(level, out LevelTraits flags, out int a, out int b);
+        if ((flags & LevelTraits.HasParam) == 0) return level;
+        if (kind == LevelKind.Param)
+        {
+            if (a == by.Param0) return by.Val0;
+            if (a == by.Param1) return by.Val1;
+            if (a == by.Param2) return by.Val2;
+            NameId[] names = by.Params;
+            for (int i = 3; i < names.Length; i++)
+                if (names[i].Value == a) return values[i];
+            return level;
+        }
+        if (depth == 0) return _lv.InstantiateParams(level, by.Params, values);
+        LevelId left = new(a);
+        LevelId newLeft = LevelUnder(left, in by, values, depth - 1);
+        if (kind == LevelKind.Succ) return newLeft == left ? level : _lv.Succ(newLeft);
+        LevelId right = new(b);
+        LevelId newRight = LevelUnder(right, in by, values, depth - 1);
+        if (newLeft == left && newRight == right) return level;
+        return kind == LevelKind.Max ? _lv.Max(newLeft, newRight) : _lv.IMax(newLeft, newRight);
+    }
+#endif
+
     private LevelId EvalLevelSlow(LevelId level, uint subId)
     {
 #if DIESIS_V5
@@ -918,7 +972,10 @@ internal sealed partial class ValueChecker
         if (slot.Epoch == epoch && slot.KeyA == subId && slot.KeyB == (uint)level.Value)
             return new((int)slot.Val);
         ref readonly LevelSubNode sub = ref _store.Subs[subId];
-        LevelId res = _lv.InstantiateParams(level, sub.Params, _store.LevelListSpan(sub.LevelListId));
+        ReadOnlySpan<LevelId> values = _store.LevelListSpan(sub.LevelListId);
+        LevelId res = values.Length == sub.Params.Length
+            ? LevelUnder(level, in sub, values, LevelWalk)
+            : _lv.InstantiateParams(level, sub.Params, values);
         res = _lv.Normalize(res, _levelStep);
         slot.Epoch = epoch;
         slot.KeyA = subId;
@@ -994,6 +1051,14 @@ internal sealed partial class ValueChecker
         return identId;
     }
 
+    // A level of a list that is no parameter. Most are maxima that read some,
+    // and EvalLevelNormal would pass those on after asking the same again.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private LevelId EvalWrittenLevel(LevelId level, LevelKind kind, LevelTraits traits, uint subId)
+        => kind is LevelKind.Max or LevelKind.IMax && (traits & LevelTraits.HasParam) != 0
+            ? EvalLevelSlow(level, subId)
+            : EvalLevelNormal(level, subId);
+
     private uint SubstituteList(uint srcListId, uint subId)
     {
         ReadOnlySpan<LevelId> src = _a.LevelList((int)srcListId);
@@ -1026,13 +1091,22 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
             LevelId s0 = src[0];
             ref readonly LevelSubNode sub = ref _store.Subs[subId];
-            if (sub.Params.Length == 1 && _lv.TryGetParamName(s0, out int p0) && sub.Param0 == p0)
+            LevelId mapped;
+            LevelKind kind = _lv.Inspect(s0, out LevelTraits traits, out int p0, out _);
+            if (kind != LevelKind.Param) mapped = EvalWrittenLevel(s0, kind, traits, subId);
+            else if (sub.Param0 == p0)
             {
-                uint idDst = sub.LevelListId;
-                _store.PutLevelListSubst(subId, srcListId, idDst);
-                return idDst;
+                if (sub.Params.Length == 1)
+                {
+                    uint idDst = sub.LevelListId;
+                    _store.PutLevelListSubst(subId, srcListId, idDst);
+                    return idDst;
+                }
+                mapped = sub.Val0;
             }
-            LevelId mapped = EvalLevelNormal(s0, subId);
+            else if (sub.Param1 == p0) mapped = sub.Val1;
+            else if (sub.Param2 == p0) mapped = sub.Val2;
+            else mapped = EvalLevelNormal(s0, subId);
             uint dstId = _store.InternLevelList1(mapped);
 #else
             LevelId mapped = EvalLevel(src[0], subId);
@@ -1070,7 +1144,8 @@ internal sealed partial class ValueChecker
             {
                 LevelId level = Unsafe.Add(ref srcBase, i);
                 LevelId mapped;
-                if (!levels.TryGetParamName(level, out int name)) mapped = EvalLevelNormal(level, subId);
+                LevelKind kind = levels.Inspect(level, out LevelTraits traits, out int name, out _);
+                if (kind != LevelKind.Param) mapped = EvalWrittenLevel(level, kind, traits, subId);
                 else if (name == p0) mapped = v0;
                 else if (name == p1) mapped = v1;
                 else if (name == p2) mapped = v2;
@@ -1290,6 +1365,7 @@ internal sealed partial class ValueChecker
                 return EvalRevCollision(expr, revEnv, subId);
             }
         }
+        else return EvalRevMissNonApp(expr, in node, revEnv, subId, revEpoch, slot);
         return EvalRevMiss(expr, in node, revEnv, subId, revEpoch, slot);
     }
 
@@ -1547,14 +1623,12 @@ internal sealed partial class ValueChecker
     // registers do not reach, takes the frame of its own.
     private uint EvalRevLambda(ExprId expr, ReadOnlySpan<uint> revEnv, uint sub, bool namesVariable)
     {
-        ref readonly ShapeMemo m = ref ShapeMemoSlot(expr.Value);
-        if (m.Expr == expr.Value && m.Rep != expr.Value && m.Support != 0
+        if (TryNumbered(expr.Value, out uint rep, out ulong support) && rep != expr.Value && support != 0
             && ReferenceEquals(_store.Shapes, this)
-            && 64 - BitOperations.LeadingZeroCount(m.Support) <= revEnv.Length)
+            && 64 - BitOperations.LeadingZeroCount(support) <= revEnv.Length)
         {
-            ExprId source = new ExprId(m.Rep);
-            ref readonly Node node = ref _shapeLoaded[m.Rep];
-            ulong support = m.Support;
+            ExprId source = new ExprId(rep);
+            ref readonly Node node = ref _shapeLoaded[rep];
             uint mask = node.LooseBVars > 31 ? 0u : (uint)ExactSupport(source, in node);
             if (mask != 0)
             {
@@ -1813,6 +1887,9 @@ internal sealed partial class ValueChecker
         if (node.Tag == ExprKind.Const) return EvalConst(expr, in node, subId);
         if (node.Tag is ExprKind.Proj or ExprKind.ForallE or ExprKind.LetE)
             return EvalCompound(expr, in node, envId, subId);
+#if DIESIS_V5
+        if (node.Tag == ExprKind.Lam) return EvalLambda(expr, in node, envId, subId);
+#endif
         return EvalLeaf(expr, in node, envId, subId);
     }
 
@@ -1837,6 +1914,31 @@ internal sealed partial class ValueChecker
         if (shapes is null || node.LooseBVars == 0 || envId == ValueStore.EmptyEnv || !shapes.MayBeCopy(expr)) return 0;
         ExprId source = shapes.Representative(_store, expr, ref envId);
         return source == expr ? 0 : _store.MkLam(source, envId, sub, (node.Flags & NamesVariable) != 0);
+    }
+
+#endif
+#if DIESIS_V5
+    // Agreement on every free variable gives the same trimmed frame. Compare
+    // the two source environments before building that frame again. This
+    // supplies only a value, never a type.
+    private uint EvalLambda(ExprId expr, in Node node, uint envId, uint subId)
+    {
+        uint sub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+        if ((node.Flags & ExprTraits.InlineSupportOverflow) == 0)
+        {
+            uint mask = (uint)node.Flags >> 4;
+            uint prior = _store.RecentLambda(expr, sub, envId, mask);
+            if (prior != 0) return prior;
+            uint copy = EvalCopiedLambda(expr, in node, envId, sub);
+            if (copy != 0) return _store.RememberLambda(expr, sub, envId, copy);
+            uint frame = mask == 0 || envId == ValueStore.EmptyEnv ? ValueStore.EmptyEnv
+                : TrimEnvByMask(envId, (int)node.LooseBVars, mask);
+            uint val = _store.MkLam(expr, frame, sub, (node.Flags & NamesVariable) != 0);
+            return _store.RememberLambda(expr, sub, envId, val);
+        }
+        uint made = EvalCopiedLambda(expr, in node, envId, sub);
+        if (made != 0) return made;
+        return _store.MkLam(expr, TrimEnv(envId, expr), sub, (node.Flags & NamesVariable) != 0);
     }
 
 #endif
@@ -1871,30 +1973,12 @@ internal sealed partial class ValueChecker
             case ExprKind.Lam:
             {
 #if DIESIS_V5
-                // Agreement on every free variable gives the same trimmed
-                // frame. Compare the two source environments before building
-                // that frame again. This supplies only a value, never a type.
-                if ((node.Flags & ExprTraits.InlineSupportOverflow) == 0)
-                {
-                    uint sub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-                    uint mask = (uint)node.Flags >> 4;
-                    uint prior = _store.RecentLambda(expr, sub, envId, mask);
-                    if (prior != 0) return prior;
-                    uint copy = EvalCopiedLambda(expr, in node, envId, sub);
-                    if (copy != 0) return _store.RememberLambda(expr, sub, envId, copy);
-                    uint frame = mask == 0 || envId == ValueStore.EmptyEnv ? ValueStore.EmptyEnv
-                        : TrimEnvByMask(envId, (int)node.LooseBVars, mask);
-                    uint val = _store.MkLam(expr, frame, sub, (node.Flags & NamesVariable) != 0);
-                    return _store.RememberLambda(expr, sub, envId, val);
-                }
-#endif
+                return EvalLambda(expr, in node, envId, subId);
+#else
                 uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-#if DIESIS_V5
-                uint made = EvalCopiedLambda(expr, in node, envId, effSub);
-                if (made != 0) return made;
-#endif
                 uint trimmed = TrimEnv(envId, expr);
                 return _store.MkLam(expr, trimmed, effSub, (node.Flags & NamesVariable) != 0);
+#endif
             }
 
             default:
@@ -1912,55 +1996,77 @@ internal sealed partial class ValueChecker
     private uint EvalNeutralClosed(ExprId expr, in Node node, ExprId head, in Node headNode, uint sub)
         => EvalNeutral(expr, in node, head, in headNode, new FrameArgs(ValueStore.EmptyEnv), sub);
 
-    private uint EvalApp(ExprId expr, in Node node, uint envId, uint subId, int closure = 0)
+    // This method holds only the reads of the exact tables and makes no call
+    // except in tail position, so it needs no frame. Everything else happens
+    // in the methods it hands over to.
+    private uint EvalApp(ExprId expr, in Node node, uint envId, uint subId)
+    {
+        if (node.LooseBVars == 0) return EvalAppClosed(expr, in node, subId);
+        if (subId == ValueStore.EmptySub || (node.Flags & ExprTraits.HasLevelParam) == 0)
+        {
+            ref readonly ValueStore.ExactClosure slot = ref _store.ExactClosureSlot(expr, envId);
+            if (slot.Expr != expr.Value || slot.Env != envId || slot.Epoch != _store.Epoch)
+                return EvalAppOpen(expr, in node, envId, ValueStore.EmptySub, 0);
+            int closure = slot.Closure;
+            uint forced = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), closure).ValuePlusOne;
+            return forced != 0 ? forced - 1 : EvalAppOpen(expr, in node, envId, ValueStore.EmptySub, closure);
+        }
+        if (_scratchDepth != 0) return EvalAppOpen(expr, in node, envId, subId, 0);
+        int place = SubstitutedAppPlace(expr.Value, envId, subId);
+        ref readonly SubstitutedApp known = ref SubstitutedAppAt(place);
+        if (known.Generation == _generation)
+        {
+            if (known.Expr == expr.Value && known.Env == envId && known.Sub == subId) return known.Value;
+            if (known.Order == _lastOrder) return EvalAppOpen(expr, in node, envId, subId, 0);
+        }
+        return EvalAppOpen(expr, in node, envId, subId, ~place);
+    }
+
+    // The caller may hold the closure of the application already.
+    private uint EvalApp(ExprId expr, in Node node, uint envId, uint subId, int closure)
+    {
+        if (closure == 0 || node.LooseBVars == 0) return EvalApp(expr, in node, envId, subId);
+        uint forced = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), closure).ValuePlusOne;
+        if (forced != 0) return forced - 1;
+        uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+        return EvalAppOpen(expr, in node, envId, effSub, closure);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalAppClosed(ExprId expr, in Node node, uint subId)
     {
         uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-        if (node.LooseBVars == 0)
-        {
-            if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
-            EnsureStack();
-            ExprId cHead = new ExprId(node.C);
-            ref readonly Node cHn = ref _a[cHead];
-            uint res = cHn.Tag == ExprKind.Const
-                ? EvalNeutralClosed(expr, in node, cHead, in cHn, effSub)
-                : EvalOtherHead(expr, in node, ValueStore.EmptyEnv, effSub);
-            _store.PutEvalClosed(expr, effSub, res);
-            return res;
-        }
+        if (_store.TryGetEvalClosed(expr, effSub, out uint cached)) return cached;
+        EnsureStack();
+        ExprId cHead = new ExprId(node.C);
+        ref readonly Node cHn = ref _a[cHead];
+        uint res = cHn.Tag == ExprKind.Const
+            ? EvalNeutralClosed(expr, in node, cHead, in cHn, effSub)
+            : EvalOtherHead(expr, in node, ValueStore.EmptyEnv, effSub);
+        _store.PutEvalClosed(expr, effSub, res);
+        return res;
+    }
 
-        Unsafe.SkipInit(out int place);
+    // An open application that no exact entry answered. The substitution is
+    // empty unless the term reads it. A positive closure is the node of the
+    // term, which has no value yet. Zero asks for that node first. A negative
+    // one is the complement of the term's free place among the substituted
+    // applications, and then no node is made.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalAppOpen(ExprId expr, in Node node, uint envId, uint effSub, int closure)
+    {
         if (closure == 0)
         {
             if (effSub == ValueStore.EmptySub)
             {
-                ref ValueStore.ExactClosure slot = ref _store.ExactClosureSlot(expr, envId);
-                if (slot.Expr == expr.Value && slot.Env == envId && slot.Epoch == _store.Epoch)
-                {
-                    closure = slot.Closure;
-                }
-                else
-                {
-                    closure = DemandNode(expr, in node, envId, effSub, create: true);
-                    slot = new ValueStore.ExactClosure { Expr = expr.Value, Env = envId, Epoch = _store.Epoch, Closure = closure };
-                }
+                closure = DemandNode(expr, in node, envId, ValueStore.EmptySub, create: true);
+                _store.RememberExactClosure(expr, envId, closure);
             }
-            else
-            {
-                if (_scratchDepth == 0)
-                {
-                    place = SubstitutedAppPlace(expr.Value, envId, effSub);
-                    ref readonly SubstitutedApp known = ref SubstitutedAppAt(place);
-                    if (known.Generation != _generation) goto Evaluate;
-                    if (known.Expr == expr.Value && known.Env == envId && known.Sub == effSub) return known.Value;
-                    if (known.Order != _lastOrder) goto Evaluate;
-                }
-                closure = DemandNode(expr, in node, envId, effSub, create: true);
-            }
+            else closure = DemandEnvironment(expr, in node, envId, effSub, create: true);
             uint forced = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), closure).ValuePlusOne;
             if (forced != 0) return forced - 1;
         }
 
-    Evaluate:
         EnsureStack();
         ref EnvPlan plan = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_envPlans), (nint)(expr.Value & EnvPlanMask));
         uint result;
@@ -1970,7 +2076,7 @@ internal sealed partial class ValueChecker
             {
                 if (TryRunEnvPlan(plan.State, envId, effSub, out result))
                 {
-                    if (closure == 0) KeepSubstitutedApp(place, expr, in node, envId, effSub, result);
+                    if (closure < 0) KeepSubstitutedApp(~closure, expr, in node, envId, effSub, result);
                     else _store.ForceClosure(closure, result);
                     return result;
                 }
@@ -2001,7 +2107,7 @@ internal sealed partial class ValueChecker
                 ? EvalNeutralAny(expr, in node, head, in hn, new FrameArgs(envId), effSub)
                 : EvalOtherHead(expr, in node, envId, effSub);
         }
-        if (closure == 0) KeepSubstitutedApp(place, expr, in node, envId, effSub, result);
+        if (closure < 0) KeepSubstitutedApp(~closure, expr, in node, envId, effSub, result);
         else _store.ForceClosure(closure, result);
         return result;
     }
@@ -2287,6 +2393,7 @@ internal sealed partial class ValueChecker
             if (tag == ExprKind.Const) return checker.EvalConst(new ExprId(raw), in an, sub);
             if (tag is ExprKind.Proj or ExprKind.ForallE or ExprKind.LetE)
                 return checker.EvalCompound(new ExprId(raw), in an, env, sub);
+            if (tag == ExprKind.Lam) return checker.EvalLambda(new ExprId(raw), in an, env, sub);
             return checker.EvalLeaf(new ExprId(raw), in an, env, sub);
         }
         public uint Large(ValueChecker checker, ExprId expr, ExprId fn, uint sub)

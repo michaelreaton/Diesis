@@ -335,6 +335,23 @@ unsound when distinct ids represent equal terms:
   `true` when `DIESIS_VALUE_CHECKER=0` and to `false` when the value kernel is active, while
   honoring an explicit `DIESIS_INTERN_LOAD=0` or `1` override.
 
+**Names of loaded terms (V5).** Many terms of an export are copies of an
+earlier one up to the numbering of their loose variables. Once a file of at
+least 2^19 terms is read, every term has one 64-bit word: the first term in
+the file it is a copy of, and which of the variables 0 to 30 it reads. A hash
+only suggests the earlier term. The name is given after comparing the kind,
+all fields, the names of the parts and the order of their variables, so by
+induction the two terms are equal up to an order-preserving renaming. That is
+the relation closures are already shared by. It is equality of syntax and
+derives no conversion. A term that reads a later variable claims nothing and
+is described on demand, as before.
+
+With more than one worker a second thread makes the words while the file is
+read. It sees only blocks the reader has finished, in file order, and has
+ended before the storage moves or a rollback takes a term back. The words do
+not depend on timing. They take 8 bytes a loaded term, and the table behind
+them is given back before checking starts.
+
 **Flat metadata arrays.** `Env`, `_ctorMeta`, `_recMeta` and `_structures` keep flat arrays
 indexed by `NameId.Value` (`_dense`, `_ctorDense`, `_recDense`, `_structDense`) alongside their
 backing dictionaries for names beyond the dense range. A lookup of a name below an array's
@@ -395,6 +412,18 @@ naming one was typed from whatever the checks before had left there, and a theor
 a leftover variable of the stated type was accepted in both kernels (found by review). The reader
 cannot produce such a term, so no file was ever checked wrongly this way; a caller of the library
 could. `ClosedDeclarationTests` offers one on each way in.
+
+**Repeated declarations (V5).** Libraries state many declarations twice under
+different names, mostly auxiliary proofs. A declaration is answered by an
+earlier check when that check finished in the same checker and had the same
+type term, value term, kind and list of universe parameters. The judgment
+does not depend on the name being declared. That the name is free, and that
+the terms are closed, is still checked for every declaration. A withdrawal, a
+failed check, or a rollback that could reuse a term id empties the table. A
+fork accepts only an earlier place in the file, so the later declaration sees
+everything the earlier one saw. With a ceiling, a budget or a requested stop
+every declaration makes its own check. `TypeChecker.RepeatedDeclarations`
+counts the answers.
 
 **Inference.** Checking a declaration infers its type and value in full: every application checks
 every argument against its binder domain. Inside definitional equality and reduction, where Lean
@@ -775,6 +804,14 @@ As in Lean, this arithmetic is part of `Whnf` and not of `WhnfCore`, and inside 
 equality it is computed directly only on terms without free variables or in eager mode (rules 2
 and 5.2). Until 10 December 2026 Diesis computed it inside `WhnfCore`, on open terms as well, and
 needed the numeral limits that section 8 no longer lists.
+
+**Offsets.** When both sides are sums of the admitted `Nat.add` with numerals
+or successors, the successors they have in common are taken off at once. By
+the zero and successor rules `x + k` is `k` successors on `x`, so the verdict
+is the one single steps reach, both ways.
+The same applies when one side is a call of a definition and the other the
+recursor call it stands for. The call is unfolded once, and only the very same
+value on the other side counts as equal.
 
 **Built-ins.** The kernel computes with some constants it knows by name, and each of those rules
 is sound only for the declaration Lean's core library gives the name. Nothing is trusted because of
@@ -2219,6 +2256,14 @@ passed the file is accepted. On Mathlib with 8 threads 100,915 of the 714,690 re
 declarations are checked before an admission (97,466 in 470 rounds on the threads, 3,449 in
 1,603 rounds on the first thread) and 613,775 in the last round.
 
+**A run starts on one thread.** With `--arena-export` the first thread checks
+the first 131,072 steps of a run itself, or what it gets through in one second,
+and up to 32,768 steps or 100 ms of each later round but the last. The
+rest of a round goes to the workers. A small file is finished before eight
+checkers and their tables would have been built. The limits decide where a
+declaration is checked, never whether. `DIESIS_FIRST_THREAD_STEPS=0` hands out
+every round from its start. `--check-export` always does.
+
 **What an admission reads.** An admission checks terms, and a check can run on without end
 against a declaration that is not well typed: with `loop : Type := (fun x => x x) (fun x => x x)`
 registered, admitting `inductive I : loop` asks whether `loop` is a sort and unfolds it for
@@ -2501,6 +2546,13 @@ gate options, a memory limit, a ceiling
 and the driver says so and uses it. `DIESIS_EARLY_ARGUMENT_STEPS` is not among them: every
 thread has the allowance the run was given. Each thread has the same stack as the single-threaded
 check, since the stack is the recursion bound (section 7).
+
+**The native build for the Arena.** `scripts/arena-native.sh x86-64-v3` compiles
+the four profiles ahead of time from the same source, next to the managed
+builds. With `DIESIS_ARENA_LATENCY=native` the launcher `scripts/arena-check.sh`
+runs them for every file. It first looks for the instructions they need in
+`/proc/cpuinfo` and runs the managed build where one is missing or the list
+cannot be read. A checker that fails is never replaced by the other one.
 
 **The collector.** The driver runs the runtime's server collector, which has a heap and a
 collector thread for each processor the process may use, without background collection and

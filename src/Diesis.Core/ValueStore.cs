@@ -1779,7 +1779,7 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetIdentLevelList(uint srcListId, out uint dstListId)
     {
-        ref readonly MonoSlot s = ref _identLevelListSlots[IdBucket(srcListId) & IdentLevelListMask];
+        ref readonly MonoSlot s = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_identLevelListSlots), (nuint)(IdBucket(srcListId) & (uint)IdentLevelListMask));
         if (s.Epoch == _epoch && s.Key == srcListId)
         {
             dstListId = s.ValId;
@@ -4134,7 +4134,52 @@ internal sealed partial class ValueStore
         return true;
     }
 
+    // Most calls build a view of an environment with a known push depth that
+    // fits the buffer. That needs no call and cannot throw, so it stands
+    // apart from the cases that trade, extend or grow a view.
     internal void SyncFlatEnv(uint envId)
+    {
+        ref EnvNode envBase = ref MemoryMarshal.GetArrayDataReference(Envs);
+        ref readonly EnvNode head = ref Unsafe.Add(ref envBase, (nuint)envId);
+        int left = (int)(head.Meta >> 3);
+        uint parent = head.A;
+        if (envId == _alt.EnvId || head.IsFrame || parent == _flat.EnvId || _flat.EnvId == 0
+            || (uint)(left - 1) >= (uint)_flatStride)
+        {
+            SyncFlatEnvOther(envId);
+            return;
+        }
+
+        // The current view moves to the second place. The new one takes the
+        // half of the buffer that the second one had.
+        int off = _alt.Off;
+        _alt = _flat;
+        _flat.EnvId = envId;
+        _flat.Parent = parent;
+        _flat.PushLen = left;
+        _flat.Off = off;
+        _flat.Top = off + left - 1;
+        ref uint below = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), off - 1);
+        ref readonly EnvNode n = ref head;
+        do
+        {
+            Unsafe.Add(ref below, (nint)left) = n.B;
+            parent = n.A;
+            n = ref Unsafe.Add(ref envBase, (nuint)parent);
+        } while (--left != 0);
+        _flat.BaseEnv = parent;
+        int start = 0, length = 0;
+        if (parent != EmptyEnv && !n.IsSparse)
+        {
+            start = (int)n.A;
+            length = (int)n.B;
+        }
+        _flat.BaseStart = start;
+        _flat.BaseLen = length;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SyncFlatEnvOther(uint envId)
     {
         if (envId == _alt.EnvId && envId != 0)
         {

@@ -364,7 +364,11 @@ public sealed partial class TypeChecker
     /// not been checked or scheduled: for the last round, which checks whatever no admission
     /// needed.
     /// </summary>
-    public List<ConstantInfo> ScheduleRest()
+    /// <param name="releaseCheckers">
+    /// Whether to drop the checkers of values at once. False when this checker checks at
+    /// least the start of the round itself (see <see cref="ReleaseIdleCheckers"/>).
+    /// </param>
+    public List<ConstantInfo> ScheduleRest(bool releaseCheckers = true)
     {
         if (_isFork)
             throw new InvalidOperationException("A fork schedules nothing.");
@@ -380,18 +384,26 @@ public sealed partial class TypeChecker
         }
 
         _registeredScheduledUpTo = _registered.Count;
-#if DIESIS_V5
-        // All admissions are finished; drop idle parent value checkers before the
-        // final parallel round (counters are already transferred eagerly).
-        if (found.Count > 0)
-        {
-            _valueChecker?.Abandon();
-            _valueChecker = null;
-            _directChecker?.Abandon();
-            _directChecker = null;
-        }
-#endif
+        if (releaseCheckers && found.Count > 0) ReleaseIdleCheckers();
         return found;
+    }
+
+    /// <summary>
+    /// Drops the idle value checkers of this checker, for when all admissions are finished
+    /// and forks check the rest (counters are already transferred eagerly). They hold
+    /// nothing but storage and what a session remembers: a later check makes new ones.
+    /// </summary>
+    public void ReleaseIdleCheckers()
+    {
+        if (_isFork)
+            throw new InvalidOperationException("The checkers of a fork go with its storage to the next one.");
+        if (_runIdle) EndRun();
+#if DIESIS_V5
+        _valueChecker?.Abandon();
+        _valueChecker = null;
+        _directChecker?.Abandon();
+        _directChecker = null;
+#endif
     }
 
     /// <summary>
@@ -497,6 +509,17 @@ public sealed partial class TypeChecker
         if (UseValueChecker)
         {
             if (_runIdle) EndRun();
+#if DIESIS_V5
+            int place = -1;
+            if (info.Value is { } stated
+                && FindCheckedTerms(info.Kind, info.LevelParams, info.Type, stated, info.Order, out place) is not null)
+            {
+                RepeatedDeclarations++;
+                _valueTraverseSteps = 0;
+                _lastUsedValueChecker = true;
+                return;
+            }
+#endif
             ViewAsOf(info.Order);
             ValueChecker vc = GetValueChecker();
             long prevFuel = vc.FuelBurned;
@@ -525,6 +548,13 @@ public sealed partial class TypeChecker
                     natName: NatName,
                     stringName: StringName);
             }
+#if DIESIS_V5
+            catch
+            {
+                ForgetCheckedTerms();
+                throw;
+            }
+#endif
             finally
             {
                 _valueTraverseSteps = vc.TraverseStepsThisDeclaration;
@@ -538,6 +568,9 @@ public sealed partial class TypeChecker
                 RunsOfDeclarations += vc.RunsOfDeclarations - prevRuns;
                 DeclarationsContinuingARun += vc.DeclarationsContinuingARun - prevCont;
             }
+#if DIESIS_V5
+            if (place >= 0) EnterCheckedTerms(place, info.Name, info.LevelParams, info.Type, info.Value.GetValueOrDefault());
+#endif
             RecordAcceptedWork(info.Name);
             return;
         }
@@ -980,6 +1013,9 @@ public sealed partial class TypeChecker
         ProofIrrelevanceChecks += fork.ProofIrrelevanceChecks;
         SameHeadArgumentChecks += fork.SameHeadArgumentChecks;
         ValueCheckerDeclarationsChecked += fork.ValueCheckerDeclarationsChecked;
+#if DIESIS_V5
+        RepeatedDeclarations += fork.RepeatedDeclarations;
+#endif
         ValueCheckerDirectCalls += fork.ValueCheckerDirectCalls;
         if (!_isFork) RecordThreadValueCheckerOperations(fork.ValueCheckerOperations);
         SameHeadArgumentsEqual += fork.SameHeadArgumentsEqual;

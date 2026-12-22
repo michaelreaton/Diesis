@@ -1619,25 +1619,101 @@ internal sealed partial class ValueChecker
         internal ExprId Record;
     }
 
+    // What a field read of a marked value gave, under an exact key. A value is
+    // often read again for the same field, which would build the whole record.
+    // Record is one more than a record still written in the call Value, or 0.
+    // Value ids last for a generation of the main store. A scratch store does
+    // not come here. The place is only a hint, a lost entry costs a reduction.
+    private struct FieldRead
+    {
+        internal uint Target, Field, Generation, Value, Record;
+        internal NameId Structure;
+    }
+
+    // Beside ValNode.ProjectedBit: a second field was read on its own too.
+    private const uint SecondReadBit = 0x40u;
+    private const int FieldReadCount = 1 << 12;
+    private readonly FieldRead[] _fieldReads = new FieldRead[FieldReadCount];
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref FieldRead FieldReadAt(uint target, uint field)
+        => ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_fieldReads),
+            (nint)(BitOperations.Crc32C(target, field) & (FieldReadCount - 1)));
+
+    // Only a finished read comes here, and none that met an absent constant.
+    private void KeepFieldRead(uint target, NameId structure, uint field, in RecordView view)
+    {
+        if (_absentRead || _scratchDepth != 0) return;
+        uint value = view.Value, record = 0;
+        if (view.Meta is not null)
+        {
+            if (view.Record.Value >= (uint)_a.ScratchStart) return;
+            value = view.Owner;
+            record = view.Record.Value + 1;
+        }
+        ref FieldRead slot = ref FieldReadAt(target, field);
+        slot.Target = target;
+        slot.Field = field;
+        slot.Generation = _generation;
+        slot.Value = value;
+        slot.Record = record;
+        slot.Structure = structure;
+    }
+
+    private bool TryKnownFieldRead(uint target, NameId structure, uint field, NameId keepRecord, ref RecordView view)
+    {
+        ref FieldRead slot = ref FieldReadAt(target, field);
+        if (slot.Target != target || slot.Field != field || slot.Generation != _generation
+            || slot.Structure != structure || _scratchDepth != 0)
+            return false;
+        if (slot.Record == 0)
+        {
+            view.Value = slot.Value;
+            return true;
+        }
+        uint call = slot.Value;
+        ExprId record = new(slot.Record - 1);
+        ref readonly ValNode owner = ref _store.Nodes[call];
+        uint head = owner.Kind == ValKind.NeuApp ? owner.A : call;
+        if (FindConstant(new NameId((int)_store.Nodes[head].A)) is not { } info) return false;
+        Burn();
+        SelectField(ref view, call, info, record, keepRecord);
+        if (view.Meta is null) KeepFieldRead(target, structure, field, in view);
+        return true;
+    }
+
     // Takes the steps of Whnf, except that a record is not built. Every value
-    // passed is marked. A second read of a marked value reduces it in full and
-    // remembers the result, so no value is stepped through here twice.
+    // passed is marked. A read of a marked value takes the field an earlier one
+    // gave. Without one it steps through the value once more, and the time after
+    // reduces it in full and remembers the result. A constant is shared by all
+    // its uses, so its record is built at once. No value is stepped through here
+    // more than twice.
     // A caller about to read a field of the field itself names the structure in
     // keepRecord, and receives a record of it as syntax if it is written out.
     private bool ReadFieldView(uint target, NameId structure, uint field, NameId keepRecord, out RecordView view)
     {
         view = default;
         uint cur = target;
-        int switchSteps = _store.IsOpen(target) ? int.MaxValue : ScratchSwitchSteps();
         long startFuel = _fuelBurned;
         bool stuckHere = false;
         while (true)
         {
+            bool again = false;
             ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
             ref ValNode node = ref Unsafe.Add(ref nodesRef, (nuint)cur);
-            if (node.Memo.WhnfPlus1 != 0 || (node.Meta & ValNode.ProjectedBit) != 0
-                || _fuelBurned - startFuel >= switchSteps)
-                break;
+            if (node.Memo.WhnfPlus1 != 0) break;
+            if ((node.Meta & ValNode.ProjectedBit) != 0)
+            {
+                if (TryKnownFieldRead(cur, structure, field, keepRecord, ref view))
+                {
+                    if (cur != target) KeepFieldRead(target, structure, field, in view);
+                    return true;
+                }
+                if ((node.Meta & SecondReadBit) != 0) break;
+                node.Meta |= SecondReadBit;
+                again = true;
+            }
+            if (_fuelBurned != startFuel && _fuelBurned - startFuel >= ScratchSwitchSteps() && !_store.IsOpen(target)) break;
 
             uint source;
             NameId sourceStructure;
@@ -1681,6 +1757,7 @@ internal sealed partial class ValueChecker
                 DefProjEntry entry = DefProjFor(info);
                 if (entry.Ctor is { HasLet: false } code)
                 {
+                    if (again && !isApp) break;
                     node.Meta |= ValNode.ProjectedBit;
                     if (code.Arity == supplied && code.Structure == structure && field < (uint)code.Fields.Length
                         && ReferenceEquals(FindConstant(code.CtorInfo.Name), code.CtorInfo)
@@ -1688,14 +1765,20 @@ internal sealed partial class ValueChecker
                     {
                         Burn();
                         SelectField(ref view, cur, info, code.Fields[field], keepRecord);
+                        KeepFieldRead(cur, structure, field, in view);
+                        if (cur != target) KeepFieldRead(target, structure, field, in view);
                         return true;
                     }
                 }
                 else if (entry.Ctor is not null || entry.Rec is not null)
                 {
                     if (TryProjectDefinitionWithInfo(cur, info, structure, field, out view.Value, 0, 0, false,
-                        out _, out _, out bool stuck))
+                        out _, out _, out bool stuck, again))
+                    {
+                        KeepFieldRead(cur, structure, field, in view);
+                        if (cur != target) KeepFieldRead(target, structure, field, in view);
                         return true;
+                    }
                     if (stuck && !_absentRead) return false;
                 }
                 else
@@ -1708,6 +1791,25 @@ internal sealed partial class ValueChecker
                         sourceField = wrapper.Field;
                         source = _store.SpinePool[node.B + (uint)wrapper.Source];
                         goto Read;
+                    }
+                    if (wrapper.Arity != 0 && wrapper.Arity < supplied)
+                    {
+                        // The step TryWhnfStep takes, told which field is wanted.
+                        Burn();
+                        if (TryProjectArgumentHit(wrapper, (int)node.B, (int)supplied, fuseFull: true, structure, field,
+                            out uint projected, out bool skipDeltaMemo, out bool isField))
+                        {
+                            if (isField)
+                            {
+                                view.Value = projected;
+                                KeepFieldRead(cur, structure, field, in view);
+                                if (cur != target) KeepFieldRead(target, structure, field, in view);
+                                return true;
+                            }
+                            if (!skipDeltaMemo && !_absentRead) _store.Memos[cur].DeltaOrDomain = projected + 2;
+                            cur = projected;
+                            continue;
+                        }
                     }
                 }
 
@@ -1742,6 +1844,8 @@ internal sealed partial class ValueChecker
             ExprId at = view.Record;
             for (uint i = meta.NumFields - 1; i != field; i--) at = _a.AppFn(at);
             SelectField(ref view, view.Owner, view.Info!, _a.AppArg(at), keepRecord);
+            KeepFieldRead(cur, structure, field, in view);
+            if (cur != target) KeepFieldRead(target, structure, field, in view);
             return true;
         }
 
@@ -1755,6 +1859,40 @@ internal sealed partial class ValueChecker
         }
         view = default;
         return TryConstructorField(reduced, structure, field, out view.Value);
+    }
+
+    // The field of the record the function's body writes down once every argument is
+    // bound, without evaluating the other fields. False if the body is anything else.
+    private bool TryAppliedField(uint function, int start, int count, NameId structure, uint field, out uint value)
+    {
+        value = 0;
+        ref readonly ValNode lam = ref _store.Nodes[function];
+        ExprId body = new(lam.A);
+        for (int i = 0; i < count; i++)
+        {
+            if (_a.Kind(body) != ExprKind.Lam) return false;
+            body = _a.BindingBody(body);
+        }
+        ref readonly Node node = ref _a[body];
+        if (node.Tag != ExprKind.App) return false;
+        ref readonly Node head = ref _a[new ExprId(node.C)];
+        if (head.Tag != ExprKind.Const || FindVisibleConstructor(new NameId((int)head.A)) is not { } meta
+            || meta.InductiveName != structure || field >= meta.NumFields
+            || !HasArguments(body, meta.NumParams + meta.NumFields))
+            return false;
+
+        Burn();
+        for (uint i = meta.NumFields - 1; i != field; i--) body = _a.AppFn(body);
+        body = _a.AppArg(body);
+        uint env = lam.B, sub = lam.C;
+        if (env == ValueStore.EmptyEnv && count <= 32)
+            value = EvalRev(body, _store.SpinePool.AsSpan(start, count), sub, NextRevEpoch());
+        else
+        {
+            for (int i = 0; i < count; i++) env = _store.EnvPush(env, _store.SpinePool[start + i]);
+            value = Eval(body, env, sub);
+        }
+        return true;
     }
 
     // Evaluates one field as written in the definition the call unfolds, or keeps it as
@@ -1813,13 +1951,17 @@ internal sealed partial class ValueChecker
             result = 0;
             return false;
         }
-        return TryProjectArgumentHit(code, start, length, fuseFull, out result, out skipDeltaMemo);
+        return TryProjectArgumentHit(code, start, length, fuseFull, default, 0, out result, out skipDeltaMemo, out _);
     }
 
+    // A caller that will only read one field of the result names it in wanted. If the last
+    // function applied writes that record down, the field is the result and isField is set.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private bool TryProjectArgumentHit(ProjectionCode code, int start, int length, bool fuseFull, out uint result, out bool skipDeltaMemo)
+    private bool TryProjectArgumentHit(ProjectionCode code, int start, int length, bool fuseFull,
+        NameId wanted, uint wantedField, out uint result, out bool skipDeltaMemo, out bool isField)
     {
         skipDeltaMemo = false;
+        isField = false;
 
         // Snapshot decoded fields before any recursive evaluation can evict the slot.
         int initArity = code.Arity;
@@ -1846,6 +1988,11 @@ internal sealed partial class ValueChecker
                 if (fn.Kind == ValKind.Lam)
                 {
                     if (rest == 0) break;
+                    if (!wanted.IsAnonymous && TryAppliedField(fieldVal, restStart, rest, wanted, wantedField, out result))
+                    {
+                        isField = true;
+                        return true;
+                    }
                     fieldVal = ApplySpineFromPool(fieldVal, restStart, rest);
                     rest = 0;
                     fn = ref _store.Nodes[fieldVal];
@@ -1966,7 +2113,7 @@ internal sealed partial class ValueChecker
     private bool TryProjectDefinitionWithInfo(
         uint target, ConstantInfo info, NameId structure, uint field, out uint result,
         int restStart, int restLen, bool fuseFull,
-        out int consumedRest, out bool usedWhnf, out bool stuckRecProj)
+        out int consumedRest, out bool usedWhnf, out bool stuckRecProj, bool again = false)
     {
         result = 0;
         consumedRest = 0;
@@ -1974,9 +2121,8 @@ internal sealed partial class ValueChecker
         stuckRecProj = false;
         ref readonly ValNode app = ref _store.Nodes[target];
         bool isApp = app.Kind == ValKind.NeuApp;
-        if ((app.Meta & ValNode.ProjectedBit) != 0
-            || app.Memo.WhnfPlus1 != 0 || app.Memo.DeltaOrDomain != 0)
-            return false;
+        bool marked = (app.Meta & ValNode.ProjectedBit) != 0;
+        if (app.Memo.WhnfPlus1 != 0 || app.Memo.DeltaOrDomain != 0) return false;
         uint arity = isApp ? app.C : 0u;
 #else
     private bool TryProjectDefinition(uint target, NameId structure, uint field, out uint result)
@@ -1994,7 +2140,7 @@ internal sealed partial class ValueChecker
         DefProjEntry entry = DefProjFor(info);
         if (entry.Rec is { } recCode)
         {
-            if (!isApp || _lastWasDirect) return false;
+            if (!isApp || marked || _lastWasDirect) return false;
             RecProjResult r = TryProjectRecDefinition(in app, info, recCode, structure, field, out result);
             if (r == RecProjResult.StuckMajor) stuckRecProj = true;
             return r == RecProjResult.Reduced;
@@ -2013,6 +2159,20 @@ internal sealed partial class ValueChecker
             return false;
         }
 
+        // The definition writes this record down itself, so a kept field is what
+        // the read below would give. It takes no unfolding a cheap read may not.
+        if (marked)
+        {
+            if (again) goto Select;
+            ref FieldRead read = ref FieldReadAt(target, field);
+            if (read.Target != target || read.Field != field || read.Generation != _generation || read.Record != 0
+                || read.Structure != structure || _scratchDepth != 0)
+                return false;
+            result = read.Value;
+            return true;
+        }
+
+    Select:
         ExprId selected = ctorCode.Fields[field];
         Burn();
         uint headVal = isApp ? app.A : target;
@@ -2084,6 +2244,12 @@ internal sealed partial class ValueChecker
             result = arity == 0
                 ? Eval(selected, ValueStore.EmptyEnv, sub)
                 : EvalRev(selected, _store.SpinePool.AsSpan((int)app.B, (int)arity), sub, NextRevEpoch());
+            if (selNode.Tag != ExprKind.Const)
+            {
+                RecordView read = default;
+                read.Value = result;
+                KeepFieldRead(target, structure, field, in read);
+            }
             return true;
         }
 
@@ -2530,7 +2696,6 @@ internal sealed partial class ValueChecker
         _shapeRec = null;
         _shapeRow = null;
         if (_ruleShapes.Count > 0) _ruleShapes.Clear();
-        ClearRecProjs();
     }
 
     private sealed class RuleShape(int prefix, int fields, int minor, int[] hypFields)

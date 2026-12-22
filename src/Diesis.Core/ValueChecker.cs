@@ -70,11 +70,19 @@ internal sealed partial class ValueChecker
     // compares it with the nearer of the two. The remaining allowance is
     // derived from the count at the last assignment. Assigning either bound
     // refreshes the limit. A resource budget wants every step reported, so
-    // the limit is then below every count. Assign the budget before the fuel.
+    // the limit is then below every count. An explicit traversal ceiling does
+    // the same. Assign the budget and the ceiling before the fuel.
     private long _fuelGranted;
     private long _fuelGrantedAt;
     private long _deadline = long.MaxValue;
     private long _burnLimit;
+    // The nearest real bound, which _burnLimit also is between two polls.
+    private long _boundLimit;
+    // The last count before the next look for a stop requested by another
+    // thread. The first step looks, and then one step in every PollInterval.
+    // Such a request has no fixed place among the steps of this thread.
+    private const int PollInterval = 32;
+    private long _nextPoll = long.MaxValue;
 
     private long _fuel
     {
@@ -105,7 +113,10 @@ internal sealed partial class ValueChecker
         long covered = _fuelGranted > long.MaxValue - _fuelGrantedAt
             ? long.MaxValue
             : _fuelGrantedAt + _fuelGranted;
-        _burnLimit = _resourceBudget is not null ? long.MinValue : Math.Min(covered, _deadline);
+        _boundLimit = _resourceBudget is not null || _maxTraverseSteps != TypeChecker.NoLimit
+            ? long.MinValue
+            : Math.Min(covered, _deadline);
+        _burnLimit = Math.Min(_boundLimit, _nextPoll);
     }
 #else
     private long _fuel;
@@ -113,6 +124,14 @@ internal sealed partial class ValueChecker
     private long _fuelBurned;
     private long _traverseSteps;
     private long _maxTraverseSteps = TypeChecker.NoLimit;
+#if DIESIS_V5
+    // Every step is a traversal step too. Without a ceiling an ordinary step
+    // counts in _fuelBurned alone, and the total adds the steps counted there
+    // since this mark. A step at the limit counts in _traverseSteps instead
+    // and moves the mark past itself. Under a ceiling every step does, so
+    // _traverseSteps is then the whole count and comparing it is exact.
+    private long _burnsCounted;
+#endif
     private long _earlyStepsSpent;
 #if !DIESIS_V5
     private long _earlyDeadline = long.MaxValue;
@@ -260,7 +279,11 @@ internal sealed partial class ValueChecker
 
     // Counters forwarded to owner for reporting
     public long FuelBurned => _fuelBurned;
+#if DIESIS_V5
+    public long TraverseStepsThisDeclaration => _traverseSteps + (_fuelBurned - _burnsCounted);
+#else
     public long TraverseStepsThisDeclaration => _traverseSteps;
+#endif
     public long ProofIrrelevanceChecks { get; private set; }
     public long SameHeadArgumentChecks { get; private set; }
     public long SameHeadArgumentsEqual { get; private set; }
@@ -301,6 +324,7 @@ internal sealed partial class ValueChecker
         _maxValues = maxValues;
 #if DIESIS_V5
         _compact = compact;
+        _prefix = new PrefixSlot[initCap == 65_536 ? PrefixSlots : CompactPrefixSlots];
 #endif
         _levelStep = Burn;
     }
@@ -368,6 +392,7 @@ internal sealed partial class ValueChecker
         BumpEnvCacheEpoch();
 #if DIESIS_V5
         ClearRuleShapes();
+        ClearRecProjs();
 #endif
         _sessionDirty = true;
     }
@@ -401,7 +426,9 @@ internal sealed partial class ValueChecker
     }
 
 #if DIESIS_V5
-    // Only used at the top of a declaration with unrestricted visibility.
+    // Only used at the top of a declaration. The declarations of a session have ascending
+    // places in the file and the same trusted built-ins, also on a fork (PrepareSession), so
+    // each sees all that the ones before it saw.
     // The exact chain of pushed locals determines the depth and all earlier
     // domains. Session reset discards every captured value and environment.
     private struct PrefixSlot
@@ -410,31 +437,46 @@ internal sealed partial class ValueChecker
         internal LevelId Level;
     }
 
-    private readonly PrefixSlot[] _prefix = new PrefixSlot[2048];
+    // Declarations of one file open the same binders again and again, a few
+    // thousand of them in turn. Checkers of short sessions stay small.
+    private const int PrefixSlots = 1 << 16, CompactPrefixSlots = 1 << 11;
+    private readonly PrefixSlot[] _prefix;
     private uint _prefixEpoch;
     private readonly LevelId[] _subLvlBuf = new LevelId[16];
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint OpenPrefix(uint env, ExprId domain, bool share, out LevelId level)
     {
-        ref PrefixSlot slot = ref _prefix[ValueStore.Mix(env ^ (domain.Value * 0x9E3779B9u)) & 2047];
-        if (share && slot.Epoch == _prefixEpoch && slot.Domain == domain.Value
-            && slot.Parent == env
+        PrefixSlot[] slots = _prefix;
+        uint at = ValueStore.Mix(env ^ (domain.Value * 0x9E3779B9u)) & (uint)(slots.Length - 1);
+        ref PrefixSlot slot = ref slots[at];
+        if (share && slot.Domain == domain.Value && slot.Parent == env && slot.Epoch == _prefixEpoch
             && (slot.Parameters == 0 || slot.Parameters == _currentUParamSetId
                 || UParamSetIsSubset(slot.Parameters, _currentUParamSetId)))
         {
             // OpenLocal numbers the first binders by occurrences of the
             // same domain. Restore its input for the next binder too.
-            if (_depth < OrdinalDepth) _binderDomains[_depth] = slot.Value;
-            _depth++;
+            uint depth = _depth;
+            if (depth < OrdinalDepth) _binderDomains[depth] = slot.Value;
+            _depth = depth + 1;
             level = slot.Level;
-            _store.AdvanceFlatEnvChild(env, slot.Child);
-            return slot.Child;
+            uint child = slot.Child;
+            _store.AdvanceFlatEnvChild(env, child);
+            return child;
         }
 
+        return OpenPrefixSlow(env, domain, share, at, out level);
+    }
+
+    // An entry is written whole, and only once its domain has been accepted.
+    // Sessions end between declarations, never while a domain is checked.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint OpenPrefixSlow(uint env, ExprId domain, bool share, uint at, out LevelId level)
+    {
         uint value = EvaluateDomain(domain, env, ValueStore.EmptySub, true, out level);
         uint child = _store.EnvPush(env, OpenLocal(value));
         if (share && !_absentRead)
-            slot = new PrefixSlot
+            _prefix[at] = new PrefixSlot
             {
                 Epoch = _prefixEpoch, Parent = env, Domain = domain.Value, Value = value,
                 Parameters = (_a[domain].Flags & ExprTraits.HasLevelParam) == 0 ? 0 : _currentUParamSetId,
@@ -523,6 +565,23 @@ internal sealed partial class ValueChecker
         _natSuccValPlus1 = 0;
     }
 
+    // Formatted here, so that checking a declaration keeps no room for a message.
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowNotProposition(NameId name)
+        => throw new TypeCheckException($"The type of theorem #{name.Value} is not a proposition.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowAxiomWithValue(NameId name)
+        => throw new TypeCheckException($"Axiom #{name.Value} has a value.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowDeclaredValue(NameId name)
+        => throw new TypeCheckException($"The value of #{name.Value} does not have its declared type.");
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    private static void ThrowNoValue(NameId name, ConstantKind kind)
+        => throw new TypeCheckException($"#{name.Value} is a {kind} but has no value.");
+
     /// <summary>
     /// Checks an ordinary declaration (Axiom, Definition, Theorem, Opaque) against the
     /// current environment as of <paramref name="visibleBelow"/>.
@@ -552,9 +611,14 @@ internal sealed partial class ValueChecker
         _readableState = readableState;
         _cancellation = cancellation;
         _resourceBudget = resourceBudget;
-        _fuel = _owner.FuelPerDeclaration;
-        _traverseSteps = 0;
+        // The ceiling comes first, as the fuel refreshes the limit from both.
         _maxTraverseSteps = _owner.MaxTraverseStepsPerDeclaration;
+        _traverseSteps = 0;
+#if DIESIS_V5
+        _burnsCounted = _fuelBurned;
+        _nextPoll = _cancellation is null ? long.MaxValue : _fuelBurned;
+#endif
+        _fuel = _owner.FuelPerDeclaration;
         _earlyStepsSpent = 0;
         _earlyDeadline = long.MaxValue;
         _eagerReduce = false;
@@ -595,7 +659,7 @@ internal sealed partial class ValueChecker
                 && _a.Kind(curT) == ExprKind.ForallE)
             {
                 Burn();
-                bool share = visibleBelow == int.MaxValue && checkState is null && _binderBase == 0;
+                bool share = _binderBase == 0;
                 while (true)
                 {
                     ref readonly Node pi = ref _a[curT];
@@ -645,12 +709,12 @@ internal sealed partial class ValueChecker
 #else
             if (kind == ConstantKind.Theorem && !_lv.IsZero(_lv.Normalize(typeLevel, _levelStep)))
 #endif
-                throw new TypeCheckException($"The type of theorem #{name.Value} is not a proposition.");
+                ThrowNotProposition(name);
 
             if (value.HasValue)
             {
                 if (kind == ConstantKind.Axiom)
-                    throw new TypeCheckException($"Axiom #{name.Value} has a value.");
+                    ThrowAxiomWithValue(name);
 
                 // Finish any remaining binders, checking nonidentical domains by conversion.
                 while (true)
@@ -673,7 +737,7 @@ internal sealed partial class ValueChecker
                         domVal = Eval(lamDom, envId, ValueStore.EmptySub);
                         uint piDomVal = Eval(piDom, envId, ValueStore.EmptySub);
                         if (domVal != piDomVal && !IsDefEq(domVal, piDomVal))
-                            throw new TypeCheckException($"The value of #{name.Value} does not have its declared type.");
+                            ThrowDeclaredValue(name);
                     }
 
                     uint loc = OpenLocal(domVal);
@@ -697,7 +761,7 @@ internal sealed partial class ValueChecker
             }
             else if (kind is ConstantKind.Definition or ConstantKind.Theorem or ConstantKind.Opaque)
             {
-                throw new TypeCheckException($"#{name.Value} is a {kind} but has no value.");
+                ThrowNoValue(name, kind);
             }
 
             ok = true;
@@ -777,9 +841,14 @@ internal sealed partial class ValueChecker
         _readableState = readableState;
         _cancellation = cancellation;
         _resourceBudget = resourceBudget;
-        _fuel = fuel;
-        _traverseSteps = 0;
+        // The ceiling comes first, as the fuel refreshes the limit from both.
         _maxTraverseSteps = _owner.MaxTraverseStepsPerDeclaration;
+        _traverseSteps = 0;
+#if DIESIS_V5
+        _burnsCounted = _fuelBurned;
+        _nextPoll = _cancellation is null ? long.MaxValue : _fuelBurned;
+#endif
+        _fuel = fuel;
         _earlyStepsSpent = _owner.EarlyStepsSpent;
         _earlyDeadline = long.MaxValue;
         _eagerReduce = false;
@@ -801,7 +870,7 @@ internal sealed partial class ValueChecker
         {
             if (!_a.HasInternRoom)
                 throw _a.CreateArenaCapacityException();
-            bool share = checkState is null && resourceBudget is null && _binderBase == 0
+            bool share = resourceBudget is null && _binderBase == 0
                 && _owner.FuelPerDeclaration == TypeChecker.NoLimit && _maxTraverseSteps == TypeChecker.NoLimit;
             for (int i = 0; i < types.Length; i++)
             {
@@ -972,7 +1041,6 @@ internal sealed partial class ValueChecker
 #endif
 #if DIESIS_V5
         if (++_fuelBurned > _burnLimit) BurnAtLimit();
-        if (_cancellation is { Requested: true }) ThrowCancelled();
 #else
         _fuelBurned++;
         _resourceBudget?.Check("type-check", _fuelBurned);
@@ -985,9 +1053,9 @@ internal sealed partial class ValueChecker
         if (_fuelBurned > _earlyDeadline)
             throw EarlyAbandoned.Instance;
 
-#endif
         if (++_traverseSteps > _maxTraverseSteps)
             ThrowTraverseCeiling();
+#endif
     }
 
 #if DIESIS_V5
@@ -1032,11 +1100,14 @@ internal sealed partial class ValueChecker
         _stackFloor = here;
     }
 
-    // The step just counted passed the nearer bound, or a resource budget
-    // is watching. Make every check of an ordinary step, in its order.
+    // The step just counted passed the nearer bound, or it is time to look
+    // for a requested stop, or a resource budget or a traversal ceiling is
+    // watching. Make every check of an ordinary step, in its order. A step
+    // that fails an earlier check is no traversal.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void BurnAtLimit()
     {
+        _burnsCounted++;
         try
         {
             _resourceBudget?.Check("type-check", _fuelBurned);
@@ -1051,6 +1122,9 @@ internal sealed partial class ValueChecker
         if (_fuel < 0) ThrowFuelLimit();
         if (_cancellation is { Requested: true }) ThrowCancelled();
         if (_fuelBurned > _deadline) AbandonEarly();
+        if (++_traverseSteps > _maxTraverseSteps) ThrowTraverseCeiling();
+        _nextPoll = _cancellation is null ? long.MaxValue : _fuelBurned + PollInterval - 1;
+        _burnLimit = Math.Min(_boundLimit, _nextPoll);
     }
 
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]

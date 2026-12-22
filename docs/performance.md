@@ -1,5 +1,98 @@
 # Speed, against Lean's own kernel
 
+## Diesis 1.3.2
+
+Every change was measured alone, then all of them together, against the
+1.3.1 source, with the [warm instruction counter](kernel-tracing.md).
+
+| Lean 4.38.0-rc1 Mathlib sample | Diesis 1.3.1 | Diesis 1.3.2 | Reduction |
+| --- | ---: | ---: | ---: |
+| First 25,000 declarations | 3,365,091,644 | 3,089,696,427 | 8.18% |
+| First 100,000 declarations | 18,886,869,625 | 17,267,090,253 | 8.58% |
+
+The Arena counted 237.42 billion instructions for 1.3.1 on full Mathlib. The
+larger sample projects to 13.98 billion fewer. The managed and the native build
+accepted full Mathlib and gave the expected verdict on all 488 local Arena
+inputs and on all 480 files of the Arena's test archive of 22 December.
+
+Each row was measured alone at 100,000 declarations, against 1.3.1. The gains
+overlap, so the rows do not add up to the combined result.
+
+| Change | Reduction alone |
+| --- | ---: |
+| Name every loaded term by its first copy while the file is read | 5.03% |
+| Describe a term and find its variables in one pass, with shorter paths in the value store | 1.56% |
+| Count a step once, and look for a requested stop on the slow path | 0.85% |
+| Remember single fields read from a record, and read a second field alone too | 0.65% |
+| Evaluate applications and functions in smaller frames, and substitute levels directly | 0.56% |
+| Answer a repeated declaration from the check of the same terms, and remember successor levels | 0.48% |
+| Follow chains of definitions before the proof check | 0.37% |
+| Reuse the check of a universe list under other parameter lists | 0.11% |
+
+The [design notes](design.md) describe the names of loaded terms and the
+repeated declarations, and why both are sound.
+
+**A valid file that did not finish.** Diesis 1.3.1 ran out of memory on the
+Arena's `nat-lit-offset`, which states `x + 2^64 = (x + (2^64 - 1)) + 1`. It
+took one successor off both sides at a time. Successors that both sides have
+are now taken off at once. The file is accepted in under a second with
+143 MB. `Round33Slot253NatOffsetTests` fails on 1.3.1.
+
+**Whole runs.** Hardware counters, instructions in user mode, eight workers,
+startup included, one run each on a shared Xeon Gold 6130 host. 1.3.1 and the
+managed build run on the .NET runtime. The native build is compiled ahead of
+time for x86-64-v3.
+
+| Export | 1.3.1 | 1.3.2 managed | 1.3.2 native |
+| --- | ---: | ---: | ---: |
+| Init.Prelude, instructions | 4,769,465,201 | 2,081,235,961 | 118,717,482 |
+| Init, instructions | 22,684,539,770 | 21,151,429,545 | 11,351,090,995 |
+| Mathlib, instructions | 251,069,702,694 | 208,449,844,007 | 193,952,459,368 |
+| Mathlib, CPU time in user mode | 248.7 s | 142.9 s | 145.6 s |
+| Mathlib, wall time | 55.7 s | 37.6 s | 40.2 s |
+| Mathlib, peak memory | 6.26 GB | 7.19 GB | 7.06 GB |
+
+Compare the columns, not the figures with the Arena's, whose machine differs.
+The host was busy, so times vary between runs, and the Init.Prelude count of
+1.3.1 is about twice what the Arena measured. Peak memory on Mathlib is 13% to
+15% higher than in 1.3.1. The names of the loaded terms take part of it.
+
+**A run starts on one thread.** An Arena run checks its first steps before it
+builds eight checkers. Under Valgrind this saved 17.6% on Init.Prelude and 4.1%
+on Init in the managed build.
+
+**The native build.** On one source, the native build used 219.09 billion
+instructions on full Mathlib and the managed one 254.34 billion. Three tests
+with very deep recursion get slower: `unfold-before-literal` and its fallback
+take two to three times the instructions, `proj-applied-struct-arg-bad` about
+1.6 times. The collector walks a deep stack slowly in native code. The slowest
+took 28 seconds alone, against limits of 120 to 270.
+
+**Tried and dropped.**
+
+* A table of names that forgets old entries saved 1.87% on the first sample
+  and cost 1.59% at 100,000 declarations. The next copy of a forgotten term
+  gets another name, and so does every term above it.
+* Comparing a compiled plan with the expected type instead of building the
+  value cost 0.9% to 2.0%. Building is one table lookup, about as cheap as
+  comparing.
+* Advancing two chains of projections in step and comparing at the first
+  equal head took more steps in all five versions.
+* Skipping the scan for clashing inductive types cost 0.86% more steps.
+* Keying substituted applications by the values they capture cost 0.1% to
+  0.2%.
+* Keeping part of the value store when a session is reset would save about
+  0.25% of the steps before its own cost.
+* Four times larger tables for decoded records cost 0.04% at 100,000
+  declarations.
+* Checking open functions in two stages, or numbering their applications
+  later, saved nothing or cost up to 3.8%.
+
+**A pitfall in the measurements.** Two counts of one patch differed by 0.41%.
+One run made one more collection of the middle generation, which depends on
+timing. Counts are now compared only between runs with the same number of
+collections.
+
 ## Diesis 1.3.1
 
 These changes were made in four steps. Every change was measured alone, then

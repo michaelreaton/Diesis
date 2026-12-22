@@ -86,6 +86,12 @@ public sealed class ExportReaderOptions
     public int DecodeWorkers { get; init; } = 1;
 
     /// <summary>
+    /// Whether copies among the terms are looked for on a second thread while the file is read.
+    /// What is found is the same either way.
+    /// </summary>
+    internal bool NumberAhead { get; init; }
+
+    /// <summary>
     /// Whether expressions read from the export are entered into the arena's main hash-consing
     /// table. Defaults to true. When false (and <see cref="TermTableSlots"/> is unset), terms
     /// are bulk-appended without probing or allocating the main intern table.
@@ -183,6 +189,7 @@ public sealed class ExportReader
                 ? bytesToRead / (bytesToRead >= 500_000_000L ? 63L : 59L)
                 : 0L;
             _exprs.BeginBulkLoad(expectedNodes);
+            if (_options.NumberAhead) _exprs.NumberWhileLoading();
         }
         if (_options.ResourceBudget is null && bytesToRead >= (1 << 19))
         {
@@ -253,6 +260,9 @@ public sealed class ExportReader
 #endif
 
         if (bulkLoad) _exprs.CompactLoadedBlocks();
+#if DIESIS_V5
+        if (bulkLoad) _exprs.NumberLoadedTerms();
+#endif
         return new ExportFile(_metadata, _names, _levels, _exprs, _decls);
     }
 

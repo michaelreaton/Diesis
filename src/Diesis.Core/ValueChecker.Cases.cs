@@ -1826,153 +1826,178 @@ internal sealed partial class ValueChecker
                 }
             }
 
-            ExprId[] closed = leaf.Closed;
-            int extra = spineLen - minArity;
-            if (leaf.LeafSlots is { } slots)
-            {
-                uint leafSub = leaf.LeafHasLevelParam && levelListId != ValueStore.EmptyLevelList
-                    ? _store.InternSubForConst(code.Owner.Name, code.Owner.LevelParams, levelListId)
-                    : ValueStore.EmptySub;
-                uint val;
-                if (slots.Length == 0)
-                {
-                    val = Eval(leaf.LeafExpr, ValueStore.EmptyEnv, leafSub);
-                }
-                else
-                {
-                    uint[]? rentedEnv = slots.Length <= 32 ? null : ArrayPool<uint>.Shared.Rent(slots.Length);
-                    Inline32<uint> revEnvFrame = default;
-                    Span<uint> revEnv = rentedEnv is null ? revEnvFrame[..slots.Length] : rentedEnv.AsSpan(0, slots.Length);
-                    try
-                    {
-                        for (int i = 0; i < slots.Length; i++)
-                        {
-                            int s = slots[i];
-                            if (s == UnusedSlot) revEnv[i] = ValueStore.DummyVal;
-                            else if (IsHypSlot(s))
-                                revEnv[i] = MaterializeCaseHyp(code, name, levelListId, ref ownerHead, workArgs, fieldSlots[(s & SlotPayloadMask) - minArity]);
-                            else if (s >= 0) revEnv[i] = ReadCaseSlot(s, minArity, isRec, ref args, workArgs, fieldSlots);
-                            else revEnv[i] = Eval(closed[~s], ValueStore.EmptyEnv, ValueStore.EmptySub);
-                        }
-                        val = EvalRev(leaf.LeafExpr, revEnv, leafSub, NextRevEpoch());
-                    }
-                    finally
-                    {
-                        if (rentedEnv is not null) ArrayPool<uint>.Shared.Return(rentedEnv);
-                    }
-                }
-
-                int trailing = extra + tail.Length;
-                if (trailing == 0)
-                {
-                    result = val;
-                    return true;
-                }
-
-                uint[]? rentedTrail = trailing <= 32 ? null : ArrayPool<uint>.Shared.Rent(trailing);
-                Inline32<uint> trailArgsFrame = default;
-                Span<uint> trailArgs = rentedTrail is null ? trailArgsFrame[..trailing] : rentedTrail.AsSpan(0, trailing);
-                try
-                {
-                    for (int i = 0; i < extra; i++)
-                        trailArgs[i] = args.Get(this, minArity + i);
-                    tail.CopyTo(trailArgs[extra..]);
-                    result = ApplyMany(val, trailArgs);
-                    return true;
-                }
-                finally
-                {
-                    if (rentedTrail is not null) ArrayPool<uint>.Shared.Return(rentedTrail);
-                }
-            }
-
-            int[] program = leaf.Program;
-            int total = program.Length + extra + tail.Length;
-            uint alt = leaf.Alt >= 0
-                ? ReadCaseSlot(leaf.Alt, minArity, isRec, ref args, workArgs, fieldSlots)
-                : Eval(closed[~leaf.Alt], ValueStore.EmptyEnv, ValueStore.EmptySub);
-            if (total == 0)
-            {
-                result = alt;
-                return true;
-            }
-
-            uint[]? rented = total <= 32 ? null : ArrayPool<uint>.Shared.Rent(total);
-            Inline32<uint> callArgsFrame = default;
-            Span<uint> callArgs = rented is null ? callArgsFrame[..total] : rented.AsSpan(0, total);
-            try
-            {
-                for (int i = 0; i < extra; i++)
-                    callArgs[program.Length + i] = args.Get(this, minArity + i);
-                tail.CopyTo(callArgs[(program.Length + extra)..]);
-
-                uint openSub = 0;
-                uint openEpoch = 0;
-                uint[]? rentedOpenEnv = null;
-                Inline32<uint> openRevEnvFrame = default;
-                scoped Span<uint> openRevEnv = [];
-                if (leaf.ExprArgs is not null)
-                {
-                    openSub = leaf.ExprArgsHaveLevelParam && levelListId != ValueStore.EmptyLevelList
-                        ? _store.InternSubForConst(code.Owner.Name, code.Owner.LevelParams, levelListId)
-                        : ValueStore.EmptySub;
-                    int[] oSlots = leaf.ExprArgSlots!;
-                    if (oSlots.Length > 0)
-                    {
-                        rentedOpenEnv = oSlots.Length <= 32 ? null : ArrayPool<uint>.Shared.Rent(oSlots.Length);
-                        openRevEnv = rentedOpenEnv is null ? openRevEnvFrame[..oSlots.Length] : rentedOpenEnv.AsSpan(0, oSlots.Length);
-                        for (int i = 0; i < oSlots.Length; i++)
-                        {
-                            int s = oSlots[i];
-                            openRevEnv[i] = s == UnusedSlot ? ValueStore.DummyVal
-                                : ReadCaseSlot(s, minArity, isRec, ref args, workArgs, fieldSlots);
-                        }
-                        openEpoch = NextRevEpoch();
-                    }
-                }
-
-                try
-                {
-                    for (int i = 0; i < program.Length; i++)
-                    {
-                        int source = program[i];
-                        if (IsExprArgSlot(source))
-                        {
-                            ExprId e = leaf.ExprArgs![source & SlotPayloadMask];
-                            callArgs[i] = openRevEnv.Length == 0
-                                ? Eval(e, ValueStore.EmptyEnv, openSub)
-                                : EvalRev(e, openRevEnv, openSub, openEpoch);
-                        }
-                        else if (IsHypSlot(source))
-                        {
-                            callArgs[i] = MaterializeCaseHyp(code, name, levelListId, ref ownerHead, workArgs, fieldSlots[(source & SlotPayloadMask) - minArity]);
-                        }
-                        else if (source >= 0)
-                        {
-                            callArgs[i] = ReadCaseSlot(source, minArity, isRec, ref args, workArgs, fieldSlots);
-                        }
-                        else
-                        {
-                            callArgs[i] = Eval(closed[~source], ValueStore.EmptyEnv, ValueStore.EmptySub);
-                        }
-                    }
-                }
-                finally
-                {
-                    if (rentedOpenEnv is not null) ArrayPool<uint>.Shared.Return(rentedOpenEnv);
-                }
-                result = ApplyMany(alt, callArgs);
-                return true;
-            }
-            finally
-            {
-                if (rented is not null) ArrayPool<uint>.Shared.Return(rented);
-            }
+            result = leaf.LeafSlots is not null
+                ? RunExprLeaf(code, leaf, name, levelListId, ref ownerHead, isRec, ref args, workArgs, fieldSlots, tail)
+                : RunFlatLeaf(code, leaf, name, levelListId, ref ownerHead, isRec, ref args, workArgs, fieldSlots, tail);
+            return true;
         }
         finally
         {
             if (rentedFields is not null) ArrayPool<uint>.Shared.Return(rentedFields);
             if (rentedWork is not null) ArrayPool<uint>.Shared.Return(rentedWork);
+        }
+    }
+
+    // Leaves run in methods of their own. The runtime clears every buffer of a
+    // method on entry, and the selection above needs none of these.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint RunExprLeaf<T>(
+        CasesCode code, CasesBranch leaf, NameId name, uint levelListId, ref uint ownerHead, bool isRec,
+        ref T args, scoped ReadOnlySpan<uint> workArgs, scoped ReadOnlySpan<uint> fieldSlots, scoped ReadOnlySpan<uint> tail)
+        where T : ICaseArgs, allows ref struct
+    {
+        uint result;
+        int minArity = code.MinArity;
+        ExprId[] closed = leaf.Closed;
+        int extra = args.Count - minArity;
+        int[] slots = leaf.LeafSlots!;
+        uint leafSub = leaf.LeafHasLevelParam && levelListId != ValueStore.EmptyLevelList
+            ? _store.InternSubForConst(code.Owner.Name, code.Owner.LevelParams, levelListId)
+            : ValueStore.EmptySub;
+        uint val;
+        if (slots.Length == 0)
+        {
+            val = Eval(leaf.LeafExpr, ValueStore.EmptyEnv, leafSub);
+        }
+        else
+        {
+            uint[]? rentedEnv = slots.Length <= 32 ? null : ArrayPool<uint>.Shared.Rent(slots.Length);
+            Inline32<uint> revEnvFrame = default;
+            Span<uint> revEnv = rentedEnv is null ? revEnvFrame[..slots.Length] : rentedEnv.AsSpan(0, slots.Length);
+            try
+            {
+                for (int i = 0; i < slots.Length; i++)
+                {
+                    int s = slots[i];
+                    if (s == UnusedSlot) revEnv[i] = ValueStore.DummyVal;
+                    else if (IsHypSlot(s))
+                        revEnv[i] = MaterializeCaseHyp(code, name, levelListId, ref ownerHead, workArgs, fieldSlots[(s & SlotPayloadMask) - minArity]);
+                    else if (s >= 0) revEnv[i] = ReadCaseSlot(s, minArity, isRec, ref args, workArgs, fieldSlots);
+                    else revEnv[i] = Eval(closed[~s], ValueStore.EmptyEnv, ValueStore.EmptySub);
+                }
+                val = EvalRev(leaf.LeafExpr, revEnv, leafSub, NextRevEpoch());
+            }
+            finally
+            {
+                if (rentedEnv is not null) ArrayPool<uint>.Shared.Return(rentedEnv);
+            }
+        }
+
+        int trailing = extra + tail.Length;
+        if (trailing == 0)
+        {
+            result = val;
+            return result;
+        }
+
+        uint[]? rentedTrail = trailing <= 32 ? null : ArrayPool<uint>.Shared.Rent(trailing);
+        Inline32<uint> trailArgsFrame = default;
+        Span<uint> trailArgs = rentedTrail is null ? trailArgsFrame[..trailing] : rentedTrail.AsSpan(0, trailing);
+        try
+        {
+            for (int i = 0; i < extra; i++)
+                trailArgs[i] = args.Get(this, minArity + i);
+            tail.CopyTo(trailArgs[extra..]);
+            result = ApplyMany(val, trailArgs);
+            return result;
+        }
+        finally
+        {
+            if (rentedTrail is not null) ArrayPool<uint>.Shared.Return(rentedTrail);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint RunFlatLeaf<T>(
+        CasesCode code, CasesBranch leaf, NameId name, uint levelListId, ref uint ownerHead, bool isRec,
+        ref T args, scoped ReadOnlySpan<uint> workArgs, scoped ReadOnlySpan<uint> fieldSlots, scoped ReadOnlySpan<uint> tail)
+        where T : ICaseArgs, allows ref struct
+    {
+        uint result;
+        int minArity = code.MinArity;
+        ExprId[] closed = leaf.Closed;
+        int extra = args.Count - minArity;
+        int[] program = leaf.Program;
+        int total = program.Length + extra + tail.Length;
+        uint alt = leaf.Alt >= 0
+            ? ReadCaseSlot(leaf.Alt, minArity, isRec, ref args, workArgs, fieldSlots)
+            : Eval(closed[~leaf.Alt], ValueStore.EmptyEnv, ValueStore.EmptySub);
+        if (total == 0)
+        {
+            result = alt;
+            return result;
+        }
+
+        uint[]? rented = total <= 32 ? null : ArrayPool<uint>.Shared.Rent(total);
+        Inline32<uint> callArgsFrame = default;
+        Span<uint> callArgs = rented is null ? callArgsFrame[..total] : rented.AsSpan(0, total);
+        try
+        {
+            for (int i = 0; i < extra; i++)
+                callArgs[program.Length + i] = args.Get(this, minArity + i);
+            tail.CopyTo(callArgs[(program.Length + extra)..]);
+
+            uint openSub = 0;
+            uint openEpoch = 0;
+            uint[]? rentedOpenEnv = null;
+            Inline32<uint> openRevEnvFrame = default;
+            scoped Span<uint> openRevEnv = [];
+            if (leaf.ExprArgs is not null)
+            {
+                openSub = leaf.ExprArgsHaveLevelParam && levelListId != ValueStore.EmptyLevelList
+                    ? _store.InternSubForConst(code.Owner.Name, code.Owner.LevelParams, levelListId)
+                    : ValueStore.EmptySub;
+                int[] oSlots = leaf.ExprArgSlots!;
+                if (oSlots.Length > 0)
+                {
+                    rentedOpenEnv = oSlots.Length <= 32 ? null : ArrayPool<uint>.Shared.Rent(oSlots.Length);
+                    openRevEnv = rentedOpenEnv is null ? openRevEnvFrame[..oSlots.Length] : rentedOpenEnv.AsSpan(0, oSlots.Length);
+                    for (int i = 0; i < oSlots.Length; i++)
+                    {
+                        int s = oSlots[i];
+                        openRevEnv[i] = s == UnusedSlot ? ValueStore.DummyVal
+                            : ReadCaseSlot(s, minArity, isRec, ref args, workArgs, fieldSlots);
+                    }
+                    openEpoch = NextRevEpoch();
+                }
+            }
+
+            try
+            {
+                for (int i = 0; i < program.Length; i++)
+                {
+                    int source = program[i];
+                    if (IsExprArgSlot(source))
+                    {
+                        ExprId e = leaf.ExprArgs![source & SlotPayloadMask];
+                        callArgs[i] = openRevEnv.Length == 0
+                            ? Eval(e, ValueStore.EmptyEnv, openSub)
+                            : EvalRev(e, openRevEnv, openSub, openEpoch);
+                    }
+                    else if (IsHypSlot(source))
+                    {
+                        callArgs[i] = MaterializeCaseHyp(code, name, levelListId, ref ownerHead, workArgs, fieldSlots[(source & SlotPayloadMask) - minArity]);
+                    }
+                    else if (source >= 0)
+                    {
+                        callArgs[i] = ReadCaseSlot(source, minArity, isRec, ref args, workArgs, fieldSlots);
+                    }
+                    else
+                    {
+                        callArgs[i] = Eval(closed[~source], ValueStore.EmptyEnv, ValueStore.EmptySub);
+                    }
+                }
+            }
+            finally
+            {
+                if (rentedOpenEnv is not null) ArrayPool<uint>.Shared.Return(rentedOpenEnv);
+            }
+            result = ApplyMany(alt, callArgs);
+            return result;
+        }
+        finally
+        {
+            if (rented is not null) ArrayPool<uint>.Shared.Return(rented);
         }
     }
 

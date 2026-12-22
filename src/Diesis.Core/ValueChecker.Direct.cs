@@ -89,9 +89,14 @@ internal sealed partial class ValueChecker
         _readableState = readableState;
         _cancellation = cancellation;
         _resourceBudget = resourceBudget;
-        _fuel = currentFuel;
-        _traverseSteps = 0;
+        // The ceiling comes first, as the fuel refreshes the limit from both.
         _maxTraverseSteps = _owner.MaxTraverseStepsPerDeclaration;
+        _traverseSteps = 0;
+#if DIESIS_V5
+        _burnsCounted = _fuelBurned;
+        _nextPoll = _cancellation is null ? long.MaxValue : _fuelBurned;
+#endif
+        _fuel = currentFuel;
         _earlyStepsSpent = _owner.EarlyStepsSpent;
         _earlyDeadline = long.MaxValue;
         _eagerReduce = false;

@@ -17,6 +17,10 @@ public sealed partial class LevelArena
     private int[] _internSlots;
     // Direct-indexed normal-form cache for own nodes: stores (normalId.Value + 1); 0 means uncached.
     private int[] _normalOwn;
+    // The successor of a level, by its id, once it has been asked for. A node is never changed
+    // or removed, so what is here stays right. Zero, which is no successor, means none is
+    // known. A fork keeps its own, for the levels of its parent only.
+    private int[] _successorOwn;
     // Lazily allocated cache on a fork for parent level ids normalized by the fork.
     private Dictionary<int, LevelId>? _forkParentNormalCache;
 
@@ -30,6 +34,7 @@ public sealed partial class LevelArena
         _maxLevels = maxLevels;
         _nodes = new LNode[32];
         _normalOwn = new int[32];
+        _successorOwn = new int[32];
         _internSlots = new int[64];
         _nodes[0] = new LNode(LevelKind.Zero, LevelTraits.None, 0, 0, Zero, false);
         _nodeCount = 1;
@@ -46,6 +51,7 @@ public sealed partial class LevelArena
             _useForkBit = useForkBit;
             _nodes = new LNode[16];
             _normalOwn = new int[16];
+            _successorOwn = [];
             _internSlots = new int[32];
         }
         else
@@ -55,6 +61,7 @@ public sealed partial class LevelArena
             Array.Copy(source._nodes, _nodes, _nodeCount);
             _normalOwn = new int[source._normalOwn.Length];
             Array.Copy(source._normalOwn, _normalOwn, _nodeCount);
+            _successorOwn = new int[source._nodes.Length];
             _internSlots = (int[])source._internSlots.Clone();
         }
     }
@@ -69,6 +76,9 @@ public sealed partial class LevelArena
         _nodeCount = spent._nodeCount;
         _internSlots = spent._internSlots;
         _normalOwn = spent._normalOwn;
+        // Its levels keep their ids here, and the parent has made none of them since.
+        _successorOwn = spent._successorOwn;
+        spent._successorOwn = [];
         _forkParentNormalCache = spent._forkParentNormalCache;
         spent._spent = true;
         _reusedFrom = spent;
@@ -126,6 +136,7 @@ public sealed partial class LevelArena
         if (newLen <= _nodes.Length) newLen = _nodes.Length + 1;
         Array.Resize(ref _nodes, newLen);
         Array.Resize(ref _normalOwn, newLen);
+        if (_base is null) Array.Resize(ref _successorOwn, newLen);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -351,6 +362,32 @@ public sealed partial class LevelArena
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool IsAtomicNonZero(LevelId l) => CheckedNodeRef(l).Kind is LevelKind.Param or LevelKind.MVar;
+
+    // Not inlined: its callers are large, and keep their registers this way.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public LevelId Succ(LevelId a)
+    {
+        int[] known = _successorOwn;
+        int v = a.Value;
+        if ((uint)v < (uint)known.Length && known[v] is var next && next != 0) return new LevelId(next);
+        return SuccSlow(a);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private LevelId SuccSlow(LevelId a)
+    {
+        LevelId next = Mk(LevelKind.Succ, Check(a), 0);
+        if (_base is null)
+        {
+            if (!_frozen) _successorOwn[a.Value] = next.Value;
+        }
+        else if (a.Value < _forkBase && !_spent)
+        {
+            if (_successorOwn.Length < _forkBase) Array.Resize(ref _successorOwn, _forkBase);
+            _successorOwn[a.Value] = next.Value;
+        }
+        return next;
+    }
 
     private LevelId Mk(LevelKind kind, int a, int b)
     {

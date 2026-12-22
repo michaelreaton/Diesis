@@ -2297,6 +2297,185 @@ public sealed partial class TypeChecker
         return AddChecked(kind, name, levelParams, type, value, reducibility, hintHeight);
     }
 
+#if DIESIS_V5
+    // The definitions, theorems and opaque constants this checker has checked, by their type
+    // and value. Auxiliary declarations often repeat an earlier one in all but the name, and
+    // an export writes equal terms once, so the repeat states the very same two terms.
+    //
+    // What a check establishes is a judgment about the type, the value, the kind and the
+    // universe parameters, in an environment that has only grown since. It does not depend on
+    // the name being declared. So the earlier declaration's check is the check of the later
+    // one. A withdrawal empties the table, so a name in it is still the constant that was
+    // checked, and so is every constant that check read. Only a check that this checker has
+    // finished enters a name. A constant admitted on a caller's word, registered for a later
+    // check, or checked by another fork does not.
+    //
+    // A registered declaration is checked as of its place in the file. The later one's place
+    // must come after the earlier one's: then it sees all the earlier check saw, with every
+    // built-in that was trusted there. A repeat that is earlier in the file makes its own check.
+    // Like any other check on a fork, the earlier one may have read constants another thread
+    // was still checking. If one of them fails, the round fails, and with it both.
+    //
+    // Each entry is a name plus one, and zero where there is none. Beside it is which list of
+    // universe parameters was checked, as an index into copies made then: the array a constant
+    // holds is its caller's, who may change it later.
+    private int[] _checkedNames = [];
+    private int[] _checkedParams = [];
+    private readonly List<NameId[]> _checkedLists = [[]];
+    private readonly int[] _checkedListSlots = new int[64];
+    private int _checkedNamesCount;
+    // The largest id of a term behind an entry, and the arena's epoch up to which all are live.
+    private uint _checkedTermsTop;
+    private int _checkedTermsEpoch;
+    private long _checkedTermsWithdrawals;
+    private const int CheckedNamesAtFirst = 1024, CheckedNamesProbes = 16;
+
+    /// <summary>Declarations admitted on the check of an earlier one with the same terms.</summary>
+    internal long RepeatedDeclarations { get; private set; }
+
+    /// <summary>
+    /// The constant whose check is also the check of this declaration, if there is one.
+    /// Otherwise <paramref name="place"/> is where the declaration goes once it is checked, or
+    /// negative when it must not be entered. Under any limit each declaration makes its own
+    /// check, and so it does once a stop was requested, which that check then finds.
+    /// <paramref name="order"/> is the declaration's place in the file.
+    /// </summary>
+    private ConstantInfo? FindCheckedTerms(
+        ConstantKind kind, NameId[] levelParams, ExprId type, ExprId value, int order, out int place)
+    {
+        place = -1;
+        if (_resourceBudget is not null || _cancellation is { Requested: true }
+            || FuelPerDeclaration != NoLimit || MaxTraverseStepsPerDeclaration != NoLimit || !_a.HasInternRoom)
+            return null;
+        if (_checkedTermsEpoch != _a.Epoch || _checkedTermsWithdrawals != _env.Withdrawals || _checkedNames.Length == 0)
+            KeepLiveCheckedTerms();
+
+        // Most declarations are new, and most of those find their place empty.
+        int at = CheckedTermsHome(type, value, _checkedNames.Length);
+        if (_checkedNames[at] == 0)
+        {
+            place = at;
+            return null;
+        }
+        at = CheckedTermsPlace(type, value, out ConstantInfo? known);
+        // A different kind asks other questions, and other parameters declare other universes.
+        if (known is not null && known.Order < order && known.Kind == kind
+            && _checkedLists[_checkedParams[at]].AsSpan().SequenceEqual(levelParams))
+            return known;
+        place = at;
+        return null;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CheckedTermsHome(ExprId type, ExprId value, int length)
+        => (int)(((((ulong)type.Value << 32) | value.Value) * 0x9E3779B97F4A7C15UL) >> 32) & (length - 1);
+
+    /// <summary>
+    /// The entry for these two terms, or else the empty place where one would go. Where many
+    /// entries meet it is the place of another, and entering this one there forgets that one,
+    /// which can only cost a check.
+    /// </summary>
+    private int CheckedTermsPlace(ExprId type, ExprId value, out ConstantInfo? known)
+    {
+        int[] names = _checkedNames;
+        int mask = names.Length - 1;
+        int at = CheckedTermsHome(type, value, names.Length);
+        for (int probes = 1; ; probes++)
+        {
+            int entry = names[at];
+            if (entry == 0) break;
+            if (_env.Find(new NameId(entry - 1)) is { } found && found.Type == type && found.Value == value)
+            {
+                known = found;
+                return at;
+            }
+            if (probes == CheckedNamesProbes) break;
+            at = (at + 1) & mask;
+        }
+        known = null;
+        return at;
+    }
+
+    /// <summary>
+    /// Forgets the entries if a constant has been withdrawn, or if a rollback has discarded one
+    /// of their terms, whose id may name another term now. The terms of an export are older
+    /// than any mark the checker makes, so a rollback after a declaration usually leaves all.
+    /// </summary>
+    private void KeepLiveCheckedTerms()
+    {
+        if (_checkedNamesCount != 0 && (_checkedTermsWithdrawals != _env.Withdrawals
+            || _checkedTermsTop >= (uint)_a.LiveBelow(_checkedTermsEpoch)))
+            ForgetCheckedTerms();
+        if (_checkedNames.Length == 0)
+        {
+            _checkedNames = new int[CheckedNamesAtFirst];
+            _checkedParams = new int[CheckedNamesAtFirst];
+        }
+        _checkedTermsEpoch = _a.Epoch;
+        _checkedTermsWithdrawals = _env.Withdrawals;
+    }
+
+    /// <summary>
+    /// Forgets every entry. A check that threw does this too, whatever it threw: as with the
+    /// value session, nothing found before it is carried past it.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ForgetCheckedTerms()
+    {
+        if (_checkedNamesCount == 0) return;
+        if (_checkedNames.Length == CheckedNamesAtFirst) Array.Clear(_checkedNames);
+        else _checkedNames = [];
+        _checkedNamesCount = 0;
+        _checkedTermsTop = 0;
+        _checkedLists.RemoveRange(1, _checkedLists.Count - 1);
+        Array.Clear(_checkedListSlots);
+    }
+
+    // The copy of this list, which is an earlier one if that is where the last such list went.
+    private int CheckedListOf(NameId[] levelParams)
+    {
+        if (levelParams.Length == 0) return 0;
+        ref int slot = ref _checkedListSlots[(levelParams[0].Value + levelParams.Length) & 63];
+        if (!_checkedLists[slot].AsSpan().SequenceEqual(levelParams))
+        {
+            slot = _checkedLists.Count;
+            _checkedLists.Add([.. levelParams]);
+        }
+        return slot;
+    }
+
+    private void EnterCheckedTerms(int place, NameId name, NameId[] levelParams, ExprId type, ExprId value)
+    {
+        if ((uint)name.Value >= int.MaxValue) return;
+        _checkedTermsTop = Math.Max(_checkedTermsTop, Math.Max(type.Value, value.Value));
+        ref int entry = ref _checkedNames[place];
+        bool added = entry == 0;
+        entry = name.Value + 1;
+        _checkedParams[place] = CheckedListOf(levelParams);
+        if (added && ++_checkedNamesCount * 2 > _checkedNames.Length) GrowCheckedNames();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GrowCheckedNames()
+    {
+        int[] old = _checkedNames, oldParams = _checkedParams;
+        if (old.Length > Array.MaxLength / 4) return;
+        // By four, since entering the names again costs more than the room.
+        _checkedNames = new int[old.Length * 4];
+        _checkedParams = new int[old.Length * 4];
+        _checkedNamesCount = 0;
+        for (int i = 0; i < old.Length; i++)
+        {
+            int entry = old[i];
+            if (entry == 0 || _env.Find(new NameId(entry - 1)) is not { Value: { } value } info) continue;
+            int place = CheckedTermsPlace(info.Type, value, out _);
+            if (_checkedNames[place] == 0) _checkedNamesCount++;
+            _checkedNames[place] = entry;
+            _checkedParams[place] = oldParams[i];
+        }
+    }
+
+#endif
     /// <summary>
     /// What <see cref="AddDeclaration"/> does, for the kinds it takes and for a quotient
     /// constant whose type <see cref="AddQuot"/> has compared with the one it must have.
@@ -2323,6 +2502,18 @@ public sealed partial class TypeChecker
             && RollbackScratchPerDeclaration)
         {
             if (_runIdle) EndRun();
+#if DIESIS_V5
+            int place = -1;
+            if (value is { } stated && kind != ConstantKind.Axiom
+                && FindCheckedTerms(kind, levelParams, type, stated, int.MaxValue, out place) is not null)
+            {
+                RepeatedDeclarations++;
+                var repeated = new ConstantInfo(kind, name, levelParams, type, value, reducibility,
+                    HeightFor(kind, reducibility, type, value, hintHeight));
+                AdmitOrdinary(repeated);
+                return repeated;
+            }
+#endif
             ValueChecker vc = GetValueChecker();
             long prevFuel = vc.FuelBurned;
             long prevPi = vc.ProofIrrelevanceChecks;
@@ -2350,6 +2541,13 @@ public sealed partial class TypeChecker
                     natName: NatName,
                     stringName: StringName);
             }
+#if DIESIS_V5
+            catch
+            {
+                ForgetCheckedTerms();
+                throw;
+            }
+#endif
             finally
             {
                 _earlyStepsSpent = 0;
@@ -2369,6 +2567,9 @@ public sealed partial class TypeChecker
             uint vcHeight = HeightFor(kind, reducibility, type, value, hintHeight);
             var vcInfo = new ConstantInfo(kind, name, levelParams, type, value, reducibility, vcHeight);
             AdmitOrdinary(vcInfo);
+#if DIESIS_V5
+            if (place >= 0) EnterCheckedTerms(place, name, levelParams, type, value.GetValueOrDefault());
+#endif
             RecordAcceptedWork(name);
             return vcInfo;
         }

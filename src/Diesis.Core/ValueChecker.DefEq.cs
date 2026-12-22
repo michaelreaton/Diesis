@@ -133,22 +133,27 @@ internal sealed partial class ValueChecker
         ref readonly ValNode right = ref Unsafe.Add(ref nodesBase0, (nuint)s);
         ValKind leftKind = left.Kind;
         ValKind rightKind = right.Kind;
-        if (((byte)leftKind | (byte)rightKind) <= (byte)ValKind.ForallLam)
+        // Three pairs in four are two applications, which neither check concerns.
+        bool applications = leftKind == ValKind.NeuApp && rightKind == ValKind.NeuApp;
+        if (!applications)
         {
-            Verdict quick = QuickIsDefEq(t, s);
-            if (quick != Verdict.Unknown) return quick == Verdict.Equal;
-        }
-        // A power is an application. A numeral is a literal or Nat.zero.
-        // Only mixed pairs need the check, and only in one orientation.
-        if (LeanProfile.Renovated)
-        {
-            bool leftApp = leftKind == ValKind.NeuApp;
-            if (leftApp != (rightKind == ValKind.NeuApp)
-                && _nat is { Pow.IsAnonymous: false })
+            if (((byte)leftKind | (byte)rightKind) <= (byte)ValKind.ForallLam)
             {
-                ValKind otherKind = leftApp ? rightKind : leftKind;
-                if (otherKind is ValKind.LitNatSmall or ValKind.LitRef or ValKind.NeuConst
-                    && (leftApp ? PowerExceedsLiteral(t, s) : PowerExceedsLiteral(s, t))) return false;
+                Verdict quick = QuickIsDefEq(t, s);
+                if (quick != Verdict.Unknown) return quick == Verdict.Equal;
+            }
+            // A power is an application. A numeral is a literal or Nat.zero.
+            // Only mixed pairs need the check, and only in one orientation.
+            else if (LeanProfile.Renovated)
+            {
+                bool leftApp = leftKind == ValKind.NeuApp;
+                if (leftApp != (rightKind == ValKind.NeuApp)
+                    && _nat is { Pow.IsAnonymous: false })
+                {
+                    ValKind otherKind = leftApp ? rightKind : leftKind;
+                    if (otherKind is ValKind.LitNatSmall or ValKind.LitRef or ValKind.NeuConst
+                        && (leftApp ? PowerExceedsLiteral(t, s) : PowerExceedsLiteral(s, t))) return false;
+                }
             }
         }
 
@@ -170,9 +175,11 @@ internal sealed partial class ValueChecker
 #endif
 #if DIESIS_V5
         ConstantInfo? knownSameDelta = null;
-#endif
+        if (applications && left.A == right.A && left.C == right.C)
+#else
         if (left.Kind == ValKind.NeuApp && right.Kind == ValKind.NeuApp
             && left.A == right.A && left.C == right.C)
+#endif
         {
 #if DIESIS_V5
             int firstDiff = _store.FirstDiffCongruent(in left, in right, out var miss);
@@ -222,11 +229,12 @@ internal sealed partial class ValueChecker
 #endif
         }
 #if DIESIS_V5
-        else if (leftKind == ValKind.NeuProj && rightKind == ValKind.NeuProj && left.A == right.A && left.B == right.B)
+        else if (!applications)
         {
-            if (ArgumentsEqualWithinSteps(t, s, null)) return true;
+            if (leftKind == ValKind.NeuProj && rightKind == ValKind.NeuProj && left.A == right.A && left.B == right.B
+                && ArgumentsEqualWithinSteps(t, s, null)) return true;
         }
-        else if (leftKind == ValKind.NeuApp && rightKind == ValKind.NeuApp && left.C == right.C)
+        else if (left.C == right.C)
         {
             // left.A != right.A here; SameDefinitionApplied holds only for matching NeuProj heads.
             ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
@@ -304,8 +312,41 @@ internal sealed partial class ValueChecker
         }
 
 #if DIESIS_V5
-        ConstantInfo? leftInfo = null;
-        ConstantInfo? rightInfo = null;
+        // Two chains of projections often read one value along different paths.
+        // Follow both to what they read before comparing the structures between.
+        // When that fails, the ordinary path below still tries every rule. Nearly
+        // every chain of definitions reads data and ends the comparison, so it
+        // goes before the proof check. A theorem or a bare projection can be a
+        // proof whose record is costly to read, so there the types come first.
+        ConstantInfo? leftInfo = knownSameDelta;
+        ConstantInfo? rightInfo = knownSameDelta;
+        bool follow = _followDepth < FollowLimit;
+        bool chainLeft = false, chainRight = false;
+        if (follow)
+        {
+            // A side that starts no chain is its own end and needs no walk.
+            chainLeft = StartsChain(t, ref leftInfo);
+            chainRight = StartsChain(s, ref rightInfo);
+            // Both heads are known here at no cost. One recursor among them is rare.
+            if (leftInfo is not null && rightInfo is not null
+                && (leftInfo.Kind == ConstantKind.Recursor) != (rightInfo.Kind == ConstantKind.Recursor)
+                && UnfoldsToRecursor(t, s, leftInfo, rightInfo))
+                return true;
+            if ((chainLeft | chainRight)
+                && (!chainLeft || leftInfo is { Kind: ConstantKind.Definition })
+                && (!chainRight || rightInfo is { Kind: ConstantKind.Definition }))
+            {
+                Verdict met = CompareChainEnds(t, s, chainLeft, chainRight, leftInfo, rightInfo);
+                if (met == Verdict.Equal) return true;
+                follow = met == Verdict.Unknown;
+                chainLeft = chainRight = false;
+            }
+        }
+        else if (leftKind == ValKind.NeuApp && rightKind == ValKind.NeuApp && left.A != right.A
+            && HeadConstant(left.A) is { } leftHead && HeadConstant(right.A) is { } rightHead
+            && (leftHead.Kind == ConstantKind.Recursor) != (rightHead.Kind == ConstantKind.Recursor)
+            && UnfoldsToRecursor(t, s, leftHead, rightHead))
+            return true;
 #endif
         if (LeanProfile.EarlyProofIrrelevance)
         {
@@ -318,7 +359,8 @@ internal sealed partial class ValueChecker
                     || ConstAppStaticallyNotProofWithInfo(knownSameDelta, in right)
                 : (leftKind <= ValKind.ForallLam && leftKind != ValKind.Lam)
                     || (rightKind <= ValKind.ForallLam && rightKind != ValKind.Lam)
-                    || StaticallyNotProof(t, out leftInfo) || StaticallyNotProof(s, out rightInfo);
+                    || (leftInfo is not null ? ConstAppStaticallyNotProofWithInfo(leftInfo, in left) : StaticallyNotProof(t, out _))
+                    || (rightInfo is not null ? ConstAppStaticallyNotProofWithInfo(rightInfo, in right) : StaticallyNotProof(s, out _));
             if (!skipProofCheck)
             {
                 Verdict early = CompareProofTypes(t, s);
@@ -331,13 +373,9 @@ internal sealed partial class ValueChecker
         }
 
 #if DIESIS_V5
-        // Two chains of projections often read one value along different paths.
-        // Follow both to what they read before comparing the structures between.
-        // When that fails, the ordinary path below still tries every rule.
-        bool follow = _followDepth < FollowLimit;
-        if (follow && (StartsChain(t, ref leftInfo) | StartsChain(s, ref rightInfo)))
+        if (chainLeft | chainRight)
         {
-            Verdict met = CompareChainEnds(t, s, leftInfo, rightInfo);
+            Verdict met = CompareChainEnds(t, s, chainLeft, chainRight, leftInfo, rightInfo);
             if (met == Verdict.Equal) return true;
             follow = met == Verdict.Unknown;
         }
@@ -546,6 +584,48 @@ internal sealed partial class ValueChecker
             && IsDefEqApp(tn, sn))
             return true;
         return CompareAfterApp(tn, sn);
+    }
+
+    // Reduction can name one recursive result in two ways, as a call of the
+    // definition and as the recursor call that definition stands for. Reducing
+    // the recursor first loses the match, and the results below it differ in the
+    // same way, down to the last constructor of the major premise. So take the
+    // one unfolding first and see whether it is the other side as it stands.
+    // Exactly one of the two heads is a recursor.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool UnfoldsToRecursor(uint call, uint recursor, ConstantInfo info, ConstantInfo recursorInfo)
+    {
+        if (info.Kind == ConstantKind.Recursor)
+        {
+            (call, recursor) = (recursor, call);
+            (info, recursorInfo) = (recursorInfo, info);
+        }
+        ref ValNode nodesBase = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
+        ref readonly ValNode app = ref Unsafe.Add(ref nodesBase, (nuint)call);
+        ref readonly ValNode head = ref Unsafe.Add(ref nodesBase, (nuint)app.A);
+        if (!info.IsDeltaCandidate || _store.LevelListLen[head.B] != info.LevelParams.Length) return false;
+
+        ExprId body = info.Value!.Value;
+        uint binders = 0;
+        while (_a[body].Tag == ExprKind.Lam)
+        {
+            body = new ExprId(_a[body].B);
+            binders++;
+        }
+        if (binders > app.C || _a[body].Tag != ExprKind.App) return false;
+        ref readonly Node bodyHead = ref _a[_a.AppHead(body)];
+        if (bodyHead.Tag != ExprKind.Const || new NameId((int)bodyHead.A) != recursorInfo.Name) return false;
+
+        uint delta = app.Memo.DeltaOrDomain;
+        if (delta == 0) return UnfoldVisible(call, info, head.B, (int)app.B, (int)app.C) == recursor;
+        return delta >= 2 && delta - 2 == recursor;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ConstantInfo? HeadConstant(uint head)
+    {
+        ref readonly ValNode n = ref _store.Nodes[head];
+        return n.Kind == ValKind.NeuConst ? FindConstant(new NameId((int)n.A)) : null;
     }
 
     // Whether the rules after a failed argument comparison are sure to fail too.
@@ -763,17 +843,24 @@ internal sealed partial class ValueChecker
         public PiMode Mode;
     }
 
+    // Mostly the cursor is still on syntax that shows its next binder.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool PiReady(ref PiCursor c)
+    {
+        if (c.Mode == PiMode.Value) return IsForallKind(_store.Nodes[c.Val].Kind);
+        return _a[c.Expr].Tag == (c.Mode == PiMode.Evaluate ? ExprKind.ForallE : ExprKind.Lam) || PiReadyAtEnd(ref c);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool PiReadyAtEnd(ref PiCursor c)
     {
         if (c.Mode == PiMode.Evaluate)
         {
-            if (_a[c.Expr].Tag == ExprKind.ForallE) return true;
             c.Val = Eval(c.Expr, c.Env, c.Sub);
             c.Mode = PiMode.Value;
         }
         else if (c.Mode == PiMode.Infer)
         {
-            if (_a[c.Expr].Tag == ExprKind.Lam) return true;
             c.Val = Infer(c.Expr, c.Env, c.Sub, checkMode: false);
             c.Mode = PiMode.Value;
         }
@@ -1243,9 +1330,9 @@ internal sealed partial class ValueChecker
     // cost more than the ordinary path needs, so this shares the step allowance
     // of an early argument check and gives up when that runs out.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private Verdict CompareChainEnds(uint t, uint s, ConstantInfo? leftInfo, ConstantInfo? rightInfo)
+    private Verdict CompareChainEnds(uint t, uint s, bool leftChain, bool rightChain, ConstantInfo? leftInfo, ConstantInfo? rightInfo)
     {
-        if (_earlyDeadline != long.MaxValue) return CompareChainEndsCore(t, s, leftInfo, rightInfo);
+        if (_earlyDeadline != long.MaxValue) return CompareChainEndsCore(t, s, leftChain, rightChain, leftInfo, rightInfo);
 
         long left = _owner.EarlyArgumentSteps - _earlyStepsSpent;
         if (left <= 0) return Verdict.Different;
@@ -1255,7 +1342,7 @@ internal sealed partial class ValueChecker
         Verdict met;
         try
         {
-            met = CompareChainEndsCore(t, s, leftInfo, rightInfo);
+            met = CompareChainEndsCore(t, s, leftChain, rightChain, leftInfo, rightInfo);
         }
         catch (EarlyAbandoned)
         {
@@ -1270,9 +1357,10 @@ internal sealed partial class ValueChecker
         return met;
     }
 
-    private Verdict CompareChainEndsCore(uint t, uint s, ConstantInfo? leftInfo, ConstantInfo? rightInfo)
+    private Verdict CompareChainEndsCore(uint t, uint s, bool leftChain, bool rightChain, ConstantInfo? leftInfo, ConstantInfo? rightInfo)
     {
-        uint a = FollowProjections(t, leftInfo), b = FollowProjections(s, rightInfo);
+        uint a = leftChain ? FollowProjections(t, leftInfo) : t;
+        uint b = rightChain ? FollowProjections(s, rightInfo) : s;
         if (a == b) return Verdict.Equal;
         if (a == t && b == s) return Verdict.Unknown;
         _followDepth++;
@@ -1310,8 +1398,18 @@ internal sealed partial class ValueChecker
             info ??= FindConstant(new NameId((int)head.A));
             if (info is null || !info.IsDeltaCandidate || _store.LevelListLen[head.B] != info.LevelParams.Length) break;
             int start = (int)n.B, rest = (int)n.C;
-            ProjectionCode code = ProjectionFor(info.Value!.Value, rest);
-            if (code.Arity == 0 || code.Arity > rest) break;
+            // Read the slot in place. Reading a field below can replace it, so
+            // everything it says is copied out before that.
+            ExprId root = info.Value!.Value;
+            scoped ref readonly ProjectionCode code = ref _projections[root.Value & (uint)(_projections.Length - 1)];
+            ProjectionCode decoded;
+            if (code.Key != root.Value + 1)
+            {
+                decoded = ProjectionMiss(root, rest);
+                code = ref decoded;
+            }
+            int arity = code.Arity;
+            if (arity == 0 || arity > rest) break;
             info = null;
             uint known = n.Memo.DeltaOrDomain;
             if (known >= 2)
@@ -1321,10 +1419,12 @@ internal sealed partial class ValueChecker
             }
             Burn();
             uint source = _store.SpinePool[start + code.Source];
-            start += code.Arity;
-            rest -= code.Arity;
-            if (!ReadField(source, code.Structure, code.Field, out uint field))
-                field = _store.MkProj(code.Structure, code.Field, source);
+            NameId structure = code.Structure;
+            uint index = code.Field;
+            start += arity;
+            rest -= arity;
+            if (!ReadField(source, structure, index, out uint field))
+                field = _store.MkProj(structure, index, source);
             val = rest == 0 ? field : ApplySpineFromPool(field, start, rest);
         }
         // Every reader of this memo may continue from any later reduct. Only the
@@ -1510,10 +1610,12 @@ internal sealed partial class ValueChecker
         if (dt is not null && ds is null)
         {
 #if DIESIS_V5
-            if (offsets && _nat is not null && dt.Name == _nat.Add && !_nat.Add.IsAnonymous
-                && TryNatPredecessorVal(sn, out uint sp) && TryAddOne(tn, out uint term))
-                return Decided(IsDefEq(term, sp));
+            if (offsets)
 #endif
+            {
+                Verdict offset = CompareNatSums(tn, sn, dt);
+                if (offset != Verdict.Unknown) return offset;
+            }
             if (TryUnfoldProjApp(sn, out uint sNew))
             {
                 sn = sNew;
@@ -1537,10 +1639,12 @@ internal sealed partial class ValueChecker
         else if (dt is null && ds is not null)
         {
 #if DIESIS_V5
-            if (offsets && _nat is not null && ds.Name == _nat.Add && !_nat.Add.IsAnonymous
-                && TryNatPredecessorVal(tn, out uint tp) && TryAddOne(sn, out uint term))
-                return Decided(IsDefEq(tp, term));
+            if (offsets)
 #endif
+            {
+                Verdict offset = CompareNatSums(tn, sn, ds);
+                if (offset != Verdict.Unknown) return offset;
+            }
             if (TryUnfoldProjApp(tn, out uint tNew))
             {
                 tn = tNew;
@@ -1590,6 +1694,13 @@ internal sealed partial class ValueChecker
                         if (ConstHeadLevelsEquiv(tn, sn) && IsDefEqArgs(tn, sn))
                             return Verdict.Equal;
                         _store.PutArgFail(tn, sn);
+                    }
+#if DIESIS_V5
+                    if (offsets)
+#endif
+                    {
+                        Verdict offset = CompareNatSums(tn, sn, dt!);
+                        if (offset != Verdict.Unknown) return offset;
                     }
                 }
 
@@ -1821,20 +1932,77 @@ internal sealed partial class ValueChecker
         return Verdict.Unknown;
     }
 
-#if DIESIS_V5
-    // Delta selected the admitted Nat.add. Its successor and zero rules
-    // give Nat.add x 1 = Nat.succ x without constructing a smaller sum.
-    private bool TryAddOne(uint val, out uint term)
+    // Delta is about to unfold the admitted Nat.add. By its zero and successor
+    // rules x + k is k successors on x, and the rule above would take them off
+    // both sides one at a time, each time through the whole recursion. Take off
+    // all that both sides have at once. The verdict is the one the single steps
+    // reach, so it is final both ways.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Verdict CompareNatSums(uint t, uint s, ConstantInfo unfolded)
+        => _nat is null || unfolded.Name != _nat.Add || _nat.Add.IsAnonymous ? Verdict.Unknown : CompareNatSumsCore(t, s);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private Verdict CompareNatSumsCore(uint t, uint s)
     {
-        term = 0;
-        ref readonly ValNode n = ref _store.Nodes[val];
-        if (n.Kind != ValKind.NeuApp || n.C != 2) return false;
-        term = _store.SpinePool[n.B];
-        uint rhs = Whnf(_store.SpinePool[n.B + 1]);
-        ref readonly ValNode value = ref _store.Nodes[rhs];
-        return value.Kind == ValKind.LitNatSmall && value.A == 1 && value.B == 0;
+        if (!TryNatSum(t, out uint tBase, out BigInteger tCount) || !TryNatSum(s, out uint sBase, out BigInteger sCount))
+            return Verdict.Unknown;
+        // Two numerals are arithmetic, which the caller computes on closed terms
+        // or in eager mode only, as Lean does.
+        if ((tBase == NoBase || TryNatValue(tBase, out _)) && (sBase == NoBase || TryNatValue(sBase, out _)))
+            return Verdict.Unknown;
+        BigInteger common = BigInteger.Min(tCount, sCount);
+        // With nothing in common only a sum with zero can still take a step.
+        if (common.IsZero && !(tCount.IsZero && tBase != NoBase) && !(sCount.IsZero && sBase != NoBase))
+            return Verdict.Unknown;
+        // Unfolding the sum shows a recursion in progress as it stands. A
+        // smaller sum would only meet it one successor further down.
+        if ((tCount > common && IsRecursionInProgress(sBase)) || (sCount > common && IsRecursionInProgress(tBase)))
+            return Verdict.Unknown;
+        return Decided(IsDefEq(NatSum(tBase, tCount - common), NatSum(sBase, sCount - common)));
     }
-#endif
+
+    // Whether the value is a recursor call or a projection from a record of
+    // recursive results, which is what unfolding a recursive sum leaves.
+    private bool IsRecursionInProgress(uint val)
+    {
+        if (val == NoBase) return false;
+        ref readonly ValNode n = ref _store.Nodes[val];
+        if (n.Kind != ValKind.NeuApp) return n.Kind == ValKind.NeuProj;
+        ref readonly ValNode head = ref _store.Nodes[n.A];
+        return head.Kind == ValKind.NeuProj
+            || (head.Kind == ValKind.NeuConst && FindConstant(new NameId((int)head.A)) is { Kind: ConstantKind.Recursor });
+    }
+
+    private const uint NoBase = uint.MaxValue;
+
+    // Reads a numeral, a successor, or a sum whose second operand is a numeral
+    // as a count of successors on a base. A numeral has no base.
+    private bool TryNatSum(uint val, out uint baseVal, out BigInteger count)
+    {
+        baseVal = NoBase;
+        if (TryNatValue(val, out count)) return true;
+        ref readonly ValNode n = ref _store.Nodes[val];
+        if (n.Kind != ValKind.NeuApp) return false;
+        int start = (int)n.B;
+        if (n.C == 1 && IsConstVal(n.A, _nat!.Succ))
+        {
+            baseVal = _store.SpinePool[start];
+            count = BigInteger.One;
+            return true;
+        }
+        if (n.C != 2 || !IsConstVal(n.A, _nat!.Add)) return false;
+        baseVal = _store.SpinePool[start];
+        return TryNatValue(Whnf(_store.SpinePool[start + 1]), out count);
+    }
+
+    private uint NatSum(uint baseVal, BigInteger count)
+    {
+        if (baseVal != NoBase && count.IsZero) return baseVal;
+        uint literal = _store.MkLiteral(LiteralValue.Nat(count));
+        if (baseVal == NoBase) return literal;
+        ReadOnlySpan<uint> operands = [baseVal, literal];
+        return _store.MkApp(_store.MkConst(_nat!.Add, ValueStore.EmptyLevelList), operands);
+    }
 
     // ---- lazy delta projection -------------------------------------------
 
@@ -2144,6 +2312,7 @@ internal sealed partial class ValueChecker
             // remaining allowance and take back what it leaves, even when
             // it stops on a ceiling.
             long fuel = _fuel;
+            long burned = _fuelBurned;
             bool absentRead, earlyAbandoned;
             try
             {
@@ -2162,6 +2331,8 @@ internal sealed partial class ValueChecker
             }
             finally
             {
+                // Its steps are in both numbers already.
+                _burnsCounted += _fuelBurned - burned;
                 _fuel = fuel;
             }
 #else

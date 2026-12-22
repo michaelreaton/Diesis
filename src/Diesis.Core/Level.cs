@@ -369,8 +369,10 @@ public sealed partial class LevelArena
     // ---- constructors ----------------------------------------------------
 #endif
 
+#if !DIESIS_V5
     public LevelId Succ(LevelId a) => Mk(LevelKind.Succ, Check(a), 0);
 
+#endif
     public LevelId Param(NameId name) => Mk(LevelKind.Param, name.Value, 0);
 
     public LevelId MVar(int id) => Mk(LevelKind.MVar, id, 0);
@@ -768,8 +770,9 @@ public sealed partial class LevelArena
     }
 
     // Every level id is checked before its node is read. A parameter or a closed level, most of
-    // the calls, goes no deeper, so it is answered without a look at the stack: only the walk
-    // over a compound level, which does go deeper, looks. The step is counted for every node.
+    // the calls, goes no deeper, so it is answered without a look at the stack. So is the
+    // outermost compound level: only the walk that goes on from there to another one looks.
+    // The step is counted for every node.
     private LevelId InstantiateNode(LevelId l, scoped in ParamArguments by)
     {
         if (_step is not null) return InstantiateCompound(l, in by);
@@ -777,6 +780,19 @@ public sealed partial class LevelArena
         if ((node.Flags & LevelTraits.HasParam) == 0) return l;
         if (node.Kind != LevelKind.Param) return InstantiateCompound(l, in by);
         return ArgumentOf(l, node.A, in by);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private LevelId InstantiateChild(LevelId l, scoped in ParamArguments by)
+    {
+        if (_step is null)
+        {
+            ref readonly LNode node = ref CheckedNodeRef(l);
+            if ((node.Flags & LevelTraits.HasParam) == 0) return l;
+            if (node.Kind == LevelKind.Param) return ArgumentOf(l, node.A, in by);
+        }
+        RequireStack();
+        return InstantiateCompound(l, in by);
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -792,12 +808,12 @@ public sealed partial class LevelArena
     private LevelId InstantiateCompound(LevelId l, scoped in ParamArguments by)
     {
         LevelKind kind = Inspect(l, out LevelTraits flags, out int a, out int b);
-        Step();
+        _step?.Invoke();
         if ((flags & LevelTraits.HasParam) == 0) return l;
         LevelId ca = new(a);
         if (kind == LevelKind.Succ)
         {
-            LevelId next = InstantiateNode(ca, in by);
+            LevelId next = InstantiateChild(ca, in by);
             return next == ca ? l : Succ(next);
         }
         if (kind == LevelKind.Param) return ArgumentOf(l, a, in by);
@@ -808,8 +824,8 @@ public sealed partial class LevelArena
         }
 
         LevelId cb = new(b);
-        LevelId na = InstantiateNode(ca, in by);
-        LevelId nb = InstantiateNode(cb, in by);
+        LevelId na = InstantiateChild(ca, in by);
+        LevelId nb = InstantiateChild(cb, in by);
         if (na == ca && nb == cb) return l;
         return kind == LevelKind.Max ? Max(na, nb) : IMax(na, nb);
 #else

@@ -414,6 +414,8 @@ public sealed partial class TypeChecker
 
         if (dt is not null && ds is null)
         {
+            Verdict offset = CompareNatSums(tn, sn, dt);
+            if (offset != Verdict.Unknown) return offset;
             // `expensive =?= inst.1 a`: reducing the projection is nearly always the cheaper
             // way forward than unfolding the other side again and again.
             if (TryUnfoldProjApp(sn, out ExprId sNew)) sn = sNew;
@@ -421,6 +423,8 @@ public sealed partial class TypeChecker
         }
         else if (dt is null && ds is not null)
         {
+            Verdict offset = CompareNatSums(tn, sn, ds);
+            if (offset != Verdict.Unknown) return offset;
             if (TryUnfoldProjApp(tn, out ExprId tNew)) tn = tNew;
             else sn = WhnfCoreUnfoldedChain(ds, sn, null, tn);
         }
@@ -451,6 +455,9 @@ public sealed partial class TypeChecker
 
                         _argumentFailures.Add(pair);
                     }
+
+                    Verdict offset = CompareNatSums(tn, sn, dt!);
+                    if (offset != Verdict.Unknown) return offset;
                 }
 
                 tn = UnfoldAndReduce(dt!, tn);
@@ -794,6 +801,81 @@ public sealed partial class TypeChecker
             return Decided(IsDefEqCore(tp, sp));
 
         return Verdict.Unknown;
+    }
+
+    /// <summary>
+    /// Compares two sums before <c>Nat.add</c> is unfolded, taking off all the successors both
+    /// sides have at once.
+    /// </summary>
+    /// <remarks>
+    /// By the zero and successor rules of the admitted <c>Nat.add</c>, <c>x + k</c> is <c>k</c>
+    /// successors on <c>x</c>. <see cref="IsDefEqOffsetNat"/> would take them off one at a time,
+    /// each time through the whole recursion, and reach this same verdict, so it is final both
+    /// ways.
+    /// </remarks>
+    private Verdict CompareNatSums(ExprId t, ExprId s, ConstantInfo unfolded)
+    {
+        if (_nat is null || _nat.Add.IsAnonymous || unfolded.Name != _nat.Add
+            || !TryNatSum(t, out ExprId? tBase, out BigInteger tCount)
+            || !TryNatSum(s, out ExprId? sBase, out BigInteger sCount))
+            return Verdict.Unknown;
+
+        // Two numerals are arithmetic, which the caller computes on closed terms or in eager
+        // mode only, as Lean does.
+        if ((tBase is not { } t0 || TryNatValue(t0, out _)) && (sBase is not { } s0 || TryNatValue(s0, out _)))
+            return Verdict.Unknown;
+
+        BigInteger common = BigInteger.Min(tCount, sCount);
+        // With nothing in common only a sum with zero can still take a step.
+        if (common.IsZero && !(tCount.IsZero && tBase is not null) && !(sCount.IsZero && sBase is not null))
+            return Verdict.Unknown;
+        // Unfolding the sum shows a recursion in progress as it stands. A smaller sum would
+        // only meet it one successor further down.
+        if ((tCount > common && IsRecursionInProgress(sBase)) || (sCount > common && IsRecursionInProgress(tBase)))
+            return Verdict.Unknown;
+        return Decided(IsDefEqCore(NatSum(tBase, tCount - common), NatSum(sBase, sCount - common)));
+    }
+
+    /// <summary>
+    /// Whether a term is a recursor call or a projection from a record of recursive results,
+    /// which is what unfolding a recursive sum leaves.
+    /// </summary>
+    private bool IsRecursionInProgress(ExprId? e)
+    {
+        if (e is not { } term) return false;
+        ExprId head = _a.AppHead(term);
+        return _a.Kind(head) == ExprKind.Proj
+            || (_a.Kind(head) == ExprKind.Const && FindRecursor(_a.ConstName(head)) is not null);
+    }
+
+    /// <summary>
+    /// Reads a numeral, a successor, or a sum whose second operand is a numeral as a count of
+    /// successors on a base. A numeral has no base.
+    /// </summary>
+    private bool TryNatSum(ExprId e, out ExprId? baseTerm, out BigInteger count)
+    {
+        baseTerm = null;
+        if (TryNatValue(e, out count)) return true;
+        if (_a.Kind(e) != ExprKind.App) return false;
+
+        ExprId fn = _a.AppFn(e);
+        if (IsConstant(fn, _nat!.Succ))
+        {
+            baseTerm = _a.AppArg(e);
+            count = BigInteger.One;
+            return true;
+        }
+
+        if (_a.Kind(fn) != ExprKind.App || !IsConstant(_a.AppFn(fn), _nat.Add)) return false;
+        baseTerm = _a.AppArg(fn);
+        return TryNatValue(Whnf(_a.AppArg(e)), out count);
+    }
+
+    private ExprId NatSum(ExprId? baseTerm, BigInteger count)
+    {
+        if (baseTerm is not { } term) return _a.NatLit(count);
+        return count.IsZero ? term
+            : _a.App(_a.App(_a.Const(_nat!.Add, ReadOnlySpan<LevelId>.Empty), term), _a.NatLit(count));
     }
 
     // ---- projections -----------------------------------------------------
