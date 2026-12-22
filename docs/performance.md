@@ -132,8 +132,8 @@ error. The fault is reproduced only by a test that calls the evaluator
 directly. `Round31MissingRegisterTests` covers it.
 
 **Memory.** On the first sample, three runs each, peak RSS with one worker was
-388 to 391 MB after the second step and 368 to 377 MB after the third. With
-eight workers the mean was 1,235 MB and 1,217 MB, within the spread of the
+378 to 385 MiB after the second step and 363 to 377 MiB after the third. With
+eight workers the mean was 1,275 MiB and 1,243 MiB, within the spread of the
 runs.
 
 **Tried and dropped.**
