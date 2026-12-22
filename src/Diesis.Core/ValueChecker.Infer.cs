@@ -286,14 +286,118 @@ internal sealed partial class ValueChecker
             && _burnLimit == TypeChecker.NoLimit && _maxTraverseSteps == TypeChecker.NoLimit;
     }
 
+    // A judgment names the whole parameter list it was made under, but it
+    // depends on that list only through the proof that the levels written in
+    // the term are declared. Under another list, repeat that proof alone.
+    // The answer is only ever yes when each parameter written in the term is
+    // in the current list. A walk that gets too long answers no, and the
+    // caller checks the term again.
+    private readonly ExprId[] _declaredPending = new ExprId[64];
+    private const int DeclaredVisits = 512;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool LevelsDeclared(ExprId expr)
+    {
+        if (!_checkDeclaredLevels) return false;
+        ExprId[] pending = _declaredPending;
+        int count = 0;
+        for (int visits = DeclaredVisits; visits > 0; visits--)
+        {
+            ref readonly Node node = ref _a[expr];
+            if ((node.Flags & ExprTraits.HasLevelParam) != 0)
+            {
+                switch (node.Tag)
+                {
+                    case ExprKind.App:
+                        if ((uint)count >= (uint)pending.Length) return false;
+                        pending[count++] = new ExprId(node.B);
+                        expr = new ExprId(node.A);
+                        continue;
+                    case ExprKind.Lam:
+                    case ExprKind.ForallE:
+                        if ((uint)count >= (uint)pending.Length) return false;
+                        pending[count++] = new ExprId(node.A);
+                        expr = new ExprId(node.B);
+                        continue;
+                    case ExprKind.LetE:
+                        if (count + 1 >= pending.Length) return false;
+                        pending[count++] = new ExprId(node.A);
+                        pending[count++] = new ExprId(node.B);
+                        expr = new ExprId(node.C);
+                        continue;
+                    case ExprKind.Proj:
+                        expr = new ExprId(node.C);
+                        continue;
+                    case ExprKind.Sort:
+                        if (!IsLevelDeclared(new LevelId((int)node.A), ref visits, 0)) return false;
+                        break;
+                    case ExprKind.Const:
+                        ref readonly CheckedList known = ref _checkedLists[node.B & (uint)(_checkedLists.Length - 1)];
+                        if (known.List == node.B && known.Generation == _generation && known.Parameters == _currentUParamSetId) break;
+                        foreach (LevelId level in _a.LevelList((int)node.B))
+                            if (!IsLevelDeclared(level, ref visits, 0)) return false;
+                        break;
+                    default:
+                        return false;
+                }
+            }
+            if (count == 0) return true;
+            expr = pending[--count];
+        }
+        return false;
+    }
+
+    // CheckLevelDeclared as a question. Its steps count as visits too, and a
+    // level nested too deeply gets no, so neither time nor stack can grow.
+    private bool IsLevelDeclared(LevelId level, ref int visits, int depth)
+    {
+        if (depth > 16) return false;
+        while (--visits > 0)
+        {
+            LevelKind kind = _lv.Inspect(level, out LevelTraits flags, out int a, out int b);
+            if ((flags & LevelTraits.HasMVar) != 0) return false;
+            if ((flags & LevelTraits.HasParam) == 0) return true;
+            if (kind == LevelKind.Param)
+            {
+                foreach (NameId name in _currentLevelParams)
+                    if (name.Value == a) return true;
+                return false;
+            }
+            if (kind != LevelKind.Succ)
+            {
+                if (!IsLevelDeclared(new LevelId(a), ref visits, depth + 1)) return false;
+                a = b;
+            }
+            level = new LevelId(a);
+        }
+        return false;
+    }
+
+    // The judgment also holds under the current list, so record that one.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool AdoptClosure(ExprId expr, int closure)
+    {
+        if (!LevelsDeclared(expr)) return false;
+        _store.Graph[closure].Parameters = _currentUParamSetId;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool AdoptClosed(ExprId expr, in ValueStore.CheckedExprSlot known)
+    {
+        if (!LevelsDeclared(expr)) return false;
+        _store.PutCheckedExpr(expr, known.TypeVal, known.MaxConstOrder, _currentUParamSetId);
+        return true;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint RecentCheck(ExprId expr, in Node node, uint env)
     {
         ref readonly CheckOnlySlot slot = ref _checkOnly[expr.Value & (uint)(_checkOnly.Length - 1)];
         if (slot.Expr != expr.Value || slot.Epoch != _generation || slot.Order >= _visibleBelow
-            || !UParamSetIsSubset(slot.Parameters, _currentUParamSetId)
             || (slot.Env != env && (TopBindingsDiffer(in node, env, slot.Env)
-                || !SameBindings(expr, in node, env, slot.Env)))) return 0;
+                || !SameBindings(expr, in node, env, slot.Env)))
+            || !(UParamSetIsSubset(slot.Parameters, _currentUParamSetId) || LevelsDeclared(expr))) return 0;
         if (slot.Order > _subtreeMaxOrder) _subtreeMaxOrder = slot.Order;
         return slot.Type;
     }
@@ -320,11 +424,17 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint VerifyOpenAppNoDemand(ExprId expr, in Node node, uint envId)
     {
-        if (ManyCaptures(node.Flags) && CanStageCheck)
+        if (ManyCaptures(node.Flags))
         {
-            if (!_store.MayHaveCheckedOpen(expr)) return StageCheck(expr, in node, envId);
-            uint known = RecentCheck(expr, in node, envId);
-            if (known != 0) return known;
+            if (!_store.MayHaveCheckedOpen(expr))
+            {
+                if (CanStageCheck) return StageCheck(expr, in node, envId);
+            }
+            else if (_checkOnly[expr.Value & (uint)(_checkOnly.Length - 1)].Expr == expr.Value && CanStageCheck)
+            {
+                uint known = RecentCheck(expr, in node, envId);
+                if (known != 0) return known;
+            }
         }
         ref ValueStore.ExactClosure slot = ref _store.ExactClosureSlot(expr, envId);
         if (slot.Expr == expr.Value && slot.Env == envId && slot.Epoch == _store.Epoch)
@@ -346,12 +456,11 @@ internal sealed partial class ValueChecker
         int closure = DemandNode(expr, in node, envId, ValueStore.EmptySub, create: true);
         exactSlot = new ValueStore.ExactClosure { Expr = expr.Value, Env = envId, Epoch = _store.Epoch, Closure = closure };
         ref readonly ValueStore.Closure entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), closure);
-        if (entry.Expr != expr.Value) _store.MarkCheckedOpen(expr);
-        else if (entry.CheckedType == 0 && (entry.Env & ValueStore.CaptureTag) != 0 && _scratchDepth == 0
+        if (entry.Expr == expr.Value && entry.CheckedType == 0 && (entry.Env & ValueStore.CaptureTag) != 0 && _scratchDepth == 0
             && expr.Value >= (uint)_shapeLoaded.Length)
             ReuseRenamedApplication(expr, in node, closure, in entry);
         if (entry.CheckedType != 0 && entry.MaxOrder < _visibleBelow
-            && UParamSetIsSubset(entry.Parameters, _currentUParamSetId))
+            && (UParamSetIsSubset(entry.Parameters, _currentUParamSetId) || AdoptClosure(expr, closure)))
         {
             if (entry.MaxOrder > _subtreeMaxOrder) _subtreeMaxOrder = entry.MaxOrder;
             return entry.CheckedType;
@@ -406,12 +515,11 @@ internal sealed partial class ValueChecker
         int closure = DemandNode(expr, in node, envId, ValueStore.EmptySub, create: true);
         exactSlot = new ValueStore.ExactClosure { Expr = expr.Value, Env = envId, Epoch = _store.Epoch, Closure = closure };
         ref readonly ValueStore.Closure entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), closure);
-        if (entry.Expr != expr.Value) _store.MarkCheckedOpen(expr);
-        else if (entry.CheckedType == 0 && (entry.Env & ValueStore.CaptureTag) != 0 && _scratchDepth == 0
+        if (entry.Expr == expr.Value && entry.CheckedType == 0 && (entry.Env & ValueStore.CaptureTag) != 0 && _scratchDepth == 0
             && expr.Value >= (uint)_shapeLoaded.Length)
             ReuseRenamedApplication(expr, in node, closure, in entry);
         if (entry.CheckedType != 0 && entry.MaxOrder < _visibleBelow
-            && UParamSetIsSubset(entry.Parameters, _currentUParamSetId))
+            && (UParamSetIsSubset(entry.Parameters, _currentUParamSetId) || AdoptClosure(expr, closure)))
         {
             if (entry.MaxOrder > _subtreeMaxOrder) _subtreeMaxOrder = entry.MaxOrder;
             if (entry.ValuePlusOne != 0) available = entry.ValuePlusOne - 1;
@@ -419,7 +527,7 @@ internal sealed partial class ValueChecker
             return entry.CheckedType;
         }
 
-        if (_store.MayHaveCheckedOpen(expr) && CanStageCheck)
+        if (_checkOnly[expr.Value & (uint)(_checkOnly.Length - 1)].Expr == expr.Value && CanStageCheck)
         {
             uint known = RecentCheck(expr, in node, envId);
             if (known != 0)
@@ -477,9 +585,13 @@ internal sealed partial class ValueChecker
             && node.Tag == ExprKind.App && subId == ValueStore.EmptySub && _scratchDepth == 0
             && expr.Value >= (uint)_shapeLoaded.Length)
             ReuseRenamedApplication(expr, in node, closure, in entry);
-#endif
+        if (entry.CheckedType != 0 && entry.MaxOrder < _visibleBelow
+            && (UParamSetIsSubset(entry.Parameters, _currentUParamSetId)
+                || (subId == ValueStore.EmptySub && AdoptClosure(expr, closure))))
+#else
         if (entry.CheckedType != 0 && entry.MaxOrder < _visibleBelow
             && UParamSetIsSubset(entry.Parameters, _currentUParamSetId))
+#endif
         {
             if (entry.MaxOrder > _subtreeMaxOrder) _subtreeMaxOrder = entry.MaxOrder;
 #if DIESIS_V5
@@ -596,7 +708,7 @@ internal sealed partial class ValueChecker
     {
         if (_store.TryGetCheckedExpr(expr, out ValueStore.CheckedExprSlot cached)
             && cached.MaxConstOrder < _visibleBelow
-            && UParamSetIsSubset(cached.UParamSetId, _currentUParamSetId))
+            && (UParamSetIsSubset(cached.UParamSetId, _currentUParamSetId) || AdoptClosed(expr, in cached)))
         {
             if (cached.MaxConstOrder > _subtreeMaxOrder)
                 _subtreeMaxOrder = cached.MaxConstOrder;
@@ -2113,6 +2225,16 @@ internal sealed partial class ValueChecker
         uint effSub = (_a.Flags(expr) & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
         if (checkMode)
         {
+#if DIESIS_V5
+            // An open function is nearly always checked against an expected
+            // type, which leaves no judgment of its own. Fewer than one search
+            // in fifty found one, so the caller checks the function instead.
+            if (_a.Kind(expr) == ExprKind.Lam)
+            {
+                typeVal = 0;
+                return false;
+            }
+#endif
             if (TryInferCheckOpen(expr, envId, effSub, out ValueStore.InferCheckOpenSlot openHit)
                 && openHit.MaxConstOrder < _visibleBelow
                 && UParamSetIsSubset(openHit.UParamSetId, _currentUParamSetId))
@@ -2346,7 +2468,12 @@ internal sealed partial class ValueChecker
             uint effSub = (_a.Flags(term) & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
             if (_store.TryGetLamCheck(term, envId, effSub, expectedTypeVal, out ValueStore.LamCheckSlot lamHit)
                 && lamHit.MaxConstOrder < _visibleBelow
+#if DIESIS_V5
+                && (UParamSetIsSubset(lamHit.UParamSetId, _currentUParamSetId)
+                    || (subId == ValueStore.EmptySub && LevelsDeclared(term))))
+#else
                 && UParamSetIsSubset(lamHit.UParamSetId, _currentUParamSetId))
+#endif
             {
                 if (lamHit.MaxConstOrder > _subtreeMaxOrder)
                     _subtreeMaxOrder = lamHit.MaxConstOrder;
@@ -2462,7 +2589,11 @@ internal sealed partial class ValueChecker
                         hasPi = false;
                     }
 
+#if DIESIS_V5
+                    if (tn.LooseBVars == 0 && subId == ValueStore.EmptySub
+#else
                     if ((tn.LooseBVars == 0 || _store.MayHaveCheckedOpen(term))
+#endif
                         && TryLookupCachedInfer(term, envId, subId, checkMode: true, out uint cachedLamType))
                     {
                         if (cachedLamType != expectedTypeVal && !IsDefEq(cachedLamType, expectedTypeVal))
