@@ -5,6 +5,114 @@ It counts where the kernel constructs values, spends steps and traverses
 terms. It also separates comparison requests from calls past the conversion
 cache. Use a small accepted export before running full Mathlib.
 
+For an offline comparison of argument grouping strategies, see the
+[optimization study](optimization-patterns.md#price-the-next-experiment-without-rebuilding).
+It includes recorded 25k and 100k samples and a cost model for testing
+which shapes and run lengths could justify a specialized path.
+
+## Check the archive before paying for a build
+
+[code-evidence.py](../scripts/code-evidence.py) reads the DLLs saved with
+every measured trial. It names each method body, type and runtime option by
+content, so trials can be compared by the code that ran. Patch names, source
+hashes, slots and rounds do not have to match. Queries take seconds and
+start no compiler, checker or Valgrind.
+
+```sh
+python3 -B scripts/code-evidence.py index "$work/evidence.json" "$archive" --skip '*/live-round.*'
+python3 -B scripts/code-evidence.py show "$work/evidence.json" "$slot" --ref "$base"
+python3 -B scripts/code-evidence.py show "$work/evidence.json" "$winner" --add "$other" "$base"
+python3 -B scripts/code-evidence.py next "$work/evidence.json" "$winner"
+python3 -B scripts/code-evidence.py check "$work/evidence.json"
+```
+
+* `index` verifies the runner, probe, raw count and both verdicts of every
+  fresh trial. Run it again to add new archives. It keeps known paths as
+  snapshots even after their scratch is deleted. Use a new slot per build
+  and skip any directory that is still being written. If you reuse a path,
+  create a fresh index before querying that build.
+* `show` looks up a measured slot or a new `dotnet publish` folder. A match
+  in recorded IL and runtime properties flags a possible duplicate. Check
+  that the published build uses the same settings as the archived runner.
+  For changed methods, the tool estimates the cost if the same edit was
+  measured on another background.
+  `--add NEW OLD` applies the change from OLD to NEW without building it.
+  Repeat the option to stack edits. Edits that touch the same method are
+  refused, because the merged method was never measured.
+* `next` ranks unmeasured combinations with a forecast saving. It considers
+  every pair of measured trials in both directions, including parts of
+  losing bundles and removals from the starting build. A saving that turned
+  into a cost on another input is marked and ranked last.
+* `check` reports how far identical code differs between runs, first for the
+  first two runs of each program and then for all of them. It also replays
+  every forecast using only earlier measurements. Use `--exclude TEXT` on
+  any query to hide runs by path. This also recalculates the error band
+  without the hidden runs.
+
+### See which short savings hold on the long sample
+
+```sh
+python3 -B scripts/code-evidence.py transfer "$work/evidence.json" --ref "$base"
+python3 -B scripts/code-evidence.py transfer "$work/evidence.json" "$slot" "$other" --ref "$base"
+python3 -B scripts/code-evidence.py transfer "$work/evidence.json"
+```
+
+The first form lists programs that beat the reference on either sample.
+Use `--limit` to change the number displayed in each group. Programs measured on both show the two changes, the share of the
+saving that was kept and any reversal. The rest appear under **Measure
+next** with their saved runner, so a replay needs no build. The last form
+shows the past record only.
+
+The record pairs each program with the closest earlier one measured on both
+samples and turns the pair so the short sample shows a saving. For a given
+size it reports how many of the 20 most similar past savings held. These
+are counts from related experiments and cannot give a probability. Use
+`--inputs SHORT LONG` with input digest prefixes for another pair of samples.
+
+### Compare a combination with its parts
+
+```sh
+python3 -B scripts/code-evidence.py interact "$work/evidence.json" "$both" --ref "$base" --part "$a" --part "$b"
+python3 -B scripts/code-evidence.py interact "$work/evidence.json" "$both" --ref "$winner" --part "$a" "$base" --part "$b" "$base"
+```
+
+This adds the measured change of each part and compares the sum with the
+real combination on every sample. Use `--part NEW OLD` for a part measured
+against another build. The difference then includes how each part reacts to
+the new background, which the report states. Without `--part` the tool
+looks for measured builds on the reference whose exact code is contained in
+the combination.
+
+* The report names methods changed by several parts, methods that differ
+  from their part, edits the combination left out and code in no part. In any
+  of these cases, it prints a **Remainder** because the parts do not
+  describe independent edits. Repeated copies of the same part are refused.
+* An unmeasured part leaves the sum unknown. Missing runs are listed as a
+  replay of a saved runner or a new build.
+* `[2/11]` means that 2 of 11 programs with repeated runs varied by at least
+  that percentage between their own runs. This uses every reading. On 100k,
+  one program jumped by 0.69% with identical code and fuel. A difference
+  combines several runs, so it has more chances to include such a jump.
+  Repeat the saved runners listed under **Repeat first** before building.
+
+`index --copies` also accepts runs marked `reused` if the original is not
+indexed. It verifies the copy, records where it came from and never uses its
+date in the forecast replay. `--exclude` matches the original path too.
+
+Indexes made before this version count nullability annotations as code.
+Adding one member can change them on a whole type. Old indexes still work
+with their original rule. Build a fresh index to ignore the annotations.
+
+A forecast assumes that an edit saves the same percentage on both
+backgrounds. The band is the 90th percentile of absolute forecast error
+divided by the measured **total** instructions. Even a small error can
+reverse the ranking of close candidates. The tool withholds the band below
+20 past forecasts and for stacked edits, where interactions can dominate.
+Measure promising combinations and check correctness before accepting them.
+Disjoint edits can still fail to compile or change behavior. The IL comparison
+does not cover every metadata or static data change, JIT layout, CPU features
+or environment variables outside the recorded settings.
+
 ## Start once
 
 Use Linux, Python 3.12 or later and the repository's .NET SDK. Set
@@ -430,6 +538,38 @@ Each candidate must accept twice with those declaration counts and
 consistent fuel. On a new sample the candidate's first pass supplies
 its fuel reference. Replaying does not produce a new diagnostic trace.
 Use `trace-batch.py run` for detailed event counts on the new sample.
+
+### Measure memory and speed in the same run
+
+A warm instruction count cannot show the cost of faulting discarded pages
+back into memory. On Linux, use [resource-replay.py](../scripts/resource-replay.py)
+with GNU time and two measured directories from the same session. The first
+is the reference. The directories can belong to different batches.
+
+```sh
+python3 -B scripts/resource-replay.py "$session" "$work/a/measure/002" \
+  "$work/b/measure/003" "$work/resources" --pairs 4
+```
+
+This restores the verified DLLs without a build, launches each CLI in a
+fresh process, and checks the verdict, worker count and declaration totals.
+To use a larger export, supply `--input FILE --sha256 HASH --counts CHECKED
+ASSUMED FAILED BUDGET` using the pinned export digest and trusted reference
+counts. The input file must stay unchanged throughout the run.
+
+By default the builds run sequentially and swap order each pair. Use
+`--together` to sample both under the same host load when memory and cores
+permit. Concurrent builds compete for resources. Report the mode and avoid
+comparing their absolute timings with sequential trials. Repeat `--cpus LIST`
+to rotate between CPU sets. Both builds get the same set within a pair and
+swap launch order on the next visit to that set.
+
+`comparison.json` reports the median percentage change **within pairs**
+for peak RSS, CPU, elapsed time, user and system time, and page faults.
+Negative means lower. If any reference value is zero, use the paired
+absolute change for that metric. Inspect `pairs.jsonl` for spread and
+`plan.json` for runner identities before attributing a small difference.
+These local runs do not predict Arena rank.
 
 ### Check whether a warm gain survives a cold start
 
