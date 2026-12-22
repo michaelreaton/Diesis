@@ -144,8 +144,8 @@ runs.
 * Two more places in the plan interpreter that could make copied functions at
   once saved nothing. With copies made at once, the table that remembers them
   saves nothing measurable either.
-* Longer runs over constants inside the reader's inner loop cost more in
-  register spills than they saved.
+* Reading constants inside the reader's loop over applications cost more in
+  register spills than it saved. They are read between two runs of it.
 
 ## Diesis 1.3.0
 
