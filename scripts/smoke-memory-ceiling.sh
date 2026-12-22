@@ -4,7 +4,9 @@
 #
 # Needs a Release build first:
 #   dotnet build Diesis.slnx -c Release
-#   bash scripts/smoke-memory-ceiling.sh
+#   bash scripts/smoke-memory-ceiling.sh [CLI [LeanVersion]]
+#
+# An empty CLI means the one that a build with -p:LeanVersion=LeanVersion leaves in this checkout.
 #
 # Runs the same cases on Linux, macOS and Windows (Git Bash); CI runs it on each.
 #
@@ -14,8 +16,11 @@ set -uo pipefail
 set +e
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cli="${1:-$repo/src/Diesis.Cli/bin/Release/net11.0/diesis.dll}"
-fixture="$repo/tests/fixtures/profiles/${2:-4.36.0}.json"
+version="${2:-4.36.0}"
+built="$repo/artifacts/lean-$version/bin/Diesis.Cli/release/diesis.dll"
+if [[ "$version" == 4.36.0 ]]; then built="$repo/src/Diesis.Cli/bin/Release/net11.0/diesis.dll"; fi
+cli="${1:-$built}"
+fixture="$repo/tests/fixtures/profiles/$version.json"
 
 [[ -f "$cli" ]] || { echo "no CLI at $cli; build Release first" >&2; exit 1; }
 
