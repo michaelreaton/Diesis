@@ -1394,9 +1394,12 @@ internal sealed partial class ValueChecker
                 if ((long)code.Operands > 0)
                     res = RunApplication(code, ValueStore.EmptyEnv, subId, revEnv, reverse: true);
 #if DIESIS_V5
-                else if (code.Operands > RevPlanTag && code.Operands < RevPlanSeen1)
+                // A plan that lacks a register returns the term to this
+                // method. Read such a term by its parts, which ends in the
+                // error for the missing variable instead of a loop.
+                else if (node.LooseBVars <= rLen && code.Operands > RevPlanTag && code.Operands < RevPlanSeen1)
                     res = ExecTelePlan(_telePlans[(uint)code.Operands], expr, revEnv, subId, revEpoch);
-                else if ((code.Operands == 0 || (code.Operands >= RevPlanSeen1 && code.Operands < RevPlanUncompilable))
+                else if (node.LooseBVars <= rLen && (code.Operands == 0 || (code.Operands >= RevPlanSeen1 && code.Operands < RevPlanUncompilable))
                     && TryCompileRevAppPlan(expr, code.Operands) is uint revPlanId && revPlanId != 0)
                     res = ExecTelePlan(_telePlans[revPlanId], expr, revEnv, subId, revEpoch);
                 else if (_a.Kind(code.Head) == ExprKind.Const)
