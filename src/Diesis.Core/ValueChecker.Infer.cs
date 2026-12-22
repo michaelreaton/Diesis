@@ -1314,9 +1314,13 @@ internal sealed partial class ValueChecker
                     i = PrefixLength(group, teleStart, groupLen, revEnv, envId, piSub, demanded);
                     if (i == groupLen) group = -1;
                 }
+                // Checking an argument may compile telescopes and move this table.
+                // The old array keeps every binder of this one. At worst it lacks
+                // a domain compiled since, and the uncompiled form is as good.
+                ref TelescopeBinder binders = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleBinders), teleStart);
                 while (i < steps)
                 {
-                    TelescopeBinder binder = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleBinders), teleStart + i);
+                    TelescopeBinder binder = Unsafe.Add(ref binders, i);
                     // A demanded neutral spine includes even the arguments that
                     // disappear from its type. Compute them during verification.
                     bool needsValue = demanded || binder.NeedsValue;
