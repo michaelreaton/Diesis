@@ -64,9 +64,13 @@ publishes nothing and uses no secret.
 
 | When | Jobs |
 |---|---|
-| Pull request | **Check (Linux)**, the one required check |
-| Push to `main` | Check (Linux), then Check (Windows) and Check (macOS) once it passes |
-| Manual run (*Actions → CI → Run workflow*, on any branch) | Check (Linux), plus Windows and macOS unless `platforms` is `linux` |
+| Pull request | The Linux jobs, and **Check (Linux)**, the one required check, which passes only if all of them did |
+| Push to `main` | The same, plus the Windows and macOS jobs |
+| Manual run (*Actions → CI → Run workflow*, on any branch) | The same, with Windows and macOS unless `platforms` is `linux` |
+
+On each system every Lean profile has its own job, and one more job exchanges the manifests between
+the profiles. Linux has another job for the suppression and workflow checks and the packages. They all
+start together, so a failure on Linux does not stop Windows and macOS.
 
 Windows and macOS do not run on pull requests, because their runners cost more and start later; a
 problem on one of them is found after the merge instead. If your change depends on the system
@@ -78,18 +82,18 @@ A change that touches only documentation (`docs/`, any `*.md`, `LICENSE`; the li
 (Linux), so the required check reports, but skips the build. Anything else runs everything. A newer
 push to the same pull request or branch cancels the run it replaces.
 
-Each job runs these commands, which you can run yourself from the repository root on any system
+Together the jobs run these commands, which you can run yourself from the repository root on any system
 with the .NET SDK from `global.json`, PowerShell 7 (`pwsh`) and bash (Git Bash on Windows):
 
 ```bash
-python3 .github/scripts/check-workflow-concurrency.py      # Linux job only
-pwsh ./scripts/check-no-suppressions.ps1                     # Linux job only
+python3 .github/scripts/check-workflow-concurrency.py      # Linux only
+pwsh ./scripts/check-no-suppressions.ps1                     # Linux only
 dotnet restore Diesis.slnx -warnaserror
 dotnet build Diesis.slnx -c Release --no-restore -warnaserror
-dotnet test tests/Diesis.Tests/Diesis.Tests.csproj -c Release --no-build
+bash scripts/run-tests.sh                                    # the whole suite, in three processes
 bash scripts/smoke-memory-ceiling.sh
 bash scripts/check-lean-profiles.sh                          # after the default build
-bash scripts/pack-nuget.sh local-feed                       # Linux job only, fresh directory
+bash scripts/pack-nuget.sh local-feed                       # Linux only, fresh directory
 ```
 
 `-warnaserror` turns MSBuild's own warnings into errors as well, which `TreatWarningsAsErrors`
@@ -98,8 +102,12 @@ ceiling, with a ceiling below what the process already uses (it must refuse, exi
 generous one (it must accept and report the ceiling). It then checks the two statuses that are
 not verdicts and need no fixture: a usage error (64) and a missing input file (66).
 
-Each job also builds and tests both 4.37 patches and runs the CLI smoke test on each.
-It checks that each build refuses the other builds’ manifests. Keep optimizations in the shared
+`run-tests.sh` fails unless every test the suite lists ran and passed. A plain `dotnet test` runs
+the same tests in one process.
+
+`check-lean-profiles.sh` builds and tests the other Lean profiles, runs the CLI smoke test on each
+and checks that each build refuses the other builds’ manifests. CI gives each profile its own job
+and runs only the `manifests` part of the script in another. Keep optimizations in the shared
 kernel. See [Lean versions and releases](docs/lean-versions.md) for the upstream checks,
 profile boundaries and local packaging procedure.
 

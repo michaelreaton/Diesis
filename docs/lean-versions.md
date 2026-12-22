@@ -70,7 +70,10 @@ declarations is relaxed. The [patch comparison](https://github.com/leanprover/le
 has identical `src/kernel` and `LeanExport` sources. Keep the patch pins distinct.
 
 1. Run the [CI commands](../CONTRIBUTING.md#continuous-integration), including
-   `bash scripts/check-lean-profiles.sh` after the default build. CI uses the
+   `bash scripts/check-lean-profiles.sh` after the default build. CI splits that
+   script into jobs that run at the same time. Each profile is built and tested in
+   its own job with `scripts/run-tests.sh`, and `check-lean-profiles.sh manifests`
+   exchanges the manifests in another. CI uses the
    [small replay fixtures](../tests/fixtures/profiles/README.md) and needs no Lean
    installation. Before release regenerate them with each pinned toolchain and
    compare verdicts with `leanchecker --from-export`. The partial constructor
