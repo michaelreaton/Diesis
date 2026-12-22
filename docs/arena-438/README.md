@@ -5,7 +5,7 @@
 Include a top-level `version` string in Arena's `checkers/diesis.yaml`.
 Use the Diesis package version for the submitted source. Lean versions,
 the V5 kernel name and the .NET SDK version identify different things.
-For Diesis 1.3.0, use `version: "1.3.0"`.
+For Diesis 1.3.1, use `version: "1.3.1"`.
 
 Use the Arena Python environment with PyYAML. Set `LKA` to its checkout,
 `REV` to the reviewed Diesis commit and `VERSION` to the intended Diesis

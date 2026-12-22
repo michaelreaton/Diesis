@@ -1,6 +1,6 @@
 # Speed, against Lean's own kernel
 
-## Changes after 1.3.0 (not released)
+## Diesis 1.3.1
 
 These changes were made in three steps. Every change was measured alone, then
 all of them together, against the 1.3.0 source, with the
@@ -8,11 +8,11 @@ all of them together, against the 1.3.0 source, with the
 
 | Lean 4.38.0-rc1 Mathlib sample | Diesis 1.3.0 | First step | Second step | Third step | Reduction |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| First 25,000 declarations | 4,118,636,288 | 4,028,041,577 | 3,730,475,069 | 3,514,881,433 | 14.66% |
-| First 100,000 declarations | 23,062,321,479 | 22,620,256,477 | 20,596,674,609 | 19,479,798,891 | 15.53% |
+| First 25,000 declarations | 4,118,636,288 | 4,028,041,577 | 3,730,475,069 | 3,510,371,145 | 14.77% |
+| First 100,000 declarations | 23,062,321,479 | 22,620,256,477 | 20,596,674,609 | 19,441,487,912 | 15.70% |
 
-The 100,000-declaration sample projects to 30.92 billion fewer instructions
-on full Mathlib, 10.70% of the total for 1.3.0. The combined build accepted
+The 100,000-declaration sample projects to 31.25 billion fewer instructions
+on full Mathlib, 10.81% of the total projected for 1.3.0. The combined build accepted
 full Mathlib and gave the expected verdict on all 488 local Arena inputs,
 but its instructions on full Mathlib were not counted.
 
@@ -89,7 +89,8 @@ workers the mean was 1,295 MB and 1,270 MB.
   31%.
 * Walking two closures without comparing captured values first saved much
   less, and an early version was wrong for terms that read variable 30
-  together with a later one. The final walk gives up on such terms.
+  together with a later one. The version kept here gave up on such terms,
+  and the third step removed it.
 * A prefix table four times as large saved 0.05%, within the noise of code
   placement.
 
@@ -105,12 +106,16 @@ Each row was measured alone at 100,000 declarations, against the second step.
 | Find the digits of an application line with one comparison and a table of layouts | 0.58% |
 | Read one field of a record without building the record | 0.44% |
 | Make a copied function from its representative at once | 0.35% |
-| End eta after a failed comparison of one constructor's arguments | 0.27% |
+| End eta after a failed comparison of one constructor's arguments, and drop the comparison of captured values | 0.46% |
 | Compare outside questions as terms first, and lift each field type once for two uses | 0.19% |
 
-Together they save 5.42% of what the second step used. That includes making
+Together they save 5.61% of what the second step used. That includes making
 copied functions at once in compiled plans too, which raises that row to
 0.61% when measured without the other changes.
+
+The second step compared captured values before opening two closures. Once
+equal functions share one value, that comparison finds too little to pay for
+itself. Without it the tests still cover the same pairs and near misses.
 
 The probed table explains why a larger pool of shapes had been slower. The
 table lost shapes that the memo still held, so later copies got another
@@ -151,8 +156,13 @@ runs.
 
 We measured the kernel and reader together, then measured the additional
 cost of giving unused pages back to Linux. These are local development
-measurements. The [published 1.2.0 run](../README.md#published-mathlib-results)
+measurements. The [published 1.2.0 run](https://github.com/leanprover/lean-kernel-arena/actions/runs/50823290959/job/156852322652)
 uses hardware counters for the entire process on the Arena runner.
+
+**On the Arena.** The [22 December run](https://github.com/leanprover/lean-kernel-arena/actions/runs/51025522401/job/157537238114)
+counted 279,481,675,680 instructions on full Mathlib, 13.74% fewer than
+1.2.0. The projection from the first 100,000 declarations was 289.02 billion,
+3.4% too high.
 
 | Lean 4.38.0-rc1 Mathlib sample | Diesis 1.2.0 | Combined kernel and reader | Reduction |
 | --- | ---: | ---: | ---: |
