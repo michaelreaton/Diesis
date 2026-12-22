@@ -397,6 +397,10 @@ public sealed class ExprArena
         _internMask = parent._internMask;
         _internCount = parent._internCount;
         _internOrigin = parent._internOrigin;
+#if DIESIS_V5
+        _firstConstants = parent._firstConstants;
+        _firstConstantsKnown = parent._firstConstantsKnown;
+#endif
         _scratchFrom = _forkBase;
 
         _baseBinderNames = parent._binderNames;
@@ -645,6 +649,7 @@ public sealed class ExprArena
 #if DIESIS_V5
             if (_bulkLevels is not null)
                 levelSideTableBytes += (long)_bulkLevels.Length * Unsafe.SizeOf<BulkLevelEntry>();
+            levelSideTableBytes += (long)_firstConstants.Length * UIntBytes;
 #endif
             long literalSideTableBytes = checked(
                 (long)_literals.Capacity * Unsafe.SizeOf<LiteralValue>()
@@ -936,6 +941,63 @@ public sealed class ExprArena
 
     public bool IsBulkLoading => _bulkLoading;
 
+#if DIESIS_V5
+    // For each name, one more than the id of the first loaded constant that has it, or zero.
+    // Written wherever a constant is added during a bulk load, and by nothing else. A rollback
+    // that can take back a loaded term drops the table, after which nothing is claimed.
+    private uint[] _firstConstants = [];
+    private bool _firstConstantsKnown;
+
+    /// <summary>
+    /// An id such that no term below it mentions the constant. Zero when nothing is known.
+    /// </summary>
+    /// <remarks>
+    /// A loaded term is newer than its subterms, so one that mentions the constant is no older
+    /// than the first node that is the constant. Terms made after the load are not covered.
+    /// </remarks>
+    internal uint MentionFloor(NameId name)
+    {
+        if (!_firstConstantsKnown || _bulkLoading) return 0;
+        uint[] first = _firstConstants;
+        uint raw = (uint)name.Value;
+        uint found = raw < (uint)first.Length ? first[raw] : 0;
+        return found == 0 ? _internOrigin : Math.Min(found - 1, _internOrigin);
+    }
+
+    /// <summary>Notes a constant added while loading. Each caller names the id it writes.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void NoteBulkConstant(uint name, uint id)
+    {
+        uint[] first = _firstConstants;
+        if (name < (uint)first.Length)
+        {
+            ref uint slot = ref first[name];
+            if (slot == 0) slot = id + 1;
+        }
+        else NoteBulkConstantSlow(name, id);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void NoteBulkConstantSlow(uint name, uint id)
+    {
+        if (!_firstConstantsKnown) return;
+        int length = (int)Math.Min(Math.Max(1024L, 2L * name), Array.MaxLength);
+        // A name past the largest array cannot be noted, so nothing may be claimed.
+        if (name >= (uint)length) _firstConstantsKnown = false;
+        else
+        {
+            Array.Resize(ref _firstConstants, length);
+            _firstConstants[name] = id + 1;
+        }
+    }
+
+    private void ForgetFirstConstants()
+    {
+        _firstConstants = [];
+        _firstConstantsKnown = false;
+    }
+#endif
+
     /// <summary>
     /// Enters non-interning bulk load mode on a fresh empty arena. Every term added until
     /// <see cref="EndBulkLoad"/> is appended directly without probing or populating the main
@@ -950,6 +1012,9 @@ public sealed class ExprArena
             throw new InvalidOperationException("Bulk load can only begin on an empty, unmarked arena.");
 #if DIESIS_V5
         _bulkLevels = new BulkLevelEntry[2048];
+        // A budget counts what the arena takes, so under one the table is not kept.
+        _firstConstants = [];
+        _firstConstantsKnown = _resourceBudget is null;
 #endif
         _bulkLoading = true;
     }
@@ -965,6 +1030,10 @@ public sealed class ExprArena
         BeginBulkLoad();
         if (_resourceBudget is not null || _blockShift != 18 || expectedNodes < _blockSize)
             return;
+
+        // An export has about one name for every seventeen terms. Where that is too few, the
+        // table grows.
+        _firstConstants = new uint[(int)Math.Min(expectedNodes / 16, 1 << 24)];
 
         int maxBlocks = Array.MaxLength >> 18;
         int preBlocks = (int)Math.Min(expectedNodes >> 18, maxBlocks);
@@ -1560,6 +1629,9 @@ public sealed class ExprArena
             flags |= LevelTraitsOf(levels[i]);
 #endif
         var id = new ExprId((uint)_count);
+#if DIESIS_V5
+        NoteBulkConstant((uint)name.Value, id.Value);
+#endif
         AppendBulk(new Node(ExprKind.Const, BinderInfo.Default, flags, 0, (uint)name.Value, listId, 0), 0u);
         return id;
     }
@@ -1894,6 +1966,93 @@ public sealed class ExprArena
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong PairKey(ExprId x, ExprId y) => ((ulong)x.Value << 32) | y.Value;
 
+    // ---- making a term beside one that may already be it ----
+    //
+    // Each method below makes exactly the term its arguments describe. `like` is only a place to
+    // look first: when that node has this kind, this annotation and these very children, it is
+    // the term, and its id is the answer. Otherwise the term is made as always. So `like` can
+    // choose which of two ids of one term is given, and never which term. Names are hints, as
+    // they are for the intern table. Any live id will do for `like`, whatever it holds.
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ExprId AppLike(ExprId like, ExprId fn, ExprId arg)
+    {
+        ref readonly Node n = ref this[like];
+        return n.Tag == ExprKind.App && n.A == fn.Value && n.B == arg.Value ? like : App(fn, arg);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ExprId BinderLike(ExprId like, ExprKind kind, NameId name, ExprId domain, ExprId body, BinderInfo binder)
+    {
+        ref readonly Node n = ref this[like];
+        if (n.Tag == kind && n.Binder == binder && n.A == domain.Value && n.B == body.Value) return like;
+        return kind == ExprKind.Lam ? Lam(name, domain, body, binder) : Forall(name, domain, body, binder);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ExprId BVarLike(ExprId like, uint index)
+    {
+        ref readonly Node n = ref this[like];
+        return n.Tag == ExprKind.BVar && n.A == index ? like : BVar(index);
+    }
+
+    /// <summary><paramref name="leaf"/>, or <paramref name="like"/> when it is the same leaf.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ExprId LeafLike(ExprId like, ExprId leaf) => SameLeaf(leaf, like) ? like : leaf;
+
+    // The parts of `like`, for making the parts of a term beside them. A node of another kind
+    // has no such part and is given itself: it then matches nothing it should not.
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ExprId FnOfLike(ExprId like)
+    {
+        ref readonly Node n = ref this[like];
+        return n.Tag == ExprKind.App ? new ExprId(n.A) : like;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ExprId ArgOfLike(ExprId like)
+    {
+        ref readonly Node n = ref this[like];
+        return n.Tag == ExprKind.App ? new ExprId(n.B) : like;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ExprId DomainOfLike(ExprId like)
+    {
+        ref readonly Node n = ref this[like];
+        return n.Tag is ExprKind.Lam or ExprKind.ForallE ? new ExprId(n.A) : like;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ExprId BodyOfLike(ExprId like)
+    {
+        ref readonly Node n = ref this[like];
+        return n.Tag is ExprKind.Lam or ExprKind.ForallE ? new ExprId(n.B) : like;
+    }
+
+    /// <summary>
+    /// <paramref name="fn"/> applied to <paramref name="count"/> consecutive variables, the last
+    /// of which is <paramref name="last"/> and each one before it one higher.
+    /// </summary>
+    internal ExprId AppVarsLike(ExprId like, ExprId fn, int count, uint last)
+    {
+        ExprId at = like;
+        int k = 0;
+        for (; k < count; k++)
+        {
+            ref readonly Node n = ref this[at];
+            if (n.Tag != ExprKind.App) break;
+            ref readonly Node arg = ref this[new ExprId(n.B)];
+            if (arg.Tag != ExprKind.BVar || arg.A != last + (uint)k) break;
+            at = new ExprId(n.A);
+        }
+        if (k == count && at == fn) return like;
+
+        for (k = count - 1; k >= 0; k--) fn = App(fn, BVar(last + (uint)k));
+        return fn;
+    }
+
     // Open addressing over a power-of-two table. Returns false when the
     // pair was already present under this stamp.
     private static bool RememberPair(ref ulong[] pairs, ref uint[] stamps, uint stamp, ref int remembered, ulong pair)
@@ -1942,6 +2101,9 @@ public sealed class ExprArena
         {
             created = true;
             RequireWritable();
+#if DIESIS_V5
+            if (tag == ExprKind.Const) NoteBulkConstant(a, (uint)_count);
+#endif
             return AppendNew(tag, binder, a, b, c);
         }
 
@@ -3013,6 +3175,8 @@ public sealed class ExprArena
 #if DIESIS_V5
         if (_bulkLevels is not null && mark.LevelLists < LevelListCount)
             Array.Clear(_bulkLevels);
+        // A loaded term may go, and another take its id with a constant that was first seen later.
+        if (_bulkLoading || (uint)mark.Nodes < _internOrigin) ForgetFirstConstants();
 #endif
         if (mark.Nodes < _loaded.Length) RestoreLoadedBlocks(mark.Nodes);
 

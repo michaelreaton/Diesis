@@ -331,6 +331,17 @@ internal sealed partial class ValueChecker
         }
 
 #if DIESIS_V5
+        // Two chains of projections often read one value along different paths.
+        // Follow both to what they read before comparing the structures between.
+        // When that fails, the ordinary path below still tries every rule.
+        bool follow = _followDepth < FollowLimit;
+        if (follow && (StartsChain(t, ref leftInfo) | StartsChain(s, ref rightInfo)))
+        {
+            Verdict met = CompareChainEnds(t, s, leftInfo, rightInfo);
+            if (met == Verdict.Equal) return true;
+            follow = met == Verdict.Unknown;
+        }
+
         uint tn, sn;
         ConstantInfo? dt, ds;
         if (knownSameDelta is not null)
@@ -377,7 +388,7 @@ internal sealed partial class ValueChecker
             }
         }
 
-        Verdict lazy = LazyDeltaReduction(ref tn, ref sn, dt, ds);
+        Verdict lazy = LazyDeltaReduction(ref tn, ref sn, dt, ds, follow);
 #else
         uint tn = WhnfCore(t, cheapProj: true);
         uint sn = WhnfCore(s, cheapProj: true);
@@ -1194,6 +1205,137 @@ internal sealed partial class ValueChecker
         return Decided(IsDefEq(tType, sType));
     }
 
+    // ---- projection chains -----------------------------------------------
+
+#if DIESIS_V5
+    // Whether the value is a projection, or a call of a definition that only
+    // projects. Most values are answered here. The declaration found is kept.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool StartsChain(uint val, ref ConstantInfo? info)
+    {
+        ref ValNode nodesBase = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
+        ref readonly ValNode n = ref Unsafe.Add(ref nodesBase, (nuint)val);
+        if (n.Kind == ValKind.NeuProj) return true;
+        if (n.Kind != ValKind.NeuApp) return false;
+        ref readonly ValNode head = ref Unsafe.Add(ref nodesBase, (nuint)n.A);
+        if (head.Kind != ValKind.NeuConst) return head.Kind == ValKind.NeuProj;
+        info ??= FindConstant(new NameId((int)head.A));
+        return info is not null && info.IsDeltaCandidate && OnlyProjects(val, info);
+    }
+
+    // Whether the value is a call of a definition that projects one argument.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool OnlyProjects(uint val, ConstantInfo info)
+    {
+        ref readonly ValNode n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Nodes), (nuint)val);
+        if (n.Kind != ValKind.NeuApp) return false;
+        int arity = ProjectionFor(info.Value!.Value, (int)n.C).Arity;
+        return arity != 0 && (uint)arity <= n.C;
+    }
+
+    // Following nests a comparison where the ordinary path loops. Past this
+    // depth only the ordinary path runs, so the extra stack stays constant.
+    private const int FollowLimit = 32;
+    private int _followDepth;
+
+    // Equal if both chains end at equal values, Different if the ends do not
+    // show it, and Unknown if there was nothing to follow. Reading a record can
+    // cost more than the ordinary path needs, so this shares the step allowance
+    // of an early argument check and gives up when that runs out.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private Verdict CompareChainEnds(uint t, uint s, ConstantInfo? leftInfo, ConstantInfo? rightInfo)
+    {
+        if (_earlyDeadline != long.MaxValue) return CompareChainEndsCore(t, s, leftInfo, rightInfo);
+
+        long left = _owner.EarlyArgumentSteps - _earlyStepsSpent;
+        if (left <= 0) return Verdict.Different;
+        long startFuel = _fuelBurned;
+        _earlyDeadline = startFuel > long.MaxValue - left ? long.MaxValue - 1 : startFuel + left;
+        bool savedAbsent = _absentRead;
+        Verdict met;
+        try
+        {
+            met = CompareChainEndsCore(t, s, leftInfo, rightInfo);
+        }
+        catch (EarlyAbandoned)
+        {
+            if (savedAbsent) _absentRead = true;
+            met = Verdict.Different;
+        }
+        finally
+        {
+            _earlyDeadline = long.MaxValue;
+        }
+        if (met != Verdict.Equal) _earlyStepsSpent += _fuelBurned - startFuel;
+        return met;
+    }
+
+    private Verdict CompareChainEndsCore(uint t, uint s, ConstantInfo? leftInfo, ConstantInfo? rightInfo)
+    {
+        uint a = FollowProjections(t, leftInfo), b = FollowProjections(s, rightInfo);
+        if (a == b) return Verdict.Equal;
+        if (a == t && b == s) return Verdict.Unknown;
+        _followDepth++;
+        try
+        {
+            return IsDefEq(a, b) ? Verdict.Equal : Verdict.Different;
+        }
+        finally
+        {
+            _followDepth--;
+        }
+    }
+
+    // The value after every leading projection has been read, whether it is
+    // written as one or as a call of a definition that only projects. No other
+    // definition at the head is unfolded.
+    private uint FollowProjections(uint val, ConstantInfo? info)
+    {
+        uint first = val;
+        while (true)
+        {
+            ref ValNode nodesBase = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
+            ref readonly ValNode n = ref Unsafe.Add(ref nodesBase, (nuint)val);
+            if (n.Kind != ValKind.NeuApp && n.Kind != ValKind.NeuProj) break;
+            ref readonly ValNode head = ref Unsafe.Add(ref nodesBase, (nuint)n.A);
+            if (n.Kind == ValKind.NeuProj || head.Kind == ValKind.NeuProj)
+            {
+                uint read = WhnfCore(val, cheapProj: false);
+                if (read == val) break;
+                val = read;
+                info = null;
+                continue;
+            }
+            if (head.Kind != ValKind.NeuConst) break;
+            info ??= FindConstant(new NameId((int)head.A));
+            if (info is null || !info.IsDeltaCandidate || _store.LevelListLen[head.B] != info.LevelParams.Length) break;
+            int start = (int)n.B, rest = (int)n.C;
+            ProjectionCode code = ProjectionFor(info.Value!.Value, rest);
+            if (code.Arity == 0 || code.Arity > rest) break;
+            info = null;
+            uint known = n.Memo.DeltaOrDomain;
+            if (known >= 2)
+            {
+                val = known - 2;
+                continue;
+            }
+            Burn();
+            uint source = _store.SpinePool[start + code.Source];
+            start += code.Arity;
+            rest -= code.Arity;
+            if (!ReadField(source, code.Structure, code.Field, out uint field))
+                field = _store.MkProj(code.Structure, code.Field, source);
+            val = rest == 0 ? field : ApplySpineFromPool(field, start, rest);
+        }
+        // Every reader of this memo may continue from any later reduct. Only the
+        // unfolding loop needs the single step, and it takes that step afresh.
+        if (val != first && !_absentRead && _store.Nodes[first].Kind == ValKind.NeuApp
+            && _store.Nodes[_store.Nodes[first].A].Kind == ValKind.NeuConst)
+            _store.Nodes[first].Memo.DeltaOrDomain = val + 2;
+        return val;
+    }
+#endif
+
     // ---- lazy delta reduction --------------------------------------------
 
 #if DIESIS_V5
@@ -1202,7 +1344,7 @@ internal sealed partial class ValueChecker
         => n.Kind is ValKind.LitNatSmall or ValKind.LitRef or ValKind.NeuConst
             || (n.Kind == ValKind.NeuApp && n.C == 1);
 
-    private Verdict LazyDeltaReduction(ref uint tn, ref uint sn, ConstantInfo? dt, ConstantInfo? ds)
+    private Verdict LazyDeltaReduction(ref uint tn, ref uint sn, ConstantInfo? dt, ConstantInfo? ds, bool follow)
     {
         bool tNatChecked = false;
         bool sNatChecked = false;
@@ -1282,16 +1424,21 @@ internal sealed partial class ValueChecker
                     return Decided(CompareRigidSpines(tn, sn, rigid, firstDiff, in miss));
             }
 
+            bool chain = false;
             if (tn != prevT)
             {
                 dt = next.Refresh ? DeltaTarget(tn) : next.Left;
                 tNatChecked = false;
+                chain = follow && dt is not null && OnlyProjects(tn, dt);
             }
             if (sn != prevS)
             {
                 ds = next.Refresh ? DeltaTarget(sn) : next.Right;
                 sNatChecked = false;
+                chain |= follow && ds is not null && OnlyProjects(sn, ds);
             }
+            // A fresh comparison follows the chain that has come up.
+            if (chain) return Decided(IsDefEq(tn, sn));
         }
     }
 
@@ -1474,7 +1621,16 @@ internal sealed partial class ValueChecker
         // separate from its weak head result in the memo table.
         uint cached = _store.Nodes[val].Memo.DeltaOrDomain;
         if (cached == 1) { nextDelta = null; return val; }
-        uint next = cached != 0 ? cached - 2 : UnfoldDeltaMiss(val, target, allowMultiAbbrev);
+        uint next;
+        if (cached == 0) next = UnfoldDeltaMiss(val, target, allowMultiAbbrev);
+        else if (!OnlyProjects(val, target)) next = cached - 2;
+        else
+        {
+            // The memo can hold the end of a chain. The values between can
+            // still decide the comparison, so take the single step again.
+            next = UnfoldDeltaMiss(val, target, allowMultiAbbrev);
+            if (!_absentRead) _store.Nodes[val].Memo.DeltaOrDomain = cached;
+        }
         // An unfold can meet the opposite value directly, which ends the comparison.
         if (next == other) { nextDelta = null; return next; }
         return WhnfCoreCheapAndDelta(next, out nextDelta);

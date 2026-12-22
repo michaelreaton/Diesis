@@ -555,7 +555,7 @@ internal sealed partial class ValueStore
     internal void CheckClosure(int id, uint type, int order, uint parameters)
     {
         ref Closure n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Graph), id);
-        Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_checkedOpenBits), (nint)((n.Expr >> 6) & (uint)InferCheckOpenSupMask)) |= 1UL << (int)n.Expr;
+        MarkCheckedOpen(new ExprId(n.Expr));
         if (n.CheckedType == 0) _inferCheckOpenExactCount++;
         n.CheckedType = type;
         n.MaxOrder = order;
@@ -1059,6 +1059,8 @@ internal sealed partial class ValueChecker
         if (ReferenceEquals(_a.LoadedNodes, _shapeLoaded)) return;
         _shapeLoaded = _a.LoadedNodes;
         ClearShapes();
+        // Last, because it allocates: no shape of another array may outlive a failure.
+        _store.WidenCheckedOpen(_shapeLoaded.Length);
     }
 
     // The checker calls this when its store starts over, which ends no shape,

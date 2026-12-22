@@ -268,6 +268,7 @@ public sealed partial class TypeChecker
     private void CheckUniformOccurrencesSingle(InductiveDecl decl, int nParams, LevelId[] levels)
     {
         uint targetRaw = (uint)decl.Name.Value;
+        uint floor = _a.MentionFloor(decl.Name);
         TermWalk walk = (_walkB ??= new()).Begin();
         foreach (ConstructorDecl ctor in decl.Ctors)
             walk.Push(ctor.Type.Value);
@@ -277,7 +278,7 @@ public sealed partial class TypeChecker
             ulong key = walk.Pop();
             ExprId e = new((uint)key);
             int depth = (int)(key >> 32);
-            if (!walk.Add(key) || !OccursSingle(decl.Name, e)) continue;
+            if (e.Value < floor || !walk.Add(key) || !OccursSingle(decl.Name, e)) continue;
 
             ref readonly Node n = ref _a[e];
             switch (n.Tag)
@@ -1150,6 +1151,10 @@ public sealed partial class TypeChecker
     /// <c>Tree</c> does in <c>node : List Tree → Tree</c>. Without this the kernel has no name
     /// to give those recursors and rejects such a family.
     /// </param>
+    /// <param name="stated">
+    /// For a family of one type, the recursor the caller will compare with the derived one. It
+    /// saves making terms that are already in the arena and has no part in what is derived.
+    /// </param>
     /// <returns>The recursors of the declared types, then those of the auxiliary members.</returns>
     /// <remarks>
     /// <para>
@@ -1170,7 +1175,8 @@ public sealed partial class TypeChecker
     public RecursorMeta[] AddInductiveFamily(
         InductiveDecl[] members,
         NameId[] recursorNames,
-        Func<int, NameId>? auxiliaryRecursorName = null)
+        Func<int, NameId>? auxiliaryRecursorName = null,
+        StatedRecursor? stated = null)
     {
         ArgumentNullException.ThrowIfNull(members);
         ArgumentNullException.ThrowIfNull(recursorNames);
@@ -1196,7 +1202,7 @@ public sealed partial class TypeChecker
             int firstAdmitted = _admitted.Count;
 #if DIESIS_V5
             RecursorMeta[] result = members.Length == 1 && !HasNestedOccurrenceSingle(members[0])
-                ? [AddInductiveSingle(members[0], recursorNames[0])]
+                ? [AddInductiveSingle(members[0], recursorNames[0], stated)]
 #else
             RecursorMeta[] result = members.Length == 1 && !HasNestedOccurrence(members[0])
                 ? [AddInductiveSingle(members[0], recursorNames[0])]
@@ -1724,6 +1730,11 @@ public sealed partial class TypeChecker
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private void VisitForMention(uint child, uint targetRaw, TermWalk memo)
     {
+        if (child < _mentionFloor)
+        {
+            memo.PushBit(false);
+            return;
+        }
         ref readonly Node n = ref _a[new ExprId(child)];
         switch (n.Tag)
         {
@@ -1748,6 +1759,7 @@ public sealed partial class TypeChecker
     {
         _mentionSet = null;
         _mentionSingle = decl.Name;
+        _mentionFloor = _a.MentionFloor(decl.Name);
         _mentionCount = 1;
         _mentionEpoch = _a.Epoch;
         _fieldMemo?.End();
@@ -1888,6 +1900,8 @@ public sealed partial class TypeChecker
 
     private bool MentionsKnownSingle(uint targetRaw, ExprId e, TermWalk memo)
     {
+        // The search did not visit a term this old, because it cannot mention the type.
+        if (e.Value < _mentionFloor) return false;
         ref readonly Node n = ref _a[e];
         return n.Tag switch
         {
@@ -1937,8 +1951,8 @@ public sealed partial class TypeChecker
                         else
                         {
                             memo.Push(e.Value | Expanded);
-                            memo.Push(n.B);
-                            memo.Push(n.A);
+                            VisitForMention(n.B, targetRaw, memo);
+                            VisitForMention(n.A, targetRaw, memo);
                         }
                         break;
                     case ExprKind.LetE:
@@ -2475,6 +2489,7 @@ public sealed partial class TypeChecker
 #if DIESIS_V5
     private struct LiftFrame
     {
+        public ExprId Like1, Like2;
         internal ExprId Node;
         internal uint Cutoff;
         internal int Done;
@@ -2510,6 +2525,12 @@ public sealed partial class TypeChecker
     /// </remarks>
     internal (ExprId First, ExprId Second) LiftTwice(
         ExprId root, int cutoff, int first, int second, ref ulong known)
+        => LiftTwice(root, cutoff, first, second, ref known, root, root);
+
+    /// <param name="likeFirst">A term that may be the first answer already (see <see cref="ExprArena.AppLike"/>).</param>
+    /// <param name="likeSecond">The same for the second.</param>
+    internal (ExprId First, ExprId Second) LiftTwice(
+        ExprId root, int cutoff, int first, int second, ref ulong known, ExprId likeFirst, ExprId likeSecond)
     {
         if (_a.LooseBVars(root) <= (uint)cutoff) return (root, root);
 
@@ -2519,6 +2540,7 @@ public sealed partial class TypeChecker
         long steps = 0;
         ExprId n = root;
         uint at = (uint)cutoff;
+        ExprId l1 = likeFirst, l2 = likeSecond;
         while (true)
         {
             steps += 2;
@@ -2531,7 +2553,7 @@ public sealed partial class TypeChecker
                 if (index < 64 && (known >> (int)index & 1) != 0) result = _liftedVariables[index];
                 else
                 {
-                    result = Pair(_a.BVar(checked(index + (uint)first)), _a.BVar(checked(index + (uint)second)));
+                    result = Pair(_a.BVarLike(l1, checked(index + (uint)first)), _a.BVarLike(l2, checked(index + (uint)second)));
                     if (index < 64)
                     {
                         _liftedVariables[index] = result;
@@ -2547,8 +2569,10 @@ public sealed partial class TypeChecker
                     Array.Resize(ref frames, checked(top * 2));
                     _liftFrames = frames;
                 }
-                frames[top++] = new LiftFrame { Node = n, Cutoff = at };
+                frames[top++] = new LiftFrame { Node = n, Cutoff = at, Like1 = l1, Like2 = l2 };
                 n = new ExprId(node.Tag == ExprKind.Proj ? node.C : node.A);
+                l1 = FirstChildOfLike(l1, node.Tag);
+                l2 = FirstChildOfLike(l2, node.Tag);
                 continue;
             }
 
@@ -2576,6 +2600,8 @@ public sealed partial class TypeChecker
                     f.Done = 1;
                     n = new ExprId(p.B);
                     at = tag is ExprKind.Lam or ExprKind.ForallE ? f.Cutoff + 1 : f.Cutoff;
+                    l1 = SecondChildOfLike(f.Like1, tag);
+                    l2 = SecondChildOfLike(f.Like2, tag);
                     break;
                 }
                 if (f.Done == 1 && tag == ExprKind.LetE)
@@ -2584,27 +2610,44 @@ public sealed partial class TypeChecker
                     f.Done = 2;
                     n = new ExprId(p.C);
                     at = f.Cutoff + 1;
+                    l1 = l2 = n;
                     break;
                 }
 
                 steps += 2;
                 result = Pair(
-                    WithLiftedChildren(f.Node, in p, (uint)f.First, (uint)f.Second, (uint)result),
-                    WithLiftedChildren(f.Node, in p, (uint)(f.First >> 32), (uint)(f.Second >> 32), (uint)(result >> 32)));
+                    WithLiftedChildren(f.Node, in p, (uint)f.First, (uint)f.Second, (uint)result, f.Like1),
+                    WithLiftedChildren(f.Node, in p, (uint)(f.First >> 32), (uint)(f.Second >> 32), (uint)(result >> 32), f.Like2));
                 if (visits >= LiftVisitsBeforeMemo) RememberLifted(f.Node, f.Cutoff, result, ref remembered);
                 top--;
             }
         }
     }
 
+    // The matching child of a term beside the one being lifted. A let or projection there is
+    // not followed: they are rare, and any live term will do.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ExprId FirstChildOfLike(ExprId like, ExprKind tag)
+    {
+        ref readonly Node n = ref _a[like];
+        return n.Tag == tag && tag != ExprKind.Proj ? new ExprId(n.A) : like;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ExprId SecondChildOfLike(ExprId like, ExprKind tag)
+    {
+        ref readonly Node n = ref _a[like];
+        return n.Tag == tag ? new ExprId(n.B) : like;
+    }
+
     // The last child is the one that was visited last.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private ExprId WithLiftedChildren(ExprId parent, in Node p, uint first, uint second, uint last)
+    private ExprId WithLiftedChildren(ExprId parent, in Node p, uint first, uint second, uint last, ExprId like)
         => p.Tag switch
         {
-            ExprKind.App => _a.App(new(first), new(last)),
-            ExprKind.Lam => _a.Lam(new NameId((int)p.C), new(first), new(last), p.Binder),
-            ExprKind.ForallE => _a.Forall(new NameId((int)p.C), new(first), new(last), p.Binder),
+            ExprKind.App => _a.AppLike(like, new(first), new(last)),
+            ExprKind.Lam or ExprKind.ForallE
+                => _a.BinderLike(like, p.Tag, new NameId((int)p.C), new(first), new(last), p.Binder),
             ExprKind.LetE => _a.Let(_a.BinderName(parent), new(first), new(second), new(last)),
             ExprKind.Proj => _a.Proj(new NameId((int)p.A), p.B, new(last)),
             _ => throw new InvalidOperationException($"Cannot rebuild kind {p.Tag}."),
@@ -2684,7 +2727,7 @@ public sealed partial class TypeChecker
         _liftStamps = newStamps;
     }
 
-    private RecursorMeta AddInductiveSingle(InductiveDecl decl, NameId recursorName)
+    private RecursorMeta AddInductiveSingle(InductiveDecl decl, NameId recursorName, StatedRecursor? stated)
     {
         ArgumentNullException.ThrowIfNull(decl);
         ResetFuel();
@@ -2694,10 +2737,43 @@ public sealed partial class TypeChecker
         if (decl.NumParams > int.MaxValue || decl.NumIndices > int.MaxValue)
             throw new InductiveException(InductiveErrorCode.BadTelescope,
                 "the declared binder count cannot fit in a telescope");
-        int nParams = (int)decl.NumParams;
-        int nIndices = (int)decl.NumIndices;
 
         CheckNoDuplicateLevelParams(decl.LevelParams);
+
+        // Every universe in the declared types must be declared. The value kernel checks that
+        // too, at each universe it meets while it types the same terms, as it does alone for
+        // definitions and theorems. So the walk here is left until it is known whether the
+        // value kernel accepted them all (`universesChecked`), and is made when it did not.
+        // It used to come first, so a failure before that point makes it too, and what it
+        // finds is reported instead, as before.
+        bool universesChecked = !ValueKernelMayCheckTypes || HasFreeVariable(decl);
+        if (universesChecked) CheckDeclaredUniverses(decl);
+        try
+        {
+            return AddInductiveSingle(decl, recursorName, stated, ref universesChecked);
+        }
+        catch when (!universesChecked)
+        {
+            CheckDeclaredUniverses(decl);
+            throw;
+        }
+    }
+
+    /// <summary>The conditions on this checker under which <see cref="ValueKernelChecksTypes"/> decides anything.</summary>
+    private bool ValueKernelMayCheckTypes
+        => UseValueChecker && !_isFork && RollbackScratchPerDeclaration && MaxTraverseStepsPerDeclaration == NoLimit;
+
+    private bool HasFreeVariable(InductiveDecl decl)
+    {
+        if (_a.HasFVar(decl.Type)) return true;
+        foreach (ConstructorDecl ctor in decl.Ctors)
+            if (_a.HasFVar(ctor.Type)) return true;
+        return false;
+    }
+
+    /// <summary>Refuses a free variable or an undeclared universe parameter in the declared types.</summary>
+    private void CheckDeclaredUniverses(InductiveDecl decl)
+    {
         RefuseFreeVariables(decl.Type, null);
         CheckLevelParamsDeclared(decl.LevelParams, decl.Type);
         foreach (ConstructorDecl ctorDecl in decl.Ctors)
@@ -2705,6 +2781,13 @@ public sealed partial class TypeChecker
             RefuseFreeVariables(ctorDecl.Type, null);
             CheckLevelParamsDeclared(decl.LevelParams, ctorDecl.Type);
         }
+    }
+
+    private RecursorMeta AddInductiveSingle(
+        InductiveDecl decl, NameId recursorName, StatedRecursor? stated, ref bool universesChecked)
+    {
+        int nParams = (int)decl.NumParams;
+        int nIndices = (int)decl.NumIndices;
         CheckSingleNamesAreNew(decl, recursorName);
 
         var indLevels = new LevelId[decl.LevelParams.Length];
@@ -2714,8 +2797,13 @@ public sealed partial class TypeChecker
 
         // The type former must be a type: its parameters written out, then exactly the indices
         // it claims and a universe, each found after weak head normalisation.
-        if (!ValueKernelChecksTypes([decl.Type], decl.LevelParams))
+        bool typeChecked = ValueKernelChecksTypes([decl.Type], decl.LevelParams);
+        if (!typeChecked)
+        {
+            if (!universesChecked) CheckDeclaredUniverses(decl);
+            universesChecked = true;
             EnsureSort(decl.Type);
+        }
 
         // Read the parameter telescope directly without allocating free variables unless
         // a later step needs an open local context (hidden indices, nontrivial parameter
@@ -2830,6 +2918,8 @@ public sealed partial class TypeChecker
         for (int ci = 0; ci < nCtors; ci++) ctorTypes[ci] = decl.Ctors[ci].Type;
         var ctorLevels = new LevelId[]?[nCtors];
         bool ctorTypesChecked = ValueKernelChecksTypes(ctorTypes, decl.LevelParams, ctorLevels);
+        if (!ctorTypesChecked && !universesChecked) CheckDeclaredUniverses(decl);
+        universesChecked = true;
 
         for (int ci = 0; ci < nCtors; ci++)
         {
@@ -2993,6 +3083,19 @@ public sealed partial class TypeChecker
 
         // ---- recursor type (built directly in closed BVar form) ----
 
+        // Every term below is made from the declaration alone. `like` terms are the places in
+        // the stated recursor where the same term may already be: they can spare a copy of it
+        // and nothing else (ExprArena.AppLike). Without a stated recursor any live term serves.
+        ExprId anyTerm = decl.Type;
+        ExprId likeType = stated is null ? anyTerm : stated.Type;
+        int typeBinders = nParams + 1 + nCtors + nIndices + 1;
+        var likeBinders = new ExprId[typeBinders];
+        for (int i = 0; i < typeBinders; i++)
+        {
+            likeBinders[i] = likeType;
+            likeType = _a.BodyOfLike(likeType);
+        }
+
         // Closed parameter domains: ConsumeTypeAnnotations on raw parameter domains preserves
         // the original ExprIds and avoids FVar instantiation/abstraction round-trips.
         var closedParamDoms = nParams == 0 ? [] : new ExprId[nParams];
@@ -3000,12 +3103,23 @@ public sealed partial class TypeChecker
             closedParamDoms[i] = ConsumeTypeAnnotations(rawParams[i].Domain);
 
         // Closed motive domain under params: ∀ (indices) (t : I params indices), Sort motiveLevel
-        ExprId motiveMajor = indConst;
-        for (int k = 0; k < nParams + nIndices; k++)
-            motiveMajor = _a.App(motiveMajor, _a.BVar((uint)(nParams + nIndices - 1 - k)));
-        ExprId closedMotiveDom = _a.Forall(decl.Name, motiveMajor, _a.Sort(motiveLevel), BinderInfo.Default);
+        ExprId likeMotive = _a.DomainOfLike(likeBinders[nParams]);
+        var likeIndices = nIndices == 0 ? [] : new ExprId[nIndices];
+        for (int k = 0; k < nIndices; k++)
+        {
+            likeIndices[k] = likeMotive;
+            likeMotive = _a.BodyOfLike(likeMotive);
+        }
+        ExprId likeInd = _a.DomainOfLike(likeMotive);
+        for (int k = 0; k < nParams + nIndices; k++) likeInd = _a.FnOfLike(likeInd);
+        // One id for the type former and for the motive's universe, wherever they stand.
+        ExprId ownInd = _a.LeafLike(likeInd, indConst);
+        ExprId motiveMajor = _a.AppVarsLike(_a.DomainOfLike(likeMotive), ownInd, nParams + nIndices, 0);
+        ExprId closedMotiveDom = _a.BinderLike(likeMotive, ExprKind.ForallE, decl.Name, motiveMajor,
+            _a.LeafLike(_a.BodyOfLike(likeMotive), _a.Sort(motiveLevel)), BinderInfo.Default);
         for (int k = nIndices - 1; k >= 0; k--)
-            closedMotiveDom = _a.Forall(indices[k].Name, indices[k].Domain, closedMotiveDom, indices[k].Info);
+            closedMotiveDom = _a.BinderLike(likeIndices[k], ExprKind.ForallE, indices[k].Name,
+                indices[k].Domain, closedMotiveDom, indices[k].Info);
 
         // Closed minor premise domains, one per constructor.
         var closedMinorDoms = new ExprId[nCtors];
@@ -3016,6 +3130,13 @@ public sealed partial class TypeChecker
             && MaxTraverseStepsPerDeclaration == NoLimit;
         var recFieldAnalyses = new (List<Binder> Ys, List<ExprId> Indices)[]?[nCtors];
         uint[]? recIdBuf = null;
+
+        // The binders of every stated rule, the whole prefix of one after that of another.
+        int rulePrefix = nParams + 1 + nCtors;
+        bool statedRules = stated is not null && stated.Rules.Length == nCtors;
+        ExprId[] likeFields = [];
+        var likeRuleFields = new ExprId[nCtors][];
+        var likeRulePrefix = new ExprId[nCtors][];
 
         for (int ci = 0; ci < nCtors; ci++)
         {
@@ -3029,6 +3150,37 @@ public sealed partial class TypeChecker
             for (int j = 0; j < fCount; j++)
                 consumed[j] = ConsumeTypeAnnotations(rawFields[j].Domain);
             consumedFieldDoms[ci] = consumed;
+
+            ExprId likeMinor = _a.DomainOfLike(likeBinders[nParams + 1 + ci]);
+            if (likeFields.Length < fCount) likeFields = new ExprId[Math.Max(fCount, 16)];
+            for (int j = 0; j < fCount; j++)
+            {
+                likeFields[j] = likeMinor;
+                likeMinor = _a.BodyOfLike(likeMinor);
+            }
+            ExprId likeRule = statedRules ? stated!.Rules[ci] : anyTerm;
+            var prefixBinders = new ExprId[rulePrefix];
+            for (int j = 0; j < rulePrefix; j++)
+            {
+                prefixBinders[j] = likeRule;
+                likeRule = _a.BodyOfLike(likeRule);
+            }
+            // One more than there are fields: the last is the body of the rule.
+            var fieldBinders = new ExprId[fCount + 1];
+            for (int j = 0; j < fCount; j++)
+            {
+                fieldBinders[j] = likeRule;
+                likeRule = _a.BodyOfLike(likeRule);
+            }
+            fieldBinders[fCount] = likeRule;
+            likeRulePrefix[ci] = prefixBinders;
+            likeRuleFields[ci] = fieldBinders;
+            var likeHypotheses = rCount == 0 ? [] : new ExprId[rCount];
+            for (int r = 0; r < rCount; r++)
+            {
+                likeHypotheses[r] = likeMinor;
+                likeMinor = _a.BodyOfLike(likeMinor);
+            }
 
             ExprId[]? ihDoms = null;
             if (rCount > 0)
@@ -3081,32 +3233,39 @@ public sealed partial class TypeChecker
                 }
             }
 
-            ExprId ctorApp = _a.Const(decl.Ctors[ci].Name, indLevels);
-            for (int k = 0; k < nParams; k++)
-                ctorApp = _a.App(ctorApp, _a.BVar((uint)(rCount + fCount + shift + nParams - 1 - k)));
-            for (int j = 0; j < fCount; j++)
-                ctorApp = _a.App(ctorApp, _a.BVar((uint)(rCount + fCount - 1 - j)));
+            // `likeMinor` is now the conclusion: the motive at the indices and the constructor.
+            ExprId likeCtor = _a.ArgOfLike(likeMinor), likeParams = likeCtor;
+            for (int j = 0; j < fCount; j++) likeParams = _a.FnOfLike(likeParams);
+            ExprId likeCtorHead = likeParams;
+            for (int k = 0; k < nParams; k++) likeCtorHead = _a.FnOfLike(likeCtorHead);
+            ExprId ctorApp = _a.LeafLike(likeCtorHead, _a.Const(decl.Ctors[ci].Name, indLevels));
+            ctorApp = _a.AppVarsLike(likeParams, ctorApp, nParams, (uint)(rCount + fCount + shift));
+            ctorApp = _a.AppVarsLike(likeCtor, ctorApp, fCount, (uint)rCount);
 
-            ExprId minorBody = _a.BVar((uint)(rCount + fCount + ci));
             List<ExprId> ctorIndices = rawCtorIndices[ci];
+            ExprId likeMotiveVar = _a.FnOfLike(likeMinor);
+            for (int m = 0; m < ctorIndices.Count; m++) likeMotiveVar = _a.FnOfLike(likeMotiveVar);
+            ExprId minorBody = _a.BVarLike(likeMotiveVar, (uint)(rCount + fCount + ci));
             for (int m = 0; m < ctorIndices.Count; m++)
             {
                 ExprId idx = Subst.LiftAt(_a, ctorIndices[m], fCount, shift);
                 if (rCount > 0) idx = Subst.Lift(_a, idx, rCount);
                 minorBody = _a.App(minorBody, idx);
             }
-            minorBody = _a.App(minorBody, ctorApp);
+            minorBody = _a.AppLike(likeMinor, minorBody, ctorApp);
 
             for (int r = rCount - 1; r >= 0; r--)
-                minorBody = _a.Forall(decl.Ctors[ci].Name, ihDoms![r], minorBody, BinderInfo.Default);
+                minorBody = _a.BinderLike(likeHypotheses[r], ExprKind.ForallE, decl.Ctors[ci].Name,
+                    ihDoms![r], minorBody, BinderInfo.Default);
             ulong liftedVariables = 0;
             for (int j = fCount - 1; j >= 0; j--)
             {
                 ExprId domain;
                 if (liftTwice)
-                    (domain, consumed[j]) = LiftTwice(consumed[j], j, shift, 1 + nCtors, ref liftedVariables);
+                    (domain, consumed[j]) = LiftTwice(consumed[j], j, shift, 1 + nCtors, ref liftedVariables,
+                        _a.DomainOfLike(likeFields[j]), _a.DomainOfLike(fieldBinders[j]));
                 else domain = Subst.LiftAt(_a, consumed[j], j, shift);
-                minorBody = _a.Forall(rawFields[j].Name, domain, minorBody, rawFields[j].Info);
+                minorBody = _a.BinderLike(likeFields[j], ExprKind.ForallE, rawFields[j].Name, domain, minorBody, rawFields[j].Info);
             }
             closedMinorDoms[ci] = minorBody;
         }
@@ -3116,30 +3275,32 @@ public sealed partial class TypeChecker
         // marks every Default parameter and trailing index Implicit, marks the motive Implicit
         // iff there is at least one minor premise, and leaves every minor and major Default.
         int tailShift = 1 + nCtors;
-        ExprId recType = _a.BVar((uint)(1 + nIndices + nCtors));
-        for (int k = 0; k < nIndices; k++)
-            recType = _a.App(recType, _a.BVar((uint)(nIndices - k)));
-        recType = _a.App(recType, _a.BVar(0));
+        // The motive at the indices and the major premise, which are consecutive variables.
+        ExprId likeResult = likeType;
+        for (int k = 0; k <= nIndices; k++) likeResult = _a.FnOfLike(likeResult);
+        ExprId recType = _a.AppVarsLike(likeType, _a.BVarLike(likeResult, (uint)(1 + nIndices + nCtors)), nIndices + 1, 0);
 
-        ExprId majorDom = indConst;
-        for (int k = 0; k < nParams; k++)
-            majorDom = _a.App(majorDom, _a.BVar((uint)(nIndices + tailShift + nParams - 1 - k)));
-        for (int k = 0; k < nIndices; k++)
-            majorDom = _a.App(majorDom, _a.BVar((uint)(nIndices - 1 - k)));
-        recType = _a.Forall(decl.Name, majorDom, recType, BinderInfo.Default);
+        ExprId likeMajor = _a.DomainOfLike(likeBinders[typeBinders - 1]), likeMajorParams = likeMajor;
+        for (int k = 0; k < nIndices; k++) likeMajorParams = _a.FnOfLike(likeMajorParams);
+        ExprId majorDom = _a.AppVarsLike(likeMajorParams, ownInd, nParams, (uint)(nIndices + tailShift));
+        majorDom = _a.AppVarsLike(likeMajor, majorDom, nIndices, 0);
+        recType = _a.BinderLike(likeBinders[typeBinders - 1], ExprKind.ForallE, decl.Name, majorDom, recType, BinderInfo.Default);
 
         for (int k = nIndices - 1; k >= 0; k--)
         {
             BinderInfo info = indices[k].Info == BinderInfo.Default ? BinderInfo.Implicit : indices[k].Info;
-            recType = _a.Forall(indices[k].Name, Subst.LiftAt(_a, indices[k].Domain, k, tailShift), recType, info);
+            recType = _a.BinderLike(likeBinders[nParams + tailShift + k], ExprKind.ForallE, indices[k].Name,
+                Subst.LiftAt(_a, indices[k].Domain, k, tailShift), recType, info);
         }
         for (int ci = nCtors - 1; ci >= 0; ci--)
-            recType = _a.Forall(decl.Ctors[ci].Name, closedMinorDoms[ci], recType, BinderInfo.Default);
-        recType = _a.Forall(decl.Name, closedMotiveDom, recType, nCtors > 0 ? BinderInfo.Implicit : BinderInfo.Default);
+            recType = _a.BinderLike(likeBinders[nParams + 1 + ci], ExprKind.ForallE, decl.Ctors[ci].Name,
+                closedMinorDoms[ci], recType, BinderInfo.Default);
+        recType = _a.BinderLike(likeBinders[nParams], ExprKind.ForallE, decl.Name, closedMotiveDom, recType,
+            nCtors > 0 ? BinderInfo.Implicit : BinderInfo.Default);
         for (int i = nParams - 1; i >= 0; i--)
         {
             BinderInfo info = rawParams[i].Info == BinderInfo.Default ? BinderInfo.Implicit : rawParams[i].Info;
-            recType = _a.Forall(rawParams[i].Name, closedParamDoms[i], recType, info);
+            recType = _a.BinderLike(likeBinders[i], ExprKind.ForallE, rawParams[i].Name, closedParamDoms[i], recType, info);
         }
 
         // The generated type must itself be a type. A generation bug that produced garbage
@@ -3170,9 +3331,13 @@ public sealed partial class TypeChecker
                 int fCount = rawFields.Count;
                 int[] recFields = ctorRecursive[ci];
 
-                ExprId ruleBody = _a.BVar((uint)(fCount + (nCtors - 1 - ci)));
-                for (int j = 0; j < fCount; j++)
-                    ruleBody = _a.App(ruleBody, _a.BVar((uint)(fCount - 1 - j)));
+                ExprId[] likeBody = likeRuleFields[ci];
+                ExprId likeCall = likeBody[fCount];
+                for (int k = 0; k < recFields.Length; k++) likeCall = _a.FnOfLike(likeCall);
+                ExprId likeHead = likeCall;
+                for (int j = 0; j < fCount; j++) likeHead = _a.FnOfLike(likeHead);
+                ExprId ruleBody = _a.AppVarsLike(likeCall,
+                    _a.BVarLike(likeHead, (uint)(fCount + (nCtors - 1 - ci))), fCount, 0);
 
                 if (recFields.Length > 0)
                 {
@@ -3212,16 +3377,18 @@ public sealed partial class TypeChecker
                 }
 
                 ExprId[] consumed = consumedFieldDoms[ci];
+                ExprId[] likePrefix = likeRulePrefix[ci];
                 for (int j = fCount - 1; j >= 0; j--)
                 {
                     ExprId domain = liftTwice ? consumed[j] : Subst.LiftAt(_a, consumed[j], j, tailShift);
-                    ruleBody = _a.Lam(rawFields[j].Name, domain, ruleBody, rawFields[j].Info);
+                    ruleBody = _a.BinderLike(likeBody[j], ExprKind.Lam, rawFields[j].Name, domain, ruleBody, rawFields[j].Info);
                 }
                 for (int k = nCtors - 1; k >= 0; k--)
-                    ruleBody = _a.Lam(decl.Ctors[k].Name, closedMinorDoms[k], ruleBody, BinderInfo.Default);
-                ruleBody = _a.Lam(decl.Name, closedMotiveDom, ruleBody, BinderInfo.Default);
+                    ruleBody = _a.BinderLike(likePrefix[nParams + 1 + k], ExprKind.Lam, decl.Ctors[k].Name,
+                        closedMinorDoms[k], ruleBody, BinderInfo.Default);
+                ruleBody = _a.BinderLike(likePrefix[nParams], ExprKind.Lam, decl.Name, closedMotiveDom, ruleBody, BinderInfo.Default);
                 for (int i = nParams - 1; i >= 0; i--)
-                    ruleBody = _a.Lam(rawParams[i].Name, closedParamDoms[i], ruleBody, rawParams[i].Info);
+                    ruleBody = _a.BinderLike(likePrefix[i], ExprKind.Lam, rawParams[i].Name, closedParamDoms[i], ruleBody, rawParams[i].Info);
                 rules[ci] = ruleBody;
             }
         }
@@ -3882,6 +4049,9 @@ public sealed partial class TypeChecker
 #if DIESIS_V5
     private Dictionary<int, int>? _mentionSet;
     private NameId _mentionSingle;
+
+    // No term below this id mentions `_mentionSingle`. Set with it, and for the same epoch.
+    private uint _mentionFloor;
     private int _mentionCount;
     private int _mentionEpoch = -1;
     private TermWalk? _fieldMemo;
@@ -3892,12 +4062,13 @@ public sealed partial class TypeChecker
         {
             _mentionSet = null;
             _mentionSingle = target;
+            _mentionFloor = _a.MentionFloor(target);
             _mentionCount = 1;
             _mentionEpoch = _a.Epoch;
             _fieldMemo?.End();
             (_fieldMemo ??= new()).Begin();
         }
-        return MentionsSingle((uint)target.Value, root, _fieldMemo!);
+        return root.Value >= _mentionFloor && MentionsSingle((uint)target.Value, root, _fieldMemo!);
     }
 #endif
 

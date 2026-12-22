@@ -2,17 +2,17 @@
 
 ## Diesis 1.3.1
 
-These changes were made in three steps. Every change was measured alone, then
+These changes were made in four steps. Every change was measured alone, then
 all of them together, against the 1.3.0 source, with the
 [warm instruction counter](kernel-tracing.md).
 
-| Lean 4.38.0-rc1 Mathlib sample | Diesis 1.3.0 | First step | Second step | Third step | Reduction |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| First 25,000 declarations | 4,118,636,288 | 4,028,041,577 | 3,730,475,069 | 3,510,371,145 | 14.77% |
-| First 100,000 declarations | 23,062,321,479 | 22,620,256,477 | 20,596,674,609 | 19,441,487,912 | 15.70% |
+| Lean 4.38.0-rc1 Mathlib sample | Diesis 1.3.0 | First step | Second step | Third step | Fourth step | Reduction |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| First 25,000 declarations | 4,118,636,288 | 4,028,041,577 | 3,730,475,069 | 3,510,371,145 | 3,365,091,644 | 18.30% |
+| First 100,000 declarations | 23,062,321,479 | 22,620,256,477 | 20,596,674,609 | 19,441,487,912 | 18,886,869,625 | 18.11% |
 
-The 100,000-declaration sample projects to 31.25 billion fewer instructions
-on full Mathlib, 10.81% of the total projected for 1.3.0. The combined build accepted
+The 100,000-declaration sample projects to 36.04 billion fewer instructions
+on full Mathlib, 12.47% of the total projected for 1.3.0. The combined build accepted
 full Mathlib and gave the expected verdict on all 488 local Arena inputs,
 but its instructions on full Mathlib were not counted.
 
@@ -151,6 +151,45 @@ runs.
   saves nothing measurable either.
 * Reading constants inside the reader's loop over applications cost more in
   register spills than it saved. They are read between two runs of it.
+
+### Fourth step
+
+Each row was measured at 100,000 declarations. The filter was measured on top
+of the first row, the others alone against the third step.
+
+| Change | Reduction |
+| --- | ---: |
+| Derive recursors beside the stated ones, and stop searching a constructor for the family at the family's first mention | 1.13% |
+| Compare the ends of two chains of projections before the structures between | 0.87% |
+| Let the filter of checked terms grow with the export, from 64 KB to 256 KB | 0.40% |
+| Keep the values of applications that read universe parameters in a fixed table | 0.32% |
+
+Together they save 2.85% of what the third step used.
+
+**Memory.** On the first sample, three runs each, peak RSS with one worker was
+367 to 380 MiB after the third step and 360 to 376 MiB after the fourth. With
+eight workers the mean was 1,215 MiB and 1,220 MiB, within the spread of the
+runs.
+
+An attempt to compare chain ends can fail after reading a large record. Its
+steps count against the allowance for early argument checks, which bounds the
+loss. The worst Arena input we saw, `ite-taken-branch`, took 20% to 30% more
+CPU time and 35% more memory. Over the 48 Arena performance inputs the
+checker's own step count fell 5%.
+
+**Tried and dropped.**
+
+* Keeping the table of shapes in two generations, so that a shape in use
+  survives a full pool, saved 0.35% on the first sample and cost 0.35% at
+  100,000 declarations.
+* Following chains of projections without a way back lost an equality that
+  only a step between the ends shows. A test now covers it.
+* Building two records field by field, without making the records, cost 0.7%
+  to 0.9% on the first sample.
+* A matcher that follows every part of a pattern saved 30 million
+  instructions of evaluation and spent 57 million.
+* Giving up shared closures for applications with many captures cost 3.2%.
+* Resuming a compiled plan with registers already known cost 0.87%.
 
 ## Diesis 1.3.0
 

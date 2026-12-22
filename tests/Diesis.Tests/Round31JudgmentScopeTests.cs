@@ -133,6 +133,7 @@ public sealed class Round31JudgmentScopeTests
 
     // The walk gives up past its pending room and past its number of steps.
     // Both ends must be answered by a full check and not by an assumption.
+    // The deepest term needs about 1.3 MB of stack, close to all a Windows thread has.
     [Theory]
     [InlineData(true, 10)]
     [InlineData(true, 63)]
@@ -142,6 +143,9 @@ public sealed class Round31JudgmentScopeTests
     [InlineData(true, 600)]
     [InlineData(false, 65)]
     public void The_last_parameter_of_a_large_term_counts(bool value, int depth)
+        => DriverStack.Run(() => CheckLastParameter(value, depth));
+
+    private static void CheckLastParameter(bool value, int depth)
     {
         foreach (bool left in new[] { true, false })
         {

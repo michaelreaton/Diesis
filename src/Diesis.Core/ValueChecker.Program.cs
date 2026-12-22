@@ -4014,6 +4014,7 @@ internal sealed partial class ValueChecker
         LargePages.Discard(_links);
         LargePages.Discard(_revMemo);
         LargePages.Discard(_closedPrefixes);
+        LargePages.Discard(_substitutedApps);
         LargePages.Discard(_prefixPool);
         LargePages.Discard(_teleIndex);
         LargePages.Discard(_telescopes);
@@ -4039,6 +4040,7 @@ internal sealed partial class ValueChecker
             Array.Clear(_checkedLists);
             Array.Clear(_lamPiSlots);
             Array.Clear(_checkOnly);
+            Array.Clear(_substitutedApps);
 #endif
             _generation = 1;
         }

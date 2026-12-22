@@ -50,8 +50,10 @@ include process startup. Wall time measures how long each check took.
 The checker does less repeated work. It shares functions and types that differ
 only in how they number the variables they capture, reads one field of a
 record without building the record, and compiles its evaluation plans with
-less overhead. The reader finds the digits of common export lines in one step.
-On the first 100,000 declarations of Mathlib this uses 15.70% fewer
+less overhead. It meets two paths to the same field at their ends, and checks
+recursors without building a second copy of them. The reader finds the digits
+of common export lines in one step.
+On the first 100,000 declarations of Mathlib this uses 18.11% fewer
 instructions than 1.3.0 in a local measurement.
 
 1.3.1 also fixes a fault at the stack limit. In 1.3.0, a plan whose
@@ -212,8 +214,8 @@ checking their types. It reported zero failures and zero budget declines.
 The [experiment log](docs/experiment-log.md#round-23-on-the-arena) compares
 the 1.2.0 run with the estimate from the first 100,000 declarations.
 
-For 1.3.1, the default Release build passed 3,127 tests. The V5 build for
-Lean 4.38.0-rc1 passed 3,781 tests. Both runs used .NET SDK 11.0.100 on Linux.
+For 1.3.1, the default Release build passed 3,145 tests. The V5 build for
+Lean 4.38.0-rc1 passed 3,886 tests. Both runs used .NET SDK 11.0.100 on Linux.
 
 ### Historical results on Lean 4.36.0
 

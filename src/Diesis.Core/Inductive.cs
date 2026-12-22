@@ -32,6 +32,17 @@ public sealed class InductiveDecl(
     public InductiveFeatures? Features { get; } = features;
 }
 
+/// <summary>
+/// The recursor a caller will compare with the one derived. The kernel derives its own whatever
+/// this says. Where a term it makes is, node for node, one that is already here, it uses that
+/// one instead of a second copy, so that the comparison finds one term and not two equal ones.
+/// </summary>
+public sealed class StatedRecursor(ExprId type, ExprId[] rules)
+{
+    public ExprId Type { get; } = type;
+    public ExprId[] Rules { get; } = rules;
+}
+
 /// <summary>What the kernel remembers about a constructor after checking.</summary>
 public sealed class ConstructorMeta(NameId name, NameId inductiveName, uint cidx, uint numParams, uint numFields)
 {

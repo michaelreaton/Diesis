@@ -2566,6 +2566,7 @@ public sealed class ExportReader
             {
                 Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(st.CurNodes), (nint)((uint)idCount - st.BlockBase))
                     = new Node(ExprKind.Const, BinderInfo.Default, ExprTraits.None, 0, (uint)nameId0.Value, 0, 0);
+                _exprs.NoteBulkConstant((uint)nameId0.Value, (uint)idCount);
                 return used0;
             }
             AppendConstAtBoundary(idCount, nameId0, 0, default, default);
@@ -2597,6 +2598,7 @@ public sealed class ExportReader
                 ref readonly ExprArena.BulkLevelEntry list = ref _exprs.BulkConstLevels1(lv0);
                 Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(st.CurNodes), (nint)((uint)idCount - st.BlockBase))
                     = new Node(ExprKind.Const, BinderInfo.Default, list.Flags, 0, (uint)nameId1.Value, list.Id, 0);
+                _exprs.NoteBulkConstant((uint)nameId1.Value, (uint)idCount);
                 return used1;
             }
             AppendConstAtBoundary(idCount, nameId1, 1, lv0, default);
@@ -2626,6 +2628,7 @@ public sealed class ExportReader
                 ref readonly ExprArena.BulkLevelEntry list = ref _exprs.BulkConstLevels2(firstLv, secondLv);
                 Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(st.CurNodes), (nint)((uint)idCount - st.BlockBase))
                     = new Node(ExprKind.Const, BinderInfo.Default, list.Flags, 0, (uint)nameId.Value, list.Id, 0);
+                _exprs.NoteBulkConstant((uint)nameId.Value, (uint)idCount);
                 return used2;
             }
             AppendConstAtBoundary(idCount, nameId, 2, firstLv, secondLv);
@@ -2699,6 +2702,7 @@ public sealed class ExportReader
         {
             uint listId = _exprs.BulkConstLevels(lvls[..lvlCount], out ExprTraits flags);
             st.CurNodes[(uint)idCount - st.BlockBase] = new Node(ExprKind.Const, BinderInfo.Default, flags, 0, (uint)nameId.Value, listId, 0);
+            _exprs.NoteBulkConstant((uint)nameId.Value, (uint)idCount);
             return used;
         }
 
