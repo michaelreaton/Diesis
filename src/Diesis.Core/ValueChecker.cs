@@ -92,6 +92,8 @@ internal sealed partial class ValueChecker
         get => _deadline;
         set
         {
+            // Every use sets it back when it ends, most often to what it already is.
+            if (_deadline == value) return;
             _deadline = value;
             RefreshBurnLimit();
         }

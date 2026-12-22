@@ -1718,6 +1718,29 @@ public sealed partial class TypeChecker
 
 #if DIESIS_V5
     /// <summary>
+    /// Queues a child whose answer needs a walk, and answers a leaf at once. A parent only
+    /// takes the "or" of its children's answers, so the order they are given in is free.
+    /// </summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private void VisitForMention(uint child, uint targetRaw, TermWalk memo)
+    {
+        ref readonly Node n = ref _a[new ExprId(child)];
+        switch (n.Tag)
+        {
+            case ExprKind.App:
+            case ExprKind.Lam:
+            case ExprKind.ForallE:
+            case ExprKind.LetE:
+            case ExprKind.Proj:
+                memo.Push(child);
+                break;
+            default:
+                memo.PushBit(n.Tag == ExprKind.Const && n.A == targetRaw);
+                break;
+        }
+    }
+
+    /// <summary>
     /// Single-pass bottom-up check for nested occurrences of a single declared type,
     /// populating the shared mention memo for every compound subterm visited.
     /// </summary>
@@ -1756,8 +1779,8 @@ public sealed partial class TypeChecker
                             else
                             {
                                 memo.Push(e.Value | Expanded);
-                                memo.Push(n.B);
-                                memo.Push(n.A);
+                                VisitForMention(n.B, targetRaw, memo);
+                                VisitForMention(n.A, targetRaw, memo);
                             }
                             break;
                         case ExprKind.LetE:
@@ -2450,6 +2473,217 @@ public sealed partial class TypeChecker
     }
 
 #if DIESIS_V5
+    private struct LiftFrame
+    {
+        internal ExprId Node;
+        internal uint Cutoff;
+        internal int Done;
+
+        /// <summary>The lifted children so far, each a pair packed as <see cref="Pair"/> does.</summary>
+        internal ulong First, Second;
+    }
+
+    // Kept between calls, and only used within one. A new stamp empties the table, so nothing
+    // an earlier call remembered is ever found, whether it ended or was thrown out of.
+    private LiftFrame[] _liftFrames = [];
+    private readonly ulong[] _liftedVariables = new ulong[64];
+    private ulong[] _liftKeys = [];
+    private ulong[] _liftPairs = [];
+    private uint[] _liftStamps = [];
+    private uint _liftStamp;
+    private const int LiftVisitsBeforeMemo = 32;
+    private const int LiftEntriesKept = 1 << 14;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong Pair(ExprId first, ExprId second) => ((ulong)second.Value << 32) | first.Value;
+
+    /// <summary>
+    /// What <see cref="Subst.LiftAt"/> gives for two amounts at one cutoff, in one walk.
+    /// </summary>
+    /// <remarks>
+    /// The walk is over the term and keeps its own stack, so depth is no concern. It is taken
+    /// only by a run without a step ceiling or a resource budget. The steps the two separate
+    /// walks would have counted are added to the declaration's count.
+    /// <paramref name="known"/> has a bit for each of the first 64 variables whose lifted pair is
+    /// already in <see cref="_liftedVariables"/>. The caller starts it at zero and passes it on
+    /// only between calls with the same two amounts and no other lift or arena mark between them.
+    /// </remarks>
+    internal (ExprId First, ExprId Second) LiftTwice(
+        ExprId root, int cutoff, int first, int second, ref ulong known)
+    {
+        if (_a.LooseBVars(root) <= (uint)cutoff) return (root, root);
+
+        LiftFrame[] frames = _liftFrames;
+        if (frames.Length == 0) _liftFrames = frames = new LiftFrame[64];
+        int top = 0, visits = 0, remembered = 0;
+        long steps = 0;
+        ExprId n = root;
+        uint at = (uint)cutoff;
+        while (true)
+        {
+            steps += 2;
+            ulong result;
+            ref readonly Node node = ref _a[n];
+            if (node.LooseBVars <= at) result = Pair(n, n);
+            else if (node.Tag == ExprKind.BVar)
+            {
+                uint index = node.A;
+                if (index < 64 && (known >> (int)index & 1) != 0) result = _liftedVariables[index];
+                else
+                {
+                    result = Pair(_a.BVar(checked(index + (uint)first)), _a.BVar(checked(index + (uint)second)));
+                    if (index < 64)
+                    {
+                        _liftedVariables[index] = result;
+                        known |= 1UL << (int)index;
+                    }
+                }
+            }
+            else if (++visits <= LiftVisitsBeforeMemo || !TryGetLifted(n, at, out result))
+            {
+                if (visits == LiftVisitsBeforeMemo) StartLiftMemo();
+                if (top == frames.Length)
+                {
+                    Array.Resize(ref frames, checked(top * 2));
+                    _liftFrames = frames;
+                }
+                frames[top++] = new LiftFrame { Node = n, Cutoff = at };
+                n = new ExprId(node.Tag == ExprKind.Proj ? node.C : node.A);
+                continue;
+            }
+
+            // Hands the result up until a parent has another child to visit.
+            while (true)
+            {
+                if (top == 0)
+                {
+                    _traverseBase -= steps;
+                    if (frames.Length > LiftEntriesKept) _liftFrames = [];
+                    if (_liftKeys.Length > LiftEntriesKept)
+                    {
+                        _liftKeys = _liftPairs = [];
+                        _liftStamps = [];
+                    }
+                    return (new ExprId((uint)result), new ExprId((uint)(result >> 32)));
+                }
+
+                ref LiftFrame f = ref frames[top - 1];
+                ref readonly Node p = ref _a[f.Node];
+                ExprKind tag = p.Tag;
+                if (f.Done == 0 && tag != ExprKind.Proj)
+                {
+                    f.First = result;
+                    f.Done = 1;
+                    n = new ExprId(p.B);
+                    at = tag is ExprKind.Lam or ExprKind.ForallE ? f.Cutoff + 1 : f.Cutoff;
+                    break;
+                }
+                if (f.Done == 1 && tag == ExprKind.LetE)
+                {
+                    f.Second = result;
+                    f.Done = 2;
+                    n = new ExprId(p.C);
+                    at = f.Cutoff + 1;
+                    break;
+                }
+
+                steps += 2;
+                result = Pair(
+                    WithLiftedChildren(f.Node, in p, (uint)f.First, (uint)f.Second, (uint)result),
+                    WithLiftedChildren(f.Node, in p, (uint)(f.First >> 32), (uint)(f.Second >> 32), (uint)(result >> 32)));
+                if (visits >= LiftVisitsBeforeMemo) RememberLifted(f.Node, f.Cutoff, result, ref remembered);
+                top--;
+            }
+        }
+    }
+
+    // The last child is the one that was visited last.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ExprId WithLiftedChildren(ExprId parent, in Node p, uint first, uint second, uint last)
+        => p.Tag switch
+        {
+            ExprKind.App => _a.App(new(first), new(last)),
+            ExprKind.Lam => _a.Lam(new NameId((int)p.C), new(first), new(last), p.Binder),
+            ExprKind.ForallE => _a.Forall(new NameId((int)p.C), new(first), new(last), p.Binder),
+            ExprKind.LetE => _a.Let(_a.BinderName(parent), new(first), new(second), new(last)),
+            ExprKind.Proj => _a.Proj(new NameId((int)p.A), p.B, new(last)),
+            _ => throw new InvalidOperationException($"Cannot rebuild kind {p.Tag}."),
+        };
+
+    private void StartLiftMemo()
+    {
+        if (_liftKeys.Length == 0)
+        {
+            _liftKeys = new ulong[256];
+            _liftPairs = new ulong[256];
+            _liftStamps = new uint[256];
+            _liftStamp = 0;
+        }
+        if (++_liftStamp == 0)
+        {
+            Array.Clear(_liftStamps);
+            _liftStamp = 1;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int LiftHome(ulong key, int mask) => (int)((key * 0x9E3779B97F4A7C15UL) >> 32) & mask;
+
+    private bool TryGetLifted(ExprId n, uint cutoff, out ulong pair)
+    {
+        ulong key = ((ulong)cutoff << 32) | n.Value;
+        ulong[] keys = _liftKeys;
+        uint[] stamps = _liftStamps;
+        int mask = keys.Length - 1;
+        for (int at = LiftHome(key, mask); stamps[at] == _liftStamp; at = (at + 1) & mask)
+            if (keys[at] == key)
+            {
+                pair = _liftPairs[at];
+                return true;
+            }
+        pair = 0;
+        return false;
+    }
+
+    private void RememberLifted(ExprId n, uint cutoff, ulong pair, ref int remembered)
+    {
+        if (remembered * 2 >= _liftKeys.Length) GrowLiftMemo();
+        ulong key = ((ulong)cutoff << 32) | n.Value;
+        int mask = _liftKeys.Length - 1;
+        int at = LiftHome(key, mask);
+        while (_liftStamps[at] == _liftStamp)
+        {
+            if (_liftKeys[at] == key) return;
+            at = (at + 1) & mask;
+        }
+        _liftPairs[at] = pair;
+        _liftKeys[at] = key;
+        _liftStamps[at] = _liftStamp;
+        remembered++;
+    }
+
+    private void GrowLiftMemo()
+    {
+        ulong[] keys = _liftKeys, pairs = _liftPairs;
+        uint[] stamps = _liftStamps;
+        int length = checked(keys.Length * 2), mask = length - 1;
+        var newKeys = new ulong[length];
+        var newPairs = new ulong[length];
+        var newStamps = new uint[length];
+        for (int i = 0; i < keys.Length; i++)
+        {
+            if (stamps[i] != _liftStamp) continue;
+            int at = LiftHome(keys[i], mask);
+            while (newStamps[at] != 0) at = (at + 1) & mask;
+            newKeys[at] = keys[i];
+            newPairs[at] = pairs[i];
+            newStamps[at] = _liftStamp;
+        }
+        _liftKeys = newKeys;
+        _liftPairs = newPairs;
+        _liftStamps = newStamps;
+    }
+
     private RecursorMeta AddInductiveSingle(InductiveDecl decl, NameId recursorName)
     {
         ArgumentNullException.ThrowIfNull(decl);
@@ -2776,6 +3010,10 @@ public sealed partial class TypeChecker
         // Closed minor premise domains, one per constructor.
         var closedMinorDoms = new ExprId[nCtors];
         var consumedFieldDoms = new ExprId[nCtors][];
+        // The minor premise and the rule of a constructor hold the same field types, each moved
+        // under its own number of binders, so one walk over a field type makes both.
+        bool liftTwice = decl.Features is not { LargeElim: false } && Subst.ResourceBudget is null
+            && MaxTraverseStepsPerDeclaration == NoLimit;
         var recFieldAnalyses = new (List<Binder> Ys, List<ExprId> Indices)[]?[nCtors];
         uint[]? recIdBuf = null;
 
@@ -2861,8 +3099,15 @@ public sealed partial class TypeChecker
 
             for (int r = rCount - 1; r >= 0; r--)
                 minorBody = _a.Forall(decl.Ctors[ci].Name, ihDoms![r], minorBody, BinderInfo.Default);
+            ulong liftedVariables = 0;
             for (int j = fCount - 1; j >= 0; j--)
-                minorBody = _a.Forall(rawFields[j].Name, Subst.LiftAt(_a, consumed[j], j, shift), minorBody, rawFields[j].Info);
+            {
+                ExprId domain;
+                if (liftTwice)
+                    (domain, consumed[j]) = LiftTwice(consumed[j], j, shift, 1 + nCtors, ref liftedVariables);
+                else domain = Subst.LiftAt(_a, consumed[j], j, shift);
+                minorBody = _a.Forall(rawFields[j].Name, domain, minorBody, rawFields[j].Info);
+            }
             closedMinorDoms[ci] = minorBody;
         }
 
@@ -2968,7 +3213,10 @@ public sealed partial class TypeChecker
 
                 ExprId[] consumed = consumedFieldDoms[ci];
                 for (int j = fCount - 1; j >= 0; j--)
-                    ruleBody = _a.Lam(rawFields[j].Name, Subst.LiftAt(_a, consumed[j], j, tailShift), ruleBody, rawFields[j].Info);
+                {
+                    ExprId domain = liftTwice ? consumed[j] : Subst.LiftAt(_a, consumed[j], j, tailShift);
+                    ruleBody = _a.Lam(rawFields[j].Name, domain, ruleBody, rawFields[j].Info);
+                }
                 for (int k = nCtors - 1; k >= 0; k--)
                     ruleBody = _a.Lam(decl.Ctors[k].Name, closedMinorDoms[k], ruleBody, BinderInfo.Default);
                 ruleBody = _a.Lam(decl.Name, closedMotiveDom, ruleBody, BinderInfo.Default);

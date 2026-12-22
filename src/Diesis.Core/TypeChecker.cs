@@ -1836,6 +1836,23 @@ public sealed partial class TypeChecker
 
     // ---- definitional equality -------------------------------------------
 
+#if DIESIS_V5
+    /// <summary>
+    /// Whether two terms asked about from outside a declaration are one term up to the names and
+    /// annotations of their binders, which neither typing nor reduction reads.
+    /// </summary>
+    /// <remarks>
+    /// The driver asks this of a recursor type that an export annotates differently. Evaluating
+    /// both terms would need the checker kept for outside questions, whose tables cost more to
+    /// set up than every such comparison of a library. The walk counts no steps, so a caller
+    /// that bounds or watches the steps gets the evaluation it always got.
+    /// </remarks>
+    private bool SameButForAnnotations(ExprId x, ExprId y)
+        => _resourceBudget is null && _cancellation is null && FuelPerDeclaration == NoLimit
+           && MaxTraverseStepsPerDeclaration == NoLimit
+           && _a.StructurallyEqualMatch(x, y) != ExprArena.StructuralMatch.Different;
+
+#endif
     /// <summary>Decides definitional equality, as far as the algorithm is able.</summary>
     /// <remarks>
     /// Sound but incomplete, and not transitive. This is not a shortcoming of the
@@ -1847,6 +1864,9 @@ public sealed partial class TypeChecker
         if (_runIdle) EndRun();
         if (UseValueChecker && _classicDepth == 0)
         {
+#if DIESIS_V5
+            if (SameButForAnnotations(x, y)) return true;
+#endif
             ValueChecker vc = GetDirectValueChecker();
             long prevFuel = vc.FuelBurned;
             long prevPi = vc.ProofIrrelevanceChecks;
@@ -2942,21 +2962,21 @@ public sealed partial class TypeChecker
                             CheckLevelDeclared(declared, level, seenLevels);
                         break;
                     case ExprKind.App:
-                        stack.Push(new ExprId(node.A));
-                        stack.Push(new ExprId(node.B));
+                        PushRelevant(stack, node.A, relevant);
+                        PushRelevant(stack, node.B, relevant);
                         break;
                     case ExprKind.Lam:
                     case ExprKind.ForallE:
-                        stack.Push(new ExprId(node.A));
-                        stack.Push(new ExprId(node.B));
+                        PushRelevant(stack, node.A, relevant);
+                        PushRelevant(stack, node.B, relevant);
                         break;
                     case ExprKind.LetE:
-                        stack.Push(new ExprId(node.A));
-                        stack.Push(new ExprId(node.B));
-                        stack.Push(new ExprId(node.C));
+                        PushRelevant(stack, node.A, relevant);
+                        PushRelevant(stack, node.B, relevant);
+                        PushRelevant(stack, node.C, relevant);
                         break;
                     case ExprKind.Proj:
-                        stack.Push(new ExprId(node.C));
+                        PushRelevant(stack, node.C, relevant);
                         break;
                     case ExprKind.MVar:
                         throw new TypeCheckException("A metavariable reached the kernel.");
@@ -2978,6 +2998,14 @@ public sealed partial class TypeChecker
             _levelCheckCache[slotIdx].Params = declared.Length == 0 ? [] : (NameId[])declared.Clone();
             _levelCheckCache[slotIdx].Epoch = epoch;
         }
+    }
+
+    /// <summary>Queues a subterm that holds something the walk must look at.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void PushRelevant(Stack<ExprId> stack, uint child, ExprTraits relevant)
+    {
+        ExprId e = new(child);
+        if ((_a[e].Flags & relevant) != 0) stack.Push(e);
     }
 
     private LevelCheckSlot[] _levelCheckCache = NewLevelCheckCache();
