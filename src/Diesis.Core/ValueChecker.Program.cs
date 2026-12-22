@@ -587,6 +587,8 @@ internal sealed partial class ValueChecker
         return (byte)(255u - reg);
     }
 
+    // Almost every node a plan visits is an application and most operands are
+    // bound variables, so this frame holds the application path only.
     private byte CompilePlanNode(ref PlanCompiler c, Span<ulong> seen, ExprId expr, int shift, int depth)
     {
         EnsureStack();
@@ -611,6 +613,144 @@ internal sealed partial class ValueChecker
             }
         }
 
+        if (node.Tag != ExprKind.App || (depth > 0 && node.LooseBVars == 0))
+            return CompilePlanOther(ref c, seen, expr, seenKey, shift, depth);
+
+        // Every operand lies one level deeper than the limit allows.
+        if (depth == 32)
+        {
+            c.Failed = true;
+            return 0;
+        }
+
+        int argBase = c.ArgTop;
+        if (argBase + 32 > _planArgExprs.Length)
+        {
+            int newLen = _planArgExprs.Length * 2;
+            Array.Resize(ref _planArgExprs, newLen);
+            Array.Resize(ref _planArgSlots, newLen);
+        }
+
+        // Walk from the last argument to the first. A bound variable emits
+        // nothing, so take its slot at once. Its byte moves up as earlier
+        // arguments arrive, which leaves argument i in byte i. Bit i of the
+        // pending mask marks an argument that still has to be compiled.
+        ulong slots = 0;
+        uint pending = 0;
+        int argCount = 0;
+        ExprId walk = expr;
+        ref ExprId argExprBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_planArgExprs), argBase);
+        ref readonly Node wn = ref node;
+        while (true)
+        {
+            ExprId argExpr = new(wn.B);
+            ref readonly Node arg = ref c.Arena[argExpr];
+            slots <<= 8;
+            pending <<= 1;
+            if (arg.Tag == ExprKind.BVar)
+                slots |= CompilePlanBVar(ref c, arg.A, shift);
+            else
+                pending |= 1;
+            Unsafe.Add(ref argExprBase, argCount++) = argExpr;
+            walk = new ExprId(wn.A);
+            wn = ref c.Arena[walk];
+            if (wn.Tag != ExprKind.App) break;
+            if (argCount == 32) { c.Failed = true; return 0; }
+        }
+        if (c.Failed) return 0;
+        if (argCount > sizeof(ulong))
+            return CompilePlanWideApp(ref c, seen, walk, seenKey, argCount, shift, depth);
+        c.ArgTop = argBase + argCount;
+
+        bool isConst = wn.Tag == ExprKind.Const;
+        byte headSlot = 0;
+        if (!isConst)
+        {
+            headSlot = CompilePlanOperand(ref c, seen, walk, shift, depth + 1);
+            if (c.Failed) { c.ArgTop = argBase; return 0; }
+        }
+        for (; pending != 0; pending &= pending - 1)
+        {
+            int i = BitOperations.TrailingZeroCount(pending);
+            // A deeper call may resize the array. Read it through the field.
+            byte argumentSlot = CompilePlanNode(ref c, seen, _planArgExprs[argBase + argCount - 1 - i], shift, depth + 1);
+            if (c.Failed) { c.ArgTop = argBase; return 0; }
+            slots |= (ulong)argumentSlot << (i * 8);
+        }
+        c.ArgTop = argBase;
+        byte dst = AllocPlanTemp(ref c, seen, seenKey);
+        if (c.Failed) return 0;
+
+        if (isConst)
+        {
+            ref readonly Node hn = ref c.Arena[walk];
+            bool mono = hn.B == 0;
+            byte flags = (byte)((mono ? TeleFlagMono : 0) | ((hn.Flags & ExprTraits.HasLevelParam) != 0 ? TeleFlagHasLevelParam : 0));
+            uint headPayload = mono ? hn.A : walk.Value;
+            // AppConst1 to AppConst5 are numbered by arity and keep the
+            // first slot apart from the other four.
+            if (argCount <= 5)
+                EmitTeleOp(new TeleOp((TeleOpKind)(argCount - 1), dst, flags, (byte)slots, headPayload, (uint)(slots >> 8)));
+            else
+                EmitTeleOp(new TeleOp(TeleOpKind.AppConstN, dst, (byte)(flags | (byte)argCount), 0, headPayload,
+                    (uint)AppendTeleArgOps(MemoryMarshal.AsBytes(new ReadOnlySpan<ulong>(in slots))[..argCount])));
+        }
+        else if (argCount <= 2)
+        {
+            EmitTeleOp(new TeleOp(argCount == 1 ? TeleOpKind.AppVal1 : TeleOpKind.AppVal2, dst, 0, headSlot, 0, (uint)slots));
+        }
+        else
+        {
+            int poolStart = AppendTeleArgOps(MemoryMarshal.AsBytes(new ReadOnlySpan<ulong>(in slots))[..argCount]);
+            EmitTeleOp(new TeleOp(TeleOpKind.AppValN, dst, (byte)argCount, headSlot, 0, (uint)poolStart));
+        }
+        return dst;
+    }
+
+    // More operands than one word holds. The walk has stored them all.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private byte CompilePlanWideApp(
+        ref PlanCompiler c, Span<ulong> seen, ExprId head, ulong seenKey, int argCount, int shift, int depth)
+    {
+        int argBase = c.ArgTop;
+        c.ArgTop = argBase + argCount;
+        bool isConst = c.Arena[head].Tag == ExprKind.Const;
+        byte headSlot = 0;
+        if (!isConst)
+        {
+            headSlot = CompilePlanOperand(ref c, seen, head, shift, depth + 1);
+            if (c.Failed) { c.ArgTop = argBase; return 0; }
+        }
+        for (int k = 0; k < argCount; k++)
+        {
+            // A deeper call may resize both parallel arrays. Resolve the destination afterwards.
+            byte argumentSlot = CompilePlanOperand(ref c, seen, _planArgExprs[argBase + argCount - 1 - k], shift, depth + 1);
+            _planArgSlots[argBase + k] = argumentSlot;
+            if (c.Failed) { c.ArgTop = argBase; return 0; }
+        }
+        c.ArgTop = argBase;
+        byte dst = AllocPlanTemp(ref c, seen, seenKey);
+        if (c.Failed) return 0;
+        int poolStart = AppendTeleArgOps(_planArgSlots.AsSpan(argBase, argCount));
+        if (isConst)
+        {
+            ref readonly Node hn = ref c.Arena[head];
+            bool mono = hn.B == 0;
+            byte flags = (byte)((mono ? TeleFlagMono : 0) | ((hn.Flags & ExprTraits.HasLevelParam) != 0 ? TeleFlagHasLevelParam : 0));
+            EmitTeleOp(new TeleOp(TeleOpKind.AppConstN, dst, (byte)(flags | (byte)argCount), 0,
+                mono ? hn.A : head.Value, (uint)poolStart));
+        }
+        else
+            EmitTeleOp(new TeleOp(TeleOpKind.AppValN, dst, (byte)argCount, headSlot, 0, (uint)poolStart));
+        return dst;
+    }
+
+    // Leaves, closed subterms and the rarer compound forms.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private byte CompilePlanOther(
+        ref PlanCompiler c, Span<ulong> seen, ExprId expr, ulong seenKey, int shift, int depth)
+    {
+        ref readonly Node node = ref c.Arena[expr];
         if (node.Tag == ExprKind.Const)
         {
             byte dst = AllocPlanTemp(ref c, seen, seenKey);
@@ -650,102 +790,6 @@ internal sealed partial class ValueChecker
 
         switch (node.Tag)
         {
-            case ExprKind.App:
-            {
-                int argBase = c.ArgTop;
-                if (argBase + 32 > _planArgExprs.Length)
-                {
-                    int newLen = _planArgExprs.Length * 2;
-                    Array.Resize(ref _planArgExprs, newLen);
-                    Array.Resize(ref _planArgSlots, newLen);
-                }
-                int argCount = 0;
-                ExprId walk = expr;
-                ref ExprId argExprBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_planArgExprs), argBase);
-                while (true)
-                {
-                    ref readonly Node wn = ref c.Arena[walk];
-                    if (wn.Tag != ExprKind.App) break;
-                    if (argCount == 32) { c.Failed = true; return 0; }
-                    Unsafe.Add(ref argExprBase, argCount++) = new ExprId(wn.B);
-                    walk = new ExprId(wn.A);
-                }
-                c.ArgTop = argBase + argCount;
-                ref readonly Node hn = ref c.Arena[walk];
-                if (hn.Tag == ExprKind.Const)
-                {
-                    for (int k = 0; k < argCount; k++)
-                    {
-                        // A deeper call may resize both parallel arrays. Resolve the destination afterwards.
-                        byte argumentSlot = CompilePlanOperand(ref c, seen, _planArgExprs[argBase + argCount - 1 - k], shift, depth + 1);
-                        _planArgSlots[argBase + k] = argumentSlot;
-                        if (c.Failed) { c.ArgTop = argBase; return 0; }
-                    }
-                    byte dst = AllocPlanTemp(ref c, seen, seenKey);
-                    if (c.Failed) { c.ArgTop = argBase; return 0; }
-                    bool mono = hn.B == 0;
-                    byte flags = (byte)((mono ? TeleFlagMono : 0) | ((hn.Flags & ExprTraits.HasLevelParam) != 0 ? TeleFlagHasLevelParam : 0));
-                    uint headPayload = mono ? hn.A : walk.Value;
-                    ref byte argSlotBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_planArgSlots), argBase);
-                    switch (argCount)
-                    {
-                        case 1:
-                            EmitTeleOp(new TeleOp(TeleOpKind.AppConst1, dst, flags, argSlotBase, headPayload, 0));
-                            break;
-                        case 2:
-                            EmitTeleOp(new TeleOp(TeleOpKind.AppConst2, dst, flags, argSlotBase, headPayload, Unsafe.Add(ref argSlotBase, 1)));
-                            break;
-                        case 3:
-                            EmitTeleOp(new TeleOp(TeleOpKind.AppConst3, dst, flags, argSlotBase, headPayload,
-                                (uint)Unsafe.Add(ref argSlotBase, 1) | ((uint)Unsafe.Add(ref argSlotBase, 2) << 8)));
-                            break;
-                        case 4:
-                            EmitTeleOp(new TeleOp(TeleOpKind.AppConst4, dst, flags, argSlotBase, headPayload,
-                                (uint)Unsafe.Add(ref argSlotBase, 1) | ((uint)Unsafe.Add(ref argSlotBase, 2) << 8) | ((uint)Unsafe.Add(ref argSlotBase, 3) << 16)));
-                            break;
-                        case 5:
-                            EmitTeleOp(new TeleOp(TeleOpKind.AppConst5, dst, flags, argSlotBase, headPayload,
-                                (uint)Unsafe.Add(ref argSlotBase, 1) | ((uint)Unsafe.Add(ref argSlotBase, 2) << 8) | ((uint)Unsafe.Add(ref argSlotBase, 3) << 16) | ((uint)Unsafe.Add(ref argSlotBase, 4) << 24)));
-                            break;
-                        default:
-                        {
-                            int poolStart = AppendTeleArgOps(_planArgSlots.AsSpan(argBase, argCount));
-                            EmitTeleOp(new TeleOp(TeleOpKind.AppConstN, dst, (byte)(flags | (byte)argCount), 0, headPayload, (uint)poolStart));
-                            break;
-                        }
-                    }
-                    c.ArgTop = argBase;
-                    return dst;
-                }
-                else
-                {
-                    byte headSlot = CompilePlanOperand(ref c, seen, walk, shift, depth + 1);
-                    if (c.Failed) { c.ArgTop = argBase; return 0; }
-                    for (int k = 0; k < argCount; k++)
-                    {
-                        // A deeper call may resize both parallel arrays. Resolve the destination afterwards.
-                        byte argumentSlot = CompilePlanOperand(ref c, seen, _planArgExprs[argBase + argCount - 1 - k], shift, depth + 1);
-                        _planArgSlots[argBase + k] = argumentSlot;
-                        if (c.Failed) { c.ArgTop = argBase; return 0; }
-                    }
-                    byte dst = AllocPlanTemp(ref c, seen, seenKey);
-                    if (c.Failed) { c.ArgTop = argBase; return 0; }
-                    ref byte argSlotBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_planArgSlots), argBase);
-                    if (argCount == 1)
-                        EmitTeleOp(new TeleOp(TeleOpKind.AppVal1, dst, 0, headSlot, 0, argSlotBase));
-                    else if (argCount == 2)
-                        EmitTeleOp(new TeleOp(TeleOpKind.AppVal2, dst, 0, headSlot, 0,
-                            (uint)argSlotBase | ((uint)Unsafe.Add(ref argSlotBase, 1) << 8)));
-                    else
-                    {
-                        int poolStart = AppendTeleArgOps(_planArgSlots.AsSpan(argBase, argCount));
-                        EmitTeleOp(new TeleOp(TeleOpKind.AppValN, dst, (byte)argCount, headSlot, 0, (uint)poolStart));
-                    }
-                    c.ArgTop = argBase;
-                    return dst;
-                }
-            }
-
             case ExprKind.Proj:
             {
                 byte targetSlot = CompilePlanNode(ref c, seen, new ExprId(node.C), shift, depth + 1);
@@ -965,6 +1009,8 @@ internal sealed partial class ValueChecker
         }
     }
 
+    // Inlined so that a plan sets up one frame for its registers and its loop.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint ExecTelePlanUnified(TelePlan plan, ReadOnlySpan<uint> revEnv, uint sub, ref uint origin)
     {
         int opStart = plan.OpStart;
@@ -4043,12 +4089,19 @@ internal sealed partial class ValueChecker
         bool link = check && sub == ValueStore.EmptySub && _checkDeclaredLevels && _scratchDepth == 0;
         uint parameters = (node.Flags & ExprTraits.HasLevelParam) != 0 ? _currentUParamSetId : 0;
         ref CallLink slot = ref _links[head.Value & (uint)(_links.Length - 1)];
-        if (link && slot.Generation == _generation && slot.Expr == head.Value && slot.Parameters == parameters
-            && slot.Order < _visibleBelow)
+        // The same head under another declaration's parameter set hits too.
+        // The substitution, order and telescope never depended on that set,
+        // only the proof that its levels are declared did. A mask with the
+        // overflow bit names parameters it cannot list, so it proves nothing.
+        if (link && slot.Generation == _generation && slot.Expr == head.Value
+            && slot.Order < _visibleBelow
+            && (slot.Parameters == parameters
+                || (slot.Proven & (UParamOverflowBit | ~_uparamMasks[parameters])) == 0))
         {
             int order = slot.Order;
             if (_checkState is not null) CheckReadableOrder(order, node.A);
             if (order > _subtreeMaxOrder) _subtreeMaxOrder = order;
+            slot.Parameters = parameters;
             teleIndex = slot.TeleIndex;
             piSub = slot.Sub;
             fallback = 0;
@@ -4071,6 +4124,7 @@ internal sealed partial class ValueChecker
 
     // Only a completed validation can supply the arity. Unchecked calls
     // and direct queries cannot establish a declaration's universe scope.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int UniverseArity(in Node node, bool check)
     {
         uint list = node.B;
@@ -4091,6 +4145,7 @@ internal sealed partial class ValueChecker
 
     // Use the empty action only after checking the written levels and their
     // arity. This applies to the telescope, never to the caller's arguments.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool IsIdentityList(NameId[] parameters, uint list)
     {
         ReadOnlySpan<LevelId> levels = _store.LevelListSpan(list);
@@ -4105,26 +4160,10 @@ internal sealed partial class ValueChecker
     // and _outType, written last so nothing it calls can replace them.
     private bool LinkTelescopeSlow(ExprId head, in Node node, uint sub, bool check, bool link, uint parameters, ref CallLink slot)
     {
-        // The same head under another declaration's parameter set. The
-        // substitution, order and telescope never depended on that set,
-        // only the proof that its levels are declared did. A mask with
-        // the overflow bit names parameters it cannot list, so it proves
-        // nothing here. The visibility read is the one a direct hit makes.
+        // A head linked before keeps only the parameters common to every set
+        // that validated it.
         ulong declared = _uparamMasks[parameters];
         bool sameHead = link && slot.Generation == _generation && slot.Expr == head.Value;
-        if (sameHead && slot.Order < _visibleBelow
-            && (slot.Proven & (UParamOverflowBit | ~declared)) == 0)
-        {
-            int order = slot.Order;
-            if (_checkState is { } state && (uint)order < (uint)state.Length && state[order] > _readableState)
-                ThrowUnreadable(new NameId((int)node.A));
-            if (order > _subtreeMaxOrder) _subtreeMaxOrder = order;
-            slot.Parameters = parameters;
-            _outTele = slot.TeleIndex;
-            _outSub = slot.Sub;
-            _outType = 0;
-            return true;
-        }
         ulong proven = sameHead ? slot.Proven & declared : declared;
 
         NameId name = new((int)node.A);
@@ -4508,6 +4547,7 @@ internal sealed partial class ValueChecker
     // Fast path for flat App(Const, BVar...) telescope return types when all
     // operand offsets fit within revEnv. Uses precomputed head metadata, one
     // batched traversal check, and zero-bounds-check register reads.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint GatherRetApp(ExprId head, uint headNameAndFlags, ulong ops, ReadOnlySpan<uint> revEnv, uint sub)
     {
         int arity = sizeof(ulong) - (BitOperations.LeadingZeroCount(ops) >> 3);

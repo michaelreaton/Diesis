@@ -307,6 +307,7 @@ public sealed class NameTable
         _slabPos = 0;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private NameId InternNum(NameId prefix, long num)
     {
         uint seed = unchecked((uint)prefix.Value * 0x9E3779B1u);
@@ -354,6 +355,7 @@ public sealed class NameTable
         return new NameId(fresh);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private NameId InternUtf8(NameId prefix, ReadOnlySpan<byte> utf8)
     {
         int len = utf8.Length;

@@ -1,5 +1,59 @@
 # Speed, against Lean's own kernel
 
+## Changes after 1.3.0 (not released)
+
+These changes were measured one by one and then together, against the 1.3.0
+source, with the [warm instruction counter](kernel-tracing.md).
+
+| Lean 4.38.0-rc1 Mathlib sample | Diesis 1.3.0 | With the changes | Reduction |
+| --- | ---: | ---: | ---: |
+| First 25,000 declarations | 4,118,636,288 | 4,028,041,577 | 2.20% |
+| First 100,000 declarations | 23,062,321,479 | 22,620,256,477 | 1.92% |
+
+The 100,000-declaration sample projects to 3.82 billion fewer instructions
+on full Mathlib, 1.32% of the total for 1.3.0. The combined build accepted
+full Mathlib and gave the expected verdict on all 488 local Arena inputs,
+but its instructions on full Mathlib were not counted.
+
+Each row was measured alone at 100,000 declarations. The gains overlap, so
+the rows do not add up to the combined result.
+
+| Change | Reduction alone |
+| --- | ---: |
+| Compare lambda bodies by evaluation only, without a syntactic check first | 0.63% |
+| Compile plans in a smaller frame, and relink known heads without the slow path | 0.38% |
+| Swap the two flat environment views as blocks, and extend a view by one binding | 0.26% |
+| Remember up to 16 checked leading arguments instead of 8, in twice the slots | 0.19% |
+| Store universe lists in two arrays, with a shorter path to append a term | 0.19% |
+| Keep a compiled plan when another term maps to its slot | 0.15% |
+| Read the last, partial block of terms with the same loop as the others | 0.04% |
+
+**A fault fixed on the way.** In 1.3.0, a compiled plan whose compilation ran
+out of stack left its slot at zero. Two visits later the slot named plan 1,
+which belongs to another term, and the evaluator returned that term's value.
+The slot is now refused before compilation starts.
+`EnvironmentPlanStackLimitTests` fails on 1.3.0 with the wrong value and
+passes with the fix. We have not produced an export that reaches the fault through
+the command line, where the checking thread has the largest stack .NET allows.
+Releases before 1.3.0 have no such plans.
+
+**Memory.** On the first sample, peak RSS with one worker was unchanged (388
+and 392 MB before, 389 and 394 MB after). With eight workers it rose from
+1,186 and 1,246 MB to 1,297 and 1,271 MB, about 5.5% on average.
+
+**Tried and dropped.**
+
+* A broader syntactic comparison of lambda bodies cost 3.1% on the first
+  sample. Evaluation is memoized and usually returns the identical value.
+* Of 394,441 comparisons that missed the cache, 98.8% were equal and only
+  0.5% had been seen before, so caching more results cannot pay.
+* Remembering 32 leading arguments saved less at 100,000 declarations than 16
+  (0.16% against 0.19%) and used more memory.
+* A shared stack for the argument buffers of case reductions saved 0.02%.
+* Compiling environment plans after 2 misses instead of 8 cost 1.9%, and after
+  24 or 128 misses 0.06% and 0.31%.
+* Skipping the closure memo for small applications cost 0.8% to 1.3%.
+
 ## Diesis 1.3.0
 
 We measured the kernel and reader together, then measured the additional

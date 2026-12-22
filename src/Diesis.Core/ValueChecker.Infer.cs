@@ -15,14 +15,14 @@ internal sealed partial class ValueChecker
         private uint _element0;
     }
 
-    private const int Width = 8;
+    private const int Width = 16;
     private struct GroupFact
     {
         internal int Start, Order, Len;
         internal uint Epoch, Env, Sub, Parameters;
         internal Words Args, Values;
     }
-    private readonly GroupFact[] _facts = new GroupFact[8192];
+    private readonly GroupFact[] _facts = new GroupFact[16384];
 
     // Read each expression before writing its result to the same word.
     // A suffix miss leaves all later expressions available for ordinary checking.
@@ -65,7 +65,7 @@ internal sealed partial class ValueChecker
         fact.Parameters = _currentUParamSetId;
         fact.Args = original;
         // regs starts in the frame's 32 argument slots at 32 - count with count >= 5 and Width more follow,
-        // so reading Width (8) uints stays within the frame; entries >= len are never read.
+        // so reading Width uints stays within the frame. Entries >= len are never read.
         fact.Values = Unsafe.ReadUnaligned<Words>(ref Unsafe.As<uint, byte>(ref MemoryMarshal.GetReference(regs)));
         fact.Epoch = _prefixEpoch;
     }
@@ -279,8 +279,12 @@ internal sealed partial class ValueChecker
     // clears these slots on wrap, even when the syntax itself survives.
     private readonly CheckOnlySlot[] _checkOnly = new CheckOnlySlot[8192];
 
-    private bool CanStageCheck => _scratchDepth == 0 && _checkDeclaredLevels
-        && _burnLimit == TypeChecker.NoLimit && _maxTraverseSteps == TypeChecker.NoLimit;
+    private bool CanStageCheck
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _scratchDepth == 0 && _checkDeclaredLevels
+            && _burnLimit == TypeChecker.NoLimit && _maxTraverseSteps == TypeChecker.NoLimit;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint RecentCheck(ExprId expr, in Node node, uint env)
@@ -1298,12 +1302,13 @@ internal sealed partial class ValueChecker
                 if (checkMode && steps >= 5 && i == 0 && !rootClosed && subId == ValueStore.EmptySub
                     && _scratchDepth == 0 && _checkDeclaredLevels)
                 {
-                    group = (int)((envId ^ (revEnv[0] * 31u + revEnv[1] * 71u) ^ (piSub * 101u)) & 8191);
+                    group = (int)((envId ^ (revEnv[0] * 31u + revEnv[1] * 71u) ^ (piSub * 101u)) & 16383);
                     groupLen = steps < Width ? steps : Width;
                     // The frame holds 32 argument slots and then Width more for this copy.
-                    // revEnv starts at slot 32 - count with count >= 5, so reading Width (8)
-                    // uints ends within the frame. The copy may overwrite what was read past
-                    // the last argument, and entries from groupLen on are never used.
+                    // revEnv starts at slot 32 - count with count >= 5, so reading Width
+                    // uints ends within the frame. Source and destination can overlap. The
+                    // copy writes count slots above its source, so it only overwrites words
+                    // past the last argument, and entries from groupLen on are never used.
                     Unsafe.As<ExprId, Words>(ref Unsafe.Add(ref suffixBase, 32))
                         = Unsafe.As<uint, Words>(ref revBase);
                     i = PrefixLength(group, teleStart, groupLen, revEnv, envId, piSub, demanded);

@@ -850,7 +850,9 @@ internal sealed partial class ValueChecker
         return new ExprId(rep);
     }
 
-    [InlineArray(16)]
+    private const int ShapePrefix = 16;
+
+    [InlineArray(ShapePrefix)]
     private struct ShapePrefixBuffer
     {
         private uint _first;
@@ -862,37 +864,58 @@ internal sealed partial class ValueChecker
     // standalone application. Stop at a known prefix and remember new ones.
     private uint ShapeSpine(ExprId expr, in Node syntax, int depth, Node[] loaded)
     {
+        // The loaded prefix, both shape tables and the epoch stay the same
+        // through the walk and its recursion. Name them once. Both tables
+        // have 1 << ShapeBits entries, which the masks below rely on.
         ref Node nodes = ref MemoryMarshal.GetArrayDataReference(loaded);
+        ref ShapeMemo memo = ref MemoryMarshal.GetArrayDataReference(_shapeMemo);
+        uint epoch = _shapeEpoch;
         Unsafe.SkipInit(out ShapePrefixBuffer buffer);
-        Span<uint> spine = buffer;
+        ref uint spine = ref Unsafe.As<ShapePrefixBuffer, uint>(ref buffer);
         int n = 0;
         uint cur = expr.Value;
         while (true)
         {
-            spine[n++] = cur;
+            Unsafe.Add(ref spine, n++) = cur;
             uint fn = Unsafe.Add(ref nodes, (nint)cur).A;
             ref readonly Node fnNode = ref Unsafe.Add(ref nodes, (nint)fn);
-            if (fnNode.Tag != ExprKind.App || fnNode.LooseBVars == 0 || n == spine.Length) break;
-            ref readonly ShapeMemo m = ref _shapeMemo[ShapeMemoHash(fn) & ((1u << ShapeBits) - 1)];
-            if (m.Expr == fn && m.Epoch == _shapeEpoch) break;
+            if (fnNode.Tag != ExprKind.App || fnNode.LooseBVars == 0 || n == ShapePrefix) break;
+            ref readonly ShapeMemo m = ref Unsafe.Add(ref memo, (nint)(ShapeMemoHash(fn) & ((1u << ShapeBits) - 1)));
+            if (m.Expr == fn && m.Epoch == epoch) break;
             cur = fn;
         }
 
-        ref readonly Node inner = ref Unsafe.Add(ref nodes, (nint)spine[n - 1]);
-        uint key = ShapeChild(new ExprId(inner.A), inner.LooseBVars, depth, out uint rel, loaded);
-        uint prevLoose = inner.LooseBVars;
-        for (int i = n - 1; i >= 0; i--)
+        int i = n - 1;
+        cur = Unsafe.Add(ref spine, i);
+        ref readonly Node p = ref Unsafe.Add(ref nodes, (nint)cur);
+        uint key = ShapeChild(new ExprId(p.A), p.LooseBVars, depth, out uint rel, loaded);
+        while (true)
         {
-            ref readonly Node p = ref Unsafe.Add(ref nodes, (nint)spine[i]);
-            if (i != n - 1) rel = prevLoose == p.LooseBVars ? 1u : 2u;
-            uint arg = ShapeChild(new ExprId(p.B), p.LooseBVars, depth, out uint argRel, loaded);
-            key = InternShape(1u | (rel << 2) | (argRel << 4), key, arg, 0, spine[i]);
-            if (i != 0)
-                _shapeMemo[ShapeMemoHash(spine[i]) & ((1u << ShapeBits) - 1)] =
-                    new ShapeMemo { Expr = spine[i], Rep = key, Epoch = _shapeEpoch };
-            prevLoose = p.LooseBVars;
+            uint loose = p.LooseBVars;
+            uint arg = ShapeChild(new ExprId(p.B), loose, depth, out uint argRel, loaded);
+            key = InternAppShape(1u | (rel << 2) | (argRel << 4), key, arg, cur, epoch);
+            if (i == 0) return key;
+            Unsafe.Add(ref memo, (nint)(ShapeMemoHash(cur) & ((1u << ShapeBits) - 1))) =
+                new ShapeMemo { Expr = cur, Rep = key, Epoch = epoch };
+            cur = Unsafe.Add(ref spine, --i);
+            p = ref Unsafe.Add(ref nodes, (nint)cur);
+            rel = loose == p.LooseBVars ? 1u : 2u;
         }
-        return key;
+    }
+
+    // An application has no third word. Its kind, in the low bits of meta,
+    // already tells its entries apart from projections, so their zero third
+    // word needs no comparison. The hash still covers it.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint InternAppShape(uint meta, uint x, uint y, uint candidate, uint epoch)
+    {
+        uint h = BitOperations.Crc32C(BitOperations.Crc32C(BitOperations.Crc32C(unchecked(meta * 0x9E3779B1u), x), y), 0u);
+        ref ShapeEntry e = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeTable),
+            (nint)(h & ((1u << ShapeBits) - 1)));
+        if (e.Epoch == epoch && e.Meta == meta && e.X == x && e.Y == y)
+            return e.Rep;
+        e = new ShapeEntry { Meta = meta, X = x, Y = y, Rep = candidate, Epoch = epoch };
+        return candidate;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

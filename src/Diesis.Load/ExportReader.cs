@@ -1182,7 +1182,7 @@ public sealed class ExportReader
                 {
                     if (c2 is (byte)'a' or (byte)'f' || (c2 == (byte)'i' && Unsafe.Add(ref bufBase, st.Pos + 3) == (byte)'e'))
                     {
-                        if (ConsumeTermRunFast(_nameTable.DenseSpan, ref bufBase, limit, ref nodesBase, ref st))
+                        if (ConsumeTermRunFast<InFirstBlock>(_nameTable.DenseSpan, ref bufBase, limit, ref nodesBase, ref nodesBase, ref st))
                             goto carry;
                         if (st.Pos > limit) break;
                         // An application or a binder here is one that the run refused.
@@ -1204,20 +1204,12 @@ public sealed class ExportReader
                 }
                 else if (st.Contiguous is { } contig && st.BlockBase == (uint)contig.Length)
                 {
-                    if (c2 == (byte)'a')
+                    if (c2 is (byte)'a' or (byte)'f' || (c2 == (byte)'i' && Unsafe.Add(ref bufBase, st.Pos + 3) == (byte)'e'))
                     {
-                        if (ConsumeAppRunTail(ref bufBase, limit, ref MemoryMarshal.GetArrayDataReference(contig), ref nodesBase, ref st))
+                        if (ConsumeTermRunFast<AfterContiguous>(_nameTable.DenseSpan, ref bufBase, limit, ref MemoryMarshal.GetArrayDataReference(contig), ref nodesBase, ref st))
                             goto carry;
                         if (st.Pos > limit) break;
                         c2 = Unsafe.Add(ref bufBase, st.Pos + 2);
-                    }
-                    if (c2 == (byte)'f' || (c2 == (byte)'i' && Unsafe.Add(ref bufBase, st.Pos + 3) == (byte)'e'))
-                    {
-                        if (ConsumeBinderRunTail(_nameTable.DenseSpan, ref bufBase, limit, ref MemoryMarshal.GetArrayDataReference(contig), ref nodesBase, ref st))
-                            goto carry;
-                        if (st.Pos > limit) break;
-                        c2 = Unsafe.Add(ref bufBase, st.Pos + 2);
-                        if (c2 == (byte)'a') continue;
                     }
                 }
             }
@@ -1541,199 +1533,6 @@ public sealed class ExportReader
         }
     }
 
-    // Zero-call leaf inner loop for canonical `{"app":...}` records in the partial tail block
-    // immediately following the contiguous loaded array (BlockBase == Contiguous.Length).
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool ConsumeAppRunTail(
-        ref byte bufBase,
-        int limit,
-        ref Node contigBase,
-        ref Node curBase,
-        ref RunBulkState st)
-    {
-        ref byte line = ref Unsafe.Add(ref bufBase, st.Pos);
-        ref byte limitRef = ref Unsafe.Add(ref bufBase, limit);
-        nint idCount = st.IdCount;
-        nuint blockBase = st.BlockBase;
-        int remDigits = 10 - st.LastDigit;
-        ref Node dst = ref Unsafe.Add(ref curBase, (nint)((nuint)idCount - blockBase));
-        ref ulong masksBase = ref MemoryMarshal.GetReference(DigitMasks);
-        Vector256<byte> tailExp = st.TailExpected;
-        Vector256<byte> tailMask = st.TailMask;
-        Vector256<byte> tailStep = st.TailStep;
-
-        Vector128<byte> appHeadVec = Vector128.Create(
-            (byte)'{', (byte)'"', (byte)'a', (byte)'p', (byte)'p', (byte)'"', (byte)':', (byte)'{',
-            (byte)'"', (byte)'a', (byte)'r', (byte)'g', (byte)'"', (byte)':', (byte)0, (byte)0);
-        Vector128<byte> appHeadMask = Vector128.Create(
-            (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF,
-            (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0x00, (byte)0x00);
-        Vector256<byte> vec0x50 = Vector256.Create((byte)0x50);
-        Vector256<sbyte> vecNeg119 = Vector256.Create((sbyte)-119);
-        Vector128<sbyte> mul10 = Vector128.Create((sbyte)10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1);
-        Vector128<short> mul100 = Vector128.Create((short)100, 1, 100, 1, 100, 1, 100, 1);
-        Vector128<int> mul10000 = Vector128.Create(10_000, 1, 10_000, 1);
-
-        bool needsCarry = false;
-        while (!Unsafe.IsAddressGreaterThan(ref line, ref limitRef) && (int)idCount < st.BlockEnd)
-        {
-            if (!Sse41.TestZ(Vector128.LoadUnsafe(ref line) ^ appHeadVec, appHeadMask))
-                break;
-
-            Vector256<byte> fields = Vector256.LoadUnsafe(ref line, 14);
-            uint nonDigits = Vector256.GreaterThan((fields + vec0x50).AsSByte(), vecNeg119).ExtractMostSignificantBits();
-
-            nint n1 = BitOperations.TrailingZeroCount(nonDigits);
-            nint p = 14 + n1;
-            nint n2 = BitOperations.TrailingZeroCount(nonDigits >> ((int)n1 + 6));
-            if (((uint)(n1 - 1) | (uint)(n2 - 1)) > 7u) break;
-
-            ulong sepWord = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref line, p));
-            if ((sepWord << 16) != AppSepFnShifted) break;
-
-            if (Unsafe.Add(ref line, 14) == (byte)'0' && n1 != 1) break;
-            if (Unsafe.Add(ref line, p + 6) == (byte)'0' && n2 != 1) break;
-
-            nint pEnd = p + 6 + n2;
-            if (!Avx.TestZ(Vector256.LoadUnsafe(ref line, (nuint)pEnd) ^ tailExp, tailMask))
-                break;
-
-            ulong wArg = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref line, p - 8)) & Unsafe.Add(ref masksBase, n1 - 1);
-            ulong wFn = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref line, pEnd - 8)) & Unsafe.Add(ref masksBase, n2 - 1);
-            Vector128<byte> vDigits = Vector128.Create(wFn, wArg).AsByte();
-            Vector128<short> pairs = Ssse3.MultiplyAddAdjacent(vDigits, mul10);
-            Vector128<int> quads = Sse2.MultiplyAddAdjacent(pairs, mul100);
-            Vector128<int> scaled = Sse41.MultiplyLow(quads, mul10000);
-            ulong fnArg = Ssse3.HorizontalAdd(scaled, scaled).AsUInt64().ToScalar();
-            nuint fn = (uint)fnArg;
-            nuint arg = (uint)(fnArg >> 32);
-
-            if (fn >= (nuint)idCount || arg >= (nuint)idCount) break;
-
-            ref readonly Node fnNode = ref (fn < blockBase
-                ? ref Unsafe.Add(ref contigBase, (nint)fn)
-                : ref Unsafe.Add(ref curBase, (nint)(fn - blockBase)));
-            ref readonly Node argNode = ref (arg < blockBase
-                ? ref Unsafe.Add(ref contigBase, (nint)arg)
-                : ref Unsafe.Add(ref curBase, (nint)(arg - blockBase)));
-            ushort fnF = (ushort)fnNode.Flags;
-            ushort argF = (ushort)argNode.Flags;
-            ushort combined = (ushort)(fnF | argF);
-            uint fnLoose = fnNode.LooseBVars;
-            uint argLoose = argNode.LooseBVars;
-            uint loose = fnLoose >= argLoose ? fnLoose : argLoose;
-            uint head = fnNode.Tag == ExprKind.App ? fnNode.C : (uint)fn;
-            if ((combined & (ushort)ExprTraits.InlineSupportOverflow) != 0
-                && ((combined & 0x03E0) == 0x03E0 || (fnLoose != 0u && argLoose != 0u)))
-            {
-                uint supBlockBase = st.SupBlockBase;
-                uint[]? curSupport = st.CurSupport;
-                uint sFn;
-                if ((fnF & 0x83E0) == 0x83E0)
-                {
-                    uint fnOff = (uint)fn - supBlockBase;
-                    if (curSupport is not null && fnOff < 262144u)
-                    {
-                        sFn = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(curSupport), (nint)fnOff);
-                    }
-                    else
-                    {
-                        uint[]? sb = st.SupportBlocks[fn >> 18];
-                        if (sb is null || sb.Length != 262144) break;
-                        sFn = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(sb), (nint)(fn & 0x3FFFFu));
-                    }
-                }
-                else
-                {
-                    sFn = ExprArena.InlineOrSmallOverflowMask(fnF, fnLoose);
-                }
-
-                uint sArg;
-                if ((argF & 0x83E0) == 0x83E0)
-                {
-                    uint argOff = (uint)arg - supBlockBase;
-                    if (curSupport is not null && argOff < 262144u)
-                    {
-                        sArg = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(curSupport), (nint)argOff);
-                    }
-                    else
-                    {
-                        uint[]? sb = st.SupportBlocks[arg >> 18];
-                        if (sb is null || sb.Length != 262144) break;
-                        sArg = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(sb), (nint)(arg & 0x3FFFFu));
-                    }
-                }
-                else
-                {
-                    sArg = ExprArena.InlineOrSmallOverflowMask(argF, argLoose);
-                }
-
-                uint sup = sFn | sArg;
-                if (loose > 31u || (fnF & 0x83E0) == 0x83E0 || (argF & 0x83E0) == 0x83E0)
-                {
-                    if (curSupport is null) break;
-                    Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(curSupport), (nint)((uint)idCount - supBlockBase)) = sup;
-                    combined = (ushort)((combined & 0x001Fu) | 0x83E0u);
-                }
-                else
-                {
-                    combined = (ushort)((combined & (ushort)ExprTraits.PublicMask) | ExprArena.PackInlineSupportOverflow(sup));
-                    if ((combined & 0x03E0) == 0x03E0)
-                    {
-                        if (curSupport is null) break;
-                        Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(curSupport), (nint)((uint)idCount - supBlockBase)) = sup;
-                    }
-                }
-            }
-            if (BitConverter.IsLittleEndian)
-            {
-                ref byte dstBytes = ref Unsafe.As<Node, byte>(ref dst);
-                Unsafe.WriteUnaligned<ushort>(ref dstBytes, (ushort)(byte)ExprKind.App);
-                Unsafe.WriteUnaligned<ushort>(ref Unsafe.Add(ref dstBytes, 2), combined);
-                Unsafe.WriteUnaligned<uint>(ref Unsafe.Add(ref dstBytes, 4), loose);
-                Unsafe.WriteUnaligned<ulong>(ref Unsafe.Add(ref dstBytes, 8), fnArg);
-                Unsafe.WriteUnaligned<uint>(ref Unsafe.Add(ref dstBytes, 16), head);
-            }
-            else
-            {
-                dst = new Node(ExprKind.App, BinderInfo.Default, (ExprTraits)combined, loose, (uint)fn, (uint)arg, head);
-            }
-            dst = ref Unsafe.Add(ref dst, 1);
-
-            idCount++;
-            line = ref Unsafe.Add(ref line, pEnd + st.TailLen);
-            if (--remDigits != 0)
-            {
-                tailExp += tailStep;
-            }
-            else if (st.IndexLength >= 2 && st.TensDigit < 9)
-            {
-                remDigits = 10;
-                st.TensDigit++;
-                tailExp += st.TailCarry10;
-            }
-            else if (st.IndexLength >= 3 && st.HundredsDigit < 9)
-            {
-                remDigits = 10;
-                st.TensDigit = 0;
-                st.HundredsDigit++;
-                tailExp += st.TailCarry100;
-            }
-            else
-            {
-                remDigits = 1;
-                needsCarry = true;
-                break;
-            }
-        }
-
-        st.Pos = (int)Unsafe.ByteOffset(ref bufBase, ref line);
-        st.IdCount = (int)idCount;
-        st.LastDigit = 10 - remDigits;
-        st.TailExpected = tailExp;
-        return needsCarry;
-    }
-
     // The bytes from a function's binder text to its body, by the text's second letter.
     [StructLayout(LayoutKind.Sequential, Size = 128)]
     private struct BinderText
@@ -1889,22 +1688,56 @@ public sealed class ExportReader
         }
     }
 
-    // Canonical `app`, `forallE` and `lam` records in any order in the contiguous loaded array
+    // Where the run writes: the first block, whose base holds every earlier node, or the block
+    // that follows the contiguous loaded array, whose earlier nodes are in that array. The
+    // type argument is a struct, so each place gets its own code and pays nothing for the other.
+    private interface IRunPlace
+    {
+        static abstract bool Tail { get; }
+    }
+
+    private readonly struct InFirstBlock : IRunPlace
+    {
+        public static bool Tail => false;
+    }
+
+    private readonly struct AfterContiguous : IRunPlace
+    {
+        public static bool Tail => true;
+    }
+
+    // The words of an earlier node, by its offset in words from the first node of the arena.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ref uint NodeWords<TPlace>(ref uint below, ref uint words, nint at, nint origin)
+        where TPlace : struct, IRunPlace
+    {
+        if (!TPlace.Tail) return ref Unsafe.Add(ref words, at);
+        if (at < origin) return ref Unsafe.Add(ref below, at);
+        return ref Unsafe.Add(ref words, at - origin);
+    }
+
+    // Canonical `app`, `forallE` and `lam` records in any order in the contiguous loaded array,
+    // or in the block after it,
     // with <= 8-digit indices. Applications have a loop of their own inside, and going from one
     // kind to another keeps every value in place. Node offsets are kept in 32-bit words,
     // five to a node, so one counter gives the next index, the bound on both children, the
     // place to write and, against the end of the decade, the carry. The farthest byte read is that of a function type with the longest
     // binder text and three eight-digit numbers: 26 + 23 + 40 bytes, then a 32-byte tail.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool ConsumeTermRunFast(
+    private static bool ConsumeTermRunFast<TPlace>(
         ReadOnlySpan<NameId> denseNames,
         ref byte bufBase,
         int limit,
+        ref Node belowBase,
         ref Node nodesBase,
         ref RunBulkState st)
+        where TPlace : struct, IRunPlace
     {
         ref byte line = ref Unsafe.Add(ref bufBase, st.Pos);
         ref uint words = ref Unsafe.As<Node, uint>(ref nodesBase);
+        ref uint below = ref Unsafe.As<Node, uint>(ref belowBase);
+        // The word offset of the block's first node: zero in the first block.
+        nint origin = TPlace.Tail ? (nint)st.BlockBase * 5 : 0;
         ref byte tables = ref MemoryMarshal.GetArrayDataReference(BinderLayouts.All);
         nint next = (nint)st.IdCount * 5;
         nint stop = next;
@@ -1963,8 +1796,8 @@ public sealed class ExportReader
                     // AVX2 implies little-endian x86. The first four words of
                     // a 20-byte node are header, loose count, A and B. The two ids
                     // from HorizontalAdd already occupy adjacent 32-bit lanes.
-                    Vector128<uint> f = Vector128.LoadUnsafe(ref Unsafe.Add(ref words, fnAt));
-                    Vector128<uint> a = Vector128.LoadUnsafe(ref Unsafe.Add(ref words, argAt));
+                    Vector128<uint> f = Vector128.LoadUnsafe(ref NodeWords<TPlace>(ref below, ref words, fnAt, origin));
+                    Vector128<uint> a = Vector128.LoadUnsafe(ref NodeWords<TPlace>(ref below, ref words, argAt, origin));
                     Vector128<uint> appEither = f | a;
                     Vector128<uint> max = Sse41.Max(f, a);
                     Vector128<ushort> header = Sse41.Blend(max.AsUInt16(), appEither.AsUInt16(), 0x02);
@@ -2007,7 +1840,7 @@ public sealed class ExportReader
                         {
                             uint[]? curSupport = st.CurSupport;
                             if (curSupport is null) goto done;
-                            // The run is in block zero, so next / 5 is the index in it.
+                            // next / 5 is the node's index in the arena.
                             Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(curSupport), (nint)((uint)((nuint)next / 5) - st.SupBlockBase)) = support;
                             combined |= 0x83E0u;
                         }
@@ -2019,11 +1852,23 @@ public sealed class ExportReader
                         header = header.WithElement(1, (ushort)combined);
                     }
 
-                    Sse2.UnpackLow(header.AsUInt64(), ids.AsUInt64()).AsUInt32().StoreUnsafe(ref Unsafe.Add(ref words, next));
+                    nint written = next - origin;
+                    Sse2.UnpackLow(header.AsUInt64(), ids.AsUInt64()).AsUInt32().StoreUnsafe(ref Unsafe.Add(ref words, written));
                     // An application's fifth word is the head of its spine.
-                    uint head = Unsafe.Add(ref words, fnAt + 4);
-                    if ((byte)Unsafe.Add(ref words, fnAt) != (byte)ExprKind.App) head = (uint)fn;
-                    Unsafe.Add(ref words, next + 4) = head;
+                    uint head, tag;
+                    if (TPlace.Tail)
+                    {
+                        ref uint function = ref NodeWords<TPlace>(ref below, ref words, fnAt, origin);
+                        head = Unsafe.Add(ref function, 4);
+                        tag = function;
+                    }
+                    else
+                    {
+                        head = Unsafe.Add(ref words, fnAt + 4);
+                        tag = Unsafe.Add(ref words, fnAt);
+                    }
+                    if ((byte)tag != (byte)ExprKind.App) head = (uint)fn;
+                    Unsafe.Add(ref words, written + 4) = head;
 
                     next += 5;
                     line = ref Unsafe.Add(ref line, pEnd);
@@ -2132,9 +1977,9 @@ public sealed class ExportReader
                 // its body less one: the larger of type + 1 and body, less one, without a case for
                 // a closed body. A loose count is one past a variable's index, an int, so it has room.
                 Vector128<uint> dom = Vector128.CreateScalar(Unsafe.ReadUnaligned<ulong>(
-                    ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref words, typeAt)))).AsUInt32();
+                    ref Unsafe.As<uint, byte>(ref NodeWords<TPlace>(ref below, ref words, typeAt, origin)))).AsUInt32();
                 Vector128<uint> under = Vector128.CreateScalar(Unsafe.ReadUnaligned<ulong>(
-                    ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref words, bodyAt)))).AsUInt32();
+                    ref Unsafe.As<uint, byte>(ref NodeWords<TPlace>(ref below, ref words, bodyAt, origin)))).AsUInt32();
                 Vector128<uint> loose = Sse41.Max(dom + Vector128.Create(0u, 1u, 0u, 0u), under) - Vector128.Create(0u, 1u, 0u, 0u);
                 Vector128<uint> either = dom | under;
                 Vector128<uint> binderHead;
@@ -2187,8 +2032,9 @@ public sealed class ExportReader
                 }
 
                 Vector128<ushort> front = Sse41.Blend(loose.AsUInt16(), (binderHead | known.Head).AsUInt16(), 0x03);
-                Sse2.UnpackLow(front.AsUInt64(), typeAndBody.AsUInt64()).AsUInt32().StoreUnsafe(ref Unsafe.Add(ref words, next));
-                Unsafe.Add(ref words, next + 4) = (uint)Unsafe.Add(ref MemoryMarshal.GetReference(denseNames), (nint)name).Value;
+                nint place = next - origin;
+                Sse2.UnpackLow(front.AsUInt64(), typeAndBody.AsUInt64()).AsUInt32().StoreUnsafe(ref Unsafe.Add(ref words, place));
+                Unsafe.Add(ref words, place + 4) = (uint)Unsafe.Add(ref MemoryMarshal.GetReference(denseNames), (nint)name).Value;
 
                 next += 5;
                 line = ref after;
@@ -2251,272 +2097,6 @@ public sealed class ExportReader
         }
         support = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(block), (nint)offset);
         return true;
-    }
-
-    // Zero-call leaf inner loop for consecutive canonical `forallE` and `lam` records in the
-    // partial tail block immediately following the contiguous loaded array.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool ConsumeBinderRunTail(
-        ReadOnlySpan<NameId> denseNames,
-        ref byte bufBase,
-        int limit,
-        ref Node contigBase,
-        ref Node curBase,
-        ref RunBulkState st)
-    {
-        ref byte line = ref Unsafe.Add(ref bufBase, st.Pos);
-        ref byte limitRef = ref Unsafe.Add(ref bufBase, limit);
-        nint idCount = st.IdCount;
-        nuint blockBase = st.BlockBase;
-        int remDigits = 10 - st.LastDigit;
-        int indexLength = st.IndexLength;
-        ref Node dst = ref Unsafe.Add(ref curBase, (nint)((nuint)idCount - blockBase));
-        ref ulong masksBase = ref MemoryMarshal.GetReference(DigitMasks);
-        Vector256<byte> tailExp = st.TailExpected;
-        Vector256<byte> tailMask = st.TailMask;
-        Vector256<byte> tailStep = st.TailStep;
-        ulong indexMask = indexLength == 8 ? ulong.MaxValue : ulong.MaxValue >> (64 - 8 * indexLength);
-        nint lamBaseQ = 6 + indexLength;
-        ref NameId namesBase = ref MemoryMarshal.GetReference(denseNames);
-        nuint namesCount = (nuint)denseNames.Length;
-
-        Vector256<byte> forallVec = Vector256.Create(
-            (byte)'{', (byte)'"', (byte)'f', (byte)'o', (byte)'r', (byte)'a', (byte)'l', (byte)'l',
-            (byte)'E', (byte)'"', (byte)':', (byte)'{', (byte)'"', (byte)'b', (byte)'i', (byte)'n',
-            (byte)'d', (byte)'e', (byte)'r', (byte)'I', (byte)'n', (byte)'f', (byte)'o', (byte)'"',
-            (byte)':', (byte)'"', 0, 0, 0, 0, 0, 0);
-        Vector256<byte> forallMask = Vector256.Create(
-            (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF,
-            (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF,
-            (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF,
-            (byte)0xFF, (byte)0xFF, (byte)0x00, (byte)0x00, (byte)0x00, (byte)0x00, (byte)0x00, (byte)0x00);
-        Vector256<byte> lamVec = Vector256.Create(
-            (byte)',', (byte)'"', (byte)'l', (byte)'a', (byte)'m', (byte)'"', (byte)':', (byte)'{',
-            (byte)'"', (byte)'b', (byte)'i', (byte)'n', (byte)'d', (byte)'e', (byte)'r', (byte)'I',
-            (byte)'n', (byte)'f', (byte)'o', (byte)'"', (byte)':', (byte)'"', 0, 0,
-            0, 0, 0, 0, 0, 0, 0, 0);
-        Vector256<byte> lamMask = Vector256.Create(
-            (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF,
-            (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF,
-            (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0xFF, (byte)0x00, (byte)0x00,
-            (byte)0x00, (byte)0x00, (byte)0x00, (byte)0x00, (byte)0x00, (byte)0x00, (byte)0x00, (byte)0x00);
-        Vector256<byte> vec0x50 = Vector256.Create((byte)0x50);
-        Vector256<sbyte> vecNeg119 = Vector256.Create((sbyte)-119);
-        Vector256<sbyte> mul10 = Vector256.Create(
-            (sbyte)10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1,
-            10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1);
-        Vector256<short> mul100 = Vector256.Create(
-            (short)100, 1, 100, 1, 100, 1, 100, 1,
-            100, 1, 100, 1, 100, 1, 100, 1);
-        Vector256<int> mul10000 = Vector256.Create(10_000, 1, 10_000, 1, 10_000, 1, 10_000, 1);
-
-        bool needsCarry = false;
-        while (!Unsafe.IsAddressGreaterThan(ref line, ref limitRef) && (int)idCount < st.BlockEnd)
-        {
-            byte b2 = Unsafe.Add(ref line, 2);
-            ExprKind tag;
-            nint q;
-            if (b2 == (byte)'f')
-            {
-                if (!Avx.TestZ(Vector256.LoadUnsafe(ref line) ^ forallVec, forallMask))
-                    break;
-                tag = ExprKind.ForallE;
-                q = 26;
-            }
-            else if (b2 == (byte)'i')
-            {
-                ulong indexText = Sse2.ShiftRightLogical128BitLane(tailExp.GetLower(), 7).AsUInt64().ToScalar();
-                if (((Unsafe.ReadUnaligned<ulong>(ref line) ^ IeHead) & 0x0000FFFFFFFFFFFFUL) != 0
-                    || ((Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref line, 6)) ^ indexText) & indexMask) != 0)
-                    break;
-                if (!Avx.TestZ(Vector256.LoadUnsafe(ref line, (nuint)lamBaseQ) ^ lamVec, lamMask))
-                    break;
-                tag = ExprKind.Lam;
-                q = lamBaseQ + 22;
-            }
-            else
-            {
-                break;
-            }
-
-            int text = LeanBinderTextUnsafe(ref line, (int)q, out BinderInfo binder);
-            if (text == 0) break;
-            nint bodyAt = q + text;
-
-            ref byte fieldRef = ref Unsafe.Add(ref line, bodyAt);
-            Vector256<byte> bodyFields = Vector256.LoadUnsafe(ref fieldRef);
-            uint lowNd = Vector256.GreaterThan((bodyFields + vec0x50).AsSByte(), vecNeg119).ExtractMostSignificantBits();
-            uint highNd = Vector128.GreaterThan((Vector128.LoadUnsafe(ref fieldRef, 32) + vec0x50.GetLower()).AsSByte(), vecNeg119.GetLower()).ExtractMostSignificantBits();
-            ulong nonDigits = lowNd | ((ulong)highNd << 32);
-
-            nint n1 = BitOperations.TrailingZeroCount(nonDigits);
-            if ((uint)(n1 - 1) > 7u || (Unsafe.Add(ref line, bodyAt) == (byte)'0' && n1 != 1)) break;
-            nint p1 = bodyAt + n1;
-            if (Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref line, p1)) != NameSep) break;
-            nint nameAt = p1 + 8;
-
-            nint n2 = BitOperations.TrailingZeroCount(nonDigits >> ((int)n1 + 8));
-            if ((uint)(n2 - 1) > 7u || (Unsafe.Add(ref line, nameAt) == (byte)'0' && n2 != 1)) break;
-            nint p2 = nameAt + n2;
-            if (Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref line, p2)) != TypeSep) break;
-            nint typeAt = p2 + 8;
-
-            nint n3 = BitOperations.TrailingZeroCount(nonDigits >> ((int)n1 + (int)n2 + 16));
-            if ((uint)(n3 - 1) > 7u || (Unsafe.Add(ref line, typeAt) == (byte)'0' && n3 != 1)) break;
-            nint pEnd = typeAt + n3;
-
-            nint used;
-            if (tag == ExprKind.ForallE)
-            {
-                if (pEnd + 32 > 128 || !Avx.TestZ(Vector256.LoadUnsafe(ref line, (nuint)pEnd) ^ tailExp, tailMask))
-                    break;
-                used = pEnd + st.TailLen;
-            }
-            else
-            {
-                if (pEnd + 4 > 128 || (Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref line, pEnd)) & 0x00FFFFFFu) != 0x0A7D7Du)
-                    break;
-                used = pEnd + 3;
-            }
-
-            ulong wBody = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref line, p1 - 8)) & Unsafe.Add(ref masksBase, n1 - 1);
-            ulong wName = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref line, p2 - 8)) & Unsafe.Add(ref masksBase, n2 - 1);
-            ulong wType = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref line, pEnd - 8)) & Unsafe.Add(ref masksBase, n3 - 1);
-            Vector256<byte> vDigits = Vector256.Create(wType, wBody, wName, 0UL).AsByte();
-            Vector256<short> pairs = Avx2.MultiplyAddAdjacent(vDigits, mul10);
-            Vector256<int> quads = Avx2.MultiplyAddAdjacent(pairs, mul100);
-            Vector256<int> scaled = Avx2.MultiplyLow(quads, mul10000);
-            Vector256<int> summed = Avx2.HorizontalAdd(scaled, scaled);
-            ulong typeBody = summed.GetLower().AsUInt64().ToScalar();
-            nuint type = (uint)typeBody;
-            nuint body = (uint)(typeBody >> 32);
-            nuint nameIndex = (uint)summed.GetUpper().ToScalar();
-
-            if (type >= (nuint)idCount || body >= (nuint)idCount || nameIndex >= namesCount) break;
-            uint nameVal = (uint)Unsafe.Add(ref namesBase, (nint)nameIndex).Value;
-
-            ref readonly Node domNode = ref (type < blockBase
-                ? ref Unsafe.Add(ref contigBase, (nint)type)
-                : ref Unsafe.Add(ref curBase, (nint)(type - blockBase)));
-            ref readonly Node bodyNode = ref (body < blockBase
-                ? ref Unsafe.Add(ref contigBase, (nint)body)
-                : ref Unsafe.Add(ref curBase, (nint)(body - blockBase)));
-            ushort domF = (ushort)domNode.Flags;
-            ushort bodyF = (ushort)bodyNode.Flags;
-            uint domLoose = domNode.LooseBVars;
-            uint bodyLoose = bodyNode.LooseBVars;
-            uint bodyUnder = bodyLoose == 0 ? 0u : bodyLoose - 1u;
-            uint loose = domLoose >= bodyUnder ? domLoose : bodyUnder;
-            ushort lowTraits = (ushort)((domF | bodyF) & (ushort)ExprTraits.PublicMask);
-            ushort combined;
-            if (((domF | bodyF) & (ushort)ExprTraits.InlineSupportOverflow) == 0)
-            {
-                combined = (ushort)(lowTraits | (((uint)(domF >> 4) | (uint)(bodyF >> 5)) << 4));
-            }
-            else
-            {
-                uint supBlockBase = st.SupBlockBase;
-                uint[]? curSupport = st.CurSupport;
-                uint sDom;
-                if ((domF & 0x83E0) == 0x83E0)
-                {
-                    uint dOff = (uint)type - supBlockBase;
-                    if (curSupport is not null && dOff < 262144u)
-                    {
-                        sDom = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(curSupport), (nint)dOff);
-                    }
-                    else
-                    {
-                        uint[]? sb = st.SupportBlocks[type >> 18];
-                        if (sb is null || sb.Length != 262144) break;
-                        sDom = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(sb), (nint)(type & 0x3FFFFu));
-                    }
-                }
-                else
-                {
-                    sDom = ExprArena.InlineOrSmallOverflowMask(domF, domLoose);
-                }
-
-                uint sBody = 0u;
-                if (bodyUnder != 0u)
-                {
-                    uint rawBody;
-                    if ((bodyF & 0x83E0) == 0x83E0)
-                    {
-                        uint bOff = (uint)body - supBlockBase;
-                        if (curSupport is not null && bOff < 262144u)
-                        {
-                            rawBody = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(curSupport), (nint)bOff);
-                        }
-                        else
-                        {
-                            uint[]? sb = st.SupportBlocks[body >> 18];
-                            if (sb is null || sb.Length != 262144) break;
-                            rawBody = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(sb), (nint)(body & 0x3FFFFu));
-                        }
-                    }
-                    else
-                    {
-                        rawBody = ExprArena.InlineOrSmallOverflowMask(bodyF, bodyLoose);
-                    }
-                    sBody = ExprArena.ShiftSupportUnder(rawBody);
-                }
-
-                uint sup = sDom | sBody;
-                combined = (ushort)(lowTraits | ExprArena.PackInlineSupport(sup));
-                if ((combined & 0x83E0) == 0x83E0)
-                {
-                    if (curSupport is null) break;
-                    Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(curSupport), (nint)((uint)idCount - supBlockBase)) = sup;
-                }
-            }
-            if (BitConverter.IsLittleEndian)
-            {
-                ref byte dstBytes = ref Unsafe.As<Node, byte>(ref dst);
-                Unsafe.WriteUnaligned<ushort>(ref dstBytes, (ushort)((uint)(byte)tag | ((uint)(byte)binder << 8)));
-                Unsafe.WriteUnaligned<ushort>(ref Unsafe.Add(ref dstBytes, 2), combined);
-                Unsafe.WriteUnaligned<uint>(ref Unsafe.Add(ref dstBytes, 4), loose);
-                Unsafe.WriteUnaligned<ulong>(ref Unsafe.Add(ref dstBytes, 8), typeBody);
-                Unsafe.WriteUnaligned<uint>(ref Unsafe.Add(ref dstBytes, 16), nameVal);
-            }
-            else
-            {
-                dst = new Node(tag, binder, (ExprTraits)combined, loose, (uint)type, (uint)body, nameVal);
-            }
-            dst = ref Unsafe.Add(ref dst, 1);
-
-            idCount++;
-            line = ref Unsafe.Add(ref line, used);
-            if (--remDigits != 0)
-            {
-                tailExp += tailStep;
-            }
-            else if (indexLength >= 2 && st.TensDigit < 9)
-            {
-                remDigits = 10;
-                st.TensDigit++;
-                tailExp += st.TailCarry10;
-            }
-            else if (indexLength >= 3 && st.HundredsDigit < 9)
-            {
-                remDigits = 10;
-                st.TensDigit = 0;
-                st.HundredsDigit++;
-                tailExp += st.TailCarry100;
-            }
-            else
-            {
-                remDigits = 1;
-                needsCarry = true;
-                break;
-            }
-        }
-
-        st.Pos = (int)Unsafe.ByteOffset(ref bufBase, ref line);
-        st.IdCount = (int)idCount;
-        st.LastDigit = 10 - remDigits;
-        st.TailExpected = tailExp;
-        return needsCarry;
     }
 
     /// <summary>

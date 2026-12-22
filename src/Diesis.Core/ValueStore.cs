@@ -3467,10 +3467,10 @@ internal sealed partial class ValueStore
         if (head.IsFrame && !head.IsSparse && head.B == (uint)length
             && reads == (length == 32 ? uint.MaxValue : (1u << length) - 1))
             return env;
-        if (env == _flatEnvId && length <= _flatPushLen)
-            return TryRegisterFrame(MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flatTop - length + 1), length), reads);
-        if (env == _altEnvId && env != 0 && length <= _altPushLen)
-            return TryRegisterFrame(MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _altTop - length + 1), length), reads);
+        if (env == _flat.EnvId && length <= _flat.PushLen)
+            return TryRegisterFrame(MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flat.Top - length + 1), length), reads);
+        if (env == _alt.EnvId && env != 0 && length <= _alt.PushLen)
+            return TryRegisterFrame(MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _alt.Top - length + 1), length), reads);
         if (length > EnvPool.Length - EnvPoolCount) return EmptyEnv;
         ref uint poolBase = ref MemoryMarshal.GetArrayDataReference(EnvPool);
         ref uint dst = ref Unsafe.Add(ref poolBase, EnvPoolCount);
@@ -3550,9 +3550,9 @@ internal sealed partial class ValueStore
         int high = BitOperations.Log2(mask);
         int p = 0;
 
-        if (env == _flatEnvId && high < _flatPushLen)
+        if (env == _flat.EnvId && high < _flat.PushLen)
         {
-            ref uint flatLast = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flatTop);
+            ref uint flatLast = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flat.Top);
             uint m = mask;
             do
             {
@@ -3564,9 +3564,9 @@ internal sealed partial class ValueStore
                 m &= m - 1;
             } while (m != 0);
         }
-        else if (env == _altEnvId && env != 0 && high < _altPushLen)
+        else if (env == _alt.EnvId && env != 0 && high < _alt.PushLen)
         {
-            ref uint altLast = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _altTop);
+            ref uint altLast = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _alt.Top);
             uint m = mask;
             do
             {
@@ -3713,8 +3713,16 @@ internal sealed partial class ValueStore
                 ref ValNode nodesBase = ref MemoryMarshal.GetArrayDataReference(Nodes);
                 ref uint slotSrc = ref MemoryMarshal.GetReference(slots);
                 uint openBits = 0u;
-                for (int i = 0; i < slots.Length; i++)
-                    openBits |= Unsafe.Add(ref nodesBase, (nint)Unsafe.Add(ref slotSrc, i)).Meta;
+                int checkedSlots = 0;
+                for (; checkedSlots <= slots.Length - 4; checkedSlots += 4)
+                {
+                    openBits |= Unsafe.Add(ref nodesBase, (nint)Unsafe.Add(ref slotSrc, checkedSlots)).Meta
+                        | Unsafe.Add(ref nodesBase, (nint)Unsafe.Add(ref slotSrc, checkedSlots + 1)).Meta
+                        | Unsafe.Add(ref nodesBase, (nint)Unsafe.Add(ref slotSrc, checkedSlots + 2)).Meta
+                        | Unsafe.Add(ref nodesBase, (nint)Unsafe.Add(ref slotSrc, checkedSlots + 3)).Meta;
+                }
+                for (; checkedSlots < slots.Length; checkedSlots++)
+                    openBits |= Unsafe.Add(ref nodesBase, (nint)Unsafe.Add(ref slotSrc, checkedSlots)).Meta;
                 bool open = (openBits & ValNode.OpenBit) != 0;
                 int start = EnvPoolCount;
                 if (staged) EnvPoolCount += slots.Length;
@@ -3942,24 +3950,23 @@ internal sealed partial class ValueStore
 #if DIESIS_V5
     // Both primary and secondary flat views live in halves of one _flatPool array
     // so swapping views only exchanges integer offsets without GC write barriers.
-    // _flatPool[_flatTop - k] == BVar(k) for k < _flatPushLen.
-    private uint _flatEnvId;
-    private uint _flatEnvParent;
-    private uint _flatBaseEnv;
-    private int _flatPushLen;
-    private int _flatBaseStart;
-    private int _flatBaseLen;
-    private int _flatOff;
-    private int _flatTop = -1;
+    // _flatPool[_flat.Top - k] == BVar(k) for k < _flat.PushLen.
+    // Every field of one view sits together, so trading the two views is
+    // one block move each way instead of eight word exchanges.
+    private struct FlatView
+    {
+        internal uint EnvId;
+        internal uint Parent;
+        internal uint BaseEnv;
+        internal int PushLen;
+        internal int BaseStart;
+        internal int BaseLen;
+        internal int Off;
+        internal int Top;
+    }
 
-    private uint _altEnvId;
-    private uint _altEnvParent;
-    private uint _altBaseEnv;
-    private int _altPushLen;
-    private int _altBaseStart;
-    private int _altBaseLen;
-    private int _altOff = 64;
-    private int _altTop = 63;
+    private FlatView _flat = new() { Top = -1 };
+    private FlatView _alt = new() { Off = 64, Top = 63 };
 
     private int _flatStride = 64;
     private uint[] _flatPool = new uint[128];
@@ -3967,67 +3974,62 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ClearFlatEnvs()
     {
-        _flatEnvId = 0;
-        _flatEnvParent = 0;
-        _flatBaseEnv = 0;
-        _flatPushLen = 0;
-        _flatBaseStart = 0;
-        _flatBaseLen = 0;
-        _flatTop = _flatOff - 1;
-        _altEnvId = 0;
-        _altEnvParent = 0;
-        _altBaseEnv = 0;
-        _altPushLen = 0;
-        _altBaseStart = 0;
-        _altBaseLen = 0;
-        _altTop = _altOff - 1;
+        _flat.EnvId = 0;
+        _flat.Parent = 0;
+        _flat.BaseEnv = 0;
+        _flat.PushLen = 0;
+        _flat.BaseStart = 0;
+        _flat.BaseLen = 0;
+        _flat.Top = _flat.Off - 1;
+        _alt.EnvId = 0;
+        _alt.Parent = 0;
+        _alt.BaseEnv = 0;
+        _alt.PushLen = 0;
+        _alt.BaseStart = 0;
+        _alt.BaseLen = 0;
+        _alt.Top = _alt.Off - 1;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void ResetPrimaryFlatEnv()
     {
-        if (_flatEnvId == 0) return;
+        if (_flat.EnvId == 0) return;
         SwapFlatEnvs();
-        _flatEnvId = 0;
-        _flatEnvParent = 0;
-        _flatBaseEnv = 0;
-        _flatPushLen = 0;
-        _flatBaseStart = 0;
-        _flatBaseLen = 0;
-        _flatTop = _flatOff - 1;
+        _flat.EnvId = 0;
+        _flat.Parent = 0;
+        _flat.BaseEnv = 0;
+        _flat.PushLen = 0;
+        _flat.BaseStart = 0;
+        _flat.BaseLen = 0;
+        _flat.Top = _flat.Off - 1;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void SwapFlatEnvs()
     {
-        (_flatEnvId, _altEnvId) = (_altEnvId, _flatEnvId);
-        (_flatEnvParent, _altEnvParent) = (_altEnvParent, _flatEnvParent);
-        (_flatBaseEnv, _altBaseEnv) = (_altBaseEnv, _flatBaseEnv);
-        (_flatPushLen, _altPushLen) = (_altPushLen, _flatPushLen);
-        (_flatBaseStart, _altBaseStart) = (_altBaseStart, _flatBaseStart);
-        (_flatBaseLen, _altBaseLen) = (_altBaseLen, _flatBaseLen);
-        (_flatOff, _altOff) = (_altOff, _flatOff);
-        (_flatTop, _altTop) = (_altTop, _flatTop);
+        FlatView primary = _flat;
+        _flat = _alt;
+        _alt = primary;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void AdvanceFlatEnv(uint parent, uint child, uint value)
     {
-        if (parent != _flatEnvId) return;
-        int len = _flatPushLen;
+        if (parent != _flat.EnvId) return;
+        int len = _flat.PushLen;
         if (len == _flatStride) GrowFlatBuf(len + 1);
-        int top = _flatTop + 1;
+        int top = _flat.Top + 1;
         Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), (nuint)(uint)top) = value;
-        _flatTop = top;
-        _flatPushLen = len + 1;
-        _flatEnvParent = parent;
-        _flatEnvId = child;
+        _flat.Top = top;
+        _flat.PushLen = len + 1;
+        _flat.Parent = parent;
+        _flat.EnvId = child;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void AdvanceFlatEnvChild(uint parent, uint child)
     {
-        if (parent == _flatEnvId)
+        if (parent == _flat.EnvId)
             AdvanceFlatEnv(parent, child, Envs[child].B);
     }
 
@@ -4037,25 +4039,25 @@ internal sealed partial class ValueStore
         int nextStride = _flatStride * 2;
         while (nextStride < required) nextStride *= 2;
         var next = new uint[nextStride * 2];
-        if (_flatPushLen > 0)
-            _flatPool.AsSpan(_flatOff, _flatPushLen).CopyTo(next.AsSpan(0, _flatPushLen));
-        if (_altPushLen > 0)
-            _flatPool.AsSpan(_altOff, _altPushLen).CopyTo(next.AsSpan(nextStride, _altPushLen));
+        if (_flat.PushLen > 0)
+            _flatPool.AsSpan(_flat.Off, _flat.PushLen).CopyTo(next.AsSpan(0, _flat.PushLen));
+        if (_alt.PushLen > 0)
+            _flatPool.AsSpan(_alt.Off, _alt.PushLen).CopyTo(next.AsSpan(nextStride, _alt.PushLen));
         _flatPool = next;
         _flatStride = nextStride;
-        _flatOff = 0;
-        _altOff = nextStride;
-        _flatTop = _flatPushLen - 1;
-        _altTop = nextStride + _altPushLen - 1;
+        _flat.Off = 0;
+        _alt.Off = nextStride;
+        _flat.Top = _flat.PushLen - 1;
+        _alt.Top = nextStride + _alt.PushLen - 1;
     }
 
-    internal uint FlatEnvId => _flatEnvId;
-    internal int FlatPushLen => _flatPushLen;
+    internal uint FlatEnvId => _flat.EnvId;
+    internal int FlatPushLen => _flat.PushLen;
     internal uint[] FlatPool => _flatPool;
-    internal int FlatTop => _flatTop;
-    internal ReadOnlySpan<uint> FlatPushSpan => _flatPool.AsSpan(_flatOff, _flatPushLen);
-    internal int FlatBaseStart => _flatBaseStart;
-    internal int FlatBaseLen => _flatBaseLen;
+    internal int FlatTop => _flat.Top;
+    internal ReadOnlySpan<uint> FlatPushSpan => _flatPool.AsSpan(_flat.Off, _flat.PushLen);
+    internal int FlatBaseStart => _flat.BaseStart;
+    internal int FlatBaseLen => _flat.BaseLen;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     // Writes bindings count-1 down to zero, the order of reversed registers.
@@ -4064,7 +4066,7 @@ internal sealed partial class ValueStore
     {
         ref uint pool = ref MemoryMarshal.GetArrayDataReference(EnvPool);
         int start, length, pushed = 0;
-        if (envId != _flatEnvId)
+        if (envId != _flat.EnvId)
         {
             ref readonly EnvNode node = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Envs), (nuint)envId);
             if (node.IsFrame)
@@ -4076,12 +4078,12 @@ internal sealed partial class ValueStore
             }
             SyncFlatEnv(envId);
         }
-        pushed = Math.Min(count, _flatPushLen);
-        ref uint source = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flatTop - pushed + 1);
+        pushed = Math.Min(count, _flat.PushLen);
+        ref uint source = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flat.Top - pushed + 1);
         ref uint last = ref Unsafe.Add(ref target, count - pushed);
         for (int i = 0; i < pushed; i++) Unsafe.Add(ref last, i) = Unsafe.Add(ref source, i);
-        start = _flatBaseStart;
-        length = _flatBaseLen;
+        start = _flat.BaseStart;
+        length = _flat.BaseLen;
     Frame:
         int rest = count - pushed;
         if (rest > length) return false;
@@ -4092,16 +4094,25 @@ internal sealed partial class ValueStore
 
     internal void SyncFlatEnv(uint envId)
     {
-        if (envId == _altEnvId && envId != 0)
+        if (envId == _alt.EnvId && envId != 0)
         {
             SwapFlatEnvs();
             return;
         }
-        // Preserve current primary in secondary before overwriting.
-        if (_flatEnvId != 0) SwapFlatEnvs();
-
         ref EnvNode envBase = ref MemoryMarshal.GetArrayDataReference(Envs);
         ref readonly EnvNode head = ref Unsafe.Add(ref envBase, (nint)envId);
+
+        // One push above the live view shares all of it. Only its own
+        // binding is new, so there is nothing to walk again.
+        if (!head.IsFrame && head.A == _flat.EnvId)
+        {
+            AdvanceFlatEnv(head.A, envId, head.B);
+            return;
+        }
+
+        // Preserve current primary in secondary before overwriting.
+        if (_flat.EnvId != 0) SwapFlatEnvs();
+
         int depth = (int)(head.Meta >> 3);
         if (depth == 0)
         {
@@ -4109,7 +4120,7 @@ internal sealed partial class ValueStore
             while (!Unsafe.Add(ref envBase, (nint)walk).IsFrame) { depth++; walk = Unsafe.Add(ref envBase, (nint)walk).A; }
         }
         if (depth > _flatStride) GrowFlatBuf(depth);
-        int off = _flatOff;
+        int off = _flat.Off;
         ref uint bufBase = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), off);
         uint cur = envId;
         for (int i = depth - 1; i >= 0; i--)
@@ -4118,44 +4129,44 @@ internal sealed partial class ValueStore
             Unsafe.Add(ref bufBase, (nuint)(uint)i) = n.B;
             cur = n.A;
         }
-        _flatEnvId = envId;
-        _flatEnvParent = head.A;
-        _flatPushLen = depth;
-        _flatTop = off + depth - 1;
-        _flatBaseEnv = cur;
+        _flat.EnvId = envId;
+        _flat.Parent = head.A;
+        _flat.PushLen = depth;
+        _flat.Top = off + depth - 1;
+        _flat.BaseEnv = cur;
         if (cur != EmptyEnv)
         {
             ref readonly EnvNode baseNode = ref Unsafe.Add(ref envBase, (nint)cur);
             if (!baseNode.IsSparse)
             {
-                _flatBaseStart = (int)baseNode.A;
-                _flatBaseLen = (int)baseNode.B;
+                _flat.BaseStart = (int)baseNode.A;
+                _flat.BaseLen = (int)baseNode.B;
                 return;
             }
         }
-        _flatBaseStart = 0;
-        _flatBaseLen = 0;
+        _flat.BaseStart = 0;
+        _flat.BaseLen = 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryEnvLookup(uint envId, uint bvarIdx, out uint val)
     {
-        if (envId == _flatEnvId)
+        if (envId == _flat.EnvId)
         {
-            int pushLen = _flatPushLen;
+            int pushLen = _flat.PushLen;
             if (bvarIdx < (uint)pushLen)
             {
-                val = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), (nuint)(uint)(_flatTop - (int)bvarIdx));
+                val = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), (nuint)(uint)(_flat.Top - (int)bvarIdx));
                 return true;
             }
             uint baseIdx = bvarIdx - (uint)pushLen;
-            if (baseIdx < (uint)_flatBaseLen)
+            if (baseIdx < (uint)_flat.BaseLen)
             {
-                val = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flatBaseStart + (int)baseIdx));
+                val = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flat.BaseStart + (int)baseIdx));
                 return true;
             }
-            if (_flatBaseEnv == EmptyEnv) { val = 0; return false; }
-            return TryFollowEnv(_flatBaseEnv, baseIdx, out val);
+            if (_flat.BaseEnv == EmptyEnv) { val = 0; return false; }
+            return TryFollowEnv(_flat.BaseEnv, baseIdx, out val);
         }
         ref EnvNode envBase = ref MemoryMarshal.GetArrayDataReference(Envs);
         ref readonly EnvNode n = ref Unsafe.Add(ref envBase, (nint)envId);
@@ -4192,48 +4203,48 @@ internal sealed partial class ValueStore
 
     private bool TryEnvLookupOther(uint envId, uint bvarIdx, out uint val)
     {
-        if (envId == _altEnvId && envId != 0)
+        if (envId == _alt.EnvId && envId != 0)
         {
             SwapFlatEnvs();
-            int pushLen = _flatPushLen;
+            int pushLen = _flat.PushLen;
             if (bvarIdx < (uint)pushLen)
             {
-                val = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), (nuint)(uint)(_flatTop - (int)bvarIdx));
+                val = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), (nuint)(uint)(_flat.Top - (int)bvarIdx));
                 return true;
             }
             uint baseIdx = bvarIdx - (uint)pushLen;
-            if (baseIdx < (uint)_flatBaseLen)
+            if (baseIdx < (uint)_flat.BaseLen)
             {
-                val = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flatBaseStart + (int)baseIdx));
+                val = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flat.BaseStart + (int)baseIdx));
                 return true;
             }
-            if (_flatBaseEnv == EmptyEnv) { val = 0; return false; }
-            return TryFollowEnv(_flatBaseEnv, baseIdx, out val);
+            if (_flat.BaseEnv == EmptyEnv) { val = 0; return false; }
+            return TryFollowEnv(_flat.BaseEnv, baseIdx, out val);
         }
         ref EnvNode envBase = ref MemoryMarshal.GetArrayDataReference(Envs);
         ref readonly EnvNode n = ref Unsafe.Add(ref envBase, (nint)envId);
         if (!n.IsFrame)
         {
             if (bvarIdx == 0) { val = n.B; return true; }
-            if (envId == _flatEnvParent && _flatPushLen > 0)
+            if (envId == _flat.Parent && _flat.PushLen > 0)
             {
-                int pushLen = --_flatPushLen;
-                int top = --_flatTop;
-                _flatEnvId = envId;
-                _flatEnvParent = n.A;
+                int pushLen = --_flat.PushLen;
+                int top = --_flat.Top;
+                _flat.EnvId = envId;
+                _flat.Parent = n.A;
                 if (bvarIdx < (uint)pushLen)
                 {
                     val = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), (nuint)(uint)(top - (int)bvarIdx));
                     return true;
                 }
                 uint baseIdx2 = bvarIdx - (uint)pushLen;
-                if (baseIdx2 < (uint)_flatBaseLen)
+                if (baseIdx2 < (uint)_flat.BaseLen)
                 {
-                    val = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flatBaseStart + (int)baseIdx2));
+                    val = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flat.BaseStart + (int)baseIdx2));
                     return true;
                 }
-                if (_flatBaseEnv == EmptyEnv) { val = 0; return false; }
-                return TryFollowEnv(_flatBaseEnv, baseIdx2, out val);
+                if (_flat.BaseEnv == EmptyEnv) { val = 0; return false; }
+                return TryFollowEnv(_flat.BaseEnv, baseIdx2, out val);
             }
             uint parentId = n.A;
             ref readonly EnvNode parent = ref Unsafe.Add(ref envBase, (nint)parentId);
@@ -4254,20 +4265,20 @@ internal sealed partial class ValueStore
             }
             if (bvarIdx == 1) { val = parent.B; return true; }
             SyncFlatEnv(envId);
-            int pushLen3 = _flatPushLen;
+            int pushLen3 = _flat.PushLen;
             if (bvarIdx < (uint)pushLen3)
             {
-                val = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), (nuint)(uint)(_flatTop - (int)bvarIdx));
+                val = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), (nuint)(uint)(_flat.Top - (int)bvarIdx));
                 return true;
             }
             uint baseIdx = bvarIdx - (uint)pushLen3;
-            if (baseIdx < (uint)_flatBaseLen)
+            if (baseIdx < (uint)_flat.BaseLen)
             {
-                val = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flatBaseStart + (int)baseIdx));
+                val = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flat.BaseStart + (int)baseIdx));
                 return true;
             }
-            if (_flatBaseEnv == EmptyEnv) { val = 0; return false; }
-            return TryFollowEnv(_flatBaseEnv, baseIdx, out val);
+            if (_flat.BaseEnv == EmptyEnv) { val = 0; return false; }
+            return TryFollowEnv(_flat.BaseEnv, baseIdx, out val);
         }
         if (!n.IsSparse)
         {
@@ -4286,11 +4297,11 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryEnvLookup2(uint envId, uint first, uint last, out uint v0, out uint v1)
     {
-        if (envId == _flatEnvId)
+        if (envId == _flat.EnvId)
         {
-            if (last < (uint)_flatPushLen)
+            if (last < (uint)_flat.PushLen)
             {
-                ref uint bufTop = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flatTop);
+                ref uint bufTop = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flat.Top);
                 v0 = Unsafe.Subtract(ref bufTop, (nuint)first);
                 v1 = Unsafe.Subtract(ref bufTop, (nuint)last);
                 return true;
@@ -4316,16 +4327,16 @@ internal sealed partial class ValueStore
 
     private bool TryEnvLookup2FlatTail(uint first, uint last, out uint v0, out uint v1)
     {
-        int pushLen = _flatPushLen;
+        int pushLen = _flat.PushLen;
         if (first < (uint)pushLen)
         {
-            v0 = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), (nuint)(uint)(_flatTop - (int)first));
+            v0 = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), (nuint)(uint)(_flat.Top - (int)first));
         }
         else
         {
             uint b0 = first - (uint)pushLen;
-            if (b0 < (uint)_flatBaseLen) v0 = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flatBaseStart + (int)b0));
-            else if (_flatBaseEnv == EmptyEnv || !TryFollowEnv(_flatBaseEnv, b0, out v0))
+            if (b0 < (uint)_flat.BaseLen) v0 = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flat.BaseStart + (int)b0));
+            else if (_flat.BaseEnv == EmptyEnv || !TryFollowEnv(_flat.BaseEnv, b0, out v0))
             {
                 v0 = 0;
                 v1 = 0;
@@ -4333,23 +4344,23 @@ internal sealed partial class ValueStore
             }
         }
         uint b1 = last - (uint)pushLen;
-        if (b1 < (uint)_flatBaseLen)
+        if (b1 < (uint)_flat.BaseLen)
         {
-            v1 = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flatBaseStart + (int)b1));
+            v1 = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flat.BaseStart + (int)b1));
             return true;
         }
-        if (_flatBaseEnv == EmptyEnv) { v0 = 0; v1 = 0; return false; }
-        return TryFollowEnv(_flatBaseEnv, b1, out v1);
+        if (_flat.BaseEnv == EmptyEnv) { v0 = 0; v1 = 0; return false; }
+        return TryFollowEnv(_flat.BaseEnv, b1, out v1);
     }
 
     private bool TryEnvLookup2Other(uint envId, uint first, uint last, out uint v0, out uint v1)
     {
-        if (envId == _altEnvId && envId != 0)
+        if (envId == _alt.EnvId && envId != 0)
         {
             SwapFlatEnvs();
-            if (last < (uint)_flatPushLen)
+            if (last < (uint)_flat.PushLen)
             {
-                ref uint bufTop = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flatTop);
+                ref uint bufTop = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flat.Top);
                 v0 = Unsafe.Subtract(ref bufTop, (nuint)first);
                 v1 = Unsafe.Subtract(ref bufTop, (nuint)last);
                 return true;
@@ -4360,12 +4371,12 @@ internal sealed partial class ValueStore
         ref readonly EnvNode n = ref Unsafe.Add(ref envBase, (nint)envId);
         if (!n.IsFrame)
         {
-            if (envId == _flatEnvParent && _flatPushLen > 0)
+            if (envId == _flat.Parent && _flat.PushLen > 0)
             {
-                int pushLen = --_flatPushLen;
-                int top = --_flatTop;
-                _flatEnvId = envId;
-                _flatEnvParent = n.A;
+                int pushLen = --_flat.PushLen;
+                int top = --_flat.Top;
+                _flat.EnvId = envId;
+                _flat.Parent = n.A;
                 if (last < (uint)pushLen)
                 {
                     ref uint bufTop = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), top);
@@ -4404,9 +4415,9 @@ internal sealed partial class ValueStore
                 return true;
             }
             SyncFlatEnv(envId);
-            if (last < (uint)_flatPushLen)
+            if (last < (uint)_flat.PushLen)
             {
-                ref uint bufTop = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flatTop);
+                ref uint bufTop = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flat.Top);
                 v0 = Unsafe.Subtract(ref bufTop, (nuint)first);
                 v1 = Unsafe.Subtract(ref bufTop, (nuint)last);
                 return true;
@@ -4447,16 +4458,16 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal long TryEnvLookupPacked(uint envId, uint bvarIdx)
     {
-        if (envId == _flatEnvId)
+        if (envId == _flat.EnvId)
         {
-            int pushLen = _flatPushLen;
+            int pushLen = _flat.PushLen;
             if (bvarIdx < (uint)pushLen)
-                return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), (nuint)(uint)(_flatTop - (int)bvarIdx));
+                return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), (nuint)(uint)(_flat.Top - (int)bvarIdx));
             uint baseIdx = bvarIdx - (uint)pushLen;
-            if (baseIdx < (uint)_flatBaseLen)
-                return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flatBaseStart + (int)baseIdx));
-            if (_flatBaseEnv == EmptyEnv) return -1L;
-            return TryFollowEnv(_flatBaseEnv, baseIdx, out uint fv) ? (long)fv : -1L;
+            if (baseIdx < (uint)_flat.BaseLen)
+                return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flat.BaseStart + (int)baseIdx));
+            if (_flat.BaseEnv == EmptyEnv) return -1L;
+            return TryFollowEnv(_flat.BaseEnv, baseIdx, out uint fv) ? (long)fv : -1L;
         }
         ref EnvNode envBase = ref MemoryMarshal.GetArrayDataReference(Envs);
         ref readonly EnvNode n = ref Unsafe.Add(ref envBase, (nint)envId);
@@ -4490,11 +4501,11 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal long TryEnvLookup2Packed(uint envId, uint first, uint last)
     {
-        if (envId == _flatEnvId)
+        if (envId == _flat.EnvId)
         {
-            if (last < (uint)_flatPushLen)
+            if (last < (uint)_flat.PushLen)
             {
-                ref uint bufTop = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flatTop);
+                ref uint bufTop = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flat.Top);
                 uint v0 = Unsafe.Subtract(ref bufTop, (nuint)first);
                 uint v1 = Unsafe.Subtract(ref bufTop, (nuint)last);
                 return ((long)v1 << 32) | v0;
@@ -4523,12 +4534,12 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.NoInlining)]
     private long TryEnvLookup2PackedOther(uint envId, uint first, uint last)
     {
-        if (envId == _altEnvId && envId != 0)
+        if (envId == _alt.EnvId && envId != 0)
         {
             SwapFlatEnvs();
-            if (last < (uint)_flatPushLen)
+            if (last < (uint)_flat.PushLen)
             {
-                ref uint bufTop = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flatTop);
+                ref uint bufTop = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flat.Top);
                 uint v0 = Unsafe.Subtract(ref bufTop, (nuint)first);
                 uint v1 = Unsafe.Subtract(ref bufTop, (nuint)last);
                 return ((long)v1 << 32) | v0;
@@ -4567,15 +4578,15 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public uint EnvLookup(uint envId, uint bvarIdx)
     {
-        if (envId == _flatEnvId)
+        if (envId == _flat.EnvId)
         {
-            int pushLen = _flatPushLen;
+            int pushLen = _flat.PushLen;
             if (bvarIdx < (uint)pushLen)
-                return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), (nuint)(uint)(_flatTop - (int)bvarIdx));
+                return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), (nuint)(uint)(_flat.Top - (int)bvarIdx));
             uint baseIdx = bvarIdx - (uint)pushLen;
-            if (baseIdx < (uint)_flatBaseLen)
-                return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flatBaseStart + (int)baseIdx));
-            return FollowEnv(_flatBaseEnv, baseIdx);
+            if (baseIdx < (uint)_flat.BaseLen)
+                return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flat.BaseStart + (int)baseIdx));
+            return FollowEnv(_flat.BaseEnv, baseIdx);
         }
         ref EnvNode envBase = ref MemoryMarshal.GetArrayDataReference(Envs);
         ref readonly EnvNode n = ref Unsafe.Add(ref envBase, (nint)envId);
@@ -4602,34 +4613,34 @@ internal sealed partial class ValueStore
 
     private uint EnvLookupOther(uint envId, uint bvarIdx)
     {
-        if (envId == _altEnvId && envId != 0)
+        if (envId == _alt.EnvId && envId != 0)
         {
             SwapFlatEnvs();
-            int pushLen = _flatPushLen;
+            int pushLen = _flat.PushLen;
             if (bvarIdx < (uint)pushLen)
-                return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), (nuint)(uint)(_flatTop - (int)bvarIdx));
+                return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), (nuint)(uint)(_flat.Top - (int)bvarIdx));
             uint baseIdx = bvarIdx - (uint)pushLen;
-            if (baseIdx < (uint)_flatBaseLen)
-                return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flatBaseStart + (int)baseIdx));
-            return FollowEnv(_flatBaseEnv, baseIdx);
+            if (baseIdx < (uint)_flat.BaseLen)
+                return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flat.BaseStart + (int)baseIdx));
+            return FollowEnv(_flat.BaseEnv, baseIdx);
         }
         ref EnvNode envBase = ref MemoryMarshal.GetArrayDataReference(Envs);
         ref readonly EnvNode current = ref Unsafe.Add(ref envBase, (nint)envId);
         if (!current.IsFrame)
         {
             if (bvarIdx == 0) return current.B;
-            if (envId == _flatEnvParent && _flatPushLen > 0)
+            if (envId == _flat.Parent && _flat.PushLen > 0)
             {
-                int pushLen = --_flatPushLen;
-                int top = --_flatTop;
-                _flatEnvId = envId;
-                _flatEnvParent = current.A;
+                int pushLen = --_flat.PushLen;
+                int top = --_flat.Top;
+                _flat.EnvId = envId;
+                _flat.Parent = current.A;
                 if (bvarIdx < (uint)pushLen)
                     return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), (nuint)(uint)(top - (int)bvarIdx));
                 uint baseIdx2 = bvarIdx - (uint)pushLen;
-                if (baseIdx2 < (uint)_flatBaseLen)
-                    return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flatBaseStart + (int)baseIdx2));
-                return FollowEnv(_flatBaseEnv, baseIdx2);
+                if (baseIdx2 < (uint)_flat.BaseLen)
+                    return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flat.BaseStart + (int)baseIdx2));
+                return FollowEnv(_flat.BaseEnv, baseIdx2);
             }
             uint parentId = current.A;
             ref readonly EnvNode parent = ref Unsafe.Add(ref envBase, (nint)parentId);
@@ -4647,13 +4658,13 @@ internal sealed partial class ValueStore
             }
             if (bvarIdx == 1) return parent.B;
             SyncFlatEnv(envId);
-            int pushLen3 = _flatPushLen;
+            int pushLen3 = _flat.PushLen;
             if (bvarIdx < (uint)pushLen3)
-                return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), (nuint)(uint)(_flatTop - (int)bvarIdx));
+                return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), (nuint)(uint)(_flat.Top - (int)bvarIdx));
             uint baseIdx = bvarIdx - (uint)pushLen3;
-            if (baseIdx < (uint)_flatBaseLen)
-                return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flatBaseStart + (int)baseIdx));
-            return FollowEnv(_flatBaseEnv, baseIdx);
+            if (baseIdx < (uint)_flat.BaseLen)
+                return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nuint)(uint)(_flat.BaseStart + (int)baseIdx));
+            return FollowEnv(_flat.BaseEnv, baseIdx);
         }
         if (!current.IsSparse && bvarIdx < current.B)
             return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nint)(current.A + bvarIdx));
@@ -4753,15 +4764,15 @@ internal sealed partial class ValueStore
         if ((supportMask & ExprArena.SupportWideBit) != 0) return false;
 
 #if DIESIS_V5
-        if ((envA == _flatEnvId && envB == _altEnvId && envB != 0)
-            || (envB == _flatEnvId && envA == _altEnvId && envA != 0))
+        if ((envA == _flat.EnvId && envB == _alt.EnvId && envB != 0)
+            || (envB == _flat.EnvId && envA == _alt.EnvId && envA != 0))
         {
             int high = BitOperations.Log2(supportMask);
-            if (high < _flatPushLen && high < _altPushLen)
+            if (high < _flat.PushLen && high < _alt.PushLen)
             {
                 ref uint poolBase = ref MemoryMarshal.GetArrayDataReference(_flatPool);
-                ref uint fTop = ref Unsafe.Add(ref poolBase, _flatTop);
-                ref uint aTop = ref Unsafe.Add(ref poolBase, _altTop);
+                ref uint fTop = ref Unsafe.Add(ref poolBase, _flat.Top);
+                ref uint aTop = ref Unsafe.Add(ref poolBase, _alt.Top);
                 uint m = supportMask;
                 do
                 {
@@ -4801,9 +4812,9 @@ internal sealed partial class ValueStore
         int high = BitOperations.Log2(mask);
         if (other.B <= (uint)high) return false;
 #if DIESIS_V5
-        if (env == _flatEnvId && high < _flatPushLen)
+        if (env == _flat.EnvId && high < _flat.PushLen)
         {
-            ref uint bufTop = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flatTop);
+            ref uint bufTop = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flat.Top);
             ref uint poolStart = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nint)other.A);
             do
             {
@@ -4813,9 +4824,9 @@ internal sealed partial class ValueStore
             } while (mask != 0);
             return true;
         }
-        if (env == _altEnvId && env != 0 && high < _altPushLen)
+        if (env == _alt.EnvId && env != 0 && high < _alt.PushLen)
         {
-            ref uint bufTop = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _altTop);
+            ref uint bufTop = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _alt.Top);
             ref uint poolStart = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nint)other.A);
             do
             {
@@ -4892,15 +4903,15 @@ internal sealed partial class ValueStore
         if (envA == envB || supportMask == 0u) return true;
         if ((supportMask & ExprArena.SupportWideBit) != 0) return false;
 
-        if ((envA == _flatEnvId && envB == _altEnvId && envB != 0)
-            || (envB == _flatEnvId && envA == _altEnvId && envA != 0))
+        if ((envA == _flat.EnvId && envB == _alt.EnvId && envB != 0)
+            || (envB == _flat.EnvId && envA == _alt.EnvId && envA != 0))
         {
             int high = BitOperations.Log2(supportMask);
-            if (high < _flatPushLen && high < _altPushLen)
+            if (high < _flat.PushLen && high < _alt.PushLen)
             {
                 ref uint poolBase = ref MemoryMarshal.GetArrayDataReference(_flatPool);
-                ref uint fTop = ref Unsafe.Add(ref poolBase, _flatTop);
-                ref uint aTop = ref Unsafe.Add(ref poolBase, _altTop);
+                ref uint fTop = ref Unsafe.Add(ref poolBase, _flat.Top);
+                ref uint aTop = ref Unsafe.Add(ref poolBase, _alt.Top);
                 uint m = supportMask;
                 do
                 {
@@ -4985,12 +4996,12 @@ internal sealed partial class ValueStore
         diffBit = -1;
         uint otherLen = other.B;
         ref uint poolStart = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nint)other.A);
-        if (env == _flatEnvId)
+        if (env == _flat.EnvId)
         {
             int high = BitOperations.Log2(mask);
-            if (high < _flatPushLen)
+            if (high < _flat.PushLen)
             {
-                ref uint bufTop = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flatTop);
+                ref uint bufTop = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flat.Top);
                 do
                 {
                     int k = BitOperations.TrailingZeroCount(mask);
@@ -5004,12 +5015,12 @@ internal sealed partial class ValueStore
                 return true;
             }
         }
-        else if (env == _altEnvId && env != 0)
+        else if (env == _alt.EnvId && env != 0)
         {
             int high = BitOperations.Log2(mask);
-            if (high < _altPushLen)
+            if (high < _alt.PushLen)
             {
-                ref uint bufTop = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _altTop);
+                ref uint bufTop = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _alt.Top);
                 do
                 {
                     int k = BitOperations.TrailingZeroCount(mask);
@@ -5470,13 +5481,23 @@ internal sealed partial class ValueStore
             {
                 ref readonly LevelSubNode existing = ref Subs[s.Id];
                 if (existing.LevelListId == levelListId
-                    && (ReferenceEquals(existing.Params, levelParams)
-                        || existing.Params.AsSpan().SequenceEqual(levelParams)))
+                    && SameNames(existing.Params, levelParams))
                     return s.Id;
             }
 
             slot = (slot + 1) & mask;
         }
+    }
+
+    // Declarations have few level parameters, so compare them in place.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool SameNames(NameId[] stored, NameId[] wanted)
+    {
+        if (ReferenceEquals(stored, wanted)) return true;
+        if (stored.Length != wanted.Length) return false;
+        for (int i = 0; i < stored.Length; i++)
+            if (stored[i].Value != wanted[i].Value) return false;
+        return true;
     }
 
     private void GrowSubs()

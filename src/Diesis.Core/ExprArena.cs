@@ -242,9 +242,13 @@ public sealed class ExprArena
     // Names of let binders only. A lambda or forall keeps its name in the node's third operand,
     // which those two kinds do not otherwise use and which is not part of their identity.
     private readonly Dictionary<uint, NameId> _binderNames = new();
-    private readonly List<LevelId> _levelPool = new();
-    private readonly List<int> _levelListStart = new();
-    private readonly List<int> _levelListCount = new();
+    // The universes of every list, end to end, and for each list where it starts (the low half)
+    // and how many it has (the high half). Plain arrays rather than lists: a universe list is
+    // read at every use of a polymorphic constant.
+    private LevelId[] _levelPool = [];
+    private int _levelPoolUsed;
+    private ulong[] _levelLists = [];
+    private int _levelListsUsed;
     private readonly Dictionary<LevelListKey, uint> _levelListIntern = new(LevelListComparer.Instance);
     private readonly List<LiteralValue> _literals = new();
     private readonly Dictionary<LiteralKey, uint> _literalIntern = new();
@@ -254,9 +258,8 @@ public sealed class ExprArena
     /// list and literal the fork started with. They are read here and never written; the
     /// fork's own tables hold only what it has made since. Null otherwise.
     /// </summary>
-    private readonly List<LevelId>? _baseLevelPool;
-    private readonly List<int>? _baseLevelListStart;
-    private readonly List<int>? _baseLevelListCount;
+    private readonly LevelId[]? _baseLevelPool;
+    private readonly ulong[]? _baseLevelLists;
     private readonly Dictionary<LevelListKey, uint>? _baseLevelListIntern;
     private readonly List<LiteralValue>? _baseLiterals;
     private readonly Dictionary<LiteralKey, uint>? _baseLiteralIntern;
@@ -270,23 +273,33 @@ public sealed class ExprArena
 
     private int LiteralCount => _forkLiterals + _literals.Count;
 
-    private int LevelListCount => _forkLevelLists + _levelListStart.Count;
+    private int LevelListCount => _forkLevelLists + _levelListsUsed;
 
-    private int LevelPoolCount => _forkLevelPool + _levelPool.Count;
+    private int LevelPoolCount => _forkLevelPool + _levelPoolUsed;
 
     /// <summary>The universes of the list with the given index.</summary>
-#if DIESIS_V5
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-#endif
     internal ReadOnlySpan<LevelId> LevelList(int index)
     {
         // The pools are append-only, so a slice is stable.
         int own = index - _forkLevelLists;
-        return own < 0
-            ? System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_baseLevelPool!)
-                .Slice(_baseLevelListStart![index], _baseLevelListCount![index])
-            : System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_levelPool)
-                .Slice(_levelListStart[own], _levelListCount[own]);
+        if ((uint)own < (uint)_levelListsUsed)
+        {
+            ulong range = _levelLists[own];
+            return new ReadOnlySpan<LevelId>(_levelPool, (int)(uint)range, (int)(range >> 32));
+        }
+
+        return InheritedLevelList(index);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ReadOnlySpan<LevelId> InheritedLevelList(int index)
+    {
+        // Only a fork has lists below its own. Anything else names no list of this arena.
+        if ((uint)index >= (uint)_forkLevelLists)
+            throw new ArgumentOutOfRangeException(nameof(index), index, "The universe list is not in this arena.");
+        ulong range = _baseLevelLists![index];
+        return new ReadOnlySpan<LevelId>(_baseLevelPool, (int)(uint)range, (int)(range >> 32));
     }
 
     private const int NodeBytes = 20;
@@ -357,8 +370,7 @@ public sealed class ExprArena
 
         // Index 0 of the level-list table is the empty list, so a monomorphic constant
         // needs no allocation at all.
-        _levelListStart.Add(0);
-        _levelListCount.Add(0);
+        AppendLevelList([]);
         _levelListIntern.Add(new LevelListKey([]), 0u);
     }
 
@@ -391,14 +403,13 @@ public sealed class ExprArena
 
         _baseBinderNames = parent._binderNames;
         _baseLevelPool = parent._levelPool;
-        _baseLevelListStart = parent._levelListStart;
-        _baseLevelListCount = parent._levelListCount;
+        _baseLevelLists = parent._levelLists;
         _baseLevelListIntern = parent._levelListIntern;
         _baseLiterals = parent._literals;
         _baseLiteralIntern = parent._literalIntern;
         _forkLiterals = parent._literals.Count;
-        _forkLevelLists = parent._levelListStart.Count;
-        _forkLevelPool = parent._levelPool.Count;
+        _forkLevelLists = parent._levelListsUsed;
+        _forkLevelPool = parent._levelPoolUsed;
     }
 
     /// <summary>
@@ -556,12 +567,17 @@ public sealed class ExprArena
         InternResizes += fork.InternResizes;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void RequireWritable()
     {
-        if (_frozen)
-            throw new InvalidOperationException(
-                "The term arena is frozen while other threads read it; nothing can be added or removed.");
+        if (_frozen) ThrowFrozen();
     }
+
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowFrozen()
+        => throw new InvalidOperationException(
+            "The term arena is frozen while other threads read it; nothing can be added or removed.");
 
     private void RequireOwnMainTable()
     {
@@ -627,9 +643,8 @@ public sealed class ExprArena
             long nodeBlockBytes = (long)activeBlocks * _blockSize * NodeBytes;
             long maxFVarBlockBytes = (long)ActiveMaxFVarBlockCount() * _blockSize * UIntBytes;
             long levelSideTableBytes = checked(
-                ((long)_levelPool.Capacity
-                    + _levelListStart.Capacity
-                    + _levelListCount.Capacity) * sizeof(int)
+                ((long)_levelPool.Length
+                    + 2L * _levelLists.Length) * sizeof(int)
                 + EstimateDictionaryBytes(levelListCapacity, LevelListEntryBytes));
 #if DIESIS_V5
             if (_bulkLevels is not null)
@@ -1779,15 +1794,16 @@ public sealed class ExprArena
 
         int remembered = 0;
         int top = 0;
-        Unsafe.Add(ref stackBase, top++) = PairKey(a, b);
         bool equal = true;
         bool binderDiff = false;
-        while (top > 0)
+        // The pair in hand. The child that would be popped next is carried here rather than
+        // pushed, so that walking down a chain does not go through the stack.
+        ulong pair = PairKey(a, b);
+        while (true)
         {
-            ulong pair = Unsafe.Add(ref stackBase, --top);
             uint xv = (uint)(pair >> 32);
             uint yv = (uint)pair;
-            if (xv == yv) continue;
+            if (xv == yv) goto next;
 
             // Every child of a valid arena node has id < count; a and b were validated at entry.
             ref readonly Node nx = ref (xv < flatLen
@@ -1797,7 +1813,7 @@ public sealed class ExprArena
                 ? ref Unsafe.Add(ref flatBase, (nint)yv)
                 : ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(blocks[yv >> blockShift]), (nint)(yv & blockMask)));
 
-            if (nx.Tag != ny.Tag) { equal = false; break; }
+            if (nx.Tag != ny.Tag) { equal = false; goto done; }
             if (nx.Binder != ny.Binder) binderDiff = true;
 
             int children;
@@ -1809,10 +1825,10 @@ public sealed class ExprArena
                 case ExprKind.Sort:
                 case ExprKind.Lit:
                     if (nx.A != ny.A) { equal = false; goto done; }
-                    continue;
+                    goto next;
                 case ExprKind.Const:
                     if (nx.A != ny.A || nx.B != ny.B) { equal = false; goto done; }
-                    continue;
+                    goto next;
                 case ExprKind.App:
                 case ExprKind.Lam:
                 case ExprKind.ForallE:
@@ -1837,7 +1853,7 @@ public sealed class ExprArena
                 if (Unsafe.Add(ref pairsBase, (nint)slot) == pair) { alreadySeen = true; break; }
                 slot = (slot + 1u) & pairMask;
             }
-            if (alreadySeen) continue;
+            if (alreadySeen) goto next;
             Unsafe.Add(ref pairsBase, (nint)slot) = pair;
             Unsafe.Add(ref stampsBase, (nint)slot) = stamp;
             if (++remembered * 2 > pairs.Length)
@@ -1856,12 +1872,22 @@ public sealed class ExprArena
             }
             if (children == 1)
             {
-                Unsafe.Add(ref stackBase, top++) = ((ulong)nx.C << 32) | ny.C;
+                pair = ((ulong)nx.C << 32) | ny.C;
                 continue;
             }
             Unsafe.Add(ref stackBase, top++) = ((ulong)nx.A << 32) | ny.A;
+            if (children == 2)
+            {
+                pair = ((ulong)nx.B << 32) | ny.B;
+                continue;
+            }
             Unsafe.Add(ref stackBase, top++) = ((ulong)nx.B << 32) | ny.B;
-            if (children == 3) Unsafe.Add(ref stackBase, top++) = ((ulong)nx.C << 32) | ny.C;
+            pair = ((ulong)nx.C << 32) | ny.C;
+            continue;
+
+        next:
+            if (top == 0) break;
+            pair = Unsafe.Add(ref stackBase, --top);
         }
 
     done:
@@ -2155,6 +2181,9 @@ public sealed class ExprArena
     /// Finds the slot for a node in one table, either its existing one or the empty slot it
     /// belongs in.
     /// </summary>
+#if DIESIS_V5
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+#endif
     private uint Probe(
         uint[] slots, uint mask, uint origin, uint hash, ExprKind tag, BinderInfo binder, uint a, uint b, uint keyC,
         out bool found)
@@ -2804,6 +2833,7 @@ public sealed class ExprArena
     /// overflows past 214,748,364 entries: a table of 2^29 slots then never reached its growth
     /// point and filled until a probe found no empty slot and never returned.
     /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool InternNeedsGrowth(int count, int slots, int maxSlots)
         => slots < maxSlots && (long)count * 10 >= (long)slots * 7;
 
@@ -3112,15 +3142,15 @@ public sealed class ExprArena
 
         int keptLevelLists = mark.LevelLists - _forkLevelLists;
         int keptLevelPool = mark.LevelPool - _forkLevelPool;
-        for (int i = keptLevelLists; i < _levelListStart.Count; i++)
+        for (int i = keptLevelLists; i < _levelListsUsed; i++)
         {
-            var items = new LevelId[_levelListCount[i]];
-            for (int k = 0; k < items.Length; k++) items[k] = _levelPool[_levelListStart[i] + k];
+            ulong range = _levelLists[i];
+            var items = new LevelId[(int)(range >> 32)];
+            Array.Copy(_levelPool, (int)(uint)range, items, 0, items.Length);
             _levelListIntern.Remove(new LevelListKey(items));
         }
-        _levelListStart.RemoveRange(keptLevelLists, _levelListStart.Count - keptLevelLists);
-        _levelListCount.RemoveRange(keptLevelLists, _levelListCount.Count - keptLevelLists);
-        _levelPool.RemoveRange(keptLevelPool, _levelPool.Count - keptLevelPool);
+        _levelListsUsed = keptLevelLists;
+        _levelPoolUsed = keptLevelPool;
 
         if (largeRollback)
             TrimSideTables();
@@ -3137,9 +3167,8 @@ public sealed class ExprArena
     /// </remarks>
     private void TrimSideTables()
     {
-        if (IsOversized(_levelPool.Capacity, _levelPool.Count)) _levelPool.TrimExcess();
-        if (IsOversized(_levelListStart.Capacity, _levelListStart.Count)) _levelListStart.TrimExcess();
-        if (IsOversized(_levelListCount.Capacity, _levelListCount.Count)) _levelListCount.TrimExcess();
+        if (IsOversized(_levelPool.Length, _levelPoolUsed)) Array.Resize(ref _levelPool, _levelPoolUsed);
+        if (IsOversized(_levelLists.Length, _levelListsUsed)) Array.Resize(ref _levelLists, _levelListsUsed);
         if (IsOversized(_literals.Capacity, _literals.Count)) _literals.TrimExcess();
         if (IsOversized(_binderNames.EnsureCapacity(0), _binderNames.Count)) _binderNames.TrimExcess();
         if (IsOversized(_levelListIntern.EnsureCapacity(0), _levelListIntern.Count)) _levelListIntern.TrimExcess();
@@ -3202,8 +3231,36 @@ public sealed class ExprArena
         return true;
     }
 
+#if DIESIS_V5
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+#endif
     private void Append(Node node, uint maxFVar, uint support)
     {
+#if DIESIS_V5
+        // Nearly every node made while checking goes into a block that exists and needs no
+        // entry in a side array: it holds no free variable and its support is inline. Outside
+        // a bulk load there is no contiguous storage and nothing to pack.
+        int count = _count;
+        int target = count >> _blockShift;
+        Node[][] blocks = _blocks;
+        if (!_bulkLoading && maxFVar == 0 && (support & ~0x7FFu) == 0u
+            && (uint)target < (uint)blocks.Length && blocks[target] is { } nodes)
+        {
+            uint at = (uint)count & _blockMask;
+            nodes[at] = node;
+            if (_maxFVarBlocks[target] is { } bounds) bounds[at] = 0u;
+            _count = count + 1;
+            if (_resourceBudget is not null) CheckArenaBudget();
+            return;
+        }
+
+        AppendSlow(node, maxFVar, support);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AppendSlow(Node node, uint maxFVar, uint support)
+    {
+#endif
         // Every node owns a slot in one of the two intern tables, each of which holds fewer than
         // MaxInternSlots, so _count stays below 2^31 and neither the count nor the doubling of
         // the block directory can overflow.
@@ -3314,10 +3371,17 @@ public sealed class ExprArena
 #endif
         _count++;
 
-        if (_resourceBudget is IResourceBudget budget && --_resourceCheckCountdown <= 0)
+        if (_resourceBudget is not null) CheckArenaBudget();
+    }
+
+    // Asked of a caller's budget once every ResourceCheckInterval appended nodes.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void CheckArenaBudget()
+    {
+        if (--_resourceCheckCountdown <= 0)
         {
             _resourceCheckCountdown = ResourceCheckInterval;
-            budget.Check("arena", _count);
+            _resourceBudget!.Check("arena", _count);
         }
     }
 
@@ -3404,25 +3468,38 @@ public sealed class ExprArena
 
         RequireWritable();
 
-        // The pool is a List, which holds at most Array.MaxLength elements: a bound of the runtime.
-        // Checked here so that reaching it is a declined declaration, not an exception from List.
-        if (levels.Length > Array.MaxLength - _levelPool.Count)
+        // The pool is an array, which holds at most Array.MaxLength elements: a bound of the runtime.
+        // Checked here so that reaching it is a declined declaration, not an exception from the copy.
+        if (levels.Length > Array.MaxLength - _levelPoolUsed)
             throw new ArenaCapacityException(
-                $"The term arena's pool of universe arguments holds {_levelPool.Count:N0} entries and cannot take " +
-                $"{levels.Length} more: a .NET list holds at most {Array.MaxLength:N0}.",
-                (long)_levelPool.Count * sizeof(int),
+                $"The term arena's pool of universe arguments holds {_levelPoolUsed:N0} entries and cannot take " +
+                $"{levels.Length} more: a .NET array holds at most {Array.MaxLength:N0}.",
+                (long)_levelPoolUsed * sizeof(int),
                 (long)Array.MaxLength * sizeof(int));
 
         // A miss must retain one stable key array. Materialize it only after the allocation-free
         // alternate lookup has proved that the list is new.
         var key = new LevelListKey(levels.ToArray());
         var idx = (uint)LevelListCount;
-        _levelListStart.Add(_levelPool.Count);
-        _levelListCount.Add(levels.Length);
-        for (int i = 0; i < levels.Length; i++)
-            _levelPool.Add(levels[i]);
+        AppendLevelList(levels);
 
         _levelListIntern.Add(key, idx);
         return idx;
     }
+
+    private void AppendLevelList(ReadOnlySpan<LevelId> levels)
+    {
+        int start = _levelPoolUsed;
+        int end = start + levels.Length;
+        if (end > _levelPool.Length) Array.Resize(ref _levelPool, Grown(_levelPool.Length, end));
+        if (_levelListsUsed == _levelLists.Length)
+            Array.Resize(ref _levelLists, Grown(_levelLists.Length, _levelListsUsed + 1));
+        levels.CopyTo(_levelPool.AsSpan(start));
+        _levelLists[_levelListsUsed++] = (uint)start | ((ulong)levels.Length << 32);
+        _levelPoolUsed = end;
+    }
+
+    // The next size of a side array: double, from four, and at least what is asked for.
+    private static int Grown(int length, int needed)
+        => (int)Math.Max(needed, Math.Min(Array.MaxLength, length == 0 ? 4L : 2L * length));
 }

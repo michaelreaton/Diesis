@@ -600,111 +600,6 @@ internal sealed partial class ValueChecker
         return Verdict.Unknown;
     }
 
-#if DIESIS_V5
-    // Non-recursive pending worklist for SameBody, avoiding 128-byte stack zeroing.
-    private readonly (ExprId L, ExprId R)[] _sameBodyPending = new (ExprId L, ExprId R)[16];
-
-    // The newest binder is shared. Ignore it on equal syntax, and
-    // translate positive indices into the two captured environments.
-    private bool SameCaptures(ExprId expr, uint lEnv, uint rEnv)
-    {
-        uint mask = _a.SupportMask(expr);
-        if ((mask & ExprArena.SupportWideBit) == 0)
-            return _store.EnvsAgreeOnSupport(lEnv, rEnv, mask >> 1);
-        // Reuse the full-width support walk. Position zero is equal on
-        // both sides, so a common dummy represents it for this check.
-        return EnvsAgreeOnExprSupport(expr, _store.EnvPush(lEnv, ValueStore.DummyVal),
-            _store.EnvPush(rEnv, ValueStore.DummyVal));
-    }
-
-    private bool SameVariable(uint lEnv, uint left, uint rEnv, uint right)
-        => left != 0 && right != 0
-            && _store.TryEnvLookup(lEnv, left - 1, out uint x) && x != ValueStore.DummyVal
-            && _store.TryEnvLookup(rEnv, right - 1, out uint y) && x == y;
-
-    // Match application/projection bodies under their own environments using a
-    // bounded worklist. Every operand must read identical values from the same
-    // syntax or from two bound variable positions.
-    private bool SameBody(ExprId left, uint lEnv, ExprId right, uint rEnv)
-    {
-        ref (ExprId L, ExprId R) pendBase = ref MemoryMarshal.GetArrayDataReference(_sameBodyPending);
-        Node[] loaded = _a.LoadedNodes;
-        uint loadedLen = (uint)loaded.Length;
-        ref Node loadedBase = ref MemoryMarshal.GetArrayDataReference(loaded);
-        int count = 0;
-        int budget = 32;
-        while (true)
-        {
-            while (true)
-            {
-                if (budget-- == 0) return false;
-                CountTraverse();
-                ref readonly Node a = ref (left.Value < loadedLen
-                    ? ref Unsafe.Add(ref loadedBase, (nint)left.Value)
-                    : ref _a[left]);
-                ref readonly Node b = ref (right.Value < loadedLen
-                    ? ref Unsafe.Add(ref loadedBase, (nint)right.Value)
-                    : ref _a[right]);
-                if (left == right)
-                {
-                    if (lEnv != rEnv && a.LooseBVars != 0 && !SameCaptures(left, lEnv, rEnv)) return false;
-                    break;
-                }
-                if (a.Tag != b.Tag) return false;
-                if (a.Tag == ExprKind.BVar)
-                {
-                    if (!SameVariable(lEnv, a.A, rEnv, b.A)) return false;
-                    break;
-                }
-                if (a.Tag == ExprKind.Proj)
-                {
-                    if (a.A != b.A || a.B != b.B) return false;
-                    left = new ExprId(a.C);
-                    right = new ExprId(b.C);
-                    continue;
-                }
-                if (a.Tag != ExprKind.App) return false;
-                ExprId argL = new(a.B);
-                ExprId argR = new(b.B);
-                if (argL == argR)
-                {
-                    if (lEnv != rEnv)
-                    {
-                        ref readonly Node argN = ref (argL.Value < loadedLen
-                            ? ref Unsafe.Add(ref loadedBase, (nint)argL.Value)
-                            : ref _a[argL]);
-                        if (argN.LooseBVars != 0 && !SameCaptures(argL, lEnv, rEnv)) return false;
-                    }
-                }
-                else
-                {
-                    ref readonly Node child = ref (argL.Value < loadedLen
-                        ? ref Unsafe.Add(ref loadedBase, (nint)argL.Value)
-                        : ref _a[argL]);
-                    ref readonly Node other = ref (argR.Value < loadedLen
-                        ? ref Unsafe.Add(ref loadedBase, (nint)argR.Value)
-                        : ref _a[argR]);
-                    if (child.Tag != other.Tag) return false;
-                    if (child.Tag == ExprKind.BVar)
-                    {
-                        if (!SameVariable(lEnv, child.A, rEnv, other.A)) return false;
-                    }
-                    else
-                    {
-                        if (count >= 16 || (child.Tag != ExprKind.App && child.Tag != ExprKind.Proj))
-                            return false;
-                        Unsafe.Add(ref pendBase, count++) = (argL, argR);
-                    }
-                }
-                left = new ExprId(a.A);
-                right = new ExprId(b.A);
-            }
-            if (count == 0) return true;
-            (left, right) = Unsafe.Add(ref pendBase, --count);
-        }
-    }
-
-#endif
     private bool IsDefEqLam(uint t, uint s)
     {
         uint savedDepth = _depth;
@@ -746,12 +641,6 @@ internal sealed partial class ValueChecker
                     ExprId sDom = new ExprId(sn.A);
                     ExprId tBody = new ExprId(tn.B);
                     ExprId sBody = new ExprId(sn.B);
-#if DIESIS_V5
-                    if (tDom == sDom && tBody == sBody
-                        && (tSub == sSub || (tn.Flags & ExprTraits.HasLevelParam) == 0)
-                        && (tEnv == sEnv || EnvsAgreeOnExprSupport(tExpr, tEnv, sEnv)))
-                        return true;
-#endif
                     bool tUses = _a.UsesBVar0(tBody);
                     bool sUses = _a.UsesBVar0(sBody);
 
@@ -798,17 +687,6 @@ internal sealed partial class ValueChecker
                         }
                     }
 
-#if DIESIS_V5
-                    if (tBody != sBody)
-                    {
-                        ref readonly Node tb = ref _a[tBody];
-                        ref readonly Node sb = ref _a[sBody];
-                        if (tb.Tag == sb.Tag && tb.Tag is ExprKind.App or ExprKind.Proj or ExprKind.BVar
-                            && (tSub == sSub || ((tb.Flags | sb.Flags) & ExprTraits.HasLevelParam) == 0)
-                            && SameBody(tBody, tEnv, sBody, sEnv))
-                            return true;
-                    }
-#endif
                     if (!tUses && !sUses)
                     {
                         tEnv = _store.EnvPush(tEnv, ValueStore.DummyVal);

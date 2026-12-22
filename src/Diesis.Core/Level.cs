@@ -754,23 +754,33 @@ public sealed partial class LevelArena
 
     // The spans are unchanged throughout the walk. Check each level id once
     // and read its flags, tag and payload before recursing into its children.
+    // Parameters and closed levels, most of the calls, are answered here without
+    // the frame the walk over a compound level needs.
     private LevelId InstantiateCheckedParams(LevelId l, ReadOnlySpan<NameId> ps, ReadOnlySpan<LevelId> args)
     {
         LevelKind kind = Inspect(l, out LevelTraits flags, out int a, out int b);
         Step();
         if ((flags & LevelTraits.HasParam) == 0) return l;
+        if (kind == LevelKind.Param)
+        {
+            NameId n = new NameId(a);
+            for (int i = 0; i < ps.Length; i++)
+                if (ps[i] == n) return args[i];
+            return l;
+        }
+
+        return InstantiateCompound(l, kind, a, b, ps, args);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private LevelId InstantiateCompound(
+        LevelId l, LevelKind kind, int a, int b, ReadOnlySpan<NameId> ps, ReadOnlySpan<LevelId> args)
+    {
         switch (kind)
         {
             case LevelKind.Zero:
             case LevelKind.MVar:
                 return l;
-            case LevelKind.Param:
-            {
-                NameId n = new NameId(a);
-                for (int i = 0; i < ps.Length; i++)
-                    if (ps[i] == n) return args[i];
-                return l;
-            }
             case LevelKind.Succ:
             {
                 LevelId ca = new(a);
