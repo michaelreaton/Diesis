@@ -150,7 +150,8 @@ public sealed partial class TypeChecker
                 case ExprKind.Const when lenv >= 0:
                 {
                     ReadOnlySpan<LevelId> us = a.ConstLevels(e);
-                    Span<LevelId> mapped = us.Length <= 16 ? stackalloc LevelId[us.Length] : new LevelId[us.Length];
+                    Inline16<LevelId> mappedFrame = default;
+                    Span<LevelId> mapped = us.Length <= 16 ? mappedFrame[..us.Length] : new LevelId[us.Length];
                     bool changed = false;
                     for (int i = 0; i < us.Length; i++)
                     {

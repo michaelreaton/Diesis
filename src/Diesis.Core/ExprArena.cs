@@ -1010,7 +1010,7 @@ public sealed class ExprArena
                 if (fullLen > 0)
                 {
                     Node[] exact = LargePages.AllocateUninitialized<Node>(fullLen);
-                    Array.Copy(contig, 0, exact, 0, fullLen);
+                    LargePages.Move(contig, exact, 0, fullLen);
                     _loaded = exact;
                 }
                 int tail = _count - fullLen;
@@ -1020,6 +1020,7 @@ public sealed class ExprArena
                     Array.Copy(contig, fullLen, tailBlock, 0, tail);
                     _blocks[fullBlocks] = tailBlock;
                 }
+                LargePages.DiscardRange(contig, fullLen, contig.Length - fullLen);
             }
         }
 #endif
@@ -1066,15 +1067,17 @@ public sealed class ExprArena
         int blocks = length >> _blockShift;
 #if DIESIS_V5
         int already = _loaded.Length >> _blockShift;
-        if (already > 0) Array.Copy(_loaded, 0, loaded, 0, _loaded.Length);
+        // Nothing below can fail, and no fork or reader of the old storage is left, so each
+        // piece is given back once it is copied: the terms are never in memory twice.
+        if (already > 0) LargePages.Move(_loaded, loaded, 0, _loaded.Length);
         for (int b = already; b < blocks; b++)
-            Array.Copy(_blocks[b], 0, loaded, b << _blockShift, _blockSize);
+            LargePages.Move(_blocks[b], loaded, b << _blockShift, _blockSize);
         _loaded = loaded;
         Array.Clear(_blocks, already, blocks - already);
         _compacted = true;
 #else
         for (int b = 0; b < blocks; b++)
-            Array.Copy(_blocks[b], 0, loaded, b << _blockShift, _blockSize);
+            LargePages.Move(_blocks[b], loaded, b << _blockShift, _blockSize);
         _loaded = loaded;
         Array.Clear(_blocks, 0, blocks);
 #endif
@@ -2197,6 +2200,11 @@ public sealed class ExprArena
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint Hash(ExprKind tag, BinderInfo binder, uint a, uint b, uint c)
     {
+#if DIESIS_V5
+        // Key equality is still checked in full on every matching fingerprint.
+        uint seed = (byte)tag | ((uint)binder << 8);
+        return BitOperations.Crc32C(BitOperations.Crc32C(seed, ((ulong)a << 32) | b), c);
+#else
         // FNV-1a over the five key fields. Cheap, and the avalanche is good enough that
         // linear probing stays short on the highly repetitive shapes real proof terms have.
         const ulong Prime = 1099511628211UL;
@@ -2207,6 +2215,7 @@ public sealed class ExprArena
         h = (h ^ b) * Prime;
         h = (h ^ c) * Prime;
         return (uint)(h ^ (h >> 32));
+#endif
     }
 
     /// <summary>
@@ -2346,6 +2355,16 @@ public sealed class ExprArena
         if ((long)_internCount + _scratchCount >= _maxInternSlots - 1)
             throw InternTableFull();
 
+#if DIESIS_V5
+        // Size the main table for the whole batch before inserting it. On the
+        // first such transfer after an unbudgeted bulk load, allow for generated
+        // terms proportional to the export (one per 32 nodes). Delay this estimate
+        // until a transfer so read-only consumers pay nothing.
+        long expected = _internCount + _scratchCount;
+        if (_resourceBudget is null && _internSlots.Length == MinInternSlots)
+            expected = Math.Max(expected, _internOrigin / 32);
+        ExpectTerms(expected);
+#endif
         uint[] slots = _internSlots;
         uint mask = _internMask;
         ref uint slotsBase = ref MemoryMarshal.GetArrayDataReference(slots);
@@ -2359,6 +2378,7 @@ public sealed class ExprArena
             while (Unsafe.Add(ref slotsBase, (nint)j) != 0) j = (j + 1) & mask;
             Unsafe.Add(ref slotsBase, (nint)j) = Pack(id - origin, hash, mask);
             internCount++;
+#if !DIESIS_V5
             if (InternNeedsGrowth(internCount, slots.Length, _maxInternSlots))
             {
                 _internCount = internCount;
@@ -2367,6 +2387,7 @@ public sealed class ExprArena
                 mask = _internMask;
                 slotsBase = ref MemoryMarshal.GetArrayDataReference(slots);
             }
+#endif
         }
         _internCount = internCount;
 

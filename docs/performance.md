@@ -1,6 +1,38 @@
 # Speed, against Lean's own kernel
 
-**This is a historical record, not the current state.** Everything below was measured on 29 and
+## Diesis 1.3.0
+
+We measured the kernel and reader together, then measured the additional
+cost of giving unused pages back to Linux. These are local development
+measurements. The [published 1.2.0 run](../README.md#published-mathlib-results)
+uses hardware counters for the entire process on the Arena runner.
+
+| Lean 4.38.0-rc1 Mathlib sample | Diesis 1.2.0 | Combined kernel and reader | Reduction |
+| --- | ---: | ---: | ---: |
+| First 25,000 declarations | 5,017,538,283 | 4,118,615,671 | 17.92% |
+| First 100,000 declarations | 27,115,936,629 | 23,057,937,058 | 14.97% |
+
+The [warm instruction counter](kernel-tracing.md) counts guest instructions
+with the same inputs and a warmed runtime. The combined build includes the
+memory changes. These samples predate the final startup tuning and the
+additional array range checks. They exclude process startup and cannot
+establish the full Mathlib score or rank.
+
+In six pairs on the full Mathlib export, enabling the memory changes reduced
+peak RSS in every pair. The median paired reduction was 13.97% (about 1 GiB).
+CPU time increased by 0.91% and elapsed time by 0.70% at the paired median.
+The comparison used the same optimized kernel on both sides with eight
+workers. The memory changes release whole unused pages on Linux and keep
+arrays referenced by a running check alive until that check finishes.
+
+The CLI also uses inline scratch buffers and disables tiered profile-guided
+optimization while retaining tiered compilation. This reduces compilation
+work during short runs. The Arena launcher uses the same runtime settings
+as the packaged tools.
+
+## Historical comparison with Lean
+
+The original comparison below was measured on 29 and
 30 July 2026, on the `Init` library of Lean 4.33.0-rc1, with Diesis running on .NET 10, on a
 32-core Windows workstation that was doing other work at the same time. That is all the hardware
 detail that was recorded.

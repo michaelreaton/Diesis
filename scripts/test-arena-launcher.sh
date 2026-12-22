@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercise the dispatch and exit-code contract without publishing either checker.
+# Exercise the dispatch and exit-code contract without publishing the checkers.
 set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -16,7 +16,7 @@ echo "${program#"$DIESIS_ARENA_BIN"/} ${DIESIS_FORK_RUN_TERMS-unset}"
 exit "$CODE"
 DRIVER
 chmod +x "$tmp/dotnet"
-for version in 4.36.0 4.38.0-rc1; do
+for version in 4.36.0 4.37.0 4.37.1 4.38.0-rc1; do
     mkdir -p "$DIESIS_ARENA_BIN/$version/native"
     for path in diesis native/diesis; do
         ln -s "$tmp/dotnet" "$DIESIS_ARENA_BIN/$version/$path"
@@ -49,3 +49,17 @@ truncate -s $((16 * 1024 * 1024 - 1)) "$IN"
 check 42 42 "4.36.0/native/diesis unset"
 truncate -s 16M "$IN"
 check 0 0 "4.36.0/diesis.dll unset"
+
+# con-leche uses the same format as 4.36, with different kernel rules.
+for version in 4.37.0 4.37.1; do
+    cat "tests/fixtures/profiles/$version.json" > "$IN"
+    check 0 0 "$version/diesis.dll unset"
+    truncate -s 1M "$IN"
+    check 75 2 "$version/native/diesis unset"
+done
+unset DIESIS_ARENA_LATENCY
+echo '{"meta":{"lean": {"version" : "4.37.0", "githash":"unknown"}, "format": {"version": "3.1.0"}}}' > "$IN"
+check 75 2 "4.37.0/diesis.dll unset"
+# Converted examples keep older exporter and Lean metadata but use the 3.2 format.
+sed 's/"format":{"version":"3.1.0"/"format":{"version":"3.2.0"/' tests/fixtures/profiles/4.37.0.json > "$IN"
+check 1 1 "4.38.0-rc1/diesis.dll unset"

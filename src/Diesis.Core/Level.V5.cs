@@ -514,8 +514,10 @@ public sealed partial class LevelArena
     /// </summary>
     private LevelId MaxNormalized(LevelId a, LevelId b)
     {
-        Span<int> bases = stackalloc int[16];
-        Span<int> offs = stackalloc int[16];
+        Unsafe.SkipInit(out Inline16<int> basesFrame);
+        Span<int> bases = basesFrame;
+        Unsafe.SkipInit(out Inline16<int> offsFrame);
+        Span<int> offs = offsFrame;
         int count = 0;
         List<(int Base, int Off)>? overflow = null;
 

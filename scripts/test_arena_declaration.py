@@ -32,6 +32,19 @@ class DeclarationTests(unittest.TestCase):
         self.assertEqual(tool["check"](updated, OLD, "1.2.0-rc.1")["version"], "1.2.0-rc.1")
         self.assertEqual(tool["prepare"](updated, OLD, "1.2.0-rc.1"), updated)
 
+    def test_profile_upgrade_is_idempotent_and_does_not_change_the_run_command(self):
+        old = TEXT.replace("echo build", "for profile in 4.36.0 4.38.0-rc1; do\n    echo $profile\n  done")
+        migrate = tool["update_profiles"]
+        new = migrate(old)
+        self.assertEqual(migrate(new), new)
+        data = tool["check"](tool["prepare"](new, NEW, "1.2.0"), NEW, "1.2.0")
+        self.assertEqual(data["run"], tool["declaration"](old)["run"])
+        self.assertIn("4.36.0 4.37.0 4.37.1 4.38.0-rc1", data["build"])
+        for text in [TEXT, old.replace("4.36.0", "4.35.0"),
+                     old.replace("echo version: 11", "for profile in 4.36.0 4.38.0-rc1; do")]:
+            with self.assertRaises(ValueError):
+                migrate(text)
+
     def test_fail_closed_on_stale_or_ambiguous_metadata(self):
         check = tool["check"]
         for text in [TEXT + "version: 1.1\n", TEXT + "version: '1.0.0'\n",

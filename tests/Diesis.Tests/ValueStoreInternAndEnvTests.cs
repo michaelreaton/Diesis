@@ -13,6 +13,104 @@ namespace Diesis.Tests;
 /// </summary>
 public sealed class ValueStoreInternAndEnvTests
 {
+    [Theory]
+    [InlineData(false, 0, 65_536)]
+    [InlineData(true, 0, 65_536)]
+    [InlineData(false, 3, 512)]
+    [InlineData(true, 3, 512)]
+    public void Monomorphic_heads_survive_table_growth_but_not_id_reuse(bool compact, int shift, int boundary)
+    {
+        var store = new ValueStore(cacheShift: shift);
+        var inside = new NameId(boundary - 1);
+        var outside = new NameId(boundary);
+        uint a = store.MkConstMono(inside);
+        uint b = store.MkConstMono(outside);
+        Assert.NotEqual(a, b);
+
+        for (int i = 0; i < 2_000; ++i)
+            store.MkConstMono(new NameId(boundary + i + 1));
+        store.NextDeclaration();
+        Assert.Equal(a, store.MkConst(inside, ValueStore.EmptyLevelList));
+        Assert.Equal(b, store.MkConstMono(outside));
+        uint levels = store.InternLevelList1(LevelArena.Zero);
+        Assert.NotEqual(a, store.MkConst(inside, levels));
+
+        if (compact) store.ResetForCompaction();
+        else store.ResetSession();
+        Assert.Equal(a, store.MkMVar(42));
+        Assert.Equal(b, store.MkNatSmall(3));
+        uint freshA = store.MkConstMono(inside);
+        uint freshB = store.MkConstMono(outside);
+        Assert.NotEqual(a, freshA);
+        Assert.NotEqual(b, freshB);
+        Assert.Equal(ValKind.NeuConst, store.Kind(freshA));
+        Assert.Equal((uint)inside.Value, store.Nodes[freshA].A);
+        Assert.Equal((uint)outside.Value, store.Nodes[freshB].A);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Sparse_value_ids_preserve_application_identity_until_reset(bool compact)
+    {
+        var store = new ValueStore();
+        uint head = store.MkConstMono(new NameId(1));
+        uint arg = store.MkNatSmall(2);
+        uint first = store.MkApp2(head, arg, arg);
+        uint prefix = store.MkApp1(head, arg);
+
+        // These constants allocate ids without publishing value slots. Cross
+        // several growth thresholds before publishing the next application.
+        for (int i = 0; i < 40_000; ++i)
+            store.MkConstMono(new NameId(i + 10));
+        uint open = store.GetOrCreateCanonicalLocal(0, head);
+        uint second = store.MkApp1(prefix, open);
+        Assert.NotEqual(first, second);
+        Assert.True(store.IsOpen(second));
+        Assert.False(store.IsOpen(first));
+
+        // Then drive the same table through growth with densely published keys.
+        for (uint i = 0; i < 140_000; ++i)
+            store.MkMVar(i);
+        Assert.Equal(first, store.MkApp1(prefix, arg));
+        Assert.Equal(second, store.InternApp2(head, arg, open, headClosed: true));
+        Assert.Equal(prefix, store.MkApp1(head, arg));
+
+        if (compact) store.ResetForCompaction();
+        else store.ResetSession(maxRetainedValues: 4_096, compactNow: false);
+
+        // Reuse the same head and argument ids. Neither the old id nor its
+        // closed flag may survive. A new constant occupies the old app id.
+        Assert.Equal(head, store.MkConstMono(new NameId(9)));
+        Assert.Equal(arg, store.GetOrCreateCanonicalLocal(1, head));
+        Assert.Equal(first, store.MkConstMono(new NameId(10)));
+        uint newPrefix = store.MkApp1(head, arg);
+        Assert.True(store.IsOpen(newPrefix));
+        uint fresh = store.MkApp2(head, arg, arg);
+        Assert.NotEqual(first, fresh);
+        Assert.True(store.IsOpen(fresh));
+        Assert.Equal(fresh, store.MkApp1(newPrefix, arg));
+    }
+
+    [Fact]
+    public void Last_available_id_can_grow_the_table_and_reject_the_next_miss()
+    {
+        const int limit = 2_049;
+        var store = new ValueStore(initialCapacity: 2_048, maxValues: limit);
+        uint head = store.MkConstMono(new NameId(1));
+        uint a = store.MkNatSmall(1);
+        uint b = store.MkNatSmall(2);
+        while (store.ValueCount < limit - 1)
+            store.MkMVar((uint)store.ValueCount);
+        uint last = store.InternApp3(head, a, b, a, headClosed: true);
+        Assert.Equal((uint)limit - 1, last);
+        int used = store.SpinePoolCount;
+        Assert.Throws<BudgetExceededException>(() => store.MkApp(head, [a, b, b]));
+        Assert.Equal(limit, store.ValueCount);
+        Assert.Equal(used, store.SpinePoolCount);
+        Assert.Equal(last, store.MkApp(head, [a, b, a]));
+    }
+
     [Fact]
     public void Interned_slice_equality_checks_every_word_and_ignores_neighbors()
     {

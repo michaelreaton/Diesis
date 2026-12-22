@@ -7,7 +7,7 @@ measures local guest instructions from fresh processes.
 
 ## Reproduce the experiment
 
-Build the normal managed Arena tools for Lean 4.36.0 and 4.38.0-rc1
+Build the normal managed Arena tools for Lean 4.36.0, 4.37.0, 4.37.1 and 4.38.0-rc1
 into `arena-bin/<profile>`. From the same checkout on Linux x64 with
 the pinned SDK, NativeAOT prerequisites and a C compiler, run
 

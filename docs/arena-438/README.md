@@ -5,7 +5,7 @@
 Include a top-level `version` string in Arena's `checkers/diesis.yaml`.
 Use the Diesis package version for the submitted source. Lean versions,
 the V5 kernel name and the .NET SDK version identify different things.
-For Diesis 1.2.0, use `version: "1.2.0"`.
+For Diesis 1.3.0, use `version: "1.3.0"`.
 
 Use the Arena Python environment with PyYAML. Set `LKA` to its checkout,
 `REV` to the reviewed Diesis commit and `VERSION` to the intended Diesis
@@ -14,17 +14,20 @@ version. Run these commands from Diesis.
 ```sh
 declaration="$LKA/checkers/diesis.yaml"
 candidate="$(mktemp -d)/diesis.yaml"
-python3 scripts/arena-declaration.py "$declaration" --revision "$REV" --version "$VERSION" --output "$candidate"
+python3 scripts/arena-declaration.py "$declaration" --revision "$REV" --version "$VERSION" --update-profiles --output "$candidate"
 diff -u "$declaration" "$candidate"
 ```
 
-Review the diff and apply the metadata changes in the submission branch.
+Review the diff and apply the changes in the submission branch.
 The generator reads the CLI project at the exact commit and stops if
-its version differs. It preserves the build and run commands. Before
-submitting, check the actual declaration and run Arena's schema checks.
+its version differs. With `--update-profiles` it also updates the known
+publish loop and its description. Lean 4.37.0 exports such as `con-leche`
+share format 3.1 with Lean 4.36.0 and need their own kernel. The run command
+stays unchanged. Before submitting, check the actual declaration and run
+Arena's schema checks.
 
 ```sh
-python3 scripts/arena-declaration.py "$declaration" --revision "$REV" --version "$VERSION"
+python3 scripts/arena-declaration.py "$declaration" --revision "$REV" --version "$VERSION" --update-profiles
 ```
 
 After scoring, confirm that the Diesis entry in
@@ -105,7 +108,7 @@ From this repository with `LKA` set to that checkout, use a fresh output directo
 ```bash
 export DOTNET_PROCESSOR_COUNT=8
 export DIESIS_ARENA_BIN="$(mktemp -d)"
-for v in 4.36.0 4.38.0-rc1; do
+for v in 4.36.0 4.37.0 4.37.1 4.38.0-rc1; do
     dotnet build src/Diesis.Cli -c Release -p:LeanVersion="$v" -p:DiesisV5=true \
         --artifacts-path "$DIESIS_ARENA_BIN/build-$v"
     ln -s "$DIESIS_ARENA_BIN/build-$v/bin/Diesis.Cli/release" "$DIESIS_ARENA_BIN/$v"
@@ -117,8 +120,10 @@ perf stat -j -o "$DIESIS_ARENA_BIN/mathlib.perf.jsonl" -e task-clock -e instruct
 ```
 
 Use a host with access to hardware counters. The Arena run command is
-`bash scripts/arena-check.sh "$IN"` with eight jobs. It selects the
-4.36.0 build for old 3.1 inputs and 4.38.0-rc1 for 3.2. The selected
+`bash scripts/arena-check.sh "$IN"` with eight jobs. For format 3.1,
+it selects 4.37.0 or 4.37.1 when the Lean header names that version and
+4.36.0 otherwise. Format 3.2 uses 4.38.0-rc1 even for converted inputs
+with older Lean metadata. Include all four builds in the Arena declaration. The selected
 reader checks its header and never retries with another profile.
 The isolated `--arena-export` command recognizes historical metadata
 on converted examples. It cannot create manifests or invoke the gate.

@@ -29,7 +29,7 @@ internal sealed partial class ValueChecker
     // Fused cheap WhnfCore + DeltaTarget: performs one Nodes lookup and one
     // FindConstant lookup instead of calling ReduceCoreValue then DeltaTarget.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private uint WhnfCoreCheapAndDelta(uint val, out ConstantInfo? delta)
+    private uint WhnfCoreCheapAndDelta(uint val, out ConstantInfo? delta, ConstantInfo? headInfo = null)
     {
         ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
         ref ValNode node = ref Unsafe.Add(ref nodesRef, (nuint)val);
@@ -40,13 +40,18 @@ internal sealed partial class ValueChecker
             if (known != 0)
             {
                 uint r = known - 1;
-                delta = DeltaTarget(r);
+                // A reduced application may have a different head. Reuse
+                // the visible declaration only for the original value.
+                delta = r == val && headInfo is not null
+                    ? headInfo.IsDeltaCandidate && _store.LevelListLen[_store.Nodes[node.A].B] == headInfo.LevelParams.Length
+                        ? headInfo : null
+                    : DeltaTarget(r);
                 return r;
             }
             ref readonly ValNode head = ref Unsafe.Add(ref nodesRef, (nuint)node.A);
             if (head.Kind == ValKind.NeuConst)
             {
-                ConstantInfo? info = FindConstant(new NameId((int)head.A));
+                ConstantInfo? info = headInfo ?? FindConstant(new NameId((int)head.A));
                 if (info is null || info.Kind is not (ConstantKind.Recursor or ConstantKind.Quot))
                 {
                     if (!_absentRead) node.Memo.WhnfCorePlus1 = val + 1;
@@ -71,7 +76,7 @@ internal sealed partial class ValueChecker
         }
         if (k == ValKind.NeuConst)
         {
-            ConstantInfo? info = FindConstant(new NameId((int)node.A));
+            ConstantInfo? info = headInfo ?? FindConstant(new NameId((int)node.A));
             delta = info is not null && info.IsDeltaCandidate
                 && Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.LevelListLen), (nint)node.B) == info.LevelParams.Length
                 ? info : null;
@@ -971,7 +976,8 @@ internal sealed partial class ValueChecker
                 else
                 {
                     uint[]? rented = len <= 64 ? null : ArrayPool<uint>.Shared.Rent(len);
-                    Span<uint> args = rented is null ? stackalloc uint[len] : rented.AsSpan(0, len);
+                    Inline64<uint> argsFrame = default;
+                    Span<uint> args = rented is null ? argsFrame[..len] : rented.AsSpan(0, len);
                     try
                     {
                         for (int i = 0; i < len; i++)
@@ -1066,7 +1072,8 @@ internal sealed partial class ValueChecker
             {
                 int len = (int)en.B;
                 uint[]? rented = len <= 64 ? null : ArrayPool<uint>.Shared.Rent(len);
-                Span<uint> buf = rented is null ? stackalloc uint[len] : rented.AsSpan(0, len);
+                Inline64<uint> bufFrame = default;
+                Span<uint> buf = rented is null ? bufFrame[..len] : rented.AsSpan(0, len);
                 try
                 {
                     for (int i = 0; i < len; i++)
@@ -1083,7 +1090,8 @@ internal sealed partial class ValueChecker
                 int pairs = (int)en.B;
                 int len = pairs * 2;
                 uint[]? rented = len <= 64 ? null : ArrayPool<uint>.Shared.Rent(len);
-                Span<uint> buf = rented is null ? stackalloc uint[len] : rented.AsSpan(0, len);
+                Inline64<uint> bufFrame = default;
+                Span<uint> buf = rented is null ? bufFrame[..len] : rented.AsSpan(0, len);
                 try
                 {
                     for (int i = 0; i < pairs; i++)
@@ -1871,7 +1879,8 @@ internal sealed partial class ValueChecker
                 }
                 int totalRegs = (int)arity + peeled;
                 uint[]? rentedRegs = totalRegs <= 32 ? null : ArrayPool<uint>.Shared.Rent(totalRegs);
-                Span<uint> revEnv = rentedRegs is null ? stackalloc uint[totalRegs] : rentedRegs.AsSpan(0, totalRegs);
+                Inline32<uint> revEnvFrame = default;
+                Span<uint> revEnv = rentedRegs is null ? revEnvFrame[..totalRegs] : rentedRegs.AsSpan(0, totalRegs);
                 try
                 {
                     if (arity > 0)
@@ -1997,7 +2006,8 @@ internal sealed partial class ValueChecker
             || _a.ConstLevels(headExpr).Length != nextInfo.LevelParams.Length)
             return false;
 
-        Span<ExprId> argBuf = stackalloc ExprId[16];
+        Unsafe.SkipInit(out Inline16<ExprId> argBufFrame);
+        Span<ExprId> argBuf = argBufFrame;
         int first = 16;
         ExprId walk = inner;
         while (true)
@@ -2044,7 +2054,8 @@ internal sealed partial class ValueChecker
             result = Apply1(fieldVal, EvalRev(argExprs[nextArity], revEnv, sub, argEpoch));
             return true;
         }
-        Span<uint> remVals = stackalloc uint[remCount];
+        Unsafe.SkipInit(out Inline16<uint> remValsFrame);
+        Span<uint> remVals = remCount <= 16 ? remValsFrame[..remCount] : new uint[remCount];
         for (int i = 0; i < remCount; i++)
             remVals[i] = EvalRev(argExprs[nextArity + i], revEnv, sub, argEpoch);
         result = ApplyMany(fieldVal, remVals);
@@ -2273,7 +2284,8 @@ internal sealed partial class ValueChecker
             }
 
             uint[]? rented = totalArgs <= 32 ? null : ArrayPool<uint>.Shared.Rent(totalArgs);
-            Span<uint> callArgs = rented is null ? stackalloc uint[totalArgs] : rented.AsSpan(0, totalArgs);
+            Inline32<uint> callArgsFrame = default;
+            Span<uint> callArgs = rented is null ? callArgsFrame[..totalArgs] : rented.AsSpan(0, totalArgs);
             try
             {
                 if (ctor.NumFields > 0)
@@ -2315,7 +2327,8 @@ internal sealed partial class ValueChecker
         int trailing = spineLen - rec.Arity;
         int total = prefix + (int)ctor.NumFields + trailing;
         uint[]? rentedAll = total <= 32 ? null : ArrayPool<uint>.Shared.Rent(total);
-        Span<uint> allArgs = rentedAll is null ? stackalloc uint[total] : rentedAll.AsSpan(0, total);
+        Unsafe.SkipInit(out Inline32<uint> allArgsFrame);
+        Span<uint> allArgs = rentedAll is null ? allArgsFrame[..total] : rentedAll.AsSpan(0, total);
         try
         {
             _store.SpinePool.AsSpan(spineStart, prefix).CopyTo(allArgs);
@@ -2500,7 +2513,8 @@ internal sealed partial class ValueChecker
         if (pos == total) return fn;
         int rem = total - pos;
         uint[]? rented = rem <= 32 ? null : ArrayPool<uint>.Shared.Rent(rem);
-        Span<uint> rest = rented is null ? stackalloc uint[rem] : rented.AsSpan(0, rem);
+        Unsafe.SkipInit(out Inline32<uint> restFrame);
+        Span<uint> rest = rented is null ? restFrame[..rem] : rented.AsSpan(0, rem);
         try
         {
             for (int i = 0; i < rem; i++)
@@ -2641,7 +2655,8 @@ internal sealed partial class ValueChecker
         if (total == 0) { rebuilt = ctorHead; return true; }
 
         uint[]? rented = total <= 32 ? null : ArrayPool<uint>.Shared.Rent(total);
-        Span<uint> args = rented is null ? stackalloc uint[total] : rented.AsSpan(0, total);
+        Unsafe.SkipInit(out Inline32<uint> argsFrame);
+        Span<uint> args = rented is null ? argsFrame[..total] : rented.AsSpan(0, total);
         try
         {
             if (meta.NumParams > 0)
@@ -2755,7 +2770,8 @@ internal sealed partial class ValueChecker
         LiteralValue lit = _store.RefLiterals[(int)n.A];
         if (lit.Kind != LiteralKind.Str || lit.Str is null) return false;
 
-        Span<LevelId> zeroSpan = stackalloc LevelId[1];
+        Unsafe.SkipInit(out Inline4<LevelId> zeroSpanFrame);
+        Span<LevelId> zeroSpan = zeroSpanFrame[..1];
         zeroSpan[0] = LevelArena.Zero;
         uint zeroList = _store.InternLevelList(zeroSpan);
         uint charTy = _store.MkConst(_str.CharType, ValueStore.EmptyLevelList);
@@ -2767,11 +2783,13 @@ internal sealed partial class ValueChecker
         var runes = new List<int>();
         foreach (Rune r in lit.Str.EnumerateRunes()) runes.Add(r.Value);
 
-        Span<uint> one = stackalloc uint[1];
+        Unsafe.SkipInit(out Inline4<uint> oneFrame);
+        Span<uint> one = oneFrame[..1];
         one[0] = charTy;
         uint list = _store.MkApp(nil, one);
 
-        Span<uint> consArgs = stackalloc uint[3];
+        Unsafe.SkipInit(out Inline4<uint> consArgsFrame);
+        Span<uint> consArgs = consArgsFrame[..3];
         consArgs[0] = charTy;
         for (int i = runes.Count - 1; i >= 0; i--)
         {

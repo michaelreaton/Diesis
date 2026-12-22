@@ -151,7 +151,7 @@ The tool version is the Diesis release version in the CLI project. Keep the pack
 ID and command for each supported toolchain stable. Use a fresh directory to
 build and install all four locally, or name one profile as the second argument.
 The packaging script enables V5 for each profile, matching the checker
-configuration used by the Arena for 4.36.0 and 4.38.0-rc1.
+configuration used by the [Arena launcher](arena-438/README.md) for all four versions.
 
 ```bash
 bash scripts/pack-nuget.sh local-feed

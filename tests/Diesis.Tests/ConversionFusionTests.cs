@@ -72,6 +72,53 @@ public sealed class ConversionFusionTests
     }
 
     [Fact]
+    public void Rigid_application_rechecks_the_suffix_after_a_convertible_middle_pair()
+    {
+        var f = new Fixture();
+        f.AddMyNat();
+        ExprId nat = f.C("MyNat");
+        ExprId relation = f.Arrow(nat, f.Arrow(nat, f.Arrow(nat, f.Prop)));
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("R"), [], relation, null);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("wrap"), [], f.Arrow(nat, nat),
+            f.Lam(nat, f.Arena.BVar(0)));
+        ExprId zero = f.MyNatLit(0);
+        ExprId one = f.MyNatLit(1);
+        ExprId wrapped = f.Apps(f.C("wrap"), one);
+        ExprId Apply(ExprId head, ExprId middle, ExprId last) => f.Apps(head, zero, middle, last);
+        ExprId r = f.C("R");
+        Assert.False(f.Tc.IsDefEq(Apply(r, wrapped, zero), Apply(r, one, one)));
+        Assert.True(f.Tc.IsDefEq(Apply(r, wrapped, one), Apply(r, one, wrapped)));
+        Assert.False(f.Tc.IsDefEq(Apply(r, zero, one), Apply(r, one, one)));
+
+        ExprId UnderBinder(ExprId middle, ExprId last) =>
+            f.Lam(relation, Apply(f.Arena.BVar(0), middle, last));
+        Assert.False(f.Tc.IsDefEq(UnderBinder(one, zero), UnderBinder(wrapped, one)));
+        Assert.True(f.Tc.IsDefEq(UnderBinder(wrapped, one), UnderBinder(one, wrapped)));
+    }
+
+    [Fact]
+    public void Reducing_a_recursor_must_use_the_delta_target_of_its_result()
+    {
+        var f = new Fixture();
+        f.AddMyNat();
+        ExprId nat = f.C("MyNat");
+        ExprId zero = f.MyNatLit(0);
+        ExprId one = f.MyNatLit(1);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("wrap"), [], f.Arrow(nat, nat),
+            f.Lam(nat, f.Arena.BVar(0)));
+        ExprId reduced = f.Apps(f.C("wrap"), zero);
+        ExprId rec = f.Apps(f.C("MyNat.rec", f.Levels.Literal(1)),
+            f.Lam(nat, nat), reduced, f.Lam(nat, f.Lam(nat, f.Arena.BVar(0))), zero);
+
+        // The core step exposes wrap. A later comparison may find that step
+        // already recorded while the wrapped value still needs delta.
+        Assert.True(f.Tc.IsDefEq(rec, reduced));
+        Assert.True(f.Tc.IsDefEq(rec, zero));
+        Assert.False(f.Tc.IsDefEq(rec, one));
+        Assert.False(f.Tc.IsDefEq(f.Apps(f.C("wrap"), one), rec));
+    }
+
+    [Fact]
     public void Multi_discriminant_decision_tree_matcher_selects_exact_branch_and_tracks_redefinition()
     {
         var f = new Fixture();
@@ -474,5 +521,40 @@ public sealed class ConversionFusionTests
 
         Assert.True(f.Tc.IsDefEq(lhs, rhs));
         Assert.False(f.Tc.IsDefEq(lhs, bad));
+    }
+
+    [Fact]
+    public void Lazy_delta_requires_the_exact_unfolded_value_across_paired_and_single_steps()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        NameId u = f.N("u");
+        LevelId lu = f.Levels.Param(u), zero = LevelArena.Zero, one = f.Levels.Literal(1);
+        ExprId fn = f.Arrow(f.Prop, f.Prop);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("tag"), [u], fn, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        ExprId body = f.Lam(f.Prop, f.Apps(f.C("tag", lu), a.BVar(0)));
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("first"), [u], fn, body);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("second"), [u], fn, body);
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("fixed"), [u], fn,
+            f.Lam(f.Prop, f.Apps(f.C("tag", lu), f.C("P"))));
+
+        // Open calls force one-sided delta against the rigid head and paired
+        // unfolding between wrappers. The same head can still have a different
+        // universe or argument, including after a successful comparison.
+        ExprId Call(string name, LevelId level) =>
+            f.Lam(f.Prop, f.Apps(f.C(name, level), a.BVar(0)));
+        ExprId first = Call("first", zero), second = Call("second", zero);
+        Assert.True(f.Tc.IsDefEq(first, Call("tag", zero)));
+        Assert.True(f.Tc.IsDefEq(Call("tag", zero), second));
+        Assert.True(f.Tc.IsDefEq(first, second));
+        Assert.False(f.Tc.IsDefEq(first, Call("tag", one)));
+        Assert.False(f.Tc.IsDefEq(Call("tag", one), second));
+        Assert.False(f.Tc.IsDefEq(first, Call("second", one)));
+        Assert.False(f.Tc.IsDefEq(first, Call("fixed", zero)));
+
+        // Without a supplied argument the two delta results are lambdas.
+        Assert.True(f.Tc.IsDefEq(f.C("first", zero), f.C("second", zero)));
+        Assert.False(f.Tc.IsDefEq(f.C("first", zero), f.C("fixed", zero)));
     }
 }

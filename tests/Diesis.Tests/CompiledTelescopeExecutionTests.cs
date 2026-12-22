@@ -95,6 +95,168 @@ public abstract class CompiledTelescopeExecutionTestsBase(ValueKernelClassGuard 
     }
 
     [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void A_checked_argument_can_be_demanded_later_under_a_different_binder(int captures)
+    {
+        var f = NewFixture();
+        ExprId family = f.Ax("family", f.Pi(f.D, f.Type));
+        ExprId make = f.Ax("make", f.Pi(f.D, f.App(family, f.V(0))));
+        ExprId use = f.Ax("use", f.Pi(f.D, f.Pi(f.App(family, f.V(0)), f.D)));
+        ExprId combine = f.Ax("combine", f.Pi(f.D, f.Pi(f.D, f.Pi(f.D, f.D))));
+        ExprId join = f.Ax("join", f.Pi(f.D, f.Pi(f.D, f.D)));
+        ExprId term = f.App(combine, f.V(0), captures >= 2 ? f.V(1) : f.V(0),
+            captures == 3 ? f.V(2) : f.V(0));
+        // join erases its first argument. Inside the lambda the same
+        // expression now refers to the new local and use needs its value.
+        ExprId Body(ExprId domain) => f.Lam(f.D, f.Lam(f.D, f.Lam(f.D,
+            f.App(join, term, f.App(f.Lam(domain,
+                f.App(use, term, f.App(make, term))), domain == f.D ? f.D1 : f.E1)))));
+        ExprId type = f.Pi(f.D, f.Pi(f.D, f.Pi(f.D, f.D)));
+
+        f.Accepts(type, Body(f.D));
+        f.Rejects(type, Body(f.E));
+    }
+
+    [Fact]
+    public void Mixed_arguments_recheck_the_register_head_universe_and_dependent_index()
+    {
+        var f = NewFixture();
+        NameId u = f.N("u");
+        LevelId param = f.Levels.Param(u);
+        LevelId one = f.Levels.Literal(1), two = f.Levels.Literal(2);
+        f.Ax("family", f.Pi(f.D, f.Arena.Sort(param)), u);
+        f.Ax("make", f.Pi(f.D, f.App(f.C("family", param), f.V(0))), u);
+        f.Ax("use", f.Pi(f.Type, f.Pi(f.V(0), f.Pi(f.D,
+            f.Pi(f.App(f.C("family", param), f.V(0)), f.D)))), u);
+        ExprId other = f.Ax("other", f.Pi(f.D, f.Type));
+        ExprId different = f.Ax("different", f.Pi(f.D, f.App(other, f.V(0))));
+        ExprId join = f.Ax("join", f.Pi(f.D, f.Pi(f.D, f.D)));
+        ExprId next = f.Ax("next", f.Pi(f.D, f.D));
+        // Under T : Type, x : T, y z : D, check a mixed run of local
+        // and application arguments twice in the same declaration.
+        ExprId type = f.Pi(f.Type, f.Pi(f.V(0), f.Pi(f.D, f.Pi(f.D, f.D))));
+        ExprId t = f.V(3), x = f.V(2), y = f.V(1), z = f.V(0);
+        ExprId index = f.App(next, y);
+        ExprId Call(LevelId level, ExprId arg, ExprId witness)
+            => f.App(f.C("use", level), t, arg, index, witness);
+        ExprId first = Call(one, x, f.App(f.C("make", one), index));
+        ExprId Body(ExprId second) => f.Lam(f.Type, f.Lam(f.V(0), f.Lam(f.D, f.Lam(f.D,
+            f.App(join, first, second)))));
+
+        f.Accepts(type, Body(Call(two, x, f.App(f.C("make", two), index))));
+        f.Rejects(type, Body(Call(two, x, f.App(f.C("make", one), index))));
+        f.Rejects(type, Body(Call(one, x, f.App(different, index))));
+        f.Rejects(type, Body(Call(one, x, f.App(f.C("make", one), f.App(next, z)))));
+        f.Rejects(type, Body(Call(one, y, f.App(f.C("make", one), index))));
+    }
+
+    [Fact]
+    public void Forcing_a_local_call_uses_the_saved_expression_after_its_slot_is_consumed()
+    {
+        var f = NewFixture();
+        ExprId fn = f.Pi(f.D, f.D);
+        ExprId family = f.Ax("family", f.Pi(f.D, f.Type));
+        ExprId make = f.Ax("make", f.Pi(f.D, f.App(family, f.V(0))));
+        ExprId use = f.Ax("use", f.Pi(f.D, f.Pi(f.App(family, f.V(0)), f.D)));
+        // A local function has no constant telescope to materialize its
+        // application during checking. The second argument needs its value.
+        ExprId applied = f.App(f.V(1), f.V(0));
+        ExprId Body(ExprId index) => f.Lam(fn, f.Lam(f.D,
+            f.App(use, applied, f.App(make, index))));
+        ExprId expected = f.Pi(fn, f.Pi(f.D, f.D));
+
+        f.Accepts(expected, Body(applied));
+        f.Rejects(expected, Body(f.V(0)));
+        f.Rejects(expected, Body(f.App(f.V(1), f.D1)));
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(8)]
+    [InlineData(32)]
+    [InlineData(33)]
+    public void Nested_calls_keep_earlier_registers_and_the_pending_suffix_separate(int arity)
+    {
+        var f = NewFixture();
+        ExprId family = f.Ax("family", f.Pi(f.D, f.Pi(f.D, f.Type)));
+        ExprId make = f.Ax("make", f.Pi(f.D, f.Pi(f.D, f.App(family, f.V(1), f.V(0)))));
+        // The final domain reads the first and penultimate arguments.
+        ExprId type = f.Pi(f.App(family, f.V((uint)arity - 2), f.V(0)), f.D);
+        for (int i = 1; i < arity; i++) type = f.Pi(f.D, type);
+        ExprId use = f.Ax("use", type);
+        ExprId Body(bool swap)
+        {
+            ExprId term = f.V(0);
+            for (int depth = 0; depth < 36; depth++)
+            {
+                ExprId call = f.App(use, f.V(1), term);
+                for (int i = 2; i < arity - 2; i++) call = f.App(call, f.D1);
+                ExprId last = swap && depth == 1
+                    ? f.App(make, f.V(0), f.V(1))
+                    : f.App(make, f.V(1), f.V(0));
+                term = f.App(call, f.V(0), last);
+            }
+            return f.Lam(f.D, f.Lam(f.D, term));
+        }
+
+        ExprId expected = f.Pi(f.D, f.Pi(f.D, f.D));
+        f.Accepts(expected, Body(false));
+        f.Rejects(expected, Body(true));
+        f.Accepts(expected, Body(false));
+    }
+
+    [Fact]
+    public void An_erased_application_must_check_again_if_its_middle_capture_changes()
+    {
+        var f = NewFixture();
+        ExprId combine = f.Ax("combine", f.Pi(f.D, f.Pi(f.D, f.Pi(f.D, f.D))));
+        ExprId ignore = f.Ax("ignore", f.Pi(f.D, f.D));
+        ExprId arg = f.App(combine, f.V(2), f.V(1), f.V(0));
+        ExprId TypeAt(ExprId middle) => f.Pi(f.D, f.Pi(middle, f.Pi(f.D, f.D)));
+        ExprId TermAt(ExprId middle) => f.Lam(f.D, f.Lam(middle, f.Lam(f.D, f.App(ignore, arg))));
+
+        f.Accepts(TypeAt(f.D), TermAt(f.D));
+        f.Rejects(TypeAt(f.E), TermAt(f.E));
+        f.Accepts(TypeAt(f.D), TermAt(f.D));
+    }
+
+    [Fact]
+    public void An_erased_application_cannot_reuse_an_undeclared_universe()
+    {
+        var f = NewFixture();
+        NameId u = f.N("u");
+        ExprId type = f.Pi(f.D, f.Pi(f.D, f.Pi(f.D, f.D)));
+        ExprId combine = f.Ax("combine", type, u);
+        ExprId ignore = f.Ax("ignore", f.Pi(f.D, f.D));
+        // Only this nested call mentions u. The surrounding type and all
+        // three captures are identical in both declarations.
+        ExprId arg = f.App(combine, f.V(2), f.V(1), f.V(0));
+        ExprId term = f.Lam(f.D, f.Lam(f.D, f.Lam(f.D, f.App(ignore, arg))));
+        f.Accepts(type, term, u);
+        f.Rejects(type, term);
+        f.Accepts(type, term, u);
+    }
+
+    [Fact]
+    public void An_erased_application_checked_again_for_its_value_keeps_every_operand()
+    {
+        var f = NewFixture();
+        ExprId type = f.Pi(f.D, f.Pi(f.D, f.Pi(f.D, f.D)));
+        ExprId combine = f.Ax("combine", type);
+        ExprId family = f.Ax("F", f.Pi(f.D, f.Type));
+        ExprId make = f.Ax("make", f.Pi(f.D, f.App(family, f.V(0))));
+        ExprId use = f.Ax("use", f.Pi(f.D, f.Pi(f.D, f.Pi(f.App(family, f.V(0)), f.D))));
+        ExprId arg = f.App(combine, f.V(2), f.V(1), f.V(0));
+        ExprId Term(ExprId last) => f.Lam(f.D, f.Lam(f.D, f.Lam(f.D,
+            f.App(use, arg, arg, f.App(make, last)))));
+
+        f.Accepts(type, Term(arg));
+        f.Rejects(type, Term(f.App(combine, f.V(2), f.V(0), f.V(1))));
+    }
+
+    [Theory]
     [InlineData(14, true)]
     [InlineData(1, false)]
     [InlineData(13, false)]
@@ -542,6 +704,48 @@ public sealed class RetainedCodeTests(ValueKernelClassGuard guard) : CompiledTel
 {
     protected override bool UseValueChecker => true;
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_checked_open_application_must_survive_both_visibility_and_id_validation(bool rollback)
+    {
+        var f = NewFixture();
+        var checker = new ValueChecker(f.Tc, f.Env, f.Arena, f.Levels);
+        ExprId type = f.Pi(f.D, f.Pi(f.D, f.Pi(f.D, f.D)));
+        ExprId outer1 = f.Ax("outer1", f.Pi(f.D, f.D));
+        ExprId outer2 = f.Ax("outer2", f.Pi(f.D, f.D));
+        ExprId good = f.Ax("good", type);
+        ExprId bad = f.Ax("bad", f.Pi(f.D, f.Pi(f.E, f.Pi(f.D, f.D))));
+        ExprId x = f.V(2), y = f.V(1), z = f.V(0);
+        void Check(int order, int visibleBelow, ExprId outer, ExprId arg)
+            => checker.CheckDeclaration(ConstantKind.Definition, f.N("test"), [], type,
+                f.Lam(f.D, f.Lam(f.D, f.Lam(f.D, f.App(outer, arg)))),
+                order, visibleBelow, builtinsMask: 0, checkState: null, readableState: 0,
+                cancellation: null, resourceBudget: null, nat: null, str: null,
+                natName: NameId.Anonymous, stringName: NameId.Anonymous);
+
+        ExprArena.ArenaMark mark = f.Arena.Mark();
+        ExprId call = f.App(good, x, y, z);
+        Check(100, int.MaxValue, outer1, call);
+        if (rollback)
+        {
+            f.Arena.RollbackTo(mark);
+            ExprId replacement = f.App(bad, x, y, z);
+            Assert.Equal(call, replacement);
+            // Begin the new session, then simulate a collision in the admission
+            // bitset. A set bit cannot make the old judgment valid again.
+            Check(101, int.MaxValue, outer1, z);
+            checker.StoreForTesting.MarkCheckedOpen(replacement);
+            Assert.Throws<TypeCheckException>(() => Check(102, int.MaxValue, outer2, replacement));
+        }
+        else
+        {
+            int hidden = f.Env.Find(f.N("good"))!.Order;
+            Assert.Throws<TypeCheckException>(() => Check(101, hidden, outer2, call));
+            Assert.Equal(1, checker.DeclarationsContinuingARun);
+        }
+    }
+
     [Fact]
     public void Rollback_of_younger_syntax_keeps_older_telescopes_and_retires_the_rest()
     {
@@ -666,7 +870,7 @@ public sealed class RetainedCodeTests(ValueKernelClassGuard guard) : CompiledTel
     }
 
     [Fact]
-    public void A_return_plan_compiles_on_the_second_call_and_still_rejects_mismatches()
+    public void A_return_plan_compiles_on_the_first_call_and_still_rejects_mismatches()
     {
         var f = NewFixture();
         ExprId pair = f.AddPairInductive("Pair");
@@ -678,17 +882,18 @@ public sealed class RetainedCodeTests(ValueKernelClassGuard guard) : CompiledTel
         ExprId Want(ExprId a) => f.App(pair, f.App(wrap, a), f.App(pair, f.App(wrap, a), closedD));
         ValueChecker vc = f.Tc.ValueCheckerForTesting!;
 
+        int before = vc.CompiledPlanCountForTesting;
+        // The first call compiles the return type and runs the plan.
         f.Accepts(Want(f.D), f.App(mk, f.D));
         int afterFirst = vc.CompiledPlanCountForTesting;
-        // The second distinct call compiles the return type and runs the plan.
+        Assert.True(afterFirst > before);
         f.Accepts(Want(f.E), f.App(mk, f.E));
-        int afterSecond = vc.CompiledPlanCountForTesting;
-        Assert.True(afterSecond > afterFirst);
+        Assert.Equal(afterFirst, vc.CompiledPlanCountForTesting);
 
         f.Rejects(Want(f.E), f.App(mk, f.D));
         f.Rejects(f.App(pair, f.App(wrap, f.D), f.App(pair, f.App(wrap, f.E), closedD)), f.App(mk, f.D));
         f.Accepts(Want(closedD), f.App(mk, closedD));
-        Assert.Equal(afterSecond, vc.CompiledPlanCountForTesting);
+        Assert.Equal(afterFirst, vc.CompiledPlanCountForTesting);
     }
 
     [Fact]

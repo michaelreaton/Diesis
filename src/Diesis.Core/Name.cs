@@ -556,7 +556,10 @@ public sealed class NameTable
     [MethodImpl(MethodImplOptions.NoInlining)]
     private Entry[] GrowEntries()
     {
-        Array.Resize(ref _entries, (int)Math.Min(Array.MaxLength, 2L * _entries.Length));
+        int used = _entries.Length;
+        Array.Resize(ref _entries, (int)Math.Min(Array.MaxLength, 2L * used));
+        // Zero either way, and unused until the names grow into it.
+        LargePages.DiscardRange(_entries, used, _entries.Length - used);
         return _entries;
     }
 
