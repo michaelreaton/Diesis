@@ -53,7 +53,8 @@ less time compiling code at startup. The Arena launcher now selects the
 matching Lean 4.37 kernel for format 3.1 exports such as `con-leche`.
 The selected checker still validates the full header.
 
-The tables above report the published 1.2.0 run. See the
+1.3.0 is the source release for the Arena. The NuGet update will follow
+the Arena run. The tables above report the published 1.2.0 run. See the
 [release measurements](docs/performance.md#diesis-130) for local comparisons.
 
 ## What it checks

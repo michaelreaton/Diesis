@@ -30,6 +30,13 @@ optimization while retaining tiered compilation. This reduces compilation
 work during short runs. The Arena launcher uses the same runtime settings
 as the packaged tools.
 
+One cold [Init.Prelude](arena-438/README.md#local-init-comparison) replay
+with the standard launcher took 2,612,416,185 guest instructions in
+1.3.0 and 4,039,798,179 in the public 1.2.0 tool, a reduction of
+35.33%. Cachegrind counted both the launcher and the checker. Both
+checked 1,881 declarations with eight workers on the same Lean 4.38.0-rc1
+export. This is one local pair and includes compilation at startup.
+
 ## Historical comparison with Lean
 
 The original comparison below was measured on 29 and

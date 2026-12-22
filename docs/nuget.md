@@ -19,7 +19,8 @@ profiles use 3.1.0. The commands can be installed side by side.
 | 4.37.1 | `dotnet tool install --global Diesis.Lean.4.37.1` | `diesis-4.37.1 --check-export proof.ndjson` |
 | 4.38.0-rc1 | `dotnet tool install --global Diesis.Lean.4.38.0-rc1` | `diesis-4.38.0-rc1 --check-export proof.ndjson` |
 
-Diesis 1.3.0 reuses verified types across groups of arguments, reduces
+The 1.3.0 Arena source release precedes the next NuGet update.
+It reuses verified types across groups of arguments, reduces
 repeated evaluation during conversion and spends less time compiling code
 at startup. On Linux it returns unused pages to the operating system earlier.
 Each tool still requires its matching Lean profile.
