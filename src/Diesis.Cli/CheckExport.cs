@@ -78,6 +78,9 @@ public static class CheckExport
     /// </summary>
     internal static int? TermTableSlotsForTesting { get; set; }
 
+    /// <summary>How many checks in this process have started threads for their rounds.</summary>
+    internal static int RoundThreadsStarted { get; private set; }
+
     /// <summary>The verdict on a whole file, as a process exit code.</summary>
     /// <param name="rejected">
     /// Declarations found invalid while every earlier declaration had been checked. A failure
@@ -523,7 +526,8 @@ public static class CheckExport
         long? RunTerms,
         long? ForkRunTerms = null,
         long? ForkChunk = null,
-        long? PolyCacheThreshold = null);
+        long? PolyCacheThreshold = null,
+        long? FirstThreadSteps = null);
 
     /// <summary>
     /// The terms a run of declarations may leave for its next declaration, unless
@@ -533,6 +537,30 @@ public static class CheckExport
     /// </summary>
     internal const int DefaultRunTerms = 1 << 20;
 
+    /// <summary>
+    /// The steps the checks before the first round on several threads may take on the thread
+    /// that admits, in the Arena's mode, unless <c>DIESIS_FIRST_THREAD_STEPS</c> says
+    /// otherwise. About what starting the threads and their checkers costs, so a file that
+    /// takes fewer never pays for them, and one that takes more pays little more than before.
+    /// </summary>
+    internal const long DefaultFirstThreadSteps = 1 << 17;
+
+    /// <summary>
+    /// The steps every later round but the last may take on that thread before the others
+    /// join it. Each round gives every thread a new fork and ends their sessions, which costs
+    /// more than most of the hundreds of rounds of a library.
+    /// </summary>
+    internal const long RoundFirstSteps = 1 << 15;
+
+    // A step has no fixed cost: one of the arithmetic of the kernel can take seconds. The
+    // default limits therefore also end after this long, before the threads start and in a
+    // later round.
+    private const long FirstThreadMs = 1_000;
+    private const long RoundFirstMs = 100;
+
+    // The parallel decoder repays its threads and buffers only on files larger than this.
+    private const long SequentialReadBytes = 16 * 1024 * 1024;
+
     // The term kernel retains its measured chunk size. Value workers can share
     // the checked types of adjacent declarations over much longer runs.
     private const int TermKernelForkChunk = 16;
@@ -540,7 +568,8 @@ public static class CheckExport
     /// <summary>
     /// Reads the numeric switches: <c>DIESIS_FUEL</c>, <c>DIESIS_WORK</c>, <c>DIESIS_CACHE</c>,
     /// <c>DIESIS_LIMIT</c>, <c>DIESIS_SLOW</c>, <c>DIESIS_TARGET_FUEL</c>,
-    /// <c>DIESIS_TARGET_WORK</c>, <c>DIESIS_EARLY_ARGUMENT_STEPS</c> and <c>DIESIS_RUN_TERMS</c>.
+    /// <c>DIESIS_TARGET_WORK</c>, <c>DIESIS_EARLY_ARGUMENT_STEPS</c>, <c>DIESIS_RUN_TERMS</c>
+    /// and <c>DIESIS_FIRST_THREAD_STEPS</c>.
     /// Unset means the default.
     /// A value that is set and is not a whole number in range is refused, because ignoring it
     /// would run without the setting the caller believes is in force.
@@ -572,7 +601,8 @@ public static class CheckExport
             Read("DIESIS_RUN_TERMS", 0, int.MaxValue),
             Read("DIESIS_FORK_RUN_TERMS", 0, int.MaxValue),
             Read("DIESIS_FORK_CHUNK", 1, int.MaxValue),
-            Read("DIESIS_POLY_CACHE", 0, 255));
+            Read("DIESIS_POLY_CACHE", 0, 255),
+            Read("DIESIS_FIRST_THREAD_STEPS", 0, long.MaxValue));
         return ok ? settings : null;
     }
 
@@ -1139,9 +1169,11 @@ public static class CheckExport
                     // decoding with ordered insertion on a cold process.
                     DecodeAhead = jobs > 1 && (internLoaded || resourceBudget is not null
                         || (arena && Environment.GetEnvironmentVariable("DIESIS_ARENA_LATENCY") == "1")
-                        || !System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated),
+                        || (!System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated
+                            && !(arena && new FileInfo(path).Length is > 0 and < SequentialReadBytes))),
                     DecodeWorkers = jobs > 1 ? Math.Max(1, jobs - 1) : 1,
                     InternLoadedNodes = internLoaded,
+                    NumberAhead = jobs > 1,
                 });
         }
         catch (ExportFormatException ex)
@@ -1400,38 +1432,73 @@ public static class CheckExport
             Console.WriteLine($"  checking on {jobs:N0} threads; a file that is not accepted is checked again on one");
         int declarationIndex = 0;
 
+        // The threads and their checkers cost more than checking a small file does. Rounds
+        // therefore start here, on the thread that admits, until they have taken this many
+        // steps together. What is left of the round goes to the threads. Later rounds may take
+        // a few steps here first, except the last, which holds most of a large file.
+        // The steps decide and not the size of the file: a short one can hold a long check.
+        long firstThreadSteps = limits.FirstThreadSteps ?? (arena ? DefaultFirstThreadSteps : 0);
+        long roundFirstSteps = Math.Min(firstThreadSteps, RoundFirstSteps);
+        bool timed = limits.FirstThreadSteps is null;
+        long firstThreadMs = FirstThreadMs;
+        bool threadsStarted = firstThreadSteps == 0;
+
         // One round of scheduled declarations. A round of fewer declarations than there are
         // threads is checked here, on the thread that admits, in file order: forks for it
-        // would cost more than they save. Throws when a check does not pass; the caller is in
-        // the check on several threads, which then ends without a result.
-        void CheckRound(List<ConstantInfo> round)
+        // would cost more than they save. So is the start of any round before the threads are
+        // needed. Throws when a check does not pass; the caller is in the check on several
+        // threads, which then ends without a result.
+        void CheckRound(List<ConstantInfo> round, bool last = false)
         {
             if (round.Count == 0) return;
             long roundStartMs = sw.ElapsedMilliseconds;
-            if (round.Count < jobs)
+            // Which limits hold is settled before the round: threads that become needed in
+            // the middle of it are used for the rest of it.
+            long steps = !threadsStarted ? firstThreadSteps : last ? 0 : roundFirstSteps;
+            long ms = !threadsStarted ? firstThreadMs : RoundFirstMs;
+            int here = 0;
+            while (here < round.Count
+                && (round.Count < jobs || (steps > 0 && (!timed || sw.ElapsedMilliseconds - roundStartMs < ms))))
             {
-                foreach (ConstantInfo info in round)
-                {
-                    long startMs = sw.ElapsedMilliseconds;
-                    tc.CheckRegistered(info);
-                    long ms = sw.ElapsedMilliseconds - startMs;
-                    rounds.Count(sw, jobs);
-                    if (ms >= slowMs)
-                        slowDeclarations.Report(
-                            ms,
-                            tc.TraverseStepsThisDeclaration,
-                            file.Names.Format(info.Name),
-                            declarationOfOrder[info.Order] + 1,
-                            file.Declarations.Count);
-                }
-
-                rounds.RoundsOnFirstThread++;
-                rounds.CheckedOnFirstThread += round.Count;
-                rounds.OnFirstThreadMs += sw.ElapsedMilliseconds - roundStartMs;
-                return;
+                ConstantInfo info = round[here++];
+                long startMs = sw.ElapsedMilliseconds;
+                long startSteps = tc.FuelBurned;
+                tc.CheckRegistered(info);
+                long took = sw.ElapsedMilliseconds - startMs;
+                steps -= tc.FuelBurned - startSteps;
+                rounds.Count(sw, jobs);
+                if (took >= slowMs)
+                    slowDeclarations.Report(
+                        took,
+                        tc.TraverseStepsThisDeclaration,
+                        file.Names.Format(info.Name),
+                        declarationOfOrder[info.Order] + 1,
+                        file.Declarations.Count);
             }
 
-            roundThreads.Threads ??= new RoundThreads(jobs - 1);
+            if (here > 0)
+            {
+                rounds.RoundsOnFirstThread++;
+                rounds.CheckedOnFirstThread += here;
+                long hereMs = sw.ElapsedMilliseconds - roundStartMs;
+                rounds.OnFirstThreadMs += hereMs;
+                if (!threadsStarted)
+                {
+                    firstThreadSteps = steps;
+                    firstThreadMs -= hereMs;
+                    threadsStarted = steps <= 0 || (timed && firstThreadMs <= 0);
+                }
+                if (here == round.Count) return;
+                round = round[here..];
+                roundStartMs += hereMs;
+                if (last) tc.ReleaseIdleCheckers();
+            }
+
+            if (roundThreads.Threads is null)
+            {
+                roundThreads.Threads = new RoundThreads(jobs - 1);
+                RoundThreadsStarted++;
+            }
             if (!CheckRoundOnThreads(
                     file, env, tc, round, declarationOfOrder, roundThreads.Threads, jobs, forkChunk,
                     slowMs, slowDeclarations, sw, rounds))
@@ -1479,6 +1546,189 @@ public static class CheckExport
         bool hasTargetHooks = traced.Length > 0
             || sharingProbe.Target.Length > 0
             || stopper.HasTarget;
+
+        // Parts of the report. They are functions so that a run compiles only what it prints.
+        void ReportEssentials()
+        {
+            Console.WriteLine($"Alloc     {GC.GetTotalAllocatedBytes(false) / (1024.0 * 1024 * 1024),7:F1}   GB allocated in total, " +
+                              $"gen0/1/2 collections {GC.CollectionCount(0):N0}/{GC.CollectionCount(1):N0}/{GC.CollectionCount(2):N0}");
+            Console.WriteLine($"  WORK: fuel burned {tc.FuelBurned:N0}, universe level steps {tc.LevelSteps:N0}");
+        }
+
+        void ReportWork()
+        {
+            Console.WriteLine($"Depth     {tc.MaxDefEqDepthSeen,7:N0}   deepest IsDefEq nesting");
+            // Reported next to it because the two nest independently. Whnf nests through iota,
+            // projection and literal folding; each level is a step against the ceiling and is
+            // bounded by the stack check, and this is the deepest the run went.
+            Console.WriteLine($"Whnf      {tc.MaxWhnfDepthSeen,7:N0}   deepest Whnf nesting");
+            // How much of the run was the tail. On `Lean` one declaration is 37% of all traversal
+            // work, so an average over the corpus is mostly a statement about that declaration —
+            // this line is what makes that visible without reading a profile.
+            if (slowDeclarations.Count > 0)
+                Console.WriteLine($"Slow      {slowDeclarations.Count,7:N0}   declarations over {slowMs:N0} ms, " +
+                                  $"{slowDeclarations.TotalMilliseconds / 1000.0:N1}s of " +
+                                  $"{sw.Elapsed.TotalSeconds:N1}s total " +
+                                  $"({100.0 * slowDeclarations.TotalMilliseconds / Math.Max(sw.ElapsedMilliseconds, 1):F1}%)");
+            // How much of the arena is the library, and how much was created while checking and
+            // kept. Each declaration's scratch terms are rolled back when it finishes; inductive
+            // families keep theirs, because their derived recursor types must outlive them.
+            long grown = file.Exprs.Count - loadedNodes;
+            Console.WriteLine($"Arena     {file.Exprs.Count,7:N0}   nodes ({loadedNodes:N0} loaded, " +
+                              $"{grown:N0} created while checking, {(double)grown / Math.Max(loadedNodes, 1):F1}x)");
+            ArenaRetention retained = file.Exprs.RetainedBytes;
+            Console.WriteLine($"ArenaMem  {retained.TrackedBytes / (1024.0 * 1024),7:N1}   MB tracked retained " +
+                              $"(nodes {retained.NodeBlockBytes / (1024.0 * 1024):N1}, " +
+                              $"maxFVar {retained.MaxFVarBlockBytes / (1024.0 * 1024):N1}, " +
+                              $"intern {retained.InternSlotBytes / (1024.0 * 1024):N1})");
+            Console.WriteLine($"  retained side tables {retained.LevelSideTableBytes / (1024.0 * 1024):N1} MB, " +
+                              $"literals {retained.LiteralSideTableBytes / (1024.0 * 1024):N1} MB, " +
+                              $"binder estimate {retained.BinderNameDictionaryBytes / (1024.0 * 1024):N1} MB, " +
+                              $"spare {retained.SpareBlockBytes / (1024.0 * 1024):N1} MB");
+            Console.WriteLine(FormatSubstMemory(Subst.RetainedBytes));
+            Console.WriteLine(FormatCacheMemory(tc.RetainedBytes));
+            GCMemoryInfo gc = GC.GetGCMemoryInfo();
+            Console.WriteLine($"GC        {gc.HeapSizeBytes / (1024.0 * 1024):N1}   MB heap, " +
+                              $"{gc.FragmentedBytes / (1024.0 * 1024):N1} MB fragmented");
+            Console.WriteLine($"Memory    {System.Environment.WorkingSet / (1024 * 1024),7:N0}   MB working set" +
+                              $"  (server GC: {System.Runtime.GCSettings.IsServerGC}, adapting: {CollectorAdapts()}, " +
+                              $"young budget: {CollectorYoungBudget() / (1024 * 1024):N0} MB a heap)");
+
+            // Total allocation, which is transient garbage rather than retained terms, and the
+            // collections it caused.
+            Console.WriteLine($"Alloc     {GC.GetTotalAllocatedBytes(false) / (1024.0 * 1024 * 1024),7:F1}   GB allocated in total, " +
+                              $"gen0/1/2 collections {GC.CollectionCount(0):N0}/{GC.CollectionCount(1):N0}/{GC.CollectionCount(2):N0}");
+
+            // Sibling steps inside AddDeclaration, so these partition rather than nest. Anything they
+            // do not account for is the driver, the reader, or inductives.
+            double gb = 1024.0 * 1024 * 1024;
+            Console.WriteLine($"  by phase: EnsureSort {tc.AllocEnsureSort / gb:F1} GB, " +
+                              $"Infer {tc.AllocInfer / gb:F1} GB, " +
+                              $"IsDefEq {tc.AllocIsDefEq / gb:F1} GB, " +
+                              $"HeightOf {tc.AllocHeight / gb:F1} GB, " +
+                              $"rollback {tc.AllocRollback / gb:F1} GB, " +
+                              $"tail {tc.AllocTail / gb:F1} GB");
+            Console.WriteLine($"  inductives {allocInductives / gb:F1} GB, " +
+                              $"all other declarations {allocDriver / gb:F1} GB (includes the phases above)");
+            Console.WriteLine($"  AddDeclaration total {tc.AllocAddDeclaration / gb:F1} GB");
+            Console.WriteLine($"  calls: WhnfCore {tc.WhnfCoreCalls:N0}, InferCore {tc.InferCoreCalls:N0}, " +
+                              $"IsDefEqCore {tc.IsDefEqCoreCalls:N0}, SpineOf {tc.SpineOfCalls:N0} " +
+                              $"(avg {(tc.SpineOfCalls == 0 ? 0 : (double)tc.SpineOfArgs / tc.SpineOfCalls):F1} args)");
+            Console.WriteLine($"  calls: Traverse {Subst.TraverseCalls:N0} (pool miss {Subst.TraverseFallbackCalls:N0}), " +
+                              $"Instantiate1 {Subst.Instantiate1Calls:N0}, " +
+                              $"InternLevelList {file.Exprs.InternLevelListCalls:N0}, " +
+                              $"arena blocks {file.Exprs.BlocksAllocated:N0} " +
+                              $"(reused {file.Exprs.BlocksReused:N0}, intern resizes {file.Exprs.InternResizes:N0})");
+            Console.WriteLine($"  memo: Traverse hits {Subst.TraverseMemoHits:N0}, " +
+                              $"instantiate hits {Subst.InstantiateMemoHits:N0}, " +
+                              $"Instantiate1 hits {Subst.Instantiate1MemoHits:N0}, " +
+                              $"Lift hits {Subst.LiftMemoHits:N0}, " +
+                              $"Abstract hits {Subst.AbstractMemoHits:N0}");
+            Console.WriteLine($"  WORK: Traverse steps {Subst.TraverseSteps:N0} " +
+                              $"({(Subst.TraverseCalls == 0 ? 0 : (double)Subst.TraverseSteps / Subst.TraverseCalls):F1}/call), " +
+                              $"intern probe steps {file.Exprs.ProbeSteps:N0} " +
+                              $"({(file.Exprs.ProbeCalls == 0 ? 0 : (double)file.Exprs.ProbeSteps / file.Exprs.ProbeCalls):F2}/call)");
+            Console.WriteLine($"  WORK: worst ACCEPTED declaration {tc.MaxTraverseStepsAccepted:N0} steps " +
+                              $"({file.Names.Format(tc.MaxTraverseStepsAcceptedName)})");
+            Console.WriteLine($"  WORK: second worst {tc.SecondTraverseStepsAccepted:N0} steps " +
+                              $"({file.Names.Format(tc.SecondTraverseStepsAcceptedName)})");
+            Console.WriteLine($"  WORK by kind: Instantiate {Subst.StepsInstantiate:N0}, " +
+                              $"Instantiate1 {Subst.StepsInstantiate1:N0}, " +
+                              $"Lift {Subst.StepsLift:N0}, Abstract {Subst.StepsAbstract:N0}");
+            Console.WriteLine($"  Abstract: {Subst.AbstractCalls:N0} calls, {Subst.AbstractVars:N0} vars, " +
+                              $"{(Subst.AbstractCalls == 0 ? 0 : (double)Subst.StepsAbstract / Subst.AbstractCalls):F0} steps/call, " +
+                              $"{(Subst.AbstractCalls == 0 ? 0 : (double)Subst.AbstractVars / Subst.AbstractCalls):F1} vars/call");
+            Console.WriteLine($"  Abstract: {Subst.AbstractHits:N0} rewrites from " +
+                              $"{Subst.AbstractFVarsSeen:N0} free variables seen over " +
+                              $"{Subst.StepsAbstract:N0} nodes walked " +
+                              $"({(Subst.StepsAbstract == 0 ? 0 : 100.0 * Subst.AbstractHits / Subst.StepsAbstract):F4}% productive)");
+            if (Subst.MeasureSharing)
+            {
+                long ts = Subst.TraverseSteps;
+                Console.WriteLine($"  SHARING: {Subst.RevisitedSteps:N0} of {ts:N0} steps revisited a " +
+                                  $"(node, depth) already seen in the same traversal " +
+                                  $"({(ts == 0 ? 0 : 100.0 * Subst.RevisitedSteps / ts):F1}%)");
+            }
+
+            Console.WriteLine($"  WORK: fuel burned {tc.FuelBurned:N0}, universe level steps {tc.LevelSteps:N0}");
+            Console.WriteLine($"  WORK: level instantiation {tc.LevelInstantiationSteps:N0} steps over " +
+                              $"{tc.LevelInstantiationCalls:N0} calls " +
+                              $"({(tc.LevelInstantiationCalls == 0 ? 0 : (double)tc.LevelInstantiationSteps / tc.LevelInstantiationCalls):F0}/call), " +
+                              $"{tc.LevelInstantiationIdentities:N0} by the parameters themselves");
+
+            long instSteps = Subst.StepsInstantiate + Subst.StepsInstantiate1;
+            long instWork = Subst.InstantiateSubstituted + Subst.InstantiateRenumbered;
+            Console.WriteLine($"  Instantiate: {Subst.InstantiateSubstituted:N0} substituted, " +
+                              $"{Subst.InstantiateRenumbered:N0} renumbered, {Subst.InstantiateInert:N0} inert, " +
+                              $"over {instSteps:N0} nodes " +
+                              $"({(instSteps == 0 ? 0 : 100.0 * instWork / instSteps):F2}% productive)");
+            long wT = tc.WhnfCacheHits + tc.WhnfCacheMisses, dT = tc.DefEqCacheHits + tc.DefEqCacheMisses;
+            Console.WriteLine($"  CACHE: whnf {tc.WhnfCacheHits:N0}/{wT:N0} " +
+                              $"({(wT == 0 ? 0 : 100.0 * tc.WhnfCacheHits / wT):F1}% hit), " +
+                              $"defeq {tc.DefEqCacheHits:N0}/{dT:N0} " +
+                              $"({(dT == 0 ? 0 : 100.0 * tc.DefEqCacheHits / dT):F1}% hit)");
+            long iT = tc.InferCacheHits + tc.InferCacheMisses;
+            Console.WriteLine($"  CACHE: infer {tc.InferCacheHits:N0}/{iT:N0} " +
+                              $"({(iT == 0 ? 0 : 100.0 * tc.InferCacheHits / iT):F1}% hit), " +
+                              $"proof-irrelevance checks {tc.ProofIrrelevanceChecks:N0}");
+            Console.WriteLine($"  DEFEQ: arguments of the same definition compared first {tc.SameHeadArgumentChecks:N0}, " +
+                              $"found equal {tc.SameHeadArgumentsEqual:N0}, given up {tc.SameHeadArgumentsAbandoned:N0}");
+            Console.WriteLine($"  DEFEQ: differing arguments not compared because they are proofs {tc.ProofArgumentsNotCompared:N0}");
+            long oT = tc.InferOnlyCacheHits + tc.InferOnlyCacheMisses;
+            Console.WriteLine($"  CACHE: infer-only {tc.InferOnlyCacheHits:N0}/{oT:N0} " +
+                              $"({(oT == 0 ? 0 : 100.0 * tc.InferOnlyCacheHits / oT):F1}% hit)");
+            Console.WriteLine($"  LOCALS: binders entered with the variable of an earlier entry {tc.ScopedLocalReuses:N0}");
+            Console.WriteLine($"  RUNS: {tc.RunsOfDeclarations:N0} runs of declarations, " +
+                              $"{tc.DeclarationsContinuingARun:N0} declarations checked with the terms and memos of the ones before");
+            long cT = tc.WhnfCoreCacheHits + tc.WhnfCoreCacheMisses;
+            Console.WriteLine($"  CACHE: whnf-core {tc.WhnfCoreCacheHits:N0}/{cT:N0} " +
+                              $"({(cT == 0 ? 0 : 100.0 * tc.WhnfCoreCacheHits / cT):F1}% hit)");
+            Console.WriteLine($"  CACHE: kept across declarations: constant types {tc.ConstTypeCacheHits:N0}, " +
+                              $"closed-term types {tc.KeptTypeHits:N0}, equalities {tc.KeptEqualityHits:N0}");
+            Console.WriteLine($"  reader {readerAlloc / gb:F1} GB, " +
+                              $"unattributed {(GC.GetTotalAllocatedBytes(false) - readerAlloc - tc.AllocEnsureSort
+                                  - tc.AllocInfer - tc.AllocIsDefEq - tc.AllocHeight - tc.AllocRollback) / gb:F1} GB");
+        }
+
+        void ReportFamilies()
+        {
+            Console.WriteLine($"Inductives checked   {inductivesChecked,6:N0}");
+            Console.WriteLine($"Recursors matched    {recursorsMatched,6:N0}   " +
+                              $"generated type identical to Lean's own");
+            Console.WriteLine($"Recursors differing  {recursorsMismatched,6:N0}   " +
+                              $"syntactically; {recursorsDefEq:N0} of them definitionally equal, " +
+                              $"{recursorsMismatched - recursorsDefEq:N0} not");
+            if (mismatches.Count > 0)
+                Console.WriteLine($"  e.g. {string.Join(", ", mismatches)}");
+            Console.WriteLine($"Recursor rules       {tc.RulesIdentical + tc.RulesEqualUpToBinderTypes,6:N0}   " +
+                              $"as derived; {tc.RulesEqualUpToBinderTypes:N0} of them with binder types " +
+                              "written differently");
+            Console.WriteLine($"K flag disagreements {kFlagMismatches,5:N0}");
+            if (kMismatchNames.Count > 0)
+                Console.WriteLine($"  {string.Join(", ", kMismatchNames)}");
+            Console.WriteLine($"Eta flag disagreements {etaFlagMismatches,3:N0}");
+            if (etaMismatchNames.Count > 0)
+                Console.WriteLine($"  {string.Join(", ", etaMismatchNames)}");
+            Console.WriteLine($"Structures {tc.StructureCount,7:N0}   projection-capable; " +
+                              $"{tc.EtaStructureCount:N0} eta-capable, " +
+                              $"{tc.StructureCount - tc.EtaStructureCount:N0} recursive eta-disabled");
+            (int trustedBuiltins, int reservedBuiltins) = tc.BuiltinCounts;
+            Console.WriteLine($"Built-ins {trustedBuiltins,8:N0}   of {reservedBuiltins:N0} admitted, each checked to be the declaration Lean's core library gives it");
+
+            // The differing recursors grouped by the kind of their first difference, so that a
+            // handful of causes does not read as one undifferentiated number.
+            if (_recDiffs.Count > 0)
+            {
+                Console.WriteLine();
+                Console.WriteLine("Recursor differences by shape:");
+                foreach ((string shape, int n) in _recDiffs.OrderByDescending(kv => kv.Value))
+                {
+                    Console.WriteLine($"  {n,7:N0}  {shape}");
+                    if (_recDiffExamples.TryGetValue(shape, out List<string>? ex))
+                        Console.WriteLine($"           {string.Join(", ", ex)}");
+                }
+            }
+        }
 
         // The end of one declaration is the start of the next.
         long lastDeclEndMs = sw.ElapsedMilliseconds;
@@ -1913,7 +2163,7 @@ public static class CheckExport
             try
             {
                 // The last round: whatever no admission could read.
-                CheckRound(tc.ScheduleRest());
+                CheckRound(tc.ScheduleRest(releaseCheckers: threadsStarted), last: true);
             }
             catch (Exception)
             {
@@ -1940,185 +2190,24 @@ public static class CheckExport
         Console.WriteLine($"Assumed   {assumed,7:N0}   axioms, admitted once their type was checked");
         Console.WriteLine($"Failed    {failed,7:N0}");
         Console.WriteLine($"Budget    {budget,7:N0}   declined: stack, numeral size, term table, or a ceiling set for the run");
-        Console.WriteLine($"Depth     {tc.MaxDefEqDepthSeen,7:N0}   deepest IsDefEq nesting");
-        // Reported next to it because the two nest independently. Whnf nests through iota,
-        // projection and literal folding; each level is a step against the ceiling and is
-        // bounded by the stack check, and this is the deepest the run went.
-        Console.WriteLine($"Whnf      {tc.MaxWhnfDepthSeen,7:N0}   deepest Whnf nesting");
-        // How much of the run was the tail. On `Lean` one declaration is 37% of all traversal
-        // work, so an average over the corpus is mostly a statement about that declaration —
-        // this line is what makes that visible without reading a profile.
-        if (slowDeclarations.Count > 0)
-            Console.WriteLine($"Slow      {slowDeclarations.Count,7:N0}   declarations over {slowMs:N0} ms, " +
-                              $"{slowDeclarations.TotalMilliseconds / 1000.0:N1}s of " +
-                              $"{sw.Elapsed.TotalSeconds:N1}s total " +
-                              $"({100.0 * slowDeclarations.TotalMilliseconds / Math.Max(sw.ElapsedMilliseconds, 1):F1}%)");
-        // How much of the arena is the library, and how much was created while checking and
-        // kept. Each declaration's scratch terms are rolled back when it finishes; inductive
-        // families keep theirs, because their derived recursor types must outlive them.
-        long grown = file.Exprs.Count - loadedNodes;
-        Console.WriteLine($"Arena     {file.Exprs.Count,7:N0}   nodes ({loadedNodes:N0} loaded, " +
-                          $"{grown:N0} created while checking, {(double)grown / Math.Max(loadedNodes, 1):F1}x)");
-        ArenaRetention retained = file.Exprs.RetainedBytes;
-        Console.WriteLine($"ArenaMem  {retained.TrackedBytes / (1024.0 * 1024),7:N1}   MB tracked retained " +
-                          $"(nodes {retained.NodeBlockBytes / (1024.0 * 1024):N1}, " +
-                          $"maxFVar {retained.MaxFVarBlockBytes / (1024.0 * 1024):N1}, " +
-                          $"intern {retained.InternSlotBytes / (1024.0 * 1024):N1})");
-        Console.WriteLine($"  retained side tables {retained.LevelSideTableBytes / (1024.0 * 1024):N1} MB, " +
-                          $"literals {retained.LiteralSideTableBytes / (1024.0 * 1024):N1} MB, " +
-                          $"binder estimate {retained.BinderNameDictionaryBytes / (1024.0 * 1024):N1} MB, " +
-                          $"spare {retained.SpareBlockBytes / (1024.0 * 1024):N1} MB");
-        Console.WriteLine(FormatSubstMemory(Subst.RetainedBytes));
-        Console.WriteLine(FormatCacheMemory(tc.RetainedBytes));
-        GCMemoryInfo gc = GC.GetGCMemoryInfo();
-        Console.WriteLine($"GC        {gc.HeapSizeBytes / (1024.0 * 1024):N1}   MB heap, " +
-                          $"{gc.FragmentedBytes / (1024.0 * 1024):N1} MB fragmented");
-        Console.WriteLine($"Memory    {System.Environment.WorkingSet / (1024 * 1024),7:N0}   MB working set" +
-                          $"  (server GC: {System.Runtime.GCSettings.IsServerGC}, adapting: {CollectorAdapts()}, " +
-                          $"young budget: {CollectorYoungBudget() / (1024 * 1024):N0} MB a heap)");
-
-        // Total allocation, which is transient garbage rather than retained terms, and the
-        // collections it caused.
-        Console.WriteLine($"Alloc     {GC.GetTotalAllocatedBytes(false) / (1024.0 * 1024 * 1024),7:F1}   GB allocated in total, " +
-                          $"gen0/1/2 collections {GC.CollectionCount(0):N0}/{GC.CollectionCount(1):N0}/{GC.CollectionCount(2):N0}");
-
-        // Sibling steps inside AddDeclaration, so these partition rather than nest. Anything they
-        // do not account for is the driver, the reader, or inductives.
-        double gb = 1024.0 * 1024 * 1024;
-        Console.WriteLine($"  by phase: EnsureSort {tc.AllocEnsureSort / gb:F1} GB, " +
-                          $"Infer {tc.AllocInfer / gb:F1} GB, " +
-                          $"IsDefEq {tc.AllocIsDefEq / gb:F1} GB, " +
-                          $"HeightOf {tc.AllocHeight / gb:F1} GB, " +
-                          $"rollback {tc.AllocRollback / gb:F1} GB, " +
-                          $"tail {tc.AllocTail / gb:F1} GB");
-        Console.WriteLine($"  inductives {allocInductives / gb:F1} GB, " +
-                          $"all other declarations {allocDriver / gb:F1} GB (includes the phases above)");
-        Console.WriteLine($"  AddDeclaration total {tc.AllocAddDeclaration / gb:F1} GB");
-        Console.WriteLine($"  calls: WhnfCore {tc.WhnfCoreCalls:N0}, InferCore {tc.InferCoreCalls:N0}, " +
-                          $"IsDefEqCore {tc.IsDefEqCoreCalls:N0}, SpineOf {tc.SpineOfCalls:N0} " +
-                          $"(avg {(tc.SpineOfCalls == 0 ? 0 : (double)tc.SpineOfArgs / tc.SpineOfCalls):F1} args)");
-        Console.WriteLine($"  calls: Traverse {Subst.TraverseCalls:N0} (pool miss {Subst.TraverseFallbackCalls:N0}), " +
-                          $"Instantiate1 {Subst.Instantiate1Calls:N0}, " +
-                          $"InternLevelList {file.Exprs.InternLevelListCalls:N0}, " +
-                          $"arena blocks {file.Exprs.BlocksAllocated:N0} " +
-                          $"(reused {file.Exprs.BlocksReused:N0}, intern resizes {file.Exprs.InternResizes:N0})");
-        Console.WriteLine($"  memo: Traverse hits {Subst.TraverseMemoHits:N0}, " +
-                          $"instantiate hits {Subst.InstantiateMemoHits:N0}, " +
-                          $"Instantiate1 hits {Subst.Instantiate1MemoHits:N0}, " +
-                          $"Lift hits {Subst.LiftMemoHits:N0}, " +
-                          $"Abstract hits {Subst.AbstractMemoHits:N0}");
-        Console.WriteLine($"  WORK: Traverse steps {Subst.TraverseSteps:N0} " +
-                          $"({(Subst.TraverseCalls == 0 ? 0 : (double)Subst.TraverseSteps / Subst.TraverseCalls):F1}/call), " +
-                          $"intern probe steps {file.Exprs.ProbeSteps:N0} " +
-                          $"({(file.Exprs.ProbeCalls == 0 ? 0 : (double)file.Exprs.ProbeSteps / file.Exprs.ProbeCalls):F2}/call)");
-        Console.WriteLine($"  WORK: worst ACCEPTED declaration {tc.MaxTraverseStepsAccepted:N0} steps " +
-                          $"({file.Names.Format(tc.MaxTraverseStepsAcceptedName)})");
-        Console.WriteLine($"  WORK: second worst {tc.SecondTraverseStepsAccepted:N0} steps " +
-                          $"({file.Names.Format(tc.SecondTraverseStepsAcceptedName)})");
-        Console.WriteLine($"  WORK by kind: Instantiate {Subst.StepsInstantiate:N0}, " +
-                          $"Instantiate1 {Subst.StepsInstantiate1:N0}, " +
-                          $"Lift {Subst.StepsLift:N0}, Abstract {Subst.StepsAbstract:N0}");
-        Console.WriteLine($"  Abstract: {Subst.AbstractCalls:N0} calls, {Subst.AbstractVars:N0} vars, " +
-                          $"{(Subst.AbstractCalls == 0 ? 0 : (double)Subst.StepsAbstract / Subst.AbstractCalls):F0} steps/call, " +
-                          $"{(Subst.AbstractCalls == 0 ? 0 : (double)Subst.AbstractVars / Subst.AbstractCalls):F1} vars/call");
-        Console.WriteLine($"  Abstract: {Subst.AbstractHits:N0} rewrites from " +
-                          $"{Subst.AbstractFVarsSeen:N0} free variables seen over " +
-                          $"{Subst.StepsAbstract:N0} nodes walked " +
-                          $"({(Subst.StepsAbstract == 0 ? 0 : 100.0 * Subst.AbstractHits / Subst.StepsAbstract):F4}% productive)");
-        if (Subst.MeasureSharing)
-        {
-            long ts = Subst.TraverseSteps;
-            Console.WriteLine($"  SHARING: {Subst.RevisitedSteps:N0} of {ts:N0} steps revisited a " +
-                              $"(node, depth) already seen in the same traversal " +
-                              $"({(ts == 0 ? 0 : 100.0 * Subst.RevisitedSteps / ts):F1}%)");
-        }
-
-        Console.WriteLine($"  WORK: fuel burned {tc.FuelBurned:N0}, universe level steps {tc.LevelSteps:N0}");
-        Console.WriteLine($"  WORK: level instantiation {tc.LevelInstantiationSteps:N0} steps over " +
-                          $"{tc.LevelInstantiationCalls:N0} calls " +
-                          $"({(tc.LevelInstantiationCalls == 0 ? 0 : (double)tc.LevelInstantiationSteps / tc.LevelInstantiationCalls):F0}/call), " +
-                          $"{tc.LevelInstantiationIdentities:N0} by the parameters themselves");
-
-        long instSteps = Subst.StepsInstantiate + Subst.StepsInstantiate1;
-        long instWork = Subst.InstantiateSubstituted + Subst.InstantiateRenumbered;
-        Console.WriteLine($"  Instantiate: {Subst.InstantiateSubstituted:N0} substituted, " +
-                          $"{Subst.InstantiateRenumbered:N0} renumbered, {Subst.InstantiateInert:N0} inert, " +
-                          $"over {instSteps:N0} nodes " +
-                          $"({(instSteps == 0 ? 0 : 100.0 * instWork / instSteps):F2}% productive)");
-        long wT = tc.WhnfCacheHits + tc.WhnfCacheMisses, dT = tc.DefEqCacheHits + tc.DefEqCacheMisses;
-        Console.WriteLine($"  CACHE: whnf {tc.WhnfCacheHits:N0}/{wT:N0} " +
-                          $"({(wT == 0 ? 0 : 100.0 * tc.WhnfCacheHits / wT):F1}% hit), " +
-                          $"defeq {tc.DefEqCacheHits:N0}/{dT:N0} " +
-                          $"({(dT == 0 ? 0 : 100.0 * tc.DefEqCacheHits / dT):F1}% hit)");
-        long iT = tc.InferCacheHits + tc.InferCacheMisses;
-        Console.WriteLine($"  CACHE: infer {tc.InferCacheHits:N0}/{iT:N0} " +
-                          $"({(iT == 0 ? 0 : 100.0 * tc.InferCacheHits / iT):F1}% hit), " +
-                          $"proof-irrelevance checks {tc.ProofIrrelevanceChecks:N0}");
-        Console.WriteLine($"  DEFEQ: arguments of the same definition compared first {tc.SameHeadArgumentChecks:N0}, " +
-                          $"found equal {tc.SameHeadArgumentsEqual:N0}, given up {tc.SameHeadArgumentsAbandoned:N0}");
-        Console.WriteLine($"  DEFEQ: differing arguments not compared because they are proofs {tc.ProofArgumentsNotCompared:N0}");
-        long oT = tc.InferOnlyCacheHits + tc.InferOnlyCacheMisses;
-        Console.WriteLine($"  CACHE: infer-only {tc.InferOnlyCacheHits:N0}/{oT:N0} " +
-                          $"({(oT == 0 ? 0 : 100.0 * tc.InferOnlyCacheHits / oT):F1}% hit)");
-        Console.WriteLine($"  LOCALS: binders entered with the variable of an earlier entry {tc.ScopedLocalReuses:N0}");
-        Console.WriteLine($"  RUNS: {tc.RunsOfDeclarations:N0} runs of declarations, " +
-                          $"{tc.DeclarationsContinuingARun:N0} declarations checked with the terms and memos of the ones before");
-        long cT = tc.WhnfCoreCacheHits + tc.WhnfCoreCacheMisses;
-        Console.WriteLine($"  CACHE: whnf-core {tc.WhnfCoreCacheHits:N0}/{cT:N0} " +
-                          $"({(cT == 0 ? 0 : 100.0 * tc.WhnfCoreCacheHits / cT):F1}% hit)");
-        Console.WriteLine($"  CACHE: kept across declarations: constant types {tc.ConstTypeCacheHits:N0}, " +
-                          $"closed-term types {tc.KeptTypeHits:N0}, equalities {tc.KeptEqualityHits:N0}");
-        Console.WriteLine($"  reader {readerAlloc / gb:F1} GB, " +
-                          $"unattributed {(GC.GetTotalAllocatedBytes(false) - readerAlloc - tc.AllocEnsureSort
-                              - tc.AllocInfer - tc.AllocIsDefEq - tc.AllocHeight - tc.AllocRollback) / gb:F1} GB");
-
+        // The Arena reads the exit status. An accepted file gets only the lines that the
+        // measuring scripts read: compiling and formatting the full report costs more
+        // than checking a small file does. --check-export prints all of it.
+        bool brief = arena && failed == 0 && budget == 0;
+        if (brief) ReportEssentials();
+        else ReportWork();
         if (budgetNames.Count > 0)
             Console.WriteLine($"  {string.Join(", ", budgetNames)}");
         // CPU time alongside wall clock. Wall clock on a machine running other work has been
         // swinging 403-957s across identical runs, which is too noisy to judge a change by; CPU
         // time is far less sensitive to contention and is the number to compare.
-        TimeSpan cpu = Process.GetCurrentProcess().TotalProcessorTime;
+        TimeSpan cpu = Environment.CpuUsage.TotalTime;
         Console.WriteLine($"Total     {total,7:N0}   in {sw.Elapsed.TotalSeconds:F1}s wall " +
                           $"({total / Math.Max(sw.Elapsed.TotalSeconds, 1e-9):N0}/s), " +
                           $"{cpu.TotalSeconds:F1}s CPU");
         Console.WriteLine();
 
-        Console.WriteLine($"Inductives checked   {inductivesChecked,6:N0}");
-        Console.WriteLine($"Recursors matched    {recursorsMatched,6:N0}   " +
-                          $"generated type identical to Lean's own");
-        Console.WriteLine($"Recursors differing  {recursorsMismatched,6:N0}   " +
-                          $"syntactically; {recursorsDefEq:N0} of them definitionally equal, " +
-                          $"{recursorsMismatched - recursorsDefEq:N0} not");
-        if (mismatches.Count > 0)
-            Console.WriteLine($"  e.g. {string.Join(", ", mismatches)}");
-        Console.WriteLine($"Recursor rules       {tc.RulesIdentical + tc.RulesEqualUpToBinderTypes,6:N0}   " +
-                          $"as derived; {tc.RulesEqualUpToBinderTypes:N0} of them with binder types " +
-                          "written differently");
-        Console.WriteLine($"K flag disagreements {kFlagMismatches,5:N0}");
-        if (kMismatchNames.Count > 0)
-            Console.WriteLine($"  {string.Join(", ", kMismatchNames)}");
-        Console.WriteLine($"Eta flag disagreements {etaFlagMismatches,3:N0}");
-        if (etaMismatchNames.Count > 0)
-            Console.WriteLine($"  {string.Join(", ", etaMismatchNames)}");
-        Console.WriteLine($"Structures {tc.StructureCount,7:N0}   projection-capable; " +
-                          $"{tc.EtaStructureCount:N0} eta-capable, " +
-                          $"{tc.StructureCount - tc.EtaStructureCount:N0} recursive eta-disabled");
-        (int trustedBuiltins, int reservedBuiltins) = tc.BuiltinCounts;
-        Console.WriteLine($"Built-ins {trustedBuiltins,8:N0}   of {reservedBuiltins:N0} admitted, each checked to be the declaration Lean's core library gives it");
-
-        // The differing recursors grouped by the kind of their first difference, so that a
-        // handful of causes does not read as one undifferentiated number.
-        if (_recDiffs.Count > 0)
-        {
-            Console.WriteLine();
-            Console.WriteLine("Recursor differences by shape:");
-            foreach ((string shape, int n) in _recDiffs.OrderByDescending(kv => kv.Value))
-            {
-                Console.WriteLine($"  {n,7:N0}  {shape}");
-                if (_recDiffExamples.TryGetValue(shape, out List<string>? ex))
-                    Console.WriteLine($"           {string.Join(", ", ex)}");
-            }
-        }
+        if (!brief) ReportFamilies();
         Console.WriteLine();
 
         if (_categories.Count > 0)
@@ -2206,7 +2295,7 @@ public static class CheckExport
         }
 
         // A concrete end-to-end result: one real theorem, with what it rests on.
-        if (checkedTheorems.Count > 0)
+        if (!brief && checkedTheorems.Count > 0)
         {
             NameId sample = checkedTheorems[checkedTheorems.Count / 2];
             NameId[] closure = env.AxiomClosure(file.Exprs, sample);

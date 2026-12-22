@@ -7,61 +7,61 @@ type itself, and reports whether it accepts the file, rejects it, or could not d
 
 ## Lean Kernel Arena benchmarks
 
-**Diesis 1.3.0 placed 3rd of 21** in the [22 December 2026 Arena run](https://github.com/leanprover/lean-kernel-arena/actions/runs/51025522401).
-It checked Mathlib on Lean 4.38.0-rc1 in **26.46 seconds** using eight
-workers and returned a verdict on [all 488 Arena tests](#measured-results)
-with no wrong answers.
+**Diesis 1.3.1 placed 1st of 21** in the [22 December 2026 Arena run](https://github.com/leanprover/lean-kernel-arena/actions/runs/51120156021).
+It accepted no invalid proof, rejected no valid one, and used the fewest
+instructions on Mathlib. It checked Mathlib on Lean 4.38.0-rc1 in
+**25.99 seconds** using eight workers. One of the 502 tests, a valid file,
+ran out of memory. [Version 1.3.2 fixes it](#changes-in-132).
 
 ### Published Mathlib results
 
-On the same [Mathlib export](https://github.com/leanprover/lean-kernel-arena/blob/ebd2ad5e136f513cebf2822aa8af7da63ac73764/tests/mathlib.yaml),
-Diesis 1.3.0 used **13.74% fewer retired instructions** than
-[1.2.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/50823290959/job/156852322652),
-which used 324.01 billion instructions. Wall time fell from 32.23 to 26.46
-seconds and peak memory from 6.39 to 5.92 GiB. Matching lean-jl would
-require a further 10.54% reduction in instructions.
+Diesis 1.3.1 used **15.05% fewer retired instructions** on Mathlib than
+[1.3.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/51025522401/job/157537238114),
+which used 279.48 billion.
 
-| Rank | Checker | Retired instructions | Wall time | CPU time | Peak RSS |
-| ---: | --- | ---: | ---: | ---: | ---: |
-| 1 | [lean-jl](https://github.com/leanprover/lean-kernel-arena/actions/runs/50755970318/job/156625036435) | 250.03 billion | 122.85 s | 122.51 s | 10.48 GiB |
-| 2 | [hyperlean](https://github.com/leanprover/lean-kernel-arena/actions/runs/50755970318/job/156625036404) | 262.01 billion | 83.37 s | 83.15 s | 3.53 GiB |
-| 3 | [**Diesis 1.3.0**](https://github.com/leanprover/lean-kernel-arena/actions/runs/51025522401/job/157537238114) | **279.48 billion** | **26.46 s** | 120.50 s | 5.92 GiB |
-| 4 | [slean](https://github.com/leanprover/lean-kernel-arena/actions/runs/50755970318/job/156625036339) | 325.85 billion | 10.80 s | 80.98 s | 3.52 GiB |
-| 5 | [nano-lean](https://github.com/leanprover/lean-kernel-arena/actions/runs/50755970318/job/156625036342) | 332.51 billion | 24.21 s | 77.52 s | 5.74 GiB |
-| 18 | [Lean’s kernel](https://github.com/leanprover/lean-kernel-arena/actions/runs/50504251074/job/155834633679) | 7,244.98 billion | 649.23 s | 649.06 s | 5.73 GiB |
+| Rank | Checker | Invalid proofs accepted | Retired instructions | Wall time | CPU time | Peak RSS |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | [**Diesis 1.3.1**](https://github.com/leanprover/lean-kernel-arena/actions/runs/51120156021/job/157864876068) | 0 | **237.42 billion** | **25.99 s** | 117.04 s | 5.99 GiB |
+| 2 | [rpylean](https://github.com/leanprover/lean-kernel-arena/actions/runs/50755970318/job/156625036389) | 0 | 371.02 billion | 10.90 s | 58.23 s | 1.97 GiB |
+| 10 | [Lean’s kernel](https://github.com/leanprover/lean-kernel-arena/actions/runs/50504251074/job/155834633679) | 0 | 7,244.98 billion | 649.23 s | 649.06 s | 5.73 GiB |
+| 13 | [lean-jl](https://github.com/leanprover/lean-kernel-arena/actions/runs/50755970318/job/156625036435) | 1 | 250.03 billion | 122.85 s | 122.51 s | 10.48 GiB |
+| 14 | [slean](https://github.com/leanprover/lean-kernel-arena/actions/runs/50755970318/job/156625036339) | 1 | 325.85 billion | 10.80 s | 80.98 s | 3.52 GiB |
+| 18 | [hyperlean](https://github.com/leanprover/lean-kernel-arena/actions/runs/50755970318/job/156625036404) | 1 | 262.01 billion | 83.37 s | 83.15 s | 3.53 GiB |
+| 21 | [aitp](https://github.com/leanprover/lean-kernel-arena/actions/runs/50612305154/job/156171582681) | 6 | 281.83 billion | 11.88 s | 69.80 s | 0.85 GiB |
 
+The table shows the five lowest counts on Mathlib, the checker in second
+place and Lean’s own kernel.
 The [live leaderboard](https://arena.lean-lang.org/) ranks checkers by
-correctness first, then by Mathlib instructions. It converts the count
-to virtual CPU time at six billion instructions per second.
+wrongly accepted proofs, then by wrongly rejected ones, then by Mathlib
+instructions. It converts the count to virtual CPU time at six billion instructions per second.
 
-### Diesis 1.3.0 by workload
+### Diesis 1.3.1 by workload
 
-These [eight-worker measurements](https://github.com/leanprover/lean-kernel-arena/actions/runs/51025522401/job/157537238114)
+These [eight-worker measurements](https://github.com/leanprover/lean-kernel-arena/actions/runs/51120156021/job/157864876068)
 include process startup. Wall time measures how long each check took.
 
 | Export | Retired instructions | Virtual CPU time | Wall time | Peak RSS |
 | --- | ---: | ---: | ---: | ---: |
-| Init.Prelude | 2,633,773,083 | 439 ms | 418 ms | 185.5 MiB |
-| Init | 24,835,890,012 | 4.14 s | 2.58 s | 1.67 GiB |
-| Mathlib | 279,481,675,680 | 46.58 s | 26.46 s | 5.92 GiB |
+| Init.Prelude | 2,499,115,599 | 417 ms | 415 ms | 189.5 MiB |
+| Init | 21,765,308,428 | 3.63 s | 2.28 s | 1.69 GiB |
+| Mathlib | 237,423,286,059 | 39.57 s | 25.99 s | 5.99 GiB |
 
-### Changes in 1.3.1
+### Changes in 1.3.2
 
-The checker does less repeated work. It shares functions and types that differ
-only in how they number the variables they capture, reads one field of a
-record without building the record, and compiles its evaluation plans with
-less overhead. It meets two paths to the same field at their ends, and checks
-recursors without building a second copy of them. The reader finds the digits
-of common export lines in one step.
-On the first 100,000 declarations of Mathlib this uses 18.11% fewer
-instructions than 1.3.0 in a local measurement.
+The reader now names every term by its first copy in the file, so the checker
+no longer has to find copies while it works. A declaration that repeats an
+earlier one under another name is answered by the check of the same terms.
+Fields read from a record are remembered, and the hottest paths of the checker
+do less bookkeeping. On the first 100,000 declarations of Mathlib this uses
+8.58% fewer instructions than 1.3.1 in a local measurement.
 
-1.3.1 also fixes a fault at the stack limit. In 1.3.0, a plan whose
-compilation ran out of stack could later be mistaken for the plan of another
-term. We have not found an export that reaches this through the command line.
+1.3.2 also finishes a valid file that made 1.3.1 run out of memory, on sums
+such as `x + 2^64`. Its Arena entry runs a native build, compiled ahead of
+time from the same source. On full Mathlib that build used 22.8% fewer
+instructions than 1.3.1 in one local run of each.
 
-The tables above report the published 1.3.0 run. The Arena has not scored
-1.3.1 yet. See the [release measurements](docs/performance.md#diesis-131).
+The tables above report the published 1.3.1 run. The Arena has not scored
+1.3.2 yet. See the [release measurements](docs/performance.md#diesis-132).
 
 ## What it checks
 
@@ -203,19 +203,20 @@ export and build digests. See [the report contract](docs/design.md#94-exit-statu
 
 ## Measured results
 
-**Diesis 1.3.0** accepted all 258 valid inputs and rejected all 218 invalid
+**Diesis 1.3.1** accepted 263 of 264 valid inputs and rejected all 226 invalid
 ones in the [published Arena results](https://arena.lean-lang.org/results.json).
-Of the 12 cases where either verdict is allowed, it accepted four and
-rejected eight. There were no declines, crashes or timeouts.
+The remaining valid input, `nat-lit-offset`, ran out of memory. Of the 12 cases
+where either verdict is allowed, it accepted four and rejected eight. There
+were no declines or timeouts.
 
-On [Mathlib](https://github.com/leanprover/lean-kernel-arena/actions/runs/51025522401/job/157537238114),
+On [Mathlib](https://github.com/leanprover/lean-kernel-arena/actions/runs/51120156021/job/157864876068),
 the kernel checked 812,809 declarations and admitted four axioms after
 checking their types. It reported zero failures and zero budget declines.
 The [experiment log](docs/experiment-log.md#round-23-on-the-arena) compares
 the 1.2.0 run with the estimate from the first 100,000 declarations.
 
-For 1.3.1, the default Release build passed 3,145 tests. The V5 build for
-Lean 4.38.0-rc1 passed 3,886 tests. Both runs used .NET SDK 11.0.100 on Linux.
+For 1.3.2, the default Release build passed 3,272 tests. The V5 build for
+Lean 4.38.0-rc1 passed 4,169 tests. Both runs used .NET SDK 11.0.100 on Linux.
 
 ### Historical results on Lean 4.36.0
 

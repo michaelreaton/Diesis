@@ -548,6 +548,8 @@ internal sealed partial class ValueChecker
         // Every variable a plan reads needs a register.
         uint registers = _a[rootExpr].LooseBVars;
         if (registers > TeleTempBase) return -1;
+        // The compiler goes at most PlanDepth levels down, in small frames.
+        EnsureStack();
         if (_teleOps.Length - _teleOpCount < MaxTelePlanTemps)
             RetireThen(ref _teleOps, _teleOps.Length * 2);
         int savedArgs = _teleArgOpCount;
@@ -662,7 +664,6 @@ internal sealed partial class ValueChecker
     // applications, so this frame holds the application path only.
     private byte CompilePlanNode<T>(ref PlanCompiler c, uint expr, int level) where T : struct
     {
-        EnsureStack();
         ref Node loaded = ref c.Loaded;
         ref readonly Node node = ref PlanNode<T>(ref loaded, c.Arena, expr);
         if (node.Tag != ExprKind.App || (level >= PlanLevel && node.LooseBVars == 0))
@@ -3142,7 +3143,7 @@ internal sealed partial class ValueChecker
         }
 
         Burn();
-        if ((tn.LooseBVars == 0 || _store.MayHaveCheckedOpen(term))
+        if ((tn.LooseBVars == 0 || MayHaveCheckedOpen(term))
             && TryLookupCachedInfer(term, envId, subId, checkMode: true, out uint cachedLamType))
         {
             ref readonly ValNode cv = ref _store.Nodes[cachedLamType];
@@ -3193,7 +3194,7 @@ internal sealed partial class ValueChecker
         int codPat = (int)arrow.B;
 
         Burn();
-        if ((tn.LooseBVars == 0 || _store.MayHaveCheckedOpen(term))
+        if ((tn.LooseBVars == 0 || MayHaveCheckedOpen(term))
             && TryLookupCachedInfer(term, envId, subId, checkMode: true, out uint cachedLamType))
         {
             if (!MatchPat(arrowPatIdx, cachedLamType, revEnv, piSub, allowIndConv: false, default))
@@ -3269,7 +3270,7 @@ internal sealed partial class ValueChecker
                 if (pn.Tag != ExprKind.ForallE) break;
 
                 Burn();
-                if ((tn.LooseBVars == 0 || _store.MayHaveCheckedOpen(term))
+                if ((tn.LooseBVars == 0 || MayHaveCheckedOpen(term))
                     && TryLookupCachedInfer(term, envId, subId, checkMode: true, out uint cachedLamType))
                 {
                     if (!MatchesSyntaxRev(cachedLamType, piExpr, ext[..n], piSub))
@@ -4041,6 +4042,7 @@ internal sealed partial class ValueChecker
             Array.Clear(_lamPiSlots);
             Array.Clear(_checkOnly);
             Array.Clear(_substitutedApps);
+            Array.Clear(_fieldReads);
 #endif
             _generation = 1;
         }
@@ -4176,14 +4178,16 @@ internal sealed partial class ValueChecker
     private bool TryLinkTelescope(ExprId head, in Node node, uint sub, bool check,
         out int teleIndex, out uint piSub, out uint fallback)
     {
-        bool link = check && sub == ValueStore.EmptySub && _checkDeclaredLevels && _scratchDepth == 0;
         uint parameters = (node.Flags & ExprTraits.HasLevelParam) != 0 ? _currentUParamSetId : 0;
-        ref CallLink slot = ref _links[head.Value & (uint)(_links.Length - 1)];
+        CallLink[] links = _links;
+        ref CallLink slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(links), (nint)(head.Value & (uint)(links.Length - 1)));
         // The same head under another declaration's parameter set hits too.
         // The substitution, order and telescope never depended on that set,
         // only the proof that its levels are declared did. A mask with the
         // overflow bit names parameters it cannot list, so it proves nothing.
-        if (link && slot.Generation == _generation && slot.Expr == head.Value
+        if (check && sub == ValueStore.EmptySub
+            && slot.Generation == _generation && slot.Expr == head.Value
+            && _checkDeclaredLevels && _scratchDepth == 0
             && slot.Order < _visibleBelow
             && (slot.Parameters == parameters
                 || (slot.Proven & (UParamOverflowBit | ~_uparamMasks[parameters])) == 0))
@@ -4197,6 +4201,7 @@ internal sealed partial class ValueChecker
             fallback = 0;
             return true;
         }
+        bool link = check && sub == ValueStore.EmptySub && _checkDeclaredLevels && _scratchDepth == 0;
         bool linked = LinkTelescopeSlow(head, in node, sub, check, link, parameters, ref slot);
         teleIndex = _outTele;
         piSub = _outSub;
@@ -4208,6 +4213,9 @@ internal sealed partial class ValueChecker
     {
         internal uint Generation, List, Parameters;
         internal int Arity;
+        // As in CallLink: the bits of every parameter set the list was
+        // validated under, intersected.
+        internal ulong Proven;
     }
 
     private readonly CheckedList[] _checkedLists = new CheckedList[16384];
@@ -4221,15 +4229,29 @@ internal sealed partial class ValueChecker
         if (list == 0) return 0;
         if (!check) return _a.LevelList((int)list).Length;
         ref CheckedList slot = ref _checkedLists[list & (uint)(_checkedLists.Length - 1)];
-        if (_checkDeclaredLevels && slot.Generation == _generation &&
-            slot.List == list && slot.Parameters == _currentUParamSetId)
+        bool known = _checkDeclaredLevels && slot.Generation == _generation && slot.List == list;
+        if (known && slot.Parameters == _currentUParamSetId) return slot.Arity;
+        return CheckDeclaredList(list, known, ref slot);
+    }
+
+    // A list declared under every set seen so far is declared under each set
+    // that has all the names those sets share.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int CheckDeclaredList(uint list, bool known, ref CheckedList slot)
+    {
+        ulong declared = _uparamMasks[_currentUParamSetId];
+        if (known && (slot.Proven & (UParamOverflowBit | ~declared)) == 0)
+        {
+            slot.Parameters = _currentUParamSetId;
             return slot.Arity;
+        }
 
         ReadOnlySpan<LevelId> levels = _a.LevelList((int)list);
         foreach (LevelId level in levels) CheckLevelDeclared(level);
         if (_checkDeclaredLevels)
             slot = new CheckedList { Generation = _generation, List = list,
-                Parameters = _currentUParamSetId, Arity = levels.Length };
+                Parameters = _currentUParamSetId, Arity = levels.Length,
+                Proven = known ? slot.Proven & declared : declared };
         return levels.Length;
     }
 

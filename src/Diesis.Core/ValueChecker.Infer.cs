@@ -279,11 +279,19 @@ internal sealed partial class ValueChecker
     // clears these slots on wrap, even when the syntax itself survives.
     private readonly CheckOnlySlot[] _checkOnly = new CheckOnlySlot[8192];
 
+    // The length is a power of two, so the masked index lies in the table.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref CheckOnlySlot CheckOnly(ExprId expr)
+    {
+        CheckOnlySlot[] slots = _checkOnly;
+        return ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nint)(expr.Value & (uint)(slots.Length - 1)));
+    }
+
     private bool CanStageCheck
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => _scratchDepth == 0 && _checkDeclaredLevels
-            && _burnLimit == TypeChecker.NoLimit && _maxTraverseSteps == TypeChecker.NoLimit;
+        // A traversal ceiling or a budget puts the bound below every count.
+        get => _scratchDepth == 0 && _checkDeclaredLevels && _boundLimit == TypeChecker.NoLimit;
     }
 
     // A judgment names the whole parameter list it was made under, but it
@@ -393,7 +401,7 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint RecentCheck(ExprId expr, in Node node, uint env)
     {
-        ref readonly CheckOnlySlot slot = ref _checkOnly[expr.Value & (uint)(_checkOnly.Length - 1)];
+        ref readonly CheckOnlySlot slot = ref CheckOnly(expr);
         if (slot.Expr != expr.Value || slot.Epoch != _generation || slot.Order >= _visibleBelow
             || (slot.Env != env && (TopBindingsDiffer(in node, env, slot.Env)
                 || !SameBindings(expr, in node, env, slot.Env)))
@@ -411,7 +419,7 @@ internal sealed partial class ValueChecker
         uint result = InferAppSpecialized<VerifyMode>(expr, in node, env, ValueStore.EmptySub);
         if (!_absentRead)
         {
-            _checkOnly[expr.Value & (uint)(_checkOnly.Length - 1)] = new CheckOnlySlot
+            CheckOnly(expr) = new CheckOnlySlot
             {
                 Epoch = _generation, Expr = expr.Value, Env = env, Type = result,
                 // Including the caller's dependencies can only limit reuse.
@@ -426,11 +434,11 @@ internal sealed partial class ValueChecker
     {
         if (ManyCaptures(node.Flags))
         {
-            if (!_store.MayHaveCheckedOpen(expr))
+            if (!MayHaveCheckedOpen(expr))
             {
                 if (CanStageCheck) return StageCheck(expr, in node, envId);
             }
-            else if (_checkOnly[expr.Value & (uint)(_checkOnly.Length - 1)].Expr == expr.Value && CanStageCheck)
+            else if (CheckOnly(expr).Expr == expr.Value && CanStageCheck)
             {
                 uint known = RecentCheck(expr, in node, envId);
                 if (known != 0) return known;
@@ -527,7 +535,7 @@ internal sealed partial class ValueChecker
             return entry.CheckedType;
         }
 
-        if (_checkOnly[expr.Value & (uint)(_checkOnly.Length - 1)].Expr == expr.Value && CanStageCheck)
+        if (CheckOnly(expr).Expr == expr.Value && CanStageCheck)
         {
             uint known = RecentCheck(expr, in node, envId);
             if (known != 0)
@@ -1227,7 +1235,8 @@ internal sealed partial class ValueChecker
         // Keep the stopping node for linking. A successful closed
         // prefix replay advances cur to a different head below.
         ref readonly Node cn = ref (isLoaded ? ref Unsafe.Add(ref loadedBase, (nint)cur.Value) : ref _a[cur]);
-        ref ExprId suffixEnd = ref Unsafe.Add(ref suffixBase, 31);
+        // The last slot written. Arguments arrive from the last to the first.
+        ref ExprId slot = ref Unsafe.Add(ref suffixBase, 31);
         if (rootClosed)
         {
             if (checkMode && _scratchDepth == 0)
@@ -1255,7 +1264,10 @@ internal sealed partial class ValueChecker
                         break;
                     }
                     if (count < 32)
-                        Unsafe.Subtract(ref suffixEnd, count) = new ExprId(cn.B);
+                    {
+                        slot = ref Unsafe.Subtract(ref slot, 1);
+                        slot = new ExprId(cn.B);
+                    }
                     count++;
                     cur = new ExprId(cn.A);
                     cn = ref (isLoaded ? ref Unsafe.Add(ref loadedBase, (nint)cur.Value) : ref _a[cur]);
@@ -1266,7 +1278,10 @@ internal sealed partial class ValueChecker
                 while (cn.Tag == ExprKind.App)
                 {
                     if (count < 32)
-                        Unsafe.Subtract(ref suffixEnd, count) = new ExprId(cn.B);
+                    {
+                        slot = ref Unsafe.Subtract(ref slot, 1);
+                        slot = new ExprId(cn.B);
+                    }
                     count++;
                     cur = new ExprId(cn.A);
                     cn = ref (isLoaded ? ref Unsafe.Add(ref loadedBase, (nint)cur.Value) : ref _a[cur]);
@@ -1309,7 +1324,10 @@ internal sealed partial class ValueChecker
                     break;
                 }
                 if (count < 32)
-                    Unsafe.Subtract(ref suffixEnd, count) = new ExprId(cn.B);
+                {
+                    slot = ref Unsafe.Subtract(ref slot, 1);
+                    slot = new ExprId(cn.B);
+                }
                 count++;
                 cur = new ExprId(cn.A);
                 cn = ref (isLoaded ? ref Unsafe.Add(ref loadedBase, (nint)cur.Value) : ref _a[cur]);
@@ -1432,7 +1450,7 @@ internal sealed partial class ValueChecker
                 ref TelescopeBinder binders = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_teleBinders), teleStart);
                 while (i < steps)
                 {
-                    TelescopeBinder binder = Unsafe.Add(ref binders, i);
+                    ref readonly TelescopeBinder binder = ref Unsafe.Add(ref binders, i);
                     // A demanded neutral spine includes even the arguments that
                     // disappear from its type. Compute them during verification.
                     bool needsValue = demanded || binder.NeedsValue;
@@ -2850,10 +2868,7 @@ internal sealed partial class ValueChecker
             uint type = sub == ValueStore.EmptySub
                 ? VerifyOpenAppDemand(expr, in node, env, out child, out available)
                 : VerifyClosure(expr, in node, env, sub, out child, out available, demand: true);
-            uint sort = _store.Nodes[type].Kind == ValKind.Sort ? type : Whnf(type);
-            if (_store.Nodes[sort].Kind != ValKind.Sort)
-                throw new TypeCheckException("Expected a type.");
-            level = new LevelId((int)_store.Nodes[sort].A);
+            level = SortLevel(type);
             if (available != ValueStore.DummyVal)
             {
                 CountTraverse();
@@ -2873,10 +2888,7 @@ internal sealed partial class ValueChecker
         if (check && node.Tag == ExprKind.App && sub == ValueStore.EmptySub)
         {
             uint type = VerifyClosedApplication(expr, in node);
-            if (_store.Nodes[type].Kind != ValKind.Sort) type = Whnf(type);
-            if (_store.Nodes[type].Kind != ValKind.Sort)
-                throw new TypeCheckException("Expected a type.");
-            level = new LevelId((int)_store.Nodes[type].A);
+            level = SortLevel(type);
             return Eval(expr, env, sub);
         }
 #endif
@@ -2897,17 +2909,31 @@ internal sealed partial class ValueChecker
     }
 #endif
 
+#if DIESIS_V5
+    // The level of a type that is a sort, or reduces to one.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private LevelId SortLevel(uint type)
+    {
+        ref readonly ValNode node = ref _store.Nodes[type];
+        return node.Kind == ValKind.Sort ? new LevelId((int)node.A) : ReducedSortLevel(type);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private LevelId ReducedSortLevel(uint type)
+    {
+        // Reduction can move the table, so the node is read afterwards.
+        uint sort = Whnf(type);
+        ref readonly ValNode node = ref _store.Nodes[sort];
+        if (node.Kind != ValKind.Sort)
+            throw new TypeCheckException("Expected a type.");
+        return new LevelId((int)node.A);
+    }
+#endif
+
     private LevelId EnsureSort(ExprId expr, uint envId, uint subId, bool checkMode)
     {
 #if DIESIS_V5
-        uint ty = Infer(expr, envId, subId, checkMode);
-        if (_store.Nodes[ty].Kind != ValKind.Sort)
-        {
-            ty = Whnf(ty);
-            if (_store.Nodes[ty].Kind != ValKind.Sort)
-                throw new TypeCheckException("Expected a type.");
-        }
-        return new LevelId((int)_store.Nodes[ty].A);
+        return SortLevel(Infer(expr, envId, subId, checkMode));
 #else
         uint ty = Whnf(Infer(expr, envId, subId, checkMode));
         ref readonly ValNode n = ref _store.Nodes[ty];
@@ -3142,14 +3168,7 @@ internal sealed partial class ValueChecker
     private LevelId EnsureSortVal(uint typeVal)
     {
 #if DIESIS_V5
-        uint s = TypeOf(typeVal);
-        if (_store.Nodes[s].Kind != ValKind.Sort)
-        {
-            s = Whnf(s);
-            if (_store.Nodes[s].Kind != ValKind.Sort)
-                throw new TypeCheckException("Expected a type.");
-        }
-        return new LevelId((int)_store.Nodes[s].A);
+        return SortLevel(TypeOf(typeVal));
 #else
         uint s = Whnf(TypeOf(typeVal));
         ref readonly ValNode n = ref _store.Nodes[s];

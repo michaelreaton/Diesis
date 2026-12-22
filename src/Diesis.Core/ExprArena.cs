@@ -400,6 +400,7 @@ public sealed class ExprArena
 #if DIESIS_V5
         _firstConstants = parent._firstConstants;
         _firstConstantsKnown = parent._firstConstantsKnown;
+        _shapeNumbers = parent._shapeNumbers;
 #endif
         _scratchFrom = _forkBase;
 
@@ -650,6 +651,7 @@ public sealed class ExprArena
             if (_bulkLevels is not null)
                 levelSideTableBytes += (long)_bulkLevels.Length * Unsafe.SizeOf<BulkLevelEntry>();
             levelSideTableBytes += (long)_firstConstants.Length * UIntBytes;
+            levelSideTableBytes += (long)_shapeNumbers.Length * sizeof(ulong);
 #endif
             long literalSideTableBytes = checked(
                 (long)_literals.Capacity * Unsafe.SizeOf<LiteralValue>()
@@ -996,6 +998,66 @@ public sealed class ExprArena
         _firstConstants = [];
         _firstConstantsKnown = false;
     }
+
+    // One word for each term of the loaded array, or none: see ShapeNumbers. Dropped with the
+    // first loaded term that is taken back. Forks share it.
+    private ulong[] _shapeNumbers = [];
+
+    /// <summary>
+    /// The words of the terms in <see cref="LoadedNodes"/>, or none. Any after those claim nothing.
+    /// </summary>
+    internal ulong[] LoadedShapes => _shapeNumbers;
+
+    // Called by the reader once the loaded array is complete. A checker names the few terms of a
+    // small file on demand, which costs less than the tables. It can do so for any file, so
+    // without room for the words nothing is lost but time. A budgeted run never compacts its
+    // blocks, so it is never charged for the words either.
+    internal bool NumberLoadedTerms()
+    {
+        RequireWritable();
+        RequireOwnMainTable();
+        ShapeNumbers.Follower? follower = _follower;
+        if (_bulkLoading) return false;
+        _follower = null;
+        if (!_compacted || _loaded.Length < FewestNumbered || _shapeNumbers.Length != 0) return false;
+        // As many slots as a follower has, or would have had: they decide where a search ends,
+        // so the words are the same with one and without.
+        int slots = Math.Max(ShapeNumbers.SlotsFor(_expectedTerms), 1);
+        try
+        {
+            if (slots < _loaded.Length) slots = ShapeNumbers.SlotsFor(_loaded.Length);
+            else if (follower is not null)
+            {
+                _shapeNumbers = follower.Finish(_loaded);
+                return true;
+            }
+            if (!MayNumber(_loaded.Length)) return false;
+            _shapeNumbers = ShapeNumbers.Number(_loaded, slots);
+        }
+        catch (OutOfMemoryException) { return false; }
+        return true;
+    }
+
+    // Numbers the terms on another thread while the reader enters them, as far as their final
+    // storage is there already. The rest is left to NumberLoadedTerms.
+    internal void NumberWhileLoading()
+    {
+        RequireWritable();
+        if (!_bulkLoading || _count != 0 || _follower is not null || _bulkContiguous is not { } terms || !MayNumber(terms.Length)) return;
+        try { _follower = new ShapeNumbers.Follower(terms); }
+        catch (Exception e) when (e is OutOfMemoryException or System.Threading.ThreadStartException) { }
+    }
+
+    private ShapeNumbers.Follower? _follower;
+
+    // The length of the storage made before the first term was read.
+    private int _expectedTerms;
+
+    private const int FewestNumbered = 1 << 19;
+
+    private static bool MayNumber(int terms)
+        => ShapeNumbers.IsSupported && terms >= FewestNumbered
+            && ShapeNumbers.BytesFor(terms) <= (GC.GetGCMemoryInfo().TotalAvailableMemoryBytes - GC.GetTotalMemory(false)) / 2;
 #endif
 
     /// <summary>
@@ -1056,6 +1118,7 @@ public sealed class ExprArena
             Array.Resize(ref _supportBlocks, newCap);
         }
         _bulkContiguous = contig;
+        _expectedTerms = preLen;
         _bulkContiguousBlocks = preBlocks;
         _bulkCurBlock = 0;
         _bulkCurNodes = null;
@@ -1072,6 +1135,10 @@ public sealed class ExprArena
     {
         if (!_bulkLoading)
             throw new InvalidOperationException("Bulk load is not active.");
+#if DIESIS_V5
+        // The storage that it reads is about to be moved.
+        _follower?.Stop();
+#endif
         _bulkLoading = false;
 #if DIESIS_V5
         _bulkLevels = null;
@@ -1380,6 +1447,7 @@ public sealed class ExprArena
                 {
                     if (block >= 16 && (_count & 0x3FFFF) == 0)
                         PackSupportBlock(block - 16);
+                    _follower?.Completed(block << 18);
                     _bulkCurBlock = block;
                     _bulkCurNodes = null;
                     _bulkCurSupport = _supportBlocks[block];
@@ -1680,6 +1748,9 @@ public sealed class ExprArena
     {
         int block = _count >> _blockShift;
         Append(node, 0u, support);
+#if DIESIS_V5
+        _follower?.Completed(block << _blockShift);
+#endif
         _bulkCurBlock = block;
         _bulkCurNodes = _blocks[block];
         _bulkCurSupport = _supportBlocks[block];
@@ -3177,6 +3248,9 @@ public sealed class ExprArena
             Array.Clear(_bulkLevels);
         // A loaded term may go, and another take its id with a constant that was first seen later.
         if (_bulkLoading || (uint)mark.Nodes < _internOrigin) ForgetFirstConstants();
+        if (mark.Nodes < _loaded.Length) _shapeNumbers = [];
+        _follower?.Stop();
+        _follower = null;
 #endif
         if (mark.Nodes < _loaded.Length) RestoreLoadedBlocks(mark.Nodes);
 
