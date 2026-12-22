@@ -129,7 +129,8 @@ public sealed class Round30Slot230LevelTests
         var table = new NameTable();
         var lv = new LevelArena();
         var row = new List<LevelId>();
-        for (int i = 0; i < 4_000; i++) row.Add(lv.Param(table.FromParts("u" + i)));
+        // Far more levels than the small stack below has room for, however little each one takes.
+        for (int i = 0; i < 24_000; i++) row.Add(lv.Param(table.FromParts("u" + i)));
         while (row.Count > 1)
         {
             var next = new List<LevelId>();
