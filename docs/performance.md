@@ -10,8 +10,10 @@ Every change was measured alone, then all of them together, against the
 | First 25,000 declarations | 3,365,091,644 | 3,089,696,427 | 8.18% |
 | First 100,000 declarations | 18,886,869,625 | 17,267,090,253 | 8.58% |
 
-The Arena counted 237.42 billion instructions for 1.3.1 on full Mathlib. The
-larger sample projects to 13.98 billion fewer. The managed and the native build
+The Arena counted 237.42 billion instructions for 1.3.1 on full Mathlib and
+[193.16 billion](https://github.com/leanprover/lean-kernel-arena/actions/runs/51172384530/job/158046686845)
+for the native build of 1.3.2, 18.64% fewer. The larger sample had projected
+13.98 billion fewer for the managed build. The managed and the native build
 accepted full Mathlib and gave the expected verdict on all 488 local Arena
 inputs and on all 480 files of the Arena's test archive of 22 December.
 

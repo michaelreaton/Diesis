@@ -19,7 +19,8 @@ profiles use 3.1.0. The commands can be installed side by side.
 | 4.37.1 | `dotnet tool install --global Diesis.Lean.4.37.1` | `diesis-4.37.1 --check-export proof.ndjson` |
 | 4.38.0-rc1 | `dotnet tool install --global Diesis.Lean.4.38.0-rc1` | `diesis-4.38.0-rc1 --check-export proof.ndjson` |
 
-Version 1.3.2 finds copies of terms while it reads the file, answers repeated
+Version 1.3.3 updates this page and has the same checker as 1.3.2. That
+version finds copies of terms while it reads the file, answers repeated
 declarations from the check of the same terms, and remembers fields read from
 records. It also finishes files with sums such as `x + 2^64`, which made 1.3.1
 run out of memory. Each tool still requires its matching Lean profile.
@@ -71,24 +72,25 @@ a failed verification. Enforce time and memory limits for untrusted inputs.
 
 ## How fast is it?
 
-**Diesis 1.3.1 placed 1st of 21** in the
-[22 December 2026 Lean Kernel Arena run](https://github.com/leanprover/lean-kernel-arena/actions/runs/51120156021/job/157864876068).
-It accepted no invalid proof and rejected no valid one. One of the 502 tests
-ran out of memory, which 1.3.2 fixes. These results include startup on Lean
-4.38.0-rc1 with eight workers.
+**Diesis 1.3.2 placed 2nd of 24** in the
+[22 December 2026 Lean Kernel Arena run](https://github.com/leanprover/lean-kernel-arena/actions/runs/51172384530/job/158046686845).
+It accepted every valid proof and rejected every invalid one. These results
+include startup on Lean 4.38.0-rc1 with eight workers. The Arena runs a native
+build of the same source. These tools run on the .NET runtime, which needs more
+time to start.
 
 | Export | Retired instructions | Virtual CPU time | Wall time | Peak RSS |
 | --- | ---: | ---: | ---: | ---: |
-| Init.Prelude | 2,499,115,599 | 417 ms | 415 ms | 189.5 MiB |
-| Init | 21,765,308,428 | 3.63 s | 2.28 s | 1.69 GiB |
-| Mathlib | 237,423,286,059 | 39.57 s | 25.99 s | 5.99 GiB |
+| Init.Prelude | 130,708,346 | 22 ms | 115 ms | 58.2 MiB |
+| Init | 11,296,942,315 | 1.88 s | 1.72 s | 1.41 GiB |
+| Mathlib | 193,163,396,520 | 32.19 s | 24.54 s | 6.83 GiB |
 
 The [Arena](https://arena.lean-lang.org/) ranks checkers by correctness
 first, then by Mathlib instructions. It calculates virtual CPU time at
 six billion instructions per second. Wall time measures elapsed time
 on the runner. Results can vary by machine and Lean version.
 
-The table reports the published 1.3.1 run. See the
+Version 1.3.3 has the same checker as 1.3.2, which the table reports. See the
 [1.3.2 performance notes](https://github.com/michaelreaton/Diesis/blob/main/docs/performance.md#diesis-132)
 for local comparisons and the measurement method.
 
