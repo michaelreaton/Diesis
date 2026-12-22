@@ -1263,9 +1263,8 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint ExecPlanLam(ExprId lamExpr, byte flags, ref uint origin, uint sub)
     {
-        uint frame = MaterializeRevEnv(PlanBindings(ref origin, (int)_a[lamExpr].LooseBVars), lamExpr);
         uint effSub = (flags & 1) != 0 ? sub : ValueStore.EmptySub;
-        return _store.MkLam(lamExpr, frame, effSub, (flags & 2) != 0);
+        return EvalRevLambda(lamExpr, PlanBindings(ref origin, (int)_a[lamExpr].LooseBVars), effSub, (flags & 2) != 0);
     }
 
     [InlineArray(32)]

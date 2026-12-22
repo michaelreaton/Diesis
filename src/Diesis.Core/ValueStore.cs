@@ -53,7 +53,8 @@ internal struct ValNode
     public const uint KindMask = 0x0Fu;
     public const uint OpenBit = 0x10u;
 #if DIESIS_V3
-    // A demand hint on NeuApp only. Never part of the interning key.
+    // A demand hint on an application, a constant or a projection that a
+    // field was read from. Never part of the interning key.
     public const uint ProjectedBit = 0x20u;
 #endif
 
