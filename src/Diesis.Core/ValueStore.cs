@@ -840,6 +840,7 @@ internal sealed partial class ValueStore
             || Graph.Length > trimCap * 2
 #if DIESIS_V5
             || _pushSlots.Length > trimCap * 2
+            || _captures.Length > trimCap * 2
 #else
             || _pushIndex.Length > trimCap * 2
 #endif
@@ -1007,6 +1008,14 @@ internal sealed partial class ValueStore
             Graph = new Closure[2048];
             _graphIndex = new int[4096];
         }
+#if DIESIS_V5
+        if (_captures.Length > tableTrim)
+        {
+            releasedBytes += (long)_captures.Length * 4;
+            _retired.Add(_captures);
+            _captures = new uint[4096];
+        }
+#endif
 #endif
         if (_evalOpenExactSlots.Length > tableTrim) { releasedBytes += (long)_evalOpenExactSlots.Length * 20; _evalOpenExactSlots = new TripleKeySlot[2_048]; }
         if (_inferCheckOpenExactSlots.Length > tableTrim) { releasedBytes += (long)_inferCheckOpenExactSlots.Length * 28; _inferCheckOpenExactSlots = new InferCheckOpenSlot[2_048]; }
@@ -1118,6 +1127,7 @@ internal sealed partial class ValueStore
 #if DIESIS_GRAPH
         LargePages.Discard(Graph);
         LargePages.Discard(_graphIndex);
+        LargePages.Discard(_captures);
         LargePages.Discard(_pushSlots);
         LargePages.Discard(_exactClosures);
         LargePages.Discard(_recentClosure);
@@ -1462,7 +1472,7 @@ internal sealed partial class ValueStore
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint MkLamSlow(ExprId lamExpr, uint trimmedEnvId, uint subId, bool namesVariable, uint hash)
+    private uint MkLamSlow(ExprId lamExpr, uint trimmedEnvId, uint subId, bool namesVariable, uint hash, bool canonical = false)
     {
         ValueSlot[] slots = _valSlots;
         ref ValueSlot slotsRef = ref MemoryMarshal.GetArrayDataReference(slots);
@@ -1481,6 +1491,16 @@ internal sealed partial class ValueStore
                     return sid;
             }
             slot = (slot + 1) & mask;
+        }
+        // A copy of the term with other indices has the same body over the
+        // same values. Make both one function, so they compare by id.
+        ValueChecker? shapes = Shapes;
+        if (shapes is not null && trimmedEnvId != EmptyEnv && !canonical && shapes.MayBeCopy(lamExpr))
+        {
+            uint env = trimmedEnvId;
+            ExprId rep = shapes.Representative(this, lamExpr, ref env);
+            if (rep != lamExpr)
+                return MkLamSlow(rep, env, subId, namesVariable, Hash4((uint)ValKind.Lam, rep.Value, env, subId), canonical: true);
         }
         int id = ValueCount;
         if (id >= _nodesLimit)

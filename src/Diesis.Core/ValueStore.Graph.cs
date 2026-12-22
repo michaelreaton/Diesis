@@ -5,6 +5,9 @@ using System.Numerics;
 #endif
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+#if DIESIS_V5
+using System.Runtime.Intrinsics;
+#endif
 
 namespace Diesis;
 
@@ -90,6 +93,210 @@ internal sealed partial class ValueStore
     // can hold their exact values. A single binding occupies both words.
     // The tag keeps this key disjoint from the ordinary (env, sub) form.
     internal const uint CaptureTag = 1u << 31;
+#endif
+
+#if DIESIS_V5
+    // Any other loaded term is keyed by the values of all its captures. They
+    // lie in this pool in variable order behind their fingerprint, and Env is
+    // the tagged index of that word. Sub is the bare tag, which no other key
+    // form has: the second value of a pair and an ordinary substitution both
+    // leave it clear. Expr is the shape and fixes the number of values. A key
+    // never changes, so an entry stays exact until the graph and this pool
+    // reset together.
+    private uint[] _captures = new uint[4096];
+    private int _captureCount;
+
+    // The checker that numbers the shapes of the loaded terms. It names itself
+    // before every declaration and direct request. A scratch store has none,
+    // and a function there keeps its own term.
+    internal ValueChecker? Shapes;
+
+    // A support has one bit for each value.
+    private const int MaxCaptures = 64;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GrowCaptures()
+    {
+        long required = (long)_captureCount + MaxCaptures + 2;
+        if (required > Array.MaxLength) throw StoreFull("closure captures", Array.MaxLength);
+        uint[] old = _captures;
+        _captures = GrownPrefix(old, NextPoolCapacity(old.Length, (int)required), _captureCount);
+        _retired.Add(old);
+    }
+
+    // The node of a shape under the values that the environment gives to the
+    // support, in ascending order. The support is not empty. Zero means it
+    // does not exist and was not to be made, and a negative answer that the
+    // environment lacks a value.
+    //
+    // The values are staged behind the published keys. Nothing refers to them
+    // before a new node moves the count, and everything that can throw comes
+    // before the first published write.
+    internal int FindOrAddCaptured(uint expr, uint env, ulong support, bool create)
+    {
+        int start = _captureCount;
+        if (_captures.Length - start <= MaxCaptures + 1) GrowCaptures();
+        if (env != _flat.EnvId && !Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Envs), (nint)env).IsFrame) SyncFlatEnv(env);
+        ref uint pool = ref MemoryMarshal.GetArrayDataReference(_captures);
+        ref uint staged = ref Unsafe.Add(ref pool, start + 1);
+        ref uint end = ref staged;
+        uint hash = unchecked(expr * 0x9E3779B1u);
+        int last = 63 - BitOperations.LeadingZeroCount(support);
+        if (env == _flat.EnvId && last - _flat.PushLen < _flat.BaseLen)
+        {
+            // An empty support counts 64 zeros, which ends the loop.
+            int pushed = Math.Min(_flat.PushLen, MaxCaptures);
+            ref uint top = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flat.Top);
+            for (int i; (i = BitOperations.TrailingZeroCount(support)) < pushed; support &= support - 1)
+            {
+                uint value = Unsafe.Add(ref top, -(nint)i);
+                end = value;
+                end = ref Unsafe.Add(ref end, 1);
+                hash = BitOperations.Crc32C(hash, value);
+            }
+            if (support != 0)
+            {
+                ref uint first = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), _flat.BaseStart);
+                support >>= pushed;
+                do
+                {
+                    uint value = Unsafe.Add(ref first, BitOperations.TrailingZeroCount(support));
+                    end = value;
+                    end = ref Unsafe.Add(ref end, 1);
+                    hash = BitOperations.Crc32C(hash, value);
+                    support &= support - 1;
+                } while (support != 0);
+            }
+        }
+        else
+        {
+            long read = TryReadCaptures(env, support, ref staged, hash);
+            if (read < 0) return -1;
+            hash = (uint)read;
+            end = ref Unsafe.Add(ref staged, BitOperations.PopCount(support));
+        }
+
+        ref int head = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_graphIndex),
+            (nint)(CaptureBucket(hash) & (uint)(_graphIndex.Length - 1)));
+        ref Closure graph = ref MemoryMarshal.GetArrayDataReference(Graph);
+        for (int id = head; id != 0;)
+        {
+            ref readonly Closure n = ref Unsafe.Add(ref graph, (nuint)(uint)id);
+            if (n.Expr == expr && n.Sub == CaptureTag)
+            {
+                // The shape fixes the number of values.
+                ref uint stored = ref Unsafe.Add(ref pool, (nint)(n.Env & ~CaptureTag) + 1);
+                ref uint wanted = ref staged;
+                while (stored == wanted)
+                {
+                    wanted = ref Unsafe.Add(ref wanted, 1);
+                    if (Unsafe.AreSame(ref wanted, ref end)) return id;
+                    stored = ref Unsafe.Add(ref stored, 1);
+                }
+            }
+            id = n.Previous;
+        }
+        if (!create) return 0;
+        Unsafe.Add(ref pool, start) = hash;
+        if (_graphCount + 1 == Graph.Length)
+        {
+            uint bucket = GrowGraph(new ExprId(expr), (uint)start | CaptureTag, CaptureTag);
+            head = ref _graphIndex[bucket];
+            graph = ref MemoryMarshal.GetArrayDataReference(Graph);
+        }
+        int added = ++_graphCount;
+        _captureCount = (int)(Unsafe.ByteOffset(ref pool, ref end) >>> 2);
+        Unsafe.Add(ref graph, (nuint)(uint)added) =
+            new Closure { Expr = expr, Env = (uint)start | CaptureTag, Sub = CaptureTag, Previous = head };
+        head = added;
+        return added;
+    }
+
+    // The same values without a search, or false if one is missing.
+    internal bool TryReadValues(uint env, ulong support, ref uint target)
+    {
+        if (env != _flat.EnvId && !Envs[env].IsFrame) SyncFlatEnv(env);
+        return TryReadCaptures(env, support, ref target, 0) >= 0;
+    }
+
+    // The values from an environment that is no push over a dense frame with
+    // room for all of them. Returns the new hash, or -1 if one is missing.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private long TryReadCaptures(uint env, ulong support, ref uint target, uint hash)
+    {
+        if (env == _flat.EnvId)
+        {
+            int pushed = Math.Min(_flat.PushLen, MaxCaptures);
+            // Without pushes this stands before the first element and is not read.
+            ref uint top = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flat.Top);
+            for (int i; (i = BitOperations.TrailingZeroCount(support)) < pushed; support &= support - 1)
+            {
+                uint value = Unsafe.Add(ref top, -(nint)i);
+                target = value;
+                target = ref Unsafe.Add(ref target, 1);
+                hash = BitOperations.Crc32C(hash, value);
+            }
+            return TryReadCapturesSparse(env, support, ref target, ref hash) ? hash : -1L;
+        }
+        ref readonly EnvNode n = ref Envs[env];
+        if (n.IsSparse) return TryReadCapturesSparse(env, support, ref target, ref hash) ? hash : -1L;
+        if (64 - BitOperations.LeadingZeroCount(support) > n.B) return -1;
+        ref uint first = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nint)n.A);
+        do
+        {
+            uint value = Unsafe.Add(ref first, BitOperations.TrailingZeroCount(support));
+            target = value;
+            target = ref Unsafe.Add(ref target, 1);
+            hash = BitOperations.Crc32C(hash, value);
+            support &= support - 1;
+        } while (support != 0);
+        return hash;
+    }
+
+    // A sparse frame lists its bindings in order. The bitmap of the first
+    // positions gives the place of each, as in TryLookupSparseFrame.
+    private bool TryReadCapturesSparse(uint env, ulong support, ref uint target, ref uint hash)
+    {
+        bool flat = env == _flat.EnvId;
+        int pushed = flat ? _flat.PushLen : 0;
+        ref readonly EnvNode frame = ref Envs[flat ? _flat.BaseEnv : env];
+        uint h = hash;
+        if (frame.IsSparse && 64 - BitOperations.LeadingZeroCount(support) - pushed <= EnvNode.SparseWidth)
+        {
+            uint wanted = (uint)(support >> pushed);
+            uint held = frame.Meta >> EnvNode.SparseShift;
+            if ((wanted & ~held) != 0) return false;
+            ref uint pairs = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nint)frame.A + 1);
+            do
+            {
+                uint below = (wanted & (0 - wanted)) - 1;
+                uint value = Unsafe.Add(ref pairs, 2 * BitOperations.PopCount(held & below));
+                target = value;
+                target = ref Unsafe.Add(ref target, 1);
+                h = BitOperations.Crc32C(h, value);
+                wanted &= wanted - 1;
+            } while (wanted != 0);
+            hash = h;
+            return true;
+        }
+        for (; support != 0; support &= support - 1)
+        {
+            if (!TryEnvLookup(env, (uint)BitOperations.TrailingZeroCount(support), out uint value)) return false;
+            target = value;
+            target = ref Unsafe.Add(ref target, 1);
+            h = BitOperations.Crc32C(h, value);
+        }
+        hash = h;
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint CaptureBucket(uint hash) => hash ^ (hash >> 15);
+
+    // The index position of a stored key of any form.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint StoredHash(uint expr, uint env, uint sub)
+        => (sub & CaptureTag) != 0 ? CaptureBucket(_captures[env & ~CaptureTag]) : ClosureHash(expr, env, sub);
 #endif
 
     // Node numbers survive recursive descent even if a child grows both arrays.
@@ -299,7 +506,7 @@ internal sealed partial class ValueStore
         for (int i = 1; i <= gCount; i++)
         {
             ref Closure n = ref Unsafe.Add(ref gBase, i);
-            uint j = ClosureHash(n.Expr, n.Env, n.Sub) & mask;
+            uint j = StoredHash(n.Expr, n.Env, n.Sub) & mask;
             n.Previous = Unsafe.Add(ref nBase, (nint)j);
             Unsafe.Add(ref nBase, (nint)j) = i;
         }
@@ -322,7 +529,7 @@ internal sealed partial class ValueStore
 #endif
         _graphIndex = next;
 #if DIESIS_V5
-        uint bucket = ClosureHash(expr.Value, env, sub) & mask;
+        uint bucket = StoredHash(expr.Value, env, sub) & mask;
 #else
         uint bucket = OpenExact(expr.Value, env, sub) & mask;
 #endif
@@ -619,7 +826,7 @@ internal sealed partial class ValueStore
             for (int i = 1; i <= count; i++)
             {
                 ref readonly Closure n = ref graph[i];
-                index[ClosureHash(n.Expr, n.Env, n.Sub) & mask] = 0;
+                index[StoredHash(n.Expr, n.Env, n.Sub) & mask] = 0;
             }
         }
         else
@@ -641,6 +848,7 @@ internal sealed partial class ValueStore
         {
             Array.Clear(_recentClosure);
         }
+        _captureCount = 0;
 #else
         _graphCount = 0;
         Array.Clear(_graphIndex);
@@ -718,6 +926,40 @@ internal sealed partial class ValueChecker
             }
         }
 
+        // A term that was numbered before goes straight to the search.
+        if (sub == ValueStore.EmptySub)
+        {
+            ref readonly ShapeMemo m = ref ShapeMemoSlot(expr.Value);
+            if (m.Expr != expr.Value || m.Support == 0) return DemandCaptures(expr, in syntax, env, create);
+            int id = _store.FindOrAddCaptured(m.Rep, env, m.Support, create);
+            if (id >= 0) return id;
+        }
+        return DemandEnvironment(expr, in syntax, env, sub, create);
+    }
+
+    // Key a loaded term of more captures by its shape and all their values. A
+    // copy of the term at another binder depth, or the same term in another
+    // environment, then finds the first node with its value and judgment.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int DemandCaptures(ExprId expr, in Node syntax, uint env, bool create)
+    {
+        if (Shaped(syntax.Tag))
+        {
+            // Without a memo entry the term keeps its own form of key.
+            uint rep = ShapeOfFirst(expr, in syntax).Value;
+            ref readonly ShapeMemo m = ref ShapeMemoSlot(expr.Value);
+            if (m.Expr == expr.Value && m.Support != 0)
+            {
+                int id = _store.FindOrAddCaptured(rep, env, m.Support, create);
+                if (id >= 0) return id;
+            }
+        }
+        return DemandEnvironment(expr, in syntax, env, ValueStore.EmptySub, create);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int DemandEnvironment(ExprId expr, in Node syntax, uint env, uint sub, bool create)
+    {
         // This fixed table survives graph growth. Keep the probed slot
         // through an exact miss so admission need not look it up again.
         ref int recent = ref _store.RecentClosure(expr, sub);
@@ -735,47 +977,63 @@ internal sealed partial class ValueChecker
     }
 
     // A captured node is keyed by its capture values, never by the slots
-    // that held them. Two loaded applications or projections whose bound
-    // variables differ only by a shift denote the same term once the outermost
-    // capture and the other capture receive the same values. ShapeOf maps
-    // each such node to one representative loaded node of its class.
+    // that held them. Two loaded terms whose loose variables differ only by
+    // an order-preserving renaming denote the same term once the variables
+    // receive the same values in order. ShapeOf maps each such term to one
+    // representative loaded term of its class.
     //
-    // Label each variable of a node H if it is the outermost loose index,
-    // otherwise L. With at most two captures every L variable is the same
-    // index. Two nodes get one representative only if they have the same
-    // kind and fields, and each pair of children has the same key and the
-    // same relation to its parent's outermost index. A child key k for c
-    // means c equals node k up to that labeling: a closed or unshaped child
-    // keys by its own id, a bare variable by ShapeVar, and an application
-    // or projection by its representative. A child whose outermost index
-    // is below its parent's contains only the parent's L variable, so the
-    // relation bit relabels it consistently. By induction a representative
-    // equals the node under every pair of capture values, so the closure,
-    // its judgment, scope, parameters and value are those of the node.
+    // Number the loose variables of a term by rank. A part of it reads a
+    // subset of them, and its relation is that subset as a bit set of ranks.
+    // Below a binder the relation has one more low bit for the bound variable.
+    // Two terms get one representative only if they have the same kind and
+    // fields, and each pair of parts has the same key and relation. A part
+    // keys as follows: a closed or unshaped one by its own id, a bare variable
+    // by a mark of its own, any other one by its representative. Equal keys then mean
+    // equal parts up to such a renaming, and equal relations hand both parts
+    // the same values in the same order. By induction a representative equals
+    // the term under every tuple of capture values, so the closure, its
+    // judgment, scope, parameters and value are those of the term. Supports
+    // must be exact for this. A term whose support is not known exactly, or
+    // has too many variables, keeps its own id.
     //
-    // Only loaded nodes take part. Their ids survive every rollback a
-    // checker performs. Both tables are lossy caches stamped with the
-    // session, so a replaced entry only gives a new representative.
+    // The parts of an application are its arguments and its head. The words
+    // that describe a term lie in a pool, and the table finds them by hash.
+    //
+    // Only loaded terms take part. Their ids survive every rollback a
+    // checker performs. A memo entry holds a term, its representative and its
+    // exact support, or zero if that is not known. All three speak of loaded
+    // nodes and none of a value, so they last as long as the loaded array.
+    // Memo and table are lossy, so a replaced entry only gives a new
+    // representative. The pool starts over with a new epoch of the table, so
+    // no live entry names reused words.
     private struct ShapeMemo
     {
-        internal uint Expr, Rep, Epoch;
+        internal uint Expr, Rep;
+        internal ulong Support;
     }
 
     private struct ShapeEntry
     {
-        internal uint Meta, X, Y, Z, Rep, Epoch;
+        internal uint Hash, Epoch, Rep;
+        internal int Start;
     }
 
     private const int ShapeBits = 19;
     private const uint ShapeVar = uint.MaxValue;
     private const int ShapeDepth = 48;
+    // A relation has to fit in one word together with a bound variable.
+    private const uint ShapeCaptures = 31;
     // Shared subterms of a DAG can be revisited when their memo slots are
     // replaced. Each top-level request may visit at most this many children
     // by recursion. Past it a child keys by its own id, which stays sound.
-    private const int ShapeVisits = 128;
+    private const int ShapeVisits = 1024;
+    private const int ShapeWords = 1 << 20;
     private int _shapeBudget;
-    private ShapeMemo[] _shapeMemo = [];
+    private ShapeMemo[] _shapeMemo = new ShapeMemo[1];
     private ShapeEntry[] _shapeTable = [];
+    private ulong[] _shapeWords = [];
+    private int _shapeWordCount;
+    private bool _shapesUsed;
     private uint _shapeEpoch = 1;
     private Node[] _shapeLoaded = [];
 
@@ -786,169 +1044,355 @@ internal sealed partial class ValueChecker
     // calls this before reading a shape.
     private void SyncShapeLoaded()
     {
+        _store.Shapes = this;
         if (ReferenceEquals(_a.LoadedNodes, _shapeLoaded)) return;
         _shapeLoaded = _a.LoadedNodes;
-        NextShapeEpoch();
+        ClearShapes();
     }
 
+    // The checker calls this when its store starts over, which ends no shape,
+    // and when it lets go of the loaded array, which ends all of them.
     private void NextShapeEpoch()
     {
+        if (_shapeLoaded.Length == 0) ClearShapes();
+    }
+
+    private void ClearShapes()
+    {
+        // Every numbered term leaves words or a memo entry behind.
+        if (!_shapesUsed) return;
+        Array.Clear(_shapeMemo);
+        _shapeWordCount = 0;
         if (++_shapeEpoch == 0)
         {
-            Array.Clear(_shapeMemo);
             Array.Clear(_shapeTable);
             _shapeEpoch = 1;
         }
+        _shapesUsed = false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref ShapeMemo ShapeMemoSlot(uint expr)
+    {
+        ShapeMemo[] memo = _shapeMemo;
+        return ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(memo), (nint)(expr & (uint)(memo.Length - 1)));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ExprId ShapeOf(ExprId expr, in Node syntax)
     {
-        if (syntax.Tag is not (ExprKind.App or ExprKind.Proj)) return expr;
-        ShapeMemo[] memo = _shapeMemo;
-        if (memo.Length != 0)
-        {
-            ref readonly ShapeMemo m = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(memo),
-                (nint)(ShapeMemoHash(expr.Value) & (uint)(memo.Length - 1)));
-            if (m.Expr == expr.Value && m.Epoch == _shapeEpoch) return new ExprId(m.Rep);
-        }
-        _shapeBudget = ShapeVisits;
-        return ShapeOfSlow(expr, in syntax, 0);
+        if (!Shaped(syntax.Tag)) return expr;
+        ref readonly ShapeMemo m = ref ShapeMemoSlot(expr.Value);
+        return m.Expr == expr.Value ? new ExprId(m.Rep) : ShapeOfFirst(expr, in syntax);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint ShapeMemoHash(uint expr) => expr;
+    private static bool Shaped(ExprKind tag)
+        => tag is ExprKind.App or ExprKind.Proj or ExprKind.Lam or ExprKind.ForallE;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private ExprId ShapeOfSlow(ExprId expr, in Node syntax, int depth)
+    private ExprId ShapeOfFirst(ExprId expr, in Node syntax)
     {
-        Node[] loaded = _shapeLoaded;
         // Every node may represent itself. A short session would not repay
-        // the two tables.
-        if (_compact || expr.Value >= (uint)loaded.Length) return expr;
-        if (_shapeMemo.Length == 0)
+        // the tables.
+        if (_compact || expr.Value >= (uint)_shapeLoaded.Length) return expr;
+        if (_shapeMemo.Length == 1)
         {
-            _shapeMemo = new ShapeMemo[1 << ShapeBits];
+            // The memo is the sign that all of them exist, so it comes last.
+            _shapeStage = new ulong[(ShapeDepth + 1) * ShapeRow];
+            _shapeWords = new ulong[1 << 12];
             _shapeTable = new ShapeEntry[1 << ShapeBits];
+            _shapeMemo = new ShapeMemo[1 << ShapeBits];
         }
-        uint slot = ShapeMemoHash(expr.Value) & ((1u << ShapeBits) - 1);
-        // Both callers already probed the memo. If it was unallocated,
-        // it has just been initialized with empty slots.
-        uint rep;
-        if (syntax.Tag == ExprKind.App)
+        _shapesUsed = true;
+        _shapeBudget = ShapeVisits;
+        Describe(expr.Value, in syntax, ref MemoryMarshal.GetArrayDataReference(_shapeStage));
+        return new ExprId(ShapeMemoSlot(expr.Value).Rep);
+    }
+
+    // The words of the terms being described, one row for each level: the kind
+    // and number of words, the words, and room for a whole last block.
+    private const int ShapeSpan = 15;
+    private const int ShapeRow = 20;
+    private ulong[] _shapeStage = [];
+
+    // Number a loaded term and leave the answer in its memo slot. The caller
+    // has probed the memo. Children of a loaded node precede it, so they are
+    // loaded too. A deeper term uses the next row.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void Describe(uint expr, in Node syntax, ref ulong row)
+    {
+        if (syntax.Tag == ExprKind.App) DescribeApp(expr, in syntax, ref row);
+        else DescribeOther(expr, in syntax, ref row);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void DescribeApp(uint expr, in Node syntax, ref ulong row)
+    {
+        ulong support = ExactSupport(new ExprId(expr), in syntax);
+        uint rep = expr;
+        if ((uint)(BitOperations.PopCount(support) - 1) < ShapeCaptures)
         {
-            rep = ShapeSpine(expr, in syntax, depth, loaded);
+            // The first word holds the term until the row is complete. That
+            // leaves a register to the loop.
+            row = expr;
+            ref readonly Node p = ref syntax;
+            ref ulong word = ref row;
+            uint hash = (uint)ExprKind.App;
+            while (true)
+            {
+                ulong part = ShapePart(p.B, support, ref row);
+                word = ref Unsafe.Add(ref word, 1);
+                word = part;
+                hash = (uint)BitOperations.Crc32C(hash, part);
+                uint fn = p.A;
+                p = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeLoaded), (nint)fn);
+                if (p.LooseBVars == 0)
+                {
+                    part = fn;
+                }
+                else
+                {
+                    if (p.Tag == ExprKind.App && !Unsafe.AreSame(ref word, ref Unsafe.Add(ref row, ShapeSpan))) continue;
+                    part = ShapePart(fn, support, ref row);
+                }
+                word = ref Unsafe.Add(ref word, 1);
+                word = part;
+                hash = (uint)BitOperations.Crc32C(hash, part);
+                break;
+            }
+            expr = (uint)row;
+            rep = InternShape(ref row, ref word, (uint)ExprKind.App, hash, expr);
+        }
+        // Recursion over children may have replaced the memo slot.
+        ShapeMemoSlot(expr) = new ShapeMemo { Expr = expr, Rep = rep, Support = support };
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void DescribeOther(uint expr, in Node syntax, ref ulong row)
+    {
+        ulong support = ExactSupport(new ExprId(expr), in syntax);
+        uint rep = expr;
+        bool projection = syntax.Tag == ExprKind.Proj;
+        if ((uint)(BitOperations.PopCount(support) - 1) < ShapeCaptures
+            && (projection || _shapeLoaded[syntax.B].LooseBVars <= 64))
+        {
+            ref ulong word = ref Unsafe.Add(ref row, 1);
+            ulong part = ShapePart(projection ? syntax.C : syntax.A, support, ref row);
+            word = part;
+            uint hash = (uint)BitOperations.Crc32C((uint)syntax.Tag, part);
+            if (projection)
+            {
+                part = syntax.A | ((ulong)syntax.B << 32);
+            }
+            else
+            {
+                part = ShapeBody(syntax.B, support, ref row);
+                word = ref Unsafe.Add(ref word, 1);
+                word = part;
+                hash = (uint)BitOperations.Crc32C(hash, part);
+                part = syntax.C | ((ulong)syntax.Binder << 32);
+            }
+            word = ref Unsafe.Add(ref word, 1);
+            word = part;
+            hash = (uint)BitOperations.Crc32C(hash, part);
+            rep = InternShape(ref row, ref word, (uint)syntax.Tag, hash, expr);
+        }
+        ShapeMemoSlot(expr) = new ShapeMemo { Expr = expr, Rep = rep, Support = support };
+    }
+
+    // Whether the representative of a term is unknown or another term.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool MayBeCopy(ExprId expr)
+    {
+        ref readonly ShapeMemo m = ref ShapeMemoSlot(expr.Value);
+        return m.Expr != expr.Value || m.Rep != expr.Value;
+    }
+
+    // The representative of a loaded function, and the frame that gives each
+    // of its variables the value that the term reads in the same place. The
+    // frame has the layout of every trimmed one, so a function made from the
+    // representative itself is the same value. Any other term keeps its own.
+    internal ExprId Representative(ValueStore store, ExprId expr, ref uint env)
+    {
+        ref readonly ShapeMemo m = ref ShapeMemoSlot(expr.Value);
+        if (m.Expr != expr.Value)
+        {
+            if (expr.Value >= (uint)_shapeLoaded.Length || _compact) return expr;
+            ShapeOfFirst(expr, in _shapeLoaded[expr.Value]);
+            m = ref ShapeMemoSlot(expr.Value);
+        }
+        if (m.Expr != expr.Value || m.Rep == expr.Value || m.Support == 0) return expr;
+        ref readonly Node node = ref _shapeLoaded[m.Rep];
+        if (node.LooseBVars > 31) return expr;
+        uint mask = (uint)ExactSupport(new ExprId(m.Rep), in node);
+        Unsafe.SkipInit(out Spine32Val valueBuf);
+        Span<uint> values = valueBuf;
+        if (mask == 0 || !store.TryReadValues(env, m.Support, ref MemoryMarshal.GetReference(values))) return expr;
+        int length = (int)node.LooseBVars;
+        Unsafe.SkipInit(out Spine32Val frameBuf);
+        Span<uint> frame = frameBuf;
+        int next = 0;
+        if (DenseSupport((uint)length, mask))
+        {
+            for (int i = 0; i < length; i++) frame[i] = (mask >> i & 1) != 0 ? values[next++] : ValueStore.DummyVal;
+            env = store.EnvFrame(frame[..length]);
         }
         else
         {
-            uint z = ShapeChild(new ExprId(syntax.C), syntax.LooseBVars, depth, out uint cl, loaded);
-            rep = InternShape(2u | (cl << 2), syntax.A, syntax.B, z, expr.Value);
+            for (; mask != 0; mask &= mask - 1, next++)
+            {
+                frame[2 * next] = (uint)BitOperations.TrailingZeroCount(mask);
+                frame[2 * next + 1] = values[next];
+            }
+            env = store.EnvFrameSparse(frame[..(2 * next)]);
         }
-        // Recursion over children may have replaced the memo slot.
-        Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeMemo), (nint)slot) =
-            new ShapeMemo { Expr = expr.Value, Rep = rep, Epoch = _shapeEpoch };
-        return new ExprId(rep);
+        return new ExprId(m.Rep);
     }
 
-    private const int ShapePrefix = 16;
-
-    [InlineArray(ShapePrefix)]
-    private struct ShapePrefixBuffer
-    {
-        private uint _first;
-    }
-
-    // An application's key is that of its function child and argument. Walk
-    // the open prefixes of the spine instead of recursing into each of them.
-    // An open prefix is a subexpression with the same shape rule as a
-    // standalone application. Stop at a known prefix and remember new ones.
-    private uint ShapeSpine(ExprId expr, in Node syntax, int depth, Node[] loaded)
-    {
-        // The loaded prefix, both shape tables and the epoch stay the same
-        // through the walk and its recursion. Name them once. Both tables
-        // have 1 << ShapeBits entries, which the masks below rely on.
-        ref Node nodes = ref MemoryMarshal.GetArrayDataReference(loaded);
-        ref ShapeMemo memo = ref MemoryMarshal.GetArrayDataReference(_shapeMemo);
-        uint epoch = _shapeEpoch;
-        Unsafe.SkipInit(out ShapePrefixBuffer buffer);
-        ref uint spine = ref Unsafe.As<ShapePrefixBuffer, uint>(ref buffer);
-        int n = 0;
-        uint cur = expr.Value;
-        while (true)
-        {
-            Unsafe.Add(ref spine, n++) = cur;
-            uint fn = Unsafe.Add(ref nodes, (nint)cur).A;
-            ref readonly Node fnNode = ref Unsafe.Add(ref nodes, (nint)fn);
-            if (fnNode.Tag != ExprKind.App || fnNode.LooseBVars == 0 || n == ShapePrefix) break;
-            ref readonly ShapeMemo m = ref Unsafe.Add(ref memo, (nint)(ShapeMemoHash(fn) & ((1u << ShapeBits) - 1)));
-            if (m.Expr == fn && m.Epoch == epoch) break;
-            cur = fn;
-        }
-
-        int i = n - 1;
-        cur = Unsafe.Add(ref spine, i);
-        ref readonly Node p = ref Unsafe.Add(ref nodes, (nint)cur);
-        uint key = ShapeChild(new ExprId(p.A), p.LooseBVars, depth, out uint rel, loaded);
-        while (true)
-        {
-            uint loose = p.LooseBVars;
-            uint arg = ShapeChild(new ExprId(p.B), loose, depth, out uint argRel, loaded);
-            key = InternAppShape(1u | (rel << 2) | (argRel << 4), key, arg, cur, epoch);
-            if (i == 0) return key;
-            Unsafe.Add(ref memo, (nint)(ShapeMemoHash(cur) & ((1u << ShapeBits) - 1))) =
-                new ShapeMemo { Expr = cur, Rep = key, Epoch = epoch };
-            cur = Unsafe.Add(ref spine, --i);
-            p = ref Unsafe.Add(ref nodes, (nint)cur);
-            rel = loose == p.LooseBVars ? 1u : 2u;
-        }
-    }
-
-    // An application has no third word. Its kind, in the low bits of meta,
-    // already tells its entries apart from projections, so their zero third
-    // word needs no comparison. The hash still covers it.
+    // The key of a part in the low word and its relation in the high word. The
+    // support is that of the whole term. A closed part has no relation. A bare
+    // variable is the complement of its relation. That sets the whole high
+    // word, which the relation of at most 31 variables never does.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private uint InternAppShape(uint meta, uint x, uint y, uint candidate, uint epoch)
+    private ulong ShapePart(uint part, ulong support, ref ulong row)
     {
-        uint h = BitOperations.Crc32C(BitOperations.Crc32C(BitOperations.Crc32C(unchecked(meta * 0x9E3779B1u), x), y), 0u);
-        ref ShapeEntry e = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeTable),
-            (nint)(h & ((1u << ShapeBits) - 1)));
-        if (e.Epoch == epoch && e.Meta == meta && e.X == x && e.Y == y)
-            return e.Rep;
-        e = new ShapeEntry { Meta = meta, X = x, Y = y, Rep = candidate, Epoch = epoch };
-        return candidate;
+        ref readonly Node c = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeLoaded), (nint)part);
+        if (c.LooseBVars == 0) return part;
+        if (c.Tag == ExprKind.BVar) return ~Ranks(1UL << (int)c.A, support);
+        uint key = ShapeKey(part, in c, ref row, out ulong own);
+        return (Ranks(own, support) << 32) | key;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private uint InternShape(uint meta, uint x, uint y, uint z, uint candidate)
+    // The support is that of the whole binder. Index zero of the body is
+    // the bound variable and takes the lowest bit of the relation. The
+    // caller has excluded a body whose support is unknown.
+    private ulong ShapeBody(uint body, ulong support, ref ulong row)
     {
-        uint h = BitOperations.Crc32C(BitOperations.Crc32C(BitOperations.Crc32C(unchecked(meta * 0x9E3779B1u), x), y), z);
-        ref ShapeEntry e = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeTable),
-            (nint)(h & ((1u << ShapeBits) - 1)));
-        if (e.Epoch == _shapeEpoch && e.Meta == meta && e.X == x && e.Y == y && e.Z == z)
-            return e.Rep;
-        e = new ShapeEntry { Meta = meta, X = x, Y = y, Z = z, Rep = candidate, Epoch = _shapeEpoch };
-        return candidate;
+        ref readonly Node c = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeLoaded), (nint)body);
+        if (c.LooseBVars == 0) return body;
+        ulong own = 1UL << (int)c.A;
+        uint key = c.Tag == ExprKind.BVar ? ShapeVar : ShapeKey(body, in c, ref row, out own);
+        ulong relation = (Ranks(own >> 1, support) << 1) | (own & 1);
+        return (relation << 32) | key;
     }
 
-    // Relation: 0 closed, 1 shares the parent's outermost index, 2 lies below it.
-    // Children of a loaded node precede it, so they are loaded too.
+    // The key of an open part that is no bare variable, and its exact support.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private uint ShapeChild(ExprId child, uint parentLoose, int depth, out uint relation, Node[] loaded)
+    private uint ShapeKey(uint part, in Node c, ref ulong row, out ulong support)
     {
-        ref readonly Node c = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(loaded), (nint)child.Value);
-        if (c.LooseBVars == 0)
-        {
-            relation = 0;
-            return child.Value;
-        }
-        relation = c.LooseBVars == parentLoose ? 1u : 2u;
-        if (c.Tag == ExprKind.BVar) return ShapeVar;
-        if (c.Tag is not (ExprKind.App or ExprKind.Proj) || depth >= ShapeDepth || --_shapeBudget < 0)
-            return child.Value;
         ref readonly ShapeMemo m = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeMemo),
-            (nint)(ShapeMemoHash(child.Value) & ((1u << ShapeBits) - 1)));
-        if (m.Expr == child.Value && m.Epoch == _shapeEpoch) return m.Rep;
-        return ShapeOfSlow(child, in c, depth + 1).Value;
+            (nint)(part & ((1u << ShapeBits) - 1)));
+        if (m.Expr != part)
+        {
+            if (!Shaped(c.Tag) || --_shapeBudget < 0
+                || Unsafe.AreSame(ref row, ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeStage), ShapeDepth * ShapeRow)))
+            {
+                support = ExactSupport(new ExprId(part), in c);
+                return part;
+            }
+            // This fills the slot last of all.
+            Describe(part, in c, ref Unsafe.Add(ref row, ShapeRow));
+        }
+        support = m.Support;
+        return m.Rep;
+    }
+
+    // The pool holds the rows without the rest of their last block. Whole
+    // blocks are read and written, and the pool keeps room for them.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint InternShape(ref ulong row, ref ulong last, uint kind, uint hash, uint candidate)
+    {
+        nint length = (Unsafe.ByteOffset(ref row, ref last) >>> 3) + 1;
+        row = kind | ((ulong)length << 32);
+        ref ShapeEntry e = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeTable),
+            (nint)(hash & ((1u << ShapeBits) - 1)));
+        if (e.Hash == hash && e.Epoch == _shapeEpoch)
+        {
+            // The first word holds the length, so a row that agrees over its
+            // own length is equal.
+            ref ulong known = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeWords), e.Start);
+            nint i = 0;
+            while (true)
+            {
+                uint differ = Vector256.ExtractMostSignificantBits(
+                    Vector256.Equals(Vector256.LoadUnsafe(ref known, (nuint)i), Vector256.LoadUnsafe(ref row, (nuint)i))) ^ 15;
+                if (differ != 0)
+                {
+                    if (i + BitOperations.TrailingZeroCount(differ) < length) break;
+                }
+                else if ((i += 4) < length) continue;
+                // Another member came first, so a check of this term may
+                // find a judgment. The bit is a hint that only asks for a
+                // lookup by the full key.
+                _store.MarkCheckedOpen(new ExprId(candidate));
+                return e.Rep;
+            }
+        }
+        int start = _shapeWordCount;
+        if (_shapeWords.Length - start < ShapeRow) start = GrowShapeWords();
+        ref ulong target = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeWords), start);
+        for (nint i = 0; i < length; i += 4)
+            Vector256.LoadUnsafe(ref row, (nuint)i).StoreUnsafe(ref target, (nuint)i);
+        _shapeWordCount = start + (int)length;
+        e = new ShapeEntry { Hash = hash, Epoch = _shapeEpoch, Rep = candidate, Start = start };
+        return candidate;
+    }
+
+    // Twice the room, or a new epoch at the limit. Returns the first free word.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int GrowShapeWords()
+    {
+        if (_shapeWords.Length < ShapeWords)
+            _shapeWords = ValueStore.GrownPrefix(_shapeWords, _shapeWords.Length * 2, _shapeWordCount);
+        else
+        {
+            ClearShapes();
+            // The description in progress goes on to fill the new epoch.
+            _shapesUsed = true;
+        }
+        return _shapeWordCount;
+    }
+
+    // One bit per loose variable, or zero if an index passes 63.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ulong ExactSupport(ExprId expr, in Node syntax)
+        => (syntax.Flags & ExprTraits.InlineSupportOverflow) == 0
+            ? (uint)syntax.Flags >> 4
+            : FewSupport(expr, in syntax);
+
+    // The flags of an overflowing term still name one or two variables.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ulong FewSupport(ExprId expr, in Node syntax)
+    {
+        uint code = ((uint)syntax.Flags >> 5) & 31u;
+        if (code == ExprArena.OverflowCaptureMany) return ExactSupportOverflow(expr, in syntax);
+        ulong last = 1UL << (int)(syntax.LooseBVars - 1);
+        return code == ExprArena.OverflowCaptureSingle ? last : last | (1UL << (int)code);
+    }
+
+    // A set wide marker is conservative, so those terms use their wide support.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ulong ExactSupportOverflow(ExprId expr, in Node syntax)
+    {
+        uint support = _a.SupportAt(expr.Value, syntax.Flags);
+        if ((support & ExprArena.SupportWideBit) == 0) return support;
+        return syntax.LooseBVars <= 64 ? GetWide1Support(expr) : 0;
+    }
+
+    // Name each variable of the subset by its rank in the whole support.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong Ranks(ulong subset, ulong support)
+        => System.Runtime.Intrinsics.X86.Bmi2.X64.IsSupported
+            ? System.Runtime.Intrinsics.X86.Bmi2.X64.ParallelBitExtract(subset, support)
+            : RanksPortable(subset, support);
+
+    internal static uint RanksPortable(ulong subset, ulong support)
+    {
+        uint ranks = 0;
+        for (int i = 0; support != 0; i++, support &= support - 1)
+            if ((subset & support & (0 - support)) != 0) ranks |= 1u << i;
+        return ranks;
     }
 
     // Most failed comparisons differ in the innermost binding. When the
