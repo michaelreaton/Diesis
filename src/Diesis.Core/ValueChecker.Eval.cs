@@ -1124,6 +1124,11 @@ internal sealed partial class ValueChecker
                     ApplicationCode code = Program(pattern, in pn);
                     if ((long)code.Operands > 0) return MatchApplication(code, in vn, revEnv, subId);
 #endif
+#if DIESIS_V5
+                    // This term has been evaluated before, mostly because the
+                    // walk below gave up on it. Evaluate it again at once.
+                    if (code.Operands > RevPlanTag) return false;
+#endif
                     int spineStart = (int)vn.B;
                     int pos = (int)vn.C;
                     ExprId walk = pattern;
@@ -1923,6 +1928,7 @@ internal sealed partial class ValueChecker
             return res;
         }
 
+        Unsafe.SkipInit(out int place);
         if (closure == 0)
         {
             if (effSub == ValueStore.EmptySub)
@@ -1938,11 +1944,23 @@ internal sealed partial class ValueChecker
                     slot = new ValueStore.ExactClosure { Expr = expr.Value, Env = envId, Epoch = _store.Epoch, Closure = closure };
                 }
             }
-            else closure = DemandNode(expr, in node, envId, effSub, create: true);
+            else
+            {
+                if (_scratchDepth == 0)
+                {
+                    place = SubstitutedAppPlace(expr.Value, envId, effSub);
+                    ref readonly SubstitutedApp known = ref SubstitutedAppAt(place);
+                    if (known.Generation != _generation) goto Evaluate;
+                    if (known.Expr == expr.Value && known.Env == envId && known.Sub == effSub) return known.Value;
+                    if (known.Order != _lastOrder) goto Evaluate;
+                }
+                closure = DemandNode(expr, in node, envId, effSub, create: true);
+            }
             uint forced = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), closure).ValuePlusOne;
             if (forced != 0) return forced - 1;
         }
 
+    Evaluate:
         EnsureStack();
         ref EnvPlan plan = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_envPlans), (nint)(expr.Value & EnvPlanMask));
         uint result;
@@ -1952,7 +1970,8 @@ internal sealed partial class ValueChecker
             {
                 if (TryRunEnvPlan(plan.State, envId, effSub, out result))
                 {
-                    _store.ForceClosure(closure, result);
+                    if (closure == 0) KeepSubstitutedApp(place, expr, in node, envId, effSub, result);
+                    else _store.ForceClosure(closure, result);
                     return result;
                 }
             }
@@ -1982,9 +2001,60 @@ internal sealed partial class ValueChecker
                 ? EvalNeutralAny(expr, in node, head, in hn, new FrameArgs(envId), effSub)
                 : EvalOtherHead(expr, in node, envId, effSub);
         }
-        _store.ForceClosure(closure, result);
+        if (closure == 0) KeepSubstitutedApp(place, expr, in node, envId, effSub, result);
+        else _store.ForceClosure(closure, result);
         return result;
     }
+
+    // The value of an application that reads universe parameters. Few of
+    // them are asked for twice, so a fixed table keeps them under an exact key
+    // and spares most a closure. An entry of the running declaration is never
+    // replaced. What finds its place taken by one becomes a closure instead,
+    // so a declaration evaluates no application twice, however its terms are
+    // shared. Value, environment and substitution ids last for a generation
+    // of the main store, and a scratch store does not come here.
+    // Within a generation each declaration sees another last accepted order.
+    // Direct requests all see the same one, which only keeps entries longer.
+    private struct SubstitutedApp
+    {
+        internal uint Expr, Env, Sub, Value, Generation;
+        internal int Order;
+    }
+
+    private const int SubstitutedAppCount = 1 << 13;
+    private readonly SubstitutedApp[] _substitutedApps = new SubstitutedApp[SubstitutedAppCount];
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int SubstitutedAppPlace(uint expr, uint env, uint sub)
+        => (int)BitOperations.Crc32C(BitOperations.Crc32C(unchecked(expr * 0x9E3779B1u), env), sub) & (SubstitutedAppCount - 1);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref SubstitutedApp SubstitutedAppAt(int place)
+        => ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_substitutedApps), (nint)(uint)place);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void KeepSubstitutedApp(int place, ExprId expr, in Node node, uint env, uint sub, uint value)
+    {
+        ref SubstitutedApp slot = ref SubstitutedAppAt(place);
+        uint generation = _generation;
+        int order = _lastOrder;
+        // Its own arguments may have taken the place since the lookup.
+        if (slot.Order == order && slot.Generation == generation)
+        {
+            KeepAsClosure(expr, in node, env, sub, value);
+            return;
+        }
+        slot.Expr = expr.Value;
+        slot.Env = env;
+        slot.Sub = sub;
+        slot.Value = value;
+        slot.Generation = generation;
+        slot.Order = order;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void KeepAsClosure(ExprId expr, in Node node, uint env, uint sub, uint value)
+        => _store.ForceClosure(DemandNode(expr, in node, env, sub, create: true), value);
 
     private uint EvalCompound(ExprId expr, in Node start, uint envId, uint subId)
     {

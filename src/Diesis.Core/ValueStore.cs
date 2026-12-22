@@ -610,7 +610,7 @@ internal sealed partial class ValueStore
 #endif
 #if DIESIS_V5 && DIESIS_GRAPH
     private TripleKeySlot[] _evalOpenSlots;
-    private readonly ulong[] _checkedOpenBits;
+    private ulong[] _checkedOpenBits;
     private readonly ulong[] _checkedClosedBits;
     private InferCheckOpenSlot[] _inferCheckOpenSupSlots;
 #else
@@ -6147,19 +6147,51 @@ internal sealed partial class ValueStore
     // Collisions only cause an extra lookup with the full key and scope checks.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool MayHaveCheckedOpen(ExprId expr)
+#if DIESIS_V5
+        => (CheckedOpenWord(expr) & (1UL << (int)expr.Value)) != 0;
+#else
         => (Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_checkedOpenBits), (nint)((expr.Value >> 6) & (uint)InferCheckOpenSupMask)) & (1UL << (int)expr.Value)) != 0;
+#endif
 
 #if DIESIS_V5
+    // A term whose bit another one has set is numbered and looked up before its
+    // first check instead of being staged, which costs far more than the bit.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref ulong CheckedOpenWord(ExprId expr)
+    {
+        ulong[] bits = _checkedOpenBits;
+        return ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(bits), (nint)((expr.Value >> 6) & (uint)(bits.Length - 1)));
+    }
+
+    // A large file shares each bit of the small filter between many terms, so
+    // the filter grows with the file, up to 256 KB. Every part of the wider one
+    // starts as a copy, because the low bits of an id keep their meaning. A term
+    // that was marked before stays marked.
+    internal void WidenCheckedOpen(int terms)
+    {
+        ulong[] bits = _checkedOpenBits;
+        int words = Math.Min((int)BitOperations.RoundUpToPowerOf2(((uint)terms + 63) >> 6), CheckedOpenWords);
+        if (words <= bits.Length) return;
+        var wide = new ulong[words];
+        for (int at = 0; at < words; at += bits.Length) bits.CopyTo(wide, at);
+        _checkedOpenBits = wide;
+    }
+
+    private const int CheckedOpenWords = 1 << 15;
+
     // A node keyed by its shape representative records its judgment under
     // that representative. Let lookups by the node's own id find it too.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void MarkCheckedOpen(ExprId expr)
-        => Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_checkedOpenBits), (nint)((expr.Value >> 6) & (uint)InferCheckOpenSupMask)) |= 1UL << (int)expr.Value;
+    internal void MarkCheckedOpen(ExprId expr) => CheckedOpenWord(expr) |= 1UL << (int)expr.Value;
 
 #endif
     public void PutInferCheckOpen(ExprId expr, uint envId, uint subId, uint typeVal, int maxConstOrder, uint uparamSetId)
     {
+#if DIESIS_V5
+        MarkCheckedOpen(expr);
+#else
         _checkedOpenBits[(expr.Value >> 6) & (uint)InferCheckOpenSupMask] |= 1UL << (int)expr.Value;
+#endif
 #if DIESIS_V5 && DIESIS_GRAPH
         if (_inferCheckOpenExactSlots.Length == 0)
         {

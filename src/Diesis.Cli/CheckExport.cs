@@ -1350,7 +1350,17 @@ public static class CheckExport
 
         int seen = 0;
 
+        // Read where a stretch of inductive types begins and where it ends.
         long allocInductives = 0, allocDriver = 0;
+        long allocMark = GC.GetAllocatedBytesForCurrentThread();
+        bool allocOfInductives = false;
+        void CountAllocation(bool nextIsInductive)
+        {
+            long now = GC.GetAllocatedBytesForCurrentThread();
+            if (allocOfInductives) allocInductives += now - allocMark; else allocDriver += now - allocMark;
+            allocMark = now;
+            allocOfInductives = nextIsInductive;
+        }
 
         // A heartbeat, because until now this printed nothing between the header and the summary.
         // That was tolerable while a corpus took eight minutes. On Mathlib the run passed twelve
@@ -1470,29 +1480,32 @@ public static class CheckExport
             || sharingProbe.Target.Length > 0
             || stopper.HasTarget;
 
+        // The end of one declaration is the start of the next.
+        long lastDeclEndMs = sw.ElapsedMilliseconds;
         foreach (ExportedDeclaration decl in file.Declarations)
         {
-            long declStartMs = sw.ElapsedMilliseconds;
+            long declStartMs = lastDeclEndMs;
             string? declarationName = hasTargetHooks ? file.Names.Format(decl.Name) : null;
             string DeclName() => declarationName ??= file.Names.Format(decl.Name);
             declarationIndex = processed;
             processed++;
             bool everythingBeforeWasChecked = budget == 0;
             DeclarationVerdict declarationVerdict = DeclarationVerdict.Accepted;
-            long sharingTraverseStart = Subst.TraverseSteps;
-            long sharingRevisitedStart = Subst.RevisitedSteps;
+            // Read by the target hooks alone.
+            long sharingTraverseStart = hasTargetHooks ? Subst.TraverseSteps : 0;
+            long sharingRevisitedStart = hasTargetHooks ? Subst.RevisitedSteps : 0;
             long fuelStart = tc.FuelBurned;
-            bool measuringTargetSharing = sharingProbe.Target.Length > 0 && sharingProbe.BeginTarget(declarationName!);
+            bool measuringTargetSharing = hasTargetHooks && sharingProbe.Target.Length > 0 && sharingProbe.BeginTarget(declarationName!);
             bool previousRollback = tc.RollbackScratchPerDeclaration;
             if (traced.Length > 0 && MatchesTarget(traced, declarationName!))
                 tc.RollbackScratchPerDeclaration = false;
-            using IDisposable? targetWork = stopper.HasTarget
+            using IDisposable? targetWork = hasTargetHooks && stopper.HasTarget
                 ? stopper.ApplyTargetWork(
                     declarationName!,
                     () => tc.MaxTraverseStepsPerDeclaration,
                     value => tc.MaxTraverseStepsPerDeclaration = value)
                 : null;
-            using IDisposable? targetFuel = stopper.HasTarget
+            using IDisposable? targetFuel = hasTargetHooks && stopper.HasTarget
                 ? stopper.ApplyTargetFuel(
                     declarationName!,
                     () => tc.FuelPerDeclaration,
@@ -1512,8 +1525,8 @@ public static class CheckExport
             // Split the loop body by declaration kind. AddDeclaration reports its own phases;
             // everything else — the inductive path, with its recursor generation and comparison —
             // is invisible without this, and 44% of the run's allocation was unattributed.
-            long declA0 = GC.GetAllocatedBytesForCurrentThread();
             bool isInductive = decl is ExportedInductive;
+            if (isInductive != allocOfInductives) CountAllocation(isInductive);
 
             try
             {
@@ -1608,7 +1621,8 @@ public static class CheckExport
                         RecursorMeta[] derivedRecursors = tc.AddInductiveFamily(
                             declarations,
                             plan.RecursorNames,
-                            k => file.Names.Str(firstMember, "rec_" + k.ToString(CultureInfo.InvariantCulture)));
+                            k => file.Names.Str(firstMember, "rec_" + k.ToString(CultureInfo.InvariantCulture)),
+                            StatedOf(plan));
 
                         // The family is valid. Now the record must state its recursors, all of
                         // them and nothing else, and the right number of nested occurrences.
@@ -1836,9 +1850,6 @@ public static class CheckExport
 
             tc.RollbackScratchPerDeclaration = previousRollback;
 
-            long declDelta = GC.GetAllocatedBytesForCurrentThread() - declA0;
-            if (isInductive) allocInductives += declDelta; else allocDriver += declDelta;
-
             // Name the declarations that are actually costing the time, as they happen.
             //
             // This is the other half of the heartbeat and the more useful half. The heartbeat
@@ -1852,7 +1863,8 @@ public static class CheckExport
             // path is untouched: everything printed here comes from counters the kernel already
             // maintains for its own budgeting, so observability rides along on work that was
             // being done anyway rather than adding any.
-            long declMs = sw.ElapsedMilliseconds - declStartMs;
+            lastDeclEndMs = sw.ElapsedMilliseconds;
+            long declMs = lastDeclEndMs - declStartMs;
             if (declMs >= slowMs)
             {
                 slowDeclarations.Report(
@@ -1870,7 +1882,7 @@ public static class CheckExport
                     Subst.TraverseSteps - sharingTraverseStart,
                     Subst.RevisitedSteps - sharingRevisitedStart);
 
-            if (stopper.HasTarget && stopper.TryStop(
+            if (hasTargetHooks && stopper.HasTarget && stopper.TryStop(
                 declarationName!,
                 declarationVerdict,
                 seen + 1,
@@ -1886,6 +1898,7 @@ public static class CheckExport
 
             if (++seen >= limit) break;
         }
+        CountAllocation(false);
 
         if (onThreads)
         {
@@ -2433,6 +2446,18 @@ public static class CheckExport
         }
 
         return new GeneratedFamilyPlan(declarations, recursorNames, recursors);
+    }
+
+    /// <summary>
+    /// The terms of the one recursor the record states for a family of one, handed to the kernel
+    /// so that it need not make them a second time. They have no part in what it derives.
+    /// </summary>
+    private static StatedRecursor? StatedOf(GeneratedFamilyPlan plan)
+    {
+        if (plan.Recursors.Length != 1 || plan.Recursors[0] is not { } only) return null;
+        var rules = new ExprId[only.Rules.Length];
+        for (int i = 0; i < rules.Length; i++) rules[i] = only.Rules[i].Rhs;
+        return new StatedRecursor(only.Type, rules);
     }
 
     /// <summary>

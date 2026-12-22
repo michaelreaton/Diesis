@@ -630,6 +630,16 @@ step limit, a resource budget or a cancellation, is evaluated as before.
 12. A string literal against `String.ofList` applied to a list: the literal is expanded.
 13. Two terms of a structure type whose constructor has no fields are equal.
 
+**Chains of projections.** Two instance paths often read one value through different structures.
+Before rule 3, V5 follows both sides through leading projections, and through calls of definitions
+that only project one argument, to the first value that is neither. If the two ends are one value,
+or a full comparison finds them equal, the sides are equal. Otherwise nothing is concluded and the
+rules run as listed, because a step between the ends can show an equality that the ends do not. An
+attempt spends the step allowance of early argument comparison (131,072 steps for a declaration)
+and stops when that is gone. At most 32 attempts nest, so the extra stack is bounded. The end of a
+chain is kept in the unfolding memo of the value. Lazy delta needs the single step, so for these
+definitions it takes that step again.
+
 The [4.37 builds](lean-versions.md) move rule 4 before rule 3. In rule 11 they also
 allow a partial constructor. After comparing the two function types, the checker opens
 each remaining binder of the constructor type and applies both sides to the same fresh
@@ -1308,6 +1318,18 @@ with the default cache size have four times as many slots for conversion,
 constants and universe substitutions as before. Smaller scratch stores
 keep their existing cache sizes.
 
+An application that reads universe parameters is seldom asked for twice. V5
+keeps its value in a table of 8,192 entries instead of making a closure. A hit
+needs the same term, environment, substitution and generation of the store.
+An entry made by the running declaration is never replaced. A term that finds
+its place taken by one becomes a closure, so no declaration evaluates such a
+term twice. Scratch stores do not use the table.
+
+One bit per term says that the term may have been checked before, and spares
+a lookup when it is clear. Terms share bits, so a set bit only asks for the
+lookup with the full key. The filter grows with the loaded array up to 256 KB
+and copies its old bits into every part, so no mark is lost.
+
 An open application evaluated often enough gets a compiled plan, held in a
 table with one slot per low 16 bits of the expression id. The slot counts
 misses up to zero and then holds the plan's number. Compilation can throw at
@@ -1621,6 +1643,12 @@ removed or replaced. A different dictionary, a different member count
 or an arena rollback invalidates the memo. This keeps a reused expression
 id from inheriting the answer for an earlier term or family.
 
+The loader notes the first node that names each constant. A loaded term is
+newer than its subterms, so no loaded term older than that node mentions the
+constant, and the searches for a family stop there. The table is written only
+while a file is loaded into an empty arena. A rollback that could remove a
+loaded term drops it, and the searches then visit everything again.
+
 **Nested occurrences.** When a constructor mentions the family inside the parameters of an existing
 inductive `J`, the application `J As` becomes an extra member of the family whose constructors are
 `J`'s at those parameters. Occurrences are collected by walking each constructor type outside in and
@@ -1674,7 +1702,10 @@ Stripping a gadget with any other body would change the type, which is how a fil
 The derived type is itself type-checked. The kernel also derives each computation rule as
 `mk_rec_rules` states it, `fun params motives minors fields => minor fields hypotheses`, only so
 that a stated rule can be compared with it (`RuleMatches`); reduction builds the same reduct
-directly. A recursor has the K property when the type is a single inductive in `Prop` with one
+directly. For a family of one type, V5 makes the derived terms beside the stated ones. Each
+derived node first looks at the stated node in the same place and takes over its id if kind,
+binder annotation and children are the same. The stated terms never decide what is derived, and
+the comparison that follows is unchanged. It is then mostly between equal ids. A recursor has the K property when the type is a single inductive in `Prop` with one
 constructor and no fields. A type with one constructor and no indices is recorded as a structure,
 which permits projections. It also supports eta when no constructor field mentions a type of the
 family as written (Lean's syntactic `is_rec`), even where reduction would erase the mention.
