@@ -1060,8 +1060,23 @@ internal sealed partial class ValueChecker
             LevelId[] buf = _subLvlBuf;
             ref LevelId srcBase = ref MemoryMarshal.GetReference(src);
             ref LevelId dstBase = ref MemoryMarshal.GetArrayDataReference(buf);
+            // The common levels are read here, as EvalLevelNormal would read
+            // them. It keeps every other level and the successor of a maximum.
+            ref readonly LevelSubNode by = ref _store.Subs[subId];
+            int p0 = by.Param0, p1 = by.Param1, p2 = by.Param2;
+            LevelId v0 = by.Val0, v1 = by.Val1, v2 = by.Val2;
+            LevelArena levels = _lv;
             for (int i = 0; i < len; i++)
-                Unsafe.Add(ref dstBase, i) = EvalLevelNormal(Unsafe.Add(ref srcBase, i), subId);
+            {
+                LevelId level = Unsafe.Add(ref srcBase, i);
+                LevelId mapped;
+                if (!levels.TryGetParamName(level, out int name)) mapped = EvalLevelNormal(level, subId);
+                else if (name == p0) mapped = v0;
+                else if (name == p1) mapped = v1;
+                else if (name == p2) mapped = v2;
+                else mapped = EvalLevelNormal(level, subId);
+                Unsafe.Add(ref dstBase, i) = mapped;
+            }
             uint dstId = _store.InternLevelList(buf.AsSpan(0, len));
             _store.PutLevelListSubst(subId, srcListId, dstId);
             return dstId;
@@ -1379,9 +1394,12 @@ internal sealed partial class ValueChecker
                 if ((long)code.Operands > 0)
                     res = RunApplication(code, ValueStore.EmptyEnv, subId, revEnv, reverse: true);
 #if DIESIS_V5
-                else if (code.Operands > RevPlanTag && code.Operands < RevPlanSeen1)
+                // A plan that lacks a register returns the term to this
+                // method. Read such a term by its parts, which ends in the
+                // error for the missing variable instead of a loop.
+                else if (node.LooseBVars <= rLen && code.Operands > RevPlanTag && code.Operands < RevPlanSeen1)
                     res = ExecTelePlan(_telePlans[(uint)code.Operands], expr, revEnv, subId, revEpoch);
-                else if ((code.Operands == 0 || (code.Operands >= RevPlanSeen1 && code.Operands < RevPlanUncompilable))
+                else if (node.LooseBVars <= rLen && (code.Operands == 0 || (code.Operands >= RevPlanSeen1 && code.Operands < RevPlanUncompilable))
                     && TryCompileRevAppPlan(expr, code.Operands) is uint revPlanId && revPlanId != 0)
                     res = ExecTelePlan(_telePlans[revPlanId], expr, revEnv, subId, revEpoch);
                 else if (_a.Kind(code.Head) == ExprKind.Const)
@@ -1504,9 +1522,8 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
             case ExprKind.Lam:
             {
-                uint frame = MaterializeRevEnv(revEnv, expr);
                 uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-                return _store.MkLam(expr, frame, effSub, (node.Flags & NamesVariable) != 0);
+                return EvalRevLambda(expr, revEnv, effSub, (node.Flags & NamesVariable) != 0);
             }
 #endif
 
@@ -1519,6 +1536,54 @@ internal sealed partial class ValueChecker
     }
 
 #if DIESIS_V5
+    // The function of a loaded term over the registers. A copy of another
+    // term reads them into the frame of its representative, which has the
+    // layout that Representative gives it. Any other term, and one whose
+    // registers do not reach, takes the frame of its own.
+    private uint EvalRevLambda(ExprId expr, ReadOnlySpan<uint> revEnv, uint sub, bool namesVariable)
+    {
+        ref readonly ShapeMemo m = ref ShapeMemoSlot(expr.Value);
+        if (m.Expr == expr.Value && m.Rep != expr.Value && m.Support != 0
+            && ReferenceEquals(_store.Shapes, this)
+            && 64 - BitOperations.LeadingZeroCount(m.Support) <= revEnv.Length)
+        {
+            ExprId source = new ExprId(m.Rep);
+            ref readonly Node node = ref _shapeLoaded[m.Rep];
+            ulong support = m.Support;
+            uint mask = node.LooseBVars > 31 ? 0u : (uint)ExactSupport(source, in node);
+            if (mask != 0)
+            {
+                uint frame = FrameOfCopy(mask, (int)node.LooseBVars, support, revEnv);
+                return _store.MkLam(source, frame, sub, namesVariable);
+            }
+        }
+        return _store.MkLam(expr, MaterializeRevEnv(revEnv, expr), sub, namesVariable);
+    }
+
+    // Variable k of the representative takes the value that the copy reads
+    // through its own k-th variable. Both sets have the same size.
+    private uint FrameOfCopy(uint mask, int length, ulong support, ReadOnlySpan<uint> revEnv)
+    {
+        Unsafe.SkipInit(out Spine32Val frameBuf);
+        Span<uint> frame = frameBuf;
+        int last = revEnv.Length - 1;
+        if (DenseSupport((uint)length, mask))
+        {
+            // The value of an unread position, DummyVal, is zero.
+            frame[..length].Clear();
+            for (; mask != 0; mask &= mask - 1, support &= support - 1)
+                frame[BitOperations.TrailingZeroCount(mask)] = revEnv[last - BitOperations.TrailingZeroCount(support)];
+            return _store.EnvFrame(frame[..length]);
+        }
+        int next = 0;
+        for (; mask != 0; mask &= mask - 1, support &= support - 1)
+        {
+            frame[next++] = (uint)BitOperations.TrailingZeroCount(mask);
+            frame[next++] = revEnv[last - BitOperations.TrailingZeroCount(support)];
+        }
+        return _store.EnvFrameSparse(frame[..next]);
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint EvalRevForallConst(in Node node, ExprId bodyExpr, ReadOnlySpan<uint> revEnv, uint subId, uint revEpoch)
     {
@@ -1753,6 +1818,23 @@ internal sealed partial class ValueChecker
     private uint EvalLiteral(ExprId expr) => _store.MkLiteral(_a.Literal(expr));
 
 #endif
+#if DIESIS_V5
+    // A function whose term is a copy of another one is made from that
+    // representative, over a frame of its own layout. Read the values for it
+    // from the full environment. A frame trimmed for the copy would hold the
+    // same values and serve nothing else. Zero means that the term stands for
+    // itself, that it is not numbered or that a variable has no value. Then
+    // the ordinary path makes the function or reports the variable.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalCopiedLambda(ExprId expr, in Node node, uint envId, uint sub)
+    {
+        ValueChecker? shapes = _store.Shapes;
+        if (shapes is null || node.LooseBVars == 0 || envId == ValueStore.EmptyEnv || !shapes.MayBeCopy(expr)) return 0;
+        ExprId source = shapes.Representative(_store, expr, ref envId);
+        return source == expr ? 0 : _store.MkLam(source, envId, sub, (node.Flags & NamesVariable) != 0);
+    }
+
+#endif
     private uint EvalLeaf(ExprId expr, in Node node, uint envId, uint subId)
     {
         switch (node.Tag)
@@ -1793,14 +1875,20 @@ internal sealed partial class ValueChecker
                     uint mask = (uint)node.Flags >> 4;
                     uint prior = _store.RecentLambda(expr, sub, envId, mask);
                     if (prior != 0) return prior;
+                    uint copy = EvalCopiedLambda(expr, in node, envId, sub);
+                    if (copy != 0) return _store.RememberLambda(expr, sub, envId, copy);
                     uint frame = mask == 0 || envId == ValueStore.EmptyEnv ? ValueStore.EmptyEnv
                         : TrimEnvByMask(envId, (int)node.LooseBVars, mask);
                     uint val = _store.MkLam(expr, frame, sub, (node.Flags & NamesVariable) != 0);
                     return _store.RememberLambda(expr, sub, envId, val);
                 }
 #endif
-                uint trimmed = TrimEnv(envId, expr);
                 uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+#if DIESIS_V5
+                uint made = EvalCopiedLambda(expr, in node, envId, effSub);
+                if (made != 0) return made;
+#endif
+                uint trimmed = TrimEnv(envId, expr);
                 return _store.MkLam(expr, trimmed, effSub, (node.Flags & NamesVariable) != 0);
             }
 
@@ -1870,10 +1958,13 @@ internal sealed partial class ValueChecker
             }
             else if (plan.State != EnvPlanRefused && ++plan.State == 0)
             {
+                // Compilation can throw at the stack limit. A count left at zero
+                // would reach one on the next visit and name an unrelated plan.
+                plan.State = EnvPlanRefused;
                 plan.State = CompileEnvPlan(expr, in node);
             }
         }
-        else plan = new EnvPlan { Expr = expr.Value, State = -EnvPlanMisses };
+        else if (plan.State <= 0) plan = new EnvPlan { Expr = expr.Value, State = -EnvPlanMisses };
 
         ExprId head = new ExprId(node.C);
         Node[] loaded = _a.LoadedNodes;

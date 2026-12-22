@@ -589,6 +589,12 @@ early comparison. Otherwise it applies these rules in the order of
 Lean 4.36's `is_def_eq_core` and `lazy_delta_reduction`, with one comparison made earlier than
 Lean makes it, described after the list:
 
+In V5 the public `IsDefEq` first compares the two terms as written, apart from the names and
+annotations of their binders, which take no part in typing or reduction. The driver asks it about
+recursor types that an export annotates differently. An equal pair needs no evaluation, so the
+checker kept for outside questions is often never built. Any other pair, and any call with a
+step limit, a resource budget or a cancellation, is evaluated as before.
+
 1. Quick cases: two sorts by level equivalence; two pi types or two lambdas, domains then bodies
    under one shared fresh variable; two literals by value.
 2. When the right side is `Bool.true` and the left side has no free variables, the left side is
@@ -1210,6 +1216,12 @@ then avoid intermediate values.
   ordinary reduction, which can share the whole record. This bounds the
   extra scan of the constructor spine to one per application in a store.
   A fresh value clears the bit. Cheap projections never enter this path.
+* V5 follows this through every step of a full projection. It unfolds
+  definitions and reads projections of projections as ordinary reduction
+  would, but never builds a record on the way. A record written inside
+  another one stays syntax if only a field of it is wanted. Each value passed
+  gets the bit, so a second read reduces it in full and remembers the result.
+  Nothing is remembered after a read that met an absent constant.
 
 These rules only change reduction. Definition bodies and all application
 arguments still require ordinary verification. The closure graph in V3
@@ -1242,14 +1254,50 @@ store reset**, even when decoded syntax survives.
   substitution and all captured values. Only one or two exact inline
   support bits qualify. Scratch evaluation cannot supply a reusable key.
   This answers a value query only.
-* A checked application under extra binders may have different variable
-  indices. The checker looks for an earlier closure with the same ordered
-  captures and compares the application trees. Corresponding variables
-  must select the same capture, and closed subtrees must have identical
-  ids. Unsupported syntax or an exhausted comparison budget returns to
-  ordinary checking. A successful match carries over the checked type,
-  maximum declaration order and parameter set. The usual visibility and
-  universe guards apply before reuse.
+* A closure is keyed by the shape of its term and the values it captures.
+  Two loaded terms have one shape if they are equal up to an
+  order-preserving renaming of their loose variables, through binders too.
+  A checked term under extra binders, whose variable indices differ, then
+  finds the earlier closure and takes over its type, maximum declaration
+  order and parameter set. The usual visibility and universe guards apply
+  before reuse. Terms that depend on a universe substitution keep their
+  exact key.
+
+**Shapes.** Each application, projection, function and function type gets the
+id of a representative. Its description lists the parts as pairs: the
+representative of the part, and the ranks of the variables it reads within
+the variables of the whole term. A binder adds one bit for its own variable.
+An application is described as one row for its whole spine. Kind, fields,
+binder name and binder info belong to the description. A hash gives the slot
+where the search starts, and a match compares every word of the row. The
+table never drops a description on its own. It is emptied together with the
+memo of representatives when the pool starts over, so terms of one shape keep
+one representative until then. The pool ends before the table can fill up.
+
+This needs exact variable sets. A term that reaches past index 63, or one
+with more than 31 captures, represents itself. So does a part past 48 levels
+or 1,024 visits. Such a term is shared less, never wrongly. Shapes speak only
+of loaded terms, so they survive a store reset and end when the loaded array
+is replaced or released. If the pool of descriptions starts over in the
+middle of a description, the tables are marked as used again, because that
+description goes on to fill them.
+
+A function value whose term is a copy of its representative is built from the
+representative, over a frame that gives each of its variables the value the
+copy reads in the same place. Equal functions written at different depths
+then have one value id. The evaluator reads those values straight from the
+environment or the registers, without building a frame for the copy first.
+Scratch stores do not share functions this way.
+
+**Judgments under another list of universe names.** A judgment records the
+declaration's list of universe parameters. It depends on that list only
+through the proof that every parameter written in the term is declared. Under
+another list the checker repeats that proof alone: it visits each subterm
+that mentions a parameter and looks for the name in the current list. The
+answer is yes only if every name is found. A walk past 512 steps, 64 pending
+terms or 16 nested levels answers no, and the term is checked in full. This
+covers closures, staged and closed terms, and functions checked against a
+type, always without a universe substitution.
 
 The V5 value interner uses CRC32C to choose buckets. For two-word
 keys the store rotates the first word by 16 bits before combining it
@@ -1259,6 +1307,17 @@ tables grow at half occupancy while another doubling fits. Sessions
 with the default cache size have four times as many slots for conversion,
 constants and universe substitutions as before. Smaller scratch stores
 keep their existing cache sizes.
+
+An open application evaluated often enough gets a compiled plan, held in a
+table with one slot per low 16 bits of the expression id. The slot counts
+misses up to zero and then holds the plan's number. Compilation can throw at
+the stack limit, and a comparison tried early catches that and goes on. The
+slot is therefore marked as refused before compilation starts, so that an
+interrupted one never counts on into the number of an unrelated plan. A
+compiled plan keeps its slot when another expression maps to it. The compiler
+reserves room for its operations first and publishes them only when it is
+done. A term with a variable that has no register is never given to a plan. It
+is read by its parts, which reports the missing variable.
 
 Growing an append-only pool copies the live
 prefix and leaves the tail uninitialized. Each insertion writes its

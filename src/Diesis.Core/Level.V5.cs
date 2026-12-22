@@ -658,7 +658,8 @@ public sealed partial class LevelArena
         LevelId l, int extra, Span<int> bases, Span<int> offs,
         ref int count, ref List<(int Base, int Off)>? overflow)
     {
-        Step();
+        // Every operand is a step. Only a maximum goes deeper, so only it looks at the stack.
+        _step?.Invoke();
         int cur = l.Value;
         int off = extra;
         while (true)
@@ -671,6 +672,7 @@ public sealed partial class LevelArena
         ref readonly LNode end = ref NodeRef(cur);
         if (end.Kind == LevelKind.Max)
         {
+            RequireStack();
             int left = end.A, right = end.B;
             FlattenInline(new LevelId(left), off, bases, offs, ref count, ref overflow);
             FlattenInline(new LevelId(right), off, bases, offs, ref count, ref overflow);

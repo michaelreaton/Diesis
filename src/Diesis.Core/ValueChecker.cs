@@ -92,6 +92,8 @@ internal sealed partial class ValueChecker
         get => _deadline;
         set
         {
+            // Every use sets it back when it ends, most often to what it already is.
+            if (_deadline == value) return;
             _deadline = value;
             RefreshBurnLimit();
         }
@@ -174,6 +176,12 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
     private const ulong UParamOverflowBit = 1UL << 63;
     private ulong[] _uparamMasks = new ulong[64];
+
+    // The list interned last, or null, and its id. The list is this checker's own copy, so a
+    // caller that writes to the array it passed cannot change what is compared here. Ids start
+    // again at a session reset, which forgets this one.
+    private NameId[]? _lastUParams;
+    private uint _lastUParamSetId;
     private readonly Dictionary<int, int> _uparamBitMap = new();
 #endif
 
@@ -502,6 +510,7 @@ internal sealed partial class ValueChecker
             _uparamSetIndex.TrimExcess(64);
         }
 #if DIESIS_V5
+        _lastUParams = null;
         if (_uparamBitMap.Count > 0) _uparamBitMap.Clear();
         _uparamMasks[0] = 0;
 #endif
@@ -1232,9 +1241,24 @@ internal sealed partial class ValueChecker
     {
         if (levelParams.Length == 0) return 0;
 
+#if DIESIS_V5
+        // Most declarations have the parameters of the one before.
+        if (_lastUParams is { } last && last.Length == levelParams.Length)
+        {
+            int i = 0;
+            while (i < last.Length && i < levelParams.Length && last[i].Value == levelParams[i].Value) i++;
+            if (i == last.Length) return _lastUParamSetId;
+        }
+#endif
         UParamSetKey key = UParamSetKey.From(levelParams);
         if (_uparamSetIndex.TryGetValue(key, out uint existingId))
+        {
+#if DIESIS_V5
+            _lastUParamSetId = existingId;
+            _lastUParams = _uparamSets[(int)existingId];
+#endif
             return existingId;
+        }
 
         var copy = (NameId[])levelParams.Clone();
         uint id = (uint)_uparamSets.Count;
@@ -1255,6 +1279,8 @@ internal sealed partial class ValueChecker
         if ((int)id >= _uparamMasks.Length)
             Array.Resize(ref _uparamMasks, _uparamMasks.Length * 2);
         _uparamMasks[id] = mask;
+        _lastUParamSetId = id;
+        _lastUParams = copy;
 #endif
         return id;
     }

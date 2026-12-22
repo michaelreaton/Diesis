@@ -1,11 +1,168 @@
 # Speed, against Lean's own kernel
 
+## Diesis 1.3.1
+
+These changes were made in three steps. Every change was measured alone, then
+all of them together, against the 1.3.0 source, with the
+[warm instruction counter](kernel-tracing.md).
+
+| Lean 4.38.0-rc1 Mathlib sample | Diesis 1.3.0 | First step | Second step | Third step | Reduction |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First 25,000 declarations | 4,118,636,288 | 4,028,041,577 | 3,730,475,069 | 3,510,371,145 | 14.77% |
+| First 100,000 declarations | 23,062,321,479 | 22,620,256,477 | 20,596,674,609 | 19,441,487,912 | 15.70% |
+
+The 100,000-declaration sample projects to 31.25 billion fewer instructions
+on full Mathlib, 10.81% of the total projected for 1.3.0. The combined build accepted
+full Mathlib and gave the expected verdict on all 488 local Arena inputs,
+but its instructions on full Mathlib were not counted.
+
+### First step
+
+Each row was measured alone at 100,000 declarations, against 1.3.0. The gains
+overlap, so the rows do not add up to the combined result.
+
+| Change | Reduction alone |
+| --- | ---: |
+| Compare lambda bodies by evaluation only, without a syntactic check first | 0.63% |
+| Compile plans in a smaller frame, and relink known heads without the slow path | 0.38% |
+| Swap the two flat environment views as blocks, and extend a view by one binding | 0.26% |
+| Remember up to 16 checked leading arguments instead of 8, in twice the slots | 0.19% |
+| Store universe lists in two arrays, with a shorter path to append a term | 0.19% |
+| Keep a compiled plan when another term maps to its slot | 0.15% |
+| Read the last, partial block of terms with the same loop as the others | 0.04% |
+
+**A fault fixed on the way.** In 1.3.0, a compiled plan whose compilation ran
+out of stack left its slot at zero. Two visits later the slot named plan 1,
+which belongs to another term, and the evaluator returned that term's value.
+The slot is now refused before compilation starts.
+`EnvironmentPlanStackLimitTests` fails on 1.3.0 with the wrong value and
+passes with the fix. We have not produced an export that reaches the fault through
+the command line, where the checking thread has the largest stack .NET allows.
+Releases before 1.3.0 have no such plans.
+
+**Memory.** On the first sample, peak RSS with one worker was unchanged (388
+and 392 MB before, 389 and 394 MB after). With eight workers it rose from
+1,186 and 1,246 MB to 1,297 and 1,271 MB, about 5.5% on average.
+
+**Tried and dropped.**
+
+* A broader syntactic comparison of lambda bodies cost 3.1% on the first
+  sample. Evaluation is memoized and usually returns the identical value.
+* Of 394,441 comparisons that missed the cache, 98.8% were equal and only
+  0.5% had been seen before, so caching more results cannot pay.
+* Remembering 32 leading arguments saved less at 100,000 declarations than 16
+  (0.16% against 0.19%) and used more memory.
+* A shared stack for the argument buffers of case reductions saved 0.02%.
+* Compiling environment plans after 2 misses instead of 8 cost 1.9%, and after
+  24 or 128 misses 0.06% and 0.31%.
+* Skipping the closure memo for small applications cost 0.8% to 1.3%.
+
+### Second step
+
+Each row was measured alone at 100,000 declarations, against the first step.
+
+| Change | Reduction alone |
+| --- | ---: |
+| Key closures by the shape of their term and the values they capture, and share equal functions | 7.48% |
+| Compare captured values before opening two closures, and skip proof fields in structure eta | 1.28% |
+| Read names, declarations and parameter lists in one pass, with a small table for universe lists | 1.19% |
+| Hold the binder table across an argument loop | 0.09% |
+
+The [design notes](design.md) describe the shapes and why sharing them is
+sound. Together the four changes save 8.95% of what the first step used.
+
+**Memory.** On the first sample, three runs each, peak RSS with one worker was
+391 to 393 MB after the first step and 385 to 395 MB after both. With eight
+workers the mean was 1,295 MB and 1,270 MB.
+
+**Tried and dropped.**
+
+* Reusing the judgment of a whole application under other binders saved 225
+  million instructions on the first sample and spent 460 million on finding
+  the match. Eight variants cost 6% to 18% more in total.
+* Reusing leading arguments by value, without the same environment, skipped
+  more than twice as many steps and still cost 0.3% to 1.0%. The steps it
+  skips are mostly constants and variables, which are cheap to check.
+* Numbering shapes piece by piece cost 8% to 11%. Describing a whole
+  application spine as one row made it pay.
+* Finding a candidate closure first and comparing it exactly on demand cost
+  31%.
+* Walking two closures without comparing captured values first saved much
+  less, and an early version was wrong for terms that read variable 30
+  together with a later one. The version kept here gave up on such terms,
+  and the third step removed it.
+* A prefix table four times as large saved 0.05%, within the noise of code
+  placement.
+
+### Third step
+
+Each row was measured alone at 100,000 declarations, against the second step.
+
+| Change | Reduction alone |
+| --- | ---: |
+| Compile plans over the loaded terms directly, and run them without a span of bindings | 1.59% |
+| Probe the shape table instead of overwriting it, and remember copied functions | 1.40% |
+| Reuse a judgment when only the declaration's list of universe names differs, and stop searching for judgments of open functions | 0.73% |
+| Find the digits of an application line with one comparison and a table of layouts | 0.58% |
+| End eta after a failed comparison of one constructor's arguments, and drop the comparison of captured values | 0.46% |
+| Read one field of a record without building the record | 0.44% |
+| Make a copied function from its representative at once | 0.35% |
+| Compare outside questions as terms first, and lift each field type once for two uses | 0.19% |
+
+Together they save 5.61% of what the second step used. That includes making
+copied functions at once in compiled plans too, which raises that row to
+0.61% when measured without the other changes.
+
+The second step compared captured values before opening two closures. Once
+equal functions share one value, that comparison finds too little to pay for
+itself. Without it the tests still cover the same pairs and near misses.
+
+The probed table explains why a larger pool of shapes had been slower. The
+table lost shapes that the memo still held, so later copies got another
+representative and every term above them did too.
+
+Finding digits this way needs BMI2. AMD processors before Zen 3 run its bit
+extraction slowly. Instruction counts do not show that, and we have not
+timed the reader on such a processor.
+
+**A fault fixed on the way.** A compiled plan that lacked a register gave its
+term back to the evaluator, which ran the plan again until the stack was
+gone. A term with a missing variable now skips the plan and ends in the usual
+error. The fault is reproduced only by a test that calls the evaluator
+directly. `Round31MissingRegisterTests` covers it.
+
+**Memory.** On the first sample, three runs each, peak RSS with one worker was
+378 to 385 MiB after the second step and 363 to 377 MiB after the third. With
+eight workers the mean was 1,275 MiB and 1,243 MiB, within the spread of the
+runs.
+
+**Tried and dropped.**
+
+* Leaving the proof fields of a record unevaluated gave up about half of what
+  reading single fields saves. A compiled plan builds the whole record cheaply.
+* Remembering register evaluations across calls, by term or by
+  representative, cost 0.20% or saved 0.04% on the first sample.
+* Finding more repeated application checks by shape cost 0.3% to 1.8%. They
+  are 11.8% of all checks but only about 3% of the time.
+* Remembering universe instantiations cost 0.04%. Half of the requests
+  repeat, but those are the cheap ones.
+* Two more places in the plan interpreter that could make copied functions at
+  once saved nothing. With copies made at once, the table that remembers them
+  saves nothing measurable either.
+* Reading constants inside the reader's loop over applications cost more in
+  register spills than it saved. They are read between two runs of it.
+
 ## Diesis 1.3.0
 
 We measured the kernel and reader together, then measured the additional
 cost of giving unused pages back to Linux. These are local development
-measurements. The [published 1.2.0 run](../README.md#published-mathlib-results)
+measurements. The [published 1.2.0 run](https://github.com/leanprover/lean-kernel-arena/actions/runs/50823290959/job/156852322652)
 uses hardware counters for the entire process on the Arena runner.
+
+**On the Arena.** The [22 December run](https://github.com/leanprover/lean-kernel-arena/actions/runs/51025522401/job/157537238114)
+counted 279,481,675,680 instructions on full Mathlib, 13.74% fewer than
+1.2.0. The projection from the first 100,000 declarations was 289.02 billion,
+3.4% too high.
 
 | Lean 4.38.0-rc1 Mathlib sample | Diesis 1.2.0 | Combined kernel and reader | Reduction |
 | --- | ---: | ---: | ---: |

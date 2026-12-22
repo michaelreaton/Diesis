@@ -552,20 +552,8 @@ internal sealed partial class ValueChecker
                 NameId structName = new((int)n.A);
                 uint fieldIdx = n.B;
                 uint target = n.C;
-                if (TryProjectDefinition(target, structName, fieldIdx, out next, out bool stuckRecProj))
+                if (ReadField(target, structName, fieldIdx, out next))
                     return true;
-                if (stuckRecProj && !_absentRead)
-                {
-                    Unsafe.Add(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_store.Nodes), (nuint)cur).Memo.WhnfCorePlus1 = cur + 1;
-                    next = cur;
-                    return false;
-                }
-                uint targetRed = Whnf(target);
-                if (TryConstructorField(targetRed, structName, fieldIdx, out uint fieldVal))
-                {
-                    next = fieldVal;
-                    return true;
-                }
                 if (!_absentRead)
                     Unsafe.Add(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_store.Nodes), (nuint)cur).Memo.WhnfCorePlus1 = cur + 1;
                 next = cur;
@@ -618,13 +606,9 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
                 if (!cheapProj)
                 {
-                    if (TryProjectDefinition(target, structName, fieldIdx, out next, out bool stuckRecProj))
-                        return true;
-                    if (stuckRecProj && !_absentRead)
-                    {
-                        next = cur;
-                        return false;
-                    }
+                    if (ReadField(target, structName, fieldIdx, out next)) return true;
+                    next = cur;
+                    return false;
                 }
 #elif DIESIS_V3
                 if (!cheapProj && TryProjectDefinition(target, structName, fieldIdx, out next))
@@ -1583,7 +1567,8 @@ internal sealed partial class ValueChecker
         if (td >= 2 && TryConstructorField(td - 2, structure, field, out fieldVal))
             return true;
 
-        if (knownDelta is not null)
+        // Without arguments to feed the field, the reader below does the same.
+        if (knownDelta is not null && (rest > 0 || !allowWhnf))
         {
             if (TryProjectDefinitionWithInfo(target, knownDelta, structure, field, out fieldVal, restStart, rest, allowWhnf, out int consumedRest, out bool defUsedWhnf, out bool stuckRecProj))
             {
@@ -1601,8 +1586,7 @@ internal sealed partial class ValueChecker
 
         if (allowWhnf)
         {
-            uint reduced = Whnf(target);
-            if (reduced != target && TryConstructorField(reduced, structure, field, out fieldVal))
+            if (ReadField(target, structure, field, out fieldVal))
             {
                 usedWhnf = true;
                 return true;
@@ -1610,6 +1594,213 @@ internal sealed partial class ValueChecker
         }
         fieldVal = 0;
         return false;
+    }
+
+    // Reads one field of the record a value reduces to. Nearly every record is
+    // read once, for one field. The field is taken from the definition that
+    // writes the record down, so the other fields are never evaluated.
+    private bool ReadField(uint target, NameId structure, uint field, out uint fieldVal)
+    {
+        uint known = _store.Memos[target].WhnfPlus1;
+        if (known != 0) return TryConstructorField(known - 1, structure, field, out fieldVal);
+        bool found = ReadFieldView(target, structure, field, keepRecord: default, out RecordView view);
+        fieldVal = view.Value;
+        return found;
+    }
+
+    // A value or, if Meta is set, the constructor application Record written in
+    // the definition Info. Its variables are the arguments of the call Owner.
+    private struct RecordView
+    {
+        internal ConstantInfo? Info;
+        internal ConstructorMeta? Meta;
+        internal uint Value;
+        internal uint Owner;
+        internal ExprId Record;
+    }
+
+    // Takes the steps of Whnf, except that a record is not built. Every value
+    // passed is marked. A second read of a marked value reduces it in full and
+    // remembers the result, so no value is stepped through here twice.
+    // A caller about to read a field of the field itself names the structure in
+    // keepRecord, and receives a record of it as syntax if it is written out.
+    private bool ReadFieldView(uint target, NameId structure, uint field, NameId keepRecord, out RecordView view)
+    {
+        view = default;
+        uint cur = target;
+        int switchSteps = _store.IsOpen(target) ? int.MaxValue : ScratchSwitchSteps();
+        long startFuel = _fuelBurned;
+        bool stuckHere = false;
+        while (true)
+        {
+            ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
+            ref ValNode node = ref Unsafe.Add(ref nodesRef, (nuint)cur);
+            if (node.Memo.WhnfPlus1 != 0 || (node.Meta & ValNode.ProjectedBit) != 0
+                || _fuelBurned - startFuel >= switchSteps)
+                break;
+
+            uint source;
+            NameId sourceStructure;
+            uint sourceField;
+            if (node.Kind == ValKind.NeuProj)
+            {
+                uint core = node.Memo.WhnfCorePlus1;
+                if (core == cur + 1) break;
+                node.Meta |= ValNode.ProjectedBit;
+                if (core != 0) { cur = core - 1; continue; }
+                sourceStructure = new NameId((int)node.A);
+                sourceField = node.B;
+                source = node.C;
+            }
+            else
+            {
+                bool isApp = node.Kind == ValKind.NeuApp;
+                if (!isApp && node.Kind != ValKind.NeuConst) break;
+                ref readonly ValNode head = ref Unsafe.Add(ref nodesRef, (nuint)(isApp ? node.A : cur));
+                ConstantInfo? info = head.Kind == ValKind.NeuConst ? FindConstant(new NameId((int)head.A)) : null;
+                if (info is null || !info.IsDeltaCandidate || _store.LevelListLen[head.B] != info.LevelParams.Length)
+                {
+                    if (info is { Kind: ConstantKind.Constructor } && (_nat is null || info.Name != _nat.Succ)
+                        && TryConstructorField(cur, structure, field, out view.Value))
+                    {
+                        if (!_absentRead)
+                        {
+                            _store.Memos[cur].WhnfPlus1 = cur + 1;
+                            _store.Memos[target].WhnfPlus1 = cur + 1;
+                        }
+                        return true;
+                    }
+                    if (!TryWhnfStep(cur, out uint core)) { stuckHere = true; break; }
+                    cur = core;
+                    continue;
+                }
+
+                uint delta = node.Memo.DeltaOrDomain;
+                if (delta >= 2) { cur = delta - 2; continue; }
+                uint supplied = isApp ? node.C : 0;
+                DefProjEntry entry = DefProjFor(info);
+                if (entry.Ctor is { HasLet: false } code)
+                {
+                    node.Meta |= ValNode.ProjectedBit;
+                    if (code.Arity == supplied && code.Structure == structure && field < (uint)code.Fields.Length
+                        && ReferenceEquals(FindConstant(code.CtorInfo.Name), code.CtorInfo)
+                        && ReferenceEquals(FindConstant(code.IndInfo.Name), code.IndInfo))
+                    {
+                        Burn();
+                        SelectField(ref view, cur, info, code.Fields[field], keepRecord);
+                        return true;
+                    }
+                }
+                else if (entry.Ctor is not null || entry.Rec is not null)
+                {
+                    if (TryProjectDefinitionWithInfo(cur, info, structure, field, out view.Value, 0, 0, false,
+                        out _, out _, out bool stuck))
+                        return true;
+                    if (stuck && !_absentRead) return false;
+                }
+                else
+                {
+                    node.Meta |= ValNode.ProjectedBit;
+                    ProjectionCode wrapper = ProjectionFor(info.Value!.Value, (int)supplied);
+                    if (wrapper.Arity != 0 && wrapper.Arity == supplied)
+                    {
+                        sourceStructure = wrapper.Structure;
+                        sourceField = wrapper.Field;
+                        source = _store.SpinePool[node.B + (uint)wrapper.Source];
+                        goto Read;
+                    }
+                }
+
+                if (!TryWhnfStep(cur, out uint next)) { stuckHere = true; break; }
+                cur = next;
+                continue;
+            }
+
+        Read:
+            Burn();
+            if (!ReadFieldView(source, sourceStructure, sourceField, structure, out view))
+            {
+                // The record is not one, so the projection is stuck for good.
+                if (!_absentRead)
+                {
+                    uint projection = _store.MkProj(sourceStructure, sourceField, source);
+                    _store.Memos[projection].WhnfPlus1 = projection + 1;
+                    _store.Memos[target].WhnfPlus1 = projection + 1;
+                }
+                return false;
+            }
+            if (view.Meta is not { } meta)
+            {
+                cur = view.Value;
+                continue;
+            }
+            if (field >= meta.NumFields)
+            {
+                view = default;
+                return false;
+            }
+            ExprId at = view.Record;
+            for (uint i = meta.NumFields - 1; i != field; i--) at = _a.AppFn(at);
+            SelectField(ref view, view.Owner, view.Info!, _a.AppArg(at), keepRecord);
+            return true;
+        }
+
+        // A value found stuck is its own result. Trying it again would double
+        // the work at each level when an absent constant forbids remembering.
+        uint reduced = stuckHere ? cur : Whnf(cur);
+        if (!_absentRead)
+        {
+            _store.Memos[cur].WhnfPlus1 = reduced + 1;
+            _store.Memos[target].WhnfPlus1 = reduced + 1;
+        }
+        view = default;
+        return TryConstructorField(reduced, structure, field, out view.Value);
+    }
+
+    // Evaluates one field as written in the definition the call unfolds, or keeps it as
+    // syntax if it is a complete record of the structure in keepRecord.
+    private void SelectField(ref RecordView view, uint call, ConstantInfo info, ExprId selected, NameId keepRecord)
+    {
+        if (view.Meta is not null) view = default;
+        ref readonly ValNode owner = ref _store.Nodes[call];
+        bool isApp = owner.Kind == ValKind.NeuApp;
+        uint arity = isApp ? owner.C : 0;
+        ref readonly Node node = ref _a[selected];
+        if (node.Tag == ExprKind.BVar && node.A < arity)
+        {
+            CountTraverse();
+            view.Value = _store.SpinePool[owner.B + arity - 1 - node.A];
+            return;
+        }
+        if (node.Tag == ExprKind.App && !keepRecord.IsAnonymous)
+        {
+            ref readonly Node head = ref _a[new ExprId(node.C)];
+            if (head.Tag == ExprKind.Const && FindVisibleConstructor(new NameId((int)head.A)) is { NumFields: > 0 } meta
+                && meta.InductiveName == keepRecord && HasArguments(selected, meta.NumParams + meta.NumFields))
+            {
+                view.Info = info;
+                view.Meta = meta;
+                view.Owner = call;
+                view.Record = selected;
+                return;
+            }
+        }
+        uint sub = (node.Flags & ExprTraits.HasLevelParam) != 0
+            ? _store.InternSubForConst(info.Name, info.LevelParams, _store.Nodes[isApp ? owner.A : call].B)
+            : ValueStore.EmptySub;
+        view.Value = arity == 0
+            ? Eval(selected, ValueStore.EmptyEnv, sub)
+            : EvalRev(selected, _store.SpinePool.AsSpan((int)owner.B, (int)arity), sub, NextRevEpoch());
+    }
+
+    private bool HasArguments(ExprId expr, uint count)
+    {
+        for (; count != 0; count--)
+        {
+            if (_a.Kind(expr) != ExprKind.App) return false;
+            expr = _a.AppFn(expr);
+        }
+        return _a.Kind(expr) != ExprKind.App;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1772,28 +1963,6 @@ internal sealed partial class ValueChecker
     // constructor without first computing the entire record. Only a full
     // projection may unfold its target. Cheap projections must stay folded.
 #if DIESIS_V5
-    private bool TryProjectDefinition(uint target, NameId structure, uint field, out uint result, out bool stuckRecProj)
-        => TryProjectDefinition(target, structure, field, out result, restStart: 0, restLen: 0, fuseFull: false, out _, out _, out stuckRecProj);
-
-    private bool TryProjectDefinition(
-        uint target, NameId structure, uint field, out uint result,
-        int restStart, int restLen, bool fuseFull,
-        out int consumedRest, out bool usedWhnf, out bool stuckRecProj)
-    {
-        result = 0;
-        consumedRest = 0;
-        usedWhnf = false;
-        stuckRecProj = false;
-        ref readonly ValNode app = ref _store.Nodes[target];
-        bool isApp = app.Kind == ValKind.NeuApp;
-        if ((!isApp && app.Kind != ValKind.NeuConst) || (app.Meta & ValNode.ProjectedBit) != 0
-            || app.Memo.WhnfPlus1 != 0 || app.Memo.DeltaOrDomain != 0)
-            return false;
-        ConstantInfo? info = DeltaTarget(target);
-        if (info is null) return false;
-        return TryProjectDefinitionWithInfo(target, info, structure, field, out result, restStart, restLen, fuseFull, out consumedRest, out usedWhnf, out stuckRecProj);
-    }
-
     private bool TryProjectDefinitionWithInfo(
         uint target, ConstantInfo info, NameId structure, uint field, out uint result,
         int restStart, int restLen, bool fuseFull,
