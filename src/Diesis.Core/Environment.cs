@@ -213,6 +213,27 @@ public sealed class Env
     /// </summary>
     public void Add(ConstantInfo info)
     {
+#if DIESIS_V5
+        // A new constant with a place in the array, and nothing to refuse.
+        ConstantInfo?[] dense = _dense;
+        if (info is not null && !_frozen && info.Order < 0)
+        {
+            uint at = (uint)info.Name.Value;
+            if (at < (uint)dense.Length && dense[at] is null)
+            {
+                info.Order = _nextOrder++;
+                dense[at] = info;
+                _count++;
+                return;
+            }
+        }
+        AddSlow(info!);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void AddSlow(ConstantInfo info)
+    {
+#endif
         ArgumentNullException.ThrowIfNull(info);
         RequireWritable();
         if (Find(info.Name) is not null)

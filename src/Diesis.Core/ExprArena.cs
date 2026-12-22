@@ -249,7 +249,7 @@ public sealed class ExprArena
     private int _levelPoolUsed;
     private ulong[] _levelLists = [];
     private int _levelListsUsed;
-    private readonly Dictionary<LevelListKey, uint> _levelListIntern = new(LevelListComparer.Instance);
+    private ulong[] _levelListSlots = NoLevelListSlots;
     private readonly List<LiteralValue> _literals = new();
     private readonly Dictionary<LiteralKey, uint> _literalIntern = new();
 
@@ -260,7 +260,7 @@ public sealed class ExprArena
     /// </summary>
     private readonly LevelId[]? _baseLevelPool;
     private readonly ulong[]? _baseLevelLists;
-    private readonly Dictionary<LevelListKey, uint>? _baseLevelListIntern;
+    private readonly ulong[]? _baseLevelListSlots;
     private readonly List<LiteralValue>? _baseLiterals;
     private readonly Dictionary<LiteralKey, uint>? _baseLiteralIntern;
 
@@ -307,7 +307,6 @@ public sealed class ExprArena
     private const int IntBytes = 4;
     private const int DictionaryBucketBytes = 4;
     private const int BinderNameEntryBytes = 16;
-    private const int LevelListEntryBytes = 24;
     private const int LiteralEntryBytes = 72;
 
     private readonly record struct LiteralKey(LiteralKind Kind, bool IsBig, ulong Small, BigInteger Big, string? Str);
@@ -371,7 +370,6 @@ public sealed class ExprArena
         // Index 0 of the level-list table is the empty list, so a monomorphic constant
         // needs no allocation at all.
         AppendLevelList([]);
-        _levelListIntern.Add(new LevelListKey([]), 0u);
     }
 
     private ExprArena(ExprArena parent, LevelArena levels)
@@ -404,7 +402,7 @@ public sealed class ExprArena
         _baseBinderNames = parent._binderNames;
         _baseLevelPool = parent._levelPool;
         _baseLevelLists = parent._levelLists;
-        _baseLevelListIntern = parent._levelListIntern;
+        _baseLevelListSlots = parent._levelListSlots;
         _baseLiterals = parent._literals;
         _baseLiteralIntern = parent._literalIntern;
         _forkLiterals = parent._literals.Count;
@@ -637,15 +635,13 @@ public sealed class ExprArena
         {
             int activeBlocks = ActiveBlockCount();
             int binderCapacity = _binderNames.EnsureCapacity(0);
-            int levelListCapacity = _levelListIntern.EnsureCapacity(0);
             int literalCapacity = _literalIntern.EnsureCapacity(0);
 
             long nodeBlockBytes = (long)activeBlocks * _blockSize * NodeBytes;
             long maxFVarBlockBytes = (long)ActiveMaxFVarBlockCount() * _blockSize * UIntBytes;
             long levelSideTableBytes = checked(
                 ((long)_levelPool.Length
-                    + 2L * _levelLists.Length) * sizeof(int)
-                + EstimateDictionaryBytes(levelListCapacity, LevelListEntryBytes));
+                    + 2L * _levelLists.Length + 2L * _levelListSlots.Length) * sizeof(int));
 #if DIESIS_V5
             if (_bulkLevels is not null)
                 levelSideTableBytes += (long)_bulkLevels.Length * Unsafe.SizeOf<BulkLevelEntry>();
@@ -1132,7 +1128,7 @@ public sealed class ExprArena
     internal const uint OverflowCaptureMany = 31u;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static uint InlineOrSmallOverflowMask(ushort flags, uint loose)
+    internal static uint InlineOrSmallOverflowMask(uint flags, uint loose)
     {
         if ((flags & (ushort)ExprTraits.InlineSupportOverflow) == 0)
             return (uint)(flags >> 4);
@@ -1433,7 +1429,7 @@ public sealed class ExprArena
     }
 
 #if DIESIS_V5
-    private struct BulkLevelEntry
+    internal struct BulkLevelEntry
     {
         internal LevelId First, Second, Third, Fourth;
         internal int Length;
@@ -1443,21 +1439,17 @@ public sealed class ExprArena
     private BulkLevelEntry[]? _bulkLevels;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal uint BulkConstLevels1(LevelId first, out ExprTraits flags)
+    internal ref readonly BulkLevelEntry BulkConstLevels1(LevelId first)
     {
         uint h = unchecked((uint)first.Value * 0x9E3779B1u ^ 1u);
         ref BulkLevelEntry entry = ref _bulkLevels![(h ^ (h >> 11)) & 2047u];
-        if (entry.Length == 1 && entry.First == first)
-        {
-            InternLevelListCalls++;
-            flags = entry.Flags;
-            return entry.Id;
-        }
-        return BulkConstLevels1Miss(ref entry, first, out flags);
+        if (entry.Length == 1 && entry.First == first) InternLevelListCalls++;
+        else BulkConstLevels1Miss(ref entry, first);
+        return ref entry;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint BulkConstLevels1Miss(ref BulkLevelEntry entry, LevelId first, out ExprTraits flags)
+    private void BulkConstLevels1Miss(ref BulkLevelEntry entry, LevelId first)
     {
         uint id = InternLevelList(new ReadOnlySpan<LevelId>(in first));
         ExprTraits f = LevelTraitsOf(first);
@@ -1466,26 +1458,20 @@ public sealed class ExprArena
             First = first, Second = default, Third = default, Fourth = default,
             Length = 1, Id = id, Flags = f,
         };
-        flags = f;
-        return id;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal uint BulkConstLevels2(LevelId first, LevelId second, out ExprTraits flags)
+    internal ref readonly BulkLevelEntry BulkConstLevels2(LevelId first, LevelId second)
     {
         uint h = unchecked((uint)first.Value * 0x9E3779B1u ^ (uint)second.Value * 0x85EBCA77u ^ 2u);
         ref BulkLevelEntry entry = ref _bulkLevels![(h ^ (h >> 11)) & 2047u];
-        if (entry.Length == 2 && entry.First == first && entry.Second == second)
-        {
-            InternLevelListCalls++;
-            flags = entry.Flags;
-            return entry.Id;
-        }
-        return BulkConstLevels2Miss(ref entry, first, second, out flags);
+        if (entry.Length == 2 && entry.First == first && entry.Second == second) InternLevelListCalls++;
+        else BulkConstLevels2Miss(ref entry, first, second);
+        return ref entry;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint BulkConstLevels2Miss(ref BulkLevelEntry entry, LevelId first, LevelId second, out ExprTraits flags)
+    private void BulkConstLevels2Miss(ref BulkLevelEntry entry, LevelId first, LevelId second)
     {
         Span<LevelId> tmp = stackalloc LevelId[2];
         tmp[0] = first;
@@ -1497,8 +1483,6 @@ public sealed class ExprArena
             First = first, Second = second, Third = default, Fourth = default,
             Length = 2, Id = id, Flags = f,
         };
-        flags = f;
-        return id;
     }
 
     // Universe argument lists repeat across different constants in one export.
@@ -2573,6 +2557,33 @@ public sealed class ExprArena
         return packed[packed[group + 1] + (uint)rank];
     }
 
+#if DIESIS_V5
+    // For each set of the eight lanes, the lanes in it from the lowest and then lane zero.
+    private static readonly ulong[] NonzeroFirst = MakeNonzeroFirst();
+
+    private static ulong[] MakeNonzeroFirst()
+    {
+        var order = new ulong[256];
+        for (int lanes = 0; lanes < 256; lanes++)
+        {
+            int at = 0;
+            for (int lane = 0; lane < 8; lane++)
+                if ((lanes & (1 << lane)) != 0) order[lanes] |= (ulong)lane << (8 * at++);
+        }
+        return order;
+    }
+
+    // Writes the lanes in the set together, then up to seven words that the next step replaces.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int PackEight(Vector256<uint> words, byte lanes, ref ulong order, ref uint to, int next)
+    {
+        Vector256<int> permutation = Avx2.ConvertToVector256Int32(
+            Vector128.CreateScalarUnsafe(Unsafe.Add(ref order, (nint)lanes)).AsByte());
+        Avx2.PermuteVar8x32(words, permutation.AsUInt32()).StoreUnsafe(ref to, (nuint)(uint)next);
+        return next + BitOperations.PopCount((uint)lanes);
+    }
+
+#endif
     // During bulk load, only the current block can still be appended to.
     // Keep the dense layout if the directory would cancel out the saving.
     private void PackSupportBlock(int block)
@@ -2615,12 +2626,26 @@ public sealed class ExprArena
                 uint bits = ~(m0 | (m1 << 8) | (m2 << 16) | (m3 << 24));
                 packed[group] = bits;
 
-                uint rem = bits;
-                while (rem != 0)
+                if (next <= packed.Length - 32)
                 {
-                    int j = BitOperations.TrailingZeroCount(rem);
-                    packed[next++] = Unsafe.Add(ref denseRef, i + j);
-                    rem &= rem - 1;
+                    // Each step writes eight words, of which the nonzero ones come first and
+                    // stay, and moves on by their number, so the four end within 32 words.
+                    ref uint to = ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(packed);
+                    ref ulong order = ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(NonzeroFirst);
+                    next = PackEight(v0, (byte)bits, ref order, ref to, next);
+                    next = PackEight(v1, (byte)(bits >> 8), ref order, ref to, next);
+                    next = PackEight(v2, (byte)(bits >> 16), ref order, ref to, next);
+                    next = PackEight(v3, (byte)(bits >> 24), ref order, ref to, next);
+                }
+                else
+                {
+                    uint rem = bits;
+                    while (rem != 0)
+                    {
+                        int j = BitOperations.TrailingZeroCount(rem);
+                        packed[next++] = Unsafe.Add(ref denseRef, i + j);
+                        rem &= rem - 1;
+                    }
                 }
 
                 Vector256.StoreUnsafe(zero, ref denseRef, (nuint)i);
@@ -3142,13 +3167,7 @@ public sealed class ExprArena
 
         int keptLevelLists = mark.LevelLists - _forkLevelLists;
         int keptLevelPool = mark.LevelPool - _forkLevelPool;
-        for (int i = keptLevelLists; i < _levelListsUsed; i++)
-        {
-            ulong range = _levelLists[i];
-            var items = new LevelId[(int)(range >> 32)];
-            Array.Copy(_levelPool, (int)(uint)range, items, 0, items.Length);
-            _levelListIntern.Remove(new LevelListKey(items));
-        }
+        for (int i = _levelListsUsed - 1; i >= keptLevelLists; i--) ForgetLevelList(i);
         _levelListsUsed = keptLevelLists;
         _levelPoolUsed = keptLevelPool;
 
@@ -3171,7 +3190,9 @@ public sealed class ExprArena
         if (IsOversized(_levelLists.Length, _levelListsUsed)) Array.Resize(ref _levelLists, _levelListsUsed);
         if (IsOversized(_literals.Capacity, _literals.Count)) _literals.TrimExcess();
         if (IsOversized(_binderNames.EnsureCapacity(0), _binderNames.Count)) _binderNames.TrimExcess();
-        if (IsOversized(_levelListIntern.EnsureCapacity(0), _levelListIntern.Count)) _levelListIntern.TrimExcess();
+        // The table is at least twice as long as the lists are many, so it gets twice the margin.
+        if (IsOversized(_levelListSlots.Length / 2, Math.Max(128, _levelListsUsed)))
+            _levelListSlots = LevelListTable((int)BitOperations.RoundUpToPowerOf2(2u * (uint)Math.Max(128, _levelListsUsed)));
         if (IsOversized(_literalIntern.EnsureCapacity(0), _literalIntern.Count)) _literalIntern.TrimExcess();
     }
 
@@ -3387,66 +3408,96 @@ public sealed class ExprArena
 
     // ---- level lists -----------------------------------------------------
 
-    private readonly struct LevelListKey(LevelId[] items) : IEquatable<LevelListKey>
+    // The table of level lists. A slot is zero when free, and otherwise the hash of its list in
+    // the high half and one more than the list's index in this arena in the low half. Probing is
+    // linear and at most half the slots are taken. A hash only picks where to look: a list is
+    // found by comparing its universes.
+    //
+    // Lists are entered in the order of their index, and entered again in that order when the
+    // table grows. So the slot of the newest list is one that no other list was led past, and
+    // taking back the newest lists, newest first, leaves the table as it was before them.
+    private static readonly ulong[] NoLevelListSlots = new ulong[1];
+
+    private static uint HashLevelList(ReadOnlySpan<LevelId> levels)
     {
-        private readonly LevelId[] _items = items;
+        uint h = (uint)levels.Length;
+        for (int i = 0; i < levels.Length; i++)
+            h = unchecked((BitOperations.RotateLeft(h, 5) ^ (uint)levels[i].Value) * 0x9E3779B1u);
+        return h ^ (h >> 15);
+    }
 
-        public bool Equals(LevelListKey other)
+    private static bool TryFindLevelList(
+        ulong[] slots, ulong[] lists, LevelId[] pool, ReadOnlySpan<LevelId> levels, uint hash, out uint index)
+    {
+        uint mask = (uint)slots.Length - 1u;
+        for (uint at = hash & mask; ; at = (at + 1u) & mask)
         {
-            if (_items.Length != other._items.Length) return false;
-            for (int i = 0; i < _items.Length; i++)
-                if (_items[i] != other._items[i]) return false;
-            return true;
-        }
-
-        public override bool Equals(object? obj) => obj is LevelListKey k && Equals(k);
-
-        public bool Equals(ReadOnlySpan<LevelId> other)
-        {
-            if (_items.Length != other.Length) return false;
-            for (int i = 0; i < _items.Length; i++)
-                if (_items[i] != other[i]) return false;
-            return true;
-        }
-
-        public override int GetHashCode() => GetHashCode(_items);
-
-        public static int GetHashCode(ReadOnlySpan<LevelId> items)
-        {
-#if DIESIS_V5
-            if (items.Length == 1) return HashCode.Combine(items[0].Value);
-            if (items.Length == 2) return HashCode.Combine(items[0].Value, items[1].Value);
-#endif
-            var hc = new HashCode();
-            for (int i = 0; i < items.Length; i++)
-                hc.Add(items[i].Value);
-            return hc.ToHashCode();
+            ulong slot = slots[at];
+            if (slot == 0)
+            {
+                index = 0;
+                return false;
+            }
+            if ((uint)(slot >> 32) != hash) continue;
+            index = (uint)slot - 1u;
+            ulong range = lists[index];
+            if ((int)(range >> 32) != levels.Length) continue;
+            var found = new ReadOnlySpan<LevelId>(pool, (int)(uint)range, levels.Length);
+            int i = 0;
+            while (i < levels.Length && found[i] == levels[i]) i++;
+            if (i == levels.Length) return true;
         }
     }
 
-    /// <summary>
-    /// Compares the retained array-backed key with a caller-owned span without materializing a
-    /// temporary array for a lookup hit. The array is still created once when a new list is
-    /// inserted, because the dictionary must retain an immutable key for rollback and future
-    /// lookups.
-    /// </summary>
-    private sealed class LevelListComparer :
-        IEqualityComparer<LevelListKey>,
-        IAlternateEqualityComparer<ReadOnlySpan<LevelId>, LevelListKey>
+    private static void EnterLevelList(ulong[] slots, uint hash, int index)
     {
-        public static readonly LevelListComparer Instance = new();
+        uint mask = (uint)slots.Length - 1u;
+        uint at = hash & mask;
+        while (slots[at] != 0) at = (at + 1u) & mask;
+        slots[at] = ((ulong)hash << 32) | ((uint)index + 1u);
+    }
 
-        public bool Equals(LevelListKey x, LevelListKey y) => x.Equals(y);
+    /// <summary>Takes back the newest level list of this arena, which is still in the pool.</summary>
+    private void ForgetLevelList(int index)
+    {
+        ulong range = _levelLists[index];
+        uint hash = HashLevelList(new ReadOnlySpan<LevelId>(_levelPool, (int)(uint)range, (int)(range >> 32)));
+        ulong[] slots = _levelListSlots;
+        uint mask = (uint)slots.Length - 1u;
+        ulong entry = ((ulong)hash << 32) | ((uint)index + 1u);
+        // The empty list is in no slot.
+        for (uint at = hash & mask; slots[at] != 0; at = (at + 1u) & mask)
+        {
+            if (slots[at] != entry) continue;
+            slots[at] = 0;
+            return;
+        }
+    }
 
-        public int GetHashCode(LevelListKey obj) => obj.GetHashCode();
+    /// <summary>A table of the given size with the level lists of this arena, in order.</summary>
+    private ulong[] LevelListTable(int size)
+    {
+        var slots = new ulong[size];
+        for (int i = 0; i < _levelListsUsed; i++)
+        {
+            ulong range = _levelLists[i];
+            if (range >> 32 == 0) continue;
+            EnterLevelList(slots,
+                HashLevelList(new ReadOnlySpan<LevelId>(_levelPool, (int)(uint)range, (int)(range >> 32))), i);
+        }
+        return slots;
+    }
 
-        public LevelListKey Create(ReadOnlySpan<LevelId> alternate) => new(alternate.ToArray());
-
-        public bool Equals(ReadOnlySpan<LevelId> alternate, LevelListKey other)
-            => other.Equals(alternate);
-
-        public int GetHashCode(ReadOnlySpan<LevelId> alternate)
-            => LevelListKey.GetHashCode(alternate);
+    private void GrowLevelListTable()
+    {
+        const int Largest = 1 << 30;
+        int size = _levelListSlots.Length;
+        if (size < Largest) _levelListSlots = LevelListTable(size == 1 ? 256 : size < 4096 ? size * 4 : size * 2);
+        else if (_levelListsUsed >= size - 1)
+            throw new ArenaCapacityException(
+                $"The term arena's table of universe lists holds {_levelListsUsed:N0} entries and cannot take more.",
+                (long)size * sizeof(ulong),
+                (long)Largest * sizeof(ulong));
     }
 
     private uint InternLevelList(ReadOnlySpan<LevelId> levels)
@@ -3457,14 +3508,12 @@ public sealed class ExprArena
         // constants. Hits compare the caller's span directly and allocate nothing.
         InternLevelListCalls++;
 
-        if (_baseLevelListIntern is not null
-            && _baseLevelListIntern.GetAlternateLookup<ReadOnlySpan<LevelId>>().TryGetValue(levels, out uint shared))
+        uint hash = HashLevelList(levels);
+        if (_baseLevelListSlots is not null
+            && TryFindLevelList(_baseLevelListSlots, _baseLevelLists!, _baseLevelPool!, levels, hash, out uint shared))
             return shared;
-
-        Dictionary<LevelListKey, uint>.AlternateLookup<ReadOnlySpan<LevelId>> lookup =
-            _levelListIntern.GetAlternateLookup<ReadOnlySpan<LevelId>>();
-        if (lookup.TryGetValue(levels, out uint existing))
-            return existing;
+        if (TryFindLevelList(_levelListSlots, _levelLists, _levelPool, levels, hash, out uint existing))
+            return (uint)_forkLevelLists + existing;
 
         RequireWritable();
 
@@ -3477,13 +3526,11 @@ public sealed class ExprArena
                 (long)_levelPoolUsed * sizeof(int),
                 (long)Array.MaxLength * sizeof(int));
 
-        // A miss must retain one stable key array. Materialize it only after the allocation-free
-        // alternate lookup has proved that the list is new.
-        var key = new LevelListKey(levels.ToArray());
+        // Everything that can fail comes before the list is entered.
+        if (2L * _levelListsUsed + 2 > _levelListSlots.Length) GrowLevelListTable();
         var idx = (uint)LevelListCount;
         AppendLevelList(levels);
-
-        _levelListIntern.Add(key, idx);
+        EnterLevelList(_levelListSlots, hash, _levelListsUsed - 1);
         return idx;
     }
 

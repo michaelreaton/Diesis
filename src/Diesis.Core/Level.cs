@@ -554,10 +554,16 @@ public sealed partial class LevelArena
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private void Step()
     {
+        RequireStack();
+        _step?.Invoke();
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static void RequireStack()
+    {
         if (!System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
             throw new BudgetExceededException(
                 "Universe level work ran out of stack space: the levels are too deeply nested for this thread.");
-        _step?.Invoke();
     }
 
     private LevelId NormalizeCore(LevelId l)
@@ -749,63 +755,63 @@ public sealed partial class LevelArena
             throw new ArgumentException("Parameter and argument counts differ.", nameof(args));
 
 #if DIESIS_V5
-        return InstantiateCheckedParams(l, ps, args);
+        var by = new ParamArguments { Params = ps, Args = args };
+        return InstantiateNode(l, in by);
     }
 
-    // The spans are unchanged throughout the walk. Check each level id once
-    // and read its flags, tag and payload before recursing into its children.
-    // Parameters and closed levels, most of the calls, are answered here without
-    // the frame the walk over a compound level needs.
-    private LevelId InstantiateCheckedParams(LevelId l, ReadOnlySpan<NameId> ps, ReadOnlySpan<LevelId> args)
+    private ref struct ParamArguments
+    {
+        internal ReadOnlySpan<NameId> Params;
+
+        /// <summary>As many as <see cref="Params"/>.</summary>
+        internal ReadOnlySpan<LevelId> Args;
+    }
+
+    // Every level id is checked before its node is read. A parameter or a closed level, most of
+    // the calls, goes no deeper, so it is answered without a look at the stack: only the walk
+    // over a compound level, which does go deeper, looks. The step is counted for every node.
+    private LevelId InstantiateNode(LevelId l, scoped in ParamArguments by)
+    {
+        if (_step is not null) return InstantiateCompound(l, in by);
+        ref readonly LNode node = ref CheckedNodeRef(l);
+        if ((node.Flags & LevelTraits.HasParam) == 0) return l;
+        if (node.Kind != LevelKind.Param) return InstantiateCompound(l, in by);
+        return ArgumentOf(l, node.A, in by);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static LevelId ArgumentOf(LevelId l, int name, scoped in ParamArguments by)
+    {
+        ReadOnlySpan<NameId> ps = by.Params;
+        for (int i = 0; i < ps.Length; i++)
+            if (ps[i].Value == name) return by.Args[i];
+        return l;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private LevelId InstantiateCompound(LevelId l, scoped in ParamArguments by)
     {
         LevelKind kind = Inspect(l, out LevelTraits flags, out int a, out int b);
         Step();
         if ((flags & LevelTraits.HasParam) == 0) return l;
-        if (kind == LevelKind.Param)
+        LevelId ca = new(a);
+        if (kind == LevelKind.Succ)
         {
-            NameId n = new NameId(a);
-            for (int i = 0; i < ps.Length; i++)
-                if (ps[i] == n) return args[i];
-            return l;
+            LevelId next = InstantiateNode(ca, in by);
+            return next == ca ? l : Succ(next);
+        }
+        if (kind == LevelKind.Param) return ArgumentOf(l, a, in by);
+        if (kind is not (LevelKind.Max or LevelKind.IMax))
+        {
+            if (kind is LevelKind.Zero or LevelKind.MVar) return l;
+            throw new InvalidOperationException($"Unhandled level kind {kind}.");
         }
 
-        return InstantiateCompound(l, kind, a, b, ps, args);
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private LevelId InstantiateCompound(
-        LevelId l, LevelKind kind, int a, int b, ReadOnlySpan<NameId> ps, ReadOnlySpan<LevelId> args)
-    {
-        switch (kind)
-        {
-            case LevelKind.Zero:
-            case LevelKind.MVar:
-                return l;
-            case LevelKind.Succ:
-            {
-                LevelId ca = new(a);
-                LevelId na = InstantiateCheckedParams(ca, ps, args);
-                return na == ca ? l : Succ(na);
-            }
-            case LevelKind.Max:
-            {
-                LevelId ca = new(a);
-                LevelId cb = new(b);
-                LevelId na = InstantiateCheckedParams(ca, ps, args);
-                LevelId nb = InstantiateCheckedParams(cb, ps, args);
-                return na == ca && nb == cb ? l : Max(na, nb);
-            }
-            case LevelKind.IMax:
-            {
-                LevelId ca = new(a);
-                LevelId cb = new(b);
-                LevelId na = InstantiateCheckedParams(ca, ps, args);
-                LevelId nb = InstantiateCheckedParams(cb, ps, args);
-                return na == ca && nb == cb ? l : IMax(na, nb);
-            }
-            default:
-                throw new InvalidOperationException($"Unhandled level kind {kind}.");
-        }
+        LevelId cb = new(b);
+        LevelId na = InstantiateNode(ca, in by);
+        LevelId nb = InstantiateNode(cb, in by);
+        if (na == ca && nb == cb) return l;
+        return kind == LevelKind.Max ? Max(na, nb) : IMax(na, nb);
 #else
         Check(l);
         Step();

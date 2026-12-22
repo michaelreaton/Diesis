@@ -56,20 +56,33 @@ public sealed class ExportedDefinition(
     ReducibilityHint hints, DefinitionSafety safety, NameId[] all)
     : ExportedDeclaration(name, levelParams)
 {
+    private NameId[]? _all = all;
+
+    // A definition declared by itself, as nearly all are: its list is made when it is asked for.
+    internal ExportedDefinition(
+        NameId name, NameId[] levelParams, ExprId type, ExprId value, ReducibilityHint hints, DefinitionSafety safety)
+        : this(name, levelParams, type, value, hints, safety, null!) { }
+
     public ExprId Type { get; } = type;
     public ExprId Value { get; } = value;
     public ReducibilityHint Hints { get; } = hints;
     public DefinitionSafety Safety { get; } = safety;
-    public NameId[] All { get; } = all;
+    public NameId[] All => _all ??= [Name];
 }
 
 public sealed class ExportedTheorem(
     NameId name, NameId[] levelParams, ExprId type, ExprId value, NameId[] all)
     : ExportedDeclaration(name, levelParams)
 {
+    private NameId[]? _all = all;
+
+    // A theorem declared by itself, as nearly all are: its list is made when it is asked for.
+    internal ExportedTheorem(NameId name, NameId[] levelParams, ExprId type, ExprId value)
+        : this(name, levelParams, type, value, null!) { }
+
     public ExprId Type { get; } = type;
     public ExprId Value { get; } = value;
-    public NameId[] All { get; } = all;
+    public NameId[] All => _all ??= [Name];
 }
 
 public sealed class ExportedOpaque(

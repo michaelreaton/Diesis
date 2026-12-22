@@ -495,7 +495,7 @@ public sealed partial class TypeChecker
     {
         // No "not equal" found so far answers again, whatever else is kept.
         _declaration++;
-        EmptySet(ref _argumentFailures);
+        if (_argumentFailures.Count != 0) EmptySet(ref _argumentFailures);
         _earlyStepsSpent = 0;
 
         // A declaration in a run of declarations (see OpenRun) has read no absent constant if
@@ -503,9 +503,9 @@ public sealed partial class TypeChecker
         // environment lacked. If they are not kept, everything is discarded with them.
         if (_inRun) return;
 
-        EmptyCache(ref _whnfCache);
-        EmptyCache(ref _whnfCoreCache);
-        EmptyCache(ref _defEqCache);
+        if (_whnfCache.Count != 0) EmptyCache(ref _whnfCache);
+        if (_whnfCoreCache.Count != 0) EmptyCache(ref _whnfCoreCache);
+        if (_defEqCache.Count != 0) EmptyCache(ref _defEqCache);
     }
 
     private void Burn()
@@ -2333,7 +2333,7 @@ public sealed partial class TypeChecker
             finally
             {
                 _earlyStepsSpent = 0;
-                EmptySet(ref _argumentFailures);
+                if (_argumentFailures.Count != 0) EmptySet(ref _argumentFailures);
                 _valueTraverseSteps = vc.TraverseStepsThisDeclaration;
                 _lastUsedValueChecker = true;
                 FuelBurned += vc.FuelBurned - prevFuel;

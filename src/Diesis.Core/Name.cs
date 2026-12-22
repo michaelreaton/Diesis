@@ -8,6 +8,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Text;
 using System.Text.Unicode;
 #else
@@ -172,6 +173,85 @@ public sealed class NameTable
     /// Fast path for callers (e.g. ExportReader) whose <paramref name="prefix"/> was already
     /// produced by this <see cref="NameTable"/> and therefore guaranteed in <c>0.._entryCount-1</c>.
     /// </summary>
+    /// <summary>
+    /// <see cref="StrUtf8Unchecked"/> for a text shorter than 32 bytes, all 32 of them readable
+    /// at <paramref name="source"/> and already loaded in <paramref name="text"/>. Growth, and an
+    /// entry with the same hash, which may be this name, are left to the general method.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal NameId InternPlain(NameId prefix, ref byte source, Vector256<byte> text, int length)
+    {
+        uint hash = unchecked((uint)prefix.Value * 0x9E3779B1u + (uint)length);
+        ulong word;
+        if (length < 8)
+        {
+            word = Unsafe.ReadUnaligned<ulong>(ref source) & ((1UL << (length << 3)) - 1);
+        }
+        else
+        {
+            for (int i = 0; i + 8 < length; i += 8)
+                hash = BitOperations.Crc32C(hash, Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, (nint)(uint)i)));
+            word = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref source, (nint)(uint)(length - 8)));
+        }
+        hash = BitOperations.Crc32C(hash, word);
+
+        byte[]? slab = _curSlab;
+        int at = _slabPos;
+        if (slab is null || at + 32 > slab.Length || !TryFreeSlot(hash, out int fresh, out nint bucket))
+            return InternUtf8Cold(prefix, ref source, length);
+
+        text.StoreUnsafe(ref MemoryMarshal.GetArrayDataReference(slab), (nuint)(uint)at);
+        _slabPos = at + length;
+        return Enter(new Entry(prefix, hash, length, ((long)_slabIndex << SlabShift) | (uint)at), fresh, bucket);
+    }
+
+    /// <summary><see cref="NumUnchecked"/>, with the rare cases left to it.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal NameId InternPlainNum(NameId prefix, long num)
+    {
+        uint hash = BitOperations.Crc32C(unchecked((uint)prefix.Value * 0x9E3779B1u), unchecked((ulong)num));
+        return TryFreeSlot(hash, out int fresh, out nint bucket)
+            ? Enter(new Entry(prefix, hash, -1, num), fresh, bucket)
+            : InternNumCold(prefix, num);
+    }
+
+    // The free slot where a name with this hash goes, when nothing has to grow and no entry on
+    // the way has the hash.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryFreeSlot(uint hash, out int fresh, out nint bucket)
+    {
+        uint mask = _slotMask;
+        fresh = _entryCount;
+        bucket = (nint)(hash & mask);
+        Entry[] entries = _entries;
+        // A zero mask is a table that is not a power of two.
+        if (mask == 0u || (uint)fresh >= (uint)entries.Length || (uint)fresh >= (mask >> 1)) return false;
+        ref int slots = ref MemoryMarshal.GetArrayDataReference(_slots);
+        int id;
+        while ((id = Unsafe.Add(ref slots, bucket)) != 0)
+        {
+            if (Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(entries), (nint)(uint)id).Hash == hash) return false;
+            bucket = (nint)(((uint)bucket + 1u) & mask);
+        }
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private NameId Enter(Entry entry, int fresh, nint bucket)
+    {
+        Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_entries), (nint)(uint)fresh) = entry;
+        Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_slots), bucket) = fresh;
+        _entryCount = fresh + 1;
+        return new NameId(fresh);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private NameId InternUtf8Cold(NameId prefix, ref byte source, int length)
+        => InternUtf8(prefix, MemoryMarshal.CreateReadOnlySpan(ref source, length));
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private NameId InternNumCold(NameId prefix, long num) => InternNum(prefix, num);
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal NameId StrUtf8Unchecked(NameId prefix, ReadOnlySpan<byte> utf8) => InternUtf8(prefix, utf8);
 
@@ -503,43 +583,22 @@ public sealed class NameTable
         return new NameId(fresh);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    // Whole words from the start, then the last eight bytes, which may overlap the word before.
+    // Fewer than eight bytes are one word, zero above them. Equal hashes only lead to a full compare.
+    // InternPlain computes the same value from text it may read past.
     private static uint ByteHash(uint seed, ReadOnlySpan<byte> bytes)
     {
-        uint hash = seed;
         int len = bytes.Length;
-        int i = 0;
-        ref byte src = ref MemoryMarshal.GetReference(bytes);
-        if (BitConverter.IsLittleEndian)
+        uint hash = unchecked(seed + (uint)len);
+        if (len < 8)
         {
-            while (i + 8 <= len)
-            {
-                hash = BitOperations.Crc32C(hash, Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref src, i)));
-                i += 8;
-            }
-            if (i + 4 <= len)
-            {
-                hash = BitOperations.Crc32C(hash, Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref src, i)));
-                i += 4;
-            }
+            ulong word = 0;
+            for (int k = len - 1; k >= 0; k--) word = (word << 8) | bytes[k];
+            return BitOperations.Crc32C(hash, word);
         }
-        else
-        {
-            while (i + 8 <= len)
-            {
-                hash = BitOperations.Crc32C(hash, BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(i, 8)));
-                i += 8;
-            }
-            if (i + 4 <= len)
-            {
-                hash = BitOperations.Crc32C(hash, BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(i, 4)));
-                i += 4;
-            }
-        }
-        ulong tail = 0;
-        while (i < len)
-            tail = (tail << 8) | Unsafe.Add(ref src, i++);
-        return BitOperations.Crc32C(hash, tail | ((ulong)(uint)len << 24));
+        for (int i = 0; i + 8 < len; i += 8)
+            hash = BitOperations.Crc32C(hash, BinaryPrimitives.ReadUInt64LittleEndian(bytes[i..]));
+        return BitOperations.Crc32C(hash, BinaryPrimitives.ReadUInt64LittleEndian(bytes[(len - 8)..]));
     }
 
     private static uint CharHash(uint seed, string str)
