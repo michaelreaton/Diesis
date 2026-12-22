@@ -608,11 +608,7 @@ internal sealed partial class ValueChecker
         ValKind ks = ns.Kind;
 
         if (kt == ValKind.Lam && ks == ValKind.Lam)
-#if DIESIS_V5
-            return Decided((nt.A != ns.A && nt.C == ns.C && SameClosedTerm(t, s, bound: 0)) || IsDefEqLam(t, s));
-#else
             return Decided(IsDefEqLam(t, s));
-#endif
 
         if (IsForallKind(kt) && IsForallKind(ks))
             return Decided(IsDefEqForall(t, s));
@@ -626,178 +622,6 @@ internal sealed partial class ValueChecker
         return Verdict.Unknown;
     }
 
-#if DIESIS_V5
-    // Pairs of subterms a walk has still to compare, and pairs it has met. A
-    // walk needs every pair it meets to match, so meeting one again adds
-    // nothing. Nothing here outlives a walk, and no walk evaluates.
-    private const int PendingPairs = 64;
-    private readonly (uint T, uint S, uint Bound)[] _pendingPairs = new (uint, uint, uint)[PendingPairs];
-    private readonly (ulong Pair, ulong Place)[] _metPairs = new (ulong, ulong)[64];
-    private uint _walk;
-    private readonly uint[] _tCaptures = new uint[32];
-    private readonly uint[] _sCaptures = new uint[32];
-
-    // Whether two closures are one term once each captured variable is read as
-    // the value it holds, as `fun x => x ∈ #3` and `fun x => x ∈ #1` are when
-    // #3 and #1 hold one value. Such closures get different ids because their
-    // syntax numbers the captures differently. Finding it here saves opening
-    // and evaluating both. A false answer only means they are compared in full.
-    // Both values are functions, or both are function types whose domains are
-    // already equal. A function's term is the whole lambda. A function type
-    // keeps only its body, in which one variable is bound. The callers have
-    // checked that both read their universe parameters the same way.
-    private bool SameClosedTerm(uint t, uint s, uint bound)
-    {
-        ref ValNode nodesBase = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
-        ref readonly ValNode nt = ref Unsafe.Add(ref nodesBase, (nuint)t);
-        ref readonly ValNode ns = ref Unsafe.Add(ref nodesBase, (nuint)s);
-        uint tTerm = nt.A, sTerm = ns.A;
-        // Loaded terms lie in one array and refer only to terms before them.
-        Node[] loaded = _a.LoadedNodes;
-        if (Math.Max(tTerm, sTerm) >= (uint)loaded.Length) return false;
-        ref Node terms = ref MemoryMarshal.GetArrayDataReference(loaded);
-        ref readonly Node tNode = ref Unsafe.Add(ref terms, (nuint)tTerm);
-        ref readonly Node sNode = ref Unsafe.Add(ref terms, (nuint)sTerm);
-        uint tUsed = _a.SupportAt(tTerm, tNode.Flags), sUsed = _a.SupportAt(sTerm, sNode.Flags);
-        // The mask is not exact for a term that may use variable 31 or beyond.
-        if (((tUsed | sUsed) & ExprArena.SupportWideBit) != 0) return false;
-        tUsed >>= (int)bound;
-        sUsed >>= (int)bound;
-        // With no capture, two ids are two terms.
-        if (tUsed == 0 || BitOperations.PopCount(tUsed) != BitOperations.PopCount(sUsed)) return false;
-
-        ref uint tVals = ref Captures(nt.B, tUsed, _tCaptures, out ulong tHeld);
-        ref uint sVals = ref Captures(ns.B, sUsed, _sCaptures, out ulong sHeld);
-        return tHeld == sHeld && SameTerm(ref terms, ref tVals, ref sVals, tTerm, sTerm, bound);
-    }
-
-    // The captured values by variable, and a mask that two equal sets of them
-    // share. Trimmed frames are read in place. Other shapes of environment are
-    // copied out at the variables in use: the others need not be bound.
-    private ref uint Captures(uint env, uint used, uint[] buffer, out ulong held)
-    {
-        ref readonly EnvNode node = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Envs), (nuint)env);
-        ulong mask = 0;
-        if ((node.Meta & (EnvNode.FrameBit | EnvNode.SparseBit)) == EnvNode.FrameBit
-            && node.B > (uint)BitOperations.Log2(used))
-        {
-            ref uint frame = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.EnvPool), (nuint)node.A);
-            for (; used != 0; used &= used - 1)
-                mask |= 1UL << (int)Unsafe.Add(ref frame, (nuint)(uint)BitOperations.TrailingZeroCount(used));
-            held = mask;
-            return ref frame;
-        }
-        ref uint vals = ref MemoryMarshal.GetArrayDataReference(buffer);
-        for (; used != 0; used &= used - 1)
-        {
-            uint i = (uint)BitOperations.TrailingZeroCount(used), value = _store.EnvLookup(env, i);
-            Unsafe.Add(ref vals, (nuint)i) = value;
-            mask |= 1UL << (int)value;
-        }
-        held = mask;
-        return ref vals;
-    }
-
-    private bool SameTerm(ref Node terms, ref uint tVals, ref uint sVals, uint t, uint s, uint bound)
-    {
-        ref (uint T, uint S, uint Bound) pending = ref MemoryMarshal.GetArrayDataReference(_pendingPairs);
-        ref (ulong Pair, ulong Place) met = ref MemoryMarshal.GetArrayDataReference(_metPairs);
-        if (++_walk == 0)
-        {
-            Array.Clear(_metPairs);
-            _walk = 1;
-        }
-        ulong walk = (ulong)_walk << 32;
-        int count = 0, budget = 256;
-        while (true)
-        {
-            ref readonly Node nt = ref Unsafe.Add(ref terms, (nuint)t);
-            ref readonly Node ns = ref Unsafe.Add(ref terms, (nuint)s);
-            if (nt.LooseBVars <= bound)
-            {
-                // No capture inside, so only one id can be the same term.
-                if (t != s) return false;
-                goto pop;
-            }
-            if (nt.Tag != ns.Tag) return false;
-            if (nt.Tag == ExprKind.App)
-            {
-                uint x = nt.B, y = ns.B;
-                t = nt.A;
-                s = ns.A;
-                ref readonly Node nx = ref Unsafe.Add(ref terms, (nuint)x);
-                if (nx.LooseBVars <= bound)
-                {
-                    if (x != y) return false;
-                    if (t == s && Unsafe.Add(ref terms, (nuint)t).LooseBVars <= bound) goto pop;
-                    continue;
-                }
-                if (x == y && (nx.Flags & ExprTraits.InlineSupportOverflow) == 0)
-                {
-                    // One subterm on both sides: its captures decide.
-                    for (uint used = (uint)nx.Flags >> 4 >> (int)bound; used != 0; used &= used - 1)
-                    {
-                        nuint i = (nuint)(uint)BitOperations.TrailingZeroCount(used);
-                        if (Unsafe.Add(ref tVals, i) != Unsafe.Add(ref sVals, i)) return false;
-                    }
-                    continue;
-                }
-                ref readonly Node ny = ref Unsafe.Add(ref terms, (nuint)y);
-                if (nx.Tag != ny.Tag) return false;
-                if (nx.Tag == ExprKind.BVar)
-                {
-                    if (ny.A < bound || Unsafe.Add(ref tVals, (nuint)(nx.A - bound)) != Unsafe.Add(ref sVals, (nuint)(ny.A - bound))) return false;
-                    continue;
-                }
-                ulong pair = ((ulong)x << 32) | y, place = walk | bound;
-                ref (ulong Pair, ulong Place) seen = ref Unsafe.Add(ref met, (nuint)((x ^ (y << 1)) & 63));
-                if (seen.Pair == pair && seen.Place == place) continue;
-                seen.Pair = pair;
-                seen.Place = place;
-                if (count == PendingPairs || --budget < 0) return false;
-                ref (uint T, uint S, uint Bound) later = ref Unsafe.Add(ref pending, count++);
-                later.T = x;
-                later.S = y;
-                later.Bound = bound;
-                continue;
-            }
-            switch (nt.Tag)
-            {
-                case ExprKind.BVar:
-                    if (ns.A < bound || Unsafe.Add(ref tVals, (nuint)(nt.A - bound)) != Unsafe.Add(ref sVals, (nuint)(ns.A - bound))) return false;
-                    break;
-                case ExprKind.Lam:
-                case ExprKind.ForallE:
-                {
-                    // The domain waits, outside the new variable's scope.
-                    if (count == PendingPairs || --budget < 0) return false;
-                    ref (uint T, uint S, uint Bound) later = ref Unsafe.Add(ref pending, count++);
-                    later.T = nt.A;
-                    later.S = ns.A;
-                    later.Bound = bound++;
-                    t = nt.B;
-                    s = ns.B;
-                    continue;
-                }
-                case ExprKind.Proj:
-                    if (nt.A != ns.A || nt.B != ns.B) return false;
-                    t = nt.C;
-                    s = ns.C;
-                    continue;
-                default:
-                    // A let is rare enough to compare in full.
-                    return false;
-            }
-        pop:
-            if (count == 0) return true;
-            ref (uint T, uint S, uint Bound) top = ref Unsafe.Add(ref pending, --count);
-            t = top.T;
-            s = top.S;
-            bound = top.Bound;
-        }
-    }
-
-#endif
     private bool IsDefEqLam(uint t, uint s)
     {
         uint savedDepth = _depth;
@@ -1045,12 +869,6 @@ internal sealed partial class ValueChecker
                     dt = a.Mode == PiMode.Value ? ForallDomain(a.Val) : Eval(new ExprId(_a[a.Expr].A), a.Env, a.Sub);
                     uint ds = b.Mode == PiMode.Value ? ForallDomain(b.Val) : Eval(new ExprId(_a[b.Expr].A), b.Env, b.Sub);
                     if (dt != ds && !IsDefEq(dt, ds)) return false;
-                    if (a.Mode == b.Mode && _store.Nodes[a.Val].Kind == ValKind.Forall
-                        && _store.Nodes[b.Val].Kind == ValKind.Forall
-                        && _store.Nodes[a.Val].A != _store.Nodes[b.Val].A
-                        && _store.Nodes[a.Val].C == _store.Nodes[b.Val].C
-                        && SameClosedTerm(a.Val, b.Val, bound: 1))
-                        return true;
                 }
 
                 if (!aUses && !bUses)

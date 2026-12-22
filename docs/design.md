@@ -1299,16 +1299,6 @@ terms or 16 nested levels answers no, and the term is checked in full. This
 covers closures, staged and closed terms, and functions checked against a
 type, always without a universe substitution.
 
-**Comparing closures without opening them.** Before conversion opens two
-functions, or two function types with equal domains, it walks both terms and
-reads each captured variable as the value it holds. The walk answers yes only
-for one and the same term: closed parts must have one id, captured variables
-one value id, and bound variables one index. Universe substitutions must
-agree if the term has universe parameters. A `let`, an inexact variable set
-or a full buffer ends the walk without an answer, and the full comparison
-follows. The walk uses no earlier conversion result, so conversion stays
-non-transitive.
-
 The V5 value interner uses CRC32C to choose buckets. For two-word
 keys the store rotates the first word by 16 bits before combining it
 with the second. Every hit still requires the complete key. The value,

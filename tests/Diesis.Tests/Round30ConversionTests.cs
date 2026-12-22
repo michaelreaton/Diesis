@@ -1,15 +1,14 @@
 #if DIESIS_V5
 using System;
 using System.Collections.Generic;
-using System.Reflection;
 using Xunit;
 
 namespace Diesis.Tests;
 
 /// <summary>
 /// Structure eta leaves proof fields uncompared, functions that differ only in how they number
-/// their captures compare just those, and unfolding that ends at one rigid head goes straight to
-/// its arguments. None of them may change an answer, so every acceptance has a near miss.
+/// their captures are equal exactly when they captured equal values, and unfolding that ends at
+/// one rigid head goes straight to its arguments. Every acceptance has a near miss.
 /// </summary>
 public sealed class Round30ConversionTests
 {
@@ -133,7 +132,6 @@ public sealed class Round30ConversionTests
                 foreach (var c in _cases) Assert.Equal(c.Equal, Tc.IsDefEq(c.Left, c.Right));
                 foreach (var c in _cases)
                     if (c.Equal) Tc.AddDeclaration(ConstantKind.Theorem, N("check" + _checked++), [], c.Goal, c.Proof);
-                Walks = Math.Max(Walks, WalkNumber);
                 NotCompared = Math.Max(NotCompared, Values.ProofArgumentsNotCompared);
                 foreach (var c in _cases)
                     if (!c.Equal)
@@ -142,18 +140,7 @@ public sealed class Round30ConversionTests
             }
         }
 
-        /// <summary>How many walks compared two closures by the values they captured.</summary>
-        public uint Walks { get; private set; }
         public long NotCompared { get; private set; }
-
-        private static readonly FieldInfo WalkField =
-            typeof(ValueChecker).GetField("_walk", BindingFlags.Instance | BindingFlags.NonPublic)!;
-
-        public uint WalkNumber
-        {
-            get => (uint)WalkField.GetValue(Values)!;
-            set => WalkField.SetValue(Values, value);
-        }
 
         /// <summary>A structure in Type with one constructor <c>mk</c> of the given type.</summary>
         public void Structure(string name, uint fields, ExprId mkType)
@@ -244,7 +231,6 @@ public sealed class Round30ConversionTests
         ExprId unusedU = f.Lam(f.T, f.Lam(f.T, f.Pi(u, f.App(r, f.V(2), f.V(2), f.V(2)))));
         f.Different(f.Type0, f.App(unused, f.C("a")), f.App(unusedU, f.C("a"), f.C("b")));
         f.Run();
-        Assert.Equal(loaded, f.Walks > 0);
     }
 
     [Theory]
@@ -272,7 +258,6 @@ public sealed class Round30ConversionTests
         f.Different(two, f.App(deep, a), f.App(deeper, a, b));
         f.Different(two, f.App(deep, b), f.App(deepSame, a, b));
         f.Run();
-        Assert.Equal(loaded, f.Walks > 0);
     }
 
     [Theory]
@@ -299,7 +284,6 @@ public sealed class Round30ConversionTests
         f.Different(f.Type0, Bound(3, 2, "a", "b"), Bound(2, 3, "b", "a"));
         f.Same(f.Type0, Bound(3, 2, "b", "b"), Bound(2, 3, "b", "b"));
         f.Run();
-        Assert.Equal(loaded, f.Walks > 0);
     }
 
     [Theory]
@@ -324,7 +308,6 @@ public sealed class Round30ConversionTests
         f.Different(fn, Forward(zero), Backward(one));
         f.Different(fn, Forward(one), Backward(zero));
         f.Run();
-        Assert.Equal(loaded, f.Walks > 0);
     }
 
     // fun z => k (h x y) (fun w => ...) and its twin that takes x and y in the other order.
@@ -341,7 +324,7 @@ public sealed class Round30ConversionTests
     }
 
     [Fact]
-    public void A_pair_met_in_one_walk_is_compared_again_in_the_next()
+    public void A_pair_equal_under_some_captures_is_compared_again_under_others()
     {
         var f = new Fixture(loaded: true);
         var (forward, backward, type) = MetPairs(f, again: false);
@@ -350,22 +333,20 @@ public sealed class Round30ConversionTests
         f.Same(type, f.App(forward, a, b), f.App(backward, b, a));
         f.Different(type, f.App(forward, a, b), f.App(backward, a, b));
         f.Run();
-        Assert.True(f.Walks > 1);
     }
 
     [Fact]
-    public void A_pair_met_outside_a_binder_is_compared_again_inside_it()
+    public void A_pair_equal_outside_a_binder_is_compared_again_inside_it()
     {
         var f = new Fixture(loaded: true);
         var (forward, backward, type) = MetPairs(f, again: true);
         // h x y and h y x agree outside. Inside, the same syntax reads h y z and h z y.
         f.Different(type, f.App(forward, f.C("a"), f.C("b")), f.App(backward, f.C("b"), f.C("a")));
         f.Run();
-        Assert.True(f.Walks > 0);
     }
 
     [Fact]
-    public void Pairs_met_before_the_walk_number_wraps_are_forgotten()
+    public void A_pair_accepted_in_one_declaration_is_compared_again_in_the_next()
     {
         var f = new Fixture(loaded: true);
         var (forward, backward, type) = MetPairs(f, again: false);
@@ -375,16 +356,14 @@ public sealed class Round30ConversionTests
         ExprId same = f.App(holds, f.App(backward, b, a)), other = f.App(holds, f.App(backward, a, b));
         f.EndLoad();
         f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("same"), [], same, left);
-        Assert.Equal(1u, f.WalkNumber);
-        f.WalkNumber = uint.MaxValue;
         Assert.Throws<TypeCheckException>(() =>
             f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("other"), [], other, left));
     }
 
     [Fact]
-    public void Pairs_that_share_a_slot_are_each_compared()
+    public void Each_of_many_pairs_in_one_function_is_compared()
     {
-        // More pairs than the table has slots, so some must share one. Each in turn is wrong.
+        // Every pair in turn is the only wrong one.
         const int Pairs = 70;
         var f = new Fixture(loaded: true);
         ExprId g = f.Ax("g", f.Pi(f.T, f.Pi(f.T, f.T))), type = f.Pi(f.T, f.T);
@@ -405,15 +384,14 @@ public sealed class Round30ConversionTests
         f.Same(type, forward, Chain(true, -1));
         for (int wrong = 0; wrong < Pairs; wrong++) f.Different(type, forward, Chain(true, wrong));
         f.Run();
-        Assert.True(f.Walks > Pairs);
     }
 
     [Fact]
-    public void A_closure_past_what_one_walk_holds_is_compared_in_full()
+    public void A_long_function_or_one_with_many_captures_is_compared_in_full()
     {
         var f = new Fixture(loaded: true);
         ExprId h = f.Ax("h", f.Pi(f.T, f.Pi(f.T, f.Pi(f.T, f.T)))), type = f.Pi(f.T, f.T);
-        // A chain of arguments longer than the budget of one walk.
+        // A chain of 300 applications.
         ExprId Deep(bool swapped, string first, string second)
         {
             ExprId e = f.V(0);
