@@ -1870,10 +1870,13 @@ internal sealed partial class ValueChecker
             }
             else if (plan.State != EnvPlanRefused && ++plan.State == 0)
             {
+                // Compilation can throw at the stack limit. A count left at zero
+                // would reach one on the next visit and name an unrelated plan.
+                plan.State = EnvPlanRefused;
                 plan.State = CompileEnvPlan(expr, in node);
             }
         }
-        else plan = new EnvPlan { Expr = expr.Value, State = -EnvPlanMisses };
+        else if (plan.State <= 0) plan = new EnvPlan { Expr = expr.Value, State = -EnvPlanMisses };
 
         ExprId head = new ExprId(node.C);
         Node[] loaded = _a.LoadedNodes;

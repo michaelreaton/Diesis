@@ -1260,6 +1260,14 @@ with the default cache size have four times as many slots for conversion,
 constants and universe substitutions as before. Smaller scratch stores
 keep their existing cache sizes.
 
+An open application evaluated often enough gets a compiled plan, held in a
+table with one slot per low 16 bits of the expression id. The slot counts
+misses up to zero and then holds the plan's number. Compilation can throw at
+the stack limit, and a comparison tried early catches that and goes on. The
+slot is therefore marked as refused before compilation starts, so that an
+interrupted one never counts on into the number of an unrelated plan. A
+compiled plan keeps its slot when another expression maps to it.
+
 Growing an append-only pool copies the live
 prefix and leaves the tail uninitialized. Each insertion writes its
 whole slot, including the memo for a newly allocated value. Tables that
