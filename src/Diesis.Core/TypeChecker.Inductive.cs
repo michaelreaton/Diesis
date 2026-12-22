@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace Diesis;
 
@@ -7,8 +8,11 @@ public sealed partial class TypeChecker
 {
     private readonly Dictionary<int, ConstructorMeta> _ctorMeta = [];
     private readonly Dictionary<int, RecursorMeta> _recMeta = [];
-    private ConstructorMeta?[] _ctorDense = new ConstructorMeta?[1024];
-    private RecursorMeta?[] _recDense = new RecursorMeta?[1024];
+    private const int MetaPageShift = 6;
+    private const int MetaPageSize = 1 << MetaPageShift;
+    private const uint MetaPageMask = MetaPageSize - 1u;
+    private ConstructorMeta?[]?[] _ctorPages = new ConstructorMeta?[64][];
+    private RecursorMeta?[]?[] _recPages = new RecursorMeta?[64][];
 
     /// <summary>
     /// Whether a table of the given length holds this name, as it is or once grown: a name
@@ -25,57 +29,72 @@ public sealed partial class TypeChecker
 
     private void SetCtorMeta(NameId name, ConstructorMeta meta)
     {
-        _ctorMeta[name.Value] = meta;
         int raw = name.Value;
-        if (DenseTableTakes(raw, _ctorDense.Length))
+        _ctorMeta[raw] = meta;
+        int curCapacity = _ctorPages.Length << MetaPageShift;
+        if (DenseTableTakes(raw, curCapacity))
         {
-            if (raw >= _ctorDense.Length)
+            int page = raw >> MetaPageShift;
+            if (page >= _ctorPages.Length)
             {
-                int before = _ctorDense.Length;
-                int next = before;
-                while (next <= raw) next <<= 1;
-                Array.Resize(ref _ctorDense, next);
-
-                // A name the table was too short for when it was set is in the dictionary
-                // alone, and a lookup below the table's length reads the table alone: every
-                // such name the table now reaches is entered here.
+                int before = curCapacity;
+                int nextPages = _ctorPages.Length;
+                while (nextPages <= page) nextPages <<= 1;
+                Array.Resize(ref _ctorPages, nextPages);
+                int after = nextPages << MetaPageShift;
                 foreach (KeyValuePair<int, ConstructorMeta> entry in _ctorMeta)
-                    if (entry.Key >= before && entry.Key < next) _ctorDense[entry.Key] = entry.Value;
+                {
+                    if (entry.Key >= before && entry.Key < after)
+                    {
+                        int ep = entry.Key >> MetaPageShift;
+                        (_ctorPages[ep] ??= new ConstructorMeta?[MetaPageSize])[entry.Key & (int)MetaPageMask] = entry.Value;
+                    }
+                }
             }
-            _ctorDense[raw] = meta;
+            (_ctorPages[page] ??= new ConstructorMeta?[MetaPageSize])[raw & (int)MetaPageMask] = meta;
         }
     }
 
     private void SetRecMeta(NameId name, RecursorMeta meta)
     {
-        _recMeta[name.Value] = meta;
         int raw = name.Value;
-        if (DenseTableTakes(raw, _recDense.Length))
+        _recMeta[raw] = meta;
+        int curCapacity = _recPages.Length << MetaPageShift;
+        if (DenseTableTakes(raw, curCapacity))
         {
-            if (raw >= _recDense.Length)
+            int page = raw >> MetaPageShift;
+            if (page >= _recPages.Length)
             {
-                int before = _recDense.Length;
-                int next = before;
-                while (next <= raw) next <<= 1;
-                Array.Resize(ref _recDense, next);
-
-                // A name the table was too short for when it was set is in the dictionary
-                // alone, and a lookup below the table's length reads the table alone: every
-                // such name the table now reaches is entered here.
+                int before = curCapacity;
+                int nextPages = _recPages.Length;
+                while (nextPages <= page) nextPages <<= 1;
+                Array.Resize(ref _recPages, nextPages);
+                int after = nextPages << MetaPageShift;
                 foreach (KeyValuePair<int, RecursorMeta> entry in _recMeta)
-                    if (entry.Key >= before && entry.Key < next) _recDense[entry.Key] = entry.Value;
+                {
+                    if (entry.Key >= before && entry.Key < after)
+                    {
+                        int ep = entry.Key >> MetaPageShift;
+                        (_recPages[ep] ??= new RecursorMeta?[MetaPageSize])[entry.Key & (int)MetaPageMask] = entry.Value;
+                    }
+                }
             }
-            _recDense[raw] = meta;
+            (_recPages[page] ??= new RecursorMeta?[MetaPageSize])[raw & (int)MetaPageMask] = meta;
         }
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public ConstructorMeta? FindConstructor(NameId n)
     {
-        int raw = n.Value;
-        ConstructorMeta?[] d = _ctorDense;
-        if ((uint)raw < (uint)d.Length) return d[raw];
-        return FindConstructorSparse(raw);
+        uint u = (uint)n.Value;
+        uint page = u >> MetaPageShift;
+        ConstructorMeta?[]?[] pages = _ctorPages;
+        if (page < (uint)pages.Length)
+        {
+            ConstructorMeta?[]? bucket = pages[page];
+            return bucket is not null ? bucket[u & MetaPageMask] : null;
+        }
+        return FindConstructorSparse(n.Value);
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
@@ -85,10 +104,15 @@ public sealed partial class TypeChecker
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public RecursorMeta? FindRecursor(NameId n)
     {
-        int raw = n.Value;
-        RecursorMeta?[] d = _recDense;
-        if ((uint)raw < (uint)d.Length) return d[raw];
-        return FindRecursorSparse(raw);
+        uint u = (uint)n.Value;
+        uint page = u >> MetaPageShift;
+        RecursorMeta?[]?[] pages = _recPages;
+        if (page < (uint)pages.Length)
+        {
+            RecursorMeta?[]? bucket = pages[page];
+            return bucket is not null ? bucket[u & MetaPageMask] : null;
+        }
+        return FindRecursorSparse(n.Value);
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
@@ -656,7 +680,8 @@ public sealed partial class TypeChecker
     {
         int count = binders.Count;
         if (count == 0) return body;
-        Span<uint> ids = count <= 64 ? stackalloc uint[count] : new uint[count];
+        Unsafe.SkipInit(out Inline64<uint> idsFrame);
+        Span<uint> ids = count <= 64 ? idsFrame[..count] : new uint[count];
         for (int i = 0; i < count; i++) ids[i] = _a.FVarId(binders[i].FVar);
 
         int agree = 0;
@@ -1051,14 +1076,17 @@ public sealed partial class TypeChecker
         for (int i = _admitted.Count - 1; i >= mark; i--)
         {
             NameId name = _admitted[i];
+            uint u = (uint)name.Value;
+            uint page = u >> MetaPageShift;
+            int slot = (int)(u & MetaPageMask);
             _env.Withdraw(name);
             _ctorMeta.Remove(name.Value);
-            if ((uint)name.Value < (uint)_ctorDense.Length) _ctorDense[name.Value] = null;
+            if (page < (uint)_ctorPages.Length && _ctorPages[page] is { } cp) cp[slot] = null;
             _recMeta.Remove(name.Value);
-            if ((uint)name.Value < (uint)_recDense.Length) _recDense[name.Value] = null;
+            if (page < (uint)_recPages.Length && _recPages[page] is { } rp) rp[slot] = null;
             _inductives.Remove(name.Value);
             _structures.Remove(name.Value);
-            if ((uint)name.Value < (uint)_structDense.Length) _structDense[name.Value] = default;
+            if (page < (uint)_structPages.Length && _structPages[page] is { } sp) sp[slot] = default;
             ForgetBuiltin(name);
         }
 
@@ -2516,7 +2544,8 @@ public sealed partial class TypeChecker
             (List<Binder> indexBinders, indLevel) = OpenIndicesAndSort(afterParams, decl.NumIndices);
             indices.Clear();
             int totalIdxIds = checked(nParams + nIndices);
-            Span<uint> idxIds = totalIdxIds <= 64 ? stackalloc uint[totalIdxIds] : new uint[totalIdxIds];
+            Inline64<uint> idxIdsFrame = default;
+            Span<uint> idxIds = totalIdxIds <= 64 ? idxIdsFrame[..totalIdxIds] : new uint[totalIdxIds];
             for (int i = 0; i < nParams; i++) idxIds[i] = _a.FVarId(paramBinders![i].FVar);
             for (int i = 0; i < nIndices; i++)
             {
@@ -3545,7 +3574,8 @@ public sealed partial class TypeChecker
         int total = decl.Ctors.Length + 2;
         if (total <= 16)
         {
-            Span<int> seen = stackalloc int[total];
+            Inline16<int> seenFrame = default;
+            Span<int> seen = seenFrame[..total];
             int n = 0;
             void ClaimSmall(NameId name, Span<int> buf, ref int count)
             {

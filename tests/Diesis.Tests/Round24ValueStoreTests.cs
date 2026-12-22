@@ -6,6 +6,33 @@ public sealed class Round24ValueStoreTests
 {
 #if DIESIS_V5
     [Fact]
+    public void Fixed_arity_insertions_survive_node_and_spine_growth_without_aliasing()
+    {
+        var store = new ValueStore(initialCapacity: 2048);
+        uint head = store.MkConstMono(new NameId(1));
+        uint open = store.MkMVar(1);
+        var ids = new uint[2400];
+        System.Span<uint> args = stackalloc uint[8];
+        for (int i = 0; i < ids.Length; i++)
+        {
+            int arity = i % 8 + 1;
+            args[0] = store.MkNatSmall((ulong)i);
+            for (int j = 1; j < arity; j++) args[j] = j == arity - 1 ? open : head;
+            ids[i] = store.ConstantApplication(head, args[..arity]);
+        }
+        for (int i = 0; i < ids.Length; i++)
+        {
+            int arity = i % 8 + 1;
+            args[0] = store.MkNatSmall((ulong)i);
+            for (int j = 1; j < arity; j++) args[j] = j == arity - 1 ? open : head;
+            Assert.Equal(ids[i], store.MkApp(head, args[..arity]));
+            Assert.Equal(arity > 1, store.Nodes[ids[i]].IsOpen);
+            args[arity - 1] = head;
+            Assert.NotEqual(ids[i], store.MkApp(head, args[..arity]));
+        }
+    }
+
+    [Fact]
     public void PushSlots_overflow_interning_growth_reset_and_retention_are_exact()
     {
         var store = new ValueStore(initialCapacity: 2_048);

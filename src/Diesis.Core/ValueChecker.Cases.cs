@@ -412,7 +412,8 @@ internal sealed partial class ValueChecker
         if (count != rec.Arity) return;
 
         ExprId[]? rented = count <= 32 ? null : ArrayPool<ExprId>.Shared.Rent(count);
-        Span<ExprId> args = rented is null ? stackalloc ExprId[count] : rented.AsSpan(0, count);
+        Unsafe.SkipInit(out Inline32<ExprId> argsFrame);
+        Span<ExprId> args = rented is null ? argsFrame[..count] : rented.AsSpan(0, count);
         try
         {
             ExprId walk = body;
@@ -549,7 +550,8 @@ internal sealed partial class ValueChecker
         while (_a.Kind(cur) == ExprKind.App) { cur = _a.AppFn(cur); count++; }
 
         ExprId[]? rentedArgs = count <= 32 ? null : ArrayPool<ExprId>.Shared.Rent(count);
-        Span<ExprId> args = rentedArgs is null ? stackalloc ExprId[count] : rentedArgs.AsSpan(0, count);
+        Unsafe.SkipInit(out Inline32<ExprId> argsFrame);
+        Span<ExprId> args = rentedArgs is null ? argsFrame[..count] : rentedArgs.AsSpan(0, count);
         try
         {
             ExprId walk = expr;
@@ -1475,7 +1477,8 @@ internal sealed partial class ValueChecker
         int extra = spineLen - code.MinArity;
         int total = code.MinArity + extra + tail.Length;
         uint[]? rented = total <= 32 ? null : ArrayPool<uint>.Shared.Rent(total);
-        Span<uint> callArgs = rented is null ? stackalloc uint[total] : rented.AsSpan(0, total);
+        Unsafe.SkipInit(out Inline32<uint> callArgsFrame);
+        Span<uint> callArgs = rented is null ? callArgsFrame[..total] : rented.AsSpan(0, total);
         try
         {
             workArgs[..code.MinArity].CopyTo(callArgs);
@@ -1505,7 +1508,8 @@ internal sealed partial class ValueChecker
 
         int minArity = code.MinArity;
         uint[]? rentedMEnv = mSlots.Length <= 32 ? null : ArrayPool<uint>.Shared.Rent(mSlots.Length);
-        Span<uint> mRev = rentedMEnv is null ? stackalloc uint[mSlots.Length] : rentedMEnv.AsSpan(0, mSlots.Length);
+        Unsafe.SkipInit(out Inline32<uint> mRevFrame);
+        Span<uint> mRev = rentedMEnv is null ? mRevFrame[..mSlots.Length] : rentedMEnv.AsSpan(0, mSlots.Length);
         try
         {
             for (int i = 0; i < mSlots.Length; i++)
@@ -1536,7 +1540,8 @@ internal sealed partial class ValueChecker
             ? _store.InternSubForConst(code.Owner.Name, code.Owner.LevelParams, levelListId)
             : ValueStore.EmptySub;
         uint[]? rentedEnv = tSlots.Length <= 32 ? null : ArrayPool<uint>.Shared.Rent(tSlots.Length);
-        Span<uint> revEnv = rentedEnv is null ? stackalloc uint[tSlots.Length] : rentedEnv.AsSpan(0, tSlots.Length);
+        Unsafe.SkipInit(out Inline32<uint> revEnvFrame);
+        Span<uint> revEnv = rentedEnv is null ? revEnvFrame[..tSlots.Length] : rentedEnv.AsSpan(0, tSlots.Length);
         try
         {
             for (int i = 0; i < tSlots.Length; i++)
@@ -1587,10 +1592,15 @@ internal sealed partial class ValueChecker
         bool isRec = code.IsRecursive;
         int maxFields = code.MaxFieldSlots;
         uint[]? rentedFields = maxFields <= 32 ? null : ArrayPool<uint>.Shared.Rent(maxFields);
-        Span<uint> fieldSlots = rentedFields is null ? stackalloc uint[maxFields] : rentedFields.AsSpan(0, maxFields);
+        Unsafe.SkipInit(out Inline32<uint> fieldSlotsFrame);
+        Span<uint> fieldSlots = rentedFields is null ? fieldSlotsFrame[..maxFields] : rentedFields.AsSpan(0, maxFields);
         uint[]? rentedWork = !isRec || minArity <= 16 ? null : ArrayPool<uint>.Shared.Rent(minArity);
-        Span<uint> workArgs = !isRec ? [] : (rentedWork is null ? stackalloc uint[minArity] : rentedWork.AsSpan(0, minArity));
-        Span<uint> newExtras = isRec && code.ExtraArity > 0 ? stackalloc uint[code.ExtraArity] : [];
+        Unsafe.SkipInit(out Inline16<uint> workArgsFrame);
+        Span<uint> workArgs = !isRec ? [] : (rentedWork is null ? workArgsFrame[..minArity] : rentedWork.AsSpan(0, minArity));
+        Unsafe.SkipInit(out Inline16<uint> newExtrasFrame);
+        Span<uint> newExtras = isRec && code.ExtraArity > 0
+            ? (code.ExtraArity <= 16 ? newExtrasFrame[..code.ExtraArity] : new uint[code.ExtraArity])
+            : [];
         if (isRec)
         {
             for (int i = 0; i < minArity; i++)
@@ -1831,7 +1841,8 @@ internal sealed partial class ValueChecker
                 else
                 {
                     uint[]? rentedEnv = slots.Length <= 32 ? null : ArrayPool<uint>.Shared.Rent(slots.Length);
-                    Span<uint> revEnv = rentedEnv is null ? stackalloc uint[slots.Length] : rentedEnv.AsSpan(0, slots.Length);
+                    Inline32<uint> revEnvFrame = default;
+                    Span<uint> revEnv = rentedEnv is null ? revEnvFrame[..slots.Length] : rentedEnv.AsSpan(0, slots.Length);
                     try
                     {
                         for (int i = 0; i < slots.Length; i++)
@@ -1859,7 +1870,8 @@ internal sealed partial class ValueChecker
                 }
 
                 uint[]? rentedTrail = trailing <= 32 ? null : ArrayPool<uint>.Shared.Rent(trailing);
-                Span<uint> trailArgs = rentedTrail is null ? stackalloc uint[trailing] : rentedTrail.AsSpan(0, trailing);
+                Inline32<uint> trailArgsFrame = default;
+                Span<uint> trailArgs = rentedTrail is null ? trailArgsFrame[..trailing] : rentedTrail.AsSpan(0, trailing);
                 try
                 {
                     for (int i = 0; i < extra; i++)
@@ -1886,7 +1898,8 @@ internal sealed partial class ValueChecker
             }
 
             uint[]? rented = total <= 32 ? null : ArrayPool<uint>.Shared.Rent(total);
-            Span<uint> callArgs = rented is null ? stackalloc uint[total] : rented.AsSpan(0, total);
+            Inline32<uint> callArgsFrame = default;
+            Span<uint> callArgs = rented is null ? callArgsFrame[..total] : rented.AsSpan(0, total);
             try
             {
                 for (int i = 0; i < extra; i++)
@@ -1896,6 +1909,7 @@ internal sealed partial class ValueChecker
                 uint openSub = 0;
                 uint openEpoch = 0;
                 uint[]? rentedOpenEnv = null;
+                Inline32<uint> openRevEnvFrame = default;
                 scoped Span<uint> openRevEnv = [];
                 if (leaf.ExprArgs is not null)
                 {
@@ -1906,7 +1920,7 @@ internal sealed partial class ValueChecker
                     if (oSlots.Length > 0)
                     {
                         rentedOpenEnv = oSlots.Length <= 32 ? null : ArrayPool<uint>.Shared.Rent(oSlots.Length);
-                        openRevEnv = rentedOpenEnv is null ? stackalloc uint[oSlots.Length] : rentedOpenEnv.AsSpan(0, oSlots.Length);
+                        openRevEnv = rentedOpenEnv is null ? openRevEnvFrame[..oSlots.Length] : rentedOpenEnv.AsSpan(0, oSlots.Length);
                         for (int i = 0; i < oSlots.Length; i++)
                         {
                             int s = oSlots[i];
@@ -2391,9 +2405,11 @@ internal sealed partial class ValueChecker
         int goArity = goCode.Arity;
         int total = goArity + fields + hyps;
         uint[]? rentedEnv = total <= 32 ? null : ArrayPool<uint>.Shared.Rent(total);
-        Span<uint> revEnv = rentedEnv is null ? stackalloc uint[total] : rentedEnv.AsSpan(0, total);
+        Unsafe.SkipInit(out Inline32<uint> revEnvFrame);
+        Span<uint> revEnv = rentedEnv is null ? revEnvFrame[..total] : rentedEnv.AsSpan(0, total);
         uint[]? rentedIh = hyps == 0 || goArity <= 16 ? null : ArrayPool<uint>.Shared.Rent(goArity);
-        Span<uint> ihArgs = hyps == 0 ? [] : (rentedIh is null ? stackalloc uint[goArity] : rentedIh.AsSpan(0, goArity));
+        Unsafe.SkipInit(out Inline16<uint> ihArgsFrame);
+        Span<uint> ihArgs = hyps == 0 ? [] : (rentedIh is null ? ihArgsFrame[..goArity] : rentedIh.AsSpan(0, goArity));
         try
         {
             for (int i = 0; i < goArity; i++)
@@ -2440,7 +2456,8 @@ internal sealed partial class ValueChecker
             }
 
             uint[]? rentedTrail = totalTrail <= 32 ? null : ArrayPool<uint>.Shared.Rent(totalTrail);
-            Span<uint> trailArgs = rentedTrail is null ? stackalloc uint[totalTrail] : rentedTrail.AsSpan(0, totalTrail);
+            Inline32<uint> trailArgsFrame = default;
+            Span<uint> trailArgs = rentedTrail is null ? trailArgsFrame[..totalTrail] : rentedTrail.AsSpan(0, totalTrail);
             try
             {
                 for (int i = 0; i < extra; i++)
@@ -2525,9 +2542,11 @@ internal sealed partial class ValueChecker
 
         int total = code.Arity + fields + hyps;
         uint[]? rentedEnv = total <= 32 ? null : ArrayPool<uint>.Shared.Rent(total);
-        Span<uint> revEnv = rentedEnv is null ? stackalloc uint[total] : rentedEnv.AsSpan(0, total);
+        Unsafe.SkipInit(out Inline32<uint> revEnvFrame);
+        Span<uint> revEnv = rentedEnv is null ? revEnvFrame[..total] : rentedEnv.AsSpan(0, total);
         uint[]? rentedIh = hyps == 0 || code.Arity <= 16 ? null : ArrayPool<uint>.Shared.Rent(code.Arity);
-        Span<uint> ihArgs = hyps == 0 ? [] : (rentedIh is null ? stackalloc uint[code.Arity] : rentedIh.AsSpan(0, code.Arity));
+        Unsafe.SkipInit(out Inline16<uint> ihArgsFrame);
+        Span<uint> ihArgs = hyps == 0 ? [] : (rentedIh is null ? ihArgsFrame[..code.Arity] : rentedIh.AsSpan(0, code.Arity));
         try
         {
             _store.SpinePool.AsSpan(argsStart, code.Arity).CopyTo(revEnv);

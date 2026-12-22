@@ -14,9 +14,15 @@ public sealed partial class TypeChecker
     /// typing and reduction without allowing the two registries to drift apart.
     /// </remarks>
     private readonly Dictionary<int, StructureInfo> _structures = [];
-    private DenseStructureEntry[] _structDense = new DenseStructureEntry[1024];
+    private PackedStructEntry[]?[] _structPages = new PackedStructEntry[64][];
 
-    private readonly record struct DenseStructureEntry(bool Present, NameId Constructor, bool SupportsEta);
+    private readonly struct PackedStructEntry(NameId constructor, byte flags)
+    {
+        internal const byte PresentBit = 1;
+        internal const byte EtaBit = 2;
+        internal readonly NameId Constructor = constructor;
+        internal readonly byte Flags = flags;
+    }
 
     private NameId _quotMk = NameId.Anonymous;
     private NameId _quotLift = NameId.Anonymous;
@@ -226,25 +232,33 @@ public sealed partial class TypeChecker
 
     internal void RegisterStructure(NameId inductiveName, NameId ctorName, bool supportsEta)
     {
-        _structures[inductiveName.Value] = new StructureInfo(ctorName, supportsEta);
         int raw = inductiveName.Value;
-        if (DenseTableTakes(raw, _structDense.Length))
+        _structures[raw] = new StructureInfo(ctorName, supportsEta);
+        int curCapacity = _structPages.Length << MetaPageShift;
+        if (DenseTableTakes(raw, curCapacity))
         {
-            if (raw >= _structDense.Length)
+            int page = raw >> MetaPageShift;
+            if (page >= _structPages.Length)
             {
-                int before = _structDense.Length;
-                int next = before;
-                while (next <= raw) next <<= 1;
-                Array.Resize(ref _structDense, next);
-
-                // A structure the table was too short for when it was registered is in the
-                // dictionary alone, and a lookup below the table's length reads the table
-                // alone: every such structure the table now reaches is entered here.
+                int before = curCapacity;
+                int nextPages = _structPages.Length;
+                while (nextPages <= page) nextPages <<= 1;
+                Array.Resize(ref _structPages, nextPages);
+                int after = nextPages << MetaPageShift;
                 foreach (KeyValuePair<int, StructureInfo> entry in _structures)
-                    if (entry.Key >= before && entry.Key < next)
-                        _structDense[entry.Key] = new DenseStructureEntry(true, entry.Value.Constructor, entry.Value.SupportsEta);
+                {
+                    if (entry.Key >= before && entry.Key < after)
+                    {
+                        int ep = entry.Key >> MetaPageShift;
+                        byte ef = (byte)(PackedStructEntry.PresentBit | (entry.Value.SupportsEta ? PackedStructEntry.EtaBit : 0));
+                        (_structPages[ep] ??= new PackedStructEntry[MetaPageSize])[entry.Key & (int)MetaPageMask] =
+                            new PackedStructEntry(entry.Value.Constructor, ef);
+                    }
+                }
             }
-            _structDense[raw] = new DenseStructureEntry(true, ctorName, supportsEta);
+            byte flags = (byte)(PackedStructEntry.PresentBit | (supportsEta ? PackedStructEntry.EtaBit : 0));
+            (_structPages[page] ??= new PackedStructEntry[MetaPageSize])[raw & (int)MetaPageMask] =
+                new PackedStructEntry(ctorName, flags);
         }
     }
 
@@ -257,25 +271,35 @@ public sealed partial class TypeChecker
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public bool TryStructureConstructor(NameId inductiveName, out NameId ctorName)
     {
-        int raw = inductiveName.Value;
-        DenseStructureEntry[] d = _structDense;
-        if ((uint)raw < (uint)d.Length)
+        uint u = (uint)inductiveName.Value;
+        uint page = u >> MetaPageShift;
+        PackedStructEntry[]?[] pages = _structPages;
+        if (page < (uint)pages.Length)
         {
-            DenseStructureEntry e = d[raw];
-            if (e.Present)
+            PackedStructEntry[]? bucket = pages[page];
+            if (bucket is not null)
             {
-                ctorName = e.Constructor;
-                return true;
+                PackedStructEntry e = bucket[u & MetaPageMask];
+                if (e.Flags != 0)
+                {
+                    ctorName = e.Constructor;
+                    return true;
+                }
             }
             ctorName = default;
             return false;
         }
+        return TryStructureConstructorSparse(inductiveName.Value, out ctorName);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private bool TryStructureConstructorSparse(int raw, out NameId ctorName)
+    {
         if (_structures.TryGetValue(raw, out StructureInfo info))
         {
             ctorName = info.Constructor;
             return true;
         }
-
         ctorName = default;
         return false;
     }
@@ -283,25 +307,35 @@ public sealed partial class TypeChecker
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public bool TryEtaStructureConstructor(NameId inductiveName, out NameId ctorName)
     {
-        int raw = inductiveName.Value;
-        DenseStructureEntry[] d = _structDense;
-        if ((uint)raw < (uint)d.Length)
+        uint u = (uint)inductiveName.Value;
+        uint page = u >> MetaPageShift;
+        PackedStructEntry[]?[] pages = _structPages;
+        if (page < (uint)pages.Length)
         {
-            DenseStructureEntry e = d[raw];
-            if (e.Present && e.SupportsEta)
+            PackedStructEntry[]? bucket = pages[page];
+            if (bucket is not null)
             {
-                ctorName = e.Constructor;
-                return true;
+                PackedStructEntry e = bucket[u & MetaPageMask];
+                if ((e.Flags & PackedStructEntry.EtaBit) != 0)
+                {
+                    ctorName = e.Constructor;
+                    return true;
+                }
             }
             ctorName = default;
             return false;
         }
+        return TryEtaStructureConstructorSparse(inductiveName.Value, out ctorName);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private bool TryEtaStructureConstructorSparse(int raw, out NameId ctorName)
+    {
         if (_structures.TryGetValue(raw, out StructureInfo info) && info.SupportsEta)
         {
             ctorName = info.Constructor;
             return true;
         }
-
         ctorName = default;
         return false;
     }

@@ -147,6 +147,32 @@ public abstract class Round24ShapeTestsBase(ValueKernelClassGuard guard) : DualK
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Reusing_an_open_prefix_still_checks_the_last_argument(bool wrongLast)
+    {
+        // g : A -> B -> A -> B. Both calls share the loaded prefix g x y
+        // and the same two captures. Only the final operand distinguishes them.
+        var b = new Builder();
+        int nA = b.Name("A"), nB = b.Name("B"), nG = b.Name("g"), nK = b.Name("k");
+        int x = b.Name("x"), y = b.Name("y"), d = b.Name("d");
+        int type = b.Sort(), a = b.Const(nA), bt = b.Const(nB);
+        int gType = b.Pi(x, a, b.Pi(y, bt, b.Pi(x, a, bt)));
+        int kType = b.Pi(y, bt, b.Pi(y, bt, bt));
+        int prefix = b.App(b.Const(nG), b.BVar(1), b.BVar(0));
+        int good = b.App(prefix, b.BVar(1));
+        int other = b.App(prefix, b.BVar(wrongLast ? 0 : 1));
+        int body = b.Lam(x, a, b.Lam(y, bt, b.App(b.Const(nK), good, other)));
+        b.Axiom(nA, type);
+        b.Axiom(nB, type);
+        b.Axiom(nG, gType);
+        b.Axiom(nK, kType);
+
+        string path = b.Finish(Path.Combine(_dir, "prefix.ndjson"), d, b.Pi(x, a, b.Pi(y, bt, bt)), body);
+        Assert.Equal(wrongLast ? CheckExport.ExitRejected : CheckExport.ExitAccepted, Check(path));
+    }
+
     // d := fun x y => k t (fun z => t'), where t' is t shifted under z. t pairs a
     // 40-level DAG whose every level uses the one below twice with a balanced tree
     // over 256 distinct open leaves, so a shape request meets both shared children

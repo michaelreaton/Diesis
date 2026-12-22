@@ -380,6 +380,17 @@ public sealed partial class TypeChecker
         }
 
         _registeredScheduledUpTo = _registered.Count;
+#if DIESIS_V5
+        // All admissions are finished; drop idle parent value checkers before the
+        // final parallel round (counters are already transferred eagerly).
+        if (found.Count > 0)
+        {
+            _valueChecker?.Abandon();
+            _valueChecker = null;
+            _directChecker?.Abandon();
+            _directChecker = null;
+        }
+#endif
         return found;
     }
 
@@ -867,11 +878,11 @@ public sealed partial class TypeChecker
         // Shared, and only read while forks are in use: each is written by admissions alone.
         _ctorMeta = parent._ctorMeta;
         _recMeta = parent._recMeta;
-        _ctorDense = parent._ctorDense;
-        _recDense = parent._recDense;
+        _ctorPages = parent._ctorPages;
+        _recPages = parent._recPages;
         _inductives = parent._inductives;
         _structures = parent._structures;
-        _structDense = parent._structDense;
+        _structPages = parent._structPages;
         _reservedNames = parent._reservedNames;
         _builtinNames = parent._builtinNames;
         _validatedAt = parent._validatedAt;

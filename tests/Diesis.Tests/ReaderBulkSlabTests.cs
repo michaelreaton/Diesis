@@ -444,6 +444,50 @@ public sealed class ReaderBulkSlabTests
         yield return ["""{"thm":{"all":[1],"levelParams":[],"name":1,"type":0,"value":0},"extra":1}"""];
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Application_headers_preserve_the_head_traits_and_captures(bool forwardReference)
+    {
+        var lines = new List<string>
+        {
+            Header,
+            """{"in":1,"str":{"pre":0,"str":"u"}}""",
+            """{"il":1,"param":1}""",
+            """{"ie":0,"sort":1}""",
+            """{"ie":1,"lam":{"binderInfo":"implicit","body":0,"name":1,"type":0}}""",
+            """{"bvar":0,"ie":2}""",
+            """{"bvar":10,"ie":3}""",
+            """{"bvar":11,"ie":4}""",
+            """{"bvar":30,"ie":5}""",
+            """{"bvar":31,"ie":6}""",
+            """{"bvar":65,"ie":7}""",
+        };
+        for (int i = 8; i < 256; i++)
+        {
+            int fn = i % 8 == 0 ? 1 : i - 1;
+            int arg = i % 8;
+            if (forwardReference && i == 200) arg = i;
+            lines.Add($$$"""{"app":{"arg":{{{arg}}},"fn":{{{fn}}}},"ie":{{{i}}}}""");
+        }
+        byte[] input = Bytes(lines);
+        Outcome general = AssertSame(input);
+        if (forwardReference)
+        {
+            Assert.NotNull(general.Code);
+            return;
+        }
+        ExprArena arena = Run(input, Options(plain: true)).File!.Exprs;
+        for (uint i = 8; i < 256; i++)
+        {
+            var id = new ExprId(i);
+            Assert.Equal(new ExprId(1), arena.AppHead(id));
+            Assert.Equal(BinderInfo.Default, arena[id].Binder);
+            Assert.Equal(ExprTraits.HasLevelParam, arena.Flags(id));
+            Assert.Equal(general.File!.Exprs[id].Flags, arena[id].Flags);
+        }
+    }
+
     // Long application runs enter through a separate loop that advances the index tail by
     // its last two digits. Break them at every kind of boundary it stops at: hundreds and
     // thousands carries, a valid line in another layout, a forward reference, an interleaved

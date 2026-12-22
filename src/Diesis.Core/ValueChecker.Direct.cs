@@ -41,6 +41,8 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
         ClaimStack();
         SyncShapeLoaded();
+        _store.ReleaseRetired();
+        _retired.Release();
 #endif
         long withdrawals = _env.Withdrawals;
         if (withdrawals != _lastWithdrawals)
@@ -114,7 +116,8 @@ internal sealed partial class ValueChecker
         if (looseCount == 0) return ValueStore.EmptyEnv;
         int n = checked((int)looseCount);
         uint[]? rented = n <= 64 ? null : ArrayPool<uint>.Shared.Rent(n);
-        Span<uint> slots = rented is null ? stackalloc uint[n] : rented.AsSpan(0, n);
+        Unsafe.SkipInit(out Inline64<uint> slotsFrame);
+        Span<uint> slots = rented is null ? slotsFrame[..n] : rented.AsSpan(0, n);
         try
         {
             for (int i = 0; i < n; i++)

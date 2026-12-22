@@ -134,6 +134,48 @@ public sealed class TermTableSizingTests
     public void A_negative_expectation_is_refused()
         => Assert.Throws<ArgumentOutOfRangeException>(() => Arena().ExpectTerms(-1));
 
+#if DIESIS_V5
+    [Fact]
+    public void Bulk_scratch_transfer_preserves_ids_across_growth_and_rollback()
+    {
+        ExprArena arena = Arena();
+        arena.BeginBulkLoad();
+        for (uint i = 0; i < 100_000; ++i) arena.BVar(i);
+        arena.EndBulkLoad();
+        ExprArena.ArenaMark loaded = arena.Mark();
+        List<ExprId> first = Fill(arena, 16_000);
+        long before = arena.InternResizes;
+        ExprArena.ArenaMark kept = arena.Mark();
+        Assert.Equal(before + 1, arena.InternResizes);
+        Assert.Equal(first, Fill(arena, first.Count));
+        ExprId extra = arena.BVar(200_000);
+        arena.RollbackTo(kept);
+        Assert.Equal(first, Fill(arena, first.Count));
+        Assert.Equal(extra, arena.BVar(200_001));
+        Assert.NotEqual(extra, arena.BVar(200_000));
+        arena.RollbackTo(loaded);
+        Assert.Equal(0, arena.InternedTerms);
+        Assert.Equal(first, Fill(arena, first.Count));
+    }
+
+    [Fact]
+    public void Full_scratch_transfer_fails_before_changing_the_main_table()
+    {
+        var arena = new ExprArena(
+            new LevelArena(), blockShift: 8, expectedNodes: 0, resourceBudget: null, maxInternSlots: SmallMax);
+        arena.BeginBulkLoad();
+        arena.BVar(0);
+        arena.EndBulkLoad();
+        ExprArena.ArenaMark loaded = arena.Mark();
+        for (uint i = 0; i < SmallMax - 1; ++i) arena.BVar(i);
+        Assert.Throws<ArenaCapacityException>(() => arena.Mark());
+        Assert.Equal(0, arena.InternedTerms);
+        Assert.Equal(new ExprId(1), arena.BVar(0));
+        arena.RollbackTo(loaded);
+        Assert.Equal(new ExprId(1), arena.BVar(1));
+    }
+#endif
+
     // ---- the reader's projection ------------------------------------------
 
     [Theory]

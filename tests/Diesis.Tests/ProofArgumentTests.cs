@@ -194,6 +194,95 @@ public abstract class ProofArgumentTestsBase(ValueKernelClassGuard guard) : Dual
         Assert.Equal(0UL, f.Tc.ProofArgumentMask(f.Pi(f.V(3), f.D)));
     }
 
+    /// <summary>
+    /// <c>name.{u v} : (α : Sort u) → (β : Sort v) → D → Sort result</c>, unfolding to
+    /// <c>α</c> when a value is asked for.
+    /// </summary>
+    private static Func<LevelId, LevelId, ExprId> Wrapper(
+        Fixture f, string name, Func<LevelId, LevelId, LevelId> result, bool unfolds = false)
+    {
+        NameId u = f.N("u"), v = f.N("v");
+        LevelId pu = f.Levels.Param(u), pv = f.Levels.Param(v);
+        ExprId su = f.Arena.Sort(pu), sv = f.Arena.Sort(pv);
+        f.Tc.AddDeclaration(
+            unfolds ? ConstantKind.Definition : ConstantKind.Axiom, f.N(name), [u, v],
+            f.Pi(su, f.Pi(sv, f.Pi(f.D, f.Arena.Sort(result(pu, pv))))),
+            unfolds ? f.Lam(su, f.Lam(sv, f.Lam(f.D, f.V(2)))) : null);
+        return (x, y) => f.Arena.Const(f.N(name), new[] { x, y });
+    }
+
+    [Fact]
+    public void A_wrapper_is_marked_only_at_levels_that_make_it_a_proposition()
+    {
+        var f = NewFixture();
+        LevelId zero = LevelArena.Zero, one = f.Levels.Literal(1), w = f.Levels.Param(f.N("w"));
+        ExprId pa = f.App(f.P, f.A);
+
+        // (h : wrap P-or-D _ a) → D. Only the first level decides the result.
+        var wrap = Wrapper(f, "wrap", (u, _) => u);
+        ulong Mask(ExprId head, ExprId x, ExprId y) => f.Tc.ProofArgumentMask(f.Pi(f.App(head, x, y, f.A), f.D));
+        Assert.Equal(1UL, Mask(wrap(zero, zero), pa, pa));
+        Assert.Equal(1UL, Mask(wrap(zero, one), pa, f.D));
+        Assert.Equal(0UL, Mask(wrap(one, zero), f.D, pa));
+        Assert.Equal(0UL, Mask(wrap(one, one), f.D, f.D));
+        // A level that might be zero is not zero.
+        Assert.Equal(0UL, Mask(wrap(w, zero), f.D, pa));
+
+        // An impredicative maximum follows its second level.
+        var follows = Wrapper(f, "follows", (u, v) => f.Levels.IMax(u, v));
+        Assert.Equal(1UL, Mask(follows(one, zero), f.D, pa));
+        Assert.Equal(0UL, Mask(follows(zero, one), pa, f.D));
+
+        // An ordinary maximum and a successor are left to conversion.
+        var larger = Wrapper(f, "larger", (u, v) => f.Levels.Max(u, v));
+        Assert.Equal(0UL, Mask(larger(zero, one), pa, f.D));
+        var above = Wrapper(f, "above", (u, _) => f.Levels.Succ(u));
+        Assert.Equal(0UL, Mask(above(zero, zero), pa, pa));
+
+        // Under its own binders, partially applied, and with the wrong number of levels.
+        Assert.Equal(1UL, f.Tc.ProofArgumentMask(
+            f.Pi(f.Pi(f.D, f.App(wrap(zero, zero), pa, pa, f.V(0))), f.D)));
+        Assert.Equal(0UL, f.Tc.ProofArgumentMask(f.Pi(f.App(wrap(zero, zero), pa, pa), f.D)));
+        ExprId short1 = f.Arena.Const(f.N("wrap"), new[] { zero });
+        Assert.Equal(0UL, Mask(short1, pa, pa));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Wrapped_proofs_are_left_out_and_wrapped_data_is_compared(bool definition)
+    {
+        var f = NewFixture();
+        LevelId zero = LevelArena.Zero, one = f.Levels.Literal(1);
+        var wrap = Wrapper(f, "wrap", (u, _) => u, unfolds: true);
+
+        // (x : D) → wrap.{0} (P x) → D → D and (x : D) → wrap.{1} D → D → D, as axioms or
+        // as definitions that hand their arguments on.
+        ExprId Make(string name, ExprId middle)
+        {
+            ExprId type = f.Pi(f.D, f.Pi(middle, f.Pi(f.D, f.D)));
+            ExprId mk = f.Ax(name, type);
+            if (!definition) return mk;
+            f.Tc.AddDeclaration(ConstantKind.Definition, f.N(name + "d"), [], type,
+                f.Lam(f.D, f.Lam(middle, f.Lam(f.D, f.App(mk, f.V(2), f.V(1), f.V(0))))));
+            return f.C(name + "d");
+        }
+
+        ExprId proof = Make("mkp", f.App(wrap(zero, one), f.App(f.P, f.V(0)), f.D, f.V(0)));
+        ExprId data = Make("mkv", f.App(wrap(one, one), f.D, f.D, f.V(0)));
+
+        Assert.True(f.AcceptedAsEqual(f.App(proof, f.A, f.Pa, f.B), f.App(proof, f.A, f.Qa, f.B)));
+        Assert.Equal(1, f.Tc.ProofArgumentsNotCompared);
+
+        // What the proof is about, and what follows it, still decide.
+        Assert.False(f.AcceptedAsEqual(f.App(proof, f.A, f.Pa, f.B), f.App(proof, f.B, f.Pb, f.B)));
+        Assert.False(f.AcceptedAsEqual(f.App(proof, f.A, f.Pa, f.B), f.App(proof, f.A, f.Qa, f.A)));
+
+        long before = f.Tc.ProofArgumentsNotCompared;
+        Assert.False(f.AcceptedAsEqual(f.App(data, f.A, f.A, f.B), f.App(data, f.A, f.B, f.B)));
+        Assert.Equal(before, f.Tc.ProofArgumentsNotCompared);
+    }
+
     // ---- what is and is not compared --------------------------------------
 
     [Theory]

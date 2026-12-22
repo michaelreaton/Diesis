@@ -137,7 +137,7 @@ internal sealed partial class ValueChecker
             if (index >= _binderDomains.Length)
                 Array.Resize(ref _binderDomains, checked(_binderDomains.Length * 2));
             _binderDomains[index] = domain;
-            depth = (uint)_binderDomains.AsSpan(_binderBase, (int)depth).Count(domain);
+            depth = depth == 0 ? 0u : (uint)_binderDomains.AsSpan(_binderBase, (int)depth).Count(domain);
         }
         return _store.GetOrCreateCanonicalLocal(depth, domain);
     }
@@ -270,27 +270,64 @@ internal sealed partial class ValueChecker
         private EarlyAbandoned() : base("Early argument comparison abandoned.") { }
     }
 
+#if DIESIS_V5
+    // Set for a checker of short sessions, which starts with small tables.
+    private readonly bool _compact;
+#endif
+
     public ValueChecker(
         TypeChecker owner,
         Env env,
         ExprArena arena,
         LevelArena levels,
         ValueStore? reuseStore = null,
-        int maxValues = 0)
+        int maxValues = 0,
+        bool compact = false)
     {
         _owner = owner;
         _env = env;
         _a = arena;
         _lv = levels;
-        int initCap = !owner.IsFork && (maxValues == 0 || maxValues >= 65_536) ? 65_536 : 2_048;
+        int initCap = !compact && !owner.IsFork && (maxValues == 0 || maxValues >= 65_536) ? 65_536 : 2_048;
         _store = reuseStore ?? new ValueStore(initialCapacity: initCap, maxValues: maxValues);
         _maxValues = maxValues;
+#if DIESIS_V5
+        _compact = compact;
+#endif
         _levelStep = Burn;
     }
+
+    /// <summary>
+    /// Forgets the scratch stores. Reached only between declarations, so nothing refers into one.
+    /// </summary>
+    private void DropScratchStores()
+    {
+#if DIESIS_V5
+        while (_scratchPool.TryPop(out ValueStore? store)) store.Abandon();
+#else
+        _scratchPool.Clear();
+#endif
+    }
+
+#if DIESIS_V5
+    /// <summary>
+    /// Gives back the memory of a checker that is not used again. Its owner drops it at once.
+    /// </summary>
+    internal void Abandon()
+    {
+        _sessionDirty = true;
+        DropScratchStores();
+        AbandonPrograms();
+        _store.Abandon();
+    }
+#endif
 
     internal ValueStore DetachStore()
     {
         _sessionDirty = true;
+#if DIESIS_V5
+        AbandonPrograms();
+#endif
         return _store;
     }
 
@@ -343,7 +380,11 @@ internal sealed partial class ValueChecker
 
     internal void TrimIfOversized()
     {
-        _scratchPool.Clear();
+#if DIESIS_V5
+        _store.ReleaseRetired();
+        _retired.Release();
+#endif
+        DropScratchStores();
         if (_sessionDirty || _store.ExceedsRetention(SessionValueBudget))
         {
             ResetSessionStore();
@@ -419,7 +460,7 @@ internal sealed partial class ValueChecker
 #endif
 #endif
         _store.ResetSession(SessionValueBudget);
-        _scratchPool.Clear();
+        DropScratchStores();
         ClearDirectLocalMaps();
         if (_copyValMemo.Count > 0)
         {
@@ -661,7 +702,7 @@ internal sealed partial class ValueChecker
             _currentLevelParams = [];
             _currentUParamSetId = 0;
             if (_scratchPool.Count > 0)
-                _scratchPool.Clear();
+                DropScratchStores();
 
             bool overBudget = _store.ValueCount >= SessionValueBudget
                 || _store.EvalOpenExactCount >= SessionValueBudget
@@ -777,7 +818,7 @@ internal sealed partial class ValueChecker
             _currentLevelParams = [];
             _currentUParamSetId = 0;
             if (_scratchPool.Count > 0)
-                _scratchPool.Clear();
+                DropScratchStores();
 
             bool overBudget = _store.ValueCount >= SessionValueBudget
                 || _store.EvalOpenExactCount >= SessionValueBudget
@@ -834,6 +875,8 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
         ClaimStack();
         SyncShapeLoaded();
+        _store.ReleaseRetired();
+        _retired.Release();
 #endif
         long withdrawals = _env.Withdrawals;
         if (withdrawals != _lastWithdrawals)
@@ -1468,8 +1511,14 @@ internal sealed partial class ValueChecker
     /// guaranteed NOT to inhabit a proposition (Prop), so proof irrelevance can be skipped
     /// without calling <c>TypeOf</c>.
     /// </summary>
+#if DIESIS_V5
+    private bool StaticallyNotProof(uint valId, out ConstantInfo? info)
+    {
+        info = null;
+#else
     private bool StaticallyNotProof(uint valId)
     {
+#endif
         ref readonly ValNode n = ref _store.Nodes[valId];
         switch (n.Kind)
         {
@@ -1485,14 +1534,22 @@ internal sealed partial class ValueChecker
                 return TypeValIsStaticallyNotProp(n.B);
 
             case ValKind.NeuConst:
+#if DIESIS_V5
+                info = FindConstant(new NameId((int)n.A));
+                return info is not null && VisibleNotProof(info, 0);
+#else
                 return ConstStaticallyNotProof(new NameId((int)n.A), 0);
+#endif
 
             case ValKind.NeuApp:
             {
                 ref readonly ValNode hn = ref _store.Nodes[n.A];
                 if (hn.Kind == ValKind.NeuConst)
 #if DIESIS_V5
-                    return ConstAppStaticallyNotProof(new NameId((int)hn.A), in n);
+                {
+                    info = FindConstant(new NameId((int)hn.A));
+                    return info is not null && ConstAppStaticallyNotProofWithInfo(info, in n);
+                }
                 if (hn.Kind == ValKind.NeuLocal && hn.B != ValueStore.DummyVal)
                     return TypeValIsStaticallyNotProp(hn.B);
 #else
@@ -1547,8 +1604,18 @@ internal sealed partial class ValueChecker
                     ref readonly ValNode hn = ref _store.Nodes[n.A];
                     if (hn.Kind == ValKind.NeuConst)
                         return InductiveFamilyIsType(new NameId((int)hn.A), (int)n.C);
+#if DIESIS_V5
+                    if (hn.Kind == ValKind.NeuLocal && hn.B != ValueStore.DummyVal)
+                        return EndsInPositiveSort(hn.B, n.C);
+#endif
                     return false;
                 }
+
+#if DIESIS_V5
+                // A bound type such as `M : Type u`. Its own type says which universe it is in.
+                case ValKind.NeuLocal when n.B != ValueStore.DummyVal:
+                    return EndsInPositiveSort(n.B, 0);
+#endif
 
                 default:
                     return false;
@@ -1557,6 +1624,40 @@ internal sealed partial class ValueChecker
     }
 
 #if DIESIS_V5
+    /// <summary>
+    /// Whether <paramref name="type"/> is visibly <paramref name="binders"/> binders followed
+    /// by a sort that is positive at every assignment of its parameters. Applying a value of
+    /// that type to as many arguments gives a type whose inhabitants are never proofs.
+    /// </summary>
+    private bool EndsInPositiveSort(uint type, uint binders)
+    {
+        ref ValNode nodes = ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_store.Nodes);
+        while (true)
+        {
+            ref readonly ValNode n = ref Unsafe.Add(ref nodes, (nuint)type);
+            if (n.Kind == ValKind.Sort)
+                return binders == 0 && _lv.IsAlwaysPositive(new LevelId((int)n.A));
+            if (binders == 0) return false;
+            if (n.Kind == ValKind.ForallConst)
+            {
+                type = n.B;
+                binders--;
+                continue;
+            }
+
+            if (n.Kind != ValKind.Forall) return false;
+            // Positivity survives the pending universe substitution, so the syntax decides.
+            ExprId body = new ExprId(n.A);
+            while (--binders != 0)
+            {
+                if (_a.Kind(body) != ExprKind.ForallE) return false;
+                body = _a.BindingBody(body);
+            }
+
+            return _a.Kind(body) == ExprKind.Sort && _lv.IsAlwaysPositive(_a.SortLevel(body));
+        }
+    }
+
     private bool ExprIsTypeInductive(ExprId cur)
     {
         int retArgs = 0;
@@ -1567,13 +1668,6 @@ internal sealed partial class ValueChecker
             retArgs++;
         }
         return _a.Kind(retHead) == ExprKind.Const && InductiveFamilyIsType(_a.ConstName(retHead), retArgs);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool ConstAppStaticallyNotProof(NameId name, in ValNode app)
-    {
-        ConstantInfo? c = FindConstant(name);
-        return c is not null && ConstAppStaticallyNotProofWithInfo(c, in app);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1619,15 +1713,16 @@ internal sealed partial class ValueChecker
 #endif
 
     /// <summary>
-    /// Returns true only when <paramref name="name"/> is a non-unfoldable <c>Inductive</c>
-    /// constant whose declared type after <paramref name="argCount"/> arguments is
-    /// a sort whose level is strictly positive under every substitution.
+    /// Returns true only when <paramref name="name"/> is a constant whose declared type after
+    /// exactly <paramref name="argCount"/> arguments is a sort whose level is strictly positive
+    /// under every substitution. Unfolding the constant keeps the type of the application, so
+    /// V5 accepts every kind of constant. Earlier profiles only accept an <c>Inductive</c>.
     /// </summary>
     private bool InductiveFamilyIsType(NameId name, int argCount)
     {
         ConstantInfo? indInfo = FindConstant(name);
-        if (indInfo is null || indInfo.Kind != ConstantKind.Inductive) return false;
 #if DIESIS_V5
+        if (indInfo is null) return false;
         // The visible declaration fixes both the telescope and the result sort.
         // A non-positive result must always fall back to the proof check.
         ref FamilySlot slot = ref _familySlots[name.Value & (_familySlots.Length - 1)];
@@ -1651,6 +1746,7 @@ internal sealed partial class ValueChecker
         }
         return _a.Kind(cur) == ExprKind.Sort && _lv.IsAlwaysPositive(_a.SortLevel(cur)) ? binders : -1;
 #else
+        if (indInfo is null || indInfo.Kind != ConstantKind.Inductive) return false;
         ExprId cur = indInfo.Type;
         int binders = 0;
         while (_a.Kind(cur) == ExprKind.ForallE)
@@ -1708,8 +1804,8 @@ internal sealed partial class ValueChecker
         }
 
         // Case 2: Any constant (constructor, definition, projection, axiom) whose declared return
-        // type is a fully-applied Inductive family whose own type ends in a non-zero `Sort`.
-        // Because an Inductive never unfolds, the return type can never reduce to Prop, and for
+        // type is a fully-applied constant whose own type ends in a sort that is never zero.
+        // Unfolding preserves the sort of the return type, so it is never a proposition, and for
         // any partial application (n <= binders) IMax(..., Succ _) is still strictly positive.
         if (ExprIsTypeInductive(cur))
         {

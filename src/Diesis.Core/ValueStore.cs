@@ -377,23 +377,48 @@ internal sealed partial class ValueStore
     }
 
     private ValueSlot[] _valSlots;
+#if !DIESIS_V5
     private int _valTableCount;
+#endif
 #if DIESIS_V5
-    // All five value constructors insert at most one key per value id.
-    // Grow at the first count reaching 50%. At the final table size
-    // the node ceiling keeps the table at most half full.
+    // All five value constructors insert at most one key per value id, and
+    // id zero has none. The id count therefore bounds the table count.
+    // Grow when it reaches 50%. At the final table size the node ceiling
+    // keeps the table at most half full.
     private int _growValuesAt;
 
+    // The first id a fixed-arity application cannot take without growing
+    // the nodes or the table. Both setters below keep it current.
+    private int _appLimit;
+
     private void SetValueThreshold()
-        => _growValuesAt = _valSlots.Length == MaxTableSlots
+    {
+        _growValuesAt = _valSlots.Length == MaxTableSlots
             ? int.MaxValue : _valSlots.Length / 2;
+        _appLimit = Math.Min(_nodesLimit, _growValuesAt);
+    }
+
+    private void SetNodesLimit()
+    {
+        _nodesLimit = Math.Min(_maxValues, Nodes.Length);
+        _appLimit = Math.Min(_nodesLimit, _growValuesAt);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void PublishValue(ref ValueSlot slot, uint hash, uint id)
     {
         slot.Hash = hash;
         slot.Id = id;
-        if (++_valTableCount >= _growValuesAt) GrowValTable();
+        if (ValueCount >= _growValuesAt) GrowValTable();
+    }
+
+    // Make room for one application before its slot is chosen again. The
+    // caller holds no slot, node or spine reference across this call.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ReserveApplication(int arity)
+    {
+        EnsureValAndSpine(ValueCount, arity);
+        while (ValueCount >= _growValuesAt) GrowValTable();
     }
 
     private struct Key1EpochSlot
@@ -710,7 +735,7 @@ internal sealed partial class ValueStore
 #if DIESIS_V5
         bool largeMain = s == 0 && cap >= 65_536;
         Nodes = new ValNode[cap];
-        _nodesLimit = Math.Min(_maxValues, Nodes.Length);
+        SetNodesLimit();
         SpinePool = new uint[cap * 2];
         Envs = new EnvNode[cap];
         EnvPool = new uint[largeMain ? cap * 4 : cap * 2];
@@ -846,8 +871,12 @@ internal sealed partial class ValueStore
             ClearAllDeclTables();
         }
 
+#if DIESIS_V5
+        if (ValueCount > 1) Array.Clear(_valSlots);
+#else
         if (_valTableCount != 0) Array.Clear(_valSlots);
         _valTableCount = 0;
+#endif
 #if DIESIS_V5
         if (_hasSmallNat)
         {
@@ -876,8 +905,10 @@ internal sealed partial class ValueStore
 #if DIESIS_V5
             releasedBytes += (long)Nodes.Length * System.Runtime.InteropServices.Marshal.SizeOf<ValNode>()
                 + (long)_valSlots.Length * 8;
+            _retired.Add(Nodes);
+            _retired.Add(_valSlots);
             Nodes = new ValNode[2_048];
-            _nodesLimit = Math.Min(_maxValues, Nodes.Length);
+            SetNodesLimit();
 #else
             releasedBytes += (long)Nodes.Length * System.Runtime.InteropServices.Marshal.SizeOf<ValNode>()
                 + (long)Memos.Length * System.Runtime.InteropServices.Marshal.SizeOf<ValMemo>()
@@ -902,14 +933,32 @@ internal sealed partial class ValueStore
             _constPolySlots = new Key2ValSlot[1024];
         }
 #endif
-        if (SpinePool.Length > trimCap * 2) { releasedBytes += (long)SpinePool.Length * 4; SpinePool = new uint[4_096]; }
+        if (SpinePool.Length > trimCap * 2)
+        {
+            releasedBytes += (long)SpinePool.Length * 4;
+#if DIESIS_V5
+            _retired.Add(SpinePool);
+#endif
+            SpinePool = new uint[4_096];
+        }
         if (Envs.Length > trimCap)
         {
             releasedBytes += (long)Envs.Length * 16 + (long)_envFrameSlots.Length * 8;
+#if DIESIS_V5
+            _retired.Add(Envs);
+            _retired.Add(_envFrameSlots);
+#endif
             Envs = new EnvNode[2_048];
             _envFrameSlots = new Slot[2_048];
         }
-        if (EnvPool.Length > trimCap * 2) { releasedBytes += (long)EnvPool.Length * 4; EnvPool = new uint[4_096]; }
+        if (EnvPool.Length > trimCap * 2)
+        {
+            releasedBytes += (long)EnvPool.Length * 4;
+#if DIESIS_V5
+            _retired.Add(EnvPool);
+#endif
+            EnvPool = new uint[4_096];
+        }
         if (LevelPool.Length > Math.Max(16_384, trimCap)) { releasedBytes += (long)LevelPool.Length * 4; LevelPool = new LevelId[2_048]; }
         if (LevelListStart.Length > Math.Max(8_192, trimCap / 2))
         {
@@ -937,6 +986,7 @@ internal sealed partial class ValueStore
         if (_pushSlots.Length > tableTrim)
         {
             releasedBytes += (long)_pushSlots.Length * 16;
+            _retired.Add(_pushSlots);
             _pushSlots = new Key2ValSlot[2048];
             SetPushThreshold();
         }
@@ -950,6 +1000,10 @@ internal sealed partial class ValueStore
         if (Graph.Length > tableTrim)
         {
             releasedBytes += (long)Graph.Length * 36;
+#if DIESIS_V5
+            _retired.Add(Graph);
+            _retired.Add(_graphIndex);
+#endif
             Graph = new Closure[2048];
             _graphIndex = new int[4096];
         }
@@ -994,6 +1048,9 @@ internal sealed partial class ValueStore
             ClearAllDeclTables();
         }
 
+#if DIESIS_V5
+        if (ValueCount > 1) Array.Clear(_valSlots);
+#endif
         ValueCount = 0;
         SpinePoolCount = 0;
         EnvCount = 0;
@@ -1004,8 +1061,10 @@ internal sealed partial class ValueStore
         RefLiterals.Clear();
         _nextLocalId = 0;
 
+#if !DIESIS_V5
         if (_valTableCount != 0) Array.Clear(_valSlots);
         _valTableCount = 0;
+#endif
 #if DIESIS_V5
         if (_hasSmallNat)
         {
@@ -1025,6 +1084,46 @@ internal sealed partial class ValueStore
 
         InitSentinels();
     }
+
+#if DIESIS_V5
+    // Replaced arrays wait here: inside a declaration a span may still read one.
+    private readonly RetiredArrays _retired = new();
+
+    /// <summary>
+    /// Gives back the arrays this store has outgrown. Only between declarations, when no span
+    /// or reference into the store is held by anyone.
+    /// </summary>
+    internal void ReleaseRetired() => _retired.Release();
+
+    /// <summary>
+    /// Gives back the memory of a store that is not used again, now that nothing refers to it.
+    /// </summary>
+    internal void Abandon()
+    {
+        _retired.Release();
+        LargePages.Discard(Nodes);
+        LargePages.Discard(SpinePool);
+        LargePages.Discard(Envs);
+        LargePages.Discard(EnvPool);
+        LargePages.Discard(_valSlots);
+        LargePages.Discard(_envFrameSlots);
+        LargePages.Discard(_evalConstSlots);
+        LargePages.Discard(_lvlSubstSlots);
+        LargePages.Discard(_lvlListSubstSlots);
+        LargePages.Discard(_constValSlots);
+        LargePages.Discard(_constTypeSlots);
+        LargePages.Discard(_subFastSlots);
+        LargePages.Discard(_checkedExprSlots);
+        LargePages.Discard(_conversions);
+#if DIESIS_GRAPH
+        LargePages.Discard(Graph);
+        LargePages.Discard(_graphIndex);
+        LargePages.Discard(_pushSlots);
+        LargePages.Discard(_exactClosures);
+        LargePages.Discard(_recentClosure);
+#endif
+    }
+#endif
 
     public void NextDeclaration()
     {
@@ -1835,6 +1934,8 @@ internal sealed partial class ValueStore
     }
 
     // The caller has already established that the head is flat.
+    // A miss passes the empty slot to the allocator. Node and spine growth
+    // leave the slot table intact until PublishValue writes the new entry.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal uint InternApp1(uint headValId, uint arg0, bool headClosed = false)
     {
@@ -1860,50 +1961,27 @@ internal sealed partial class ValueStore
 #endif
 #if DIESIS_V5
         ValueSlot[] slots = _valSlots;
-        uint slot = hash & ((uint)slots.Length - 1);
-        ref ValueSlot first = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
-        if (first.Hash == hash && first.Id != 0)
-        {
-            ref readonly ValNode n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Nodes), (nuint)first.Id);
-            if (n.Kind == ValKind.NeuApp && n.A == headValId && n.C == 1u
-                && Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(SpinePool), (nuint)n.B) == arg0)
-                return first.Id;
-        }
-        return InternApp1Slow(headValId, arg0, headClosed, hash);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint InternApp1Slow(uint headValId, uint arg0, bool headClosed, uint hash)
-    {
-        ValueSlot[] slots = _valSlots;
-        ref ValueSlot slotsRef = ref MemoryMarshal.GetArrayDataReference(slots);
-        ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
-        uint[] pool = SpinePool;
-        ref uint poolRef = ref MemoryMarshal.GetArrayDataReference(pool);
         uint mask = (uint)slots.Length - 1;
         uint slot = hash & mask;
         while (true)
         {
-            ref ValueSlot s = ref Unsafe.Add(ref slotsRef, (nuint)slot);
-            uint sid = s.Id;
-            if (sid == 0) break;
-            if (s.Hash == hash)
+            ref ValueSlot entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
+            if (entry.Id == 0) break;
+            if (entry.Hash == hash)
             {
-                ref readonly ValNode n = ref Unsafe.Add(ref nodesRef, (nuint)sid);
+                ref readonly ValNode n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Nodes), (nuint)entry.Id);
                 if (n.Kind == ValKind.NeuApp && n.A == headValId && n.C == 1u
-                    && Unsafe.Add(ref poolRef, (nuint)n.B) == arg0)
-                    return sid;
+                    && Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(SpinePool), (nuint)n.B) == arg0)
+                    return entry.Id;
             }
             slot = (slot + 1) & mask;
         }
         int id = ValueCount;
         int start = SpinePoolCount;
-        if (id >= _nodesLimit || pool.Length - start < 1)
-        {
-            EnsureValAndSpine(id, 1);
-            nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
-            poolRef = ref MemoryMarshal.GetArrayDataReference(SpinePool);
-        }
+        if (id >= _appLimit || SpinePool.Length - start < 1)
+            return GrowApp1(headValId, arg0, headClosed);
+        ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
+        ref uint poolRef = ref MemoryMarshal.GetArrayDataReference(SpinePool);
         ValueCount = id + 1;
         SpinePoolCount = start + 1;
         uint open = ((headClosed ? 0u : Unsafe.Add(ref nodesRef, (nuint)headValId).Meta)
@@ -1916,8 +1994,18 @@ internal sealed partial class ValueStore
             B = (uint)start,
             C = 1u,
         };
-        PublishValue(ref Unsafe.Add(ref slotsRef, (nuint)slot), hash, (uint)id);
+        ref ValueSlot added = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
+        added.Hash = hash;
+        added.Id = (uint)id;
         return (uint)id;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint GrowApp1(uint headValId, uint arg0, bool headClosed)
+    {
+        ReserveApplication(1);
+        return InternApp1(headValId, arg0, headClosed);
+    }
 #else
         uint mask = (uint)_valSlots.Length - 1;
         uint slot = hash & mask;
@@ -1957,8 +2045,8 @@ internal sealed partial class ValueStore
 
             slot = (slot + 1) & mask;
         }
-#endif
     }
+#endif
 
     public uint MkApp2(uint headValId, uint arg0, uint arg1)
     {
@@ -1976,56 +2064,30 @@ internal sealed partial class ValueStore
         key.Add(arg1);
         uint hash = key.Finish();
         ValueSlot[] slots = _valSlots;
-        uint slot = hash & ((uint)slots.Length - 1);
-        ref ValueSlot first = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
-        if (first.Hash == hash && first.Id != 0)
-        {
-            ref readonly ValNode n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Nodes), (nuint)first.Id);
-            if (n.Kind == ValKind.NeuApp && n.A == headValId && n.C == 2u)
-            {
-                ref uint p = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(SpinePool), (nuint)n.B);
-                if (p == arg0 && Unsafe.Add(ref p, 1) == arg1)
-                    return first.Id;
-            }
-        }
-        return InternApp2Slow(headValId, arg0, arg1, headClosed, hash);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint InternApp2Slow(uint headValId, uint arg0, uint arg1, bool headClosed, uint hash)
-    {
-        ValueSlot[] slots = _valSlots;
-        ref ValueSlot slotsRef = ref MemoryMarshal.GetArrayDataReference(slots);
-        ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
-        uint[] pool = SpinePool;
-        ref uint poolRef = ref MemoryMarshal.GetArrayDataReference(pool);
         uint mask = (uint)slots.Length - 1;
         uint slot = hash & mask;
         while (true)
         {
-            ref ValueSlot s = ref Unsafe.Add(ref slotsRef, (nuint)slot);
-            uint sid = s.Id;
-            if (sid == 0) break;
-            if (s.Hash == hash)
+            ref ValueSlot entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
+            if (entry.Id == 0) break;
+            if (entry.Hash == hash)
             {
-                ref readonly ValNode n = ref Unsafe.Add(ref nodesRef, (nuint)sid);
+                ref readonly ValNode n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Nodes), (nuint)entry.Id);
                 if (n.Kind == ValKind.NeuApp && n.A == headValId && n.C == 2u)
                 {
-                    ref uint p = ref Unsafe.Add(ref poolRef, (nuint)n.B);
+                    ref uint p = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(SpinePool), (nuint)n.B);
                     if (p == arg0 && Unsafe.Add(ref p, 1) == arg1)
-                        return sid;
+                        return entry.Id;
                 }
             }
             slot = (slot + 1) & mask;
         }
         int id = ValueCount;
         int start = SpinePoolCount;
-        if (id >= _nodesLimit || pool.Length - start < 2)
-        {
-            EnsureValAndSpine(id, 2);
-            nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
-            poolRef = ref MemoryMarshal.GetArrayDataReference(SpinePool);
-        }
+        if (id >= _appLimit || SpinePool.Length - start < 2)
+            return GrowApp2(headValId, arg0, arg1, headClosed);
+        ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
+        ref uint poolRef = ref MemoryMarshal.GetArrayDataReference(SpinePool);
         ValueCount = id + 1;
         SpinePoolCount = start + 2;
         uint open = ((headClosed ? 0u : Unsafe.Add(ref nodesRef, (nuint)headValId).Meta)
@@ -2041,8 +2103,18 @@ internal sealed partial class ValueStore
             B = (uint)start,
             C = 2u,
         };
-        PublishValue(ref Unsafe.Add(ref slotsRef, (nuint)slot), hash, (uint)id);
+        ref ValueSlot added = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
+        added.Hash = hash;
+        added.Id = (uint)id;
         return (uint)id;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint GrowApp2(uint headValId, uint arg0, uint arg1, bool headClosed)
+    {
+        ReserveApplication(2);
+        return InternApp2(headValId, arg0, arg1, headClosed);
+    }
 #else
         if (Nodes[headValId].Kind == ValKind.NeuApp)
         {
@@ -2101,8 +2173,8 @@ internal sealed partial class ValueStore
 
             slot = (slot + 1) & mask;
         }
-#endif
     }
+#endif
 
     public uint MkApp(uint headValId, ReadOnlySpan<uint> args)
     {
@@ -2146,56 +2218,30 @@ internal sealed partial class ValueStore
         key.Add(arg2);
         uint hash = key.Finish();
         ValueSlot[] slots = _valSlots;
-        uint slot = hash & ((uint)slots.Length - 1);
-        ref ValueSlot first = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
-        if (first.Hash == hash && first.Id != 0)
-        {
-            ref readonly ValNode n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Nodes), (nuint)first.Id);
-            if (n.Kind == ValKind.NeuApp && n.A == headValId && n.C == 3u)
-            {
-                ref uint p = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(SpinePool), (nuint)n.B);
-                if (p == arg0 && Unsafe.Add(ref p, 1) == arg1 && Unsafe.Add(ref p, 2) == arg2)
-                    return first.Id;
-            }
-        }
-        return InternApp3Slow(headValId, arg0, arg1, arg2, headClosed, hash);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint InternApp3Slow(uint headValId, uint arg0, uint arg1, uint arg2, bool headClosed, uint hash)
-    {
-        ValueSlot[] slots = _valSlots;
-        ref ValueSlot slotsRef = ref MemoryMarshal.GetArrayDataReference(slots);
-        ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
-        uint[] pool = SpinePool;
-        ref uint poolRef = ref MemoryMarshal.GetArrayDataReference(pool);
         uint mask = (uint)slots.Length - 1;
         uint slot = hash & mask;
         while (true)
         {
-            ref ValueSlot s = ref Unsafe.Add(ref slotsRef, (nuint)slot);
-            uint sid = s.Id;
-            if (sid == 0) break;
-            if (s.Hash == hash)
+            ref ValueSlot entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
+            if (entry.Id == 0) break;
+            if (entry.Hash == hash)
             {
-                ref readonly ValNode n = ref Unsafe.Add(ref nodesRef, (nuint)sid);
+                ref readonly ValNode n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Nodes), (nuint)entry.Id);
                 if (n.Kind == ValKind.NeuApp && n.A == headValId && n.C == 3u)
                 {
-                    ref uint p = ref Unsafe.Add(ref poolRef, (nuint)n.B);
+                    ref uint p = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(SpinePool), (nuint)n.B);
                     if (p == arg0 && Unsafe.Add(ref p, 1) == arg1 && Unsafe.Add(ref p, 2) == arg2)
-                        return sid;
+                        return entry.Id;
                 }
             }
             slot = (slot + 1) & mask;
         }
         int id = ValueCount;
         int start = SpinePoolCount;
-        if (id >= _nodesLimit || pool.Length - start < 3)
-        {
-            EnsureValAndSpine(id, 3);
-            nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
-            poolRef = ref MemoryMarshal.GetArrayDataReference(SpinePool);
-        }
+        if (id >= _appLimit || SpinePool.Length - start < 3)
+            return GrowApp3(headValId, arg0, arg1, arg2, headClosed);
+        ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
+        ref uint poolRef = ref MemoryMarshal.GetArrayDataReference(SpinePool);
         ValueCount = id + 1;
         SpinePoolCount = start + 3;
         uint open = ((headClosed ? 0u : Unsafe.Add(ref nodesRef, (nuint)headValId).Meta)
@@ -2213,8 +2259,17 @@ internal sealed partial class ValueStore
             B = (uint)start,
             C = 3u,
         };
-        PublishValue(ref Unsafe.Add(ref slotsRef, (nuint)slot), hash, (uint)id);
+        ref ValueSlot added = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
+        added.Hash = hash;
+        added.Id = (uint)id;
         return (uint)id;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint GrowApp3(uint headValId, uint arg0, uint arg1, uint arg2, bool headClosed)
+    {
+        ReserveApplication(3);
+        return InternApp3(headValId, arg0, arg1, arg2, headClosed);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2227,58 +2282,31 @@ internal sealed partial class ValueStore
         key.Add(arg3);
         uint hash = key.Finish();
         ValueSlot[] slots = _valSlots;
-        uint slot = hash & ((uint)slots.Length - 1);
-        ref ValueSlot first = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
-        if (first.Hash == hash && first.Id != 0)
-        {
-            ref readonly ValNode n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Nodes), (nuint)first.Id);
-            if (n.Kind == ValKind.NeuApp && n.A == headValId && n.C == 4u)
-            {
-                ref uint p = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(SpinePool), (nuint)n.B);
-                if (p == arg0 && Unsafe.Add(ref p, 1) == arg1
-                    && Unsafe.Add(ref p, 2) == arg2 && Unsafe.Add(ref p, 3) == arg3)
-                    return first.Id;
-            }
-        }
-        return InternApp4Slow(headValId, arg0, arg1, arg2, arg3, headClosed, hash);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint InternApp4Slow(uint headValId, uint arg0, uint arg1, uint arg2, uint arg3, bool headClosed, uint hash)
-    {
-        ValueSlot[] slots = _valSlots;
-        ref ValueSlot slotsRef = ref MemoryMarshal.GetArrayDataReference(slots);
-        ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
-        uint[] pool = SpinePool;
-        ref uint poolRef = ref MemoryMarshal.GetArrayDataReference(pool);
         uint mask = (uint)slots.Length - 1;
         uint slot = hash & mask;
         while (true)
         {
-            ref ValueSlot s = ref Unsafe.Add(ref slotsRef, (nuint)slot);
-            uint sid = s.Id;
-            if (sid == 0) break;
-            if (s.Hash == hash)
+            ref ValueSlot entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
+            if (entry.Id == 0) break;
+            if (entry.Hash == hash)
             {
-                ref readonly ValNode n = ref Unsafe.Add(ref nodesRef, (nuint)sid);
+                ref readonly ValNode n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Nodes), (nuint)entry.Id);
                 if (n.Kind == ValKind.NeuApp && n.A == headValId && n.C == 4u)
                 {
-                    ref uint p = ref Unsafe.Add(ref poolRef, (nuint)n.B);
+                    ref uint p = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(SpinePool), (nuint)n.B);
                     if (p == arg0 && Unsafe.Add(ref p, 1) == arg1
                         && Unsafe.Add(ref p, 2) == arg2 && Unsafe.Add(ref p, 3) == arg3)
-                        return sid;
+                        return entry.Id;
                 }
             }
             slot = (slot + 1) & mask;
         }
         int id = ValueCount;
         int start = SpinePoolCount;
-        if (id >= _nodesLimit || pool.Length - start < 4)
-        {
-            EnsureValAndSpine(id, 4);
-            nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
-            poolRef = ref MemoryMarshal.GetArrayDataReference(SpinePool);
-        }
+        if (id >= _appLimit || SpinePool.Length - start < 4)
+            return GrowApp4(headValId, arg0, arg1, arg2, arg3, headClosed);
+        ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
+        ref uint poolRef = ref MemoryMarshal.GetArrayDataReference(SpinePool);
         ValueCount = id + 1;
         SpinePoolCount = start + 4;
         uint open = ((headClosed ? 0u : Unsafe.Add(ref nodesRef, (nuint)headValId).Meta)
@@ -2298,8 +2326,17 @@ internal sealed partial class ValueStore
             B = (uint)start,
             C = 4u,
         };
-        PublishValue(ref Unsafe.Add(ref slotsRef, (nuint)slot), hash, (uint)id);
+        ref ValueSlot added = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
+        added.Hash = hash;
+        added.Id = (uint)id;
         return (uint)id;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint GrowApp4(uint headValId, uint arg0, uint arg1, uint arg2, uint arg3, bool headClosed)
+    {
+        ReserveApplication(4);
+        return InternApp4(headValId, arg0, arg1, arg2, arg3, headClosed);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2313,60 +2350,32 @@ internal sealed partial class ValueStore
         key.Add(arg4);
         uint hash = key.Finish();
         ValueSlot[] slots = _valSlots;
-        uint slot = hash & ((uint)slots.Length - 1);
-        ref ValueSlot first = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
-        if (first.Hash == hash && first.Id != 0)
-        {
-            ref readonly ValNode n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Nodes), (nuint)first.Id);
-            if (n.Kind == ValKind.NeuApp && n.A == headValId && n.C == 5u)
-            {
-                ref uint p = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(SpinePool), (nuint)n.B);
-                if (p == arg0 && Unsafe.Add(ref p, 1) == arg1
-                    && Unsafe.Add(ref p, 2) == arg2 && Unsafe.Add(ref p, 3) == arg3
-                    && Unsafe.Add(ref p, 4) == arg4)
-                    return first.Id;
-            }
-        }
-        return InternApp5Slow(headValId, arg0, arg1, arg2, arg3, arg4, headClosed, hash);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint InternApp5Slow(uint headValId, uint arg0, uint arg1, uint arg2, uint arg3, uint arg4, bool headClosed, uint hash)
-    {
-        ValueSlot[] slots = _valSlots;
-        ref ValueSlot slotsRef = ref MemoryMarshal.GetArrayDataReference(slots);
-        ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
-        uint[] pool = SpinePool;
-        ref uint poolRef = ref MemoryMarshal.GetArrayDataReference(pool);
         uint mask = (uint)slots.Length - 1;
         uint slot = hash & mask;
         while (true)
         {
-            ref ValueSlot s = ref Unsafe.Add(ref slotsRef, (nuint)slot);
-            uint sid = s.Id;
-            if (sid == 0) break;
-            if (s.Hash == hash)
+            ref ValueSlot entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
+            if (entry.Id == 0) break;
+            if (entry.Hash == hash)
             {
-                ref readonly ValNode n = ref Unsafe.Add(ref nodesRef, (nuint)sid);
+                ref readonly ValNode n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Nodes), (nuint)entry.Id);
                 if (n.Kind == ValKind.NeuApp && n.A == headValId && n.C == 5u)
                 {
-                    ref uint p = ref Unsafe.Add(ref poolRef, (nuint)n.B);
+                    ref uint p = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(SpinePool), (nuint)n.B);
                     if (p == arg0 && Unsafe.Add(ref p, 1) == arg1
                         && Unsafe.Add(ref p, 2) == arg2 && Unsafe.Add(ref p, 3) == arg3
                         && Unsafe.Add(ref p, 4) == arg4)
-                        return sid;
+                        return entry.Id;
                 }
             }
             slot = (slot + 1) & mask;
         }
         int id = ValueCount;
         int start = SpinePoolCount;
-        if (id >= _nodesLimit || pool.Length - start < 5)
-        {
-            EnsureValAndSpine(id, 5);
-            nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
-            poolRef = ref MemoryMarshal.GetArrayDataReference(SpinePool);
-        }
+        if (id >= _appLimit || SpinePool.Length - start < 5)
+            return GrowApp5(headValId, arg0, arg1, arg2, arg3, arg4, headClosed);
+        ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
+        ref uint poolRef = ref MemoryMarshal.GetArrayDataReference(SpinePool);
         ValueCount = id + 1;
         SpinePoolCount = start + 5;
         uint open = ((headClosed ? 0u : Unsafe.Add(ref nodesRef, (nuint)headValId).Meta)
@@ -2388,8 +2397,17 @@ internal sealed partial class ValueStore
             B = (uint)start,
             C = 5u,
         };
-        PublishValue(ref Unsafe.Add(ref slotsRef, (nuint)slot), hash, (uint)id);
+        ref ValueSlot added = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
+        added.Hash = hash;
+        added.Id = (uint)id;
         return (uint)id;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint GrowApp5(uint headValId, uint arg0, uint arg1, uint arg2, uint arg3, uint arg4, bool headClosed)
+    {
+        ReserveApplication(5);
+        return InternApp5(headValId, arg0, arg1, arg2, arg3, arg4, headClosed);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2404,60 +2422,32 @@ internal sealed partial class ValueStore
         key.Add(arg5);
         uint hash = key.Finish();
         ValueSlot[] slots = _valSlots;
-        uint slot = hash & ((uint)slots.Length - 1);
-        ref ValueSlot first = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
-        if (first.Hash == hash && first.Id != 0)
-        {
-            ref readonly ValNode n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Nodes), (nuint)first.Id);
-            if (n.Kind == ValKind.NeuApp && n.A == headValId && n.C == 6u)
-            {
-                ref uint p = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(SpinePool), (nuint)n.B);
-                if (p == arg0 && Unsafe.Add(ref p, 1) == arg1
-                    && Unsafe.Add(ref p, 2) == arg2 && Unsafe.Add(ref p, 3) == arg3
-                    && Unsafe.Add(ref p, 4) == arg4 && Unsafe.Add(ref p, 5) == arg5)
-                    return first.Id;
-            }
-        }
-        return InternApp6Slow(headValId, arg0, arg1, arg2, arg3, arg4, arg5, headClosed, hash);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint InternApp6Slow(uint headValId, uint arg0, uint arg1, uint arg2, uint arg3, uint arg4, uint arg5, bool headClosed, uint hash)
-    {
-        ValueSlot[] slots = _valSlots;
-        ref ValueSlot slotsRef = ref MemoryMarshal.GetArrayDataReference(slots);
-        ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
-        uint[] pool = SpinePool;
-        ref uint poolRef = ref MemoryMarshal.GetArrayDataReference(pool);
         uint mask = (uint)slots.Length - 1;
         uint slot = hash & mask;
         while (true)
         {
-            ref ValueSlot s = ref Unsafe.Add(ref slotsRef, (nuint)slot);
-            uint sid = s.Id;
-            if (sid == 0) break;
-            if (s.Hash == hash)
+            ref ValueSlot entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
+            if (entry.Id == 0) break;
+            if (entry.Hash == hash)
             {
-                ref readonly ValNode n = ref Unsafe.Add(ref nodesRef, (nuint)sid);
+                ref readonly ValNode n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Nodes), (nuint)entry.Id);
                 if (n.Kind == ValKind.NeuApp && n.A == headValId && n.C == 6u)
                 {
-                    ref uint p = ref Unsafe.Add(ref poolRef, (nuint)n.B);
+                    ref uint p = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(SpinePool), (nuint)n.B);
                     if (p == arg0 && Unsafe.Add(ref p, 1) == arg1
                         && Unsafe.Add(ref p, 2) == arg2 && Unsafe.Add(ref p, 3) == arg3
                         && Unsafe.Add(ref p, 4) == arg4 && Unsafe.Add(ref p, 5) == arg5)
-                        return sid;
+                        return entry.Id;
                 }
             }
             slot = (slot + 1) & mask;
         }
         int id = ValueCount;
         int start = SpinePoolCount;
-        if (id >= _nodesLimit || pool.Length - start < 6)
-        {
-            EnsureValAndSpine(id, 6);
-            nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
-            poolRef = ref MemoryMarshal.GetArrayDataReference(SpinePool);
-        }
+        if (id >= _appLimit || SpinePool.Length - start < 6)
+            return GrowApp6(headValId, arg0, arg1, arg2, arg3, arg4, arg5, headClosed);
+        ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
+        ref uint poolRef = ref MemoryMarshal.GetArrayDataReference(SpinePool);
         ValueCount = id + 1;
         SpinePoolCount = start + 6;
         uint open = ((headClosed ? 0u : Unsafe.Add(ref nodesRef, (nuint)headValId).Meta)
@@ -2481,8 +2471,17 @@ internal sealed partial class ValueStore
             B = (uint)start,
             C = 6u,
         };
-        PublishValue(ref Unsafe.Add(ref slotsRef, (nuint)slot), hash, (uint)id);
+        ref ValueSlot added = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
+        added.Hash = hash;
+        added.Id = (uint)id;
         return (uint)id;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint GrowApp6(uint headValId, uint arg0, uint arg1, uint arg2, uint arg3, uint arg4, uint arg5, bool headClosed)
+    {
+        ReserveApplication(6);
+        return InternApp6(headValId, arg0, arg1, arg2, arg3, arg4, arg5, headClosed);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2498,62 +2497,33 @@ internal sealed partial class ValueStore
         key.Add(arg6);
         uint hash = key.Finish();
         ValueSlot[] slots = _valSlots;
-        uint slot = hash & ((uint)slots.Length - 1);
-        ref ValueSlot first = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
-        if (first.Hash == hash && first.Id != 0)
-        {
-            ref readonly ValNode n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Nodes), (nuint)first.Id);
-            if (n.Kind == ValKind.NeuApp && n.A == headValId && n.C == 7u)
-            {
-                ref uint p = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(SpinePool), (nuint)n.B);
-                if (p == arg0 && Unsafe.Add(ref p, 1) == arg1
-                    && Unsafe.Add(ref p, 2) == arg2 && Unsafe.Add(ref p, 3) == arg3
-                    && Unsafe.Add(ref p, 4) == arg4 && Unsafe.Add(ref p, 5) == arg5
-                    && Unsafe.Add(ref p, 6) == arg6)
-                    return first.Id;
-            }
-        }
-        return InternApp7Slow(headValId, arg0, arg1, arg2, arg3, arg4, arg5, arg6, headClosed, hash);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint InternApp7Slow(uint headValId, uint arg0, uint arg1, uint arg2, uint arg3, uint arg4, uint arg5, uint arg6, bool headClosed, uint hash)
-    {
-        ValueSlot[] slots = _valSlots;
-        ref ValueSlot slotsRef = ref MemoryMarshal.GetArrayDataReference(slots);
-        ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
-        uint[] pool = SpinePool;
-        ref uint poolRef = ref MemoryMarshal.GetArrayDataReference(pool);
         uint mask = (uint)slots.Length - 1;
         uint slot = hash & mask;
         while (true)
         {
-            ref ValueSlot s = ref Unsafe.Add(ref slotsRef, (nuint)slot);
-            uint sid = s.Id;
-            if (sid == 0) break;
-            if (s.Hash == hash)
+            ref ValueSlot entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
+            if (entry.Id == 0) break;
+            if (entry.Hash == hash)
             {
-                ref readonly ValNode n = ref Unsafe.Add(ref nodesRef, (nuint)sid);
+                ref readonly ValNode n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Nodes), (nuint)entry.Id);
                 if (n.Kind == ValKind.NeuApp && n.A == headValId && n.C == 7u)
                 {
-                    ref uint p = ref Unsafe.Add(ref poolRef, (nuint)n.B);
+                    ref uint p = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(SpinePool), (nuint)n.B);
                     if (p == arg0 && Unsafe.Add(ref p, 1) == arg1
                         && Unsafe.Add(ref p, 2) == arg2 && Unsafe.Add(ref p, 3) == arg3
                         && Unsafe.Add(ref p, 4) == arg4 && Unsafe.Add(ref p, 5) == arg5
                         && Unsafe.Add(ref p, 6) == arg6)
-                        return sid;
+                        return entry.Id;
                 }
             }
             slot = (slot + 1) & mask;
         }
         int id = ValueCount;
         int start = SpinePoolCount;
-        if (id >= _nodesLimit || pool.Length - start < 7)
-        {
-            EnsureValAndSpine(id, 7);
-            nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
-            poolRef = ref MemoryMarshal.GetArrayDataReference(SpinePool);
-        }
+        if (id >= _appLimit || SpinePool.Length - start < 7)
+            return GrowApp7(headValId, arg0, arg1, arg2, arg3, arg4, arg5, arg6, headClosed);
+        ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
+        ref uint poolRef = ref MemoryMarshal.GetArrayDataReference(SpinePool);
         ValueCount = id + 1;
         SpinePoolCount = start + 7;
         uint open = ((headClosed ? 0u : Unsafe.Add(ref nodesRef, (nuint)headValId).Meta)
@@ -2579,8 +2549,17 @@ internal sealed partial class ValueStore
             B = (uint)start,
             C = 7u,
         };
-        PublishValue(ref Unsafe.Add(ref slotsRef, (nuint)slot), hash, (uint)id);
+        ref ValueSlot added = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
+        added.Hash = hash;
+        added.Id = (uint)id;
         return (uint)id;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint GrowApp7(uint headValId, uint arg0, uint arg1, uint arg2, uint arg3, uint arg4, uint arg5, uint arg6, bool headClosed)
+    {
+        ReserveApplication(7);
+        return InternApp7(headValId, arg0, arg1, arg2, arg3, arg4, arg5, arg6, headClosed);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2597,62 +2576,33 @@ internal sealed partial class ValueStore
         key.Add(arg7);
         uint hash = key.Finish();
         ValueSlot[] slots = _valSlots;
-        uint slot = hash & ((uint)slots.Length - 1);
-        ref ValueSlot first = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
-        if (first.Hash == hash && first.Id != 0)
-        {
-            ref readonly ValNode n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Nodes), (nuint)first.Id);
-            if (n.Kind == ValKind.NeuApp && n.A == headValId && n.C == 8u)
-            {
-                ref uint p = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(SpinePool), (nuint)n.B);
-                if (p == arg0 && Unsafe.Add(ref p, 1) == arg1
-                    && Unsafe.Add(ref p, 2) == arg2 && Unsafe.Add(ref p, 3) == arg3
-                    && Unsafe.Add(ref p, 4) == arg4 && Unsafe.Add(ref p, 5) == arg5
-                    && Unsafe.Add(ref p, 6) == arg6 && Unsafe.Add(ref p, 7) == arg7)
-                    return first.Id;
-            }
-        }
-        return InternApp8Slow(headValId, arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7, headClosed, hash);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint InternApp8Slow(uint headValId, uint arg0, uint arg1, uint arg2, uint arg3, uint arg4, uint arg5, uint arg6, uint arg7, bool headClosed, uint hash)
-    {
-        ValueSlot[] slots = _valSlots;
-        ref ValueSlot slotsRef = ref MemoryMarshal.GetArrayDataReference(slots);
-        ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
-        uint[] pool = SpinePool;
-        ref uint poolRef = ref MemoryMarshal.GetArrayDataReference(pool);
         uint mask = (uint)slots.Length - 1;
         uint slot = hash & mask;
         while (true)
         {
-            ref ValueSlot s = ref Unsafe.Add(ref slotsRef, (nuint)slot);
-            uint sid = s.Id;
-            if (sid == 0) break;
-            if (s.Hash == hash)
+            ref ValueSlot entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
+            if (entry.Id == 0) break;
+            if (entry.Hash == hash)
             {
-                ref readonly ValNode n = ref Unsafe.Add(ref nodesRef, (nuint)sid);
+                ref readonly ValNode n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Nodes), (nuint)entry.Id);
                 if (n.Kind == ValKind.NeuApp && n.A == headValId && n.C == 8u)
                 {
-                    ref uint p = ref Unsafe.Add(ref poolRef, (nuint)n.B);
+                    ref uint p = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(SpinePool), (nuint)n.B);
                     if (p == arg0 && Unsafe.Add(ref p, 1) == arg1
                         && Unsafe.Add(ref p, 2) == arg2 && Unsafe.Add(ref p, 3) == arg3
                         && Unsafe.Add(ref p, 4) == arg4 && Unsafe.Add(ref p, 5) == arg5
                         && Unsafe.Add(ref p, 6) == arg6 && Unsafe.Add(ref p, 7) == arg7)
-                        return sid;
+                        return entry.Id;
                 }
             }
             slot = (slot + 1) & mask;
         }
         int id = ValueCount;
         int start = SpinePoolCount;
-        if (id >= _nodesLimit || pool.Length - start < 8)
-        {
-            EnsureValAndSpine(id, 8);
-            nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
-            poolRef = ref MemoryMarshal.GetArrayDataReference(SpinePool);
-        }
+        if (id >= _appLimit || SpinePool.Length - start < 8)
+            return GrowApp8(headValId, arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7, headClosed);
+        ref ValNode nodesRef = ref MemoryMarshal.GetArrayDataReference(Nodes);
+        ref uint poolRef = ref MemoryMarshal.GetArrayDataReference(SpinePool);
         ValueCount = id + 1;
         SpinePoolCount = start + 8;
         uint open = ((headClosed ? 0u : Unsafe.Add(ref nodesRef, (nuint)headValId).Meta)
@@ -2680,8 +2630,17 @@ internal sealed partial class ValueStore
             B = (uint)start,
             C = 8u,
         };
-        PublishValue(ref Unsafe.Add(ref slotsRef, (nuint)slot), hash, (uint)id);
+        ref ValueSlot added = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(slots), (nuint)slot);
+        added.Hash = hash;
+        added.Id = (uint)id;
         return (uint)id;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint GrowApp8(uint headValId, uint arg0, uint arg1, uint arg2, uint arg3, uint arg4, uint arg5, uint arg6, uint arg7, bool headClosed)
+    {
+        ReserveApplication(8);
+        return InternApp8(headValId, arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7, headClosed);
     }
 
     // This head is EvalConst's result and cannot have a spine to flatten.
@@ -3183,8 +3142,9 @@ internal sealed partial class ValueStore
     {
         if (id >= _maxValues) throw StoreFull("nodes", _maxValues);
         int next = Math.Min(_maxValues, NextPoolCapacity(Nodes.Length, id + 1));
+        _retired.Add(Nodes);
         Nodes = GrownPrefix(Nodes, next, id);
-        _nodesLimit = Math.Min(_maxValues, Nodes.Length);
+        SetNodesLimit();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -3199,6 +3159,7 @@ internal sealed partial class ValueStore
     private void GrowSpine(long required)
     {
         if (required > Array.MaxLength) throw StoreFull("spine pool", Array.MaxLength);
+        _retired.Add(SpinePool);
         SpinePool = GrownPrefix(SpinePool, NextPoolCapacity(SpinePool.Length, (int)required), SpinePoolCount);
     }
 
@@ -3215,6 +3176,10 @@ internal sealed partial class ValueStore
     {
         T[] next = GC.AllocateUninitializedArray<T>(length);
         Array.Copy(old, next, used);
+
+        // The heap may hand out memory that was in use before. Nothing has written the tail
+        // yet, so whatever still backs it goes back until the pool grows into it.
+        LargePages.DiscardRange(next, used, length - used);
         return next;
     }
 #endif
@@ -3251,7 +3216,9 @@ internal sealed partial class ValueStore
     {
 #if DIESIS_V5
         int oldLen = _valSlots.Length;
-        int newLen = oldLen < 524_288 ? oldLen * 4 : oldLen * 2;
+        // Skip an intermediate rehash while growing into a long session.
+        // Keep small scratch tables on the original growth schedule.
+        int newLen = oldLen < 65_536 ? oldLen * 4 : oldLen < 524_288 ? oldLen * 8 : oldLen * 2;
         if (newLen > MaxTableSlots || newLen <= 0) newLen = MaxTableSlots;
 #else
         int newLen = _valSlots.Length * 2;
@@ -3279,6 +3246,9 @@ internal sealed partial class ValueStore
             while (next[j].Id != 0) j = (j + 1) & mask;
             next[j] = old[i];
         }
+#endif
+#if DIESIS_V5
+        _retired.Add(old);
 #endif
         _valSlots = next;
 #if DIESIS_V5
@@ -3404,6 +3374,9 @@ internal sealed partial class ValueStore
             while (next[j].Epoch == epoch) j = (j + 1) & mask;
             next[j] = old[i];
         }
+#if DIESIS_V5
+        _retired.Add(old);
+#endif
         _canonLocalSlots = next;
     }
 
@@ -4085,6 +4058,38 @@ internal sealed partial class ValueStore
     internal int FlatBaseLen => _flatBaseLen;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    // Writes bindings count-1 down to zero, the order of reversed registers.
+    // False leaves a sparse or shorter environment to the ordinary lookup.
+    internal bool TryReadBindings(uint envId, ref uint target, int count)
+    {
+        ref uint pool = ref MemoryMarshal.GetArrayDataReference(EnvPool);
+        int start, length, pushed = 0;
+        if (envId != _flatEnvId)
+        {
+            ref readonly EnvNode node = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Envs), (nuint)envId);
+            if (node.IsFrame)
+            {
+                if (node.IsSparse) return false;
+                start = (int)node.A;
+                length = (int)node.B;
+                goto Frame;
+            }
+            SyncFlatEnv(envId);
+        }
+        pushed = Math.Min(count, _flatPushLen);
+        ref uint source = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), _flatTop - pushed + 1);
+        ref uint last = ref Unsafe.Add(ref target, count - pushed);
+        for (int i = 0; i < pushed; i++) Unsafe.Add(ref last, i) = Unsafe.Add(ref source, i);
+        start = _flatBaseStart;
+        length = _flatBaseLen;
+    Frame:
+        int rest = count - pushed;
+        if (rest > length) return false;
+        ref uint frame = ref Unsafe.Add(ref pool, start);
+        for (int i = 0; i < rest; i++) Unsafe.Add(ref target, rest - 1 - i) = Unsafe.Add(ref frame, i);
+        return true;
+    }
+
     internal void SyncFlatEnv(uint envId)
     {
         if (envId == _altEnvId && envId != 0)
@@ -5180,6 +5185,7 @@ internal sealed partial class ValueStore
     {
         if (id >= Array.MaxLength)
             throw StoreFull("environments", Array.MaxLength);
+        _retired.Add(Envs);
         Envs = GrownPrefix(Envs, NextPoolCapacity(Envs.Length, id + 1), id);
     }
 
@@ -5188,6 +5194,7 @@ internal sealed partial class ValueStore
     {
         if (required > Array.MaxLength)
             throw StoreFull("environment pool", Array.MaxLength);
+        _retired.Add(EnvPool);
         EnvPool = GrownPrefix(EnvPool, NextPoolCapacity(EnvPool.Length, (int)required), start);
     }
 #endif
@@ -5226,6 +5233,9 @@ internal sealed partial class ValueStore
             while (next[j].Epoch == epoch) j = (j + 1) & mask;
             next[j] = old[i];
         }
+#if DIESIS_V5
+        _retired.Add(old);
+#endif
         _envFrameSlots = next;
     }
 
@@ -5627,28 +5637,32 @@ internal sealed partial class ValueStore
     }
 
 #if DIESIS_V5
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal int FirstDiffCongruent(in ValNode left, in ValNode right)
+        => FirstDiffCongruent(in left, in right, out _);
+
+    internal readonly record struct SpineMiss(uint Left, uint Right, ulong Pair, int Slot, Conversion Prior);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int FirstDiffCongruent(in ValNode left, in ValNode right, out SpineMiss miss)
     {
         int count = (int)left.C;
-        if (count == 0) return -1;
+        if (count == 0) { miss = default; return -1; }
         ref uint pool = ref MemoryMarshal.GetArrayDataReference(SpinePool);
         ref uint lPtr = ref Unsafe.Add(ref pool, (nint)left.B);
         ref uint rPtr = ref Unsafe.Add(ref pool, (nint)right.B);
-        ref ConversionEntry convBase = ref MemoryMarshal.GetArrayDataReference(_conversions);
-        int convMask = DefEqPosMask;
-        uint epoch = _epoch;
         for (int i = 0; i < count; i++)
         {
             uint a = Unsafe.Add(ref lPtr, (nuint)(uint)i);
             uint b = Unsafe.Add(ref rPtr, (nuint)(uint)i);
-            if (a != b)
-            {
-                ulong pair = ConversionKey(a, b);
-                ref readonly ConversionEntry entry = ref Unsafe.Add(ref convBase, (int)(BucketHash(pair) & convMask));
-                if (entry.Pair != pair || entry.Result != Conversion.Equal || entry.Stamp != epoch)
-                    return i;
-            }
+            if (a == b) continue;
+            ulong pair = ConversionKey(a, b);
+            Conversion prior = LookupConversion(pair, out int slot);
+            if (prior == Conversion.Equal) continue;
+            miss = new SpineMiss(a, b, pair, slot, prior);
+            return i;
         }
+        miss = default;
         return -1;
     }
 

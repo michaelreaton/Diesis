@@ -674,8 +674,9 @@ public sealed partial class TypeChecker
             case ExprKind.Const:
             {
                 ConstantInfo? c = FindConstant(_a.ConstName(head));
-                return c is not null && _a.ConstLevels(head).Length == c.LevelParams.Length
-                       && EndsInPropAfter(c.Type, argCount);
+                ReadOnlySpan<LevelId> levels = _a.ConstLevels(head);
+                return c is not null && levels.Length == c.LevelParams.Length
+                       && EndsInPropAfter(c.Type, argCount, c.LevelParams, levels);
             }
 
             case ExprKind.BVar:
@@ -698,7 +699,7 @@ public sealed partial class TypeChecker
                 }
 
                 for (long i = 0; i < position; i++) binders = _a.BindingBody(binders);
-                return EndsInPropAfter(_a.BindingDomain(binders), argCount);
+                return EndsInPropAfter(_a.BindingDomain(binders), argCount, default, default);
             }
 
             default:
@@ -708,9 +709,15 @@ public sealed partial class TypeChecker
 
     /// <summary>
     /// Whether a type as written is exactly <paramref name="binders"/> binders and then
-    /// <c>Sort 0</c>.
+    /// <c>Sort 0</c>, once <paramref name="parameters"/> stand for <paramref name="levels"/>.
     /// </summary>
-    private bool EndsInPropAfter(ExprId type, int binders)
+    /// <remarks>
+    /// The levels matter for wrappers such as <c>autoParam.{u} (α : Sort u) … : Sort u</c>.
+    /// Applied at universe zero they are propositions, and structure fields use them
+    /// for most of their laws.
+    /// </remarks>
+    private bool EndsInPropAfter(
+        ExprId type, int binders, ReadOnlySpan<NameId> parameters, ReadOnlySpan<LevelId> levels)
     {
         for (int i = 0; i < binders; i++)
         {
@@ -718,7 +725,17 @@ public sealed partial class TypeChecker
             type = _a.BindingBody(type);
         }
 
-        return _a.Kind(type) == ExprKind.Sort && _lv.IsZero(_a.SortLevel(type));
+        if (_a.Kind(type) != ExprKind.Sort) return false;
+        LevelId level = _a.SortLevel(type);
+        // imax u v is zero exactly when v is. Everything not decided here is left unmarked.
+        while (_lv.Kind(level) == LevelKind.IMax) level = _lv.ChildB(level);
+        if (_lv.Kind(level) == LevelKind.Param)
+        {
+            int at = parameters.IndexOf(_lv.ParamName(level));
+            return at >= 0 && _lv.IsZero(levels[at]);
+        }
+
+        return _lv.IsZero(level);
     }
 
     // ---- numerals --------------------------------------------------------

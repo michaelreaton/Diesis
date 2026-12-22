@@ -16,6 +16,48 @@ namespace Diesis.Tests;
 public sealed class ValueCheckerTests
 {
 #if DIESIS_V5
+    [Theory]
+    [InlineData(2u)]
+    [InlineData(31u)]
+    [InlineData(65u)]
+    public void Lambda_body_comparison_tracks_the_fresh_binder_and_shifted_captures(uint distance)
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("Q"), [], f.Prop, null);
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("F"), [],
+            f.Arrow(f.Prop, f.Arrow(f.Prop, f.Arrow(f.Prop, f.Prop))), null);
+        ExprId p = f.C("P"), q = f.C("Q");
+
+        ExprId Closure(uint index, ExprId far, ExprId near, bool applied, bool wide = false)
+        {
+            ExprId body = a.BVar(index);
+            if (applied)
+                body = a.App(a.App(a.App(f.C("F"), a.BVar(0)), a.BVar(wide ? distance : 1)), body);
+            ExprId value = a.Lam(f.N("x"), f.Prop, body);
+            value = a.Let(f.N("near"), f.Prop, near, value);
+            for (uint i = 1; i < distance - 1; i++)
+                value = a.Let(f.N("unused"), f.Prop, q, value);
+            return a.Let(f.N("far"), f.Prop, far, value);
+        }
+
+        ExprId wideLeft = Closure(1, p, p, true, wide: true);
+        Assert.True(f.Tc.IsDefEq(wideLeft, Closure(distance, p, q, true, wide: true)));
+        Assert.False(f.Tc.IsDefEq(Closure(1, q, p, true, wide: true),
+            Closure(distance, p, q, true, wide: true)));
+
+        foreach (bool applied in new[] { false, true })
+        {
+            ExprId left = Closure(1, q, p, applied);
+            Assert.True(f.Tc.IsDefEq(left, Closure(distance, p, p, applied)));
+            Assert.False(f.Tc.IsDefEq(left, Closure(distance, q, p, applied)));
+            Assert.False(f.Tc.IsDefEq(left, Closure(0, p, p, applied)));
+            if (applied)
+                Assert.False(f.Tc.IsDefEq(left, Closure(distance, p, q, applied)));
+        }
+    }
+
     [Fact]
     public void FlatEnv_deep_push_multi_pop_alternation_and_dense_frame_tail_stay_exact()
     {
@@ -724,10 +766,12 @@ public sealed class ValueCheckerTests
             if (reverse)
             {
                 // Seven visits check make X Y and fill its registers.
-                // The result costs one root, two head visits, one visit
+                // A compiled result costs one visit for its root and one
+                // for the nested F y x. Past the plan's width limit, the
+                // interpreter charges the root, two head visits, one visit
                 // per operand and four more for the first nested F.
-                // Subsequent occurrences of F y x share that evaluation.
-                Assert.Equal(14L + count, vc.TraverseStepsThisDeclaration);
+                long expectedVisits = count <= 32 ? 9L : 14L + count;
+                Assert.Equal(expectedVisits, vc.TraverseStepsThisDeclaration);
             }
 
             // Correct readback alone would miss a bad incremental hash.
@@ -3134,6 +3178,135 @@ public sealed class ValueCheckerTests
         Assert.Throws<TypeCheckException>(() =>
             f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("wrong"), [], expected, a.App(second, p)));
         f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("ok"), [], a.App(right, p), a.App(second, p));
+    }
+
+    [Fact]
+    public void Types_are_classified_by_the_sort_they_are_declared_in()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        LevelId pu = f.Levels.Param(f.N("u"));
+        ExprId sortU = a.Sort(pu);
+        void Define(string name, NameId[] ps, ExprId type, ExprId value)
+            => f.Tc.AddDeclaration(ConstantKind.Definition, f.N(name), ps, type, value);
+
+        f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("P"), [], f.Prop, null);
+        Define("data", [], f.Arrow(f.Type0, f.Type0), a.Lam(f.N("x"), f.Type0, a.BVar(0)));
+        Define("alias", [], f.Prop, f.C("P"));
+        Define("same", [f.N("u")], f.Arrow(sortU, sortU), a.Lam(f.N("x"), sortU, a.BVar(0)));
+
+        var vc = new ValueChecker(f.Tc, f.Env, a, f.Levels);
+        vc.SetVisibilityForTesting(int.MaxValue);
+        var store = vc.StoreForTesting;
+        uint prop = store.MkSort(LevelArena.Zero);
+        uint type0 = store.MkSort(f.Levels.Literal(1));
+        uint anySort = store.MkSort(pu);
+        uint Const(string name) => store.MkConst(f.N(name), ValueStore.EmptyLevelList);
+
+        // A definition in Type stays there when it unfolds. Partly applied, or in Prop, or in
+        // a universe that may be Prop, it says nothing.
+        uint data = Const("data");
+        Assert.True(vc.TypeValIsStaticallyNotProp(store.MkApp1(data, type0)));
+        Assert.False(vc.TypeValIsStaticallyNotProp(data));
+        Assert.False(vc.TypeValIsStaticallyNotProp(Const("alias")));
+        uint levels = store.InternLevelList([pu]);
+        Assert.False(vc.TypeValIsStaticallyNotProp(store.MkApp1(store.MkConst(f.N("same"), levels), type0)));
+
+        // Bound types and bound families of types.
+        uint Local(uint type) => store.GetOrCreateCanonicalLocal(0, type);
+        Assert.True(vc.TypeValIsStaticallyNotProp(Local(type0)));
+        Assert.False(vc.TypeValIsStaticallyNotProp(Local(prop)));
+        Assert.False(vc.TypeValIsStaticallyNotProp(Local(anySort)));
+        Assert.False(vc.TypeValIsStaticallyNotProp(Local(Const("alias"))));
+
+        uint family = Local(store.MkForallConst(type0, store.MkForallConst(type0, type0)));
+        uint once = store.MkApp1(family, type0);
+        Assert.False(vc.TypeValIsStaticallyNotProp(family));
+        Assert.False(vc.TypeValIsStaticallyNotProp(once));
+        Assert.True(vc.TypeValIsStaticallyNotProp(store.MkApp2(family, type0, type0)));
+        uint predicate = Local(store.MkForallConst(type0, prop));
+        Assert.False(vc.TypeValIsStaticallyNotProp(store.MkApp1(predicate, type0)));
+    }
+
+    [Fact]
+    public void Bound_types_and_wrappers_keep_proof_irrelevance_exact()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        LevelId zero = LevelArena.Zero, one = f.Levels.Literal(1), pu = f.Levels.Param(f.N("u"));
+        ExprId sortU = a.Sort(pu);
+        ExprId App(ExprId head, params ExprId[] xs)
+        {
+            foreach (ExprId x in xs) head = a.App(head, x);
+            return head;
+        }
+
+        // same.{u} (α : Sort u) : Sort u := α
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("same"), [f.N("u")],
+            f.Arrow(sortU, sortU), a.Lam(f.N("x"), sortU, a.BVar(0)));
+        void Ax(string name, ExprId type) => f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], type, null);
+        Ax("P", f.Prop);
+        Ax("T", f.Type0);
+        foreach (string x in new[] { "p", "q" }) Ax(x, App(f.C("same", zero), f.C("P")));
+        foreach (string x in new[] { "s", "t" }) Ax(x, App(f.C("same", one), f.C("T")));
+        Assert.True(f.Tc.IsDefEq(f.C("p"), f.C("q")));
+        Assert.False(f.Tc.IsDefEq(f.C("s"), f.C("t")));
+
+        // ∀ (α : Sort) (x y : α) (r : α → Prop), r x → r y holds by the identity only for a
+        // bound proposition.
+        ExprId Statement(ExprId sort) => a.Forall(f.N("α"), sort, a.Forall(f.N("x"), a.BVar(0),
+            a.Forall(f.N("y"), a.BVar(1), a.Forall(f.N("r"), f.Arrow(a.BVar(2), f.Prop),
+                f.Arrow(App(a.BVar(0), a.BVar(2)), App(a.BVar(1), a.BVar(2)))))));
+        ExprId Proof(ExprId sort) => a.Lam(f.N("α"), sort, a.Lam(f.N("x"), a.BVar(0),
+            a.Lam(f.N("y"), a.BVar(1), a.Lam(f.N("r"), f.Arrow(a.BVar(2), f.Prop),
+                a.Lam(f.N("h"), App(a.BVar(0), a.BVar(2)), a.BVar(0))))));
+        f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("bound_proofs"), [], Statement(f.Prop), Proof(f.Prop));
+        Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(
+            ConstantKind.Theorem, f.N("bound_data"), [], Statement(f.Type0), Proof(f.Type0)));
+        Assert.Throws<TypeCheckException>(() => f.Tc.AddDeclaration(
+            ConstantKind.Theorem, f.N("bound_any"), [f.N("u")], Statement(sortU), Proof(sortU)));
+    }
+
+    [Fact]
+    public void Different_carriers_still_leave_unfolding_to_decide()
+    {
+        var f = new Fixture();
+        ExprArena a = f.Arena;
+        ExprId App(ExprId head, params ExprId[] xs)
+        {
+            foreach (ExprId x in xs) head = a.App(head, x);
+            return head;
+        }
+
+        void Ax(string name, ExprId type) => f.Tc.AddDeclaration(ConstantKind.Axiom, f.N(name), [], type, null);
+        Ax("D", f.Type0);
+        Ax("d", f.C("D"));
+        Ax("e", f.C("D"));
+        ExprId toType = f.Arrow(f.C("D"), f.Type0);
+        foreach (string name in new[] { "F", "G" })
+        {
+            f.Tc.AddInductive(new InductiveDecl(f.N(name), [], toType, 1, 0,
+                [new ConstructorDecl(f.N(name + ".mk"), a.Forall(f.N("x"), f.C("D"),
+                    f.Arrow(f.C("D"), App(f.C(name), a.BVar(1)))))]), f.N(name + ".rec"));
+        }
+
+        // pick (A : Type) (x : A) (r : D) : D := r, and the same kept opaque as an axiom.
+        ExprId pickType = a.Forall(f.N("A"), f.Type0, a.Forall(f.N("x"), a.BVar(0), f.Arrow(f.C("D"), f.C("D"))));
+        f.Tc.AddDeclaration(ConstantKind.Definition, f.N("pick"), [], pickType,
+            a.Lam(f.N("A"), f.Type0, a.Lam(f.N("x"), a.BVar(0), a.Lam(f.N("r"), f.C("D"), a.BVar(0)))));
+        Ax("held", pickType);
+
+        ExprId Call(string head, string family, string at, string field, string result)
+            => App(f.C(head), App(f.C(family), f.C(at)), App(f.C(family + ".mk"), f.C(at), f.C(field)), f.C(result));
+
+        ExprId left = Call("pick", "F", "d", "d", "e");
+        Assert.True(f.Tc.IsDefEq(left, Call("pick", "G", "d", "d", "e")));
+        Assert.False(f.Tc.IsDefEq(left, Call("pick", "G", "d", "d", "d")));
+        // The same family at another index is no clash, and still unfolds.
+        Assert.True(f.Tc.IsDefEq(left, Call("pick", "F", "e", "d", "e")));
+        // With nothing to unfold the carriers decide.
+        Assert.False(f.Tc.IsDefEq(Call("held", "F", "d", "d", "e"), Call("held", "G", "d", "d", "e")));
+        Assert.True(f.Tc.IsDefEq(Call("held", "F", "d", "d", "e"), Call("held", "F", "d", "d", "e")));
     }
 
     [Fact]

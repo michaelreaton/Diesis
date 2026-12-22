@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 namespace Diesis;
 
 /// <summary>
-/// Allocates the arena's large arrays where the kernel can back them with 2 MB pages.
+/// Allocates large arrays and returns unused pages to the operating system.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -19,9 +19,8 @@ namespace Diesis;
 /// this took 9% off the checking time against pinned arrays without the advice.
 /// </para>
 /// <para>
-/// It cannot change an answer. The array is a fresh, zeroed managed array like any other; the
-/// advice tells the kernel how to back the pages and never touches their contents; and the
-/// range advised lies inside the array. Where the advice is unavailable — another operating
+/// Huge page advice preserves the contents of the managed array.
+/// The advised range lies inside the array. Where the advice is unavailable — another operating
 /// system, a C library without <c>madvise</c>, a kernel that refuses it — the arrays are
 /// allocated as usual and nothing else differs.
 /// </para>
@@ -30,6 +29,7 @@ internal static class LargePages
 {
     private const long PageBytes = 2 * 1024 * 1024;
     private const int MadviseHugePage = 14;
+    private const int MadviseDontNeed = 4;
 
     private static bool _unavailable = !OperatingSystem.IsLinux();
 
@@ -77,5 +77,109 @@ internal static class LargePages
         catch (EntryPointNotFoundException) { _unavailable = true; }
 
         return array;
+    }
+
+    /// <summary>
+    /// Returns to the system the memory behind an array nothing will read or write again,
+    /// without waiting for a collection to find the array dead.
+    /// </summary>
+    /// <remarks>
+    /// The contents are unspecified afterwards: on Linux the pages read as zero. The array
+    /// stays an ordinary object, whose header and first partial page are never touched, and it
+    /// is pinned while the pages go, so the collector cannot move another object under the
+    /// range. Whoever calls this must hold the only use of the array, spans and references
+    /// into it included. Where the advice is refused the array waits for a collection.
+    /// </remarks>
+    internal static void Discard<T>(T[] array) where T : unmanaged
+        => DiscardRange(array, 0, array.Length);
+
+    /// <summary>As <see cref="Discard{T}"/>, for the whole pages inside a range of elements.</summary>
+    internal static void DiscardRange<T>(T[] array, int start, int length) where T : unmanaged
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(start);
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan((long)start + length, array.Length, nameof(length));
+        if (!OperatingSystem.IsLinux() || (long)length * Unsafe.SizeOf<T>() < MinDiscardBytes) return;
+
+        using var pin = new PinnedGCHandle<T[]>(array);
+        long page = Environment.SystemPageSize;
+        long first = Marshal.UnsafeAddrOfPinnedArrayElement(array, 0);
+        long from = (first + (long)start * Unsafe.SizeOf<T>() + page - 1) & ~(page - 1);
+        long to = (first + ((long)start + length) * Unsafe.SizeOf<T>()) & ~(page - 1);
+        if (to <= from) return;
+        try
+        {
+            // A refusal leaves the pages to the collector, which is what happened before.
+            _ = Madvise((nint)from, (nuint)(to - from), MadviseDontNeed);
+        }
+        catch (DllNotFoundException) { return; }
+        catch (EntryPointNotFoundException) { return; }
+    }
+
+    /// <summary>
+    /// Copies the first <paramref name="length"/> elements into a distinct target array.
+    /// Releases each chunk of the source after copying it to limit peak memory.
+    /// </summary>
+    /// <remarks>The source range is unspecified afterwards, as <see cref="Discard{T}"/> says.</remarks>
+    internal static void Move<T>(T[] source, T[] target, int targetStart, int length) where T : unmanaged
+    {
+        // Check the entire move before discarding any part of the source.
+        if (ReferenceEquals(source, target))
+            throw new ArgumentException("The destination must be a different array.", nameof(target));
+        ArgumentOutOfRangeException.ThrowIfNegative(targetStart);
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(length, source.Length);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan((long)targetStart + length, target.Length, nameof(length));
+        int step = Math.Max(1, MoveBytes / Unsafe.SizeOf<T>());
+        for (int done = 0; done < length;)
+        {
+            int part = Math.Min(step, length - done);
+            Array.Copy(source, done, target, targetStart + done, part);
+            DiscardRange(source, done, part);
+            done += part;
+        }
+    }
+
+    // Below this the call costs more than the memory is worth.
+    internal const int MinDiscardBytes = 4 * 1024 * 1024;
+    private const int MoveBytes = 32 * 1024 * 1024;
+}
+
+/// <summary>
+/// Large arrays that a growing table has replaced, kept until no caller can still hold a
+/// reference into one, and then given back to the system together.
+/// </summary>
+/// <remarks>
+/// A span or reference taken before a table grew goes on reading the old array, and the value
+/// kernel relies on that inside a declaration. So an array is only noted when it is replaced;
+/// <see cref="Release"/> is for the places between declarations where none is in use.
+/// </remarks>
+internal sealed class RetiredArrays
+{
+    private readonly System.Collections.Generic.List<Retired> _arrays = [];
+
+    internal int Count => _arrays.Count;
+
+    internal void Add<T>(T[] array) where T : unmanaged
+    {
+        if ((long)array.Length * Unsafe.SizeOf<T>() >= LargePages.MinDiscardBytes)
+            _arrays.Add(new Retired<T>(array));
+    }
+
+    internal void Release()
+    {
+        if (_arrays.Count == 0) return;
+        foreach (Retired array in _arrays) array.Discard();
+        _arrays.Clear();
+    }
+
+    private abstract class Retired
+    {
+        internal abstract void Discard();
+    }
+
+    private sealed class Retired<T>(T[] array) : Retired where T : unmanaged
+    {
+        internal override void Discard() => LargePages.Discard(array);
     }
 }

@@ -337,12 +337,12 @@ public abstract class SameDefinitionArgumentsTestsBase(ValueKernelClassGuard gua
     {
         var f = NewFixture();
 
-        // Applications of `first` nested four deep on both sides, equal only after `same` is
+        // Applications of `first` nested eight deep on both sides, equal only after `same` is
         // unfolded at the bottom: comparisons of arguments start inside one another, and with
         // so few steps the outermost is given up while inner ones are running.
         ExprId left = f.App(f.C("same"), f.B);
         ExprId right = f.B;
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < 8; i++)
         {
             left = f.App(f.C("first"), left, f.A);
             right = f.App(f.C("first"), right, f.A);

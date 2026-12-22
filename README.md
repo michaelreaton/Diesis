@@ -45,8 +45,17 @@ include process startup. Wall time measures how long each check took.
 | Init | 29,804,455,756 | 4.97 s | 2.73 s | 1.89 GiB |
 | Mathlib | 324,008,579,481 | 54.00 s | 32.23 s | 6.39 GiB |
 
-The 1.2.1 NuGet tools update the package documentation and keep the
-[1.2.0 checker](https://github.com/michaelreaton/Diesis/tree/41071dcf59e0c18adb3100787b0e6b77a197bb4b).
+### Changes in 1.3.0
+
+The checker reuses verified argument types, cuts repeated evaluation during
+conversion and releases unused memory earlier on Linux. Short checks spend
+less time compiling code at startup. The Arena launcher now selects the
+matching Lean 4.37 kernel for format 3.1 exports such as `con-leche`.
+The selected checker still validates the full header.
+
+1.3.0 is the source release for the Arena. The NuGet update will follow
+the Arena run. The tables above report the published 1.2.0 run. See the
+[release measurements](docs/performance.md#diesis-130) for local comparisons.
 
 ## What it checks
 

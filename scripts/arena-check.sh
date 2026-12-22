@@ -10,7 +10,13 @@ header=
 IFS= read -r -n 4096 header < "$file" || true
 legacy='"format"[[:space:]]*:[[:space:]]*\{[[:space:]]*"version"[[:space:]]*:[[:space:]]*"3\.1\.0"'
 profile=4.38.0-rc1
-if [[ $header == *3.1.0* && $header =~ $legacy ]]; then profile=4.36.0; fi
+if [[ $header == *3.1.0* && $header =~ $legacy ]]; then
+    # Lean 4.36 and 4.37 share format 3.1. Converted 3.2 files can still
+    # name Lean 4.37, so only use this hint inside the 3.1 branch.
+    profile=4.36.0
+    lean437='"lean"[[:space:]]*:[[:space:]]*\{[^{}]*"version"[[:space:]]*:[[:space:]]*"(4\.37\.[01])"'
+    if [[ $header =~ $lean437 ]]; then profile=${BASH_REMATCH[1]}; fi
+fi
 case ${DIESIS_ARENA_LATENCY:-0} in
     1)
         # Explicit latency mode also changes the worker budget.

@@ -253,6 +253,57 @@ public sealed class ReaderRunTests
         }
     }
 
+    [Fact]
+    public void Application_layout_checks_every_byte_even_when_digit_boundaries_are_unchanged()
+    {
+        // Three digits in both children and four in ie put only ie digits
+        // after the closing punctuation within the 22-byte prediction window.
+        var lines = Prelude();
+        for (int i = FirstFree; i < 1000; i++) lines.Add(App(i - 1, 2, i));
+        int start = Bytes(lines).Length;
+        string app = App(987, 123, 1000);
+        lines.Add(app);
+        for (int i = 1001; i <= 1006; i++) lines.Add(App(i - 1, 2, i));
+        byte[] bytes = Bytes(lines);
+        Assert.Null(AssertSame(bytes).Code);
+
+        // Non-digits remain non-digits, so corrupting even a single literal
+        // can select the same layout as the valid input. Check both ends of
+        // the unsigned byte range and the separate leading-zero restriction.
+        for (int i = 0; i < app.Length; i++)
+        {
+            byte original = bytes[start + i];
+            bytes[start + i] = 0;
+            Assert.NotNull(AssertSame(bytes).Code);
+            bytes[start + i] = 255;
+            Assert.NotNull(AssertSame(bytes).Code);
+            if (i is 14 or 23)
+            {
+                bytes[start + i] = (byte)'0';
+                Assert.NotNull(AssertSame(bytes).Code);
+            }
+            bytes[start + i] = original;
+        }
+    }
+
+    [Fact]
+    public void Application_layout_preserves_single_pair_many_and_wide_captures()
+    {
+        var lines = Prelude();
+        for (int i = FirstFree; i < 1000; i++) lines.Add(App(i - 1, 2, i));
+        lines.Add(App(15, 15, 1000));
+        lines.Add(App(16, 16, 1001));
+        lines.Add(App(17, 17, 1002));
+        lines.Add(App(33, 33, 1003));
+        lines.Add(App(1000, 1000, 1004));
+        lines.Add(App(1000, 1001, 1005));
+        lines.Add(App(1002, 1005, 1006));
+        lines.Add(App(1003, 1003, 1007));
+        lines.Add(App(1006, 1007, 1008));
+        for (int i = 1009; i <= 1014; i++) lines.Add(App(i - 1, 0, i));
+        Assert.Null(AssertSame(Bytes(lines)).Code);
+    }
+
     public static IEnumerable<object[]> AppVariants()
     {
         // {0} is the right index for the line.
@@ -686,5 +737,131 @@ public sealed class ReaderRunTests
         byte[] near128Bytes = Bytes(near128);
         foreach (int chunk in new[] { 64, 127, 128, 129, 130, 255, 256, 257 })
             Assert.Null(AssertSame(near128Bytes, chunk).Code);
+    }
+
+    // ---- one table of layouts for each pair of widths in a binder line
+
+    private static readonly string[] BinderTexts = ["default", "implicit", "instImplicit", "strictImplicit"];
+
+    private static string Binder(bool lam, string text, int body, int name, int type, long ie)
+        => lam ? Lam(text, body, name, type, ie) : Forall(text, body, name, type, ie);
+
+    [Fact]
+    public void Binder_lines_with_numbers_of_every_width_read_the_same()
+    {
+        List<string> lines = Prelude(names: 1100);
+        int[] sample = [0, 7, 10, 41, 100, 999, 1000, 1099];
+        int ie = FirstFree;
+        for (; ie < 1100; ie++) lines.Add(App(ie - 1, 2, ie));
+        foreach (string text in BinderTexts)
+            foreach (int body in sample)
+                foreach (int name in sample)
+                    foreach (int type in sample)
+                    {
+                        lines.Add(Binder(lam: false, text, body, name, type, ie++));
+                        lines.Add(Binder(lam: true, text, body, name, type, ie++));
+                    }
+        for (int i = 0; i < 8; i++, ie++) lines.Add(App(ie - 1, 0, ie));
+        Outcome read = AssertSame(Bytes(lines));
+        Assert.Null(read.Code);
+        Assert.Equal(ie, read.File!.Exprs.Count);
+    }
+
+    /// <summary>One to nine digits in each place, where the longer ones name nothing yet, and a zero before each.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_binder_line_with_a_number_too_large_or_with_a_leading_zero_is_refused(bool lam)
+    {
+        List<string> prefix = Prelude();
+        for (int i = FirstFree; i < 60; i++) prefix.Add(Binder(lam, "default", i - 1, 1, 2, i));
+        string[] numbers = ["60", "120000", "1234567", "12345678", "123456789", "4294967299", "02", "00", "00000002", ""];
+        foreach (string number in numbers)
+            for (int place = 0; place < 3; place++)
+            {
+                string Field(int p) => p == place ? (p == 1 && number == "60" ? "121" : number) : "3";
+                string body = "{\"binderInfo\":\"implicit\",\"body\":" + Field(0) + ",\"name\":" + Field(1) + ",\"type\":" + Field(2) + "}";
+                var lines = new List<string>(prefix)
+                {
+                    lam ? "{\"ie\":60,\"lam\":" + body + "}" : "{\"forallE\":" + body + ",\"ie\":60}",
+                };
+                for (int i = 61; i < 70; i++) lines.Add(App(2, 3, i));
+                Assert.NotNull(AssertSame(Bytes(lines)).Code);
+            }
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 1)]
+    [InlineData(false, 2)]
+    [InlineData(false, 3)]
+    [InlineData(true, 0)]
+    [InlineData(true, 1)]
+    [InlineData(true, 2)]
+    [InlineData(true, 3)]
+    public void Every_byte_of_a_binder_line_is_checked_at_the_ends_of_its_range(bool lam, int binder)
+    {
+        List<string> lines = Prelude(names: 12);
+        int start = Bytes(lines).Length;
+        string target = Binder(lam, BinderTexts[binder], 41, 11, 30, FirstFree);
+        lines.Add(target);
+        for (int i = 1; i <= 6; i++) lines.Add(App(2, 3, FirstFree + i));
+        byte[] bytes = Bytes(lines);
+        Assert.Null(AssertSame(bytes).Code);
+        int refused = 0;
+        // The newline after the line is included.
+        for (int i = 0; i <= target.Length; i++)
+        {
+            byte original = bytes[start + i];
+            // Both sides of the digits, the neighbors, single flipped bits and the ends of the range.
+            foreach (int value in new SortedSet<int>
+            {
+                0, '\r', ' ', '/', '0', '1', '9', ':', 'e', '}', 127, 128, 255,
+                (byte)(original - 1), (byte)(original + 1), original ^ 0x40, original ^ 0x80, original ^ 0x20,
+            })
+            {
+                if (value == original) continue;
+                bytes[start + i] = (byte)value;
+                if (AssertSame(bytes).Code is not null) refused++;
+            }
+            bytes[start + i] = original;
+        }
+        Assert.True(refused > 12 * target.Length);
+    }
+
+    [Fact]
+    public void Binder_lines_keep_every_shape_of_support()
+    {
+        List<string> lines = Prelude();
+        int ie = FirstFree;
+        // Pairs and larger sets, on both sides of the inline mask and of the wide bit.
+        foreach ((int one, int two) in new[] { (0, 1), (2, 13), (14, 15), (12, 13), (2, 33), (31, 32), (33, 34), (40, 41), (3, 41) })
+            lines.Add(App(one, two, ie++));
+        for (int i = 0; i < 6; i++, ie++) lines.Add(App(ie - 1, ie - 9, ie));
+        int terms = ie;
+        for (int type = 0; type < terms; type++)
+            for (int body = 0; body < terms; body++, ie++)
+                lines.Add(Binder((type + body) % 2 == 0, BinderTexts[body % 4], body, 1 + body % 120, type, ie));
+        // Again over the results, so a binder's own support is read back.
+        for (int i = 0; i < 2000; i++, ie++)
+            lines.Add(Binder(i % 2 == 0, "default", ie - 1 - i % 7, 1, terms + i, ie));
+        for (int i = 0; i < 8; i++, ie++) lines.Add(App(2, 3, ie));
+        Assert.Null(AssertSame(Bytes(lines)).Code);
+    }
+
+    /// <summary>The end of an arena block inside a run of binders, and at each digit of a decade's end.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(4)]
+    public void A_run_of_binders_over_the_end_of_an_arena_block_reads_the_same(int lead)
+    {
+        List<string> lines = Prelude();
+        int end = 1 << 18;
+        for (int i = FirstFree; i < end - lead; i++) lines.Add(App(i - 1, 2 + i % 40, i));
+        for (int i = end - lead; i < end + 40; i++)
+            lines.Add(Binder(i % 2 == 0, BinderTexts[i % 4], i - 1, 1 + i % 120, i - 2, i));
+        for (int i = end + 40; i < end + 50; i++) lines.Add(App(i - 1, 2, i));
+        Assert.Null(AssertSame(Bytes(lines)).Code);
     }
 }

@@ -283,6 +283,8 @@ internal sealed partial class ValueStore
         int factor = oldLen < 131_072 ? 4 : 2;
         int newGraphLen = Math.Min(MaxTableSlots / 2, oldLen * factor);
         int newIndexLen = newGraphLen * 2;
+        _retired.Add(Graph);
+        _retired.Add(_graphIndex);
         Graph = GrownPrefix(Graph, newGraphLen, _graphCount + 1);
         var next = new int[newIndexLen];
 #else
@@ -487,6 +489,7 @@ internal sealed partial class ValueStore
             while (Unsafe.Add(ref nextBase, (nuint)bucket).Epoch == epoch) bucket = (bucket + 1) & mask;
             Unsafe.Add(ref nextBase, (nuint)bucket) = entry;
         }
+        _retired.Add(old);
         _pushSlots = next;
         SetPushThreshold();
     }
@@ -814,26 +817,23 @@ internal sealed partial class ValueChecker
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint ShapeMemoHash(uint expr)
-    {
-        uint h = expr * 0x9E3779B1u;
-        return h ^ (h >> 16);
-    }
+    private static uint ShapeMemoHash(uint expr) => expr;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private ExprId ShapeOfSlow(ExprId expr, in Node syntax, int depth)
     {
         Node[] loaded = _shapeLoaded;
-        if (expr.Value >= (uint)loaded.Length) return expr;
+        // Every node may represent itself. A short session would not repay
+        // the two tables.
+        if (_compact || expr.Value >= (uint)loaded.Length) return expr;
         if (_shapeMemo.Length == 0)
         {
             _shapeMemo = new ShapeMemo[1 << ShapeBits];
             _shapeTable = new ShapeEntry[1 << ShapeBits];
         }
         uint slot = ShapeMemoHash(expr.Value) & ((1u << ShapeBits) - 1);
-        ref ShapeMemo m = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeMemo), (nint)slot);
-        if (m.Expr == expr.Value && m.Epoch == _shapeEpoch) return new ExprId(m.Rep);
-
+        // Both callers already probed the memo. If it was unallocated,
+        // it has just been initialized with empty slots.
         uint rep;
         if (syntax.Tag == ExprKind.App)
         {
@@ -850,14 +850,21 @@ internal sealed partial class ValueChecker
         return new ExprId(rep);
     }
 
+    [InlineArray(16)]
+    private struct ShapePrefixBuffer
+    {
+        private uint _first;
+    }
+
     // An application's key is that of its function child and argument. Walk
     // the open prefixes of the spine instead of recursing into each of them.
-    // Each prefix gets exactly the representative the recursive definition
-    // gives it, but only the requested node enters the memo.
+    // An open prefix is a subexpression with the same shape rule as a
+    // standalone application. Stop at a known prefix and remember new ones.
     private uint ShapeSpine(ExprId expr, in Node syntax, int depth, Node[] loaded)
     {
         ref Node nodes = ref MemoryMarshal.GetArrayDataReference(loaded);
-        Span<uint> spine = stackalloc uint[16];
+        Unsafe.SkipInit(out ShapePrefixBuffer buffer);
+        Span<uint> spine = buffer;
         int n = 0;
         uint cur = expr.Value;
         while (true)
@@ -866,6 +873,8 @@ internal sealed partial class ValueChecker
             uint fn = Unsafe.Add(ref nodes, (nint)cur).A;
             ref readonly Node fnNode = ref Unsafe.Add(ref nodes, (nint)fn);
             if (fnNode.Tag != ExprKind.App || fnNode.LooseBVars == 0 || n == spine.Length) break;
+            ref readonly ShapeMemo m = ref _shapeMemo[ShapeMemoHash(fn) & ((1u << ShapeBits) - 1)];
+            if (m.Expr == fn && m.Epoch == _shapeEpoch) break;
             cur = fn;
         }
 
@@ -878,6 +887,9 @@ internal sealed partial class ValueChecker
             if (i != n - 1) rel = prevLoose == p.LooseBVars ? 1u : 2u;
             uint arg = ShapeChild(new ExprId(p.B), p.LooseBVars, depth, out uint argRel, loaded);
             key = InternShape(1u | (rel << 2) | (argRel << 4), key, arg, 0, spine[i]);
+            if (i != 0)
+                _shapeMemo[ShapeMemoHash(spine[i]) & ((1u << ShapeBits) - 1)] =
+                    new ShapeMemo { Expr = spine[i], Rep = key, Epoch = _shapeEpoch };
             prevLoose = p.LooseBVars;
         }
         return key;
@@ -886,7 +898,7 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint InternShape(uint meta, uint x, uint y, uint z, uint candidate)
     {
-        uint h = ValueStore.Mix(meta ^ (x * 0x9E3779B1u) ^ (y * 0x85EBCA77u) ^ (z * 0xC2B2AE3Du));
+        uint h = BitOperations.Crc32C(BitOperations.Crc32C(BitOperations.Crc32C(unchecked(meta * 0x9E3779B1u), x), y), z);
         ref ShapeEntry e = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_shapeTable),
             (nint)(h & ((1u << ShapeBits) - 1)));
         if (e.Epoch == _shapeEpoch && e.Meta == meta && e.X == x && e.Y == y && e.Z == z)

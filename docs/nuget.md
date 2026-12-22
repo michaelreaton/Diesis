@@ -19,9 +19,11 @@ profiles use 3.1.0. The commands can be installed side by side.
 | 4.37.1 | `dotnet tool install --global Diesis.Lean.4.37.1` | `diesis-4.37.1 --check-export proof.ndjson` |
 | 4.38.0-rc1 | `dotnet tool install --global Diesis.Lean.4.38.0-rc1` | `diesis-4.38.0-rc1 --check-export proof.ndjson` |
 
-Diesis 1.2.1 keeps the 1.2.0 V5 checker for all four tools. It checks groups of
-dependent arguments together, reuses verified type information and speeds
-up reading large exports. Each tool still requires its matching Lean profile.
+The 1.3.0 Arena source release precedes the next NuGet update.
+It reuses verified types across groups of arguments, reduces
+repeated evaluation during conversion and spends less time compiling code
+at startup. On Linux it returns unused pages to the operating system earlier.
+Each tool still requires its matching Lean profile.
 
 To upgrade an existing installation, replace `install` with `update` in
 the matching command. Regenerate any manifests pinned to the previous build.
@@ -86,9 +88,9 @@ first, then by Mathlib instructions. It calculates virtual CPU time at
 six billion instructions per second. Wall time measures elapsed time
 on the runner. Results can vary by machine and Lean version.
 
-Version 1.2.1 updates this documentation. The measured
-[1.2.0 checker](https://github.com/michaelreaton/Diesis/tree/41071dcf59e0c18adb3100787b0e6b77a197bb4b)
-is unchanged.
+The table reports the published 1.2.0 run. See the
+[1.3.0 performance notes](https://github.com/michaelreaton/Diesis/blob/main/docs/performance.md#diesis-130)
+for local comparisons and the measurement method.
 
 See the [checker documentation](https://github.com/michaelreaton/Diesis#readme)
 for all options, exit codes and known differences from Lean.

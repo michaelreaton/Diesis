@@ -536,7 +536,8 @@ internal sealed partial class ValueChecker
         bool useSparse = usedCount * 2 < lastUsed + 1;
         int bufLen = useSparse ? usedCount * 2 : lastUsed + 1;
         uint[]? rented = bufLen <= 128 ? null : ArrayPool<uint>.Shared.Rent(bufLen);
-        Span<uint> buf = rented is null ? stackalloc uint[bufLen] : rented.AsSpan(0, bufLen);
+        Unsafe.SkipInit(out Inline128<uint> bufFrame);
+        Span<uint> buf = rented is null ? bufFrame[..bufLen] : rented.AsSpan(0, bufLen);
         try
         {
 #if DIESIS_V5
@@ -754,7 +755,8 @@ internal sealed partial class ValueChecker
         bool useSparse = lastUsed >= 8 && usedCount * 2 < lastUsed + 1;
         int bufLen = useSparse ? usedCount * 2 : lastUsed + 1;
         uint[]? rented = bufLen <= 128 ? null : ArrayPool<uint>.Shared.Rent(bufLen);
-        Span<uint> buf = rented is null ? stackalloc uint[bufLen] : rented.AsSpan(0, bufLen);
+        Unsafe.SkipInit(out Inline128<uint> bufFrame);
+        Span<uint> buf = rented is null ? bufFrame[..bufLen] : rented.AsSpan(0, bufLen);
         try
         {
             int p = 0;
@@ -1066,7 +1068,8 @@ internal sealed partial class ValueChecker
         }
 #endif
         LevelId[]? rented = len <= 16 ? null : ArrayPool<LevelId>.Shared.Rent(len);
-        Span<LevelId> dst = rented is null ? stackalloc LevelId[len] : rented.AsSpan(0, len);
+        Unsafe.SkipInit(out Inline16<LevelId> dstFrame);
+        Span<LevelId> dst = rented is null ? dstFrame[..len] : rented.AsSpan(0, len);
         try
         {
             for (int i = 0; i < len; i++)
@@ -1555,7 +1558,8 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint EvalRevAppMulti(ExprId expr, ExprId fnExpr, ReadOnlySpan<uint> revEnv, uint subId, uint revEpoch)
     {
-        Span<ExprId> revBuf = stackalloc ExprId[32];
+        Unsafe.SkipInit(out Inline32<ExprId> revBufFrame);
+        Span<ExprId> revBuf = revBufFrame;
         revBuf[31] = _a.AppArg(expr);
         ref readonly Node fnNode = ref _a[fnExpr];
         revBuf[30] = new ExprId(fnNode.B);
@@ -1811,6 +1815,10 @@ internal sealed partial class ValueChecker
     }
 
 #if DIESIS_V5
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalNeutralClosed(ExprId expr, in Node node, ExprId head, in Node headNode, uint sub)
+        => EvalNeutral(expr, in node, head, in headNode, new FrameArgs(ValueStore.EmptyEnv), sub);
+
     private uint EvalApp(ExprId expr, in Node node, uint envId, uint subId, int closure = 0)
     {
         uint effSub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
@@ -1821,7 +1829,7 @@ internal sealed partial class ValueChecker
             ExprId cHead = new ExprId(node.C);
             ref readonly Node cHn = ref _a[cHead];
             uint res = cHn.Tag == ExprKind.Const
-                ? EvalNeutral(expr, in node, cHead, in cHn, new FrameArgs(ValueStore.EmptyEnv), effSub)
+                ? EvalNeutralClosed(expr, in node, cHead, in cHn, effSub)
                 : EvalOtherHead(expr, in node, ValueStore.EmptyEnv, effSub);
             _store.PutEvalClosed(expr, effSub, res);
             return res;
@@ -1848,11 +1856,41 @@ internal sealed partial class ValueChecker
         }
 
         EnsureStack();
+        ref EnvPlan plan = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_envPlans), (nint)(expr.Value & EnvPlanMask));
+        uint result;
+        if (plan.Expr == expr.Value)
+        {
+            if (plan.State > 0)
+            {
+                if (TryRunEnvPlan(plan.State, envId, effSub, out result))
+                {
+                    _store.ForceClosure(closure, result);
+                    return result;
+                }
+            }
+            else if (plan.State != EnvPlanRefused && ++plan.State == 0)
+            {
+                plan.State = CompileEnvPlan(expr, in node);
+            }
+        }
+        else plan = new EnvPlan { Expr = expr.Value, State = -EnvPlanMisses };
+
         ExprId head = new ExprId(node.C);
-        ref readonly Node hn = ref _a[head];
-        uint result = hn.Tag == ExprKind.Const
-            ? EvalNeutral(expr, in node, head, in hn, new FrameArgs(envId), effSub)
-            : EvalOtherHead(expr, in node, envId, effSub);
+        Node[] loaded = _a.LoadedNodes;
+        if (expr.Value < (uint)loaded.Length)
+        {
+            ref readonly Node hn = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(loaded), (nint)head.Value);
+            result = hn.Tag == ExprKind.Const
+                ? EvalNeutralFrom<FrameArgs, LoadedSyntax>(expr, in node, head, in hn, new FrameArgs(envId), effSub)
+                : EvalOtherHead(expr, in node, envId, effSub);
+        }
+        else
+        {
+            ref readonly Node hn = ref _a[head];
+            result = hn.Tag == ExprKind.Const
+                ? EvalNeutralAny(expr, in node, head, in hn, new FrameArgs(envId), effSub)
+                : EvalOtherHead(expr, in node, envId, effSub);
+        }
         _store.ForceClosure(closure, result);
         return result;
     }
@@ -2061,9 +2099,17 @@ internal sealed partial class ValueChecker
     // A neutral head cannot consume or discard arguments. Share one
     // left-to-right spine walk between closures and telescope registers,
     // keeping the memo epoch and traversal charges of each source.
+    // A child of a loaded node is loaded. The caller decides once, from the
+    // root of an application, where the whole spine and its arguments lie.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ref readonly Node ChildNode<TSyntax>(ValueChecker checker, uint raw, ref Node loadedBase) where TSyntax : struct
+        => ref (typeof(TSyntax) == typeof(LoadedSyntax)
+            ? ref Unsafe.Add(ref loadedBase, (nint)raw)
+            : ref checker._a[new ExprId(raw)]);
+
     private interface IArguments
     {
-        uint Read(ValueChecker checker, uint raw, uint sub, ref Node loadedBase, uint loadedLen);
+        uint Read<TSyntax>(ValueChecker checker, uint raw, uint sub, ref Node loadedBase) where TSyntax : struct;
         uint Large(ValueChecker checker, ExprId expr, ExprId fn, uint sub);
         void VisitHeadAndArgs(ValueChecker checker, int arity);
     }
@@ -2071,9 +2117,9 @@ internal sealed partial class ValueChecker
     private readonly struct FrameArgs(uint env) : IArguments
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public uint Read(ValueChecker checker, uint raw, uint sub, ref Node loadedBase, uint loadedLen)
+        public uint Read<TSyntax>(ValueChecker checker, uint raw, uint sub, ref Node loadedBase) where TSyntax : struct
         {
-            ref readonly Node an = ref (raw < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)raw) : ref checker._a[new ExprId(raw)]);
+            ref readonly Node an = ref ChildNode<TSyntax>(checker, raw, ref loadedBase);
             ExprKind tag = an.Tag;
             if (tag == ExprKind.BVar) return checker._store.EnvLookup(env, an.A);
             if (tag == ExprKind.App) return checker.EvalApp(new ExprId(raw), in an, env, sub);
@@ -2098,9 +2144,9 @@ internal sealed partial class ValueChecker
         private readonly ReadOnlySpan<uint> _registers = registers;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public uint Read(ValueChecker checker, uint raw, uint sub, ref Node loadedBase, uint loadedLen)
+        public uint Read<TSyntax>(ValueChecker checker, uint raw, uint sub, ref Node loadedBase) where TSyntax : struct
         {
-            ref readonly Node an = ref (raw < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)raw) : ref checker._a[new ExprId(raw)]);
+            ref readonly Node an = ref ChildNode<TSyntax>(checker, raw, ref loadedBase);
             if (an.Tag == ExprKind.BVar)
             {
                 if (an.A >= (uint)_registers.Length) return LooseArgument(an.A);
@@ -2134,149 +2180,194 @@ internal sealed partial class ValueChecker
     // Its arguments all run, left to right. Reuse their slots for the values.
     // On overflow fall back before charging any head or argument traversal.
 #if DIESIS_V5
+    // Resolve the arity and the head in the caller's frame. Each arity then
+    // needs one call that takes operands instead of the nodes holding them.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint EvalNeutral<T>(ExprId expr, in Node node, ExprId head, in Node headNode, T source, uint sub)
         where T : struct, IArguments, allows ref struct
+        => expr.Value < (uint)_a.LoadedNodes.Length
+            ? EvalNeutralFrom<T, LoadedSyntax>(expr, in node, head, in headNode, source, sub)
+            : EvalNeutralAny(expr, in node, head, in headNode, source, sub);
+
+    // Terms made while checking are rare here. Keep their copy out of line.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalNeutralAny<T>(ExprId expr, in Node node, ExprId head, in Node headNode, T source, uint sub)
+        where T : struct, IArguments, allows ref struct
+        => EvalNeutralFrom<T, AnySyntax>(expr, in node, head, in headNode, source, sub);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint EvalNeutralFrom<T, TSyntax>(ExprId expr, in Node node, ExprId head, in Node headNode, T source, uint sub)
+        where T : struct, IArguments, allows ref struct where TSyntax : struct
     {
-        Node[] loaded = _a.LoadedNodes;
-        uint loadedLen = (uint)loaded.Length;
-        ref Node loadedBase = ref MemoryMarshal.GetArrayDataReference(loaded);
-        uint fn;
-        if (node.A == node.C)
+        ref Node loadedBase = ref MemoryMarshal.GetArrayDataReference(_a.LoadedNodes);
+        uint raw0 = 0, raw1 = 0, raw2 = 0;
+        int arity = 1;
+        if (node.A != node.C)
         {
-            source.VisitHeadAndArgs(this, 1);
-            fn = EvalConst(head, in headNode, sub);
-            return _store.InternApp1(fn, source.Read(this, node.B, sub, ref loadedBase, loadedLen), headClosed: true);
+            ref readonly Node prev = ref ChildNode<TSyntax>(this, node.A, ref loadedBase);
+            raw2 = prev.B;
+            arity = 2;
+            if (prev.A != node.C)
+            {
+                ref readonly Node before = ref ChildNode<TSyntax>(this, prev.A, ref loadedBase);
+                raw1 = before.B;
+                arity = 3;
+                if (before.A != node.C)
+                {
+                    ref readonly Node fourth = ref ChildNode<TSyntax>(this, before.A, ref loadedBase);
+                    if (fourth.A != node.C)
+                        return EvalNeutralSpine8<T, TSyntax>(expr, in node, in prev, in before, in fourth, head, in headNode, source, sub, ref loadedBase);
+                    raw0 = fourth.B;
+                    arity = 4;
+                }
+            }
         }
-        ref readonly Node prev = ref (node.A < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)node.A) : ref _a[new ExprId(node.A)]);
-        if (prev.A == node.C)
-        {
-            source.VisitHeadAndArgs(this, 2);
-            fn = EvalConst(head, in headNode, sub);
-            return _store.InternApp2(fn,
-                source.Read(this, prev.B, sub, ref loadedBase, loadedLen),
-                source.Read(this, node.B, sub, ref loadedBase, loadedLen), headClosed: true);
-        }
-        ref readonly Node before = ref (prev.A < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)prev.A) : ref _a[new ExprId(prev.A)]);
-        if (before.A == node.C)
-            return EvalNeutral3(in node, in prev, in before, head, in headNode, source, sub, ref loadedBase, loadedLen);
-        ref readonly Node fourth = ref (before.A < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)before.A) : ref _a[new ExprId(before.A)]);
-        if (fourth.A == node.C)
-            return EvalNeutral4(in node, in prev, in before, in fourth, head, in headNode, source, sub, ref loadedBase, loadedLen);
-        return EvalNeutralSpine8(expr, in node, in prev, in before, in fourth, head, in headNode, source, sub, ref loadedBase, loadedLen);
+        source.VisitHeadAndArgs(this, arity);
+        uint fn = EvalConst(head, in headNode, sub);
+        if (arity == 3) return EvalNeutral3<T, TSyntax>(fn, raw1, raw2, node.B, source, sub);
+        if (arity == 2) return EvalNeutral2<T, TSyntax>(fn, raw2, node.B, source, sub);
+        if (arity == 4) return EvalNeutral4<T, TSyntax>(fn, raw0, raw1, raw2, node.B, source, sub);
+        return EvalNeutral1<T, TSyntax>(fn, node.B, source, sub);
     }
 
-    // Three and four arguments stay in registers with no stack buffer or cookie.
-    private uint EvalNeutral3<T>(in Node node, in Node prev, in Node before, ExprId head, in Node headNode, T source, uint sub, ref Node loadedBase, uint loadedLen)
-        where T : struct, IArguments, allows ref struct
+    // Up to four arguments stay in registers with no stack buffer or cookie.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalNeutral1<T, TSyntax>(uint fn, uint raw0, T source, uint sub)
+        where T : struct, IArguments, allows ref struct where TSyntax : struct
     {
-        uint raw0 = before.B, raw1 = prev.B, raw2 = node.B;
-        source.VisitHeadAndArgs(this, 3);
-        uint fn = EvalConst(head, in headNode, sub);
-        uint a = source.Read(this, raw0, sub, ref loadedBase, loadedLen);
-        uint b = source.Read(this, raw1, sub, ref loadedBase, loadedLen);
-        uint c = source.Read(this, raw2, sub, ref loadedBase, loadedLen);
+        ref Node loadedBase = ref MemoryMarshal.GetArrayDataReference(_a.LoadedNodes);
+        uint a = source.Read<TSyntax>(this, raw0, sub, ref loadedBase);
+        return _store.InternApp1(fn, a, headClosed: true);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalNeutral2<T, TSyntax>(uint fn, uint raw0, uint raw1, T source, uint sub)
+        where T : struct, IArguments, allows ref struct where TSyntax : struct
+    {
+        ref Node loadedBase = ref MemoryMarshal.GetArrayDataReference(_a.LoadedNodes);
+        uint a = source.Read<TSyntax>(this, raw0, sub, ref loadedBase);
+        uint b = source.Read<TSyntax>(this, raw1, sub, ref loadedBase);
+        return _store.InternApp2(fn, a, b, headClosed: true);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalNeutral3<T, TSyntax>(uint fn, uint raw0, uint raw1, uint raw2, T source, uint sub)
+        where T : struct, IArguments, allows ref struct where TSyntax : struct
+    {
+        ref Node loadedBase = ref MemoryMarshal.GetArrayDataReference(_a.LoadedNodes);
+        uint a = source.Read<TSyntax>(this, raw0, sub, ref loadedBase);
+        uint b = source.Read<TSyntax>(this, raw1, sub, ref loadedBase);
+        uint c = source.Read<TSyntax>(this, raw2, sub, ref loadedBase);
         return _store.InternApp3(fn, a, b, c, headClosed: true);
     }
 
-    private uint EvalNeutral4<T>(in Node node, in Node prev, in Node before, in Node fourth, ExprId head, in Node headNode, T source, uint sub, ref Node loadedBase, uint loadedLen)
-        where T : struct, IArguments, allows ref struct
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint EvalNeutral4<T, TSyntax>(uint fn, uint raw0, uint raw1, uint raw2, uint raw3, T source, uint sub)
+        where T : struct, IArguments, allows ref struct where TSyntax : struct
     {
-        uint raw0 = fourth.B, raw1 = before.B, raw2 = prev.B, raw3 = node.B;
-        source.VisitHeadAndArgs(this, 4);
-        uint fn = EvalConst(head, in headNode, sub);
-        uint a = source.Read(this, raw0, sub, ref loadedBase, loadedLen);
-        uint b = source.Read(this, raw1, sub, ref loadedBase, loadedLen);
-        uint c = source.Read(this, raw2, sub, ref loadedBase, loadedLen);
-        uint d = source.Read(this, raw3, sub, ref loadedBase, loadedLen);
+        ref Node loadedBase = ref MemoryMarshal.GetArrayDataReference(_a.LoadedNodes);
+        uint a = source.Read<TSyntax>(this, raw0, sub, ref loadedBase);
+        uint b = source.Read<TSyntax>(this, raw1, sub, ref loadedBase);
+        uint c = source.Read<TSyntax>(this, raw2, sub, ref loadedBase);
+        uint d = source.Read<TSyntax>(this, raw3, sub, ref loadedBase);
         return _store.InternApp4(fn, a, b, c, d, headClosed: true);
     }
 
     // Five to eight arguments cover the bulk of wider typeclass spines in a
     // 32-byte frame rather than zeroing a 128-byte buffer.
-    private uint EvalNeutralSpine8<T>(ExprId expr, in Node node, in Node prev, in Node before, in Node fourth, ExprId head, in Node headNode, T source, uint sub, ref Node loadedBase, uint loadedLen)
-        where T : struct, IArguments, allows ref struct
+    private uint EvalNeutralSpine8<T, TSyntax>(ExprId expr, in Node node, in Node prev, in Node before, in Node fourth, ExprId head, in Node headNode, T source, uint sub, ref Node loadedBase)
+        where T : struct, IArguments, allows ref struct where TSyntax : struct
     {
-        ref readonly Node fifth = ref (fourth.A < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)fourth.A) : ref _a[new ExprId(fourth.A)]);
+        ref readonly Node fifth = ref ChildNode<TSyntax>(this, fourth.A, ref loadedBase);
         if (fifth.A == node.C)
         {
             uint raw0 = fifth.B, raw1 = fourth.B, raw2 = before.B, raw3 = prev.B, raw4 = node.B;
             source.VisitHeadAndArgs(this, 5);
             uint fn5 = EvalConst(head, in headNode, sub);
-            uint a0 = source.Read(this, raw0, sub, ref loadedBase, loadedLen);
-            uint a1 = source.Read(this, raw1, sub, ref loadedBase, loadedLen);
-            uint a2 = source.Read(this, raw2, sub, ref loadedBase, loadedLen);
-            uint a3 = source.Read(this, raw3, sub, ref loadedBase, loadedLen);
-            uint a4 = source.Read(this, raw4, sub, ref loadedBase, loadedLen);
+            uint a0 = source.Read<TSyntax>(this, raw0, sub, ref loadedBase);
+            uint a1 = source.Read<TSyntax>(this, raw1, sub, ref loadedBase);
+            uint a2 = source.Read<TSyntax>(this, raw2, sub, ref loadedBase);
+            uint a3 = source.Read<TSyntax>(this, raw3, sub, ref loadedBase);
+            uint a4 = source.Read<TSyntax>(this, raw4, sub, ref loadedBase);
             return _store.InternApp5(fn5, a0, a1, a2, a3, a4, headClosed: true);
         }
-        ref readonly Node sixth = ref (fifth.A < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)fifth.A) : ref _a[new ExprId(fifth.A)]);
+        ref readonly Node sixth = ref ChildNode<TSyntax>(this, fifth.A, ref loadedBase);
         if (sixth.A == node.C)
         {
             uint raw0 = sixth.B, raw1 = fifth.B, raw2 = fourth.B, raw3 = before.B, raw4 = prev.B, raw5 = node.B;
             source.VisitHeadAndArgs(this, 6);
             uint fn6 = EvalConst(head, in headNode, sub);
-            uint a0 = source.Read(this, raw0, sub, ref loadedBase, loadedLen);
-            uint a1 = source.Read(this, raw1, sub, ref loadedBase, loadedLen);
-            uint a2 = source.Read(this, raw2, sub, ref loadedBase, loadedLen);
-            uint a3 = source.Read(this, raw3, sub, ref loadedBase, loadedLen);
-            uint a4 = source.Read(this, raw4, sub, ref loadedBase, loadedLen);
-            uint a5 = source.Read(this, raw5, sub, ref loadedBase, loadedLen);
+            uint a0 = source.Read<TSyntax>(this, raw0, sub, ref loadedBase);
+            uint a1 = source.Read<TSyntax>(this, raw1, sub, ref loadedBase);
+            uint a2 = source.Read<TSyntax>(this, raw2, sub, ref loadedBase);
+            uint a3 = source.Read<TSyntax>(this, raw3, sub, ref loadedBase);
+            uint a4 = source.Read<TSyntax>(this, raw4, sub, ref loadedBase);
+            uint a5 = source.Read<TSyntax>(this, raw5, sub, ref loadedBase);
             return _store.InternApp6(fn6, a0, a1, a2, a3, a4, a5, headClosed: true);
         }
-        ref readonly Node seventh = ref (sixth.A < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)sixth.A) : ref _a[new ExprId(sixth.A)]);
+        ref readonly Node seventh = ref ChildNode<TSyntax>(this, sixth.A, ref loadedBase);
         if (seventh.A == node.C)
         {
             uint raw0 = seventh.B, raw1 = sixth.B, raw2 = fifth.B, raw3 = fourth.B, raw4 = before.B, raw5 = prev.B, raw6 = node.B;
             source.VisitHeadAndArgs(this, 7);
             uint fn7 = EvalConst(head, in headNode, sub);
-            uint a0 = source.Read(this, raw0, sub, ref loadedBase, loadedLen);
-            uint a1 = source.Read(this, raw1, sub, ref loadedBase, loadedLen);
-            uint a2 = source.Read(this, raw2, sub, ref loadedBase, loadedLen);
-            uint a3 = source.Read(this, raw3, sub, ref loadedBase, loadedLen);
-            uint a4 = source.Read(this, raw4, sub, ref loadedBase, loadedLen);
-            uint a5 = source.Read(this, raw5, sub, ref loadedBase, loadedLen);
-            uint a6 = source.Read(this, raw6, sub, ref loadedBase, loadedLen);
+            uint a0 = source.Read<TSyntax>(this, raw0, sub, ref loadedBase);
+            uint a1 = source.Read<TSyntax>(this, raw1, sub, ref loadedBase);
+            uint a2 = source.Read<TSyntax>(this, raw2, sub, ref loadedBase);
+            uint a3 = source.Read<TSyntax>(this, raw3, sub, ref loadedBase);
+            uint a4 = source.Read<TSyntax>(this, raw4, sub, ref loadedBase);
+            uint a5 = source.Read<TSyntax>(this, raw5, sub, ref loadedBase);
+            uint a6 = source.Read<TSyntax>(this, raw6, sub, ref loadedBase);
             return _store.InternApp7(fn7, a0, a1, a2, a3, a4, a5, a6, headClosed: true);
         }
-        ref readonly Node eighth = ref (seventh.A < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)seventh.A) : ref _a[new ExprId(seventh.A)]);
+        ref readonly Node eighth = ref ChildNode<TSyntax>(this, seventh.A, ref loadedBase);
         if (eighth.A == node.C)
         {
             uint raw0 = eighth.B, raw1 = seventh.B, raw2 = sixth.B, raw3 = fifth.B, raw4 = fourth.B, raw5 = before.B, raw6 = prev.B, raw7 = node.B;
             source.VisitHeadAndArgs(this, 8);
             uint fn8 = EvalConst(head, in headNode, sub);
-            uint a0 = source.Read(this, raw0, sub, ref loadedBase, loadedLen);
-            uint a1 = source.Read(this, raw1, sub, ref loadedBase, loadedLen);
-            uint a2 = source.Read(this, raw2, sub, ref loadedBase, loadedLen);
-            uint a3 = source.Read(this, raw3, sub, ref loadedBase, loadedLen);
-            uint a4 = source.Read(this, raw4, sub, ref loadedBase, loadedLen);
-            uint a5 = source.Read(this, raw5, sub, ref loadedBase, loadedLen);
-            uint a6 = source.Read(this, raw6, sub, ref loadedBase, loadedLen);
-            uint a7 = source.Read(this, raw7, sub, ref loadedBase, loadedLen);
+            uint a0 = source.Read<TSyntax>(this, raw0, sub, ref loadedBase);
+            uint a1 = source.Read<TSyntax>(this, raw1, sub, ref loadedBase);
+            uint a2 = source.Read<TSyntax>(this, raw2, sub, ref loadedBase);
+            uint a3 = source.Read<TSyntax>(this, raw3, sub, ref loadedBase);
+            uint a4 = source.Read<TSyntax>(this, raw4, sub, ref loadedBase);
+            uint a5 = source.Read<TSyntax>(this, raw5, sub, ref loadedBase);
+            uint a6 = source.Read<TSyntax>(this, raw6, sub, ref loadedBase);
+            uint a7 = source.Read<TSyntax>(this, raw7, sub, ref loadedBase);
             return _store.InternApp8(fn8, a0, a1, a2, a3, a4, a5, a6, a7, headClosed: true);
         }
-        return EvalNeutralSpine(expr, in node, in prev, head, in headNode, source, sub, ref loadedBase, loadedLen);
+        return EvalNeutralSpine<T, TSyntax>(expr, in node, in prev, in before, in fourth, in fifth, in sixth, in seventh, in eighth, head, in headNode, source, sub, ref loadedBase);
     }
 
     // Nine to thirty-two arguments. Its own frame keeps the 128-byte stack
     // buffer off the shorter paths.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private uint EvalNeutralSpine<T>(ExprId expr, in Node node, in Node prev, ExprId head, in Node headNode, T source, uint sub, ref Node loadedBase, uint loadedLen)
-        where T : struct, IArguments, allows ref struct
+    private uint EvalNeutralSpine<T, TSyntax>(
+        ExprId expr, in Node node, in Node prev, in Node before, in Node fourth,
+        in Node fifth, in Node sixth, in Node seventh, in Node eighth,
+        ExprId head, in Node headNode, T source, uint sub, ref Node loadedBase)
+        where T : struct, IArguments, allows ref struct where TSyntax : struct
     {
         uint fn;
         Unsafe.SkipInit(out Spine32Val argBuf);
         Span<uint> args = argBuf;
         ref uint argBase = ref MemoryMarshal.GetReference(args);
-        int first = args.Length;
-        Unsafe.Add(ref argBase, --first) = node.B;
-        Unsafe.Add(ref argBase, --first) = prev.B;
-        ref readonly Node current = ref (prev.A < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)prev.A) : ref _a[new ExprId(prev.A)]);
+        Unsafe.Add(ref argBase, 31) = node.B;
+        Unsafe.Add(ref argBase, 30) = prev.B;
+        Unsafe.Add(ref argBase, 29) = before.B;
+        Unsafe.Add(ref argBase, 28) = fourth.B;
+        Unsafe.Add(ref argBase, 27) = fifth.B;
+        Unsafe.Add(ref argBase, 26) = sixth.B;
+        Unsafe.Add(ref argBase, 25) = seventh.B;
+        Unsafe.Add(ref argBase, 24) = eighth.B;
+        int first = 24;
+        ref readonly Node current = ref ChildNode<TSyntax>(this, eighth.A, ref loadedBase);
         while (true)
         {
             if (first == 0) return source.Large(this, expr, new ExprId(node.A), sub);
             Unsafe.Add(ref argBase, --first) = current.B;
             if (current.A == node.C) break;
-            current = ref (current.A < loadedLen ? ref Unsafe.Add(ref loadedBase, (nint)current.A) : ref _a[new ExprId(current.A)]);
+            current = ref ChildNode<TSyntax>(this, current.A, ref loadedBase);
         }
         int arity = args.Length - first;
         source.VisitHeadAndArgs(this, arity);
@@ -2284,7 +2375,7 @@ internal sealed partial class ValueChecker
         var key = new ValueStore.SpineHash(fn, arity);
         for (int i = first; i < args.Length; i++)
         {
-            uint value = source.Read(this, Unsafe.Add(ref argBase, i), sub, ref loadedBase, loadedLen);
+            uint value = source.Read<TSyntax>(this, Unsafe.Add(ref argBase, i), sub, ref loadedBase);
             Unsafe.Add(ref argBase, i) = value;
             key.Add(value);
         }
@@ -2376,7 +2467,8 @@ internal sealed partial class ValueChecker
 #endif
     private uint EvalAppMulti(ExprId expr, ExprId fnExpr, uint envId, uint subId)
     {
-        Span<ExprId> revBuf = stackalloc ExprId[32];
+        Unsafe.SkipInit(out Inline32<ExprId> revBufFrame);
+        Span<ExprId> revBuf = revBufFrame;
         revBuf[31] = _a.AppArg(expr);
         ref readonly Node fnNode = ref _a[fnExpr];
         revBuf[30] = new ExprId(fnNode.B);
