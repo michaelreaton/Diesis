@@ -2,17 +2,17 @@
 
 ## Changes after 1.3.0 (not released)
 
-These changes were made in two steps. Every change was measured alone, then
+These changes were made in three steps. Every change was measured alone, then
 all of them together, against the 1.3.0 source, with the
 [warm instruction counter](kernel-tracing.md).
 
-| Lean 4.38.0-rc1 Mathlib sample | Diesis 1.3.0 | First step | Both steps | Reduction |
-| --- | ---: | ---: | ---: | ---: |
-| First 25,000 declarations | 4,118,636,288 | 4,028,041,577 | 3,730,475,069 | 9.42% |
-| First 100,000 declarations | 23,062,321,479 | 22,620,256,477 | 20,596,674,609 | 10.69% |
+| Lean 4.38.0-rc1 Mathlib sample | Diesis 1.3.0 | First step | Second step | Third step | Reduction |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First 25,000 declarations | 4,118,636,288 | 4,028,041,577 | 3,730,475,069 | 3,514,881,433 | 14.66% |
+| First 100,000 declarations | 23,062,321,479 | 22,620,256,477 | 20,596,674,609 | 19,479,798,891 | 15.53% |
 
-The 100,000-declaration sample projects to 21.28 billion fewer instructions
-on full Mathlib, 7.36% of the total for 1.3.0. The combined build accepted
+The 100,000-declaration sample projects to 30.92 billion fewer instructions
+on full Mathlib, 10.70% of the total for 1.3.0. The combined build accepted
 full Mathlib and gave the expected verdict on all 488 local Arena inputs,
 but its instructions on full Mathlib were not counted.
 
@@ -92,6 +92,60 @@ workers the mean was 1,295 MB and 1,270 MB.
   together with a later one. The final walk gives up on such terms.
 * A prefix table four times as large saved 0.05%, within the noise of code
   placement.
+
+### Third step
+
+Each row was measured alone at 100,000 declarations, against the second step.
+
+| Change | Reduction alone |
+| --- | ---: |
+| Compile plans over the loaded terms directly, and run them without a span of bindings | 1.59% |
+| Probe the shape table instead of overwriting it, and remember copied functions | 1.40% |
+| Reuse a judgment when only the declaration's list of universe names differs, and stop searching for judgments of open functions | 0.73% |
+| Find the digits of an application line with one comparison and a table of layouts | 0.58% |
+| Read one field of a record without building the record | 0.44% |
+| Make a copied function from its representative at once | 0.35% |
+| End eta after a failed comparison of one constructor's arguments | 0.27% |
+| Compare outside questions as terms first, and lift each field type once for two uses | 0.19% |
+
+Together they save 5.42% of what the second step used. That includes making
+copied functions at once in compiled plans too, which raises that row to
+0.61% when measured without the other changes.
+
+The probed table explains why a larger pool of shapes had been slower. The
+table lost shapes that the memo still held, so later copies got another
+representative and every term above them did too.
+
+Finding digits this way needs BMI2. AMD processors before Zen 3 run its bit
+extraction slowly. Instruction counts do not show that, and we have not
+timed the reader on such a processor.
+
+**A fault fixed on the way.** A compiled plan that lacked a register gave its
+term back to the evaluator, which ran the plan again until the stack was
+gone. A term with a missing variable now skips the plan and ends in the usual
+error. The fault is reproduced only by a test that calls the evaluator
+directly. `Round31MissingRegisterTests` covers it.
+
+**Memory.** On the first sample, three runs each, peak RSS with one worker was
+388 to 391 MB after the second step and 368 to 377 MB after the third. With
+eight workers the mean was 1,235 MB and 1,217 MB, within the spread of the
+runs.
+
+**Tried and dropped.**
+
+* Leaving the proof fields of a record unevaluated gave up about half of what
+  reading single fields saves. A compiled plan builds the whole record cheaply.
+* Remembering register evaluations across calls, by term or by
+  representative, cost 0.20% or saved 0.04% on the first sample.
+* Finding more repeated application checks by shape cost 0.3% to 1.8%. They
+  are 11.8% of all checks but only about 3% of the time.
+* Remembering universe instantiations cost 0.04%. Half of the requests
+  repeat, but those are the cheap ones.
+* Two more places in the plan interpreter that could make copied functions at
+  once saved nothing. With copies made at once, the table that remembers them
+  saves nothing measurable either.
+* Longer runs over constants inside the reader's inner loop cost more in
+  register spills than they saved.
 
 ## Diesis 1.3.0
 
