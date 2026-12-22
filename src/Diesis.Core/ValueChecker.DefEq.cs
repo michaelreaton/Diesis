@@ -537,11 +537,33 @@ internal sealed partial class ValueChecker
         return CompareAfterApp(tn, sn);
     }
 
+    // Whether the rules after a failed argument comparison are sure to fail too.
+    // Two full applications of one constructor with fields: eta would compare
+    // the same parameters and fields again, and a unit-like type would have made
+    // every field equal. Two inductive types: neither is a constructor, a
+    // function or an inhabitant of a unit-like type. This only ever says no.
+    private bool NoRuleAfterArguments(uint t, uint s)
+    {
+        ref ValNode nodesBase = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
+        ref readonly ValNode nt = ref Unsafe.Add(ref nodesBase, (nuint)t);
+        ref readonly ValNode ns = ref Unsafe.Add(ref nodesBase, (nuint)s);
+        ref readonly ValNode ht = ref Unsafe.Add(ref nodesBase, (nuint)nt.A);
+        ref readonly ValNode hs = ref Unsafe.Add(ref nodesBase, (nuint)ns.A);
+        if (ht.Kind != ValKind.NeuConst || hs.Kind != ValKind.NeuConst) return false;
+        ConstantInfo? a = FindConstant(new NameId((int)ht.A));
+        if (a is null) return false;
+        if (nt.A == ns.A && nt.C == ns.C && a.Kind == ConstantKind.Constructor)
+            return FindVisibleConstructor(a.Name) is { } meta && meta.NumFields != 0 && nt.C == meta.NumParams + meta.NumFields;
+        return a.Kind == ConstantKind.Inductive
+            && FindConstant(new NameId((int)hs.A)) is { Kind: ConstantKind.Inductive };
+    }
+
     private bool CompareAfterApp(uint tn, uint sn)
     {
         ref ValNode nodesBase = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
         ValKind kt = Unsafe.Add(ref nodesBase, (nuint)tn).Kind;
         ValKind ks = Unsafe.Add(ref nodesBase, (nuint)sn).Kind;
+        if (kt == ValKind.NeuApp && ks == ValKind.NeuApp && NoRuleAfterArguments(tn, sn)) return false;
         if ((kt == ValKind.Lam || ks == ValKind.Lam)
             && (TryEtaExpansion(tn, sn) || TryEtaExpansion(sn, tn)))
             return true;
@@ -587,7 +609,7 @@ internal sealed partial class ValueChecker
 
         if (kt == ValKind.Lam && ks == ValKind.Lam)
 #if DIESIS_V5
-            return Decided((nt.A != ns.A && SameClosedTerm(t, s, bound: 0)) || IsDefEqLam(t, s));
+            return Decided((nt.A != ns.A && nt.C == ns.C && SameClosedTerm(t, s, bound: 0)) || IsDefEqLam(t, s));
 #else
             return Decided(IsDefEqLam(t, s));
 #endif
@@ -622,7 +644,8 @@ internal sealed partial class ValueChecker
     // and evaluating both. A false answer only means they are compared in full.
     // Both values are functions, or both are function types whose domains are
     // already equal. A function's term is the whole lambda. A function type
-    // keeps only its body, in which one variable is bound.
+    // keeps only its body, in which one variable is bound. The callers have
+    // checked that both read their universe parameters the same way.
     private bool SameClosedTerm(uint t, uint s, uint bound)
     {
         ref ValNode nodesBase = ref MemoryMarshal.GetArrayDataReference(_store.Nodes);
@@ -642,7 +665,6 @@ internal sealed partial class ValueChecker
         sUsed >>= (int)bound;
         // With no capture, two ids are two terms.
         if (tUsed == 0 || BitOperations.PopCount(tUsed) != BitOperations.PopCount(sUsed)) return false;
-        if (nt.C != ns.C && (tNode.Flags & ExprTraits.HasLevelParam) != 0) return false;
 
         ref uint tVals = ref Captures(nt.B, tUsed, _tCaptures, out ulong tHeld);
         ref uint sVals = ref Captures(ns.B, sUsed, _sCaptures, out ulong sHeld);
@@ -1026,6 +1048,7 @@ internal sealed partial class ValueChecker
                     if (a.Mode == b.Mode && _store.Nodes[a.Val].Kind == ValKind.Forall
                         && _store.Nodes[b.Val].Kind == ValKind.Forall
                         && _store.Nodes[a.Val].A != _store.Nodes[b.Val].A
+                        && _store.Nodes[a.Val].C == _store.Nodes[b.Val].C
                         && SameClosedTerm(a.Val, b.Val, bound: 1))
                         return true;
                 }
@@ -1606,7 +1629,9 @@ internal sealed partial class ValueChecker
                 }
 
 #if DIESIS_V5
-                tn = UnfoldAndCheapWhnf(tn, dt!, ValueStore.DummyVal, allowMultiAbbrev: false, out next.Left);
+                // One side often unfolds to the other. Then the other can stay as it is.
+                tn = UnfoldAndCheapWhnf(tn, dt!, sn, allowMultiAbbrev: false, out next.Left);
+                if (tn == sn) return Verdict.Equal;
                 sn = UnfoldAndCheapWhnf(sn, ds!, tn, allowMultiAbbrev: false, out next.Right);
 #else
                 tn = UnfoldAndCheapWhnf(tn, dt!);
@@ -1632,9 +1657,8 @@ internal sealed partial class ValueChecker
         uint cached = _store.Nodes[val].Memo.DeltaOrDomain;
         if (cached == 1) { nextDelta = null; return val; }
         uint next = cached != 0 ? cached - 2 : UnfoldDeltaMiss(val, target, allowMultiAbbrev);
-        // The last unfold in a step can meet the opposite value directly.
-        // In a paired step the first side still needs its full cheap WHNF.
-        if (next == other && other != ValueStore.DummyVal) { nextDelta = null; return next; }
+        // An unfold can meet the opposite value directly, which ends the comparison.
+        if (next == other) { nextDelta = null; return next; }
         return WhnfCoreCheapAndDelta(next, out nextDelta);
     }
 
