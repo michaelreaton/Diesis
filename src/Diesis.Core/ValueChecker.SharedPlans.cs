@@ -226,6 +226,7 @@ internal sealed partial class ValueChecker
         return AddPlan(count, (byte)header.B, (byte)(header.B >> 8));
     }
 
+    [MethodImpl(NativeCode.Inline)]
     private int AddPlan(int count, byte registers, byte resultSlot)
     {
         if (_telePlanCount + 1 == _telePlans.Length)

@@ -319,6 +319,7 @@ internal sealed partial class ValueStore
     }
 
     // The same values without a search, or false if one is missing.
+    [MethodImpl(NativeCode.Inline)]
     internal bool TryReadValues(uint env, ulong support, ref uint target)
     {
         if (env != _flat.EnvId && !Envs[env].IsFrame) SyncFlatEnv(env);
@@ -877,6 +878,7 @@ internal sealed partial class ValueStore
 
     // The caller expands the conservative wide marker before passing a
     // single exact word. Bit 31 here denotes an actual variable.
+    [MethodImpl(NativeCode.Inline)]
     internal bool AgreeOnCaptures(uint env, uint other, ulong support)
     {
         CaptureAgreement[] agreements = _agreements;
@@ -1089,7 +1091,7 @@ internal sealed partial class ValueChecker
 
     // Like the captured request, this needs a frame only where the last node of
     // the term has other bindings to compare.
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.InlineOnlyThere)]
     private int DemandEnvironment(ExprId expr, in Node syntax, uint env, uint sub, bool create)
     {
         // This fixed table survives graph growth. Keep the probed slot
@@ -1112,7 +1114,7 @@ internal sealed partial class ValueChecker
     }
 
     // Comparing whole environments needs saved registers, which most requests do not.
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.InlineOnlyThere)]
     private int DemandSameBindings(ExprId expr, in Node syntax, uint env, uint sub, bool create, int id)
     {
         if (SameBindings(expr, in syntax, env, Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), (nuint)(uint)id).Env)) return id;

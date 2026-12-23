@@ -1848,7 +1848,7 @@ public sealed partial class TypeChecker
     /// that bounds or watches the steps gets the evaluation it always got.
     /// </remarks>
     private bool SameButForAnnotations(ExprId x, ExprId y)
-        => _resourceBudget is null && _cancellation is null && FuelPerDeclaration == NoLimit
+        => _resourceBudget is null && (_cancellation is null || AdmitsAhead) && FuelPerDeclaration == NoLimit
            && MaxTraverseStepsPerDeclaration == NoLimit
            && _a.StructurallyEqualMatch(x, y) != ExprArena.StructuralMatch.Different;
 
@@ -2131,10 +2131,23 @@ public sealed partial class TypeChecker
 
     internal ValueChecker? ValueCheckerForTesting => _valueChecker;
 
+#if DIESIS_V5
+    // A file of more terms than this keeps each of its forks busy for whole sessions of values.
+    // Their tables start at the size of one, where those of a short round start small and grow.
+    private const int TermsOfLongRounds = 1 << 20;
+
+    private int ValuesToMakeRoomFor
+        => _isFork && _a.LoadedNodes.Length > TermsOfLongRounds ? ValueSessionBudget : 0;
+#endif
+
     private ValueChecker GetValueChecker()
     {
         if (_valueChecker is null)
+#if DIESIS_V5
+            _valueChecker = new ValueChecker(this, _env, _a, _lv, maxValues: ValueStoreMaxValuesForTesting, sessionValues: ValuesToMakeRoomFor)
+#else
             _valueChecker = new ValueChecker(this, _env, _a, _lv, maxValues: ValueStoreMaxValuesForTesting)
+#endif
             {
                 SessionValueBudget = ValueSessionBudget,
                 UseClosedBoolMachine = UseClosedBoolMachine,
@@ -2355,6 +2368,7 @@ public sealed partial class TypeChecker
     /// check, and so it does once a stop was requested, which that check then finds.
     /// <paramref name="order"/> is the declaration's place in the file.
     /// </summary>
+    [MethodImpl(NativeCode.Inline)]
     private ConstantInfo? FindCheckedTerms(
         ConstantKind kind, NameId[] levelParams, ExprId type, ExprId value, int order, out int place)
     {

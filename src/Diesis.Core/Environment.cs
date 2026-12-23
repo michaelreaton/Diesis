@@ -170,6 +170,19 @@ public sealed class Env
 
     public int Count => _count;
 
+    /// <summary>
+    /// Makes room at once for constants with names below <paramref name="names"/>, so that the
+    /// array is not copied on the way there. It changes no answer.
+    /// </summary>
+    internal void MakeRoom(int names)
+    {
+        RequireWritable();
+        // The names in the dictionary stay there, and are looked for there only when they are past
+        // the end of the array: with one there already the array keeps its size.
+        if (_sparse is null && names > _dense.Length && names <= 1 << 29)
+            Array.Resize(ref _dense, names);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Contains(NameId name) => Find(name) is not null;
 

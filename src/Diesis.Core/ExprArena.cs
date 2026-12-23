@@ -1032,6 +1032,9 @@ public sealed class ExprArena
         }
     }
 
+    /// <summary>What <see cref="NoteBulkConstant"/> writes, by name, for one that has room.</summary>
+    internal uint[] BulkFirstConstants => _firstConstants;
+
     private void ForgetFirstConstants()
     {
         _firstConstants = [];
@@ -3904,6 +3907,7 @@ public sealed class ExprArena
                 (long)Largest * sizeof(ulong));
     }
 
+    [MethodImpl(NativeCode.Inline)]
     private uint InternLevelList(ReadOnlySpan<LevelId> levels)
     {
         if (levels.Length == 0) return 0;
