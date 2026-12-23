@@ -1429,9 +1429,11 @@ table never drops a description on its own. It is emptied together with the
 memo of representatives when the pool starts over, so terms of one shape keep
 one representative until then. The pool ends before the table can fill up.
 
-This needs exact variable sets. A term that reaches past index 63, or one
-with more than 31 captures, represents itself. So does a part past 96 levels
-or 1,024 visits. Such a term is shared less, never wrongly. Shapes speak only
+This needs exact variable sets. A term with more than 31 captures represents
+itself. So does a part past 96 levels or 1,024 visits. Such a term is shared
+less, never wrongly. A term that reaches past index 63 is described from sets
+of several words, and gets the names of its nearer copies. Its set does not fit
+the memo, so each request takes it from the table of wide sets. Shapes speak only
 of loaded terms, so they survive a store reset and end when the loaded array
 is replaced or released. If the pool of descriptions starts over in the
 middle of a description, the tables are marked as used again, because that

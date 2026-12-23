@@ -257,6 +257,33 @@ internal sealed partial class ValueStore
         }
 
     Search:
+        return FindOrAddStaged(expr, ref staged, ref end, create);
+
+    Other:
+        if (!TryReadCaptures(env, support, ref staged)) return -1;
+        end = ref Unsafe.Add(ref staged, BitOperations.PopCount(support));
+        goto Search;
+    }
+
+    // The same for a support of several words. It has at most as many places as
+    // one word has bits.
+    internal int FindOrAddCapturedFar(uint expr, uint env, ReadOnlySpan<ulong> support, bool create)
+    {
+        Span<uint> staged = _captures.AsSpan(_captureCount + 1, MaxCaptures + 1);
+        int count = 0;
+        for (int i = 0; i < support.Length; i++)
+        {
+            for (ulong left = support[i]; left != 0; left &= left - 1)
+            {
+                if (!TryEnvLookup(env, (uint)(i * 64 + BitOperations.TrailingZeroCount(left)), out staged[count++])) return -1;
+            }
+        }
+        return FindOrAddStaged(expr, ref staged[0], ref staged[count], create);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int FindOrAddStaged(uint expr, ref uint staged, ref uint end, bool create)
+    {
         uint hash = WordsHash(unchecked(expr * 0x9E3779B1u), ref staged, ref end);
         int[] index = _graphIndex;
         ref int head = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(index), (nint)(hash & (uint)(index.Length - 1)));
@@ -270,11 +297,6 @@ internal sealed partial class ValueStore
             id = n.Previous;
         }
         return create ? AddCaptured(expr, hash, (int)(Unsafe.ByteOffset(ref staged, ref end) >>> 2), ref head) : 0;
-
-    Other:
-        if (!TryReadCaptures(env, support, ref staged)) return -1;
-        end = ref Unsafe.Add(ref staged, BitOperations.PopCount(support));
-        goto Search;
     }
 
     // Two keys of one length. What a block holds past the last word does not
@@ -1189,14 +1211,27 @@ internal sealed partial class ValueChecker
         if (Shaped(syntax.Tag))
         {
             // A term that was not numbered keeps its own form of key.
-            uint rep = DescribeFirst(expr.Value, in syntax, out ulong support);
-            if (support != 0)
+            int id = -1;
+            if (syntax.LooseBVars > 64) id = DemandFar(expr, in syntax, env, create);
+            else
             {
-                int id = _store.FindOrAddCaptured(rep, env, support, create);
-                if (id >= 0) return id;
+                uint rep = DescribeFirst(expr.Value, in syntax, out ulong support);
+                if (support != 0) id = _store.FindOrAddCaptured(rep, env, support, create);
             }
+            if (id >= 0) return id;
         }
         return DemandEnvironment(expr, in syntax, env, ValueStore.EmptySub, create);
+    }
+
+    // The same for a term that reads a variable behind the 64th. No single word
+    // holds its support, so the memo leaves that open.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int DemandFar(ExprId expr, in Node syntax, uint env, bool create)
+    {
+        if (_compact || expr.Value >= (uint)_shapeLoaded.Length) return -1;
+        ReadOnlySpan<ulong> support = GetWideSupport(expr);
+        if (CountPlaces(support) > (int)ShapeCaptures) return -1;
+        return _store.FindOrAddCapturedFar(ShapeOf(expr, in syntax).Value, env, support, create);
     }
 
     // Like the captured request, this needs a frame only where the last node of
@@ -1421,6 +1456,11 @@ internal sealed partial class ValueChecker
         }
         _shapesUsed = true;
         _shapeBudget = ShapeVisits;
+        if (syntax.LooseBVars > 64)
+        {
+            support = 0;
+            return DescribeFar(expr, in syntax, 0);
+        }
         ref ulong row = ref MemoryMarshal.GetArrayDataReference(_shapeStage);
         uint rep = syntax.Tag == ExprKind.App
             ? DescribeApp(expr, in syntax, ref row)
@@ -1652,6 +1692,96 @@ internal sealed partial class ValueChecker
         Unsafe.Add(ref row, ShapeOwn) = support;
         NumberedSlot(expr) = new ShapeMemo { Expr = expr, Rep = rep, Support = support };
         return rep;
+    }
+
+    private static int CountPlaces(ReadOnlySpan<ulong> support)
+    {
+        int count = 0;
+        foreach (ulong word in support) count += BitOperations.PopCount(word);
+        return count;
+    }
+
+    // Terms that read a variable behind the 64th get the rows of the others, so
+    // they share their names. Only the supports differ: they have several words.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint DescribeFar(uint expr, in Node syntax, int level)
+    {
+        // These words stay readable when others are added.
+        ReadOnlySpan<ulong> support = GetWideSupport(new ExprId(expr));
+        uint rep = expr;
+        if (CountPlaces(support) <= (int)ShapeCaptures)
+        {
+            int row = level * ShapeLevel, last = 0;
+            uint kind = (uint)syntax.Tag;
+            ulong hash = kind;
+            if (syntax.Tag == ExprKind.App)
+            {
+                uint fn = expr;
+                do
+                {
+                    ref readonly Node p = ref _shapeLoaded[fn];
+                    fn = p.A;
+                    _shapeStage[row + ++last] = PlaceFar(p.B, support, 0, level);
+                } while (last < ShapeSpan && _shapeLoaded[fn].Tag == ExprKind.App && _shapeLoaded[fn].LooseBVars != 0);
+                _shapeStage[row + ++last] = PlaceFar(fn, support, 0, level);
+                for (int i = last; i > 0; i--) hash = ShapeHash(hash, _shapeStage[row + i]);
+            }
+            else
+            {
+                bool projection = syntax.Tag == ExprKind.Proj;
+                _shapeStage[row + ++last] = PlaceFar(projection ? syntax.C : syntax.A, support, 0, level);
+                if (!projection) _shapeStage[row + ++last] = PlaceFar(syntax.B, support, 1, level);
+                _shapeStage[row + ++last] = projection ? syntax.A | ((ulong)syntax.B << 32) : syntax.C | ((ulong)syntax.Binder << 32);
+                for (int i = 1; i <= last; i++) hash = ShapeHash(hash, _shapeStage[row + i]);
+            }
+            rep = InternShape(ref _shapeStage[row], ref _shapeStage[row + last], kind, (uint)hash, NameOf(expr));
+        }
+        NumberedSlot(expr) = new ShapeMemo { Expr = expr, Rep = rep, Support = 0 };
+        return rep;
+    }
+
+    // The key of a part and the ranks of its variables among those of the whole
+    // term. The body of a binder reads them one further out, and the lowest bit
+    // of its relation stands for the bound variable.
+    private ulong PlaceFar(uint part, ReadOnlySpan<ulong> support, int bound, int level)
+    {
+        ref readonly Node c = ref _shapeLoaded[part];
+        if (c.LooseBVars == 0) return part;
+        uint relation = 0;
+        int rank = bound;
+        if (c.Tag == ExprKind.BVar && c.LooseBVars > 64)
+        {
+            int at = (int)c.A - bound;
+            for (int i = 0; i < at >> 6; i++) rank += BitOperations.PopCount(support[i]);
+            rank += BitOperations.PopCount(ValueStore.LowBits(support[at >> 6], at & 63));
+            return ShapeVar | ((ulong)(1u << rank) << 32);
+        }
+        ulong key;
+        ReadOnlySpan<ulong> own;
+        if (c.LooseBVars <= 64)
+        {
+            key = PlaceAny(part, in c, ref _shapeStage[level * ShapeLevel]);
+            // The description of the part left its support in the next row.
+            own = _shapeStage.AsSpan((level + 1) * ShapeLevel + ShapeOwn, 1);
+        }
+        else
+        {
+            ref readonly ShapeMemo m = ref NumberedSlot(part);
+            key = m.Expr == part ? m.Rep
+                : !Shaped(c.Tag) || level == ShapeDepth || --_shapeBudget < 0 ? part
+                : DescribeFar(part, in c, level + 1);
+            own = GetWideSupport(new ExprId(part));
+        }
+        if (bound != 0) relation = (uint)own[0] & 1;
+        for (int i = 0; i < support.Length && i < own.Length; i++)
+        {
+            ulong word = own[i];
+            if (bound != 0) word = (word >> 1) | (i + 1 < own.Length ? own[i + 1] << 63 : 0);
+            // With all places counted there is nothing left to move.
+            relation |= (uint)Ranks(word, support[i]) << rank;
+            rank += BitOperations.PopCount(support[i]);
+        }
+        return key | ((ulong)relation << 32);
     }
 
     // Whether the representative of a term is unknown or another term.

@@ -127,6 +127,7 @@ internal sealed partial class ValueChecker
         uint loose = node.LooseBVars;
         if (loose == 0) return default;
 
+        EnsureStack();
         int words = (int)((loose + 63u) >> 6);
         int start = _wideSupport.Reserve(words);
         switch (node.Tag)
@@ -136,9 +137,20 @@ internal sealed partial class ValueChecker
                 break;
 
             case ExprKind.App:
-                OrChildSupport(start, words, new ExprId(node.A), shift: 0);
+            {
+                // As in ReadWide1Support, a few prefixes are read here.
                 OrChildSupport(start, words, new ExprId(node.B), shift: 0);
+                uint fn = node.A;
+                for (int i = 0; i < SpinePrefixes; i++)
+                {
+                    ref readonly Node prefix = ref _a[new ExprId(fn)];
+                    if (prefix.Tag != ExprKind.App || (prefix.Flags & ExprTraits.InlineSupportOverflow) == 0) break;
+                    OrChildSupport(start, words, new ExprId(prefix.B), shift: 0);
+                    fn = prefix.A;
+                }
+                OrChildSupport(start, words, new ExprId(fn), shift: 0);
                 break;
+            }
 
             case ExprKind.Lam:
             case ExprKind.ForallE:
@@ -168,6 +180,12 @@ internal sealed partial class ValueChecker
         if ((sm & ExprArena.SupportWideBit) == 0 && loose <= 31)
         {
             _wideSupport.Room(start, words)[0] |= (ulong)sm >> shift;
+            return;
+        }
+        if (loose <= 64)
+        {
+            ulong one = GetWide1Support(child) >> shift;
+            _wideSupport.Room(start, words)[0] |= one;
             return;
         }
 

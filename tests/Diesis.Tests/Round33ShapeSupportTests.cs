@@ -284,6 +284,137 @@ public sealed class Round33ShapeSupportTests
         Assert.Equal(1UL << far | 1UL << (far + 1), Entry(checker, farApp.Id)!.Value.Support);
     }
 
+    // Copies on both sides of the 64th variable have one name, and nothing else has it. Every kind of
+    // term stands at every distance, with parts that lie on one side or on both.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Terms_past_the_masks_share_the_names_of_their_copies(bool farFirst)
+    {
+        var t = new Terms();
+        int x = t.Name("x"), s = t.Name("S");
+        Terms.Term g = t.Const(t.Name("g")), h = t.Const(t.Name("h"));
+        int[] shifts = [0, 7, 31, 60, 61, 62, 63, 64, 65, 100, 126, 127, 128, 190, 255], spreads = [1, 2, 33, 63, 64, 65, 130];
+        var made = new List<Terms.Term>();
+        foreach (int at in shifts)
+            foreach (int far in spreads)
+            {
+                Terms.Term v = t.Var(at), w = t.Var(at + far), v1 = t.Var(at + 1), w1 = t.Var(at + far + 1), end = t.Var(at + far + 3);
+                Terms.Term two = t.App(t.App(g, v), w), turned = t.App(t.App(g, w), v), same = t.App(t.App(g, v), v);
+                Terms.Term under = t.App(t.App(t.App(h, t.Var(0)), v1), w1), closedUnder = t.App(t.App(h, v1), w1);
+                Terms.Term lam = t.Lam(x, two, under), plain = t.Lam(x, two, closedUnder), pi = t.Pi(x, v, under), bare = t.Lam(x, v, w1), bound = t.Lam(x, w, t.Var(0));
+                Terms.Term proj = t.Proj(s, 1, two), other = t.Proj(s, 0, two), nested = t.Lam(x, v, t.Lam(x, w1, t.App(t.App(under, t.Var(1)), t.Var(at + far + 2))));
+                made.AddRange([two, turned, same, under, closedUnder, lam, plain, pi, bare, bound, proj, other, nested, t.App(v, w), t.App(lam, end), t.App(t.App(h, proj), end),
+                    t.App(t.App(h, nested), end), t.App(t.App(h, end), nested), t.App(t.App(t.App(h, lam), pi), two)]);
+                Terms.Term spine = v;
+                for (int i = 0; i < 18; i++) spine = t.App(spine, i % 3 == 0 ? w : i % 3 == 1 ? lam : g);
+                made.Add(spine);
+            }
+        if (farFirst) made.Reverse();
+        ExportFile file = t.Load();
+        ValueChecker checker = Checker(file);
+        Assert.True(Verify(checker, file, made) > 500);
+        // A function whose body alone reaches past the masks keeps its own name.
+        static bool Kept(Terms.Term one) => (one.Kind is 'l' or 'f' && one.Loose == 64 && one.Parts[1].Loose == 65) || Array.Exists(one.Parts, Kept);
+        var names = new Dictionary<string, uint>();
+        foreach (Terms.Term one in made)
+        {
+            if (Kept(one)) continue;
+            uint name = Describe(checker, file, one.Id);
+            if (names.TryGetValue(Terms.Reference(one), out uint known)) Assert.Equal(known, name);
+            else names.Add(Terms.Reference(one), name);
+        }
+    }
+
+    // As many variables as a relation can name, and one more, all of them or the last one past the masks.
+    [Theory]
+    [InlineData(31, 60)]
+    [InlineData(31, 100)]
+    [InlineData(32, 60)]
+    [InlineData(32, 100)]
+    [InlineData(30, 64)]
+    public void Many_far_captures_are_told_apart(int count, int shift)
+    {
+        var t = new Terms();
+        int x = t.Name("x");
+        Terms.Term g = t.Const(t.Name("g"));
+        Terms.Term Row(int at, int changed)
+        {
+            Terms.Term next = g;
+            for (int i = 0; i < count; i++) next = t.App(next, t.Var(at + (i == changed ? (i + 1) % count : i)));
+            return next;
+        }
+        var made = new List<Terms.Term>();
+        for (int changed = -1; changed < count; changed++)
+            foreach (int at in new[] { 1, shift, shift + 5 })
+            {
+                made.Add(Row(at, changed));
+                made.Add(t.Lam(x, Row(at, -1), Row(at + 1, changed)));
+                made.Add(t.Lam(x, g, t.App(Row(at + 1, changed), t.Var(0))));
+                // With one capture too many the last variable would look like the bound one.
+                made.Add(t.Lam(x, Row(at, -1), t.Var(0)));
+                made.Add(t.Lam(x, Row(at, -1), t.Var(at + count)));
+            }
+        ExportFile file = t.Load();
+        ValueChecker checker = Checker(file);
+        int copies = Verify(checker, file, made);
+        Assert.Equal(count <= 31, Describe(checker, file, made[5].Id) == Describe(checker, file, made[0].Id));
+        Assert.True(copies > count);
+    }
+
+    // A term as deep as a file may hold must not exhaust the stack.
+    [Fact]
+    public void A_deep_term_past_the_masks_ends()
+    {
+        var t = new Terms();
+        Terms.Term g = t.Const(t.Name("g")), next = t.App(g, t.Var(90));
+        for (int i = 0; i < 200_000; i++) next = i % 2 == 0 ? t.App(g, next) : t.App(next, g);
+        ExportFile file = t.Load();
+        ValueChecker checker = Checker(file);
+        try { Assert.Equal((uint)next.Id, Describe(checker, file, next.Id)); }
+        catch (TargetInvocationException e) { Assert.IsType<BudgetExceededException>(e.InnerException); }
+    }
+
+    // Values at listed places have the key of the same values anywhere else.
+    [Theory]
+    [InlineData(0, 200)]
+    [InlineData(5, 190)]
+    [InlineData(63, 70)]
+    [InlineData(64, 70)]
+    [InlineData(65, 70)]
+    [InlineData(150, 0)]
+    public void Far_values_are_those_of_single_lookups(int pushes, int framed)
+    {
+        var store = new ValueStore();
+        store.MkSort(LevelArena.Zero);
+        var values = new uint[pushes + framed];
+        for (int i = 0; i < values.Length; i++) values[i] = store.MkNatSmall((ulong)(1000 + i));
+        uint env = framed == 0 ? ValueStore.EmptyEnv : store.EnvFrame(values.AsSpan(pushes));
+        for (int i = pushes; i-- > 0;) env = store.EnvPush(env, values[i]);
+        var random = new Random(pushes);
+        for (int round = 0; round < 3000; round++)
+        {
+            var places = new SortedSet<uint>();
+            int count = 1 + random.Next(31);
+            while (places.Count < count) places.Add((uint)random.Next(values.Length));
+            uint[] at = [.. places], picked = Array.ConvertAll(at, p => values[p]);
+            var support = new ulong[(values.Length >> 6) + 1];
+            foreach (uint p in at) support[p >> 6] |= 1UL << (int)(p & 63);
+            int id = store.FindOrAddCapturedFar(77, env, support, create: true);
+            Assert.True(id > 0);
+            ulong dense = ValueStore.LowBitsPortable(ulong.MaxValue, count);
+            Assert.Equal(id, store.FindOrAddCaptured(77, store.EnvFrame(picked), dense, create: false));
+            Assert.NotEqual(id, store.FindOrAddCapturedFar(78, env, support, create: true));
+            picked[random.Next(count)] = values[0] == picked[0] ? values[1] : values[0];
+            if (!picked.AsSpan().SequenceEqual(Array.ConvertAll(at, p => values[p])))
+                Assert.NotEqual(id, store.FindOrAddCaptured(77, store.EnvFrame(picked), dense, create: true));
+        }
+        var missing = new ulong[(values.Length >> 6) + 1];
+        missing[0] = 1;
+        missing[values.Length >> 6] |= 1UL << (values.Length & 63);
+        Assert.Equal(-1, store.FindOrAddCapturedFar(77, env, missing, create: true));
+    }
+
     // One more variable than a relation can name, and an index past the masks.
     [Theory]
     [InlineData(31, 0)]
