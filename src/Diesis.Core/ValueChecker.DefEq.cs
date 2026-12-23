@@ -1306,7 +1306,7 @@ internal sealed partial class ValueChecker
 
         bool equal;
         bool finished = true;
-        bool savedAbsent = _absentRead;
+        int latestRead = _subtreeMaxOrder;
         try
         {
 #if DIESIS_V5
@@ -1318,7 +1318,7 @@ internal sealed partial class ValueChecker
         }
         catch (EarlyAbandoned)
         {
-            if (savedAbsent) _absentRead = true;
+            ResumeAfterException(latestRead);
             SameHeadArgumentsAbandoned++;
             equal = false;
             finished = false;
@@ -1418,12 +1418,12 @@ internal sealed partial class ValueChecker
         else
         {
             try { tType = TypeOf(t); }
-            catch (TypeCheckException) { return Verdict.Unknown; }
+            catch (TypeCheckException) { ResumeAfterFailure(); return Verdict.Unknown; }
             if (TypeValIsStaticallyNotProp(tType)) return Verdict.Unknown;
         }
 #else
         try { tType = TypeOf(t); }
-        catch (TypeCheckException) { return Verdict.Unknown; }
+        catch (TypeCheckException) { ResumeAfterFailure(); return Verdict.Unknown; }
 #endif
         if (!IsPropVal(tType)) return Verdict.Unknown;
 
@@ -1434,7 +1434,7 @@ internal sealed partial class ValueChecker
         else
 #endif
         try { sType = TypeOf(s); }
-        catch (TypeCheckException) { return Verdict.Unknown; }
+        catch (TypeCheckException) { ResumeAfterFailure(); return Verdict.Unknown; }
 
         return Decided(IsDefEq(tType, sType));
     }
@@ -1485,7 +1485,7 @@ internal sealed partial class ValueChecker
         if (left <= 0) return Verdict.Different;
         long startFuel = _fuelBurned;
         _earlyDeadline = startFuel > long.MaxValue - left ? long.MaxValue - 1 : startFuel + left;
-        bool savedAbsent = _absentRead;
+        int latestRead = _subtreeMaxOrder;
         Verdict met;
         try
         {
@@ -1493,7 +1493,7 @@ internal sealed partial class ValueChecker
         }
         catch (EarlyAbandoned)
         {
-            if (savedAbsent) _absentRead = true;
+            ResumeAfterException(latestRead);
             met = Verdict.Different;
         }
         finally
@@ -2354,7 +2354,7 @@ internal sealed partial class ValueChecker
 
         uint otherType;
         try { otherType = Whnf(TypeOf(other)); }
-        catch (TypeCheckException) { return false; }
+        catch (TypeCheckException) { ResumeAfterFailure(); return false; }
 
         if (!IsForallKind(_store.Nodes[otherType].Kind)) return false;
 
@@ -2408,7 +2408,7 @@ internal sealed partial class ValueChecker
             type = TypeOf(s);
             if (!IsDefEq(otherType, type)) return false;
         }
-        catch (TypeCheckException) { return false; }
+        catch (TypeCheckException) { ResumeAfterFailure(); return false; }
 
         if (spineLen == arity) return FieldsEqual(t, spineStart, meta);
 
@@ -2494,7 +2494,7 @@ internal sealed partial class ValueChecker
     {
         uint xType;
         try { xType = Whnf(TypeOf(x)); }
-        catch (TypeCheckException) { return false; }
+        catch (TypeCheckException) { ResumeAfterFailure(); return false; }
 
         if (LeanProfile.Renovated)
 #if DIESIS_V5
@@ -2514,7 +2514,7 @@ internal sealed partial class ValueChecker
 
         uint yType;
         try { yType = TypeOf(y); }
-        catch (TypeCheckException) { return false; }
+        catch (TypeCheckException) { ResumeAfterFailure(); return false; }
 
         return IsDefEq(xType, yType);
     }
@@ -2628,7 +2628,7 @@ internal sealed partial class ValueChecker
                 out bool absentRead,
                 out bool earlyAbandoned);
 #endif
-            if (absentRead) _absentRead = true;
+            if (absentRead) _absentRead = _absentMet = true;
             if (earlyAbandoned) throw EarlyAbandoned.Instance;
             if (_traverseSteps > _maxTraverseSteps) ThrowTraverseCeiling();
             return true;

@@ -3457,6 +3457,7 @@ internal sealed partial class ValueChecker
         }
         catch (TypeCheckException)
         {
+            ResumeAfterFailure();
             return false;
         }
     }

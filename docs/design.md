@@ -1118,7 +1118,13 @@ The node's evaluated value and checked type have independent presence flags.
 Reduction can discard a malformed argument. Only successful verification
 without absent reads can record a checked type. Reuse still requires the
 declaration order and universe parameter guards, and propagates the maximum
-order to the caller. An application that needs an argument's value after
+order to the caller. While a part is verified, the maximum order and the absent
+reads of the judgment around it are set aside, and an exception out of the part
+does not put them back. So every catch after which the declaration goes on does
+it (`ResumeAfterException`). After a comparison that was given up, the maximum
+is at least the one before it. After a failed inference it is the latest place
+the declaration can see. An absent read anywhere in the declaration counts for
+the judgment that goes on. An application that needs an argument's value after
 checking it can force the same node directly. Session reset and scratch
 compaction invalidate both the binding and closure indices before reusing ids.
 

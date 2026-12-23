@@ -3031,7 +3031,7 @@ internal sealed partial class ValueChecker
 
         uint majorType;
         try { majorType = Whnf(TypeOf(major)); }
-        catch (TypeCheckException) { return false; }
+        catch (TypeCheckException) { ResumeAfterFailure(); return false; }
 
         ref readonly ValNode tn = ref _store.Nodes[majorType];
         uint head;
@@ -3062,7 +3062,7 @@ internal sealed partial class ValueChecker
         {
             if (!IsDefEq(TypeOf(ctorApp), majorType)) return false;
         }
-        catch (TypeCheckException) { return false; }
+        catch (TypeCheckException) { ResumeAfterFailure(); return false; }
 
         canonical = ctorApp;
         return true;
@@ -3072,7 +3072,7 @@ internal sealed partial class ValueChecker
     {
         if (rec.WrittenProof == ProofMajor.Always) return true;
         try { return IsPropVal(TypeOf(major)); }
-        catch (TypeCheckException) { return false; }
+        catch (TypeCheckException) { ResumeAfterFailure(); return false; }
     }
 
     private bool TryEtaExpandStructure(RecursorMeta rec, uint val, out uint rebuilt)
@@ -3085,7 +3085,7 @@ internal sealed partial class ValueChecker
 
         uint type;
         try { type = Whnf(TypeOf(val)); }
-        catch (TypeCheckException) { return false; }
+        catch (TypeCheckException) { ResumeAfterFailure(); return false; }
 
         ref readonly ValNode tn = ref _store.Nodes[type];
         uint head;

@@ -2879,14 +2879,14 @@ internal sealed partial class ValueChecker
         }
         long startFuel = _fuelBurned;
         _earlyDeadline = startFuel > long.MaxValue - left ? long.MaxValue - 1 : startFuel + left;
-        bool savedAbsent = _absentRead;
+        int latestRead = _subtreeMaxOrder;
         try
         {
             return ConvertMatchedPatInductiveArgs(arity, pos, at, childStart, revEnv, sub, 0);
         }
         catch (EarlyAbandoned)
         {
-            if (savedAbsent) _absentRead = true;
+            ResumeAfterException(latestRead);
             return false;
         }
         finally
@@ -3592,14 +3592,14 @@ internal sealed partial class ValueChecker
         }
         long startFuel = _fuelBurned;
         _earlyDeadline = startFuel > long.MaxValue - left ? long.MaxValue - 1 : startFuel + left;
-        bool savedAbsent = _absentRead;
+        int latestRead = _subtreeMaxOrder;
         try
         {
             return ConvertMatchedInductiveArgs(arity, pos, at, ops, pool, registers, 0);
         }
         catch (EarlyAbandoned)
         {
-            if (savedAbsent) _absentRead = true;
+            ResumeAfterException(latestRead);
             return false;
         }
         finally

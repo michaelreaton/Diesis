@@ -105,7 +105,7 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
         _chainTop = 0;
 #endif
-        _absentRead = false;
+        _absentRead = _absentMet = false;
         _subtreeMaxOrder = -1;
         _currentLevelParams = [];
         _currentUParamSetId = 0;

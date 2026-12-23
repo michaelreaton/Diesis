@@ -62,6 +62,9 @@ internal sealed partial class ValueChecker
     private long _lastWithdrawals = -1;
     private int _lastArenaEpoch = -1;
     private bool _absentRead;
+    // Whether this declaration has met an absent constant at all. Unlike the one above it is
+    // never set aside, so an exception cannot lose it.
+    private bool _absentMet;
     private bool _sessionDirty = true;
 
     // Declaration state
@@ -739,7 +742,7 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
         _chainTop = 0;
 #endif
-        _absentRead = false;
+        _absentRead = _absentMet = false;
         _subtreeMaxOrder = -1;
 
         CheckNoDuplicateLevelParams(levelParams);
@@ -975,7 +978,7 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
         _chainTop = 0;
 #endif
-        _absentRead = false;
+        _absentRead = _absentMet = false;
         _subtreeMaxOrder = -1;
 
         _currentLevelParams = levelParams;
@@ -1380,7 +1383,7 @@ internal sealed partial class ValueChecker
         ConstantInfo? c = _env.Find(name);
         if (c is null || c.Order >= _visibleBelow)
         {
-            _absentRead = true;
+            _absentRead = _absentMet = true;
             return null;
         }
 
@@ -1395,6 +1398,19 @@ internal sealed partial class ValueChecker
         if (c.Order > _subtreeMaxOrder) _subtreeMaxOrder = c.Order;
         return c;
     }
+
+    // A judgment sets aside what the one around it has read so far, and puts it back when it
+    // returns. An exception on its way to a catch passes by that. So every catch after which
+    // the declaration goes on ends here, with a place at least as late as any read before.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ResumeAfterException(int latestRead)
+    {
+        if (latestRead > _subtreeMaxOrder) _subtreeMaxOrder = latestRead;
+        if (_absentMet) _absentRead = true;
+    }
+
+    // After a failed inference. The place read before is not at hand: none can be later than this.
+    private void ResumeAfterFailure() => ResumeAfterException(_visibleBelow - 1);
 
 #if DIESIS_V5
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]

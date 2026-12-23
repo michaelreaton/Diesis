@@ -745,7 +745,9 @@ public sealed partial class TypeChecker
     /// The environment already holds the declarations after this one, and this one itself.
     /// <see cref="RequireDeclaredBefore"/> is what keeps them out of its check: a declaration
     /// that names itself or a later one is refused here, as it is in file order, where the
-    /// name is not yet known. The constants reached through earlier ones need no test of their
+    /// name is not yet known. The value kernel does not walk the terms first: it refuses such a
+    /// name when it reads the constant (<c>ValueChecker.FindConstant</c>), and its sessions keep
+    /// a judgment only for declarations that may see all it read. The constants reached through earlier ones need no test of their
     /// own: an earlier declaration passes the same test for what it names, or the run is not
     /// accepted.
     /// </para>
