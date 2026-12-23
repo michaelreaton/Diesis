@@ -19,12 +19,14 @@ profiles use 3.1.0. The commands can be installed side by side.
 | 4.37.1 | `dotnet tool install --global Diesis.Lean.4.37.1` | `diesis-4.37.1 --check-export proof.ndjson` |
 | 4.38.0-rc1 | `dotnet tool install --global Diesis.Lean.4.38.0-rc1` | `diesis-4.38.0-rc1 --check-export proof.ndjson` |
 
-Version 1.5.1 updates this page and has the same checker as 1.5.0. That
-version needs fewer instructions for the same checks, above all for proofs by
-`decide`, and reads exports with less work. Verdicts and options are
-those of 1.4.0, which added [`--compare`](#compare-two-versions-of-a-library).
-A proof with deeply nested decisions can need more memory than before. Each
-tool still requires its matching Lean profile.
+Version 1.6.0 is made for the Lean Kernel Arena, which counts the
+instructions of a native build. These tools run on the .NET runtime, and there
+it takes more time than 1.5.1: on our shared machine 8% more for full Mathlib
+and about 20% more for `Init`. Files of that size also need about 12% more
+memory. Stay on 1.5.1 if time matters most to you.
+Verdicts and options are those of 1.4.0, which added
+[`--compare`](#compare-two-versions-of-a-library). Each tool still requires its
+matching Lean profile.
 
 To upgrade an existing installation, replace `install` with `update` in
 the matching command. Regenerate any manifests pinned to the previous build.
@@ -108,7 +110,7 @@ first, then by Mathlib instructions. It calculates virtual CPU time at
 six billion instructions per second. Wall time measures elapsed time
 on the runner. Results can vary by machine and Lean version.
 
-Version 1.5.1 has the same checker as 1.5.0, which the table reports. See the
+The table reports 1.5.0, the last version the Arena has scored. See the
 [1.5.0 performance notes](https://github.com/michaelreaton/Diesis/blob/main/docs/performance.md#diesis-150)
 for local comparisons and the measurement method.
 

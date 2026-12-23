@@ -931,6 +931,13 @@ buffer. A checked prefix supplies the function type for just the arguments
 already collected. If more than 32 arguments remain, `InferAppLarge`
 collects them from the original expression using the same stopping point.
 
+In V5 an application that is checked as it is written, without a level
+substitution, has a method of its own, `CheckApplication`; `InferAppFrom` has
+the others. What the loop over the arguments does not need lies in one
+structure on the stack (`KeptWords`), so the compiler leaves the registers to
+the loop. The two follow the same rule, and a change to one belongs in the
+other too (`Round37Slot281Tests`).
+
 A worker records one bit for each expression id modulo the bit count
 when inserting an open checked type. A clear bit rules out a checked
 prefix in both the exact and support tables. A set bit only requests
@@ -979,6 +986,18 @@ store reset clears them again. This also discards entries published by
 pre-wrap callers as they return. A hit supplies a value only. It cannot
 certify a typing judgment.
 
+**Levels across sessions.** Level lists, universe substitutions and what one
+gives under the other have a stamp of their own and stay when a session ends,
+since more than half of these substitutions repeat one of an earlier session
+on Mathlib. An entry relates ids of levels, of level lists of the terms, of
+names and of the store itself, and no value or judgment. It can go wrong only
+when such an id is given out again, so the levels are dropped after a rollback
+of the main arena, a withdrawal, a failed check or a direct query, and when a
+checker is bound to the arenas of another round. A substitution that gives
+every parameter itself is the empty one, so both share what was found. Whether
+a level is declared is not kept (`Round37Slot286Tests`,
+`Round37Slot284SubstitutionTests`).
+
 **Constant evaluation.** A constant expression has no loose term variables.
 Its value is its name paired with the result of applying its pending universe
 substitution to the level list stored in that expression. The worker-local
@@ -991,8 +1010,8 @@ cached here. Checking still requires the constant, verifies the number of
 universe arguments and checks declared parameters.
 
 The expression id remains valid while the arena prefix is unchanged, and
-the level lists and substitutions are immutable for the lifetime of the store
-session. Direct calls and main-arena rollbacks use the session guards below.
+the level lists and substitutions are immutable while their stamp stands.
+Direct calls and main-arena rollbacks use the session guards below.
 Worker forks cache only ids of the parent's syntax, which is in the frozen arena they were forked
 from: what the reader loaded and the recursor types and rules the parent's admissions derived.
 They retain
@@ -1333,6 +1352,10 @@ reset**, even when decoded syntax survives.
   `op` reads none of them. A search that met an absent constant is not
   remembered, and a scratch store neither reads nor writes the table
   (`Round35ChainEndTests`).
+* The head of a flat argument type is compared as one value. The id kept for
+  the head term and the substitution was stored after name and levels had been
+  compared in full, and one name with one list of levels has one id
+  (`Round37Slot282Tests`).
 * A function made under the registers of a running plan is remembered by the
   representative of its term, at most four captured values and the universe
   substitution. Scratch stores do not use this table either
@@ -1507,7 +1530,8 @@ short by one.
 *Why no cached value or verdict can be stale, wrongly shared, or unsound:*
 
 1. **Monotonic session continuation, rollback and withdrawal tracking.** A `ValueStore` session
-   continues across consecutive declarations only when `order > _lastOrder`, the validated built-in
+   continues across consecutive declarations only when the place of the next one in the file is
+   later than all before it in the session (or the last round may go back, next item), the validated built-in
    bitmask is identical (`BuiltinsMaskAsOf` checks `_validatedAt[b] != int.MaxValue && _validatedAt[b] <= order`),
    `_env.Withdrawals` is unchanged, the main arena's rollback epoch `_a.Epoch` is unchanged, the
    prior declaration succeeded with no absent-constant lookup (`!_absentRead`), and `ValueCount`,
@@ -1515,6 +1539,17 @@ short by one.
    failure, budget stop, withdrawal, inductive admission, built-in validation, arena rollback, or
    non-monotonic order resets the session via `_store.ResetSession`,
    invalidating every interned value and memo table.
+
+   In the last round of a large file with `--arena-export` a session may also go on with a
+   declaration from an earlier place (`AnyPlace`). Several memos do not compare places, so this
+   needs a proof: before the round `TypeChecker.NamesOnlyEarlierConstants` goes over the terms and
+   says yes only if every registered declaration comes after every constant that any term up to its
+   own last one names. The parts of a term have lower ids, so this covers its type and its value,
+   and by the same check, or by their full admission, all that those constants lead to. What a
+   session knows about the terms of a declaration then rests only on constants which that
+   declaration may see. A literal names nothing, but its constants are trusted built-ins, and
+   another set of those ends the session. If the answer is no, a session never goes back. Without
+   the proof two theorems could each be used to check the other (`Round37Slot285Tests`).
 2. **Declaration visibility, dense-table gating, and unbounded universe-parameter sets.** Every
    reference to a constant or projection structure goes through `FindConstant`/`RequireConstant`
    (raising the exact `"Unknown constant #..."` error before projection-target checking). Every
@@ -2371,6 +2406,50 @@ It decides when a declaration is checked and never whether, and a wrong one meet
 This order is used with the value kernel where the first thread checks the start of each round
 itself. Where every round is handed out from its start, more rounds would only mean more forks.
 
+**Admissions ahead of checks.** With `--arena-export` and the value kernel, an admission does not
+wait in a file of more than 2^20 terms, or once the first thread has used up its share. Everything
+registered is then checked in the last round, where the threads share it best.
+Such an admission is an attempt, opened by `BeginAdmissionAhead`, and it may read pending
+declarations until `EndAdmissionAhead`. No verdict rests on it alone:
+
+- The file is accepted only if every registered declaration passes its own check, and that check is
+  the same as before. The attempt saw the records before it in the file, the ones that one thread
+  has there. So if all checks pass, then by induction in file order one thread would have
+  admitted the same. This is the argument that forks rest on.
+- What the checker that admits remembers is about terms, and its reasons lie in the declarations
+  those terms can reach, which come earlier in the file. So nothing it remembers from an invalid
+  declaration can help that declaration, or one before it, to pass.
+- An attempt that throws decides nothing. It is withdrawn, what it can read is checked, and the
+  admission begins again under the rule above. If the driver refuses a family after the attempt
+  succeeded, the check on several threads ends and one thread decides.
+- Against an invalid declaration an attempt need not end. It is stopped after three seconds, polled
+  like a stop request. That limit can cost time and never changes a verdict: the admission begins
+  again without it, or one thread checks the file.
+- A check on the first thread has no such limit and could meet what was admitted. So the terms
+  of an attempt are kept, and the next `ScheduleCone` starts from them too: everything they reach
+  is checked first.
+
+**Related declarations together.** A checker forgets what it found when its session is full, about
+100 times on Mathlib, and a file lists the declarations of a namespace in many places. So the last
+round of a large file is laid out as the tree of its names (`RelatedOrder`). Everything up to the
+last built-in stays where it was. Where a session may not go back (invariant 1 in section 3), the
+round is cut into chunks of about one session, and each chunk keeps the order of the file. The new
+order is checked to be a permutation, and no verdict depends on it.
+
+What does depend on it is whether a check ends. In file order nothing invalid lies before what a
+thread checks, up to the earliest invalid declaration. In another order a check can meet an invalid
+declaration that nobody has checked yet, and against that one it need not end. So each check gets
+2^20 steps. One that takes more is put off (`CheckPostponedException`): nothing is concluded, its
+session is dropped, and it is checked again without a limit, in file order, once all others have
+passed. There the argument below holds as it stands. No check of Mathlib takes that many steps. The
+first invalid declaration of a file may be found later than before.
+
+**Repeats in the last round.** After such admissions the declarations with the kind, type, value and
+universe parameters of an earlier one are set aside before the last round
+(`ScheduleRestWithoutRepeats`) and are not looked for by each thread. `ConfirmRepeats` compares all
+of these again when the round is over, and records a repeat as checked only if the earlier
+declaration was. A repeat that the search misses is checked like any other.
+
 The lookup is what makes the property hold; the walk is what makes the lookup never refuse on a
 valid file. The walk goes over each term of the file once in the whole run, so it can miss a
 constant in one case: the term named it before it was declared. The declaration that term
@@ -2390,7 +2469,8 @@ declaration up, and everything before the earliest invalid one is valid, so the 
 in its piece end and it is reached. It is checked against valid declarations only, which is the
 position of every check on one thread. When it ends it asks the other threads to stop, which
 each of them reads at every step. In the last round that declaration is the first invalid one
-of the file, and its check is the single-threaded one step for step. In a round before an
+of the file, and its check is the single-threaded one step for step. (For a round that is not in file
+order this is the pass over the checks put off, above.) In a round before an
 admission, an invalid declaration that the admission cannot read may come earlier in the file
 and still be pending; the single-threaded check would have stopped there. The check that
 decides the round is then the one the single-threaded check makes on the file without the
@@ -2537,7 +2617,8 @@ single-threaded checker does for runs of `AddDeclaration` (section 2), under fou
 **Handing out a round.** Adjacent declarations share terms, and what one thread found about them
 another would find again. So with the value kernel each worker takes its whole share of what is
 left as one consecutive piece (`RoundPieces`). In the last round, which holds most of a large
-file, a worker with nothing left takes the back half of the longest piece still open. The rounds
+file, a worker with nothing left takes the back half of the longest piece still open. With `--arena-export`
+the pieces of the last round are measured by the terms of their declarations and not by their number. The rounds
 before it are too short to gain from that. The term kernel takes a quarter of a share, at most 16
 declarations, and halves nothing. `DIESIS_FORK_CHUNK` sets an explicit maximum for either kernel.
 
@@ -2547,7 +2628,7 @@ open piece is one 64-bit word, its first index above its end, and changes by a c
 too. An index leaves a piece once and never comes back, so none is handed out twice or lost. The
 driver waits for all workers and accepts a round only when as many checks passed as it has
 declarations. Each worker alone owns its caches. When a piece starts at a lower place than its last
-declaration, it begins a new session, as invariant 1 above asks.
+declaration, it begins a new session unless the round may go back, as invariant 1 above asks.
 
 The first thread checks a small round with the checker that admits. That checker has the whole
 environment in view and keeps types and equalities from one admission to the next; for a
@@ -2672,6 +2753,10 @@ builds. With `DIESIS_ARENA_LATENCY=native` the launcher `scripts/arena-check.sh`
 runs them for every file. It first looks for the instructions they need in
 `/proc/cpuinfo` and runs the managed build where one is missing or the list
 cannot be read. A checker that fails is never replaced by the other one.
+The compiler also reads `src/Diesis.Cli/Native/diesis.mibc`, which says how often
+each branch was taken and each call made in a training run
+(`scripts/arena-profile.sh`). It decides what is inlined and how the code is laid
+out, and has no part in what the program computes.
 
 **The collector.** The driver runs the runtime's server collector, which has a heap and a
 collector thread for each processor the process may use, without background collection and

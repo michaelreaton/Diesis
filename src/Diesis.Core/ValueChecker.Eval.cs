@@ -30,6 +30,7 @@ internal sealed partial class ValueChecker
     // How many prefixes of an application one visit reads through.
     private const int SpinePrefixes = 8;
 
+    [MethodImpl(NativeCode.Inline)]
     private ulong GetWide1Support(ExprId expr)
     {
         uint idx = ValueStore.Mix(expr.Value) & 16383u;
@@ -353,6 +354,7 @@ internal sealed partial class ValueChecker
         return TrimEnvByMask(envId, (int)loose, support);
     }
 
+    [MethodImpl(NativeCode.Inline)]
     private uint TrimEnvForBinderBody(uint envId, ExprId bodyExpr)
     {
         if (envId == ValueStore.EmptyEnv) return ValueStore.EmptyEnv;
@@ -382,6 +384,7 @@ internal sealed partial class ValueChecker
         => length <= 8 || BitOperations.PopCount(mask) * 2 >= length;
 #endif
 
+    [MethodImpl(NativeCode.Inline)]
     private uint TrimEnvByMask(uint envId, int needed, uint mask)
     {
 #if DIESIS_V5
@@ -400,7 +403,7 @@ internal sealed partial class ValueChecker
         }
         else if (exactMask)
         {
-            frame = _store.TryProjectSparseFrame(envId, mask);
+            frame = _store.TryFrame(envId, mask, mask, wide: false);
             if (frame != ValueStore.EmptyEnv)
             {
                 _store.PutTrimCache(envId, mask, frame);
@@ -600,6 +603,10 @@ internal sealed partial class ValueChecker
         if (_a.LooseBVars(expr) <= 64)
         {
             singleWord = GetWide1Support(expr);
+            ulong reads = singleWord >> bitOffset;
+            if (reads == 0) return ValueStore.EmptyEnv;
+            uint made = _store.TryFrame(envId, reads, reads, wide: true);
+            if (made != ValueStore.EmptyEnv) return made;
             bits = MemoryMarshal.CreateReadOnlySpan(ref singleWord, 1);
         }
         else
@@ -766,6 +773,7 @@ internal sealed partial class ValueChecker
     /// Materializes a reversed stack argument slice (<c>revEnv[revEnv.Length - 1 - k] == BVar(k)</c>)
     /// into a trimmed <see cref="ValueStore.EnvFrame"/> containing only the slots <paramref name="expr"/> reads.
     /// </summary>
+    [MethodImpl(NativeCode.Inline)]
     private uint MaterializeRevEnv(ReadOnlySpan<uint> revEnv, ExprId expr)
     {
         int n = revEnv.Length;
@@ -801,6 +809,7 @@ internal sealed partial class ValueChecker
         return MaterializeRevEnvSlow(revEnv, expr, loose, support, wide);
     }
 
+    [MethodImpl(NativeCode.Inline)]
     private uint MaterializeRevEnvForBinderBody(ReadOnlySpan<uint> revEnv, ExprId bodyExpr, in Node bodyNode)
     {
         uint loose = bodyNode.LooseBVars;
@@ -942,6 +951,15 @@ internal sealed partial class ValueChecker
 #endif
 
 #if DIESIS_V5
+    // Whether a substitution gives each of its parameters that parameter itself.
+    internal bool StandForThemselves(NameId[] parameters, ReadOnlySpan<LevelId> levels)
+    {
+        if (parameters.Length != levels.Length) return false;
+        for (int i = 0; i < parameters.Length; i++)
+            if (!_lv.TryGetParamName(levels[i], out int name) || name != parameters[i].Value) return false;
+        return true;
+    }
+
     // Values hold universe levels in normal form. Equivalent levels written
     // differently then intern as one sort or one constant, and identity
     // settles comparisons that would otherwise reach level arithmetic.
@@ -1694,6 +1712,7 @@ internal sealed partial class ValueChecker
 
 #if DIESIS_V5
     // Asks for a function that was made before, see RevLambda.
+    [MethodImpl(NativeCode.Inline)]
     private uint EvalRevLambda(ExprId expr, ReadOnlySpan<uint> revEnv, uint sub, bool namesVariable)
     {
         ulong number = ShapeNumber(expr.Value);
@@ -1708,15 +1727,15 @@ internal sealed partial class ValueChecker
         if (support != 0)
         {
             ref uint last = ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), revEnv.Length - 1);
-            first = Unsafe.Subtract(ref last, BitOperations.TrailingZeroCount(support));
+            first = Unsafe.Add(ref last, -(nint)BitOperations.TrailingZeroCount(support));
             if ((support &= support - 1) != 0)
             {
-                first |= (ulong)Unsafe.Subtract(ref last, BitOperations.TrailingZeroCount(support)) << 32;
+                first |= (ulong)Unsafe.Add(ref last, -(nint)BitOperations.TrailingZeroCount(support)) << 32;
                 if ((support &= support - 1) != 0)
                 {
-                    second = Unsafe.Subtract(ref last, BitOperations.TrailingZeroCount(support));
+                    second = Unsafe.Add(ref last, -(nint)BitOperations.TrailingZeroCount(support));
                     if ((support &= support - 1) != 0)
-                        second |= (ulong)Unsafe.Subtract(ref last, BitOperations.TrailingZeroCount(support)) << 32;
+                        second |= (ulong)Unsafe.Add(ref last, -(nint)BitOperations.TrailingZeroCount(support)) << 32;
                 }
             }
         }
@@ -1773,6 +1792,7 @@ internal sealed partial class ValueChecker
 
     // Variable k of the representative takes the value that the copy reads
     // through its own k-th variable. Both sets have the same size.
+    [MethodImpl(NativeCode.Inline)]
     private uint FrameOfCopy(uint mask, int length, ulong support, ReadOnlySpan<uint> revEnv)
     {
         Unsafe.SkipInit(out Spine32Val frameBuf);
@@ -2039,7 +2059,7 @@ internal sealed partial class ValueChecker
     // same values and serve nothing else. Zero means that the term stands for
     // itself, that it is not numbered or that a variable has no value. Then
     // the ordinary path makes the function or reports the variable.
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.InlineOnlyThere)]
     private uint EvalCopiedLambda(ExprId expr, in Node node, uint envId, uint sub)
     {
         ValueChecker? shapes = _store.Shapes;
@@ -2068,9 +2088,12 @@ internal sealed partial class ValueChecker
             uint val = _store.MkLam(expr, frame, sub, (node.Flags & NamesVariable) != 0);
             return _store.RememberLambda(expr, sub, envId, val);
         }
+        // Agreement of a wide support costs as much as the frame. The same environment needs none.
+        uint known = _store.RecentLambda(expr, sub, envId);
+        if (known != 0) return known;
         uint made = EvalCopiedLambda(expr, in node, envId, sub);
-        if (made != 0) return made;
-        return _store.MkLam(expr, TrimEnv(envId, expr), sub, (node.Flags & NamesVariable) != 0);
+        if (made == 0) made = _store.MkLam(expr, TrimEnv(envId, expr), sub, (node.Flags & NamesVariable) != 0);
+        return _store.RememberLambda(expr, sub, envId, made);
     }
 
 #endif
@@ -2436,6 +2459,7 @@ internal sealed partial class ValueChecker
     }
 #endif
 
+    [MethodImpl(NativeCode.Inline)]
     private uint EvalForall(in Node node, uint envId, uint subId)
     {
         uint domVal = Eval(new ExprId(node.A), envId, subId);
@@ -3153,6 +3177,7 @@ internal sealed partial class ValueChecker
         return ForceLamDomainSlow(lamValId);
     }
 
+    [MethodImpl(NativeCode.Inline)]
     private uint ForceLamDomainSlow(uint lamValId)
     {
         ref readonly ValNode lam = ref _store.Nodes[lamValId];
@@ -3183,6 +3208,7 @@ internal sealed partial class ValueChecker
         return _a.UsesBVar0(new ExprId(n.A));
     }
 
+    [MethodImpl(NativeCode.Inline)]
     private uint InstForall(uint forallValId, uint argValId)
     {
         ref readonly ValNode n = ref _store.Nodes[forallValId];

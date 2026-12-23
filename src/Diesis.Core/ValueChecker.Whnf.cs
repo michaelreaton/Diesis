@@ -1247,6 +1247,7 @@ internal sealed partial class ValueChecker
 
     private readonly CasesBody[] _casesBodies = new CasesBody[16384];
 
+    [MethodImpl(NativeCode.Inline)]
     private bool TryUnfoldIntoCases(
         ConstantInfo info, ExprId root, uint levelListId, int spineStart, int spineLen, out uint result)
     {
@@ -1641,6 +1642,7 @@ internal sealed partial class ValueChecker
             (nint)(BitOperations.Crc32C(target, field) & (FieldReadCount - 1)));
 
     // Only a finished read comes here, and none that met an absent constant.
+    [MethodImpl(NativeCode.Inline)]
     private void KeepFieldRead(uint target, NameId structure, uint field, in RecordView view)
     {
         if (_absentRead || _scratchDepth != 0) return;
@@ -1660,6 +1662,7 @@ internal sealed partial class ValueChecker
         slot.Structure = structure;
     }
 
+    [MethodImpl(NativeCode.Inline)]
     private bool TryKnownFieldRead(uint target, NameId structure, uint field, NameId keepRecord, ref RecordView view)
     {
         ref FieldRead slot = ref FieldReadAt(target, field);
@@ -1931,6 +1934,7 @@ internal sealed partial class ValueChecker
             : EvalRev(selected, _store.SpinePool.AsSpan((int)owner.B, (int)arity), sub, NextRevEpoch());
     }
 
+    [MethodImpl(NativeCode.Inline)]
     private bool HasArguments(ExprId expr, uint count)
     {
         for (; count != 0; count--)
@@ -1940,6 +1944,36 @@ internal sealed partial class ValueChecker
         }
         return _a.Kind(expr) != ExprKind.App;
     }
+
+#if DIESIS_V5
+    // Which of the bindings before a record one field reads, itself or through
+    // a later binding that it reads. The outermost binding is bit 0. False if
+    // there are too many bindings or a set of variables is not exact.
+    private bool TryLetsRead(ExprId body, ExprId record, ExprId field, out uint read)
+    {
+        read = 0;
+        Unsafe.SkipInit(out Inline16<uint> frame);
+        Span<uint> values = frame;
+        int count = 0;
+        for (; body != record; body = new ExprId(_a[body].C))
+        {
+            if (count == values.Length) return false;
+            values[count++] = _a.SupportMask(new ExprId(_a[body].B));
+        }
+        // Bit 0 of the set is the innermost binding still in scope.
+        uint wanted = _a.SupportMask(field);
+        while (count-- != 0)
+        {
+            if ((wanted & ExprArena.SupportWideBit) != 0) return false;
+            bool used = (wanted & 1) != 0;
+            wanted >>= 1;
+            if (!used) continue;
+            wanted |= values[count];
+            read |= 1u << count;
+        }
+        return true;
+    }
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryProjectArgument(ExprId root, int start, int length, bool fuseFull, out uint result, out bool skipDeltaMemo)
@@ -2271,6 +2305,27 @@ internal sealed partial class ValueChecker
         uint letSub = _store.InternSubForConst(info.Name, info.LevelParams, _store.Nodes[headVal].B);
         ExprId body = ctorCode.Body;
         ExprId record = ctorCode.Record;
+        if (arity <= 16 && TryLetsRead(body, record, selected, out uint wanted))
+        {
+            // At most 16 bindings follow the arguments. All of them are registers,
+            // so neither an environment nor a closure of a part is made. One that
+            // the field does not read is not evaluated.
+            Unsafe.SkipInit(out Inline32<uint> frame);
+            Span<uint> registers = frame;
+            if (arity != 0) _store.SpinePool.AsSpan((int)app.B, (int)arity).CopyTo(registers);
+            int count = (int)arity;
+            uint epoch = NextRevEpoch();
+            for (; body != record; wanted >>= 1)
+            {
+                ref readonly Node let = ref _a[body];
+                body = new ExprId(let.C);
+                registers[count] = (wanted & 1) != 0
+                    ? EvalRev(new ExprId(let.B), registers[..count], letSub, epoch) : ValueStore.DummyVal;
+                count++;
+            }
+            result = EvalRev(selected, registers[..count], letSub, epoch);
+            return true;
+        }
         uint env = ValueStore.EmptyEnv;
         for (uint i = 0; i < arity; i++)
             env = _store.EnvPush(env, _store.SpinePool[app.B + i]);
@@ -2825,6 +2880,36 @@ internal sealed partial class ValueChecker
         return new RuleShape(prefix, fields, minor, hypFields);
     }
 
+#if DIESIS_V5
+    // Evaluates a body once under an environment and the bindings pushed on it,
+    // the last one innermost. If its set of variables is exact, the values it
+    // reads become registers, and no environment is made for the bindings.
+    private uint EvalBound(ExprId body, uint env, uint sub, ReadOnlySpan<uint> bounds)
+    {
+        int captured = (int)_a.LooseBVars(body) - bounds.Length;
+        if (captured <= 0) return EvalRev(body, bounds, sub, NextRevEpoch());
+        uint support = _a.SupportMask(body);
+        if (captured + bounds.Length < 31 && (support & ExprArena.SupportWideBit) == 0)
+        {
+            Unsafe.SkipInit(out Inline32<uint> frame);
+            Span<uint> registers = frame;
+            registers = registers[..(captured + bounds.Length)];
+            // A variable the body does not read must not hold a stray word.
+            // Zero is the value that nothing reads.
+            registers[..captured].Clear();
+            for (support >>= bounds.Length; support != 0; support &= support - 1)
+            {
+                int index = BitOperations.TrailingZeroCount(support);
+                registers[captured - 1 - index] = _store.EnvLookup(env, (uint)index);
+            }
+            bounds.CopyTo(registers[captured..]);
+            return EvalRev(body, registers, sub, NextRevEpoch());
+        }
+        foreach (uint bound in bounds) env = _store.EnvPush(env, bound);
+        return Eval(body, env, sub);
+    }
+#endif
+
     // Only build a recursive hypothesis if the minor premise consumes it.
     private uint ApplyRuleShape(RuleShape shape, uint headVal, int spineStart, int spineLen,
         int ctorSpineStart, ConstructorMeta ctor, RecursorMeta rec)
@@ -2836,12 +2921,19 @@ internal sealed partial class ValueChecker
         int fieldBase = ctorSpineStart + (int)ctor.NumParams;
         uint fn = _store.SpinePool[spineStart + shape.Minor];
         int pos = 0;
+#if DIESIS_V5
+        Unsafe.SkipInit(out Inline16<uint> boundsFrame);
+        Span<uint> bounds = boundsFrame;
+#endif
         while (pos < total && _store.Nodes[fn].Kind == ValKind.Lam)
         {
             ref readonly ValNode lam = ref _store.Nodes[fn];
             ExprId lamExpr = new ExprId(lam.A);
             uint curEnv = lam.B;
             uint lamSub = lam.C;
+#if DIESIS_V5
+            int count = 0;
+#endif
             while (pos < total)
             {
                 ref readonly Node ln = ref _a[lamExpr];
@@ -2852,10 +2944,21 @@ internal sealed partial class ValueChecker
                     ? RuleArgument(shape, headVal, spineStart, fieldBase, rec.Arity, pos)
                     : ValueStore.DummyVal;
                 pos++;
+#if DIESIS_V5
+                // The rest of a longer chain of binders is applied in another turn.
+                bounds[count++] = bound;
+                lamExpr = bodyExpr;
+                if (count == bounds.Length) break;
+#else
                 curEnv = _store.EnvPush(curEnv, bound);
                 lamExpr = bodyExpr;
+#endif
             }
+#if DIESIS_V5
+            fn = EvalBound(lamExpr, curEnv, lamSub, bounds[..count]);
+#else
             fn = Eval(lamExpr, curEnv, lamSub);
+#endif
         }
 
         if (pos == total) return fn;
@@ -2904,6 +3007,7 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
     // The visible constructor heading a value, or null, with the reads of
     // IsConstructorVal. A caller can reuse it for the unchanged value.
+    [MethodImpl(NativeCode.Inline)]
     private ConstructorMeta? ConstructorHead(uint val)
     {
         ref readonly ValNode n = ref _store.Nodes[val];

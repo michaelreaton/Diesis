@@ -1,5 +1,142 @@
 # Speed, against Lean's own kernel
 
+## Diesis 1.6.0
+
+Two rounds of changes on the source of 1.5.0. Counts are whole native runs over
+Lean 4.38.0-rc1 exports, in user mode, with eight workers and as many collector
+heaps as on the Arena. Runs of both builds alternate, and the table gives
+medians.
+
+| Input | Runs | 1.5.0 | 1.6.0 | Reduction | Peak memory | Time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mathlib | 3 | 148.84 billion | 126.40 billion | 15.1% | 6.23 to 6.44 GB | 58 to 44 s |
+| The same outside the collector | 3 | 145.24 billion | 123.60 billion | 14.9% | | |
+| `Init` | 7 | 8.92 billion | 7.83 billion | 12.2% | 1.31 to 1.48 GB | 4.0 to 3.4 s |
+| First 100,000 declarations | 6 | 15.69 billion | 13.61 billion | 13.3% | 1.64 to 2.09 GB | 7.8 to 4.4 s |
+| 480 small Arena inputs together, one worker, without the compiler profile | 1 | 125.24 billion | 122.73 billion | 2.0% | | |
+
+The machine was loaded by other work, so the times say little.
+
+All 505 tests of the current Arena run give an accepted outcome with the native
+build, the .NET build, and the .NET build with every round handed out from its
+start. The default test suite has 3,841 tests and the V5 suite for Lean
+4.38.0-rc1 has 5,257. All pass.
+
+**What it costs.** The .NET build, which the NuGet tools run, takes longer
+than 1.5.0. Medians with `--check-export` and eight workers, in alternation:
+
+| Input | Runs | Time | CPU time | Peak memory |
+| --- | ---: | ---: | ---: | ---: |
+| Mathlib | 3 | 44.4 to 47.9 s | 219 to 227 s | 7.01 to 7.20 GB |
+| `Init` | 5 | 7.2 to 8.7 s | 30.7 to 33.7 s | 1.38 to 1.55 GB |
+| First 100,000 declarations | 7 | 8.7 to 10.7 s | 41.9 to 51.2 s | 1.91 to 2.13 GB |
+
+An earlier series, before the last two changes to the mix, gave 13% more time
+for Mathlib and 26% for the first 100,000 declarations. The load of the machine
+varied, but every series showed a loss. The cause is not found: the processor
+needs about a fifth more cycles for the first 100,000 declarations, for nearly
+the same instructions and cache misses. The first round alone does not show it,
+and neither does the native build.
+
+### The second round
+
+Each row was measured alone against the result of the first round, on Mathlib
+with eight workers and one collector heap, where a count repeats to 0.03%. The
+rows overlap. Together they took 139.67 to 128.74 billion, 7.8%. One worker
+needs 130.54 in place of 137.06 billion, 4.8% less.
+
+| Change | Mathlib |
+| --- | ---: |
+| Hand out the last round of a large file by the tree of names, in runs of one session, and let sessions go back in the file where the terms prove that every declaration names only earlier constants | 3.47% ± 0.11 |
+| Check applications in a loop of their own that keeps in registers only what it needs | 2.51% |
+| Treat a level substitution that gives every parameter itself as the empty one, copy captured values in blocks, and find functions with far variables again | 0.92% ± 0.10 |
+| Keep level lists and substitutions past the values of a session, and forget fewer compiled plans | 0.50% ± 0.06 |
+| Compare the head of an argument type as one kept value, and shorten table and register reads | 0.48% ± 0.09 |
+| Keep less in registers while two functions are compared, and end a chain of projections where it meets the other side | 0.14% ± 0.04, on top of the others |
+
+The native build also reads counts of a training run now
+(`scripts/arena-profile.sh`), which tell the compiler which branches and calls
+are frequent, and two of its settings are changed. On an earlier mix that
+saved 1.7% on Mathlib outside the collector (127.08 to 124.86 billion). It
+changes the machine code and not the program. The counts must be taken again when hot
+code changes: stale counts of one reader method cost 1.9%. The .NET build does
+not use them.
+
+**Tried and dropped.**
+
+* Remembering closed terms that passed a full check for all workers saved 0.05%
+  on top of the others, for 160 more lines in the kernel.
+* Running the compiler's optimizer twice saved another 0.8% on Mathlib. Few
+  programs run code made this way, so a fault in the compiler would be found
+  late, which matters in a proof checker.
+* Comparisons that repeat up to the names of their variables take 17% of the
+  conversion time. Making a key that recognises them costs more than that.
+* Following open terms that repeat over sessions through their written contexts
+  cost more than it saved.
+* Splitting the interpreter of argument patterns into smaller methods lost
+  0.1% to 0.6% each time.
+* A larger table of substitutions, or keys by value or by shape, lost.
+
+### The first round
+
+Six groups of changes on the source of 1.5.0. Counts are whole native runs
+over Lean 4.38.0-rc1 exports, in user mode, with eight workers and as many
+collector heaps as on the Arena. Runs of both builds alternate.
+
+| Input | Runs | 1.5.0 | Combined | Reduction | Peak memory | Time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mathlib | 3 | 147.80 billion | 138.80 billion | 6.26% ± 0.37 | 6.25 to 6.26 GB | 30.9 to 20.9 s |
+| First 100,000 declarations, before the last two changes to the mix | 6 | 15.65 billion | 14.51 billion | 7.46% ± 0.35 | 1.65 to 1.97 GB | 10.6 to 6.7 s |
+| 480 small Arena inputs together, one worker | 1 | 125.24 billion | 123.03 billion | 1.77% | | |
+
+The next table gives what each group added to the ones already in, on Mathlib
+with eight workers and one collector heap, where a count repeats to 0.03%.
+
+| Change | Mathlib |
+| --- | ---: |
+| Inline 64 small functions in the native build | 1.45% ± 0.10 for the first 47, 0.86% ± 0.04 for the rest |
+| Admit types ahead of the checks in large files, set repeats aside before the last round, cut that round by terms, and make tables at their full size | 2.32% ± 0.04 together with the second half of the next row |
+| Compare and evaluate the patterns of argument types in loops | 0.22% ± 0.04 for the first half |
+| Unfold a call once first when its body is headed by the constant of the other side | 0.44% ± 0.04 |
+| Read constants, `let` terms and names without leaving the main loops | 0.31% ± 0.06 and 0.18% ± 0.06 |
+| Evaluate only the `let` values that a field reads, and give fields of recursor rules in registers | 0.27% ± 0.11 |
+
+**What it costs.** The peak rises by a fifth for the first 100,000
+declarations and from 1.29 to 1.49 GB for `Init`, because each worker starts
+with full tables. The inlining is limited to the native build: with it the
+.NET build took 8.8% more instructions over `Init`, most likely to compile the
+larger functions in each run.
+
+Both test suites pass, and so do all 504 tests of the Arena run of 23 December
+2026 with the native build, the .NET build, and the .NET build with every round
+handed out from its start.
+
+**One collector heap can mislead.** The first version of the admissions ahead
+of checks saved 1.27% with one heap and nothing with eight, where the
+collector took 7.35 in place of 2.84 billion. One cause was an object made for
+each of 812,787 registered declarations.
+
+**The first 100,000 declarations can mislead too.** An early version of the
+change to `let` values accepted all of them and refused 107 valid declarations
+of Mathlib, because it lost values after the 32nd.
+
+**Tried and dropped.**
+
+* Reusing the check of a term for a copy with other variables could save 2.0%
+  of the checking time at most, before the cost of finding the copy.
+* Checking a term by matching it with a value that exists already: 2.1% at
+  most, before its own cost.
+* Letting the reader number the terms itself cost 2.7% and nearly doubled the
+  reading time, since the thread that numbers behind it has nothing left to do.
+* Keeping calls as syntax while following a chain of projections. 45% to 75%
+  of the values made there are not in the result, but later work uses them.
+* Matching a second function body as syntax against the value of the first
+  cost 3.5%.
+* A larger budget for the young generation led to the same three collections.
+* Conversion is spread over about 85,000 pairs of heads. The ten dearest take
+  1% of a Mathlib run, and repeats inside one session are 21,551 of 14.2
+  million.
+
 ## Diesis 1.5.0
 
 Seven groups of changes, each measured alone against the source of 1.4.0

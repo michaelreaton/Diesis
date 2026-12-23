@@ -569,6 +569,29 @@ public static class CheckExport
     private const long RoundFirstMs = 1_000;
     private const long RoundFirstMsOfTermKernel = 100;
 
+    // How long an admission may take while what it can read is still unchecked. One that takes
+    // longer is begun again after those checks, without a limit.
+    private const long AheadMs = 3_000;
+
+#if DIESIS_V5
+    // How many steps a check may take in a last round that is not in file order, before it is
+    // put off to the end of the round. In all of Mathlib none takes that many, and two take a quarter.
+    internal const long DefaultStepsBeforePostponed = 1 << 20;
+    internal static long StepsBeforePostponed { get; set; } = DefaultStepsBeforePostponed;
+
+    /// <summary>
+    /// About how many terms of the file one session of a fork goes through before it is full,
+    /// for each term the session may keep (<see cref="TypeChecker.ForkRunTerms"/>): 7 in 32.
+    /// On all of Mathlib with eight threads, chunks of 1.1, 1.6 and 2.4 million terms took
+    /// 136.1, 135.9 and 137.6 billion instructions, and file order 138.8.
+    /// </summary>
+    internal static long RelatedChunkTerms(int forkRunTerms) => forkRunTerms * 7L / 32;
+#endif
+
+    // Up to this many terms a file is swept for what its admissions can reach, and begins on the
+    // first thread. A larger one needs the threads, so its admissions do not wait for checks.
+    private const int SweptTerms = 1 << 20;
+
     // The parallel decoder repays its threads and buffers only on files larger than this.
     private const long SequentialReadBytes = 16 * 1024 * 1024;
 
@@ -1016,6 +1039,21 @@ public static class CheckExport
         return terms;
     }
 
+    // How far the terms of a file reach with each declaration, which says about how much there
+    // is to check up to it: a file writes the terms of a declaration right before it.
+    private static uint[] TermsUpTo(List<ConstantInfo> round)
+    {
+        var upTo = new uint[round.Count];
+        uint reached = 0;
+        for (int i = 0; i < upTo.Length; i++)
+        {
+            ConstantInfo c = round[i];
+            upTo[i] = reached = Math.Max(reached, Math.Max(c.Type.Value, c.Value.GetValueOrDefault().Value));
+        }
+
+        return upTo;
+    }
+
     /// <summary>
     /// Checks one round of scheduled declarations, each on one of the run's threads. True
     /// when every check passed; false when one did not or could not be finished, in which
@@ -1036,6 +1074,7 @@ public static class CheckExport
         TypeChecker tc,
         List<ConstantInfo> round,
         bool last,
+        bool fewCuts,
         int[] declarationOfOrder,
         RoundThreads threads,
         int jobs,
@@ -1049,7 +1088,23 @@ public static class CheckExport
         var forks = new TypeChecker?[jobs];
         var arenas = new ExprArena?[jobs];
         // The value kernel keeps what it finds over a long run of declarations.
-        var pieces = new RoundPieces(round.Count, jobs, maxChunk, tc.UseValueChecker, halve: last && tc.UseValueChecker);
+        // The last round of the Arena's mode is cut as rarely as it can be.
+        uint[]? work = null;
+#if DIESIS_V5
+        long stepsEach = long.MaxValue;
+        bool anyPlace = false;
+        // Related declarations together, and then not in file order.
+        if (last && fewCuts)
+        {
+            work = RelatedOrder.Apply(round, file.Names, tc.AllBuiltinsFrom, RelatedChunkTerms(tc.ForkRunTerms),
+                tc.NamesOnlyEarlierConstants, out anyPlace);
+            if (work is not null) stepsEach = StepsBeforePostponed;
+        }
+        var postponed = new List<ConstantInfo>();
+#endif
+        RoundPieces pieces = last && fewCuts
+            ? new RoundPieces(work ?? TermsUpTo(round), jobs)
+            : new RoundPieces(round.Count, jobs, maxChunk, tc.UseValueChecker, halve: last && tc.UseValueChecker);
         int passed = 0;
         int failures = 0;
 
@@ -1066,11 +1121,33 @@ public static class CheckExport
         env.Freeze();
         try
         {
-            threads.Run(worker =>
+            CheckPieces(round);
+#if DIESIS_V5
+            // What took too long is checked now, without a limit and in file order. All
+            // else has passed, so what comes before the earliest invalid one is valid here
+            // too, and that one is reached.
+            if (postponed.Count != 0 && failures == 0 && !cancellation.Requested)
             {
-                TypeChecker? fork = null;
-                int mine = 0;
-                try
+                stepsEach = long.MaxValue;
+                postponed.Sort(static (x, y) => x.Order.CompareTo(y.Order));
+                pieces = new RoundPieces(postponed.Count, jobs, int.MaxValue, wholeShares: true, halve: true);
+                CheckPieces(postponed);
+            }
+#endif
+        }
+        finally
+        {
+            env.Thaw();
+            file.Exprs.Thaw();
+        }
+
+        void CheckPieces(List<ConstantInfo> toCheck) => threads.Run(worker =>
+        {
+            TypeChecker? fork = forks[worker];
+            int mine = 0;
+            try
+            {
+                if (fork is null)
                 {
                     // The thread's forks of the round before are finished with, and give the
                     // new ones their node block, cleared scratch table, reusable fork levels,
@@ -1083,48 +1160,58 @@ public static class CheckExport
                     threads.SpentCheckers[worker] = fork;
                     arenas[worker] = arena;
                     forks[worker] = fork;
+                }
 
-                    while (!cancellation.Requested && pieces.TryTake(worker, out int i))
+                // The end of one check is the start of the next.
+                long endMs = sw.ElapsedMilliseconds;
+                while (!cancellation.Requested && pieces.TryTake(worker, out int i))
+                {
+                    ConstantInfo info = toCheck[i];
+                    long startMs = endMs;
+#if DIESIS_V5
+                    if (stepsEach != long.MaxValue)
                     {
-                        ConstantInfo info = round[i];
-                        long startMs = sw.ElapsedMilliseconds;
-                        fork.CheckRegistered(info);
-                        long ms = sw.ElapsedMilliseconds - startMs;
-                        mine++;
-                        progress.Count(sw, jobs);
-
-                        if (ms < slowMs) continue;
-                        lock (progress.Reporting)
+                        if (!fork.TryCheckRegistered(info, stepsEach, anyPlace))
                         {
-                            slowDeclarations.Report(
-                                ms,
-                                fork.TraverseStepsThisDeclaration,
-                                file.Names.Format(info.Name),
-                                declarationOfOrder[info.Order] + 1,
-                                file.Declarations.Count);
+                            lock (postponed) postponed.Add(info);
+                            endMs = sw.ElapsedMilliseconds;
+                            continue;
                         }
                     }
+                    else
+#endif
+                        fork.CheckRegistered(info);
+                    endMs = sw.ElapsedMilliseconds;
+                    long ms = endMs - startMs;
+                    mine++;
+                    progress.Count(sw, jobs);
+
+                    if (ms < slowMs) continue;
+                    lock (progress.Reporting)
+                    {
+                        slowDeclarations.Report(
+                            ms,
+                            fork.TraverseStepsThisDeclaration,
+                            file.Names.Format(info.Name),
+                            declarationOfOrder[info.Order] + 1,
+                            file.Declarations.Count);
+                    }
                 }
-                catch (Exception)
-                {
-                    // Whatever it is — a declaration that is not valid, one that could not be
-                    // finished, the stop another thread asked for, a fault — the file is not
-                    // accepted by this check, and the single-threaded one says what it is.
-                    System.Threading.Interlocked.Increment(ref failures);
-                    cancellation.Request();
-                }
-                finally
-                {
-                    System.Threading.Interlocked.Add(ref passed, mine);
-                    fork?.FinishFork();
-                }
-            });
-        }
-        finally
-        {
-            env.Thaw();
-            file.Exprs.Thaw();
-        }
+            }
+            catch (Exception)
+            {
+                // Whatever it is — a declaration that is not valid, one that could not be
+                // finished, the stop another thread asked for, a fault — the file is not
+                // accepted by this check, and the single-threaded one says what it is.
+                System.Threading.Interlocked.Increment(ref failures);
+                cancellation.Request();
+            }
+            finally
+            {
+                System.Threading.Interlocked.Add(ref passed, mine);
+                fork?.FinishFork();
+            }
+        });
 
         // Every declaration is handed out once, so as many checks passed as there are
         // declarations exactly when each one's did.
@@ -1519,12 +1606,24 @@ public static class CheckExport
         long firstThreadMs = FirstThreadMs;
         bool threadsStarted = firstThreadSteps == 0;
 
+        // Where the threads are needed anyway, what is admitted in full is admitted before all
+        // it can read is checked, and those checks are left to the last round, where the threads
+        // share them in file order. A small file never gets there.
+        bool mayAdmitAhead = arena && onThreads && tc.UseValueChecker && roundFirstSteps > 0;
+        bool largeFile = file.Exprs.Count > SweptTerms;
+        if (mayAdmitAhead && largeFile)
+        {
+            threadsStarted = true;
+            tc.MakeRoomToRegister(file.Declarations.Count, file.Names.Count);
+            declarationOfOrder = new int[(int)Math.Min(file.Names.Count, 2L * file.Declarations.Count)];
+        }
+
         // One round of scheduled declarations. A round of fewer declarations than there are
         // threads is checked here, on the thread that admits, in file order: forks for it
         // would cost more than they save. So is the start of any round before the threads are
         // needed. Throws when a check does not pass; the caller is in the check on several
         // threads, which then ends without a result.
-        void CheckRound(List<ConstantInfo> round, bool last = false)
+        void CheckRound(List<ConstantInfo> round, bool last = false, bool onForksOnly = false)
         {
             if (round.Count == 0) return;
             long roundStartMs = sw.ElapsedMilliseconds;
@@ -1534,7 +1633,7 @@ public static class CheckExport
             long ms = !threadsStarted ? firstThreadMs : roundFirstMs;
             int here = 0;
             while (here < round.Count
-                && (round.Count < jobs || (steps > 0 && (!timed || sw.ElapsedMilliseconds - roundStartMs < ms))))
+                && !onForksOnly && (round.Count < jobs || (steps > 0 && (!timed || sw.ElapsedMilliseconds - roundStartMs < ms))))
             {
                 ConstantInfo info = round[here++];
                 long startMs = sw.ElapsedMilliseconds;
@@ -1576,7 +1675,7 @@ public static class CheckExport
                 RoundThreadsStarted++;
             }
             if (!CheckRoundOnThreads(
-                    file, env, tc, round, last, declarationOfOrder, roundThreads.Threads, jobs, forkChunk,
+                    file, env, tc, round, last, mayAdmitAhead && forkChunk == int.MaxValue, declarationOfOrder, roundThreads.Threads, jobs, forkChunk,
                     slowMs, slowDeclarations, sw, rounds))
                 throw new InvalidOperationException("A round of checks on several threads did not pass.");
             rounds.OnThreadsMs += sw.ElapsedMilliseconds - roundStartMs;
@@ -1594,6 +1693,29 @@ public static class CheckExport
             CheckRound(round);
         }
 
+        // Admits something in full: after the checks of all it can read or, in a file that needs
+        // the threads, ahead of them. An attempt ahead that fails says nothing about the file,
+        // since what it read may not be valid. All of that is then checked, and the admission
+        // begins again. After one that succeeded the caller ends it (EndAdmissionAhead).
+        T AdmitInFull<T>(ExprId[] terms, Func<T> admit)
+        {
+            if (mayAdmitAhead && threadsStarted)
+            {
+                tc.BeginAdmissionAhead(terms, AheadMs);
+                try
+                {
+                    return admit();
+                }
+                catch (Exception)
+                {
+                    tc.EndAdmissionAhead();
+                }
+            }
+
+            CheckWhatItReads(terms);
+            return admit();
+        }
+
         // A built-in is checked as it is admitted on any number of threads: the kernel
         // computes with it only once its declaration was checked to be Lean's.
         void Admit(
@@ -1606,8 +1728,7 @@ public static class CheckExport
             }
             else if (tc.IsReservedName(name))
             {
-                CheckWhatItReads(value is { } v ? [type, v] : [type]);
-                tc.AddDeclaration(kind, name, levelParams, type, value, reducibility, hintHeight);
+                AdmitBuiltin(kind, name, levelParams, type, value, reducibility, hintHeight);
             }
             else
             {
@@ -1619,6 +1740,52 @@ public static class CheckExport
                 registeredCount++;
             }
         }
+
+        // Each in a function of its own: what a lambda captures is allocated where the function
+        // that has it begins, and Admit and the loop below run for every declaration.
+        void AdmitBuiltin(
+            ConstantKind kind, NameId name, NameId[] levelParams, ExprId type, ExprId? value,
+            ReducibilityKind reducibility, uint? hintHeight)
+        {
+            AdmitInFull(
+                value is { } v ? [type, v] : [type],
+                () => tc.AddDeclaration(kind, name, levelParams, type, value, reducibility, hintHeight));
+            tc.EndAdmissionAhead();
+        }
+
+        void AdmitQuot(ExportedQuot q)
+        {
+            AdmitInFull(
+                [q.Type],
+                () => tc.AddQuot(quotNames, (QuotConstant)(int)q.Kind, q.Name, q.LevelParams, q.Type));
+            tc.EndAdmissionAhead();
+        }
+
+        // Admits a family and leaves its admission open for the comparison with the record.
+        (InductiveAdmission Admission, RecursorMeta[] Recursors) AdmitFamily(ExportedInductive ind, GeneratedFamilyPlan plan)
+            => AdmitInFull(
+                onThreads ? [.. TermsOf(ind)] : [],
+                () =>
+                {
+                    InductiveAdmission family = tc.OpenAdmission();
+                    try
+                    {
+                        // A family that occurs inside another inductive, as `Tree` does in
+                        // `List Tree`, has further recursors, one for each such occurrence. The
+                        // kernel finds the occurrences; only the names are supplied here.
+                        NameId firstMember = plan.Declarations[0].Name;
+                        return (family, tc.AddInductiveFamily(
+                            plan.Declarations,
+                            plan.RecursorNames,
+                            k => file.Names.Str(firstMember, "rec_" + k.ToString(CultureInfo.InvariantCulture)),
+                            StatedOf(plan)));
+                    }
+                    catch
+                    {
+                        family.Dispose();
+                        throw;
+                    }
+                });
 
         bool hasTargetHooks = traced.Length > 0
             || sharingProbe.Target.Length > 0
@@ -1809,7 +1976,7 @@ public static class CheckExport
 
         // More and shorter rounds in ascending places. That pays where this thread checks
         // them itself, in one session, and not where each is handed out from its start.
-        if (onThreads && tc.UseValueChecker && roundFirstSteps > 0)
+        if (onThreads && tc.UseValueChecker && roundFirstSteps > 0 && !largeFile)
         {
             long startMs = sw.ElapsedMilliseconds;
             reached = ReachedByAdmissions(file, tc);
@@ -1907,20 +2074,12 @@ public static class CheckExport
                         // derived from constructors. The kernel admits each of the four
                         // constants only at the one type that rule is sound for, so these are
                         // checked declarations and not assumptions.
-                        CheckWhatItReads([q.Type]);
-                        tc.AddQuot(quotNames, (QuotConstant)(int)q.Kind, q.Name, q.LevelParams, q.Type);
+                        AdmitQuot(q);
                         checkedOk++;
                         break;
 
                     case ExportedInductive ind:
                     {
-                        if (onThreads)
-                            CheckWhatItReads(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(TermsOf(ind)));
-
-                        // A family the driver rejects below, after the kernel admitted it, is
-                        // withdrawn again, as Lean keeps nothing of a declaration that fails.
-                        using InductiveAdmission admission = tc.OpenAdmission();
-
                         // What the record says about itself is checked before anything in it is
                         // used: who owns which constructor, that every member lists the same
                         // family, and that the recursors are the family's own and no others.
@@ -1937,15 +2096,10 @@ public static class CheckExport
                             ? firstStated.LevelParams[0]
                             : file.Names.FromParts("u");
 
-                        // A family that occurs inside another inductive, as `Tree` does in
-                        // `List Tree`, has further recursors, one for each such occurrence. The
-                        // kernel finds the occurrences; only the names are supplied here.
-                        NameId firstMember = declarations[0].Name;
-                        RecursorMeta[] derivedRecursors = tc.AddInductiveFamily(
-                            declarations,
-                            plan.RecursorNames,
-                            k => file.Names.Str(firstMember, "rec_" + k.ToString(CultureInfo.InvariantCulture)),
-                            StatedOf(plan));
+                        // A family the driver rejects below, after the kernel admitted it, is
+                        // withdrawn again, as Lean keeps nothing of a declaration that fails.
+                        (InductiveAdmission opened, RecursorMeta[] derivedRecursors) = AdmitFamily(ind, plan);
+                        using InductiveAdmission admission = opened;
 
                         // The family is valid. Now the record must state its recursors, all of
                         // them and nothing else, and the right number of nested occurrences.
@@ -2071,6 +2225,7 @@ public static class CheckExport
                                 firstRecursorMismatch + ")");
 
                         admission.Commit();
+                        tc.EndAdmissionAhead();
                         break;
                     }
                 }
@@ -2236,7 +2391,15 @@ public static class CheckExport
             try
             {
                 // The last round: whatever no admission could read.
-                CheckRound(tc.ScheduleRest(releaseCheckers: threadsStarted), last: true);
+                if (mayAdmitAhead && threadsStarted)
+                {
+                    CheckRound(tc.ScheduleRestWithoutRepeats(), last: true, onForksOnly: true);
+                    tc.ConfirmRepeats();
+                }
+                else
+                {
+                    CheckRound(tc.ScheduleRest(releaseCheckers: threadsStarted), last: true);
+                }
             }
             catch (Exception)
             {

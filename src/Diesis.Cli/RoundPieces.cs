@@ -32,6 +32,51 @@ namespace Diesis.Cli;
 /// </remarks>
 internal sealed class RoundPieces(int count, int threads, int maxPiece, bool wholeShares, bool halve)
 {
+    // The work up to and with each index, where it is known: it never falls from one to the next.
+    private readonly uint[]? _work;
+
+    /// <summary>
+    /// For the last round: each thread begins with a share of its own, one after the other and
+    /// each with about the same work, and a thread that has finished takes the back half of the
+    /// piece with the most work left. So the file is cut once for each thread and then only
+    /// where one is late.
+    /// </summary>
+    /// <param name="work">For each index an estimate of the work up to and with it, not falling.</param>
+    /// <param name="threads">The number of threads.</param>
+    public RoundPieces(uint[] work, int threads) : this(work.Length, threads, int.MaxValue, wholeShares: true, halve: true)
+    {
+        _work = work;
+        int start = 0;
+        for (int t = 0; t < threads; t++)
+        {
+            int end = work.Length;
+            if (t < threads - 1 && start < end)
+            {
+                long upTo = (long)work[end - 1] * (t + 1) / threads;
+                end = start + FirstPast(work.AsSpan(start), upTo);
+            }
+
+            Piece(t) = Pack(start, end);
+            start = end;
+        }
+
+        _next = work.Length;
+    }
+
+    // How many of these, from the first, do not reach past this much work.
+    private static int FirstPast(ReadOnlySpan<uint> work, long upTo)
+    {
+        int low = 0, high = work.Length;
+        while (low < high)
+        {
+            int middle = (int)(((uint)low + (uint)high) >> 1);
+            if (work[middle] <= upTo) low = middle + 1;
+            else high = middle;
+        }
+
+        return low;
+    }
+
     // One piece to a cache line, since its thread writes it for every declaration.
     private const int Spacing = 16;
     private readonly long[] _pieces = new long[checked((threads + 1) * Spacing)];
@@ -69,6 +114,7 @@ internal sealed class RoundPieces(int count, int threads, int maxPiece, bool who
     {
         while (true)
         {
+            if (_work is not null) return TryTakeHalfOfTheWork(_work, out start, out end);
             int longest = 0, from = 0;
             long seen = 0;
             for (int t = 0; t < threads; t++)
@@ -83,6 +129,34 @@ internal sealed class RoundPieces(int count, int threads, int maxPiece, bool who
             end = (int)seen;
             if (longest == 0) return false;
             if (Interlocked.CompareExchange(ref Piece(from), Pack(first, start), seen) == seen) return true;
+        }
+    }
+
+    private bool TryTakeHalfOfTheWork(uint[] work, out int start, out int end)
+    {
+        while (true)
+        {
+            long most = -1, seen = 0;
+            int from = 0;
+            for (int t = 0; t < threads; t++)
+            {
+                long piece = Volatile.Read(ref Piece(t));
+                int first = (int)(piece >> 32), last = (int)piece - 1;
+                if (first > last) continue;
+                long left = work[last] - (long)(first == 0 ? 0 : work[first - 1]);
+                if (left > most) (most, from, seen) = (left, t, piece);
+            }
+
+            start = end = 0;
+            if (most < 0) return false;
+
+            // The thread keeps what lies in the front half. That can be nothing, and what is
+            // taken is one index at least.
+            int begin = (int)(seen >> 32);
+            end = (int)seen;
+            long half = (begin == 0 ? 0 : work[begin - 1]) + most / 2;
+            start = begin + FirstPast(work.AsSpan(begin, end - begin - 1), half);
+            if (Interlocked.CompareExchange(ref Piece(from), Pack(begin, start), seen) == seen) return true;
         }
     }
 }

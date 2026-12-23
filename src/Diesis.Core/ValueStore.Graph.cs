@@ -318,7 +318,120 @@ internal sealed partial class ValueStore
         return added;
     }
 
-    // The same values without a search, or false if one is missing.
+    // The same values without a search, in blocks, or false if one is missing or
+    // the environment does not lie in blocks. The target has room for a whole
+    // block behind the last value. A push needs its view first.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryPickValues(uint env, ulong support, ref uint target)
+    {
+        int pushed = 0, first, length;
+        uint origin = env;
+        if (env == _flat.EnvId)
+        {
+            pushed = _flat.PushLen;
+            origin = _flat.BaseEnv;
+        }
+        int above = 63 - BitOperations.LeadingZeroCount(support) - pushed;
+        ulong near = support, far = 0;
+        ref uint held = ref Unsafe.NullRef<uint>();
+        if (above >= 0)
+        {
+            near = LowBits(support, pushed);
+            far = support >> pushed;
+            ref readonly EnvNode frame = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Envs), (nint)origin);
+            if (!frame.IsFrame) return false;
+            first = (int)frame.A;
+            length = (int)frame.B;
+            if (frame.IsSparse)
+            {
+                // As in FindOrAddCaptured, the ranks of the wanted positions give the pairs.
+                ulong has = frame.Meta >> EnvNode.SparseShift;
+                if (above >= EnvNode.SparseWidth || (far & ~has) != 0) return false;
+                far = System.Runtime.Intrinsics.X86.Bmi2.X64.ParallelBitDeposit(
+                    System.Runtime.Intrinsics.X86.Bmi2.X64.ParallelBitExtract(far, has), 0xAAAA_AAAA_AAAA_AAAAUL);
+            }
+            else if (above >= length) return false;
+            if (first > EnvPool.Length - MaxCaptures) return false;
+            held = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nint)first);
+        }
+        ref ulong lanes = ref MemoryMarshal.GetArrayDataReference(_pickedLanes);
+        if (near != 0)
+        {
+            ref uint block = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_flatPool), (nint)_flat.Top - 7);
+            do
+            {
+                uint set = (byte)near;
+                PickBlock(ref block, ref Unsafe.Add(ref lanes, 256), set, ref target);
+                target = ref Unsafe.Add(ref target, (nint)(uint)BitOperations.PopCount(set));
+                block = ref Unsafe.Subtract(ref block, 8);
+            } while ((near >>= 8) != 0);
+        }
+        while (far != 0)
+        {
+            uint set = (byte)far;
+            PickBlock(ref held, ref lanes, set, ref target);
+            target = ref Unsafe.Add(ref target, (nint)(uint)BitOperations.PopCount(set));
+            held = ref Unsafe.Add(ref held, 8);
+            far >>= 8;
+        }
+        return true;
+    }
+
+    // The frame that gives each place, in ascending order, the value which the
+    // environment gives to the variable of the same rank in the support. For a
+    // trimmed environment the two are the same. Empty leaves the frame, and any
+    // report of a missing variable, to the general walk.
+    //
+    // A term with a wide marker has a sparse frame also below nine places. That
+    // is the layout of the general walk, and equal frames must stay one frame.
+    //
+    // The values are staged behind the published captures, where there is always
+    // room for the largest set and a block, and the frame behind the published
+    // frames. Nothing refers to either before the frame is entered.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal uint TryFrame(uint env, ulong support, ulong places, bool wide)
+    {
+        int count = BitOperations.PopCount(places);
+        int length = 64 - BitOperations.LeadingZeroCount(places);
+        if (length < 2 || !PicksBlocks || EnvPool.Length - EnvPoolCount < 2 * MaxCaptures + 16) return EmptyEnv;
+        bool dense = 2 * count >= length || (length <= 8 && !wide);
+        if (env != _flat.EnvId)
+        {
+            ref readonly EnvNode head = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Envs), (nint)env);
+            if (!head.IsFrame) SyncFlatEnv(env);
+            else if (!dense && head.IsSparse && support == places && head.B == (uint)count
+                && length <= EnvNode.SparseWidth && head.Meta >> EnvNode.SparseShift == (uint)places)
+                return env;
+        }
+        ref uint value = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_captures), (nint)_captureCount + 1);
+        if (!TryPickValues(env, support, ref value)) return EmptyEnv;
+        ref uint frame = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(EnvPool), (nint)EnvPoolCount);
+        if (dense)
+        {
+            for (nint at = 0; at < length; at += 8) Vector256<uint>.Zero.StoreUnsafe(ref Unsafe.Add(ref frame, at));
+            do
+            {
+                Unsafe.Add(ref frame, (nint)(uint)BitOperations.TrailingZeroCount(places)) = value;
+                value = ref Unsafe.Add(ref value, 1);
+            } while ((places &= places - 1) != 0);
+            return InternStagedFrame(ref frame, length);
+        }
+        uint low = (uint)places & ((1u << EnvNode.SparseWidth) - 1);
+        var key = new SparseFrameKey(count);
+        ref uint pair = ref frame;
+        do
+        {
+            // One step over both words gives the same key as one over each.
+            ulong both = (uint)BitOperations.TrailingZeroCount(places) | ((ulong)value << 32);
+            key.Hash = BitOperations.Crc32C(key.Hash, both);
+            Unsafe.WriteUnaligned(ref Unsafe.As<uint, byte>(ref pair), both);
+            pair = ref Unsafe.Add(ref pair, 2);
+            value = ref Unsafe.Add(ref value, 1);
+        } while ((places &= places - 1) != 0);
+        return InternSparseFrame(MemoryMarshal.CreateReadOnlySpan(ref frame, 2 * count), count, low, key, staged: true);
+    }
+
+    // The same values in any order of storage.
     internal bool TryReadValues(uint env, ulong support, ref uint target)
     {
         if (env != _flat.EnvId && !Envs[env].IsFrame) SyncFlatEnv(env);
@@ -877,6 +990,7 @@ internal sealed partial class ValueStore
 
     // The caller expands the conservative wide marker before passing a
     // single exact word. Bit 31 here denotes an actual variable.
+    [MethodImpl(NativeCode.Inline)]
     internal bool AgreeOnCaptures(uint env, uint other, ulong support)
     {
         CaptureAgreement[] agreements = _agreements;
@@ -1089,7 +1203,7 @@ internal sealed partial class ValueChecker
 
     // Like the captured request, this needs a frame only where the last node of
     // the term has other bindings to compare.
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.InlineOnlyThere)]
     private int DemandEnvironment(ExprId expr, in Node syntax, uint env, uint sub, bool create)
     {
         // This fixed table survives graph growth. Keep the probed slot
@@ -1112,7 +1226,7 @@ internal sealed partial class ValueChecker
     }
 
     // Comparing whole environments needs saved registers, which most requests do not.
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(NativeCode.InlineOnlyThere)]
     private int DemandSameBindings(ExprId expr, in Node syntax, uint env, uint sub, bool create, int id)
     {
         if (SameBindings(expr, in syntax, env, Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Graph), (nuint)(uint)id).Env)) return id;
@@ -1573,17 +1687,27 @@ internal sealed partial class ValueChecker
         ref readonly Node node = ref _shapeLoaded[rep];
         if (node.LooseBVars > 31) return expr;
         uint mask = (uint)ExactSupport(new ExprId(rep), in node);
+        if (mask == 0) return expr;
+        uint made = store.TryFrame(env, support, mask, wide: false);
+        if (made == ValueStore.EmptyEnv && !TryRepresentativeFrame(store, env, support, mask, (int)node.LooseBVars, out made)) return expr;
+        env = made;
+        return new ExprId(rep);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TryRepresentativeFrame(ValueStore store, uint env, ulong support, uint mask, int length, out uint frameId)
+    {
+        frameId = ValueStore.EmptyEnv;
         Unsafe.SkipInit(out Spine32Val valueBuf);
         Span<uint> values = valueBuf;
-        if (mask == 0 || !store.TryReadValues(env, support, ref MemoryMarshal.GetReference(values))) return expr;
-        int length = (int)node.LooseBVars;
+        if (!store.TryReadValues(env, support, ref MemoryMarshal.GetReference(values))) return false;
         Unsafe.SkipInit(out Spine32Val frameBuf);
         Span<uint> frame = frameBuf;
         int next = 0;
         if (DenseSupport((uint)length, mask))
         {
             for (int i = 0; i < length; i++) frame[i] = (mask >> i & 1) != 0 ? values[next++] : ValueStore.DummyVal;
-            env = store.EnvFrame(frame[..length]);
+            frameId = store.EnvFrame(frame[..length]);
         }
         else
         {
@@ -1592,9 +1716,9 @@ internal sealed partial class ValueChecker
                 frame[2 * next] = (uint)BitOperations.TrailingZeroCount(mask);
                 frame[2 * next + 1] = values[next];
             }
-            env = store.EnvFrameSparse(frame[..(2 * next)]);
+            frameId = store.EnvFrameSparse(frame[..(2 * next)]);
         }
-        return new ExprId(rep);
+        return true;
     }
 
     // The pool holds the rows without the rest of their last block. Whole

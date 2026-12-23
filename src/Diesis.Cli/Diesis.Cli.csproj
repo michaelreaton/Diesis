@@ -13,7 +13,7 @@
     <AssemblyName>diesis</AssemblyName>
     <IsPackable>true</IsPackable>
     <PackAsTool>true</PackAsTool>
-    <Version>1.5.1</Version>
+    <Version>1.6.0</Version>
     <PackageId>Diesis.Lean.$(LeanVersion)</PackageId>
     <ToolCommandName>diesis-$(LeanVersion)</ToolCommandName>
     <PackageId Condition="'$(LeanVersion)' == '4.36.0'">Diesis</PackageId>
@@ -66,6 +66,32 @@
     <ProjectReference Include="..\Diesis.Core\Diesis.Core.csproj" />
     <ProjectReference Include="..\Diesis.Load\Diesis.Load.csproj" />
     <ProjectReference Include="..\Diesis.Ref\Diesis.Ref.csproj" />
+  </ItemGroup>
+
+  <!--
+    How the native compiler treats the Arena's build (scripts/arena-native.sh). None of this
+    reaches the managed build, and none of it changes what the program means. The numbers
+    after codegenopt names are hexadecimal.
+
+    JitMaxLocalsToTrack: inference has more locals than the default of 1,024, and those past it
+    live in memory. JitAlignLoops: no padding before loops.
+  -->
+  <ItemGroup Condition="'$(PublishAot)' == 'true' and '$(OptimizationPreference)' == 'Speed'">
+    <IlcArg Include="--codegenopt:JitMaxLocalsToTrack=4000" />
+    <IlcArg Include="--codegenopt:JitAlignLoops=0" />
+  </ItemGroup>
+
+  <!--
+    diesis.mibc holds the counts of an instrumented managed run (scripts/arena-profile.sh): which
+    branches and calls are frequent. The compiler ignores entries of methods that are gone.
+    Counts of a method that has changed since mislead it. That changes no result, but one
+    changed reader method cost 1.9%, more than the profile gains. So write the file anew as
+    the last step after hot code has changed, or build with -p:DiesisNativeProfile=false.
+    JitExtDefaultPolicyProfScale: how much a frequent call raises the chance to be inlined.
+  -->
+  <ItemGroup Condition="'$(PublishAot)' == 'true' and '$(OptimizationPreference)' == 'Speed' and '$(DiesisNativeProfile)' != 'false'">
+    <MibcFile Include="$(MSBuildThisFileDirectory)Native/diesis.mibc" />
+    <IlcArg Include="--codegenopt:JitExtDefaultPolicyProfScale=C8" />
   </ItemGroup>
 
 </Project>

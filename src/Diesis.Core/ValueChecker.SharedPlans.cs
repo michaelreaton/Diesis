@@ -171,7 +171,7 @@ internal sealed partial class ValueChecker
         return shared;
     }
 
-    // ---- plans: a header, the operations and the argument bytes of the wide ones ----
+    // ---- plans: a header, the operations and, if some are wide, a cell that says which and their argument bytes ----
 
     private static int ArgumentCells(int bytes) => (bytes + Unsafe.SizeOf<TeleOp>() - 1) / Unsafe.SizeOf<TeleOp>();
 
@@ -182,7 +182,8 @@ internal sealed partial class ValueChecker
         TelePlan plan = _telePlans[planId];
         ReadOnlySpan<TeleOp> ops = _teleOps.AsSpan(plan.OpStart, plan.OpCount);
         ReadOnlySpan<byte> arguments = _teleArgOps.AsSpan(argumentStart, _teleArgOpCount - argumentStart);
-        int length = 1 + ops.Length + ArgumentCells(arguments.Length);
+        int wide = arguments.Length != 0 ? 1 : 0;
+        int length = 1 + ops.Length + wide + ArgumentCells(arguments.Length);
         lock (store.Gate)
         {
             Span<TeleOp> room = store.Reserve(length);
@@ -193,21 +194,31 @@ internal sealed partial class ValueChecker
             ops.CopyTo(kept);
             if (arguments.Length != 0)
             {
-                MoveArguments(kept, -argumentStart);
-                arguments.CopyTo(MemoryMarshal.AsBytes(room[(1 + ops.Length)..]));
+                ulong which = WideOperations(kept);
+                MoveArguments(kept, which, -argumentStart);
+                room[1 + ops.Length] = new TeleOp(default, 0, 0, 0, (uint)which, (uint)(which >> 32));
+                arguments.CopyTo(MemoryMarshal.AsBytes(room[(2 + ops.Length)..]));
             }
             store.PublishReserved(expr, length);
         }
     }
 
-    // The wide operations name their argument bytes by position.
-    private static void MoveArguments(Span<TeleOp> ops, int by)
+    // One bit for each operation that names its arguments by position. A plan has no more
+    // operations than temporaries, and those fit one word.
+    private static ulong WideOperations(ReadOnlySpan<TeleOp> ops)
     {
+        ulong which = 0;
         for (int i = 0; i < ops.Length; i++)
+            if (ops[i].Kind is TeleOpKind.AppConstN or TeleOpKind.AppValN) which |= 1UL << i;
+        return which;
+    }
+
+    private static void MoveArguments(Span<TeleOp> ops, ulong which, int by)
+    {
+        for (; which != 0; which &= which - 1)
         {
-            TeleOp op = ops[i];
-            if (op.Kind is TeleOpKind.AppConstN or TeleOpKind.AppValN)
-                ops[i] = new TeleOp(op.Kind, op.Dst, op.ArityOrFlags, op.Arg0, op.A, (uint)((int)op.B + by));
+            ref TeleOp op = ref ops[BitOperations.TrailingZeroCount(which)];
+            op = new TeleOp(op.Kind, op.Dst, op.ArityOrFlags, op.Arg0, op.A, (uint)((int)op.B + by));
         }
     }
 
@@ -222,10 +233,15 @@ internal sealed partial class ValueChecker
             RetireThen(ref _teleOps, _teleOps.Length * 2);
         Span<TeleOp> ops = _teleOps.AsSpan(_teleOpCount, count);
         plan.Slice(1, count).CopyTo(ops);
-        if (bytes != 0) MoveArguments(ops, AppendTeleArgOps(MemoryMarshal.AsBytes(plan[(1 + count)..])[..bytes]));
+        if (bytes != 0)
+        {
+            ref readonly TeleOp wide = ref plan[1 + count];
+            MoveArguments(ops, wide.A | ((ulong)wide.B << 32), AppendTeleArgOps(MemoryMarshal.AsBytes(plan[(2 + count)..])[..bytes]));
+        }
         return AddPlan(count, (byte)header.B, (byte)(header.B >> 8));
     }
 
+    [MethodImpl(NativeCode.Inline)]
     private int AddPlan(int count, byte registers, byte resultSlot)
     {
         if (_telePlanCount + 1 == _telePlans.Length)
