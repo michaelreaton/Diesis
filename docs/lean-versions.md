@@ -186,20 +186,22 @@ bash scripts/pack-nuget.sh local-feed
 
 The [library packages](library.md) follow the same scheme under `Diesis.Kernel`, in the same version as the tools.
 `scripts/pack-library.sh` packs them, builds a program against each one and runs it. It writes to
-a directory of its own. The publishing workflow uploads everything `pack-nuget.sh` wrote, and the
-library is not part of that.
+a directory of its own. The publishing workflow runs both scripts and uploads the tools first,
+then the library.
 
 ```bash
 bash scripts/pack-library.sh local-library-feed
 ```
 
 Linux CI exercises the local feed. Publication requires a separate manual run of
-**Publish NuGet tools** from a verified commit on `main`. Supply its full SHA,
+**Publish NuGet packages** from a verified commit on `main`. Supply its full SHA,
 the profile or `all`, and the NuGet username that owns the trusted policy. The policy
 must match this repository, workflow filename `publish-nuget.yml`, environment
-`nuget` and the selected package IDs. Only the upload job requests a short-lived
+`nuget` and the selected package IDs, and it must allow new packages when an ID is
+published for the first time. Only the upload job requests a short-lived
 credential. It downloads and checks the digests of the packages tested in the build job.
 
 NuGet versions are immutable. If one upload fails, verify the versions already
-listed and dispatch only the missing profiles. To roll back a consumer, reinstall
+listed and run the failed upload job again. It uploads the same tested packages and passes
+over those that NuGet already has. To roll back a consumer, reinstall
 the previous tool version and restore its matching manifest and digest.

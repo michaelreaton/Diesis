@@ -1,4 +1,4 @@
-name: Publish NuGet tools
+name: Publish NuGet packages
 
 on:
   workflow_dispatch:
@@ -47,10 +47,15 @@ jobs:
       - name: Pack and test the installed commands
         env:
           PROFILE: ${{ inputs.profile }}
+        run: bash scripts/pack-nuget.sh "$RUNNER_TEMP/packages" "$PROFILE"
+      - name: Pack the library and test it from a separate program
+        env:
+          PROFILE: ${{ inputs.profile }}
+        run: bash scripts/pack-library.sh "$RUNNER_TEMP/packages/library" "$PROFILE"
+      - name: Record the digests of the tested packages
         run: |
-          bash scripts/pack-nuget.sh "$RUNNER_TEMP/packages" "$PROFILE"
           cd "$RUNNER_TEMP/packages"
-          sha256sum *.nupkg > SHA256SUMS
+          sha256sum *.nupkg library/*.nupkg > SHA256SUMS
           cat SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -79,10 +84,12 @@ jobs:
         id: login
         with:
           user: ${{ inputs.nuget_user }}
+      # The library comes last, so a refusal of its names does not hold back the tools.
+      # A repeated job passes over what is already on NuGet and uploads the rest.
       - name: Publish to NuGet.org
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
-          for package in packages/*.nupkg; do
-            dotnet nuget push "$package" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY"
+          for package in packages/*.nupkg packages/library/*.nupkg; do
+            dotnet nuget push "$package" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
           done

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Pack the library from source, then build and run a program that uses each package.
-# It has a directory of its own because publish-nuget.yml publishes all that pack-nuget.sh writes.
+# It has a directory of its own because publish-nuget.yml uploads the tools before the library.
 set -euo pipefail
 if (( $# < 1 || $# > 2 )); then
     echo "usage: $0 fresh-directory [all|LeanVersion]" >&2
