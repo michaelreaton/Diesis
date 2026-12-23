@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2012/06/nuspec.xsd">
+  <metadata>
+    <id>$id$</id>
+    <version>$version$</version>
+    <authors>Diesis contributors</authors>
+    <license type="expression">Apache-2.0</license>
+    <readme>README.md</readme>
+    <projectUrl>https://github.com/michaelreaton/Diesis</projectUrl>
+    <description>Check Lean $lean$ proofs from a .NET program with an independent kernel written in C#. One call takes a lean4export file and returns accepted, rejected or declined, the reason, and the axioms each theorem rests on. No console output and no dependencies.</description>
+    <tags>Lean Lean4 Mathlib lean4export proof-checker proof-verification theorem-proving formal-verification axioms AI-agents</tags>
+    <repository type="git" url="https://github.com/michaelreaton/Diesis" commit="$commit$" />
+    <dependencies>
+      <group targetFramework="$framework$" />
+    </dependencies>
+    <references>
+      <group targetFramework="$framework$">
+        <reference file="Diesis.Kernel.dll" />
+        <reference file="Diesis.Kernel.xml" />
+      </group>
+    </references>
+  </metadata>
+  <files>
+    <file src="../../docs/library.md" target="README.md" />
+    <file src="$interface$" target="ref/$framework$/" />
+    <file src="$output$Diesis.Kernel.xml" target="ref/$framework$/" />
+    <file src="$output$Diesis.Kernel.dll" target="lib/$framework$/" />
+    <file src="$output$Diesis.Kernel.xml" target="lib/$framework$/" />
+    <!-- <references> also filters what is loaded from lib/, so what must stay hidden from a compiler is here. -->
+    <file src="$output$Diesis.Kernel.dll" target="runtimes/any/lib/$framework$/" />
+    <file src="$output$diesis.dll" target="runtimes/any/lib/$framework$/" />
+    <file src="$output$Diesis.Core.dll" target="runtimes/any/lib/$framework$/" />
+    <file src="$output$Diesis.Load.dll" target="runtimes/any/lib/$framework$/" />
+    <file src="$output$Diesis.Ref.dll" target="runtimes/any/lib/$framework$/" />
+  </files>
+</package>

@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The checker as a library: one call for .NET programs. It runs the driver of the command-line
+    tool, not a copy of it, so both give the same verdict on the same file.
+
+    A program that uses the package compiles against ref/, which holds this assembly's public
+    types and nothing else. The assemblies behind it are in runtimes/any/ and are loaded when the
+    program runs, but a compiler does not see them. Their types can therefore change without
+    breaking such a program. The package has a nuspec of its own because NuGet wants what is in
+    ref/ named under <references> too, and the SDK does not write that element.
+  -->
+  <PropertyGroup>
+    <RootNamespace>Diesis.Kernel</RootNamespace>
+    <AssemblyName>Diesis.Kernel</AssemblyName>
+    <IsPackable>true</IsPackable>
+    <Version>1.7.0</Version>
+    <PackageId>Diesis.Kernel.Lean.$(LeanVersion)</PackageId>
+    <PackageId Condition="'$(LeanVersion)' == '4.36.0'">Diesis.Kernel</PackageId>
+    <NuspecFile>Diesis.Kernel.nuspec</NuspecFile>
+    <GenerateNuspecDependsOn>SetNuspecProperties;$(GenerateNuspecDependsOn)</GenerateNuspecDependsOn>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <ProduceReferenceAssembly>true</ProduceReferenceAssembly>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Diesis.Cli\Diesis.Cli.csproj" />
+    <ProjectReference Include="..\Diesis.Core\Diesis.Core.csproj" />
+    <ProjectReference Include="..\Diesis.Load\Diesis.Load.csproj" />
+    <ProjectReference Include="..\Diesis.Ref\Diesis.Ref.csproj" />
+  </ItemGroup>
+
+  <Target Name="SetNuspecProperties" DependsOnTargets="InitializeSourceControlInformation">
+    <PropertyGroup>
+      <NuspecProperties>id=$(PackageId);version=$(PackageVersion);lean=$(LeanVersion);commit=$(SourceRevisionId);framework=$(TargetFramework);output=$(TargetDir);interface=@(IntermediateRefAssembly->'%(FullPath)')</NuspecProperties>
+    </PropertyGroup>
+  </Target>
+
+</Project>

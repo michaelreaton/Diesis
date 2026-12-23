@@ -8,18 +8,19 @@ that were planned and not built are listed once, at the end. Measured results ar
 
 | Project | Lines | Role | Trust |
 |---|---|---|---|
-| `src/Diesis.Core` | 9,480 | Term and level storage, substitution, the type checker, inductive types, recursors, the environment | A bug here can accept a false theorem |
-| `src/Diesis.Load` | 1,592 | Reader for `lean4export` NDJSON | Builds the terms the kernel checks. A reader bug can change what is checked, and the kernel re-checks everything it is handed except what a manifest admits (section 9.5) |
-| `src/Diesis.Cli` | 4,776 | The `diesis` executable: runs a file through the kernel, compares recursors, reports the verdict; the gate of section 9; the comparison of section 12 | Decides the exit code, so it is trusted for the verdict on a file; the gate's fingerprints and manifest admission are trusted as section 9.6 says, and the comparison as section 12.3 says |
-| `src/Diesis.Ref` | 766 | A second, naive checker used to cross-check Core | Not trusted, and shares Core's inductive metadata |
-| `tests/Diesis.Tests` | 11,432 | xUnit tests, 426 test methods | Not trusted |
-| `bench/Diesis.Bench` | 390 | BenchmarkDotNet microbenchmarks of the arena | Not trusted |
+| `src/Diesis.Core` | 58,863 | Term and level storage, substitution, the type checker, inductive types, recursors, the environment | A bug here can accept a false theorem |
+| `src/Diesis.Load` | 7,579 | Reader for `lean4export` NDJSON | Builds the terms the kernel checks. A reader bug can change what is checked, and the kernel re-checks everything it is handed except what a manifest admits (section 9.5) |
+| `src/Diesis.Cli` | 10,461 | The `diesis` executable: runs a file through the kernel, compares recursors, reports the verdict; the gate of section 9; the comparison of section 12 | Decides the exit code, so it is trusted for the verdict on a file; the gate's fingerprints and manifest admission are trusted as section 9.6 says, and the comparison as section 12.3 says |
+| `src/Diesis.Kernel` | 426 | The library package: one public call that runs the driver of `src/Diesis.Cli` (section 5.1) | Trusted for the result it hands to the caller. It decides nothing about a declaration |
+| `src/Diesis.Ref` | 848 | A second, naive checker used to cross-check Core | Not trusted, and shares Core's inductive metadata |
+| `tests/Diesis.Tests` | 84,610 | xUnit tests, 2,182 test methods | Not trusted |
+| `bench/Diesis.Bench` | 425 | BenchmarkDotNet microbenchmarks of the arena | Not trusted |
 
 Line counts are physical lines of every `.cs` file outside `bin` and `obj`, comments and blank lines
-included (`cat | wc -l`), counted on 11 December 2026.
+included (`cat | wc -l`), counted on 23 December 2026.
 
-All projects target `net11.0`, with the SDK pinned in `global.json`. Core, Load, Ref and Cli have no
-package references. Tests reference xUnit and the .NET test SDK, and Bench references BenchmarkDotNet.
+All projects target `net11.0`, with the SDK pinned in `global.json`. Core, Load, Ref, Cli and Kernel
+have no package references. Tests reference xUnit and the .NET test SDK, and Bench references BenchmarkDotNet.
 `AllowUnsafeBlocks` is false everywhere. Warnings are errors, with the `latest-recommended` analyzer
 set. Core uses no LINQ, reflection or serialization, and nothing enforces that mechanically. The CLI
 is marked AOT-compatible.
@@ -2043,6 +2044,31 @@ and none is needed for a normal run.
 The last four exist to measure what each of those mechanisms saves. The numeric ones refuse a
 malformed value (section 8). `DIESIS_EXPORT` is read only by the unit tests: the path of an export
 that `ReaderTests` reads in full, skipped when unset.
+
+### 5.1 The driver inside another program
+
+`Diesis.Kernel` is a library with one public call. It starts the driver above with a `CheckHost` of
+its own in the place of the command line's. Through that object alone the driver reaches what it would share
+with the calling program: where the report goes (here nowhere), the `DIESIS_` variables (here none is
+set) and a request to stop. The driver tells it the first declaration that was rejected or not
+finished, a file that could not be loaded, and an accepted file. The library copies what the caller
+asked for out of that file as text. There is no second path to a verdict: the
+exit status of the driver is translated, and a status that is no verdict throws.
+
+What one run counts for its report belongs to that run, so checks can run at the same time. The
+memory limit of the library is sampled by the same budget as `--memory-limit`. It does not apply a
+limit of the operating system, which would hold for the calling program too.
+
+A request to stop is read where a fork reads the one of its round (section 11): at every
+step or every few steps of a check, and between declarations. The stopped check throws
+`OperationCanceledException`, which the driver does not count as a rejection. With
+several threads the round's own request also asks this one, and the file is not checked again on
+one thread afterwards. The reader does not look for the request.
+
+The package gives a compiler one assembly, the public types of `Diesis.Kernel` in `ref/`. The driver
+and the kernel are in `runtimes/any/` and are loaded when the program runs. A program that uses the package therefore cannot be built against anything that may
+change. `LibraryTests` lists the public types, and `scripts/pack-library.sh` builds a program outside the
+repository against each package, runs it, and checks that it cannot name the kernel's types.
 
 ## 6. The reference checker
 

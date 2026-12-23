@@ -184,6 +184,15 @@ configuration used by the [Arena launcher](arena-438/README.md) for all four ver
 bash scripts/pack-nuget.sh local-feed
 ```
 
+The [library packages](library.md) follow the same scheme under `Diesis.Kernel`, in the same version as the tools.
+`scripts/pack-library.sh` packs them, builds a program against each one and runs it. It writes to
+a directory of its own. The publishing workflow uploads everything `pack-nuget.sh` wrote, and the
+library is not part of that.
+
+```bash
+bash scripts/pack-library.sh local-library-feed
+```
+
 Linux CI exercises the local feed. Publication requires a separate manual run of
 **Publish NuGet tools** from a verified commit on `main`. Supply its full SHA,
 the profile or `all`, and the NuGet username that owns the trusted policy. The policy

@@ -48,6 +48,8 @@ internal sealed class ExportText
 
     public ExportText Copy() => new([.. Lines]);
 
+    public string NameText(int index) => _names[index];
+
     public int Name(string dotted)
         => _names.First(kv => kv.Value == dotted).Key;
 

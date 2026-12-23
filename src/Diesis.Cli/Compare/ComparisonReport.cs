@@ -242,6 +242,7 @@ internal sealed class ComparisonReport
     {
         if (options.Shared.AllowedAxioms is not { } list) return null;
         var allowed = new HashSet<int>();
+        var statements = new StatementFingerprints(side);
         foreach ((string text, Fingerprint? pin) in list)
         {
             string shown = SafeText.Cut(SafeText.Of(text), options.Width);
@@ -252,31 +253,11 @@ internal sealed class ComparisonReport
             }
             int name = side.NameNumber(id), at = side.Find(name);
             if (at < 0 || side.Constants[at].Kind != ConstantKind.Axiom) continue;
-            Fingerprint pinned = pin ?? StandardAxioms.Statement(text), actual = StatementFingerprint(side, at);
+            Fingerprint pinned = pin ?? StandardAxioms.Statement(text), actual = statements.Of(at);
             if (actual == pinned) allowed.Add(name);
             else failures.Add($"the axiom {shown} is allowed by name, but its statement {actual.ToHex()} is not the pinned {pinned.ToHex()}");
         }
         return allowed;
-    }
-
-    /// <summary>The statement fingerprint the gate would give a constant, from the declarations it covers alone.</summary>
-    private static Fingerprint StatementFingerprint(ExportSide side, int constant)
-    {
-        var needed = new SortedSet<int>();
-        var stack = new Stack<int>();
-        stack.Push(side.Constants[constant].Declaration);
-        while (stack.TryPop(out int d))
-            if (needed.Add(d))
-                foreach (int name in side.EverythingNamedBy(d))
-                    if (side.Find(name) is >= 0 and int at) stack.Push(side.Constants[at].Declaration);
-
-        var fingerprints = new Fingerprinter(side.File, sparse: true);
-        foreach (int d in needed)
-        {
-            ExportedDeclaration declaration = side.File.Declarations[d];
-            fingerprints.Record(declaration, fingerprints.OfDeclaration(declaration));
-        }
-        return fingerprints.OfStatement(side.Constants[constant].LevelParams, side.Constants[constant].Type);
     }
 
     private static Difference Describe(ExportSide old, ExportSide @new, ExportComparison comparison, TermDifference writer,

@@ -80,7 +80,8 @@ public static class CheckExport
 
     /// <summary>
     /// Called with the file and the checker that accepted it, at the end of a check that accepted
-    /// every declaration. Set by <see cref="QuietCheck"/> alone, for the commands that report on such a file. It cannot change the verdict.
+    /// every declaration. Set by <see cref="QuietCheck"/> alone, for the
+    /// commands that report on such a file. It cannot change the verdict.
     /// </summary>
     internal static Action<ExportFile, TypeChecker, IResourceBudget?>? WhenAccepted { get; set; }
 
@@ -373,15 +374,27 @@ public static class CheckExport
         string path, int reportTop, IResourceBudget? resourceBudget = null, GateOptions? gate = null, int jobs = 1)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(jobs, 1);
-        return RunOnWorker(() => RunWithJobs(path, reportTop, resourceBudget, gate, jobs));
+        return RunOnWorker(() => RunWithJobs(path, reportTop, resourceBudget, gate, jobs, CheckHost.CommandLine));
     }
+
+    /// <summary>
+    /// The check for a program that calls it (<c>Diesis.Kernel</c>): the one of
+    /// <c>--check-export</c>, with <paramref name="host"/> in the place of the process.
+    /// </summary>
+    internal static int RunFor(CheckHost host, string path, int jobs, IResourceBudget? resourceBudget)
+        => RunOnWorker(() =>
+        {
+            // The numbers in a reason are written the same way whatever the calling program's language.
+            CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+            return RunWithJobs(path, 10, resourceBudget, null, jobs, host);
+        });
 
     internal static int RunCli(string path, GateOptions? gate, int jobs, long? memoryLimit, bool arena = false)
     {
         // Reserve the worker stack before sizing RLIMIT_AS from the process footprint.
         // The stack's untouched virtual pages are not resident memory.
         return RunOnWorker(() => ResourceGuard.TryEnter(Console.Error, out IResourceBudget? budget, memoryLimit)
-            ? RunWithJobs(path, 10, budget, gate, jobs, arena)
+            ? RunWithJobs(path, 10, budget, gate, jobs, CheckHost.CommandLine, arena)
             : ResourceGuard.ResourceLimitExitCode);
     }
 
@@ -460,7 +473,7 @@ public static class CheckExport
     /// else is a file that states something no valid export states, including a declaration
     /// marked unsafe or partial, and that is a rejection.
     /// </remarks>
-    internal static int ReportUnreadable(ExportFormatException ex)
+    internal static int ReportUnreadable(ExportFormatException ex, TextWriter? output = null)
     {
         (string line, int exit) = ex.Code switch
         {
@@ -470,7 +483,7 @@ public static class CheckExport
                 ($"DECLINED  the export has more distinct terms than this checker can hold: {ex.Message}", ExitDeclined),
             _ => ($"REJECTED  the export is not well formed: {ex.Message}", ExitRejected),
         };
-        Console.WriteLine(line);
+        (output ?? Console.Out).WriteLine(line);
         return exit;
     }
 
@@ -608,17 +621,17 @@ public static class CheckExport
     /// A value that is set and is not a whole number in range is refused, because ignoring it
     /// would run without the setting the caller believes is in force.
     /// </summary>
-    internal static LimitSettings? ReadLimitSettings(TextWriter error)
+    internal static LimitSettings? ReadLimitSettings(CheckHost host)
     {
         bool ok = true;
         long? Read(string variable, long min, long max)
         {
-            string? text = Environment.GetEnvironmentVariable(variable);
+            string? text = host.Setting(variable);
             if (text is null) return null;
             if (long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long value)
                 && value >= min && value <= max)
                 return value;
-            error.WriteLine($"usage: {variable} must be a whole number from {min} to {max}, not '{text}'");
+            host.Error.WriteLine($"usage: {variable} must be a whole number from {min} to {max}, not '{text}'");
             ok = false;
             return null;
         }
@@ -708,31 +721,33 @@ public static class CheckExport
     /// single-threaded check's and no other's (docs/design.md, section 11).
     /// </remarks>
     private static int RunWithJobs(
-        string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs, bool arena = false)
+        string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs, CheckHost host, bool arena = false)
     {
         if (jobs > 1)
         {
-            if (ReadLimitSettings(Console.Error) is not { } limits)
+            if (ReadLimitSettings(host) is not { } limits)
                 return ExitUsage;
 
-            if (WhyOnOneThread(limits, resourceBudget, gateOptions) is { } reason)
+            if (WhyOnOneThread(limits, resourceBudget, gateOptions, host) is { } reason)
             {
-                Console.WriteLine($"Checking on one thread: {reason}.");
+                host.Out.WriteLine($"Checking on one thread: {reason}.");
             }
             else
             {
-                if (RunCore(path, reportTop, null, null, jobs, arena) is { } accepted)
+                if (RunCore(path, reportTop, null, null, jobs, host, arena) is { } accepted)
                     return accepted;
 
-                Console.WriteLine();
-                Console.WriteLine(
+                host.ThrowIfStopped();
+
+                host.Out.WriteLine();
+                host.Out.WriteLine(
                     "The check on several threads did not end with the file accepted, which is the only " +
                     "thing it can conclude. Checking again on one thread.");
-                Console.WriteLine();
+                host.Out.WriteLine();
             }
         }
 
-        return RunCore(path, reportTop, resourceBudget, gateOptions, jobs: 1, arena)
+        return RunCore(path, reportTop, resourceBudget, gateOptions, jobs: 1, host, arena)
                ?? throw new InvalidOperationException("The single-threaded check ended without a result.");
     }
 
@@ -742,7 +757,7 @@ public static class CheckExport
     /// declarations, and every gate option, is defined by the single-threaded check alone.
     /// </summary>
     internal static string? WhyOnOneThread(
-        LimitSettings limits, IResourceBudget? resourceBudget, GateOptions? gateOptions)
+        LimitSettings limits, IResourceBudget? resourceBudget, GateOptions? gateOptions, CheckHost host)
     {
         if (gateOptions is not null) return "gate options are judged by the single-threaded check";
         if (resourceBudget is not null) return "a memory limit is accounted on one thread";
@@ -751,7 +766,7 @@ public static class CheckExport
             return "a ceiling is set for the run";
         if (limits.Declarations is not null) return "DIESIS_LIMIT is set";
         foreach (string variable in (string[])["DIESIS_STOP", "DIESIS_TRACE", "DIESIS_SHARING", "DIESIS_CROSSCHECK"])
-            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(variable)))
+            if (!string.IsNullOrEmpty(host.Setting(variable)))
                 return $"{variable} is set";
         return null;
     }
@@ -794,17 +809,17 @@ public static class CheckExport
         public readonly object Reporting = new();
 
         /// <summary>Counts one declaration checked and says so every 25,000.</summary>
-        public void Count(Stopwatch sw, int jobs)
+        public void Count(Stopwatch sw, int jobs, TextWriter output)
         {
             int done = System.Threading.Interlocked.Increment(ref Checked);
             if (done % HeartbeatEvery != 0) return;
             lock (Reporting)
             {
                 long now = sw.ElapsedMilliseconds;
-                Console.WriteLine(
+                output.WriteLine(
                     $"  ..{done,9:N0} declarations checked on up to {jobs:N0} threads  " +
                     $"[{(now - HeartbeatBase) / 1000.0,6:F1}s for the last {HeartbeatEvery:N0}]");
-                Console.Out.Flush();
+                output.Flush();
                 HeartbeatBase = now;
             }
         }
@@ -1082,9 +1097,10 @@ public static class CheckExport
         long slowMs,
         SlowDeclarationReporter slowDeclarations,
         Stopwatch sw,
-        RoundProgress progress)
+        RoundProgress progress,
+        CheckHost host)
     {
-        var cancellation = new CheckCancellation();
+        var cancellation = new CheckCancellation(host.Stop);
         var forks = new TypeChecker?[jobs];
         var arenas = new ExprArena?[jobs];
         // The value kernel keeps what it finds over a long run of declarations.
@@ -1184,7 +1200,7 @@ public static class CheckExport
                     endMs = sw.ElapsedMilliseconds;
                     long ms = endMs - startMs;
                     mine++;
-                    progress.Count(sw, jobs);
+                    progress.Count(sw, jobs, host.Out);
 
                     if (ms < slowMs) continue;
                     lock (progress.Reporting)
@@ -1241,12 +1257,12 @@ public static class CheckExport
     /// on several threads decided nothing and the file must be checked on one.
     /// </summary>
     private static int? RunCore(
-        string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs, bool arena)
+        string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs, CheckHost host, bool arena)
     {
         var roundThreads = new RoundThreadsOwner();
         try
         {
-            return RunCore(path, reportTop, resourceBudget, gateOptions, jobs, roundThreads, arena);
+            return RunCore(path, reportTop, resourceBudget, gateOptions, jobs, roundThreads, host, arena);
         }
         finally
         {
@@ -1256,17 +1272,16 @@ public static class CheckExport
 
     private static int? RunCore(
         string path, int reportTop, IResourceBudget? resourceBudget, GateOptions? gateOptions, int jobs,
-        RoundThreadsOwner roundThreads, bool arena)
+        RoundThreadsOwner roundThreads, CheckHost host, bool arena)
     {
-        if (ReadLimitSettings(Console.Error) is not { } limits)
+        if (ReadLimitSettings(host) is not { } limits)
             return ExitUsage;
 
-        // The tallies of a report are one run's: nothing an earlier run in this process
-        // counted, or a check on several threads that was abandoned, may reach this one's.
-        _recDiffs.Clear();
-        _recDiffExamples.Clear();
-        _categories.Clear();
-        _examplesByCause.Clear();
+        TextWriter report = host.Out;
+
+        // One run's: nothing an earlier run in this process counted, or a check on several
+        // threads that was abandoned, may reach this one's report.
+        var tallies = new ReportTallies();
 
         Gate? gate = null;
         if (gateOptions is not null)
@@ -1275,15 +1290,15 @@ public static class CheckExport
             if (gate is null) return refusal;
         }
 
-        string traced = Environment.GetEnvironmentVariable("DIESIS_TRACE") ?? "";
+        string traced = host.Setting("DIESIS_TRACE") ?? "";
         var sharingProbe = new DeclarationSharingProbe(
-            Environment.GetEnvironmentVariable("DIESIS_SHARING") ?? "",
-            Console.Out);
-        bool useInferOnly = Environment.GetEnvironmentVariable("DIESIS_INFERONLY") != "0";
-        bool useWhnfCoreCache = Environment.GetEnvironmentVariable("DIESIS_WHNFCORECACHE") != "0";
-        bool useConstLevelCache = Environment.GetEnvironmentVariable("DIESIS_CLCACHE") != "0";
-        bool useScopedLocals = Environment.GetEnvironmentVariable("DIESIS_SCOPEDLOCALS") != "0";
-        bool useValueChecker = Environment.GetEnvironmentVariable("DIESIS_VALUE_CHECKER") != "0"
+            host.Setting("DIESIS_SHARING") ?? "",
+            report);
+        bool useInferOnly = host.Setting("DIESIS_INFERONLY") != "0";
+        bool useWhnfCoreCache = host.Setting("DIESIS_WHNFCORECACHE") != "0";
+        bool useConstLevelCache = host.Setting("DIESIS_CLCACHE") != "0";
+        bool useScopedLocals = host.Setting("DIESIS_SCOPEDLOCALS") != "0";
+        bool useValueChecker = host.Setting("DIESIS_VALUE_CHECKER") != "0"
             && traced.Length == 0
             && !sharingProbe.MeasureGlobally
             && sharingProbe.Target.Length == 0
@@ -1292,7 +1307,7 @@ public static class CheckExport
             && useConstLevelCache
             && useScopedLocals;
 
-        Console.WriteLine($"Reading {path} ...");
+        report.WriteLine($"Reading {path} ...");
         var swRead = Stopwatch.StartNew();
         long readerAlloc0 = GC.GetTotalAllocatedBytes(false);
         ExportFile file;
@@ -1304,7 +1319,7 @@ public static class CheckExport
             // ValueStore hash-conses values dynamically). The classic kernel relies on loaded
             // nodes being present in ExprArena's intern table for O(1) unfolded-loop sharing
             // (perf/loop-unfolded-once), so it defaults to interned loading unless overridden.
-            string? internEnv = Environment.GetEnvironmentVariable("DIESIS_INTERN_LOAD");
+            string? internEnv = host.Setting("DIESIS_INTERN_LOAD");
             bool internLoaded = TermTableSlotsForTesting is not null
                 || (internEnv is not null ? internEnv == "1" : !useValueChecker);
             file = ExportReader.ReadFile(
@@ -1323,7 +1338,7 @@ public static class CheckExport
                     // The opt-in Arena latency run spends more CPU to overlap
                     // decoding with ordered insertion on a cold process.
                     DecodeAhead = jobs > 1 && (internLoaded || resourceBudget is not null
-                        || (arena && Environment.GetEnvironmentVariable("DIESIS_ARENA_LATENCY") == "1")
+                        || (arena && host.Setting("DIESIS_ARENA_LATENCY") == "1")
                         || (!System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated
                             && !(arena && new FileInfo(path).Length is > 0 and < SequentialReadBytes))),
                     DecodeWorkers = jobs > 1 ? Math.Max(1, jobs - 1) : 1,
@@ -1333,23 +1348,27 @@ public static class CheckExport
         }
         catch (ExportFormatException ex)
         {
-            return ReportUnreadable(ex);
+            host.Unreadable(ex);
+            return ReportUnreadable(ex, report);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return ReportNoInput(path, ex, Console.Error);
+            host.NoInput(ex);
+            return ReportNoInput(path, ex, host.Error);
         }
         long readerAlloc = GC.GetTotalAllocatedBytes(false) - readerAlloc0;
         swRead.Stop();
 
-        Console.WriteLine($"  exporter {file.Metadata.ExporterName} {file.Metadata.ExporterVersion}, " +
+        report.WriteLine($"  exporter {file.Metadata.ExporterName} {file.Metadata.ExporterVersion}, " +
                           $"format {file.Metadata.FormatVersion}, lean {file.Metadata.LeanVersion}, kernel {LeanProfile.Version}");
-        Console.WriteLine($"  {file.Declarations.Count:N0} declarations, {file.Exprs.Count:N0} terms, " +
+        report.WriteLine($"  {file.Declarations.Count:N0} declarations, {file.Exprs.Count:N0} terms, " +
                           $"{file.Names.Count:N0} names, {file.Levels.Count:N0} levels in {swRead.Elapsed.TotalSeconds:F1}s");
-        Console.WriteLine();
+        report.WriteLine();
 
         var env = new Env();
         var tc = new TypeChecker(env, file.Exprs, resourceBudget);
+        if (host.Stop is { } stop) tc.StopWhen(stop);
+        host.ThrowIfStopped();
         gate?.Attach(file, env, tc);
 
         // The constants the kernel computes with or relies on by name. Reserving them trusts
@@ -1362,7 +1381,7 @@ public static class CheckExport
         if (limits.Fuel is long fuelValue)
         {
             tc.FuelPerDeclaration = fuelValue;
-            Console.WriteLine($"  step ceiling per declaration set to {fuelValue:N0} (DIESIS_FUEL)");
+            report.WriteLine($"  step ceiling per declaration set to {fuelValue:N0} (DIESIS_FUEL)");
         }
 
         // A deterministic memo ceiling keeps one pathological declaration from committing an
@@ -1371,7 +1390,7 @@ public static class CheckExport
         if (limits.CacheEntries is long cacheValue)
         {
             tc.CacheEntryLimit = (int)cacheValue;
-            Console.WriteLine($"  term memo cache entry limit set to {cacheValue:N0}");
+            report.WriteLine($"  term memo cache entry limit set to {cacheValue:N0}");
         }
 
         // The traversal ceiling is separate from the step ceiling: one step can drive a
@@ -1379,7 +1398,7 @@ public static class CheckExport
         if (limits.Work is long workValue)
         {
             tc.MaxTraverseStepsPerDeclaration = workValue;
-            Console.WriteLine($"  traversal ceiling per declaration set to {workValue:N0} (DIESIS_WORK)");
+            report.WriteLine($"  traversal ceiling per declaration set to {workValue:N0} (DIESIS_WORK)");
         }
 
         // What a declaration may spend comparing arguments ahead of Lean's order of rules
@@ -1388,7 +1407,7 @@ public static class CheckExport
         if (limits.EarlyArgumentSteps is long earlyValue)
         {
             tc.EarlyArgumentSteps = earlyValue;
-            Console.WriteLine(earlyValue == 0
+            report.WriteLine(earlyValue == 0
                 ? "  arguments are not compared ahead of Lean's order of rules (DIESIS_EARLY_ARGUMENT_STEPS)"
                 : $"  steps per declaration for comparing arguments ahead of Lean's order of rules set to {earlyValue:N0} (DIESIS_EARLY_ARGUMENT_STEPS)");
         }
@@ -1403,7 +1422,7 @@ public static class CheckExport
         if (limits.RunTerms is long runValue)
         {
             tc.RunTerms = (int)runValue;
-            Console.WriteLine(runValue == 0
+            report.WriteLine(runValue == 0
                 ? "  every declaration starts with empty memos (DIESIS_RUN_TERMS)"
                 : $"  terms a run of declarations may keep set to {runValue:N0} (DIESIS_RUN_TERMS)");
         }
@@ -1411,7 +1430,7 @@ public static class CheckExport
         if (limits.PolyCacheThreshold is long polyCacheValue)
         {
             tc.PolyCacheThreshold = (int)polyCacheValue;
-            Console.WriteLine($"  polymorphic instance cache threshold set to {polyCacheValue:N0} (DIESIS_POLY_CACHE)");
+            report.WriteLine($"  polymorphic instance cache threshold set to {polyCacheValue:N0} (DIESIS_POLY_CACHE)");
         }
 
 #if DIESIS_V5
@@ -1427,14 +1446,14 @@ public static class CheckExport
                 : useValueChecker && limits.RunTerms is null ? defaultTerms : tc.RunTerms / jobs;
             if (limits.ForkRunTerms is long explicitForkRun)
             {
-                Console.WriteLine(explicitForkRun == 0
+                report.WriteLine(explicitForkRun == 0
                     ? "  worker forks start every declaration with empty memos (DIESIS_FORK_RUN_TERMS)"
                     : $"  terms a worker fork run may keep set to {explicitForkRun:N0} (DIESIS_FORK_RUN_TERMS)");
             }
             if (limits.ForkChunk is long forkChunkValue)
             {
                 forkChunk = (int)forkChunkValue;
-                Console.WriteLine($"  worker chunk size ceiling set to {forkChunk:N0} (DIESIS_FORK_CHUNK)");
+                report.WriteLine($"  worker chunk size ceiling set to {forkChunk:N0} (DIESIS_FORK_CHUNK)");
             }
         }
 
@@ -1442,42 +1461,42 @@ public static class CheckExport
         // those. Retain scratch only for the named declaration: disabling rollback for the
         // whole prefix turns a targeted diagnostic into tens of gigabytes of unrelated debris.
         if (traced.Length > 0)
-            Console.WriteLine($"  keeping reduction debris only for trace target {traced}");
+            report.WriteLine($"  keeping reduction debris only for trace target {traced}");
 
-        if (Environment.GetEnvironmentVariable("DIESIS_NOPOOL") is not null)
+        if (host.Setting("DIESIS_NOPOOL") is not null)
         {
             Subst.PoolStacks = false;
-            Console.WriteLine("  substitution stacks not pooled");
+            report.WriteLine("  substitution stacks not pooled");
         }
 
-        if (Environment.GetEnvironmentVariable("DIESIS_PROOF_ARGUMENTS") == "0")
+        if (host.Setting("DIESIS_PROOF_ARGUMENTS") == "0")
         {
             tc.MaskProofArguments = false;
-            Console.WriteLine("  arguments that are proofs are compared like any other (DIESIS_PROOF_ARGUMENTS=0)");
+            report.WriteLine("  arguments that are proofs are compared like any other (DIESIS_PROOF_ARGUMENTS=0)");
         }
 
         if (!useInferOnly)
         {
             tc.UseInferOnly = false;
-            Console.WriteLine("  inference inside reduction checks arguments (DIESIS_INFERONLY=0)");
+            report.WriteLine("  inference inside reduction checks arguments (DIESIS_INFERONLY=0)");
         }
 
         if (!useWhnfCoreCache)
         {
             tc.UseWhnfCoreCache = false;
-            Console.WriteLine("  reduction without delta not cached (DIESIS_WHNFCORECACHE=0)");
+            report.WriteLine("  reduction without delta not cached (DIESIS_WHNFCORECACHE=0)");
         }
 
         if (!useConstLevelCache)
         {
             tc.UseConstLevelCache = false;
-            Console.WriteLine("  unfolding cache disabled (DIESIS_CLCACHE=0)");
+            report.WriteLine("  unfolding cache disabled (DIESIS_CLCACHE=0)");
         }
 
         if (!useScopedLocals)
         {
             tc.UseScopedLocals = false;
-            Console.WriteLine("  a new variable for every binder entered (DIESIS_SCOPEDLOCALS=0)");
+            report.WriteLine("  a new variable for every binder entered (DIESIS_SCOPEDLOCALS=0)");
         }
 
         tc.UseValueChecker = useValueChecker;
@@ -1486,11 +1505,11 @@ public static class CheckExport
         Subst.MeasureSharing = sharingProbe.MeasureGlobally;
         if (sharingProbe.MeasureGlobally)
         {
-            Console.WriteLine("  measuring DAG sharing (slow; diagnostic only)");
+            report.WriteLine("  measuring DAG sharing (slow; diagnostic only)");
         }
         else if (sharingProbe.Target.Length > 0)
         {
-            Console.WriteLine($"  measuring DAG sharing only for {sharingProbe.Target}");
+            report.WriteLine($"  measuring DAG sharing only for {sharingProbe.Target}");
         }
 
         int loadedNodes = file.Exprs.Count;
@@ -1520,10 +1539,10 @@ public static class CheckExport
         var mismatches = new List<string>();
         var failures = new List<(string Name, string Reason)>();
         var checkedTheorems = new List<NameId>();
-        var firstProblems = new FirstProblemReporter(Console.Out);
+        var firstProblems = new FirstProblemReporter(report);
         var stopper = new DeclarationStopper(
-            Environment.GetEnvironmentVariable("DIESIS_STOP") ?? "",
-            Console.Out,
+            host.Setting("DIESIS_STOP") ?? "",
+            report,
             limits.TargetWork,
             limits.TargetFuel);
 
@@ -1535,7 +1554,7 @@ public static class CheckExport
         if (limits.Declarations is long limitValue)
         {
             limit = (int)limitValue;
-            Console.WriteLine($"  stopping after {limit:N0} declarations (DIESIS_LIMIT)");
+            report.WriteLine($"  stopping after {limit:N0} declarations (DIESIS_LIMIT)");
         }
 
         int seen = 0;
@@ -1572,10 +1591,10 @@ public static class CheckExport
         if (limits.SlowMilliseconds is long slowValue)
         {
             slowMs = slowValue;
-            Console.WriteLine($"  naming declarations slower than {slowMs:N0} ms (DIESIS_SLOW)");
+            report.WriteLine($"  naming declarations slower than {slowMs:N0} ms (DIESIS_SLOW)");
         }
 
-        var slowDeclarations = new SlowDeclarationReporter(Console.Out, capacity: 40);
+        var slowDeclarations = new SlowDeclarationReporter(report, capacity: 40);
 
         // On several threads: this loop admits inductive types, quotient constants and the
         // built-ins in full and only registers every other declaration. A registered
@@ -1589,7 +1608,7 @@ public static class CheckExport
         // The declarations that some admission can reach, by their number, or null when unknown.
         ulong[]? reached = null;
         if (onThreads)
-            Console.WriteLine($"  checking on {jobs:N0} threads; a file that is not accepted is checked again on one");
+            report.WriteLine($"  checking on {jobs:N0} threads; a file that is not accepted is checked again on one");
         int declarationIndex = 0;
 
         // The threads and their checkers cost more than checking a small file does. Rounds
@@ -1641,7 +1660,7 @@ public static class CheckExport
                 tc.CheckRegistered(info);
                 long took = sw.ElapsedMilliseconds - startMs;
                 steps -= tc.FuelBurned - startSteps;
-                rounds.Count(sw, jobs);
+                rounds.Count(sw, jobs, report);
                 if (took >= slowMs)
                     slowDeclarations.Report(
                         took,
@@ -1676,7 +1695,7 @@ public static class CheckExport
             }
             if (!CheckRoundOnThreads(
                     file, env, tc, round, last, mayAdmitAhead && forkChunk == int.MaxValue, declarationOfOrder, roundThreads.Threads, jobs, forkChunk,
-                    slowMs, slowDeclarations, sw, rounds))
+                    slowMs, slowDeclarations, sw, rounds, host))
                 throw new InvalidOperationException("A round of checks on several threads did not pass.");
             rounds.OnThreadsMs += sw.ElapsedMilliseconds - roundStartMs;
         }
@@ -1794,23 +1813,23 @@ public static class CheckExport
         // Parts of the report. They are functions so that a run compiles only what it prints.
         void ReportEssentials()
         {
-            Console.WriteLine($"Alloc     {GC.GetTotalAllocatedBytes(false) / (1024.0 * 1024 * 1024),7:F1}   GB allocated in total, " +
+            report.WriteLine($"Alloc     {GC.GetTotalAllocatedBytes(false) / (1024.0 * 1024 * 1024),7:F1}   GB allocated in total, " +
                               $"gen0/1/2 collections {GC.CollectionCount(0):N0}/{GC.CollectionCount(1):N0}/{GC.CollectionCount(2):N0}");
-            Console.WriteLine($"  WORK: fuel burned {tc.FuelBurned:N0}, universe level steps {tc.LevelSteps:N0}");
+            report.WriteLine($"  WORK: fuel burned {tc.FuelBurned:N0}, universe level steps {tc.LevelSteps:N0}");
         }
 
         void ReportWork()
         {
-            Console.WriteLine($"Depth     {tc.MaxDefEqDepthSeen,7:N0}   deepest IsDefEq nesting");
+            report.WriteLine($"Depth     {tc.MaxDefEqDepthSeen,7:N0}   deepest IsDefEq nesting");
             // Reported next to it because the two nest independently. Whnf nests through iota,
             // projection and literal folding; each level is a step against the ceiling and is
             // bounded by the stack check, and this is the deepest the run went.
-            Console.WriteLine($"Whnf      {tc.MaxWhnfDepthSeen,7:N0}   deepest Whnf nesting");
+            report.WriteLine($"Whnf      {tc.MaxWhnfDepthSeen,7:N0}   deepest Whnf nesting");
             // How much of the run was the tail. On `Lean` one declaration is 37% of all traversal
             // work, so an average over the corpus is mostly a statement about that declaration —
             // this line is what makes that visible without reading a profile.
             if (slowDeclarations.Count > 0)
-                Console.WriteLine($"Slow      {slowDeclarations.Count,7:N0}   declarations over {slowMs:N0} ms, " +
+                report.WriteLine($"Slow      {slowDeclarations.Count,7:N0}   declarations over {slowMs:N0} ms, " +
                                   $"{slowDeclarations.TotalMilliseconds / 1000.0:N1}s of " +
                                   $"{sw.Elapsed.TotalSeconds:N1}s total " +
                                   $"({100.0 * slowDeclarations.TotalMilliseconds / Math.Max(sw.ElapsedMilliseconds, 1):F1}%)");
@@ -1818,158 +1837,158 @@ public static class CheckExport
             // kept. Each declaration's scratch terms are rolled back when it finishes; inductive
             // families keep theirs, because their derived recursor types must outlive them.
             long grown = file.Exprs.Count - loadedNodes;
-            Console.WriteLine($"Arena     {file.Exprs.Count,7:N0}   nodes ({loadedNodes:N0} loaded, " +
+            report.WriteLine($"Arena     {file.Exprs.Count,7:N0}   nodes ({loadedNodes:N0} loaded, " +
                               $"{grown:N0} created while checking, {(double)grown / Math.Max(loadedNodes, 1):F1}x)");
             ArenaRetention retained = file.Exprs.RetainedBytes;
-            Console.WriteLine($"ArenaMem  {retained.TrackedBytes / (1024.0 * 1024),7:N1}   MB tracked retained " +
+            report.WriteLine($"ArenaMem  {retained.TrackedBytes / (1024.0 * 1024),7:N1}   MB tracked retained " +
                               $"(nodes {retained.NodeBlockBytes / (1024.0 * 1024):N1}, " +
                               $"maxFVar {retained.MaxFVarBlockBytes / (1024.0 * 1024):N1}, " +
                               $"intern {retained.InternSlotBytes / (1024.0 * 1024):N1})");
-            Console.WriteLine($"  retained side tables {retained.LevelSideTableBytes / (1024.0 * 1024):N1} MB, " +
+            report.WriteLine($"  retained side tables {retained.LevelSideTableBytes / (1024.0 * 1024):N1} MB, " +
                               $"literals {retained.LiteralSideTableBytes / (1024.0 * 1024):N1} MB, " +
                               $"binder estimate {retained.BinderNameDictionaryBytes / (1024.0 * 1024):N1} MB, " +
                               $"spare {retained.SpareBlockBytes / (1024.0 * 1024):N1} MB");
-            Console.WriteLine(FormatSubstMemory(Subst.RetainedBytes));
-            Console.WriteLine(FormatCacheMemory(tc.RetainedBytes));
+            report.WriteLine(FormatSubstMemory(Subst.RetainedBytes));
+            report.WriteLine(FormatCacheMemory(tc.RetainedBytes));
             GCMemoryInfo gc = GC.GetGCMemoryInfo();
-            Console.WriteLine($"GC        {gc.HeapSizeBytes / (1024.0 * 1024):N1}   MB heap, " +
+            report.WriteLine($"GC        {gc.HeapSizeBytes / (1024.0 * 1024):N1}   MB heap, " +
                               $"{gc.FragmentedBytes / (1024.0 * 1024):N1} MB fragmented");
-            Console.WriteLine($"Memory    {System.Environment.WorkingSet / (1024 * 1024),7:N0}   MB working set" +
+            report.WriteLine($"Memory    {System.Environment.WorkingSet / (1024 * 1024),7:N0}   MB working set" +
                               $"  (server GC: {System.Runtime.GCSettings.IsServerGC}, adapting: {CollectorAdapts()}, " +
                               $"young budget: {CollectorYoungBudget() / (1024 * 1024):N0} MB a heap)");
 
             // Total allocation, which is transient garbage rather than retained terms, and the
             // collections it caused.
-            Console.WriteLine($"Alloc     {GC.GetTotalAllocatedBytes(false) / (1024.0 * 1024 * 1024),7:F1}   GB allocated in total, " +
+            report.WriteLine($"Alloc     {GC.GetTotalAllocatedBytes(false) / (1024.0 * 1024 * 1024),7:F1}   GB allocated in total, " +
                               $"gen0/1/2 collections {GC.CollectionCount(0):N0}/{GC.CollectionCount(1):N0}/{GC.CollectionCount(2):N0}");
 
             // Sibling steps inside AddDeclaration, so these partition rather than nest. Anything they
             // do not account for is the driver, the reader, or inductives.
             double gb = 1024.0 * 1024 * 1024;
-            Console.WriteLine($"  by phase: EnsureSort {tc.AllocEnsureSort / gb:F1} GB, " +
+            report.WriteLine($"  by phase: EnsureSort {tc.AllocEnsureSort / gb:F1} GB, " +
                               $"Infer {tc.AllocInfer / gb:F1} GB, " +
                               $"IsDefEq {tc.AllocIsDefEq / gb:F1} GB, " +
                               $"HeightOf {tc.AllocHeight / gb:F1} GB, " +
                               $"rollback {tc.AllocRollback / gb:F1} GB, " +
                               $"tail {tc.AllocTail / gb:F1} GB");
-            Console.WriteLine($"  inductives {allocInductives / gb:F1} GB, " +
+            report.WriteLine($"  inductives {allocInductives / gb:F1} GB, " +
                               $"all other declarations {allocDriver / gb:F1} GB (includes the phases above)");
-            Console.WriteLine($"  AddDeclaration total {tc.AllocAddDeclaration / gb:F1} GB");
-            Console.WriteLine($"  calls: WhnfCore {tc.WhnfCoreCalls:N0}, InferCore {tc.InferCoreCalls:N0}, " +
+            report.WriteLine($"  AddDeclaration total {tc.AllocAddDeclaration / gb:F1} GB");
+            report.WriteLine($"  calls: WhnfCore {tc.WhnfCoreCalls:N0}, InferCore {tc.InferCoreCalls:N0}, " +
                               $"IsDefEqCore {tc.IsDefEqCoreCalls:N0}, SpineOf {tc.SpineOfCalls:N0} " +
                               $"(avg {(tc.SpineOfCalls == 0 ? 0 : (double)tc.SpineOfArgs / tc.SpineOfCalls):F1} args)");
-            Console.WriteLine($"  calls: Traverse {Subst.TraverseCalls:N0} (pool miss {Subst.TraverseFallbackCalls:N0}), " +
+            report.WriteLine($"  calls: Traverse {Subst.TraverseCalls:N0} (pool miss {Subst.TraverseFallbackCalls:N0}), " +
                               $"Instantiate1 {Subst.Instantiate1Calls:N0}, " +
                               $"InternLevelList {file.Exprs.InternLevelListCalls:N0}, " +
                               $"arena blocks {file.Exprs.BlocksAllocated:N0} " +
                               $"(reused {file.Exprs.BlocksReused:N0}, intern resizes {file.Exprs.InternResizes:N0})");
-            Console.WriteLine($"  memo: Traverse hits {Subst.TraverseMemoHits:N0}, " +
+            report.WriteLine($"  memo: Traverse hits {Subst.TraverseMemoHits:N0}, " +
                               $"instantiate hits {Subst.InstantiateMemoHits:N0}, " +
                               $"Instantiate1 hits {Subst.Instantiate1MemoHits:N0}, " +
                               $"Lift hits {Subst.LiftMemoHits:N0}, " +
                               $"Abstract hits {Subst.AbstractMemoHits:N0}");
-            Console.WriteLine($"  WORK: Traverse steps {Subst.TraverseSteps:N0} " +
+            report.WriteLine($"  WORK: Traverse steps {Subst.TraverseSteps:N0} " +
                               $"({(Subst.TraverseCalls == 0 ? 0 : (double)Subst.TraverseSteps / Subst.TraverseCalls):F1}/call), " +
                               $"intern probe steps {file.Exprs.ProbeSteps:N0} " +
                               $"({(file.Exprs.ProbeCalls == 0 ? 0 : (double)file.Exprs.ProbeSteps / file.Exprs.ProbeCalls):F2}/call)");
-            Console.WriteLine($"  WORK: worst ACCEPTED declaration {tc.MaxTraverseStepsAccepted:N0} steps " +
+            report.WriteLine($"  WORK: worst ACCEPTED declaration {tc.MaxTraverseStepsAccepted:N0} steps " +
                               $"({file.Names.Format(tc.MaxTraverseStepsAcceptedName)})");
-            Console.WriteLine($"  WORK: second worst {tc.SecondTraverseStepsAccepted:N0} steps " +
+            report.WriteLine($"  WORK: second worst {tc.SecondTraverseStepsAccepted:N0} steps " +
                               $"({file.Names.Format(tc.SecondTraverseStepsAcceptedName)})");
-            Console.WriteLine($"  WORK by kind: Instantiate {Subst.StepsInstantiate:N0}, " +
+            report.WriteLine($"  WORK by kind: Instantiate {Subst.StepsInstantiate:N0}, " +
                               $"Instantiate1 {Subst.StepsInstantiate1:N0}, " +
                               $"Lift {Subst.StepsLift:N0}, Abstract {Subst.StepsAbstract:N0}");
-            Console.WriteLine($"  Abstract: {Subst.AbstractCalls:N0} calls, {Subst.AbstractVars:N0} vars, " +
+            report.WriteLine($"  Abstract: {Subst.AbstractCalls:N0} calls, {Subst.AbstractVars:N0} vars, " +
                               $"{(Subst.AbstractCalls == 0 ? 0 : (double)Subst.StepsAbstract / Subst.AbstractCalls):F0} steps/call, " +
                               $"{(Subst.AbstractCalls == 0 ? 0 : (double)Subst.AbstractVars / Subst.AbstractCalls):F1} vars/call");
-            Console.WriteLine($"  Abstract: {Subst.AbstractHits:N0} rewrites from " +
+            report.WriteLine($"  Abstract: {Subst.AbstractHits:N0} rewrites from " +
                               $"{Subst.AbstractFVarsSeen:N0} free variables seen over " +
                               $"{Subst.StepsAbstract:N0} nodes walked " +
                               $"({(Subst.StepsAbstract == 0 ? 0 : 100.0 * Subst.AbstractHits / Subst.StepsAbstract):F4}% productive)");
             if (Subst.MeasureSharing)
             {
                 long ts = Subst.TraverseSteps;
-                Console.WriteLine($"  SHARING: {Subst.RevisitedSteps:N0} of {ts:N0} steps revisited a " +
+                report.WriteLine($"  SHARING: {Subst.RevisitedSteps:N0} of {ts:N0} steps revisited a " +
                                   $"(node, depth) already seen in the same traversal " +
                                   $"({(ts == 0 ? 0 : 100.0 * Subst.RevisitedSteps / ts):F1}%)");
             }
 
-            Console.WriteLine($"  WORK: fuel burned {tc.FuelBurned:N0}, universe level steps {tc.LevelSteps:N0}");
-            Console.WriteLine($"  WORK: level instantiation {tc.LevelInstantiationSteps:N0} steps over " +
+            report.WriteLine($"  WORK: fuel burned {tc.FuelBurned:N0}, universe level steps {tc.LevelSteps:N0}");
+            report.WriteLine($"  WORK: level instantiation {tc.LevelInstantiationSteps:N0} steps over " +
                               $"{tc.LevelInstantiationCalls:N0} calls " +
                               $"({(tc.LevelInstantiationCalls == 0 ? 0 : (double)tc.LevelInstantiationSteps / tc.LevelInstantiationCalls):F0}/call), " +
                               $"{tc.LevelInstantiationIdentities:N0} by the parameters themselves");
 
             long instSteps = Subst.StepsInstantiate + Subst.StepsInstantiate1;
             long instWork = Subst.InstantiateSubstituted + Subst.InstantiateRenumbered;
-            Console.WriteLine($"  Instantiate: {Subst.InstantiateSubstituted:N0} substituted, " +
+            report.WriteLine($"  Instantiate: {Subst.InstantiateSubstituted:N0} substituted, " +
                               $"{Subst.InstantiateRenumbered:N0} renumbered, {Subst.InstantiateInert:N0} inert, " +
                               $"over {instSteps:N0} nodes " +
                               $"({(instSteps == 0 ? 0 : 100.0 * instWork / instSteps):F2}% productive)");
             long wT = tc.WhnfCacheHits + tc.WhnfCacheMisses, dT = tc.DefEqCacheHits + tc.DefEqCacheMisses;
-            Console.WriteLine($"  CACHE: whnf {tc.WhnfCacheHits:N0}/{wT:N0} " +
+            report.WriteLine($"  CACHE: whnf {tc.WhnfCacheHits:N0}/{wT:N0} " +
                               $"({(wT == 0 ? 0 : 100.0 * tc.WhnfCacheHits / wT):F1}% hit), " +
                               $"defeq {tc.DefEqCacheHits:N0}/{dT:N0} " +
                               $"({(dT == 0 ? 0 : 100.0 * tc.DefEqCacheHits / dT):F1}% hit)");
             long iT = tc.InferCacheHits + tc.InferCacheMisses;
-            Console.WriteLine($"  CACHE: infer {tc.InferCacheHits:N0}/{iT:N0} " +
+            report.WriteLine($"  CACHE: infer {tc.InferCacheHits:N0}/{iT:N0} " +
                               $"({(iT == 0 ? 0 : 100.0 * tc.InferCacheHits / iT):F1}% hit), " +
                               $"proof-irrelevance checks {tc.ProofIrrelevanceChecks:N0}");
-            Console.WriteLine($"  DEFEQ: arguments of the same definition compared first {tc.SameHeadArgumentChecks:N0}, " +
+            report.WriteLine($"  DEFEQ: arguments of the same definition compared first {tc.SameHeadArgumentChecks:N0}, " +
                               $"found equal {tc.SameHeadArgumentsEqual:N0}, given up {tc.SameHeadArgumentsAbandoned:N0}");
-            Console.WriteLine($"  DEFEQ: differing arguments not compared because they are proofs {tc.ProofArgumentsNotCompared:N0}");
+            report.WriteLine($"  DEFEQ: differing arguments not compared because they are proofs {tc.ProofArgumentsNotCompared:N0}");
             long oT = tc.InferOnlyCacheHits + tc.InferOnlyCacheMisses;
-            Console.WriteLine($"  CACHE: infer-only {tc.InferOnlyCacheHits:N0}/{oT:N0} " +
+            report.WriteLine($"  CACHE: infer-only {tc.InferOnlyCacheHits:N0}/{oT:N0} " +
                               $"({(oT == 0 ? 0 : 100.0 * tc.InferOnlyCacheHits / oT):F1}% hit)");
-            Console.WriteLine($"  LOCALS: binders entered with the variable of an earlier entry {tc.ScopedLocalReuses:N0}");
-            Console.WriteLine($"  RUNS: {tc.RunsOfDeclarations:N0} runs of declarations, " +
+            report.WriteLine($"  LOCALS: binders entered with the variable of an earlier entry {tc.ScopedLocalReuses:N0}");
+            report.WriteLine($"  RUNS: {tc.RunsOfDeclarations:N0} runs of declarations, " +
                               $"{tc.DeclarationsContinuingARun:N0} declarations checked with the terms and memos of the ones before");
             long cT = tc.WhnfCoreCacheHits + tc.WhnfCoreCacheMisses;
-            Console.WriteLine($"  CACHE: whnf-core {tc.WhnfCoreCacheHits:N0}/{cT:N0} " +
+            report.WriteLine($"  CACHE: whnf-core {tc.WhnfCoreCacheHits:N0}/{cT:N0} " +
                               $"({(cT == 0 ? 0 : 100.0 * tc.WhnfCoreCacheHits / cT):F1}% hit)");
-            Console.WriteLine($"  CACHE: kept across declarations: constant types {tc.ConstTypeCacheHits:N0}, " +
+            report.WriteLine($"  CACHE: kept across declarations: constant types {tc.ConstTypeCacheHits:N0}, " +
                               $"closed-term types {tc.KeptTypeHits:N0}, equalities {tc.KeptEqualityHits:N0}");
-            Console.WriteLine($"  reader {readerAlloc / gb:F1} GB, " +
+            report.WriteLine($"  reader {readerAlloc / gb:F1} GB, " +
                               $"unattributed {(GC.GetTotalAllocatedBytes(false) - readerAlloc - tc.AllocEnsureSort
                                   - tc.AllocInfer - tc.AllocIsDefEq - tc.AllocHeight - tc.AllocRollback) / gb:F1} GB");
         }
 
         void ReportFamilies()
         {
-            Console.WriteLine($"Inductives checked   {inductivesChecked,6:N0}");
-            Console.WriteLine($"Recursors matched    {recursorsMatched,6:N0}   " +
+            report.WriteLine($"Inductives checked   {inductivesChecked,6:N0}");
+            report.WriteLine($"Recursors matched    {recursorsMatched,6:N0}   " +
                               $"generated type identical to Lean's own");
-            Console.WriteLine($"Recursors differing  {recursorsMismatched,6:N0}   " +
+            report.WriteLine($"Recursors differing  {recursorsMismatched,6:N0}   " +
                               $"syntactically; {recursorsDefEq:N0} of them definitionally equal, " +
                               $"{recursorsMismatched - recursorsDefEq:N0} not");
             if (mismatches.Count > 0)
-                Console.WriteLine($"  e.g. {string.Join(", ", mismatches)}");
-            Console.WriteLine($"Recursor rules       {tc.RulesIdentical + tc.RulesEqualUpToBinderTypes,6:N0}   " +
+                report.WriteLine($"  e.g. {string.Join(", ", mismatches)}");
+            report.WriteLine($"Recursor rules       {tc.RulesIdentical + tc.RulesEqualUpToBinderTypes,6:N0}   " +
                               $"as derived; {tc.RulesEqualUpToBinderTypes:N0} of them with binder types " +
                               "written differently");
-            Console.WriteLine($"K flag disagreements {kFlagMismatches,5:N0}");
+            report.WriteLine($"K flag disagreements {kFlagMismatches,5:N0}");
             if (kMismatchNames.Count > 0)
-                Console.WriteLine($"  {string.Join(", ", kMismatchNames)}");
-            Console.WriteLine($"Eta flag disagreements {etaFlagMismatches,3:N0}");
+                report.WriteLine($"  {string.Join(", ", kMismatchNames)}");
+            report.WriteLine($"Eta flag disagreements {etaFlagMismatches,3:N0}");
             if (etaMismatchNames.Count > 0)
-                Console.WriteLine($"  {string.Join(", ", etaMismatchNames)}");
-            Console.WriteLine($"Structures {tc.StructureCount,7:N0}   projection-capable; " +
+                report.WriteLine($"  {string.Join(", ", etaMismatchNames)}");
+            report.WriteLine($"Structures {tc.StructureCount,7:N0}   projection-capable; " +
                               $"{tc.EtaStructureCount:N0} eta-capable, " +
                               $"{tc.StructureCount - tc.EtaStructureCount:N0} recursive eta-disabled");
             (int trustedBuiltins, int reservedBuiltins) = tc.BuiltinCounts;
-            Console.WriteLine($"Built-ins {trustedBuiltins,8:N0}   of {reservedBuiltins:N0} admitted, each checked to be the declaration Lean's core library gives it");
+            report.WriteLine($"Built-ins {trustedBuiltins,8:N0}   of {reservedBuiltins:N0} admitted, each checked to be the declaration Lean's core library gives it");
 
             // The differing recursors grouped by the kind of their first difference, so that a
             // handful of causes does not read as one undifferentiated number.
-            if (_recDiffs.Count > 0)
+            if (tallies.RecursorDifferences.Count > 0)
             {
-                Console.WriteLine();
-                Console.WriteLine("Recursor differences by shape:");
-                foreach ((string shape, int n) in _recDiffs.OrderByDescending(kv => kv.Value))
+                report.WriteLine();
+                report.WriteLine("Recursor differences by shape:");
+                foreach ((string shape, int n) in tallies.RecursorDifferences.OrderByDescending(kv => kv.Value))
                 {
-                    Console.WriteLine($"  {n,7:N0}  {shape}");
-                    if (_recDiffExamples.TryGetValue(shape, out List<string>? ex))
-                        Console.WriteLine($"           {string.Join(", ", ex)}");
+                    report.WriteLine($"  {n,7:N0}  {shape}");
+                    if (tallies.RecursorDifferenceExamples.TryGetValue(shape, out List<string>? ex))
+                        report.WriteLine($"           {string.Join(", ", ex)}");
                 }
             }
         }
@@ -1990,6 +2009,7 @@ public static class CheckExport
             long declStartMs = lastDeclEndMs;
             string? declarationName = hasTargetHooks ? file.Names.Format(decl.Name) : null;
             string DeclName() => declarationName ??= file.Names.Format(decl.Name);
+            string DeclText() => LeanName.Format(file.Names, decl.Name);
             declarationIndex = processed;
             processed++;
             bool everythingBeforeWasChecked = budget == 0;
@@ -2018,10 +2038,10 @@ public static class CheckExport
             if (seen > 0 && seen % HeartbeatEvery == 0 && !onThreads)
             {
                 long ms = sw.ElapsedMilliseconds;
-                Console.WriteLine(
+                report.WriteLine(
                     $"  ..{seen,9:N0}/{file.Declarations.Count:N0}  {checkedOk:N0} ok, {failed:N0} failed, " +
                     $"{budget:N0} budget  [{(ms - heartbeatBase) / 1000.0,6:F1}s for the last {HeartbeatEvery:N0}]");
-                Console.Out.Flush();
+                report.Flush();
                 heartbeatBase = ms;
             }
 
@@ -2034,6 +2054,7 @@ public static class CheckExport
             try
             {
                 BeforeDeclarationForTesting?.Invoke(DeclName());
+                host.ThrowIfStopped();
 
                 // A declaration the manifest vouches for is admitted without its check; every
                 // other one goes to the kernel below.
@@ -2206,9 +2227,9 @@ public static class CheckExport
                                 // bucket per recursor and says nothing. What repeats, and therefore
                                 // what can be characterized, is the kind pair after the colon.
                                 string shape = ShapeOf(where);
-                                _recDiffs[shape] = _recDiffs.TryGetValue(shape, out int rn) ? rn + 1 : 1;
-                                if (!_recDiffExamples.TryGetValue(shape, out List<string>? ex))
-                                    _recDiffExamples[shape] = ex = [];
+                                tallies.RecursorDifferences[shape] = tallies.RecursorDifferences.TryGetValue(shape, out int rn) ? rn + 1 : 1;
+                                if (!tallies.RecursorDifferenceExamples.TryGetValue(shape, out List<string>? ex))
+                                    tallies.RecursorDifferenceExamples[shape] = ex = [];
                                 if (ex.Count < 4) ex.Add(file.Names.Format(exported.Name));
 
                                 if (mismatches.Count < reportTop)
@@ -2239,6 +2260,11 @@ public static class CheckExport
                 // the single-threaded check to say.
                 return null;
             }
+            catch (OperationCanceledException) when (host.Stop is { Requested: true })
+            {
+                // Whoever called the check wants no answer any more, and gets none.
+                throw;
+            }
             catch (BudgetExceededException ex)
             {
                 budget++;
@@ -2255,6 +2281,7 @@ public static class CheckExport
                     seen + 1,
                     file.Declarations.Count);
                 budgetNames.Add(nameText);
+                host.Problem(DeclText(), ex.Message);
             }
             catch (InductiveException ex)
             {
@@ -2262,12 +2289,13 @@ public static class CheckExport
                 if (everythingBeforeWasChecked) rejected++;
                 declarationVerdict = DeclarationVerdict.Failed;
                 string nameText = DeclName();
+                host.Problem(DeclText(), ex.Message);
                 firstProblems.ReportFailure(
                     nameText,
                     ex.Message,
                     seen + 1,
                     file.Declarations.Count);
-                Categorize(nameText, ex.Message);
+                tallies.Categorize(nameText, ex.Message);
                 if (failures.Count < reportTop)
                     failures.Add((nameText, Truncate(ex.Message) + "  <- " + TopFrame(ex)));
             }
@@ -2277,6 +2305,7 @@ public static class CheckExport
                 if (everythingBeforeWasChecked) rejected++;
                 declarationVerdict = DeclarationVerdict.Failed;
                 string nameText = DeclName();
+                host.Problem(DeclText(), ex.Message);
                 firstProblems.ReportFailure(
                     nameText,
                     ex.Message,
@@ -2288,8 +2317,8 @@ public static class CheckExport
                 if (traced.Length > 0 && MatchesTarget(traced, nameText))
                 {
                     var pp = new Printer(file.Exprs, file.Names);
-                    Console.WriteLine($"TRACE {traced}: {ex.Message}");
-                    Console.WriteLine($"  at       {TopFrame(ex)}");
+                    report.WriteLine($"TRACE {traced}: {ex.Message}");
+                    report.WriteLine($"  at       {TopFrame(ex)}");
                     if (ex.Expected.TryResolve(file.Exprs, out ExprId expected)
                         && ex.Actual.TryResolve(file.Exprs, out ExprId actual))
                     {
@@ -2307,13 +2336,13 @@ public static class CheckExport
                         catch (BudgetExceededException) { verdict = "ran out of budget"; }
                         catch (TypeCheckException e2) { verdict = $"errored: {Truncate(e2.Message)}"; }
 
-                        Console.WriteLine($"  naive kernel {verdict}");
+                        report.WriteLine($"  naive kernel {verdict}");
                     }
 
-                    Console.WriteLine();
+                    report.WriteLine();
                 }
 
-                Categorize(nameText, ex.Message);
+                tallies.Categorize(nameText, ex.Message);
                 if (failures.Count < reportTop)
                     failures.Add((nameText, Truncate(ex.Message) + "  <- " + TopFrame(ex)));
             }
@@ -2380,14 +2409,14 @@ public static class CheckExport
 
         if (onThreads)
         {
-            Console.WriteLine(
+            report.WriteLine(
                 $"  {registeredCount:N0} declarations registered and {inductivesChecked:N0} inductive types admitted " +
                 $"in {sw.Elapsed.TotalSeconds:F1}s; {rounds.Checked:N0} of the declarations were checked first, " +
                 $"because an admission could read them: {rounds.CheckedOnThreads:N0} in " +
                 $"{rounds.RoundsOnThreads:N0} rounds on several threads ({rounds.OnThreadsMs / 1000.0:F1}s), " +
                 $"{rounds.CheckedOnFirstThread:N0} in {rounds.RoundsOnFirstThread:N0} rounds on this one " +
                 $"({rounds.OnFirstThreadMs / 1000.0:F1}s); finding them took {rounds.SchedulingMs / 1000.0:F1}s");
-            Console.Out.Flush();
+            report.Flush();
             try
             {
                 // The last round: whatever no admission could read.
@@ -2422,57 +2451,57 @@ public static class CheckExport
         sw.Stop();
 
         int total = assumed + checkedOk + failed + budget + (gate?.AdmittedFromManifest ?? 0);
-        Console.WriteLine($"Checked   {checkedOk,7:N0}   definitions, theorems, opaques and quotient constants verified");
-        Console.WriteLine($"Assumed   {assumed,7:N0}   axioms, admitted once their type was checked");
-        Console.WriteLine($"Failed    {failed,7:N0}");
-        Console.WriteLine($"Budget    {budget,7:N0}   declined: stack, numeral size, term table, or a ceiling set for the run");
+        report.WriteLine($"Checked   {checkedOk,7:N0}   definitions, theorems, opaques and quotient constants verified");
+        report.WriteLine($"Assumed   {assumed,7:N0}   axioms, admitted once their type was checked");
+        report.WriteLine($"Failed    {failed,7:N0}");
+        report.WriteLine($"Budget    {budget,7:N0}   declined: stack, numeral size, term table, or a ceiling set for the run");
         // The Arena reads the exit status. An accepted file gets only the lines that the
         // measuring scripts read: compiling and formatting the full report costs more
         // than checking a small file does. --check-export prints all of it.
-        bool brief = arena && failed == 0 && budget == 0;
+        bool brief = !host.WantsReport || (arena && failed == 0 && budget == 0);
         if (brief) ReportEssentials();
         else ReportWork();
         if (budgetNames.Count > 0)
-            Console.WriteLine($"  {string.Join(", ", budgetNames)}");
+            report.WriteLine($"  {string.Join(", ", budgetNames)}");
         // CPU time alongside wall clock. Wall clock on a machine running other work has been
         // swinging 403-957s across identical runs, which is too noisy to judge a change by; CPU
         // time is far less sensitive to contention and is the number to compare.
         TimeSpan cpu = Environment.CpuUsage.TotalTime;
-        Console.WriteLine($"Total     {total,7:N0}   in {sw.Elapsed.TotalSeconds:F1}s wall " +
+        report.WriteLine($"Total     {total,7:N0}   in {sw.Elapsed.TotalSeconds:F1}s wall " +
                           $"({total / Math.Max(sw.Elapsed.TotalSeconds, 1e-9):N0}/s), " +
                           $"{cpu.TotalSeconds:F1}s CPU");
-        Console.WriteLine();
+        report.WriteLine();
 
         if (!brief) ReportFamilies();
-        Console.WriteLine();
+        report.WriteLine();
 
-        if (_categories.Count > 0)
+        if (tallies.Causes.Count > 0)
         {
             // Grouped rather than listed. Failures cascade -- a declaration that failed is not
             // admitted, so every one that uses it reports an unknown constant -- and a raw list
             // is mostly noise.
-            Console.WriteLine("Failures by cause:");
-            var ordered = new List<KeyValuePair<string, int>>(_categories);
+            report.WriteLine("Failures by cause:");
+            var ordered = new List<KeyValuePair<string, int>>(tallies.Causes);
             ordered.Sort((x, y) => y.Value.CompareTo(x.Value));
             foreach ((string cause, int n) in ordered)
             {
-                Console.WriteLine($"  {n,7:N0}  {cause}");
-                if (_examplesByCause.TryGetValue(cause, out List<string>? names))
-                    Console.WriteLine($"           {string.Join(", ", names)}");
+                report.WriteLine($"  {n,7:N0}  {cause}");
+                if (tallies.ExamplesByCause.TryGetValue(cause, out List<string>? names))
+                    report.WriteLine($"           {string.Join(", ", names)}");
             }
-            Console.WriteLine();
+            report.WriteLine();
 
-            Console.WriteLine($"Examples:");
+            report.WriteLine($"Examples:");
             foreach ((string name, string reason) in failures)
-                Console.WriteLine($"  {name,-38} {reason}");
-            Console.WriteLine();
+                report.WriteLine($"  {name,-38} {reason}");
+            report.WriteLine();
         }
 
         // Cross-check every admitted declaration with the naive kernel. Its only job is to
         // disagree; a disagreement is a bug in the fast kernel's optimizations, which a
         // library run cannot find on its own because it exercises the fast paths by
         // definition.
-        if (Environment.GetEnvironmentVariable("DIESIS_CROSSCHECK") is not null)
+        if (host.Setting("DIESIS_CROSSCHECK") is not null)
         {
             var referee = new Diesis.Ref.RefChecker(env, file.Exprs, tc);
             int agreed = 0, disagreed = 0, refBudget = 0;
@@ -2486,8 +2515,8 @@ public static class CheckExport
             const int CrossCheckHeartbeatEvery = 1_000;
             int toRecheck = env.Constants.Count();
             int rechecked = 0;
-            var slowRechecks = new SlowDeclarationReporter(Console.Out, capacity: 40);
-            Console.WriteLine($"Cross-check: re-checking {toRecheck:N0} constants with the reference checker");
+            var slowRechecks = new SlowDeclarationReporter(report, capacity: 40);
+            report.WriteLine($"Cross-check: re-checking {toRecheck:N0} constants with the reference checker");
 
             var swRef = Stopwatch.StartNew();
             foreach (ConstantInfo info in env.Constants)
@@ -2497,13 +2526,13 @@ public static class CheckExport
                 catch (BudgetExceededException ex)
                 {
                     refBudget++;
-                    Console.WriteLine($"  cross-check stopped: {file.Names.Format(info.Name)} [{Truncate(ex.Message)}]");
+                    report.WriteLine($"  cross-check stopped: {file.Names.Format(info.Name)} [{Truncate(ex.Message)}]");
                 }
                 catch (TypeCheckException ex)
                 {
                     disagreed++;
                     string what = $"{file.Names.Format(info.Name)} [{Truncate(ex.Message)}]";
-                    Console.WriteLine($"  cross-check DIFFERED: {what}");
+                    report.WriteLine($"  cross-check DIFFERED: {what}");
                     if (disagreements.Count < reportTop)
                         disagreements.Add(what);
                 }
@@ -2514,20 +2543,20 @@ public static class CheckExport
                     slowRechecks.Report(ms, referee.Steps, file.Names.Format(info.Name), rechecked, toRecheck);
                 if (rechecked % CrossCheckHeartbeatEvery == 0)
                 {
-                    Console.WriteLine($"  cross-check {rechecked:N0} of {toRecheck:N0}: agreed {agreed:N0}, " +
+                    report.WriteLine($"  cross-check {rechecked:N0} of {toRecheck:N0}: agreed {agreed:N0}, " +
                                       $"differed {disagreed:N0}, stopped {refBudget:N0}, {swRef.Elapsed.TotalSeconds:F1}s");
-                    Console.Out.Flush();
+                    report.Flush();
                 }
             }
             swRef.Stop();
 
-            Console.WriteLine($"Cross-check agreed   {agreed,6:N0}");
-            Console.WriteLine($"Cross-check differed {disagreed,6:N0}");
-            Console.WriteLine($"Cross-check budget   {refBudget,6:N0}   stopped by the naive kernel's stack or the step ceiling");
-            Console.WriteLine($"  in {swRef.Elapsed.TotalSeconds:F1}s");
+            report.WriteLine($"Cross-check agreed   {agreed,6:N0}");
+            report.WriteLine($"Cross-check differed {disagreed,6:N0}");
+            report.WriteLine($"Cross-check budget   {refBudget,6:N0}   stopped by the naive kernel's stack or the step ceiling");
+            report.WriteLine($"  in {swRef.Elapsed.TotalSeconds:F1}s");
             if (disagreements.Count > 0)
-                Console.WriteLine($"  e.g. {string.Join(", ", disagreements)}");
-            Console.WriteLine();
+                report.WriteLine($"  e.g. {string.Join(", ", disagreements)}");
+            report.WriteLine();
         }
 
         // A concrete end-to-end result: one real theorem, with what it rests on.
@@ -2535,13 +2564,13 @@ public static class CheckExport
         {
             NameId sample = checkedTheorems[checkedTheorems.Count / 2];
             NameId[] closure = env.AxiomClosure(file.Exprs, sample);
-            Console.WriteLine($"Sample verified theorem: {file.Names.Format(sample)}");
-            Console.WriteLine($"  rests on {closure.Length} axioms and quotient constants");
+            report.WriteLine($"Sample verified theorem: {file.Names.Format(sample)}");
+            report.WriteLine($"  rests on {closure.Length} axioms and quotient constants");
             int shown = 0;
             foreach (NameId n in closure)
             {
-                if (shown++ >= 8) { Console.WriteLine("    ..."); break; }
-                Console.WriteLine($"    {file.Names.Format(n)}");
+                if (shown++ >= 8) { report.WriteLine("    ..."); break; }
+                report.WriteLine($"    {file.Names.Format(n)}");
             }
         }
 
@@ -2549,7 +2578,7 @@ public static class CheckExport
         LastRunValueCheckerOperations = tc.ValueCheckerOperations;
         int undecided = budget + (failed - rejected) + unprocessed;
         int exitCode = ExitCodeFor(rejected, undecided);
-        Console.WriteLine();
+        report.WriteLine();
         string verdictLine = exitCode switch
         {
             ExitAccepted => "VERDICT   accepted: every declaration was checked",
@@ -2564,8 +2593,8 @@ public static class CheckExport
         };
         if (gate is not null)
             return gate.Conclude(exitCode, verdictLine, checkedOk, assumed, failed, budget + (failed - rejected), unprocessed);
-        Console.WriteLine(verdictLine);
-        if (exitCode == ExitAccepted) WhenAccepted?.Invoke(file, tc, resourceBudget);
+        report.WriteLine(verdictLine);
+        if (exitCode == ExitAccepted) host.Accepted(file, tc, resourceBudget);
         return exitCode;
     }
 
@@ -2888,10 +2917,6 @@ public static class CheckExport
         }
     }
 
-    private static readonly Dictionary<string, int> _recDiffs = [];
-
-    private static readonly Dictionary<string, List<string>> _recDiffExamples = [];
-
     /// <summary>The kind of a difference, with the path it was found at stripped off.</summary>
     /// <remarks>
     /// <see cref="FirstDifference"/> returns "<c>&lt;path&gt;: &lt;what&gt;</c>", and the path is
@@ -2905,27 +2930,33 @@ public static class CheckExport
         return colon < 0 ? where : where[(colon + 2)..];
     }
 
-    private static readonly Dictionary<string, int> _categories = [];
+    /// <summary>What one run counts for the parts of its report that group by cause.</summary>
+    private sealed class ReportTallies
+    {
+        public readonly Dictionary<string, int> RecursorDifferences = [];
+        public readonly Dictionary<string, List<string>> RecursorDifferenceExamples = [];
+        public readonly Dictionary<string, int> Causes = [];
 
-    /// <summary>Up to a handful of named examples per cause, rather than the first few overall.</summary>
-    /// <remarks>
-    /// Collecting examples globally is close to useless once one cause dominates: the list
-    /// fills with cascade failures and the interesting minority never appears. Keeping
-    /// examples per cause is what makes the tail diagnosable.
-    /// </remarks>
-    private static readonly Dictionary<string, List<string>> _examplesByCause = [];
+        /// <summary>Up to a handful of named examples per cause, rather than the first few overall.</summary>
+        /// <remarks>
+        /// Collecting examples globally is close to useless once one cause dominates: the list
+        /// fills with cascade failures and the interesting minority never appears. Keeping
+        /// examples per cause is what makes the tail diagnosable.
+        /// </remarks>
+        public readonly Dictionary<string, List<string>> ExamplesByCause = [];
+
+        public void Categorize(string name, string message)
+        {
+            string cause = CauseOf(message);
+            Causes[cause] = Causes.TryGetValue(cause, out int n) ? n + 1 : 1;
+
+            if (!ExamplesByCause.TryGetValue(cause, out List<string>? list))
+                ExamplesByCause[cause] = list = [];
+            if (list.Count < 12) list.Add(name);
+        }
+    }
 
     private const string CascadeCause = "depends on a declaration that failed earlier (cascade)";
-
-    private static void Categorize(string name, string message)
-    {
-        string cause = CauseOf(message);
-        _categories[cause] = _categories.TryGetValue(cause, out int n) ? n + 1 : 1;
-
-        if (!_examplesByCause.TryGetValue(cause, out List<string>? list))
-            _examplesByCause[cause] = list = [];
-        if (list.Count < 12) list.Add(name);
-    }
 
     private static string CauseOf(string message)
     {

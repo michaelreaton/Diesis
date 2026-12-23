@@ -24,6 +24,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Diesis.Cli\Diesis.Cli.csproj" />
     <ProjectReference Include="..\..\src\Diesis.Core\Diesis.Core.csproj" />
+    <ProjectReference Include="..\..\src\Diesis.Kernel\Diesis.Kernel.csproj" />
     <ProjectReference Include="..\..\src\Diesis.Load\Diesis.Load.csproj" />
   </ItemGroup>
 

@@ -16,18 +16,20 @@ public sealed class CheckCancellation
 {
     private int _requested;
     private readonly long _until = long.MaxValue;
+    private readonly CheckCancellation? _outer;
 
     /// <summary>A request that only a thread makes.</summary>
-    public CheckCancellation()
-    {
-    }
+    /// <param name="outer">Another request that asks for the same stop.</param>
+    public CheckCancellation(CheckCancellation? outer = null) => _outer = outer;
 
     /// <summary>A request that also comes by itself after this many milliseconds.</summary>
-    internal CheckCancellation(long milliseconds) => _until = Environment.TickCount64 + milliseconds;
+    internal CheckCancellation(long milliseconds, CheckCancellation? outer = null) : this(outer)
+        => _until = Environment.TickCount64 + milliseconds;
 
     /// <summary>Whether a stop was requested.</summary>
     public bool Requested
-        => Volatile.Read(ref _requested) != 0 || (_until != long.MaxValue && Environment.TickCount64 >= _until);
+        => Volatile.Read(ref _requested) != 0 || (_until != long.MaxValue && Environment.TickCount64 >= _until)
+            || _outer is { Requested: true };
 
     /// <summary>Requests a stop. Returns true for the first caller only.</summary>
     public bool Request() => Interlocked.Exchange(ref _requested, 1) == 0;
@@ -78,6 +80,23 @@ internal sealed class CheckPostponedException() : Exception("The check was put o
 public sealed partial class TypeChecker
 {
     private CheckCancellation? _cancellation;
+
+    /// <summary>The request every check of this checker obeys, if the caller gave one.</summary>
+    private CheckCancellation? _stop;
+
+    /// <summary>
+    /// Lets another thread end what this checker is doing. Once the request is made, the running
+    /// check and every later one throw <see cref="OperationCanceledException"/>, which is no
+    /// verdict on any declaration.
+    /// </summary>
+    /// <remarks>For the checker that admits, before its first declaration.</remarks>
+    public void StopWhen(CheckCancellation request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_isFork || _cancellation is not null)
+            throw new InvalidOperationException("Only the checker that admits is given a request to stop, once and before it begins.");
+        _stop = _cancellation = request;
+    }
 
     /// <summary>Whether this checker is a fork, which checks registered declarations only.</summary>
     private readonly bool _isFork;
@@ -164,12 +183,12 @@ public sealed partial class TypeChecker
     /// </remarks>
     public void BeginAdmissionAhead(ReadOnlySpan<ExprId> terms, long milliseconds)
     {
-        if (_isFork || _openAdmissions != 0 || _cancellation is not null)
+        if (_isFork || _openAdmissions != 0 || !ReferenceEquals(_cancellation, _stop))
             throw new InvalidOperationException("Only the checker that admits does so ahead of the checks, one admission at a time.");
         ArgumentOutOfRangeException.ThrowIfNegative(milliseconds);
         if (_runIdle) EndRun();
         _aheadOfChecks.AddRange(terms);
-        _cancellation = new CheckCancellation(milliseconds);
+        _cancellation = new CheckCancellation(milliseconds, _stop);
         _readableState = StatePending;
     }
 
@@ -178,7 +197,7 @@ public sealed partial class TypeChecker
     {
         if (_isFork) throw new InvalidOperationException("A fork admits nothing.");
         _readableState = StateChecked;
-        _cancellation = null;
+        _cancellation = _stop;
     }
 
     /// <summary>Whether something is being admitted ahead of the checks of what it can read.</summary>

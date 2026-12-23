@@ -167,6 +167,19 @@ The commands are `diesis`, `diesis-4.37.0`, `diesis-4.37.1` and
 `diesis-4.38.0-rc1` respectively. They can coexist. See the
 [tool guide](docs/nuget.md) for updates and a first check.
 
+## Use it from a .NET program
+
+The `Diesis.Kernel` package runs the same check inside your program. One call takes an export
+and returns accepted, rejected or declined, the reason, and the axioms each theorem rests on.
+
+```csharp
+CheckResult result = ProofChecker.Check("proof.ndjson", new CheckOptions { Names = ["my_theorem"] });
+```
+
+There is one package per Lean version, as with the tools. The [library guide](docs/library.md)
+shows what to check besides the verdict. It also covers memory: a large proof can end the
+program that checks it, so files you do not trust belong in a process of their own.
+
 ## Build and run
 
 Requires the exact .NET SDK in `global.json`. Release builds normalize checkout paths.
@@ -699,7 +712,8 @@ has not had an independent review.
   threads for decoding. One thread enters all records in file order.
 - Windows and macOS: the code is portable and CI is configured for all three systems, but the
   results above are from Linux only.
-- `.olean` files are not read. The NuGet packages provide command-line tools. Library APIs may change.
+- `.olean` files are not read. In the library package only the types of the
+  `Diesis.Kernel` namespace are an interface. The other assemblies change without notice.
 
 ## Relation to other checkers
 
@@ -751,6 +765,7 @@ accordingly: the measurements above are the evidence there is.
 | [docs/calibration.md](docs/calibration.md) | How the adversarial unit tests are written and checked |
 | [docs/kernel-tracing.md](docs/kernel-tracing.md) | Profile V5 and compare experiments against a frozen control |
 | [docs/performance.md](docs/performance.md) | Speed and memory against Lean's kernel as measured in July and December 2026 |
+| [docs/library.md](docs/library.md) | The library package for .NET programs: the call, what to check besides the verdict, memory and stack |
 | [docs/dotnet-gate.md](docs/dotnet-gate.md) | Checking a .NET method's Lean certificate with the gate: what is shown, what is trusted |
 | [examples/dotnet-gate](examples/dotnet-gate) | The re-runnable demonstration behind it |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Build rules and conventions |
