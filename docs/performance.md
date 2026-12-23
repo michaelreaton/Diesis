@@ -15,6 +15,10 @@ standard errors where there are several runs.
 | First 100,000 declarations | 8 | 6 | 18.24 billion | 15.64 billion | 14.17% ± 0.18 | 1.70 to 1.65 GB |
 | 480 small Arena inputs together | 1 | 1 | 288.19 billion | 125.31 billion | 56.52% | |
 
+The Arena counted 193.16 billion instructions for 1.3.2 on full Mathlib and
+[148.39 billion](https://github.com/leanprover/lean-kernel-arena/actions/runs/51285978296/job/158426047281)
+for 1.5.0, 23.18% fewer. The local median of 147.86 billion is 0.4% below that.
+
 With one worker a count repeats to about 0.01%. With eight workers the
 collector's share follows the load of the host, so the next table gives the
 reduction outside the collector for eight workers and in total for one. The
