@@ -62,7 +62,15 @@ is a source build only.
 The [4.36 to 4.37 comparison](https://github.com/leanprover/lean4/compare/v4.36.0...v4.37.0)
 changes structure eta and the order of proof irrelevance in `src/kernel/type_checker.cpp`.
 See [definitional equality](design.md#3-the-checker) for the two changes in both
-checking implementations. Lean also checks for loose bound variables before nested
+checking implementations. A recursor treats
+a proof differently too. Lean 4.36 reduces the proof to find its constructor and leaves
+a proof of a structure whole. Lean 4.37 does not reduce it, and takes a proof of a
+structure apart when the recursor eliminates into every sort. So 4.37 no longer
+computes through a theorem of `Acc`, and computes through any proof of `And`. Diesis
+follows each version from 1.7.0 on. Before, every build reduced the proof, and took it apart only
+where the branch does not use its fields. See [design](design.md#3-the-checker) and
+`StructureMajorTests`, which holds the answers of the Lean kernels.
+Lean also checks for loose bound variables before nested
 inductive processing. Both profiles enforce that validation. Upstream widened several
 indices and changed equality and traversal internals. Diesis keeps its own representation
 and checked bounds. Neither the built-in whitelist nor admission of unsafe or partial

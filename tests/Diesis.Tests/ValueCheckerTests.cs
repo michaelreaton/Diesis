@@ -2538,9 +2538,10 @@ public sealed class ValueCheckerTests
             f.N("EqA.rec"));
 
         // Construct: MyAnd.rec.{1} P Q (fun _ => A) g h  vs  MyAnd.rec.{1} P Q (fun _ => A) g (MyAnd.intro P Q h.1 h.2)
-        // Official Lean rejects this equality because structure eta is not performed on Prop majors.
+        // Lean 4.36 rejects this equality because it performs no structure eta on Prop majors.
         // If SameDefinitionApplied fires on Prop-major recursors, ProofArgumentMask skips comparing
-        // `h` against `MyAnd.intro P Q h.1 h.2` and wrongly accepts!
+        // `h` against `MyAnd.intro P Q h.1 h.2` and wrongly accepts! Lean 4.37 takes `h` apart, so
+        // there both sides are `g h.1 h.2`.
         ExprId andPQ = f.Arena.App(f.Arena.App(f.C("MyAnd"), f.C("P")), f.C("Q"));
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("h"), [], andPQ, null);
         f.Tc.AddDeclaration(ConstantKind.Axiom, f.N("g"), [], f.Arrow(f.C("P"), f.Arrow(f.C("Q"), f.C("A"))), null);
@@ -2566,9 +2567,11 @@ public sealed class ValueCheckerTests
         ExprId rhs = f.Arena.App(recBase, hEta);
 
         ExprId etaStmt = f.Arena.App(f.Arena.App(f.C("EqA"), lhs), rhs);
-        Assert.Throws<TypeCheckException>(() =>
-            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("and_major_eta_rejected"), [], etaStmt,
+        Exception? thrown = Record.Exception(() =>
+            f.Tc.AddDeclaration(ConstantKind.Theorem, f.N("and_major_eta"), [], etaStmt,
                 f.Arena.App(f.C("EqA.refl"), lhs)));
+        if (LeanProfile.Version == "4.36.0") Assert.IsType<TypeCheckException>(thrown);
+        else Assert.Null(thrown);
     }
 
     // ---- withdrawal invalidates flat metadata & value caches ------------

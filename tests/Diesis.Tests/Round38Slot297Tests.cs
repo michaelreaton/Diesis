@@ -39,6 +39,9 @@ public sealed class Round38Slot297Tests
             Tc.AddInductive(new InductiveDecl(N("Both"), [], Prop, 0, 0,
                 [new ConstructorDecl(_names.Str(N("Both"), "mk"), Pi(P, Pi(Q, C("Both"))))]), _names.Str(N("Both"), "rec"));
             Both = C("Both");
+            // At : T -> Prop, mk : P -> Q -> At a. No kernel takes a proof of it apart.
+            Tc.AddInductive(new InductiveDecl(N("At"), [], Pi(T, Prop), 0, 1,
+                [new ConstructorDecl(_names.Str(N("At"), "mk"), Pi(P, Pi(Q, App(C("At"), C("a")))))]), _names.Str(N("At"), "rec"));
         }
 
         internal NameId N(string s) => _names.FromParts(s);
@@ -57,12 +60,20 @@ public sealed class Round38Slot297Tests
 
         internal ExprId Mk => App(A.Const(_names.Str(N("Both"), "mk"), []), C("p"), C("q"));
         /// <summary>
-        /// Takes both proofs apart and answers c x of the first, with x below two binders. Stuck on
-        /// a variable: a proof has no eta. A minor that ignored the proofs would reduce even so.
+        /// Takes both proofs apart and answers c x of the first, with x below two binders. On a
+        /// variable that is stuck in Lean 4.36, where a proof has no eta.
         /// </summary>
         internal ExprId Seen(ExprId x) => App(C("c"), x, C("p"));
         internal ExprId Open(ExprId x, ExprId proof)
             => App(A.Const(_names.Str(N("Both"), "rec"), [A.Levels.Literal(1)]), Lam(Both, T), Lam(P, Lam(Q, App(C("c"), x, V(1)))), proof);
+
+        internal ExprId AtA => App(C("At"), C("a"));
+        internal ExprId MkAt => App(A.Const(_names.Str(N("At"), "mk"), []), C("p"), C("q"));
+
+        /// <summary>The same over At, where it is stuck on a variable in every version.</summary>
+        internal ExprId OpenAt(ExprId x, ExprId proof)
+            => App(A.Const(_names.Str(N("At"), "rec"), [A.Levels.Literal(1)]), Lam(T, Lam(App(C("At"), V(0)), T)),
+                Lam(P, Lam(Q, App(C("c"), x, V(1)))), C("a"), proof);
 
         /// <summary>Null when it is accepted, else the reason.</summary>
         internal string? Check(ExprId type, ExprId value, params NameId[] levels)
@@ -76,25 +87,35 @@ public sealed class Round38Slot297Tests
         }
     }
 
+    // Lean from 4.37 on refuses the let over At, since it does not look through the variable of a
+    // let for the constructor of a proof. Diesis puts the value in its place. That is sound, and
+    // it is the one thing these cases accept that such a Lean does not.
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void A_body_that_computes_with_the_proof_is_accepted(bool value)
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public void A_body_that_computes_with_the_proof_is_accepted(bool value, bool structure)
     {
         var w = new World(value);
+        ExprId type = structure ? w.Both : w.AtA, made = structure ? w.Mk : w.MkAt;
+        ExprId Open(ExprId x, ExprId proof) => structure ? w.Open(x, proof) : w.OpenAt(x, proof);
         // let h : Both := mk p q; use (Both.rec (fun p _ => c a p) h) (c a p) (r (c a p))
-        ExprId Body(string shown) => w.App(w.C("use"), w.Open(w.C("a"), w.V(0)), w.Seen(w.C("a")), w.App(w.C("r"), w.Seen(w.C(shown))));
-        Assert.Null(w.Check(w.G, w.Let(w.Both, w.Mk, Body("a"))));
-        Assert.NotNull(w.Check(w.G, w.Let(w.Both, w.Mk, Body("b"))));
+        ExprId Body(string shown) => w.App(w.C("use"), Open(w.C("a"), w.V(0)), w.Seen(w.C("a")), w.App(w.C("r"), w.Seen(w.C(shown))));
+        Assert.Null(w.Check(w.G, w.Let(type, made, Body("a"))));
+        Assert.NotNull(w.Check(w.G, w.Let(type, made, Body("b"))));
         // The same inside an argument, below a function and behind another proof.
-        ExprId inner = w.Let(w.P, w.C("p"), w.Let(w.Both, w.Mk, w.App(w.C("use"), w.Open(w.V(4), w.V(0)), w.Seen(w.V(2)), w.App(w.C("r"), w.Seen(w.V(2))))));
+        ExprId inner = w.Let(w.P, w.C("p"), w.Let(type, made, w.App(w.C("use"), Open(w.V(4), w.V(0)), w.Seen(w.V(2)), w.App(w.C("r"), w.Seen(w.V(2))))));
         Assert.Null(w.Check(w.Pi(w.T, w.G), w.Lam(w.T, w.App(w.C("any"), w.G, inner))));
-        // As a function the body has no value to compute with, and is refused.
-        Assert.NotNull(w.Check(w.G, w.App(w.Lam(w.Both, Body("a")), w.Mk)));
+        // As a function the body has no value to compute with. It is refused, unless the kernel
+        // takes a proof of a structure apart, as Lean does from 4.37 on.
+        string? function = w.Check(w.G, w.App(w.Lam(type, Body("a")), made));
+        if (structure && LeanProfile.Version != "4.36.0") Assert.Null(function); else Assert.NotNull(function);
+        Assert.NotNull(w.Check(w.G, w.App(w.Lam(type, Body("b")), made)));
         // A refusal and a second attempt leave nothing behind.
-        Assert.Null(w.Check(w.G, w.Let(w.Both, w.Mk, w.C("g"))));
-        Assert.NotNull(w.Check(w.G, w.Let(w.Both, w.Mk, Body("b"))));
-        Assert.Null(w.Check(w.G, w.Let(w.Both, w.Mk, Body("a"))));
+        Assert.Null(w.Check(w.G, w.Let(type, made, w.C("g"))));
+        Assert.NotNull(w.Check(w.G, w.Let(type, made, Body("b"))));
+        Assert.Null(w.Check(w.G, w.Let(type, made, Body("a"))));
     }
 
     [Theory]
@@ -218,9 +239,12 @@ public sealed class Round38Slot297Tests
         {
             var w = new World();
             w.Tc.FuelPerDeclaration = limit;
-            ExprId Body(string shown) => w.App(w.C("use"), w.Open(w.C("a"), w.V(0)), w.Seen(w.C("a")), w.App(w.C("r"), w.Seen(w.C(shown))));
-            Assert.Null(w.Check(w.G, w.Let(w.Both, w.Mk, Body("a"))));
-            Assert.NotNull(w.Check(w.G, w.Let(w.Both, w.Mk, Body("b"))));
+            ExprId Body(ExprId open, string shown) => w.App(w.C("use"), open, w.Seen(w.C("a")), w.App(w.C("r"), w.Seen(w.C(shown))));
+            ExprId both = w.Open(w.C("a"), w.V(0)), at = w.OpenAt(w.C("a"), w.V(0));
+            Assert.Null(w.Check(w.G, w.Let(w.Both, w.Mk, Body(both, "a"))));
+            Assert.NotNull(w.Check(w.G, w.Let(w.Both, w.Mk, Body(both, "b"))));
+            Assert.Null(w.Check(w.G, w.Let(w.AtA, w.MkAt, Body(at, "a"))));
+            Assert.NotNull(w.Check(w.G, w.Let(w.AtA, w.MkAt, Body(at, "b"))));
             Assert.Null(w.Check(w.G, w.Let(w.P, w.C("p"), w.App(w.C("on"), w.V(0)))));
         }
     }

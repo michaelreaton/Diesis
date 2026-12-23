@@ -392,7 +392,7 @@ public abstract class ParallelDriverTestsBase(ValueKernelClassGuard guard) : Dua
         Assert.True(run is not null, $"The check did not end within {Patience.TotalMinutes:F0} minutes.");
         (int exit, string output) = run.Value;
         Assert.Equal(0, exit);
-        Assert.Contains("adapting: False, young budget: 32 MB a heap)", output, StringComparison.Ordinal);
+        Assert.Contains("adapting: False, young budget: 64 MB a heap)", output, StringComparison.Ordinal);
     }
 
     /// <summary>

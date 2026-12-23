@@ -1205,6 +1205,13 @@ public sealed partial class TypeChecker
             if (TryCanonicalConstructor(rec, majorId, out ExprId canonical))
                 majorClos = new Clos(canonical, -1, -1);
         }
+        bool written = false;
+        if (rec.WrittenProof != ProofMajor.Never)
+        {
+            ExprId proof = Materialize(majorClos);
+            written = IsWrittenProof(rec, proof);
+            if (written) majorClos = new Clos(HeadBeta(proof), -1, -1);
+        }
 
         int majorArgBase = _argTop;
         int savedScratchTop = _iotaScratchTop;
@@ -1219,7 +1226,7 @@ public sealed partial class TypeChecker
             // _whnfCache and call-by-need slots are both read and populated.
             if (majorEnv < 0 && majorLEnv < 0)
             {
-                majorCur = Whnf(majorCur);
+                if (!written) majorCur = Whnf(majorCur);
             }
             else if (majorEnv >= 0 && _a.Kind(majorCur) == ExprKind.BVar
                      && _a.BVarIndex(majorCur) < (uint)_envFrames[majorEnv].TotalCount)
@@ -1260,7 +1267,7 @@ public sealed partial class TypeChecker
             else if (!(_a.Kind(majorCur) == ExprKind.Const && FindConstructor(_a.ConstName(majorCur)) is not null))
             {
                 ExprId majorId = MaterializeApp(new Clos(majorCur, majorEnv, majorLEnv), majorArgBase);
-                if (TryEtaExpandStructure(rec.InductiveName, majorId, out ExprId reassembled))
+                if (TryEtaExpandStructure(rec, majorId, out ExprId reassembled))
                 {
                     _argTop = majorArgBase;
                     UnwindBareApp(reassembled, out majorCur);

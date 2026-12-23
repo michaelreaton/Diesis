@@ -579,7 +579,7 @@ public abstract class CompiledTelescopeExecutionTestsBase(ValueKernelClassGuard 
         ExprId badDepDom = f.Ax("badDepDom", f.Pi(f.E, f.App(pred, f.E, f.V(0))));
         ExprId badDepCod = f.Ax("badDepCod", f.Pi(f.D, f.D));
 
-        // Repeated calls exercise GeneralDomain -> GeneralSeenOnce -> GeneralFallbackDomain -> TryConvertDepForallDomain.
+        // Repeated calls exercise GeneralDomain -> GeneralSeenOnce -> GeneralFallbackDomain.
         f.Accepts(f.D, f.App(takeDepPi, f.D, okDep));
         f.Accepts(f.D, f.App(takeDepPi, f.D, okDep));
         f.Accepts(f.D, f.App(takeDepPi, f.D, okDep));

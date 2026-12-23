@@ -31,11 +31,15 @@ public static class LeanProfile
 #if LEAN_437_0 || LEAN_437_1 || LEAN_438_RC1
     public static bool PartialStructureEta => true;
     internal static bool EarlyProofIrrelevance => true;
-    /// <summary>Whether a recursor takes a proof of a structure apart, as it does any other value.</summary>
-    internal static bool ProofStructureEta => true;
+    /// <summary>
+    /// Whether a recursor leaves a proof as it is written. It then never reduces the proof to find
+    /// a constructor, and it takes a proof of a structure apart as it does any other value. Lean
+    /// 4.36 does the opposite of both.
+    /// </summary>
+    public static bool ProofMajorsAsWritten => true;
 #else
     public static bool PartialStructureEta => false;
     internal static bool EarlyProofIrrelevance => false;
-    internal static bool ProofStructureEta => false;
+    public static bool ProofMajorsAsWritten => false;
 #endif
 }

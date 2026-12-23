@@ -2576,7 +2576,8 @@ internal sealed partial class ValueChecker
         if (rec.IsK && TryCanonicalConstructor(rec, major, out uint canonical))
             major = canonical;
 
-        major = Whnf(major);
+        if (rec.WrittenProof == ProofMajor.Never || !IsWrittenProof(rec, major))
+            major = Whnf(major);
 
 #if DIESIS_V5
         // Fast zero path for Nat.rec without allocating Nat.zero or looking up its constructor.
@@ -2600,12 +2601,12 @@ internal sealed partial class ValueChecker
         if (TryExpandNatLit(major, out uint expNat)) major = expNat;
         else if (TryExpandStrLit(major, out uint expStr)) major = Whnf(expStr);
         else if ((seen = ConstructorHead(major)) is null
-            && TryEtaExpandStructure(rec.InductiveName, major, out uint reassembled))
+            && TryEtaExpandStructure(rec, major, out uint reassembled))
             major = reassembled;
 #else
         if (TryExpandNatLit(major, out uint expNat)) major = expNat;
         else if (TryExpandStrLit(major, out uint expStr)) major = Whnf(expStr);
-        else if (!IsConstructorVal(major) && TryEtaExpandStructure(rec.InductiveName, major, out uint reassembled))
+        else if (!IsConstructorVal(major) && TryEtaExpandStructure(rec, major, out uint reassembled))
             major = reassembled;
 #endif
 
@@ -3067,9 +3068,17 @@ internal sealed partial class ValueChecker
         return true;
     }
 
-    private bool TryEtaExpandStructure(NameId inductiveName, uint val, out uint rebuilt)
+    private bool IsWrittenProof(RecursorMeta rec, uint major)
+    {
+        if (rec.WrittenProof == ProofMajor.Always) return true;
+        try { return IsPropVal(TypeOf(major)); }
+        catch (TypeCheckException) { return false; }
+    }
+
+    private bool TryEtaExpandStructure(RecursorMeta rec, uint val, out uint rebuilt)
     {
         rebuilt = 0;
+        NameId inductiveName = rec.InductiveName;
         if (!TryVisibleEtaStructureConstructor(inductiveName, out NameId ctorName)) return false;
         ConstructorMeta? meta = FindVisibleConstructor(ctorName);
         if (meta is null) return false;
@@ -3098,7 +3107,7 @@ internal sealed partial class ValueChecker
         if (hn.Kind != ValKind.NeuConst || new NameId((int)hn.A) != inductiveName) return false;
         if (spineLen < (int)meta.NumParams) return false;
 
-        if (_owner.FindInductive(inductiveName)?.Features is not { Eta: true } && IsPropVal(type)) return false;
+        if (!rec.TakesProofsApart && IsPropVal(type)) return false;
 
         uint ctorHead = _store.MkConst(ctorName, hn.B);
         int total = (int)(meta.NumParams + meta.NumFields);

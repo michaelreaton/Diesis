@@ -402,7 +402,7 @@ internal sealed partial class ValueChecker
 
         RecursorMeta? rec = _owner.FindRecursor(headName);
         if (rec is null || (LeanProfile.Renovated && rec.RuleRightHandSides.Length == 0)
-            || rec.IsK || rec.MutualCases is not null || rec.NumMotives != 1
+            || rec.IsK || rec.WrittenProof != ProofMajor.Never || rec.MutualCases is not null || rec.NumMotives != 1
             || rec.ConstantMinorArity != 0 || rec.NumMinors != (uint)rec.CtorNames.Length)
             return;
 
@@ -566,7 +566,7 @@ internal sealed partial class ValueChecker
                 RecursorMeta? rec = _owner.FindRecursor(headName);
                 if (rec is null) return null;
             if ((LeanProfile.Renovated && rec.RuleRightHandSides.Length == 0) || rec.IsK
-                || rec.MutualCases is not null || rec.NumMotives != 1
+                || rec.WrittenProof != ProofMajor.Never || rec.MutualCases is not null || rec.NumMotives != 1
                 || count < rec.Arity || rec.NumMinors != (uint)rec.CtorNames.Length)
                 return null;
             if (directOnly && count != rec.Arity) return null;
@@ -1715,7 +1715,7 @@ internal sealed partial class ValueChecker
                     if (TryExpandNatLit(major, out uint expNat)) major = expNat;
                     else if (TryExpandStrLit(major, out uint expStr)) major = Whnf(expStr);
                     else if ((seen = ConstructorHead(major)) is null
-                        && TryEtaExpandStructure(rec.InductiveName, major, out uint reassembled))
+                        && TryEtaExpandStructure(rec, major, out uint reassembled))
                         major = reassembled;
 
                     ref readonly ValNode mn = ref _store.Nodes[major];
@@ -2191,7 +2191,7 @@ internal sealed partial class ValueChecker
 
         RecursorMeta? rec = _owner.FindRecursor(recName);
         if (rec is null || (LeanProfile.Renovated && rec.RuleRightHandSides.Length == 0)
-            || rec.IsK || rec.MutualCases is not null || rec.NumMotives != 1
+            || rec.IsK || rec.WrittenProof != ProofMajor.Never || rec.MutualCases is not null || rec.NumMotives != 1
             || rec.ConstantMinorArity != 0 || rec.NumMinors != (uint)rec.CtorNames.Length)
             return null;
 
@@ -2388,7 +2388,7 @@ internal sealed partial class ValueChecker
         if (TryExpandNatLit(major, out uint expNat)) major = expNat;
         else if (TryExpandStrLit(major, out uint expStr)) major = Whnf(expStr);
         else if ((seen = ConstructorHead(major)) is null
-            && TryEtaExpandStructure(rec.InductiveName, major, out uint reassembled))
+            && TryEtaExpandStructure(rec, major, out uint reassembled))
             major = reassembled;
 
         ref readonly ValNode mn = ref _store.Nodes[major];
@@ -2531,7 +2531,7 @@ internal sealed partial class ValueChecker
         if (TryExpandNatLit(major, out uint expNat)) major = expNat;
         else if (TryExpandStrLit(major, out uint expStr)) major = Whnf(expStr);
         else if ((seen = ConstructorHead(major)) is null
-            && TryEtaExpandStructure(rec.InductiveName, major, out uint reassembled))
+            && TryEtaExpandStructure(rec, major, out uint reassembled))
             major = reassembled;
 
         ref readonly ValNode mn = ref _store.Nodes[major];

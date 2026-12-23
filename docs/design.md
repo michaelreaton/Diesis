@@ -343,7 +343,10 @@ least 2^19 terms is read, every term has one 64-bit word: the first term in
 the file it is a copy of, and which of the variables 0 to 30 it reads. A hash
 only suggests the earlier term. The name is given after comparing the kind,
 all fields, the names of the parts and the order of their variables, so by
-induction the two terms are equal up to an order-preserving renaming. That is
+induction the two terms are equal up to an order-preserving renaming. For
+applications no hash is computed. The place to look at follows from the names of
+the two parts, and a free place there says that the term is new
+(`Round38Slot291Tests`). That is
 the relation closures are already shared by. It is equality of syntax and
 derives no conversion. A term that reads a later variable claims nothing and
 is described on demand, as before.
@@ -365,6 +368,12 @@ read. It sees only blocks the reader has finished, in file order, and has
 ended before the storage moves or a rollback takes a term back. The words do
 not depend on timing. They take 8 bytes a loaded term, and the table behind
 them is given back before checking starts.
+
+**Fields that definitions read.** A definition of the form
+`fun x1 .. xn => xi.f` is decoded once and the result kept with the definition's
+`ConstantInfo`, where every worker finds it. It depends on the value of the
+definition alone and goes with it when the definition is withdrawn. It is not
+kept for a term made since the last mark (`Round38Slot293ProjectionTests`).
 
 **Flat metadata arrays.** `Env`, `_ctorMeta`, `_recMeta` and `_structures` keep flat arrays
 indexed by `NameId.Value` (`_dense`, `_ctorDense`, `_recDense`, `_structDense`) alongside their
@@ -604,12 +613,14 @@ For a single nonrecursive, unindexed structure with at least one field, the kern
 reduce a constant branch before reducing the major premise. Admission records the field count
 in `ConstantMinorArity` only when the recursor eliminates into every sort. If the structure can
 live in `Prop`, the absence of indices then means all its fields are proofs. This excludes
-an existential hiding a data witness. Mutual, nested, recursive and indexed families and
+an existential hiding a data witness. Lean 4.36 leaves a proof of a structure whole, so the 4.36
+build records the count only for a type whose universe is never zero. Before 1.7.0 it recorded it
+for propositions too, and so accepted a constant branch over a proof that Lean 4.36 refuses. Mutual, nested, recursive and indexed families and
 fieldless constructors keep their ordinary rules.
 
 The branch must start with a lambda for each field. Its remaining body must have no loose
 bound variables, so substituting the projections of the major premise would leave that body
-unchanged. This gives exactly structure eta followed by iota and beta, without computing
+unchanged. This gives what structure eta followed by iota and beta gives, without computing
 projections or inspecting a potentially nonterminating proof. The body retains the branch's
 universe substitution and receives any arguments after the major premise. Typing still checks
 every argument, including the major. The field count belongs to the derived recursor and is
@@ -618,13 +629,30 @@ withdrawn with it. No new memo table or mutable worker state is involved.
 For a recursor with the K property, the major premise
 as written is first replaced by the constructor applied to the parameters taken from its type,
 after checking that the types agree, so a proof is never reduced to find this out. The major
-premise is then reduced with `Whnf`. A `Nat` literal is rewritten one constructor deep and used as
+premise is then reduced with `Whnf`, unless it is a proof and the rules are those of Lean 4.37 or
+later (see below). A `Nat` literal is rewritten one constructor deep and used as
 it is, and a string literal is expanded and reduced. For a structure that supports eta, a major
 premise that is not a constructor application is replaced by the constructor applied to its
-projections, unless its type is a proposition. The reduct is built from the minor premise and the
+projections. The reduct is built from the minor premise and the
 constructor's fields. The induction hypotheses are built at reduction time by inferring the type
 of each recursive field. Lean instead instantiates a rule right-hand side stored with the
 recursor.
+
+**Proofs as major premises.** Lean 4.36 reduces a proof to find its constructor and never takes
+one apart. From Lean 4.37 on both are the other way round (`LeanProfile.ProofMajorsAsWritten`).
+A proof stays as it is written, so a recursor over a theorem of `Acc` or of another recursive or
+indexed proposition is stuck unless the constructor stands there. If the type is a structure and
+the recursor eliminates into every sort, the proof is taken apart into its projections
+(`RecursorMeta.TakesProofsApart`). All its fields are then proofs, so no witness comes out of an
+existential. Admission records whether the values of a type are always proofs, never, or only at
+some universes (`RecursorMeta.WrittenProof`). In the last case the type of the major premise
+decides. The value checker contracts beta redexes and lets when it evaluates the arguments, and
+the other two checkers contract them at the head of such a proof to agree with it. Lean compares
+the proof without that step, and does not look through the variable of a `let` either, so a
+constructor behind one of these is found here and not there. That is sound. It is the one place
+where these builds are known to reduce a proof that Lean leaves alone.
+Definitions that match on a proof this way are not compiled to a decision tree
+(`StructureMajorTests`, with the answers of Lean 4.36.0, 4.37.0 and 4.37.1).
 
 **Definitional equality.** `IsDefEq` first compares ids, then consults a memo that holds positive
 answers for the current run of declarations (section 2) and negative answers for the current
@@ -1229,6 +1257,25 @@ argument, the matcher reads that register with the index shifted by
 one for the arrow binder. A reference to the binder itself, a missing
 register or a different value falls back to ordinary conversion.
 
+**Lets in V5.** A `let` in the place of an argument is checked against the
+domain, so its body meets the expected type and no type has to be found for
+the `let` first. A variable that the body does not use gets no value. A `let`
+that is the value of another `let` is remembered like a function, under its
+term, environment, substitution and expected type. Without that a chain in
+which each `let` names the one before it twice would be checked once for every
+path.
+
+A `let` whose variable is a proof is first checked with a local in place of
+that proof, as the body of a function is. The proof itself is always checked.
+If `b : E` holds for every `h : P`, and `E` does not mention `h`, then `b`
+with a proof of `P` for `h` has type `E` too. `E` is evaluated before the
+local is opened. A body that has to compute with the proof can fail this way,
+so `CheckDeclaration` then checks the whole declaration once more with every
+value in place, and that check decides and words the error. Data always keeps
+its value. With a fuel limit, a step ceiling or a resource budget the first
+check is left out, so that a limit counts one check only
+(`Round38Slot297Tests`).
+
 **Comparing function types in V5.** Each side of a comparison can be
 a value, a type expression to evaluate, or a lambda whose type is needed.
 When two binders are available, compare their domains and open one
@@ -1360,6 +1407,12 @@ reset**, even when decoded syntax survives.
   representative of its term, at most four captured values and the universe
   substitution. Scratch stores do not use this table either
   (`Round35Slot263Tests`).
+* An application evaluated under registers is remembered by the representative
+  of its term, up to twelve captured values and the universe substitution. The
+  key is written before the evaluation, with a mark in place of the value. The
+  value is entered only while the entry still holds the mark of that request, so
+  a part that took the place keeps its own value, and after an exception only a
+  mark is left (`Round38Slot294Tests`).
 
 All of these compare the whole key. A hash or a place in a table only says
 where to look.
@@ -1429,7 +1482,8 @@ slot is therefore marked as refused before compilation starts, so that an
 interrupted one never counts on into the number of an unrelated plan. A
 compiled plan keeps its slot when another expression maps to it. The compiler
 reserves room for its operations first and publishes them only when it is
-done. A term with a variable that has no register is never given to a plan. It
+done. A plan has at most 127 operations, because a slot is named by one byte:
+128 to 255 are the registers and 127 stands for no slot. A term with a variable that has no register is never given to a plan. It
 is read by its parts, which reports the missing variable.
 
 Growing an append-only pool copies the live
@@ -2766,10 +2820,11 @@ sizes the young generation from what survives in the small-object heap, and this
 keeps its terms in pinned blocks and its tables in large arrays, so under it the young
 generation was that of a small program: a check of Mathlib on eight threads was stopped 80 to
 340 times, and without it about 11 times, for 1.2 to 1.6 GiB more peak memory. Much of that
-memory was the young generation itself, which the runtime lets grow to 200 MB a heap; the
-project file sets that budget to 32 MB a heap (`System.GC.Gen0MaxBudget`), which leaves about
-35 collections in the Mathlib check at the same speed and gives back roughly half of the
-memory (`docs/performance.md`, 13 December 2026). The budget is not a bound on what can be
+memory was the young generation itself, which the runtime lets grow to 200 MB a heap. From 13
+December 2026 the project file limited that budget to 32 MB a heap, which gave back roughly
+half of the memory (`docs/performance.md`). Since 1.7.0 it is 64 MB
+(`System.GC.Gen0MaxBudget`), and the native build also starts with 64 MB. All of Mathlib now
+makes about 300 MB of small objects on eight threads, so no heap fills its budget. The budget is not a bound on what can be
 checked; reaching it starts a collection. The `Memory` line of the report says whether the
 collector adapts and what the budget is, as the runtime reports its own settings. On one
 processor the runtime uses its workstation collector whatever the project file says, and
