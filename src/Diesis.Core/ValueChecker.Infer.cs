@@ -22,7 +22,7 @@ internal sealed partial class ValueChecker
         internal uint Epoch, Env, Sub, Parameters;
         internal Words Args, Values;
     }
-    private readonly GroupFact[] _facts = new GroupFact[16384];
+    private readonly GroupFact[] _facts = LargePages.NewArray<GroupFact>(16384);
 
     // Read each expression before writing its result to the same word.
     // A suffix miss leaves all later expressions available for ordinary checking.
@@ -46,7 +46,7 @@ internal sealed partial class ValueChecker
             {
                 value = Unsafe.Add(ref factVals, i);
                 if (value == ValueStore.DummyVal) break;
-                CountTraverse();
+                CountStep();
             }
             Unsafe.Add(ref regBase, i++) = value;
         }
@@ -277,7 +277,7 @@ internal sealed partial class ValueChecker
 
     // The main store and compiled links share a generation. ResetPrograms
     // clears these slots on wrap, even when the syntax itself survives.
-    private readonly CheckOnlySlot[] _checkOnly = new CheckOnlySlot[8192];
+    private readonly CheckOnlySlot[] _checkOnly = LargePages.NewArray<CheckOnlySlot>(8192);
 
     // The length is a power of two, so the masked index lies in the table.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -775,7 +775,7 @@ internal sealed partial class ValueChecker
         internal uint Sig;
     }
 
-    private readonly ShiftedSlot[] _shifted = new ShiftedSlot[8192];
+    private readonly ShiftedSlot[] _shifted = LargePages.NewArray<ShiftedSlot>(8192);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryArgSignature(ExprId argId, uint rootLoose, Node[] loaded, uint loadedLen, out uint argSig)
@@ -1175,7 +1175,7 @@ internal sealed partial class ValueChecker
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void GrowInferArgBuf() => _inferArgBuf = new ExprId[_inferArgBuf.Length * 2];
+    private void GrowInferArgBuf() => _inferArgBuf = LargePages.NewArray<ExprId>(_inferArgBuf.Length * 2);
 
     // Children precede their parents in the loaded array. Below a loaded root
     // every spine node and argument is loaded, so decide once per application
@@ -1527,7 +1527,7 @@ internal sealed partial class ValueChecker
                                 uint expected = Unsafe.Add(ref revBase, i - 1 - (int)operand);
                                 if (actualVal != expected)
                                 {
-                                    CountTraverse();
+                                    CountStep();
                                     ConvertArgument(actualVal, expected, argExpr, i);
                                 }
                             }
@@ -1545,7 +1545,7 @@ internal sealed partial class ValueChecker
                     if (!needsValue)
                         result = ValueStore.DummyVal;
                     else if (checkMode && result != ValueStore.DummyVal)
-                        CountTraverse();
+                        CountStep();
                     else if (child != 0)
                         result = ForceApplication(child, argExpr, envId, subId);
                     else
@@ -1705,7 +1705,7 @@ internal sealed partial class ValueChecker
 #endif
                     else if (argValue != ValueStore.DummyVal)
                     {
-                        CountTraverse();
+                        CountStep();
                         revEnv[i] = argValue;
                     }
 #if DIESIS_GRAPH
@@ -1714,7 +1714,7 @@ internal sealed partial class ValueChecker
 #if DIESIS_V4
                         revEnv[i] = ForceApplication(child, args[i], envId, subId);
 #else
-                        CountTraverse();
+                        CountStep();
                         uint forced = _store.Graph[child].ValuePlusOne;
                         revEnv[i] = forced == 0
                             ? EvalCompound(args[i], in _a[args[i]], envId, subId, child)
@@ -1734,7 +1734,7 @@ internal sealed partial class ValueChecker
                 // the caller would reconstruct by walking the spine again.
                 if (demand != 0 && i == count)
                 {
-                    CountTraverse();
+                    CountStep();
                     uint head = EvalConst(cur, in cNode, subId);
                     _store.ForceClosure(demand, _store.MkApp(head, revEnv));
                 }
@@ -1814,7 +1814,7 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint MaterializeDemandedSpine(ExprId expr, ExprId cur, uint subId, ReadOnlySpan<uint> revEnv, int demand)
     {
-        CountTraverse();
+        CountStep();
         uint head = EvalConst(cur, in _a[cur], subId);
         uint spine = _store.ConstantApplication(head, revEnv);
         if (demand > 0) _store.ForceClosure(demand, spine);
@@ -1916,7 +1916,7 @@ internal sealed partial class ValueChecker
             {
                 uint argVal0;
                 if (!uses) argVal0 = ValueStore.DummyVal;
-                else if (argValCached != ValueStore.DummyVal) { CountTraverse(); argVal0 = argValCached; }
+                else if (argValCached != ValueStore.DummyVal) { CountStep(); argVal0 = argValCached; }
                 else if (child != 0) argVal0 = ForceApplication(child, args[i], envId, subId);
                 else argVal0 = Eval(args[i], envId, subId);
                 uint piEnv = _store.EnvPush(piBodyEnv, argVal0);
@@ -1964,7 +1964,7 @@ internal sealed partial class ValueChecker
                     }
                     uint nextArgVal;
                     if (!nextUses) nextArgVal = ValueStore.DummyVal;
-                    else if (nextCached != ValueStore.DummyVal) { CountTraverse(); nextArgVal = nextCached; }
+                    else if (nextCached != ValueStore.DummyVal) { CountStep(); nextArgVal = nextCached; }
                     else if (nextChild != 0) nextArgVal = ForceApplication(nextChild, args[i], envId, subId);
                     else nextArgVal = Eval(args[i], envId, subId);
                     piEnv = _store.EnvPush(piEnv, nextArgVal);
@@ -1982,7 +1982,7 @@ internal sealed partial class ValueChecker
             else
             {
                 uint argVal;
-                if (argValCached != ValueStore.DummyVal) { CountTraverse(); argVal = argValCached; }
+                if (argValCached != ValueStore.DummyVal) { CountStep(); argVal = argValCached; }
                 else if (child != 0) argVal = ForceApplication(child, args[i], envId, subId);
                 else argVal = Eval(args[i], envId, subId);
                 fnType = InstForall(fnType, argVal);
@@ -2838,7 +2838,7 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
         if (node.Tag == ExprKind.BVar)
         {
-            CountTraverse();
+            CountStep();
             uint val = _store.EnvLookup(env, node.A);
             if (check)
             {
@@ -2851,7 +2851,7 @@ internal sealed partial class ValueChecker
         }
         if (node.Tag == ExprKind.Sort)
         {
-            CountTraverse();
+            CountStep();
             LevelId l = new((int)node.A);
             if (check && sub == ValueStore.EmptySub) CheckLevelDeclared(l);
             LevelId ev = EvalLevel(l, sub);
@@ -2871,7 +2871,7 @@ internal sealed partial class ValueChecker
             level = SortLevel(type);
             if (available != ValueStore.DummyVal)
             {
-                CountTraverse();
+                CountStep();
                 return available;
             }
             return ForceApplication(child, expr, env, sub);
@@ -2899,7 +2899,7 @@ internal sealed partial class ValueChecker
     [MethodImpl(MethodImplOptions.NoInlining)]
     private uint ForceApplication(int child, ExprId expr, uint env, uint sub)
     {
-        CountTraverse();
+        CountStep();
         uint forced = _store.Graph[child].ValuePlusOne;
 #if DIESIS_V5
         return forced == 0 ? EvalApp(expr, in _a[expr], env, sub, child) : forced - 1;

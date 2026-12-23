@@ -228,8 +228,8 @@ nodes whose loose variables reach index 11 or above and therefore spill into the
 any `BVar(>= 31)`). Whenever `SupportWideBit` is set, bit 4 (`InlineUsesBVar0`) is also set
 conservatively so `UsesBVar0(ExprId)` always answers in a single bit test on `Node.Flags` without
 touching `_supportBlocks` and never falsely drops an argument shifted down from `BVar(>= 31)`.
-Once the loaded terms have their words (below), the 32-bit masks of those terms are read from the
-words and their side array is dropped.
+In a file whose terms get words (below), the reader writes the 32-bit masks into the words
+instead, and the side array stays empty but for terms made later.
 
 During export loading, when `ExportReaderOptions.InternLoadedNodes` is `false` (the CLI default
 when the value kernel is active, unless `DIESIS_INTERN_LOAD=1` or a test term-table cap is set),
@@ -349,9 +349,16 @@ derives no conversion. A term that reads a later variable claims nothing and
 is described on demand, as before.
 
 The upper half of every word is the term's 32-bit variable mask, also in a word
-that claims nothing. So the masks of the loaded terms are kept once. The side
-array goes only when every loaded term has its word, and a rollback into the
-loaded terms rebuilds it before the words are dropped (`Round34Slot258Tests`).
+that claims nothing. The reader works the mask out once, when it enters the
+term, from the masks of the parts, and writes it there. The numbering reads it
+and writes only the lower half, the name. The two halves are separate aligned
+stores, so two threads can write them. `_masked` counts the terms whose mask
+is valid. It is lowered wherever the number of terms goes down, and the masks
+of terms entered on a slow path are filled in before the next run and before
+terms are handed to the second thread. A term with a part that is not earlier
+in the file, which the reader never enters, claims nothing. A rollback into
+the loaded terms moves the masks to the side array before the words are
+dropped (`Round34Slot258Tests`, `Round35Slot266NumberTests`).
 
 With more than one worker a second thread makes the words while the file is
 read. It sees only blocks the reader has finished, in file order, and has
@@ -1301,8 +1308,8 @@ object and its rollback epoch are unchanged. Workers that continue a
 session across forks read only frozen parent syntax. Links containing
 substitutions still expire with the store generation.
 
-Two additional caches refer to live store ids and expire **on every
-store reset**, even when decoded syntax survives.
+Four more caches refer to live store ids and expire **on every store
+reset**, even when decoded syntax survives.
 
 * Evaluation of an open application in argument registers can reuse a
   result from another call for the same expression, effective universe
@@ -1317,6 +1324,22 @@ store reset**, even when decoded syntax survives.
   order and parameter set. The usual visibility and universe guards apply
   before reuse. Terms that depend on a universe substitution keep their
   exact key.
+* The function a chain of projections ends at is remembered by the record,
+  the field and the structure, without the arguments behind it.
+  `hMul (instHMul inst) a b` then asks once for all `a` and `b`. The entry
+  says how many arguments the end needs, and gives no answer to a shorter
+  application. A wrapper `fun x y => op x y` on the way is dropped only when
+  it hands its arguments on in order and the exact variable mask says that
+  `op` reads none of them. A search that met an absent constant is not
+  remembered, and a scratch store neither reads nor writes the table
+  (`Round35ChainEndTests`).
+* A function made under the registers of a running plan is remembered by the
+  representative of its term, at most four captured values and the universe
+  substitution. Scratch stores do not use this table either
+  (`Round35Slot263Tests`).
+
+All of these compare the whole key. A hash or a place in a table only says
+where to look.
 
 **Shapes.** Each application, projection, function and function type gets the
 id of a representative. Its description lists the parts as pairs: the
@@ -1391,10 +1414,25 @@ prefix and leaves the tail uninitialized. Each insertion writes its
 whole slot, including the memo for a newly allocated value. Tables that
 read empty slots for lookup still require initialization.
 
-For a closed Boolean application, V5 normally uses ordinary value
-reduction. Calls headed by `Decidable.decide` retain the V3 evaluator
-selection so that unused proofs can stay unevaluated. The name selects
-an evaluator only. The result must reduce to the requested Boolean.
+For a closed Boolean application, V5 uses ordinary value reduction, also
+when it is headed by `Decidable.decide`. Until round 35 those calls kept the
+V3 evaluator. A comparison under an early deadline still does. Either way the
+result must reduce to the requested Boolean (`Round35DecisionTests`).
+
+**Reducing at once.** When one side of a comparison has nothing to unfold,
+the other is normally unfolded a step at a time and compared after each. V5
+reduces it in one go if the finished side is a sort, a function type, a
+function, an inductive type or a constructor, since such a side can only be
+met at the end. Constructors of `Nat` are left out: full reduction looks for a
+literal below every successor, so `x + 2^64` would take 2^64 steps
+(`Round35FullReductionTests`, `Round33Slot253NatOffsetTests`).
+
+**Counting steps.** A step that only walks syntax adds one to the traversal
+count and does not compare it with `MaxTraverseStepsPerDeclaration`. The
+comparison comes at every step that burns fuel, in everything that applies a
+function, and once more before a check reports success. The count never falls
+within a check, so no check over its ceiling is accepted. It can run a few
+steps further before it stops (`Round35ArgumentStepTests`).
 
 V5 gives opaque inductives, constructors and recursors height zero.
 This can lower the computed height of a definition referring to them
@@ -2278,8 +2316,8 @@ opaque constant, axiom) is only registered (`TypeChecker.Register`): entered int
 with what its record states, unchecked. A registered declaration is checked (`CheckRegistered`)
 exactly once, in a round:
 
-- before each admission, the registered declarations that the admission can read and that are
-  not yet checked (below);
+- before each admission, the registered declarations that it or a later admission can read and
+  that are not yet checked (below);
 - after the last declaration, all the rest.
 
 A round of at least N declarations is checked on N threads, the first thread being one of them:
@@ -2292,7 +2330,7 @@ declarations are checked before an admission (97,466 in 470 rounds on the thread
 
 **A run starts on one thread.** With `--arena-export` the first thread checks
 the first 131,072 steps of a run itself, or what it gets through in one second,
-and up to 32,768 steps or 100 ms of each later round but the last. The
+and up to 262,144 steps or one second of each later round but the last. The
 rest of a round goes to the workers. A small file is finished before eight
 checkers and their tables would have been built. The limits decide where a
 declaration is checked, never whether. `DIESIS_FIRST_THREAD_STEPS=0` hands out
@@ -2315,6 +2353,23 @@ been checked, and this is held in two places:
   and, through the type and value of every registered constant they name, everything those
   name in turn. Whatever is still pending is scheduled and checked in a round first. This is
   everything the admission can reach, and usually more than it reads.
+
+**In what order.** The checker that admits keeps what it found from one declaration to the next
+only while their places in the file ascend, and an admission has a place too. Once only what the
+next admission needed was checked before it. The rest had to wait for a later admission that
+needed it, came then at an earlier place than the admissions in between, and ended the session:
+about 400 times in the first 100,000 declarations of Mathlib, where one thread starts 27 sessions. So
+`AdmissionCone` finds before the first check which declarations any admission of the file can
+reach, and `ScheduleCone` has all of them that are registered checked before the next admission,
+whether it needs them or not. The places ascend, and one session goes on. `AdmissionCone` goes
+once over the records from the last to the first: the parts of a term have lower ids than the
+term, and what a term names is declared before it. The terms written for a record that is reached
+are read straight through, and of the others only the ones that something led to. It gives no
+answer for a file in another order, and then only what an admission needs is checked before it.
+The answer is a hint, and it may name a declaration too many, for a term that nothing uses.
+It decides when a declaration is checked and never whether, and a wrong one meets the lookup.
+This order is used with the value kernel where the first thread checks the start of each round
+itself. Where every round is handed out from its start, more rounds would only mean more forks.
 
 The lookup is what makes the property hold; the walk is what makes the lookup never refuse on a
 valid file. The walk goes over each term of the file once in the whole run, so it can miss a
@@ -2636,6 +2691,15 @@ processor the runtime uses its workstation collector whatever the project file s
 neither setting changed a run there. No verdict depends on the collector. A run given a
 memory limit (`DIESIS_MEMORY_LIMIT_BYTES`) stops when the process reaches it, and the process
 is larger than it was under the adaptation.
+
+The V5 tables of 85,000 bytes or more are allocated in the pinned heap, where the terms are
+(`LargePages.NewArray`). In the heap of large objects their growth started most of the
+collections of a check of Mathlib, because little else is alive there and the runtime allows a
+heap to grow by a multiple of what is. A collection walks the stacks, which are deep in some
+declarations. A file with fewer than about 27 million terms leaves little alive in the pinned heap too. So
+such a run makes one array of 512 MB there, or 1/32 of the memory it may use if that is less. Nothing
+reads or writes the array, so it takes address space and no memory, and a run that cannot have it
+does without. It changes when the collector runs and no result (`Round35Slot268Tests`).
 
 The same scheme, a complete frozen environment with visibility cut at the declaration's own
 position and all mutable state private to the worker, is what nanoda (`Env.cutoff`), con-ron and

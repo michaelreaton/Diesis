@@ -553,16 +553,21 @@ public static class CheckExport
 
     /// <summary>
     /// The steps every later round but the last may take on that thread before the others
-    /// join it. Each round gives every thread a new fork and ends their sessions, which costs
-    /// more than most of the hundreds of rounds of a library.
+    /// join it. The checker that admits goes on in one session from round to round. The others
+    /// begin where they know little, and find again what it knows: that costs more than nearly
+    /// all of the many rounds of a library would gain by being shared out.
     /// </summary>
-    internal const long RoundFirstSteps = 1 << 15;
+    internal const long RoundFirstSteps = 1 << 18;
+
+    // The term kernel keeps nothing on that thread from round to round.
+    private const long RoundFirstStepsOfTermKernel = 1 << 15;
 
     // A step has no fixed cost: one of the arithmetic of the kernel can take seconds. The
     // default limits therefore also end after this long, before the threads start and in a
     // later round.
     private const long FirstThreadMs = 1_000;
-    private const long RoundFirstMs = 100;
+    private const long RoundFirstMs = 1_000;
+    private const long RoundFirstMsOfTermKernel = 100;
 
     // The parallel decoder repays its threads and buffers only on files larger than this.
     private const long SequentialReadBytes = 16 * 1024 * 1024;
@@ -957,6 +962,58 @@ public static class CheckExport
         }
         while (System.Threading.Interlocked.CompareExchange(ref next, end, start) != start);
         return true;
+    }
+
+    // The declarations that some admission of the file can reach, by their number (AdmissionCone).
+    // What is admitted in full here is what the loop of the check admits in full.
+    private static ulong[]? ReachedByAdmissions(ExportFile file, TypeChecker tc)
+    {
+        List<ExportedDeclaration> declarations = file.Declarations;
+        var cone = new AdmissionCone(file.Exprs, file.Names.Count, declarations.Count);
+        foreach (ExportedDeclaration declaration in declarations)
+        {
+            switch (declaration)
+            {
+                case ExportedInductive ind:
+                    cone.Admitted(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(TermsOf(ind)));
+                    break;
+                case ExportedQuot q:
+                    cone.Admitted([q.Type]);
+                    break;
+                default:
+                    (ExprId type, ExprId value) = TermsOf(declaration);
+                    if (tc.IsReservedName(declaration.Name)) cone.Admitted([type, value]);
+                    else cone.Registered(declaration.Name, type, value);
+                    break;
+            }
+        }
+
+        return cone.Sweep();
+    }
+
+    private static (ExprId Type, ExprId Value) TermsOf(ExportedDeclaration declaration) => declaration switch
+    {
+        ExportedTheorem thm => (thm.Type, thm.Value),
+        ExportedDefinition def => (def.Type, def.Value),
+        ExportedOpaque op => (op.Type, op.Value),
+        ExportedAxiom ax => (ax.Type, ax.Type),
+        _ => throw new InvalidOperationException("The declaration is not one that is registered."),
+    };
+
+    // Everything the admission of a family and the comparison of its stated recursors can read:
+    // the terms of the whole record.
+    private static List<ExprId> TermsOf(ExportedInductive ind)
+    {
+        var terms = new List<ExprId>();
+        foreach (InductiveType type in ind.Types) terms.Add(type.Type);
+        foreach (ConstructorInfo ctor in ind.Ctors) terms.Add(ctor.Type);
+        foreach (RecursorInfo rec in ind.Recs)
+        {
+            terms.Add(rec.Type);
+            foreach (RecursorRule rule in rec.Rules) terms.Add(rule.Rhs);
+        }
+
+        return terms;
     }
 
     /// <summary>
@@ -1442,6 +1499,8 @@ public static class CheckExport
         var rounds = new RoundProgress();
         int[] declarationOfOrder = onThreads ? new int[1024] : [];
         int registeredCount = 0;
+        // The declarations that some admission can reach, by their number, or null when unknown.
+        ulong[]? reached = null;
         if (onThreads)
             Console.WriteLine($"  checking on {jobs:N0} threads; a file that is not accepted is checked again on one");
         int declarationIndex = 0;
@@ -1452,7 +1511,10 @@ public static class CheckExport
         // a few steps here first, except the last, which holds most of a large file.
         // The steps decide and not the size of the file: a short one can hold a long check.
         long firstThreadSteps = limits.FirstThreadSteps ?? (arena ? DefaultFirstThreadSteps : 0);
-        long roundFirstSteps = Math.Min(firstThreadSteps, RoundFirstSteps);
+        long roundFirstSteps = Math.Min(
+            limits.FirstThreadSteps ?? (arena ? long.MaxValue : 0),
+            tc.UseValueChecker ? RoundFirstSteps : RoundFirstStepsOfTermKernel);
+        long roundFirstMs = tc.UseValueChecker ? RoundFirstMs : RoundFirstMsOfTermKernel;
         bool timed = limits.FirstThreadSteps is null;
         long firstThreadMs = FirstThreadMs;
         bool threadsStarted = firstThreadSteps == 0;
@@ -1469,7 +1531,7 @@ public static class CheckExport
             // Which limits hold is settled before the round: threads that become needed in
             // the middle of it are used for the rest of it.
             long steps = !threadsStarted ? firstThreadSteps : last ? 0 : roundFirstSteps;
-            long ms = !threadsStarted ? firstThreadMs : RoundFirstMs;
+            long ms = !threadsStarted ? firstThreadMs : roundFirstMs;
             int here = 0;
             while (here < round.Count
                 && (round.Count < jobs || (steps > 0 && (!timed || sw.ElapsedMilliseconds - roundStartMs < ms))))
@@ -1549,7 +1611,8 @@ public static class CheckExport
             }
             else
             {
-                ConstantInfo info = tc.Register(kind, name, levelParams, type, value, reducibility, hintHeight);
+                bool awaited = reached is not null && (reached[declarationIndex >> 6] >> (declarationIndex & 63) & 1) != 0;
+                ConstantInfo info = tc.Register(kind, name, levelParams, type, value, reducibility, hintHeight, awaited);
                 if (info.Order >= declarationOfOrder.Length)
                     Array.Resize(ref declarationOfOrder, checked((info.Order + 1) * 2));
                 declarationOfOrder[info.Order] = declarationIndex;
@@ -1744,6 +1807,15 @@ public static class CheckExport
             }
         }
 
+        // More and shorter rounds in ascending places. That pays where this thread checks
+        // them itself, in one session, and not where each is handed out from its start.
+        if (onThreads && tc.UseValueChecker && roundFirstSteps > 0)
+        {
+            long startMs = sw.ElapsedMilliseconds;
+            reached = ReachedByAdmissions(file, tc);
+            rounds.SchedulingMs += sw.ElapsedMilliseconds - startMs;
+        }
+
         // The end of one declaration is the start of the next.
         long lastDeclEndMs = sw.ElapsedMilliseconds;
         foreach (ExportedDeclaration decl in file.Declarations)
@@ -1843,20 +1915,7 @@ public static class CheckExport
                     case ExportedInductive ind:
                     {
                         if (onThreads)
-                        {
-                            // Everything the admission and the comparison of the stated
-                            // recursors below can read: the terms of the whole record.
-                            var terms = new List<ExprId>();
-                            foreach (InductiveType type in ind.Types) terms.Add(type.Type);
-                            foreach (ConstructorInfo ctor in ind.Ctors) terms.Add(ctor.Type);
-                            foreach (RecursorInfo rec in ind.Recs)
-                            {
-                                terms.Add(rec.Type);
-                                foreach (RecursorRule rule in rec.Rules) terms.Add(rule.Rhs);
-                            }
-
-                            CheckWhatItReads(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(terms));
-                        }
+                            CheckWhatItReads(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(TermsOf(ind)));
 
                         // A family the driver rejects below, after the kernel admitted it, is
                         // withdrawn again, as Lean keeps nothing of a declaration that fails.

@@ -45,6 +45,22 @@ include process startup. Wall time measures how long each check took.
 | Init | 11,296,942,315 | 1.88 s | 1.72 s | 1.41 GiB |
 | Mathlib | 193,163,396,520 | 32.19 s | 24.54 s | 6.83 GiB |
 
+### Changes in 1.5.0
+
+Full Mathlib takes 12.6% fewer instructions than with 1.4.0 in a local
+measurement of the native build with eight workers. Decisions by
+`Decidable.decide` are now reduced with values, the end of a chain of
+projections is remembered, and the reader works out once which variables a
+term uses. The 480 small Arena inputs together take 56.5% fewer. The Arena
+figures above are those of 1.3.2.
+
+Fewer instructions are not always less time. With `--arena-export` the first
+thread does more of the early work alone, and that mode took longer than 1.4.0
+on our shared machine. `--check-export` shares that work as before. One
+stress test with deeply nested decisions, `magma-list-pair-n21`, now needs
+about 2 GB of memory in place of 0.35 GB.
+See the [release measurements](docs/performance.md#diesis-150).
+
 ### Changes in 1.4.0
 
 `diesis --compare OLD NEW` checks a new export and tells you which theorems of
@@ -56,7 +72,6 @@ They share finished checks and compiled code, and each takes a longer run of
 neighbouring declarations. Files with more than 100 million terms are read on
 the fast path to the end. In a local measurement of the native build, full
 Mathlib took 12.8% fewer instructions than with 1.3.2 and 8.9% less memory.
-The Arena figures above are those of 1.3.2.
 See the [release measurements](docs/performance.md#diesis-140).
 
 An impredicative proposition may now be nested in a structure, as in the
@@ -108,7 +123,7 @@ Since 15 December 2026 there are two implementations of typing, equality and red
 kernel. Definitions, theorems, opaque constants and axioms are checked by the newer one, which
 works on interned values and closures (`ValueChecker`, the default). Inductive types, quotients
 and the built-ins are admitted by the older one, which works on terms (`TypeChecker`); the
-newer one also hands it comparisons of a closed term with `Bool.true` or `Bool.false`.
+newer one also hands it some comparisons of a closed term with `Bool.true` or `Bool.false`.
 `DIESIS_VALUE_CHECKER=0` checks everything with the older one. Both follow the same rules in
 the same order, and the tests run on both.
 
@@ -292,8 +307,8 @@ checking their types. It reported zero failures and zero budget declines.
 The [experiment log](docs/experiment-log.md#round-23-on-the-arena) compares
 the 1.2.0 run with the estimate from the first 100,000 declarations.
 
-For 1.4.0, the default Release build passed 3,601 tests. The V5 build for
-Lean 4.38.0-rc1 passed 4,585 tests. Both runs used .NET SDK 11.0.100 on Linux.
+For 1.5.0, the default Release build passed 3,643 tests. The V5 build for
+Lean 4.38.0-rc1 passed 4,837 tests. Both runs used .NET SDK 11.0.100 on Linux.
 
 ### Historical results on Lean 4.36.0
 

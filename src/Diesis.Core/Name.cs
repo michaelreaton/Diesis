@@ -124,7 +124,7 @@ public sealed class NameTable
         {
             if (_entryCount <= 1)
             {
-                _slots = new int[slotCap];
+                _slots = LargePages.NewArray<int>(slotCap);
                 _slotMask = (uint)(slotCap - 1);
             }
             else

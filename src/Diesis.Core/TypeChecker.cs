@@ -187,7 +187,7 @@ public sealed partial class TypeChecker
         start = _spineTop;
         int top = checked(start + count);
         if (top > _spineStack.Length)
-            _spineStack = new ExprId[Math.Max(top, (int)Math.Min(Array.MaxLength, _spineStack.Length * 2L))];
+            _spineStack = LargePages.NewArray<ExprId>(Math.Max(top, (int)Math.Min(Array.MaxLength, _spineStack.Length * 2L)));
         _spineTop = top;
         return _spineStack.AsSpan(start, count);
     }
@@ -2478,8 +2478,8 @@ public sealed partial class TypeChecker
         int[] old = _checkedNames, oldParams = _checkedParams;
         if (old.Length > Array.MaxLength / 4) return;
         // By four, since entering the names again costs more than the room.
-        _checkedNames = new int[old.Length * 4];
-        _checkedParams = new int[old.Length * 4];
+        _checkedNames = LargePages.NewArray<int>(old.Length * 4);
+        _checkedParams = LargePages.NewArray<int>(old.Length * 4);
         _checkedNamesCount = 0;
         for (int i = 0; i < old.Length; i++)
         {

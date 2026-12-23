@@ -76,7 +76,7 @@ internal sealed class SharedChecks
         while (wanted < _entries * 2) wanted *= 4;
         if (wanted == _slots.Length || wanted > Array.MaxLength) return;
         long[] old = _slots;
-        _slots = new long[wanted];
+        _slots = LargePages.NewArray<long>((int)wanted);
         foreach (long entry in old)
             if (entry != 0 && env.Find(NameOf(entry)) is { Value: { } value } info)
                 for (int at = Home(info.Type, value), n = 0; n < Probes; n++, at = (at + 1) & (_slots.Length - 1))
@@ -146,9 +146,14 @@ internal sealed class SharedChecks
     private int ListOf(NameId[] levelParams)
     {
         if (levelParams.Length == 0) return 0;
+        ref int slot = ref _listSlots[(levelParams[0].Value + levelParams.Length) & 63];
+
+        // A list and the array that holds it are stored before the slot that names it, so
+        // whoever reads the slot first finds both. Most declarations repeat a list.
+        int known = Volatile.Read(ref slot);
+        if (known != 0 && Volatile.Read(ref _lists)[known].AsSpan().SequenceEqual(levelParams)) return known;
         lock (_gate)
         {
-            ref int slot = ref _listSlots[(levelParams[0].Value + levelParams.Length) & 63];
             if (slot != 0 && _lists[slot].AsSpan().SequenceEqual(levelParams)) return slot;
             if (_listCount == _lists.Length)
             {
@@ -157,7 +162,9 @@ internal sealed class SharedChecks
                 Volatile.Write(ref _lists, grown);
             }
             _lists[_listCount] = [.. levelParams];
-            return slot = _listCount++;
+            int entered = _listCount++;
+            Volatile.Write(ref slot, entered);
+            return entered;
         }
     }
 }

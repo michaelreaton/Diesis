@@ -21,7 +21,10 @@ namespace Diesis;
 /// </para>
 /// <para>
 /// The high half is <see cref="ExprArena.SupportMask"/> of the term in every word, also in one
-/// that claims nothing, so the arena needs no other copy of the masks once the words are there.
+/// that claims nothing, so the arena needs no other copy of the masks. It is there before the
+/// term gets its name: the reader works it out with the term, or <see cref="Supports"/> does.
+/// Naming a term writes the low half only. So while one thread enters terms and another names
+/// those before them, each half has one writer, and the reader never looks at a low one.
 /// </para>
 /// <para>
 /// Two parts of a term are described by their representatives and by the ranks of their
@@ -78,35 +81,102 @@ internal static class ShapeNumbers
     /// <summary>One word for each term. Needs <see cref="IsSupported"/>.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal static ulong[] Number(ReadOnlySpan<Node> terms, int slotCount = 0)
+        => Number(terms, [], 0, slotCount != 0 ? slotCount : SlotsFor(terms.Length));
+
+    /// <summary>
+    /// The same where the supports of the first terms are in the words given, which are used
+    /// for the result if there are as many as terms.
+    /// </summary>
+    internal static ulong[] Number(ReadOnlySpan<Node> terms, ulong[] words, int supported, int slotCount)
     {
-        ulong[] numbers = LargePages.AllocateUninitialized<ulong>(terms.Length);
-        int size = slotCount != 0 ? slotCount : SlotsFor(terms.Length);
-        Slot[] entries = Table(size);
-        Fill(terms, 0, numbers, entries, size);
+        ulong[] numbers = words.Length == terms.Length ? words : Moved(terms.Length, words, supported);
+        Slot[] entries = Table(slotCount);
+        Supports(terms, Math.Min(supported, terms.Length), numbers);
+        Fill(terms, 0, numbers, entries, slotCount);
         LargePages.Discard(entries);
         return numbers;
     }
 
+    // Room for so many words, with those of the first terms. The old ones stay as they are.
+    private static ulong[] Moved(int terms, ulong[] words, int supported)
+    {
+        ulong[] numbers = LargePages.AllocateUninitialized<ulong>(terms);
+        words.AsSpan(0, Math.Min(supported, terms)).CopyTo(numbers);
+        return numbers;
+    }
+
+    /// <summary>
+    /// Writes the high halves of the words of all terms from the one given on. Those before it
+    /// have theirs. The rule is the one by which the arena derives the support of a new term.
+    /// </summary>
+    /// <remarks>
+    /// Every term that was entered has earlier parts only. What has not is no term but what was
+    /// in the storage before: its parts are not looked at, and nothing is claimed about it.
+    /// </remarks>
+    internal static void Supports(ReadOnlySpan<Node> terms, int from, ulong[] words)
+    {
+        for (int id = from; id < terms.Length; id++)
+        {
+            ref readonly Node node = ref terms[id];
+            uint support = !PartsAreEarlier(in node, (uint)id) ? ExprArena.SupportWideBit : node.Tag switch
+            {
+                ExprKind.BVar => node.A < 31 ? 1u << (int)node.A : ExprArena.SupportWideBit,
+                ExprKind.App => SupportOf(words, node.A) | SupportOf(words, node.B),
+                ExprKind.Lam or ExprKind.ForallE => SupportOf(words, node.A) | Under(terms, words, node.B),
+                ExprKind.LetE => SupportOf(words, node.A) | SupportOf(words, node.B) | Under(terms, words, node.C),
+                ExprKind.Proj => SupportOf(words, node.C),
+                _ => 0u,
+            };
+            HighHalf(ref words[id]) = support;
+        }
+    }
+
+    private static bool PartsAreEarlier(ref readonly Node node, uint id) => node.Tag switch
+    {
+        ExprKind.App or ExprKind.Lam or ExprKind.ForallE => Math.Max(node.A, node.B) < id,
+        ExprKind.LetE => Math.Max(Math.Max(node.A, node.B), node.C) < id,
+        ExprKind.Proj => node.C < id,
+        _ => true,
+    };
+
+    private static uint SupportOf(ulong[] words, uint term) => HighHalf(ref words[term]);
+
+    // A body without any but its own variable adds nothing, whatever lies deep inside it.
+    private static uint Under(ReadOnlySpan<Node> terms, ulong[] words, uint body)
+        => terms[(int)body].LooseBVars <= 1 ? 0 : ExprArena.ShiftSupportUnder(SupportOf(words, body));
+
+    // Another thread may be writing the other half.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ref uint HighHalf(ref ulong word) => ref Unsafe.Add(ref Unsafe.As<ulong, uint>(ref word), 1);
+
     // A search goes on past the slot its hash chooses without turning back at the end.
     private static Slot[] Table(int size) => LargePages.Allocate<Slot>(size + MostSteps);
 
-    // The words of all terms from the one given on. Those before it have theirs.
+    // The names of all terms from the one given on. Those before it have theirs.
     private static void Fill(ReadOnlySpan<Node> terms, int from, ulong[] numbers, Slot[] entries, int size)
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThan(terms.Length, numbers.Length);
         if (from >= terms.Length) return;
-        var extent = new Extent { Count = terms.Length, Slots = ((uint)size - 1) * sizeof(ulong) };
-        Fill(ref MemoryMarshal.GetReference(terms), from, ref MemoryMarshal.GetArrayDataReference(numbers),
-            ref Unsafe.As<Slot, byte>(ref MemoryMarshal.GetArrayDataReference(entries)), in extent);
+        ref Node nodes = ref MemoryMarshal.GetReference(terms);
+        var extent = new Extent
+        {
+            Count = terms.Length,
+            Nodes = ref Unsafe.As<Node, uint>(ref nodes),
+            Chosen = ((ulong)size - 1) * 8,
+        };
+        Fill(ref extent.Nodes, from, ref MemoryMarshal.GetArrayDataReference(numbers),
+            ref MemoryMarshal.GetArrayDataReference(entries), ref extent);
     }
 
-    // What the loop over the terms needs once a term. Behind one reference they take one
-    // register, and there are not enough for each to have its own.
-    private struct Extent
+    // What the loop over the terms needs once a term or less. Behind one reference they take
+    // one register, and there are not enough for each to have its own.
+    private ref struct Extent
     {
+        // The first term, as five words a term.
+        internal ref uint Nodes;
         internal nint Count;
-        // The bits of a hash that choose a slot, in bytes from the first.
-        internal uint Slots;
+        // The bits of a hash that choose a slot.
+        internal ulong Chosen;
     }
 
     /// <summary>
@@ -115,8 +185,8 @@ internal static class ShapeNumbers
     /// <remarks>
     /// One thread goes through the terms in their order, whichever thread that is at the time,
     /// so the words are those that <see cref="Number"/> gives with as many slots. The reader
-    /// says how many terms are complete, a block at a time. It never writes to those again and
-    /// nothing else reads the words before <see cref="Stop"/> has returned.
+    /// says how many terms are complete, with their supports, a block at a time. It never writes
+    /// to those again, and before <see cref="Stop"/> has returned nothing else reads their names.
     /// </remarks>
     internal sealed class Follower
     {
@@ -136,11 +206,12 @@ internal static class ShapeNumbers
         internal int Slots { get; }
 
         /// <summary>Starts with the storage that the reader is about to fill.</summary>
-        internal Follower(Node[] terms)
+        internal Follower(Node[] terms, ulong[] words)
         {
+            ArgumentOutOfRangeException.ThrowIfNotEqual(words.Length, terms.Length);
             Slots = SlotsFor(terms.Length);
             _terms = terms;
-            _numbers = LargePages.AllocateUninitialized<ulong>(terms.Length);
+            _numbers = words;
             _entries = Table(Slots);
             _thread = new Thread(Follow) { IsBackground = true, Name = "Diesis term numbers" };
             _thread.Start();
@@ -190,8 +261,11 @@ internal static class ShapeNumbers
         }
 
         /// <summary>After <see cref="Stop"/>: numbers the rest of the terms, wherever they are now.</summary>
-        /// <remarks>The array may go on past the last term, with words that claim nothing.</remarks>
-        internal ulong[] Finish(ReadOnlySpan<Node> terms)
+        /// <remarks>
+        /// So many of them have their supports. The array may go on past the last term, with words
+        /// that claim nothing.
+        /// </remarks>
+        internal ulong[] Finish(ReadOnlySpan<Node> terms, int supported)
         {
             ulong[] numbers = _numbers;
             if (terms.Length <= numbers.Length && numbers.Length - terms.Length <= terms.Length / 8)
@@ -200,172 +274,244 @@ internal static class ShapeNumbers
             }
             else
             {
-                numbers = LargePages.AllocateUninitialized<ulong>(terms.Length);
-                LargePages.Move(_numbers, numbers, 0, Math.Min(_numbered, terms.Length));
+                numbers = Moved(terms.Length, _numbers, supported);
             }
+            Supports(terms, Math.Min(supported, terms.Length), numbers);
             Fill(terms, _numbered, numbers, _entries, Slots);
             LargePages.Discard(_entries);
             return numbers;
         }
     }
 
-    // The mask that keeps a name and the ranks of the variables that the word has.
+    // The word of a term, by the term.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ref ulong WordOf(ref ulong words, uint term) => ref Unsafe.Add(ref words, (nint)term);
+
+    // The first slot for a hash.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static nint SlotOf(ulong hash, ref Extent extent) => (nint)Bmi2.X64.ParallelBitExtract(hash, extent.Chosen);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ref Slot SlotAt(ref Slot table, nint at) => ref Unsafe.Add(ref table, at);
+
+    // A field of a term by five times its place: 0 is the header, 2, 3 and 4 are A, B and C.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ref uint Field(ref uint nodes, nint at, int field) => ref Unsafe.Add(ref nodes, at + field);
+
+    // The mask that keeps a name and the ranks of the variables that the word has. The low half
+    // of the word is not looked at: it may not be written yet, or say that the term is repeated.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong OwnMask(ref ulong word)
         => ((ulong)Unsafe.Add(ref Unsafe.As<ulong, uint>(ref word), 1) << 32) | Name;
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void Fill(ref Node nodes, nint id, ref ulong words, ref byte table, in Extent extent)
+    // The bound variable of the body gets the lowest rank, and the others follow as in the
+    // binder: the mask is that of the binder with every variable one further, and the bound one.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong BodyMask(ulong own) => (own * 2 + 2) | Name;
+
+    // Whether an application consists of these parts, by rank among its own variables.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsApp(nint term, ulong function, ulong argument, ref uint nodes, ref ulong words)
     {
-        do
+        nint at = term * 5;
+        if ((byte)Field(ref nodes, at, 0) != (byte)ExprKind.App) return false;
+        ulong own = OwnMask(ref Unsafe.Add(ref words, term));
+        return Bmi2.X64.ParallelBitExtract(WordOf(ref words, Field(ref nodes, at, 2)), own) == function
+            && Bmi2.X64.ParallelBitExtract(WordOf(ref words, Field(ref nodes, at, 3)), own) == argument;
+    }
+
+    // Whether a function or function type has this kind, binder annotation and name, and these parts.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsBinder(nint term, ulong first, ulong second, ulong rest, ref uint nodes, ref ulong words)
+    {
+        nint at = term * 5;
+        if ((((ulong)(ushort)Field(ref nodes, at, 0) << 32) | Field(ref nodes, at, 4)) != rest) return false;
+        // A copy has as many variables, but not the same ones.
+        ulong own = OwnMask(ref Unsafe.Add(ref words, term));
+        return Bmi2.X64.ParallelBitExtract(WordOf(ref words, Field(ref nodes, at, 2)), own) == first
+            && Bmi2.X64.ParallelBitExtract(WordOf(ref words, Field(ref nodes, at, 3)), BodyMask(own)) == second;
+    }
+
+    // Says that a later term is named by this one.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Repeat(nint term, ref ulong words) => Unsafe.As<ulong, uint>(ref Unsafe.Add(ref words, term)) |= Repeated;
+
+    // Names a term. Its support is in the other half already.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Put(ref ulong words, nint id, nint name)
+        => Unsafe.As<ulong, uint>(ref Unsafe.Add(ref words, id)) = (uint)name;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong HashOf(ulong first, ulong second) => Sse42.X64.Crc32(Sse42.X64.Crc32(0, first), second);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong HashOf(ulong first, ulong second, ulong rest)
+        => Sse42.X64.Crc32(Sse42.X64.Crc32(Sse42.X64.Crc32(0, first), second), rest);
+
+    // The hash, of 32 bits, once more, where it is so seldom needed that keeping it would cost more. In the
+    // upper half is the slot given, so that the caller need not keep that over the call either.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ulong Again(ulong first, ulong second, ulong rest, nint at, bool app)
+        => (app ? HashOf(first, second) : HashOf(first, second, rest)) | ((ulong)at << 32);
+
+    // The first term is never an application or a binder, since those have earlier parts. So
+    // a free slot, which names it, holds a copy of neither.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void Fill(ref uint nodes, nint id, ref ulong words, ref Slot table, ref Extent extent)
+    {
+        while (true)
         {
-            ref Node node = ref Unsafe.Add(ref nodes, id);
-            ulong word;
-            if (node.Tag == ExprKind.App)
+            nint node = id * 5;
+            if ((byte)Field(ref nodes, node, 0) == (byte)ExprKind.App)
             {
-                ulong function = Unsafe.Add(ref words, (nint)node.A);
-                ulong argument = Unsafe.Add(ref words, (nint)node.B);
-                ulong mask = function | argument;
+                ulong function = WordOf(ref words, Field(ref nodes, node, 2));
+                ulong argument = WordOf(ref words, Field(ref nodes, node, 3));
+                ulong mask = OwnMask(ref Unsafe.Add(ref words, id));
                 if ((long)mask < 0)
                 {
-                    word = (mask & ~(ulong)uint.MaxValue) | (uint)id;
+                    Put(ref words, id, id);
+                    goto next;
                 }
-                else
+                function = Bmi2.X64.ParallelBitExtract(function, mask);
+                argument = Bmi2.X64.ParallelBitExtract(argument, mask);
+                ulong hash = HashOf(function, argument);
+                nint at = SlotOf(hash, ref extent), end;
+                if (SlotAt(ref table, at).Hash == (uint)hash) goto AppSame;
+                if (SlotAt(ref table, at).Term == 0) goto AppNew;
+                end = at + MostSteps;
+
+                AppNext:
+                at++;
+                if (at == end) goto AppNamed;
+                if (SlotAt(ref table, at).Hash == (uint)hash) goto AppSame;
+                if (SlotAt(ref table, at).Term != 0) goto AppNext;
+
+                AppNew:
+                SlotAt(ref table, at).Term = (uint)id;
+                SlotAt(ref table, at).Hash = (uint)hash;
+                AppNamed:
+                Put(ref words, id, id);
+                if (++id != extent.Count) continue;
+                return;
+
+                AppSame:
+                nint term = (nint)SlotAt(ref table, at).Term;
+                if (IsApp(term, function, argument, ref nodes, ref words))
                 {
-                    mask = (mask | Name) & ~(ulong)Repeated;
-                    function = Bmi2.X64.ParallelBitExtract(function, mask);
-                    argument = Bmi2.X64.ParallelBitExtract(argument, mask);
-                    uint hash = (uint)Sse42.X64.Crc32(Sse42.X64.Crc32(0, function), argument);
-                    ref Slot slot = ref Unsafe.As<byte, Slot>(ref Unsafe.AddByteOffset(ref table, (nint)(hash & extent.Slots)));
-                    nint term;
-                    while (true)
-                    {
-                        if (slot.Hash == hash)
-                        {
-                            term = (nint)slot.Term;
-                            // The parts of the earlier term, by rank among its own variables.
-                            ref Node known = ref Unsafe.Add(ref nodes, term);
-                            ulong own = OwnMask(ref Unsafe.Add(ref words, term));
-                            if (known.Tag == ExprKind.App
-                                && Bmi2.X64.ParallelBitExtract(Unsafe.Add(ref words, (nint)known.A), own) == function
-                                && Bmi2.X64.ParallelBitExtract(Unsafe.Add(ref words, (nint)known.B), own) == argument)
-                            {
-                                Unsafe.As<ulong, uint>(ref Unsafe.Add(ref words, term)) |= Repeated;
-                                break;
-                            }
-                        }
-                        if (slot.Term == 0)
-                        {
-                            slot.Term = (uint)id;
-                            slot.Hash = hash;
-                            term = id;
-                            break;
-                        }
-                        slot = ref Unsafe.Add(ref slot, 1);
-                        if (Unsafe.AreSame(ref Unsafe.As<Slot, byte>(ref slot), ref Unsafe.AddByteOffset(ref table, (nint)(hash & extent.Slots) + MostSteps * sizeof(ulong))))
-                        {
-                            term = id;
-                            break;
-                        }
-                    }
-                    // The low bits of the mask are those of the name, all ones.
-                    word = mask + (ulong)term - Name;
+                    Repeat(term, ref words);
+                    Put(ref words, id, term);
+                    goto next;
                 }
+                // Two terms with one hash, or a free slot and a hash of zero. That is rare
+                // enough to work out again what need not be kept while terms are compared.
+                ulong again = Again(function, argument, 0, at, app: true);
+                hash = (uint)again;
+                at = (nint)(again >> 32);
+                end = SlotOf(hash, ref extent) + MostSteps;
+                if (SlotAt(ref table, at).Term != 0) goto AppNext;
+                goto AppNew;
             }
-            else
+            if ((byte)Field(ref nodes, node, 0) is (byte)ExprKind.Lam or (byte)ExprKind.ForallE)
             {
-                word = Other((uint)id, ref nodes, ref words, ref table, extent.Slots);
+                ulong first = WordOf(ref words, Field(ref nodes, node, 2));
+                ulong second = WordOf(ref words, Field(ref nodes, node, 3));
+                ulong own = OwnMask(ref Unsafe.Add(ref words, id));
+                // Nothing is claimed, or the term is closed.
+                if ((long)own < (long)Support)
+                {
+                    Put(ref words, id, id);
+                    goto next;
+                }
+                first = Bmi2.X64.ParallelBitExtract(first, own);
+                second = Bmi2.X64.ParallelBitExtract(second, BodyMask(own));
+                // Kind and binder annotation, and the name.
+                ulong rest = ((ulong)(ushort)Field(ref nodes, node, 0) << 32) | Field(ref nodes, node, 4);
+                ulong hash = HashOf(first, second, rest);
+                nint at = SlotOf(hash, ref extent), end;
+                if (SlotAt(ref table, at).Hash == (uint)hash) goto BinderSame;
+                if (SlotAt(ref table, at).Term == 0) goto BinderNew;
+                end = at + MostSteps;
+
+                BinderNext:
+                at++;
+                if (at == end) goto BinderNamed;
+                if (SlotAt(ref table, at).Hash == (uint)hash) goto BinderSame;
+                if (SlotAt(ref table, at).Term != 0) goto BinderNext;
+
+                BinderNew:
+                SlotAt(ref table, at).Term = (uint)id;
+                SlotAt(ref table, at).Hash = (uint)hash;
+                BinderNamed:
+                Put(ref words, id, id);
+                if (++id != extent.Count) continue;
+                return;
+
+                BinderSame:
+                nint term = (nint)SlotAt(ref table, at).Term;
+                if (IsBinder(term, first, second, rest, ref nodes, ref words))
+                {
+                    Repeat(term, ref words);
+                    Put(ref words, id, term);
+                    goto next;
+                }
+                // Two terms with one hash, or a free slot and a hash of zero. That is rare
+                // enough to work out again what need not be kept while terms are compared.
+                ulong again = Again(first, second, rest, at, app: false);
+                hash = (uint)again;
+                at = (nint)(again >> 32);
+                end = SlotOf(hash, ref extent) + MostSteps;
+                if (SlotAt(ref table, at).Term != 0) goto BinderNext;
+                goto BinderNew;
             }
-            Unsafe.Add(ref words, id) = word;
-            id++;
+            Put(ref words, id, (nint)Other(ref Unsafe.As<uint, Node>(ref Unsafe.Add(ref nodes, node)), (uint)id, ref words, ref table, ref extent));
+
+            next:
+            if (++id == extent.Count) return;
         }
-        while (id != extent.Count);
+    }
+
+    // The name of any term but an application, a function or a function type. The parents of a
+    // let name it by its own id.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint Other(ref Node node, uint id, ref ulong words, ref Slot table, ref Extent extent)
+    {
+        if (node.Tag == ExprKind.BVar) return node.A < 31 ? Name : id;
+        if (node.Tag != ExprKind.Proj) return id;
+        // The variables of a projection are those of its structure.
+        ulong part = WordOf(ref words, node.C);
+        return (long)part < (long)Support ? id : Projection(ref node, id, part, ref words, ref table, ref extent);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static ulong Other(uint id, ref Node nodes, ref ulong words, ref byte table, uint slots)
+    private static uint Projection(ref Node node, uint id, ulong part, ref ulong words, ref Slot table, ref Extent extent)
     {
-        ref Node node = ref Unsafe.Add(ref nodes, (nint)id);
-        ulong parts, body = 0;
-        if (node.Tag is ExprKind.Lam or ExprKind.ForallE)
+        ulong first = Bmi2.X64.ParallelBitExtract(part, OwnMask(ref WordOf(ref words, node.C)));
+        ulong second = node.A | ((ulong)node.B << 32);
+        ulong rest = (ulong)Unsafe.As<Node, ushort>(ref node) << 32;
+        uint hash = (uint)HashOf(first, second, rest);
+        nint at = SlotOf(hash, ref extent);
+        ref uint nodes = ref extent.Nodes;
+        for (int step = 0; step < MostSteps; step++, at++)
         {
-            parts = Unsafe.Add(ref words, (nint)node.A);
-            body = Unsafe.Add(ref words, (nint)node.B);
-        }
-        else if (node.Tag == ExprKind.Proj)
-        {
-            parts = Unsafe.Add(ref words, (nint)node.C);
-        }
-        else if (node.Tag == ExprKind.LetE)
-        {
-            parts = Unsafe.Add(ref words, (nint)node.A) | Unsafe.Add(ref words, (nint)node.B);
-            body = Unsafe.Add(ref words, (nint)node.C);
-        }
-        else
-        {
-            if (node.Tag != ExprKind.BVar) return id;
-            return node.A < 31 ? (Support << (int)node.A) | Name : Unknown | id;
-        }
-        if ((long)(parts | body) < 0)
-        {
-            uint wide = (uint)(parts >> 32) | ExprArena.ShiftSupportUnder((uint)(body >> 32));
-            return ((ulong)wide << 32) | id;
-        }
-        uint support = (uint)(parts >> 32) | (uint)(body >> 33);
-        // The parents of a let name it by its own id.
-        if (support == 0 || node.Tag == ExprKind.LetE) return ((ulong)support << 32) | id;
-        return Bound(id, ref nodes, ref words, ref table, slots, support);
-    }
-
-    // A binder or projection with loose variables.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static ulong Bound(uint id, ref Node nodes, ref ulong words, ref byte table, uint slots, uint support)
-    {
-        Describe(ref Unsafe.Add(ref nodes, (nint)id), ref words, support, out ulong first, out ulong second, out ulong rest);
-        uint hash = (uint)Sse42.X64.Crc32(Sse42.X64.Crc32(Sse42.X64.Crc32(0, first), second), rest);
-        ref Slot slot = ref Unsafe.As<byte, Slot>(ref Unsafe.AddByteOffset(ref table, (nint)(hash & slots)));
-        while (slot.Term != 0)
-        {
+            ref Slot slot = ref SlotAt(ref table, at);
             uint term = slot.Term;
-            if (slot.Hash == hash && Unsafe.Add(ref nodes, (nint)term).Tag != ExprKind.App)
+            if (term == 0)
             {
-                ref ulong word = ref Unsafe.Add(ref words, (nint)term);
-                // The kind is a part of the rest. A copy has as many variables, but not the same ones.
-                Describe(ref Unsafe.Add(ref nodes, (nint)term), ref words, (uint)(word >> 32), out ulong first2, out ulong second2, out ulong rest2);
-                if (first2 == first && second2 == second && rest2 == rest)
-                {
-                    Unsafe.As<ulong, uint>(ref word) |= Repeated;
-                    return ((ulong)support << 32) | term;
-                }
+                slot.Term = id;
+                slot.Hash = hash;
+                break;
             }
-            slot = ref Unsafe.Add(ref slot, 1);
-            if (Unsafe.AreSame(ref Unsafe.As<Slot, byte>(ref slot), ref Unsafe.AddByteOffset(ref table, (nint)(hash & slots) + MostSteps * sizeof(ulong)))) return ((ulong)support << 32) | id;
+            nint known = (nint)term * 5;
+            if (slot.Hash != hash || (ushort)Field(ref nodes, known, 0) != (ushort)(rest >> 32)
+                || (Field(ref nodes, known, 2) | ((ulong)Field(ref nodes, known, 3) << 32)) != second)
+                continue;
+            if (Bmi2.X64.ParallelBitExtract(WordOf(ref words, Field(ref nodes, known, 4)), OwnMask(ref WordOf(ref words, term))) == first)
+            {
+                Repeat((nint)term, ref words);
+                return term;
+            }
         }
-        slot.Term = id;
-        slot.Hash = hash;
-        return ((ulong)support << 32) | id;
-    }
-
-    // What a binder or projection consists of, by its own support.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Describe(ref Node node, ref ulong words, uint support, out ulong first, out ulong second, out ulong rest)
-    {
-        ulong own = ((ulong)support << 32) | Name;
-        // Kind and binder annotation.
-        rest = (ulong)Unsafe.As<Node, ushort>(ref node) << 32;
-        if (node.Tag == ExprKind.Proj)
-        {
-            first = Unsafe.Add(ref words, (nint)node.C);
-            second = node.A | ((ulong)node.B << 32);
-        }
-        else
-        {
-            first = Unsafe.Add(ref words, (nint)node.A);
-            // The bound variable of the body gets the lowest rank.
-            second = Bmi2.X64.ParallelBitExtract(Unsafe.Add(ref words, (nint)node.B), ((ulong)support << 33) | Support | Name);
-            rest |= node.C;
-        }
-        first = Bmi2.X64.ParallelBitExtract(first, own);
+        return id;
     }
 }
 #endif

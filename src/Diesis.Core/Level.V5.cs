@@ -510,6 +510,12 @@ public sealed partial class LevelArena
 
     private LevelId NormalizeCached(LevelId l)
     {
+        // Only a level of this arena was ever entered, and none is removed. The table is empty
+        // on an arena that is no fork.
+        int[] known = _normalParent;
+        if ((uint)l.Value < (uint)known.Length && known[l.Value] is var found && found != 0)
+            return new LevelId(unchecked(found - 1));
+
         int v = Check(l);
         LevelArena? parent = _base;
         if (parent is null)
@@ -539,12 +545,10 @@ public sealed partial class LevelArena
         }
         else
         {
+            // What the parent knows is copied, so that the next question ends before the call.
             int parentCached = parent._normalOwn[v];
-            if (parentCached != 0) return new LevelId(unchecked(parentCached - 1));
-            int[] known = _normalParent;
-            if ((uint)v < (uint)known.Length && known[v] is var found && found != 0)
-                return new LevelId(unchecked(found - 1));
-            LevelId result = NormalizeCore(l);
+            LevelId result = parentCached != 0 ? new LevelId(unchecked(parentCached - 1)) : NormalizeCore(l);
+            if (parentCached != 0 && _frozen) return result;
             RequireWritable();
             if (_normalParent.Length < _forkBase) Array.Resize(ref _normalParent, _forkBase);
             _normalParent[v] = unchecked(result.Value + 1);

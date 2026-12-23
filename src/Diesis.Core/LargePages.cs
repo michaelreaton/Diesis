@@ -79,6 +79,68 @@ internal static class LargePages
         return array;
     }
 
+    /// <summary>A zeroed array of any length, for the tables and pools of a checker.</summary>
+    /// <remarks>
+    /// The collector allows its heap of large objects a budget that follows what survived there, and
+    /// every array a worker made or grew was taken from it: all full collections of a run over
+    /// Mathlib came from that. The loaded terms are in the pinned heap, so its budget is far larger,
+    /// and these arrays hold no references and are given back by <see cref="Discard{T}"/>, so no
+    /// collection is needed for them. Smaller ones stay in the young generation, where they are cheap.
+    /// </remarks>
+    internal static T[] NewArray<T>(int length) where T : unmanaged
+#if DIESIS_V5
+        => (long)length * Unsafe.SizeOf<T>() >= LargeObjectBytes ? GC.AllocateArray<T>(length, pinned: true) : new T[length];
+
+    /// <summary>As <c>Array.Resize</c>, for a stack or pool that may double while a declaration is deep.</summary>
+    internal static void Resize<T>(ref T[] array, int length) where T : unmanaged
+    {
+        T[] next = NewArray<T>(length);
+        Array.Copy(array, next, Math.Min(array.Length, length));
+        array = next;
+    }
+
+    /// <summary>As <see cref="NewArray{T}"/>, for a caller that writes every element before reading it.</summary>
+    internal static T[] NewUninitializedArray<T>(int length) where T : unmanaged
+        => GC.AllocateUninitializedArray<T>(length, pinned: (long)length * Unsafe.SizeOf<T>() >= LargeObjectBytes);
+
+    // One for the whole process. Never read or written, so no page of it is ever backed by memory.
+    private static byte[]? _pinnedRoom;
+    private const int PinnedRoomBytes = 512 * 1024 * 1024;
+    // As many terms take that much themselves.
+    internal const int TermsThatMakeRoom = PinnedRoomBytes / 20;
+
+    /// <summary>
+    /// Makes the collector allow the pinned heap of a run over a small file about what it allows it
+    /// over a large one, by an array there that nothing touches.
+    /// </summary>
+    /// <remarks>
+    /// What may be allocated before the next collection is a multiple of what the last one found
+    /// alive. A large file has its terms there. With a small one little is alive, and a declaration
+    /// that recurses deeply, whose pools double again and again, was stopped for collections that
+    /// walk its whole stack. The room is a small part of the memory the process may use, and a
+    /// process that can not have it does without.
+    /// </remarks>
+    internal static void EnsurePinnedRoom()
+    {
+        if (System.Threading.Volatile.Read(ref _pinnedRoom) is not null) return;
+        long bytes = Math.Min(PinnedRoomBytes, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 32);
+        byte[] room;
+        try { room = GC.AllocateUninitializedArray<byte>((int)bytes, pinned: true); }
+        catch (OutOfMemoryException) { room = []; }
+        // Where two threads get here together one of the two is dropped, untouched as well.
+        System.Threading.Interlocked.CompareExchange(ref _pinnedRoom, room, null);
+    }
+
+    // From here on the collector takes an array into its heap of large objects.
+    private const int LargeObjectBytes = 85_000;
+#else
+        => new T[length];
+
+    /// <summary>As <c>Array.Resize</c>.</summary>
+    internal static void Resize<T>(ref T[] array, int length) where T : unmanaged
+        => Array.Resize(ref array, length);
+#endif
+
     /// <summary>
     /// Returns to the system the memory behind an array nothing will read or write again,
     /// without waiting for a collection to find the array dead.

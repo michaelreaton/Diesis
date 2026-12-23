@@ -130,7 +130,7 @@ public sealed partial class TypeChecker
     {
         int top = _argTop;
         if (top == _argStack.Length)
-            Array.Resize(ref _argStack, checked(top * 2));
+            LargePages.Resize(ref _argStack, checked(top * 2));
         _argStack[top] = clos;
         _argTop = top + 1;
     }
@@ -140,7 +140,7 @@ public sealed partial class TypeChecker
     {
         int top = _envValTop;
         if (top == _envVals.Length)
-            Array.Resize(ref _envVals, checked(top * 2));
+            LargePages.Resize(ref _envVals, checked(top * 2));
         _envVals[top] = new EnvVal { Value = clos, MaterializedPlus1 = 0, WhnfPlus1 = 0 };
         _envValTop = top + 1;
     }
@@ -150,7 +150,7 @@ public sealed partial class TypeChecker
     {
         int top = _envFrameTop;
         if (top == _envFrames.Length)
-            Array.Resize(ref _envFrames, checked(top * 2));
+            LargePages.Resize(ref _envFrames, checked(top * 2));
         int parentTotal = parent < 0 ? 0 : _envFrames[parent].TotalCount;
         _envFrames[top] = new EnvFrame
         {
@@ -207,7 +207,7 @@ public sealed partial class TypeChecker
             int start = _lArgTop;
             int needed = checked(start + rawArgs.Length);
             if (needed > _lArgs.Length)
-                Array.Resize(ref _lArgs, Math.Max(needed, checked(_lArgs.Length * 2)));
+                LargePages.Resize(ref _lArgs, Math.Max(needed, checked(_lArgs.Length * 2)));
             rawArgs.CopyTo(_lArgs.AsSpan(start, rawArgs.Length));
             _lArgTop = needed;
 
@@ -223,7 +223,7 @@ public sealed partial class TypeChecker
             int start = _lArgTop;
             int needed = checked(start + rawArgs.Length);
             if (needed > _lArgs.Length)
-                Array.Resize(ref _lArgs, Math.Max(needed, checked(_lArgs.Length * 2)));
+                LargePages.Resize(ref _lArgs, Math.Max(needed, checked(_lArgs.Length * 2)));
 
             ref readonly LevelEnvEntry outer = ref _lEnvs[outerLEnv];
             NameId[] outerParams = outer.Params;
@@ -1286,7 +1286,7 @@ public sealed partial class TypeChecker
 
             int scratchStart = _iotaScratchTop;
             if (checked(scratchStart + totalScratch) > _iotaScratch.Length)
-                Array.Resize(ref _iotaScratch, Math.Max(scratchStart + totalScratch, checked(_iotaScratch.Length * 2)));
+                LargePages.Resize(ref _iotaScratch, Math.Max(scratchStart + totalScratch, checked(_iotaScratch.Length * 2)));
             _iotaScratchTop = scratchStart + totalScratch;
 
             for (int f = 0; f < numFields; f++)
