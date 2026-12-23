@@ -19,9 +19,9 @@ namespace Diesis.Cli;
 /// by a check that ran to its end. Every other outcome uses a status from the sysexits range
 /// so that no caller can read it as a verdict: <see cref="CheckExport.ExitUsage"/> (64),
 /// <see cref="CheckExport.ExitNoInput"/> (66), <see cref="CheckExport.ExitInternalError"/> (70)
-/// and <see cref="ResourceGuard.ResourceLimitExitCode"/> (75). A run with gate options can also
-/// end with <see cref="CheckExport.ExitRefused"/> (3): the kernel accepted the file and the
-/// policy refused it.
+/// and <see cref="ResourceGuard.ResourceLimitExitCode"/> (75). A run with gate options,
+/// <c>--compare</c> or <c>--why</c> can also end with <see cref="CheckExport.ExitRefused"/> (3):
+/// the kernel accepted the file and what was asked of it does not hold.
 /// </para>
 /// </remarks>
 public static class Program
@@ -32,6 +32,8 @@ public static class Program
 
         if (args.Length >= 1 && args[0] == "--compare")
             return Compare.CompareCommand.Run(args.AsSpan(1), RunGuarded);
+        if (args.Length >= 1 && args[0] == "--why")
+            return Why.WhyCommand.Run(args.AsSpan(1), RunGuarded);
 
         // How many threads check: `--jobs N` after the file, or DIESIS_JOBS; one unless asked.
         // The option is taken out here, so that what remains is read as it always was.
@@ -107,6 +109,7 @@ public static class Program
         Console.Error.WriteLine("usage: diesis --check-export <export.ndjson> [--jobs N|auto]");
         Console.Error.WriteLine(GateOptions.Usage);
         Console.Error.WriteLine(Compare.CompareOptions.Usage);
+        Console.Error.WriteLine(Why.WhyOptions.Usage);
         Console.Error.WriteLine("       diesis --show <export.ndjson> <Name>...");
         return CheckExport.ExitUsage;
     }

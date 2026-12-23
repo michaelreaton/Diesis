@@ -16,6 +16,7 @@
     <!-- Real Lean 4.36 exports for the gate tests; see fixtures/gate/README.md. -->
     <None Include="..\fixtures\gate\*.ndjson" Link="fixtures\gate\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\fixtures\compare\*.gz" Link="fixtures\compare\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\fixtures\why\*.gz" Link="fixtures\why\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <EmbeddedResource Include="..\fixtures\lean-4.36-builtins.ndjson.gz" LogicalName="lean-4.36-builtins.ndjson.gz" />
     <EmbeddedResource Include="..\fixtures\lean-4.34-builtins.ndjson.gz" LogicalName="lean-4.34-builtins.ndjson.gz" />
   </ItemGroup>
