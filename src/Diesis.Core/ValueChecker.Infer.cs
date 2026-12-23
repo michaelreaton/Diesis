@@ -1430,24 +1430,12 @@ internal sealed partial class ValueChecker
             suffix[31] = new ExprId(rootNode.B);
             int count = 1;
             ExprId cur = new(rootNode.A);
-            uint prefixType = 0;
-            bool hasPrefixType = false;
             ref readonly Node cn = ref _a[cur];
             while (cn.Tag == ExprKind.App)
             {
-                if (!checkMode && openRoot)
-                {
-                    if (cn.LooseBVars == 0 && subId == ValueStore.EmptySub) break;
-                    // A checked open prefix supplies only its type. Taking it gives
-                    // up the telescope for the remaining arguments, and each probe
-                    // costs a graph lookup. Verification walks the whole spine
-                    // instead, where every argument checked before is a graph hit.
-                    if (TryLookupCachedInfer(cur, envId, subId, checkMode: false, out prefixType))
-                    {
-                        hasPrefixType = true;
-                        break;
-                    }
-                }
+                // A closed prefix has a type of its own. An open one is not looked up: the answer
+                // is seldom there, and taking it gives up the telescope for the other arguments.
+                if (!checkMode && openRoot && cn.LooseBVars == 0 && subId == ValueStore.EmptySub) break;
                 count++;
                 if (count <= 32) suffix[32 - count] = new ExprId(cn.B);
                 cur = new ExprId(cn.A);
@@ -1455,13 +1443,13 @@ internal sealed partial class ValueChecker
             }
 
             if (count > 32)
-                return InferAppLarge(expr, cur, count, prefixType, hasPrefixType, envId, subId, checkMode);
+                return InferAppLarge(expr, cur, count, 0, false, envId, subId, checkMode);
 
             Span<ExprId> args = suffix[(32 - count)..];
             int i = 0;
             uint fnType;
-            if (hasPrefixType || cn.Tag != ExprKind.Const)
-                fnType = hasPrefixType ? prefixType : Infer(cur, envId, subId, checkMode);
+            if (cn.Tag != ExprKind.Const)
+                fnType = Infer(cur, envId, subId, checkMode);
             else if (TryLinkTelescope(cur, in cn, subId, checkMode, out int teleIndex, out uint piSub, out fnType))
             {
                 uint revEpoch = 0;
