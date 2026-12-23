@@ -227,11 +227,7 @@ internal sealed class Gate
                 }
             }
 
-            var constructors = new Dictionary<int, NameId[]>();
-            foreach (ExportedDeclaration d in file.Declarations)
-                if (d is ExportedInductive family)
-                    foreach (InductiveType t in family.Types) constructors[t.Name.Value] = t.Ctors;
-            var deps = new AxiomDependencies(_env!, file.Exprs, constructors);
+            var deps = new AxiomDependencies(_env!, file.Exprs, AxiomDependencies.ConstructorsOf(file));
 
             var names = new List<(string Text, NameId? Id)>();
             var seen = new HashSet<int>();

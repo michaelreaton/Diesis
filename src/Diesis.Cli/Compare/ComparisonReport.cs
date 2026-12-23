@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using Diesis.Load;
+using static Diesis.Cli.Compare.ReportText;
 
 namespace Diesis.Cli.Compare;
 
@@ -287,7 +288,7 @@ internal sealed class ComparisonReport
             return new Difference("constant", name, "is new: the old export uses it without declaring it", null, texts, details, theorems, theoremNames);
 
         ExportedDeclaration before = old.File.Declarations[node];
-        string kind = KindText(before);
+        string kind = KindOf(before);
         if (comparison.ChangeOf(node) == DeclarationChange.Removed)
             return new Difference(kind, name, Difference.Gone, null, texts, details, theorems, theoremNames);
 
@@ -303,7 +304,7 @@ internal sealed class ComparisonReport
         }
 
         if (before.GetType() != after.GetType())
-            return new Difference(kind, name, $"is now {Article(KindText(after))}", null, texts, details, theorems, theoremNames);
+            return new Difference(kind, name, $"is now {Article(KindOf(after))}", null, texts, details, theorems, theoremNames);
         if (before.LevelParams.Length != after.LevelParams.Length)
             Detail($"universe parameters: {before.LevelParams.Length} before, {after.LevelParams.Length} after");
 
@@ -365,7 +366,7 @@ internal sealed class ComparisonReport
         return new Difference(kind, name, change, note, texts, details, theorems, theoremNames);
     }
 
-    private static string KindText(ExportedDeclaration d) => d switch
+    private static string KindOf(ExportedDeclaration d) => d switch
     {
         ExportedAxiom => "axiom",
         ExportedDefinition => "definition",
@@ -375,28 +376,7 @@ internal sealed class ComparisonReport
         _ => "inductive type",
     };
 
-    private static string KindText(ConstantKind kind) => kind switch
-    {
-        ConstantKind.Axiom => "axiom",
-        ConstantKind.Definition => "definition",
-        ConstantKind.Theorem => "theorem",
-        ConstantKind.Opaque => "opaque constant",
-        ConstantKind.Quot => "quotient constant",
-        ConstantKind.Inductive => "inductive type",
-        ConstantKind.Constructor => "constructor",
-        _ => "recursor",
-    };
-
-    private static string Article(string noun) => ("aeiou".Contains(noun[0], StringComparison.Ordinal) ? "an " : "a ") + noun;
-
-    private static string JoinNames(IReadOnlyList<string> shown, int count)
-        => string.Join(", ", shown) + (count > shown.Count ? $" and {N(count - shown.Count)} more" : "");
-
     // ---- printing -------------------------------------------------------------------------------
-
-    private static string N(int number) => number.ToString("N0", CultureInfo.InvariantCulture);
-
-    private static string Count(int number, string noun) => $"{N(number)} {noun}{(number == 1 ? "" : "s")}";
 
     /// <summary>What is compared, for a sentence: theorems, or whatever was named.</summary>
     private string Things(int number) => Count(number, Named ? "target" : "theorem");

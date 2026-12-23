@@ -2933,3 +2933,112 @@ challenge file with the same statements and permitted axioms, and
 their documentation in December 2026, which is all that was looked at, none of them describes having a
 kernel prove that a rewritten definition is still the same one, or doing the whole job on two exports
 without Lean.
+
+## 13. Why a theorem rests on an axiom
+
+`diesis --why AXIOM EXPORT` says how the theorems of a file come to rest on an axiom and how many of them
+hang on each declaration on the way. The gate (section 9) says only that they do. The code is in
+`src/Diesis.Cli/Why`. Core and Load know nothing of it. The report starts after the kernel has accepted
+the whole file, through the same hook as the comparison (section 12.3), and cannot change that verdict.
+
+### 13.1 The graph
+
+The nodes are the constants of the file. There is an edge from X to Y when the rule of section 9.2 goes
+from X to Y. That rule is stated once, in `AxiomDependencies.Follow`, and the gate and `--why` both
+read it there. Each edge keeps where Y is named: in the type of X, in its value or proof, or, for an inductive type,
+as one of its constructors. X *rests on* the axiom if a path leads from X to it. Any constant can stand
+in the place of the axiom; it is called the subject here. A type and its constructors name each
+other, so the graph has cycles. Nothing below assumes that it has none.
+
+### 13.2 What is counted
+
+Turn every edge round and start at the subject. A theorem T rests on the subject only through X exactly
+when every path from the subject to T passes X. In a flow graph this is "X dominates T", and the nearest
+dominators form a tree. The theorems that would stop resting on the subject if X did are therefore those
+in X's subtree, X included, and one sum over the tree gives the number for every X. The tree is built by the
+algorithm of Lengauer and Tarjan, in time proportional to m log n for n nodes and m edges.
+
+"If X did not rest on it" is not the same as "if X were finished", so the report has two lists.
+
+**Where it enters.** The declarations that name the subject. *Frees* is the number of theorems that stop
+resting on it when this one use is replaced by something that does not rest on it, and everything else stays.
+If X names nothing else that rests on the subject without X, then removing the use frees X and with it
+X's subtree. If X does name something else, X still rests on the subject afterwards, and so does everything above it:
+the number is 0, and the report names the other way. Each of these declarations is a child of the root of
+the tree, so their subtrees have no theorem in common and the numbers can be added. The rest, theorems
+that no single removal frees, are counted below the list.
+
+**What passes it on.** The other declarations with some theorem besides themselves in their subtree. *Frees* is the size
+of the subtree: the theorems that stop resting on the subject once X does. X has no use of its own to
+remove, or has other ways besides, so there are two ways to get there. Either what X names is freed, or X gets
+another proof or value that needs none of it. If X has a nearest dominator D, freeing D frees X, and the
+report says "freed with D". Otherwise X rests on the subject in separate ways, and no one declaration
+below it frees it. These numbers must not be added: the subtree of D holds that of X.
+
+*Above*, in both lists, is the number of theorems that rest on the subject through X at all, X included. Much above and little
+freed means that the theorems there have other ways too.
+
+For a target the report gives a shortest path, found breadth first; the declarations on every path, which are the
+target's dominators; and all uses of the subject that can be reached from it. The target is free when
+none of those is left.
+
+### 13.3 What the numbers do not say
+
+- Another *proof* of a theorem leaves its statement alone, and in Lean's logic any two proofs are equal. Another
+  *value* of a definition can change what the theorems about it say, or break their proofs. The kind
+  is shown for each entry so that the two are not confused.
+- If the *type* of X rests on the subject, no new proof of X frees it. The report says "in its
+  statement", or "its statement rests on it too". The number is then what changing the statement would free.
+- A proof still to be written may need lemmas that rest on the axiom. Then it frees less.
+- The first entry is the best single step. After it the numbers of the others can grow, because what was
+  held twice is now held once. Two uses that hold up everything together each count for little. The
+  number above shows this, and `--target` lists both.
+- Every theorem in the file counts, generated helpers included, as with `--all-theorems`. An export made for some
+  theorems holds only what they rest on.
+
+### 13.4 Finding the edges
+
+Only constants that rest on the subject become nodes. Terms are stored after their subterms, so one pass in
+that order marks each term that names such a constant. In an accepted file a constant is declared before
+anything uses it, so the answer is known when the pass gets there. A term stored earlier than what it names is left
+unmarked and settled by a walk when it is needed. The members of an inductive declaration are settled together. The
+edges are then collected from the marked terms alone. With `--jobs` several threads do this, and the report is
+the same for any number. The numbers above are found for 64 declarations at a time, one bit each, by passing the
+bits along the edges until nothing changes. No walk recurses over terms or dependencies.
+
+### 13.5 Output
+
+Names are made safe to print as in section 12.4. The JSON report has the schema `diesis-why-report-1` and
+is written for every outcome once the options are understood. `reported` says whether there is a report, and
+`reason` is `accepted`, `target-missing`, or the reason that `verdict` names.
+
+| Exit | When |
+|---|---|
+| 0 | The kernel accepted the file and the report was made. An axiom that the file does not declare is reported as absent |
+| 3 | A `--target` is not declared in the file. The rest is reported |
+| others | As for `--check-export`, whose output is shown |
+
+To rest on the axiom is no reason to refuse. The gate's `--allow-axioms` is there for that.
+
+| Bound | Value | Override | What happens there | Basis |
+|---|---|---|---|---|
+| Entries shown of one list | 20 | `--list N`, `--list all` | The report says how many more there are; counts are complete | For reading. No effect on the verdict |
+
+### 13.6 Tests and cost
+
+`WhyGraphTests` compares every number with a plain search on 375 random libraries with inductive
+cycles: remove the use or the declaration, search again, count. Where the subject is an axiom, the gate's own
+`AxiomDependencies` counts as well. For the fixture, the proofs were finished in Lean one at a time.
+On the exports below, some of the reported declarations were taken out of the environment and the
+theorems counted again with `AxiomDependencies`: five on `Init` and three on Mathlib gave exactly the reported number.
+
+Measured on 23 December 2026 on a machine busy with other work, with the Lean 4.38.0-rc1 build and
+`--why Classical.choice --jobs 8`:
+
+| Export | Nodes and edges | Check alone | With the report |
+|---|---|---|---|
+| `Init`, 68,493 declarations (middle of seven runs) | 24,805 and 77,086 | 5.6 s, 1.52 GB | 5.9 s, 1.53 GB |
+| Mathlib, 820,355 declarations (mean of two runs) | 521,144 and 4,946,552 | 38 s, 7.0 GB | 46 s, 7.3 GB |
+
+The runs on Mathlib differ among themselves by as much as the report adds. Timed by itself, the report took 6.3 s
+there with eight threads and 12.4 s with one. `--list all` counts what is above every entry and takes longer.

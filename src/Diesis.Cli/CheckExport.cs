@@ -80,7 +80,7 @@ public static class CheckExport
 
     /// <summary>
     /// Called with the file and the checker that accepted it, at the end of a check that accepted
-    /// every declaration. Set by <c>--compare</c> alone. It cannot change the verdict.
+    /// every declaration. Set by <see cref="QuietCheck"/> alone, for the commands that report on such a file. It cannot change the verdict.
     /// </summary>
     internal static Action<ExportFile, TypeChecker, IResourceBudget?>? WhenAccepted { get; set; }
 

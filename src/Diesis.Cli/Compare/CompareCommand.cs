@@ -67,18 +67,10 @@ internal static class CompareCommand
         Console.WriteLine($"Checking {Shown(options.NewPath)} against {Shown(options.OldPath)}");
         Console.Out.Flush();
 
-        // The check's own report is long. It is held back, and shown in full unless the kernel
-        // accepted the file.
-        TextWriter output = Console.Out;
-        using var held = new StringWriter { NewLine = output.NewLine };
         ComparisonReport? found = null;
         string? refused = null;
-        bool accepted = false;
-        int exit = CheckExport.ExitInternalError;
-        Console.SetOut(held);
-        CheckExport.WhenAccepted = (file, checker, budget) =>
+        int exit = QuietCheck.Run(options.NewPath, options.Jobs, options.Shared.MemoryLimitBytes, (file, checker, budget) =>
         {
-            accepted = true;
             try
             {
                 found = Compare(options, file, checker, budget);
@@ -87,18 +79,7 @@ internal static class CompareCommand
             {
                 refused = ex.Message;
             }
-        };
-        try
-        {
-            exit = CheckExport.RunCli(options.NewPath, null, options.Jobs, options.Shared.MemoryLimitBytes);
-        }
-        finally
-        {
-            CheckExport.WhenAccepted = null;
-            Console.SetOut(output);
-            // Nor when the comparison failed after that: the kernel's verdict is not this run's.
-            if (!accepted) output.Write(held.ToString());
-        }
+        });
         report = found;
         refusal = refused;
         if (exit != CheckExport.ExitAccepted) return exit;
