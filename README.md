@@ -157,7 +157,7 @@ the same order, and the tests run on both.
 With the .NET 11 SDK, install the tool matching your Lean version from NuGet.
 
 ```sh
-dotnet tool install --global Diesis             # Lean 4.36.0
+dotnet tool install --global Diesis             # Lean 4.36.0 and 4.35.0
 dotnet tool install --global Diesis.Lean.4.37.0 # Lean 4.37.0
 dotnet tool install --global Diesis.Lean.4.37.1 # Lean 4.37.1
 dotnet tool install --global Diesis.Lean.4.38.0-rc1 # Lean 4.38.0-rc1
@@ -180,7 +180,8 @@ dotnet src/Diesis.Cli/bin/Release/net11.0/diesis.dll --check-export <file.ndjson
 dotnet src/Diesis.Cli/bin/Release/net11.0/diesis.dll --check-export <file.ndjson> --jobs 8
 ```
 
-The default build targets **Lean 4.36.0**. For **Lean 4.37.1**, use
+The default build targets **Lean 4.36.0** and also checks exports of 4.35.0, which has the
+same kernel rules. For **Lean 4.37.1**, use
 `dotnet build src/Diesis.Cli -c Release -p:LeanVersion=4.37.1` and run
 `dotnet artifacts/lean-4.37.1/bin/Diesis.Cli/release/diesis.dll --check-export <file.ndjson>`.
 Use `4.37.0` or `4.38.0-rc1` in both places for the other profiles.

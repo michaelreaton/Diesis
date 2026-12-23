@@ -434,6 +434,26 @@ public abstract class DriverExitStatusTestsBase(ValueKernelClassGuard guard) : D
         Assert.StartsWith("DECLINED  the export has more distinct terms than this checker can hold", LastLine(output), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// The 4.36.0 build has the rules of 4.35.0 and says which kernel it is. A wrong commit, or
+    /// another build, is no match.
+    /// </summary>
+    [Fact]
+    public void Lean_4_35_exports_are_checked_by_the_4_36_build_alone()
+    {
+        string header = File.ReadAllText(Path.Combine(ProfileFixtures.DirectoryPath, "4.35.0.json")).TrimEnd();
+        string good = WriteExport("good.ndjson", [header, .. Valid[1..]]);
+        string bad = WriteExport("bad.ndjson", [header, .. Invalid[1..]]);
+        string commit = WriteExport("commit.ndjson", [header.Replace("eb6cafb7", "eb6cafb8", StringComparison.Ordinal), .. Valid[1..]]);
+        bool covered = LeanProfile.Version == "4.36.0";
+
+        (int exit, string output, _) = Run("--check-export", good);
+        Assert.Equal(covered ? CheckExport.ExitAccepted : CheckExport.ExitDeclined, exit);
+        Assert.Contains(covered ? "lean 4.35.0, kernel 4.36.0" : "Expected Lean", output, StringComparison.Ordinal);
+        Assert.Equal(covered ? CheckExport.ExitRejected : CheckExport.ExitDeclined, Run("--check-export", bad).Exit);
+        Assert.Equal(CheckExport.ExitDeclined, Run("--check-export", commit).Exit);
+    }
+
     [Theory]
     [InlineData("4.36.0")]
     [InlineData("4.37.0")]

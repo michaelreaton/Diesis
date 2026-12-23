@@ -14,7 +14,7 @@ profiles use 3.1.0. The commands can be installed side by side.
 
 | Lean | Install | Check a file |
 |---|---|---|
-| 4.36.0 | `dotnet tool install --global Diesis` | `diesis --check-export proof.ndjson` |
+| 4.35.0, 4.36.0 | `dotnet tool install --global Diesis` | `diesis --check-export proof.ndjson` |
 | 4.37.0 | `dotnet tool install --global Diesis.Lean.4.37.0` | `diesis-4.37.0 --check-export proof.ndjson` |
 | 4.37.1 | `dotnet tool install --global Diesis.Lean.4.37.1` | `diesis-4.37.1 --check-export proof.ndjson` |
 | 4.38.0-rc1 | `dotnet tool install --global Diesis.Lean.4.38.0-rc1` | `diesis-4.38.0-rc1 --check-export proof.ndjson` |

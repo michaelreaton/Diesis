@@ -46,9 +46,25 @@ pins 4.36.0 for generated tests. Of its 278 exports, 251 report that version.
 The default build also recognizes the historical header combinations in
 [ExportReader](../src/Diesis.Load/ExportReader.cs) for 4.29.1 (16), 4.34.0-rc2
 (1), 4.34.1 (5) and 4.35.0 (5), including handcrafted inputs. These run with
-4.36 rules. This exception does not certify earlier Lean releases. Older workflows
+4.36 rules. This exception does not certify earlier Lean releases, except 4.35.0
+(see below). Older workflows
 using other metadata must regenerate with a pinned toolchain or retain their
 previous checker. Editing an input header cannot establish compatibility.
+
+## Lean 4.35.0
+
+The default build also checks exports of
+[Lean 4.35.0](https://github.com/leanprover/lean4/tree/eb6cafb7290e8bd5f2937522d8d804f58f02bafc).
+Its kernel has the rules of 4.36.0: from one release to the other the files of
+`src/kernel` that decide anything only [lost functions](https://github.com/leanprover/lean4/compare/v4.35.0...v4.36.0)
+that nothing called. All of `Init` (57,311 declarations) and `Std` (95,887) are accepted,
+as by Lean 4.35.0 itself, and both Lean kernels gave the same answers on more than 70 cases
+made for this comparison. The report names both versions, `lean 4.35.0, kernel 4.36.0`.
+
+Earlier releases have other rules. In 4.33.1 to 4.34.1 the kernel can also run compiled
+code (`Lean.reduceBool` and `Lean.reduceNat`), which Diesis does not. Up to
+4.33.0 the checks on inductive types and large numerals differ, and 4.32.0 refuses a
+type that the present rules accept. Diesis has no build for these.
 
 ## What differs and how to verify it
 

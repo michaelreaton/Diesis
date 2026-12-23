@@ -28,6 +28,13 @@ public static class LeanProfile
     public static bool Renovated => Version == "4.38.0-rc1";
     public static string ExportVersion => Renovated ? "3.2.0" : "3.1.0";
 
+    /// <summary>
+    /// Whether an earlier release has exactly these rules, so that this build checks its exports
+    /// too. From Lean 4.35.0 to 4.36.0 the kernel only lost functions that nothing called.
+    /// </summary>
+    internal static bool HasTheRulesOf(string? version, string? gitHash)
+        => Version == "4.36.0" && version == "4.35.0" && gitHash == "eb6cafb7290e8bd5f2937522d8d804f58f02bafc";
+
 #if LEAN_437_0 || LEAN_437_1 || LEAN_438_RC1
     public static bool PartialStructureEta => true;
     internal static bool EarlyProofIrrelevance => true;

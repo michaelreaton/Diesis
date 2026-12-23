@@ -5648,6 +5648,7 @@ public sealed class ExportReader
     {
         bool bundled = m.ExporterName == "lean4export" && m.ExporterVersion == LeanProfile.ExportVersion;
         if (m.LeanVersion == LeanProfile.Version) return bundled && m.LeanGitHash == LeanProfile.GitHash;
+        if (bundled && LeanProfile.HasTheRulesOf(m.LeanVersion, m.LeanGitHash)) return true;
 
         // The Arena converted hand-written inputs to format 3.2, keeping
         // the version of the exporter from which each example was derived.
