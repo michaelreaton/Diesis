@@ -177,7 +177,7 @@ exit code follows the Lean Kernel Arena's convention. Every other outcome has a 
 | 0 | Accepted: every declaration was checked. |
 | 1 | Rejected: the kernel found a declaration ill-typed, or the file is not a well-formed export (bad JSON, a record cut short). |
 | 2 | Declined: no verdict. A declaration ran into a limit the caller set or the stack (see below), or the file is not in a format this checker reads (unknown format version, no header), or it has more distinct terms than the term table holds (2^30 − 1). |
-| 3 | Refused: only with gate options or `--compare` (below). The kernel accepted every declaration and a target broke the policy or a theorem lost its meaning, or the manifest or old export given cannot be used. |
+| 3 | Refused: only with gate options, `--compare` or `--why` (below). The kernel accepted every declaration and a target broke the policy or is not in the file, or a theorem lost its meaning, or the manifest or old export given cannot be used. |
 | 64 | The command line was not understood. |
 | 66 | The input file could not be opened or read. |
 | 70 | Internal error: the checker itself failed. The declaration being checked and the exception are printed. A defect to report, never a verdict. |
@@ -294,6 +294,80 @@ compared. The old export is only read, not checked: it says what you expect, so 
 trust. Both files must come from the Lean version of the build. Comparing `Init` with itself took
 17 seconds, against 12 for the check alone. How it decides, and when it reports
 more change than there is, is in [docs/design.md](docs/design.md#12-comparing-two-exports).
+
+### Find out which proof to finish first
+
+Lean and the gate can tell you that a theorem rests on `sorryAx`. They do not say how it gets there, or
+which unfinished proof to work on. `--why` checks the export in full and then answers both, for `sorryAx`
+or any other axiom.
+
+```
+diesis --why sorryAx compiler.ndjson --target simplify_correct
+```
+
+For the small unfinished compiler in [tests/fixtures/why](tests/fixtures/why) it prints (exit 0):
+
+```
+Checking compiler.ndjson
+Kernel     accepted the export: 168 declarations checked, 1 axiom among them
+Subject    axiom sorryAx
+Resting    15 of 60 theorems rest on it, and 1 other declaration
+
+Where it enters: 5 declarations name sorryAx
+  frees  above
+      6      7  theorem run_append, in its proof
+      4      6  theorem size_pos, in its proof
+      1      3  definition simplify, in its value
+      0      2  theorem simplify_eval, in its proof; rests on it through simplify as well; its statement rests on it too
+      0      2  theorem size_two, in its proof; rests on it through size_pos as well
+  frees: theorems that no longer rest on sorryAx once this use of it is gone, all else as it is
+  above: theorems that rest on sorryAx through this declaration, whether or not in other ways too
+  Removing one use is enough for 11 of the 15 theorems; the other 4 need several removed
+
+What passes it on: 2 declarations that some other theorem rests on it only through
+  frees  above
+      5      6  theorem compile_run, freed with run_append
+      4      5  theorem compile_correct, freed with compile_run
+  frees: theorems that no longer rest on sorryAx once this declaration does not, by what it names
+         being freed or by another proof or value of its own that needs none of it
+
+Target     theorem simplify_correct rests on sorryAx. A shortest path:
+             theorem simplify_correct, which names in its statement and proof
+             definition simplify, which names in its value
+             axiom sorryAx
+           No one declaration is on every path.
+           Freed once these 3 uses are gone: run_append, simplify, simplify_eval
+
+VERDICT   accepted: every declaration was checked
+```
+
+`size_pos` is the first unfinished theorem in that file, and five theorems use it directly. One uses
+`run_append`. Finishing `run_append` still does more: 6 theorems no longer rest on `sorryAx`, against 4.
+Finishing `size_two` alone does nothing, because its proof also uses `size_pos`. Each of the three was
+also proved in Lean, and counting again gave the same numbers.
+
+The first list has the declarations that name the axiom themselves, which for `sorryAx` are the unfinished
+ones. Its first column adds up: finishing two of them frees at least both numbers. The second list
+has the declarations that only pass the axiom on. Those matter for an axiom that is there on purpose.
+`--why Quot.sound` on Lean's `Init` shows that 24,947 of the 25,053 theorems that rest on it do so
+only through `funext`, and `--why Classical.choice` that 10,523 of 22,020 do so only through
+`WellFounded.fixF`.
+
+| Option | Effect |
+|---|---|
+| `--target NAME` | Also show how this declaration comes to rest on the axiom: a shortest path, what is on every path, and which uses must go before it is free. Can be repeated |
+| `--list N` | Show this many entries of each list (20, or `all`). The counts are always complete, and the report says what it leaves out |
+| `--json PATH` | Also write the report as JSON |
+| `--jobs N` | Check the export on several threads |
+| `--memory-limit BYTES` | Stop, with no verdict, at this much process memory |
+
+Instead of an axiom you can name any constant, and the report is about what uses it. "Rests on" is what
+Lean's `#print axioms` means by it, and every theorem in the file counts, generated ones too. If a
+statement itself names something that rests on the axiom, no new proof can free it, and the report says so.
+Exit 0 means that the kernel accepted the export and the report was made, whatever it says. Use
+`--allow-axioms` to refuse an axiom. A target that is not in the file is refused (3). On Mathlib the report
+took about 6 seconds and 0.3 GB on top of the check. How it counts is in
+[docs/design.md](docs/design.md#13-why-a-theorem-rests-on-an-axiom).
 
 ## Measured results
 

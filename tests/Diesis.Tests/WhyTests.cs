@@ -54,7 +54,7 @@ public sealed class WhyTests : IDisposable
                   6      7  theorem run_append, in its proof
                   4      6  theorem size_pos, in its proof
                   1      3  definition simplify, in its value
-                  0      2  theorem simplify_eval, in its proof; rests on it through simplify as well
+                  0      2  theorem simplify_eval, in its proof; rests on it through simplify as well; its statement rests on it too
                   0      2  theorem size_two, in its proof; rests on it through size_pos as well
               frees: theorems that no longer rest on sorryAx once this use of it is gone, all else as it is
               above: theorems that rest on sorryAx through this declaration, whether or not in other ways too

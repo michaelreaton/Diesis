@@ -88,6 +88,22 @@ the kernel proves the old and new one equal and the theorems are kept. Exit 0
 means the new export was accepted and nothing was lost, and exit 3 means
 something was. The old export is read and not checked.
 
+## Find out which proof to finish first
+
+In an unfinished project many theorems rest on `sorryAx`. Ask which unfinished
+proof holds up the most of them.
+
+```sh
+diesis-4.37.1 --why sorryAx project.ndjson --target Project.main
+```
+
+Diesis checks the export and lists the declarations that use `sorry`, each with
+the number of theorems that become free of it once that one alone is finished.
+For each target it shows a shortest path to the axiom and everything that must
+be finished first. It works for any axiom: `--why Classical.choice` shows which
+lemmas make a library classical. Exit 0 means that the export was accepted and
+the report was made. It does not mean that nothing rests on the axiom.
+
 ## How fast is it?
 
 **Diesis 1.5.0 placed 2nd of 24** in the

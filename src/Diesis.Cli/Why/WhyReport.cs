@@ -144,11 +144,15 @@ internal sealed class WhyReport
 
     private static string EntryNote(WhyEntry e)
         => $", in its {PartsText(e.Kind, e.NamedIn)}"
-           + (e.AlsoCount > 0 ? $"; rests on it through {e.Also[0]}{(e.AlsoCount > 1 ? $" and {N(e.AlsoCount - 1)} more" : "")} as well" : "");
+           + (e.AlsoCount > 0 ? $"; rests on it through {e.Also[0]}{(e.AlsoCount > 1 ? $" and {N(e.AlsoCount - 1)} more" : "")} as well" : "")
+           + (e.NamedIn.Contains(InType) ? "" : TypeNote(e));
 
     private static string PassedOnNote(WhyEntry e)
-        => (e.FreedWith is null ? ", freed by no one declaration below it" : $", freed with {e.FreedWith}")
-           + (HasValue(e.Kind) && e.TypeRests ? $"; its {PartsText(e.Kind, [InType])} rests on it too" : "");
+        => (e.FreedWith is null ? ", freed by no one declaration below it" : $", freed with {e.FreedWith}") + TypeNote(e);
+
+    /// <summary>Said where a new proof or value alone would not do.</summary>
+    private static string TypeNote(WhyEntry e)
+        => HasValue(e.Kind) && e.TypeRests ? $"; its {PartsText(e.Kind, [InType])} rests on it too" : "";
 
     public void Print(TextWriter o)
     {
