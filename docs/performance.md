@@ -1,5 +1,60 @@
 # Speed, against Lean's own kernel
 
+## Checking again after an edit
+
+`diesis --changed` on Lean 4.38.0-rc1 exports, 23 December 2026, native build, eight workers on
+one socket. Instructions are for the whole process in user mode. Times are medians of three
+runs, and of four for the first run on Mathlib. On Mathlib the plain check and the edits took turns. The machine
+was loaded by other work, so the times differ by up to a half between runs, and the counts by 1%.
+
+Mathlib, 820,355 declarations, 6.7 GB:
+
+| Run | Affected | Instructions | Time | Peak memory |
+| --- | ---: | ---: | ---: | ---: |
+| `--check-export` | | 139.4 billion | 41.1 s | 6.7 GB |
+| First run | | 390.4 billion | 40.9 s | 7.1 GB |
+| Nothing changed | 0 | 72.3 billion | 2.3 s | 0.05 GB |
+| Another proof near the end | 0 | 76.7 billion | 3.8 s | 0.25 GB |
+| Another proof in the middle | 15 | 185.1 billion | 12.0 s | 3.0 GB |
+| A wrong proof there (rejected) | 15 | 181.3 billion | 13.8 s | 2.9 GB |
+| The same with `--check-export` (one run) | | 182.8 billion | 114.0 s | 10.6 GB |
+| `MeasureTheory.Measure.restrict` | 14,585 | 493.3 billion | 49.1 s | 10.5 GB |
+| `Set.image`: all is checked | 208,537 | 475.4 billion | 59.4 s | 9.8 GB |
+
+`Init`, 68,493 declarations, 0.4 GB, and the first 100,000 declarations of a Mathlib export:
+
+| Run | `Init` instructions | Time | 100,000: instructions | Time |
+| --- | ---: | ---: | ---: | ---: |
+| `--check-export` | 8.3 billion | 3.2 s | 16.2 billion | 6.6 s |
+| First run | 23.1 billion | 6.2 s | 44.7 billion | 7.9 s |
+| Nothing changed | 4.5 billion | 0.3 s | 8.5 billion | 0.3 s |
+| Another proof near the end | 5.0 billion | 0.8 s | 23.0 billion | 1.7 s |
+| Another proof in the middle | 11.0 billion | 1.0 s | 46.3 billion | 8.5 s |
+| A wrong proof there (rejected) | 10.7 billion | 1.1 s | 60.3 billion | 23.4 s |
+| The same with `--check-export` | 11.0 billion | 7.7 s | 23.7 billion | 17.6 s |
+| `List.map`: all is checked | 28.9 billion | 4.3 s | 56.1 billion | 10.4 s |
+
+The proof in the middle of the 100,000 has 314 others that rest on it, and with what they need that is
+more than half of all terms. So everything is checked there, for the wrong proof too, and both runs are slower than a plain check.
+
+**Where it goes.** The digests of the file are 72 billion instructions for Mathlib, on a processor
+without instructions for SHA-256. That is all an unchanged export costs. The rest of the
+instructions of an edit in the middle are nearly all spent on reading and comparing the half of the file behind it. The
+check itself took about 1 s there, and 0.1 s near the end. For `Measure.restrict` about half of the time is the comparison
+and the copying, and half is the check of 16,000 declarations over 128,000 that are taken over. A first run
+on Mathlib spends 7 to 11 s on the record after its check.
+
+**What it costs a plain check.** Nothing. On one worker the median counts of 1.7.0 and of this
+build are 7.327 and 7.324 billion on `Init` and 13.209 and 13.210 billion on the 100,000. On Mathlib with
+eight workers they are 139.07 and 138.91 billion.
+
+**Against a manifest.** `--manifest` leaves out unchanged declarations too, but computes the fingerprint of
+each. On `Init` that takes 75.6 billion instructions and 30 s when nothing changed.
+
+All 505 tests of the current Arena run give the expected outcome with the native build, the .NET build, and
+the .NET build with every round handed out from its start. The default test suite has 4,141 tests and the V5
+suite for Lean 4.38.0-rc1 has 5,557. All pass.
+
 ## Diesis 1.6.0
 
 Two rounds of changes on the source of 1.5.0. Counts are whole native runs over

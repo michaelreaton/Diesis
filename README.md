@@ -45,6 +45,13 @@ include process startup. Wall time measures how long each check took.
 | Init | 8,998,418,978 | 1.50 s | 1.77 s | 1.23 GiB |
 | Mathlib | 148,388,738,504 | 24.73 s | 22.04 s | 5.96 GiB |
 
+### Not yet released
+
+`diesis --changed EXPORT` checks an export again after an edit and leaves out what is still the same.
+On Mathlib, a changed proof near the end took 3.8 s instead of 41 s. A change that a
+large part of the library rests on gains nothing. See
+[Check again after an edit](#check-again-after-an-edit).
+
 ### Changes in 1.7.0
 
 `diesis --why AXIOM EXPORT` says how theorems come to rest on an axiom, and
@@ -318,6 +325,81 @@ compared. The old export is only read, not checked: it says what you expect, so 
 trust. Both files must come from the Lean version of the build. Comparing `Init` with itself took
 17 seconds, against 12 for the check alone. How it decides, and when it reports
 more change than there is, is in [docs/design.md](docs/design.md#12-comparing-two-exports).
+
+### Check again after an edit
+
+After an edit most of an export is what it was. `--changed` checks what is new or different, and everything that
+rests on it, and leaves out the rest:
+
+```
+diesis --changed project.ndjson
+```
+
+The first run checks everything, as `--check-export` does, and writes a record of it to
+`project.ndjson.checked`. Every later run of the same command compares the export with the record. For a
+small compiler on top of Lean's `Init`, in which one lemma got another proof, the second run printed:
+
+```
+Checking project.ndjson
+Record     project.ndjson.checked
+Unchanged     58,606  accepted by an earlier run of this build, as the record says
+Changed            1  new, or not as they were
+Affected           2  as they were, but resting on something that is not
+Removed            1  no longer in the export
+
+Changed:
+  theorem Demo.run_append
+
+Affected:
+  theorem Demo.compile_ok
+  theorem Demo.compile_double
+
+Removed:
+  theorem Demo.run.eq_1
+
+Kernel     checked 114 declarations, and took over 1,252 unchanged ones they rest on
+Record     written to project.ndjson.checked
+Time       2.8 s: 0.9 s to compare, 1.1 s to check, 0.8 s to write the record
+VERDICT   accepted: every declaration was checked, now or in the run that the record is from
+```
+
+It does not matter that Lean numbers every line anew, or in which order the declarations come. What counts is
+whether a declaration, and everything below it, says the same. An axiom that is new or changed is listed
+once more by itself. The exit codes are those of `--check-export`, and so is the verdict.
+A run that rejects the export leaves the record as it was.
+
+How long a run takes, with eight threads (23 December 2026, Lean 4.38.0-rc1, native build, medians of three on a
+busy machine). In each row but the first three, one declaration was edited:
+
+| Run | `Init`, 68,493 declarations | Mathlib, 820,355 declarations |
+|---|---:|---:|
+| `--check-export`, for comparison | 3.2 s | 41 s |
+| First run, which writes the record | 6.2 s | 41 s |
+| Nothing changed | 0.3 s | 2.3 s |
+| Another proof near the end | 0.8 s | 3.8 s |
+| Another proof in the middle | 1.0 s | 12 s |
+| A wrong proof in the middle (rejected) | 1.1 s, a full check 7.7 s | 14 s, a full check 114 s |
+| A definition that 14,585 others rest on | | **49 s** |
+| A definition that most of `Init`, or a quarter of Mathlib, rests on | **4.3 s** | **59 s** |
+
+The whole file is read in every run, because that is how a change is found. **It does not help** when a large
+part of the library rests on what changed. On Mathlib a run was slower than a full check when 1.8% of the declarations were affected,
+because checking those needs much of what is under them. The worst cases took about half as long again as a full check.
+The record takes disk space too: 75 MB for `Init` and 1.2 GB for Mathlib.
+
+| Option | Effect |
+|---|---|
+| `--record PATH` | Where the record is, if not next to the export |
+| `--list N` | Name this many declarations of each kind (20, or `all`). The counts are always complete |
+| `--json PATH` | Also write the report as JSON |
+| `--jobs N` | Use this many threads. Without it, all there are, up to 8 |
+
+**A record is only as trustworthy as the place it is kept in.** Whoever can write to it can make Diesis pass over
+a wrong proof, and nothing in the file would show it. Keep it where you keep your own work. Do not take one from
+someone else, and do not let a CI job reuse one that a pull request could have written. For that there is the
+[manifest](#gate-options), whose SHA-256 you give on the command line. Against accidents the record is protected. If it is damaged, cut short
+or from another build of Diesis or another Lean version, the run says so and checks everything.
+Why this cannot let a wrong proof through is in [docs/design.md](docs/design.md#14-checking-only-what-changed).
 
 ### Find out which proof to finish first
 

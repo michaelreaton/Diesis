@@ -89,6 +89,23 @@ the kernel proves the old and new one equal and the theorems are kept. Exit 0
 means the new export was accepted and nothing was lost, and exit 3 means
 something was. The old export is read and not checked.
 
+## Check again after an edit
+
+Most of an export is the same after an edit. This command checks what changed
+and everything that rests on it:
+
+```sh
+diesis-4.37.1 --changed project.ndjson
+```
+
+The first run checks everything and writes a record next to the export. Later
+runs use it, whatever numbers and order the lines have, and list what is new,
+different, affected or gone. The verdict and the exit code are those of a full
+check. Keep the record where only you can write to it: Diesis trusts it. In CI,
+or for a record from someone else, use a manifest with its SHA-256 instead. The
+gain is large when little rests on the change. When a large part of a library
+does, a run takes longer than a full check.
+
 ## Find out which proof to finish first
 
 In an unfinished project many theorems rest on `sorryAx`. Ask which unfinished
