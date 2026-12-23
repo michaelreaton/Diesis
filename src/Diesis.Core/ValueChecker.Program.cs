@@ -511,10 +511,6 @@ internal sealed partial class ValueChecker
         TelePlan plan = _telePlans[id];
         // Its root is an application, so the last operation gives the result.
         if (plan.MinRegs + plan.OpCount > EnvPlanWidth || plan.ResultSlot != plan.OpCount - 1) return EnvPlanRefused;
-        // Applying a bound variable can reduce. Its closure keeps that work
-        // for inference and other readers, so leave those terms to it.
-        foreach (ref readonly TeleOp op in _teleOps.AsSpan(plan.OpStart, plan.OpCount))
-            if (op.Kind is TeleOpKind.AppVal1 or TeleOpKind.AppVal2 or TeleOpKind.AppValN) return EnvPlanRefused;
         return id;
     }
 

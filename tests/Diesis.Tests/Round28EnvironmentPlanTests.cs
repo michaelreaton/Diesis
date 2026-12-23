@@ -143,6 +143,65 @@ public sealed class Round28EnvironmentPlanTests
         }
     }
 
+    // The function comes from the environment: one that reduces, one that throws its argument away,
+    // one that wants more arguments than it gets, and one that does not reduce. The same term runs
+    // as a plan with each of them, and one more variable in between shows that no slot is mixed up.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(5)]
+    public void A_plan_applies_a_function_from_the_environment(int arity)
+    {
+        var f = new Fixture();
+        NameId x = f.Names.FromParts("x");
+        ExprId head = f.V(1);
+        for (int i = 0; i < arity; i++) head = f.Arena.App(head, i % 2 == 0 ? f.V(0) : f.App(f.C("g"), f.V(2)));
+        ExprId root = f.App(f.C("P"), head, f.V(2));
+        ExprId Lams(int count, ExprId body)
+        {
+            for (int i = 0; i < count; i++) body = f.Arena.Lam(x, f.C("T"), body);
+            return body;
+        }
+        ExprId first = Lams(arity, f.App(f.C("q"), f.V((uint)arity - 1), f.V(0)));
+        ExprId away = Lams(arity, f.C("k"));
+        ExprId longer = Lams(arity + 1, f.App(f.C("q"), f.V((uint)arity), f.V(0)));
+        uint Value(ExprId e) => f.Eval(e, ValueStore.EmptyEnv, ValueStore.EmptySub);
+        int before = f.Checker.CompiledPlanCountForTesting;
+        for (int i = 0; i < 2 * Hot; i++)
+        {
+            uint a = f.Store.MkNatSmall((ulong)i), c = f.Store.MkNatSmall((ulong)i + 1_000), gc = f.Store.MkApp(f.Const("g"), [c]);
+            var args = new uint[arity];
+            for (int k = 0; k < arity; k++) args[k] = k % 2 == 0 ? a : gc;
+            (uint function, uint applied) = (i % 4) switch
+            {
+                0 => (Value(first), f.Store.MkApp(f.Const("q"), [args[0], args[^1]])),
+                1 => (Value(away), f.Const("k")),
+                2 => (f.Const("h"), f.Store.MkApp(f.Const("h"), args)),
+                _ => (Value(longer), 0u),
+            };
+            uint value = f.Eval(root, f.Push(c, function, a), ValueStore.EmptySub);
+            if (i % 4 == 3)
+            {
+                // What is left is a function of one more argument.
+                ValNode n = f.Store.Nodes[value];
+                Assert.Equal(2u, n.C);
+                uint rest = f.Store.SpinePool[(int)n.B];
+                Assert.Equal(ValKind.Lam, f.Store.Nodes[rest].Kind);
+                Assert.Equal(c, f.Store.SpinePool[(int)n.B + 1]);
+                uint end = f.Eval(f.App(f.V(1), f.V(0)), f.Push(rest, c), ValueStore.EmptySub);
+                Assert.Equal(f.Store.MkApp(f.Const("q"), [a, c]), end);
+            }
+            else Assert.Equal(f.Store.MkApp(f.Const("P"), [applied, c]), value);
+        }
+        Assert.True(f.Checker.CompiledPlanCountForTesting > before);
+        var plan = (Array)typeof(ValueChecker).GetField("_envPlans", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(f.Checker)!;
+        object slot = plan.GetValue((int)(root.Value & (uint)(plan.Length - 1)))!;
+        object Get(string name) => slot.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(slot)!;
+        Assert.Equal(root.Value, (uint)Get("Expr"));
+        Assert.True((int)Get("State") > 0, "the term does not run as a plan");
+    }
+
     [Fact]
     public void A_compiled_plan_respects_the_original_traversal_boundary()
     {

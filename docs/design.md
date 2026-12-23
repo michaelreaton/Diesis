@@ -1485,7 +1485,8 @@ compiled plan keeps its slot when another expression maps to it. The compiler
 reserves room for its operations first and publishes them only when it is
 done. A plan has at most 127 operations, because a slot is named by one byte:
 128 to 255 are the registers and 127 stands for no slot. A term with a variable that has no register is never given to a plan. It
-is read by its parts, which reports the missing variable.
+is read by its parts, which reports the missing variable. A plan also applies a
+function that is itself one of the bindings, with the same steps as elsewhere.
 
 Growing an append-only pool copies the live
 prefix and leaves the tail uninitialized. Each insertion writes its
