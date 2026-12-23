@@ -19,13 +19,12 @@ profiles use 3.1.0. The commands can be installed side by side.
 | 4.37.1 | `dotnet tool install --global Diesis.Lean.4.37.1` | `diesis-4.37.1 --check-export proof.ndjson` |
 | 4.38.0-rc1 | `dotnet tool install --global Diesis.Lean.4.38.0-rc1` | `diesis-4.38.0-rc1 --check-export proof.ndjson` |
 
-Version 1.6.0 is made for the Lean Kernel Arena, which counts the
-instructions of a native build. These tools run on the .NET runtime, and there
-it takes more time than 1.5.1: on our shared machine 8% more for full Mathlib
-and about 20% more for `Init`. Files of that size also need about 12% more
-memory. Stay on 1.5.1 if time matters most to you.
-Verdicts and options are those of 1.4.0, which added
-[`--compare`](#compare-two-versions-of-a-library). Each tool still requires its
+Version 1.7.0 adds [`--why`](#find-out-which-proof-to-finish-first), which shows which unfinished proof to
+finish first. The checker is the one of 1.6.0. With its workers on one
+processor socket it takes 7% less time than 1.5.1 on full Mathlib and 9% more on
+`Init`. Files the size of `Init` need about 12% more memory. On a server with two
+sockets, runs spread over both can take longer than with 1.5.1.
+Verdicts are those of 1.4.0. Each tool still requires its
 matching Lean profile.
 
 To upgrade an existing installation, replace `install` with `update` in

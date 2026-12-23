@@ -45,6 +45,13 @@ include process startup. Wall time measures how long each check took.
 | Init | 8,998,418,978 | 1.50 s | 1.77 s | 1.23 GiB |
 | Mathlib | 148,388,738,504 | 24.73 s | 22.04 s | 5.96 GiB |
 
+### Changes in 1.7.0
+
+`diesis --why AXIOM EXPORT` says how theorems come to rest on an axiom, and
+which unfinished proof frees the most of them. See
+[Find out which proof to finish first](#find-out-which-proof-to-finish-first).
+The checker itself is the one of 1.6.0.
+
 ### Changes in 1.6.0
 
 The native build takes 15.1% fewer instructions on full Mathlib than 1.5.0 in
@@ -55,11 +62,11 @@ application, reading compiled argument types and handling universe levels
 take fewer steps. The compiler of the native build also uses counts from a
 training run.
 
-The NuGet tools run on the .NET runtime, and there 1.6.0 takes more time than
-1.5.1: on our shared machine 8% more for Mathlib and about 20% more for `Init`
-and for the first 100,000 declarations of Mathlib. Files of that size also need
-about 12% more memory. The native build was not slower. If you use the NuGet
-tools and time matters most, stay on 1.5.1.
+The NuGet tools run on the .NET runtime. With its workers on one processor
+socket, 1.6.0 took 7% less time than 1.5.0 there on Mathlib, 2% less on its first
+100,000 declarations and 9% more on `Init`. Files of the size of the last two need
+8 to 12% more memory. On our server with two sockets, runs spread over both took
+8 to 22% longer. The notes of 1.6.0 gave only those figures.
 See the [release measurements](docs/performance.md#diesis-160).
 
 ### Changes in 1.5.0
@@ -399,8 +406,8 @@ checking their types. It reported zero failures and zero budget declines.
 The [experiment log](docs/experiment-log.md#round-23-on-the-arena) compares
 the 1.2.0 run with the estimate from the first 100,000 declarations.
 
-For 1.6.0, the default Release build passed 3,841 tests. The V5 build for
-Lean 4.38.0-rc1 passed 5,257 tests. Both runs used .NET SDK 11.0.100 on Linux.
+For 1.7.0, the default Release build passed 3,881 tests. The V5 build for
+Lean 4.38.0-rc1 passed 5,297 tests. Both runs used .NET SDK 11.0.100 on Linux.
 
 ### Historical results on Lean 4.36.0
 

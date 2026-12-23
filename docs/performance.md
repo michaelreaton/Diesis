@@ -23,7 +23,8 @@ start. The default test suite has 3,841 tests and the V5 suite for Lean
 4.38.0-rc1 has 5,257. All pass.
 
 **What it costs.** The .NET build, which the NuGet tools run, takes longer
-than 1.5.0. Medians with `--check-export` and eight workers, in alternation:
+than 1.5.0 when a run spreads over the two processor sockets of our server.
+Medians with `--check-export` and eight workers, in alternation:
 
 | Input | Runs | Time | CPU time | Peak memory |
 | --- | ---: | ---: | ---: | ---: |
@@ -31,12 +32,20 @@ than 1.5.0. Medians with `--check-export` and eight workers, in alternation:
 | `Init` | 5 | 7.2 to 8.7 s | 30.7 to 33.7 s | 1.38 to 1.55 GB |
 | First 100,000 declarations | 7 | 8.7 to 10.7 s | 41.9 to 51.2 s | 1.91 to 2.13 GB |
 
-An earlier series, before the last two changes to the mix, gave 13% more time
-for Mathlib and 26% for the first 100,000 declarations. The load of the machine
-varied, but every series showed a loss. The cause is not found: the processor
-needs about a fifth more cycles for the first 100,000 declarations, for nearly
-the same instructions and cache misses. The first round alone does not show it,
-and neither does the native build.
+With all threads of a run on one socket, which is what most computers
+have, that loss is gone except on `Init`:
+
+| Input | Workers | Runs | Time | Cycles | Peak memory |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mathlib | 8 | 4 | 39.5 to 36.8 s | -5.9% | 7.00 to 7.22 GB |
+| `Init` | 8 | 9 | 4.7 to 5.2 s | +2.5% | 1.39 to 1.55 GB |
+| First 100,000 declarations | 8 | 5 | 10.6 to 10.4 s | +6.6% | 1.96 to 2.11 GB |
+| First 100,000 declarations | 1 | 5 | 17.9 to 16.4 s | -11.4% | 0.80 to 0.82 GB |
+
+The machine was loaded by other work in both series. A setting that lets the .NET
+compiler keep more than 1,024 locals in registers, one collector heap, and no tiered
+compilation did not remove the loss on two sockets. The release of 1.6.0 gave only
+the first table and called the cause unknown.
 
 ### The second round
 
