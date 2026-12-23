@@ -1,8 +1,8 @@
 # Speed, against Lean's own kernel
 
-## Round 35, not yet released
+## Diesis 1.5.0
 
-Eight areas, each changed and measured alone against the source of 1.4.0
+Seven groups of changes, each measured alone against the source of 1.4.0
 without its last check for nested families, then combined. Counts are whole
 native runs over Lean 4.38.0-rc1 exports, in user mode. Runs of both builds
 alternate. The table gives medians, and the reduction of the means with two
