@@ -1277,7 +1277,7 @@ internal sealed partial class ValueChecker
 
     private const int ShapeBits = 19;
     private const uint ShapeVar = uint.MaxValue;
-    private const int ShapeDepth = 48;
+    private const int ShapeDepth = 96;
     // A relation has to fit in one word together with a bound variable.
     private const uint ShapeCaptures = 31;
     // Shared subterms of a DAG can be revisited when their memo slots are
@@ -1515,11 +1515,20 @@ internal sealed partial class ValueChecker
                 at = ref Unsafe.Subtract(ref at, 1);
                 hash = ShapeHash(hash, named);
             } while (!Unsafe.AreSame(ref at, ref row));
-            rep = InternShape(ref row, ref word, (uint)ExprKind.App, (uint)hash, expr);
+            rep = InternShape(ref row, ref word, (uint)ExprKind.App, (uint)hash, NameOf(expr));
         }
         // Recursion over children may have replaced the memo slot.
         NumberedSlot(expr) = new ShapeMemo { Expr = expr, Rep = rep, Support = support };
         return rep;
+    }
+
+    // The first of its copies that the loaded array names, or the term itself. A wide copy
+    // that meets it later gets the name under which the others already share their work.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint NameOf(uint expr)
+    {
+        ulong number = ShapeNumber(expr);
+        return (long)number >= 0 ? (uint)number & ShapeNumbers.Name : expr;
     }
 
     // A term that is not numbered represents itself, and its support is left open.
@@ -1534,6 +1543,10 @@ internal sealed partial class ValueChecker
     // The key of a part of the term in this row, and its support. A closed
     // part has no support. A bare variable has a key that names no term. Both
     // descriptions add the relation in the high half later.
+    //
+    // The word of ShapeNumbers is not asked here. It names only what reads no
+    // variable past the thirtieth, so a part and its copy further out would
+    // get names from two sources, and the terms above them would never meet.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ulong PlacePart(uint part, in Node c, ref ulong row, out ulong own)
     {
@@ -1542,22 +1555,16 @@ internal sealed partial class ValueChecker
             own = 1UL << (int)c.A;
             return ShapeVar;
         }
-        ulong number = ShapeNumber(part);
-        if ((long)number >= 0)
+        if (c.LooseBVars == 0)
         {
-            own = number >> 32;
-            return (uint)number & ShapeNumbers.Name;
+            own = 0;
+            return part;
         }
         ref readonly ShapeMemo m = ref NumberedSlot(part);
         if (m.Expr == part)
         {
             own = m.Support;
             return m.Rep;
-        }
-        if (c.LooseBVars == 0)
-        {
-            own = 0;
-            return part;
         }
         uint rep = c.Tag == ExprKind.App && Unsafe.Add(ref row, ShapeLast) == 0 && --_shapeBudget >= 0
             ? DescribeApp(part, in c, ref Unsafe.Add(ref row, ShapeLevel))
@@ -1577,12 +1584,6 @@ internal sealed partial class ValueChecker
         {
             own = 1UL << (int)c.A;
             return ShapeVar;
-        }
-        ulong number = ShapeNumber(part);
-        if ((long)number >= 0)
-        {
-            own = number >> 32;
-            return (uint)number & ShapeNumbers.Name;
         }
         ref readonly ShapeMemo m = ref NumberedSlot(part);
         if (m.Expr == part)
@@ -1645,7 +1646,7 @@ internal sealed partial class ValueChecker
                 word = ref Unsafe.Add(ref word, 1);
                 word = named;
                 hash = ShapeHash(hash, named);
-                rep = InternShape(ref row, ref word, (uint)syntax.Tag, (uint)hash, expr);
+                rep = InternShape(ref row, ref word, (uint)syntax.Tag, (uint)hash, NameOf(expr));
             }
         }
         Unsafe.Add(ref row, ShapeOwn) = support;

@@ -1430,12 +1430,18 @@ memo of representatives when the pool starts over, so terms of one shape keep
 one representative until then. The pool ends before the table can fill up.
 
 This needs exact variable sets. A term that reaches past index 63, or one
-with more than 31 captures, represents itself. So does a part past 48 levels
+with more than 31 captures, represents itself. So does a part past 96 levels
 or 1,024 visits. Such a term is shared less, never wrongly. Shapes speak only
 of loaded terms, so they survive a store reset and end when the loaded array
 is replaced or released. If the pool of descriptions starts over in the
 middle of a description, the tables are marked as used again, because that
 description goes on to fill them.
+
+The reader names the terms that read no variable past the thirtieth. Any other
+term is described when it is asked for. Its parts are then all described in the
+same way, also those that the reader has named, because a part and its copy
+further out would otherwise get names from two sources. The first member of a
+class enters under the name the reader gave it, if it has one.
 
 A function value whose term is a copy of its representative is built from the
 representative, over a frame that gives each of its variables the value the

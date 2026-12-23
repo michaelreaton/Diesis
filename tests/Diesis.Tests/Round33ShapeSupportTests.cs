@@ -182,6 +182,108 @@ public sealed class Round33ShapeSupportTests
         if (shift != 0) Assert.True(copies > 20, $"{copies} copies");
     }
 
+    // The number alone decides for a term that has one. A term of another kind and a bare variable
+    // stand for themselves, whatever their word says, and a copy stands for a term like it.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Every_kind_of_term_stands_for_itself_or_for_a_copy(bool numbered)
+    {
+        var t = new Terms();
+        int s = t.Name("S"), x = t.Name("x");
+        Terms.Term g = t.Const(t.Name("g"));
+        var made = new List<Terms.Term> { g };
+        foreach (int at in new[] { 0, 1, 4, 30, 31, 32, 70 })
+        {
+            Terms.Term v = t.Var(at), w = t.Var(at + 2);
+            made.AddRange([v, w, t.App(g, v), t.App(t.App(g, v), w), t.App(t.App(g, w), v), t.App(g, g), t.Proj(s, 1, v), t.Proj(s, 1, w),
+                t.Lam(x, v, w), t.Pi(x, v, w), t.Lam(x, g, t.Var(0)), t.Pi(x, g, t.App(g, w)), t.Lam(x, g, t.App(g, w))]);
+        }
+        ExportFile file = t.Load();
+        if (numbered)
+            typeof(ExprArena).GetField("_shapeNumbers", Hidden)!.SetValue(file.Exprs, ShapeNumbers.Number(file.Exprs.LoadedNodes));
+        ValueChecker checker = Checker(file);
+        var texts = new Dictionary<uint, string>();
+        foreach (Terms.Term one in made) texts[(uint)one.Id] = Terms.Reference(one);
+        int copies = 0;
+        // Twice, so that the second look finds what the first one noted.
+        for (int round = 0; round < 2; round++)
+            foreach (Terms.Term one in made)
+            {
+                var id = new ExprId((uint)one.Id);
+                uint shape = ((ExprId)Call(checker, "ShapeOf", id, file.Exprs[id])!).Value;
+                if (one.Kind is 'v' or 'c') Assert.Equal((uint)one.Id, shape);
+                else Assert.Equal(texts[(uint)one.Id], texts[shape]);
+                if (shape != (uint)one.Id) copies++;
+            }
+        Assert.True(copies > 40, $"{copies} copies");
+    }
+
+    // The words made in advance name nothing that reads a variable past the thirtieth. A term with such
+    // a variable is described on demand, and a part of it gets one name wherever its variables lie:
+    // the two terms are copies, and so are the parts, on both sides of that border.
+    [Theory]
+    [InlineData(28, false)]
+    [InlineData(28, true)]
+    [InlineData(29, false)]
+    [InlineData(29, true)]
+    [InlineData(31, false)]
+    [InlineData(31, true)]
+    public void A_part_has_one_name_on_both_sides_of_the_thirtieth_variable(int shift, bool farFirst)
+    {
+        var t = new Terms();
+        int s = t.Name("S"), x = t.Name("x");
+        Terms.Term g = t.Const(t.Name("g")), h = t.Const(t.Name("h"));
+        var pairs = new List<(Terms.Term Near, Terms.Term Far)>();
+        // Every kind of part, below an application and below a binder.
+        Terms.Term[] Wide(int at)
+        {
+            Terms.Term v = t.Var(at), w = t.Var(at + 1), end = t.Var(at + 30 + (at == 0 ? 1 : 0));
+            Terms.Term app = t.App(t.App(g, v), w), proj = t.Proj(s, 1, app), lam = t.Lam(x, app, t.App(h, t.Var(0))), pi = t.Pi(x, app, t.App(h, t.Var(at + 2)));
+            return [t.App(t.App(h, app), end), t.App(t.App(h, proj), end), t.App(t.App(h, lam), end), t.App(t.App(h, pi), end),
+                t.Lam(x, app, t.Var(at + 32 + (at == 0 ? 1 : 0))), t.App(t.App(h, t.App(h, t.App(h, pi))), end)];
+        }
+        Terms.Term[] near = Wide(0), far = Wide(shift);
+        for (int i = 0; i < near.Length; i++) { Assert.Equal(Terms.Reference(near[i]), Terms.Reference(far[i])); pairs.Add((near[i], far[i])); }
+        ExportFile file = t.Load();
+        typeof(ExprArena).GetField("_shapeNumbers", Hidden)!.SetValue(file.Exprs, ShapeNumbers.Number(file.Exprs.LoadedNodes));
+        ValueChecker checker = Checker(file);
+        uint Shape(Terms.Term one) { var id = new ExprId((uint)one.Id); return ((ExprId)Call(checker, "ShapeOf", id, file.Exprs[id])!).Value; }
+        foreach ((Terms.Term a, Terms.Term b) in pairs)
+        {
+            uint one = farFirst ? Shape(b) : Shape(a), other = farFirst ? Shape(a) : Shape(b);
+            Assert.Equal(one, other);
+        }
+    }
+
+    // Terms near the front have a name from the reader, a copy further out has none. Once a wide term
+    // has shown that the two are copies, the far one goes by the name the others already have.
+    [Theory]
+    [InlineData(31)]
+    [InlineData(40)]
+    [InlineData(61)]
+    public void A_far_copy_takes_the_name_its_near_copies_have(int far)
+    {
+        var t = new Terms();
+        int x = t.Name("x");
+        Terms.Term g = t.Const(t.Name("g")), h = t.Const(t.Name("h"));
+        Terms.Term App(int at) => t.App(t.App(g, t.Var(at)), t.Var(at + 1));
+        Terms.Term Lam(int at) => t.Lam(x, App(at), t.App(h, t.Var(1 + at)));
+        // The first copy gives the name. The second one stands in the wide term.
+        Terms.Term firstApp = App(5), firstLam = Lam(5), nearApp = App(2), nearLam = Lam(2), farApp = App(far), farLam = Lam(far);
+        Terms.Term wide = t.App(t.App(t.App(h, nearApp), nearLam), t.Var(35));
+        ExportFile file = t.Load();
+        typeof(ExprArena).GetField("_shapeNumbers", Hidden)!.SetValue(file.Exprs, ShapeNumbers.Number(file.Exprs.LoadedNodes));
+        ValueChecker checker = Checker(file);
+        uint Shape(Terms.Term one) { var id = new ExprId((uint)one.Id); return ((ExprId)Call(checker, "ShapeOf", id, file.Exprs[id])!).Value; }
+        Assert.Equal((uint)firstApp.Id, Shape(nearApp));
+        Assert.Equal((uint)firstLam.Id, Shape(nearLam));
+        Shape(wide);
+        Assert.Equal((uint)firstApp.Id, Shape(farApp));
+        Assert.Equal((uint)firstLam.Id, Shape(farLam));
+        Assert.Equal(1UL << far | 1UL << (far + 1), Entry(checker, farApp.Id)!.Value.Support);
+    }
+
     // One more variable than a relation can name, and an index past the masks.
     [Theory]
     [InlineData(31, 0)]
@@ -297,6 +399,7 @@ public sealed class Round33ShapeSupportTests
     // support of the whole term must still hold all of its variables.
     [Theory]
     [InlineData(70, 1)]
+    [InlineData(120, 1)]
     [InlineData(40, 60)]
     public void A_part_that_is_not_visited_still_counts(int depth, int width)
     {
