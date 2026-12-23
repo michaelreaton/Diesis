@@ -21,10 +21,16 @@ public sealed partial class LevelArena
     // or removed, so what is here stays right. Zero, which is no successor, means none is
     // known. A fork keeps its own, for the levels of its parent only.
     private int[] _successorOwn;
-    // Lazily allocated cache on a fork for parent level ids normalized by the fork.
-    private Dictionary<int, LevelId>? _forkParentNormalCache;
+    // On a fork, the normal forms it found for its parent's levels, stored as in _normalOwn.
+    private int[] _normalParent = [];
 
     private readonly LevelArena? _base;
+
+    // The nodes of the ids below _lowCount: all of them on an arena that is no fork, and on a
+    // fork those of its parent, which is frozen while the fork is in use. Nodes are never
+    // changed and growing copies them, so an array taken here stays right for these ids.
+    private LNode[] _low;
+    private int _lowCount;
 
     internal LevelArena(int maxLevels)
     {
@@ -38,6 +44,8 @@ public sealed partial class LevelArena
         _internSlots = new int[64];
         _nodes[0] = new LNode(LevelKind.Zero, LevelTraits.None, 0, 0, Zero, false);
         _nodeCount = 1;
+        _low = _nodes;
+        _lowCount = 1;
         InsertInternOwn(0, LevelKind.Zero, 0, 0);
     }
 
@@ -53,6 +61,8 @@ public sealed partial class LevelArena
             _normalOwn = new int[16];
             _successorOwn = [];
             _internSlots = new int[32];
+            _low = source._nodes;
+            _lowCount = _forkBase;
         }
         else
         {
@@ -63,6 +73,8 @@ public sealed partial class LevelArena
             Array.Copy(source._normalOwn, _normalOwn, _nodeCount);
             _successorOwn = new int[source._nodes.Length];
             _internSlots = (int[])source._internSlots.Clone();
+            _low = _nodes;
+            _lowCount = _nodeCount;
         }
     }
 
@@ -74,12 +86,15 @@ public sealed partial class LevelArena
         _useForkBit = true;
         _nodes = spent._nodes;
         _nodeCount = spent._nodeCount;
+        _low = source._nodes;
+        _lowCount = _forkBase;
         _internSlots = spent._internSlots;
         _normalOwn = spent._normalOwn;
         // Its levels keep their ids here, and the parent has made none of them since.
         _successorOwn = spent._successorOwn;
         spent._successorOwn = [];
-        _forkParentNormalCache = spent._forkParentNormalCache;
+        _normalParent = spent._normalParent;
+        spent._normalParent = [];
         spent._spent = true;
         _reusedFrom = spent;
     }
@@ -136,7 +151,9 @@ public sealed partial class LevelArena
         if (newLen <= _nodes.Length) newLen = _nodes.Length + 1;
         Array.Resize(ref _nodes, newLen);
         Array.Resize(ref _normalOwn, newLen);
-        if (_base is null) Array.Resize(ref _successorOwn, newLen);
+        if (_base is not null) return;
+        _low = _nodes;
+        Array.Resize(ref _successorOwn, newLen);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -170,23 +187,15 @@ public sealed partial class LevelArena
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ref readonly LNode NodeRef(int id)
     {
-        LevelArena? b = _base;
-        if (b is null) return ref _nodes[id];
-        if (_useForkBit)
-            return ref ((id & ForkBit) != 0 ? ref _nodes[id & ~ForkBit] : ref b._nodes[id]);
-        return ref (id < _forkBase ? ref b._nodes[id] : ref _nodes[id - _forkBase]);
+        if ((uint)id < (uint)_lowCount) return ref _low[id];
+        return ref _nodes[_useForkBit ? id & ~ForkBit : id - _forkBase];
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ref readonly LNode CheckedNodeRef(LevelId l)
     {
         int v = l.Value;
-        LevelArena? b = _base;
-        if (b is null)
-        {
-            if ((uint)v < (uint)_nodeCount) return ref _nodes[v];
-            ThrowOutOfRange(l);
-        }
+        if ((uint)v < (uint)_lowCount) return ref _low[v];
         return ref CheckedNodeRefFork(l);
     }
 
@@ -288,10 +297,10 @@ public sealed partial class LevelArena
     internal bool IsSuccOf(LevelId l, LevelId inner)
     {
         int v = l.Value;
-        if (_base is null && (uint)v < (uint)_nodeCount)
+        if ((uint)v < (uint)_lowCount)
         {
             ref readonly LNode n = ref System.Runtime.CompilerServices.Unsafe.Add(
-                ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_nodes), (nint)(uint)v);
+                ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_low), (nint)(uint)v);
             return n.Kind == LevelKind.Succ && n.A == inner.Value;
         }
         ref readonly LNode nf = ref CheckedNodeRef(l);
@@ -464,6 +473,7 @@ public sealed partial class LevelArena
         if (fresh == _nodes.Length) GrowNodes();
         _nodes[fresh] = new LNode(kind, flags, a, b, split, positive);
         _nodeCount = fresh + 1;
+        if (_base is null) _lowCount = fresh + 1;
 
         _internSlots[freeBucket] = fresh + 1;
         if ((long)_nodeCount * 2 >= _internSlots.Length && _internSlots.Length < Array.MaxLength)
@@ -476,18 +486,14 @@ public sealed partial class LevelArena
     private int Check(LevelId l)
     {
         int v = l.Value;
-        if (_base is null)
-        {
-            if ((uint)v < (uint)_nodeCount) return v;
-            ThrowOutOfRange(l);
-        }
-        return CheckFork(l);
+        return (uint)v < (uint)_lowCount ? v : CheckFork(l);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private int CheckFork(LevelId l)
     {
         int v = l.Value;
+        if (_base is null) ThrowOutOfRange(l);
         if (_useForkBit)
         {
             if ((v & ForkBit) != 0)
@@ -535,11 +541,13 @@ public sealed partial class LevelArena
         {
             int parentCached = parent._normalOwn[v];
             if (parentCached != 0) return new LevelId(unchecked(parentCached - 1));
-            if (_forkParentNormalCache is not null && _forkParentNormalCache.TryGetValue(v, out LevelId fc))
-                return fc;
+            int[] known = _normalParent;
+            if ((uint)v < (uint)known.Length && known[v] is var found && found != 0)
+                return new LevelId(unchecked(found - 1));
             LevelId result = NormalizeCore(l);
             RequireWritable();
-            (_forkParentNormalCache ??= new Dictionary<int, LevelId>())[v] = result;
+            if (_normalParent.Length < _forkBase) Array.Resize(ref _normalParent, _forkBase);
+            _normalParent[v] = unchecked(result.Value + 1);
             return result;
         }
     }

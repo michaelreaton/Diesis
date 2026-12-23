@@ -401,7 +401,7 @@ internal sealed class Gate
 
     private static string Article(string word) => word.Length > 0 && "aeiou".Contains(word[0], StringComparison.Ordinal) ? "an" : "a";
 
-    private static string VerdictText(int exit) => exit switch
+    internal static string VerdictText(int exit) => exit switch
     {
         CheckExport.ExitAccepted => "accepted",
         CheckExport.ExitRejected => "rejected",

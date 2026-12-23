@@ -107,6 +107,22 @@ public sealed partial class TypeChecker
     /// </summary>
     private byte _readableState = StateChecked;
 
+#if DIESIS_V5
+    // On a fork, the place from which on every built-in admitted so far is trusted, and
+    // whether it last looked from there. None is admitted while forks are in use. On the
+    // checker that admits, where one may be at any time, no place but the end of all.
+    private readonly int _builtinsBefore = int.MaxValue;
+    private bool _trustsAll;
+
+    // No fewer than the constants in StatePending. Each one made pending adds one, and only
+    // the step from pending to scheduled takes one away.
+    private int _pendingAtMost;
+
+    // What a fork's value checker is given to refuse unscheduled constants with. Nothing when
+    // there are none: the environment is frozen, so none is registered while the fork is used.
+    private readonly bool _nothingPending;
+#endif
+
     /// <summary>How many registered constants have not been checked yet.</summary>
     public int UncheckedCount { get; private set; }
 
@@ -166,6 +182,13 @@ public sealed partial class TypeChecker
     private void ViewAsOf(int order)
     {
         _visibleBelow = order;
+#if DIESIS_V5
+        // Most of a file lies after the last built-in, where a fork's view is that of the
+        // declaration before.
+        bool all = _isFork && order >= _builtinsBefore;
+        if (all && _trustsAll) return;
+        _trustsAll = all;
+#endif
         bool changed = false;
         for (int b = 0; b < BuiltinCount; b++)
         {
@@ -181,7 +204,7 @@ public sealed partial class TypeChecker
     internal uint BuiltinsMaskAsOf(int order)
     {
 #if DIESIS_V5
-        if (order == int.MaxValue) return _currentBuiltinsMask;
+        if (order >= _builtinsBefore) return _currentBuiltinsMask;
 #endif
         uint mask = 0;
         for (int b = 0; b < BuiltinCount; b++)
@@ -247,6 +270,9 @@ public sealed partial class TypeChecker
         if (_checkState is null || info.Order >= _checkState.Length)
             Array.Resize(ref _checkState, Math.Max(checked((info.Order + 1) * 2), 1024));
         _checkState[info.Order] = StatePending;
+#if DIESIS_V5
+        _pendingAtMost++;
+#endif
         _registered.Add(info);
         UncheckedCount++;
         return info;
@@ -262,6 +288,8 @@ public sealed partial class TypeChecker
     /// <summary>For each term of the file, by id, whether <see cref="ScheduleCone"/> has
     /// been over it since the last withdrawal from the environment.</summary>
     private ulong[]? _coneWalked;
+
+    private uint[] _coneWaiting = new uint[256];
 
     /// <summary>
     /// The registered declarations that a check of the given terms can read and that have not
@@ -299,64 +327,81 @@ public sealed partial class TypeChecker
         ulong[] walked = _coneWalked!;
         long walkedLimit = (long)walked.Length * 64;
         HashSet<uint>? walkedAbove = null;
-        if (_referenceStack.EnsureCapacity(0) > LevelSubstMemoRetainedSlots) _referenceStack = new Stack<ExprId>();
-        Stack<ExprId> stack = _referenceStack;
-        stack.Clear();
-        foreach (ExprId root in roots) stack.Push(root);
+        // The terms still to be walked, from the first.
+        uint[] waiting = _coneWaiting;
+        if (waiting.Length < roots.Length) waiting = new uint[2 * roots.Length];
+        int count = 0;
+        foreach (ExprId root in roots) waiting[count++] = root.Value;
 
-        void Consider(NameId name)
+        while (count > 0)
         {
-            ConstantInfo? c = name.IsAnonymous ? null : _env.Find(name);
-            if (c is null || c.Order >= _checkState.Length || _checkState[c.Order] != StatePending) return;
-            _checkState[c.Order] = StateScheduled;
-            found.Add(c);
-            stack.Push(c.Type);
-            if (c.Value is { } value) stack.Push(value);
+            uint id = waiting[--count];
+            // One part of a term is walked at once and the others wait.
+            while (true)
+            {
+                if (id < walkedLimit)
+                {
+                    ref ulong word = ref walked[id >> 6];
+                    ulong bit = 1UL << (int)(id & 63);
+                    if ((word & bit) != 0) break;
+                    word |= bit;
+                }
+                else if (!(walkedAbove ??= []).Add(id))
+                {
+                    break;
+                }
+
+                // No term adds more than two.
+                if (count + 2 > waiting.Length) Array.Resize(ref waiting, 2 * waiting.Length);
+                ref readonly Node node = ref _a[new ExprId(id)];
+                if (node.Tag is ExprKind.App or ExprKind.Lam or ExprKind.ForallE)
+                {
+                    id = node.A;
+                    waiting[count++] = node.B;
+                }
+                else if (node.Tag == ExprKind.LetE)
+                {
+                    id = node.A;
+                    waiting[count++] = node.B;
+                    waiting[count++] = node.C;
+                }
+                else if (node.Tag is ExprKind.Const or ExprKind.Proj)
+                {
+                    if (Pending(new NameId((int)node.A)) is { } named)
+                    {
+                        found.Add(named);
+                        waiting[count++] = named.Type.Value;
+                        if (named.Value is { } value) waiting[count++] = value.Value;
+                    }
+                    if (node.Tag == ExprKind.Const) break;
+                    id = node.C;
+                }
+                else
+                {
+                    break;
+                }
+            }
         }
 
-        while (stack.Count > 0)
-        {
-            ExprId e = stack.Pop();
-            uint id = e.Value;
-            if (id < walkedLimit)
-            {
-                ulong bit = 1UL << (int)(id & 63);
-                if ((walked[id >> 6] & bit) != 0) continue;
-                walked[id >> 6] |= bit;
-            }
-            else if (!(walkedAbove ??= []).Add(id))
-            {
-                continue;
-            }
-
-            switch (_a.Kind(e))
-            {
-                case ExprKind.Const:
-                    Consider(_a.ConstName(e));
-                    break;
-                case ExprKind.App:
-                    stack.Push(_a.AppFn(e));
-                    stack.Push(_a.AppArg(e));
-                    break;
-                case ExprKind.Lam:
-                case ExprKind.ForallE:
-                    stack.Push(_a.BindingDomain(e));
-                    stack.Push(_a.BindingBody(e));
-                    break;
-                case ExprKind.LetE:
-                    stack.Push(_a.LetType(e));
-                    stack.Push(_a.LetValue(e));
-                    stack.Push(_a.LetBody(e));
-                    break;
-                case ExprKind.Proj:
-                    Consider(_a.ProjStruct(e));
-                    stack.Push(_a.ProjExpr(e));
-                    break;
-            }
-        }
-
+        // One large declaration does not keep its storage for the rest of the run.
+        _coneWaiting = waiting.Length <= LevelSubstMemoRetainedSlots ? waiting : new uint[256];
         found.Sort(static (x, y) => x.Order.CompareTo(y.Order));
+#if DIESIS_V5
+        if (found.Count != 0) _sharedChecks?.Prepare(_a, _env, found);
+#endif
         return found;
+    }
+
+    // Marks as scheduled the declaration of that name, if it is waiting for its check.
+    private ConstantInfo? Pending(NameId name)
+    {
+        ConstantInfo? c = name.IsAnonymous ? null : _env.Find(name);
+        if (c is null || c.Order >= _checkState!.Length || _checkState[c.Order] != StatePending) return null;
+        _checkState[c.Order] = StateScheduled;
+#if DIESIS_V5
+        _pendingAtMost--;
+#endif
+        return c;
     }
 
     /// <summary>
@@ -380,10 +425,16 @@ public sealed partial class TypeChecker
             ConstantInfo c = _registered[i];
             if (_checkState![c.Order] != StatePending) continue;
             _checkState[c.Order] = StateScheduled;
+#if DIESIS_V5
+            _pendingAtMost--;
+#endif
             found.Add(c);
         }
 
         _registeredScheduledUpTo = _registered.Count;
+#if DIESIS_V5
+        if (found.Count != 0) _sharedChecks?.Prepare(_a, _env, found);
+#endif
         if (releaseCheckers && found.Count > 0) ReleaseIdleCheckers();
         return found;
     }
@@ -511,8 +562,11 @@ public sealed partial class TypeChecker
             if (_runIdle) EndRun();
 #if DIESIS_V5
             int place = -1;
-            if (info.Value is { } stated
-                && FindCheckedTerms(info.Kind, info.LevelParams, info.Type, stated, info.Order, out place) is not null)
+            long seen = 0;
+            SharedChecks? shared = _sharedChecks;
+            if (info.Value is { } stated && (shared is null
+                ? FindCheckedTerms(info.Kind, info.LevelParams, info.Type, stated, info.Order, out place) is not null
+                : MayAnswerRepeats && shared.Find(_env, info, stated, _checkState!, _readableState, out place, out seen)))
             {
                 RepeatedDeclarations++;
                 _valueTraverseSteps = 0;
@@ -539,7 +593,11 @@ public sealed partial class TypeChecker
                     order: info.Order,
                     visibleBelow: info.Order,
                     builtinsMask: BuiltinsMaskAsOf(info.Order),
+#if DIESIS_V5
+                    checkState: _nothingPending ? null : _checkState,
+#else
                     checkState: _checkState,
+#endif
                     readableState: _readableState,
                     cancellation: _cancellation,
                     resourceBudget: _resourceBudget,
@@ -552,6 +610,7 @@ public sealed partial class TypeChecker
             catch
             {
                 ForgetCheckedTerms();
+                shared?.Fail();
                 throw;
             }
 #endif
@@ -569,7 +628,11 @@ public sealed partial class TypeChecker
                 DeclarationsContinuingARun += vc.DeclarationsContinuingARun - prevCont;
             }
 #if DIESIS_V5
-            if (place >= 0) EnterCheckedTerms(place, info.Name, info.LevelParams, info.Type, info.Value.GetValueOrDefault());
+            if (place >= 0)
+            {
+                if (shared is null) EnterCheckedTerms(place, info.Name, info.LevelParams, info.Type, info.Value.GetValueOrDefault());
+                else shared.Enter(place, seen, info, info.LevelParams);
+            }
 #endif
             RecordAcceptedWork(info.Name);
             return;
@@ -922,6 +985,11 @@ public sealed partial class TypeChecker
 #if DIESIS_V5
         _reservedMaxRaw = parent._reservedMaxRaw;
         _currentBuiltinsMask = parent._currentBuiltinsMask;
+        _sharedChecks = parent._sharedChecks;
+        _nothingPending = parent._pendingAtMost == 0;
+        _builtinsBefore = 0;
+        foreach (int at in parent._validatedAt)
+            if (at != int.MaxValue) _builtinsBefore = Math.Max(_builtinsBefore, at);
 #endif
 
         // Which built-ins are trusted is the fork's own, set for each declaration it checks

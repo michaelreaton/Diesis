@@ -548,6 +548,8 @@ internal sealed partial class ValueChecker
         // Every variable a plan reads needs a register.
         uint registers = _a[rootExpr].LooseBVars;
         if (registers > TeleTempBase) return -1;
+        CodeStore<TeleOp>? shared = SharedCodeFor(rootExpr)?.Plans;
+        if (shared is not null && shared.TryFind(rootExpr.Value, out ReadOnlySpan<TeleOp> known)) return AdoptPlan(known);
         // The compiler goes at most PlanDepth levels down, in small frames.
         EnsureStack();
         if (_teleOps.Length - _teleOpCount < MaxTelePlanTemps)
@@ -572,17 +574,11 @@ internal sealed partial class ValueChecker
         if (c.Failed || c.TempCount == 0)
         {
             _teleArgOpCount = savedArgs;
+            shared?.Refuse(rootExpr.Value);
             return -1;
         }
-        if (_telePlanCount + 1 == _telePlans.Length)
-            RetireThen(ref _telePlans, _telePlans.Length * 2);
-        int planId = ++_telePlanCount;
-        _telePlans[planId] = new TelePlan(
-            _teleOpCount,
-            (ushort)c.TempCount,
-            (byte)registers,
-            resSlot);
-        _teleOpCount += c.TempCount;
+        int planId = AddPlan(c.TempCount, (byte)registers, resSlot);
+        if (shared is not null) SharePlan(shared, rootExpr.Value, planId, savedArgs);
         return planId;
     }
 
@@ -2366,14 +2362,18 @@ internal sealed partial class ValueChecker
 
     private int TryCompilePatTree(ExprId root)
     {
+        CodeStore<TelePatNode>? shared = SharedCodeFor(root)?.Patterns;
+        if (shared is not null && shared.TryFind(root.Value, out ReadOnlySpan<TelePatNode> known)) return AdoptPattern(known);
         int savedCount = _telePatCount;
         int rootIdx = AllocPatSlots(1);
         int budget = MaxTelePatNodes;
         if (!CompilePatInto(rootIdx, root, shift: 0, ref budget))
         {
             _telePatCount = savedCount;
+            shared?.Refuse(root.Value);
             return -1;
         }
+        if (shared is not null) SharePattern(shared, root.Value, rootIdx);
         return rootIdx;
     }
 
@@ -4025,9 +4025,23 @@ internal sealed partial class ValueChecker
         LargePages.Discard(_telePlans);
         LargePages.Discard(_teleOps);
         LargePages.Discard(_teleArgOps);
+        _sharedCode = null;
         LargePages.Discard(_shapeMemo);
         LargePages.Discard(_shapeTable);
         LargePages.Discard(_shapeWords);
+        LargePages.Discard(_facts);
+        LargePages.Discard(_programs);
+        LargePages.Discard(_envPlans);
+        LargePages.Discard(_planMemo);
+        LargePages.Discard(_checkedLists);
+        LargePages.Discard(_calls);
+        LargePages.Discard(_projections);
+        LargePages.Discard(_checkOnly);
+        LargePages.Discard(_lamPiSlots);
+        LargePages.Discard(_wide1Slots);
+        LargePages.Discard(_notProofSlots);
+        LargePages.Discard(_proofArgMaskSlots);
+        LargePages.Discard(_prefix);
     }
 #endif
 
@@ -4060,6 +4074,15 @@ internal sealed partial class ValueChecker
             // the lowest cut still names the term it named when compiled, and
             // each code refers only to its root and to terms made before it.
             PruneCode((uint)_a.LiveBelow(_codeEpoch));
+            _codeEpoch = _a.Epoch;
+            return;
+        }
+        // A worker has a new fork each round. No code is entered for a term of the fork's own,
+        // so what it compiled in an earlier round stands for every term the forks share.
+        if (_codeArena is { } earlier && _a.SharedWithEarlierFork(earlier) is var shared and > 0)
+        {
+            if (_codeTop > (uint)shared) PruneCode((uint)shared);
+            _codeArena = _a;
             _codeEpoch = _a.Epoch;
             return;
         }

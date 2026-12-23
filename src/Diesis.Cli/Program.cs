@@ -30,6 +30,9 @@ public static class Program
     {
         ArgumentNullException.ThrowIfNull(args);
 
+        if (args.Length >= 1 && args[0] == "--compare")
+            return Compare.CompareCommand.Run(args.AsSpan(1), RunGuarded);
+
         // How many threads check: `--jobs N` after the file, or DIESIS_JOBS; one unless asked.
         // The option is taken out here, so that what remains is read as it always was.
         int jobs = 1;
@@ -103,6 +106,7 @@ public static class Program
 
         Console.Error.WriteLine("usage: diesis --check-export <export.ndjson> [--jobs N|auto]");
         Console.Error.WriteLine(GateOptions.Usage);
+        Console.Error.WriteLine(Compare.CompareOptions.Usage);
         Console.Error.WriteLine("       diesis --show <export.ndjson> <Name>...");
         return CheckExport.ExitUsage;
     }

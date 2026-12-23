@@ -222,6 +222,9 @@ public sealed partial class TypeChecker
             RequireNatSize(bytes - 1);
         }
 
+        // Most large products have a power of two as one factor.
+        if (y.IsPowerOfTwo) return x << checked((int)(y.GetBitLength() - 1));
+        if (x.IsPowerOfTwo) return y << checked((int)(x.GetBitLength() - 1));
         return x * y;
     }
 
@@ -250,6 +253,13 @@ public sealed partial class TypeChecker
                 $"Nat.pow with a base of {size:N0} bytes and exponent {k:N0} would exceed the " +
                 $"largest numeral the kernel computes ({MaxNatBytes:N0} bytes).");
 
+        // Squaring its way up to a power of two takes most of the time this
+        // kernel spends on large numerals. The result is a single bit.
+        if (x.IsPowerOfTwo)
+        {
+            long shift = (x.GetBitLength() - 1) * k;
+            if (shift <= int.MaxValue) return BigInteger.One << (int)shift;
+        }
         return BigInteger.Pow(x, checked((int)k));
     }
 

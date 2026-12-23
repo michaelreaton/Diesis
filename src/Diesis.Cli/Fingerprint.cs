@@ -171,13 +171,14 @@ public sealed class Fingerprinter
     private int _length;
     private readonly Stack<ExprId> _stack = new();
 
-    public Fingerprinter(ExportFile file)
+    /// <param name="sparse">Set to hash a few declarations of a large file without tables the size of the file.</param>
+    public Fingerprinter(ExportFile file, bool sparse = false)
     {
         ArgumentNullException.ThrowIfNull(file);
         _a = file.Exprs;
         _lv = file.Levels;
         _names = file.Names;
-        _limit = (uint)_a.Count;
+        _limit = sparse ? 0 : (uint)_a.Count;
         _exprHash = new Fingerprint[_limit];
         _exprCone = new Cone[_limit];
         _nat = _names.FromParts("Nat");

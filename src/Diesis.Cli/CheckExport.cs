@@ -78,6 +78,12 @@ public static class CheckExport
     /// </summary>
     internal static int? TermTableSlotsForTesting { get; set; }
 
+    /// <summary>
+    /// Called with the file and the checker that accepted it, at the end of a check that accepted
+    /// every declaration. Set by <c>--compare</c> alone. It cannot change the verdict.
+    /// </summary>
+    internal static Action<ExportFile, TypeChecker, IResourceBudget?>? WhenAccepted { get; set; }
+
     /// <summary>How many checks in this process have started threads for their rounds.</summary>
     internal static int RoundThreadsStarted { get; private set; }
 
@@ -930,11 +936,12 @@ public static class CheckExport
         public RoundThreads? Threads;
     }
 
-    // Reserve a contiguous range from the current remainder. Take a quarter of a
-    // worker's share, tapering to single declarations at the tail. A stale estimate
+    // Reserve a contiguous range from the current remainder. Take one of the given
+    // number of pieces of a worker's share, tapering to single declarations at the
+    // tail. A stale estimate
     // must be retried: adding it after another claim could overshoot even Int32.MaxValue.
     internal static bool TryClaimRange(
-        ref int next, int count, int jobs, int maxChunk, out int start, out int end)
+        ref int next, int count, int jobs, int maxChunk, out int start, out int end, int pieces = 4)
     {
         do
         {
@@ -945,7 +952,7 @@ public static class CheckExport
                 end = start;
                 return false;
             }
-            int take = Math.Clamp(remaining / jobs / 4, 1, maxChunk);
+            int take = Math.Clamp(remaining / jobs / pieces, 1, maxChunk);
             end = start + take;
         }
         while (System.Threading.Interlocked.CompareExchange(ref next, end, start) != start);
@@ -971,6 +978,7 @@ public static class CheckExport
         Env env,
         TypeChecker tc,
         List<ConstantInfo> round,
+        bool last,
         int[] declarationOfOrder,
         RoundThreads threads,
         int jobs,
@@ -983,7 +991,9 @@ public static class CheckExport
         var cancellation = new CheckCancellation();
         var forks = new TypeChecker?[jobs];
         var arenas = new ExprArena?[jobs];
-        int next = 0;
+        // The value kernel keeps what it finds over a long run of declarations.
+        var pieces = new RoundPieces(round.Count, jobs, maxChunk, tc.UseValueChecker, halve: last && tc.UseValueChecker);
+        int passed = 0;
         int failures = 0;
 
         try
@@ -1002,6 +1012,7 @@ public static class CheckExport
             threads.Run(worker =>
             {
                 TypeChecker? fork = null;
+                int mine = 0;
                 try
                 {
                     // The thread's forks of the round before are finished with, and give the
@@ -1016,27 +1027,24 @@ public static class CheckExport
                     arenas[worker] = arena;
                     forks[worker] = fork;
 
-                    while (!cancellation.Requested
-                        && TryClaimRange(ref next, round.Count, jobs, maxChunk, out int start, out int end))
+                    while (!cancellation.Requested && pieces.TryTake(worker, out int i))
                     {
-                        for (int i = start; i < end && !cancellation.Requested; i++)
-                        {
-                            ConstantInfo info = round[i];
-                            long startMs = sw.ElapsedMilliseconds;
-                            fork.CheckRegistered(info);
-                            long ms = sw.ElapsedMilliseconds - startMs;
-                            progress.Count(sw, jobs);
+                        ConstantInfo info = round[i];
+                        long startMs = sw.ElapsedMilliseconds;
+                        fork.CheckRegistered(info);
+                        long ms = sw.ElapsedMilliseconds - startMs;
+                        mine++;
+                        progress.Count(sw, jobs);
 
-                            if (ms < slowMs) continue;
-                            lock (progress.Reporting)
-                            {
-                                slowDeclarations.Report(
-                                    ms,
-                                    fork.TraverseStepsThisDeclaration,
-                                    file.Names.Format(info.Name),
-                                    declarationOfOrder[info.Order] + 1,
-                                    file.Declarations.Count);
-                            }
+                        if (ms < slowMs) continue;
+                        lock (progress.Reporting)
+                        {
+                            slowDeclarations.Report(
+                                ms,
+                                fork.TraverseStepsThisDeclaration,
+                                file.Names.Format(info.Name),
+                                declarationOfOrder[info.Order] + 1,
+                                file.Declarations.Count);
                         }
                     }
                 }
@@ -1050,6 +1058,7 @@ public static class CheckExport
                 }
                 finally
                 {
+                    System.Threading.Interlocked.Add(ref passed, mine);
                     fork?.FinishFork();
                 }
             });
@@ -1060,7 +1069,9 @@ public static class CheckExport
             file.Exprs.Thaw();
         }
 
-        if (failures != 0 || cancellation.Requested || next < round.Count)
+        // Every declaration is handed out once, so as many checks passed as there are
+        // declarations exactly when each one's did.
+        if (failures != 0 || cancellation.Requested || passed != round.Count)
             return false;
 
         for (int w = 0; w < jobs; w++)
@@ -1259,6 +1270,9 @@ public static class CheckExport
             Console.WriteLine($"  polymorphic instance cache threshold set to {polyCacheValue:N0} (DIESIS_POLY_CACHE)");
         }
 
+#if DIESIS_V5
+        if (jobs > 1 && useValueChecker) tc.ShareFinishedChecks();
+#endif
         int forkChunk = useValueChecker ? int.MaxValue : TermKernelForkChunk;
         if (jobs > 1)
         {
@@ -1500,7 +1514,7 @@ public static class CheckExport
                 RoundThreadsStarted++;
             }
             if (!CheckRoundOnThreads(
-                    file, env, tc, round, declarationOfOrder, roundThreads.Threads, jobs, forkChunk,
+                    file, env, tc, round, last, declarationOfOrder, roundThreads.Threads, jobs, forkChunk,
                     slowMs, slowDeclarations, sw, rounds))
                 throw new InvalidOperationException("A round of checks on several threads did not pass.");
             rounds.OnThreadsMs += sw.ElapsedMilliseconds - roundStartMs;
@@ -2329,6 +2343,7 @@ public static class CheckExport
         if (gate is not null)
             return gate.Conclude(exitCode, verdictLine, checkedOk, assumed, failed, budget + (failed - rejected), unprocessed);
         Console.WriteLine(verdictLine);
+        if (exitCode == ExitAccepted) WhenAccepted?.Invoke(file, tc, resourceBudget);
         return exitCode;
     }
 

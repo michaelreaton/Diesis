@@ -91,15 +91,18 @@ internal static class LargePages
     /// into it included. Where the advice is refused the array waits for a collection.
     /// </remarks>
     internal static void Discard<T>(T[] array) where T : unmanaged
-        => DiscardRange(array, 0, array.Length);
+        => DiscardRange(array, 0, array.Length, MinDeadBytes);
 
     /// <summary>As <see cref="Discard{T}"/>, for the whole pages inside a range of elements.</summary>
     internal static void DiscardRange<T>(T[] array, int start, int length) where T : unmanaged
+        => DiscardRange(array, start, length, MinDiscardBytes);
+
+    private static void DiscardRange<T>(T[] array, int start, int length, int minBytes) where T : unmanaged
     {
         ArgumentOutOfRangeException.ThrowIfNegative(start);
         ArgumentOutOfRangeException.ThrowIfNegative(length);
         ArgumentOutOfRangeException.ThrowIfGreaterThan((long)start + length, array.Length, nameof(length));
-        if (!OperatingSystem.IsLinux() || (long)length * Unsafe.SizeOf<T>() < MinDiscardBytes) return;
+        if (!OperatingSystem.IsLinux() || (long)length * Unsafe.SizeOf<T>() < minBytes) return;
 
         using var pin = new PinnedGCHandle<T[]>(array);
         long page = Environment.SystemPageSize;
@@ -142,6 +145,10 @@ internal static class LargePages
 
     // Below this the call costs more than the memory is worth.
     internal const int MinDiscardBytes = 4 * 1024 * 1024;
+
+    // An array nothing uses any more is in the large object heap from here on. Its pages would
+    // otherwise stay until a full collection, and a run has only a few of those.
+    internal const int MinDeadBytes = 128 * 1024;
     private const int MoveBytes = 32 * 1024 * 1024;
 }
 
@@ -162,7 +169,7 @@ internal sealed class RetiredArrays
 
     internal void Add<T>(T[] array) where T : unmanaged
     {
-        if ((long)array.Length * Unsafe.SizeOf<T>() >= LargePages.MinDiscardBytes)
+        if ((long)array.Length * Unsafe.SizeOf<T>() >= LargePages.MinDeadBytes)
             _arrays.Add(new Retired<T>(array));
     }
 
