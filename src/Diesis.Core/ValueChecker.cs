@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Numerics;
 
 namespace Diesis;
 
@@ -177,12 +179,30 @@ internal sealed partial class ValueChecker
         if (!_lastWasDirect && _scratchDepth == 0 && depth < OrdinalDepth)
         {
             int index = _binderBase + (int)depth;
-            if (index >= _binderDomains.Length)
+            if (index + Vector256<uint>.Count > _binderDomains.Length)
                 LargePages.Resize(ref _binderDomains, checked(_binderDomains.Length * 2));
             _binderDomains[index] = domain;
-            depth = depth == 0 ? 0u : (uint)_binderDomains.AsSpan(_binderBase, (int)depth).Count(domain);
+            depth = depth == 0 ? 0u : CountOpen(domain, (int)depth);
         }
         return _store.GetOrCreateCanonicalLocal(depth, domain);
+    }
+
+    // How many of the open binders have this domain. OpenLocal keeps the array a whole vector
+    // longer than they are, and the mask drops what lies behind the last one.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint CountOpen(uint domain, int depth)
+    {
+        ReadOnlySpan<uint> open = _binderDomains.AsSpan(_binderBase);
+        if (!Vector256.IsHardwareAccelerated) return (uint)open[..depth].Count(domain);
+        Vector256<uint> wanted = Vector256.Create(domain);
+        int found = 0;
+        for (; depth > Vector256<uint>.Count; depth -= Vector256<uint>.Count)
+        {
+            found += BitOperations.PopCount(Vector256.Equals(Vector256.Create(open), wanted).ExtractMostSignificantBits());
+            open = open[Vector256<uint>.Count..];
+        }
+        uint last = Vector256.Equals(Vector256.Create(open), wanted).ExtractMostSignificantBits();
+        return (uint)(found + BitOperations.PopCount(last & ((1u << depth) - 1)));
     }
 
     private int _subtreeMaxOrder = -1;
@@ -281,23 +301,19 @@ internal sealed partial class ValueChecker
         public uint ExprId;
         public uint Len;
         public uint Val;
-#if DIESIS_V5
-        // An exact key for reusing a result outside its original call.
-        // A substitution id is an array index, so uint.MaxValue is free.
-        public uint First, Mid, Last, Sub;
-#endif
     }
 
 #if DIESIS_V5
-    // Only epochs above this floor may supply results across calls.
-    // A wrapped counter disables that reuse until the next reset.
-    private uint _revFloor;
     private const int RevMemoMask = 65535;
 #else
     private const int RevMemoMask = 255;
 #endif
     private readonly RevMemoSlot[] _revMemo = LargePages.NewArray<RevMemoSlot>(RevMemoMask + 1);
     private uint _revEpoch;
+#if DIESIS_V5
+    // The epochs have started again since the last reset of the session store.
+    private bool _revWrapped;
+#endif
 
     // Counters forwarded to owner for reporting
     public long FuelBurned => _fuelBurned;
@@ -495,7 +511,7 @@ internal sealed partial class ValueChecker
     private uint OpenPrefix(uint env, ExprId domain, bool share, out LevelId level)
     {
         PrefixSlot[] slots = _prefix;
-        uint at = ValueStore.Mix(env ^ (domain.Value * 0x9E3779B9u)) & (uint)(slots.Length - 1);
+        uint at = ValueStore.StartHash(domain.Value, env) & (uint)(slots.Length - 1);
         ref PrefixSlot slot = ref slots[at];
         if (share && slot.Domain == domain.Value && slot.Parent == env && slot.Epoch == _prefixEpoch
             && (slot.Parameters == 0 || slot.Parameters == _currentUParamSetId
@@ -552,9 +568,13 @@ internal sealed partial class ValueChecker
         ResetPrograms();
 #if DIESIS_V5
         // Value and substitution ids can be reused even if the syntax
-        // programs survive. Neither cache can cross a store reset.
-        if (_revFloor == uint.MaxValue) Array.Clear(_revMemo);
-        _revFloor = _revEpoch;
+        // programs survive. Neither cache can cross a store reset. The other one tells
+        // calls apart by their epochs, which is enough until those start again.
+        if (_revWrapped)
+        {
+            Array.Clear(_revMemo);
+            _revWrapped = false;
+        }
         Array.Clear(_shifted);
         NextShapeEpoch();
         ClearClosedPrefixes();
@@ -644,6 +664,41 @@ internal sealed partial class ValueChecker
     /// current environment as of <paramref name="visibleBelow"/>.
     /// </summary>
     public void CheckDeclaration(
+        ConstantKind kind,
+        NameId name,
+        NameId[] levelParams,
+        ExprId type,
+        ExprId? value,
+        int order,
+        int visibleBelow,
+        uint builtinsMask,
+        byte[]? checkState,
+        byte readableState,
+        CheckCancellation? cancellation,
+        IResourceBudget? resourceBudget,
+        NatOps? nat,
+        StringOps? str,
+        NameId natName,
+        NameId stringName)
+    {
+#if DIESIS_V5
+        // Explicit limits keep the one traversal they are stated for.
+        _openedLetProof = false;
+        _openLetProofs = resourceBudget is null && _owner.FuelPerDeclaration == TypeChecker.NoLimit
+            && _owner.MaxTraverseStepsPerDeclaration == TypeChecker.NoLimit;
+        try
+        {
+            CheckDeclarationOnce(kind, name, levelParams, type, value, order, visibleBelow, builtinsMask, checkState, readableState, cancellation, resourceBudget, nat, str, natName, stringName);
+            return;
+        }
+        // The failed check has ended its session, so the second one starts from nothing.
+        catch (TypeCheckException) when (_openedLetProof) { }
+        finally { _openLetProofs = false; }
+#endif
+        CheckDeclarationOnce(kind, name, levelParams, type, value, order, visibleBelow, builtinsMask, checkState, readableState, cancellation, resourceBudget, nat, str, natName, stringName);
+    }
+
+    private void CheckDeclarationOnce(
         ConstantKind kind,
         NameId name,
         NameId[] levelParams,

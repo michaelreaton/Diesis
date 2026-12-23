@@ -4,6 +4,9 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+#if DIESIS_V5
+using System.Runtime.Intrinsics;
+#endif
 
 namespace Diesis;
 
@@ -33,7 +36,7 @@ internal sealed partial class ValueChecker
     [MethodImpl(NativeCode.Inline)]
     private ulong GetWide1Support(ExprId expr)
     {
-        uint idx = ValueStore.Mix(expr.Value) & 16383u;
+        uint idx = expr.Value & 16383u;
         ref Wide1Slot slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_wide1Slots), (nint)idx);
         return slot.Epoch == _wide1Epoch && slot.Expr == expr.Value ? slot.Mask : ReadWide1Support(expr, idx);
     }
@@ -1394,9 +1397,9 @@ internal sealed partial class ValueChecker
             Array.Clear(_revMemo);
             ep = _revEpoch = 1;
 #if DIESIS_V5
-            // An older caller can still publish its pre-wrap epoch on
-            // return. Suspend cross-call reuse until the next reset.
-            _revFloor = uint.MaxValue;
+            // A caller from before the wrap can still store a value under its own epoch when it
+            // returns. The next reset, when no caller is left, clears those as well.
+            _revWrapped = true;
 #endif
         }
         return ep;
@@ -1491,67 +1494,48 @@ internal sealed partial class ValueChecker
 #endif
 #if DIESIS_V5
                 ref RevMemoSlot ms = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revMemo), slot);
-                // Keep the ordinary per-call collision fallback of the probe. For
-                // small exact supports (up to 3 inline variables, or up to 2 overflow)
-                // we can also reuse a previous call's result by comparing every
-                // register read by this subtree.
-                uint first = 0, mid = 0, last = 0, sub = uint.MaxValue;
-                if (node.LooseBVars <= rLen && _scratchDepth == 0)
+                // Ask for a value that an earlier call made, see RevApp.
+                ref uint kept = ref Unsafe.NullRef<uint>();
+                uint pending = 0;
+                ulong number = ShapeNumber(expr.Value);
+                uint support = (uint)(number >> 32);
+                // A word below that of variable zero names no captured value.
+                if ((long)number >= (long)ShapeNumbers.Support && node.LooseBVars <= rLen && _scratchDepth == 0)
                 {
-                    bool smallSupport = false;
-                    ref uint revBase = ref MemoryMarshal.GetReference(revEnv);
-                    if ((node.Flags & ExprTraits.InlineSupportOverflow) == 0)
+                    uint sub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+                    uint rep = (uint)number & ShapeNumbers.Name;
+                    ulong term = ((ulong)rep << 32) | _generation;
+                    ref uint top = ref Unsafe.Add(ref MemoryMarshal.GetReference(revEnv), (nint)rLen - 1);
+                    if (BitOperations.PopCount(support) <= RevAppCaptures)
                     {
-                        uint mask = (uint)node.Flags >> 4;
-                        if (mask != 0)
+                        ulong first = Unsafe.Add(ref top, -(nint)BitOperations.TrailingZeroCount(support)), second = 0;
+                        if ((support &= support - 1) != 0)
                         {
-                            uint rem1 = mask & (mask - 1);
-                            uint rem2 = rem1 & (rem1 - 1);
-                            if ((rem2 & (rem2 - 1)) == 0)
+                            first |= (ulong)Unsafe.Add(ref top, -(nint)BitOperations.TrailingZeroCount(support)) << 32;
+                            if ((support &= support - 1) != 0)
                             {
-                                last = Unsafe.Add(ref revBase, (int)(rLen - node.LooseBVars));
-                                if (rem1 == 0)
-                                {
-                                    first = last;
-                                    mid = last;
-                                }
-                                else if (rem2 == 0)
-                                {
-                                    first = Unsafe.Add(ref revBase, (int)rLen - 1 - BitOperations.TrailingZeroCount(mask));
-                                    mid = last;
-                                }
-                                else
-                                {
-                                    first = Unsafe.Add(ref revBase, (int)rLen - 1 - BitOperations.TrailingZeroCount(mask));
-                                    mid = Unsafe.Add(ref revBase, (int)rLen - 1 - BitOperations.TrailingZeroCount(rem1));
-                                }
-                                smallSupport = true;
+                                second = Unsafe.Add(ref top, -(nint)BitOperations.TrailingZeroCount(support));
+                                if ((support &= support - 1) != 0)
+                                    second |= (ulong)Unsafe.Add(ref top, -(nint)BitOperations.TrailingZeroCount(support)) << 32;
                             }
                         }
+                        uint hash = BitOperations.Crc32C(BitOperations.Crc32C(rep ^ (sub << 16), first), second);
+                        ref RevApp known = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_revApps), (nint)(hash & RevAppMask));
+                        if (known.First == first && known.Term == term && known.Second == second && known.Sub == sub && (int)known.Value >= 0)
+                            return known.Value;
+                        pending = NextPending();
+                        known.Term = term;
+                        known.First = first;
+                        known.Second = second;
+                        known.Sub = sub;
+                        known.Value = pending;
+                        kept = ref known.Value;
                     }
-                    else
+                    else if (BitOperations.PopCount(support) <= WideRevApp.Captures)
                     {
-                        uint ovCode = ((uint)node.Flags >> 5) & 31u;
-                        if (ovCode < ExprArena.OverflowCaptureMany)
-                        {
-                            last = Unsafe.Add(ref revBase, (int)(rLen - node.LooseBVars));
-                            first = ovCode == ExprArena.OverflowCaptureSingle
-                                ? last
-                                : Unsafe.Add(ref revBase, (int)rLen - 1 - (int)ovCode);
-                            mid = last;
-                            smallSupport = true;
-                        }
-                    }
-                    if (smallSupport)
-                    {
-                        sub = (node.Flags & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-                        if (ms.ExprId == expr.Value && ms.Sub == sub && ms.First == first && ms.Mid == mid && ms.Last == last
-                            && ms.Epoch > _revFloor)
-                        {
-                            ms.Epoch = revEpoch;
-                            ms.Len = rLen;
-                            return ms.Val;
-                        }
+                        kept = ref WideRevAppPlace(term, support, ref top, sub);
+                        if ((int)kept >= 0) return kept;
+                        pending = kept;
                     }
                 }
 #else
@@ -1605,12 +1589,8 @@ internal sealed partial class ValueChecker
                 ms.ExprId = expr.Value;
                 ms.Len = rLen;
                 ms.Val = res;
-                // Scratch ids, loose references and wider supports are valid
-                // only within this call. Invalidate any earlier reusable key.
-                ms.First = first;
-                ms.Mid = mid;
-                ms.Last = last;
-                ms.Sub = sub;
+                // Unless its own parts took the place in the meantime.
+                if (pending != 0 && kept == pending) kept = res;
 #else
                 ms = ref _revMemo[slot];
                 ms.Epoch = revEpoch;
@@ -1761,6 +1741,73 @@ internal sealed partial class ValueChecker
         // The name of the shape above the generation, then the values in pairs.
         internal ulong Function, First, Second;
         internal uint Sub, Lambda;
+    }
+
+    // The value of a loaded application over registers, under the key of
+    // RevLambda. It supplies a value and never a judgment.
+    private struct RevApp
+    {
+        internal ulong Term, First, Second;
+        internal uint Sub, Value;
+    }
+
+    // An entry gets its key before its value. Until then the value is a mark
+    // above every value id, which no request takes for an answer. Each request
+    // has a mark of its own, so the value goes only into the entry of its key.
+    private uint _revAppMark;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint NextPending() => ++_revAppMark | (1u << 31);
+
+    private const int RevAppCaptures = 4;
+    private const int RevAppMask = (1 << 15) - 1;
+    private readonly RevApp[] _revApps = LargePages.NewArray<RevApp>(RevAppMask + 1);
+
+    [InlineArray(Captures)]
+    private struct WideRevAppValues
+    {
+        internal const int Captures = 12;
+        private uint _first;
+    }
+
+    // The same for more captured values. An unused one is zero.
+    private struct WideRevApp
+    {
+        internal const int Captures = WideRevAppValues.Captures;
+        internal WideRevAppValues Values;
+        internal ulong Term;
+        internal uint Sub, Value;
+    }
+
+    private const int WideRevAppMask = 8191;
+    private readonly WideRevApp[] _wideRevApps = LargePages.NewArray<WideRevApp>(WideRevAppMask + 1);
+
+    // The value of the entry with this key, or its new mark.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ref uint WideRevAppPlace(ulong term, uint support, ref uint top, uint sub)
+    {
+        WideRevApp key = default;
+        key.Term = term;
+        key.Sub = sub;
+        ref uint at = ref Unsafe.As<WideRevAppValues, uint>(ref key.Values);
+        do
+        {
+            at = Unsafe.Add(ref top, -(nint)BitOperations.TrailingZeroCount(support));
+            at = ref Unsafe.Add(ref at, 1);
+        } while ((support &= support - 1) != 0);
+        ref ulong words = ref Unsafe.As<WideRevApp, ulong>(ref key);
+        ulong hash = ShapeHash(ShapeHash(ShapeHash(ShapeHash(0, words), Unsafe.Add(ref words, 1)), Unsafe.Add(ref words, 2)), Unsafe.Add(ref words, 3));
+        hash = ShapeHash(ShapeHash(ShapeHash(ShapeHash(hash, Unsafe.Add(ref words, 4)), Unsafe.Add(ref words, 5)), Unsafe.Add(ref words, 6)), Unsafe.Add(ref words, 7));
+        ref WideRevApp slot = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_wideRevApps), (nint)((uint)hash & WideRevAppMask));
+        ref uint a = ref Unsafe.As<WideRevApp, uint>(ref slot);
+        ref uint b = ref Unsafe.As<WideRevApp, uint>(ref key);
+        // Everything but the value, which is the last word.
+        uint same = Vector256.ExtractMostSignificantBits(Vector256.Equals(Vector256.LoadUnsafe(ref a), Vector256.LoadUnsafe(ref b)))
+            & (Vector256.ExtractMostSignificantBits(Vector256.Equals(Vector256.LoadUnsafe(ref a, 8), Vector256.LoadUnsafe(ref b, 8))) | 0x80);
+        if (same == 0xFF && (int)slot.Value >= 0) return ref slot.Value;
+        key.Value = NextPending();
+        slot = key;
+        return ref slot.Value;
     }
 
     private const int RevLambdaCaptures = 4;

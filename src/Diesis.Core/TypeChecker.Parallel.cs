@@ -841,6 +841,8 @@ public sealed partial class TypeChecker
     public bool NamesOnlyEarlierConstants()
     {
         if (_isFork) throw new InvalidOperationException("A fork registers nothing.");
+        uint covered = _a.NamingTerms(out ReadOnlySpan<uint> firstConstants, out ReadOnlySpan<uint> projections);
+        if (covered != 0) return NamesOnlyEarlierConstants(firstConstants, projections, covered);
         ReadOnlySpan<Node> terms = _a.LoadedNodes;
         int latest = -1, seen = 0;
         foreach (ConstantInfo c in _registered)
@@ -860,6 +862,48 @@ public sealed partial class TypeChecker
         }
 
         return true;
+    }
+
+    // The same from what the arena noted while it was loaded. Of all constants with one name the
+    // first is looked at the earliest, so the others say nothing more.
+    private bool NamesOnlyEarlierConstants(ReadOnlySpan<uint> firstConstants, ReadOnlySpan<uint> projections, uint covered)
+    {
+        // How many terms were looked at by the time a declaration was, by the declaration's place, and
+        // then by any declaration up to that place. A constant may be named only past those.
+        var reach = new uint[_registered.Count == 0 ? 0 : _env.NextOrder];
+        uint looked = 0;
+        foreach (ConstantInfo c in _registered)
+        {
+            uint last = Math.Max(c.Type.Value, c.Value.GetValueOrDefault().Value);
+            if (last >= (uint)_a.Count || (uint)c.Order >= (uint)reach.Length) return false;
+            looked = Math.Max(looked, last + 1);
+            reach[c.Order] = looked;
+        }
+        for (int i = 1; i < reach.Length; i++) reach[i] = Math.Max(reach[i], reach[i - 1]);
+
+        for (int name = 0; name < firstConstants.Length; name++)
+        {
+            // Most names are no constant's.
+            int zeros = firstConstants[name..].IndexOfAnyExcept(0u);
+            if (zeros < 0) break;
+            name += zeros;
+            if (!NamedLateEnough(firstConstants[name] - 1, (uint)name, reach, looked)) return false;
+        }
+        foreach (uint id in projections)
+            if (!NamedLateEnough(id, _a[new ExprId(id)].A, reach, looked)) return false;
+        // The few that were made after the file was read.
+        for (uint id = covered; id < looked; id++)
+            if (_a[new ExprId(id)] is { Tag: ExprKind.Const or ExprKind.Proj } named && !NamedLateEnough(id, named.A, reach, looked)) return false;
+        return true;
+    }
+
+    // Whether no declaration up to the constant with this name was looked at together with this
+    // term, which names it. False if there is no such constant and any declaration was.
+    private bool NamedLateEnough(uint id, uint name, uint[] reach, uint looked)
+    {
+        if (id >= looked) return true;
+        if (_env.Find(new NameId((int)name)) is not { } c) return false;
+        return (uint)c.Order >= (uint)reach.Length ? c.Order < 0 : reach[c.Order] <= id;
     }
 
     // Raises the place to that of the latest constant these terms name themselves. False if one

@@ -379,7 +379,7 @@ internal sealed partial class ValueStore
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ref TypeFactSlot TypeFact(uint val, byte kind)
-        => ref _typeFacts[Mix(val * 2u + kind) & (uint)(_typeFacts.Length - 1)];
+        => ref _typeFacts[(val * 2u + kind) & (uint)(_typeFacts.Length - 1)];
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryGetTypeFact(uint val, byte kind, out bool holds)
@@ -1368,7 +1368,7 @@ internal sealed partial class ValueStore
     // Scale the seed first, since the initial update would otherwise mix
     // the first two words by XOR alone. Only the full key proves a hit.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint StartHash(uint a, uint b)
+    internal static uint StartHash(uint a, uint b)
         => BitOperations.Crc32C(unchecked(a * 0x9E3779B1u), b);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -6359,8 +6359,12 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint OpenGroup(uint expr, uint sub)
     {
+#if DIESIS_V5
+        return StartHash(expr, sub);
+#else
         uint key = unchecked(expr * 0x9E3779B1u ^ sub * 0xC2B2AE3Du);
         return key ^ (key >> 16);
+#endif
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

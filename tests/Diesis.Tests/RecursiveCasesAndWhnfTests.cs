@@ -297,13 +297,17 @@ public sealed class RecursiveCasesAndWhnfTests
         f.Tc.AddDeclaration(ConstantKind.Definition, f.N("constWrap"), [],
             f.Arrow(f.Apps(f.C("MyAnd"), f.C("A"), f.C("B")), f.C("P")), constWrapVal);
 
-        // Pass-through constant minor on a stuck major MUST still reduce to p0 without forcing hStuck!
+        // Pass-through constant minor on a stuck major reduces to p0 without forcing hStuck, but
+        // Lean 4.36 leaves the proof whole and the term stays as it is (StructureMajorTests).
         ExprId passThrough = f.Apps(f.C("MyAnd.casesOn"), f.C("A"), f.C("B"),
             f.Lam(f.Apps(f.C("MyAnd"), f.C("A"), f.C("B")), f.C("P")),
             f.C("hStuck"),
             f.Lam(f.C("A"), f.Lam(f.C("B"), f.C("p0"))));
-        Assert.Equal(f.C("p0"), f.Tc.Whnf(passThrough));
-        Assert.Equal(f.C("p0"), f.Tc.Whnf(f.Apps(f.C("constWrap"), f.C("hStuck"))));
+        bool reduces = LeanProfile.Version != "4.36.0";
+        Assert.Equal(reduces, f.C("p0") == f.Tc.Whnf(passThrough));
+        Assert.Equal(reduces, f.C("p0") == f.Tc.Whnf(f.Apps(f.C("constWrap"), f.C("hStuck"))));
+        ExprId intro = f.Apps(f.C("MyAnd.intro"), f.C("A"), f.C("B"), f.C("a0"), f.C("b0"));
+        Assert.Equal(f.C("p0"), f.Tc.Whnf(f.Apps(f.C("constWrap"), intro)));
 
         // Non-constant minor (MyAnd.left) reduces on intro and stays stuck on hStuck.
         ExprId leftVal = f.Lam(f.Apps(f.C("MyAnd"), f.C("A"), f.C("B")),

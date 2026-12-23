@@ -31,8 +31,11 @@ public static class LeanProfile
 #if LEAN_437_0 || LEAN_437_1 || LEAN_438_RC1
     public static bool PartialStructureEta => true;
     internal static bool EarlyProofIrrelevance => true;
+    /// <summary>Whether a recursor takes a proof of a structure apart, as it does any other value.</summary>
+    internal static bool ProofStructureEta => true;
 #else
     public static bool PartialStructureEta => false;
     internal static bool EarlyProofIrrelevance => false;
+    internal static bool ProofStructureEta => false;
 #endif
 }

@@ -112,7 +112,8 @@ public sealed class RecursorMeta(
 
     /// <summary>
     /// Number of fields for a nonrecursive, unindexed structure admitting elimination
-    /// into every sort. Zero disables the constant-minor rule, including for K.
+    /// into every sort. Zero disables the constant-minor rule, including for K. It is zero as well
+    /// for a type that can be a proposition where the kernel leaves a proof whole (Lean 4.36).
     /// </summary>
     public int ConstantMinorArity { get; internal init; }
 

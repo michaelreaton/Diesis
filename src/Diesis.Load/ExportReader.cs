@@ -2605,22 +2605,62 @@ public sealed class ExportReader
             st.IdCount = (int)((nuint)next / 5);
             st.TailExpected = tailExp;
             if (needsCarry) return true;
-            if (st.Pos > limit || st.IdCount >= st.BlockEnd
-                || Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref bufBase, st.Pos)) != 0x6F63227Bu) // {"co
-                return false;
+            if (st.Pos > limit || st.IdCount >= st.BlockEnd) return false;
 
             // The block has room for this node, so the line is entered in place or not at all.
-            int used = ConsumeConstLine(
-                ref Unsafe.Add(ref bufBase, st.Pos), st.IdCount, in st.TailExpected, in st.TailMask, st.IndexLength, ref st);
-            if (used <= 0) return false;
-            LearnLevels(ref Unsafe.Add(ref bufBase, st.Pos), in Unsafe.Add(ref nodesBase, (nint)st.IdCount - (TPlace.Tail ? (nint)st.BlockBase : 0)));
-            // A constant is closed.
-            if (TPlace.Words) mark = 0;
+            uint kindOf = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref bufBase, st.Pos));
+            int used;
+            if (kindOf == 0x6F63227Bu) // {"co
+            {
+                used = ConsumeConstLine(
+                    ref Unsafe.Add(ref bufBase, st.Pos), st.IdCount, in st.TailExpected, in st.TailMask, st.IndexLength, ref st);
+                if (used <= 0) return false;
+                LearnLevels(ref Unsafe.Add(ref bufBase, st.Pos), in Unsafe.Add(ref nodesBase, (nint)st.IdCount - (TPlace.Tail ? (nint)st.BlockBase : 0)));
+                // A constant is closed.
+                if (TPlace.Words) mark = 0;
+            }
+            else
+            {
+                if (!TPlace.Words || kindOf != 0x6569227Bu) return false; // {"ie
+                used = ConsumeLetInWords(ref Unsafe.Add(ref bufBase, st.Pos), denseNames, ref nodesBase, ref st);
+                if (used == 0) return false;
+            }
             st.IdCount++;
             st.Pos += used;
             if ((uint)st.IdCount % 10 == 0) return true;
             st.TailExpected += st.TailStep;
         }
+    }
+
+    // A let line in the usual layout, with its support written into the words. The bytes used, or
+    // zero with nothing changed for any other line, which ConsumeBinderLine then looks at.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int ConsumeLetInWords(ref byte line, ReadOnlySpan<NameId> denseNames, ref Node nodes, ref RunBulkState st)
+    {
+        // `{"ie":N` without its first byte is the line's tail, `},"ie":N`, without its first two.
+        uint own = (1u << (5 + st.IndexLength)) - 1;
+        Vector128<byte> index = Sse2.ShiftRightLogical128BitLane(st.TailExpected.GetLower(), 2);
+        if ((Vector128.Equals(Vector128.LoadUnsafe(ref line, 1), index).ExtractMostSignificantBits() & own) != own) return 0;
+        int start = 6 + st.IndexLength;
+        int length = TryReadLet(ref Unsafe.Add(ref line, start), out IndexTriple parts, out int last);
+        if (length == 0) return 0;
+        uint id = (uint)st.IdCount, type = parts.C, value = (uint)last, body = parts.A;
+        if (Math.Max(Math.Max(type, value), body) >= id || parts.B >= (uint)denseNames.Length) return 0;
+
+        ref readonly Node typeNode = ref Unsafe.Add(ref nodes, (nint)type);
+        ref readonly Node valueNode = ref Unsafe.Add(ref nodes, (nint)value);
+        ref readonly Node bodyNode = ref Unsafe.Add(ref nodes, (nint)body);
+        ulong[] words = st.MaskWords;
+        // A body that has its own variable at most adds nothing.
+        uint support = (uint)(words[type] >> 32) | (uint)(words[value] >> 32)
+            | (bodyNode.LooseBVars <= 1 ? 0u : ExprArena.ShiftSupportUnder((uint)(words[body] >> 32)));
+        uint loose = Math.Max(Math.Max(typeNode.LooseBVars, valueNode.LooseBVars), Math.Max(bodyNode.LooseBVars, 1u) - 1u);
+        ExprTraits flags = ((typeNode.Flags | valueNode.Flags | bodyNode.Flags) & ExprTraits.PublicMask) | (ExprTraits)ExprArena.PackInlineSupport(support);
+        Unsafe.Add(ref nodes, (nint)id) = new Node(ExprKind.LetE, BinderInfo.Default, flags, loose, type, value, body);
+        // Another thread may be naming earlier terms, but nobody looks at this word yet.
+        words[id] = (ulong)support << 32;
+        _exprs.RecordBulkLetName(id, denseNames[(int)parts.B]);
+        return start + length;
     }
 
     // The levels of a constant as they are written, up to and including the bracket after them,
@@ -3041,6 +3081,9 @@ public sealed class ExportReader
             supArr[(uint)idCount - supBlockBase] = _exprs.OverflowSupport(uStruct);
         }
         curNodes[(uint)idCount - blockBase] = new Node(ExprKind.Proj, BinderInfo.Default, flags, stNode.LooseBVars, (uint)typeName.Value, (uint)idx, uStruct);
+#if DIESIS_V5
+        _exprs.NoteBulkProjection((uint)idCount);
+#endif
         return p + 3;
     }
 
@@ -6036,20 +6079,33 @@ public sealed class ExportReader
     private static int PlainStringLength(ReadOnlySpan<byte> s, out bool ascii)
     {
         ascii = true;
-        int i = 0;
-        while (i < s.Length)
+        int i = s.IndexOfAny(StringStops.Bytes);
+        if (i < 0 || s[i] != (byte)'"') return -1;
+        ascii = System.Text.Ascii.IsValid(s[..i]);
+        return ascii || System.Text.Unicode.Utf8.IsValid(s[..i]) ? i : -1;
+    }
+
+    // What ends a plain string or makes it another one: a quote, a backslash or a control byte.
+    // In a class of its own, so that a file without strings does not pay for the table.
+    private static class StringStops
+    {
+        internal static readonly SearchValues<byte> Bytes = SearchValues.Create(
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, (byte)'"', (byte)'\\']);
+    }
+
+    // The text of the one string that takes the whole of these bytes, both quotes included, read as
+    // the general reader reads it. False for anything else, which that reader then refuses.
+    private bool TryWholeString(ReadOnlySpan<byte> s, out string text)
+    {
+        text = "";
+        try
         {
-            byte b = s[i];
-            if (b == (byte)'"')
-            {
-                if (!ascii && !System.Text.Unicode.Utf8.IsValid(s[..i])) return -1;
-                return i;
-            }
-            if (b < 0x20 || b == (byte)'\\') return -1;
-            if (b >= 0x80) ascii = false;
-            i++;
+            var r = new Utf8JsonReader(s, isFinalBlock: true, state: default);
+            if (!r.Read() || r.TokenType != JsonTokenType.String || r.BytesConsumed != s.Length) return false;
+            text = DecodeText(ref r);
+            return !r.Read();
         }
-        return -1;
+        catch (JsonException) { return false; }
     }
 
     private static string PlainStringText(ReadOnlySpan<byte> s, bool ascii)
@@ -6136,7 +6192,14 @@ public sealed class ExportReader
         {
             p += ",\"strVal\":\"".Length;
             int length = PlainStringLength(line[p..], out bool ascii);
-            if (length < 0 || !line[(p + length)..].SequenceEqual("\"}"u8)) return false;
+            if (length < 0)
+            {
+                // With an escape. The record is over after the string, so there is no other property.
+                if (line[^1] != (byte)'}' || !TryWholeString(line[(p - 1)..^1], out string text)) return false;
+                DefineExpr(index, _exprs.StrLit(text));
+                return true;
+            }
+            if (!line[(p + length)..].SequenceEqual("\"}"u8)) return false;
             DefineExpr(index, _exprs.StrLit(PlainStringText(line.Slice(p, length), ascii)));
             return true;
         }

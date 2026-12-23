@@ -432,6 +432,26 @@ internal sealed partial class ValueChecker
         return result;
     }
 
+    // The body of a function is an open application most of the time. It goes to its check
+    // at once, without the method that has room for every form of term.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private uint CheckBody(ExprId expr, in Node node, uint envId, uint subId)
+    {
+        if (node.Tag == ExprKind.App && node.LooseBVars != 0 && subId == ValueStore.EmptySub)
+        {
+            BurnOnly();
+            return CheckOpenBody(expr, in node, envId);
+        }
+        return Infer(expr, envId, subId, checkMode: true);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint CheckOpenBody(ExprId expr, in Node node, uint envId)
+    {
+        EnsureStack();
+        return VerifyOpenAppNoDemand(expr, in node, envId);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint VerifyOpenAppNoDemand(ExprId expr, in Node node, uint envId)
     {
@@ -1524,6 +1544,8 @@ internal sealed partial class ValueChecker
                 }
                 continue;
             }
+            else if (node.Tag == ExprKind.LetE && node.LooseBVars != 0)
+                actual = CheckLetArgument(arg, envId, ref regs, (int)i, ref kept);
             else actual = CheckOtherArgument(arg, in node, envId, NeedsValue<TMode>(ref binders, i), out Unsafe.Add(ref regs, i));
 
             uint operand = Unsafe.Add(ref binders, i).Operand;
@@ -2604,6 +2626,35 @@ internal sealed partial class ValueChecker
         => throw new TypeCheckException(mismatchMessage ?? $"Argument {argIndex} has the wrong type.");
 #endif
 
+    private const string LetValueMismatch = "A let binding's value does not match its declared type.";
+
+#if DIESIS_V5
+    // While a declaration's value is checked, the body of a let whose variable
+    // is a proof is checked with a local in place of that proof, as the body of
+    // a function is. If b : E holds for every h : P, where E does not mention h,
+    // then b[v/h] : E holds for a proof v of P, so accepting is sound. A body
+    // that needs to compute with v can fail this way. CheckDeclaration then
+    // checks the whole declaration again with every value in place.
+    private bool _openLetProofs;
+    private bool _openedLetProof;
+
+    // A let in the place of an argument is checked against the domain, so its
+    // body is too, and no type has to be found for the let first. The domain is
+    // then the type of the argument.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private uint CheckLetArgument(ExprId arg, uint envId, ref uint regs, int index, ref KeptWords kept)
+    {
+        TelescopeBinder binder = _teleBinders[kept.Start + index];
+        ReadOnlySpan<uint> prior = MemoryMarshal.CreateReadOnlySpan(ref regs, index);
+        uint expected = binder.Operand < (uint)index
+            ? prior[index - 1 - (int)binder.Operand]
+            : EvalBinderDomain(binder, prior, kept.Sub, ref kept.RevEpoch);
+        CheckTermCore(arg, envId, ValueStore.EmptySub, expected, null, allowEagerReduce: false, argIndex: index);
+        Unsafe.Add(ref regs, index) = ValueStore.DummyVal;
+        return expected;
+    }
+#endif
+
     private void CheckTerm(
         ExprId term,
         uint envId,
@@ -2654,6 +2705,45 @@ internal sealed partial class ValueChecker
         CheckTermCore(term, envId, subId, expectedTypeVal, mismatchMessage, allowEagerReduce, argIndex);
     }
 
+#if DIESIS_V5
+    // A let in the place of a let's value is remembered like a function. A chain
+    // of lets, each naming the one before it twice, would otherwise be checked
+    // once for every path. A let that is an argument needs no entry of its own,
+    // as the judgment of the application around it is kept.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void CheckLetValue(ExprId term, uint envId, uint subId, uint expected)
+    {
+        if (_a.Kind(term) != ExprKind.LetE)
+        {
+            CheckTerm(term, envId, subId, expected, LetValueMismatch);
+            return;
+        }
+
+        uint sub = (_a.Flags(term) & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
+        uint key = TrimEnv(envId, term);
+        if (_store.TryGetLamCheck(term, key, sub, expected, out ValueStore.LamCheckSlot hit)
+            && hit.MaxConstOrder < _visibleBelow
+            && UParamSetIsSubset(hit.UParamSetId, _currentUParamSetId))
+        {
+            if (hit.MaxConstOrder > _subtreeMaxOrder) _subtreeMaxOrder = hit.MaxConstOrder;
+            return;
+        }
+
+        int outerMax = _subtreeMaxOrder;
+        _subtreeMaxOrder = -1;
+        bool outerAbsent = _absentRead;
+        _absentRead = false;
+        CheckTermCore(term, envId, subId, expected, LetValueMismatch, allowEagerReduce: false, argIndex: -1);
+
+        int ownMax = _subtreeMaxOrder;
+        _subtreeMaxOrder = Math.Max(outerMax, ownMax);
+        if (!_absentRead)
+            _store.PutLamCheck(term, key, sub, expected, ownMax,
+                (_a.Flags(term) & ExprTraits.HasLevelParam) != 0 && subId == ValueStore.EmptySub ? _currentUParamSetId : 0u);
+        _absentRead |= outerAbsent;
+    }
+#endif
+
     private void CheckTermCore(
         ExprId term,
         uint envId,
@@ -2692,13 +2782,48 @@ internal sealed partial class ValueChecker
                     Burn();
                     ExprId tyExpr = new ExprId(tn.A);
                     ExprId valExpr = new ExprId(tn.B);
-#if DIESIS_V4
+#if DIESIS_V5
+                    uint tyVal = EvaluateDomain(tyExpr, envId, subId, true, out LevelId tyLevel);
+                    ExprId letBody = new ExprId(tn.C);
+                    if (!_a.UsesBVar0(letBody))
+                    {
+                        CheckLetValue(valExpr, envId, subId, tyVal);
+                        envId = _store.EnvPush(envId, ValueStore.DummyVal);
+                        term = letBody;
+                        continue;
+                    }
+                    if (_openLetProofs && tyLevel == LevelArena.Zero)
+                    {
+                        // The body almost never depends on which proof this is.
+                        CheckLetValue(valExpr, envId, subId, tyVal);
+                        _openedLetProof = true;
+                        envId = _store.EnvPush(envId, OpenLocal(tyVal));
+                        term = letBody;
+                        continue;
+                    }
+                    ref readonly Node vn = ref _a[valExpr];
+                    if (vn.Tag == ExprKind.App && vn.LooseBVars != 0)
+                    {
+                        // Keep the value the application check materializes.
+                        Burn();
+                        uint actualLet = VerifyClosure(valExpr, in vn, envId, subId, out int child, demand: true);
+                        if (actualLet != tyVal && !IsDefEq(actualLet, tyVal))
+                            throw new TypeCheckException(LetValueMismatch);
+                        envId = _store.EnvPush(envId, ForceApplication(child, valExpr, envId, subId));
+                        term = letBody;
+                        continue;
+                    }
+#elif DIESIS_V4
                     uint tyVal = EvaluateDomain(tyExpr, envId, subId, true, out _);
 #else
                     EnsureSort(tyExpr, envId, subId, checkMode: true);
                     uint tyVal = Eval(tyExpr, envId, subId);
 #endif
-                    CheckTerm(valExpr, envId, subId, tyVal, "A let binding's value does not match its declared type.");
+#if DIESIS_V5
+                    CheckLetValue(valExpr, envId, subId, tyVal);
+#else
+                    CheckTerm(valExpr, envId, subId, tyVal, LetValueMismatch);
+#endif
                     uint valVal = Eval(valExpr, envId, subId);
                     envId = _store.EnvPush(envId, valVal);
                     term = new ExprId(tn.C);
@@ -2824,7 +2949,11 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
                 if (hasPi) { expectedTypeVal = Eval(piExpr, piEnv, piSub); hasPi = false; }
 #endif
+#if DIESIS_V5
+                uint actualVal = CheckBody(term, in tn, envId, subId);
+#else
                 uint actualVal = Infer(term, envId, subId, checkMode: true);
+#endif
                 if (actualVal == expectedTypeVal) return;
 
                 bool setEager = allowEagerReduce && IsEagerReduceApp(term);
@@ -2868,50 +2997,6 @@ internal sealed partial class ValueChecker
 
     private const int WrapperCacheMask = 255;
     private readonly WrapperSlot[] _wrapperSlots = new WrapperSlot[WrapperCacheMask + 1];
-
-    private bool MatchesThroughWrapper(ExprId domain, uint actual, ReadOnlySpan<uint> registers, uint sub)
-    {
-        ref readonly Node dn = ref _a[domain];
-        if (dn.Tag != ExprKind.App) return false;
-        ExprId head = new(dn.C);
-        ref readonly Node hn = ref _a[head];
-        if (hn.Tag != ExprKind.Const) return false;
-
-        int raw = (int)hn.A;
-        ref WrapperSlot slot = ref _wrapperSlots[(uint)raw & WrapperCacheMask];
-        if (slot.Epoch != _envCacheEpoch || slot.NameRaw != raw)
-        {
-            ConstantInfo? found = _env.Find(new NameId(raw));
-            slot.Epoch = _envCacheEpoch;
-            slot.NameRaw = raw;
-            slot.Definition = found;
-            slot.Arity = found is null ? 0 : WrapperShape(found, out slot.Pick);
-        }
-        int arity = slot.Arity;
-        if (arity == 0) return false;
-
-        // The unfolding must be one the check may take, and every
-        // reduction of the comparison records the same dependency.
-        ConstantInfo? info = FindConstant(new NameId(raw));
-        if (info is null || !ReferenceEquals(slot.Definition, info)
-            || _a.ConstLevels(head).Length != info.LevelParams.Length) return false;
-
-        if (arity == 1)
-        {
-            if (dn.A != head.Value) return false;
-            return MatchesValRev(actual, new ExprId(dn.B), registers, sub);
-        }
-
-        int supplied = 0;
-        for (ExprId walk = domain; supplied <= arity && _a.Kind(walk) == ExprKind.App; walk = new ExprId(_a[walk].A))
-            supplied++;
-        if (supplied != arity) return false;
-
-        ExprId argument = domain;
-        for (int skip = arity - 1 - slot.Pick; skip > 0; skip--)
-            argument = new ExprId(_a[argument].A);
-        return MatchesValRev(actual, new ExprId(_a[argument].B), registers, sub);
-    }
 
     private int WrapperShape(ConstantInfo info, out int pick)
     {

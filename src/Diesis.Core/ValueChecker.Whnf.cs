@@ -433,7 +433,7 @@ internal sealed partial class ValueChecker
                             ExprId defRoot = info.Value!.Value;
                             if (_a[defRoot].Tag == ExprKind.Lam)
                             {
-                                if (TryProjectArgument(defRoot, spineStart, spineLen, fuseFull: true, out next, out bool skipDeltaMemo))
+                                if (TryProjectArgument(info, spineStart, spineLen, fuseFull: true, out next, out bool skipDeltaMemo))
                                 {
                                     if (!skipDeltaMemo && !_absentRead)
                                         Unsafe.Add(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_store.Nodes), (nuint)cur).Memo.DeltaOrDomain = next + 2;
@@ -1353,7 +1353,7 @@ internal sealed partial class ValueChecker
         ExprId defRoot = info.Value!.Value;
         bool appliedLambda = spineLen != 0 && _a[defRoot].Tag == ExprKind.Lam;
         if (!appliedLambda || !tryProj
-            || !TryProjectArgument(defRoot, spineStart, spineLen, fuseFull: false, out result, out skipDeltaMemo))
+            || !TryProjectArgument(info, spineStart, spineLen, fuseFull: false, out result, out skipDeltaMemo))
         {
             // The definition is closed. Its leading lambdas bind exactly the
             // consumed prefix, in EvalRev order. Keep the ordinary delta memo
@@ -1416,37 +1416,40 @@ internal sealed partial class ValueChecker
     // ---- projection reduction --------------------------------------------
 
 #if DIESIS_V3
+#if DIESIS_V5
+    // What a definition projects is kept with the definition. It says nothing
+    // of values or universes, so every use of the definition may read it.
+    // Decoding stays out of line, so callers do not save registers for it.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ProjectionCode ProjectionOf(ConstantInfo info) => info.Projection ?? FindProjection(info);
+
+    // Scratch syntax expires on rollback, so nothing read from it is kept.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ProjectionCode FindProjection(ConstantInfo info)
+    {
+        ExprId root = info.Value!.Value;
+        ProjectionCode code = DecodeProjection(root);
+        if (root.Value < (uint)_a.ScratchStart) info.Projection = code;
+        return code;
+    }
+
+    private ProjectionCode DecodeProjection(ExprId root)
+    {
+        ExprId body = root;
+        int arity = 0;
+        for (; _a[body].Tag == ExprKind.Lam; arity++) body = new ExprId(_a[body].B);
+        ref readonly Node p = ref _a[body];
+        if (p.Tag != ExprKind.Proj) return ProjectionCode.None;
+        ref readonly Node source = ref _a[new ExprId(p.C)];
+        return source.Tag == ExprKind.BVar && source.A < (uint)arity
+            ? new ProjectionCode(arity, arity - 1 - (int)source.A, new NameId((int)p.A), p.B)
+            : ProjectionCode.None;
+    }
+#else
     // Decode syntax only. Never retain values, substitutions or metadata across
     // calls. The same definition can be used at different universe instances.
     private readonly record struct ProjectionCode(uint Key, int Arity, int Source, NameId Structure, uint Field);
     private readonly ProjectionCode[] _projections = new ProjectionCode[16384];
-
-#if DIESIS_V5
-    // Return a copy so nested reductions can safely evict this slot. Scratch
-    // syntax expires on rollback and must never enter the persistent table.
-    // The hit path is a load and compare in the caller. Decoding stays out
-    // of line, so callers do not save registers for it on every lookup.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private ProjectionCode ProjectionFor(ExprId root, int supplied)
-    {
-        ref ProjectionCode slot = ref _projections[root.Value & (uint)(_projections.Length - 1)];
-        if (slot.Key == root.Value + 1) return slot;
-        return ProjectionMiss(root, supplied);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private ProjectionCode ProjectionMiss(ExprId root, int supplied)
-    {
-        ref ProjectionCode slot = ref _projections[root.Value & (uint)(_projections.Length - 1)];
-        ProjectionCode code = DecodeProjection(root, supplied);
-        if (root.Value < (uint)_a.ScratchStart)
-        {
-            RecordCodeId(root);
-            slot = code;
-        }
-        return code;
-    }
-#endif
 
     private ProjectionCode DecodeProjection(ExprId root, int supplied)
     {
@@ -1468,6 +1471,7 @@ internal sealed partial class ValueChecker
         }
         return new(root.Value + 1, 0, 0, default, 0);
     }
+#endif
 
 #if DIESIS_V5
     private bool TryExtractProjectedField(
@@ -1787,7 +1791,7 @@ internal sealed partial class ValueChecker
                 else
                 {
                     node.Meta |= ValNode.ProjectedBit;
-                    ProjectionCode wrapper = ProjectionFor(info.Value!.Value, (int)supplied);
+                    ProjectionCode wrapper = ProjectionOf(info);
                     if (wrapper.Arity != 0 && wrapper.Arity == supplied)
                     {
                         sourceStructure = wrapper.Structure;
@@ -1976,10 +1980,10 @@ internal sealed partial class ValueChecker
 #endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryProjectArgument(ExprId root, int start, int length, bool fuseFull, out uint result, out bool skipDeltaMemo)
+    private bool TryProjectArgument(ConstantInfo info, int start, int length, bool fuseFull, out uint result, out bool skipDeltaMemo)
     {
         skipDeltaMemo = false;
-        ProjectionCode code = ProjectionFor(root, length);
+        ProjectionCode code = ProjectionOf(info);
         if (code.Arity == 0 || length < code.Arity)
         {
             result = 0;
@@ -1997,7 +2001,6 @@ internal sealed partial class ValueChecker
         skipDeltaMemo = false;
         isField = false;
 
-        // Snapshot decoded fields before any recursive evaluation can evict the slot.
         int initArity = code.Arity;
         int initSource = code.Source;
         NameId initStruct = code.Structure;
@@ -2069,13 +2072,10 @@ internal sealed partial class ValueChecker
                     break;
 
                 int combined = fLen + rest;
-                ExprId nextRoot = nextInfo.Value!.Value;
-                ProjectionCode nextCode = ProjectionFor(nextRoot, combined);
+                ProjectionCode nextCode = ProjectionOf(nextInfo);
                 if (nextCode.Arity == 0 || combined < nextCode.Arity)
                     break;
 
-                // Field reduction can evict this projection's direct-mapped slot.
-                // Snapshot all decoded fields before re-entering the evaluator.
                 int nextArity = nextCode.Arity;
                 int nextSource = nextCode.Source;
                 NameId nextStruct = nextCode.Structure;
@@ -2425,11 +2425,9 @@ internal sealed partial class ValueChecker
         int argCount = 16 - first;
         ReadOnlySpan<ExprId> argExprs = argBuf[first..];
 
-        ExprId nextRoot = nextInfo.Value!.Value;
-        ProjectionCode nextCode = ProjectionFor(nextRoot, argCount);
+        ProjectionCode nextCode = ProjectionOf(nextInfo);
         if (nextCode.Arity == 0 || argCount < nextCode.Arity) return false;
 
-        // Snapshot decoded fields before any recursive evaluation can evict the slot.
         int nextArity = nextCode.Arity;
         int nextSource = nextCode.Source;
         NameId nextStruct = nextCode.Structure;

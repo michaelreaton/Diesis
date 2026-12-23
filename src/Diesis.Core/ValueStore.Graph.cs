@@ -48,8 +48,7 @@ internal sealed partial class ValueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint ExactClosureHash(uint expr, uint env)
     {
-        uint key = unchecked(expr + env * 0x85EBCA77u);
-        return key ^ (key >> 15);
+        return unchecked(expr + BitOperations.Crc32C(0u, env));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -80,9 +79,8 @@ internal sealed partial class ValueStore
     {
         // Related syntax often has consecutive ids. Offset a run by its
         // environment and substitution to keep those probes close together.
-        // Fold high bits down for widely separated expression ids.
-        uint key = unchecked(expr + env * 0x85EBCA77u + sub * 0xC2B2AE3Du);
-        return key ^ (key >> 15);
+        // The product keeps a value that stands in both words from cancelling.
+        return unchecked(expr + BitOperations.Crc32C(env * 0x85EBCA77u, sub));
     }
 #endif
 

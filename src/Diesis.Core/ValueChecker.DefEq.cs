@@ -1463,10 +1463,7 @@ internal sealed partial class ValueChecker
     {
         ref readonly ValNode n = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_store.Nodes), (nuint)val);
         if (n.Kind != ValKind.NeuApp) return false;
-        // Only the arity is wanted, so a hit is read in place and not copied.
-        ExprId root = info.Value!.Value;
-        ref readonly ProjectionCode code = ref _projections[root.Value & (uint)(_projections.Length - 1)];
-        int arity = code.Key == root.Value + 1 ? code.Arity : ProjectionMiss(root, (int)n.C).Arity;
+        int arity = ProjectionOf(info).Arity;
         return arity != 0 && (uint)arity <= n.C;
     }
 
@@ -1598,7 +1595,7 @@ internal sealed partial class ValueChecker
             if (head.Kind != ValKind.NeuConst || FindConstant(new NameId((int)head.A)) is not { IsDeltaCandidate: true } info
                 || _store.LevelListLen[head.B] != info.LevelParams.Length)
                 return value;
-            ProjectionCode code = ProjectionFor(info.Value!.Value, (int)call.C);
+            ProjectionCode code = ProjectionOf(info);
             // With fewer arguments the function is not a projection yet, with more it is one of a chain already followed.
             if (code.Arity == 0 || (uint)code.Arity != call.C) return value;
             Burn();
@@ -1672,16 +1669,7 @@ internal sealed partial class ValueChecker
             info ??= FindConstant(new NameId((int)head.A));
             if (info is null || !info.IsDeltaCandidate || _store.LevelListLen[head.B] != info.LevelParams.Length) break;
             int start = (int)n.B, rest = (int)n.C;
-            // Read the slot in place. Reading a field below can replace it, so
-            // everything it says is copied out before that.
-            ExprId root = info.Value!.Value;
-            scoped ref readonly ProjectionCode code = ref _projections[root.Value & (uint)(_projections.Length - 1)];
-            ProjectionCode decoded;
-            if (code.Key != root.Value + 1)
-            {
-                decoded = ProjectionMiss(root, rest);
-                code = ref decoded;
-            }
+            ProjectionCode code = ProjectionOf(info);
             int arity = code.Arity;
             if (arity == 0 || arity > rest) break;
             info = null;

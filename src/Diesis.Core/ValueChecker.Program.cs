@@ -205,6 +205,9 @@ internal sealed partial class ValueChecker
     private const int TeleTempBase = 128;
     private const byte UnboundLocalSlot = 0x7F;
     private const int MaxTelePlanTemps = 64;
+    // A slot is one byte. Those from TeleTempBase on are registers, and
+    // UnboundLocalSlot names none, so this many are left for temporaries.
+    private const int MaxPlanOps = UnboundLocalSlot;
     private const byte TeleFlagMono = 0x80;
     private const byte TeleFlagHasLevelParam = 0x40;
     private const byte TeleArityMask = 0x3F;
@@ -434,7 +437,7 @@ internal sealed partial class ValueChecker
     private const int PlanDepth = 32;
     private const int PlanArity = 32;
     private readonly uint[] _planWaiting = new uint[PlanDepth * PlanArity];
-    private readonly ulong[] _planSeen = new ulong[MaxTelePlanTemps];
+    private readonly ulong[] _planSeen = new ulong[TeleTempBase];
     private uint[] _planTempBuf = new uint[1024];
     private int _planTempTop;
 
@@ -551,7 +554,7 @@ internal sealed partial class ValueChecker
         if (shared is not null && shared.TryFind(rootExpr.Value, out ReadOnlySpan<TeleOp> known)) return AdoptPlan(known);
         // The compiler goes at most PlanDepth levels down, in small frames.
         EnsureStack();
-        if (_teleOps.Length - _teleOpCount < MaxTelePlanTemps)
+        if (_teleOps.Length - _teleOpCount < MaxPlanOps)
             RetireThen(ref _teleOps, _teleOps.Length * 2);
         int savedArgs = _teleArgOpCount;
         PlanCompiler c = default;
@@ -931,7 +934,7 @@ internal sealed partial class ValueChecker
     {
         int index = c.TempCount;
         dst = (byte)index;
-        if (index >= MaxTelePlanTemps)
+        if (index >= MaxPlanOps)
         {
             c.Failed = true;
             return ref c.Ops;
@@ -2248,7 +2251,7 @@ internal sealed partial class ValueChecker
         ref readonly Node hn = ref _a[head];
         if (hn.Tag != ExprKind.Const) return 0;
         int raw = (int)hn.A;
-        ref WrapperSlot slot = ref _wrapperSlots[ValueStore.Mix((uint)raw) & WrapperCacheMask];
+        ref WrapperSlot slot = ref _wrapperSlots[(uint)raw & WrapperCacheMask];
         if (slot.Epoch != _envCacheEpoch || slot.NameRaw != raw)
         {
             ConstantInfo? found = _env.Find(new NameId(raw));
@@ -2328,7 +2331,7 @@ internal sealed partial class ValueChecker
     private bool MatchBinderWrapper(int wrapperIdx, uint actual, ExprId argExpr, ReadOnlySpan<uint> registers, uint sub)
     {
         TeleWrapper w = _teleWrappers[wrapperIdx];
-        ref WrapperSlot slot = ref _wrapperSlots[ValueStore.Mix((uint)w.NameRaw) & WrapperCacheMask];
+        ref WrapperSlot slot = ref _wrapperSlots[(uint)w.NameRaw & WrapperCacheMask];
         if (slot.Epoch != _envCacheEpoch || slot.NameRaw != w.NameRaw)
         {
             ConstantInfo? found = _env.Find(new NameId(w.NameRaw));
@@ -3044,26 +3047,6 @@ internal sealed partial class ValueChecker
         return EvalRev(binder.Domain, registers, piSub, revEpoch);
     }
 
-    // Syntax-keyed memo for CheckOpenLamAgainstForall, avoiding MkForall
-    // materialization while preserving memo hits for repeated open lambdas
-    // whose expected ForallE domain reads at most two telescope registers.
-    private struct LamPiCheckSlot
-    {
-        internal uint Generation;
-        internal uint Term;
-        internal uint Env;
-        internal uint Sub;
-        internal uint PiExpr;
-        internal uint PiSub;
-        internal uint Cap0;
-        internal uint Cap1;
-        internal int MaxOrder;
-        internal uint UParamSetId;
-    }
-
-    private const int LamPiCheckMask = 4095;
-    private readonly LamPiCheckSlot[] _lamPiSlots = LargePages.NewArray<LamPiCheckSlot>(LamPiCheckMask + 1);
-
     // Check an open lambda argument directly against a syntactic ForallE
     // binder domain in the telescope's register slice, avoiding EnvFrame
     // materialization, MkForall/MkForallConst interning, and InstForall.
@@ -3078,59 +3061,8 @@ internal sealed partial class ValueChecker
         uint piSub,
         int argIndex)
     {
-        ExprId rootTerm = term;
-        uint rootEnv = envId;
-        ExprId rootPi = binder.Domain;
-        int n = revEnv.Length;
-        ref readonly Node rootPiNode = ref _a[rootPi];
-        uint effLamSub = (_a.Flags(rootTerm) & ExprTraits.HasLevelParam) != 0 ? subId : ValueStore.EmptySub;
-        bool canCache = _scratchDepth == 0 && _checkDeclaredLevels
-            && (rootPiNode.Flags & ExprTraits.InlineSupportOverflow) == 0
-            && rootPiNode.LooseBVars <= (uint)n;
-        uint cap0 = 0, cap1 = 0, effPiSub = 0;
-        int cacheSlot = 0;
-        if (canCache)
-        {
-            uint mask = (uint)rootPiNode.Flags >> 4;
-            uint rem = mask & (mask - 1);
-            if ((rem & (rem - 1)) == 0)
-            {
-                if (mask != 0)
-                {
-                    cap1 = revEnv[n - (int)rootPiNode.LooseBVars];
-                    cap0 = rem == 0 ? cap1 : revEnv[n - 1 - BitOperations.TrailingZeroCount(mask)];
-                }
-                effPiSub = (rootPiNode.Flags & ExprTraits.HasLevelParam) != 0 ? piSub : ValueStore.EmptySub;
-                uint h = ValueStore.Mix(
-                    rootTerm.Value
-                    ^ (rootEnv * 0x9E3779B1u)
-                    ^ (rootPi.Value * 0x85EBCA77u)
-                    ^ (cap0 * 0xC2B2AE3Du)
-                    ^ cap1);
-                cacheSlot = (int)(h & LamPiCheckMask);
-                ref readonly LamPiCheckSlot slot = ref _lamPiSlots[cacheSlot];
-                if (slot.Generation == _generation
-                    && slot.Term == rootTerm.Value
-                    && slot.Env == rootEnv
-                    && slot.Sub == effLamSub
-                    && slot.PiExpr == rootPi.Value
-                    && slot.PiSub == effPiSub
-                    && slot.Cap0 == cap0
-                    && slot.Cap1 == cap1
-                    && slot.MaxOrder < _visibleBelow
-                    && UParamSetIsSubset(slot.UParamSetId, _currentUParamSetId))
-                {
-                    if (slot.MaxOrder > _subtreeMaxOrder)
-                        _subtreeMaxOrder = slot.MaxOrder;
-                    return;
-                }
-            }
-            else
-            {
-                canCache = false;
-            }
-        }
-
+        // The parts of the function keep what their checks found. The function has no
+        // entry of its own: too few are asked about again to pay for writing one.
         uint operand = binder.Operand;
         if (operand == GeneralDomain)
         {
@@ -3138,68 +3070,32 @@ internal sealed partial class ValueChecker
         }
         else if (operand == GeneralSeenOnce)
         {
-            operand = TryCompileDomainOperand(rootPi, isApp: false);
+            operand = TryCompileDomainOperand(binder.Domain, isApp: false);
             _teleBinders[binderIdx].Operand = operand;
         }
 
-        int outerMax = _subtreeMaxOrder;
-        bool outerAbsent = _absentRead;
-        if (canCache)
-        {
-            _subtreeMaxOrder = -1;
-            _absentRead = false;
-        }
-
-        ref readonly Node rootTn = ref _a[rootTerm];
-        ExprId lamBody = new(rootTn.B);
+        ref readonly Node node = ref _a[term];
+        ExprId lamBody = new(node.B);
         ExprKind bodyTag = _a.Kind(lamBody);
         if (bodyTag is not (ExprKind.Lam or ExprKind.LetE))
         {
             if (operand >= ArrowBVarBase && operand < SortDomain)
             {
-                if (TryCheckOpenLamSingleArrowReg(rootTerm, in rootTn, lamBody, bodyTag, operand, rootEnv, subId, revEnv, argIndex))
-                    goto StoreCache;
+                if (TryCheckOpenLamSingleArrowReg(term, in node, lamBody, bodyTag, operand, envId, subId, revEnv, argIndex))
+                    return;
             }
             else if (operand - PatDomainBase < WrapperDomainBase - PatDomainBase)
             {
                 int patIdx = (int)(operand - PatDomainBase);
                 if (_telePats[patIdx].Kind == TelePatKind.Arrow)
                 {
-                    CheckOpenLamSingleArrowPat(rootTerm, in rootTn, lamBody, bodyTag, patIdx, rootEnv, subId, revEnv, piSub, argIndex);
-                    goto StoreCache;
+                    CheckOpenLamSingleArrowPat(term, in node, lamBody, bodyTag, patIdx, envId, subId, revEnv, piSub, argIndex);
+                    return;
                 }
             }
         }
 
-        CheckOpenLamMulti(rootTerm, rootEnv, subId, rootPi, revEnv, piSub, argIndex);
-    StoreCache: ;
-
-        if (canCache)
-        {
-            int myMax = _subtreeMaxOrder;
-            _subtreeMaxOrder = Math.Max(outerMax, myMax);
-            bool hadAbsent = _absentRead;
-            _absentRead = outerAbsent | hadAbsent;
-            if (!hadAbsent)
-            {
-                uint upSet = (_a.Flags(rootTerm) & ExprTraits.HasLevelParam) != 0 && subId == ValueStore.EmptySub
-                    ? _currentUParamSetId
-                    : 0u;
-                _lamPiSlots[cacheSlot] = new LamPiCheckSlot
-                {
-                    Generation = _generation,
-                    Term = rootTerm.Value,
-                    Env = rootEnv,
-                    Sub = effLamSub,
-                    PiExpr = rootPi.Value,
-                    PiSub = effPiSub,
-                    Cap0 = cap0,
-                    Cap1 = cap1,
-                    MaxOrder = myMax,
-                    UParamSetId = upSet,
-                };
-            }
-        }
+        CheckOpenLamMulti(term, envId, subId, binder.Domain, revEnv, piSub, argIndex);
     }
 
     [MethodImpl(NativeCode.Inline)]
@@ -3233,7 +3129,8 @@ internal sealed partial class ValueChecker
         }
 
         Burn();
-        if ((tn.LooseBVars == 0 || MayHaveCheckedOpen(term))
+        // TryLookupCachedInfer knows no function that is open or under a level substitution.
+        if (tn.LooseBVars == 0 && subId == ValueStore.EmptySub
             && TryLookupCachedInfer(term, envId, subId, checkMode: true, out uint cachedLamType))
         {
             ref readonly ValNode cv = ref _store.Nodes[cachedLamType];
@@ -3256,7 +3153,7 @@ internal sealed partial class ValueChecker
             uint bodyEnv = _store.EnvPush(envId, loc);
             uint actualVal = bodyTag == ExprKind.BVar
                 ? TypeOf(_store.EnvLookup(bodyEnv, _a[bodyExpr].A))
-                : Infer(bodyExpr, bodyEnv, subId, checkMode: true);
+                : CheckBody(bodyExpr, in _a[bodyExpr], bodyEnv, subId);
             if (actualVal != expCod && !IsDefEq(actualVal, expCod))
                 ThrowArgumentType(argIndex);
             return true;
@@ -3284,7 +3181,7 @@ internal sealed partial class ValueChecker
         int codPat = (int)arrow.B;
 
         Burn();
-        if ((tn.LooseBVars == 0 || MayHaveCheckedOpen(term))
+        if (tn.LooseBVars == 0 && subId == ValueStore.EmptySub
             && TryLookupCachedInfer(term, envId, subId, checkMode: true, out uint cachedLamType))
         {
             if (!MatchPat(arrowPatIdx, cachedLamType, revEnv, piSub, allowIndConv: false, default))
@@ -3312,7 +3209,7 @@ internal sealed partial class ValueChecker
             uint bodyEnv = _store.EnvPush(envId, loc);
             uint actualVal = bodyTag == ExprKind.BVar
                 ? TypeOf(_store.EnvLookup(bodyEnv, _a[bodyExpr].A))
-                : Infer(bodyExpr, bodyEnv, subId, checkMode: true);
+                : CheckBody(bodyExpr, in _a[bodyExpr], bodyEnv, subId);
             if (!MatchPat(codPat, actualVal, revEnv, piSub, allowIndConv: true, default))
             {
                 uint expCod = EvalPat(codPat, revEnv, piSub);
@@ -3360,7 +3257,7 @@ internal sealed partial class ValueChecker
                 if (pn.Tag != ExprKind.ForallE) break;
 
                 Burn();
-                if ((tn.LooseBVars == 0 || MayHaveCheckedOpen(term))
+                if (tn.LooseBVars == 0 && subId == ValueStore.EmptySub
                     && TryLookupCachedInfer(term, envId, subId, checkMode: true, out uint cachedLamType))
                 {
                     if (!MatchesSyntaxRev(cachedLamType, piExpr, ext[..n], piSub))
@@ -3403,11 +3300,9 @@ internal sealed partial class ValueChecker
 
             uint actualVal = remTn.Tag == ExprKind.BVar
                 ? TypeOf(_store.EnvLookup(envId, remTn.A))
-                : Infer(term, envId, subId, checkMode: true);
+                : CheckBody(term, in remTn, envId, subId);
             if (!MatchesSyntaxRev(actualVal, piExpr, ext[..n], piSub))
             {
-                if (MatchesThroughWrapper(piExpr, actualVal, ext[..n], piSub))
-                    return;
                 if (revEpoch == 0) revEpoch = NextRevEpoch();
                 uint expRem = EvalRev(piExpr, ext[..n], piSub, revEpoch);
                 if (actualVal != expRem && !IsDefEq(actualVal, expRem))
@@ -3417,80 +3312,6 @@ internal sealed partial class ValueChecker
         finally
         {
             _depth = savedDepth;
-            _planTempTop = tempBase;
-        }
-    }
-
-    // Directly convert an actual Forall* value against a dependent syntactic
-    // ForallE binder domain without materializing EnvFrame or MkForall values.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private bool TryConvertDepForallDomain(
-        uint actualVal,
-        ExprId piExpr,
-        ExprId argExpr,
-        ReadOnlySpan<uint> revEnv,
-        uint piSub)
-    {
-        if (!IsForallKind(_store.Nodes[actualVal].Kind)) return false;
-        if (_a.Kind(piExpr) != ExprKind.ForallE) return false;
-        int n = revEnv.Length;
-        if (n >= MaxTelePlanTemps) return false;
-        int tempBase = _planTempTop;
-        if (tempBase + MaxTelePlanTemps > _planTempBuf.Length) GrowPlanTempBuf(tempBase + MaxTelePlanTemps);
-        _planTempTop = tempBase + MaxTelePlanTemps;
-        Span<uint> ext = _planTempBuf.AsSpan(tempBase, MaxTelePlanTemps);
-        revEnv.CopyTo(ext);
-
-        bool setEager = !_eagerReduce && IsEagerReduceApp(argExpr);
-        if (setEager) _eagerReduce = true;
-        uint savedDepth = _depth;
-        uint revEpoch = 0;
-        try
-        {
-            while (n < ext.Length)
-            {
-                ref readonly ValNode av = ref _store.Nodes[actualVal];
-                if (!IsForallKind(av.Kind)) break;
-                ref readonly Node pn = ref _a[piExpr];
-                if (pn.Tag != ExprKind.ForallE) break;
-
-                uint actualDom = av.Kind == ValKind.ForallConst ? av.A : _store.BinderWord(actualVal);
-                ExprId expDomExpr = new(pn.A);
-                if (!MatchesSyntaxRev(actualDom, expDomExpr, ext[..n], piSub))
-                {
-                    if (revEpoch == 0) revEpoch = NextRevEpoch();
-                    uint expDom = EvalRev(expDomExpr, ext[..n], piSub, revEpoch);
-                    if (actualDom != expDom && !IsDefEq(actualDom, expDom))
-                        return false;
-                }
-
-                ExprId piBody = new(pn.B);
-                if (av.Kind == ValKind.ForallConst && !_a.UsesBVar0(piBody))
-                {
-                    actualVal = av.B;
-                    ext[n++] = ValueStore.DummyVal;
-                    piExpr = piBody;
-                    continue;
-                }
-
-                uint loc = OpenLocal(actualDom);
-                actualVal = av.Kind == ValKind.ForallConst ? av.B : InstForall(actualVal, loc);
-                ext[n++] = _a.UsesBVar0(piBody) ? loc : ValueStore.DummyVal;
-                piExpr = piBody;
-            }
-
-            if (MatchesSyntaxRev(actualVal, piExpr, ext[..n], piSub))
-                return true;
-            if (MatchesThroughWrapper(piExpr, actualVal, ext[..n], piSub))
-                return true;
-            if (revEpoch == 0) revEpoch = NextRevEpoch();
-            uint expRem = EvalRev(piExpr, ext[..n], piSub, revEpoch);
-            return actualVal == expRem || IsDefEq(actualVal, expRem);
-        }
-        finally
-        {
-            _depth = savedDepth;
-            if (setEager) _eagerReduce = false;
             _planTempTop = tempBase;
         }
     }
@@ -3526,15 +3347,6 @@ internal sealed partial class ValueChecker
     {
         ExprId domExpr = binder.Domain;
         uint operand = binder.Operand;
-        if ((operand < AppDomainBase || (operand >= PatDomainBase && operand < WrapperDomainBase)
-            || (operand >= AppGeneralDomain && operand <= AppFallbackDomain))
-            && MatchesThroughWrapper(domExpr, actualVal, registers, piSub))
-            return;
-
-        if (operand == GeneralFallbackDomain
-            && TryConvertDepForallDomain(actualVal, domExpr, argExpr, registers, piSub))
-            return;
-
         uint domVal;
         if (operand >= SortDomain)
         {
@@ -3702,7 +3514,7 @@ internal sealed partial class ValueChecker
     {
         if (binderIdx < 0) return false;
         int raw = (int)headName;
-        ref WrapperSlot slot = ref _wrapperSlots[ValueStore.Mix((uint)raw) & WrapperCacheMask];
+        ref WrapperSlot slot = ref _wrapperSlots[(uint)raw & WrapperCacheMask];
         if (slot.Epoch != _envCacheEpoch || slot.NameRaw != raw)
         {
             ConstantInfo? found = _env.Find(new NameId(raw));
@@ -3953,7 +3765,9 @@ internal sealed partial class ValueChecker
                     int poolStart = (int)(meta & 0x00FF_FFFFu);
                     Span<uint> dst = System.Runtime.InteropServices.MemoryMarshal.Cast<ExprId, uint>(
                         suffix.Slice(suffix.Length - suffixCount - k, k));
-                    _prefixPool.AsSpan(poolStart, k).CopyTo(dst);
+                    // A few words: a call to copy them costs more than they do.
+                    ReadOnlySpan<uint> kept = _prefixPool.AsSpan(poolStart, k);
+                    for (int i = 0; i < kept.Length && i < dst.Length; i++) dst[i] = kept[i];
                     return new ResolvedPrefix(slot.TeleIndex, slot.PiSub, k);
                 }
             }
@@ -4127,10 +3941,10 @@ internal sealed partial class ValueChecker
         LargePages.Discard(_planMemo);
         LargePages.Discard(_checkedLists);
         LargePages.Discard(_calls);
-        LargePages.Discard(_projections);
         LargePages.Discard(_checkOnly);
-        LargePages.Discard(_lamPiSlots);
         LargePages.Discard(_revLambdas);
+        LargePages.Discard(_revApps);
+        LargePages.Discard(_wideRevApps);
         LargePages.Discard(_wide1Slots);
         LargePages.Discard(_notProofSlots);
         LargePages.Discard(_proofArgMaskSlots);
@@ -4148,10 +3962,11 @@ internal sealed partial class ValueChecker
 #if DIESIS_V5
             Array.Clear(_closedPrefixes);
             Array.Clear(_checkedLists);
-            Array.Clear(_lamPiSlots);
             Array.Clear(_checkOnly);
             Array.Clear(_substitutedApps);
             Array.Clear(_revLambdas);
+            Array.Clear(_revApps);
+            Array.Clear(_wideRevApps);
             Array.Clear(_fieldReads);
             Array.Clear(_chainEnds);
 #endif
@@ -4209,7 +4024,7 @@ internal sealed partial class ValueChecker
         Array.Clear(_planMemo);
         Array.Clear(_envPlans);
 #endif
-#if DIESIS_V3
+#if DIESIS_V3 && !DIESIS_V5
         Array.Clear(_projections);
 #endif
 #if !DIESIS_V5
@@ -4254,15 +4069,6 @@ internal sealed partial class ValueChecker
             uint expr = environments[i].Expr;
             if (expr >= limit) environments[i] = default;
             else if (environments[i].State > 0 && expr >= top) top = expr + 1;
-        }
-
-        ProjectionCode[] projections = _projections;
-        for (int i = 0; i < projections.Length; i++)
-        {
-            uint key = projections[i].Key;
-            if (key == 0) continue;
-            if (key > limit) projections[i] = default;
-            else if (key > top) top = key;
         }
 
         ApplicationCode[] programs = _programs;
@@ -4375,19 +4181,6 @@ internal sealed partial class ValueChecker
         return levels.Length;
     }
 
-    // Use the empty action only after checking the written levels and their
-    // arity. This applies to the telescope, never to the caller's arguments.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool IsIdentityList(NameId[] parameters, uint list)
-    {
-        ReadOnlySpan<LevelId> levels = _store.LevelListSpan(list);
-        if (levels.Length != parameters.Length) return false;
-        for (int i = 0; i < levels.Length; i++)
-            if (!_lv.TryGetParamName(levels[i], out int name) || name != parameters[i].Value)
-                return false;
-        return true;
-    }
-
     // Leaves the telescope, substitution and fallback type in _outTele, _outSub
     // and _outType, written last so nothing it calls can replace them.
     private bool LinkTelescopeSlow(ExprId head, in Node node, uint sub, bool check, bool link, uint parameters, ref CallLink slot)
@@ -4416,7 +4209,6 @@ internal sealed partial class ValueChecker
             return false;
         }
         uint piSub = (root.Flags & ExprTraits.HasLevelParam) != 0
-            && !(link && IsIdentityList(info.LevelParams, list))
             ? _store.InternSubForConst(name, info.LevelParams, list)
             : ValueStore.EmptySub;
         int teleIndex = GetOrCompileTelescope(type);
@@ -4501,7 +4293,7 @@ internal sealed partial class ValueChecker
         internal uint Plan = 0;
 #endif
     }
-    private readonly CallCode[] _calls = LargePages.NewArray<CallCode>(16384);
+    private readonly CallCode[] _calls = LargePages.NewArray<CallCode>(1 << 17);
 
 #if DIESIS_V5
     [MethodImpl(NativeCode.Inline)]
@@ -4657,7 +4449,7 @@ internal sealed partial class ValueChecker
     }
 
 #if DIESIS_V5
-    private const uint ProgramMask = 65535;
+    private const uint ProgramMask = (1 << 18) - 1;
     private readonly ApplicationCode[] _programs = LargePages.NewArray<ApplicationCode>((int)ProgramMask + 1);
     private uint _programStamp = 1;
 

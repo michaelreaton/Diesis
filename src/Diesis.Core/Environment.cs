@@ -34,6 +34,20 @@ public enum ReducibilityKind : byte
     Regular = 2,
 }
 
+#if DIESIS_V5
+/// <summary>
+/// A definition <c>fun x₁ … xₙ => xᵢ.f</c> that only projects one of its arguments: how many it takes,
+/// which one it reads, and the field. The arity is zero for any other value.
+/// </summary>
+internal sealed class ProjectionCode(int arity, int source, NameId structure, uint field)
+{
+    internal static readonly ProjectionCode None = new(0, 0, default, 0);
+    internal readonly int Arity = arity, Source = source;
+    internal readonly NameId Structure = structure;
+    internal readonly uint Field = field;
+}
+#endif
+
 /// <summary>A constant admitted to the environment.</summary>
 public sealed class ConstantInfo
 {
@@ -95,6 +109,13 @@ public sealed class ConstantInfo
     /// file order would have reached it.
     /// </remarks>
     public int Order { get; internal set; } = -1;
+
+#if DIESIS_V5
+    // What the value projects, null until someone asks. It is a function of the
+    // value alone and never changes, so threads that work it out at the same
+    // time store equal objects. All its fields are written before it is stored.
+    internal ProjectionCode? Projection;
+#endif
 
     public bool IsDeltaCandidate
     {

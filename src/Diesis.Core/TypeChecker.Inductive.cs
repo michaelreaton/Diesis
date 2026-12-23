@@ -3634,7 +3634,9 @@ public sealed partial class TypeChecker
         {
             // For a possible proposition without indices, large elimination guarantees
             // that every field is a proof. In particular this excludes Exists.
-            ConstantMinorArity = largeElim && (decl.Features?.Eta ?? !isRec) && nIndices == 0 && nCtors == 1
+            // Lean 4.36 leaves a proof whole, so there the type must never be a proposition.
+            ConstantMinorArity = largeElim && (LeanProfile.ProofStructureEta || IsNeverZero(indLevel))
+                && (decl.Features?.Eta ?? !isRec) && nIndices == 0 && nCtors == 1
                 ? rawCtorFields[0].Count : 0,
             RuleRightHandSides = rules,
         };
@@ -3898,7 +3900,9 @@ public sealed partial class TypeChecker
         {
             // For a possible proposition without indices, large elimination guarantees
             // that every field is a proof. In particular this excludes Exists.
-            ConstantMinorArity = largeElim && (decl.Features?.Eta ?? !isRec) && nIndices == 0 && decl.Ctors.Length == 1
+            // Lean 4.36 leaves a proof whole, so there the type must never be a proposition.
+            ConstantMinorArity = largeElim && (LeanProfile.ProofStructureEta || IsNeverZero(indLevel))
+                && (decl.Features?.Eta ?? !isRec) && nIndices == 0 && decl.Ctors.Length == 1
                 ? ctorFieldBinders[0].Count : 0,
             RuleRightHandSides = decl.Features is { LargeElim: false } ? [] : rules,
         };
