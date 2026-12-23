@@ -8,12 +8,12 @@ that were planned and not built are listed once, at the end. Measured results ar
 
 | Project | Lines | Role | Trust |
 |---|---|---|---|
-| `src/Diesis.Core` | 58,863 | Term and level storage, substitution, the type checker, inductive types, recursors, the environment | A bug here can accept a false theorem |
-| `src/Diesis.Load` | 7,579 | Reader for `lean4export` NDJSON | Builds the terms the kernel checks. A reader bug can change what is checked, and the kernel re-checks everything it is handed except what a manifest admits (section 9.5) |
-| `src/Diesis.Cli` | 10,461 | The `diesis` executable: runs a file through the kernel, compares recursors, reports the verdict; the gate of section 9; the comparison of section 12 | Decides the exit code, so it is trusted for the verdict on a file; the gate's fingerprints and manifest admission are trusted as section 9.6 says, and the comparison as section 12.3 says |
+| `src/Diesis.Core` | 58,887 | Term and level storage, substitution, the type checker, inductive types, recursors, the environment | A bug here can accept a false theorem |
+| `src/Diesis.Load` | 7,579 | Reader for `lean4export` NDJSON | Builds the terms the kernel checks. A reader bug can change what is checked, and the kernel re-checks everything it is handed except what a manifest admits (section 9.5) or a record vouches for (section 14) |
+| `src/Diesis.Cli` | 14,071 | The `diesis` executable: runs a file through the kernel, compares recursors, reports the verdict; the gate of section 9; the comparison of section 12 | Decides the exit code, so it is trusted for the verdict on a file; the gate's fingerprints and manifest admission are trusted as section 9.6 says, the comparison as section 12.3 says, and `--changed` as section 14.4 says |
 | `src/Diesis.Kernel` | 426 | The library package: one public call that runs the driver of `src/Diesis.Cli` (section 5.1) | Trusted for the result it hands to the caller. It decides nothing about a declaration |
 | `src/Diesis.Ref` | 848 | A second, naive checker used to cross-check Core | Not trusted, and shares Core's inductive metadata |
-| `tests/Diesis.Tests` | 84,610 | xUnit tests, 2,182 test methods | Not trusted |
+| `tests/Diesis.Tests` | 86,731 | xUnit tests, 2,256 test methods | Not trusted |
 | `bench/Diesis.Bench` | 425 | BenchmarkDotNet microbenchmarks of the arena | Not trusted |
 
 Line counts are physical lines of every `.cs` file outside `bin` and `obj`, comments and blank lines
@@ -2766,7 +2766,8 @@ table, memory) or faults, on the first thread or any other, ends the attempt: th
 are told to stop (`CheckCancellation`, read at every step), and the file is read and checked
 again on one thread from the start. A rejection, a declined file, an internal error and every
 line reported about them are therefore the single-threaded check's own. The cost is that a file
-that is not accepted is checked twice.
+that is not accepted is checked twice. A pipe can be read only once, so it is checked on one
+thread from the start.
 
 Memory is the one place where several threads can still differ from one, on invalid files
 only. Several threads hold more than one does, and a thread that is checking against an invalid
@@ -3123,3 +3124,155 @@ Measured on 23 December 2026 on a machine busy with other work, with the Lean 4.
 
 The runs on Mathlib differ among themselves by as much as the report adds. Timed by itself, the report took 6.3 s
 there with eight threads and 12.4 s with one. `--list all` counts what is above every entry and takes longer.
+
+## 14. Checking only what changed
+
+`diesis --changed EXPORT` gives the verdict of `--check-export` and leaves out every declaration that an
+earlier run accepted and that is still the same, with all it rests on. The code is in `src/Diesis.Cli/Changed`. The
+kernel's part is one method, `TypeChecker.AdmitVouched`, and the driver's is `PartialCheck`.
+A plain check uses neither.
+
+A manifest (section 9.5) could do the same, but it costs too much for this: computing the
+fingerprints of a library takes about ten times the instructions of checking it. Here no term gets a digest. The record holds
+the lines of the accepted export themselves, as tables of numbers, and the two exports are compared directly.
+
+### 14.1 The record
+
+A record is about one export of which this build accepted every declaration. It has
+
+- the kernel build (`KernelIdentity`) and every `DIESIS_` setting of the run except the number of threads;
+- the SHA-256 of every 64 KiB of the export, and its first line;
+- the lines: for a name its prefix and last component, for a level and a term its kind and parts, for a
+  declaration its text without the numbers, and the numbers;
+- the ids of the constants that the kernel finds by name.
+
+Each 8 KiB of the tables has a SHA-256 in the head of the file, and the head has one of itself. No part of a table is used
+before it was compared with its digest. The record of Mathlib has 1.2 GB for an export of 6.7 GB.
+
+A run without a usable record checks the whole export. The kernel's reader gets the file through a stream that computes
+the digests of the bytes it hands out. After an accepted run the file is read a second time into the tables, and the digests must be
+the same, so the record is of the bytes that were checked. It is written under another name and
+renamed when it is complete. No record is written of an export that states a name twice, declares a constant twice or
+names one before its declaration, or that has a line in another layout than the exporter's.
+
+### 14.2 The comparison
+
+1. The digests of the export are compared with the recorded ones. Up to the first 64 KiB that differ, the files are the
+   same bytes. The common beginning ends with the last declaration that ends there.
+2. The rest of the export is read into tables, on several threads. `ExportLines` accepts the exact layout that `lean4export`
+   writes and no other. It is not a second reader: the kernel gets nothing from it.
+3. Names are matched by their components, levels and terms by their kind and parts, down to the common
+   beginning. A hash finds candidates for names. Nothing is taken to be equal because a hash is.
+4. A declaration is *changed* if the record has none of its name, or if its line is different once every
+   number is replaced by what it stands for.
+5. In the order of the file, a declaration that is not changed is *affected* if a term of it names a constant whose
+   declaration is changed, affected or not there yet. It is also affected if another set of the constants that the kernel finds
+   by name is declared at that point than was in the record, or if one of them is changed or affected.
+6. All others are *unchanged*.
+
+Binder names and a let's `nondep` mark are not compared. The brackets of binders are compared for inductive
+declarations only. This is what a fingerprint leaves out as well (section 9.3).
+
+### 14.3 The check
+
+The kernel gets a part of the export: the changed and affected declarations, the constants that it finds by name,
+whatever these rest on, and every line that the record does not have, needed or not. The lines are copied from the file as they are, and the bytes
+are compared once more with the digests of the comparison. The standard reader reads them and the standard driver checks them, on several
+threads if asked. Unchanged definitions, theorems, opaque constants and axioms in the part are admitted without
+a check. Inductive types, quotients and built-ins are always checked, since the kernel derives rules from them.
+
+If more than half of all terms would be in the part, the whole export is checked instead. Copying and reading a larger part costs more than
+is saved.
+
+| The part ends with | Then |
+|---|---|
+| Every declaration accepted | The export is accepted and the record is replaced |
+| A declaration rejected | The export is rejected. The record stays as it was |
+| Anything else: a declined declaration, a line that the reader refuses | The whole export is checked |
+
+The same happens whenever something is not covered: no record, a damaged one, one of another build,
+another Lean version or other settings, a line in another layout, a gap in the numbers, a name stated
+twice, a constant declared twice, or an export that changes while it is read. With a memory limit or a setting that stops, limits or traces
+declarations, a record is neither used nor written. Nor is it for a pipe, which cannot be read twice and is checked on one thread.
+
+### 14.4 Why it cannot accept a wrong proof
+
+*Claim.* If the record is what an earlier run of this build wrote, `--changed` accepts an export only if
+`--check-export` with this build and these settings does.
+
+*Argument.* Take an unchanged declaration. Its line is that of the recorded one, and its terms are the same. Every
+constant that they name belongs to an unchanged declaration that comes before it. By induction over the file its
+whole cone is the recorded one. The constants that the kernel finds by name are the same at that
+point, and unchanged too. So the kernel would be given exactly the input that it accepted, up to what section 9.6 shows that it
+does not read, and the same deterministic program gives the same answer. Every other declaration is checked by the kernel, in an environment that has all of its cone and
+all constants that are found by name. What the part leaves out are constants that no term in it names, and the kernel does not look for those.
+Duplicate names, which it would look for, are found by the comparison of the whole file. No line escapes the reader, because every line that the record does not have is in the part. The new record then
+describes an export of which every declaration was accepted, so the next run can start from it.
+
+A difference that is not one costs a check, never a verdict: the same term stated twice, for example, is not
+recognised the second time.
+
+*What is trusted.*
+- **The record.** Its digests protect it from accident only. Whoever can write the file can compute them. A manifest pinned by its SHA-256 is the form for a record from elsewhere.
+- What section 9.6 trusts of the kernel, except the encoding of fingerprints: which constants it finds by name (the driver
+  and the comparison take them from the same function, `CheckExport.NamesKnownToKernel`) and what it does not read.
+- SHA-256, for the bytes of the common beginning and of the lines that are copied. `LeafDigests` computes it for eight blocks at a time on processors without
+  instructions for it, and is tested against the library's.
+- The code in `src/Diesis.Cli/Changed`, `VouchedDeclarations.cs` and `AdmitVouched`.
+
+*The attacks considered, each with a test in `ChangedTests` or `ChangedPartsTests`:*
+- **A broken proof.** Changed, so checked and rejected, in this run and the next one.
+- **A statement that changed under a proof that did not.** The proof is affected and checked.
+- **A proof or a definition under another's name.** The line differs, so it is checked.
+- **A declaration moved before what it rests on, or whose basis is gone.** It names a constant that is not there yet,
+  so it is affected, and the kernel does not find the constant.
+- **A constant declared twice, or under two numbers of one name.** Found in the comparison, against the common beginning too. The
+  whole export is checked, and the kernel rejects it.
+- **Another `Nat`, or none.** Everything after it is affected, also what does not name it.
+- **Flags, hints, parameters, field numbers, literals, levels.** All are compared. One test changes every
+  reference and every number in every kind of line in turn.
+- **Numbers or an order that make different things look alike.** Numbers are never compared across the files, only what they stand for.
+- **A line that no declaration uses and that a full check would refuse.** It is in the part, so the reader refuses it.
+- **JSON that two readers understand differently.** Only the exporter's own layout is covered.
+- **A damaged, shortened or foreign record.** Not used. A test flips bits all over a record next to an export with a
+  broken proof, which is rejected every time.
+- **A rejected or interrupted run.** It writes no record, and the one that was there stays.
+- **An export that changes during the run.** The bytes that are copied, or read by the kernel, are compared with the digests.
+
+### 14.5 Output
+
+The report counts the declarations that are unchanged, changed, affected and removed, and names them (names as in section
+12.4). It says how many declarations the kernel checked and how many it took over. Axioms among the changed ones have a list of their own. If the
+record was not used, it says why. The JSON report has the schema `diesis-changed-report-1`. `recordUsed`, `recordWritten`
+and `checkedWholeExport` say what happened, and `counts` is there when the record was used. A run that ended
+without a verdict has only the verdict's fields.
+
+| Exit | When |
+|---|---|
+| 0, 1, 2 and others | As for `--check-export`. That no record could be written does not change the exit status |
+
+| Bound | Value | Override | What happens there | Basis |
+|---|---|---|---|---|
+| Declarations named in one list | 20 | `--list N`, `--list all` | The report says how many more there are; counts are complete | For reading. No effect on the verdict |
+| Threads | those of the machine, at most 8 | `--jobs N`, `--jobs auto` | | What the measurements use. No effect on the verdict |
+| Part that is checked by itself | half of all terms | none | The whole export is checked | Measured, section 14.6 |
+
+### 14.6 Tests and cost
+
+The main test makes random edits to an export: other proofs, wrong proofs, other definitions, statements
+and constants, renamed, removed, moved and new declarations, new axioms, other flags and other numbering, up to three at a
+time and one on top of the other. After each step the exit status must be the one of `--check-export`, and the new record must
+be the one that a first run writes. It runs with both kernels, one thread and three, on exports with and without a common beginning.
+The same was done outside the suite with the native and the .NET build: 606 exports from six sequences of such edits to the fixture, and 48 edits
+to `Init`, one on top of the other in four sequences. Both builds gave the exit status of `--check-export` each time, and
+rejected every wrong export twice in a row.
+
+Each line that guards a verdict was made wrong in turn: 105 faults, in the comparison, the record, the
+selection, the parser, the digests, the run and the hook in the kernel. The tests found every one.
+
+The measurements are in [performance.md](performance.md#checking-again-after-an-edit). In short: a run in which nothing changed
+costs the digests of the file, 72 billion instructions and 2.3 s for Mathlib. An edit costs the reading of what
+is after it, the comparison, and a part of the export that grows fast with what rests on the change.
+For some 14,600 affected declarations of Mathlib the part has 144,000, with 22% of all terms, and such a run is slower than a
+full check. The bound of one half is about where a check of everything on top of the comparison becomes cheaper than the part.
+A lower one would not make those runs faster than a full check, since most of the comparison is done by the time their size is known.

@@ -34,6 +34,8 @@ public static class Program
             return Compare.CompareCommand.Run(args.AsSpan(1), RunGuarded);
         if (args.Length >= 1 && args[0] == "--why")
             return Why.WhyCommand.Run(args.AsSpan(1), RunGuarded);
+        if (args.Length >= 1 && args[0] == "--changed")
+            return Changed.ChangedCommand.Run(args.AsSpan(1), RunGuarded);
 
         // How many threads check: `--jobs N` after the file, or DIESIS_JOBS; one unless asked.
         // The option is taken out here, so that what remains is read as it always was.
@@ -110,6 +112,7 @@ public static class Program
         Console.Error.WriteLine(GateOptions.Usage);
         Console.Error.WriteLine(Compare.CompareOptions.Usage);
         Console.Error.WriteLine(Why.WhyOptions.Usage);
+        Console.Error.WriteLine(Changed.ChangedOptions.Usage);
         Console.Error.WriteLine("       diesis --show <export.ndjson> <Name>...");
         return CheckExport.ExitUsage;
     }

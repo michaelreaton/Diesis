@@ -21,7 +21,7 @@ namespace Diesis.Cli;
 /// never <c>accepted</c>.
 /// </para>
 /// </remarks>
-internal sealed class Gate
+internal sealed class Gate : DeclarationGate
 {
     private readonly GateOptions _options;
     private readonly ManifestFile? _manifest;
@@ -40,9 +40,6 @@ internal sealed class Gate
         _manifest = manifest;
         _exportPath = exportPath;
     }
-
-    /// <summary>Declarations admitted from the manifest without being checked.</summary>
-    public int AdmittedFromManifest { get; private set; }
 
     /// <summary>
     /// Loads and verifies the manifest, if any. Returns null and an exit status when the run
@@ -83,7 +80,7 @@ internal sealed class Gate
     }
 
     /// <summary>Called once the export is read and before anything is checked.</summary>
-    public void Attach(ExportFile file, Env env, TypeChecker tc)
+    public override void Attach(ExportFile file, Env env, TypeChecker tc)
     {
         _file = file;
         _env = env;
@@ -101,7 +98,7 @@ internal sealed class Gate
     /// definition, theorem, opaque constant or axiom, admits it without checking. True when it
     /// was admitted; false when the caller must check it.
     /// </summary>
-    public bool TryAdmit(ExportedDeclaration declaration)
+    public override bool TryAdmit(ExportedDeclaration declaration)
     {
         _fingerprintTime.Start();
         _current = _fingerprints!.OfDeclaration(declaration);
@@ -128,13 +125,7 @@ internal sealed class Gate
                 break;
             case ExportedDefinition def:
                 _tc!.AdmitPreverified(ConstantKind.Definition, def.Name, def.LevelParams, def.Type, def.Value,
-                    def.Hints.Kind switch
-                    {
-                        ReducibilityHintKind.Opaque => ReducibilityKind.Opaque,
-                        ReducibilityHintKind.Abbrev => ReducibilityKind.Abbrev,
-                        _ => ReducibilityKind.Regular,
-                    },
-                    def.Hints.Kind == ReducibilityHintKind.Regular ? def.Hints.Height : null);
+                    CheckExport.ReducibilityOf(def.Hints), CheckExport.HeightOf(def.Hints));
                 break;
             case ExportedOpaque op:
                 _tc!.AdmitPreverified(ConstantKind.Opaque, op.Name, op.LevelParams, op.Type, op.Value, ReducibilityKind.Opaque, null);
@@ -145,12 +136,12 @@ internal sealed class Gate
                 return false;
         }
 
-        AdmittedFromManifest++;
+        Admitted++;
         return true;
     }
 
     /// <summary>Called after a declaration has been admitted, checked or not.</summary>
-    public void Admitted(ExportedDeclaration declaration)
+    public override void Entered(ExportedDeclaration declaration)
     {
         if (!_haveCurrent) return;
         _fingerprints!.Record(declaration, _current);
@@ -176,7 +167,7 @@ internal sealed class Gate
     /// Judges the policy, prints the gate report and the verdict line, writes the JSON report
     /// and the manifest when asked, and returns the exit status.
     /// </summary>
-    public int Conclude(int kernelExit, string kernelLine, int checkedCount, int assumed, int failed, int declined, int notReached)
+    public override int Conclude(int kernelExit, string kernelLine, int checkedCount, int assumed, int failed, int declined, int notReached)
     {
         ExportFile file = _file!;
         var failures = new List<string>();
@@ -191,7 +182,7 @@ internal sealed class Gate
         if (_options.StatementScheme == "v2")
             Console.WriteLine("  statement scheme v2 (universe parameters by position)");
         if (_manifest is not null)
-            Console.WriteLine($"  manifest: {AdmittedFromManifest:N0} declarations admitted without checking, " +
+            Console.WriteLine($"  manifest: {Admitted:N0} declarations admitted without checking, " +
                               $"{checkedCount + assumed:N0} checked");
 
         if (judged)
@@ -343,7 +334,7 @@ internal sealed class Gate
         {
             string counted = _manifest is null
                 ? "every declaration was checked"
-                : $"{checkedCount + assumed:N0} declarations checked and {AdmittedFromManifest:N0} admitted from the manifest {_manifest.FileSha256.ToHex()}";
+                : $"{checkedCount + assumed:N0} declarations checked and {Admitted:N0} admitted from the manifest {_manifest.FileSha256.ToHex()}";
             if (failures.Count > 0)
             {
                 exit = CheckExport.ExitRefused;
@@ -450,7 +441,7 @@ internal sealed class Gate
         w.WriteNumber("total", file.Declarations.Count);
         w.WriteNumber("checked", checkedCount);
         w.WriteNumber("assumedAxiomsChecked", assumed);
-        w.WriteNumber("admittedFromManifest", AdmittedFromManifest);
+        w.WriteNumber("admittedFromManifest", Admitted);
         w.WriteNumber("failed", failed);
         w.WriteNumber("declined", declined);
         w.WriteNumber("notReached", notReached);

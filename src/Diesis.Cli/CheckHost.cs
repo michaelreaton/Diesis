@@ -11,7 +11,7 @@ namespace Diesis.Cli;
 /// <remarks>
 /// A check that another program calls shares the console, the environment and everything static
 /// with that program and with other checks. It reaches the first two through this alone. Nothing
-/// here can turn an answer of the kernel into another one: the driver tells, and does not ask.
+/// here can turn an answer of the kernel into another one: the driver tells, and asks only what it is to check.
 /// </remarks>
 internal class CheckHost
 {
@@ -34,6 +34,12 @@ internal class CheckHost
 
     /// <summary>A request to end the check without an answer.</summary>
     public virtual CheckCancellation? Stop => null;
+
+    /// <summary>
+    /// For <c>--changed</c>: where the export is read, and what need not be checked. Null for a
+    /// check of the whole file at the path.
+    /// </summary>
+    public virtual PartialCheck? Part => null;
 
     /// <summary>A declaration that was rejected or could not be finished, in file order.</summary>
     public virtual void Problem(string declaration, string reason)

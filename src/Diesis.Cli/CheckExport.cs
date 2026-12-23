@@ -389,12 +389,13 @@ public static class CheckExport
             return RunWithJobs(path, 10, resourceBudget, null, jobs, host);
         });
 
-    internal static int RunCli(string path, GateOptions? gate, int jobs, long? memoryLimit, bool arena = false)
+    internal static int RunCli(
+        string path, GateOptions? gate, int jobs, long? memoryLimit, bool arena = false, CheckHost? host = null)
     {
         // Reserve the worker stack before sizing RLIMIT_AS from the process footprint.
         // The stack's untouched virtual pages are not resident memory.
         return RunOnWorker(() => ResourceGuard.TryEnter(Console.Error, out IResourceBudget? budget, memoryLimit)
-            ? RunWithJobs(path, 10, budget, gate, jobs, CheckHost.CommandLine, arena)
+            ? RunWithJobs(path, 10, budget, gate, jobs, host ?? CheckHost.CommandLine, arena)
             : ResourceGuard.ResourceLimitExitCode);
     }
 
@@ -653,6 +654,33 @@ public static class CheckExport
         return ok ? settings : null;
     }
 
+    internal static ReducibilityKind ReducibilityOf(ReducibilityHint hint) => hint.Kind switch
+    {
+        ReducibilityHintKind.Opaque => ReducibilityKind.Opaque,
+        ReducibilityHintKind.Abbrev => ReducibilityKind.Abbrev,
+        _ => ReducibilityKind.Regular,
+    };
+
+    internal static uint? HeightOf(ReducibilityHint hint) => hint.Kind == ReducibilityHintKind.Regular ? hint.Height : null;
+
+    /// <summary>Enters every name into the table that a check hands the kernel to look up by itself.</summary>
+    internal static void NamesKnownToKernel(NameTable names)
+    {
+        BuiltinNamesOf(names);
+        EagerReduceOf(names);
+        QuotNamesOf(names);
+    }
+
+    private static NameId EagerReduceOf(NameTable names) => names.FromParts("eagerReduce");
+
+    private static QuotNames QuotNamesOf(NameTable names) => new(
+        Quot: names.FromParts("Quot"),
+        Mk: names.FromParts("Quot", "mk"),
+        Lift: names.FromParts("Quot", "lift"),
+        Ind: names.FromParts("Quot", "ind"),
+        Eq: names.FromParts("Eq"),
+        EqRefl: names.FromParts("Eq", "refl"));
+
     /// <summary>
     /// The names of the built-ins in an export's name table. <c>FromParts</c> interns, so this
     /// resolves to the ids the export already created rather than making new ones.
@@ -728,7 +756,9 @@ public static class CheckExport
             if (ReadLimitSettings(host) is not { } limits)
                 return ExitUsage;
 
-            if (WhyOnOneThread(limits, resourceBudget, gateOptions, host) is { } reason)
+            // What does not end as accepted on several threads is read again.
+            string? once = host.Part is null && !CanReadAgain(path) ? "the export can be read only once" : null;
+            if ((once ?? WhyOnOneThread(limits, resourceBudget, gateOptions, host)) is { } reason)
             {
                 host.Out.WriteLine($"Checking on one thread: {reason}.");
             }
@@ -749,6 +779,20 @@ public static class CheckExport
 
         return RunCore(path, reportTop, resourceBudget, gateOptions, jobs: 1, host, arena)
                ?? throw new InvalidOperationException("The single-threaded check ended without a result.");
+    }
+
+    /// <summary>
+    /// Whether the path names something with a length, and no pipe. The file is not opened for this:
+    /// closing it again would end a named pipe for whoever writes to it.
+    /// </summary>
+    private static bool CanReadAgain(string path)
+    {
+        // A path that cannot be opened is reported by the reader.
+        if (!File.Exists(path)) return true;
+        var file = new FileInfo(path);
+        // The length of a link is its own. /dev/stdin and /proc/self/fd name a pipe by a link to nowhere.
+        FileSystemInfo? named = file.LinkTarget is null ? file : file.ResolveLinkTarget(returnFinalTarget: true);
+        return named is FileInfo { Exists: true, Length: > 0 };
     }
 
     /// <summary>
@@ -1283,7 +1327,8 @@ public static class CheckExport
         // threads that was abandoned, may reach this one's report.
         var tallies = new ReportTallies();
 
-        Gate? gate = null;
+        PartialCheck? part = host.Part;
+        DeclarationGate? gate = part?.NewGate(report);
         if (gateOptions is not null)
         {
             gate = Gate.Prepare(gateOptions, path, out int refusal);
@@ -1322,29 +1367,36 @@ public static class CheckExport
             string? internEnv = host.Setting("DIESIS_INTERN_LOAD");
             bool internLoaded = TermTableSlotsForTesting is not null
                 || (internEnv is not null ? internEnv == "1" : !useValueChecker);
-            file = ExportReader.ReadFile(
-                path,
-                new ExportReaderOptions
-                {
-                    ResourceBudget = resourceBudget,
-                    RequireMatchingToolchain = true,
-                    ArenaHeaders = arena,
-                    RequireSequentialIndices = false,
-                    TermTableSlots = TermTableSlotsForTesting,
+            var readerOptions = new ExportReaderOptions
+            {
+                ResourceBudget = resourceBudget,
+                RequireMatchingToolchain = true,
+                ArenaHeaders = arena,
+                RequireSequentialIndices = false,
+                TermTableSlots = TermTableSlotsForTesting,
 
-                    // The vector scanner can enter bulk records directly without
-                    // building a queue of decoded copies. Keep parallel decoding
-                    // where we need the general reader or the scalar scanner.
-                    // The opt-in Arena latency run spends more CPU to overlap
-                    // decoding with ordered insertion on a cold process.
-                    DecodeAhead = jobs > 1 && (internLoaded || resourceBudget is not null
-                        || (arena && host.Setting("DIESIS_ARENA_LATENCY") == "1")
-                        || (!System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated
-                            && !(arena && new FileInfo(path).Length is > 0 and < SequentialReadBytes))),
-                    DecodeWorkers = jobs > 1 ? Math.Max(1, jobs - 1) : 1,
-                    InternLoadedNodes = internLoaded,
-                    NumberAhead = jobs > 1,
-                });
+                // The vector scanner can enter bulk records directly without
+                // building a queue of decoded copies. Keep parallel decoding
+                // where we need the general reader or the scalar scanner.
+                // The opt-in Arena latency run spends more CPU to overlap
+                // decoding with ordered insertion on a cold process.
+                DecodeAhead = jobs > 1 && (internLoaded || resourceBudget is not null
+                    || (arena && host.Setting("DIESIS_ARENA_LATENCY") == "1")
+                    || (!System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated
+                        && !(arena && new FileInfo(path).Length is > 0 and < SequentialReadBytes))),
+                DecodeWorkers = jobs > 1 ? Math.Max(1, jobs - 1) : 1,
+                InternLoadedNodes = internLoaded,
+                NumberAhead = jobs > 1,
+            };
+            if (part is null)
+            {
+                file = ExportReader.ReadFile(path, readerOptions);
+            }
+            else
+            {
+                using Stream lines = part.Open();
+                file = new ExportReader(readerOptions).Read(lines);
+            }
         }
         catch (ExportFormatException ex)
         {
@@ -1375,7 +1427,7 @@ public static class CheckExport
         // nothing: each is admitted only as the declaration Lean's core library gives it, and
         // only then used.
         tc.ReserveBuiltins(BuiltinNamesOf(file.Names));
-        tc.EagerReduce = file.Names.FromParts("eagerReduce");
+        tc.EagerReduce = EagerReduceOf(file.Names);
 
         // Ceilings exist only when the caller asks for them (see TypeChecker.NoLimit).
         if (limits.Fuel is long fuelValue)
@@ -1529,13 +1581,7 @@ public static class CheckExport
         var kMismatchNames = new List<string>();
         int etaFlagMismatches = 0;
         var etaMismatchNames = new List<string>();
-        var quotNames = new QuotNames(
-            Quot: file.Names.FromParts("Quot"),
-            Mk: file.Names.FromParts("Quot", "mk"),
-            Lift: file.Names.FromParts("Quot", "lift"),
-            Ind: file.Names.FromParts("Quot", "ind"),
-            Eq: file.Names.FromParts("Eq"),
-            EqRefl: file.Names.FromParts("Eq", "refl"));
+        QuotNames quotNames = QuotNamesOf(file.Names);
         var mismatches = new List<string>();
         var failures = new List<(string Name, string Reason)>();
         var checkedTheorems = new List<NameId>();
@@ -2074,13 +2120,7 @@ public static class CheckExport
 
                     case ExportedDefinition def:
                         Admit(ConstantKind.Definition, def.Name, def.LevelParams, def.Type, def.Value,
-                            def.Hints.Kind switch
-                            {
-                                ReducibilityHintKind.Opaque => ReducibilityKind.Opaque,
-                                ReducibilityHintKind.Abbrev => ReducibilityKind.Abbrev,
-                                _ => ReducibilityKind.Regular,
-                            },
-                            def.Hints.Kind == ReducibilityHintKind.Regular ? def.Hints.Height : null);
+                            ReducibilityOf(def.Hints), HeightOf(def.Hints));
                         checkedOk++;
                         break;
 
@@ -2251,7 +2291,7 @@ public static class CheckExport
                     }
                 }
 
-                gate?.Admitted(decl);
+                gate?.Entered(decl);
             }
             catch (Exception) when (onThreads)
             {
@@ -2450,7 +2490,7 @@ public static class CheckExport
 
         sw.Stop();
 
-        int total = assumed + checkedOk + failed + budget + (gate?.AdmittedFromManifest ?? 0);
+        int total = assumed + checkedOk + failed + budget + (gate?.Admitted ?? 0);
         report.WriteLine($"Checked   {checkedOk,7:N0}   definitions, theorems, opaques and quotient constants verified");
         report.WriteLine($"Assumed   {assumed,7:N0}   axioms, admitted once their type was checked");
         report.WriteLine($"Failed    {failed,7:N0}");
@@ -2458,7 +2498,7 @@ public static class CheckExport
         // The Arena reads the exit status. An accepted file gets only the lines that the
         // measuring scripts read: compiling and formatting the full report costs more
         // than checking a small file does. --check-export prints all of it.
-        bool brief = !host.WantsReport || (arena && failed == 0 && budget == 0);
+        bool brief = !host.WantsReport || ((arena || part is not null) && failed == 0 && budget == 0);
         if (brief) ReportEssentials();
         else ReportWork();
         if (budgetNames.Count > 0)

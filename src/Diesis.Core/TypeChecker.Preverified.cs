@@ -67,6 +67,42 @@ public sealed partial class TypeChecker
         return info;
     }
 
+    /// <summary>
+    /// Admits a declaration that is the same, with everything it rests on, as one that this build
+    /// checked. The caller found that by comparing the two (<c>docs/design.md</c>, section 14).
+    /// </summary>
+    /// <remarks>
+    /// <see cref="AdmitPreverified"/> walks the terms once more to see that they name declared
+    /// constants and universe parameters. Here they are the terms that were checked, and the walk
+    /// costs as much as the check would. A constant that is missing nevertheless is absent for
+    /// whatever reads this declaration, as any undeclared one is.
+    /// </remarks>
+    public ConstantInfo AdmitVouched(
+        ConstantKind kind,
+        NameId name,
+        NameId[] levelParams,
+        ExprId type,
+        ExprId? value,
+        ReducibilityKind reducibility,
+        uint? hintHeight)
+    {
+        ArgumentNullException.ThrowIfNull(levelParams);
+        if (_runIdle) EndRun();
+        if (kind is not (ConstantKind.Definition or ConstantKind.Theorem or ConstantKind.Opaque or ConstantKind.Axiom))
+            throw new ArgumentOutOfRangeException(nameof(kind), kind, "Only definitions, theorems, opaque constants and axioms can be admitted unchecked.");
+        if (kind == ConstantKind.Axiom != value is null)
+            throw new ArgumentException("An axiom has no value, and any other of these has one.", nameof(value));
+        if (IsReservedName(name))
+            throw new InvalidOperationException($"Name #{name.Value} is a built-in's and must be checked in full.");
+        if (_env.Contains(name))
+            throw new TypeCheckException($"Constant #{name.Value} is already declared.");
+        RefuseFreeVariables(type, value);
+
+        var info = new ConstantInfo(kind, name, levelParams, type, value, reducibility, HeightFor(kind, reducibility, type, value, hintHeight));
+        AdmitOrdinary(info);
+        return info;
+    }
+
     private void RequireDeclared(ExprId root)
     {
         foreach (NameId referenced in Env.ReferencedConstants(_a, root))
