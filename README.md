@@ -1,5 +1,7 @@
 # Diesis
 
+*QED, PDQ.*
+
 Diesis is an independent implementation of the Lean 4 kernel in C# on .NET 11. It reads an
 environment exported by [`lean4export`](https://github.com/leanprover/lean4export) and checks
 every declaration in it: it infers and compares types, derives the recursors of every inductive
@@ -43,6 +45,29 @@ include process startup. Wall time measures how long each check took.
 | Init | 11,296,942,315 | 1.88 s | 1.72 s | 1.41 GiB |
 | Mathlib | 193,163,396,520 | 32.19 s | 24.54 s | 6.83 GiB |
 
+### Changes in 1.4.0
+
+`diesis --compare OLD NEW` checks a new export and tells you which theorems of
+the old one still mean the same, and which definition is to blame for the
+others. See [Compare two versions of a library](#compare-two-versions-of-a-library).
+
+The eight workers of a check no longer repeat so much of each other's work.
+They share finished checks and compiled code, and each takes a longer run of
+neighbouring declarations. Files with more than 100 million terms are read on
+the fast path to the end. In a local measurement of the native build, full
+Mathlib took 12.8% fewer instructions than with 1.3.2 and 8.9% less memory.
+The Arena figures above are those of 1.3.2.
+See the [release measurements](docs/performance.md#diesis-140).
+
+An impredicative proposition may now be nested in a structure, as in the
+Arena's `renovation/105_NPImpTree`. Lean 4.38.0-rc1 still refuses this. Lean
+has since [changed the rule](https://github.com/leanprover/lean4/pull/17366),
+and Diesis follows the new one.
+
+A constructor that uses a nested field through its container, for example by
+projecting out of `b : Box T` while it defines `T`, is now rejected as in Lean.
+Earlier versions accepted some such declarations.
+
 ### Changes in 1.3.2
 
 The reader now names every term by its first copy in the file, so the checker
@@ -56,9 +81,6 @@ do less bookkeeping. On the first 100,000 declarations of Mathlib this uses
 such as `x + 2^64`. Its Arena entry runs a native build, compiled ahead of
 time from the same source. The NuGet tools run on the .NET runtime.
 See the [release measurements](docs/performance.md#diesis-132).
-
-Version 1.3.3 has the same checker as 1.3.2 and brings these results to the
-NuGet pages.
 
 ## What it checks
 
@@ -139,7 +161,7 @@ exit code follows the Lean Kernel Arena's convention. Every other outcome has a 
 | 0 | Accepted: every declaration was checked. |
 | 1 | Rejected: the kernel found a declaration ill-typed, or the file is not a well-formed export (bad JSON, a record cut short). |
 | 2 | Declined: no verdict. A declaration ran into a limit the caller set or the stack (see below), or the file is not in a format this checker reads (unknown format version, no header), or it has more distinct terms than the term table holds (2^30 − 1). |
-| 3 | Refused: only with gate options (below). The kernel accepted every declaration and a target broke the policy, or the manifest given cannot be used. |
+| 3 | Refused: only with gate options or `--compare` (below). The kernel accepted every declaration and a target broke the policy or a theorem lost its meaning, or the manifest or old export given cannot be used. |
 | 64 | The command line was not understood. |
 | 66 | The input file could not be opened or read. |
 | 70 | Internal error: the checker itself failed. The declaration being checked and the exception are printed. A defect to report, never a verdict. |
@@ -198,6 +220,65 @@ run from a `policy-refused` target (exit 3). To admit a certificate, require exi
 `verdict: accepted`, `policyJudged: true`, the expected passing target, and the expected
 export and build digests. See [the report contract](docs/design.md#94-exit-status).
 
+### Compare two versions of a library
+
+A proof can pass every check and still prove less than it did yesterday. If someone, or an AI
+agent, weakens a definition, every theorem about it reads as before and means something else.
+`--compare` checks the new export in full and then tells you which theorems of the old one still
+mean the same, rest on no new axiom, and, for the others, which definition is to blame.
+
+```
+diesis --compare before.ndjson after.ndjson
+```
+
+For the two versions of a small sorting library in
+[tests/fixtures/compare](tests/fixtures/compare) it prints (exit 3):
+
+```
+Checking after.ndjson against before.ndjson
+Kernel     accepted the new export: 98 declarations checked, 1 axiom among them
+Compared   15 theorems of before.ndjson; 1 private or generated helper left out
+
+CHANGED    definition Sorted says something else
+             value
+               before  fun l => List.Pairwise (fun a b => a ≤ b) l
+               after   fun l => List.Pairwise (fun a b => a ≤ b ∨ b ≤ a) l
+             the kernel does not find the two equal by definition
+             under 1 theorem: sort_sorted
+LOST       theorem sort_sorted reads the same and means something else (because of Sorted)
+LOST       theorem sort_nil now also rests on sorryAx (an unfinished proof)
+LOST       theorem sort_singleton is not in the new export, where sort_single states the same
+
+Rewritten  1 declaration the kernel proved equal to the old by definition: twice
+Finished   1 theorem no longer resting on sorryAx: todo
+Gone       3 lemmas the old proofs used, not compared: Eq.subst, heq_of_eq, Nat.le_trans
+Kept       12 of 15 theorems
+
+VERDICT   refused: the kernel accepted the new export, and 3 of 15 theorems did not keep their meaning and axioms
+```
+
+`sort_sorted` has the same text and the same kind of proof in both files, and Lean accepts both.
+Its definition of "sorted" now holds of every list. `twice` was only written another way: the
+kernel proved the old and the new one equal, so the theorems about it are kept.
+
+| Option | Effect |
+|---|---|
+| `--target NAME` | Compare only this declaration, of any kind. Can be repeated |
+| `--all-theorems` | Compare every theorem, also private and generated helpers and lemmas that only served other proofs |
+| `--allow-axioms A,B=SHA256` | The theorems may rest on these axioms and no others, whatever they rested on before |
+| `--json PATH` | Also write the report as JSON |
+| `--jobs N` | Check the new export on several threads |
+| `--memory-limit BYTES` | Stop, with no verdict, at this much process memory |
+| `--list N`, `--width N` | Show this many entries of each list (20, or `all`) and this many characters of each term (200). The counts are always complete, and the report says what it leaves out |
+| `--steps N` | Give up on proving one rewritten definition equal after this many kernel steps (1,000,000, or `none`). It then counts as changed |
+
+Exit 0 means that the kernel accepted the new export and that every theorem compared was kept. A
+new export that is rejected (1) or declined (2) ends as `--check-export` ends it and is not
+compared. The old export is only read, not checked: it says what you expect, so use a version you
+trust. Both files must come from the Lean version of the build. Comparing `Init` with itself took
+17 seconds, against 12 for the check alone. How it decides, and when it reports
+more change than there is, is in [docs/design.md](docs/design.md#12-comparing-two-exports).
+
 ## Measured results
 
 **Diesis 1.3.2** accepted all 264 valid inputs and rejected all 227 invalid
@@ -211,8 +292,8 @@ checking their types. It reported zero failures and zero budget declines.
 The [experiment log](docs/experiment-log.md#round-23-on-the-arena) compares
 the 1.2.0 run with the estimate from the first 100,000 declarations.
 
-For 1.3.2, the default Release build passed 3,272 tests. The V5 build for
-Lean 4.38.0-rc1 passed 4,169 tests. Both runs used .NET SDK 11.0.100 on Linux.
+For 1.4.0, the default Release build passed 3,601 tests. The V5 build for
+Lean 4.38.0-rc1 passed 4,585 tests. Both runs used .NET SDK 11.0.100 on Linux.
 
 ### Historical results on Lean 4.36.0
 

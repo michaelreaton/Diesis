@@ -232,6 +232,22 @@ public sealed class ExprArena
     // writes.
     private readonly int _forkBase = -1;
 
+#if DIESIS_V5
+    // In a fork, the arena it was forked from, and that arena's terms and rollbacks then.
+    private readonly ExprArena? _forkOf;
+    private readonly int _forkOfCount, _forkOfEpoch;
+
+    /// <summary>
+    /// For two forks of one arena, a bound below which every id names the same term in both:
+    /// one that arena had made when the earlier fork was taken, and has not discarded since.
+    /// Zero when the two are not forks of one arena. The arena is frozen, so any thread may ask.
+    /// </summary>
+    internal int SharedWithEarlierFork(ExprArena earlier)
+        => _forkOf is { } source && ReferenceEquals(source, earlier._forkOf)
+            ? Math.Min(earlier._forkOfCount, source.LiveBelow(earlier._forkOfEpoch))
+            : 0;
+#endif
+
     // Set while forks of this arena exist: nothing may then be added to it or taken from it.
     private bool _frozen;
 
@@ -401,6 +417,9 @@ public sealed class ExprArena
         _firstConstants = parent._firstConstants;
         _firstConstantsKnown = parent._firstConstantsKnown;
         _shapeNumbers = parent._shapeNumbers;
+        _forkOf = parent;
+        _forkOfCount = parent._count;
+        _forkOfEpoch = parent.Epoch;
 #endif
         _scratchFrom = _forkBase;
 
@@ -1023,19 +1042,41 @@ public sealed class ExprArena
         // As many slots as a follower has, or would have had: they decide where a search ends,
         // so the words are the same with one and without.
         int slots = Math.Max(ShapeNumbers.SlotsFor(_expectedTerms), 1);
+        ulong[] words;
         try
         {
-            if (slots < _loaded.Length) slots = ShapeNumbers.SlotsFor(_loaded.Length);
-            else if (follower is not null)
+            if (slots >= _loaded.Length && follower is not null)
             {
-                _shapeNumbers = follower.Finish(_loaded);
-                return true;
+                words = follower.Finish(_loaded);
             }
-            if (!MayNumber(_loaded.Length)) return false;
-            _shapeNumbers = ShapeNumbers.Number(_loaded, slots);
+            else
+            {
+                if (slots < _loaded.Length) slots = ShapeNumbers.SlotsFor(_loaded.Length);
+                if (!MayNumber(_loaded.Length)) return false;
+                words = ShapeNumbers.Number(_loaded, slots);
+            }
         }
         catch (OutOfMemoryException) { return false; }
+        _shapeNumbers = words;
+        // Each word holds the mask of its term, so the masks need not be kept twice. They go only
+        // once every loaded term has its word.
+        if (words.Length >= _loaded.Length) Array.Clear(_supportBlocks, 0, _loaded.Length >> _blockShift);
         return true;
+    }
+
+    // The masks of the first terms of the loaded array as a dense block, or null where the words
+    // do not hold them or no term of the block needs one. Only an explicit mark asks for it.
+    private uint[]? SupportFromWords(int block, int count)
+    {
+        if (_shapeNumbers.Length == 0) return _supportBlocks[block];
+        uint[]? dense = null;
+        int from = block << _blockShift;
+        for (int i = 0; i < count; i++)
+        {
+            if (((ushort)_loaded[from + i].Flags & 0x83E0) != 0x83E0) continue;
+            (dense ??= new uint[_blockSize])[i] = (uint)(_shapeNumbers[from + i] >> 32);
+        }
+        return dense;
     }
 
     // Numbers the terms on another thread while the reader enters them, as far as their final
@@ -1242,6 +1283,14 @@ public sealed class ExprArena
             restored[b] = LargePages.Allocate<Node>(_blockSize);
             Array.Copy(_loaded, b << _blockShift, restored[b], 0, _blockSize);
         }
+#if DIESIS_V5
+        var supports = (uint[]?[])_supportBlocks.Clone();
+        for (int b = 0; b < surviving; b++)
+            supports[b] = SupportFromWords(b, Math.Min(_blockSize, keep - (b << _blockShift)));
+        _supportBlocks = supports;
+        // The words go with the first loaded term that is taken back.
+        _shapeNumbers = [];
+#endif
         _blocks = restored;
         BlocksAllocated += surviving;
     }
@@ -1485,7 +1534,7 @@ public sealed class ExprArena
             _bulkCurSupport = existing;
             return existing;
         }
-        uint[] supports = _spareSupport.TryPop(out uint[]? spare) ? spare : new uint[_blockSize];
+        uint[] supports = _spareSupport.TryPop(out uint[]? spare) ? spare : LoadedMasks(_blockSize);
         _supportBlocks[blockIndex] = supports;
         _bulkCurSupport = supports;
         return supports;
@@ -1776,7 +1825,11 @@ public sealed class ExprArena
         }
         else
         {
+#if DIESIS_V5
+            supports = LoadedMasks(_blockSize);
+#else
             supports = new uint[_blockSize];
+#endif
         }
         supports[offset] = support;
         _supportBlocks[block] = supports;
@@ -2764,6 +2817,11 @@ public sealed class ExprArena
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint OverflowSupport(uint raw)
     {
+        if (raw < (uint)_loaded.Length)
+        {
+            ulong[] words = _shapeNumbers;
+            if (raw < (uint)words.Length) return (uint)(words[raw] >> 32);
+        }
 #else
         ushort f = (ushort)n.Flags;
         if ((f & (ushort)ExprTraits.InlineSupportOverflow) == 0)
@@ -2817,6 +2875,13 @@ public sealed class ExprArena
     }
 
 #endif
+#if DIESIS_V5
+    // Zeroed room for masks of terms being loaded. It is dropped when the terms have their words. In
+    // the large-object heap, so much dying at once made the collector allow little to be allocated
+    // there before the next full collection. In the pinned heap it lies beside the terms.
+    private static uint[] LoadedMasks(int length) => GC.AllocateArray<uint>(length, pinned: true);
+
+#endif
     // During bulk load, only the current block can still be appended to.
     // Keep the dense layout if the directory would cancel out the saving.
     private void PackSupportBlock(int block)
@@ -2834,7 +2899,11 @@ public sealed class ExprArena
 #endif
         if (length >= _blockSize) return;
 
+#if DIESIS_V5
+        uint[] packed = LoadedMasks(length);
+#else
         var packed = new uint[length];
+#endif
         int next = directory;
 #if DIESIS_V5
         if (Avx2.IsSupported && (_blockSize & 31) == 0)
@@ -3248,7 +3317,6 @@ public sealed class ExprArena
             Array.Clear(_bulkLevels);
         // A loaded term may go, and another take its id with a constant that was first seen later.
         if (_bulkLoading || (uint)mark.Nodes < _internOrigin) ForgetFirstConstants();
-        if (mark.Nodes < _loaded.Length) _shapeNumbers = [];
         _follower?.Stop();
         _follower = null;
 #endif

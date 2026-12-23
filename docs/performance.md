@@ -1,5 +1,81 @@
 # Speed, against Lean's own kernel
 
+## Diesis 1.4.0
+
+Since 1.3.2 the Arena counts a whole native run with eight workers, from start
+to exit. So these changes were measured that way, against the 1.3.2 source,
+whose checker 1.3.3 shares. The runs of both builds alternate on a shared Xeon
+Gold 6130 host. The table gives medians of the instructions in user mode, and
+the reduction of the means with two standard errors.
+
+| Lean 4.38.0-rc1 export | Workers | Runs | Diesis 1.3.2 | Combined | Reduction | Peak memory |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mathlib | 8 | 3 | 194,191,806,920 | 169,241,250,563 | 12.82% ± 0.31 | 7.07 to 6.44 GB |
+| First 100,000 declarations | 8 | 12 | 20,415,357,456 | 18,273,005,538 | 10.52% ± 0.28 | 1.95 to 1.69 GB |
+| First 100,000 declarations | 1 | 3 | 15,791,024,728 | 15,199,393,614 | 3.74% ± 0.03 | 0.85 to 0.74 GB |
+| Init | 8 | 7 | 11,296,569,359 | 10,807,700,862 | 4.62% ± 0.65 | 1.50 to 1.31 GB |
+
+Wall and CPU time followed the load of the host and show no difference.
+
+At 100,000 declarations 1.3.2 used 29% more instructions with eight workers
+than with one, because the workers repeated each other's work. That is where
+most of the gain comes from. Each change was also measured alone on Mathlib
+with eight workers. The gains overlap, so the rows do not add up.
+
+| Change | Alone on Mathlib |
+| --- | ---: |
+| Read terms with ids of nine digits on the fast path, size the term table from the file's last lines, and find what an admission reads in a shorter walk | 4.77% ± 0.47 |
+| Compute powers of two by shifting, search for a large literal once, and share compiled code between workers | about 3.7% (medians) |
+| Give each worker its whole share of a round, keep its compiled code between rounds, share finished checks, and read universe levels inline | 3.23% ± 0.46 |
+| Leave out the built-in and unscheduled-constant tests where they cannot fail | about 0.35% |
+| Give the pages of replaced and abandoned tables back at once | no change, 285 MB less |
+| Keep the variable masks of loaded terms once | 0.46% ± 0.42, 63 MB less on top of the others |
+
+The [design notes](design.md#11-checking-on-several-threads) say what the
+workers share and why that is sound.
+
+**After these runs** two checks of nested inductive types were brought in line
+with Lean. The larger one runs only for families with nested occurrences:
+51 in Mathlib, where it took 47 ms in one instrumented managed run.
+
+**Small files with one worker.** Keeping the masks once costs 0.11% more
+instructions on the first 25,000 declarations and 0.22% on the first 100,000,
+within the figures above.
+
+**How many workers.** Native, full Mathlib, medians of two or three runs, all
+changes but the fourth row and the masks. The times are rough, since the host
+was shared, and the one for a single worker was not steady enough to state.
+
+| Workers | Diesis 1.3.2 | Combined | Wall time | Peak memory |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 171.33 billion | 156.75 billion | | 4.95 GB |
+| 2 | 186.31 billion | 166.49 billion | 61.8 s | 5.17 GB |
+| 4 | 190.02 billion | 168.01 billion | 53.1 s | 5.72 GB |
+| 8 | 194.97 billion | 170.88 billion | 32.6 s | 6.62 GB |
+
+**Tried and dropped.**
+
+* The first version of the single masks freed large arrays just before the
+  first full collection. The collector then allowed the large-object heap to
+  grow by less, ran one more full collection, and the count rose 1.3%.
+* Memo tables that start small and grow lowered the peak on Init by 16%, not
+  6%, and cost 0.59% on Mathlib.
+* A young generation of 8 MB a heap in place of 32 MB saved 100 MB on Mathlib
+  and cost about 1%.
+* Sharing compiled code with the only worker of a run cost 0.66%. Only the
+  forks of a round share it now.
+* Handing out whole shares without halving at the end left seven threads
+  waiting 1.9 seconds for the last one. Halving in the early rounds as well
+  cost steps.
+* Moving the argument checks of `InferApp` into calls cost 0.5% to 1.3%.
+* Keeping a worker's session when the set of trusted built-ins changes would
+  save steps and is unsound.
+
+**A pitfall in the measurements.** With eight workers the collector's threads
+look for work in each other's heaps. On a loaded host that alone added up to
+31 billion instructions to a Mathlib run. A single run says little, and
+medians of alternating runs are compared here.
+
 ## Diesis 1.3.2
 
 Every change was measured alone, then all of them together, against the

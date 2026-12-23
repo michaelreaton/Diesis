@@ -1,12 +1,11 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-#if DIESIS_V5
 using System.Runtime.Intrinsics;
-#endif
 
 namespace Diesis;
 
@@ -317,7 +316,42 @@ internal sealed partial class ValueStore
 
     public readonly List<LiteralValue> RefLiterals = new(64);
     private readonly Dictionary<RefLiteralKey, uint> _refLitIntern = new(64);
-    private readonly record struct RefLiteralKey(LiteralKind Kind, BigInteger Big, string? Str);
+    private readonly record struct RefLiteralKey(LiteralKind Kind, BigInteger Big, string? Str)
+    {
+        // Results of arithmetic reach millions of bits, and each is looked up
+        // once. The hash only picks a bucket: equality compares every bit.
+        public override int GetHashCode()
+            => Kind == LiteralKind.Nat ? HashNat(Big) : string.GetHashCode(Str);
+    }
+
+    // Beyond this size the copy of the digits would cost more memory than it is worth.
+    private const int MostHashedBytes = 1 << 20;
+
+    internal static int HashNat(BigInteger value)
+    {
+        int length = value.GetByteCount(isUnsigned: true);
+        if (length > MostHashedBytes) return value.GetHashCode();
+        int room = (length + 31) & ~31;
+        byte[]? rented = null;
+        Span<byte> bytes = room <= 256 ? stackalloc byte[256] : (rented = ArrayPool<byte>.Shared.Rent(room));
+        bytes = bytes[..room];
+        value.TryWriteBytes(bytes, out int written, isUnsigned: true);
+        bytes[written..].Clear();
+
+        // Each multiplier is odd, so a step loses nothing of what it read.
+        Vector256<uint> state = Vector256.Create((uint)length);
+        foreach (Vector256<uint> block in MemoryMarshal.Cast<byte, Vector256<uint>>(bytes))
+        {
+            Vector256<uint> mixed = (state ^ block) * 0x9E3779B1u;
+            state = mixed ^ (mixed >>> 15);
+        }
+        if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
+
+        uint hash = 0;
+        foreach (ulong part in MemoryMarshal.Cast<Vector256<uint>, ulong>(new ReadOnlySpan<Vector256<uint>>(in state)))
+            hash = BitOperations.Crc32C(hash, part);
+        return (int)hash;
+    }
 
     // ---- epoch stamps ----------------------------------------------------
 
@@ -933,6 +967,7 @@ internal sealed partial class ValueStore
         if (_constPolySlots.Length > trimCap)
         {
             releasedBytes += (long)_constPolySlots.Length * 16;
+            _retired.Add(_constPolySlots);
             _constPolySlots = new Key2ValSlot[1024];
         }
 #endif
@@ -1126,7 +1161,12 @@ internal sealed partial class ValueStore
         LargePages.Discard(_subFastSlots);
         LargePages.Discard(_checkedExprSlots);
         LargePages.Discard(_conversions);
+        LargePages.Discard(_identLevelListSlots);
+        LargePages.Discard(_constPolySlots);
+        LargePages.Discard(_evalClosedSlots);
+        LargePages.Discard(_canonLocalSlots);
 #if DIESIS_GRAPH
+        LargePages.Discard(_agreements);
         LargePages.Discard(Graph);
         LargePages.Discard(_graphIndex);
         LargePages.Discard(_captures);
@@ -1442,11 +1482,15 @@ internal sealed partial class ValueStore
         var key = lit.Kind == LiteralKind.Nat
             ? new RefLiteralKey(LiteralKind.Nat, lit.AsBigInteger(), null)
             : new RefLiteralKey(LiteralKind.Str, default, lit.Str);
-        if (!_refLitIntern.TryGetValue(key, out uint idx))
+        // Hashing reads the whole numeral, so one search both finds and adds.
+        // Room in the list comes first: nothing after the search can throw
+        // and leave a key that names another literal.
+        RefLiterals.EnsureCapacity(RefLiterals.Count + 1);
+        ref uint idx = ref CollectionsMarshal.GetValueRefOrAddDefault(_refLitIntern, key, out bool known);
+        if (!known)
         {
             idx = (uint)RefLiterals.Count;
             RefLiterals.Add(lit);
-            _refLitIntern.Add(key, idx);
         }
         return InternSimple(ValKind.LitRef, isOpen: false, idx, 0, 0, 0);
     }
@@ -1683,6 +1727,7 @@ internal sealed partial class ValueStore
             while (next[j].Epoch == epoch) j = (j + 1) & mask;
             next[j] = old[i];
         }
+        _retired.Add(old);
         _constPolySlots = next;
     }
 #else
@@ -1750,6 +1795,7 @@ internal sealed partial class ValueStore
             while (next[j].Epoch == epoch) j = (j + 1) & mask;
             next[j] = old[i];
         }
+        _retired.Add(old);
         _constMonoSlots = next;
     }
 #else
@@ -6041,6 +6087,9 @@ internal sealed partial class ValueStore
             while (next[j].Epoch == epoch) j = (j + 1) & mask;
             next[j] = old[i];
         }
+#if DIESIS_V5
+        _retired.Add(old);
+#endif
         _evalClosedSlots = next;
     }
 

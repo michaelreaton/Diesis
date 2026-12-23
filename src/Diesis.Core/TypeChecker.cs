@@ -2330,6 +2330,21 @@ public sealed partial class TypeChecker
     private long _checkedTermsWithdrawals;
     private const int CheckedNamesAtFirst = 1024, CheckedNamesProbes = 16;
 
+    // Where the forks of this checker, and it itself for registered declarations, keep what
+    // they have checked for one another. Null when each keeps its own (see SharedChecks).
+    private SharedChecks? _sharedChecks;
+
+    /// <summary>
+    /// Lets the forks made from here on answer a repeat by any fork's finished check of the
+    /// same terms. The caller must check every scheduled declaration and confirm them together,
+    /// or give up the whole check, as it must for what a fork reads.
+    /// </summary>
+    public void ShareFinishedChecks()
+    {
+        if (_isFork) throw new InvalidOperationException("A fork shares what its checker shares.");
+        _sharedChecks ??= new SharedChecks();
+    }
+
     /// <summary>Declarations admitted on the check of an earlier one with the same terms.</summary>
     internal long RepeatedDeclarations { get; private set; }
 
@@ -2344,9 +2359,7 @@ public sealed partial class TypeChecker
         ConstantKind kind, NameId[] levelParams, ExprId type, ExprId value, int order, out int place)
     {
         place = -1;
-        if (_resourceBudget is not null || _cancellation is { Requested: true }
-            || FuelPerDeclaration != NoLimit || MaxTraverseStepsPerDeclaration != NoLimit || !_a.HasInternRoom)
-            return null;
+        if (!MayAnswerRepeats) return null;
         if (_checkedTermsEpoch != _a.Epoch || _checkedTermsWithdrawals != _env.Withdrawals || _checkedNames.Length == 0)
             KeepLiveCheckedTerms();
 
@@ -2365,6 +2378,10 @@ public sealed partial class TypeChecker
         place = at;
         return null;
     }
+
+    private bool MayAnswerRepeats
+        => _resourceBudget is null && _cancellation is not { Requested: true }
+            && FuelPerDeclaration == NoLimit && MaxTraverseStepsPerDeclaration == NoLimit && _a.HasInternRoom;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int CheckedTermsHome(ExprId type, ExprId value, int length)

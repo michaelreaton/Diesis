@@ -19,11 +19,11 @@ profiles use 3.1.0. The commands can be installed side by side.
 | 4.37.1 | `dotnet tool install --global Diesis.Lean.4.37.1` | `diesis-4.37.1 --check-export proof.ndjson` |
 | 4.38.0-rc1 | `dotnet tool install --global Diesis.Lean.4.38.0-rc1` | `diesis-4.38.0-rc1 --check-export proof.ndjson` |
 
-Version 1.3.3 updates this page and has the same checker as 1.3.2. That
-version finds copies of terms while it reads the file, answers repeated
-declarations from the check of the same terms, and remembers fields read from
-records. It also finishes files with sums such as `x + 2^64`, which made 1.3.1
-run out of memory. Each tool still requires its matching Lean profile.
+Version 1.4.0 adds [`--compare`](#compare-two-versions-of-a-library), which
+tells you what a new version of a library did to the theorems of the old one.
+Checks on several threads repeat less work, and full Mathlib needs less
+memory. Some invalid nested inductive types that earlier versions accepted are
+now rejected, as in Lean. Each tool still requires its matching Lean profile.
 
 To upgrade an existing installation, replace `install` with `update` in
 the matching command. Regenerate any manifests pinned to the previous build.
@@ -70,6 +70,23 @@ The JSON `reason` distinguishes a malformed export from a rejected proof
 policy or manifest was refused. Treat a missing report or any nonzero exit as
 a failed verification. Enforce time and memory limits for untrusted inputs.
 
+## Compare two versions of a library
+
+A theorem can keep its text and lose its meaning when a definition under it
+changes. After an edit, an upgrade or an AI agent's rewrite, compare the new
+export with one you trust.
+
+```sh
+diesis-4.37.1 --compare before.ndjson after.ndjson
+```
+
+Diesis checks every declaration of the new export. It then lists the theorems
+that are missing, mean something else or rest on a new axiom, and names the
+definition behind each change. When a definition was only written another way,
+the kernel proves the old and new one equal and the theorems are kept. Exit 0
+means the new export was accepted and nothing was lost, and exit 3 means
+something was. The old export is read and not checked.
+
 ## How fast is it?
 
 **Diesis 1.3.2 placed 2nd of 24** in the
@@ -90,7 +107,7 @@ first, then by Mathlib instructions. It calculates virtual CPU time at
 six billion instructions per second. Wall time measures elapsed time
 on the runner. Results can vary by machine and Lean version.
 
-Version 1.3.3 has the same checker as 1.3.2, which the table reports. See the
+The table reports 1.3.2. Version 1.4.0 has not been measured there yet. See the
 [1.3.2 performance notes](https://github.com/michaelreaton/Diesis/blob/main/docs/performance.md#diesis-132)
 for local comparisons and the measurement method.
 

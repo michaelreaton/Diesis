@@ -10,7 +10,7 @@ that were planned and not built are listed once, at the end. Measured results ar
 |---|---|---|---|
 | `src/Diesis.Core` | 9,480 | Term and level storage, substitution, the type checker, inductive types, recursors, the environment | A bug here can accept a false theorem |
 | `src/Diesis.Load` | 1,592 | Reader for `lean4export` NDJSON | Builds the terms the kernel checks. A reader bug can change what is checked, and the kernel re-checks everything it is handed except what a manifest admits (section 9.5) |
-| `src/Diesis.Cli` | 4,776 | The `diesis` executable: runs a file through the kernel, compares recursors, reports the verdict; the gate of section 9 | Decides the exit code, so it is trusted for the verdict on a file; the gate's fingerprints and manifest admission are trusted as section 9.6 says |
+| `src/Diesis.Cli` | 4,776 | The `diesis` executable: runs a file through the kernel, compares recursors, reports the verdict; the gate of section 9; the comparison of section 12 | Decides the exit code, so it is trusted for the verdict on a file; the gate's fingerprints and manifest admission are trusted as section 9.6 says, and the comparison as section 12.3 says |
 | `src/Diesis.Ref` | 766 | A second, naive checker used to cross-check Core | Not trusted, and shares Core's inductive metadata |
 | `tests/Diesis.Tests` | 11,432 | xUnit tests, 426 test methods | Not trusted |
 | `bench/Diesis.Bench` | 390 | BenchmarkDotNet microbenchmarks of the arena | Not trusted |
@@ -228,6 +228,8 @@ nodes whose loose variables reach index 11 or above and therefore spill into the
 any `BVar(>= 31)`). Whenever `SupportWideBit` is set, bit 4 (`InlineUsesBVar0`) is also set
 conservatively so `UsesBVar0(ExprId)` always answers in a single bit test on `Node.Flags` without
 touching `_supportBlocks` and never falsely drops an argument shifted down from `BVar(>= 31)`.
+Once the loaded terms have their words (below), the 32-bit masks of those terms are read from the
+words and their side array is dropped.
 
 During export loading, when `ExportReaderOptions.InternLoadedNodes` is `false` (the CLI default
 when the value kernel is active, unless `DIESIS_INTERN_LOAD=1` or a test term-table cap is set),
@@ -346,6 +348,11 @@ the relation closures are already shared by. It is equality of syntax and
 derives no conversion. A term that reads a later variable claims nothing and
 is described on demand, as before.
 
+The upper half of every word is the term's 32-bit variable mask, also in a word
+that claims nothing. So the masks of the loaded terms are kept once. The side
+array goes only when every loaded term has its word, and a rollback into the
+loaded terms rebuilds it before the words are dropped (`Round34Slot258Tests`).
+
 With more than one worker a second thread makes the words while the file is
 read. It sees only blocks the reader has finished, in file order, and has
 ended before the storage moves or a rollback takes a term back. The words do
@@ -415,8 +422,9 @@ could. `ClosedDeclarationTests` offers one on each way in.
 
 **Repeated declarations (V5).** Libraries state many declarations twice under
 different names, mostly auxiliary proofs. A declaration is answered by an
-earlier check when that check finished in the same checker and had the same
-type term, value term, kind and list of universe parameters. The judgment
+earlier check when that check finished and had the same type term, value
+term, kind and list of universe parameters. With several workers the finished
+checks of all of them are in one table (section 11). The judgment
 does not depend on the name being declared. That the name is free, and that
 the terms are closed, is still checked for every declaration. A withdrawal, a
 failed check, or a rollback that could reuse a term id empties the table. A
@@ -1695,11 +1703,32 @@ This is intended to reproduce the order of Lean's auxiliary types. The parameter
 occurrence may not mention the constructor's own fields. No auxiliary type enters the environment:
 the member is `J As` itself.
 
+Lean checks the constructors after it has put the auxiliary types in place of the occurrences, so
+inside the family a field of type `J As` is not known to be a `J As`. Diesis makes the same check
+(`CheckOpaqueOccurrences`). In every constructor of the enlarged family, the containers' included,
+it replaces each occurrence as written by a local variable, whose type is that of `J As`. The
+constructor must still be well typed, every field strictly positive and the conclusion the member
+it belongs to. A constructor can therefore pass such a field on as a value of its own type, but
+cannot project from it, eliminate it or give it to a function that takes a `J As`, not even where
+reduction would discard the result. An occurrence that appears only by reduction is refused, even
+where the same `J As` is also written out. The indices of an occurrence are left as they are, as in
+Lean. This comes after the checks on the constructors as declared, which still decide what the
+recursors are. It runs only for a family with nested occurrences and adds nothing to the
+environment.
+
 **Elimination.** A family eliminates into every universe when its level is nonzero under every
 assignment, judged structurally (`succ`; `max` with such a side; `imax` with such a right side). A
 single inductive that may be a proposition also does so when it is a subsingleton: no constructor,
 or one constructor whose every field is a proof or is itself one of the indices of the conclusion.
 Mutual and nested families never get subsingleton elimination.
+
+**Rule flags.** A format 3.2 export states five choices for each type, and the 4.38.0-rc1 profile
+checks them (`ValidateFeatures`). An auxiliary member of a nested family is impredicative and
+eliminates as the declared types do. It takes K from its container, and is then refused, because no
+family of several types has K. It has no projections and no eta of its own. The container keeps
+those of its own declaration, which was checked for them at every parameter. So an impredicative
+proposition may be nested in a structure such as `And`. It still has no projections itself, and
+every recursor of its family eliminates into `Prop` only.
 
 **Admission.** The type formers are admitted before the constructors are checked, because the
 constructor types mention them. The constructors are admitted together after all are checked, so no
@@ -1752,6 +1781,11 @@ prefix of its auxiliary types (`check_no_nested_aux`); Diesis builds no auxiliar
 not check the prefix. Lean compares a field's universe with the family's by `is_geq`, which is
 incomplete; Diesis decides the comparison exactly, so it can accept a field universe that Lean's
 check would not confirm.
+Lean 4.38.0-rc1 gives an auxiliary type the projections of its container, and so refuses an
+impredicative proposition nested in a structure. Diesis follows the rule Lean adopted for that case
+after the release candidate ([lean4#17366](https://github.com/leanprover/lean4/pull/17366)). It does
+not apply that change's two new refusals, which 4.38.0-rc1 does not make: a type with large
+elimination nested in one without, and a type that is not impredicative nested in one that is.
 
 Recursors are named by the caller. The driver uses `<Type>.rec` for declared types and
 `<FirstType>.rec_1`, `rec_2`, ... for nested occurrences.
@@ -2250,7 +2284,7 @@ exactly once, in a round:
 
 A round of at least N declarations is checked on N threads, the first thread being one of them:
 the arena and the environment are frozen for the round, each thread has a fork of the checker,
-and each declaration is taken by exactly one thread, in file order from one counter. A smaller
+and each declaration is taken by exactly one thread (`RoundPieces`, below). A smaller
 round is checked by the first thread itself, between two admissions. When every check has
 passed the file is accepted. On Mathlib with 8 threads 100,915 of the 714,690 registered
 declarations are checked before an admission (97,466 in 470 rounds on the threads, 3,449 in
@@ -2296,8 +2330,9 @@ admission, so no file reached this.
 A scheduled declaration is checked against the ones scheduled with it, which other threads may
 still be checking, and one of which may be invalid. Nothing is concluded from that, since one
 failed check ends the attempt. A check that runs on against an invalid declaration is stopped
-by that declaration's own check: the declarations of a round are taken in file order, so the
-earliest invalid one is taken, and it is checked against valid declarations only, which is the
+by that declaration's own check. A thread goes through a piece of the round from its first
+declaration up, and everything before the earliest invalid one is valid, so the checks before it
+in its piece end and it is reached. It is checked against valid declarations only, which is the
 position of every check on one thread. When it ends it asks the other threads to stop, which
 each of them reads at every step. In the last round that declaration is the first invalid one
 of the file, and its check is the single-threaded one step for step. In a round before an
@@ -2318,6 +2353,8 @@ on a fork of the arena (`ExprArena.Fork`, `LevelArena.Fork`):
   by the first thread and only between rounds: the arena, the levels and the environment refuse
   every write while frozen, and a fork of the checker refuses to check once the environment was
   thawed (`Env.Freezes`);
+- shared and written while the threads run, with the value kernel only: the table of finished
+  checks and the compiled code of loaded terms (both below);
 - its own: the terms it makes (their ids start at the next block boundary above the shared ones
   and are interned in the fork's scratch table, as a declaration's terms after a mark always
   were); the levels, universe lists and literals it makes, numbered on from the shared ones and
@@ -2390,6 +2427,27 @@ concurrently by worker threads into per-chunk record buffers containing only par
 byte slices (touching no shared tables) and applied in strict file order by the owning thread via
 ordered completion handoff, preserving identical arena contents, error codes, and line numbers.
 
+**What the workers share while they run (V5).** Two tables, neither of which holds a type, a
+value or an equality:
+
+- *Finished checks* (`SharedChecks`). A thread enters a declaration after its check has returned,
+  as one 64-bit word with the constant's name and its list of universe parameters. Another thread
+  that meets the same type and value terms, kind and parameters at a later place in the file
+  takes that check for its own. The word only names the constant; the reader compares everything
+  else in the frozen environment. The earlier check may have read constants of its round that are
+  still being checked, as any check of a round may, and the same rule holds: one failure and
+  nothing from the round is accepted. The first check that throws turns the table off for all
+  threads. It is emptied after a failure, a withdrawal, or a rollback of one of its terms. The
+  check on one thread that decides a file that did not pass does not read it.
+- *Compiled code* (`CodeStore`). A plan or a pattern depends on the syntax of a loaded term and
+  on nothing else, and loaded terms are never written again. The first thread that compiles one
+  leaves a copy for the others. An entry is published after its code is written, and neither
+  changes afterwards. The store belongs to one array of loaded terms, so it cannot answer for
+  another file. Only forks use it, and a fork takes back none of the terms below it.
+
+A worker also keeps its own compiled code from one round to the next, for the terms that both
+forks share. Code for any other term is removed, since its id may name another term.
+
 **Runs on worker forks.** The V5 CLI retains up to 917,504 values per worker by default,
 corresponding to 7,340,032 terms. The value kernel defaults to the same session size on every
 worker as on one thread. Each worker checks the threshold between declarations. The [Mathlib
@@ -2421,18 +2479,20 @@ single-threaded checker does for runs of `AddDeclaration` (section 2), under fou
    block before the round ends and the shared arena and environment are thawed, and `TakeStorageOf`
    closes and clears any spent fork before reusing its empty containers.
 
-Each worker claims a consecutive range, taking a quarter of its share of the remaining
-declarations, rounded down with a minimum of one. The term kernel limits a claim to 16 by
-default. `DIESIS_FORK_CHUNK` sets an explicit maximum for either kernel. A large range lets
-the value kernel reuse checked types across adjacent declarations.
+**Handing out a round.** Adjacent declarations share terms, and what one thread found about them
+another would find again. So with the value kernel each worker takes its whole share of what is
+left as one consecutive piece (`RoundPieces`). In the last round, which holds most of a large
+file, a worker with nothing left takes the back half of the longest piece still open. The rounds
+before it are too short to gain from that. The term kernel takes a quarter of a share, at most 16
+declarations, and halves nothing. `DIESIS_FORK_CHUNK` sets an explicit maximum for either kernel.
 
-`CheckExport.TryClaimRange` advances the shared index from the observed start to the
-exclusive end with a single compare-and-exchange. A worker that loses the race recomputes
-both endpoints. Because every successful claim advances by at least one and at most the
-remaining count, ranges cover the round without overlap or integer wrap. Cancellation can
-leave a range unfinished only when the parallel result is discarded. The driver waits for
-all workers before confirming the round or replaying the file on one thread. Each worker
-still visits its declarations in order and alone owns its caches.
+`CheckExport.TryClaimRange` advances the shared index from the observed start to the exclusive end
+with a single compare-and-exchange, and a worker that loses the race recomputes both endpoints. An
+open piece is one 64-bit word, its first index above its end, and changes by a compare-and-exchange
+too. An index leaves a piece once and never comes back, so none is handed out twice or lost. The
+driver waits for all workers and accepts a round only when as many checks passed as it has
+declarations. Each worker alone owns its caches. When a piece starts at a lower place than its last
+declaration, it begins a new session, as invariant 1 above asks.
 
 The first thread checks a small round with the checker that admits. That checker has the whole
 environment in view and keeps types and equalities from one admission to the next; for a
@@ -2449,12 +2509,16 @@ they enter the environment (`ConstantInfo.Order`), and for the check of a declar
   later one reached through an earlier, invalid declaration is not found either;
 - a built-in is trusted only if it was admitted before (`ViewAsOf`): numerals, string literals
   and the arithmetic on them are available exactly from the declaration on that follows the
-  built-in's own.
+  built-in's own. The environment is frozen while forks are in use, so no built-in is admitted
+  then: from the place of the last one on, a fork trusts all and does not look again;
+- the test for constants that were not scheduled is left out when none is pending, as in the last
+  round. The count behind this can be too high, which keeps the test, and never too low.
 
 So each thread is the single-threaded checker run over the file with the declarations it does
 not take admitted unchecked, which is what the manifest gate already does for declarations a
 manifest vouches for (section 9.5). Its caches hold only what such a run would have put there:
-each thread takes declarations in increasing file order.
+each thread takes the declarations of a piece in increasing file order and starts a new session
+when a piece lies before the one it had.
 
 **Why acceptance is the same.** The check of a declaration reads its own terms, the records of
 the constants they name, and through those the records of earlier constants; with the three
@@ -2577,3 +2641,146 @@ The same scheme, a complete frozen environment with visibility cut at the declar
 position and all mutable state private to the worker, is what nanoda (`Env.cutoff`), con-ron and
 con-leche use; con-leche states and proves the acceptance argument (`checkDecls_of_jobs`).
 Nothing was copied from them.
+
+## 12. Comparing two exports
+
+`diesis --compare OLD NEW` answers a question neither the kernel nor the gate does: do the theorems
+of a library still say what they said? A theorem keeps its text and its fingerprint (section 9.3)
+when a definition under it changes, so neither shows that `Sorted l` now holds of every list. The
+code is in `src/Diesis.Cli/Compare`. Core and Load know nothing of it.
+
+### 12.1 What an accepted comparison says
+
+Exit 0 says two things:
+
+1. The kernel accepted every declaration of NEW, as `--check-export NEW` would.
+2. For every theorem of OLD that was compared, NEW has a theorem of that name whose statement means
+   the same, and which rests on no axiom the old one did not rest on, or, with `--allow-axioms`,
+   only on the axioms listed.
+
+"Means the same" is defined over what a statement leads to: the constants in it, the constants in
+their types, the values of the definitions and opaque constants among them, the constructors and
+recursors of the inductive types, and so on to the end. A projection leads to its structure and a
+literal to the constants the kernel gives it a type and a value by. The proof of a theorem is not
+followed, because any two proofs of one proposition are equal in Lean's logic. Two statements mean
+the same if everything they lead to is the same, except for definitions that the kernel proved
+equal.
+
+### 12.2 How it is decided
+
+**Reading.** NEW is read and checked by the code behind `--check-export`, which calls the comparison
+at the end of a run it has accepted. OLD is read by the same reader and not checked.
+
+**Numbering.** Every name, universe and term of both files gets a number in one table, by what it
+is made of. Two terms have one number exactly when they are the same term up to the names and
+brackets of bound variables. The table compares the parts themselves and not fingerprints of them,
+so no hash collision can make two terms look equal. A declaration's number covers everything it
+says except a theorem's proof, a definition's reducibility hint, which only orders the kernel's
+work, and the `all` lists. If two declarations differ, they are compared again with universe parameters taken by
+position, so that renaming those is no change.
+
+**Differences.** A declaration of OLD is a *difference* if NEW has none of that name or one with
+another number. A declaration is *affected* if a difference can be reached from it. An unaffected
+one leads to the same things in both files, all the way down, and means the same.
+
+**Rewrites.** A definition may be written another way and be the same function. If everything a
+difference uses is unaffected, its old form can be read in NEW's environment, and the kernel is
+asked. It is given ordinary declarations to check there: for a type,
+`fun (x : Old) => x : Old → New`, and for a value of type `T`,
+`fun (P : T → Prop) (h : P old) => h : (P : T → Prop) → P old → P new`, each closed over the
+universe parameters. These check only if the two are equal by definition. If they do, the
+difference stops counting, and the declarations above it that waited for it are looked at in turn.
+If not, or if the kernel reaches the step ceiling, or if the declaration is an inductive type or
+has changed its kind, it stays a difference. The report says which of these it was.
+
+**Axioms.** The axioms a theorem rests on are found in each file as Lean's `#print axioms` finds
+them. Without `--allow-axioms` an axiom of NEW counts as new if the old theorem did not rest on one
+of that name or if that axiom is affected. With it, the rule and the pins are the gate's (section 9.2).
+
+**What is compared.** By default, the theorems of OLD, without private and generated helpers (names
+with a number or a part that begins with `_`, and `eq_1`, `match_1`, `omega_1`, `proof_1` and their
+like). An export made for named theorems also holds the lemmas their proofs use, and a new proof
+may use others. A theorem that is missing in NEW and that served the proof of another compared
+theorem in OLD is therefore listed as gone and not held against NEW. If that other theorem is
+missing too, it is the one reported as lost. The report counts what was left out. `--all-theorems` leaves
+nothing out, and `--target` compares exactly what is named.
+
+### 12.3 Why it cannot accept a wrong proof
+
+- The comparison starts only after the verdict on NEW is final and only if that is accepted. It can
+  turn an accepted run into exit 3, or into a stop without a verdict (66, 70, 75). It cannot turn
+  a rejected or declined one into anything: that output and exit code are passed on.
+- The declarations it hands the kernel come after the last one of NEW, under names nothing in NEW
+  uses. No declaration of NEW is checked in an environment that holds them.
+- Nothing is reused from an earlier run. OLD contributes no result, only the terms to compare with.
+- The other commands never set the hook the comparison uses. `--check-export` tests one null
+  reference at the end of a run.
+
+The second claim of 12.1 rests on more: the reader, for both files, the numbering and the walk over
+it, and, for rewrites, the kernel. Everything uncertain counts as a change. An error there
+can call a changed theorem kept. It cannot make an unproved one accepted.
+
+OLD is trusted to say what you mean, and nothing else. If it holds an invalid proof, the comparison
+does not notice, and need not: the claim is that NEW, which was checked, states the same. An old
+export that cannot be read, comes from another Lean version, or declares a name twice is refused
+(exit 3, `REFUSED`), and so is one with no theorem to compare.
+
+### 12.4 Output
+
+Names and terms come from files that may be hostile. Control characters, characters that change
+the direction of text, unusual spaces and line separators are printed as `\u{HEX}`, so a name cannot
+begin a line, move the cursor or colour the terminal. Letters that look alike are not marked. Terms
+are written in a short form close to Lean's, without implicit arguments; if the short forms of two
+different terms are the same, the full forms are shown. If a term does not fit, the report shows the
+smallest part that differs.
+
+The JSON report has the schema `diesis-compare-report-1`. It is written for every outcome once the
+options are understood. Its `reason` is `accepted`, `comparison-refused`, `baseline-refused` for
+an old export that cannot be used, or the reason that `verdict` names, and `compared` says whether
+the comparison ran. It has the same bounds as the screen.
+
+| Bound | Value | Override | What happens there | Basis |
+|---|---|---|---|---|
+| Entries shown of one list | 20 | `--list N`, `--list all` | The report says how many more there are; counts are complete | For reading. No effect on the verdict |
+| Characters of one name or term | 200 | `--width N` | Cut with `…` | For reading. No effect on the verdict |
+| Kernel steps for each of the proofs that a rewritten declaration is equal | 1,000,000 | `--steps N`, `--steps none` | Counts as changed, and the report says so | A definition that computes something long can keep the kernel busy without end. A million steps took one to two seconds of processor time on a Fibonacci function in unary numbers. With the values of 300 definitions of `Init` exchanged, removing the ceiling changed no answer |
+
+### 12.5 When it reports too much
+
+These are reported as changes although a reader might not call them that:
+
+- a theorem that became an axiom or a definition, or a definition that became `opaque`;
+- an inductive type with any difference, a renamed constructor included, because the kernel does not
+  compare two inductive types;
+- a renamed definition: the old name is missing, and what used it uses another constant. For a
+  renamed theorem the report names one that states the same, and still counts it as lost;
+- a definition that mentions a generated helper by a name that has moved, such as `foo._proof_2`
+  for `foo._proof_1`, unless the kernel proves the two equal;
+- a statement that is equivalent by a theorem and not by definition.
+
+It does not report changed proofs, new theorems, or changes in declarations no compared theorem
+leads to.
+
+### 12.6 Cost
+
+Both files are held in memory, and the comparison runs on one thread after the check. On 22 December
+2026, on a machine busy with other work, with the Lean 4.38.0-rc1 build:
+
+| Export | Check alone | Compared with itself |
+|---|---|---|
+| `Init`, 68,493 declarations, one thread (middle of three runs) | 11.6 s, 0.57 GB | 16.7 s, 1.08 GB |
+| Mathlib, 820,355 declarations, `--jobs 4` (one run) | 81 s, 6.1 GB | 206 s, 14.0 GB |
+
+Memory is the peak of the process. `--steps` bounds each proof apart, so a file with very many
+rewritten definitions that compute something long takes correspondingly longer.
+
+### 12.7 Other tools
+
+Comparing statements is not new. Lean's
+[comparator](https://github.com/leanprover/comparator) checks that a solution proves the theorems of a
+challenge file with the same statements and permitted axioms, and
+[leaff](https://github.com/alexjbest/leaff), [lean-cut](https://github.com/DanielSwift1992/lean-cut) and
+[LeanDiff](https://github.com/grenadeComing/LeanDiff) list what changed between two versions. Going by
+their documentation in December 2026, which is all that was looked at, none of them describes having a
+kernel prove that a rewritten definition is still the same one, or doing the whole job on two exports
+without Lean.

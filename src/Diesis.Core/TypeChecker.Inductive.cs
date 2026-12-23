@@ -1368,11 +1368,12 @@ public sealed partial class TypeChecker
         for (int owner = 0; owner < family.Count; owner++)
         {
             FamilyMember member = family[owner];
-            // An auxiliary copies projections and K from the container, but
-            // impredicativity and elimination from the enclosing family.
-            if (member.IsAuxiliary && flags is { } outer
-                && ((outer.Impredicative && TryStructureConstructor(member.InductiveName, out _))
-                    || _inductives[member.InductiveName.Value].Features is { K: true }))
+            // An auxiliary member takes impredicativity and elimination from the enclosing
+            // family, and K from its container, which no family of several types may have. It
+            // has neither projections nor eta (lean4#17366): those belong to the container,
+            // whose own declaration was checked for them.
+            if (member.IsAuxiliary && flags is not null
+                && _inductives[member.InductiveName.Value].Features is { K: true })
                 throw new InductiveException(InductiveErrorCode.MalformedRecord, "invalid nested inductive flags");
             for (int cidx = 0; cidx < member.Constructors.Count; cidx++)
             {
@@ -1418,6 +1419,8 @@ public sealed partial class TypeChecker
                             (uint)fields.Count)));
             }
         }
+
+        if (auxiliaryCount > 0) CheckOpaqueOccurrences(context, levelParams);
 
         // As in Lean, no constructor exists until every constructor has been checked, so a
         // constructor type cannot mention one.
@@ -2396,6 +2399,218 @@ public sealed partial class TypeChecker
             throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
                 "the inductive occurs in a position that is not strictly positive");
         return target;
+    }
+
+    /// <summary>
+    /// Checks every constructor of a nested family once more with each nested occurrence
+    /// <c>J As</c> replaced by a type nothing is known about.
+    /// </summary>
+    /// <remarks>
+    /// Lean replaces the occurrences by auxiliary types (<c>elim_nested_inductive_fn</c>) and
+    /// only then checks the constructors, those of the auxiliary types included. So a field of
+    /// type <c>J As</c> has no projection, and no function that takes a <c>J As</c> applies to
+    /// it. An occurrence is found in the term as written: one that appears only by reduction
+    /// is not a member of the family, even where the same <c>J As</c> is written elsewhere.
+    /// A local variable stands for each auxiliary type, so nothing enters the environment.
+    /// </remarks>
+    private void CheckOpaqueOccurrences(FamilyContext context, NameId[] levelParams)
+    {
+        List<FamilyMember> family = context.Members;
+        int declared = context.Declared.Count;
+        var standIns = new List<Binder>(family.Count - declared);
+        for (int i = declared; i < family.Count; i++)
+        {
+            ExprId type = MkForall(family[i].Indices, _a.Sort(family[i].Level));
+            standIns.Add(new Binder(PushLocal(type), type, family[i].InductiveName, BinderInfo.Default));
+        }
+
+        var replaced = new Dictionary<uint, ExprId>();
+        var bodies = new List<(int Owner, ExprId Body)>();
+        var types = new List<ExprId>();
+        List<Binder> prefix = [.. context.Parameters, .. standIns];
+        for (int owner = 0; owner < family.Count; owner++)
+        {
+            foreach (FamilyConstructor ctor in family[owner].Constructors)
+            {
+                ExprId body = ReplaceOccurrences(context, standIns, ctor.Body, replaced);
+                bodies.Add((owner, body));
+                // One without an occurrence was checked as it stands.
+                if (body != ctor.Body) types.Add(MkForall(prefix, body));
+            }
+        }
+
+#if DIESIS_V5
+        if (!ValueKernelChecksTypes(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(types), levelParams))
+#endif
+            foreach (ExprId type in types) EnsureSort(type);
+
+        foreach ((int owner, ExprId body) in bodies)
+        {
+            (List<Binder> fields, ExprId conclusion) = OpenManifestTelescope(body);
+            foreach (Binder field in fields) CheckOpaqueFieldPositivity(context, standIns, field.Domain);
+            if (OpaqueApplication(context, standIns, conclusion) != owner)
+                throw new InductiveException(InductiveErrorCode.BadConclusion,
+                    "a constructor of a nested family must conclude in the member it belongs to, as written");
+        }
+    }
+
+    /// <summary>The term with the variable of its auxiliary member for each occurrence, outermost first.</summary>
+    /// <remarks>As in Lean, the parameters go with the occurrence and its indices are left as they are.</remarks>
+    private ExprId ReplaceOccurrences(
+        FamilyContext context, List<Binder> standIns, ExprId root, Dictionary<uint, ExprId> replaced)
+    {
+        var stack = new Stack<ExprId>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            ExprId e = stack.Peek();
+            if (replaced.ContainsKey(e.Value))
+            {
+                stack.Pop();
+                continue;
+            }
+
+            Burn();
+            ExprKind kind = _a.Kind(e);
+            if (kind == ExprKind.App && IsNestedOccurrence(context.Declared, e, out InductiveMeta? container))
+            {
+                using Spine args = SpineOf(e);
+                int np = (int)container!.NumParams;
+                if (!TryFindAuxiliary(context, Apply(args.Head, in args, 0, np), out int target))
+                    throw new InvalidOperationException("A nested occurrence was not registered.");
+                replaced.Add(e.Value,
+                    Apply(standIns[target - context.Declared.Count].FVar, in args, np, args.Count - np));
+                continue;
+            }
+
+            int waiting = stack.Count;
+            ExprId Child(ExprId child)
+            {
+                if (replaced.TryGetValue(child.Value, out ExprId done)) return done;
+                stack.Push(child);
+                return child;
+            }
+
+            ExprId result = e;
+            switch (kind)
+            {
+                case ExprKind.App:
+                {
+                    ExprId f = Child(_a.AppFn(e)), x = Child(_a.AppArg(e));
+                    if (stack.Count == waiting && (f != _a.AppFn(e) || x != _a.AppArg(e))) result = _a.App(f, x);
+                    break;
+                }
+                case ExprKind.Lam:
+                case ExprKind.ForallE:
+                {
+                    ExprId d = Child(_a.BindingDomain(e)), b = Child(_a.BindingBody(e));
+                    if (stack.Count == waiting && (d != _a.BindingDomain(e) || b != _a.BindingBody(e)))
+                        result = kind == ExprKind.Lam
+                            ? _a.Lam(_a.BinderName(e), d, b, _a.Binder(e))
+                            : _a.Forall(_a.BinderName(e), d, b, _a.Binder(e));
+                    break;
+                }
+                case ExprKind.LetE:
+                {
+                    ExprId t = Child(_a.LetType(e)), v = Child(_a.LetValue(e)), b = Child(_a.LetBody(e));
+                    if (stack.Count == waiting && (t != _a.LetType(e) || v != _a.LetValue(e) || b != _a.LetBody(e)))
+                        result = _a.Let(_a.BinderName(e), t, v, b);
+                    break;
+                }
+                case ExprKind.Proj:
+                {
+                    ExprId x = Child(_a.ProjExpr(e));
+                    if (stack.Count == waiting && x != _a.ProjExpr(e))
+                        result = _a.Proj(_a.ProjStruct(e), _a.ProjIndex(e), x);
+                    break;
+                }
+            }
+
+            if (stack.Count == waiting) replaced.Add(e.Value, result);
+        }
+
+        return replaced[root.Value];
+    }
+
+    /// <summary>Whether a term with its occurrences replaced mentions any member of the family.</summary>
+    private bool MentionsMember(FamilyContext context, List<Binder> standIns, ExprId root)
+    {
+        if (OccursAny(context.Declared, root)) return true;
+        // The variables were made one after the other.
+        uint first = _a.FVarId(standIns[0].FVar);
+        var seen = new HashSet<uint>();
+        var stack = new Stack<ExprId>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            ExprId e = stack.Pop();
+            if (!_a.HasFVar(e) || !seen.Add(e.Value)) continue;
+            if (_a.Kind(e) == ExprKind.FVar)
+            {
+                if (_a.FVarId(e) - first < (uint)standIns.Count) return true;
+                continue;
+            }
+
+            Burn();
+            PushChildren(stack, e);
+        }
+
+        return false;
+    }
+
+    /// <summary><see cref="FamilyApplication"/> for a term with its occurrences replaced.</summary>
+    private int OpaqueApplication(FamilyContext context, List<Binder> standIns, ExprId term)
+    {
+        using Spine args = SpineOf(term);
+        ExprId head = args.Head;
+        int target, parameters = 0;
+        if (_a.Kind(head) == ExprKind.FVar)
+        {
+            uint standIn = _a.FVarId(head) - _a.FVarId(standIns[0].FVar);
+            if (standIn >= (uint)standIns.Count) return -1;
+            target = context.Declared.Count + (int)standIn;
+        }
+        else
+        {
+            if (_a.Kind(head) != ExprKind.Const
+                || !context.Declared.TryGetValue(_a.ConstName(head).Value, out target)
+                || !_a.SameLeaf(head, context.Members[target].Head))
+                return -1;
+            parameters = context.Parameters.Count;
+        }
+
+        if (args.Count != parameters + context.Members[target].Indices.Count) return -1;
+        for (int i = 0; i < parameters; i++)
+            if (args[i] != context.Parameters[i].FVar) return -1;
+        for (int i = parameters; i < args.Count; i++)
+            if (MentionsMember(context, standIns, args[i])) return -1;
+        return target;
+    }
+
+    /// <summary><see cref="CheckFamilyFieldPositivity"/> for a field with its occurrences replaced.</summary>
+    private void CheckOpaqueFieldPositivity(FamilyContext context, List<Binder> standIns, ExprId fieldType)
+    {
+        ExprId cur = fieldType;
+        while (MentionsMember(context, standIns, cur))
+        {
+            Burn();
+            cur = Whnf(cur);
+            if (!MentionsMember(context, standIns, cur)) return;
+            if (_a.Kind(cur) != ExprKind.ForallE)
+            {
+                if (OpaqueApplication(context, standIns, cur) < 0)
+                    throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
+                        "the inductive occurs in a position that is not strictly positive, or in one that " +
+                        "is not an occurrence in another inductive as written");
+                return;
+            }
+
+            ExprId dom = _a.BindingDomain(cur);
+            if (MentionsMember(context, standIns, dom))
+                throw new InductiveException(InductiveErrorCode.NotStrictlyPositive,
+                    "the inductive occurs to the left of an arrow in a constructor argument");
+            cur = Subst.Instantiate1(_a, _a.BindingBody(cur), PushLocal(dom));
+        }
     }
 
     /// <summary>

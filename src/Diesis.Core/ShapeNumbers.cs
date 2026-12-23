@@ -20,6 +20,10 @@ namespace Diesis;
 /// bit of the low half is set in the word of a representative that a later term is named by.
 /// </para>
 /// <para>
+/// The high half is <see cref="ExprArena.SupportMask"/> of the term in every word, also in one
+/// that claims nothing, so the arena needs no other copy of the masks once the words are there.
+/// </para>
+/// <para>
 /// Two parts of a term are described by their representatives and by the ranks of their
 /// variables among those of the whole term. One bit extract makes both at once, because the
 /// extraction mask keeps the representative as it is and leaves out the bit above it. Terms get
@@ -91,8 +95,18 @@ internal static class ShapeNumbers
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThan(terms.Length, numbers.Length);
         if (from >= terms.Length) return;
-        Fill(ref MemoryMarshal.GetReference(terms), from, terms.Length, ref MemoryMarshal.GetArrayDataReference(numbers),
-            ref Unsafe.As<Slot, byte>(ref MemoryMarshal.GetArrayDataReference(entries)), ((uint)size - 1) * sizeof(ulong));
+        var extent = new Extent { Count = terms.Length, Slots = ((uint)size - 1) * sizeof(ulong) };
+        Fill(ref MemoryMarshal.GetReference(terms), from, ref MemoryMarshal.GetArrayDataReference(numbers),
+            ref Unsafe.As<Slot, byte>(ref MemoryMarshal.GetArrayDataReference(entries)), in extent);
+    }
+
+    // What the loop over the terms needs once a term. Behind one reference they take one
+    // register, and there are not enough for each to have its own.
+    private struct Extent
+    {
+        internal nint Count;
+        // The bits of a hash that choose a slot, in bytes from the first.
+        internal uint Slots;
     }
 
     /// <summary>
@@ -126,8 +140,7 @@ internal static class ShapeNumbers
         {
             Slots = SlotsFor(terms.Length);
             _terms = terms;
-            // The storage is made by an estimate. With some room beyond it the words stay where they are.
-            _numbers = LargePages.AllocateUninitialized<ulong>((int)Math.Min(terms.Length + (long)terms.Length / 16, Array.MaxLength));
+            _numbers = LargePages.AllocateUninitialized<ulong>(terms.Length);
             _entries = Table(Slots);
             _thread = new Thread(Follow) { IsBackground = true, Name = "Diesis term numbers" };
             _thread.Start();
@@ -196,9 +209,13 @@ internal static class ShapeNumbers
         }
     }
 
-    // The slots are given as the bits of a hash that choose one, in bytes from the first.
+    // The mask that keeps a name and the ranks of the variables that the word has.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong OwnMask(ref ulong word)
+        => ((ulong)Unsafe.Add(ref Unsafe.As<ulong, uint>(ref word), 1) << 32) | Name;
+
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void Fill(ref Node nodes, nint id, nint count, ref ulong words, ref byte table, uint slots)
+    private static void Fill(ref Node nodes, nint id, ref ulong words, ref byte table, in Extent extent)
     {
         do
         {
@@ -211,7 +228,7 @@ internal static class ShapeNumbers
                 ulong mask = function | argument;
                 if ((long)mask < 0)
                 {
-                    word = Unknown | (uint)id;
+                    word = (mask & ~(ulong)uint.MaxValue) | (uint)id;
                 }
                 else
                 {
@@ -219,7 +236,7 @@ internal static class ShapeNumbers
                     function = Bmi2.X64.ParallelBitExtract(function, mask);
                     argument = Bmi2.X64.ParallelBitExtract(argument, mask);
                     uint hash = (uint)Sse42.X64.Crc32(Sse42.X64.Crc32(0, function), argument);
-                    ref Slot slot = ref Unsafe.As<byte, Slot>(ref Unsafe.AddByteOffset(ref table, (nint)(hash & slots)));
+                    ref Slot slot = ref Unsafe.As<byte, Slot>(ref Unsafe.AddByteOffset(ref table, (nint)(hash & extent.Slots)));
                     nint term;
                     while (true)
                     {
@@ -228,7 +245,7 @@ internal static class ShapeNumbers
                             term = (nint)slot.Term;
                             // The parts of the earlier term, by rank among its own variables.
                             ref Node known = ref Unsafe.Add(ref nodes, term);
-                            ulong own = (Unsafe.Add(ref words, term) | Name) & ~(ulong)Repeated;
+                            ulong own = OwnMask(ref Unsafe.Add(ref words, term));
                             if (known.Tag == ExprKind.App
                                 && Bmi2.X64.ParallelBitExtract(Unsafe.Add(ref words, (nint)known.A), own) == function
                                 && Bmi2.X64.ParallelBitExtract(Unsafe.Add(ref words, (nint)known.B), own) == argument)
@@ -245,7 +262,7 @@ internal static class ShapeNumbers
                             break;
                         }
                         slot = ref Unsafe.Add(ref slot, 1);
-                        if (Unsafe.AreSame(ref Unsafe.As<Slot, byte>(ref slot), ref Unsafe.AddByteOffset(ref table, (nint)(hash & slots) + MostSteps * sizeof(ulong))))
+                        if (Unsafe.AreSame(ref Unsafe.As<Slot, byte>(ref slot), ref Unsafe.AddByteOffset(ref table, (nint)(hash & extent.Slots) + MostSteps * sizeof(ulong))))
                         {
                             term = id;
                             break;
@@ -257,12 +274,12 @@ internal static class ShapeNumbers
             }
             else
             {
-                word = Other((uint)id, ref nodes, ref words, ref table, slots);
+                word = Other((uint)id, ref nodes, ref words, ref table, extent.Slots);
             }
             Unsafe.Add(ref words, id) = word;
             id++;
         }
-        while (id != count);
+        while (id != extent.Count);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -289,7 +306,11 @@ internal static class ShapeNumbers
             if (node.Tag != ExprKind.BVar) return id;
             return node.A < 31 ? (Support << (int)node.A) | Name : Unknown | id;
         }
-        if ((long)(parts | body) < 0) return Unknown | id;
+        if ((long)(parts | body) < 0)
+        {
+            uint wide = (uint)(parts >> 32) | ExprArena.ShiftSupportUnder((uint)(body >> 32));
+            return ((ulong)wide << 32) | id;
+        }
         uint support = (uint)(parts >> 32) | (uint)(body >> 33);
         // The parents of a let name it by its own id.
         if (support == 0 || node.Tag == ExprKind.LetE) return ((ulong)support << 32) | id;
